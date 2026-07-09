@@ -106,6 +106,7 @@ struct NativeFeedView: View {
     @State private var commandHost: CommandHost?
     @State private var panelVisible = false
     @State private var panelHeight: CGFloat = 240
+    @State private var panelAnimates = true // the open post's animate flag, reused on close
     // The native composer's draft — cleared only when a send actually reaches
     // the server (model.send returns false on a down socket, keeping the text).
     @State private var draft = ""
@@ -1032,11 +1033,19 @@ struct NativeFeedView: View {
         if commandHost == nil { commandHost = host }
         host.sink = { event in
             switch event {
-            case .panel(_, let height): // the web panel draws its own header
-                panelHeight = min(height, 340)
-                panelVisible = true
+            case .panel(_, let height, let animate): // the web panel draws its own header
+                // The app's call (spec.animate): ease the reveal, or appear
+                // instantly. The web panel skips its in-page ease in command-
+                // host mode, so this is the ONE animation either way.
+                panelAnimates = animate
+                withAnimation(animate ? .easeOut(duration: 0.22) : nil) {
+                    panelHeight = min(height, 340)
+                    panelVisible = true
+                }
             case .panelClosed:
-                panelVisible = false
+                withAnimation(panelAnimates ? .easeIn(duration: 0.2) : nil) {
+                    panelVisible = false
+                }
             case .panelHeight(let h):
                 if panelVisible { panelHeight = min(h, 340) }
             case .composerInsert(let text):

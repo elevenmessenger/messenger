@@ -1717,6 +1717,9 @@ await test("openCommandPanel guards: no host / no render → false; close reache
   assert.equal(openCommandPanel("t1", { title: "no render" }), false, "a panel must have render()");
   assert.equal(calls.length, 0);
   assert.equal(openCommandPanel("t1", { render() {} }), true);
+  // The spec passes through verbatim — animate/position are the host's to read.
+  assert.equal(openCommandPanel("t1", { render() {}, animate: false }), true);
+  assert.equal(calls[calls.length - 1].spec.animate, false);
   closeCommandPanel("t1");
   assert.equal(calls.length, 2);
   assert.equal(calls[1].spec, null, "close is a null spec to the same host");
