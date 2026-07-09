@@ -29,23 +29,16 @@ struct ThreadRow: View {
                         }
                     }
                 }
-                // No recent message → no ghost preview block, so the title
-                // centres beside the avatar (the unread pip rides alone).
-                if !thread.preview.isEmpty {
-                    HStack(spacing: 6) {
-                        // Up to two lines, height reserved so chatty rows stay
-                        // uniform (à la Mail/Messages) — the web's 2-line clamp.
-                        Text(thread.preview)
-                            .font(.subheadline).foregroundStyle(.secondary)
-                            .lineLimit(2, reservesSpace: true)
-                        Spacer()
-                        if thread.unread {
-                            Circle().fill(Color.accentColor).frame(width: 9, height: 9)
-                        }
-                    }
-                } else if thread.unread {
-                    HStack {
-                        Spacer()
+                // Always rendered, preview or not: two reserved lines keep
+                // every row the same height (à la Mail/Messages — a list of
+                // mixed heights read as jumbled next to app rows with no
+                // recent message). The web keeps its 2-line clamp.
+                HStack(spacing: 6) {
+                    Text(thread.preview)
+                        .font(.subheadline).foregroundStyle(.secondary)
+                        .lineLimit(2, reservesSpace: true)
+                    Spacer()
+                    if thread.unread {
                         Circle().fill(Color.accentColor).frame(width: 9, height: 9)
                     }
                 }

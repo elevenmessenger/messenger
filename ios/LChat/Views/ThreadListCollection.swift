@@ -15,7 +15,6 @@ import UIKit
 // the reference for feeling natively UIKit.)
 struct ThreadListCollection: UIViewControllerRepresentable {
     var threads: [ChatThread]
-    var lockScroll: Bool
     var onSelect: (String) -> Void
     var onClose: (ChatThread) -> Void
     var onPin: (ChatThread) -> Void
@@ -28,9 +27,6 @@ struct ThreadListCollection: UIViewControllerRepresentable {
         vc.onClose = onClose
         vc.onPin = onPin
         vc.onToggleUnread = onToggleUnread
-        // Freeze scrolling while an edge-drag is opening the server drawer (mirrors
-        // the old .scrollDisabled(lockScroll)).
-        vc.collectionView.isScrollEnabled = !lockScroll
         vc.apply(threads)
     }
 }

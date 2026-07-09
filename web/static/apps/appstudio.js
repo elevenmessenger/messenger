@@ -232,7 +232,10 @@ export const app = defineApp({
           by.appendChild(document.createTextNode("by " + (m.by || "another member")));
         }
         if (a.mine) {
-          const extra = (m.chat ? " · chat view" : "") + ((m.commands || []).length ? " · " + m.commands.map((c) => c.name).join(" ") : "");
+          const extra =
+            (m.chat ? " · chat view" : "") +
+            (m.groupCapable ? " · group-capable" : "") +
+            ((m.commands || []).length ? " · " + m.commands.map((c) => c.name).join(" ") : "");
           if (extra) by.appendChild(document.createTextNode(extra));
         }
         meta.appendChild(by);
@@ -345,6 +348,7 @@ export const app = defineApp({
       const bits = [`${m.glyph || "▦"} ${m.title || m.name} (${m.name})`, `${(m.types || []).length} event type(s)`];
       if ((m.commands || []).length) bits.push("commands: " + m.commands.map((c) => c.name).join(" "));
       if (m.chat) bits.push("companion chat view");
+      if (m.groupCapable) bits.push("can be added to groups");
       showNote("Looks good — " + bits.join(" · "), "ok");
     };
 

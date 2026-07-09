@@ -18,6 +18,8 @@ import {
   resetThread,
   installMemberAppState,
   isAppType,
+  appByName,
+  groupCapableApps,
 } from "../web/static/apps.js";
 import {
   addItem,
@@ -211,6 +213,7 @@ test("manifestOf derives a valid manifest from an evaluated spec", () => {
   assert.deepEqual(m.types.sort(), ["mx.a", "mx.b"]);
   assert.deepEqual(m.commands, [{ name: "/mx", desc: "do", args: "<x>" }]);
   assert.equal(m.chat, true);
+  assert.equal(m.groupCapable, false); // not declared → false, not just absent
   assert.equal(m.defaultCommand, undefined); // none declared
 
   // defaultCommand is derived and must name a declared command.
@@ -238,6 +241,18 @@ test("manifestOf derives a valid manifest from an evaluated spec", () => {
   );
   assert.equal(manifestOf(plain).chat, false);
   assert.deepEqual(manifestOf(plain).commands, []);
+
+  // groupCapable is read verbatim from what the source declares — it can't be
+  // derived from code shape the way chat is, since it's a trust decision.
+  const grouped = evalMemberApp(
+    `import { defineApp } from "../apps.js";
+     const app = defineApp({
+       name: "gx", title: "GX", glyph: "G", groupCapable: true,
+       initialState: () => ({}), events: { "gx.a": (s) => s }, render() {},
+     });`,
+    "gx",
+  );
+  assert.equal(manifestOf(grouped).groupCapable, true);
 });
 
 test("normalizeCommands accepts a bare function or a {run} object", () => {
@@ -324,6 +339,11 @@ test("validateManifest accepts the good and names the bad", () => {
   assert.match(validateManifest({ ...MANIFEST, commands: [{ name: "/UP" }] }), /command name/);
   assert.match(validateManifest({ ...MANIFEST, commands: [{ name: "/n", desc: "x".repeat(90) }] }), /command desc/);
   assert.match(validateManifest({ ...MANIFEST, chat: "yes" }), /chat flag/);
+  // Optional groupCapable — orthogonal to (and doesn't loosen) scope: personal.
+  assert.equal(validateManifest({ ...MANIFEST, groupCapable: true }), null);
+  assert.equal(validateManifest({ ...MANIFEST, groupCapable: false }), null);
+  assert.match(validateManifest({ ...MANIFEST, groupCapable: "yes" }), /groupCapable flag/);
+  assert.equal(validateManifest({ ...MANIFEST, groupCapable: true, scope: "personal" }), null);
 });
 
 test("cleanJSON admits plain data and rejects the hostile", () => {
@@ -401,6 +421,22 @@ test("registerMemberApp registers a queueing proxy; frame state installs and tri
   foldEvent(tid, { type: "plainapp-sbtest.e" }, { id: 103, ts: 1 });
   installMemberAppState(tid, "plainapp-sbtest", { hacked: true }, 103);
   assert.equal(appStateFor(tid, "plainapp-sbtest").hacked, undefined);
+});
+
+test("a groupCapable member app registers as group-capable; a personal one doesn't", () => {
+  const grouped = { v: 1, name: "gscore", title: "Scoreboard", glyph: "🏆", types: ["gscore.set"], groupCapable: true };
+  const res = registerMemberApp({ id: "app-group1", manifest: grouped, source: NOTES_APP.replace(/notes/g, "gscore"), author: "Ana" });
+  assert.equal(res.ok, true, res.reason);
+  const app = appByName("gscore");
+  assert.equal(app.groupCapable, true);
+  assert.equal(app.scope, "personal"); // still gets its own personal thread too
+  assert.ok(groupCapableApps().some((a) => a.name === "gscore"));
+
+  const personal = { v: 1, name: "gplain", title: "Plain", glyph: "P", types: ["gplain.set"] };
+  const res2 = registerMemberApp({ id: "app-group2", manifest: personal, source: NOTES_APP.replace(/notes/g, "gplain") });
+  assert.equal(res2.ok, true, res2.reason);
+  assert.equal(appByName("gplain").groupCapable, undefined);
+  assert.ok(!groupCapableApps().some((a) => a.name === "gplain"));
 });
 
 test("installMemberAppState preserves the `lost` overflow flag", () => {

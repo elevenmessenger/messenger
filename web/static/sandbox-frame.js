@@ -307,8 +307,8 @@ export function evalMemberApp(source, expectedName) {
 
 // manifestOf derives the deploy manifest from an evaluated app spec — the
 // authoritative extractor App Studio uses (it runs the real defineApp in the
-// cage, so name/title/glyph/types/commands/chat are exactly what the app
-// declares). Mirrors the shape validateManifest (sandbox.js) checks.
+// cage, so name/title/glyph/types/commands/chat/groupCapable are exactly what
+// the app declares). Mirrors the shape validateManifest (sandbox.js) checks.
 export function manifestOf(spec) {
   const m = {
     v: 1,
@@ -323,6 +323,10 @@ export function manifestOf(spec) {
       args: (c && c.args) || "",
     })),
     chat: typeof spec.chatMessage === "function",
+    // groupCapable, unlike chat, can't be derived from code shape — it's a
+    // trust decision the author makes explicitly (defineApp({ groupCapable:
+    // true, ... })), so we just read what they declared.
+    groupCapable: !!spec.groupCapable,
   };
   // defaultCommand: the command plain (non-slash) text runs in the app's Chat
   // view (like To-do's /add). Host-side routing hint — validateManifest checks it

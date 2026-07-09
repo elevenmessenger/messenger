@@ -3,17 +3,21 @@ import SwiftUI
 
 // The main index: the active server's chats (DMs, groups, Notes), each with a
 // decrypted name + last-message preview. Tapping one pushes its feed; the top-left
-// server button slides in the server drawer (see RootView). The ThreadStore does
+// space button (avatar + name) drops down the space switcher. The ThreadStore does
 // the native ECIES unwrap + preview decryption; this view is just presentation.
 struct ThreadListView: View {
     @State private var showSettings = false
     @EnvironmentObject var app: AppState
     @ObservedObject var store: ThreadStore
     @Binding var path: [String]
-    @Binding var showServers: Bool
-    // Freezes this list's scroll while a finger that might be opening the drawer
-    // is down, so the panel slides in without the list scrolling under it.
-    var lockScroll: Bool = false
+    @Binding var showSwitcher: Bool
+    // The switcher's collaborators, owned by RootView (which owns the nav,
+    // the sign-in model and the create-a-space flow).
+    let signIn: HomeSignInModel
+    var spacesOffered = false
+    var onSelect: (SavedInstance) -> Void = { _ in }
+    var onSignOut: () -> Void = {}
+    var onCreate: () -> Void = {}
     @State private var showNew = false
     @State private var search = ""
     @Environment(\.scenePhase) private var scenePhase
@@ -23,6 +27,14 @@ struct ThreadListView: View {
     // One landing check per view lifetime (WelcomeLanding's UserDefaults flag
     // makes it once per device+instance across launches).
     @State private var welcomeChecked = false
+
+    // The switcher's follow-up surfaces: the More sheet and the sign-out
+    // confirmation present here (not inside the popover), so they outlive its
+    // dismissal; `followUp` carries the tapped action across that dismissal.
+    private enum SwitcherFollowUp { case more, create, signOut }
+    @State private var followUp: SwitcherFollowUp?
+    @State private var showAllSpaces = false
+    @State private var confirmSignOut = false
 
     // The funnel menu's filters (web parity: Online only + People/Bots/Apps).
     @State private var filterOnline = false
@@ -61,7 +73,6 @@ struct ThreadListView: View {
             if search.trimmingCharacters(in: .whitespaces).isEmpty {
                 ThreadListCollection(
                     threads: visibleThreads,
-                    lockScroll: lockScroll,
                     onSelect: { path.append($0) },
                     onClose: { store.setHidden($0, true) },
                     onPin: { store.setPinned($0, !$0.pinned) },
@@ -77,6 +88,13 @@ struct ThreadListView: View {
                 // from the local store.
                 searchResults
             }
+        }
+        // An active funnel says so in words, in the layout, right where the
+        // missing rows would be — the toolbar's filled glyph alone proved too
+        // quiet a cue when a chat silently vanished from the list. Occupies
+        // safe-area space (never floats over rows), with a one-tap way back.
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if filtering { filterChip }
         }
         .searchable(text: $search, prompt: "Search chats")
         // A fresh member lands straight in Eleven's welcome conversation (the
@@ -112,16 +130,49 @@ struct ThreadListView: View {
         .navigationTitle("Chats") // also backs the chat screen's back button
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
+            // The screen's identity: the space's avatar + name, one control —
+            // tapping it drops down the space switcher, anchored underneath.
             ToolbarItem(placement: .topBarLeading) {
-                Button { showServers = true } label: {
-                    Avatar(name: serverTitle, size: 30, photo: app.serverAvatars[store.instance.id])
+                Button { showSwitcher = true } label: {
+                    HStack(spacing: 7) {
+                        Avatar(name: serverTitle, size: 26,
+                               photo: app.serverAvatars[store.instance.id])
+                        Text(serverTitle)
+                            .font(.headline)
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                        Image(systemName: "chevron.down")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: 200)
                 }
                 .accessibilityLabel("Servers")
+                // On iPhone .popover presents as a sheet unless told otherwise
+                // (iOS 16.4+); adapted, it's the menu-like anchored card we
+                // want — rounded, shadowed, dismissed by tapping outside.
+                .popover(isPresented: $showSwitcher, arrowEdge: .top) {
+                    SpaceSwitcherPanel(
+                        activeID: store.instance.id,
+                        signIn: signIn,
+                        spacesOffered: spacesOffered,
+                        onSelect: onSelect,
+                        onMore: { queueFollowUp(.more) },
+                        onCreate: { queueFollowUp(.create) },
+                        onSignOut: { queueFollowUp(.signOut) })
+                        .presentationCompactAdaptation(.popover)
+                        // Runs the follow-up a switcher row queued, once the
+                        // popover content is actually off screen (presenting
+                        // in the same tick as a dismissal reliably drops it).
+                        .onDisappear(perform: runFollowUp)
+                }
             }
-            // Plain "Chats", like the Mac sidebar — which server you're in is
-            // the avatar on the left (it opens the server switcher).
+            // The space name in the leading button is the title now — blank
+            // the principal slot so the inline navigationTitle ("Chats", which
+            // pushed screens' back buttons still need) doesn't render a
+            // second, centered title.
             ToolbarItem(placement: .principal) {
-                Text("Chats").font(.headline)
+                Text(verbatim: "")
             }
             // Cog then filter, each its OWN glass capsule (the spacer splits
             // them) — settings and filtering are unrelated acts, not a group.
@@ -176,6 +227,21 @@ struct ThreadListView: View {
         }
         .sheet(isPresented: $showSettings) {
             ServerSettingsSheet(store: store)
+        }
+        // The switcher's More: the full space list (management lives there).
+        .sheet(isPresented: $showAllSpaces) {
+            SpaceListSheet(activeID: store.instance.id) { inst in
+                showAllSpaces = false
+                onSelect(inst)
+            }
+        }
+        // Sign out clears the device — the switcher row only *requests* it;
+        // the destructive confirmation gates the actual wipe.
+        .confirmationDialog(
+            "Sign out? Your spaces, messages and keys are removed from this iPhone. Sign back in to get them back.",
+            isPresented: $confirmSignOut, titleVisibility: .visible
+        ) {
+            Button("Sign Out & Clear This iPhone", role: .destructive, action: onSignOut)
         }
         // Shared from the system share sheet: pick which chat gets the files.
         .sheet(isPresented: Binding(get: { !shareFiles.isEmpty },
@@ -304,6 +370,48 @@ struct ThreadListView: View {
         .padding()
     }
 
+    // The quiet capsule under the nav bar while the funnel narrows: what the
+    // filter is doing in plain words (chatFilterSummary, shared with the Mac)
+    // plus the ✕ that restores the defaults. Secondary tones on purpose — it
+    // informs, the list stays the subject.
+    private var filterChip: some View {
+        HStack(spacing: 5) {
+            Image(systemName: "line.3.horizontal.decrease")
+                .font(.caption2.weight(.semibold))
+            Text(chatFilterSummary(onlineOnly: filterOnline, people: filterPeople,
+                                   bots: filterBots, apps: filterApps) ?? "")
+                .font(.footnote)
+                .lineLimit(1)
+            Button { resetFilters() } label: {
+                Image(systemName: "xmark.circle.fill")
+                    .font(.footnote)
+                    .foregroundStyle(.tertiary)
+                    // Grow the tap target without growing the capsule.
+                    .padding(6)
+                    .contentShape(Rectangle())
+            }
+            .padding(-6)
+            .accessibilityLabel("Show all chats")
+        }
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(Capsule().fill(.fill.tertiary))
+        .padding(.vertical, 6)
+        .frame(maxWidth: .infinity)
+        // The list scrolls behind this strip (it ignores the top safe area),
+        // so frost it like the bar above rather than letting rows collide.
+        .background(.bar)
+    }
+
+    // Back to the funnel's defaults: every category on, online-only off.
+    private func resetFilters() {
+        filterOnline = false
+        filterPeople = true
+        filterBots = true
+        filterApps = true
+    }
+
     // The funnel emptied the list. Name the online case — it's the one people
     // actually hit — and fall back to a generic line for the category toggles.
     private var filteredEmpty: some View {
@@ -314,6 +422,39 @@ struct ThreadListView: View {
                 .font(.callout).foregroundStyle(.secondary)
         }
         .padding()
+    }
+
+    // A follow-up action should feel like a menu item: the popover vanishes
+    // instantly (a system menu doesn't make you sit through its dismiss
+    // animation before the thing you asked for appears) and the next surface
+    // is the only transition you see. Animations are force-disabled for the
+    // dismissal tick because the popover animates in UIKit, out of reach of
+    // the SwiftUI transaction alone.
+    private func queueFollowUp(_ next: SwitcherFollowUp) {
+        followUp = next
+        var t = Transaction()
+        t.disablesAnimations = true
+        UIView.setAnimationsEnabled(false)
+        withTransaction(t) { showSwitcher = false }
+        // Re-enabled in runFollowUp, once the popover is actually gone; the
+        // timed fallback only covers a dismissal that never reaches onDisappear.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { UIView.setAnimationsEnabled(true) }
+    }
+
+    // The switcher row that was tapped, executed from the popover content's
+    // onDisappear: More / create / sign-out each present a new surface, which
+    // drops if presented in the same tick the popover is dismissing.
+    private func runFollowUp() {
+        UIView.setAnimationsEnabled(true)
+        guard let next = followUp else { return }
+        followUp = nil
+        DispatchQueue.main.async {
+            switch next {
+            case .more: showAllSpaces = true
+            case .create: onCreate()
+            case .signOut: confirmSignOut = true
+            }
+        }
     }
 
     // One instance-wide socket keeps the LIST live (the Mac sidebar's trick):
@@ -377,9 +518,6 @@ struct ThreadDestination: View {
     // The navigation path, for surfaces that hop threads (the Eleven
     // conversation's "Say hi to {inviter}" chip).
     @Binding var path: [String]
-    // iOS adoption of the native feed (docs/native-chat.md), behind the server
-    // drawer's "Native chat (beta)" toggle — the webview ChatView stays the
-    // default until parity.
 
     var body: some View {
         if let t = store.threads.first(where: { $0.id == id }) {

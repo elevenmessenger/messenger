@@ -48,6 +48,17 @@ final class PushManager: NSObject, ObservableObject, UIApplicationDelegate, UNUs
         return true
     }
 
+    // Not push at all, but this class is the app's one UIApplicationDelegate:
+    // the iPhone app is portrait-only EXCEPT while the video lightbox is up
+    // (VideoOrientation), when a playing video may rotate into landscape
+    // fullscreen. Implementing this callback overrides the Info.plist masks,
+    // so it must reproduce the plist's iPad "all orientations" too.
+    func application(_ application: UIApplication,
+                     supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask {
+        if UIDevice.current.userInterfaceIdiom == .pad { return .all }
+        return VideoOrientation.allowsLandscape ? .allButUpsideDown : .portrait
+    }
+
     /// Ask for permission (first time) and (re)register. Call whenever the app
     /// has at least one instance — repeat calls are cheap and idempotent.
     func enablePush() {
