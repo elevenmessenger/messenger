@@ -701,9 +701,19 @@ struct NativeFeedView: View {
             // time (no post-reveal jump); and an attached webview keeps its
             // rendering callbacks live.
             if let host = commandHost {
+                // The command-host page suppresses its own border/shadow (the
+                // webview is edge-to-edge there) — this frame is the panel's
+                // chrome: a hairline and a subtle lift, matching the web's
+                // .cmd-panel. Both fade with visibility so the parked 0-height
+                // frame leaves no ghost line above the composer.
                 CommandPanelWebView(host: host)
                     .frame(height: panelVisible ? panelHeight : 0)
                     .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .strokeBorder(.primary.opacity(panelVisible ? 0.08 : 0), lineWidth: 1)
+                    )
+                    .shadow(color: .black.opacity(panelVisible ? 0.10 : 0), radius: 7, y: 2)
                     .padding(.horizontal, 8)
                     .allowsHitTesting(panelVisible)
                     .accessibilityHidden(!panelVisible)

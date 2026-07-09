@@ -79,8 +79,12 @@ injectStyles(
 .cmd-panel {
   flex: 0 0 auto; display: flex; flex-direction: column; min-height: 0;
   background: var(--panel); border-top: 1px solid var(--border);
+  box-shadow: 0 -6px 18px var(--shadow); /* a subtle lift off the feed above */
 }
-.cmd-panel--top { border-top: none; border-bottom: 1px solid var(--border); }
+.cmd-panel--top {
+  border-top: none; border-bottom: 1px solid var(--border);
+  box-shadow: 0 6px 18px var(--shadow); /* pinned at the top — cast downward */
+}
 .cmd-panel-head {
   display: flex; align-items: center; gap: 6px; padding: 8px 14px 0;
   font-size: 12px; color: var(--muted);
