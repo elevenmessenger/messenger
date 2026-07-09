@@ -1,6 +1,7 @@
 import LChatCore
 import SwiftUI
 import AVFoundation
+import os
 // One thread's natively-folded feed — the real native chat surface (mounted by
 // the takeover's NativeChatView and the Debug diff pane alike), rendered with
 // the shared MessageBubble leaf views.
@@ -145,8 +146,6 @@ struct NativeFeedView: View {
     // True while a horizontal swipe is actively dragging the gutter — the
     // zero-delta release event snaps only when a drag was in flight.
     @State private var draggingTimes = false
-    // A Finder drag is hovering the feed (drop-to-attach highlight).
-    @State private var dropTargeted = false
     // The bubble stage is sized from the VIEWPORT (minus row padding 20, run
     // spacer 48, and the gutter — reserved whether or not it's on screen, so
     // revealing times never resizes a bubble), capped at a readable measure.
@@ -418,37 +417,26 @@ struct NativeFeedView: View {
             if let swipeMonitor { NSEvent.removeMonitor(swipeMonitor) }
             swipeMonitor = nil
         }
-        // Drop-to-attach: files dragged from the Finder stage exactly like the
-        // + button's picks (downscale/allowlist/encrypt), with the web's
-        // drop-overlay highlight while hovering.
+        // Drop-to-attach: anything draggable stages exactly like the + button's
+        // picks — Finder files (fileURL), app-vended images (CleanShot, Photos:
+        // raw image data and/or a FILE PROMISE, which is why a fileURL-only
+        // accept list bounced them), movies. No overlay chrome: the system's
+        // own + drag badge is the affordance (Paul's call — idiomatic macOS).
         // In a default-command thread (text-only surface) the type list is
-        // empty, so the feed is NOT a drop target — no "Drop to attach"
-        // highlight inviting a drop that would only be refused.
-        .onDrop(of: defaultCommand == nil ? [.fileURL] : [], isTargeted: $dropTargeted) { providers in
-            for provider in providers {
-                _ = provider.loadObject(ofClass: URL.self) { url, _ in
-                    guard let url else { return }
-                    DispatchQueue.main.async { stage(url) }
-                }
-            }
+        // empty, so the feed is not a drop target at all.
+        .onDrop(of: defaultCommand == nil ? Self.droppableTypes : [], isTargeted: nil) { providers in
+            stageProviders(providers)
             return true
         }
-        .overlay {
-            if dropTargeted {
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .strokeBorder(Color.accentColor, style: StrokeStyle(lineWidth: 2, dash: [7, 5]))
-                    .background(RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .fill(Color.accentColor.opacity(0.06)))
-                    .overlay {
-                        Label("Drop to attach", systemImage: "paperclip")
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(Color.accentColor)
-                    }
-                    .padding(8)
-                    .allowsHitTesting(false)
-            }
-        }
     }
+
+    // What the feed accepts on a drop: real files, promised files (how most
+    // apps vend drags — screenshots, Photos), and raw image/movie data.
+    static let droppableTypes: [UTType] = {
+        var types: [UTType] = [.fileURL, .image, .movie]
+        types += NSFilePromiseReceiver.readableDraggedTypes.compactMap { UTType($0) }
+        return types
+    }()
 
     static let bottomSentinel = "bottom-sentinel"
 
@@ -1367,25 +1355,46 @@ struct NativeFeedView: View {
         }
     }
 
-    // Pasted content: file URLs route through stage(url); raw image data
-    // stages as a PNG (like the web composer's paste-to-upload).
+    // Pasted content routes through the same provider pipeline as drops.
     private func handlePaste(_ providers: [NSItemProvider]) {
+        stageProviders(providers)
+    }
+
+    // ONE pipeline for every provider source (paste, drop): a real file URL
+    // stages directly; anything else that reads as an image or movie is
+    // materialised via loadFileRepresentation — which works whether the app
+    // vended raw data or a file promise (CleanShot, Photos: the provider
+    // fulfils the promise into the temp file it hands us). The temp URL dies
+    // when the closure returns, so the bytes are read inside it.
+    private func stageProviders(_ providers: [NSItemProvider]) {
         for provider in providers {
+            // Verification tap (names, never content) — drags arrive in wildly
+            // different shapes per source app; this is how the next "my drag
+            // doesn't work" gets diagnosed without an instrumented build.
+            Logger.identity.info("drop provider types: \(provider.registeredTypeIdentifiers.joined(separator: ", "), privacy: .public) suggested: \(provider.suggestedName ?? "-", privacy: .public)")
             if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
                 _ = provider.loadObject(ofClass: URL.self) { url, _ in
                     if let url { DispatchQueue.main.async { stage(url) } }
                 }
                 continue
             }
-            let types: [UTType] = [.png, .jpeg, .tiff, .image]
+            let types: [UTType] = [.png, .jpeg, .tiff, .heic, .image, .movie]
             guard let type = types.first(where: {
                 provider.hasItemConformingToTypeIdentifier($0.identifier)
             }) else { continue }
-            provider.loadDataRepresentation(forTypeIdentifier: type.identifier) { data, _ in
-                guard let data else { return }
-                DispatchQueue.main.async {
-                    stage(data: data, name: "pasted.png", type: .png)
+            _ = provider.loadFileRepresentation(forTypeIdentifier: type.identifier) { url, error in
+                if let error {
+                    Logger.identity.error("drop fileRep failed: \(String(describing: error), privacy: .public)")
                 }
+                guard let url, let data = try? Data(contentsOf: url) else { return }
+                // Prefer the drag's human name; the temp file supplies the
+                // extension (its name is machine-generated but correctly typed).
+                let ext = url.pathExtension
+                let base = provider.suggestedName ?? url.deletingPathExtension().lastPathComponent
+                let name = ext.isEmpty || base.lowercased().hasSuffix("." + ext.lowercased())
+                    ? base : base + "." + ext
+                let staged = UTType(filenameExtension: url.pathExtension) ?? type
+                DispatchQueue.main.async { stage(data: data, name: name, type: staged) }
             }
         }
     }
