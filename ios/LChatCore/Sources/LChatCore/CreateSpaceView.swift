@@ -292,15 +292,19 @@ public struct CreateSpaceView: View {
                 ZStack {
                     AmbientCanvas(field: model.ambient, tick: model.renderTick)
                     DustCanvas(field: model.dust, tick: model.renderTick)
+                    // Measured INSIDE the safe-area-ignoring container so the
+                    // sim's floor is the physical screen bottom. (Measuring
+                    // via .overlay outside reported the safe-area size — the
+                    // dust's "below the edge" rest line floated ~70pt up,
+                    // visible as a straight row of dots.)
+                    GeometryReader { geo in
+                        Color.clear
+                            .onAppear { model.stageSize = geo.size }
+                            .onChange(of: geo.size) { _, s in model.stageSize = s }
+                    }
                 }
                 .allowsHitTesting(false)
                 .ignoresSafeArea()
-                .overlay(GeometryReader { geo in
-                    Color.clear
-                        .onAppear { model.stageSize = geo.size }
-                        .onChange(of: geo.size) { _, s in model.stageSize = s }
-                })
-                .allowsHitTesting(false)
             }
             // The instrument sits on a card, like home's main.card — the card
             // is what shakes.
