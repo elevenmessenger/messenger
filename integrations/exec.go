@@ -23,8 +23,13 @@ import (
 const (
 	maxArgs     = 16
 	maxArgBytes = 2048
-	maxRespBody = 256 << 10 // response read cap; integration payloads are small
-	execTimeout = 20 * time.Second
+	maxRespBody = 256 << 10 // response read cap for un-projected ops
+	// A projected op may read much more: provider list responses run to
+	// hundreds of KB raw (a real /user/repos page is ~400KB), and the pick
+	// throws almost all of it away immediately — the projected result is what
+	// travels, not this buffer.
+	maxPickedRespBody = 4 << 20
+	execTimeout       = 20 * time.Second
 )
 
 // purePlaceholderRE matches a template that is EXACTLY one placeholder — the
@@ -138,9 +143,18 @@ func Execute(m *Manifest, opID string, args map[string]string, token string) (st
 		return "", fmt.Errorf("%s.%s: %w", m.ID, opID, err)
 	}
 	defer resp.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxRespBody))
+	readCap := int64(maxRespBody)
+	if op.Pick != nil {
+		readCap = maxPickedRespBody
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, readCap+1))
 	if err != nil {
 		return "", fmt.Errorf("%s.%s: read: %w", m.ID, opID, err)
+	}
+	// Over the cap: refuse honestly — a silently truncated body would surface
+	// as a baffling JSON parse error (or worse, truncated data downstream).
+	if int64(len(raw)) > readCap {
+		return "", fmt.Errorf("%s.%s: response too large (over %d bytes)", m.ID, opID, readCap)
 	}
 	if resp.StatusCode/100 != 2 {
 		snippet := raw

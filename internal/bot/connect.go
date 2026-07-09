@@ -35,9 +35,11 @@ type connectConfig struct {
 const defaultBrokerURL = "https://connect.elevenmessenger.com"
 
 // maxOpResultBytes caps one registry-op result: it must fit inside a single
-// encrypted message (maxBlobBytes, 64 KB ciphertext) with base64 + payload
-// overhead to spare. Manifests keep real results far below this via `pick`.
-const maxOpResultBytes = 32 << 10
+// encrypted message (maxBlobBytes, 64 KB ciphertext), and base64 costs 4/3 —
+// 40 KB of result is ~54 KB encrypted, leaving envelope headroom. Manifests
+// keep real results below this via `pick` (a 100-repo GitHub page projects to
+// ~26 KB).
+const maxOpResultBytes = 40 << 10
 
 func loadConnectConfig() *connectConfig {
 	brokerURL := os.Getenv("LCHAT_CONNECT_BROKER_URL")
