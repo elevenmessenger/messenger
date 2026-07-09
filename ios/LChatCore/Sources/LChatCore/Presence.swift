@@ -2,8 +2,10 @@ import SwiftUI
 
 // Presence, shared by iOS + Mac. The pure rules mirror web/static/ui.js
 // (presenceLabel / onlineFilterKeeps / chatCategory) so a member's status
-// reads identically on every surface — status is a dot + WORD under a name,
-// never a pip on an avatar.
+// MEANS the same everywhere. Presentation splits by platform: web + Mac show
+// the dot + word status line (there's room); iOS/mobile shows online as a
+// green ring on the DM header avatar and nothing at all for away/offline
+// (see ios/LChat/Views/Avatar.swift `onlineRing`).
 
 /// ui.js presenceLabel: "Online" / "Away" / "Offline"; nil when the state is
 /// unknown (a keyless invitee, a server without presence yet) — show nothing.
@@ -51,10 +53,34 @@ public func chatCategory(isApp: Bool, others: [MemberPresence]) -> ChatFilterCat
     return .people
 }
 
+/// The inline chip's words for an active funnel filter — the plain-language
+/// answer to "why is a chat missing from my list?". Reads like a person would
+/// say it ("Online only", "Hiding bots & apps", "Online only · hiding apps"),
+/// not a flag dump; nil when nothing is filtering. Shared so the iOS and Mac
+/// chips can't drift on copy.
+public func chatFilterSummary(onlineOnly: Bool, people: Bool, bots: Bool, apps: Bool) -> String? {
+    var hidden: [String] = []
+    if !people { hidden.append("people") }
+    if !bots { hidden.append("bots") }
+    if !apps { hidden.append("apps") }
+    // "a, b & c" — the & keeps the last pair conversational at any length.
+    let list = hidden.count > 1
+        ? hidden.dropLast().joined(separator: ", ") + " & " + hidden[hidden.count - 1]
+        : hidden.first
+    switch (onlineOnly, list) {
+    case (true, nil): return "Online only"
+    case (true, let l?): return "Online only · hiding \(l)"
+    case (false, let l?): return "Hiding \(l)"
+    case (false, nil): return nil
+    }
+}
+
 /// The status line under a name: a coloured dot + the word, the native mirror
 /// of the web's .presence-line (green online / yellow away / red offline).
 /// Renders nothing when the state is unknown. Text font/colour follow the
-/// caller's modifiers; only the dot's colour is fixed.
+/// caller's modifiers; only the dot's colour is fixed. Web + Mac only —
+/// iOS/mobile has no room for it, so there online is a green ring on the DM
+/// header avatar and away/offline show nothing.
 public struct PresenceStatusLine: View {
     let state: String?
 

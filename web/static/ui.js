@@ -144,6 +144,10 @@ export function chatCategory(isApp, others) {
 // The status line under a DM partner's name (and beside members in the member
 // sheet). All three states read out — each wears a coloured dot in the UI
 // (green/yellow/red). "" = unknown (a keyless invitee, an old server): no line.
+// Presentation is web + Mac only (there's room for a dot + word); the iOS app
+// instead shows online as a green ring on the DM header avatar and nothing for
+// away/offline. The LOGIC here stays the single source, mirrored by
+// ios/LChatCore Presence.swift.
 export function presenceLabel(presence) {
   return presence === "online" ? "Online" : presence === "away" ? "Away" : presence === "offline" ? "Offline" : "";
 }
