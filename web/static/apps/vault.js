@@ -12,10 +12,16 @@
 //     member folds the same vault. Nothing about render() changes — the same
 //     surface, ctx bound to whichever thread it's acting in.
 //
-// It is a TAKEOVER app (no `chatMessage`): the vault IS the thread's surface, and
-// its events deliberately DON'T project into the chat feed — a secrets tool must
-// not spill "Ana added GITHUB_TOKEN" into the conversation, its previews, or push
-// notifications. The audit trail lives inside the vault surface instead.
+// It is a TAKEOVER app (`groupChatOnly: true`, not a bare `chatMessage`): the
+// vault IS the thread's surface — your personal Vault never grows a Chat view,
+// and its events never spill a secret's NAME into your own previews or push
+// notifications. 🤖 The one exception: when the vault is added to a GROUP, an
+// add/remove still posts an unnamed action line ("Ciara added a secret to the
+// Vault") into that group's chat feed, via `chatMessage`'s `{ group }` form —
+// so members notice vault activity without opening it, and without the name
+// (which — unlike the value — every member can already see inside the vault)
+// ever landing in the conversation itself. The full audit trail, WITH names,
+// still lives only inside the vault surface.
 //
 // Two ideas beyond a plain list:
 //   - Locked by default. A value renders masked (••••••) and only reveals when you
@@ -81,6 +87,7 @@ export const app = defineApp({
   glyph: "🔒",
   scope: "personal",
   groupCapable: true, // can also be added to a group chat, one shared instance for all
+  groupChatOnly: true, // chatMessage below projects into a GROUP's chat feed only — never a Chat view of the personal thread (see apps/README.md "Companion projection")
   initialState: () => ({ items: [], log: [] }),
   events: {
     "vault.add": (s, e) => {
@@ -136,6 +143,22 @@ export const app = defineApp({
         ctx.reply && ctx.reply({ text: `Stored “${parsed.name}” in the vault.`, short: `stored “${parsed.name}”`, actions: [{ label: "Open Vault", run: ctx.open }] });
       },
     },
+  },
+
+  // 🤖 chatMessage + `groupChatOnly: true` (above) is a GROUP-ONLY projection:
+  // `opts.group` is only set when the host folds a GROUP/DM chat's own feed
+  // (foldGroupAppEventBubble in shell.js), never for the personal thread's
+  // events — so this returns null there, same as having no chatMessage at all
+  // (see apps/README.md "Companion projection"). Deliberately unnamed and
+  // deliberately narrow: an ADD or REMOVE is worth a group noticing ("someone
+  // touched the vault"), but the secret's name stays out of the conversation,
+  // its previews, and push — and a value CHANGE (no new/gone item, same name)
+  // stays silent, since there's nothing new for a passerby to learn from it.
+  chatMessage(e, opts) {
+    if (!opts || !opts.group) return null;
+    if (e.type === "vault.add") return { text: "added a secret to the Vault", action: true };
+    if (e.type === "vault.remove") return { text: "removed a secret from the Vault", action: true };
+    return null;
   },
 
   // This app's CSS travels with it — the framework injects it once. It reads the

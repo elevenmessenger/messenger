@@ -176,7 +176,13 @@ Once you've picked a shape, copy the closest working app rather than starting co
 
 A shape decision worth making deliberately: **a takeover secrets/notes tool should
 usually NOT implement `chatMessage`**, so its events don't spill names into the
-chat feed, previews, and push notifications (a secrets vault is best built this way).
+chat feed, previews, and push notifications. 🤖 When a group still needs to *see
+that something happened* (without becoming a companion itself), pair
+`chatMessage` with **`groupChatOnly: true`**: the personal thread stays a pure
+takeover (no Chat view ever grows on it — `appWantsChatView` ignores it), while
+a group that's added the app still gets an attributed action line via
+`foldGroupAppEventBubble`. `vault.js` uses this for add/remove, deliberately
+without naming the secret in the line.
 
 ## `defineApp(spec)` — the fields
 
@@ -187,6 +193,7 @@ chat feed, previews, and push notifications (a secrets vault is best built this 
 | `glyph`        | ✓ | One emoji/character used as the app's avatar. |
 | `personal`     |   | `true` if the app may have a personal, self-thread instance (Apps menu, personal-command routing, `defaultCommand`). Defaults to `true`. |
 | `groupCapable` |   | `true` if the app can ALSO be added to a group chat (⋮ → Add apps), where one shared instance runs for everyone. Orthogonal to `personal`. See "Group-scoped apps". |
+| `groupChatOnly`|   | 🤖 Pairs with a `chatMessage` hook: the app still projects into a GROUP chat's feed, but its own personal thread stays a takeover (never grows a Chat view). See "Companion projection" above; `vault.js` is the example. |
 | `listed`       |   | `false` for a host-mounted app that is never user-instantiable (the chat feed, `setup`, the `groupapps` registry). Defaults to `true`. |
 | `scope`        |   | **Deprecated** — being dissolved into the flags above (#405). Still accepted: `"personal"`/`"shared"`/`"system"` derive the flags, and vice-versa. See "Instance & discovery flags". |
 | `requiresService`| | A connected-service name (e.g. `"dnsimple"`). The app is hidden from New chat until that service is linked — how a service "installs" its companion app. See `docs/connected-services.md`. |

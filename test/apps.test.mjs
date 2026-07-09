@@ -62,6 +62,7 @@ import { app as setupApp } from "../web/static/apps/setup.js"; // the first-run 
 import { app as welcomeApp } from "../web/static/apps/welcome.js"; // the joiner welcome conversation's app
 import { app as adminApp } from "../web/static/apps/admin.js"; // the admin panel (registers /admin)
 import { app as chatApp, viewItems, threadItems } from "../web/static/apps/chat.js"; // the chat app
+import { app as vaultApp } from "../web/static/apps/vault.js"; // the Vault app (registers /vault)
 
 // Each app's fold is synthesised from its `events` map by defineApp — the same
 // (state, event) → state reducer the framework folds with. Test it directly.
@@ -365,6 +366,36 @@ await test("appWantsChatView: chatMessage opts into companion; its absence is ta
   defineApp({ name: "takeover-fixture", title: "Fixture", scope: "personal", events: {}, render() {} });
   assert.equal(appWantsChatView("takeover-fixture"), false);
   assert.equal(appWantsChatView("no-such-app"), false); // unknown name → not companion
+});
+
+await test("appWantsChatView: groupChatOnly keeps a chatMessage app a personal takeover", () => {
+  // Vault implements chatMessage (to project add/remove into a GROUP's chat
+  // feed — see below) but is groupChatOnly, so its OWN thread must stay a pure
+  // takeover: no Chat view, no header toggle, ever.
+  assert.equal(typeof vaultApp.chatMessage, "function");
+  assert.equal(vaultApp.groupChatOnly, true);
+  assert.equal(appWantsChatView("vault"), false);
+});
+
+await test("vault: chatMessage projects add/remove only in a GROUP, never names the secret", () => {
+  const add = { type: "vault.add", id: "s1", aid: "a1", label: "GITHUB_TOKEN", value: "hunter2" };
+  const remove = { type: "vault.remove", id: "s1", aid: "a2" };
+  const change = { type: "vault.change", id: "s1", aid: "a3", value: "newvalue" };
+  // No { group: true } — a personal-thread event (or a call with no opts at
+  // all) → silent, exactly like an app with no chatMessage.
+  assert.equal(vaultApp.chatMessage(add), null);
+  assert.equal(vaultApp.chatMessage(add, {}), null);
+  assert.equal(vaultApp.chatMessage(remove), null);
+  // In a group: add/remove get an unnamed action line…
+  const groupAdd = vaultApp.chatMessage(add, { group: true });
+  assert.equal(groupAdd.action, true);
+  assert.equal(groupAdd.text, "added a secret to the Vault");
+  assert.doesNotMatch(groupAdd.text, /GITHUB_TOKEN|hunter2/);
+  const groupRemove = vaultApp.chatMessage(remove, { group: true });
+  assert.equal(groupRemove.action, true);
+  assert.equal(groupRemove.text, "removed a secret from the Vault");
+  // …but a value CHANGE (nothing new to notice, same name) stays silent.
+  assert.equal(vaultApp.chatMessage(change, { group: true }), null);
 });
 
 await test("defineApp reconciles the legacy scope enum with the personal/listed flags (#405)", () => {
