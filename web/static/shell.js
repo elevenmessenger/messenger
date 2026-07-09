@@ -804,6 +804,10 @@ async function bootEmbed() {
     // native shell lands a fresh member in this thread and Eleven greets
     // them. A finished conversation (the recorded finish step) never re-arms.
     if (threadApp[tid] === "welcome") await maybeStartEmbedWelcome(tid);
+    // The admin setup conversation, when the native shell asks for it (the
+    // create-space landing sets embed.armSetup) — old, long-finished setup
+    // threads are never re-armed by a plain tap.
+    if (threadApp[tid] === "setup" && embed.armSetup) await maybeStartEmbedSetup(tid);
     connectWS();
     installNativeBridge();
     startHeartbeat();
@@ -3655,6 +3659,29 @@ async function maybeStartEmbedWelcome(threadId) {
       inviterName,
       adminName: (adminEntry && adminEntry.label) || "",
       openPendingThread: null, // the embed renders ONE thread — no cross-thread hop
+      typing: (on) => setNoticeTyping(threadId, "Eleven", on),
+      respond: (spec) => appendNotice(threadId, spec),
+    });
+  } catch {}
+}
+
+// 🤖 The embed's arm of the ADMIN SETUP conversation — the creator-side
+// mirror of maybeStartEmbedWelcome, for a space created natively (the fader).
+// Armed only on the native shell's say-so (embed.armSetup: set by the
+// create-space landing, never a plain thread tap) and only while the
+// conversation is unfinished — its finish step records a completion marker,
+// and reloads resume past answered steps by design. env.native skips the
+// passkey pitch: the space's key is already saved to the creator's Eleven
+// account. The server's setup_complete flag is NOT the gate here — native
+// sets it eagerly at claim (the reaper's not-abandoned signal), decoupled
+// from the conversation.
+async function maybeStartEmbedSetup(threadId) {
+  try {
+    const st = appStateFor(threadId, "setup");
+    if (st && st.steps && st.steps.finish && st.steps.finish.done) return; // conversation complete
+    startSetup({
+      threadId,
+      native: true,
       typing: (on) => setNoticeTyping(threadId, "Eleven", on),
       respond: (spec) => appendNotice(threadId, spec),
     });

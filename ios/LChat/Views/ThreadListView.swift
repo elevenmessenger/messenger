@@ -88,8 +88,14 @@ struct ThreadListView: View {
             guard !welcomeChecked, !list.isEmpty else { return }
             welcomeChecked = true
             Task {
-                if let welcome = await WelcomeLanding.threadToLand(instance: store.instance, threads: list),
+                // Creators land in the admin SETUP conversation, joiners in
+                // the WELCOME one — mutually exclusive by construction (a
+                // creator has no welcome thread, a joiner no pending setup).
+                if let setup = await SetupLanding.threadToLand(instance: store.instance, threads: list),
                    path.isEmpty {
+                    path.append(setup.id)
+                } else if let welcome = await WelcomeLanding.threadToLand(instance: store.instance, threads: list),
+                          path.isEmpty {
                     path.append(welcome.id)
                 }
             }

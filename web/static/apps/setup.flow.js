@@ -6,20 +6,29 @@
 export default {
   schema: 1,
   flow: "setup",
-  entry: "name",
-  resumedIf: "bridge.myName",
+  entry: "hello",
+  // Resumed = a step was actually recorded in an earlier session. (A name
+  // alone doesn't count: the native creator arrives with one pre-set from the
+  // create screen, and that first run must still get the greeting.)
+  resumedIf: { any: ["done.name", "done.group", "done.email", "done.photo", "done.invites", "done.keys"] },
   resumeSay: "Welcome back — let's pick up where we left off.",
   steps: [
     {
-      id: "name",
-      skipIf: ["done", "bridge.myName"],
+      id: "hello",
+      skipIf: ["resumed"],
       bubbles: [
         {
-          if: "!resumed",
           text:
             "Hi — I'm Eleven! 👋 This is your space now: everything in it is end-to-end encrypted, and you're its administrator.\n\n" +
             "Let's take two minutes to set things up.",
         },
+      ],
+      auto: "name",
+    },
+    {
+      id: "name",
+      skipIf: ["done", "bridge.myName"],
+      bubbles: [
         { text: "First — what should everyone here call you? Reply with your name.", hint: "Type your name" },
       ],
       input: { kind: "text", required: true, maxLen: 32 },
@@ -173,6 +182,15 @@ export default {
       id: "keys",
       entries: [
         {
+          // Native shells (iOS/Mac): the space was created from a signed-in
+          // Eleven account — its key is already saved to the creator's vault,
+          // so the whole passkey pitch is moot.
+          if: "native",
+          set: { "vars.backedUp": true },
+          recordIfNew: { label: "Your space's key is saved with your Eleven account", value: "native" },
+          goto: "finish",
+        },
+        {
           if: "bridge.enrolled",
           set: { "vars.backedUp": true },
           recordIfNew: { label: "Saved your credentials securely with a passkey", value: "passkey" },
@@ -294,6 +312,11 @@ export default {
     },
     {
       id: "finish",
+      // The completion marker: hosts without the server flag's context (the
+      // native embed gates on conversation state, not setup_complete — native
+      // sets that eagerly at claim as the reaper's not-abandoned signal) read
+      // this recorded step to know the conversation is over.
+      record: { label: "Your space is ready", value: "done" },
       effects: [{ if: "!vars.backedUp", verb: "deferBackupReminders" }, { verb: "markSetupComplete" }],
       bubbles: [
         {
@@ -306,7 +329,9 @@ export default {
         { text: "Where would you like to start?" },
       ],
       chips: [
-        { label: "Open admin", advancing: false, effect: { verb: "openAdmin" } },
+        // The embed renders one thread — no cross-thread hop to the Admin
+        // app there; the bubble's /admin pointer covers it.
+        { if: "!native", label: "Open admin", advancing: false, effect: { verb: "openAdmin" } },
         { label: "Take the tour", advancing: false, effect: { verb: "startTour" } },
       ],
       end: true,
