@@ -295,7 +295,9 @@ export const app = defineApp({
   stroke-dasharray: 62.83; stroke-dashoffset: 0;
   transform: rotate(-90deg); transform-origin: 50% 50%;
 }
-@keyframes remind-ring-deplete { to { stroke-dashoffset: 62.83; } }
+/* Negative offset = the draining edge sweeps CLOCKWISE from 12 o'clock
+   (positive would retreat counterclockwise). Native's ring matches. */
+@keyframes remind-ring-deplete { to { stroke-dashoffset: -62.83; } }
 .remind-previous { margin-top: 8px; }
 .remind-previous-toggle {
   background: none; border: none; padding: 8px 2px; font: inherit; font-size: 13px; font-weight: 600;

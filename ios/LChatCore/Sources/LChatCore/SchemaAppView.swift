@@ -330,8 +330,11 @@ struct GraceRing: View {
         ZStack {
             Circle()
                 .stroke(Color.secondary.opacity(0.3), lineWidth: 2)
+            // Anchor the END at 12 o'clock and advance the start: the draining
+            // edge sweeps CLOCKWISE, matching the web rings' negative
+            // dashoffset (trimming the end instead retreats counterclockwise).
             Circle()
-                .trim(from: 0, to: 1 - progress)
+                .trim(from: progress, to: 1)
                 .stroke(Color.accentColor, style: StrokeStyle(lineWidth: 2, lineCap: .round))
                 .rotationEffect(.degrees(-90))
             if showCheck {

@@ -120,7 +120,9 @@ export const app = defineApp({
   transform: rotate(-90deg); transform-origin: 50% 50%;
 }
 .todo-ring-check { fill: none; stroke: var(--accent); stroke-width: 2.5; stroke-linecap: round; stroke-linejoin: round; }
-@keyframes todo-ring-deplete { to { stroke-dashoffset: 62.83; } }
+/* Negative offset = the draining edge sweeps CLOCKWISE from 12 o'clock
+   (positive would retreat counterclockwise). Native's ring matches. */
+@keyframes todo-ring-deplete { to { stroke-dashoffset: -62.83; } }
 .todo-text { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
 .todo-item.done .todo-text { text-decoration: line-through; color: var(--muted); }
 .todo-remove {
