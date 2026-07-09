@@ -1,0 +1,226 @@
+import Foundation
+
+// 🤖 Native "Create a new space": the pure fader math (a port of home's
+// web/static/fader.js — home/test/fader.test.mjs pins the same values on the
+// web side, FaderMathTests pins these) and the claim pipeline that turns the
+// provisioner's setup link into a working SavedInstance without any webview.
+//
+// The claim mirrors web/static/join.js's setup-invite branch exactly: derive
+// {id, wrapKey, claimSecret} from the fragment secret (the server never sees
+// T), claim for a device token, generate a fresh identity keypair, register
+// the pubkey — then, because we're the space's first member, bootstrap the
+// instance key (mirroring shell.js setupInstanceKey's first-member branch)
+// and publish our encrypted label under it. The server stores only blobs.
+
+// ---- fader math (see fader.js — keep the constants in lockstep) ------------
+
+public enum FaderPhase: Equatable {
+    case idle, slide, snap, build, done
+}
+
+public enum FaderMath {
+    /// 1..10 live in the first 86% of the slot; 11 sits past the gap.
+    public static let runEnd = 0.86
+    /// Continued pull at 10 before the snap to 11 (ms).
+    public static let holdMS = 900.0
+    /// The wild window between the snap and the building pane (ms).
+    public static let snapMS = 950.0
+    /// Base shake amplitude (points) at full level; multiplier at eleven.
+    public static let shake = 1.7
+    public static let cranked = 2.3
+
+    /// Position → value: linear 1..10 across the run, clamped — eleven is
+    /// never reachable by position, only by the hold.
+    public static func value(fraction: Double) -> Double {
+        1 + min(1, max(0, fraction / runEnd)) * 9
+    }
+
+    /// The scene's "loudness" (shake/dust/LED drive): silent below 5, ramping
+    /// to 5/6 at 10, pinned PAST the scale (1.2) for the whole snap+build, and
+    /// cut dead at done (silence before the confetti).
+    public static func level(phase: FaderPhase, value: Double, pressure: Double) -> Double {
+        if phase == .snap || phase == .build { return 1.2 }
+        if phase == .done { return 0 }
+        return max(0, (value - 5) / 6) + pressure * 0.25
+    }
+}
+
+// ---- the claim pipeline -----------------------------------------------------
+
+public struct SpaceClaimError: LocalizedError {
+    public let message: String
+    public var errorDescription: String? { message }
+    init(_ m: String) { message = m }
+}
+
+/// The whole native pipeline, run under "Building your space" and finished
+/// BEFORE success is declared: provision via home, claim the setup link, and
+/// apply the minimal setup — so quitting at the confetti can't strand a
+/// half-born space, and setup_complete (the reaper's not-abandoned signal)
+/// never rides on a fire-and-forget call after the fact.
+public enum SpaceCreationFlow {
+    public static func run(screenName: String) async throws -> SavedInstance {
+        guard let session = HomeSessionStore.load() else {
+            throw SpaceClaimError("Sign in first — your new space is saved into your account.")
+        }
+        let creation = try await HomeClient().createSpace(token: session.token)
+        let inst = try await SpaceClaim.claim(setupLink: creation.setup_link,
+                                              screenName: screenName)
+        await SpaceSetup.finish(origin: inst.origin, token: inst.deviceToken, name: "")
+        return inst
+    }
+}
+
+public enum SpaceClaim {
+    static let cantReach = "Couldn't reach your new space — check your connection and try again."
+
+    /// Claim a `/join/setup#<T>` link natively and stand the space up for this
+    /// device: device token, fresh identity keypair, registered pubkey, minted
+    /// instance key, published label. Returns a ready-to-add SavedInstance
+    /// (myUserId resolved when the roster already lists us; else it resolves
+    /// on first thread-list load, like any instance).
+    public static func claim(setupLink: String, screenName: String) async throws -> SavedInstance {
+        guard let (origin, joinURL) = parseJoinLink(setupLink),
+              let base = URL(string: origin),
+              let t = inviteSecret(fromFragment: joinURL.fragment ?? ""),
+              let derived = try? InviteCrypto.derive(t) else {
+            throw SpaceClaimError("That setup link doesn't look right.")
+        }
+
+        // The invite must still be live (single-use; the server only ever sees
+        // the derived id, never T). A network failure is a network failure —
+        // never misreported as "expired" (the retry-able and the dead-end are
+        // different problems).
+        struct InviteInfo: Decodable { let ok: Bool?; let grants_admin: Bool? }
+        let info: InviteInfo
+        do {
+            info = try await getJSON(base.appending(path: "/api/key-invite/\(derived.id)"))
+        } catch {
+            throw SpaceClaimError(cantReach)
+        }
+        guard info.ok == true else {
+            throw SpaceClaimError("This setup link has expired or was already used.")
+        }
+
+        // Claim: proof-of-possession is the derived claim secret; a setup
+        // invite ships no wrapped key, so `wrapped` rides empty.
+        struct ClaimResp: Decodable { let ok: Bool?; let token: String? }
+        let claim: ClaimResp
+        do {
+            claim = try await postJSON(
+                base.appending(path: "/api/key-invite/\(derived.id)/claim"),
+                body: ["wrapped": "", "claim_secret": derived.claimSecret])
+        } catch {
+            throw SpaceClaimError(cantReach)
+        }
+        guard claim.ok == true, let token = claim.token, !token.isEmpty else {
+            throw SpaceClaimError("Couldn't claim your space — the setup link may already be used.")
+        }
+
+        // Fresh identity: the private key exists only here (Keychain-bound via
+        // SavedInstance); the server learns just the public half.
+        let keypair = ECIES.generateUserKeypair()
+        let api = LChatAPI(baseURL: base, token: token)
+        await api.ensurePubkey(keypair.pub)
+
+        var inst = SavedInstance(origin: origin, deviceToken: token,
+                                 screenName: screenName,
+                                 userPub: keypair.pub, userPriv: keypair.priv)
+        inst.myUserId = await api.roster()
+            .first(where: { $0.public_key == keypair.pub })?.user_id ?? ""
+
+        // First member of a brand-new space: bootstrap the instance key
+        // (shell.js setupInstanceKey's mint branch) so labels, profile photos
+        // and native invites work without the space ever being opened on web.
+        // Best-effort — a web visit heals a missing key via the nudge path —
+        // but the label publishes ONLY once the grant verifiably landed:
+        // a label under a key the server never kept decrypts for no one.
+        if !inst.myUserId.isEmpty,
+           let status = await api.instanceKeyStatus(),
+           status.wrapped == nil, status.have.isEmpty {
+            let raw = ECIES.randomAESKey()
+            if let wrapped = try? ECIES.wrap(rawKey: raw, recipientPubB64: keypair.pub),
+               await api.grantInstanceKey([["user_id": inst.myUserId, "wrapped": wrapped]]),
+               !screenName.isEmpty, let ik = try? GroupKey(rawKey: raw),
+               let blob = try? ik.encryptJSON(screenName) {
+                await api.postLabel(labelBlob: blob)
+            }
+        }
+        return inst
+    }
+
+    /// The invite secret from a `#fragment`: strip the "e1." app-hint prefix
+    /// and any "~<suggested name>" tail (invite.js parseInviteFragment).
+    static func inviteSecret(fromFragment fragment: String) -> String? {
+        var f = fragment
+        if f.hasPrefix("e1.") { f = String(f.dropFirst(3)) }
+        if let tilde = f.firstIndex(of: "~") { f = String(f[..<tilde]) }
+        return f.isEmpty ? nil : f
+    }
+
+    private static func getJSON<T: Decodable>(_ url: URL) async throws -> T {
+        let (data, _) = try await URLSession.shared.data(from: url)
+        return try JSONDecoder().decode(T.self, from: data)
+    }
+
+    private static func postJSON<T: Decodable>(_ url: URL, body: [String: Any]) async throws -> T {
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try JSONSerialization.data(withJSONObject: body)
+        let (data, _) = try await URLSession.shared.data(for: req)
+        return try JSONDecoder().decode(T.self, from: data)
+    }
+}
+
+// ---- minimal native setup (the conversation's side effects, sans script) ----
+
+public enum SpaceSetup {
+    /// Name the space and mark setup done — the two server-visible effects of
+    /// the web setup conversation a native creator needs (the rest — photo,
+    /// contact details — live in the Admin app / admin console). The claimed
+    /// device token authorises both: its user holds the admin role
+    /// (requireAdmin's second door), so no admin token ever touches the app.
+    /// Member invites default ON, matching the seeded LCHAT_SKIP_SETUP posture.
+    /// The name is plaintext branding by design (it must render where no key
+    /// exists yet); the member's own screen name is NOT sent — that stays E2E.
+    @discardableResult
+    public static func finish(origin: String, token: String, name: String) async -> Bool {
+        guard let base = URL(string: origin) else { return false }
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        var ok = true
+        if !trimmed.isEmpty {
+            // setGroup clears any field it isn't sent; a fresh space has an
+            // empty trio, so sending empties alongside the name is faithful.
+            ok = await retrying { await post(base, "/api/admin/group", token: token,
+                                             json: ["name": String(trimmed.prefix(60)),
+                                                    "admin_name": "", "admin_email": ""]) } && ok
+        }
+        // setup_complete is the reaper's not-abandoned signal — worth retries.
+        ok = await retrying { await post(base, "/api/admin/settings", token: token,
+                                         json: ["user_invites": true, "setup_complete": true]) } && ok
+        return ok
+    }
+
+    /// Up to three attempts with a short breath between — the call runs right
+    /// after the instance's first health check, when a hiccup is most likely.
+    private static func retrying(_ op: () async -> Bool) async -> Bool {
+        for attempt in 0..<3 {
+            if await op() { return true }
+            if attempt < 2 { try? await Task.sleep(nanoseconds: 400_000_000) }
+        }
+        return false
+    }
+
+    private static func post(_ base: URL, _ path: String, token: String,
+                             json: [String: Any]) async -> Bool {
+        var req = URLRequest(url: base.appending(path: path))
+        req.httpMethod = "POST"
+        req.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try? JSONSerialization.data(withJSONObject: json)
+        guard let (_, resp) = try? await URLSession.shared.data(for: req),
+              let http = resp as? HTTPURLResponse else { return false }
+        return (200..<300).contains(http.statusCode)
+    }
+}

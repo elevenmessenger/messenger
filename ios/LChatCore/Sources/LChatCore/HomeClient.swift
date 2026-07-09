@@ -93,6 +93,58 @@ public struct HomeClient {
         return try JSONDecoder().decode(R.self, from: data).version.value
     }
 
+    // ---- space creation (the cloud provisioner, via home) -------------------
+
+    /// GET /api/features — whether this home server offers space creation
+    /// (a paired cloud provisioner). False on error/older servers, so callers
+    /// simply don't show the affordance (the web hides its + the same way).
+    public func features() async -> Bool {
+        struct R: Decodable { let spaces: Bool? }
+        guard let r: R = try? await getJSON("GET", "/api/features") else { return false }
+        return r.spaces ?? false
+    }
+
+    public struct SpaceCreation: Decodable {
+        public let host: String
+        public let url: String
+        public let setup_link: String
+    }
+
+    /// A create-space failure carrying the server's user-facing copy verbatim
+    /// (quota, capacity, eligibility — home writes these for members).
+    public struct SpaceCreateError: LocalizedError {
+        public let message: String
+        public var errorDescription: String? { message }
+        public init(message: String) { self.message = message }
+    }
+
+    /// POST /api/spaces — create a fresh instance. The call blocks while the
+    /// box starts the instance, health-checks it, and confirms the PUBLIC path
+    /// answers (~45s worst case), so the returned setup link works on first
+    /// use. Auth is the home link token; create is additive, no ceremony proof.
+    public func createSpace(token: String) async throws -> SpaceCreation {
+        var req = URLRequest(url: base.appending(path: "/api/spaces"))
+        req.httpMethod = "POST"
+        req.timeoutInterval = 75 // home's own downstream budget is 45s
+        req.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
+        let data: Data, resp: URLResponse
+        do {
+            (data, resp) = try await URLSession.shared.data(for: req)
+        } catch {
+            throw SpaceCreateError(message: "Couldn't reach Eleven — check your connection and try again.")
+        }
+        guard let http = resp as? HTTPURLResponse else {
+            throw SpaceCreateError(message: "Couldn't reach Eleven — check your connection and try again.")
+        }
+        guard http.statusCode == 201 else {
+            struct E: Decodable { let error: String?; let message: String? }
+            let e = try? JSONDecoder().decode(E.self, from: data)
+            throw SpaceCreateError(message: e?.message ?? e?.error
+                ?? "Couldn't create a space (HTTP \(http.statusCode)).")
+        }
+        return try JSONDecoder().decode(SpaceCreation.self, from: data)
+    }
+
     // ---- plumbing -----------------------------------------------------------
 
     private func getJSON<T: Decodable>(_ method: String, _ path: String) async throws -> T {
