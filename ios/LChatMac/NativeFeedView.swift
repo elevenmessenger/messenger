@@ -486,6 +486,17 @@ struct NativeFeedView: View {
             }
             if let f = frames.rows[id], f.maxY <= frames.viewport.height + 2 {
                 settled = true // flush — reveal
+                // Flush NOW isn't flush in a beat: a send clears the staged
+                // strip a moment after this verify passes, the composer inset
+                // shrinks, and the content shifts under the satisfied pin —
+                // an image bubble lands below the fold (Paul's screenshot).
+                // Confirm the pin HELD; if the layout moved, keep pinning.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                    guard model.messages.last?.id == id,
+                          let f2 = frames.rows[id],
+                          f2.maxY > frames.viewport.height + 2 else { return }
+                    pinUntilSettled(proxy, attempts: max(attempts - 1, 2), rescues: rescues)
+                }
                 return
             }
             if frames.rows.isEmpty, let first = model.messages.first?.id {
