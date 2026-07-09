@@ -44,14 +44,14 @@ struct Sidebar: View {
                 ForEach(railChats) { chat in
                     icon(chat)
                 }
+                // Always present: besides the overflow it carries the home link
+                // and Sign Out.
+                moreMenu
                 // The "+" means exactly one thing: create a new space (the
                 // goes-to-eleven flow) — joining stays on the web/sign-in.
                 if spacesOffered && signOut.sessionExists && !app.instances.isEmpty {
                     createButton
                 }
-                // Always present: besides the overflow it carries the home link
-                // and Sign Out.
-                moreMenu
             }
             // Top inset clears the floating traffic-light controls (title bar hidden).
             .padding(.top, 34)
