@@ -20,6 +20,10 @@ struct RootView: View {
     // The create-a-space takeover (the rail's + / File ▸ New Space, via
     // app.createSpaceTick). Non-nil = the instrument owns the window.
     @State private var createModel: CreateSpaceModel?
+    // Esc-to-close for the takeover, installed only while it's up. A local
+    // NSEvent monitor, not a SwiftUI key hook: the webview behind still holds
+    // first responder, so .onKeyPress/.onExitCommand never fire here.
+    @State private var createEscMonitor: Any?
 
     // The goes-to-eleven create flow. The WHOLE pipeline (provision → claim →
     // setup_complete) runs inside `create`, under "Building your space" — the
@@ -70,6 +74,21 @@ struct RootView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(Color(nsColor: .windowBackgroundColor))
                     .transition(.opacity)
+                    // Esc backs out exactly where the Cancel button would
+                    // (model.canCancel — never mid-create). The takeover owns
+                    // the key while it's up: even when cancelling is gated
+                    // off, Esc must not leak to the webview underneath.
+                    .onAppear {
+                        createEscMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+                            guard event.keyCode == 53 else { return event } // Esc
+                            model.requestCancel()
+                            return nil
+                        }
+                    }
+                    .onDisappear {
+                        if let createEscMonitor { NSEvent.removeMonitor(createEscMonitor) }
+                        createEscMonitor = nil
+                    }
             }
         }
         .animation(.easeOut(duration: 0.18), value: createModel == nil)
