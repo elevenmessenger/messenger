@@ -73,6 +73,25 @@ injectStyles(
   display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0;
   overflow-y: auto; padding: 16px; gap: 10px;
 }
+/* A command's transient results panel (see openCommandPanel): in-flow chrome
+   above the composer (default) or above the feed (.cmd-panel--top), occupying
+   layout space — never floating over content (CLAUDE.md). */
+.cmd-panel {
+  flex: 0 0 auto; display: flex; flex-direction: column; min-height: 0;
+  background: var(--panel); border-top: 1px solid var(--border);
+}
+.cmd-panel--top { border-top: none; border-bottom: 1px solid var(--border); }
+.cmd-panel-head {
+  display: flex; align-items: center; gap: 6px; padding: 8px 14px 0;
+  font-size: 12px; color: var(--muted);
+}
+.cmd-panel-title { font-weight: 600; flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cmd-panel-x {
+  flex: 0 0 auto; border: none; background: none; color: var(--muted);
+  font-size: 16px; line-height: 1; padding: 2px 4px; cursor: pointer; border-radius: 6px;
+}
+.cmd-panel-x:hover { color: var(--ink); background: var(--bubble-them); }
+.cmd-panel-body { padding: 8px 14px 10px; max-height: 34vh; overflow-y: auto; }
 /* An app's glyph avatar (sidebar + header) and the "app" badge on its row. */
 .app-avatar { display: flex; align-items: center; justify-content: center; background: var(--bubble-them); font-size: 18px; }
 .app-badge {
@@ -1062,6 +1081,10 @@ export function runAppMention(text, threadId, respond) {
     if (noticeCalmsDown(r)) return; // the action line in the feed is the record
     reply(r);
   };
+  // Mentions get the same transient-panel doorway a slash command does — the
+  // mention is typed in this thread, so the panel opens right here.
+  ctx.panel = (s) => openCommandPanel(threadId, { sender, ...s });
+  ctx.closePanel = () => closeCommandPanel(threadId);
   Promise.resolve(spec.run(m.args, ctx)).catch((e) => console.error(e));
   return true;
 }
@@ -1075,6 +1098,31 @@ export function runAppMention(text, threadId, respond) {
 export function parseHere(args) {
   const m = /^@here(?:\s+([\s\S]*))?$/.exec((args || "").trim());
   return m ? { rest: (m[1] || "").trim() } : null;
+}
+
+// ---- command panels: a transient surface a command opens ------------------
+//
+// A command can answer with more than a private reply: it can open a PANEL — a
+// temporary, interactive surface in the chat you TYPED in (just above the
+// composer by default, or pinned above the feed with position: "top"). It's
+// the richer sibling of the reply, still in place: /gif would show a grid of
+// results, tapping one attaches it and dismisses the panel. A panel is
+// client-only chrome — never sent, never folded, gone on dismissal or when the
+// pane unmounts — so it carries no events and no durable state. One panel per
+// thread: opening another replaces it. The USER dismisses it (its ✕, or
+// Escape) or the APP does (panel.close()). The chat app injects the host that
+// actually draws it; openCommandPanel returns false when the thread has no
+// mounted chat surface, so a command can fall back to a plain reply.
+let panelHost = null; // (threadId, spec|null) => boolean — the chat app injects it
+export function setCommandPanelHost(fn) {
+  panelHost = fn;
+}
+export function openCommandPanel(threadId, spec) {
+  if (!panelHost || !spec || typeof spec.render !== "function") return false;
+  return !!panelHost(threadId, spec);
+}
+export function closeCommandPanel(threadId) {
+  if (panelHost) panelHost(threadId, null);
 }
 
 // /me is unlike every other command: it BROADCASTS a real message (an
@@ -1185,6 +1233,12 @@ export function runCommand(text, activeThreadId, respond) {
       if (target === activeThreadId && r && r.short) return;
       reply({ sender, ...r });
     };
+    // ctx.panel opens a transient results surface where you TYPED (like
+    // ctx.reply, it's bound to the active thread, not the routed target) —
+    // see the command-panels section above. Returns false when this thread
+    // can't draw one, so the command can answer with a reply instead.
+    ctx.panel = (spec) => openCommandPanel(activeThreadId, { sender, ...spec });
+    ctx.closePanel = () => closeCommandPanel(activeThreadId);
     await app.commands[cmd.name].run(args, ctx);
   })();
   return true;

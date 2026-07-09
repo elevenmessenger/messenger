@@ -51,6 +51,9 @@ import {
   parseHere,
   runAppMention,
   setThreadIsGroup,
+  setCommandPanelHost,
+  openCommandPanel,
+  closeCommandPanel,
 } from "../web/static/apps.js";
 import { app as todoApp } from "../web/static/apps/todo.js"; // registers the /todo app
 import { app as pollApp, pollSummary } from "../web/static/apps/poll.js";
@@ -63,6 +66,7 @@ import { app as welcomeApp } from "../web/static/apps/welcome.js"; // the joiner
 import { app as adminApp } from "../web/static/apps/admin.js"; // the admin panel (registers /admin)
 import { app as chatApp, viewItems, threadItems } from "../web/static/apps/chat.js"; // the chat app
 import { app as vaultApp } from "../web/static/apps/vault.js"; // the Vault app (registers /vault)
+import { app as emojiApp, searchEmoji } from "../web/static/apps/emoji.js"; // registers /emoji (the command-panel reference app)
 
 // Each app's fold is synthesised from its `events` map by defineApp — the same
 // (state, event) → state reducer the framework folds with. Test it directly.
@@ -1665,6 +1669,71 @@ await test("runAppMention: a bare mention gets the usage reply; plain text never
   assert.equal(runAppMention("who's around for lunch?", "grp4", (r) => replies.push(r)), false);
   assert.equal(runAppMention("@Ana can you look?", "grp4", (r) => replies.push(r)), false);
   resetThread("grp4");
+});
+
+// ---- command panels (ctx.panel) + the /emoji reference app -----------------
+
+await test("searchEmoji filters by name substring and collapses aliases", () => {
+  const cats = searchEmoji("cat");
+  assert.ok(cats.some((r) => r.ch === "🐱"), "cat matches");
+  assert.ok(cats.every((r) => r.name.includes("cat")), "only matching names");
+  // laughing/satisfied are aliases of one glyph — a bare search dedupes them.
+  const all = searchEmoji("");
+  assert.equal(all.filter((r) => r.ch === "😆").length, 1, "aliases collapse to one tile");
+  assert.ok(all.length > 100, "a bare query browses the whole set");
+  assert.deepEqual(searchEmoji("zzzznope"), [], "no match → empty");
+});
+
+await test("ctx.panel opens a command panel in the thread you TYPED in", async () => {
+  const opened = [];
+  setCommandPanelHost((threadId, spec) => {
+    opened.push({ threadId, spec });
+    return true;
+  });
+  const replies = [];
+  assert.equal(runCommand("/emoji cat", "chatX", (r) => replies.push(r)), true);
+  await tick();
+  assert.equal(opened.length, 1);
+  assert.equal(opened[0].threadId, "chatX", "the panel opens where you typed, not a routed app-thread");
+  assert.equal(typeof opened[0].spec.render, "function");
+  assert.match(opened[0].spec.title, /cat/);
+  assert.equal(opened[0].spec.sender.name, "Emoji", "runCommand injects the app persona as the panel's sender");
+  assert.equal(replies.length, 0, "the panel IS the answer — no reply too");
+});
+
+await test("a command falls back to a reply when no chat surface can draw a panel", async () => {
+  setCommandPanelHost(() => false); // the thread has no mounted chat pane
+  const replies = [];
+  assert.equal(runCommand("/emoji cat", "chatX", (r) => replies.push(r)), true);
+  await tick();
+  assert.equal(replies.length, 1, "ctx.panel returned false → the command replied instead");
+  assert.match(replies[0].text, /🐱/);
+});
+
+await test("openCommandPanel guards: no host / no render → false; close reaches the host", () => {
+  const calls = [];
+  setCommandPanelHost((threadId, spec) => (calls.push({ threadId, spec }), true));
+  assert.equal(openCommandPanel("t1", { title: "no render" }), false, "a panel must have render()");
+  assert.equal(calls.length, 0);
+  assert.equal(openCommandPanel("t1", { render() {} }), true);
+  closeCommandPanel("t1");
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].spec, null, "close is a null spec to the same host");
+  setCommandPanelHost(null);
+  assert.equal(openCommandPanel("t1", { render() {} }), false, "no host → false (caller falls back to a reply)");
+});
+
+await test("a no-match /emoji answers with a reply, and the app stays command-only", async () => {
+  setCommandPanelHost((threadId, spec) => true);
+  const replies = [];
+  assert.equal(runCommand("/emoji zzzznope", "chatX", (r) => replies.push(r)), true);
+  await tick();
+  assert.equal(replies.length, 1);
+  assert.match(replies[0].text, /No emoji match/);
+  // Command-only shape: no personal thread to route to, nothing to instantiate.
+  assert.equal(emojiApp.personal, false);
+  assert.equal(emojiApp.listed, false);
+  setCommandPanelHost(null);
 });
 
 console.log(failures === 0 ? "\nALL PASSED" : `\n${failures} FAILED`);

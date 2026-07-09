@@ -359,6 +359,63 @@ render.) Three rules keep this honest:
 A default-command thread is text-only: the composer hides its attach affordances
 (there's no one to read a file), and they return if a bot joins.
 
+### Command panels — a transient results surface
+
+A command can answer with more than a private reply: `ctx.panel(spec)` opens a
+**panel** — a temporary, interactive surface in the chat you *typed* in, sitting
+just above the composer (or pinned above the feed with `position: "top"`). It's
+still the "answer in place" doctrine: nothing navigates, nothing overlays what
+you're reading (the panel takes layout space), and leaving is always the user's
+tap. Think `/gif kittens` → a grid of results above the composer → tapping one
+attaches it and the panel dismisses itself. `apps/emoji.js` is the working
+reference: `/emoji cat` opens a picker; a tap drops the emoji into your message.
+
+```js
+"/emoji": {
+  run(args, ctx) {
+    const results = searchEmoji(args);
+    if (!results.length) return ctx.reply({ text: "No matches." });
+    const opened = ctx.panel({
+      title: `Emoji matching “${args}”`,   // header line, next to the app's glyph
+      // position: "top",                  // pin above the feed instead (default: above the composer)
+      render(el, panel) {                  // build DOM into el — textContent for anything user-typed
+        for (const r of results) {
+          const b = document.createElement("button");
+          b.textContent = r.ch;
+          b.onclick = () => { panel.insertText(r.ch); panel.close(); };
+          el.appendChild(b);
+        }
+      },
+      onClose() {},                        // optional: told when the panel is replaced or dismissed
+    });
+    if (!opened) ctx.reply({ text: "…" }); // no chat surface here → answer with a reply
+  },
+},
+```
+
+The `panel` handle a render gets:
+
+| member | what it does |
+| ------ | ------------ |
+| `panel.close()` | Dismiss the panel (the app deciding it's done). |
+| `panel.refresh()` | Re-run `render` (e.g. async results arrived — render a spinner first, refresh when ready). |
+| `panel.insertText(t)` | Insert `t` at the caret of the composer the panel sits above (forwarded to the native composer in the embedded shell). |
+| `panel.attachFiles(files)` | Stage files on that composer — the same encrypt-and-upload path the attach button uses. |
+| `panel.threadId` | The thread the panel is showing in (where you typed). |
+
+Rules that keep panels honest:
+
+- **A panel is client-only chrome.** Never sent, never folded, gone on dismissal
+  or when the pane closes — state that matters goes through events, as ever.
+- **One per thread.** Opening another replaces it (the outgoing one's `onClose`
+  fires). The user can always dismiss it — its ✕, or Escape.
+- **It's a response, not an ambush.** Only open one from a command the user just
+  ran (`ctx.panel` exists only in command/mention handlers) — never spontaneously.
+- **`ctx.panel` returns `false`** when the thread has no mounted chat surface to
+  draw in — fall back to `ctx.reply`.
+- The usual surface rules apply: build DOM nodes, `textContent` for user
+  content, theme variables for styling (ship the CSS in your app's `styles`).
+
 ## The events map & the reducer
 
 Each handler is `(state, event, meta) => newState`. Rules:
@@ -442,6 +499,8 @@ server.
 | `ctx.threadId`               | anywhere      | The thread the app is acting in. |
 | `ctx.interval(fn,ms)`        | render only   | A ticker the framework stops for you on redraw / reset. |
 | `ctx.onCleanup(fn)`          | render only   | Run `fn` before the next redraw or on thread reset. |
+| `ctx.panel(spec)`            | commands only | Open a transient results panel where the command was typed (see "Command panels"). Returns `false` when the thread can't draw one. |
+| `ctx.closePanel()`           | commands only | Dismiss that thread's open command panel. |
 
 `ctx.interval` is how `remind.js` keeps its relative labels live without leaking
 a timer — never call `setInterval` directly in a render, or you'll leak one per
