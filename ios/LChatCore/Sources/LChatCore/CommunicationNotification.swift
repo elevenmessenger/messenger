@@ -23,8 +23,12 @@ public enum CommunicationNotification {
                                 senderName: String, senderUID: String?,
                                 origin: String, conversationID: String,
                                 groupName: String?, messageText: String) -> UNNotificationContent? {
+        // The sender's cached photo, else the same initials-on-colour monogram
+        // the app draws for them — never the system's gray silhouette.
         var image: INImage?
         if let uid = senderUID, let data = SharedAvatarCache.imageData(origin: origin, uid: uid) {
+            image = INImage(imageData: data)
+        } else if let data = MonogramImage.pngData(name: senderName) {
             image = INImage(imageData: data)
         }
         // The handle/customIdentifier scope the person to their instance —
