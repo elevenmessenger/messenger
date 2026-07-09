@@ -12,7 +12,7 @@
 // Command: `/connect` opens this surface. (Listing domains is not a generic
 // verb owned here — it belongs to the service you connected: the DNSimple app
 // owns a context-local `/list` that only works inside its own thread.)
-import { defineApp } from "../apps.js";
+import { defineApp, appByName, openAppThread } from "../apps.js";
 
 const unavailable = (ctx) => ctx.reply({ text: "Connecting services isn't available here yet." });
 
@@ -164,6 +164,18 @@ export const app = defineApp({
           if (!res.ok) note.textContent = res.error || "Couldn't start connecting.";
         };
         actions.appendChild(oauthBtn);
+      }
+
+      // Connected, and the service has a companion app (DNSimple's domains,
+      // GitHub's repos): the primary action becomes going there — the whole
+      // point of connecting. Created on first use, like any personal app.
+      if (on && appByName(svc.id)) {
+        const openBtn = document.createElement("button");
+        openBtn.type = "button";
+        openBtn.className = "connect-btn";
+        openBtn.textContent = `Open ${svc.name || svc.id}`;
+        openBtn.onclick = () => openAppThread(svc.id);
+        actions.appendChild(openBtn);
       }
 
       // Every service takes a pasted token — sealed to your own key by the
