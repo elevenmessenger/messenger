@@ -158,14 +158,22 @@ export const app = defineApp({
       return;
     }
 
+    // Both fetchers run their WHOLE body under try/finally: a throw anywhere
+    // (even a plain bug) must land in fail() and release `busy` — a wedged
+    // module-level flag silently swallows every later Refresh, which is
+    // exactly the failure that shipped: paint() here hit the temporal dead
+    // zone when the auto-load fired mid-render, threw before the old finally,
+    // and froze the app on "loading…" for good.
     const fetchRepos = async () => {
       if (busy) return;
       busy = true;
-      note.textContent = "";
-      paint();
       let res;
       try {
+        note.textContent = "";
+        paint();
         res = await host.requestOp("github", "repos.list", {});
+      } catch (e) {
+        res = { ok: false, error: (e && e.message) || String(e) };
       } finally {
         busy = false;
         autoLoading = false;
@@ -189,11 +197,13 @@ export const app = defineApp({
       const [owner, repo] = fullName.split("/");
       if (!owner || !repo) return;
       busy = true;
-      note.textContent = "";
-      paint();
       let res;
       try {
+        note.textContent = "";
+        paint();
         res = await host.requestOp("github", "issues.list", { owner, repo });
+      } catch (e) {
+        res = { ok: false, error: (e && e.message) || String(e) };
       } finally {
         busy = false;
       }
@@ -562,9 +572,6 @@ export const app = defineApp({
       el.append(form, filter, listOrEmpty, note);
 
       drawList = drawIssues;
-      const entry = issues[openRepo];
-      // Opened with nothing (or stale > 2 min) → pull once, automatically.
-      if (!busy && (!entry || Date.now() - (entry.fetchedAt || 0) > 120000)) fetchIssues(openRepo);
     } else {
       title.textContent = "Your repositories";
       const refresh = document.createElement("button");
@@ -576,10 +583,6 @@ export const app = defineApp({
       el.append(filter, listOrEmpty, note);
 
       drawList = drawRepos;
-      if (!state.fetchedAt && !busy && !autoLoading) {
-        autoLoading = true;
-        fetchRepos();
-      }
     }
 
     // Transient bits (busy label, count line) live outside folded state.
@@ -595,5 +598,18 @@ export const app = defineApp({
 
     drawList();
     paint();
+
+    // Auto-loads kick off ONLY after the surface is fully built — the
+    // fetchers call paint(), so firing them mid-render hit paint's temporal
+    // dead zone: a ReferenceError before the busy-reset, and the app wedged
+    // on "loading…" with every later Refresh silently swallowed.
+    if (openRepo) {
+      const entry = issues[openRepo];
+      // Opened with nothing (or stale > 2 min) → pull once, automatically.
+      if (!busy && (!entry || Date.now() - (entry.fetchedAt || 0) > 120000)) fetchIssues(openRepo);
+    } else if (!state.fetchedAt && !busy && !autoLoading) {
+      autoLoading = true;
+      fetchRepos();
+    }
   },
 });
