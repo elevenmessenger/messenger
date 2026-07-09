@@ -65,12 +65,10 @@ await test("fileExt: lowercased extension without the dot", () => {
   assert.equal(fileExt(undefined), "");
 });
 
-await test("fileAllowed: docs yes, executables/scripts no", () => {
-  for (const ok of ["a.pdf", "notes.txt", "CLAUDE.local.md", "data.csv", "x.json", "deck.pptx", "sheet.xlsx", "memo.docx"]) {
-    assert.equal(fileAllowed(ok), true, ok);
-  }
-  for (const bad of ["evil.exe", "run.sh", "app.js", "lib.so", "photo.png", "noext", ""]) {
-    assert.equal(fileAllowed(bad), false, bad);
+await test("fileAllowed: every file type may be attached (2026-07-09)", () => {
+  for (const name of ["a.pdf", "notes.txt", "CLAUDE.local.md", "data.csv", "x.json",
+                      "deck.pptx", "evil.exe", "run.sh", "app.js", "lib.so", "noext", ""]) {
+    assert.equal(fileAllowed(name), true, name);
   }
 });
 

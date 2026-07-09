@@ -1256,11 +1256,7 @@ struct NativeFeedView: View {
     private func stage(data: Data, name: String, type: UTType?) {
         let isImage = type?.conforms(to: .image) ?? false
         let isVideo = type?.conforms(to: .movie) ?? false
-        guard isImage || isVideo || fileAllowed(name) else {
-            busyText = "\(name): that file type isn't supported"
-            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { busyText = nil }
-            return
-        }
+        // Any file type stages — size is the only gate (matching the web).
         if isVideo, data.count > maxVideoUploadBytes {
             busyText = "\(name): videos are capped at 50 MB"
             DispatchQueue.main.asyncAfter(deadline: .now() + 3) { busyText = nil }

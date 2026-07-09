@@ -2915,7 +2915,8 @@ async function chatAppUpload(threadId, file, onProgress) {
   if (!key || !file) return "generic";
   const isImage = !!(file.type && file.type.startsWith("image/"));
   const isVideo = !!(file.type && file.type.startsWith("video/"));
-  if (!isImage && !isVideo && !fileAllowed(file.name)) return "type";
+  // Any file type uploads — it's an opaque encrypted blob to the server, and
+  // the name/MIME ride inside the payload. Size stays the only gate.
   try {
     // Every blob is tagged with its thread so the server can GC it with the
     // thread / when the referencing message is deleted — it never sees the blob
