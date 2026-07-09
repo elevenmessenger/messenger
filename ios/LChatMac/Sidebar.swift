@@ -84,6 +84,11 @@ struct Sidebar: View {
                     .interactiveDismissDisabled(model.busy)
             }
         }
+        // File → New Space lands here — the Sidebar owns the create sheet.
+        .onChange(of: app.createSpaceTick) { _, _ in
+            createModel = makeCreateModel()
+            showCreate = true
+        }
         .confirmationDialog(
             "Sign out? Your spaces, messages and keys are removed from this Mac. Sign back in to get them back.",
             isPresented: $confirmSignOut, titleVisibility: .visible
@@ -191,8 +196,11 @@ struct Sidebar: View {
             Button("Manage Spaces on Eleven…") {
                 NSWorkspace.shared.open(URL(string: "https://home.elevenmessenger.com/")!)
             }
-            if signOut.sessionExists {
-                Divider()
+            // Gated on a LIVE Keychain check, not the published flag: menu
+            // content evaluates at open, and the flag went stale when sign-in
+            // happened on another surface (the browser handoff) after the
+            // rail's one onAppear refresh — hiding Sign Out entirely.
+            if HomeSessionStore.load() != nil {
                 Button("Sign Out…") { confirmSignOut = true }
             }
         } label: {

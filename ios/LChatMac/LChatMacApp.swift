@@ -64,6 +64,14 @@ struct LChatMacApp: App {
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1160, height: 820)
         .commands {
+            CommandGroup(replacing: .newItem) {
+                // File → New Space: the goes-to-eleven create flow (the rail's
+                // "+"). ⇧⌘N, the new-container idiom. The Sidebar owns the
+                // sheet; it opens on the tick.
+                Button("New Space") { app.requestCreateSpace() }
+                    .keyboardShortcut("n", modifiers: [.command, .shift])
+                    .disabled(app.instances.isEmpty)
+            }
             CommandGroup(after: .newItem) {
                 // A MENU shortcut, deliberately: a view-level hidden button
                 // lost ⌘F whenever a greedy first responder (a mini-app's
@@ -214,6 +222,11 @@ final class MacAppState: ObservableObject {
     // counter moves ±1), and any change is one step — the active NativeChatView
     // observes it.
     @Published var cycleChatTick = 0
+    // File → New Space (and anything else app-level) asks for the create flow
+    // by bumping this; the Sidebar owns the sheet and opens on the tick.
+    @Published var createSpaceTick = 0
+
+    func requestCreateSpace() { createSpaceTick += 1 }
     // A "open this thread AND land on this message" request (search hits):
     // the matching feed consumes it once its history contains the target.
     @Published var nativeJump: NativeJumpTarget?
