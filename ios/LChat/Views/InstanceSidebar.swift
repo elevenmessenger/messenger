@@ -65,11 +65,20 @@ struct ServerDrawer: View {
                 if #available(iOS 18.0, *), signIn.sessionExists,
                    spacesOffered, !app.instances.isEmpty {
                     Button(action: onCreate) {
-                        Label("Create a new space", systemImage: "plus.circle")
-                            .font(.body.weight(.medium))
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 8)
-                            .contentShape(Rectangle())
+                        // On the server rows' grid: the + sits in the avatar
+                        // column, centered with its label.
+                        HStack(spacing: 12) {
+                            Image(systemName: "plus.circle")
+                                .font(.title2)
+                                .foregroundStyle(Color.accentColor)
+                                .frame(width: 36, height: 36)
+                            Text("Create a new space")
+                                .font(.headline)
+                            Spacer()
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 8)
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .listRowSeparator(.hidden)
@@ -79,6 +88,9 @@ struct ServerDrawer: View {
             }
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
+            // Headroom under the Dynamic Island — the first row shouldn't
+            // graze the status bar.
+            .contentMargins(.top, 26, for: .scrollContent)
             .onAppear { showMore = others.contains { $0.id == activeID } }
 
             Divider()
@@ -99,6 +111,7 @@ struct ServerDrawer: View {
                         .font(.body.weight(.medium))
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 20)
+                        .padding(.top, 14) // breathing room under the divider
                         .padding(.bottom, 16)
                         .contentShape(Rectangle())
                 }
