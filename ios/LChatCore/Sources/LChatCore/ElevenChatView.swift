@@ -14,30 +14,6 @@ public struct ElevenChatView: View {
         self.model = model
     }
 
-    // Eleven wears the app icon (web: welcome.js avatar "/static/icon-192.png");
-    // the canonical PNG ships in the package (Icons/, per the each-surface-
-    // embeds-its-own-copy convention in CLAUDE.md).
-    static let elevenIcon: PlatformImage? = {
-        guard let url = Bundle.module.url(forResource: "icon-192", withExtension: "png", subdirectory: "Icons"),
-              let data = try? Data(contentsOf: url) else { return nil }
-        return PlatformImage(data: data)
-    }()
-
-    @ViewBuilder static var elevenAvatar: some View {
-        if let icon = elevenIcon {
-            #if os(macOS)
-            Image(nsImage: icon).resizable().frame(width: 28, height: 28).clipShape(Circle())
-            #else
-            Image(uiImage: icon).resizable().frame(width: 28, height: 28).clipShape(Circle())
-            #endif
-        } else {
-            Text("🕚")
-                .font(.system(size: 15))
-                .frame(width: 28, height: 28)
-                .background(Circle().fill(.quaternary.opacity(0.6)))
-        }
-    }
-
     public var body: some View {
         VStack(spacing: 0) {
             ScrollViewReader { proxy in
@@ -78,8 +54,9 @@ public struct ElevenChatView: View {
     @ViewBuilder private func rowView(_ row: ElevenConversationModel.Row) -> some View {
         switch row.kind {
         case .eleven(let text):
+            // No avatar beside bubbles — the product convention in every chat
+            // stream (identity lives in the header and sidebar).
             HStack(alignment: .bottom, spacing: 8) {
-                Self.elevenAvatar
                 VStack(alignment: .leading, spacing: 6) {
                     Text(text)
                         .textSelection(.enabled)
@@ -120,7 +97,6 @@ public struct ElevenChatView: View {
 
     private var typingRow: some View {
         HStack(alignment: .bottom, spacing: 8) {
-            Self.elevenAvatar
             HStack(spacing: 4) {
                 ForEach(0..<3, id: \.self) { i in
                     TypingDot(index: i)
