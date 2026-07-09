@@ -102,7 +102,7 @@ struct ThreadListView: View {
         }
         .overlay { if store.loading && store.threads.isEmpty { ProgressView() } }
         .overlay { if !store.loading && store.threads.isEmpty { empty } }
-        .navigationTitle(serverTitle) // backs the chat screen's back button
+        .navigationTitle("Chats") // also backs the chat screen's back button
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
@@ -111,18 +111,19 @@ struct ThreadListView: View {
                 }
                 .accessibilityLabel("Servers")
             }
-            // Centered two-line title: server name over its host (the NetNewsWire
-            // pattern). A large collapsing title doesn't work over the UIKit list.
+            // Plain "Chats", like the Mac sidebar — which server you're in is
+            // the avatar on the left (it opens the server switcher).
             ToolbarItem(placement: .principal) {
-                VStack(spacing: 0) {
-                    Text(serverTitle).font(.headline).lineLimit(1)
-                    Text(store.instance.hostLabel).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                }
-                .accessibilityElement(children: .combine)
+                Text("Chats").font(.headline)
             }
-            ToolbarItem(placement: .primaryAction) {
-                Button { showNew = true } label: { Image(systemName: "square.and.pencil") }
-                    .accessibilityLabel("New chat")
+            // Cog then filter, each its OWN glass capsule (the spacer splits
+            // them) — settings and filtering are unrelated acts, not a group.
+            ToolbarItem(placement: .topBarTrailing) {
+                Button { showSettings = true } label: { Image(systemName: "gearshape") }
+                    .accessibilityLabel("Server settings")
+            }
+            if #available(iOS 26.0, *) {
+                ToolbarSpacer(.fixed, placement: .topBarTrailing)
             }
             // List filters (web's funnel beside search): online-only + the
             // People/Bots/Apps categories. Filled glyph while narrowing.
@@ -140,10 +141,20 @@ struct ThreadListView: View {
                 }
                 .accessibilityLabel("Filter chats")
             }
-            // Per-server settings (profile name, theme) — the cog beside search.
-            ToolbarItem(placement: .topBarTrailing) {
-                Button { showSettings = true } label: { Image(systemName: "gearshape") }
-                    .accessibilityLabel("Server settings")
+            // Compose sits beside the bottom search field, like Messages.
+            // Pre-26 systems keep it top-right (no bottom search bar there).
+            if #available(iOS 26.0, *) {
+                DefaultToolbarItem(kind: .search, placement: .bottomBar)
+                ToolbarSpacer(.fixed, placement: .bottomBar)
+                ToolbarItem(placement: .bottomBar) {
+                    Button { showNew = true } label: { Image(systemName: "square.and.pencil") }
+                        .accessibilityLabel("New chat")
+                }
+            } else {
+                ToolbarItem(placement: .primaryAction) {
+                    Button { showNew = true } label: { Image(systemName: "square.and.pencil") }
+                        .accessibilityLabel("New chat")
+                }
             }
         }
         .sheet(isPresented: $showNew) {
