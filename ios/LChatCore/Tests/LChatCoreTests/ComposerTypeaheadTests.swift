@@ -49,6 +49,29 @@ final class ComposerTypeaheadTests: XCTestCase {
                        "Swift botCommands has drifted from web/static/bot-commands.js")
     }
 
+    // ---- command availability without a bot --------------------------------
+
+    private func commandNames(hasBot: Bool) -> [String] {
+        typeaheadItems(ComposerToken(kind: .command, query: "", start: 0),
+                       roster: [], myUserId: "me", hasBot: hasBot)
+            .compactMap { if case .command(let name, _) = $0 { return name } else { return nil } }
+    }
+
+    func testBotlessChatStillOffersClientAnsweredCommands() {
+        // A DM with no AI agent must still offer what the native client answers
+        // itself (SlashCommands.swift): theming and /me — and nothing that only
+        // a bot could answer (/help would post into the void).
+        XCTAssertEqual(commandNames(hasBot: false), ["/theme", "/themes", "/me"])
+    }
+
+    func testBotfulChatOffersTheFullFloor() {
+        let names = commandNames(hasBot: true)
+        for expected in botCommands.map(\.name) {
+            XCTAssertTrue(names.contains(expected), "\(expected) missing with a bot present")
+        }
+        XCTAssertTrue(names.contains("/me"))
+    }
+
     // ---- composerToken (ui.js) parity -------------------------------------
 
     func testCommandToken() {
@@ -112,10 +135,17 @@ final class ComposerTypeaheadTests: XCTestCase {
     }
 
     func testCommandCandidatesAreBotGated() {
-        let tok = ComposerToken(kind: .command, query: "the", start: 0)
-        XCTAssertEqual(typeaheadItems(tok, roster: roster, myUserId: "u2", hasBot: true).map(\.insert),
+        // Theming is client-answered (SlashCommands.swift), so it shows with or
+        // without a bot; a bot-only command like /help gates on hasBot.
+        let the = ComposerToken(kind: .command, query: "the", start: 0)
+        XCTAssertEqual(typeaheadItems(the, roster: roster, myUserId: "u2", hasBot: true).map(\.insert),
                        ["/theme ", "/themes "])
-        XCTAssertTrue(typeaheadItems(tok, roster: roster, myUserId: "u2", hasBot: false).isEmpty)
+        XCTAssertEqual(typeaheadItems(the, roster: roster, myUserId: "u2", hasBot: false).map(\.insert),
+                       ["/theme ", "/themes "])
+        let he = ComposerToken(kind: .command, query: "he", start: 0)
+        XCTAssertEqual(typeaheadItems(he, roster: roster, myUserId: "u2", hasBot: true).map(\.insert),
+                       ["/help "])
+        XCTAssertTrue(typeaheadItems(he, roster: roster, myUserId: "u2", hasBot: false).isEmpty)
     }
 
     // App-local verbs (web commandCatalog(threadId)): they show in the owning
@@ -125,11 +155,12 @@ final class ComposerTypeaheadTests: XCTestCase {
         let bare = ComposerToken(kind: .command, query: "", start: 0)
         XCTAssertEqual(typeaheadItems(bare, roster: roster, myUserId: "u2", hasBot: false,
                                       appCommands: add).map(\.insert),
-                       ["/add "], "no bot → the local verb still shows, alone")
+                       ["/add ", "/theme ", "/themes ", "/me "],
+                       "no bot → the local verb leads; client-answered floor follows")
         XCTAssertEqual(typeaheadItems(bare, roster: roster, myUserId: "u2", hasBot: true,
                                       appCommands: add).map(\.insert).first,
                        "/add ", "with a bot the local verb leads the catalog")
-        let miss = ComposerToken(kind: .command, query: "the", start: 0)
+        let miss = ComposerToken(kind: .command, query: "he", start: 0)
         XCTAssertTrue(typeaheadItems(miss, roster: roster, myUserId: "u2", hasBot: false,
                                      appCommands: add).isEmpty,
                       "prefix filtering applies to app commands too")

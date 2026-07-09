@@ -518,6 +518,10 @@ public struct MessageBubble: View {
                 var a = AttributedString(s)
                 a.font = .system(size: fontSize).italic()
                 out += a
+            case .boldItalic(let s):
+                var a = AttributedString(s)
+                a.font = .system(size: fontSize, weight: .bold).italic()
+                out += a
             case .strike(let s):
                 var a = AttributedString(s)
                 a.strikethroughStyle = .single
