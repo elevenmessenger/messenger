@@ -1680,8 +1680,8 @@ await test("openCommandPanel guards: no host / no render → false; close reache
   assert.equal(openCommandPanel("t1", { render() {}, animate: false }), true);
   assert.equal(calls[calls.length - 1].spec.animate, false);
   closeCommandPanel("t1");
-  assert.equal(calls.length, 2);
-  assert.equal(calls[1].spec, null, "close is a null spec to the same host");
+  assert.equal(calls.length, 3); // two opens + the close
+  assert.equal(calls[2].spec, null, "close is a null spec to the same host");
   setCommandPanelHost(null);
   assert.equal(openCommandPanel("t1", { render() {} }), false, "no host → false (caller falls back to a reply)");
 });
