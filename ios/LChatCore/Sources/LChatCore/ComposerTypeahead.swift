@@ -89,7 +89,15 @@ public func typeaheadItems(_ token: ComposerToken, roster: [RosterEntry],
     switch token.kind {
     case .command:
         let q = token.query.lowercased()
-        return (appCommands + (hasBot ? botCommands : []))
+        // The web's rule (shell.js typeaheadItems): bot-answered commands show
+        // only where a bot can answer them; client-answered ones show in every
+        // thread — a botless DM still offers what the client itself runs. The
+        // native split differs from the web's own: here the CLIENT answers
+        // theming and /me (SlashCommands.swift) while /help falls through to a
+        // bot — the web's mirror image — so each side ungates exactly what it
+        // can answer itself.
+        let floor = botCommands.filter { hasBot || clientAnswered.contains($0.name) } + [meCommand]
+        return (appCommands + floor)
             .filter { $0.name.dropFirst().lowercased().hasPrefix(q) }
             .prefix(8)
             .map { .command(name: $0.name, desc: $0.desc) }
@@ -117,6 +125,15 @@ public let botCommands: [(name: String, desc: String)] = [
     ("/light", "switch to light mode"),
     ("/profile", "edit your screen name & photo"),
 ]
+
+// The subset of the floor the NATIVE client answers itself (SlashCommands.swift
+// routes them locally) — offered in every thread, bot or no bot. /help, /dark,
+// /light and /profile still fall through to a bot, so they stay gated.
+let clientAnswered: Set<String> = ["/theme", "/themes"]
+
+// /me is handled by the composer itself (SlashCommand.parseMe) — listed so the
+// "/" typeahead surfaces it everywhere, like the web's commandCatalog does.
+let meCommand = (name: "/me", desc: "post an action line, e.g. /me waves")
 
 // ---- emoji (emoji.js) -----------------------------------------------------
 

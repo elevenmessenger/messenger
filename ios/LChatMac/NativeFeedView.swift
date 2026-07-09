@@ -683,12 +683,19 @@ struct NativeFeedView: View {
                 }
             }
             .frame(maxWidth: .infinity)
-            // iMessage-style: the footer matches the chat stream's background
-            // exactly (the plain window background — the feed adds none of its
-            // own), so composer and transcript read as one surface instead of a
-            // second band. Only the input row is opaque — the typeahead/banners
-            // above stay transparent floaters.
-            .background(Color(nsColor: .windowBackgroundColor))
+            // iMessage-style: the footer *reads* as the same surface as the
+            // chat stream (a heavy tint of the feed's own window background)
+            // while staying translucent — messages scrolling underneath ghost
+            // through the blur instead of vanishing behind an opaque band.
+            // (The old `.bar` material looked like a second, lighter surface.)
+            // Only the input row wears it — the typeahead/banners above stay
+            // transparent floaters.
+            .background {
+                ZStack {
+                    Rectangle().fill(.ultraThinMaterial)
+                    Color(nsColor: .windowBackgroundColor).opacity(0.65)
+                }
+            }
         }
         .onChange(of: draft) { _, text in
             refreshTypeahead()
@@ -883,6 +890,10 @@ struct NativeFeedView: View {
                 // paste there stays a plain text paste.
                 onStagePaste: defaultCommand == nil ? { stagePasteboard($0) } : nil
             )
+                // Claim the row's full width (the + and send buttons keep their
+                // fixed sizes) — the representable reports its measured width at
+                // the max probe, so without this the HStack centres a short pill.
+                .frame(maxWidth: .infinity)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 9)
                 // The web composer: a bordered pill on the panel background,
