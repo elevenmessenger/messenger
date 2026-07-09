@@ -142,3 +142,32 @@ func TestCallbackRelay(t *testing.T) {
 	}
 	resp2.Body.Close()
 }
+
+// The public /registry serves the embedded integrations catalog, CORS-open —
+// public reviewed data that instances' web clients may fetch cross-origin.
+func TestRegistry(t *testing.T) {
+	ts := newTestBroker(t, "http://unused")
+	resp, err := http.Get(ts.URL + "/registry")
+	if err != nil {
+		t.Fatalf("registry: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("registry: got %d", resp.StatusCode)
+	}
+	if cors := resp.Header.Get("Access-Control-Allow-Origin"); cors != "*" {
+		t.Fatalf("Access-Control-Allow-Origin = %q, want *", cors)
+	}
+	var out struct {
+		Schema   int `json:"schema"`
+		Services []struct {
+			ID string `json:"id"`
+		} `json:"services"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Schema != 1 || len(out.Services) != 4 {
+		t.Fatalf("registry = schema %d, %d services (want 1, 4)", out.Schema, len(out.Services))
+	}
+}
