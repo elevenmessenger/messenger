@@ -103,6 +103,48 @@ func signinPaste(home, nonce, ephPub string) string {
 	return code
 }
 
+// cbPage is the browser's last stop in the sign-in handoff. It's served from
+// 127.0.0.1 so it can't share home's stylesheet — instead it inlines the home
+// ceremony card's exact tokens (home/web/static/home.css) so the flow's final
+// screen still reads as the same product: same card, same sealed green check,
+// same "all done" copy as the app handoff. The tile glyph is a terminal
+// prompt, because that's what the card is naming.
+const cbPage = `<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Signed in</title>
+<style>
+:root{color-scheme:light dark;
+--bg:light-dark(#f6f7fb,#15171c);--panel:light-dark(#ffffff,#1d2026);
+--ink:light-dark(#1c2333,#e7e9f0);--muted:light-dark(#5a6170,#9aa1b3);
+--border:light-dark(#e7e9f0,rgba(255,255,255,.10));--accent:light-dark(#5666f0,#7d8bff);
+--ok:light-dark(#237a41,#58b97e);--shadow:light-dark(rgba(20,30,80,.10),rgba(0,0,0,.55))}
+body{margin:0;min-height:100svh;padding:24px 16px;display:grid;place-items:center;
+font:16px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
+background:var(--bg);color:var(--ink)}
+.card{background:var(--panel);border:1px solid var(--border);border-radius:24px;
+padding:28px;width:100%;max-width:420px;box-shadow:0 12px 40px var(--shadow);text-align:center}
+.tile{position:relative;width:72px;height:72px;margin:0 auto 10px}
+.glyph{width:72px;height:72px;border-radius:18px;display:grid;place-items:center;
+background:color-mix(in srgb,var(--accent) 14%,var(--panel));color:var(--accent)}
+.glyph svg{width:34px;height:34px}
+.badge{position:absolute;right:-8px;bottom:-8px;width:30px;height:30px;border-radius:50%;
+display:grid;place-items:center;background:var(--ok);color:#fff;border:3px solid var(--panel)}
+.badge svg{width:15px;height:15px}
+.name{font-weight:700;font-size:18px}
+h1{margin:14px 0 6px;font-size:22px}
+.sub{margin:0;color:var(--muted);font-size:15px}
+</style></head><body>
+<main class="card">
+<div class="tile" aria-hidden="true">
+<div class="glyph"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m4 6 6 6-6 6"/><path d="M13 18h7"/></svg></div>
+<div class="badge"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></div>
+</div>
+<div class="name">your terminal</div>
+<h1>You&rsquo;re all done</h1>
+<p class="sub">You&rsquo;re signed in &mdash; head back to your terminal.
+You can close this window now.</p>
+</main></body></html>`
+
 // loopback is the local callback listener a browser handoff redirects to:
 // http://127.0.0.1:<port>/cb?d=<sealed session>. First ?d= wins; everything
 // else (favicon probes etc.) 404s quietly.
@@ -126,9 +168,7 @@ func startLoopback() (*loopback, error) {
 			return
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		fmt.Fprint(w, `<!doctype html><meta charset="utf-8"><title>eleven</title>`+
-			`<body style="font-family:system-ui;display:grid;place-items:center;height:100vh;margin:0">`+
-			`<p style="font-size:18px">Signed in. Back to your terminal ✔</p></body>`)
+		fmt.Fprint(w, cbPage)
 		select {
 		case lb.got <- d:
 		default: // a second hit after success — already handled
