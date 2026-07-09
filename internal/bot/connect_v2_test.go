@@ -458,6 +458,86 @@ func TestConnectRefusesRefreshWithoutMemberKey(t *testing.T) {
 	}
 }
 
+// A FAILED chip op (src:"chip") is answered twice: the raw error on the
+// connect.result (the instant notice), then the brain's plain-language
+// explanation as a normal in-thread message. An untagged op (an app surface's
+// fetch) gets the error result only — no bot chatter.
+func TestConnectChipFailureGetsSpokenExplanation(t *testing.T) {
+	gh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		io.WriteString(w, `{"message":"Not Found"}`)
+	}))
+	t.Cleanup(gh.Close)
+	t.Setenv("LCHAT_INTEGRATIONS_BASE_GITHUB", gh.URL)
+	var prompts []string
+	claude := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Messages []struct {
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		json.NewDecoder(r.Body).Decode(&req)
+		if len(req.Messages) > 0 {
+			prompts = append(prompts, req.Messages[0].Content)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"content":[{"type":"text","text":"That didn't work — the app isn't installed on that repo's org. Install it at github.com/apps/eleven-messenger and try again."}],"stop_reason":"end_turn"}`)
+	}))
+	t.Cleanup(claude.Close)
+	t.Setenv("ANTHROPIC_BASE_URL", claude.URL)
+
+	h := newConnectHarness(t)
+	h.rt.ai = newAnthropicClient("test-key")
+	h.rt.model = defaultModel
+
+	grant := h.seal(t, map[string]any{"service": "github", "token": "ghp_x", "exp": 0, "access": "read"})
+	h.rt.handleConnect("t1", h.key, &connectPayload{
+		Type: "connect.op", Service: "github", Op: "issues.list",
+		Args: map[string]string{"owner": "some", "repo": "where"}, Grant: grant, RID: "r-chip", Src: "chip",
+	})
+	// Two messages arrive: the error result and the spoken explanation (order
+	// can race — the explanation runs on its own goroutine).
+	var sawResult, sawSpoken bool
+	for i := 0; i < 2; i++ {
+		p := h.waitReply(t)
+		switch p["type"] {
+		case "connect.result":
+			if e, _ := p["error"].(string); !strings.Contains(e, "404") {
+				t.Fatalf("result error: %v", p["error"])
+			}
+			sawResult = true
+		default:
+			if txt, _ := p["text"].(string); strings.Contains(txt, "isn't installed") {
+				sawSpoken = true
+			}
+		}
+	}
+	if !sawResult || !sawSpoken {
+		t.Fatalf("want error result + spoken explanation, got result=%v spoken=%v", sawResult, sawSpoken)
+	}
+	if len(prompts) != 1 || !strings.Contains(prompts[0], "issues.list") || !strings.Contains(prompts[0], "404") {
+		t.Fatalf("explain prompt: %v", prompts)
+	}
+
+	// The same failure UNTAGGED: error result only, and the brain is never asked.
+	h.rt.handleConnect("t1", h.key, &connectPayload{
+		Type: "connect.op", Service: "github", Op: "issues.list",
+		Args: map[string]string{"owner": "some", "repo": "where"}, Grant: grant, RID: "r-app",
+	})
+	p := h.waitReply(t)
+	if p["type"] != "connect.result" || p["error"] == nil {
+		t.Fatalf("untagged failure: %v", p)
+	}
+	select {
+	case extra := <-h.replies:
+		t.Fatalf("untagged failure must not speak: %v", extra)
+	case <-time.After(300 * time.Millisecond):
+	}
+	if len(prompts) != 1 {
+		t.Fatalf("brain was asked %d times, want 1 (chip only)", len(prompts))
+	}
+}
+
 func TestConnectLegacyDNSimpleListStillWorks(t *testing.T) {
 	// The manifest's dnsimple op is "domains.list" — bare "list" is the
 	// legacy DNSimple-app protocol and must keep flowing through the old

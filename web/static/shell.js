@@ -238,7 +238,9 @@ const CHIP_RUNNERS = {
   // notice in the thread the chip was tapped in.
   service_op: (a) => {
     const threadId = activeId;
-    requestOp(a.service, a.op, a.args, a.access).then((res) =>
+    requestOp(a.service, a.op, a.args, a.access, 120000, "chip").then((res) =>
+      // On failure the raw error lands here instantly; the bot follows up
+      // in-thread with a plain-language explanation (the src:"chip" tag).
       appendNotice(threadId, { text: res.ok ? summarizeOpResult(a, res) : `Couldn't run that: ${res.error}` })
     );
     return a.access === "write" ? "Confirmed ✓" : "Requested ✓";
@@ -2790,7 +2792,7 @@ async function openOpChannel(service) {
 // with the manifest's named args, and await the structured `connect.result`
 // matched by rid. Used by the service_op consent chip and exposed to apps as
 // ctx.host.connected.requestOp.
-async function requestOp(service, op, args, access, ttlMs = 120000) {
+async function requestOp(service, op, args, access, ttlMs = 120000, src = "") {
   const ch = await openOpChannel(service);
   if (ch.error) return { ok: false, error: ch.error };
   const rid = bytesToB64url(crypto.getRandomValues(new Uint8Array(12)));
@@ -2805,6 +2807,10 @@ async function requestOp(service, op, args, access, ttlMs = 120000) {
     token_expires_at: ch.opened.expires_at,
   });
   const payload = { type: "connect.op", service, op, args: args || {}, grant, rid, name: session.name, ts: Date.now() };
+  // Chip-originated ops are the bot's own proposals: tagging them lets the
+  // sidecar answer a FAILURE in the bot's voice (a plain-language explanation
+  // in-thread) — app-surface fetches stay untagged and render their own errors.
+  if (src) payload.src = src;
   if (myUserId) payload.uid = myUserId;
   ws.send(JSON.stringify({ type: "msg", thread_id: ch.target.thread.id, blob: await encrypt(ch.key, payload) }));
   const res = await awaitConnectResult(ch.target.thread.id, ch.key, rid);
