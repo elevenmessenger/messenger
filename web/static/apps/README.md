@@ -352,9 +352,11 @@ A command can answer with more than a private reply: `ctx.panel(spec)` opens a
 just above the composer (or pinned above the feed with `position: "top"`). It's
 still the "answer in place" doctrine: nothing navigates, nothing overlays what
 you're reading (the panel takes layout space), and leaving is always the user's
-tap. Think `/gif kittens` → a grid of results above the composer → tapping one
-attaches it and the panel dismisses itself. `apps/emoji.js` is the working
-reference: `/emoji cat` opens a picker; a tap drops the emoji into your message.
+tap. Two working references: `apps/emoji.js` (`/emoji cat` opens a picker; a
+tap drops the emoji into your message via `panel.insertText`) and `apps/gif.js`
+(`/gif high five` shows Giphy results; a tap posts the GIF into the chat as an
+ordinary encrypted attachment and closes the panel — its network + upload go
+through the host's scoped `ctx.host.gif` doorway, because apps never fetch).
 
 ```js
 "/emoji": {

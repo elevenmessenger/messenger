@@ -105,6 +105,7 @@ import "/static/apps/board.js";
 import "/static/apps/connect.js";
 import "/static/apps/dnsimple.js";
 import "/static/apps/emoji.js"; // /emoji — the command-panel reference app
+import "/static/apps/gif.js"; // /gif — Giphy search in a command panel (posts via ctx.host.gif)
 import { startTour } from "/static/apps/tutorial.js"; // also registers the /tutorial floor command
 import { startSetup } from "/static/apps/setup.js"; // the first-run setup conversation (also registers its app)
 import { startWelcome } from "/static/apps/welcome.js"; // the joiner welcome conversation (also registers its app)
@@ -2753,7 +2754,63 @@ setHostBridge({
       })();
     },
   },
+  // The /gif app's scoped Giphy doorway (apps never fetch — the host does, and
+  // only to *.giphy.com, which the CSP pins). This is the client-side sibling
+  // of the unfurl exception: the SERVER never sees the search, the pick, or
+  // the bytes — Giphy sees the query from the member's own client. The API key
+  // is client-visible by design (Giphy web keys are public identifiers);
+  // making it an instance setting is a fine follow-up.
+  gif: {
+    async search(q, limit = 24) {
+      const base = "https://api.giphy.com/v1/gifs/";
+      const url = q
+        ? `${base}search?api_key=${GIPHY_KEY}&q=${encodeURIComponent(q)}&limit=${limit}&rating=pg-13`
+        : `${base}trending?api_key=${GIPHY_KEY}&limit=${limit}&rating=pg-13`;
+      try {
+        const r = await fetch(url);
+        if (!r.ok) return null;
+        return (await r.json()).data || [];
+      } catch {
+        return null;
+      }
+    },
+    // Download one rendition's bytes — Giphy hosts only, size-capped (checked
+    // again after download; Content-Length can be absent).
+    async bytes(url, maxBytes) {
+      try {
+        const u = new URL(url);
+        if (u.protocol !== "https:" || !(u.hostname === "giphy.com" || u.hostname.endsWith(".giphy.com"))) return null;
+        const r = await fetch(u);
+        if (!r.ok) return null;
+        const buf = new Uint8Array(await r.arrayBuffer());
+        if (maxBytes && buf.length > maxBytes) return null;
+        return buf;
+      } catch {
+        return null;
+      }
+    },
+    // Encrypt + upload bytes AS-IS to the thread's blob store (no image
+    // re-encode — an animated GIF must survive; the caller already bounded the
+    // size), returning the attachment metadata that rides inside the payload.
+    async upload(threadId, bytes, meta = {}) {
+      const key = threadKeys[threadId];
+      if (!key || !bytes || !bytes.length || bytes.length > MAX_UPLOAD) return null;
+      try {
+        const enc = await encryptBytes(key, bytes);
+        const id = await uploadEncrypted(threadId, enc);
+        const att = { id, name: meta.name || "gif.gif", type: meta.type || "image/gif", size: bytes.length };
+        if (meta.w) att.w = meta.w;
+        if (meta.h) att.h = meta.h;
+        return att;
+      } catch {
+        return null;
+      }
+    },
+  },
 });
+
+// Giphy's public web API key (see the hostBridge.gif note above).
+const GIPHY_KEY = "nSBaGXtK3RZen3flz0vlyKLjytF5BgWv";
 
 // The OAuth popup lands on /oauth/<service>/callback, which postMessages the
 // one-time code back here; we hold the matching verifier. Complete on receipt.

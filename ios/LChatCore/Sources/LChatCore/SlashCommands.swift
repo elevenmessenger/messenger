@@ -70,6 +70,7 @@ public enum SlashCommand: Equatable {
 public enum WebPanelCommands {
     public static let catalog: [(name: String, desc: String)] = [
         ("/emoji", "browse emoji — tap one to add it to your message"),
+        ("/gif", "find a GIF — tap one to send it here"),
     ]
 
     /// Whether composer text names a command the command host answers —
