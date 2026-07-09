@@ -109,6 +109,11 @@ export function validateManifest(m) {
   }
   // Optional companion opt-in: the app projects each event into a Chat view.
   if (m.chat !== undefined && typeof m.chat !== "boolean") return "bad chat flag";
+  // Optional group opt-in: the app may ALSO be added to a group chat, where
+  // one shared instance runs for everyone (same meaning as a built-in app's
+  // `groupCapable` — see apps.js). Orthogonal to `scope`, which stays
+  // "personal": the app still gets its own personal thread too.
+  if (m.groupCapable !== undefined && typeof m.groupCapable !== "boolean") return "bad groupCapable flag";
   // Optional defaultCommand: plain text in the Chat view runs it. Must name a
   // command the app declares (so the host has a handler to route text to).
   if (m.defaultCommand !== undefined) {
@@ -758,6 +763,13 @@ export function registerMemberApp({ id, manifest, source, author }) {
     // above to be one of `commands`). defaultCommandFor(threadId) reads it, so a
     // member app gets the same "type to add" behaviour trusted apps have.
     ...(manifest.defaultCommand && commands[manifest.defaultCommand] ? { defaultCommand: manifest.defaultCommand } : {}),
+    // groupCapable: the author opted this app into ALSO running as one shared
+    // instance in a group thread (manifest.groupCapable, declared explicitly
+    // in the source's defineApp — never derived from code shape, since this is
+    // a trust decision, not a capability the code happens to have). Once set,
+    // groupCapableApps() (apps.js) lists it in "Add apps" and the ordinary
+    // groupapps.add/remove + per-thread fold machinery does the rest.
+    ...(manifest.groupCapable ? { groupCapable: true } : {}),
     // memberApp marks the proxy (apps.js gates installMemberAppState on it)
     // and carries what the frame needs at init.
     memberApp: { id, source, manifest, author: author || "" },

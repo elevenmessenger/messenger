@@ -220,13 +220,27 @@ struct NativeChatScreen: View {
         .accessibilityElement(children: .combine)
     }
 
+    // A group's shared-app surface: schema-described apps (To-do, Reminders)
+    // render the shared instance NATIVE, folded from the group's log; the
+    // rest keep the webview embed.
+    @ViewBuilder private func groupAppSurface(_ appID: String) -> some View {
+        if AppSchemaRegistry.hasSchema(for: appID), !thread.threadKeyB64.isEmpty,
+           let schemaStore = SchemaAppStoreCache.shared.store(
+               for: instance, thread: thread, myUserId: store.myUserId, appId: appID) {
+            SchemaAppView(store: schemaStore)
+                .id(thread.id + "|" + thread.threadKeyB64 + "|" + appID + "|schema")
+        } else {
+            GroupAppPane(instance: instance, thread: thread, myUserId: store.myUserId,
+                         instanceKeyB64: store.instanceKey(), app: appID)
+        }
+    }
+
     var body: some View {
         Group {
             // A picked shared app takes the feed's place (iOS has no split —
             // like the web on a narrow layout); Chat brings the feed back.
             if let appID = activeGroupAppID {
-                GroupAppPane(instance: instance, thread: thread, myUserId: store.myUserId,
-                             instanceKeyB64: store.instanceKey(), app: appID)
+                groupAppSurface(appID)
             } else {
                 feed
             }

@@ -102,6 +102,14 @@ struct ThreadListView: View {
         }
         .overlay { if store.loading && store.threads.isEmpty { ProgressView() } }
         .overlay { if !store.loading && store.threads.isEmpty { empty } }
+        // The funnel can narrow the list to nothing — say so instead of
+        // presenting a silently blank pane.
+        .overlay {
+            if !store.loading, !store.threads.isEmpty, filtering, visibleThreads.isEmpty,
+               search.trimmingCharacters(in: .whitespaces).isEmpty {
+                filteredEmpty
+            }
+        }
         .navigationTitle("Chats") // also backs the chat screen's back button
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -129,13 +137,12 @@ struct ThreadListView: View {
             // People/Bots/Apps categories. Filled glyph while narrowing.
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
-                    // The view you're already in sits first (checked), so an
-                    // accidental tap on the top row re-picks it — a no-op —
-                    // instead of instantly narrowing the list.
+                    // A picker in a fixed order — the checkmark marks the view
+                    // you're in, and the usual accidental tap (the top row,
+                    // while unfiltered) re-picks "All chats", a no-op.
                     Picker("View", selection: $filterOnline) {
-                        ForEach(filterOnline ? [true, false] : [false, true], id: \.self) { on in
-                            Text(on ? "Online only" : "All chats").tag(on)
-                        }
+                        Text("All chats").tag(false)
+                        Text("Online only").tag(true)
                     }
                     .pickerStyle(.inline)
                     Divider()
@@ -300,6 +307,18 @@ struct ThreadListView: View {
         .padding()
     }
 
+    // The funnel emptied the list. Name the online case — it's the one people
+    // actually hit — and fall back to a generic line for the category toggles.
+    private var filteredEmpty: some View {
+        VStack(spacing: 8) {
+            Image(systemName: "line.3.horizontal.decrease.circle")
+                .font(.system(size: 36)).foregroundStyle(.secondary)
+            Text(filterOnline ? "Nobody is online" : "No chats match your filters")
+                .font(.callout).foregroundStyle(.secondary)
+        }
+        .padding()
+    }
+
     // One instance-wide socket keeps the LIST live (the Mac sidebar's trick):
     // the hub fans every thread's frames to any member connection, so stored-
     // message activity — including a brand-new member's first message —
@@ -386,14 +405,19 @@ struct ThreadDestination: View {
     }
 
     @ViewBuilder private func chatSurface(_ t: ChatThread) -> some View {
-        // Mini-app threads take the webview surface — except Eleven's
-        // onboarding conversations (setup, welcome), which run FULLY native:
-        // the bundled flow interpreter + a SwiftUI chat (no webview, no
-        // server web-code dependency).
+        // Mini-app threads take the webview surface — with two native
+        // exceptions: Eleven's onboarding conversations (setup, welcome) run
+        // on the bundled flow interpreter, and schema-described mini-apps
+        // (To-do, Reminders) render the schema-driven Interface plus the
+        // companion Chat view. Everything else keeps the webview, whatever
+        // the native-feed flag says.
         if !t.isApp {
             NativeChatScreen(instance: store.instance, thread: t, store: store)
         } else if t.appId == "setup" || t.appId == "welcome" {
             ElevenChatScreen(instance: store.instance, thread: t, store: store, path: $path)
+        } else if AppSchemaRegistry.hasSchema(for: t.appId), !t.threadKeyB64.isEmpty,
+                  let screen = SchemaAppScreen(instance: store.instance, thread: t, store: store) {
+            screen
         } else {
             ChatView(instance: store.instance, thread: t, store: store,
                      myUserId: store.myUserId, instanceKeyB64: store.instanceKey())

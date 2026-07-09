@@ -17,9 +17,19 @@
 // (offline), the reminder has no sid and the render ticker fires it best-effort
 // client-side, like the earliest version of this app.
 //
+// 🤖 The app is SCHEMA-DESCRIBED: schemas/remind.json declares the state shape,
+// event folds (sorted soonest-first), actions (schedule-first add, dismiss),
+// the fallback-fire ticker, and views (docs/app-schema.md); schema-engine.js
+// folds and schema-render.js draws — the same schema the native apps interpret
+// with SwiftUI, so the platforms can't drift. What stays hand-written here is
+// the glue a schema doesn't cover: the natural-language time parser (the
+// schema's named "reminder" parser), commands, sidebar preview/unread, chat.
+//
 // Relative import (not "/static/apps.js") so the parser + reducer are exercisable
 // in Node tests while still resolving to /static/apps.js in the browser.
-import { defineApp, addItem, updateItem, removeItem, partitionByGrace, DONE_GRACE_MS } from "../apps.js";
+import { defineApp } from "../apps.js";
+import { schemaEvents, schemaInitialState, schemaRender, schemaStyles } from "./schema-render.js";
+import schema from "./schemas/remind.json" with { type: "json" };
 
 // ---- time parsing (pure, unit-tested) -----------------------------------
 
@@ -115,25 +125,8 @@ export function parseReminder(raw, now = Date.now()) {
   return text ? { text, when } : null;
 }
 
-// ---- view helpers -------------------------------------------------------
-
-// A short human gap like "in 2h", "in 3d", "5m ago", or "now" for a target time
-// relative to `now`. Past-due (but not yet fired) reminders read "… ago".
-function relTime(when, now) {
-  let diff = when - now;
-  const past = diff < 0;
-  diff = Math.abs(diff);
-  const mins = Math.round(diff / 60000);
-  let s;
-  if (mins < 1) return "now";
-  if (mins < 60) s = mins + "m";
-  else if (mins < 1440) s = Math.round(mins / 60) + "h";
-  else s = Math.round(mins / 1440) + "d";
-  return past ? s + " ago" : "in " + s;
-}
-
-// The absolute time, shown under the relative one for reminders more than a day
-// out (where "in 3d" alone is vague). Locale short date + time.
+// The absolute time for the chat action line ("set a reminder: … — Wed, Jul 9,
+// 14:30"). Locale short date + time.
 function absTime(when) {
   try {
     return new Date(when).toLocaleString([], { weekday: "short", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
@@ -142,10 +135,11 @@ function absTime(when) {
   }
 }
 
-// addReminder is the one write path (command + form): schedule the future
-// remind.fire FIRST — its encrypted notice is what alerts every device, even
-// with the app closed — then record the reminder (with the schedule id, so any
-// device can cancel it). A failed schedule (offline) still records the
+// addReminder is the one write path the COMMAND uses (the pane's composer runs
+// the schema's "add" action — the same schedule-first wire): schedule the
+// future remind.fire FIRST — its encrypted notice is what alerts every device,
+// even with the app closed — then record the reminder (with the schedule id,
+// so any device can cancel it). A failed schedule (offline) still records the
 // reminder, sid-less; the render ticker fires those best-effort.
 async function addReminder(ctx, text, when) {
   const id = ctx.id();
@@ -156,43 +150,21 @@ async function addReminder(ctx, text, when) {
   ctx.emit({ type: "remind.add", id, text, when, sid: sid || "" });
 }
 
-// dismiss removes a reminder; an unfired one also cancels its server schedule
-// (sid) so the alert never arrives. Cancel-then-emit: if the cancel races the
-// delivery, the late remind.fire folds onto a removed id — a no-op.
-function dismiss(ctx, item) {
-  if (!item.fired && item.sid) ctx.unschedule(item.sid);
-  ctx.emit({ type: "remind.done", id: item.id });
-}
-
-// A reminder is { id, text, when, ts, sid, fired, firedAt }, folded soonest-first.
-// addItem dedupes by id and returns a fresh array (so the sort is always safe);
-// remind.fire flags one as alerted and records WHEN it fired (firedAt = the
-// event's send time) — that drives the linger-then-tuck into "Previous reminders",
-// derived in the render (partitionByGrace), never by a timer mutating state.
-// remind.done removes it. `sid` is the server schedule id ("" when scheduling
-// failed and the client owns best-effort firing).
+// A reminder is { id, text, when, ts, sid, fired, firedAt } — see
+// schemas/remind.json for the authoritative shape, folds and views.
 export const app = defineApp({
-  name: "remind",
-  title: "Reminders",
-  blurb: "Set a reminder", // sidebar subtitle before first use (sync w/ native)
-  glyph: "⏰",
+  name: schema.name,
+  title: schema.title,
+  blurb: schema.blurb, // sidebar subtitle before first use (sync w/ native)
+  glyph: schema.glyph,
   scope: "personal",
   // Also addable to a group chat (⋮ → Add apps): shared reminders for the whole
   // group — the server delivers remind.fire into the GROUP thread, so every
   // member folds it, sees the bubble, and gets the push. Same events, same
-  // reducer, a different thread; /remind there scopes to the group instance.
+  // folds, a different thread; /remind there scopes to the group instance.
   groupCapable: true,
-  initialState: () => ({ items: [] }),
-  events: {
-    "remind.add": (s, e) => {
-      if (!e.id || !e.text || !e.when) return s;
-      const items = addItem(s.items, { id: e.id, text: e.text, when: e.when, ts: e.ts || 0, sid: e.sid || "", fired: false, firedAt: 0 });
-      items.sort((a, b) => a.when - b.when);
-      return { items };
-    },
-    "remind.fire": (s, e) => ({ items: updateItem(s.items, e.id, { fired: true, firedAt: e.ts || 0 }) }),
-    "remind.done": (s, e) => ({ items: removeItem(s.items, e.id) }),
-  },
+  initialState: schemaInitialState(schema),
+  events: schemaEvents(schema),
   commands: {
     "/remind": {
       desc: "Set a reminder",
@@ -250,275 +222,8 @@ export const app = defineApp({
     return e.type === "remind.fire";
   },
 
-  styles: `
-.remind-pane { max-width: 560px; margin: 0 auto; padding: 16px; width: 100%; box-sizing: border-box; }
-.remind-form { display: flex; gap: 6px; margin-bottom: 6px; }
-.remind-input {
-  flex: 1 1 auto; min-width: 0; padding: 7px 10px; font: inherit; font-size: 14px;
-  color: var(--ink); background: var(--panel);
-  border: 1px solid var(--border); border-radius: 8px;
-}
-.remind-input::placeholder { color: var(--muted); }
-.remind-input:focus { outline: none; border-color: var(--accent); }
-.remind-add {
-  flex: 0 0 auto; padding: 7px 14px; font: inherit; font-size: 14px; font-weight: 600;
-  color: var(--accent-ink); background: var(--accent);
-  border: none; border-radius: 8px; cursor: var(--ui-cursor, pointer);
-}
-.remind-hint { font-size: 12px; color: var(--muted); margin: 0 2px 14px; }
-.remind-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
-.remind-item {
-  display: flex; align-items: flex-start; gap: 10px;
-  padding: 10px 2px; border-bottom: 1px solid var(--border);
-}
-.remind-item:last-child { border-bottom: none; }
-.remind-main { flex: 1 1 auto; min-width: 0; }
-.remind-text { font-size: 14px; color: var(--ink); overflow-wrap: anywhere; }
-.remind-item.fired .remind-text { color: var(--muted); text-decoration: line-through; }
-.remind-when { margin-top: 2px; font-size: 12.5px; color: var(--muted); }
-.remind-when.due { color: var(--accent); font-weight: 600; }
-.remind-abs { margin-top: 1px; font-size: 12px; color: var(--muted); }
-.remind-remove {
-  flex: 0 0 auto; border: none; background: transparent; color: var(--muted);
-  font-size: 18px; line-height: 1; cursor: var(--ui-cursor, pointer); padding: 0 2px;
-  opacity: 0; transition: opacity 0.12s;
-}
-.remind-item:hover .remind-remove, .remind-remove:focus-visible { opacity: 1; }
-@media (pointer: coarse) { .remind-remove { opacity: 1; } }
-.remind-empty { color: var(--muted); font-size: 13px; text-align: center; padding: 18px 0; line-height: 1.5; }
-/* A just-fired reminder carries a depleting ring for the grace window before it
-   tucks into "Previous reminders" — a visible "moving to history" countdown. */
-.remind-ring { flex: 0 0 auto; width: 18px; height: 18px; margin-top: 1px; }
-.remind-ring-track { fill: none; stroke: var(--border); stroke-width: 2.5; }
-.remind-ring-fill {
-  fill: none; stroke: var(--accent); stroke-width: 2.5; stroke-linecap: round;
-  stroke-dasharray: 62.83; stroke-dashoffset: 0;
-  transform: rotate(-90deg); transform-origin: 50% 50%;
-}
-@keyframes remind-ring-deplete { to { stroke-dashoffset: 62.83; } }
-.remind-previous { margin-top: 8px; }
-.remind-previous-toggle {
-  background: none; border: none; padding: 8px 2px; font: inherit; font-size: 13px; font-weight: 600;
-  color: var(--muted); cursor: var(--ui-cursor, pointer);
-}
-.remind-previous-toggle:hover { color: var(--ink); }
-`,
-
-  // Personal scope: el is the full thread pane. Add form (mirrors the command),
-  // then upcoming reminders soonest-first, then a collapsible "Previous reminders".
-  // A 1s ticker keeps the relative labels live, fires anything now due (best-effort,
-  // sid-less only), and repaints when a just-fired reminder tucks into Previous.
-  render(state, el, ctx) {
-    const items = (state && state.items) || [];
-    const tid = ctx.threadId;
-    // A fired reminder's completion time (firedAt); a legacy one (fired, no firedAt)
-    // reads as long-fired (1) so it sits in Previous, not the upcoming list.
-    const firedAt = (i) => (i.fired ? i.firedAt || 1 : 0);
-
-    const pane = document.createElement("div");
-    pane.className = "remind-pane";
-
-    const form = document.createElement("form");
-    form.className = "remind-form";
-    const input = document.createElement("input");
-    input.className = "remind-input";
-    input.type = "text";
-    input.placeholder = "Call the plumber in 2h";
-    input.setAttribute("aria-label", "Reminder");
-    const add = document.createElement("button");
-    add.type = "submit";
-    add.className = "remind-add";
-    add.textContent = "Add";
-    form.onsubmit = (ev) => {
-      ev.preventDefault();
-      const p = parseReminder(input.value);
-      if (!p) return;
-      addReminder(ctx, p.text, p.when);
-      input.value = "";
-    };
-    form.append(input, add);
-    pane.appendChild(form);
-
-    const hint = document.createElement("p");
-    hint.className = "remind-hint";
-    hint.textContent = "e.g. “… in 30m”, “… at 9:00”, or “… | 2026-08-01 14:00”";
-    pane.appendChild(hint);
-
-    const listEl = document.createElement("div"); // upcoming + just-fired (grace)
-    pane.appendChild(listEl);
-    const previousEl = document.createElement("div");
-    previousEl.className = "remind-previous";
-    pane.appendChild(previousEl);
-    el.appendChild(pane);
-
-    // paint() rebuilds ONLY the list + previous containers (never the form), so the
-    // ticker can repaint on a grace→Previous transition without clobbering typing.
-    let archivedKey = null;
-    const paint = () => {
-      const now = Date.now();
-      const { active, grace, archived } = partitionByGrace(items, firedAt, now);
-      const pending = [...active].sort((a, b) => a.when - b.when); // soonest first
-      const settling = [...grace].sort((a, b) => (a.firedAt || 0) - (b.firedAt || 0));
-      const visible = [...pending, ...settling]; // upcoming, then just-fired (ringing)
-
-      listEl.replaceChildren();
-      if (!visible.length) {
-        const empty = document.createElement("div");
-        empty.className = "remind-empty";
-        empty.textContent = archived.length
-          ? "No upcoming reminders."
-          : "No reminders yet. Add one above, or type /remind in any chat.";
-        listEl.appendChild(empty);
-      } else {
-        const ul = document.createElement("ul");
-        ul.className = "remind-list";
-        for (const item of visible) ul.appendChild(buildRow(item, now, ctx));
-        listEl.appendChild(ul);
-      }
-
-      previousEl.replaceChildren();
-      if (archived.length) {
-        const open = !!previousOpen[tid];
-        const toggle = document.createElement("button");
-        toggle.type = "button";
-        toggle.className = "remind-previous-toggle";
-        toggle.textContent = `${open ? "▾" : "▸"} Previous reminders (${archived.length})`;
-        toggle.onclick = () => {
-          previousOpen[tid] = !previousOpen[tid];
-          paint();
-        };
-        previousEl.appendChild(toggle);
-        if (open) {
-          const ul = document.createElement("ul");
-          ul.className = "remind-list";
-          for (const item of [...archived].sort((a, b) => (b.firedAt || 0) - (a.firedAt || 0))) {
-            ul.appendChild(buildRow(item, now, ctx));
-          }
-          previousEl.appendChild(ul);
-        }
-      }
-      archivedKey = archived.map((i) => i.id).sort().join(",");
-    };
-
-    paint();
-
-    // Live ticker: refresh the upcoming relative labels, client-fire the sid-less
-    // stragglers whose scheduling failed, and repaint when the archived set changes
-    // (a just-fired reminder's grace expired) so it tucks into Previous. Started via
-    // ctx.interval, so the framework stops it on redraw / thread reset.
-    const firedLocally = new Set(); // guard against re-firing within this render
-    ctx.interval(() => {
-      const now = Date.now();
-      for (const li of listEl.querySelectorAll(".remind-item")) {
-        if (li.classList.contains("fired")) continue; // settling/fired rows don't tick
-        const id = li.dataset.id;
-        const when = +li.dataset.when;
-        const whenEl = li.querySelector(".remind-when");
-        const due = now >= when;
-        if (whenEl) {
-          whenEl.textContent = relTime(when, now);
-          whenEl.classList.toggle("due", due);
-        }
-        if (due && !firedLocally.has(id)) {
-          firedLocally.add(id);
-          const it = items.find((x) => x.id === id);
-          if (it && !it.sid) fire(it, ctx); // no server schedule — client fallback
-        }
-      }
-      const key = partitionByGrace(items, firedAt, now).archived.map((i) => i.id).sort().join(",");
-      if (key !== archivedKey) paint();
-    }, 1000);
-  },
+  styles: schemaStyles,
+  // The schema's "add" action runs the named "reminder" parser — parseReminder
+  // above, the one escape hatch a schema has into real code.
+  render: schemaRender(schema, { parsers: { reminder: parseReminder } }),
 });
-
-// The Previous-reminders section's expand state, per app-thread (module scope so
-// it survives repaints / re-renders — transient UI, not fold state).
-const previousOpen = {};
-
-// buildRow renders one reminder row. Upcoming rows show a live countdown and a ×
-// (cancel); a just-fired row shows a depleting ring (its grace window before it
-// tucks into Previous) plus the ×; a Previous row shows when it fired and the ×
-// (delete from history). Reminders aren't tap-to-toggle — there's nothing to undo
-// about a reminder that already fired — so only the × acts.
-function buildRow(item, now, ctx) {
-  const grace = !!(item.fired && item.firedAt && now - item.firedAt < DONE_GRACE_MS);
-  const li = document.createElement("li");
-  li.className = "remind-item" + (item.fired ? " fired" : "") + (grace ? " grace" : "");
-  li.dataset.id = item.id;
-  li.dataset.when = item.when;
-
-  const main = document.createElement("div");
-  main.className = "remind-main";
-  const text = document.createElement("div");
-  text.className = "remind-text";
-  text.textContent = item.text; // user content — textContent, never innerHTML
-  main.appendChild(text);
-
-  const when = document.createElement("div");
-  when.className = "remind-when";
-  if (item.fired) {
-    when.textContent = item.firedAt ? "Reminded · " + relTime(item.firedAt, now) : "Reminded";
-  } else {
-    when.textContent = relTime(item.when, now);
-    if (now >= item.when) when.classList.add("due");
-  }
-  main.appendChild(when);
-
-  // Absolute time for an upcoming reminder more than a day out (relative alone is vague).
-  if (!item.fired && item.when - now > 86400000) {
-    const abs = document.createElement("div");
-    abs.className = "remind-abs";
-    abs.textContent = absTime(item.when);
-    main.appendChild(abs);
-  }
-
-  li.append(main);
-  if (grace) li.append(graceRing(now - item.firedAt)); // depleting ring on its way to Previous
-  li.append(removeButton(ctx, item));
-  return li;
-}
-
-function removeButton(ctx, item) {
-  const rm = document.createElement("button");
-  rm.type = "button";
-  rm.className = "remind-remove";
-  rm.setAttribute("aria-label", item.fired ? "Delete from history" : "Cancel reminder");
-  rm.textContent = "×";
-  rm.onclick = () => dismiss(ctx, item);
-  return rm;
-}
-
-// An SVG ring that depletes over the grace window (duration DONE_GRACE_MS so the
-// visual matches partitionByGrace). animation-delay is the negative elapsed time,
-// so it picks up mid-countdown on a repaint rather than restarting.
-function graceRing(elapsed) {
-  const NS = "http://www.w3.org/2000/svg";
-  const svg = document.createElementNS(NS, "svg");
-  svg.setAttribute("class", "remind-ring");
-  svg.setAttribute("viewBox", "0 0 24 24");
-  svg.setAttribute("aria-hidden", "true");
-  const track = document.createElementNS(NS, "circle");
-  track.setAttribute("class", "remind-ring-track");
-  track.setAttribute("cx", "12");
-  track.setAttribute("cy", "12");
-  track.setAttribute("r", "10");
-  const fill = document.createElementNS(NS, "circle");
-  fill.setAttribute("class", "remind-ring-fill");
-  fill.setAttribute("cx", "12");
-  fill.setAttribute("cy", "12");
-  fill.setAttribute("r", "10");
-  fill.style.animation = `remind-ring-deplete ${DONE_GRACE_MS}ms linear forwards`;
-  fill.style.animationDelay = `-${Math.max(0, Math.round(elapsed))}ms`;
-  svg.append(track, fill);
-  return svg;
-}
-
-// fire is the offline fallback: when a reminder's server schedule failed (no
-// sid), the render ticker fires it best-effort while this pane is on screen. It
-// emits remind.fire WITH the notice, so an offline reminder reads exactly like a
-// server-delivered one — the bot's line in the Reminders chat, the sidebar
-// preview — just surfaced later, by whichever of your devices had the pane open.
-// Idempotent: the fold flags it, so reopening won't re-fire.
-function fire(item, ctx) {
-  ctx.emit({ type: "remind.fire", id: item.id, notice: { title: "⏰ Reminder", body: item.text } });
-}
