@@ -1,6 +1,12 @@
 import LChatCore
 import SwiftUI
 import WebKit
+import os
+
+// Diagnostics for the whole command→panel chain (page load, readiness, every
+// post, run/dismiss evals). Watch with:
+//   log stream --predicate 'subsystem == "com.elevenmessenger.mac" && category == "commands"'
+let cmdLog = Logger(subsystem: "com.elevenmessenger.mac", category: "commands")
 
 // 🤖 The command engine + panel surface for a NATIVE chat thread. The Mac feed
 // renders chat natively, so it has no JS to run mini-app slash commands — this
@@ -56,8 +62,14 @@ final class CommandHost: NSObject, WKScriptMessageHandler {
         // A weak proxy breaks the controller→handler→self→web retain cycle, so
         // an evicted host actually deallocates (teardown also unregisters).
         cfg.userContentController.add(WeakMessageHandler(self), name: "lchat")
+        web.navigationDelegate = self
         web.setValue(false, forKey: "drawsBackground") // blend with the composer chrome
-        if let url = instance.baseURL { web.load(URLRequest(url: url)) }
+        if let url = instance.baseURL {
+            cmdLog.info("command host loading \(url.absoluteString, privacy: .public) for thread \(thread.id, privacy: .public)")
+            web.load(URLRequest(url: url))
+        } else {
+            cmdLog.error("command host has no base URL (origin \(instance.origin, privacy: .public))")
+        }
     }
 
     // Run a slash command through the page's engine. Booting queues the text —
@@ -65,14 +77,21 @@ final class CommandHost: NSObject, WKScriptMessageHandler {
     // thread never races the load.
     func run(_ text: String) {
         guard ready else {
+            cmdLog.info("command queued until the page is ready: \(text, privacy: .public)")
             queued.append(text)
             return
         }
         guard let data = try? JSONSerialization.data(withJSONObject: [text]),
               let arg = String(data: data, encoding: .utf8) else { return }
         web.evaluateJavaScript(
-            "window.lchatNative && window.lchatNative.runCommand ? window.lchatNative.runCommand(\(arg)[0]) : false",
-            completionHandler: nil)
+            "window.lchatNative && window.lchatNative.runCommand ? window.lchatNative.runCommand(\(arg)[0]) : false"
+        ) { result, error in
+            if let error {
+                cmdLog.error("runCommand eval failed: \(error.localizedDescription, privacy: .public)")
+            } else {
+                cmdLog.info("runCommand handled=\((result as? Bool) ?? false) for \(text, privacy: .public)")
+            }
+        }
     }
 
     // Ask the page to dismiss its panel (Escape in the native composer). The
@@ -94,6 +113,7 @@ final class CommandHost: NSObject, WKScriptMessageHandler {
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
         guard let dict = message.body as? [String: Any] else { return }
         if dict["commandHostReady"] as? Bool == true {
+            cmdLog.info("command host ready (\(self.queued.count) queued)")
             ready = true
             let pending = queued
             queued = []
@@ -103,8 +123,10 @@ final class CommandHost: NSObject, WKScriptMessageHandler {
         if dict.keys.contains("panel") {
             if let p = dict["panel"] as? [String: Any] {
                 let h = (p["height"] as? NSNumber).map { CGFloat(truncating: $0) } ?? 240
+                cmdLog.info("panel open: \(p["title"] as? String ?? "", privacy: .public) height \(h)")
                 sink?(.panel(title: p["title"] as? String ?? "", height: h))
             } else {
+                cmdLog.info("panel closed")
                 sink?(.panelClosed)
             }
             return
@@ -114,12 +136,33 @@ final class CommandHost: NSObject, WKScriptMessageHandler {
             return
         }
         if let t = dict["composerInsert"] as? String {
+            cmdLog.info("composerInsert (\(t.count) chars)")
             sink?(.composerInsert(t))
             return
         }
         if let n = dict["notice"] as? [String: Any] {
+            cmdLog.info("notice from \(n["from"] as? String ?? "", privacy: .public)")
             sink?(.notice(from: n["from"] as? String ?? "", text: n["text"] as? String ?? ""))
+            return
         }
+        // The page reporting a boot problem ({error} — bootEmbed's catch).
+        if let e = dict["error"] as? String {
+            cmdLog.error("command host page error: \(e, privacy: .public)")
+        }
+    }
+}
+
+// Load diagnostics: a page that never reaches didFinish explains a silent
+// panel better than anything else can.
+extension CommandHost: WKNavigationDelegate {
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        cmdLog.info("command host page loaded")
+    }
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        cmdLog.error("command host page failed: \(error.localizedDescription, privacy: .public)")
+    }
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        cmdLog.error("command host page failed to start: \(error.localizedDescription, privacy: .public)")
     }
 }
 
