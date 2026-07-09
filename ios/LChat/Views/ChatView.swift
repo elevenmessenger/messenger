@@ -724,10 +724,25 @@ final class WebBridge: NSObject, ObservableObject, WKScriptMessageHandler, WKNav
 
     // Swap which of a group's added apps the shared pane shows (shell.js
     // setGroupApp) — no reload, the pane re-renders from folded state. `app`
-    // is a catalog id (ours, never user text — safe to interpolate).
-    func setGroupApp(_ app: String) {
-        webView?.evaluateJavaScript(
-            "window.lchatNative && window.lchatNative.setGroupApp && window.lchatNative.setGroupApp('\(app)')")
+    // is a catalog id (ours, never user text — safe to interpolate). The pane
+    // must NEVER sit on the chat view: against a server whose shell.js
+    // predates setGroupApp/embed.app, fall back to setAppView("interface")
+    // (the old bridge routes a group with apps to its app pane). The page's
+    // bridge installs a beat after didFinish, so retry until a call lands.
+    func setGroupApp(_ app: String, attempt: Int = 0) {
+        let js = """
+        (function(){ var n = window.lchatNative;
+          if (!n) return false;
+          if (n.setGroupApp) { n.setGroupApp('\(app)'); return true; }
+          if (n.setAppView) { n.setAppView('interface'); return true; }
+          return false; })()
+        """
+        webView?.evaluateJavaScript(js) { [weak self] result, _ in
+            guard (result as? Bool) != true, attempt < 12 else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                self?.setGroupApp(app, attempt: attempt + 1)
+            }
+        }
     }
 
     // WKUIDelegate shows nothing for window.confirm()/alert() unless we implement

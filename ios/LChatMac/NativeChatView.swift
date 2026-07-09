@@ -638,9 +638,10 @@ struct NativeChatView: View {
                             binding.wrappedValue = .interface
                         }
                     } label: {
-                        if active == app.id, binding.wrappedValue != .chat {
-                            Image(systemName: "checkmark")
-                        }
+                        // Glyph then name, nothing else — the shown app is
+                        // already the segment's face, so no checkmark state
+                        // (To-do's glyph IS "✓"; a checkmark column reads as
+                        // every row being ticked).
                         Text("\(GroupApps.glyph(app.id))  \(GroupApps.title(app.id))")
                     }
                 }

@@ -155,10 +155,26 @@ final class MacWebBridge: NSObject, ObservableObject, WKNavigationDelegate,
     }
 
     // Swap which of a group's added apps the shared pane shows (shell.js
-    // setGroupApp) — `app` is a catalog id (ours, never user text).
-    func setGroupApp(_ app: String) {
-        webView?.evaluateJavaScript(
-            "window.lchatNative && window.lchatNative.setGroupApp && window.lchatNative.setGroupApp('\(app)')")
+    // setGroupApp) — `app` is a catalog id (ours, never user text). The group
+    // pane must NEVER sit on the chat view: against a server whose shell.js
+    // predates setGroupApp/embed.app, fall back to setAppView("interface")
+    // (the old bridge routes a group with apps to its app pane — just without
+    // per-app choice). The page's bridge installs a beat after didFinish, so
+    // retry until one of the calls lands.
+    func setGroupApp(_ app: String, attempt: Int = 0) {
+        let js = """
+        (function(){ var n = window.lchatNative;
+          if (!n) return false;
+          if (n.setGroupApp) { n.setGroupApp('\(app)'); return true; }
+          if (n.setAppView) { n.setAppView('interface'); return true; }
+          return false; })()
+        """
+        webView?.evaluateJavaScript(js) { [weak self] result, _ in
+            guard (result as? Bool) != true, attempt < 12 else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                self?.setGroupApp(app, attempt: attempt + 1)
+            }
+        }
     }
 }
 
