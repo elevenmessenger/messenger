@@ -977,6 +977,15 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
   border-radius: 5px;
 }
 .local-notice-body a { color: var(--accent); }
+/* Quoted machine output on a notice (a provider's error): a quotation, set off
+   with a rule and muted — readable prose framing above, evidence below. Not
+   monospaced: it's a quote, not code. */
+.local-notice-quote {
+  margin-top: 8px; padding: 6px 10px;
+  border-left: 3px solid color-mix(in srgb, var(--muted) 45%, transparent);
+  font-size: 13px; color: var(--muted);
+  white-space: pre-wrap; overflow-wrap: anywhere;
+}
 /* Optional preview image on a notice (in-code same-origin URLs only — e.g. the
    setup conversation previewing the just-uploaded server photo). Fixed box so
    the feed's scroll position is right BEFORE the image loads. */
