@@ -65,10 +65,12 @@ public struct ElevenChatView: View {
                         .padding(.leading, 4)
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.vertical, 2)
         case .mine(let text):
             MessageBubble(message: bubbleMessage(row, text: text, mine: true),
                           showSender: false, theme: theme)
+                .frame(maxWidth: .infinity, alignment: .trailing)
                 .padding(.vertical, 2)
         case .action(let text):
             // The feeds' exact /me action-line recipe (NativeFeedView.row).

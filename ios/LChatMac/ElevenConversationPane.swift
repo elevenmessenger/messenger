@@ -27,6 +27,13 @@ struct ElevenConversationPane: View {
             let m = ElevenConversationCache.shared.model(for: instance, thread: thread,
                                                          myUserId: store.myUserId)
             m?.openThread = { id in selectedID = id }
+            m?.openAdmin = {
+                Task { @MainActor in
+                    if let id = await store.openOrCreateAppThread(app: "admin", title: "Admin") {
+                        selectedID = id
+                    }
+                }
+            }
             m?.start(roster: store.roster, threads: store.threads)
             model = m
         }

@@ -300,8 +300,8 @@ await test("setup: native creator — greeting shows, name pre-set, passkey neve
   assert.equal(h.verbLog.some((v) => v[0] === "deferBackupReminders"), false);
   assert.equal(h.transcript.some((t) => /come back to that key backup/.test(t.text)), false);
   const chipLabels = h.transcript.flatMap((t) => t.chips || []); // harness stores labels
-  assert.equal(chipLabels.includes("Take the tour"), false);
-  assert.equal(chipLabels.includes("Open admin"), false);
+  assert.equal(chipLabels.includes("Take the tour"), false, "the tour stays web-only");
+  assert.ok(chipLabels.includes("Open admin"), "native hops to Admin");
 });
 
 await test("engine: template + condition mini-language", () => {

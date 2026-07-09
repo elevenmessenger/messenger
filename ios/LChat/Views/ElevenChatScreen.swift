@@ -30,6 +30,13 @@ struct ElevenChatScreen: View {
             let m = ElevenConversationCache.shared.model(for: instance, thread: thread,
                                                          myUserId: store.myUserId)
             m?.openThread = { id in path.append(id) }
+            m?.openAdmin = {
+                Task { @MainActor in
+                    if let id = await store.openOrCreateAppThread(app: "admin", title: "Admin") {
+                        path.append(id)
+                    }
+                }
+            }
             m?.start(roster: store.roster, threads: store.threads)
             model = m
         }

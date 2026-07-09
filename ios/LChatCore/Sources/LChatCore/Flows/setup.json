@@ -503,7 +503,6 @@
       ],
       "chips": [
         {
-          "if": "!native",
           "label": "Open admin",
           "advancing": false,
           "effect": {
