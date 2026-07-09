@@ -317,7 +317,7 @@ struct NewChatPopover: View {
 
     // A tickable row for a shared app in group mode — same shape as personRow's
     // multi-select, the app's glyph for a face.
-    private func groupAppRow(_ entry: (id: String, title: String, glyph: String)) -> some View {
+    private func groupAppRow(_ entry: (id: String, title: String, glyph: String, symbol: String)) -> some View {
         Button {
             if selectedApps.contains(entry.id) {
                 selectedApps.remove(entry.id)
