@@ -24,17 +24,19 @@ import AppKit
 public final class CreateSpaceModel: ObservableObject {
     public enum Stage: Equatable {
         case slide                      // the instrument (also hosts snap/build)
-        case ready(host: String)        // claimed — name it, then open
-        case opening                    // finish() running
+        case ready(host: String)        // claimed — the confetti beat, then straight in
     }
 
     @Published public private(set) var stage: Stage = .slide
     @Published public var status: String?     // inline error line, never a toast
-    @Published public var spaceName = ""
-    // Published (unlike the fader phase, which mutates per-frame inside view
-    // evaluation) so interactiveDismissDisabled re-evaluates: from the snap
-    // until the create settles, the sheet must not be escapable.
+    // From the snap until the app has switched into the new space, the sheet
+    // must not be escapable (published so interactiveDismissDisabled tracks it).
     @Published private var creating = false
+    // The render heartbeat: bumped ~60Hz by the driver timer. Any @Published
+    // change invalidates the view, so this alone re-renders everything the sim
+    // moves. (TimelineView(.animation) silently stopped ticking on device —
+    // frozen smoke, a slider that ignored drags — hence an explicit driver.)
+    @Published private var tick = 0
 
     // The full pipeline run at the snap: provision + claim (SavedInstance ready).
     let create: () async throws -> SavedInstance
@@ -50,7 +52,7 @@ public final class CreateSpaceModel: ObservableObject {
         self.cancel = cancel
     }
 
-    // ---- fader simulation (non-published: read by the TimelineView each frame)
+    // ---- fader simulation (non-published: stepped by the driver, read by render)
 
     var phase: FaderPhase = .slide
     var value = 1.0
@@ -64,11 +66,37 @@ public final class CreateSpaceModel: ObservableObject {
     var confetti = ConfettiField()
     var ambient = AmbientField()
     let haptics = CreateHaptics()
+    var stageSize: CGSize = .zero      // the screen, reported by the view
+    var reduceMotion = false           // env flag, reported by the view
+    var renderTick: Int { tick }       // forces the Canvases to redraw by value
+    private var driver: Timer?
     private var lastDetent = 1
     private var settled: Result<SavedInstance, Error>?
     private(set) var claimed: SavedInstance?
 
-    public var busy: Bool { creating || stage == .opening }
+    public var busy: Bool { creating }
+
+    /// Start the 60Hz sim driver. Timer fires on the main run loop (.common,
+    /// so it keeps ticking through gesture tracking), OUTSIDE view evaluation —
+    /// stepping here may touch @Published state freely.
+    func start() {
+        guard driver == nil else { return }
+        let t = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.step(now: Date().timeIntervalSinceReferenceDate,
+                          size: self.stageSize, reduceMotion: self.reduceMotion)
+                self.tick &+= 1
+            }
+        }
+        RunLoop.main.add(t, forMode: .common)
+        driver = t
+    }
+
+    func stop() {
+        driver?.invalidate()
+        driver = nil
+    }
 
     func dragChanged(x: CGFloat, trackWidth: CGFloat) {
         guard phase == .slide, trackWidth > 0 else { return }
@@ -89,8 +117,8 @@ public final class CreateSpaceModel: ObservableObject {
         overpull = false
     }
 
-    /// One simulation step, driven by the TimelineView at display rate. Only
-    /// non-published state mutates here; stage transitions hop through async.
+    /// One simulation step, fired by the driver timer at display rate — a
+    /// plain event context, so @Published transitions are safe inline.
     func step(now: TimeInterval, size: CGSize, reduceMotion: Bool) {
         let dt = min(0.1, max(0, now - (lastT ?? now)))
         lastT = now
@@ -124,18 +152,17 @@ public final class CreateSpaceModel: ObservableObject {
                     phase = .done
                     haptics.success()
                     if !reduceMotion { confetti.spawn(in: size) }
-                    let host = URL(string: inst.origin)?.host ?? inst.origin
+                    stage = .ready(host: URL(string: inst.origin)?.host ?? inst.origin)
+                    // The confetti beat, then straight into the space — no
+                    // naming step (the admin console renames any time).
                     Task { @MainActor in
-                        self.stage = .ready(host: host)
-                        self.creating = false
+                        try? await Task.sleep(nanoseconds: 1_400_000_000)
+                        self.open()
                     }
                 case .failure(let error):
                     resetToSlide()
-                    let msg = (error as? LocalizedError)?.errorDescription ?? "Couldn't create a space."
-                    Task { @MainActor in
-                        self.status = msg
-                        self.creating = false
-                    }
+                    status = (error as? LocalizedError)?.errorDescription ?? "Couldn't create a space."
+                    creating = false
                 }
             }
         }
@@ -183,11 +210,15 @@ public final class CreateSpaceModel: ObservableObject {
         haptics.stopSputter()
     }
 
-    func open(skipName: Bool) {
-        guard let inst = claimed, stage != .opening else { return }
-        let name = skipName ? "" : spaceName
-        stage = .opening
-        Task { @MainActor in await finish(inst, name) }
+    private var opening = false
+
+    func open() {
+        guard let inst = claimed, !opening else { return }
+        opening = true
+        Task { @MainActor in
+            await finish(inst, "")
+            creating = false
+        }
     }
 
     /// The cap's position along the track (fraction of width): pinned past the
@@ -206,41 +237,49 @@ public struct CreateSpaceView: View {
     public init(model: CreateSpaceModel) { self.model = model }
 
     public var body: some View {
-        TimelineView(.animation) { context in
-            let now = context.date.timeIntervalSinceReferenceDate
-            GeometryReader { geo in
-                content(now: now, size: geo.size)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+        // Rendering is pure: the model's driver timer steps the sim at 60Hz
+        // and bumps a published tick, which re-evaluates this body.
+        content(now: Date().timeIntervalSinceReferenceDate)
+            .background(GeometryReader { geo in
+                Color.clear
+                    .onAppear { model.stageSize = geo.size }
+                    .onChange(of: geo.size) { _, s in model.stageSize = s }
+            })
+            .onAppear {
+                model.reduceMotion = reduceMotion
+                model.haptics.prepare()
+                model.start()
             }
-        }
-        .onAppear { model.haptics.prepare() }
-        .onDisappear { model.haptics.stopAll() }
+            .onChange(of: reduceMotion) { _, r in model.reduceMotion = r }
+            .onDisappear {
+                model.stop()
+                model.haptics.stopAll()
+            }
     }
 
-    private func content(now: TimeInterval, size: CGSize) -> some View {
-        // Stepping the sim during view evaluation is the TimelineView idiom
-        // here: only non-published vars mutate (stage changes hop via Task).
-        model.step(now: now, size: size, reduceMotion: reduceMotion)
-
-        return ZStack {
+    private func content(now: TimeInterval) -> some View {
+        ZStack {
             // Home's ambient haze — drifting smoke puffs + rising motes —
             // behind everything, theme-aware (bootscene.js's quiet sibling).
+            // Every canvas carries the tick: the field is a class (identical
+            // reference frame-to-frame), so without a changing value SwiftUI
+            // would skip the redraw and the scene freezes.
             if !reduceMotion {
-                AmbientCanvas(field: model.ambient)
+                AmbientCanvas(field: model.ambient, tick: model.renderTick)
                     .allowsHitTesting(false)
-                DustCanvas(field: model.dust)
+                DustCanvas(field: model.dust, tick: model.renderTick)
                     .allowsHitTesting(false)
             }
             card(now: now)
                 .offset(x: model.shakeX, y: model.shakeY)
                 .rotationEffect(.degrees(model.shakeRot))
             if !reduceMotion {
-                ConfettiCanvas(field: model.confetti)
+                ConfettiCanvas(field: model.confetti, tick: model.renderTick)
                     .allowsHitTesting(false)
             }
         }
         // Backing out is only offered before the snap — once the create has
-        // fired the space is real, and the way forward is Open (or Skip).
+        // fired the space is real, and it opens on its own moments later.
         .overlay(alignment: .topLeading) {
             if model.phase == .slide, model.stage == .slide {
                 Button("Cancel") { model.cancel() }
@@ -276,8 +315,6 @@ public struct CreateSpaceView: View {
                 }
             case .ready(let host):
                 readyPane(host: host)
-            case .opening:
-                readyPane(host: model.claimed.map { URL(string: $0.origin)?.host ?? $0.origin } ?? "")
             }
         }
         .padding(28)
@@ -297,7 +334,9 @@ public struct CreateSpaceView: View {
         .padding(.bottom, 6)
     }
 
-    @ViewBuilder private func readyPane(host: String) -> some View {
+    // The confetti beat: no forms, no buttons — the space opens on its own a
+    // moment later (naming lives in the admin console whenever they want it).
+    private func readyPane(host: String) -> some View {
         VStack(spacing: 14) {
             Image(systemName: "checkmark.circle.fill")
                 .font(.system(size: 44))
@@ -307,29 +346,9 @@ public struct CreateSpaceView: View {
             Text(host)
                 .font(.callout.monospaced())
                 .foregroundStyle(.secondary)
-            TextField("Name your space", text: $model.spaceName)
-                .textFieldStyle(.roundedBorder)
-                .frame(maxWidth: 300)
-                .disabled(model.stage == .opening)
-            Button {
-                model.open(skipName: false)
-            } label: {
-                HStack(spacing: 8) {
-                    if model.stage == .opening { ProgressView().controlSize(.small) }
-                    Text(model.stage == .opening ? "Opening…" : "Open your space →")
-                }
-                .frame(maxWidth: 300)
-            }
-            .buttonStyle(.borderedProminent)
-            .disabled(model.stage == .opening
-                      || model.spaceName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            // Skipping the name leaves the space host-titled; naming still
-            // waits in the admin console (and the web setup conversation).
-            Button("Skip for now") { model.open(skipName: true) }
-                .buttonStyle(.plain)
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-                .disabled(model.stage == .opening)
+            ProgressView()
+                .controlSize(.small)
+                .padding(.top, 6)
         }
     }
 
@@ -508,6 +527,7 @@ final class DustField {
 
 struct DustCanvas: View {
     let field: DustField
+    let tick: Int // changes every frame so the redraw is never skipped
 
     var body: some View {
         Canvas { ctx, size in
@@ -580,6 +600,7 @@ final class AmbientField {
 
 struct AmbientCanvas: View {
     let field: AmbientField
+    let tick: Int // changes every frame so the redraw is never skipped
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
@@ -667,6 +688,7 @@ final class ConfettiField {
 
 struct ConfettiCanvas: View {
     let field: ConfettiField
+    let tick: Int // changes every frame so the redraw is never skipped
 
     var body: some View {
         Canvas { ctx, _ in
