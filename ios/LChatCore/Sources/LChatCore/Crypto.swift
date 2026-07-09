@@ -153,18 +153,6 @@ public struct GroupKey {
         return try encrypt(data).base64urlEncodedString()
     }
 
-    /// Decrypts a base64url blob to its raw JSON bytes — for dynamic payloads
-    /// (app-schema events, app-state snapshots) decoded via AppJSON rather
-    /// than a fixed Codable type.
-    public func decryptData(blob: String) throws -> Data {
-        try decrypt(base64urlBlob: blob)
-    }
-
-    /// Encrypts raw JSON bytes to a base64url blob (the message-blob format).
-    public func encryptData(_ data: Data) throws -> String {
-        try encrypt(data).base64urlEncodedString()
-    }
-
     /// Decrypts a base64url blob whose plaintext is a bare JSON string — how the
     /// web encrypts screen names (`encrypt(instanceKey, name)` → JSON.stringify).
     /// Uses .fragmentsAllowed so a top-level `"Name"` decodes reliably.
@@ -179,6 +167,13 @@ public struct GroupKey {
     /// Decrypts a base64url blob to its raw plaintext bytes — for callers that
     /// parse tolerantly with JSONSerialization (mini-app state snapshots hold
     /// several apps' shapes at once) rather than a typed decode.
+    /// Encrypts raw JSON bytes to a base64url blob (the message-blob format) —
+    /// the write-side twin of decryptData, for dynamic payloads built with
+    /// JSONSerialization (conversation say/step events).
+    public func encryptData(_ data: Data) throws -> String {
+        try encrypt(data).base64urlEncodedString()
+    }
+
     public func decryptData(blob: String) throws -> Data {
         try decrypt(base64urlBlob: blob)
     }
