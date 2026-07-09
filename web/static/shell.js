@@ -91,7 +91,6 @@ import {
   emitAppEvent,
   messageActionsFor,
   renderInline as renderAppLine,
-  appStateFor,
 } from "/static/apps.js";
 // Register the mini-apps (side-effect imports). Each is a single self-contained
 // file (JS + its own CSS). Personal apps get their own sidebar thread; shared
