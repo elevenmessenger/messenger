@@ -264,6 +264,9 @@ struct RootView: View {
     // (item-based presentation — no present-before-content race).
     @State private var spacesOffered = false
     @State private var createModel: CreateSpaceModel?
+    // The space-switch transition: the outgoing list fades into the brand's
+    // smoke-and-motes scene while the next space loads (SpaceSwitchScene.swift).
+    @StateObject private var switchScene = SpaceSwitchModel()
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -278,6 +281,10 @@ struct RootView: View {
                     noServers
                 }
             }
+            // The switch scene covers only the LIST — inside the stack, under
+            // the navigation chrome, so the header, search and toolbar hold
+            // still while the chats crossfade through smoke.
+            .overlay { SpaceSwitchOverlay(model: switchScene) }
         }
         // Load server photos once at launch (and when the server set changes) so both
         // the toolbar space button and the switcher show them without opening anything.
@@ -411,13 +418,21 @@ struct RootView: View {
     }
 
     private func select(_ inst: SavedInstance) {
-        path = [] // pushed chats belong to the previous server
-        nav.selectInstance(inst)
+        showSwitcher = false
+        // Re-picking the space you're already in loads nothing — no transition.
+        guard inst.id != nav.instanceID else { return }
         // First join included: ask for notification permission the moment there's
         // a chat worth hearing about, and (re)register this instance.
         push.enablePush()
         push.subscribeNewInstance(inst)
-        showSwitcher = false
+        // The current chat list fades into the smoke-and-motes scene; the real
+        // swap happens at full cover, and the reveal waits for the new space's
+        // chats plus a minimum beat (SpaceSwitchModel has the choreography).
+        switchScene.begin {
+            path = [] // pushed chats belong to the previous server
+            nav.selectInstance(inst)
+            return nav.store
+        }
     }
 
     // Sign out = clear this device (the spaces live in the member's Eleven
