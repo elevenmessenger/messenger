@@ -260,7 +260,12 @@ struct NativeChatScreen: View {
                             Picker("View", selection: groupViewSelection) {
                                 Label("Chat", systemImage: "bubble.left").tag("")
                                 ForEach(groupApps) { app in
-                                    Text("\(GroupApps.glyph(app.id))  \(GroupApps.title(app.id))")
+                                    // Every row a Label with an SF-symbol
+                                    // icon: iOS menus align Labels on one
+                                    // grid but silently DROP non-image icons
+                                    // (the emoji glyphs never rendered).
+                                    Label(GroupApps.title(app.id),
+                                          systemImage: GroupApps.symbol(app.id))
                                         .tag(app.id)
                                 }
                             }

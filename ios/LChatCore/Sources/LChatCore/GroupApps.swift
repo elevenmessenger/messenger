@@ -38,11 +38,14 @@ public enum GroupApps {
     /// The apps a group can add — the web's groupCapableApps() (apps declaring
     /// groupCapable: true). Keep in sync with web/static/apps/*.js like
     /// ThreadStore.appTitles.
-    public static let catalog: [(id: String, title: String, glyph: String)] = [
-        ("todo", "To-do", "✓"),
-        ("remind", "Reminders", "⏰"),
-        ("bookmarks", "Bookmarks", "🔖"),
-        ("vault", "Vault", "🔒"),
+    /// `glyph` is the web's emoji face (avatars, the Mac dropdown); `symbol`
+    /// is the SF-symbol twin for iOS menus, which drop any Label icon that
+    /// isn't a real image.
+    public static let catalog: [(id: String, title: String, glyph: String, symbol: String)] = [
+        ("todo", "To-do", "✓", "checkmark"),
+        ("remind", "Reminders", "⏰", "alarm"),
+        ("bookmarks", "Bookmarks", "🔖", "bookmark"),
+        ("vault", "Vault", "🔒", "lock"),
     ]
 
     public static func title(_ id: String) -> String {
@@ -51,6 +54,10 @@ public enum GroupApps {
 
     public static func glyph(_ id: String) -> String {
         catalog.first { $0.id == id }?.glyph ?? "▦"
+    }
+
+    public static func symbol(_ id: String) -> String {
+        catalog.first { $0.id == id }?.symbol ?? "square.grid.2x2"
     }
 
     /// The web's groupAppsFor filter: resolve folded items against the catalog —
