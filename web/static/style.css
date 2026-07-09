@@ -2194,6 +2194,6 @@ html.native .thread-head {
    command's panel collapses, so the webview the shell reveals IS the panel.
    The shell owns the frame (and caps the height via the posted measure). */
 body.command-host .chatapp-root > :not(.cmd-panel) { display: none !important; }
-body.command-host .cmd-panel { border: none; }
+body.command-host .cmd-panel { border: none; box-shadow: none; } /* the native frame draws the border + shadow */
 /* The shell grants the frame; the body scrolls within it (100vh = the frame). */
 body.command-host .cmd-panel-body { max-height: calc(100vh - 40px); }
