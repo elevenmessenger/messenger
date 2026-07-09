@@ -11,6 +11,7 @@ public enum RichToken: Equatable {
     case link(String, URL)     // display text + validated http(s) href
     case bold(String)
     case italic(String)
+    case boldItalic(String)    // ***both*** — the one combined mark
     case strike(String)
     case code(String)
 }
@@ -22,7 +23,7 @@ private let urlRE = try! NSRegularExpression(
     options: [.caseInsensitive])
 private let trailingRE = try! NSRegularExpression(pattern: "[.,!?;:'\")\\]}]+$")
 private let formatRE = try! NSRegularExpression(
-    pattern: "`([^`\\n]+)`|\\*\\*([^*\\n]+)\\*\\*|\\*([^*\\n]+)\\*|(?<![\\w])_([^_\\n]+)_(?![\\w])|~([^~\\n]+)~")
+    pattern: "`([^`\\n]+)`|\\*\\*\\*([^*\\n]+)\\*\\*\\*|\\*\\*([^*\\n]+)\\*\\*|\\*([^*\\n]+)\\*|(?<![\\w])_([^_\\n]+)_(?![\\w])|~([^~\\n]+)~")
 
 // format.js BARE_TLDS: scheme-less "host.tld" links only for real TLDs, so
 // node.js / index.html / main.go stay plain text.
@@ -83,7 +84,8 @@ func tokenizeText(_ text: String) -> [(text: String, href: URL?)] {
     return tokens
 }
 
-// format.js formatSegment: inline `code` / **bold** / *italic* / _italic_ / ~strike~.
+// format.js formatSegment: inline `code` / ***bold italic*** / **bold** /
+// *italic* / _italic_ / ~strike~.
 private func formatSegment(_ text: String, into out: inout [RichToken]) {
     let str = ns(text)
     var last = 0
@@ -92,8 +94,8 @@ private func formatSegment(_ text: String, into out: inout [RichToken]) {
             out.append(.text(str.substring(with: NSRange(location: last, length: m.range.location - last))))
         }
         let makers: [(Int, (String) -> RichToken)] = [
-            (1, RichToken.code), (2, RichToken.bold), (3, RichToken.italic),
-            (4, RichToken.italic), (5, RichToken.strike),
+            (1, RichToken.code), (2, RichToken.boldItalic), (3, RichToken.bold),
+            (4, RichToken.italic), (5, RichToken.italic), (6, RichToken.strike),
         ]
         for (group, make) in makers {
             let r = m.range(at: group)

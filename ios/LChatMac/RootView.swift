@@ -65,13 +65,28 @@ struct RootView: View {
 
     // A rail entry with no native identity: signing in again pulls the key
     // from the member's Eleven account; there is deliberately no web fallback.
+    // Sign-in is the pane's PRIMARY action — the copy tells you to sign in, so
+    // the button must be right here, not hidden in Settings (removal stays as
+    // the destructive escape hatch).
     private func lockedPane(_ chat: SavedChat) -> some View {
         ContentUnavailableView {
             Label(app.serverName(chat), systemImage: "lock")
         } description: {
             Text("This space can't be unlocked on this Mac. Sign in with Eleven to bring its key back, or remove it from the rail.")
         } actions: {
+            if firstRunSignIn.phase.busy {
+                ProgressView().controlSize(.small)
+            } else {
+                Button("Sign In with Eleven…") {
+                    Task { await firstRunSignIn.signIn(into: app) }
+                }
+                .buttonStyle(.borderedProminent)
+            }
             Button("Remove from This Mac", role: .destructive) { app.remove(chat) }
+            if case .failed(let msg) = firstRunSignIn.phase {
+                Text(msg).font(.footnote).foregroundStyle(.red)
+                    .frame(maxWidth: 420)
+            }
         }
     }
 
