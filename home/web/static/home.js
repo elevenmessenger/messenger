@@ -22,6 +22,7 @@ import {
 import {
   partitionServers, partitionArchived, setArchived,
   toggleStar, moveInGroup, orderServers, filterServers, soleAdminHold,
+  addTombstone, clearTombstone, mergeRemoved,
 } from "/static/serverlist.js";
 import { mountFader } from "/static/fader.js";
 import { startHomeLoader, finishHomeLoader } from "/static/bootscene.js";
@@ -106,7 +107,18 @@ async function saveVault() {
     const opened = await openBlob(cur.bytes, dekKey);
     const merged = new Map(opened.obj.servers.map((s) => [s.url, s]));
     for (const s of vault.obj.servers) merged.set(s.url, s);
-    vault = { obj: { ...opened.obj, servers: [...merged.values()] }, keys: opened.keys, version: cur.version };
+    // Tombstones union newest-per-url, except where OUR list still holds the
+    // entry — this page's list is the user's current intent, so a removal that
+    // raced in from elsewhere loses to it (and an entry we just deleted here
+    // keeps its tombstone and wins over the other writer's copy).
+    const removed = mergeRemoved(opened.obj.removed, vault.obj.removed)
+      .filter((t) => !vault.obj.servers.some((s) => s.url === t.url));
+    const obj = {
+      ...opened.obj,
+      servers: [...merged.values()].filter((s) => !removed.some((t) => t.url === s.url)),
+    };
+    if (removed.length) obj.removed = removed; else delete obj.removed;
+    vault = { obj, keys: opened.keys, version: cur.version };
   }
   throw new Error("could not save after retry");
 }
@@ -574,6 +586,7 @@ async function requestSpace() {
   const host = new URL(url).host;
   vault.obj.servers = (vault.obj.servers || []).filter((s) => s.url !== url);
   vault.obj.servers.push({ url, name: host });
+  vault.obj.removed = clearTombstone(vault.obj.removed, url); // a deliberate add wins
   try {
     await saveVault();
   } catch {
@@ -925,6 +938,9 @@ async function deleteAccess() {
   if (!archiving || sternSoleAdmin) return; // the last-admin hold — see updateSternHold
   const s = archiving;
   vault.obj.servers = (vault.obj.servers || []).filter((x) => x.url !== s.url);
+  // The tombstone makes the removal STICK: signed-in devices drop their copy
+  // and stop re-pushing it, instead of resurrecting the entry on next sync.
+  vault.obj.removed = addTombstone(vault.obj.removed, s.url, Date.now());
   archiveStatus("Deleting…", "busy");
   try {
     await saveVault();
@@ -966,6 +982,7 @@ async function destroyForEveryone() {
       throw new Error(body.message || body.error || `Couldn't delete (HTTP ${res.status}).`);
     }
     vault.obj.servers = (vault.obj.servers || []).filter((x) => x.url !== s.url);
+    vault.obj.removed = addTombstone(vault.obj.removed, s.url, Date.now());
     try { await saveVault(); } catch { /* the space is gone; the entry retries next save */ }
     afterDelete("Space destroyed.");
   } catch (e) {
