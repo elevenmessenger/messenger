@@ -8,9 +8,10 @@ import CryptoKit
 // docs/invite-redesign.md.
 public enum InviteCrypto {
     public struct Derived {
-        public let id: String        // b64url HKDF("lchat-invite-id")
-        public let wrapKey: GroupKey // AES-GCM from HKDF("lchat-invite-wrap")
-        public let claimHash: String // lowercase hex SHA-256 of the claim secret
+        public let id: String          // b64url HKDF("lchat-invite-id")
+        public let wrapKey: GroupKey   // AES-GCM from HKDF("lchat-invite-wrap")
+        public let claimSecret: String // b64url HKDF("lchat-invite-claim") — sent raw to CLAIM
+        public let claimHash: String   // lowercase hex SHA-256 of the claim secret (stored on MINT)
     }
 
     /// A fresh 128-bit invite secret (crypto.js randomSecret).
@@ -33,6 +34,7 @@ public enum InviteCrypto {
             .map { String(format: "%02x", $0) }.joined()
         return Derived(id: bits("lchat-invite-id").base64urlEncodedString(),
                        wrapKey: try GroupKey(rawKey: bits("lchat-invite-wrap")),
+                       claimSecret: claimSecret,
                        claimHash: claimHash)
     }
 

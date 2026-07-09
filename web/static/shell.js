@@ -102,6 +102,7 @@ import "/static/apps/vault.js";
 import "/static/apps/board.js";
 import "/static/apps/connect.js";
 import "/static/apps/dnsimple.js";
+import "/static/apps/github.js";
 import { startTour } from "/static/apps/tutorial.js"; // also registers the /tutorial floor command
 import { startSetup } from "/static/apps/setup.js"; // the first-run setup conversation (also registers its app)
 import { startWelcome } from "/static/apps/welcome.js"; // the joiner welcome conversation (also registers its app)
@@ -225,7 +226,34 @@ const CHIP_RUNNERS = {
   // DM). The tour renders as private notices via chat.js's appendNotice; the chip
   // stays as-is (returns null), since the tour appears below it in the feed.
   open_tutorial: () => (startTour((spec) => appendNotice(activeId, spec)), null),
+  // Connected-service op: the tap IS the consent (a write chip's label carries
+  // the manifest's confirm line). Lock the chip immediately so a double-tap
+  // can't run the op twice; the run is async and its outcome lands as a private
+  // notice in the thread the chip was tapped in.
+  service_op: (a) => {
+    const threadId = activeId;
+    requestOp(a.service, a.op, a.args, a.access).then((res) =>
+      appendNotice(threadId, { text: res.ok ? summarizeOpResult(a, res) : `Couldn't run that: ${res.error}` })
+    );
+    return a.access === "write" ? "Confirmed ✓" : "Requested ✓";
+  },
 };
+
+// A small, safe line for a completed service op. res.data can be a large JSON
+// string from the provider — surface at most a name/id from it, never dump it.
+function summarizeOpResult(a, res) {
+  let text = `Done — ${a.op} on ${a.service} succeeded.`;
+  if (typeof res.data === "string" && res.data) {
+    try {
+      const parsed = JSON.parse(res.data);
+      const d = parsed && parsed.data ? parsed.data : parsed;
+      const v = d && !Array.isArray(d) && (d.name || d.title || d.id);
+      if (typeof v === "string" || typeof v === "number") text += ` (${String(v).slice(0, 200)})`;
+      if (Array.isArray(d)) text = `Done — ${a.op} on ${a.service} returned ${d.length} item${d.length === 1 ? "" : "s"}.`;
+    } catch {}
+  }
+  return text;
+}
 const chipLabel = (a) =>
   a.label ||
   {
@@ -234,6 +262,7 @@ const chipLabel = (a) =>
     open_theme_picker: "Open theme picker",
     open_profile: "Edit my profile",
     open_tutorial: "Take the tour",
+    service_op: `Run ${a.op} on ${a.service}`,
   }[a.type];
 
 function buildActionChips(actions) {
@@ -2614,13 +2643,83 @@ async function completeOAuth(pend, code) {
   const sealed = await awaitConnectToken(target.thread.id, key, pend.service);
   if (!sealed) throw new Error("the bot didn't hand back a token — is it running?");
   const opened = await openSealed(sealed, session.userPriv);
+  // Expiring-token providers hand back {secret, refresh, expires_at}; store
+  // the whole pair (absent fields drop out of the JSON) so ops can rotate it.
+  await storeCredential(pend.service, opened);
+}
+
+// Seal a credential object to the member's OWN key and store the opaque blob —
+// the storage half of connecting, shared by the OAuth completion and the
+// renewed-pair path (a bot rotating an expired token mid-op).
+async function storeCredential(service, cred) {
   const me = roster.find((e) => e.user_id === myUserId);
-  const r = await fetch(`/api/connected/${encodeURIComponent(pend.service)}`, {
+  const blob = await sealForPub(me.public_key, { secret: cred.secret, refresh: cred.refresh, expires_at: cred.expires_at });
+  const r = await fetch(`/api/connected/${encodeURIComponent(service)}`, {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ token: session.token, blob: await sealForPub(me.public_key, { secret: opened.secret }) }),
+    body: JSON.stringify({ token: session.token, blob }),
   });
   if (!r.ok) throw new Error(`couldn't save the connection (${r.status})`);
+}
+
+// The shared preamble of every connected-service op: locate the bot channel and
+// reopen the member's stored credential. Returns { target, key, opened } on
+// success, { error } otherwise. The reopened secret never leaves this module —
+// callers reseal it into a short-lived grant addressed to the bot's own key.
+async function openOpChannel(service) {
+  if (!session.userPriv) return { error: "connecting services isn't supported in the native app yet" };
+  const target = findBotThread();
+  if (!target) return { error: "start a chat with a bot first — it does the work" };
+  const key = threadKeys[target.thread.id];
+  if (!key || !ws || ws.readyState !== WebSocket.OPEN) return { error: "not connected right now" };
+  const r = await fetch(`/api/connected/${encodeURIComponent(service)}?token=${encodeURIComponent(session.token)}`);
+  const got = r.ok ? await r.json() : {};
+  if (!got.connected || !got.blob) return { error: `you haven't connected ${service} yet` };
+  let opened;
+  try {
+    opened = await openSealed(got.blob, session.userPriv);
+  } catch {
+    return { error: "couldn't reopen your stored credential" };
+  }
+  return { target, key, opened };
+}
+
+// Run one registry op through the bot (the generalized sibling of the legacy
+// dnsimple-shaped requestData below): seal a short-lived, ACCESS-SCOPED grant
+// to the bot's key — a "read" grant cannot run a write op — send `connect.op`
+// with the manifest's named args, and await the structured `connect.result`
+// matched by rid. Used by the service_op consent chip and exposed to apps as
+// ctx.host.connected.requestOp.
+async function requestOp(service, op, args, access, ttlMs = 120000) {
+  const ch = await openOpChannel(service);
+  if (ch.error) return { ok: false, error: ch.error };
+  const rid = bytesToB64url(crypto.getRandomValues(new Uint8Array(12)));
+  const grant = await sealForPub(ch.target.bot.public_key, {
+    service,
+    token: ch.opened.secret,
+    exp: Date.now() + ttlMs,
+    access: access || "read",
+    // Expiring-token providers: the refresh token + expiry ride in the grant
+    // so the bot can rotate a stale pair mid-op (absent fields drop out).
+    refresh: ch.opened.refresh,
+    token_expires_at: ch.opened.expires_at,
+  });
+  const payload = { type: "connect.op", service, op, args: args || {}, grant, rid, name: session.name, ts: Date.now() };
+  if (myUserId) payload.uid = myUserId;
+  ws.send(JSON.stringify({ type: "msg", thread_id: ch.target.thread.id, blob: await encrypt(ch.key, payload) }));
+  const res = await awaitConnectResult(ch.target.thread.id, ch.key, rid);
+  if (!res) return { ok: false, error: "the bot didn't respond — is it running?" };
+  if (res.error) return { ok: false, error: res.error };
+  // The bot rotated the pair mid-op and sealed the fresh one to us: re-store
+  // it (best-effort — the op itself already succeeded) so the next op starts
+  // from the live pair. Providers' refresh tokens are single-use, so this
+  // device (the one that triggered the rotation) is the one that persists it.
+  if (res.renewed) {
+    try {
+      await storeCredential(service, await openSealed(res.renewed, session.userPriv));
+    } catch {}
+  }
+  return { ok: true, ...res };
 }
 
 setHostBridge({
@@ -2642,15 +2741,16 @@ setHostBridge({
       const r = await fetch(`/api/connected?token=${encodeURIComponent(session.token)}`);
       return r.ok ? (await r.json()).services || [] : [];
     },
-    // True while a returned OAuth code is being exchanged (or waiting to be) — so
-    // the surface can show "Connecting…" instead of flashing "Not connected".
+    // The service whose returned OAuth code is being exchanged (or waiting to
+    // be), else "" — so the surface can show that row as "Connecting…" instead
+    // of flashing "Not connected". Truthy/falsy for old callers.
     pending() {
-      if (oauthCompleting) return true;
       try {
         const p = JSON.parse(sessionStorage.getItem("lchat_oauth") || "null");
-        return !!(p && p.code);
+        if (oauthCompleting) return (p && p.service) || "dnsimple";
+        return p && p.code ? p.service || "dnsimple" : "";
       } catch {
-        return false;
+        return "";
       }
     },
     async disconnect(service) {
@@ -2661,6 +2761,13 @@ setHostBridge({
     // Warm the OAuth config so the Connect click can open the popup directly.
     prepare(service) {
       loadOAuthCfg(service);
+    },
+    // Whether the broker has an OAuth app for this service — the catalog only
+    // renders a "Connect with X" button when the flow can actually start
+    // (otherwise the row offers paste-a-token alone).
+    async oauthReady(service) {
+      const cfg = await loadOAuthCfg(service);
+      return !!(cfg && cfg.client_id && cfg.authorize_url && cfg.redirect_uri);
     },
     // Open the authorize popup. If config is already warm (the surface prefetched
     // it), open synchronously so the click's user-gesture is kept and the popup
@@ -2673,25 +2780,13 @@ setHostBridge({
     },
     request(service, op, arg, ttlMs = 120000) {
       return (async () => {
-        if (!session.userPriv) return { ok: false, error: "connecting services isn't supported in the native app yet" };
-        const target = findBotThread();
-        if (!target) return { ok: false, error: "start a chat with a bot first — it does the work" };
-        const key = threadKeys[target.thread.id];
-        if (!key || !ws || ws.readyState !== WebSocket.OPEN) return { ok: false, error: "not connected right now" };
-        const r = await fetch(`/api/connected/${encodeURIComponent(service)}?token=${encodeURIComponent(session.token)}`);
-        const got = r.ok ? await r.json() : {};
-        if (!got.connected || !got.blob) return { ok: false, error: `you haven't connected ${service} yet` };
-        let opened;
-        try {
-          opened = await openSealed(got.blob, session.userPriv);
-        } catch {
-          return { ok: false, error: "couldn't reopen your stored credential" };
-        }
-        const grant = await sealForPub(target.bot.public_key, { service, token: opened.secret, exp: Date.now() + ttlMs });
+        const ch = await openOpChannel(service);
+        if (ch.error) return { ok: false, error: ch.error };
+        const grant = await sealForPub(ch.target.bot.public_key, { service, token: ch.opened.secret, exp: Date.now() + ttlMs });
         const payload = { type: "connect.op", service, op, domain: arg, grant, name: session.name, ts: Date.now() };
         if (myUserId) payload.uid = myUserId;
-        ws.send(JSON.stringify({ type: "msg", thread_id: target.thread.id, blob: await encrypt(key, payload) }));
-        return { ok: true, bot: target.bot.label || "the bot" };
+        ws.send(JSON.stringify({ type: "msg", thread_id: ch.target.thread.id, blob: await encrypt(ch.key, payload) }));
+        return { ok: true, bot: ch.target.bot.label || "the bot" };
       })();
     },
     // Like request(), but a request/response round-trip: the bot answers with a
@@ -2701,30 +2796,48 @@ setHostBridge({
     // token is sealed to the bot for one op, opened only in its trust domain.
     requestData(service, op, arg, ttlMs = 120000) {
       return (async () => {
-        if (!session.userPriv) return { ok: false, error: "connecting services isn't supported in the native app yet" };
-        const target = findBotThread();
-        if (!target) return { ok: false, error: "start a chat with a bot first — it does the work" };
-        const key = threadKeys[target.thread.id];
-        if (!key || !ws || ws.readyState !== WebSocket.OPEN) return { ok: false, error: "not connected right now" };
-        const r = await fetch(`/api/connected/${encodeURIComponent(service)}?token=${encodeURIComponent(session.token)}`);
-        const got = r.ok ? await r.json() : {};
-        if (!got.connected || !got.blob) return { ok: false, error: `you haven't connected ${service} yet` };
-        let opened;
-        try {
-          opened = await openSealed(got.blob, session.userPriv);
-        } catch {
-          return { ok: false, error: "couldn't reopen your stored credential" };
-        }
+        // Legacy dnsimple wire shape (`domain: arg`, un-scoped grant) — kept
+        // byte-identical for the existing DNSimple companion; new callers use
+        // requestOp with named args + an access-scoped grant.
+        const ch = await openOpChannel(service);
+        if (ch.error) return { ok: false, error: ch.error };
         const rid = bytesToB64url(crypto.getRandomValues(new Uint8Array(12)));
-        const grant = await sealForPub(target.bot.public_key, { service, token: opened.secret, exp: Date.now() + ttlMs });
+        const grant = await sealForPub(ch.target.bot.public_key, { service, token: ch.opened.secret, exp: Date.now() + ttlMs });
         const payload = { type: "connect.op", service, op, domain: arg, grant, rid, name: session.name, ts: Date.now() };
         if (myUserId) payload.uid = myUserId;
-        ws.send(JSON.stringify({ type: "msg", thread_id: target.thread.id, blob: await encrypt(key, payload) }));
-        const res = await awaitConnectResult(target.thread.id, key, rid);
+        ws.send(JSON.stringify({ type: "msg", thread_id: ch.target.thread.id, blob: await encrypt(ch.key, payload) }));
+        const res = await awaitConnectResult(ch.target.thread.id, ch.key, rid);
         if (!res) return { ok: false, error: "the bot didn't respond — is it running?" };
         if (res.error) return { ok: false, error: res.error };
         return { ok: true, ...res };
       })();
+    },
+    // The registry-driven op runner: manifest-named args + an access-scoped
+    // grant. Same request/response round-trip as requestData.
+    requestOp,
+    // The integrations catalog the instance serves (the manifest registry):
+    // [{ id, name, category, auth, ops }, …]. null when the fetch fails, so the
+    // surface can fall back rather than render an empty catalog.
+    async catalog() {
+      try {
+        const r = await fetch(`/api/integrations?token=${encodeURIComponent(session.token)}`);
+        if (!r.ok) return null;
+        const j = await r.json();
+        return Array.isArray(j.services) ? j.services : null;
+      } catch {
+        return null;
+      }
+    },
+    // Whether one service has a stored credential (the {connected} bit only —
+    // never the blob).
+    async status(service) {
+      try {
+        const r = await fetch(`/api/connected/${encodeURIComponent(service)}?token=${encodeURIComponent(session.token)}`);
+        const got = r.ok ? await r.json() : {};
+        return { connected: !!got.connected };
+      } catch {
+        return { connected: false };
+      }
     },
   },
 });

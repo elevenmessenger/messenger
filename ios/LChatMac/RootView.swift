@@ -17,6 +17,29 @@ struct RootView: View {
     // its own MacHomeSignIn; both read the same Keychain session.
     @StateObject private var firstRunSignIn = MacHomeSignIn()
 
+    // The create-a-space takeover (the rail's + / File ▸ New Space, via
+    // app.createSpaceTick). Non-nil = the instrument owns the window.
+    @State private var createModel: CreateSpaceModel?
+
+    // The goes-to-eleven create flow. The WHOLE pipeline (provision → claim →
+    // setup_complete) runs inside `create`, under "Building your space" — the
+    // instance is persisted (and vault-pushed) before success is ever shown.
+    private func makeCreateModel() -> CreateSpaceModel {
+        CreateSpaceModel(
+            create: { [weak app] in
+                // Carry the name you already go by (your rail's first space).
+                let screenName = await MainActor.run {
+                    app?.instancesInRailOrder().first(where: { !$0.isArchived })?.screenName
+                        ?? app?.instances.first?.screenName ?? ""
+                }
+                let inst = try await SpaceCreationFlow.run(screenName: screenName)
+                await MainActor.run { app?.addInstance(inst) }
+                return inst
+            },
+            finish: { _, _ in createModel = nil },
+            cancel: { createModel = nil })
+    }
+
     var body: some View {
         HStack(spacing: 0) {
             Sidebar()
@@ -38,6 +61,19 @@ struct RootView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .allowsHitTesting(false)
         }
+        // Create-a-space takes over the WHOLE window (Paul's call — the sheet
+        // read small; the haze and dust want the full stage). Item-based
+        // (model != nil), so there's no present-before-content race.
+        .overlay {
+            if let model = createModel {
+                CreateSpaceView(model: model)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Color(nsColor: .windowBackgroundColor))
+                    .transition(.opacity)
+            }
+        }
+        .animation(.easeOut(duration: 0.18), value: createModel == nil)
+        .onChange(of: app.createSpaceTick) { _, _ in createModel = makeCreateModel() }
         // ⌘K quick-switch palette, drawn over the whole window (above the web feed).
         .overlay { if app.showPalette { CommandPalette() } }
         // The photo / video lightboxes, zooming out of their bubble over black.
@@ -65,13 +101,28 @@ struct RootView: View {
 
     // A rail entry with no native identity: signing in again pulls the key
     // from the member's Eleven account; there is deliberately no web fallback.
+    // Sign-in is the pane's PRIMARY action — the copy tells you to sign in, so
+    // the button must be right here, not hidden in Settings (removal stays as
+    // the destructive escape hatch).
     private func lockedPane(_ chat: SavedChat) -> some View {
         ContentUnavailableView {
             Label(app.serverName(chat), systemImage: "lock")
         } description: {
             Text("This space can't be unlocked on this Mac. Sign in with Eleven to bring its key back, or remove it from the rail.")
         } actions: {
+            if firstRunSignIn.phase.busy {
+                ProgressView().controlSize(.small)
+            } else {
+                Button("Sign In with Eleven…") {
+                    Task { await firstRunSignIn.signIn(into: app) }
+                }
+                .buttonStyle(.borderedProminent)
+            }
             Button("Remove from This Mac", role: .destructive) { app.remove(chat) }
+            if case .failed(let msg) = firstRunSignIn.phase {
+                Text(msg).font(.footnote).foregroundStyle(.red)
+                    .frame(maxWidth: 420)
+            }
         }
     }
 

@@ -308,13 +308,30 @@ struct NativeChatView: View {
 
     // The feed column: the web's chat header (avatar, title, ⋮ with pin/close)
     // above the messages.
-    private var feedColumn: some View {
-        VStack(spacing: 0) {
-            if let thread = selectedThread {
-                feedHeader(thread)
-                Divider()
-            }
+    @ViewBuilder private var feedColumn: some View {
+        if let thread = selectedThread, !thread.isApp, !isCompanion(thread) {
+            // Plain chats: the header rides OVER the feed as a safe-area inset,
+            // frosted with a within-window blur, so messages visibly scroll
+            // beneath it — Messages.app's header treatment (see FrostedBand).
             feed
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    VStack(spacing: 0) {
+                        feedHeader(thread)
+                        Divider()
+                    }
+                    .background(FrostedBand())
+                }
+        } else {
+            // App/companion surfaces host webviews that fill their frame (an
+            // NSView doesn't honor safe areas), so their header stays a
+            // stacked band above the pane.
+            VStack(spacing: 0) {
+                if let thread = selectedThread {
+                    feedHeader(thread)
+                    Divider()
+                }
+                feed
+            }
         }
     }
 

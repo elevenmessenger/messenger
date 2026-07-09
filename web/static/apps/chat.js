@@ -1603,6 +1603,13 @@ function renderRichText(el, text) {
         a.rel = "noopener noreferrer";
         a.textContent = tok.text;
         target.appendChild(a);
+      } else if (tok.mark === "bi") {
+        // ***bold italic*** — the one combined mark: em nested inside strong.
+        const b = document.createElement("strong");
+        const i = document.createElement("em");
+        i.textContent = tok.text;
+        b.appendChild(i);
+        target.appendChild(b);
       } else if (tok.mark) {
         const w = document.createElement(MARK_TAG[tok.mark]);
         w.textContent = tok.text;

@@ -255,6 +255,11 @@ struct RootView: View {
     // probe (EdgeTouchReporter) that observes the touch without consuming it; a
     // SwiftUI zero-distance drag would do the same but swallow the list's taps.
     @State private var edgeTouch = false
+    // Create-a-space (the goes-to-eleven flow): whether home offers it (GET
+    // /api/features), and the in-flight model while the instrument is up
+    // (item-based presentation — no present-before-content race).
+    @State private var spacesOffered = false
+    @State private var createModel: CreateSpaceModel?
 
     private let drawerWidth: CGFloat = 300
     // Slide-in / settle curve. easeOut decelerates into place and never
@@ -338,6 +343,45 @@ struct RootView: View {
         }
         // A push landing while we're open (see PushManager.inboxPing) refreshes live.
         .onChange(of: push.inboxPing) { _, _ in refreshInbox(when: true) }
+        // Whether the drawer offers "Create a new space" — home must offer it
+        // and the member must already have a space (the web's canCreateSpace
+        // gate; the server enforces the same with 403 not_eligible).
+        .task(id: "\(app.instances.isEmpty)-\(signIn.sessionExists)") {
+            guard signIn.sessionExists, !app.instances.isEmpty else { return }
+            spacesOffered = await HomeClient().features()
+        }
+        .fullScreenCover(item: $createModel) { model in
+            CreateSpaceSheet(model: model)
+        }
+        // A features() fetch that failed once must not hide the affordance for
+        // the whole session — re-check whenever the drawer opens.
+        .onChange(of: showServers) { _, open in
+            guard open, !spacesOffered, signIn.sessionExists, !app.instances.isEmpty else { return }
+            Task { spacesOffered = await HomeClient().features() }
+        }
+    }
+
+    // The goes-to-eleven create flow. The WHOLE pipeline (provision → claim →
+    // setup_complete) runs inside `create`, under "Building your space" — the
+    // instance is persisted (and vault-pushed) before success is ever shown,
+    // so quitting at the confetti can't strand a half-born space.
+    private func makeCreateModel() -> CreateSpaceModel {
+        CreateSpaceModel(
+            create: { [weak app] in
+                // Carry the name you already go by (your most recent space).
+                let screenName = await MainActor.run {
+                    app?.instances.first(where: { !$0.isArchived })?.screenName
+                        ?? app?.instances.first?.screenName ?? ""
+                }
+                let inst = try await SpaceCreationFlow.run(screenName: screenName)
+                await MainActor.run { app?.add(inst) }
+                return inst
+            },
+            finish: { inst, _ in
+                select(inst)
+                createModel = nil
+            },
+            cancel: { createModel = nil })
     }
 
     // The space to open when none is selected: the one last open on this
@@ -436,6 +480,11 @@ struct RootView: View {
                         nav.selectInstance(nil)
                         showServers = false
                     }
+                },
+                spacesOffered: spacesOffered,
+                onCreate: {
+                    createModel = makeCreateModel()
+                    showServers = false
                 }
             )
             .offset(x: (progress - 1) * drawerWidth)
