@@ -259,7 +259,16 @@ public func previewText(kind: String, payload: MessagePayload) -> String {
     var body = (payload.text ?? "")
         .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
         .trimmingCharacters(in: .whitespacesAndNewlines)
-    if body.isEmpty, let a = payload.attachments, !a.isEmpty { body = "📷 Photo" }
+    if body.isEmpty, let a = payload.attachments, !a.isEmpty {
+        // Match the web (previewText in shell.js): all-image → "📷 Photo(s)",
+        // otherwise a file chip "📎 name" so a Word doc doesn't read as a photo.
+        let n = a.count
+        if a.allSatisfy({ $0.isImage }) {
+            body = n > 1 ? "📷 \(n) photos" : "📷 Photo"
+        } else {
+            body = n > 1 ? "📎 \(n) files" : "📎 " + (a.first?.name ?? "File")
+        }
+    }
     if kind == "group", let n = payload.name, !n.isEmpty { return "\(n): \(body)" }
     return body
 }
