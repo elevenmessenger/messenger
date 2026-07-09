@@ -1,0 +1,140 @@
+# 🤖 Integrations — a suite of connected services, from one worked example
+
+Status: **built on main** (branch `integrations-github`). Generalises the
+DNSimple proof (`docs/connected-services.md`) into a catalog anyone can
+extend: GitHub, Stripe, HubSpot and friends as installable integrations, with
+read/write permissions scoped per grant — and therefore per bot — and every
+operation available to bots as a tool behind the same consent chips the rest
+of the platform uses. GitHub is the first registry-native service, with its
+own companion app (`web/static/apps/github.js`).
+
+## The shape: manifests are the palette
+
+Everything hangs off one idea, borrowed from bot recipes: **an integration is
+data, not code**. A service ships as a JSON manifest
+(`integrations/registry/`) declaring its auth, the ONE API host its
+operations may touch, and a closed list of operations — each `read` or
+`write`, writes each carrying the confirmation sentence a person taps before
+it runs. The generic executor (`integrations/exec.go`) can only do what a
+manifest spells; per-service Go code (the old `dnsimple.go`) stops being the
+growth path.
+
+**Responses are as reviewable as requests.** Each op may declare a `pick`
+projection — a root envelope to descend plus the exact fields that may flow
+back. The executor drops everything else before a result ever leaves the
+sidecar, which is both a privacy bound (the manifest review covers what data
+can enter a thread) and a practical one: an op result rides inside ONE
+end-to-end-encrypted message (64 KB blob cap), while a raw GitHub
+`/user/repos` page is ~400 KB of mostly-unwanted fields. Oversized results
+refuse honestly; nothing is ever silently truncated.
+
+What each party holds is unchanged from the DNSimple design:
+
+| Party | Holds |
+|---|---|
+| Messenger server | opaque sealed credential blobs, as ever — nothing new |
+| Connect broker | OAuth client secrets (one per OAuth-app service) + the public registry (`GET /registry`) |
+| Member's client | the credential in the clear only with the member present; seals scoped grants to bots |
+| Bot sidecar | a grant in the clear during its window; the manifest-pinned executor |
+
+## Read/write, per bot
+
+A grant sealed to a bot carries `access: "read" | "write"` alongside the
+token and expiry (an access-less grant is legacy = read-only). Because a
+grant is sealed to exactly one bot's public key, **access is per-bot by
+construction**: seal Eleven a write grant for DNSimple and your reporting bot
+a read-only one, and the executor enforces the difference — a read grant
+cannot run a write op, whatever the model asks for. Least privilege stacks in
+three layers:
+
+1. **The token itself** — mint scoped PATs (GitHub fine-grained, Stripe
+   restricted keys, DNSimple domain-scoped); the manifest's `pat_help` points
+   at each service's scoping page, and the catalog verifies a pasted token
+   immediately through the manifest's `viewer` op when one exists.
+2. **The grant** — read/write + expiry, sealed per bot, minted per operation
+   (the apps and chips use one-shot ~2-minute grants).
+3. **The tap** — every write op renders its `confirm` line as a consent chip
+   ("Register blip.com? This buys the domain and costs real money.");
+   nothing irreversible runs from model output alone.
+
+## Bots use connections as tools
+
+Interactive: *"@eleven go and register blip.com"* → the brain's `service_op`
+tool (its description is GENERATED from the registry — the closed list the
+manifests declare is the closed list the model can propose) → a whitelisted
+chip whose label, for writes, is the manifest's rendered confirm line → the
+tap seals a one-shot access-scoped grant and posts the `connect.op` → the
+sidecar executor runs it → the outcome lands as a private notice, never a
+data dump. Reads work the same minus the drama. `TestServiceOpEndToEnd`
+drives the whole flow, including the negative (a read grant refused before
+the registrar is touched).
+
+Standing (designed, deliberately not built): a member-bot charter gains
+`connections: [{service, access}]` — shown on the creation consent card like
+sources are — and at approval the client seals a standing grant to the new
+bot, renewed by presence like the DNSimple autonomous-window design
+(`docs/connected-services.md § token custody`). Task runs then expose the
+granted services' READ ops as model tools; writes stay interactive-only until
+there's a reviewed answer for unattended spending. This is the natural meet
+point with member bots (issue #432).
+
+## Connected-service apps ride the same rail
+
+A service's companion app (DNSimple's domain table, GitHub's repos/issues) is
+a normal mini-app gated by `requiresService` and fed by
+`ctx.host.connected.requestOp(service, op, args, access)` — the app renders,
+the bot executes under the grant, the `pick`-bounded result folds into the
+app's state as an ordinary typed event. That last step is what plugs
+integrations into the app **sharing model**: folded events are the thread's
+log, so the data syncs across the member's devices via snapshots exactly like
+a to-do list, and a future `groupCapable` service app would share one fetched
+view with a whole group through the same log — no new machinery.
+
+## The external registry repo
+
+The registry directory is destined to be its own public repository
+(`elevenmessenger/integrations`) — the audit surface for what integrations
+can do, growable by PR without touching this codebase. The pipeline:
+
+1. **Author** a manifest (PR to the registry repo; review = reading the ops —
+   including `pick`, which is the review of what data can flow back).
+   `integrations.Parse` is exported precisely so the registry repo's CI can
+   validate a PR'd manifest with the same fail-closed rules the binary uses.
+2. **OAuth services**: register the OAuth app once, secret into the connect
+   broker's config — the same one-place-holds-the-secret move as the push
+   relay's `.p8`. PAT-only services (GitHub, Stripe, HubSpot) need nothing
+   beyond the manifest.
+3. **Serve**: the broker embeds the registry and serves `GET /registry`
+   (CORS-open) to every instance's web client; each instance also serves its
+   own embedded copy at `GET /api/integrations` (same-origin, what the
+   catalog uses today); sidecars embed a snapshot at build time
+   (single-binary ethos) — the broker copy lets the *catalog UI* grow between
+   deploys, while *execution* trusts only the reviewed, embedded snapshot it
+   shipped with. Repo split + a broker sync-from-repo job are the ship-time
+   steps (creating the GitHub repo is deliberately a human act).
+
+## What's built (this branch)
+
+1. `integrations/registry/` — schema + README + four manifests (DNSimple,
+   GitHub, Stripe, HubSpot; reads with `pick` projections, confirmed writes).
+2. `integrations` Go package — fail-closed loader + the pinned executor
+   (arg validation, path/query escaping, JSON/form bodies, host pinning,
+   response caps, `pick` projection), embedded into the binary.
+3. Sidecar `connect.op` v2 — any manifest op, grant-scope enforcement
+   (read/write, expiry, service match); the legacy DNSimple `list` path is
+   untouched.
+4. The interactive flow — the brain's `service_op` tool → whitelisted consent
+   chip (labels sized for a whole consent sentence) → the client seals the
+   scoped one-shot grant and round-trips the op → outcome as a private notice.
+5. The catalog — `GET /api/integrations` + broker `GET /registry`; the
+   Integrations app lists every service with paste-a-scoped-PAT (verified on
+   save via `viewer`) and OAuth where the broker has an app (DNSimple).
+6. The GitHub app — repos, per-repo open issues/PRs, open-an-issue (the first
+   write a member performs from inside an app, consented by the form itself).
+
+Out of scope, called out honestly: standing charter grants (above), OAuth
+apps for the three new services (manifests say `pat` until each app is
+registered in the broker), Disconnect-revokes-provider-side, native catalog
+UI (connected services remain web-only), and the Node reference sidecar
+(`agent/`) neither executes registry ops nor proposes `service_op` — the Go
+sidecar is the production path.
