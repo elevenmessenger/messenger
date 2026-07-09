@@ -281,6 +281,13 @@ model; it's the existing one pointed at a different thread:
   host adds the prefix. In a group it's called with `{ group: true }` as a
   second argument, for wording that must differ when many people read it
   (Reminders drops "you asked me" there) — apps that don't care ignore it.
+  🤖 The host also substitutes **“You”** for the reader's own action
+  (`foldGroupAppEventBubble` in `shell.js`, matching `membershipLine`'s
+  join/leave convention) — this is automatic and free; write your `text` as if
+  it always follows a name (`added “buy milk”`), never bake in “You” yourself,
+  or a bystander reading someone else's event will see “You added “buy milk””.
+  This attribution is unique to `chatMessage` — a `preview` hook (below) gets
+  no such help and must do its own “You” check.
 - **@-mention runs the default command.** "@To-do buy milk" typed in the
   conversation runs the app's `defaultCommand` with the rest of the text — the
   event is what lands, shown as an action line, and the app joins the `@`
@@ -707,6 +714,34 @@ returns the sidebar preview line, `unread(event)` says whether a live event
 lights the thread's unread dot. Both default to silent (the old behaviour);
 poll opts in — a new poll previews as `📊 <question>` and marks unread, while
 votes stay quiet. Push wording for app events is the `notice` field (Voice).
+
+🤖 `preview` gets no `{ group }`-style hint and no ctx — it's a pure
+`event => string`, called for BOTH your personal thread's row and a group's.
+Two things worth knowing before you write one (learned adding vault.js's):
+
+- **It runs your event through, not a generic formatter.** Before `preview`
+  existed for a given type, the host fell back to treating the raw typed event
+  as if it were a plain chat message (reading `.text`) — which a typed event
+  doesn't have, so a group row read as the sender's name, a colon, and nothing
+  (`"Ciara: "`). This is fixed at the host level (both the live path and the
+  cold-load path in `shell.js`'s `loadThreads` now call `preview()` for any
+  typed event, updating the row only when it returns non-null) — but it means
+  **any event type your reducer owns should either have a `preview` line or
+  stay silent on purpose**; there's no longer a "raw" fallback to fall into by
+  accident, so don't leave a type unhandled by assuming something reasonable
+  will show.
+- **"You" is on you.** Unlike `chatMessage` (attributed by the host, see
+  above), `preview` has to do its own "your own event" check — import
+  `currentUserId` from `../apps.js` and compare it to `event.uid`:
+  ```js
+  import { defineApp, currentUserId } from "../apps.js";
+  preview(e) {
+    const who = e.uid && e.uid === currentUserId() ? "You" : e.name || "Someone";
+    return `${who} did the thing`;
+  }
+  ```
+  `currentUserId()` exists for exactly this — a narrow door to "who's reading"
+  for the pure hooks (`preview`, and any future one) that don't get a `ctx`.
 
 ### Embedded (native shell) mode
 
