@@ -8,13 +8,13 @@
 // tests while still resolving to /static/apps.js in the browser.
 import { defineApp, addItem, updateItem, removeItem, partitionByGrace } from "../apps.js";
 
-// How long a checked-off to-do lingers (struck through, with its countdown ring)
-// before it tucks into Completed — short, since ticking a to-do is usually
-// deliberate. The ring depletes on a curve that moves immediately (so it visibly
-// starts the instant you tick) and then accelerates into the tuck.
+// How long a checked-off to-do lingers before it tucks into Completed. The
+// completion flourish is the Reminders-app convention (and the schema
+// renderer's checkbox convention): the circle fills accent the instant you
+// tick, the row takes this beat — struck through, still tappable to undo —
+// then folds away. No countdown ring; the fill IS the feedback.
 const TODO_GRACE_MS = 750;
-const RING_EASE = "cubic-bezier(0.3, 0.1, 0.7, 0.6)"; // immediate start, then speeds up
-const TUCK_AFTER_MS = 25; // beat between the ring finishing and the fold-up starting
+const TUCK_AFTER_MS = 25; // beat between the grace window ending and the fold-up starting
 
 // A to-do is { id, text, done, doneAt, by }. The events map below IS the model:
 // its keys are the event types this app owns, its values fold each event into new
@@ -106,23 +106,9 @@ export const app = defineApp({
   font-size: 13px; line-height: 1; display: flex; align-items: center; justify-content: center;
   cursor: var(--ui-cursor, pointer); padding: 0;
 }
+/* A done circle fills accent immediately — during the grace beat too; the
+   fill itself is the completion flourish (Reminders-style, no countdown ring). */
 .todo-item.done .todo-check { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
-/* During the grace period the circle carries a depleting ring around a ✓; both are
-   drawn INSIDE one SVG (geometry, not a text glyph) so the tick is dead-centre and
-   accent-coloured — no white-on-grey, no font-metric drift. Drop the fill/border so
-   only the ring + tick show. */
-.todo-item.grace .todo-check { background: transparent; border-color: transparent; }
-.todo-ring { position: absolute; inset: -1.5px; width: 23px; height: 23px; }
-.todo-ring-track { fill: none; stroke: var(--border); stroke-width: 2; }
-.todo-ring-fill {
-  fill: none; stroke: var(--accent); stroke-width: 2; stroke-linecap: round;
-  stroke-dasharray: 62.83; stroke-dashoffset: 0;
-  transform: rotate(-90deg); transform-origin: 50% 50%;
-}
-.todo-ring-check { fill: none; stroke: var(--accent); stroke-width: 2.5; stroke-linecap: round; stroke-linejoin: round; }
-/* Negative offset = the draining edge sweeps CLOCKWISE from 12 o'clock
-   (positive would retreat counterclockwise). Native's ring matches. */
-@keyframes todo-ring-deplete { to { stroke-dashoffset: -62.83; } }
 .todo-text { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
 .todo-item.done .todo-text { text-decoration: line-through; color: var(--muted); }
 .todo-remove {
@@ -194,7 +180,7 @@ export const app = defineApp({
       count.textContent = items.length ? (active.length ? `${active.length} left` : "all done 🎉") : "No to-dos yet — add one above";
 
       // Visible list = everything not yet archived, newest-first, IN PLACE (a
-      // just-checked item stays where it sits, struck-through with its ring).
+      // just-checked item stays where it sits, filled and struck-through).
       const archivedIds = new Set(archived.map((i) => i.id));
       list.replaceChildren();
       for (const item of [...items].reverse()) {
@@ -231,7 +217,7 @@ export const app = defineApp({
     // zero, sliding the rows below smoothly up — and only THEN do we repaint, so the
     // item tucks into Completed without the list jumping. We fire on a PRECISE timer
     // (the next grace item's expiry + a tiny beat), not a poll, so the fold follows
-    // the ring immediately instead of lagging up to a second behind it.
+    // the grace beat immediately instead of lagging up to a second behind it.
     let folding = false;
     let tuckTimer = null;
     const scheduleTuck = () => {
@@ -292,9 +278,9 @@ function addTodo(args, ctx, verb) {
 const completedOpen = {};
 
 // buildRow renders one to-do row. Tapping anywhere on the row toggles done/reopen
-// (so a tap during the grace period is the "undo"); the × removes it. A row inside
-// its grace window shows a depleting ring around the ✓ — a visible countdown until
-// it tucks into Completed.
+// (so a tap during the grace beat is the "undo"); the × removes it. A just-checked
+// row is indistinguishable from any done row — filled accent circle, struck-through
+// text — it simply lingers TODO_GRACE_MS before folding into Completed.
 function buildRow(item, now, ctx) {
   const grace = !!(item.done && item.doneAt && now - item.doneAt < TODO_GRACE_MS);
   const li = document.createElement("li");
@@ -309,11 +295,7 @@ function buildRow(item, now, ctx) {
   check.setAttribute("aria-label", item.done ? "Reopen" : "Mark done");
   // No own handler: the click bubbles to the row's toggle. Keeping it a real
   // <button> means it stays keyboard-focusable and labelled (Space/Enter works).
-  if (grace) {
-    check.appendChild(graceRing(now - item.doneAt)); // ring + centred ✓, one SVG
-  } else {
-    check.textContent = item.done ? "✓" : "";
-  }
+  check.textContent = item.done ? "✓" : "";
 
   const text = document.createElement("span");
   text.className = "todo-text";
@@ -331,36 +313,6 @@ function buildRow(item, now, ctx) {
 
   li.append(check, text, rm);
   return li;
-}
-
-// An SVG holding the depleting ring AND a centred ✓ check mark (drawn geometry, so
-// the tick is exactly centred — no font-metric drift). The ring drains over the
-// grace window on RING_EASE (moves immediately, then speeds up); animation-delay is
-// the negative elapsed time so it picks up mid-countdown on a repaint (or reopen),
-// and the duration is TODO_GRACE_MS so the visual and partitionByGrace stay locked.
-function graceRing(elapsed) {
-  const NS = "http://www.w3.org/2000/svg";
-  const svg = document.createElementNS(NS, "svg");
-  svg.setAttribute("class", "todo-ring");
-  svg.setAttribute("viewBox", "0 0 24 24");
-  svg.setAttribute("aria-hidden", "true");
-  const track = document.createElementNS(NS, "circle");
-  track.setAttribute("class", "todo-ring-track");
-  track.setAttribute("cx", "12");
-  track.setAttribute("cy", "12");
-  track.setAttribute("r", "10");
-  const fill = document.createElementNS(NS, "circle");
-  fill.setAttribute("class", "todo-ring-fill");
-  fill.setAttribute("cx", "12");
-  fill.setAttribute("cy", "12");
-  fill.setAttribute("r", "10");
-  fill.style.animation = `todo-ring-deplete ${TODO_GRACE_MS}ms ${RING_EASE} forwards`;
-  fill.style.animationDelay = `-${Math.max(0, Math.round(elapsed))}ms`;
-  const check = document.createElementNS(NS, "path");
-  check.setAttribute("class", "todo-ring-check");
-  check.setAttribute("d", "M7.5 12.5 L10.5 15.5 L16.5 8.5"); // ✓ centred on (12,12)
-  svg.append(track, fill, check);
-  return svg;
 }
 
 // Whether the OS asks us to minimise motion — the fold-up is skipped if so.

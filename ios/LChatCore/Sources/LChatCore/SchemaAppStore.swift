@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 
 // 🤖 The native runtime for one schema-described app thread (To-do, Reminders):
 // owns the folded state and the transport, so SchemaAppView can be a pure
@@ -165,7 +166,9 @@ public final class SchemaAppStore: ObservableObject {
         graceTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(max(0, next - now + 40) * 1_000_000))
             guard !Task.isCancelled else { return }
-            self?.graceBeat += 1
+            // Animated: this publish is what tucks a lapsed row into its
+            // collapsible section, and the list should slide, not jump.
+            withAnimation(.default) { self?.graceBeat += 1 }
             self?.scheduleGraceRepaint()
         }
     }

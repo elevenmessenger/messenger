@@ -1,1 +1,1 @@
-🤖 The little countdown ring on a checked-off to-do (and a just-fired reminder) now drains clockwise, the way a clock would.
+🤖 Checking off a to-do now feels like it should: the circle fills in, the item takes a beat — still tappable to undo — and then slips into Completed. Fired reminders settle into Previous the same way.

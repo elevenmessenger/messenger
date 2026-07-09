@@ -84,7 +84,6 @@
         { "text": "No reminders yet. Add one above, or type /remind in any chat." }
       ],
       "row": {
-        "graceRing": true,
         "title": { "text": "{item.text}", "strike": { "truthy": "$item.fired" }, "muted": { "truthy": "$item.fired" } },
         "subtitle": [
           { "if": { "all": [{ "truthy": "$item.fired" }, { "truthy": "$item.firedAt" }] }, "text": "Reminded · {item.firedAt|reltime}" },

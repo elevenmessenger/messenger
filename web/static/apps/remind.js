@@ -286,18 +286,6 @@ export const app = defineApp({
 .remind-item:hover .remind-remove, .remind-remove:focus-visible { opacity: 1; }
 @media (pointer: coarse) { .remind-remove { opacity: 1; } }
 .remind-empty { color: var(--muted); font-size: 13px; text-align: center; padding: 18px 0; line-height: 1.5; }
-/* A just-fired reminder carries a depleting ring for the grace window before it
-   tucks into "Previous reminders" — a visible "moving to history" countdown. */
-.remind-ring { flex: 0 0 auto; width: 18px; height: 18px; margin-top: 1px; }
-.remind-ring-track { fill: none; stroke: var(--border); stroke-width: 2.5; }
-.remind-ring-fill {
-  fill: none; stroke: var(--accent); stroke-width: 2.5; stroke-linecap: round;
-  stroke-dasharray: 62.83; stroke-dashoffset: 0;
-  transform: rotate(-90deg); transform-origin: 50% 50%;
-}
-/* Negative offset = the draining edge sweeps CLOCKWISE from 12 o'clock
-   (positive would retreat counterclockwise). Native's ring matches. */
-@keyframes remind-ring-deplete { to { stroke-dashoffset: -62.83; } }
 .remind-previous { margin-top: 8px; }
 .remind-previous-toggle {
   background: none; border: none; padding: 8px 2px; font: inherit; font-size: 13px; font-weight: 600;
@@ -438,10 +426,11 @@ export const app = defineApp({
 const previousOpen = {};
 
 // buildRow renders one reminder row. Upcoming rows show a live countdown and a ×
-// (cancel); a just-fired row shows a depleting ring (its grace window before it
-// tucks into Previous) plus the ×; a Previous row shows when it fired and the ×
-// (delete from history). Reminders aren't tap-to-toggle — there's nothing to undo
-// about a reminder that already fired — so only the × acts.
+// (cancel); a just-fired row simply lingers — struck through, "Reminded" — for its
+// grace window before tucking into Previous (the settle-then-file beat, no ring);
+// a Previous row shows when it fired and the × (delete from history). Reminders
+// aren't tap-to-toggle — there's nothing to undo about a reminder that already
+// fired — so only the × acts.
 function buildRow(item, now, ctx) {
   const grace = !!(item.fired && item.firedAt && now - item.firedAt < DONE_GRACE_MS);
   const li = document.createElement("li");
@@ -475,7 +464,6 @@ function buildRow(item, now, ctx) {
   }
 
   li.append(main);
-  if (grace) li.append(graceRing(now - item.firedAt)); // depleting ring on its way to Previous
   li.append(removeButton(ctx, item));
   return li;
 }
@@ -488,31 +476,6 @@ function removeButton(ctx, item) {
   rm.textContent = "×";
   rm.onclick = () => dismiss(ctx, item);
   return rm;
-}
-
-// An SVG ring that depletes over the grace window (duration DONE_GRACE_MS so the
-// visual matches partitionByGrace). animation-delay is the negative elapsed time,
-// so it picks up mid-countdown on a repaint rather than restarting.
-function graceRing(elapsed) {
-  const NS = "http://www.w3.org/2000/svg";
-  const svg = document.createElementNS(NS, "svg");
-  svg.setAttribute("class", "remind-ring");
-  svg.setAttribute("viewBox", "0 0 24 24");
-  svg.setAttribute("aria-hidden", "true");
-  const track = document.createElementNS(NS, "circle");
-  track.setAttribute("class", "remind-ring-track");
-  track.setAttribute("cx", "12");
-  track.setAttribute("cy", "12");
-  track.setAttribute("r", "10");
-  const fill = document.createElementNS(NS, "circle");
-  fill.setAttribute("class", "remind-ring-fill");
-  fill.setAttribute("cx", "12");
-  fill.setAttribute("cy", "12");
-  fill.setAttribute("r", "10");
-  fill.style.animation = `remind-ring-deplete ${DONE_GRACE_MS}ms linear forwards`;
-  fill.style.animationDelay = `-${Math.max(0, Math.round(elapsed))}ms`;
-  svg.append(track, fill);
-  return svg;
 }
 
 // fire is the offline fallback: when a reminder's server schedule failed (no

@@ -148,9 +148,11 @@ stay correct.
 Splits the collection into `active` (flag false), `grace` (flagged, younger
 than `graceMs`) and `archived` — **derived from the clock at render time**,
 never by a timer mutating state. A flagged item with no timestamp (legacy
-data) reads as long-archived. Renderers show the depleting ring on `grace`
-rows (`row.graceRing: true`) and tuck expired ones into the collapsible
-section.
+data) reads as long-archived. The renderer convention for `grace` rows is the
+Reminders-app completion flourish: the completed control fills immediately
+(checkbox goes accent), the row lingers in place for the window — still
+undoable — then tucks (animated) into the collapsible section. No countdown
+ring; the fill is the feedback.
 
 ### `actions` — what the user can do
 
@@ -227,7 +229,6 @@ each runtime implements them (`parseReminder` in `remind.js`; its Swift twin in
 
 ```json
 "row": {
-  "graceRing": true,
   "leading": { "kind": "check", "on": "$item.done", "action": "toggle" },
   "title": { "text": "{item.text}", "strike": { "truthy": "$item.done" }, "muted": { "truthy": "$item.done" } },
   "subtitle": [

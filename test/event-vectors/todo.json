@@ -59,7 +59,7 @@
           }
         ]
       },
-      "note": "doneAt drives the grace-period animation (stays visible ~750ms with a depleting ring, then tucks into Completed). No chat projection for done/reopen/remove (only add shows as an action line)."
+      "note": "doneAt drives the grace-period animation (the check fills immediately, the row stays visible ~750ms, then tucks into Completed — the Reminders-style completion flourish, no countdown ring). No chat projection for done/reopen/remove (only add shows as an action line)."
     },
     {
       "name": "todo_reopen",

@@ -1,8 +1,8 @@
 import SwiftUI
 
 // 🤖 The native renderer for schema-described apps: assembles the schema's
-// main list view (composer, summary, search, sections, rows with grace rings)
-// and its detail ("show") view from stock SwiftUI components, styled to the
+// main list view (composer, summary, search, sections, rows) and its detail
+// ("show") view from stock SwiftUI components, styled to the
 // platform's HIG idiom — inset-grouped lists, pull-down search, swipe and
 // context-menu actions, ContentUnavailableView empty states on iOS; a hover
 // pane on the Mac. One renderer for every schema — the app-specific part is
@@ -311,10 +311,6 @@ public struct SchemaAppView: View {
                 }
             }
             Spacer(minLength: 0)
-            if listRow.grace, SchemaEngine.truthy(rowSpec["graceRing"]), rowSpec["leading"].isNull {
-                // Apps without a leading check show the standalone settling ring.
-                GraceRing(item: item, schema: store.schema, now: now, size: 18)
-            }
             #if os(macOS)
             // The Mac reveals row actions on hover (there's no swipe); iOS
             // rows stay clean — swipe and the context menu carry them.
@@ -378,6 +374,9 @@ public struct SchemaAppView: View {
         #endif
     }
 
+    // The checkbox convention (Reminders-style completion flourish): the
+    // circle fills accent the instant it's checked — during the grace beat
+    // too, when the row lingers, still undoable, before tucking away.
     @ViewBuilder private func leading(_ spec: AppJSON, item: AppJSON, grace: Bool, now: Double) -> some View {
         if spec["kind"].stringValue == "check" {
             let on = SchemaEngine.truthy(SchemaEngine.evalValue(spec["on"], .init(["item": item])))
@@ -386,14 +385,10 @@ public struct SchemaAppView: View {
                     Task { await store.run(action, item: item) }
                 }
             } label: {
-                if grace, SchemaEngine.truthy(view["row"]["graceRing"]) {
-                    GraceRing(item: item, schema: store.schema, now: now, size: 22, showCheck: true)
-                } else {
-                    Image(systemName: on ? "checkmark.circle.fill" : "circle")
-                        .font(.title3)
-                        .foregroundStyle(on ? Color.accentColor : Color.secondary.opacity(0.6))
-                        .contentTransition(.symbolEffect(.replace))
-                }
+                Image(systemName: on ? "checkmark.circle.fill" : "circle")
+                    .font(.title3)
+                    .foregroundStyle(on ? Color.accentColor : Color.secondary.opacity(0.6))
+                    .contentTransition(.symbolEffect(.replace))
             }
             .buttonStyle(.borderless)
             .frame(width: 24, height: 24)
@@ -436,50 +431,6 @@ private struct SearchModifier: ViewModifier {
         #else
         content
         #endif
-    }
-}
-
-// MARK: - the grace ring: a depleting countdown over the linger window
-
-// The native form of the web's todo/remind SVG ring: drains linearly over the
-// remaining grace window (animation picks up mid-countdown on repaint, like
-// the web's negative animation-delay).
-struct GraceRing: View {
-    let item: AppJSON
-    let schema: AppJSON
-    let now: Double
-    var size: CGFloat
-    var showCheck = false
-    @State private var progress: Double = 0 // 0 = full ring, 1 = drained
-
-    var body: some View {
-        let atField = schema["partition"]["at"].stringValue ?? ""
-        let graceMs = max(SchemaEngine.num(schema["partition"]["graceMs"]), 1)
-        let elapsed = max(0, now - SchemaEngine.num(item[atField]))
-        let remaining = max(0, graceMs - elapsed)
-        ZStack {
-            Circle()
-                .stroke(Color.secondary.opacity(0.3), lineWidth: 2)
-            // Anchor the END at 12 o'clock and advance the start: the draining
-            // edge sweeps CLOCKWISE, matching the web rings' negative
-            // dashoffset (trimming the end instead retreats counterclockwise).
-            Circle()
-                .trim(from: progress, to: 1)
-                .stroke(Color.accentColor, style: StrokeStyle(lineWidth: 2, lineCap: .round))
-                .rotationEffect(.degrees(-90))
-            if showCheck {
-                Image(systemName: "checkmark")
-                    .font(.system(size: size * 0.5, weight: .bold))
-                    .foregroundStyle(Color.accentColor)
-            }
-        }
-        .frame(width: size, height: size)
-        .onAppear {
-            progress = elapsed / graceMs
-            withAnimation(.linear(duration: remaining / 1000)) {
-                progress = 1
-            }
-        }
     }
 }
 

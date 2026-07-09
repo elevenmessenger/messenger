@@ -78,7 +78,6 @@
         { "id": "completed", "source": "archived", "title": "Completed ({count})", "collapsible": true, "collapsed": true, "order": { "by": "doneAt", "dir": "desc" } }
       ],
       "row": {
-        "graceRing": true,
         "leading": { "kind": "check", "on": "$item.done", "action": "toggle" },
         "title": { "text": "{item.text}", "strike": { "truthy": "$item.done" }, "muted": { "truthy": "$item.done" } },
         "trailing": [
