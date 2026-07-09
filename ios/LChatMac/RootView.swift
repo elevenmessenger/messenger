@@ -76,7 +76,13 @@ struct RootView: View {
         }
         .animation(.easeOut(duration: 0.18), value: createModel == nil)
         .onChange(of: app.createSpaceTick) { _, _ in createModel = makeCreateModel() }
-        // Spaces ▸ Add from Link… — the native paste-a-link claim.
+        // Esc, routed through the AppDelegate key monitor (a view-level
+        // shortcut loses to the webview's first responder — the ⌘F lesson).
+        .onChange(of: createModel == nil) { _, isNil in app.createSpaceActive = !isNil }
+        .onChange(of: app.cancelCreateSpaceTick) { _, _ in
+            if let model = createModel, !model.busy { model.cancel() }
+        }
+        // Spaces ▸ Add from link… — the native paste-a-link claim.
         .onChange(of: app.addFromLinkTick) { _, _ in showAddFromLink = true }
         .sheet(isPresented: $showAddFromLink) { AddFromLinkSheet() }
         // ⌘K quick-switch palette, drawn over the whole window (above the web feed).
