@@ -1213,7 +1213,12 @@ struct NativeChatView: View {
                    content, senderName: name, senderUID: p.uid,
                    origin: origin, conversationID: tid,
                    groupName: thread.kind == "group" ? thread.title : nil,
-                   messageText: previewText(kind: "dm", payload: p)) {
+                   // The decorated banner names the sender itself, so reactions
+                   // take the un-attributed form (previewText would be blank —
+                   // a reaction payload has no text).
+                   messageText: p.isReactionEvent
+                       ? "Reacted \(p.emoji ?? "") to your message"
+                       : previewText(kind: "dm", payload: p)) {
                 deliver = styled
             }
             UNUserNotificationCenter.current().add(
