@@ -47,6 +47,7 @@ struct NativeFeedView: View {
     init(model: ChatFeedModel, thread: ChatThread, myUserId: String, isGroup: Bool,
          isActive: Bool = true, roster: [RosterEntry],
          instance: SavedInstance? = nil, instanceKeyB64: String? = nil,
+         selfKeys: [SelfThreadKey] = [],
          mentionAvatar: @escaping (String) -> AvatarSource?) {
         // The model arrives PARKED (NativeFeedModelCache) — folded messages and
         // a live socket survive leaving the chat, so re-opening never flashes.
@@ -72,6 +73,7 @@ struct NativeFeedView: View {
         self.thread = thread
         self.instance = instance
         self.instanceKeyB64 = instanceKeyB64
+        self.selfKeys = selfKeys
     }
 
     private let defaultCommand: AppDefaultCommand.Spec?
@@ -81,6 +83,7 @@ struct NativeFeedView: View {
     private let thread: ChatThread
     private let instance: SavedInstance?
     private let instanceKeyB64: String?
+    private let selfKeys: [SelfThreadKey]
 
     // The companion app's start-of-history intro (chatIntro on the web),
     // shown above the earliest message once all history is loaded.
@@ -107,6 +110,10 @@ struct NativeFeedView: View {
     @State private var panelVisible = false
     @State private var panelHeight: CGFloat = 240
     @State private var panelAnimates = true // the open post's animate flag, reused on close
+    // The command host's reported catalog — everything the web engine answers
+    // (member apps included) — merged into the typeahead and the forwarding
+    // decision. Empty until the page boots; WebPanelCommands is the fallback.
+    @State private var webCommands: [WebCommand] = []
     // The native composer's draft — cleared only when a send actually reaches
     // the server (model.send returns false on a down socket, keeping the text).
     @State private var draft = ""
@@ -760,9 +767,11 @@ struct NativeFeedView: View {
             // mid-text edits needs the NSTextView-backed field (iOS's
             // ComposerField pattern) — container work.
             taToken = composerToken(text)
+            let known = Set(appCommands.map(\.name))
+            let dynamic = webCommands.filter { !known.contains($0.name) }.map { (name: $0.name, desc: $0.desc) }
             taItems = taToken.map {
                 typeaheadItems($0, roster: roster, myUserId: myUserId, hasBot: hasBot,
-                               appCommands: appCommands)
+                               appCommands: appCommands + dynamic)
             } ?? []
             taIndex = 0
             // The typing beats: alive while there's a draft, an immediate
@@ -1047,7 +1056,8 @@ struct NativeFeedView: View {
     private func ensureCommandHost() -> CommandHost? {
         guard let instance else { return nil }
         let host = commandHost ?? CommandHostCache.shared.host(
-            for: instance, thread: thread, myUserId: myUserId, instanceKeyB64: instanceKeyB64)
+            for: instance, thread: thread, myUserId: myUserId, instanceKeyB64: instanceKeyB64,
+            selfKeys: selfKeys)
         if commandHost == nil { commandHost = host }
         host.sink = { event in
             switch event {
@@ -1082,6 +1092,8 @@ struct NativeFeedView: View {
                 // A command's private "only visible to you" reply — the same
                 // inline slot the default-command push-back uses.
                 setRouteNotice(from.isEmpty ? text : "\(from) — \(text)")
+            case .commands(let list):
+                webCommands = list
             }
         }
         return host
@@ -1101,21 +1113,8 @@ struct NativeFeedView: View {
         // theme, everything else falls through to a normal send so a bot
         // answers it (matching the web).
         if staged.isEmpty, replyTo == nil, draft.first == "/" {
-            // A command the web engine owns (/emoji — WebPanelCommands) runs in
-            // the thread's command-host webview: its reply posts back as an
-            // inline notice, a panel reveals the webview above the composer.
-            // Cleared immediately, like the web composer — runCommand consumes
-            // a command attempt synchronously (a booting page queues it).
-            if WebPanelCommands.owns(draft) {
-                if let host = ensureCommandHost() {
-                    cmdLog.notice("forwarding to the command host: \(draft, privacy: .public)")
-                    host.run(draft)
-                    draft = "" // onChange(of: draft) ends the typing beat
-                } else {
-                    cmdLog.error("no command host (no instance for this pane) — command dropped")
-                }
-                return
-            }
+            // Native-owned commands first (/me, /theme, /themes) — the composer
+            // itself answers these, exactly as before.
             switch SlashCommand.parse(draft, meName: model.myScreenName) {
             case .me(let line):
                 if model.sendAction(line) { draft = "" }
@@ -1129,7 +1128,26 @@ struct NativeFeedView: View {
                 openThemeSettings()
                 return
             case .help, .sendAsMessage:
-                break // fall through — a bot answers /help and bot commands
+                break
+            }
+            // Everything else the WEB ENGINE may own — the command host's
+            // reported catalog covers built-ins, custom apps, AND member apps
+            // (no hardcoded mirror; WebPanelCommands is only the pre-boot
+            // fallback). Forwarded with a completion: the engine answers
+            // (panel/notice) or declines — a declined draft (a bot command
+            // the engine leaves to the bot) posts as a message, mirroring the
+            // web composer's own fallthrough.
+            if let host = ensureCommandHost(), host.owns(draft) || WebPanelCommands.owns(draft) {
+                cmdLog.notice("forwarding to the command host: \(draft, privacy: .public)")
+                let text = draft
+                draft = "" // onChange(of: draft) ends the typing beat
+                host.run(text) { handled in
+                    if !handled, !model.send(text, attachments: [], replyTo: nil) {
+                        // Declined AND unsendable (down socket): put it back.
+                        if draft.isEmpty { draft = text }
+                    }
+                }
+                return
             }
         }
         // Default-command thread (To-do, Reminders): plain text — or one of the

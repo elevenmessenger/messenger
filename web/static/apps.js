@@ -1159,7 +1159,16 @@ function panelSpecFor(app, ctx, sender, spec) {
   if (typeof s.render !== "function" && app && typeof app.panel === "function") {
     const data = s.data === undefined ? null : s.data;
     s.render = (el, handle) =>
-      app.panel(data, el, { ...handle, emit: ctx.emit, id: ctx.id, me: ctx.me, getState: ctx.getState });
+      app.panel(data, el, {
+        ...handle,
+        emit: ctx.emit,
+        id: ctx.id,
+        me: ctx.me,
+        getState: ctx.getState,
+        // A private "only visible to you" record where the member typed —
+        // how a QUIET app leaves a trace after its panel did something.
+        reply: (r) => ctx.reply && ctx.reply(r),
+      });
   }
   return s;
 }

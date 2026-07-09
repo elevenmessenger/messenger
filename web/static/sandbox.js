@@ -109,6 +109,9 @@ export function validateManifest(m) {
   }
   // Optional companion opt-in: the app projects each event into a Chat view.
   if (m.chat !== undefined && typeof m.chat !== "boolean") return "bad chat flag";
+  // Optional quiet flag: the app-thread stays out of the sidebar when a
+  // command creates it (sticky-hidden; opening the app surfaces it).
+  if (m.quiet !== undefined && typeof m.quiet !== "boolean") return "bad quiet flag";
   // Optional defaultCommand: plain text in the Chat view runs it. Must name a
   // command the app declares (so the host has a handler to route text to).
   if (m.defaultCommand !== undefined) {
@@ -414,7 +417,7 @@ function onFrameMessage(rec, ev) {
         title: spec.title,
         position: spec.position,
         animate: spec.animate,
-        render: (el, handle) => mountPanelFrame(app, hostCtx.threadId, spec.data, el, handle),
+        render: (el, handle) => mountPanelFrame(app, hostCtx, spec.data, el, handle),
         onClose: () => teardownPanelMount(app.name),
       });
       reply(rec, m.seq, !!opened);
@@ -440,6 +443,16 @@ function onFrameMessage(rec, ev) {
       }
       break;
     }
+    case "panel-reply": {
+      // A private "only visible to you" record where the member typed — how a
+      // quiet app leaves a trace after its panel did something. Same clamping
+      // + host-owned Open chip as a command reply.
+      if (rec.panelFrame && rec.panelHostCtx && m.spec && typeof m.spec === "object") {
+        const r = sanitizeReply(m.spec, rec.app, rec.panelHostCtx);
+        if (r.text && rec.panelHostCtx.reply) rec.panelHostCtx.reply(r);
+      }
+      break;
+    }
     case "error":
       note(rec, `App error: ${String(m.message || "unknown").slice(0, 200)}`, true);
       break;
@@ -453,7 +466,8 @@ function onFrameMessage(rec, ev) {
 // same sanitized, rate-limited bridge; only `state` reports are ignored.
 const panelMounts = new Map(); // app name → mount record
 
-function mountPanelFrame(app, threadId, data, el, handle) {
+function mountPanelFrame(app, hostCtx, data, el, handle) {
+  const threadId = hostCtx.threadId;
   teardownPanelMount(app.name);
   injectSandboxStyles();
   const iframe = document.createElement("iframe");
@@ -473,6 +487,7 @@ function mountPanelFrame(app, threadId, data, el, handle) {
     emits: [],
     panelFrame: true,
     panelHandle: handle,
+    panelHostCtx: hostCtx, // reply routes where the member typed
     panelData: data,
   };
   mounts.set(iframe, rec);
@@ -586,7 +601,14 @@ function hiddenContainer() {
 // freshly-mounted transient hidden frame seeded from the snapshot.
 async function ensureLogicFrame(app, threadId) {
   for (const rec of mounts.values()) {
-    if (rec.app === app && rec.ctx && rec.ctx.threadId === threadId && rec.port) return rec;
+    // isConnected is load-bearing: stashing a pane DETACHES its iframe
+    // (shell.js stashAppPane root.remove()), which destroys the frame's
+    // document and kills its message port — but the mount record survives
+    // with the stale port set. Returning that zombie posts the command into
+    // a dead channel and it times out silently ("nothing happens" after
+    // closing or leaving the app's thread). A detached record re-inits on
+    // reattach (the iframe's load event); until then, use a fresh frame.
+    if (rec.app === app && rec.ctx && rec.ctx.threadId === threadId && rec.port && rec.iframe.isConnected) return rec;
   }
   // Load the app-thread's snapshot so the frame's getState is accurate for a
   // state-reading command (a bare emit doesn't need it, but correctness first).
@@ -653,11 +675,16 @@ function teardownTransient(rec) {
 // the apps.js ctx bound to the app's thread (with ctx.reply set by runCommand).
 async function runMemberCommand(app, hostCtx, cmdName, args) {
   const rec = await ensureLogicFrame(app, hostCtx.threadId);
-  if (!rec) return;
+  // A command must never fail into silence: a frame that couldn't load (or
+  // never produced a port) gets an honest private reply instead of nothing.
+  const fail = () => {
+    if (hostCtx.reply) hostCtx.reply({ text: `${app.title || app.name} didn't respond — try again, or reopen it from the Apps menu.` });
+  };
+  if (!rec) return fail();
   // finally: a transient frame that never got a port (a load-event timeout)
   // must still be torn down, or it leaks a stranded hidden iframe.
   try {
-    if (!rec.port) return;
+    if (!rec.port) return fail();
     const spec = await sendCommand(rec, cmdName, args, hostCtx);
     if (spec && hostCtx.reply) hostCtx.reply(sanitizeReply(spec, app, hostCtx));
   } finally {
@@ -744,6 +771,7 @@ export function registerMemberApp({ id, manifest, source, author }) {
     title: manifest.title,
     glyph: manifest.glyph,
     blurb: author ? `Built by ${author}` : "A member-built app",
+    quiet: !!manifest.quiet, // command-created thread stays out of the sidebar
     scope: "personal",
     incremental: true, // the iframe must survive re-renders; we pump instead
     initialState: () => ({ v: null, vUpTo: 0, pend: [], chat: [] }),

@@ -291,6 +291,10 @@ bridge — so it's two pieces:
 - `panelCtx.close()` — dismiss the panel (e.g. after a tap did its job).
 - `panelCtx.insertText(t)` — insert text at the composer's caret (clamped;
   use it in response to a tap, never spontaneously).
+- `panelCtx.reply({ text, short? })` — a private "only visible to you" record
+  where the member typed, exactly like a command reply (host-clamped, with the
+  Open-app chip added for you). A QUIET app should call this after a panel tap
+  does something — the panel closing is not a receipt.
 
 The whole shape, from `web/static/apps-disabled/mood.js` (the working
 example — paste it into App Studio to try):
@@ -323,6 +327,15 @@ is the same no-network, no-keys cage as the app's own surface — `data` and
 everything you send back cross the bridge as validated, size-capped JSON. The
 declarative form also works for compiled-in apps, so a file written this way
 runs identically in both worlds.
+
+## Quiet apps — capture without a sidebar entry
+
+By default, the first command that routes into your app conjures its thread
+into the member's sidebar. Declare **`quiet: true`** and it doesn't: the
+thread still exists (the encrypted log IS your storage — that part isn't
+optional), but it stays closed — surviving your own events — until the member
+opens the app deliberately from the Apps menu. Right for capture-style tools
+whose value is the command, not the pane (`apps-disabled/mood.js` uses it).
 
 ## Companion chat — the thread reads as a conversation
 

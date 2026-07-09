@@ -1429,6 +1429,9 @@ func (s *Server) postThreadHidden(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Token  string `json:"token"`
 		Hidden bool   `json:"hidden"`
+		// Sticky: stay hidden through new activity (a QUIET app-thread — see
+		// setThreadHiddenSticky). A per-user marker; reveals nothing.
+		Sticky bool `json:"sticky"`
 	}
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
 		httpError(w, http.StatusBadRequest, "bad request")
@@ -1448,7 +1451,7 @@ func (s *Server) postThreadHidden(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusForbidden, "not a thread member")
 		return
 	}
-	if err := s.db.setThreadHidden(uid, threadID, body.Hidden); err != nil {
+	if err := s.db.setThreadHiddenSticky(uid, threadID, body.Hidden, body.Sticky); err != nil {
 		httpError(w, http.StatusInternalServerError, "db error")
 		return
 	}

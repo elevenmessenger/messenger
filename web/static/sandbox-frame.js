@@ -36,6 +36,7 @@
 //                        { type: "panel-size", h }                    (panel frame → fit my content)
 //                        { type: "panel-close" }                      (panel frame dismissing itself)
 //                        { type: "panel-insert", text }               (panel frame → composer insert)
+//                        { type: "panel-reply", spec }                (panel frame → private notice)
 //                        { type: "error", message }
 //
 // PANEL frames: a member app's command can open a command panel (the
@@ -330,6 +331,8 @@ export function manifestOf(spec) {
   if (typeof spec.defaultCommand === "string" && spec.defaultCommand) {
     m.defaultCommand = spec.defaultCommand;
   }
+  // quiet: the app-thread stays out of the sidebar when a command creates it.
+  if (spec.quiet === true) m.quiet = true;
   return m;
 }
 
@@ -686,6 +689,13 @@ function bootFrame() {
       const pctx = Object.assign({}, ctx, {
         close: () => send({ type: "panel-close" }),
         insertText: (t) => send({ type: "panel-insert", text: String(t == null ? "" : t).slice(0, 2000) }),
+        // A private "only visible to you" record where the member typed —
+        // the host clamps it like a command reply.
+        reply: (r) => {
+          if (r && typeof r === "object") {
+            send({ type: "panel-reply", spec: { text: String(r.text || ""), short: r.short != null ? String(r.short) : undefined } });
+          }
+        },
       });
       try {
         spec.panel(m.panel.data === undefined ? null : m.panel.data, root, pctx);

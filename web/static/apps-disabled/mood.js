@@ -17,6 +17,10 @@ export const app = defineApp({
   name: "mood",
   title: "Mood",
   glyph: "🌤️",
+  // Quiet: /mood works from any chat WITHOUT the Mood thread appearing in the
+  // sidebar — the thread still exists (it's the app's encrypted storage) but
+  // stays closed until you open Mood deliberately from the Apps menu.
+  quiet: true,
   initialState: () => ({ items: [] }),
 
   events: {
@@ -54,7 +58,11 @@ export const app = defineApp({
       b.className = "mood-btn";
       b.textContent = mood;
       b.onclick = async () => {
-        await ctx.emit({ type: "mood.set", id: ctx.id(), mood, note: (data && data.note) || "" });
+        const note = (data && data.note) || "";
+        await ctx.emit({ type: "mood.set", id: ctx.id(), mood, note });
+        // Mood is QUIET (no sidebar thread appears), so leave a private
+        // record where the member typed — the panel closing is not a receipt.
+        if (ctx.reply) ctx.reply({ text: `Logged ${mood}${note ? " — " + note : ""}.`, short: `logged ${mood}` });
         ctx.close();
       };
       row.appendChild(b);

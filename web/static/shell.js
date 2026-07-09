@@ -771,6 +771,21 @@ async function bootEmbed() {
   // Command-host pages collapse to just the panel (style.css .command-host
   // rules) — classed before the first render so the feed never flashes.
   if (embed.mode === "command") document.body.classList.add("command-host");
+  // The native shell can hand a command host the member's OWN app-thread keys
+  // (self threads only — the same trust domain as the seeded thread), so a
+  // command that routes to a personal app-thread (/mood, /todo) emits into
+  // the REAL thread instead of minting a duplicate. Installed before any
+  // command can run.
+  if (embed.mode === "command" && Array.isArray(embed.selfKeys)) {
+    for (const sk of embed.selfKeys) {
+      if (!sk || !sk.id || !sk.key || !sk.app) continue;
+      try {
+        threadKeys[sk.id] = await importKey(sk.key);
+        threadKeyB64[sk.id] = sk.key;
+        threadApp[sk.id] = sk.app;
+      } catch {}
+    }
+  }
   try {
     // The native shell can land straight in a custom app's thread, so the
     // embed path needs registration complete before its render too.
@@ -996,6 +1011,16 @@ function installCommandHost(tid) {
       nativePost({ notice: { from: (r && r.sender && r.sender.name) || "", text: (r && r.text) || "" } }));
   // Escape in the native composer (and the shell's own chrome) dismisses.
   window.lchatNative.dismissPanel = () => closeCommandPanel(tid);
+  // The engine's command catalog, for the shell's typeahead + forwarding
+  // decisions — everything the CLIENT answers (member apps included; /help
+  // too — it answers privately here exactly like the web composer). Excluded:
+  // bot-answered commands (the shell posts those as messages for the bot) and
+  // /me (the shell broadcasts it natively). Reposted implicitly whenever apps
+  // change: the apps_changed broadcast reloads this page, which re-runs this.
+  const catalog = commandCatalog(tid)
+    .filter((c) => !c.bot && c.name !== "/me")
+    .map((c) => ({ name: c.name, desc: c.desc || "", args: c.args || "" }));
+  nativePost({ commands: catalog });
   nativePost({ commandHostReady: true });
 }
 
@@ -2462,7 +2487,12 @@ async function openThread(id) {
   unread[id] = false;
   markThreadRead(id); // …and tell the server, so your other devices clear too
   // Opening a closed chat reopens it (locally + server, synced to your devices).
-  if (hidden[id]) {
+  // A QUIET app's thread always sends the unhide (idempotent): its sticky
+  // marker lives server-side, and the client-side `hidden` flag can be
+  // clobbered by a loadThreads that raced the marker's write (the app's own
+  // first event triggers one) — a deliberate open must clear it regardless.
+  const quietApp = threadApp[id] && (appByName(threadApp[id]) || {}).quiet;
+  if (hidden[id] || quietApp) {
     hidden[id] = false;
     fetch(`/api/threads/${encodeURIComponent(id)}/hidden`, {
       method: "POST",
@@ -4043,6 +4073,19 @@ async function createAppThread(appName) {
   threadApp[r.thread_id] = appName;
   const a = appByName(appName);
   threadName[r.thread_id] = a ? a.title || a.name : appName;
+  // A QUIET app (defineApp quiet: true) keeps its thread out of the sidebar
+  // when a command conjures it: the thread must exist — the encrypted log IS
+  // the app's storage — but showing up in the list is the app's choice. The
+  // hide is STICKY server-side (it survives the app's own events; see
+  // setThreadHiddenSticky); a deliberate open from the Apps menu unhides.
+  if (a && a.quiet) {
+    hidden[r.thread_id] = true;
+    await fetch(`/api/threads/${encodeURIComponent(r.thread_id)}/hidden`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token: session.token, hidden: true, sticky: true }),
+    }).catch(() => {});
+  }
   await loadThreads();
   renderThreadList();
   return r.thread_id;
@@ -5429,8 +5472,12 @@ function connectWS() {
       } catch {}
       return;
     }
-    // New activity reopens a closed chat (the server clears its hidden flag too).
-    hidden[tid] = false;
+    // New activity reopens a closed chat, mirroring the server's rule — which
+    // SPARES sticky rows: a QUIET app's own events must not resurface its
+    // thread, here or there. Without this mirror the sidebar showed the
+    // thread until the next reload re-synced hidden from the server.
+    const quietTid = threadApp[tid] && (appByName(threadApp[tid]) || {}).quiet;
+    if (!quietTid) hidden[tid] = false;
     // Decrypt once up front: the payload feeds the list preview, and the sender
     // identity inside it decides the unread dot — your own message (sent from
     // another device or tab) must not light the chat up, and replying elsewhere
@@ -6046,10 +6093,15 @@ async function closeChat() {
   const id = activeId;
   if (!id) return;
   hidden[id] = true;
+  // Closing a QUIET app's thread is STICKY: the whole point of quiet is that
+  // the app's own events don't resurface it, and that must hold for a thread
+  // that predates the flag (or was deliberately surfaced and closed again) —
+  // a plain hide would bounce back on the very next command.
+  const sticky = !!(threadApp[id] && (appByName(threadApp[id]) || {}).quiet);
   fetch(`/api/threads/${encodeURIComponent(id)}/hidden`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ token: session.token, hidden: true }),
+    body: JSON.stringify({ token: session.token, hidden: true, sticky }),
   }).catch(() => {});
   stashFeed(id); // keep its rendered feed cached for a quick reopen
   activeId = null;

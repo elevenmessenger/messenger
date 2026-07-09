@@ -462,6 +462,13 @@ struct NativeChatView: View {
                               isActive: isActive,
                               roster: store.roster,
                               instance: instance, instanceKeyB64: store.instanceKey(),
+                              // The member's own app-thread keys, seeded into the
+                              // command host so personal-app commands (/mood,
+                              // /todo) route to the REAL thread (see SelfThreadKey).
+                              selfKeys: store.threads.compactMap { t in
+                                  guard let app = t.appId, !t.threadKeyB64.isEmpty else { return nil }
+                                  return SelfThreadKey(id: t.id, key: t.threadKeyB64, app: app)
+                              },
                               mentionAvatar: { [weak store] uid in
                                   store.flatMap { s in
                                       s.roster.first { $0.user_id == uid }.flatMap(s.avatarSource(for:))
