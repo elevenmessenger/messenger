@@ -80,6 +80,12 @@ public final class ChatFeedModel: ObservableObject {
     @Published public private(set) var ready = false
     private var loadingOlder = false
     private var lastOlderLoad = Date.distantPast
+    // The connect-time re-pull's debounce inputs: only a RE-connect can have
+    // missed frames, and a pull in flight (or one that just landed) already
+    // covers the socket's first connect — see onStatus in start().
+    private var hasConnected = false
+    private var loadingHistory = false
+    private var lastHistoryLoad = Date.distantPast
 
     private let instance: SavedInstance
     /// The sender's screen name — the composer needs it to build a /me line.
@@ -367,9 +373,19 @@ public final class ChatFeedModel: ObservableObject {
         socket?.onStatus = { [weak self] s in
             guard let self else { return }
             self.status = s
+            guard s == "connected" else { return }
             // A reconnect may have missed frames; re-pull history (upsert by id,
-            // so this is idempotent) to converge.
-            if s == "connected", !self.messages.isEmpty { Task { await self.loadHistory(api) } }
+            // so this is idempotent) to converge. The socket's FIRST connect is
+            // exempt while the open's own pull is in flight or just landed —
+            // re-pulling then re-ran the whole fetch→fold→publish moments after
+            // the initial page, doubling the open's layout work for no new data.
+            let reconnect = self.hasConnected
+            self.hasConnected = true
+            if !reconnect,
+               self.loadingHistory || Date().timeIntervalSince(self.lastHistoryLoad) < 3 {
+                return
+            }
+            if !self.messages.isEmpty { Task { await self.loadHistory(api) } }
         }
         self.socket = socket
         socket?.start()
@@ -723,6 +739,11 @@ public final class ChatFeedModel: ObservableObject {
     }
 
     private func loadHistory(_ api: LChatAPI) async {
+        loadingHistory = true
+        defer {
+            loadingHistory = false
+            lastHistoryLoad = Date()
+        }
         // INSTANT open: the local store (decrypted once, at ingest) renders
         // before the network answers; the fetch below then converges by
         // upsert. Cold threads just wait for the fetch as before.
