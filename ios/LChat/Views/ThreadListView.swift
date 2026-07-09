@@ -340,10 +340,14 @@ struct ThreadDestination: View {
     }
 
     @ViewBuilder private func chatSurface(_ t: ChatThread) -> some View {
-        // Mini-app threads always take the webview surface — the app's own
-        // interface — whatever the native-feed flag says.
+        // Schema-described mini-apps (To-do, Reminders) render NATIVE — the
+        // schema-driven Interface plus the companion Chat view; every other
+        // mini-app keeps the webview surface, whatever the native-feed flag says.
         if !t.isApp {
             NativeChatScreen(instance: store.instance, thread: t, store: store)
+        } else if AppSchemaRegistry.hasSchema(for: t.appId), !t.threadKeyB64.isEmpty,
+                  let screen = SchemaAppScreen(instance: store.instance, thread: t, store: store) {
+            screen
         } else {
             ChatView(instance: store.instance, thread: t, store: store,
                      myUserId: store.myUserId, instanceKeyB64: store.instanceKey())

@@ -330,8 +330,10 @@ struct NativeChatView: View {
         return online > 0 ? label + " · \(online) online" : label
     }
 
-    // Chat = the native feed; View = the app's webview; Both = chat with the
-    // webview in a resizable sidebar.
+    // Chat = the native feed; View = the app's interface; Both = chat with the
+    // interface in a resizable sidebar. Schema-described apps (To-do,
+    // Reminders) draw the interface pane NATIVE (SchemaAppView, assembled from
+    // the app's schema); anything else keeps the webview.
     @ViewBuilder private func companionSplit(_ thread: ChatThread) -> some View {
         let mode = appModes[thread.id] ?? .split
         HStack(spacing: 0) {
@@ -342,11 +344,22 @@ struct NativeChatView: View {
                 appPaneResizeHandle
             }
             if mode != .chat {
-                AppThreadWebView(instance: instance, thread: thread,
-                                 myUserId: store.myUserId, instanceKeyB64: store.instanceKey())
-                    .id(thread.id + "|" + thread.threadKeyB64 + "|app")
+                appInterfacePane(thread)
                     .frame(width: mode == .split ? appPaneWidth : nil)
             }
+        }
+    }
+
+    @ViewBuilder private func appInterfacePane(_ thread: ChatThread) -> some View {
+        if AppSchemaRegistry.hasSchema(for: thread.appId), !thread.threadKeyB64.isEmpty,
+           let schemaStore = SchemaAppStoreCache.shared.store(for: instance, thread: thread,
+                                                              myUserId: store.myUserId) {
+            SchemaAppView(store: schemaStore)
+                .id(thread.id + "|" + thread.threadKeyB64 + "|schema")
+        } else {
+            AppThreadWebView(instance: instance, thread: thread,
+                             myUserId: store.myUserId, instanceKeyB64: store.instanceKey())
+                .id(thread.id + "|" + thread.threadKeyB64 + "|app")
         }
     }
 
@@ -538,11 +551,10 @@ struct NativeChatView: View {
         if let thread = selectedThread, isCompanion(thread) {
             companionSplit(thread)
         } else if let thread = selectedThread, thread.isApp {
-            // Takeover mini-apps get the app's own web interface, full pane —
-            // never the raw native event-log feed.
-            AppThreadWebView(instance: instance, thread: thread,
-                             myUserId: store.myUserId, instanceKeyB64: store.instanceKey())
-                .id(thread.id + "|" + thread.threadKeyB64)
+            // Takeover mini-apps get the app's own interface, full pane —
+            // never the raw native event-log feed. Schema-described apps
+            // render it native; the rest keep their webview.
+            appInterfacePane(thread)
         } else if let thread = selectedThread {
             nativeFeed(thread)
         } else {

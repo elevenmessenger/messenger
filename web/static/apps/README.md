@@ -15,6 +15,14 @@ or even recognise app logic — everything happens in the browser.
 > emit events and fold them back into state. Two devices that fold the same
 > events arrive at the same state by construction.
 
+> **The app schema.** To-do and Reminders are additionally described by a
+> declarative JSON schema (`schemas/<name>.json`, spec: `docs/app-schema.md`)
+> that the native apps interpret to render them with native components — and
+> that formally pins the fold contract for both runtimes. If you change those
+> apps' events, reducers, or view behaviour, update the schema (and its copy in
+> `ios/LChatCore/Sources/LChatCore/Schemas/`) in the same PR; `npm test` holds
+> the twins together.
+
 An app is four small things:
 
 1. an **events map** — the event types it owns and how each folds into state,
