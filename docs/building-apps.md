@@ -464,6 +464,18 @@ preview line (or `null` to leave the existing preview), `unread` says whether
 a live event lights the thread's unread dot. Both default to silent — opt in
 only for events a user would want surfaced (a new poll: yes; every vote: no).
 
+🤖 `preview` gets no ctx — it's a pure `event => string`. If you want it to say
+“You” for the reader's own event (rather than always naming the actor), import
+`currentUserId` and compare it to `event.uid`:
+
+```js
+import { defineApp, currentUserId } from "../apps.js";
+preview(e) {
+  const who = e.uid && e.uid === currentUserId() ? "You" : e.name || "Someone";
+  return `${who} added “${e.text}”`;
+}
+```
+
 ## Allowed imports
 
 Import **only** from these two modules, and only these exports.
@@ -479,6 +491,7 @@ From `"../apps.js"`:
 | `partitionByGrace(items, doneAtOf, now, graceMs?)` | split items into `{ active, grace, archived }` by a completion timestamp — for "linger then tuck away" UI |
 | `DONE_GRACE_MS` | the standard grace-period length (ms) |
 | `keyedList(el, items, opts)` | incremental DOM reconciliation for `incremental: true` surfaces |
+| `currentUserId()` | the reader's own user id — for a "You" check in `preview` (see above) or `render` |
 
 (`apps.js` exports other functions — `setEmitTransport`, `foldEvent`,
 `runCommand`, … — those are host/framework wiring. An app must not call them.)
