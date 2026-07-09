@@ -162,6 +162,7 @@ public struct Attachment: Codable, Hashable, Sendable {
     public var dur: Double?     // video duration, seconds
     public var isImage: Bool { type?.hasPrefix("image/") ?? false }
     public var isVideo: Bool { type?.hasPrefix("video/") ?? false }
+    public var isGIF: Bool { type == "image/gif" }   // what /gif posts (gif.js)
 }
 
 // A group's encrypted name payload (threads.name_blob decrypts to this).
