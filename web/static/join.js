@@ -118,7 +118,7 @@ async function start() {
     // User invite: it drops the joiner into a DM with the person who invited them.
     // In the native embed the shell owns identities (Keychain) — never adopt a
     // stray webview session; always run the fresh-person flow and hand back.
-    const existing = window.__lchatEmbed ? null : loadSession();
+    const existing = window.__lchatEmbed ? null : await liveSession();
     if (existing && existing.token && existing.userPub && existing.userPriv) {
       // Already a member on this device → join that DM as your existing self.
       return showWelcome("adopt", () => {
@@ -159,7 +159,7 @@ async function start() {
   // Setup invite (admin-granting): if already logged in, promote the existing
   // account. Otherwise, create a new admin account.
   if (info.grants_admin) {
-    const existing = window.__lchatEmbed ? null : loadSession();
+    const existing = window.__lchatEmbed ? null : await liveSession();
     if (existing && existing.token && existing.userPub && existing.userPriv) {
       // Already a member: promote to admin on existing account.
       return showWelcome("adopt-admin", () => {
@@ -185,7 +185,7 @@ async function start() {
 
   // New person (or unknown payload shape): if already logged in, adopt this
   // invite as your existing self. Otherwise, start a new account.
-  const existing = window.__lchatEmbed ? null : loadSession();
+  const existing = window.__lchatEmbed ? null : await liveSession();
   if (existing && existing.token && existing.userPub && existing.userPriv) {
     // Already a member: adopt this invite as your existing self (no wrapped key needed).
     return showWelcome("adopt", () => {
@@ -415,6 +415,27 @@ async function adoptInviteExisting(id, existing) {
   } catch {
     showError("Couldn't reach the server. Try again.");
   }
+}
+
+// liveSession: loadSession, but verified against the server. A stored session
+// can outlive its account — an instance reset (or this device's removal)
+// leaves a token the server no longer knows, and trusting it routes a fresh
+// invite down the "you're already in" adopt path, which then dies with a
+// misleading "invite no longer valid". Drop the dead session and fall through
+// to the fresh-person flow ONLY on a definitive 403 — a network failure keeps
+// the session (dropping keys because wifi blipped would be catastrophic for a
+// real member), and the adopt path then fails loudly as before.
+async function liveSession() {
+  const existing = loadSession();
+  if (!existing || !existing.token || !existing.userPub || !existing.userPriv) return null;
+  try {
+    const r = await fetch(`/api/me?token=${encodeURIComponent(existing.token)}`);
+    if (r.status === 403) {
+      localStorage.removeItem(SESSION_KEY);
+      return null;
+    }
+  } catch {}
+  return existing;
 }
 
 function loadSession() {
