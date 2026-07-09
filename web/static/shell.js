@@ -912,6 +912,18 @@ function installCommandHost(tid) {
   setCommandPanelObserver((threadId, spec) => {
     if (threadId === tid) postPanel(spec);
   });
+  // The shell can't see this page's console, so surface page-side failures as
+  // {error} posts — they land in the native unified log (CommandHost).
+  window.addEventListener("error", (e) => nativePost({ error: "page: " + (e.message || "error") }));
+  window.addEventListener("unhandledrejection", (e) =>
+    nativePost({ error: "page: " + ((e.reason && (e.reason.message || e.reason)) || "unhandled rejection") }));
+  const origConsoleError = console.error.bind(console);
+  console.error = (...args) => {
+    origConsoleError(...args);
+    try {
+      nativePost({ error: "console: " + args.map((a) => (a && a.message) || String(a)).join(" ").slice(0, 300) });
+    } catch {}
+  };
   // Returns whether the text was a command this engine answered (panel or
   // reply) — false lets the shell send it as a normal message (bot commands).
   window.lchatNative.runCommand = (text) =>
@@ -2770,25 +2782,37 @@ setHostBridge({
         ? `${base}search?api_key=${GIPHY_KEY}&q=${encodeURIComponent(q)}&limit=${limit}&rating=pg-13`
         : `${base}trending?api_key=${GIPHY_KEY}&limit=${limit}&rating=pg-13`;
       try {
-        const r = await fetch(url);
+        const r = await fetch(url, { signal: AbortSignal.timeout(15000) });
         if (!r.ok) return null;
         return (await r.json()).data || [];
-      } catch {
+      } catch (e) {
+        console.error("gif search failed:", e);
         return null;
       }
     },
     // Download one rendition's bytes — Giphy hosts only, size-capped (checked
-    // again after download; Content-Length can be absent).
+    // again after download; Content-Length can be absent). Failures log the
+    // step, so a native shell's unified log shows WHERE a post died.
     async bytes(url, maxBytes) {
       try {
         const u = new URL(url);
-        if (u.protocol !== "https:" || !(u.hostname === "giphy.com" || u.hostname.endsWith(".giphy.com"))) return null;
-        const r = await fetch(u);
-        if (!r.ok) return null;
+        if (u.protocol !== "https:" || !(u.hostname === "giphy.com" || u.hostname.endsWith(".giphy.com"))) {
+          console.error("gif bytes refused non-giphy url");
+          return null;
+        }
+        const r = await fetch(u, { signal: AbortSignal.timeout(30000) });
+        if (!r.ok) {
+          console.error("gif bytes fetch not ok:", r.status);
+          return null;
+        }
         const buf = new Uint8Array(await r.arrayBuffer());
-        if (maxBytes && buf.length > maxBytes) return null;
+        if (maxBytes && buf.length > maxBytes) {
+          console.error("gif bytes over cap:", buf.length);
+          return null;
+        }
         return buf;
-      } catch {
+      } catch (e) {
+        console.error("gif bytes failed:", e);
         return null;
       }
     },
@@ -2805,7 +2829,8 @@ setHostBridge({
         if (meta.w) att.w = meta.w;
         if (meta.h) att.h = meta.h;
         return att;
-      } catch {
+      } catch (e) {
+        console.error("gif upload failed:", e);
         return null;
       }
     },

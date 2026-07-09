@@ -14,19 +14,27 @@ import { defineApp } from "../apps.js";
 // this cap is the backstop when only bigger renditions exist.
 export const GIF_MAX_BYTES = 8 * 1024 * 1024;
 
-// pickRendition chooses which rendition of a Giphy result to POST: the
-// smallest acceptable of downsized → fixed_height → original. Sizes arrive as
-// strings (sometimes "0"/absent — the byte fetch re-checks the real length, so
-// an unknown size is allowed through). Pure, so it's unit-testable in Node.
-export function pickRendition(images, maxBytes = GIF_MAX_BYTES) {
+// renditionCandidates lists the POSTABLE renditions of a Giphy result, best
+// first: downsized → fixed_height → original, skipping metadata-oversize ones
+// (sizes arrive as strings, sometimes "0"/absent — the byte fetch re-checks
+// the real length, so an unknown size stays in). The panel walks the list on
+// post, so one failing URL doesn't kill the send. Pure, unit-testable.
+export function renditionCandidates(images, maxBytes = GIF_MAX_BYTES) {
+  const out = [];
   for (const name of ["downsized", "fixed_height", "original"]) {
     const r = images && images[name];
     if (!r || !r.url) continue;
     const size = parseInt(r.size, 10) || 0;
     if (size > maxBytes) continue;
-    return { url: r.url, w: parseInt(r.width, 10) || 0, h: parseInt(r.height, 10) || 0 };
+    if (out.some((c) => c.url === r.url)) continue;
+    out.push({ url: r.url, w: parseInt(r.width, 10) || 0, h: parseInt(r.height, 10) || 0 });
   }
-  return null;
+  return out;
+}
+
+// The best single choice — candidates' head (kept for gifItems' usability gate).
+export function pickRendition(images, maxBytes = GIF_MAX_BYTES) {
+  return renditionCandidates(images, maxBytes)[0] || null;
 }
 
 // gifItems maps a raw Giphy data[] page to what the panel renders: a preview
@@ -125,7 +133,9 @@ function buildGifPanel(el, panel, ctx, gifHost, initialQuery) {
   const credit = document.createElement("div");
   credit.className = "gif-credit";
   credit.textContent = "Powered by GIPHY";
-  el.append(search, grid, status, credit);
+  // Status sits ABOVE the grid: the panel scrolls, and an error appended
+  // below a tall grid would land out of view exactly when it matters.
+  el.append(search, status, grid, credit);
 
   const setStatus = (text) => {
     status.textContent = text || "";
@@ -138,8 +148,17 @@ function buildGifPanel(el, panel, ctx, gifHost, initialQuery) {
     tile.classList.add("gif-tile--busy");
     setStatus("");
     try {
-      const r = pickRendition(item.images);
-      const bytes = r && (await gifHost.bytes(r.url, GIF_MAX_BYTES));
+      // Walk the acceptable renditions: a single oversize/failed download
+      // falls back to the next size instead of failing the whole send.
+      let r = null;
+      let bytes = null;
+      for (const cand of renditionCandidates(item.images)) {
+        bytes = await gifHost.bytes(cand.url, GIF_MAX_BYTES);
+        if (bytes) {
+          r = cand;
+          break;
+        }
+      }
       if (!bytes) throw new Error("fetch");
       const name = (item.title || "gif").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40) || "gif";
       const att = await gifHost.upload(ctx.threadId, bytes, { name: name + ".gif", type: "image/gif", w: r.w, h: r.h });
@@ -147,7 +166,8 @@ function buildGifPanel(el, panel, ctx, gifHost, initialQuery) {
       const sent = await ctx.emit({ text: "", attachments: [att] });
       if (!sent) throw new Error("send");
       panel.close(); // posted — the message in the feed is the result
-    } catch {
+    } catch (e) {
+      console.error("gif post failed at", (e && e.message) || e);
       tile.classList.remove("gif-tile--busy");
       posting = false;
       setStatus("Couldn't send that one — try another.");

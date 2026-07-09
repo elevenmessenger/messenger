@@ -66,7 +66,7 @@ import { app as welcomeApp } from "../web/static/apps/welcome.js"; // the joiner
 import { app as adminApp } from "../web/static/apps/admin.js"; // the admin panel (registers /admin)
 import { app as chatApp, viewItems, threadItems } from "../web/static/apps/chat.js"; // the chat app
 import { app as emojiApp, searchEmoji } from "../web/static/apps/emoji.js"; // registers /emoji (the command-panel reference app)
-import { app as gifApp, pickRendition, gifItems, GIF_MAX_BYTES } from "../web/static/apps/gif.js"; // registers /gif
+import { app as gifApp, pickRendition, renditionCandidates, gifItems, GIF_MAX_BYTES } from "../web/static/apps/gif.js"; // registers /gif
 
 // Each app's fold is synthesised from its `events` map by defineApp — the same
 // (state, event) → state reducer the framework folds with. Test it directly.
@@ -1697,6 +1697,11 @@ await test("gif: pickRendition prefers downsized, skips oversize, tolerates miss
   // nothing acceptable → null
   assert.equal(pickRendition({ original: { url: "https://media0.giphy.com/c.gif", size: String(GIF_MAX_BYTES * 2) } }), null);
   assert.equal(pickRendition(undefined), null);
+  // The post walks ALL acceptable renditions (fallback when one download
+  // fails), deduped by url, best first.
+  const cands = renditionCandidates(images);
+  assert.deepEqual(cands.map((c) => c.url.split("/").pop()), ["a.gif", "b.gif"], "oversize original dropped; order kept");
+  assert.deepEqual(renditionCandidates(undefined), []);
 });
 
 await test("gif: gifItems maps a Giphy page and drops unusable results", () => {
