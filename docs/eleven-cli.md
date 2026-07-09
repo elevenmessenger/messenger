@@ -9,6 +9,24 @@ from any other device: ciphertext.
 It's a separate small binary (like `push/` and `home/`): members install the
 client, operators install the server.
 
+## Installing
+
+**From the Mac app** (how members get it): the Mac app bundles the CLI at
+`Eleven.app/Contents/Helpers/eleven` — universal, signed, and updated by
+Sparkle alongside the app (the "Embed eleven CLI" build phase in
+`ios/project.yml` compiles it into every build). Settings → General →
+**Command-line tool** → Install… drops a symlink where you choose
+(`/usr/local/bin` keeps it on PATH); the app is sandboxed, so the folder pick
+runs through the powerbox, and when a folder needs an administrator the pane
+hands you the one Terminal command instead:
+
+```sh
+sudo mkdir -p /usr/local/bin && \
+  sudo ln -sf "/Applications/Eleven.app/Contents/Helpers/eleven" /usr/local/bin/eleven
+```
+
+**From source** (developers):
+
 ```sh
 go build -o eleven ./eleven
 ```

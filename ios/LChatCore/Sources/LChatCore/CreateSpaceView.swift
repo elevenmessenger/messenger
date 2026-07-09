@@ -86,6 +86,18 @@ public final class CreateSpaceModel: ObservableObject, Identifiable {
 
     public var busy: Bool { creating }
 
+    // Backing out is only offered before the snap — once the create has fired
+    // the space is real, and it opens on its own moments later. The ONE gate
+    // shared by the Cancel button and the Mac Esc key, so they can never
+    // disagree about when leaving is safe.
+    public var canCancel: Bool { phase == .slide && stage == .slide }
+
+    // Cancel with the gate folded in — what a host's Esc handler calls (the
+    // raw `cancel` closure stays internal, reachable only past the gate).
+    public func requestCancel() {
+        if canCancel { cancel() }
+    }
+
     /// Start the 60Hz sim driver. Timer fires on the main run loop (.common,
     /// so it keeps ticking through gesture tracking), OUTSIDE view evaluation —
     /// stepping here may touch @Published state freely.
@@ -271,13 +283,6 @@ public final class CreateSpaceModel: ObservableObject, Identifiable {
 
     private var opening = false
 
-    /// The platform's escape hatch (the Mac's Esc, via the key monitor):
-    /// cancel, unless the create is in flight — the space is real by then.
-    public func requestCancel() {
-        guard !busy else { return }
-        cancel()
-    }
-
     func open() {
         guard let inst = claimed, !opening else { return }
         opening = true
@@ -388,10 +393,10 @@ public struct CreateSpaceView: View {
                     .ignoresSafeArea()
             }
         }
-        // Backing out is only offered before the snap — once the create has
-        // fired the space is real, and it opens on its own moments later.
+        // Backing out is only offered before the snap (canCancel — the same
+        // gate the Mac Esc key uses).
         .overlay(alignment: .topLeading) {
-            if model.phase == .slide, model.stage == .slide {
+            if model.canCancel {
                 Button("Cancel") { model.cancel() }
                     .buttonStyle(.plain)
                     .foregroundStyle(.secondary)

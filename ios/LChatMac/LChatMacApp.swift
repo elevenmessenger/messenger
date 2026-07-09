@@ -166,15 +166,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         // shifted key (⌘⇧=), but people press ⌘= and expect bigger text —
         // Messages and Safari both accept it, so map it here. (⌘− needs no
         // help; "-" is unshifted already.)
-        NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            // Esc closes the create-a-space takeover. Through the monitor, not
-            // a SwiftUI shortcut: a greedy first responder (the webview behind
-            // the overlay) swallows view-level key equivalents — the ⌘F lesson.
-            if event.keyCode == 53, // Escape
-               let state = self?.appState, state.createSpaceActive {
-                state.cancelCreateSpaceTick += 1
-                return nil
-            }
+        NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
             guard event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
                   event.charactersIgnoringModifiers == "=" else { return event }
             ChatTextSize.bump(+1)
@@ -247,11 +239,6 @@ final class MacAppState: ObservableObject {
     @Published var createSpaceTick = 0
     // Spaces → Add from link…: RootView owns the paste sheet.
     @Published var addFromLinkTick = 0
-    // Whether the create takeover owns the window (set by RootView), and the
-    // Esc route into it — the AppDelegate key monitor bumps the tick, RootView
-    // cancels. Esc falls through untouched whenever the takeover isn't up.
-    var createSpaceActive = false
-    @Published var cancelCreateSpaceTick = 0
 
     func requestCreateSpace() { createSpaceTick += 1 }
     func requestAddFromLink() { addFromLinkTick += 1 }
