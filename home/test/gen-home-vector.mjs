@@ -6,7 +6,9 @@
 //
 //   node home/test/gen-home-vector.mjs
 //
-// Paste the printed envelope into HomeCryptoVectors.swift. The inputs (prf,
+// Paste the printed envelope into HomeCryptoVectors.swift, and refresh the Go
+// copy: node home/test/gen-home-vector.mjs > internal/client/testdata/home-vector.txt
+// (internal/client/home_test.go opens it with the same fixed DEK). The inputs (prf,
 // dekRaw, credId, wrapped) are constants in HomeCryptoTests.swift — keep them
 // in sync if you ever change them here. The envelope bytes differ per run
 // (fresh AES-GCM iv); that's fine, only the opened contents are asserted.

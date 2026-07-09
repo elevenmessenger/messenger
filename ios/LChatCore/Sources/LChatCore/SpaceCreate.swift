@@ -74,24 +74,27 @@ public enum SpaceCreationFlow {
 public enum SpaceClaim {
     static let cantReach = "Couldn't reach your new space — check your connection and try again."
 
-    /// Claim a `/join/setup#<T>` link natively and stand the space up for this
-    /// device: device token, fresh identity keypair, registered pubkey, minted
-    /// instance key, published label. Returns a ready-to-add SavedInstance
-    /// (myUserId resolved when the roster already lists us; else it resolves
-    /// on first thread-list load, like any instance).
+    /// Claim any `/join/…#<T>` link natively and stand the space up for this
+    /// device — all three invite shapes join.js handles, no webview:
+    /// - setup / generic member invite (no wrapped payload): fresh keypair;
+    /// - DM invite ({threadKey}): fresh keypair, the thread key re-wrapped to
+    ///   it and sent with the claim (the server stores our copy);
+    /// - add-device ({priv, pub}): the carried identity is adopted verbatim.
+    /// Returns a ready-to-add SavedInstance (myUserId resolved when the roster
+    /// already lists us; else on first thread-list load, like any instance).
     public static func claim(setupLink: String, screenName: String) async throws -> SavedInstance {
         guard let (origin, joinURL) = parseJoinLink(setupLink),
               let base = URL(string: origin),
               let t = inviteSecret(fromFragment: joinURL.fragment ?? ""),
               let derived = try? InviteCrypto.derive(t) else {
-            throw SpaceClaimError("That setup link doesn't look right.")
+            throw SpaceClaimError("That link doesn't look right.")
         }
 
         // The invite must still be live (single-use; the server only ever sees
         // the derived id, never T). A network failure is a network failure —
         // never misreported as "expired" (the retry-able and the dead-end are
         // different problems).
-        struct InviteInfo: Decodable { let ok: Bool?; let grants_admin: Bool? }
+        struct InviteInfo: Decodable { let ok: Bool?; let wrapped: String?; let grants_admin: Bool? }
         let info: InviteInfo
         do {
             info = try await getJSON(base.appending(path: "/api/key-invite/\(derived.id)"))
@@ -99,27 +102,52 @@ public enum SpaceClaim {
             throw SpaceClaimError(cantReach)
         }
         guard info.ok == true else {
-            throw SpaceClaimError("This setup link has expired or was already used.")
+            throw SpaceClaimError("This link has expired or was already used.")
         }
 
-        // Claim: proof-of-possession is the derived claim secret; a setup
-        // invite ships no wrapped key, so `wrapped` rides empty.
+        // The wrapped payload (when present) decides the shape.
+        struct InvitePayload: Decodable { let priv: String?; let pub: String?; let threadKey: String? }
+        var keypair: (pub: String, priv: String)
+        var wrappedSelf = "" // a DM invite's thread key, re-wrapped to us
+        var suggested = ""   // add-device links carry the name in the fragment
+        if let w = info.wrapped, !w.isEmpty {
+            guard let payload = try? derived.wrapKey.decryptJSON(InvitePayload.self, blob: w) else {
+                throw SpaceClaimError("Couldn't unlock this link (wrong or corrupt secret).")
+            }
+            if let priv = payload.priv, let pub = payload.pub {
+                // Add-device: sign in as the existing identity.
+                keypair = (pub, priv)
+                suggested = suggestedName(fromFragment: joinURL.fragment ?? "") ?? "Me"
+            } else if let tk = payload.threadKey, let raw = Data(base64urlEncoded: tk) {
+                // DM invite: fresh identity, our copy of the DM key rides with
+                // the claim (join.js wrapThreadKey(threadKey, kp.publicKey)).
+                keypair = ECIES.generateUserKeypair()
+                wrappedSelf = (try? ECIES.wrap(rawKey: raw, recipientPubB64: keypair.pub)) ?? ""
+                guard !wrappedSelf.isEmpty else {
+                    throw SpaceClaimError("Couldn't unlock this link (wrong or corrupt secret).")
+                }
+            } else {
+                throw SpaceClaimError("Couldn't unlock this link (wrong or corrupt secret).")
+            }
+        } else {
+            keypair = ECIES.generateUserKeypair()
+        }
+
+        // Claim: proof-of-possession is the derived claim secret.
         struct ClaimResp: Decodable { let ok: Bool?; let token: String? }
         let claim: ClaimResp
         do {
             claim = try await postJSON(
                 base.appending(path: "/api/key-invite/\(derived.id)/claim"),
-                body: ["wrapped": "", "claim_secret": derived.claimSecret])
+                body: ["wrapped": wrappedSelf, "claim_secret": derived.claimSecret])
         } catch {
             throw SpaceClaimError(cantReach)
         }
         guard claim.ok == true, let token = claim.token, !token.isEmpty else {
-            throw SpaceClaimError("Couldn't claim your space — the setup link may already be used.")
+            throw SpaceClaimError("Couldn't claim this link — it may already be used.")
         }
 
-        // Fresh identity: the private key exists only here (Keychain-bound via
-        // SavedInstance); the server learns just the public half.
-        let keypair = ECIES.generateUserKeypair()
+        let screenName = screenName.isEmpty ? suggested : screenName
         let api = LChatAPI(baseURL: base, token: token)
         await api.ensurePubkey(keypair.pub)
 
@@ -156,6 +184,15 @@ public enum SpaceClaim {
         if f.hasPrefix("e1.") { f = String(f.dropFirst(3)) }
         if let tilde = f.firstIndex(of: "~") { f = String(f[..<tilde]) }
         return f.isEmpty ? nil : f
+    }
+
+    /// The "~<encoded name>" tail some links carry (invite.js: the inviter's
+    /// suggestion / an add-device link's owner) — never sent to any server.
+    static func suggestedName(fromFragment fragment: String) -> String? {
+        guard let tilde = fragment.firstIndex(of: "~") else { return nil }
+        let raw = String(fragment[fragment.index(after: tilde)...])
+        let name = raw.removingPercentEncoding ?? raw
+        return name.isEmpty ? nil : name
     }
 
     private static func getJSON<T: Decodable>(_ url: URL) async throws -> T {

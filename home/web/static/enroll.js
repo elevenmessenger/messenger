@@ -18,6 +18,7 @@ import {
   sealBlob, unpackBlob, openBlob,
 } from "/static/crypto.js";
 import { beginRegister, beginLogin, runRegister, runLogin, fetchBlob, putBlob } from "/static/backup-core.js";
+import { clearTombstone } from "/static/serverlist.js";
 
 const $ = (id) => document.getElementById(id);
 function setStatus(msg, kind) {
@@ -214,9 +215,13 @@ async function addWithLogin({ token, credId, prf }) {
     }
   }
 
-  // Add the entry and save, retrying once on a version race.
+  // Add the entry and save, retrying once on a version race. An explicit save
+  // beats a removal tombstone (serverlist.js): re-enrolling a space the user
+  // deleted on the home page must actually bring it back.
   for (let attempt = 0; attempt < 2; attempt++) {
     const obj = { ...opened.obj, servers: upsert(opened.obj.servers, payload.entry) };
+    obj.removed = clearTombstone(obj.removed, payload.entry.url);
+    if (!obj.removed) delete obj.removed;
     const sealed = await sealBlob(obj, dek, opened.keys);
     const v = await putBlob(token, sealed, cur.version);
     if (v !== null) return succeed();
