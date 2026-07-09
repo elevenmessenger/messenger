@@ -102,6 +102,14 @@ struct ThreadListView: View {
         }
         .overlay { if store.loading && store.threads.isEmpty { ProgressView() } }
         .overlay { if !store.loading && store.threads.isEmpty { empty } }
+        // The funnel can narrow the list to nothing — say so instead of
+        // presenting a silently blank pane.
+        .overlay {
+            if !store.loading, !store.threads.isEmpty, filtering, visibleThreads.isEmpty,
+               search.trimmingCharacters(in: .whitespaces).isEmpty {
+                filteredEmpty
+            }
+        }
         .navigationTitle("Chats") // also backs the chat screen's back button
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -129,13 +137,12 @@ struct ThreadListView: View {
             // People/Bots/Apps categories. Filled glyph while narrowing.
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
-                    // The view you're already in sits first (checked), so an
-                    // accidental tap on the top row re-picks it — a no-op —
-                    // instead of instantly narrowing the list.
+                    // A picker in a fixed order — the checkmark marks the view
+                    // you're in, and the usual accidental tap (the top row,
+                    // while unfiltered) re-picks "All chats", a no-op.
                     Picker("View", selection: $filterOnline) {
-                        ForEach(filterOnline ? [true, false] : [false, true], id: \.self) { on in
-                            Text(on ? "Online only" : "All chats").tag(on)
-                        }
+                        Text("All chats").tag(false)
+                        Text("Online only").tag(true)
                     }
                     .pickerStyle(.inline)
                     Divider()
@@ -296,6 +303,18 @@ struct ThreadListView: View {
                 .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
             Button { showNew = true } label: { Text("New chat").frame(maxWidth: 200) }
                 .buttonStyle(.borderedProminent)
+        }
+        .padding()
+    }
+
+    // The funnel emptied the list. Name the online case — it's the one people
+    // actually hit — and fall back to a generic line for the category toggles.
+    private var filteredEmpty: some View {
+        VStack(spacing: 8) {
+            Image(systemName: "line.3.horizontal.decrease.circle")
+                .font(.system(size: 36)).foregroundStyle(.secondary)
+            Text(filterOnline ? "Nobody is online" : "No chats match your filters")
+                .font(.callout).foregroundStyle(.secondary)
         }
         .padding()
     }

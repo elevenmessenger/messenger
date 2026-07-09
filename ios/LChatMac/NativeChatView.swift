@@ -835,13 +835,12 @@ struct NativeChatView: View {
                 // List filters (web's funnel beside search): online-only +
                 // the People/Bots/Apps categories. Filled while narrowing.
                 Menu {
-                    // The view you're already in sits first (checked), so an
-                    // accidental click on the top row re-picks it — a no-op —
-                    // instead of instantly narrowing the list.
+                    // A picker in a fixed order — the checkmark marks the view
+                    // you're in, and the usual accidental click (the top row,
+                    // while unfiltered) re-picks "All chats", a no-op.
                     Picker("View", selection: $filterOnline) {
-                        ForEach(filterOnline ? [true, false] : [false, true], id: \.self) { on in
-                            Text(on ? "Online only" : "All chats").tag(on)
-                        }
+                        Text("All chats").tag(false)
+                        Text("Online only").tag(true)
                     }
                     .pickerStyle(.inline)
                     Divider()
@@ -1062,6 +1061,16 @@ struct NativeChatView: View {
             LazyVStack(spacing: 1) {
                 ForEach(visibleThreads) { thread in
                     threadRow(thread)
+                }
+                // The funnel emptied the list — say so instead of presenting
+                // a silently blank pane. (Search's empty case is the panel's.)
+                if visibleThreads.isEmpty, filtering,
+                   search.trimmingCharacters(in: .whitespaces).isEmpty {
+                    Text(filterOnline ? "Nobody is online" : "No chats match your filters")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 14)
                 }
             }
             .padding(6)
