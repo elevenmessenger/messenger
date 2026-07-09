@@ -683,19 +683,14 @@ struct NativeFeedView: View {
                 }
             }
             .frame(maxWidth: .infinity)
-            // iMessage-style: the footer *reads* as the same surface as the
-            // chat stream (a heavy tint of the feed's own window background)
-            // while staying translucent — messages scrolling underneath ghost
-            // through the blur instead of vanishing behind an opaque band.
-            // (The old `.bar` material looked like a second, lighter surface.)
-            // Only the input row wears it — the typeahead/banners above stay
+            // iMessage-style: a within-window frost (FrostedBand) — matches the
+            // chat stream's surface exactly at rest (blurring the same window
+            // background it sits on) while messages scrolling underneath ghost
+            // through the glass. (The old `.bar` material looked like a second,
+            // lighter surface; an opaque fill killed the ghosting.) Only the
+            // input row wears it — the typeahead/banners above stay
             // transparent floaters.
-            .background {
-                ZStack {
-                    Rectangle().fill(.ultraThinMaterial)
-                    Color(nsColor: .windowBackgroundColor).opacity(0.65)
-                }
-            }
+            .background(FrostedBand())
         }
         .onChange(of: draft) { _, text in
             refreshTypeahead()
