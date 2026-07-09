@@ -71,6 +71,8 @@ public final class CreateSpaceModel: ObservableObject {
     var renderTick: Int { tick }       // forces the Canvases to redraw by value
     private var driver: Timer?
     private var lastDetent = 1
+    private var winddownT0: TimeInterval?  // failure ramp-down start
+    private var pendingStatus: String?     // shown once the ramp settles
     private var settled: Result<SavedInstance, Error>?
     private(set) var claimed: SavedInstance?
 
@@ -99,7 +101,7 @@ public final class CreateSpaceModel: ObservableObject {
     }
 
     func dragChanged(x: CGFloat, trackWidth: CGFloat) {
-        guard phase == .slide, trackWidth > 0 else { return }
+        guard phase == .slide, winddownT0 == nil, trackWidth > 0 else { return }
         dragging = true
         value = FaderMath.value(fraction: x / trackWidth)
         // Arm only when the value has bottomed out at 10 AND the pointer has
@@ -124,18 +126,37 @@ public final class CreateSpaceModel: ObservableObject {
         lastT = now
 
         if phase == .slide {
-            if overpull && value >= 9.99 {
-                pressure = min(1, pressure + dt * 1000 / FaderMath.holdMS)
-                haptics.holdPulse(pressure: pressure, now: now)
+            if let t0 = winddownT0 {
+                // A failed create is the power dying: the dial falls from
+                // eleven on a slow exponential curve — meter, shake, dust and
+                // the haptic mess all following it down — then the error lands.
+                value = 1 + 9 * exp(-(now - t0) / 0.55)
+                let notch = Int(value.rounded())
+                if notch != lastDetent {
+                    haptics.detent(notch)
+                    lastDetent = notch
+                }
+                haptics.chaos(drive: (value - 1) / 9, now: now)
+                if value <= 1.06 {
+                    value = 1
+                    winddownT0 = nil
+                    status = pendingStatus
+                    pendingStatus = nil
+                }
             } else {
-                pressure = max(0, pressure - dt * 1000 / 300)
+                if overpull && value >= 9.99 {
+                    pressure = min(1, pressure + dt * 1000 / FaderMath.holdMS)
+                    haptics.holdPulse(pressure: pressure, now: now)
+                } else {
+                    pressure = max(0, pressure - dt * 1000 / 300)
+                }
+                // The volume in your hand: a random mess of taps — busier and
+                // harder as the slider climbs, straining through the hold —
+                // with the notch detents punching through.
+                haptics.chaos(drive: min(1, pow(max(0, value - 1) / 9, 1.4) * 0.9
+                                            + pressure * 0.35), now: now)
+                if pressure >= 1 { snapToEleven(now: now) }
             }
-            // The volume in your hand: a continuous rumble that swells with the
-            // slider (quiet at the bottom of the scale, strong by 10, straining
-            // through the hold). Detent ticks ride on top of it.
-            haptics.rumble(drive: min(1, pow(max(0, value - 1) / 9, 1.6) * 0.85
-                                         + pressure * 0.35), now: now)
-            if pressure >= 1 { snapToEleven(now: now) }
         }
 
         if phase == .snap {
@@ -161,7 +182,13 @@ public final class CreateSpaceModel: ObservableObject {
                     }
                 case .failure(let error):
                     resetToSlide()
-                    status = (error as? LocalizedError)?.errorDescription ?? "Couldn't create a space."
+                    // Start the wind-down at eleven; the error line waits for
+                    // the ramp to finish so the failure reads as a sound.
+                    value = 10
+                    lastDetent = 10
+                    winddownT0 = now
+                    pendingStatus = (error as? LocalizedError)?.errorDescription
+                        ?? "Couldn't create a space."
                     creating = false
                 }
             }
@@ -190,7 +217,6 @@ public final class CreateSpaceModel: ObservableObject {
         phaseT0 = now
         value = 10
         pressure = 0
-        haptics.stopRumble()
         haptics.snap()
         // Fire the real create NOW — the wild window overlaps the network time.
         Task { @MainActor in
@@ -240,11 +266,6 @@ public struct CreateSpaceView: View {
         // Rendering is pure: the model's driver timer steps the sim at 60Hz
         // and bumps a published tick, which re-evaluates this body.
         content(now: Date().timeIntervalSinceReferenceDate)
-            .background(GeometryReader { geo in
-                Color.clear
-                    .onAppear { model.stageSize = geo.size }
-                    .onChange(of: geo.size) { _, s in model.stageSize = s }
-            })
             .onAppear {
                 model.reduceMotion = reduceMotion
                 model.haptics.prepare()
@@ -263,19 +284,39 @@ public struct CreateSpaceView: View {
             // behind everything, theme-aware (bootscene.js's quiet sibling).
             // Every canvas carries the tick: the field is a class (identical
             // reference frame-to-frame), so without a changing value SwiftUI
-            // would skip the redraw and the scene freezes.
+            // would skip the redraw and the scene freezes. The whole particle
+            // stage is FULL-BLEED (ignoresSafeArea) and the sim runs on that
+            // size, so dust genuinely enters from below the physical screen
+            // edge — not from the safe-area line above the home indicator.
             if !reduceMotion {
-                AmbientCanvas(field: model.ambient, tick: model.renderTick)
-                    .allowsHitTesting(false)
-                DustCanvas(field: model.dust, tick: model.renderTick)
-                    .allowsHitTesting(false)
+                ZStack {
+                    AmbientCanvas(field: model.ambient, tick: model.renderTick)
+                    DustCanvas(field: model.dust, tick: model.renderTick)
+                }
+                .allowsHitTesting(false)
+                .ignoresSafeArea()
+                .overlay(GeometryReader { geo in
+                    Color.clear
+                        .onAppear { model.stageSize = geo.size }
+                        .onChange(of: geo.size) { _, s in model.stageSize = s }
+                })
+                .allowsHitTesting(false)
             }
+            // The instrument sits on a card, like home's main.card — the card
+            // is what shakes.
             card(now: now)
+                .background(.regularMaterial,
+                            in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.08)))
+                .shadow(color: .black.opacity(0.12), radius: 18, y: 8)
+                .padding(.horizontal, 16)
                 .offset(x: model.shakeX, y: model.shakeY)
                 .rotationEffect(.degrees(model.shakeRot))
             if !reduceMotion {
                 ConfettiCanvas(field: model.confetti, tick: model.renderTick)
                     .allowsHitTesting(false)
+                    .ignoresSafeArea()
             }
         }
         // Backing out is only offered before the snap — once the create has
@@ -533,9 +574,11 @@ struct DustCanvas: View {
         Canvas { ctx, size in
             for p in field.particles where p.y < size.height {
                 let rect = CGRect(x: p.x - p.r, y: p.y - p.r, width: p.r * 2, height: p.r * 2)
-                let color: Color = p.accent ? .accentColor : .secondary
+                // Solid and dark on purpose — the kicked stage dust must read
+                // as a different thing from the pale ambient motes behind it.
+                let color: Color = p.accent ? .accentColor : .primary
                 ctx.fill(Path(ellipseIn: rect),
-                         with: .color(color.opacity(0.5 * field.fade)))
+                         with: .color(color.opacity(0.7 * field.fade)))
             }
         }
     }
@@ -565,13 +608,13 @@ final class AmbientField {
         t += dt
         if !seeded {
             seeded = true
-            puffs = (0..<12).map { _ in
+            puffs = (0..<18).map { _ in
                 AmbientPuff(x: .random(in: -80...size.width + 80),
-                            y: .random(in: size.height * 0.25...size.height * 1.05),
+                            y: .random(in: size.height * 0.2...size.height * 1.05),
                             vx: .random(in: -6...6).clampedAwayFromZero(min: 2),
-                            r: .random(in: 70...150),
+                            r: .random(in: 80...170),
                             phase: .random(in: 0...(2 * .pi)),
-                            alpha: .random(in: 0.05...0.1))
+                            alpha: .random(in: 0.07...0.14))
             }
             motes = (0..<36).map { _ in
                 AmbientMote(x: .random(in: 0...size.width),
@@ -579,7 +622,7 @@ final class AmbientField {
                             vy: .random(in: 8...22),
                             sway: .random(in: 0...(2 * .pi)),
                             r: .random(in: 1...2.4),
-                            alpha: .random(in: 0.12...0.3))
+                            alpha: .random(in: 0.1...0.22))
             }
         }
         for i in puffs.indices {
@@ -604,10 +647,11 @@ struct AmbientCanvas: View {
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
-        // Dark room: white smoke, light motes. Light room: grey smoke, dark
-        // motes — bootscene.js's two-theme rule.
-        let smoke: Color = scheme == .dark ? .white : Color(white: 0.25)
-        let mote: Color = scheme == .dark ? .white : Color(white: 0.15)
+        // Dark room: white smoke, light motes. Light room: grey smoke, soft
+        // grey motes — bootscene.js's two-theme rule. Motes stay a smidge
+        // lighter than the stage dust so the two read as different things.
+        let smoke: Color = scheme == .dark ? .white : Color(white: 0.3)
+        let mote: Color = scheme == .dark ? Color(white: 0.85) : Color(white: 0.45)
         ZStack {
             Canvas { ctx, _ in
                 for p in field.puffs {
@@ -716,12 +760,10 @@ public final class CreateHaptics {
     private var engine: CHHapticEngine?
     private let impact = UIImpactFeedbackGenerator(style: .rigid)
     private let notify = UINotificationFeedbackGenerator()
-    private var rumblePlayer: CHHapticAdvancedPatternPlayer?
     #endif
     private var nextHold: TimeInterval = 0
     private var nextSputter: TimeInterval = 0
-    private var nextRumbleUpdate: TimeInterval = 0
-    private var rumbling = false
+    private var nextChaos: TimeInterval = 0
     private var sputtering = false
 
     public init() {}
@@ -769,46 +811,16 @@ public final class CreateHaptics {
         tap(intensity: 0.2 + 0.8 * pressure, sharpness: 0.7)
     }
 
-    /// The volume itself, in the hand: one long continuous haptic whose
-    /// intensity tracks `drive` (0…1) — silent near the bottom of the scale,
-    /// a real rumble by 10. Updated ~20Hz via dynamic parameters; the detent
-    /// taps punch through on top of it.
-    func rumble(drive: Double, now: TimeInterval) {
-        #if os(iOS)
-        guard let engine else { return }
-        if drive < 0.02 {
-            if rumbling { stopRumble() }
-            return
-        }
-        guard now >= nextRumbleUpdate else { return }
-        nextRumbleUpdate = now + 0.05
-        if rumblePlayer == nil {
-            let event = CHHapticEvent(eventType: .hapticContinuous, parameters: [
-                CHHapticEventParameter(parameterID: .hapticIntensity, value: 1),
-                CHHapticEventParameter(parameterID: .hapticSharpness, value: 0.4),
-            ], relativeTime: 0, duration: 3600)
-            if let pattern = try? CHHapticPattern(events: [event], parameters: []) {
-                rumblePlayer = try? engine.makeAdvancedPlayer(with: pattern)
-            }
-        }
-        guard let player = rumblePlayer else { return }
-        if !rumbling {
-            rumbling = (try? player.start(atTime: 0)) != nil
-        }
-        try? player.sendParameters([
-            CHHapticDynamicParameter(parameterID: .hapticIntensityControl,
-                                     value: Float(drive), relativeTime: 0),
-            CHHapticDynamicParameter(parameterID: .hapticSharpnessControl,
-                                     value: Float(0.2 + 0.5 * drive), relativeTime: 0),
-        ], atTime: 0)
-        #endif
-    }
-
-    func stopRumble() {
-        #if os(iOS)
-        try? rumblePlayer?.stop(atTime: 0)
-        #endif
-        rumbling = false
+    /// The volume itself, in the hand: a RANDOM MESS of taps — never a steady
+    /// rhythm. `drive` (0…1) sets how busy and how hard: sparse light ticks
+    /// low on the scale, a dense violent clatter by 10 and through the hold.
+    func chaos(drive: Double, now: TimeInterval) {
+        guard drive > 0.03, now >= nextChaos else { return }
+        let gapLo = max(0.028, 0.16 - 0.12 * drive)
+        let gapHi = max(gapLo + 0.02, 0.34 - 0.26 * drive)
+        nextChaos = now + .random(in: gapLo...gapHi)
+        tap(intensity: min(1, drive * .random(in: 0.35...1.25)),
+            sharpness: .random(in: 0.15...1))
     }
 
     /// Eleven. A full-strength thud; the sputter starts on the next tick.
@@ -830,10 +842,7 @@ public final class CreateHaptics {
 
     func stopSputter() { sputtering = false }
 
-    func stopAll() {
-        stopSputter()
-        stopRumble()
-    }
+    func stopAll() { stopSputter() }
 
     func success() {
         stopSputter()
