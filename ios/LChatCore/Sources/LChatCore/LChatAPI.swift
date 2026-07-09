@@ -157,23 +157,30 @@ public struct LChatAPI {
                            description: r.description ?? "", imageURL: URL(string: r.image ?? ""))
     }
 
-    /// The instance's display name, or "" when it was never named — the
-    /// server's "lchat" default is a placeholder, not a name, so callers fall
-    /// back to the host instead of parroting it.
+    /// The instance's display name, or "" when it was never named, so callers
+    /// fall back to the host instead of parroting the compiled-in default.
+    /// The server's `name_set` flag is the authority (an admin-chosen name —
+    /// even literally "lchat" — always shows); the literal check is only the
+    /// degraded path for older servers that don't send the flag.
     public func groupName() async -> String {
-        struct Resp: Codable { let name: String? }
-        let name = (try? await getJSON("/api/group", Resp.self, authed: false))?.name ?? ""
-        return name == "lchat" ? "" : name
+        struct Resp: Codable { let name: String?; let name_set: Bool? }
+        guard let r = try? await getJSON("/api/group", Resp.self, authed: false) else { return "" }
+        return Self.chosenName(r.name, nameSet: r.name_set)
     }
 
     /// Public per-instance branding: the display name ("" when never named —
     /// see groupName) plus whether a server photo is set. Both are public
     /// (shown during add-a-chat, before any key exists).
     public func serverInfo() async -> (name: String, hasAvatar: Bool) {
-        struct Resp: Codable { let name: String?; let avatar: Bool? }
+        struct Resp: Codable { let name: String?; let name_set: Bool?; let avatar: Bool? }
         let r = try? await getJSON("/api/group", Resp.self, authed: false)
-        let name = r?.name ?? ""
-        return (name == "lchat" ? "" : name, r?.avatar ?? false)
+        return (Self.chosenName(r?.name, nameSet: r?.name_set), r?.avatar ?? false)
+    }
+
+    static func chosenName(_ name: String?, nameSet: Bool?) -> String {
+        let n = name ?? ""
+        if let nameSet { return nameSet ? n : "" }
+        return n == "lchat" ? "" : n // pre-name_set servers: filter the default
     }
 
     /// The instance's public branding photo bytes, or nil if none is set. Served
