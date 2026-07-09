@@ -607,6 +607,8 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
   background: var(--bubble-them);
   cursor: zoom-in;
 }
+/* a GIF's click toggles play/pause, so the zoom-in cursor would lie */
+.msg-image.msg-gif { cursor: pointer; }
 
 /* full-screen image viewer */
 .lightbox {

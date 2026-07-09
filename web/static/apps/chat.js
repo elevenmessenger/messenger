@@ -834,7 +834,9 @@ function renderItem(m, ctx) {
   for (const a of m.attachments) {
     if (a.type && a.type.startsWith("image/")) {
       const img = document.createElement("img");
-      img.className = "msg-image";
+      // A GIF's click belongs to its play/pause toggle, not the lightbox —
+      // .msg-gif swaps the zoom-in cursor for a plain pointer.
+      img.className = a.type === "image/gif" ? "msg-image msg-gif" : "msg-image";
       img.alt = a.name || "photo";
       // Reserve the image's final box before the blob decrypts (see the original
       // appendMessage note) so the feed doesn't jump as photos pop in.
@@ -847,7 +849,8 @@ function renderItem(m, ctx) {
         host.loadBlob(ctx.threadId, a).then((url) => {
           if (!url) return;
           img.src = url;
-          img.onclick = () => openLightbox(url, img);
+          if (a.type === "image/gif") wireGifToggle(img, url);
+          else img.onclick = () => openLightbox(url, img);
         });
       }
       content.appendChild(img);
@@ -1833,6 +1836,40 @@ function attachmentBlobIds(m) {
     if (a && a.poster) ids.push(a.poster);
   }
   return ids;
+}
+
+// An animated GIF plays in the feed, and a click pauses/resumes it in place —
+// the click is the toggle, not a lightbox opener (the message menu still holds
+// the other actions). Pausing swaps the img's src for a canvas-rendered still
+// of the GIF's first frame (the "default image" drawImage yields for animated
+// sources — no re-decode of the whole animation); resuming restores the blob
+// URL. prefers-reduced-motion starts the GIF frozen.
+function wireGifToggle(img, url) {
+  let still = null; // the frozen frame's data URL, rendered once on first pause
+  const freeze = () => {
+    if (!still) {
+      if (!img.naturalWidth) return; // not decoded yet — nothing to freeze
+      const c = document.createElement("canvas");
+      c.width = img.naturalWidth;
+      c.height = img.naturalHeight;
+      c.getContext("2d").drawImage(img, 0, 0);
+      still = c.toDataURL();
+    }
+    img.src = still;
+    img.classList.add("gif-paused");
+  };
+  img.onclick = () => {
+    if (img.classList.contains("gif-paused")) {
+      img.src = url;
+      img.classList.remove("gif-paused");
+    } else {
+      freeze();
+    }
+  };
+  if (matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    if (img.complete && img.naturalWidth) freeze();
+    else img.addEventListener("load", freeze, { once: true });
+  }
 }
 
 function openLightbox(url, source) {
