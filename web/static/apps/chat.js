@@ -429,6 +429,7 @@ export const app = defineApp({
       if (e.replyTo) raw.replyTo = { ...e.replyTo };
       if (Array.isArray(e.actions) && e.actions.length) raw.actions = e.actions; // helper chips (host-whitelisted at render)
       if (e.card && typeof e.card === "object") raw.card = e.card; // bot-authored card — validated at render (cards.js)
+      if (typeof e.key === "string" && e.key) raw.key = e.key; // scripted-line dedup key (one-Eleven welcome, shell.js)
       if (e.action) raw.action = true; // keeps a /me line rendering as an action line if you edit it
       const msgs = [
         ...s.msgs,

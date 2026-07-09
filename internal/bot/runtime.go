@@ -85,6 +85,12 @@ type Runtime struct {
 	selfMu  sync.Mutex
 	selfID  string
 	selfKey []byte
+
+	// muted holds threads where a client-run scripted flow has the floor
+	// (flow.state events — the one-Eleven welcome): the brain stays quiet
+	// there until the script ends or the entry expires — the fail-safe for a
+	// client that dies mid-flow. Frame goroutine only.
+	muted map[string]time.Time
 }
 
 // ThreadCtx hands a Handler the thread's services: decrypted history, the
@@ -195,6 +201,7 @@ func (r *Runtime) Run(ctx context.Context) error {
 	r.keys = map[string]threadEntry{}
 	r.cursors = map[string]int64{}
 	r.agents = map[string]bool{}
+	r.muted = map[string]time.Time{}
 	r.mention = regexp.MustCompile(`(?i)(^|[^a-z0-9])@` + regexp.QuoteMeta(r.Session.Name) + `\b`)
 	r.bare = regexp.MustCompile(`(?i)(^|[^a-z0-9])` + regexp.QuoteMeta(r.Session.Name) + `\b`)
 	if r.AIKey != "" {
@@ -380,6 +387,15 @@ func (r *Runtime) processMsg(threadID string, id int64, blob string) {
 	if r.Handler == nil {
 		return
 	}
+	// A scripted flow has the floor here (flow.state): the client is walking
+	// the member through a conversation AS this bot, and their typed answers
+	// are the script's, not the brain's. One voice at a time.
+	if exp, ok := r.muted[threadID]; ok {
+		if time.Now().Before(exp) {
+			return
+		}
+		delete(r.muted, threadID)
+	}
 	tc := &ThreadCtx{rt: r, ID: threadID, Kind: entry.kind, key: entry.key, Sender: p.Name, SenderUID: p.UID}
 	rep, ok := r.Handler(tc, Incoming{
 		ThreadID:  threadID,
@@ -422,6 +438,24 @@ func (r *Runtime) handleTyped(threadID string, entry threadEntry, typ, blob stri
 			r.handleConnect(threadID, entry.key, &cp)
 		} else {
 			r.handleOAuthExchange(threadID, entry.key, &cp)
+		}
+	case "flow.state":
+		// A client-run scripted flow (the one-Eleven welcome, running in this
+		// bot's own DM) taking or ceding the floor. DMs only, with a hard
+		// expiry so a client that dies mid-flow can't mute the bot forever.
+		if entry.kind != "dm" {
+			return
+		}
+		var fs struct {
+			Active bool `json:"active"`
+		}
+		if e2ee.DecryptJSON(entry.key, blob, &fs) != nil {
+			return
+		}
+		if fs.Active {
+			r.muted[threadID] = time.Now().Add(15 * time.Minute)
+		} else {
+			delete(r.muted, threadID)
 		}
 	}
 }
