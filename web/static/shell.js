@@ -91,6 +91,8 @@ import {
   messageActionsFor,
   renderInline as renderAppLine,
   appStateFor,
+  setCommandPanelObserver,
+  closeCommandPanel,
 } from "/static/apps.js";
 // Register the mini-apps (side-effect imports). Each is a single self-contained
 // file (JS + its own CSS). Personal apps get their own sidebar thread; shared
@@ -104,6 +106,8 @@ import "/static/apps/board.js";
 import "/static/apps/connect.js";
 import "/static/apps/dnsimple.js";
 import "/static/apps/github.js";
+import "/static/apps/emoji.js"; // /emoji — the command-panel reference app
+import "/static/apps/gif.js"; // /gif — Giphy search in a command panel (bring-your-own key; posts via ctx.host.gif)
 import { startTour } from "/static/apps/tutorial.js"; // also registers the /tutorial floor command
 import { startSetup } from "/static/apps/setup.js"; // the first-run setup conversation (also registers its app)
 import { startWelcome } from "/static/apps/welcome.js"; // the joiner welcome conversation (also registers its app)
@@ -764,6 +768,9 @@ function hideLoading() {
 // that (feed render, send, reactions, edits, typing, attachments) is reused as-is.
 async function bootEmbed() {
   document.body.classList.add("native-embed");
+  // Command-host pages collapse to just the panel (style.css .command-host
+  // rules) — classed before the first render so the feed never flashes.
+  if (embed.mode === "command") document.body.classList.add("command-host");
   try {
     // The native shell can land straight in a custom app's thread, so the
     // embed path needs registration complete before its render too.
@@ -811,6 +818,10 @@ async function bootEmbed() {
     await openThread(tid);
     connectWS();
     installNativeBridge();
+    // Command-host mode (the Mac shell's panel webview): this page exists to
+    // RUN slash commands and show their panels — the native feed renders the
+    // chat itself. See installCommandHost.
+    if (embed.mode === "command") installCommandHost(tid);
     startHeartbeat();
     // The pane has real content now — the native shell drops its loading
     // veil on this (didFinish fires long before the app has painted).
@@ -922,6 +933,70 @@ function installNativeBridge() {
       if (feed && (force || feedAtBottom)) pinFeedToBottom(feed, openSeq);
     },
   };
+}
+
+// ---- command host (embed.mode === "command") -------------------------------
+//
+// The native Mac shell renders chat NATIVELY, so it has no JS command engine —
+// this page is that engine, one per thread: the shell keeps it hidden, forwards
+// a typed slash command to window.lchatNative.runCommand, and reveals the
+// webview only while a panel is showing (body.command-host CSS collapses
+// everything except the .cmd-panel, so the webview IS the panel). Private
+// replies post back as {notice} for the shell to render inline; panel
+// visibility and height post as {panel}; a panel's insertText already posts
+// {composerInsert} (chat.js) for the shell's own composer.
+function installCommandHost(tid) {
+  // Content height for the shell's frame. scrollHeight is the content EXTENT,
+  // immune to the max-height clamp and to the webview being 0-tall while
+  // hidden — the one measurement that works before the shell reveals it.
+  const measure = () => {
+    const body = document.querySelector(".cmd-panel-body");
+    const head = document.querySelector(".cmd-panel-head");
+    return Math.min(600, (body ? body.scrollHeight : 200) + (head ? head.offsetHeight : 26) + 12);
+  };
+  const postPanel = (spec) => {
+    if (!spec) return nativePost({ panel: null });
+    // Measure synchronously — scrollHeight forces layout, and this page is
+    // DETACHED from the native view hierarchy until the shell reveals it, so
+    // a requestAnimationFrame here never fires (WebKit suspends rendering
+    // callbacks for unparented webviews) and the panel would deadlock hidden.
+    // Timers still run detached, so the late re-measure (fonts, images, and
+    // the real width once the shell attaches the frame) uses setTimeout.
+    nativePost({
+      panel: {
+        title: spec.title || (spec.sender && spec.sender.name) || "",
+        height: measure(),
+        // The app's animation choice (animate: false = appear instantly) —
+        // in command-host mode the NATIVE shell owns the reveal, so the flag
+        // rides the post instead of easing in-page (see panelEases, chat.js).
+        animate: spec.animate !== false,
+      },
+    });
+    setTimeout(() => nativePost({ panelHeight: measure() }), 350);
+  };
+  setCommandPanelObserver((threadId, spec) => {
+    if (threadId === tid) postPanel(spec);
+  });
+  // The shell can't see this page's console, so surface page-side failures as
+  // {error} posts — they land in the native unified log (CommandHost).
+  window.addEventListener("error", (e) => nativePost({ error: "page: " + (e.message || "error") }));
+  window.addEventListener("unhandledrejection", (e) =>
+    nativePost({ error: "page: " + ((e.reason && (e.reason.message || e.reason)) || "unhandled rejection") }));
+  const origConsoleError = console.error.bind(console);
+  console.error = (...args) => {
+    origConsoleError(...args);
+    try {
+      nativePost({ error: "console: " + args.map((a) => (a && a.message) || String(a)).join(" ").slice(0, 300) });
+    } catch {}
+  };
+  // Returns whether the text was a command this engine answered (panel or
+  // reply) — false lets the shell send it as a normal message (bot commands).
+  window.lchatNative.runCommand = (text) =>
+    runCommand(text, tid, (r) =>
+      nativePost({ notice: { from: (r && r.sender && r.sender.name) || "", text: (r && r.text) || "" } }));
+  // Escape in the native composer (and the shell's own chrome) dismisses.
+  window.lchatNative.dismissPanel = () => closeCommandPanel(tid);
+  nativePost({ commandHostReady: true });
 }
 
 // ---- data ---------------------------------------------------------------
@@ -2857,7 +2932,102 @@ setHostBridge({
       }
     },
   },
+  // The /gif app's scoped Giphy doorway (apps never fetch — the host does, and
+  // only to *.giphy.com, which the CSP pins). This is the client-side sibling
+  // of the unfurl exception: the SERVER never sees the search, the pick, or
+  // the bytes — Giphy sees the query from the member's own client. The API
+  // key is the member's own (the panel asks on first use — free at
+  // developers.giphy.com) and lives in THIS device's localStorage: it's a
+  // public client identifier, not a secret, and it never touches the server.
+  gif: {
+    hasKey() {
+      try {
+        return !!localStorage.getItem(GIPHY_KEY_STORE);
+      } catch {
+        return false;
+      }
+    },
+    // Store (or clear, with "") the member's key. Returns the trimmed value.
+    setKey(k) {
+      const key = String(k || "").trim();
+      try {
+        if (key) localStorage.setItem(GIPHY_KEY_STORE, key);
+        else localStorage.removeItem(GIPHY_KEY_STORE);
+      } catch {}
+      return key;
+    },
+    // Search returns the raw data[] page — or a reason string: "key" (no key
+    // stored yet), "auth" (Giphy rejected the key), null (network/other), so
+    // the panel can ask for a key exactly when one is the problem.
+    async search(q, limit = 24) {
+      let key = "";
+      try {
+        key = localStorage.getItem(GIPHY_KEY_STORE) || "";
+      } catch {}
+      if (!key) return "key";
+      const base = "https://api.giphy.com/v1/gifs/";
+      const url = q
+        ? `${base}search?api_key=${encodeURIComponent(key)}&q=${encodeURIComponent(q)}&limit=${limit}&rating=pg-13`
+        : `${base}trending?api_key=${encodeURIComponent(key)}&limit=${limit}&rating=pg-13`;
+      try {
+        const r = await fetch(url, { signal: AbortSignal.timeout(15000) });
+        if (r.status === 401 || r.status === 403) return "auth";
+        if (!r.ok) return null;
+        return (await r.json()).data || [];
+      } catch (e) {
+        console.error("gif search failed:", e);
+        return null;
+      }
+    },
+    // Download one rendition's bytes — Giphy hosts only, size-capped (checked
+    // again after download; Content-Length can be absent). Failures log the
+    // step, so a native shell's unified log shows WHERE a post died.
+    async bytes(url, maxBytes) {
+      try {
+        const u = new URL(url);
+        if (u.protocol !== "https:" || !(u.hostname === "giphy.com" || u.hostname.endsWith(".giphy.com"))) {
+          console.error("gif bytes refused non-giphy url");
+          return null;
+        }
+        const r = await fetch(u, { signal: AbortSignal.timeout(30000) });
+        if (!r.ok) {
+          console.error("gif bytes fetch not ok:", r.status);
+          return null;
+        }
+        const buf = new Uint8Array(await r.arrayBuffer());
+        if (maxBytes && buf.length > maxBytes) {
+          console.error("gif bytes over cap:", buf.length);
+          return null;
+        }
+        return buf;
+      } catch (e) {
+        console.error("gif bytes failed:", e);
+        return null;
+      }
+    },
+    // Encrypt + upload bytes AS-IS to the thread's blob store (no image
+    // re-encode — an animated GIF must survive; the caller already bounded the
+    // size), returning the attachment metadata that rides inside the payload.
+    async upload(threadId, bytes, meta = {}) {
+      const key = threadKeys[threadId];
+      if (!key || !bytes || !bytes.length || bytes.length > MAX_UPLOAD) return null;
+      try {
+        const enc = await encryptBytes(key, bytes);
+        const id = await uploadEncrypted(threadId, enc);
+        const att = { id, name: meta.name || "gif.gif", type: meta.type || "image/gif", size: bytes.length };
+        if (meta.w) att.w = meta.w;
+        if (meta.h) att.h = meta.h;
+        return att;
+      } catch (e) {
+        console.error("gif upload failed:", e);
+        return null;
+      }
+    },
+  },
 });
+
+// Where the member's own Giphy key lives (see the hostBridge.gif note above).
+const GIPHY_KEY_STORE = "lchat-giphy-key";
 
 // The OAuth popup lands on /oauth/<service>/callback, which postMessages the
 // one-time code back here; we hold the matching verifier. Complete on receipt.

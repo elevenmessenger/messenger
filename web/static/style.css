@@ -607,6 +607,8 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
   background: var(--bubble-them);
   cursor: zoom-in;
 }
+/* a GIF's click toggles play/pause, so the zoom-in cursor would lie */
+.msg-image.msg-gif { cursor: pointer; }
 
 /* full-screen image viewer */
 .lightbox {
@@ -2188,3 +2190,12 @@ html.native .thread-head {
   flex: none;
   height: calc(16px + var(--native-bottom-inset, 0px));
 }
+
+/* Command-host embed (embed.mode === "command"): the page the native Mac shell
+   keeps beside each thread purely to run slash commands — everything except a
+   command's panel collapses, so the webview the shell reveals IS the panel.
+   The shell owns the frame (and caps the height via the posted measure). */
+body.command-host .chatapp-root > :not(.cmd-panel) { display: none !important; }
+body.command-host .cmd-panel { border: none; box-shadow: none; } /* the native frame draws the border + shadow */
+/* The shell grants the frame; the body scrolls within it (100vh = the frame). */
+body.command-host .cmd-panel-body { max-height: calc(100vh - 40px); }

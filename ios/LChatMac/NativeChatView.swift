@@ -461,6 +461,7 @@ struct NativeChatView: View {
                               isGroup: thread.kind == "group" || thread.members.count > 2,
                               isActive: isActive,
                               roster: store.roster,
+                              instance: instance, instanceKeyB64: store.instanceKey(),
                               mentionAvatar: { [weak store] uid in
                                   store.flatMap { s in
                                       s.roster.first { $0.user_id == uid }.flatMap(s.avatarSource(for:))

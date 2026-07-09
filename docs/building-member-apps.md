@@ -268,6 +268,62 @@ view runs that command — so "buy milk" adds an item, exactly like typing into
 To-do. It only applies in the app's own thread; when a real bot is in the thread,
 plain text stays an ordinary message.
 
+## Command panels — a temporary surface where the member typed
+
+A command can answer with more than a reply: `ctx.panel(...)` opens a
+**panel** — a transient, interactive surface in the chat the member typed in,
+just above the composer, with a host-drawn header and ✕ (Escape works too).
+In the sandbox the form is **declarative** — a render closure can't cross the
+bridge — so it's two pieces:
+
+1. The command handler calls `ctx.panel({ title, data })`. `data` is plain
+   JSON handed to your hook (results, the typed args, whatever the panel
+   needs). Optional: `position: "top"` (pin above the feed),
+   `animate: false` (no open/close ease). Returns a Promise<boolean> — false
+   means no panel could open (fall back to `ctx.reply`).
+2. The app declares a top-level **`panel(data, el, panelCtx)`** hook — it runs
+   in a fresh sandboxed frame mounted inside the real panel, and draws into
+   `el` exactly like `render` does (same DOM rules, same theme variables, your
+   `styles` apply).
+
+`panelCtx` is the app `ctx` (emit / schedule / id / me / getState) plus:
+
+- `panelCtx.close()` — dismiss the panel (e.g. after a tap did its job).
+- `panelCtx.insertText(t)` — insert text at the composer's caret (clamped;
+  use it in response to a tap, never spontaneously).
+
+The whole shape, from `web/static/apps-disabled/mood.js` (the working
+example — paste it into App Studio to try):
+
+```js
+commands: {
+  "/mood": {
+    desc: "log how you're feeling",
+    run(args, ctx) {
+      ctx.panel({ title: "How are you feeling?", data: { note: args.trim() } });
+    },
+  },
+},
+panel(data, el, ctx) {
+  for (const mood of ["😄", "🙂", "😐"]) {
+    const b = document.createElement("button");
+    b.textContent = mood;
+    b.onclick = async () => {
+      await ctx.emit({ type: "mood.set", id: ctx.id(), mood, note: data.note });
+      ctx.close();
+    };
+    el.appendChild(b);
+  }
+},
+```
+
+Rules: a panel opens only from a command the member just ran (the host
+enforces it); one panel per app (opening another replaces it); the panel frame
+is the same no-network, no-keys cage as the app's own surface — `data` and
+everything you send back cross the bridge as validated, size-capped JSON. The
+declarative form also works for compiled-in apps, so a file written this way
+runs identically in both worlds.
+
 ## Companion chat — the thread reads as a conversation
 
 By default a member app **takes over** its thread (the surface is the whole

@@ -51,6 +51,9 @@ import {
   parseHere,
   runAppMention,
   setThreadIsGroup,
+  setCommandPanelHost,
+  openCommandPanel,
+  closeCommandPanel,
 } from "../web/static/apps.js";
 import { app as todoApp } from "../web/static/apps/todo.js"; // registers the /todo app
 import { app as pollApp, pollSummary } from "../web/static/apps/poll.js";
@@ -63,6 +66,8 @@ import { app as welcomeApp } from "../web/static/apps/welcome.js"; // the joiner
 import { app as adminApp } from "../web/static/apps/admin.js"; // the admin panel (registers /admin)
 import { app as chatApp, viewItems, threadItems } from "../web/static/apps/chat.js"; // the chat app
 import { app as vaultApp } from "../web/static/apps/vault.js"; // the Vault app (registers /vault)
+import { app as emojiApp, searchEmoji } from "../web/static/apps/emoji.js"; // registers /emoji (the command-panel reference app)
+import { app as gifApp, pickRendition, renditionCandidates, gifItems, GIF_MAX_BYTES } from "../web/static/apps/gif.js"; // registers /gif
 
 // Each app's fold is synthesised from its `events` map by defineApp — the same
 // (state, event) → state reducer the framework folds with. Test it directly.
@@ -1665,6 +1670,170 @@ await test("runAppMention: a bare mention gets the usage reply; plain text never
   assert.equal(runAppMention("who's around for lunch?", "grp4", (r) => replies.push(r)), false);
   assert.equal(runAppMention("@Ana can you look?", "grp4", (r) => replies.push(r)), false);
   resetThread("grp4");
+});
+
+// ---- command panels (ctx.panel) + the /emoji reference app -----------------
+
+await test("searchEmoji filters by name substring and collapses aliases", () => {
+  const cats = searchEmoji("cat");
+  assert.ok(cats.some((r) => r.ch === "🐱"), "cat matches");
+  assert.ok(cats.every((r) => r.name.includes("cat")), "only matching names");
+  // laughing/satisfied are aliases of one glyph — a bare search dedupes them.
+  const all = searchEmoji("");
+  assert.equal(all.filter((r) => r.ch === "😆").length, 1, "aliases collapse to one tile");
+  assert.ok(all.length > 100, "a bare query browses the whole set");
+  assert.deepEqual(searchEmoji("zzzznope"), [], "no match → empty");
+});
+
+await test("ctx.panel opens a command panel in the thread you TYPED in", async () => {
+  const opened = [];
+  setCommandPanelHost((threadId, spec) => {
+    opened.push({ threadId, spec });
+    return true;
+  });
+  const replies = [];
+  assert.equal(runCommand("/emoji cat", "chatX", (r) => replies.push(r)), true);
+  await tick();
+  assert.equal(opened.length, 1);
+  assert.equal(opened[0].threadId, "chatX", "the panel opens where you typed, not a routed app-thread");
+  assert.equal(typeof opened[0].spec.render, "function");
+  assert.match(opened[0].spec.title, /cat/);
+  assert.equal(opened[0].spec.sender.name, "Emoji", "runCommand injects the app persona as the panel's sender");
+  assert.equal(replies.length, 0, "the panel IS the answer — no reply too");
+});
+
+await test("a command falls back to a reply when no chat surface can draw a panel", async () => {
+  setCommandPanelHost(() => false); // the thread has no mounted chat pane
+  const replies = [];
+  assert.equal(runCommand("/emoji cat", "chatX", (r) => replies.push(r)), true);
+  await tick();
+  assert.equal(replies.length, 1, "ctx.panel returned false → the command replied instead");
+  assert.match(replies[0].text, /🐱/);
+});
+
+await test("openCommandPanel guards: no host / no render → false; close reaches the host", () => {
+  const calls = [];
+  setCommandPanelHost((threadId, spec) => (calls.push({ threadId, spec }), true));
+  assert.equal(openCommandPanel("t1", { title: "no render" }), false, "a panel must have render()");
+  assert.equal(calls.length, 0);
+  assert.equal(openCommandPanel("t1", { render() {} }), true);
+  // The spec passes through verbatim — animate/position are the host's to read.
+  assert.equal(openCommandPanel("t1", { render() {}, animate: false }), true);
+  assert.equal(calls[calls.length - 1].spec.animate, false);
+  closeCommandPanel("t1");
+  assert.equal(calls.length, 3); // two opens + the close
+  assert.equal(calls[2].spec, null, "close is a null spec to the same host");
+  setCommandPanelHost(null);
+  assert.equal(openCommandPanel("t1", { render() {} }), false, "no host → false (caller falls back to a reply)");
+});
+
+await test("gif: pickRendition prefers downsized, skips oversize, tolerates missing sizes", () => {
+  const images = {
+    downsized: { url: "https://media0.giphy.com/a.gif", width: "320", height: "240", size: "900000" },
+    fixed_height: { url: "https://media0.giphy.com/b.gif", width: "356", height: "200", size: "1500000" },
+    original: { url: "https://media0.giphy.com/c.gif", width: "480", height: "360", size: "9000000" },
+  };
+  assert.equal(pickRendition(images).url, "https://media0.giphy.com/a.gif");
+  // downsized too big → the next acceptable rendition wins
+  assert.equal(pickRendition({ ...images, downsized: { ...images.downsized, size: String(GIF_MAX_BYTES + 1) } }).url, "https://media0.giphy.com/b.gif");
+  // unknown size sails through — the byte fetch re-checks the real length
+  assert.equal(pickRendition({ downsized: { url: "https://media0.giphy.com/d.gif", width: "1", height: "1" } }).url, "https://media0.giphy.com/d.gif");
+  // nothing acceptable → null
+  assert.equal(pickRendition({ original: { url: "https://media0.giphy.com/c.gif", size: String(GIF_MAX_BYTES * 2) } }), null);
+  assert.equal(pickRendition(undefined), null);
+  // The post walks ALL acceptable renditions (fallback when one download
+  // fails), deduped by url, best first.
+  const cands = renditionCandidates(images);
+  assert.deepEqual(cands.map((c) => c.url.split("/").pop()), ["a.gif", "b.gif"], "oversize original dropped; order kept");
+  assert.deepEqual(renditionCandidates(undefined), []);
+});
+
+await test("gif: gifItems maps a Giphy page and drops unusable results", () => {
+  const data = [
+    { id: "g1", title: "Cat", images: {
+      fixed_height_small: { url: "https://media0.giphy.com/s.gif", width: "89", height: "100" },
+      downsized: { url: "https://media0.giphy.com/f.gif", width: "320", height: "240", size: "500000" },
+    } },
+    { id: "g2", title: "No preview", images: { downsized: { url: "https://media0.giphy.com/x.gif", size: "1" } } },
+    { id: "g3", title: "No postable rendition", images: { fixed_height_small: { url: "https://media0.giphy.com/y.gif" } } },
+    null,
+  ];
+  const items = gifItems(data);
+  assert.equal(items.length, 1); // g2 has no preview rendition, g3 nothing postable
+  assert.equal(items[0].id, "g1");
+  assert.equal(items[0].preview.url, "https://media0.giphy.com/s.gif");
+  assert.deepEqual(gifItems(null), []);
+});
+
+await test("gif: /gif opens a panel where you typed; no host doorway → a reply", async () => {
+  const opened = [];
+  setCommandPanelHost((threadId, spec) => (opened.push({ threadId, spec }), true));
+  setHostBridge({ gif: { search: async () => [], bytes: async () => null, upload: async () => null } });
+  const replies = [];
+  assert.equal(runCommand("/gif office party", "chatX", (r) => replies.push(r)), true);
+  await tick();
+  assert.equal(opened.length, 1);
+  assert.equal(opened[0].threadId, "chatX");
+  assert.match(opened[0].spec.title, /office party/);
+  assert.equal(replies.length, 0);
+  // Without the host doorway (e.g. a stripped-down embed) it explains itself.
+  setHostBridge(null);
+  assert.equal(runCommand("/gif cats", "chatX", (r) => replies.push(r)), true);
+  await tick();
+  assert.equal(replies.length, 1);
+  assert.match(replies[0].text, /isn't available/);
+  assert.equal(opened.length, 1, "no panel without the doorway");
+  setCommandPanelHost(null);
+  assert.equal(gifApp.personal, false);
+});
+
+await test("the declarative panel form: ctx.panel({data}) + a panel() hook synthesizes render", async () => {
+  const seen = [];
+  const fixture = defineApp({
+    name: "paneldemo",
+    title: "Panel Demo",
+    glyph: "▣",
+    personal: false,
+    listed: false,
+    initialState: () => ({}),
+    events: {},
+    commands: { "/paneldemo": (args, ctx) => ctx.panel({ title: "Demo", data: { args } }) },
+    panel(data, el, pctx) {
+      seen.push({ data, el, keys: Object.keys(pctx).sort() });
+    },
+  });
+  const opened = [];
+  setCommandPanelHost((threadId, spec) => (opened.push({ threadId, spec }), true));
+  assert.equal(runCommand("/paneldemo hello", "chatX"), true);
+  await tick();
+  assert.equal(opened.length, 1);
+  const spec = opened[0].spec;
+  assert.equal(typeof spec.render, "function", "the hook synthesizes the host render");
+  // The host invokes render(el, handle); the hook gets (data, el, panelCtx)
+  // with the handle's members plus the app ctx's emit/id/me/getState.
+  const el = {};
+  spec.render(el, { close() {}, insertText() {}, refresh() {}, attachFiles() {}, threadId: "chatX" });
+  assert.equal(seen.length, 1);
+  assert.deepEqual(seen[0].data, { args: "hello" });
+  assert.equal(seen[0].el, el);
+  for (const k of ["close", "insertText", "emit", "id", "me", "getState"]) {
+    assert.ok(seen[0].keys.includes(k), `panelCtx offers ${k}`);
+  }
+  assert.ok(fixture.panel, "the hook stays on the app object");
+  setCommandPanelHost(null);
+});
+
+await test("a no-match /emoji answers with a reply, and the app stays command-only", async () => {
+  setCommandPanelHost((threadId, spec) => true);
+  const replies = [];
+  assert.equal(runCommand("/emoji zzzznope", "chatX", (r) => replies.push(r)), true);
+  await tick();
+  assert.equal(replies.length, 1);
+  assert.match(replies[0].text, /No emoji match/);
+  // Command-only shape: no personal thread to route to, nothing to instantiate.
+  assert.equal(emojiApp.personal, false);
+  assert.equal(emojiApp.listed, false);
+  setCommandPanelHost(null);
 });
 
 console.log(failures === 0 ? "\nALL PASSED" : `\n${failures} FAILED`);

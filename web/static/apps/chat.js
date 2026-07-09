@@ -22,7 +22,7 @@
 //
 // This is the DEFAULT chat experience for group/DM threads; a device can
 // switch back per-device (⋮ menu → "Use original chat" — see chat.js).
-import { defineApp, keyedList, runCommand, runAppMention, messageActionsFor, renderSurfaces, commandCatalog, buildLocalNotice, renderApp, deliverAnswer, parseMeCommand, defaultCommandFor, appChatReadOnly } from "../apps.js";
+import { defineApp, keyedList, runCommand, runAppMention, messageActionsFor, renderSurfaces, commandCatalog, buildLocalNotice, renderApp, deliverAnswer, parseMeCommand, defaultCommandFor, appChatReadOnly, setCommandPanelHost, notifyCommandPanel, motionOK } from "../apps.js";
 import { blockTokens, richTokens, replySnippet, formatBytes, emojiOnlyCount, firstLink, youtubeId, typingSummary } from "../format.js";
 import { renderCard, CARD_CSS } from "../cards.js";
 import { emojify } from "../emoji.js";
@@ -215,6 +215,19 @@ function typingNames(threadId, exceptName) {
   }
   return out;
 }
+
+// Command panels: the transient results surface a slash command can open
+// (ctx.panel — see the command-panels section of apps.js). Each mounted pane
+// registers its controller in buildSkeleton; the one injected host routes an
+// open/close to the pane it belongs to. Returning false when the thread has no
+// mounted chat surface lets the command fall back to a plain reply.
+const cmdPanels = new Map(); // threadId → (spec|null) => void
+setCommandPanelHost((threadId, spec) => {
+  const show = cmdPanels.get(threadId);
+  if (!show) return false;
+  show(spec);
+  return true;
+});
 
 // Which reactions are mine, keyed "sid|emoji" — seeded from the load-time mine
 // flags and kept current by local toggles, exactly like the original feed's
@@ -825,7 +838,9 @@ function renderItem(m, ctx) {
   for (const a of m.attachments) {
     if (a.type && a.type.startsWith("image/")) {
       const img = document.createElement("img");
-      img.className = "msg-image";
+      // A GIF's click belongs to its play/pause toggle, not the lightbox —
+      // .msg-gif swaps the zoom-in cursor for a plain pointer.
+      img.className = a.type === "image/gif" ? "msg-image msg-gif" : "msg-image";
       img.alt = a.name || "photo";
       // Reserve the image's final box before the blob decrypts (see the original
       // appendMessage note) so the feed doesn't jump as photos pop in.
@@ -838,7 +853,8 @@ function renderItem(m, ctx) {
         host.loadBlob(ctx.threadId, a).then((url) => {
           if (!url) return;
           img.src = url;
-          img.onclick = () => openLightbox(url, img);
+          if (a.type === "image/gif") wireGifToggle(img, url);
+          else img.onclick = () => openLightbox(url, img);
         });
       }
       content.appendChild(img);
@@ -1832,6 +1848,40 @@ function attachmentBlobIds(m) {
   return ids;
 }
 
+// An animated GIF plays in the feed, and a click pauses/resumes it in place —
+// the click is the toggle, not a lightbox opener (the message menu still holds
+// the other actions). Pausing swaps the img's src for a canvas-rendered still
+// of the GIF's first frame (the "default image" drawImage yields for animated
+// sources — no re-decode of the whole animation); resuming restores the blob
+// URL. prefers-reduced-motion starts the GIF frozen.
+function wireGifToggle(img, url) {
+  let still = null; // the frozen frame's data URL, rendered once on first pause
+  const freeze = () => {
+    if (!still) {
+      if (!img.naturalWidth) return; // not decoded yet — nothing to freeze
+      const c = document.createElement("canvas");
+      c.width = img.naturalWidth;
+      c.height = img.naturalHeight;
+      c.getContext("2d").drawImage(img, 0, 0);
+      still = c.toDataURL();
+    }
+    img.src = still;
+    img.classList.add("gif-paused");
+  };
+  img.onclick = () => {
+    if (img.classList.contains("gif-paused")) {
+      img.src = url;
+      img.classList.remove("gif-paused");
+    } else {
+      freeze();
+    }
+  };
+  if (matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    if (img.complete && img.naturalWidth) freeze();
+    else img.addEventListener("load", freeze, { once: true });
+  }
+}
+
 function openLightbox(url, source) {
   const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
   const back = document.createElement("div");
@@ -2739,6 +2789,160 @@ function buildSkeleton(el, ctx) {
     fileInput.value = "";
     stageFiles(files);
   };
+
+  // ---- command panel: the transient results surface a command opens ----
+  // (ctx.panel — see the command-panels section of apps.js.) In-flow, never
+  // floating: it sits above the composer stack by default, or pinned above the
+  // feed with position: "top", taking layout space either way. One per thread —
+  // opening another replaces it; its ✕, Escape, or the app's panel.close()
+  // dismisses it. Client-only chrome: nothing here is sent or folded.
+  const panelBox = document.createElement("section");
+  panelBox.className = "cmd-panel hidden";
+  panelBox.setAttribute("role", "region");
+  let panelSpec = null;
+  const panelOpen = () => !!panelSpec;
+  const renderPanelBody = (spec, body) => {
+    body.replaceChildren();
+    // The handle a panel renders against: dismiss it, redraw it, and act on
+    // the composer it sits above — insert text at the caret, or stage
+    // attachments through the same path the attach button / paste / drop use.
+    const panel = {
+      threadId: ctx.threadId,
+      close: () => hidePanel(),
+      refresh: () => {
+        if (panelSpec === spec && body.isConnected) renderPanelBody(spec, body);
+      },
+      insertText: (t) => {
+        const text = String(t == null ? "" : t);
+        if (!text) return;
+        // Embedded: the native shell owns the visible composer — forward the
+        // insertion (a shell that doesn't handle composerInsert ignores it).
+        if (inEmbed) return host.native({ composerInsert: text });
+        const start = input.selectionStart == null ? input.value.length : input.selectionStart;
+        const end = input.selectionEnd == null ? start : input.selectionEnd;
+        input.value = input.value.slice(0, start) + text + input.value.slice(end);
+        input.selectionStart = input.selectionEnd = start + text.length;
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+        input.focus();
+      },
+      attachFiles: (files) => stageFiles([...(files || [])]),
+    };
+    try {
+      spec.render(body, panel);
+    } catch (e) {
+      // A panel must never take down the pane — contain the error in place.
+      console.error(`command panel (${(spec.sender && spec.sender.name) || "app"}) render failed:`, e);
+      body.replaceChildren();
+      const p = document.createElement("p");
+      p.textContent = "This panel hit an error and couldn't load.";
+      body.appendChild(p);
+    }
+  };
+  // Whether the panel eases open/shut: the app's call (animate: false opts
+  // out), gated on reduced-motion — and skipped in the command-host embed,
+  // where the panel is the whole page and the NATIVE shell animates the
+  // frame instead (an in-page ease inside a just-revealed frame reads as a
+  // flash, not a slide).
+  const panelEases = (spec) =>
+    spec && spec.animate !== false && motionOK() && !document.body.classList.contains("command-host");
+  const clearPanelEase = () => {
+    panelBox.style.removeProperty("height");
+    panelBox.style.removeProperty("overflow");
+    panelBox.style.removeProperty("transition");
+  };
+  const showPanel = (spec) => {
+    const prev = panelSpec;
+    panelSpec = spec && typeof spec.render === "function" ? spec : null;
+    clearPanelEase(); // a mid-animation replace starts clean
+    // Replacing (or closing) a panel tells the outgoing one — best-effort.
+    if (prev && prev.onClose) {
+      try {
+        prev.onClose();
+      } catch (e) {
+        console.error(e);
+      }
+    }
+    panelBox.replaceChildren();
+    panelBox.classList.toggle("hidden", !panelSpec);
+    panelBox.classList.toggle("cmd-panel--top", !!(panelSpec && panelSpec.position === "top"));
+    if (!panelSpec) {
+      notifyCommandPanel(ctx.threadId, null);
+      return;
+    }
+    // Both placements are in-flow: "top" pins it above the feed (under the
+    // shared-app surface); the default sits at the bottom of the pane, above
+    // the composer stack (before the zero-height .composer-float anchor).
+    root.insertBefore(panelBox, panelSpec.position === "top" ? feedWrap : float);
+    const head = document.createElement("div");
+    head.className = "cmd-panel-head";
+    const s = panelSpec.sender || {};
+    if (s.glyph) {
+      const g = document.createElement("span");
+      g.textContent = s.glyph;
+      head.appendChild(g);
+    }
+    const title = document.createElement("span");
+    title.className = "cmd-panel-title";
+    title.textContent = panelSpec.title || s.name || "";
+    const x = document.createElement("button");
+    x.type = "button";
+    x.className = "cmd-panel-x";
+    x.setAttribute("aria-label", "Dismiss");
+    x.innerHTML = icon("x");
+    x.onclick = () => hidePanel();
+    head.append(title, x);
+    const body = document.createElement("div");
+    body.className = "cmd-panel-body";
+    panelBox.append(head, body);
+    renderPanelBody(panelSpec, body);
+    notifyCommandPanel(ctx.threadId, panelSpec);
+    // Ease up from nothing to the panel's natural height (see panelEases).
+    if (panelEases(panelSpec)) {
+      const h = panelBox.offsetHeight;
+      if (h) {
+        panelBox.style.overflow = "hidden";
+        panelBox.style.height = "0px";
+        void panelBox.offsetHeight; // commit the start height
+        panelBox.style.transition = "height 0.22s ease";
+        panelBox.style.height = h + "px";
+        panelBox.addEventListener("transitionend", clearPanelEase, { once: true });
+        setTimeout(clearPanelEase, 350); // backstop if transitionend never fires
+      }
+    }
+    // A bottom panel takes its space from the feed — keep the newest in view.
+    if (feedNearBottom(feed, 160)) requestAnimationFrame(() => feedGlideToBottom(feed, true));
+  };
+  // Dismissal rolls the panel down before tearing it out, unless the app (or
+  // the OS) asked for instant. panelClosing keeps a second Escape (or the ✕)
+  // from re-arming the roll-up mid-flight; a NEW panel opening mid-animation
+  // wins — showPanel resets the inline styles, and the captured spec check
+  // keeps the stale finish() from tearing the newcomer down.
+  let panelClosing = false;
+  const hidePanel = () => {
+    if (!panelSpec || panelClosing) return;
+    if (!panelEases(panelSpec) || !panelBox.isConnected) return showPanel(null);
+    panelClosing = true;
+    const closing = panelSpec;
+    let finished = false;
+    const finish = () => {
+      if (finished) return;
+      finished = true;
+      panelClosing = false;
+      clearPanelEase();
+      if (panelSpec === closing) showPanel(null);
+    };
+    const startH = panelBox.offsetHeight;
+    if (!startH) return finish();
+    panelBox.style.overflow = "hidden";
+    panelBox.style.height = startH + "px";
+    void panelBox.offsetHeight;
+    panelBox.style.transition = "height 0.2s ease";
+    panelBox.style.height = "0px";
+    panelBox.addEventListener("transitionend", finish, { once: true });
+    setTimeout(finish, 320);
+  };
+  // Programmatic closes (ctx.closePanel) take the same eased path as ✕/Escape.
+  cmdPanels.set(ctx.threadId, (spec) => (spec ? showPanel(spec) : hidePanel()));
   input.addEventListener("paste", (e) => {
     const files = [...((e.clipboardData && e.clipboardData.files) || [])];
     if (files.length) {
@@ -3007,6 +3211,12 @@ function buildSkeleton(el, ctx) {
     }
     if (e.key === "Escape" && sendQueued) {
       setSendQueued(false); // un-queue first; a second Escape cancels reply/edit
+      return;
+    }
+    // An open command panel is the most recently summoned layer — Escape peels
+    // it before the thread view / reply / edit below.
+    if (e.key === "Escape" && panelOpen()) {
+      hidePanel();
       return;
     }
     // An open thread view closes on Escape (dropping its staged reply) — unless
@@ -3399,6 +3609,14 @@ function buildSkeleton(el, ctx) {
       e.preventDefault();
       const m = latest(false);
       if (m) composers.get(ctx.threadId).startReply(m);
+    }
+    // Escape dismisses an open command panel when the composer isn't focused
+    // (the focused case is in input.onkeydown), with the same layer checks as
+    // the thread-view close below — one Escape peels one layer, never two.
+    if (e.key === "Escape" && panelOpen() && !e.defaultPrevented && document.activeElement !== input && !document.querySelector(".emoji-picker, .msg-sheet, .lightbox")) {
+      e.preventDefault();
+      hidePanel();
+      return;
     }
     // Escape closes an open thread view when the composer isn't focused (the
     // focused case is handled in input.onkeydown). Skipped when a layer that

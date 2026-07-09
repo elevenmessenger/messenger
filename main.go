@@ -547,7 +547,11 @@ func (s *Server) servePage(name string) http.HandlerFunc {
 				// only holds ciphertext), so media-src must allow blob: or the
 				// <video> is refused. Without this it falls back to default-src 'self'.
 				"media-src 'self' blob:; "+
-				"connect-src 'self'; "+
+				// *.giphy.com is the /gif app's CLIENT-side doorway (hostBridge.gif in
+				// shell.js): search + GIF download happen in the browser, so the server
+				// never sees the query or the pick — the deliberate, disclosed sibling
+				// of the unfurl trade-off. Keep connect-src pinned to named hosts.
+				"connect-src 'self' https://*.giphy.com; "+
 				// 'self' admits exactly one same-origin frame: /app-sandbox, the
 				// opaque-origin cage member apps run in (memberapps.go).
 				"frame-src 'self' https://www.youtube-nocookie.com; "+
