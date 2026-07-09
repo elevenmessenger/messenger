@@ -226,6 +226,7 @@ const CHIP_RUNNERS = {
   // DM). The tour renders as private notices via chat.js's appendNotice; the chip
   // stays as-is (returns null), since the tour appears below it in the feed.
   open_tutorial: () => (startTour((spec) => appendNotice(activeId, spec)), null),
+  open_thread: (a) => (openThreadById(a.thread), null),
 };
 const chipLabel = (a) =>
   a.label ||
@@ -235,6 +236,7 @@ const chipLabel = (a) =>
     open_theme_picker: "Open theme picker",
     open_profile: "Edit my profile",
     open_tutorial: "Take the tour",
+    open_thread: "Open the chat",
   }[a.type];
 
 function buildActionChips(actions) {

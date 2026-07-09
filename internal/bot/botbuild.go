@@ -165,29 +165,55 @@ func parseBotBuildReq(input map[string]any) (botBuildReq, error) {
 // resolveSources turns member-named sites into a fetch allowlist: each site's
 // advertised feeds (up to 2 per site), or — when a site advertises none — the
 // homepage itself (the model can still read the HTML; the dry run judges).
-// Returns the allowlist plus human-readable notes for the settle message.
-func (r *Runtime) resolveSources(sources []string) (allow []string, notes []string) {
+// caveats are plain-English exceptions for the settle message ("bbc.com
+// doesn't share a feed, so it reads the front page instead") — a member wants
+// to know what their bot reads, never a transcript of discovery errors (those
+// go to the log).
+func (r *Runtime) resolveSources(sources []string) (allow []string, caveats []string) {
 	for _, site := range sources {
 		feeds, err := discoverFeeds(site)
 		if err != nil {
 			// No advertised feed (or unreachable): let the dry run try the page
 			// itself. Normalise to an https URL prefix.
+			r.logf("bot build: %s: feed discovery: %v", site, err)
 			page := site
 			if !strings.Contains(page, "://") {
 				page = "https://" + page
 			}
 			allow = append(allow, page)
-			notes = append(notes, fmt.Sprintf("%s: no feed advertised (%v) — reading the page itself", site, err))
+			caveats = append(caveats, fmt.Sprintf("%s doesn't share a feed, so it reads the front page instead", hostLabel(site)))
 			continue
 		}
-		n := len(feeds)
-		if n > 2 {
+		if len(feeds) > 2 {
 			feeds = feeds[:2]
 		}
 		allow = append(allow, feeds...)
-		notes = append(notes, fmt.Sprintf("%s: %d feed(s) found", site, n))
 	}
-	return allow, notes
+	return allow, caveats
+}
+
+// hostLabel is a site as a member said it — bare host, no scheme/path/www.
+func hostLabel(site string) string {
+	s := strings.TrimSpace(site)
+	if i := strings.Index(s, "://"); i >= 0 {
+		s = s[i+3:]
+	}
+	if i := strings.IndexAny(s, "/?#"); i >= 0 {
+		s = s[:i]
+	}
+	return strings.TrimPrefix(s, "www.")
+}
+
+// joinAnd joins words the way a sentence would: "a", "a and b", "a, b and c".
+func joinAnd(words []string) string {
+	switch len(words) {
+	case 0:
+		return ""
+	case 1:
+		return words[0]
+	default:
+		return strings.Join(words[:len(words)-1], ", ") + " and " + words[len(words)-1]
+	}
 }
 
 // runBotBuild is the whole pipeline, on its own goroutine (like runAppBuild):
@@ -235,10 +261,10 @@ func (r *Runtime) runBotBuild(tc *ThreadCtx, req botBuildReq, requester, request
 	}
 	defer stopBeat()
 
-	settle := func(breadcrumb, message string) {
+	settle := func(breadcrumb, message string, actions ...map[string]any) {
 		stopBeat()
 		status.set(breadcrumb)
-		r.postReply(tc.ID, tc.key, Reply{Text: message})
+		r.postReply(tc.ID, tc.key, Reply{Text: message, Actions: actions})
 	}
 	fail := func(format string, args ...any) {
 		msg := fmt.Sprintf(format, args...)
@@ -298,7 +324,7 @@ func (r *Runtime) runBotBuild(tc *ThreadCtx, req botBuildReq, requester, request
 	// Sources → allowlist. A bot with no sources runs promptly on model
 	// knowledge alone (a daily poem needs no feed), so an empty list is legal.
 	phase <- "finding the feeds"
-	allow, notes := r.resolveSources(req.Sources)
+	allow, caveats := r.resolveSources(req.Sources)
 
 	charter := &Charter{
 		V: charterVersion, Name: req.Name, Title: req.Title, Glyph: req.Glyph,
@@ -382,15 +408,30 @@ func (r *Runtime) runBotBuild(tc *ThreadCtx, req botBuildReq, requester, request
 		r.logf("bot build %q: first-edition post: %v", req.Name, err)
 	}
 
-	srcNote := ""
-	if len(notes) > 0 {
-		srcNote = " Sources: " + strings.Join(notes, "; ") + "."
+	// The confirmation is for a PERSON: what it does, where it lives, when the
+	// next one lands, in plain words — no URLs (they'd drag a link preview into
+	// the chat), no error transcripts (the log has those), and the opaque id
+	// rides the muted breadcrumb line, where the brain can still read it back
+	// for later updates without it cluttering the real message.
+	sentences := fmt.Sprintf("✨ %s %s %s — its first edition is waiting in your new **%s** chat, and the next arrives %s.",
+		req.Title, req.Glyph, verb, req.Title, charter.Schedule.Summary())
+	if len(req.Sources) > 0 {
+		labels := make([]string, len(req.Sources))
+		for i, s := range req.Sources {
+			labels[i] = hostLabel(s)
+		}
+		sentences += " It reads " + joinAnd(labels) + "."
 	}
+	if len(caveats) == 1 {
+		sentences += " One thing to know: " + caveats[0] + "."
+	} else if len(caveats) > 1 {
+		sentences += " Worth knowing: " + joinAnd(caveats) + "."
+	}
+	sentences += " Want to change it — or stop it? Just ask me here."
 	r.logf("bot build %q: stored as %s (%d sources)", req.Name, id, len(allow))
-	settle(fmt.Sprintf("✅ %s %s %s.", req.Title, req.Glyph, verb),
-		fmt.Sprintf("✨ %s %s %s — its first edition is waiting in your new **%s** chat, and the next one arrives %s.%s "+
-			"Ask me here any time to change it, or to stop it. (bot id: %s)",
-			req.Title, req.Glyph, verb, req.Title, charter.Schedule.Summary(), srcNote, id))
+	settle(fmt.Sprintf("✅ %s %s %s · %s", req.Title, req.Glyph, verb, id),
+		sentences,
+		map[string]any{"type": "open_thread", "thread": charter.Thread, "label": "Open " + req.Title + " " + req.Glyph})
 }
 
 // runBotRemove retires a charter (the remove_bot tool): ownership checked

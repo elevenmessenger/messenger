@@ -46,7 +46,10 @@ func discoverFeeds(raw string) ([]string, error) {
 		if len(via) >= 3 {
 			return fmt.Errorf("too many redirects")
 		}
-		if req.URL.Host != u.Host && !allowPrivateFetch() {
+		// The www dance is the same site: members type "bbc.com", the apex
+		// redirects to www (or vice versa). Anything further off-host is a
+		// real departure and stays blocked.
+		if !sameSiteHost(req.URL.Host, u.Host) && !allowPrivateFetch() {
 			return fmt.Errorf("site redirected off-host")
 		}
 		return nil
@@ -74,6 +77,12 @@ func discoverFeeds(raw string) ([]string, error) {
 		return nil, fmt.Errorf("%s doesn't advertise a feed on its homepage", u.Host)
 	}
 	return feeds, nil
+}
+
+// sameSiteHost treats a host and its www. variant as one site (either
+// direction), for the redirect guard above. Pure; pinned by unit test.
+func sameSiteHost(a, b string) bool {
+	return a == b || a == "www."+b || b == "www."+a
 }
 
 // linkTagRE matches <link …> tags; attribute order varies wildly in the

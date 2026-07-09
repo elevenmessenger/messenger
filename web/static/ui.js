@@ -221,6 +221,11 @@ export const CHIP_TYPES = {
   open_theme_picker: {},
   open_profile: {},
   open_tutorial: {}, // starts Eleven's guided tour (e.g. the welcome DM's "Take the tour")
+  // Jump to a thread the member is in (e.g. "Open Morning Headlines" on a
+  // bot-builder confirmation). Navigation only: opening a thread you're not a
+  // member of simply fails, so a crafted chip can't do more than a tap on the
+  // sidebar could.
+  open_thread: { param: "thread", valid: (v) => /^[A-Za-z0-9_-]{1,64}$/.test(v) },
 };
 
 // sanitizeActions coerces an untrusted payload `actions` array to renderable

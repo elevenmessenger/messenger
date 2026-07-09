@@ -73,3 +73,40 @@ func TestDiscoverFeedsBlocksPrivate(t *testing.T) {
 		t.Fatal("loopback http discovery must be refused outside test mode")
 	}
 }
+
+func TestSameSiteHost(t *testing.T) {
+	ok := [][2]string{{"bbc.com", "bbc.com"}, {"www.bbc.com", "bbc.com"}, {"bbc.com", "www.bbc.com"}}
+	for _, p := range ok {
+		if !sameSiteHost(p[0], p[1]) {
+			t.Errorf("%s vs %s should be the same site", p[0], p[1])
+		}
+	}
+	bad := [][2]string{{"bbc.com", "bbc.co.uk"}, {"www.bbc.com", "www.npr.org"}, {"evil-bbc.com", "bbc.com"}}
+	for _, p := range bad {
+		if sameSiteHost(p[0], p[1]) {
+			t.Errorf("%s vs %s should NOT be the same site", p[0], p[1])
+		}
+	}
+}
+
+func TestHostLabelAndJoinAnd(t *testing.T) {
+	for in, want := range map[string]string{
+		"bbc.com":                  "bbc.com",
+		"https://www.bbc.com/":     "bbc.com",
+		"http://npr.org/feeds?x=1": "npr.org",
+		"  theguardian.com/uk  ":   "theguardian.com",
+	} {
+		if got := hostLabel(in); got != want {
+			t.Errorf("hostLabel(%q) = %q, want %q", in, got, want)
+		}
+	}
+	if got := joinAnd([]string{"a"}); got != "a" {
+		t.Errorf("joinAnd one: %q", got)
+	}
+	if got := joinAnd([]string{"a", "b"}); got != "a and b" {
+		t.Errorf("joinAnd two: %q", got)
+	}
+	if got := joinAnd([]string{"a", "b", "c"}); got != "a, b and c" {
+		t.Errorf("joinAnd three: %q", got)
+	}
+}

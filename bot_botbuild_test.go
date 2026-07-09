@@ -242,15 +242,39 @@ func TestBotBuildsMemberBot(t *testing.T) {
 		t.Fatalf("want 1 pending alarm, got %d", n)
 	}
 
-	// The DM: the model's ack + the settle message carrying the bot id.
-	waitFor(t, "settle message carries the bot id", func() bool {
+	// The DM settles for a PERSON: the confirmation is plain English with an
+	// "open the chat" chip pointing at the dedicated thread; the opaque id
+	// rides the muted breadcrumb line (where the brain can read it back for
+	// updates), never the message.
+	waitFor(t, "settle message carries the open-chat chip", func() bool {
 		for _, rp := range botReplies(t, s, dmID, dmKey, "Eleven") {
-			if strings.Contains(rp.Text, bots[0].ID) {
-				return true
+			for _, a := range rp.Actions {
+				if a["type"] == "open_thread" && a["thread"] == c.Thread {
+					return true
+				}
 			}
 		}
 		return false
 	})
+	var breadcrumbHasID, messageHasID bool
+	for _, rp := range botReplies(t, s, dmID, dmKey, "Eleven") {
+		if strings.Contains(rp.Text, bots[0].ID) {
+			if len(rp.Actions) > 0 {
+				messageHasID = true
+			} else {
+				breadcrumbHasID = true
+			}
+		}
+		if strings.Contains(rp.Text, "://") {
+			t.Fatalf("settle text must carry no URLs (they drag link previews into the chat): %q", rp.Text)
+		}
+	}
+	if !breadcrumbHasID {
+		t.Fatal("the breadcrumb should carry the bot id for later updates")
+	}
+	if messageHasID {
+		t.Fatal("the member-facing confirmation should not carry the opaque id")
+	}
 }
 
 // threadWrappedFor reads a member's wrapped key for one thread off the
