@@ -96,10 +96,11 @@ export function startWelcome(env) {
   env.bridge = { myName: () => setupBridge().myName(), enrolled: () => setupBridge().enrolled() };
   env.hasPendingThread = !!env.openPendingThread;
   // Backed-up is real state, not run-local memory: enrolled now, or the access
-  // step recorded a passkey in an earlier session.
+  // step recorded a passkey in an earlier session — or "native", where access
+  // is secured by Sign in with Eleven and there's no browser key to back up.
   env.accessBackedUp = () => {
     const s = stepState(env.threadId, "access");
-    return setupBridge().enrolled() || !!(s && s.value === "passkey");
+    return setupBridge().enrolled() || !!(s && (s.value === "passkey" || s.value === "native"));
   };
   env.onEnd = () => running.delete(env.threadId);
   const io = {

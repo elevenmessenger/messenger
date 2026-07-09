@@ -20,6 +20,10 @@ struct ThreadListView: View {
     // Files waiting in the share-extension inbox (app-group container).
     @State private var shareFiles: [URL] = []
 
+    // One landing check per view lifetime (WelcomeLanding's UserDefaults flag
+    // makes it once per device+instance across launches).
+    @State private var welcomeChecked = false
+
     // The funnel menu's filters (web parity: Online only + People/Bots/Apps).
     @State private var filterOnline = false
     @State private var filterPeople = true
@@ -76,6 +80,20 @@ struct ThreadListView: View {
             }
         }
         .searchable(text: $search, prompt: "Search chats")
+        // A fresh member lands straight in Eleven's welcome conversation (the
+        // web's maybeStartWelcome, natively): open the welcome app-thread on
+        // first entry while its conversation is unfinished — the thread's
+        // webview runs the same client-local script the web runs.
+        .onReceive(store.$threads) { list in
+            guard !welcomeChecked, !list.isEmpty else { return }
+            welcomeChecked = true
+            Task {
+                if let welcome = await WelcomeLanding.threadToLand(instance: store.instance, threads: list),
+                   path.isEmpty {
+                    path.append(welcome.id)
+                }
+            }
+        }
         .overlay { if store.loading && store.threads.isEmpty { ProgressView() } }
         .overlay { if !store.loading && store.threads.isEmpty { empty } }
         .navigationTitle(serverTitle) // backs the chat screen's back button

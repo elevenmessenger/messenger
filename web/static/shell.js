@@ -84,6 +84,7 @@ import {
   appWantsChatView,
   appDefaultView,
   appChatOnly,
+  appStateFor,
   personalApps,
   groupCapableApps,
   groupAppsFor,
@@ -764,10 +765,16 @@ async function bootEmbed() {
     // 🤖 The native shell can ask for a specific view — its companion split
     // renders chat NATIVELY and embeds this page purely as the app's
     // interface, so without this the pane would default to the chat view and
-    // show a second, redundant web chat beside the native one.
-    if (embed.view && threadApp[tid]) appThreadView[tid] = embed.view;
+    // show a second, redundant web chat beside the native one. Chat-only apps
+    // (the welcome conversation) have no Interface — the chat view stands.
+    if (embed.view && threadApp[tid] && !appChatOnly(threadApp[tid])) appThreadView[tid] = embed.view;
     renderApp();
     await openThread(tid);
+    // 🤖 The welcome app-thread runs the SAME joiner conversation here that
+    // the full web boot runs (client-local flow engine — no bot, no AI): the
+    // native shell lands a fresh member in this thread and Eleven greets
+    // them. A finished conversation (the recorded finish step) never re-arms.
+    if (threadApp[tid] === "welcome") await maybeStartEmbedWelcome(tid);
     connectWS();
     installNativeBridge();
     startHeartbeat();
@@ -3503,6 +3510,40 @@ async function maybeStartWelcome() {
         if (on) pinFeed();
       },
       respond: (spec) => appendNotice(id, spec),
+    });
+  } catch {}
+}
+
+// 🤖 The embed's arm of the welcome conversation (bootEmbed). The web boot
+// gates on the join-time localStorage marker; the embedded webview has no
+// such marker (the claim happened in the native shell or on another origin),
+// so the gate is the conversation's own persisted state: the finish step
+// records itself, and an unfinished flow resumes past answered steps by
+// design. env.native makes the flow skip the passkey step — on native,
+// access is already secured by Sign in with Eleven.
+async function maybeStartEmbedWelcome(threadId) {
+  try {
+    const st = appStateFor(threadId, "welcome");
+    if (st && st.steps && st.steps.finish && st.steps.finish.done) return; // conversation complete
+    // Name who invited them / who runs the space, when the labels decrypt.
+    if (instanceKey) await decryptRosterLabels();
+    let inviterName = "";
+    const dm = threads.find((t) => t.kind === "dm" && !threadApp[t.id] && (t.members || []).some((uid) => uid !== myUserId));
+    if (dm) {
+      const other = (dm.members || []).find((uid) => uid !== myUserId);
+      const entry = other && roster.find((x) => x.user_id === other);
+      inviterName = (entry && entry.label) || "";
+    }
+    const adminEntry = roster.find((e) => !e.is_agent && e.role === "admin");
+    startWelcome({
+      threadId,
+      native: true,
+      suggested: "",
+      inviterName,
+      adminName: (adminEntry && adminEntry.label) || "",
+      openPendingThread: null, // the embed renders ONE thread — no cross-thread hop
+      typing: (on) => setNoticeTyping(threadId, "Eleven", on),
+      respond: (spec) => appendNotice(threadId, spec),
     });
   } catch {}
 }

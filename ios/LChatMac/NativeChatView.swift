@@ -126,6 +126,14 @@ struct NativeChatView: View {
         )
         .task {
             await store.refresh()
+            // A fresh member lands straight in Eleven's welcome conversation
+            // (the web's maybeStartWelcome, natively) — once per device, and
+            // only while the conversation is unfinished; the thread's webview
+            // runs the same client-local script the web runs.
+            if selectedID == nil,
+               let welcome = await WelcomeLanding.threadToLand(instance: instance, threads: store.threads) {
+                selectedID = welcome.id
+            }
             if selectedID == nil {
                 selectedID = store.threads.first(where: { !$0.hidden })?.id
             }

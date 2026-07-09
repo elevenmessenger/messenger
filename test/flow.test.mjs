@@ -331,7 +331,8 @@ await test("welcome: invited fresh join — passkey probe, suggested name, photo
   assert.equal(h.transcript.at(-1).extra.img, "IMG($myAvatar)");
   assert.equal(h.transcript.at(-1).extra.imgRound, true);
   await h.tap("Keep this photo");
-  assert.deepEqual(h.records.at(-1), { step: "photo", label: "set your profile photo", value: "" });
+  assert.deepEqual(h.records.find((r) => r.step === "photo"), { step: "photo", label: "set your profile photo", value: "" });
+  assert.deepEqual(h.records.at(-1), { step: "finish", label: "You're all set", value: "done" }, "finish persists its completion marker");
 
   // Finish: welcome marked done, no backup nag (enrolled), inviter chip first.
   assert.ok(h.verbLog.find((v) => v[0] === "markWelcomeDone"));
@@ -368,6 +369,28 @@ await test("welcome: skip everything — nudge acks, photo skip disarms, nag on 
   assert.match(fin.text, /^No problem — you can add one anytime from your profile\./);
   assert.match(fin.text, /come back to that access backup soon/);
   assert.deepEqual(h.lastChips.map((c) => c.label), ["Take the tour"]);
+});
+
+await test("welcome: native embed — passkey step skipped, access secured by the sign-in, finish records completion", async () => {
+  const h = harness({ envExtra: welcomeEnv({ native: true, inviterName: "Ciara" }) });
+  h.env.accessBackedUp = () => true; // native: secured by Sign in with Eleven
+  runFlow(WELCOME_FLOW, h.env, h.io);
+  await tick();
+
+  // The passkey ask never renders; the access step records the native reason
+  // and the conversation goes straight from the greeting to the name.
+  assert.equal(h.transcript.some((t) => /Shall we save it behind a passkey/.test(t.text)), false);
+  assert.deepEqual(h.records[0], { step: "access", label: "Your access is already secured by your Eleven sign-in", value: "native" });
+  assert.ok(h.transcript.find((t) => t.extra.key === "q-name"));
+
+  // Run it to the end: finish persists its completion marker (what the native
+  // embed gates on — no localStorage marker there) and never nags about the
+  // access backup.
+  await h.answer("Paul");
+  await h.tap("Skip for now");
+  const fin = h.transcript.find((t) => t.extra.key === "q-finish");
+  assert.equal(/access backup/.test(fin.text), false, "no backup nag — access is the sign-in");
+  assert.ok(h.records.find((r) => r.step === "finish" && r.value === "done"), "finish records the completion marker");
 });
 
 await test("welcome: passkey-return leg — richer ack, no generic re-greet, question never re-asked", async () => {
