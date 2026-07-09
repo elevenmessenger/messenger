@@ -14,14 +14,18 @@
 //
 // It is a TAKEOVER app (`groupChatOnly: true`, not a bare `chatMessage`): the
 // vault IS the thread's surface — your personal Vault never grows a Chat view,
-// and its events never spill a secret's NAME into your own previews or push
-// notifications. 🤖 The one exception: when the vault is added to a GROUP, an
-// add/remove still posts an unnamed action line ("Ciara added a secret to the
-// Vault") into that group's chat feed, via `chatMessage`'s `{ group }` form —
-// so members notice vault activity without opening it, and without the name
-// (which — unlike the value — every member can already see inside the vault)
-// ever landing in the conversation itself. The full audit trail, WITH names,
-// still lives only inside the vault surface.
+// and no secret's NAME ever spills into the conversation, a sidebar preview, or
+// push. 🤖 Two places still surface UNNAMED activity, "you"-aware (same as a
+// membership line — see `format.js`'s `membershipLine`):
+//   - The chat list's "last message" preview (`preview` below) — "You added a
+//     secret to the Vault" / "Ciara updated a secret" — for the vault's own
+//     thread (personal or group), so the row doesn't sit blank.
+//   - When the vault is added to a GROUP, an add/remove also posts the same
+//     unnamed line into that group's chat feed (`chatMessage`'s `{ group }`
+//     form), so members notice without opening it.
+// The name (which — unlike the value — every member can already see inside the
+// vault) never lands in either place. The full audit trail, WITH names, still
+// lives only inside the vault surface.
 //
 // Two ideas beyond a plain list:
 //   - Locked by default. A value renders masked (••••••) and only reveals when you
@@ -36,7 +40,7 @@
 //
 // Relative import (not "/static/apps.js") so the reducer is exercisable in Node
 // tests while still resolving to /static/apps.js in the browser.
-import { defineApp, addItem, updateItem, removeItem } from "../apps.js";
+import { defineApp, addItem, updateItem, removeItem, currentUserId } from "../apps.js";
 
 // How long a revealed value stays visible before it re-locks itself — short, so a
 // vault left open on screen doesn't sit unmasked. Clicking it again re-arms it.
@@ -158,6 +162,19 @@ export const app = defineApp({
     if (!opts || !opts.group) return null;
     if (e.type === "vault.add") return { text: "added a secret to the Vault", action: true };
     if (e.type === "vault.remove") return { text: "removed a secret from the Vault", action: true };
+    return null;
+  },
+
+  // 🤖 The sidebar's "last message" line, for both a personal Vault thread and
+  // a group's — same unnamed shape as chatMessage above (never the secret's
+  // name), but always on (not `groupChatOnly`-gated: a preview line doesn't
+  // grow a Chat view, it's just text on a row you already see). "You" for your
+  // own action, same idea as the group action line's actor substitution.
+  preview(e) {
+    const who = e.uid && e.uid === currentUserId() ? "You" : e.name || "Someone";
+    if (e.type === "vault.add") return `🔒 ${who} added a secret to the Vault`;
+    if (e.type === "vault.remove") return `🔒 ${who} removed a secret from the Vault`;
+    if (e.type === "vault.change") return `🔒 ${who} updated a secret in the Vault`;
     return null;
   },
 

@@ -398,6 +398,16 @@ await test("vault: chatMessage projects add/remove only in a GROUP, never names 
   assert.equal(vaultApp.chatMessage(change, { group: true }), null);
 });
 
+await test("vault: preview names the actor ('You' for the reader's own event), never the secret", () => {
+  // setCurrentUser("u1") above makes u1 "the reader" for the rest of this file.
+  assert.equal(vaultApp.preview({ type: "vault.add", uid: "u1", name: "James" }), "🔒 You added a secret to the Vault");
+  assert.equal(vaultApp.preview({ type: "vault.remove", uid: "u2", name: "Ciara" }), "🔒 Ciara removed a secret from the Vault");
+  assert.equal(vaultApp.preview({ type: "vault.change", uid: "u1", name: "James" }), "🔒 You updated a secret in the Vault");
+  // No uid (a legacy/malformed event) falls back to the sender's name, not "You".
+  assert.equal(vaultApp.preview({ type: "vault.add", name: "James" }), "🔒 James added a secret to the Vault");
+  assert.equal(vaultApp.preview({ type: "vault.other" }), null);
+});
+
 await test("defineApp reconciles the legacy scope enum with the personal/listed flags (#405)", () => {
   const mk = (spec) => defineApp({ title: "x", glyph: "y", events: {}, initialState: () => ({}), render() {}, ...spec });
   // Legacy scope declarations derive concrete flags…

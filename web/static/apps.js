@@ -735,6 +735,12 @@ export function setCurrentUser(uid, name) {
   currentUser = uid;
   currentUserName = name || null;
 }
+// 🤖 currentUserId lets a `preview(event)` hook say "You" for the reader's own
+// event — preview hooks take no ctx (they're pure `event => string`), so this
+// is the one narrow door to "who's reading" outside a full ctx (see vault.js).
+export function currentUserId() {
+  return currentUser;
+}
 let resolveAppThread = null; // (appName) → Promise<threadId>
 export function setAppThreadResolver(fn) {
   resolveAppThread = fn;
