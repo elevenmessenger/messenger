@@ -147,6 +147,10 @@ struct NativeChatScreen: View {
     @State private var avatarPop = false
     // Whether the bottom sentinel is on screen — gates the scroll pins.
     @State private var bottomVisible = false
+    // The composer inset's measured height — its growth re-pins the feed (see
+    // the onChange in `feed`): the inset resolves a frame or two AFTER the
+    // opening pin, which left the newest message hiding under the composer.
+    @State private var composerHeight: CGFloat = 0
 
     @State private var showMembers = false
     @State private var showRename = false
@@ -262,7 +266,16 @@ struct NativeChatScreen: View {
             .safeAreaInset(edge: .bottom) {
                 // An app surface owns the whole pane, inputs included — the
                 // chat composer steps aside (ChatView's interface-view rule).
-                if activeGroupAppID == nil { composerCluster }
+                if activeGroupAppID == nil {
+                    composerCluster
+                        .background(GeometryReader { g in
+                            // Measured for the feed's inset-growth re-pin —
+                            // a background probe, so it never shapes layout.
+                            Color.clear
+                                .onAppear { composerHeight = g.size.height }
+                                .onChange(of: g.size.height) { _, h in composerHeight = h }
+                        })
+                }
             }
             .toolbar {
                 ToolbarItem(placement: .primaryAction) {
@@ -426,14 +439,18 @@ struct NativeChatScreen: View {
             }
         }
         proxy.scrollTo(Self.bottomSentinel, anchor: .bottom)
-        // Tight: every pin cancels an in-progress user scroll, so this window
-        // is exactly the "scrolling feels dead" period — keep it minimal.
+        // At most ONE deferred correction: rows can materialise with their real
+        // (often taller) heights right after the jump, leaving the feed a
+        // message short. Each scrollTo is a ~100ms layout stall that cancels an
+        // in-progress user scroll, so the old multi-pass cadence was most of
+        // the "scrolling feels dead" period after open — and once the sentinel
+        // is on screen the bottom anchor holds by itself, no re-pin needed.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-            if model.messages.last?.id == id {
+            if !bottomVisible, model.messages.last?.id == id {
                 proxy.scrollTo(Self.bottomSentinel, anchor: .bottom)
             }
+            settled = true
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { settled = true }
     }
 
     private var feed: some View {
@@ -441,7 +458,13 @@ struct NativeChatScreen: View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(spacing: 0) {
-                    ForEach(Array(model.messages.enumerated()), id: \.element.id) { i, m in
+                    // Iterate the published array directly: the old
+                    // Array(enumerated()) copied every heavy Message struct on
+                    // EVERY body evaluation (each publish, each keystroke) just
+                    // to know a row's position — with lazy rows, a per-row
+                    // binary search only runs for what's actually on screen.
+                    ForEach(model.messages) { m in
+                        let i = messageIndex(of: m.id) ?? 0
                         row(m, previous: i > 0 ? model.messages[i - 1] : nil, proxy: proxy)
                             .id(m.id)
                             // Removal is a plain fade, NOT a scale-implosion:
@@ -564,6 +587,23 @@ struct NativeChatScreen: View {
                     }
                 }
             }
+            // The composer inset resolves its height a frame or two AFTER the
+            // opening pin (GrowingTextView's intrinsic size + the glass), and
+            // defaultScrollAnchor(.bottom) does NOT hold through bottom-inset
+            // growth — so chats opened with the last message under the
+            // composer. Mirror the keyboard handler: growth re-pins, but only
+            // before the reveal or while the reader is at the bottom — never
+            // yanking someone who has scrolled up into history.
+            .onChange(of: composerHeight) { old, new in
+                guard new > old, model.ready else { return }
+                if !settled {
+                    proxy.scrollTo(Self.bottomSentinel, anchor: .bottom)
+                } else if bottomVisible {
+                    withAnimation(.easeOut(duration: 0.15)) {
+                        proxy.scrollTo(Self.bottomSentinel, anchor: .bottom)
+                    }
+                }
+            }
             .onAppear {
                 // A parked model is ready immediately — onChange(ready) never
                 // fires on a revisit, so settle from here too.
@@ -591,6 +631,19 @@ struct NativeChatScreen: View {
             .animation(.easeOut(duration: 0.12), value: model.ready && settled)
         }
         }
+    }
+
+    // A row's position in the feed — binary search, safe because every fold
+    // path in ChatFeedModel sorts by id before publishing.
+    private func messageIndex(of id: Int64) -> Int? {
+        let list = model.messages
+        var lo = 0, hi = list.count - 1
+        while lo <= hi {
+            let mid = (lo + hi) / 2
+            if list[mid].id == id { return mid }
+            if list[mid].id < id { lo = mid + 1 } else { hi = mid - 1 }
+        }
+        return nil
     }
 
     @ViewBuilder
