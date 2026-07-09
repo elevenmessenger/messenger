@@ -7,6 +7,7 @@ import (
 )
 
 func TestScheduleSpecValidate(t *testing.T) {
+	t.Setenv("LCHAT_BOT_MIN_EVERY", "1s") // tests watch bots fire in seconds
 	ok := []ScheduleSpec{
 		{At: "08:00"},
 		{At: "23:59", TZ: "Europe/Dublin"},
@@ -30,6 +31,7 @@ func TestScheduleSpecValidate(t *testing.T) {
 		{ScheduleSpec{At: "08:00", TZ: "Mars/Olympus"}, "bad tz"},
 		{ScheduleSpec{Every: "0s"}, "bad every"},
 		{ScheduleSpec{Every: "soon"}, "bad every"},
+		{ScheduleSpec{Every: "500ms"}, "bad every"},
 		{ScheduleSpec{Every: "1h", TZ: "Europe/Dublin"}, "tz belongs"},
 	}
 	for _, tc := range bad {
@@ -38,6 +40,20 @@ func TestScheduleSpecValidate(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%+v: want error containing %q, got %v", tc.spec, tc.want, err)
 		}
+	}
+}
+
+// TestMinEveryDefault pins the production cost valve: with no override, an
+// interval below 15 minutes must not validate — every interval is a standing
+// scheduled model run.
+func TestMinEveryDefault(t *testing.T) {
+	s := ScheduleSpec{Every: "5m"}
+	if err := s.validate(); err == nil {
+		t.Fatal("5m should be under the 15m production floor")
+	}
+	ok := ScheduleSpec{Every: "15m"}
+	if err := ok.validate(); err != nil {
+		t.Fatalf("15m rejected: %v", err)
 	}
 }
 

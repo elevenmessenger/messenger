@@ -13,6 +13,7 @@ package bot
 import (
 	"fmt"
 	"net/url"
+	"os"
 	"regexp"
 	"time"
 
@@ -59,10 +60,20 @@ type ScheduleSpec struct {
 
 var charterAtRe = regexp.MustCompile(`^([01]?\d|2[0-3]):([0-5]\d)$`)
 
-// minEvery floors interval schedules. Prototype-low so tests (and a demo) can
-// watch a bot fire in seconds; a production governance dial would raise this
-// (design says 15m).
-const minEvery = time.Second
+// minEvery floors interval schedules — the cost valve: every interval is a
+// standing scheduled model run, so the floor is what stops "every second"
+// from being expressible (validation is the capability boundary, like the
+// recipe palette). 15 minutes in production; tests and demo canaries lower it
+// via LCHAT_BOT_MIN_EVERY (never set in production units — the same pattern
+// as LCHAT_BOT_ALLOW_PRIVATE_FETCH).
+func minEvery() time.Duration {
+	if v := os.Getenv("LCHAT_BOT_MIN_EVERY"); v != "" {
+		if d, err := time.ParseDuration(v); err == nil && d > 0 {
+			return d
+		}
+	}
+	return 15 * time.Minute
+}
 
 func (s *ScheduleSpec) validate() error {
 	if (s.At == "") == (s.Every == "") {
@@ -86,8 +97,8 @@ func (s *ScheduleSpec) validate() error {
 		return fmt.Errorf("tz belongs to at-schedules")
 	}
 	d, err := time.ParseDuration(s.Every)
-	if err != nil || d < minEvery {
-		return fmt.Errorf("bad every %q (min %s)", s.Every, minEvery)
+	if err != nil || d < minEvery() {
+		return fmt.Errorf("bad every %q (min %s)", s.Every, minEvery())
 	}
 	s.every = d
 	return nil

@@ -148,8 +148,9 @@ the digest, the card — all ciphertext.
 # 1 — a local server, seeded and signed in (persistent across restarts):
 tools/lchat-dev-up.mjs            # open the printed sign-in link
 
-# 2 — the sidecar; its one identity becomes the charter host:
-ANTHROPIC_API_KEY=sk-ant-… tools/lchat-dev-bot.mjs
+# 2 — the sidecar; its one identity becomes the charter host (the 1m floor
+#     lets you watch a bot fire — production's floor is 15m):
+ANTHROPIC_API_KEY=sk-ant-… LCHAT_BOT_MIN_EVERY=1m tools/lchat-dev-bot.mjs
 
 # 3 — in the browser: ＋ New chat → Helpers → Claude, then ask:
 #   "make me a bot that sends me a news summary every 2 minutes
@@ -172,7 +173,7 @@ later — the bot nudges your open tab to grant it.
 - **Integrations** (bots using connected services as tools, read/write-scoped
   grants, confirm chips) — designed in `docs/integrations.md` on the
   `integrations` prototype branch; stacks on this cleanly.
-- **Governance dials**: `minEvery` is prototype-low (1s, so tests and demos
-  can watch a bot fire) — raise to ~15m before real members meet this; write
-  rate limits; an admin oversight panel.
+- **Governance dials**: write rate limits; an admin oversight panel. (The
+  interval floor is handled: 15 minutes in production, lowered only via
+  `LCHAT_BOT_MIN_EVERY` on tests/demo canaries.)
 - A client surface for listing/managing your bots (today: ask the builder).

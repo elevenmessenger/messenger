@@ -310,6 +310,7 @@ func threadWrappedFor(t *testing.T, tsURL string, sess *bot.Session, threadID st
 // and the result landing in the charter's thread under the persona — then the
 // alarm re-armed for the next occurrence.
 func TestCharterTickRunsTask(t *testing.T) {
+	t.Setenv("LCHAT_BOT_MIN_EVERY", "1s") // watch the bot fire in test time
 	fakeAI := scriptedAnthropic(t,
 		[]map[string]any{{"type": "text", "text": "Your hourly note: all quiet."}},
 	)
