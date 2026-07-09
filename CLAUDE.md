@@ -242,6 +242,14 @@ open with the note itself) carry the 🤖 on their first line.
   render inline, occupying layout space — nothing overlays content someone may
   be reading or about to tap. Existing floating-`#toast` uses migrate to
   inline feedback as they're touched (see `docs/onboarding-and-home-server.md`).
+- 🤖 **Accessibility is a shipping requirement — WCAG 2.2 AA** (statement:
+  `docs/accessibility.md`). New/changed UI is keyboard-operable with visible,
+  managed focus; icon-only controls are labelled (give DOM nodes their ARIA as
+  you build them); contrast holds in light *and* dark; drags/swipes have
+  non-drag alternatives and ≥24px targets; ambient motion (smoke/motes etc.)
+  respects `prefers-reduced-motion` / Reduce Motion; state is never color
+  alone. Native views carry accessibility labels/traits and survive the
+  largest Dynamic Type sizes.
 - **Token-gate every data endpoint** with `s.tokenOK(token)` (or the equivalent
   invite check) — messages, uploads, blob downloads, unfurl, push subscribe.
 - **Pull pure logic into a testable module** rather than burying it in DOM code,
