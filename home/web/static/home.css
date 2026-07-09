@@ -143,9 +143,16 @@ input:focus-visible { outline: 2px solid var(--accent); border-color: transparen
   animation: home-spin 0.7s linear infinite;
 }
 @keyframes home-spin { to { transform: rotate(360deg); } }
+
+/* Text swapped in for the final "all done" state eases into place instead of
+   snapping mid-glance. */
+.swap-in { animation: home-swap-in 0.35s ease; }
+@keyframes home-swap-in { from { opacity: 0; transform: translateY(3px); } }
+
 @media (prefers-reduced-motion: reduce) {
   .status.busy::before { animation: none; opacity: 0.5; }
   .badge { transition: none; }
+  .swap-in { animation: none; }
 }
 
 /* The single-serve "space is ready" confirmation: a sealed-check moment, then a
