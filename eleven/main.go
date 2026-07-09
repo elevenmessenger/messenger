@@ -1,8 +1,8 @@
 // eleven is the Eleven Messenger command line: a full E2EE member in your
-// terminal. Join a space with an invite link (or bring your existing identity
-// over with an add-device link), then read and send messages from the shell —
-// the private key lives in a local file and the server only ever sees
-// ciphertext, exactly like every other device.
+// terminal. Sign in once with your passkey (`eleven signin`) to pull every
+// space saved in your Eleven account, or join a single space with an invite
+// link — either way the private keys live in local files and the servers only
+// ever see ciphertext, exactly like every other device.
 //
 // A separate small binary (like push/ and home/), not an lchat subcommand:
 // members install the client, operators install the server.
@@ -24,8 +24,10 @@ import (
 
 func main() {
 	fs := flag.NewFlagSet("eleven", flag.ExitOnError)
-	sessionPath := fs.String("session", envOr("ELEVEN_SESSION", defaultSessionPath()),
-		"identity file (env: ELEVEN_SESSION) — holds your private key; keep it safe")
+	sessionPath := fs.String("session", envOr("ELEVEN_SESSION", ""),
+		"use ONE identity file instead of the ~/.eleven store (env: ELEVEN_SESSION)")
+	dir := fs.String("dir", envOr("ELEVEN_DIR", defaultDir()),
+		"the eleven store directory (env: ELEVEN_DIR)")
 	fs.Usage = usage(fs)
 	_ = fs.Parse(os.Args[1:])
 	args := fs.Args()
@@ -35,14 +37,25 @@ func main() {
 	}
 
 	switch args[0] {
+	case "signin":
+		if *sessionPath != "" {
+			die("signin fills the ~/.eleven store — drop the -session flag")
+		}
+		st, err := openStore(*dir)
+		if err != nil {
+			die("%v", err)
+		}
+		runSignin(st, args[1:])
 	case "join":
-		runJoin(*sessionPath, args[1:])
+		runJoin(*dir, *sessionPath, args[1:])
+	case "spaces":
+		runSpaces(mustSpaces(*dir, *sessionPath))
 	case "chats":
-		runChats(mustClient(*sessionPath))
+		runChats(mustSpaces(*dir, *sessionPath))
 	case "chat":
-		runChat(mustClient(*sessionPath), strings.Join(args[1:], " "))
+		runChat(mustSpaces(*dir, *sessionPath), strings.Join(args[1:], " "))
 	case "send":
-		runSend(mustClient(*sessionPath), args[1:])
+		runSend(mustSpaces(*dir, *sessionPath), args[1:])
 	case "help", "-h", "--help":
 		fs.Usage()
 	default:
@@ -54,27 +67,35 @@ func main() {
 
 func usage(fs *flag.FlagSet) func() {
 	return func() {
-		fmt.Fprint(os.Stderr, `usage: eleven [-session file] <command>
+		fmt.Fprint(os.Stderr, `usage: eleven <command>
 
 commands:
-  join [--name you] [link]   join a space with an invite link (add-device links
-                             sign this terminal in as you; prompts if no link given)
-  chats                      list your chats
-  chat [name]                open a chat and talk; newest chat when no name.
-                             Type to send, Ctrl-C or Ctrl-D to leave
-  send <name> [text]         send one message and exit (reads stdin without text)
+  signin [--paste] [--fresh]  sign in with your passkey (via your browser) and
+                              pull every space saved in your Eleven account;
+                              re-syncs silently once signed in
+  join [--name you] [link]    join one space with an invite link (add-device
+                              links sign this terminal in as you)
+  spaces                      list the spaces this terminal is signed into
+  chats                       list your chats
+  chat [name]                 open a chat and talk; newest chat when no name.
+                              Type to send, Ctrl-C or Ctrl-D to leave
+  send <name> [text]          send one message and exit (reads stdin without text)
+
+Chat names match by substring; prefix with a space to disambiguate
+("family/kitchen"). Identities live in ~/.eleven — those files hold your
+private keys; keep them safe.
 
 `)
 		fs.PrintDefaults()
 	}
 }
 
-func defaultSessionPath() string {
+func defaultDir() string {
 	home, err := os.UserHomeDir()
 	if err != nil {
-		return "eleven-session.json"
+		return ".eleven"
 	}
-	return filepath.Join(home, ".eleven", "session.json")
+	return filepath.Join(home, ".eleven")
 }
 
 func envOr(key, def string) string {
@@ -89,39 +110,67 @@ func die(format string, args ...any) {
 	os.Exit(1)
 }
 
-func mustClient(sessionPath string) *client.Client {
-	sess, err := client.LoadSession(sessionPath)
+// space is one signed-in space: its session plus a lazily-shared client.
+type space struct {
+	sess *client.Session
+	c    *client.Client
+}
+
+// mustSpaces loads every identity this terminal holds: the explicit -session
+// file when given (single-space mode), else the ~/.eleven store. Fresh
+// members' name publish is retried here (it needs the instance key, granted
+// asynchronously by another member's device).
+func mustSpaces(dir, sessionPath string) []*space {
+	if sessionPath != "" {
+		sess, err := client.LoadSession(sessionPath)
+		if err != nil {
+			die("%v", err)
+		}
+		if sess == nil {
+			die("no identity at %s — run `eleven join` or `eleven signin` first", sessionPath)
+		}
+		if sess.Base == "" {
+			die("%s has no server URL — re-join with `eleven join`", sessionPath)
+		}
+		return []*space{newSpace(sess, sessionPath)}
+	}
+	st, err := openStore(dir)
 	if err != nil {
 		die("%v", err)
 	}
-	if sess == nil {
-		die("no identity at %s — run `eleven join` with an invite link first", sessionPath)
+	sessions, err := st.spaces()
+	if err != nil {
+		die("%v", err)
 	}
-	if sess.Base == "" {
-		die("%s has no server URL — re-join with `eleven join`", sessionPath)
+	if len(sessions) == 0 {
+		die("no spaces yet — `eleven signin` (passkey) or `eleven join` (invite link) first")
 	}
-	c := &client.Client{Base: sess.Base, Session: sess}
-	// A fresh member's name publish needs the instance key, granted only once
-	// another member's device is online — keep retrying until it lands.
-	if !sess.LabelPublished {
-		if err := c.PublishLabel(); err == nil {
-			sess.LabelPublished = true
-			_ = sess.Save(sessionPath)
+	var out []*space
+	for _, sess := range sessions {
+		path, err := st.spacePath(sess)
+		if err != nil {
+			die("%v", err)
 		}
+		out = append(out, newSpace(sess, path))
 	}
-	return c
+	return out
 }
 
-func runJoin(sessionPath string, args []string) {
+func newSpace(sess *client.Session, path string) *space {
+	sp := &space{sess: sess, c: &client.Client{Base: sess.Base, Session: sess}}
+	if !sess.LabelPublished {
+		if err := sp.c.PublishLabel(); err == nil {
+			sess.LabelPublished = true
+			_ = sess.Save(path)
+		}
+	}
+	return sp
+}
+
+func runJoin(dir, sessionPath string, args []string) {
 	fs := flag.NewFlagSet("eleven join", flag.ExitOnError)
 	name := fs.String("name", "", "your display name (prompts if the link doesn't carry one)")
 	_ = fs.Parse(args)
-
-	if existing, err := client.LoadSession(sessionPath); err != nil {
-		die("%v", err)
-	} else if existing != nil {
-		die("already joined as %q (%s) — delete %s to start over", existing.Name, existing.Base, sessionPath)
-	}
 
 	in := bufio.NewReader(os.Stdin)
 	link := strings.TrimSpace(strings.Join(fs.Args(), " "))
@@ -136,6 +185,28 @@ func runJoin(sessionPath string, args []string) {
 	inv, err := client.ParseInviteLink(link)
 	if err != nil {
 		die("%v", err)
+	}
+
+	// One identity per space per store: joining a space this terminal already
+	// holds would orphan the existing keys.
+	var st *store
+	if sessionPath == "" {
+		if st, err = openStore(dir); err != nil {
+			die("%v", err)
+		}
+		existing, err := st.spaces()
+		if err != nil {
+			die("%v", err)
+		}
+		for _, e := range existing {
+			if e.Base == inv.Base {
+				die("already signed into %s (as %q) — `eleven chat` to use it", inv.Base, e.Name)
+			}
+		}
+	} else if existing, err := client.LoadSession(sessionPath); err != nil {
+		die("%v", err)
+	} else if existing != nil {
+		die("already joined as %q (%s) — delete %s to start over", existing.Name, existing.Base, sessionPath)
 	}
 
 	who := strings.TrimSpace(*name)
@@ -164,7 +235,13 @@ func runJoin(sessionPath string, args []string) {
 		// member's device grants the instance key; retried on later runs.
 		sess.LabelPublished = true
 	}
-	if err := sess.Save(sessionPath); err != nil {
+	saveTo := sessionPath
+	if st != nil {
+		if err := st.saveSpace(sess); err != nil {
+			die("%v", err)
+		}
+		saveTo, _ = st.spacePath(sess)
+	} else if err := sess.Save(sessionPath); err != nil {
 		die("%v", err)
 	}
 	if res.AddDevice {
@@ -175,52 +252,95 @@ func runJoin(sessionPath string, args []string) {
 			fmt.Println("(Your name will appear in the member list once another member is online; your messages carry it already.)")
 		}
 	}
-	fmt.Printf("Identity saved to %s — it holds your private key; keep it safe.\n", sessionPath)
+	fmt.Printf("Identity saved to %s — it holds your private key; keep it safe.\n", saveTo)
 	fmt.Println("\nTry: eleven chats")
 }
 
-func runChats(c *client.Client) {
-	threads, err := c.Threads()
-	if err != nil {
-		die("%v", err)
-	}
-	if len(threads) == 0 {
-		fmt.Println("No chats yet — they appear here once someone messages you or adds you to a group.")
-		return
-	}
-	for _, t := range threads {
-		name := displayName(t)
-		preview := ""
-		if t.LastText != "" {
-			preview = t.LastName + ": " + firstLine(t.LastText)
+func runSpaces(spaces []*space) {
+	for _, sp := range spaces {
+		star := " "
+		if sp.sess.Starred {
+			star = "★"
 		}
-		fmt.Printf("%-24s %-6s %s  %s\n", clip(name, 24), t.Kind, relTime(t.LastAt), clip(preview, 60))
+		fmt.Printf("%s %-28s %s (as %s)\n", star, clip(spaceLabel(sp.sess), 28), spaceHost(sp.sess), sp.sess.Name)
 	}
 }
 
-func runChat(c *client.Client, needle string) {
-	t := resolveThread(c, needle)
+// spaceThread pairs a thread with the space it lives in.
+type spaceThread struct {
+	sp *space
+	t  client.Thread
+}
+
+func allThreads(spaces []*space) []spaceThread {
+	var out []spaceThread
+	for _, sp := range spaces {
+		threads, err := sp.c.Threads()
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "eleven: %s: %v\n", spaceHost(sp.sess), err)
+			continue
+		}
+		for _, t := range threads {
+			out = append(out, spaceThread{sp: sp, t: t})
+		}
+	}
+	return out
+}
+
+func runChats(spaces []*space) {
+	printed := 0
+	for _, sp := range spaces {
+		threads, err := sp.c.Threads()
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "eleven: %s: %v\n", spaceHost(sp.sess), err)
+			continue
+		}
+		if len(spaces) > 1 {
+			fmt.Printf("— %s (%s)\n", spaceLabel(sp.sess), spaceHost(sp.sess))
+		}
+		for _, t := range threads {
+			name := displayName(t)
+			preview := ""
+			if t.LastText != "" {
+				preview = t.LastName + ": " + firstLine(t.LastText)
+			}
+			fmt.Printf("%-24s %-6s %s  %s\n", clip(name, 24), t.Kind, relTime(t.LastAt), clip(preview, 60))
+			printed++
+		}
+	}
+	if printed == 0 {
+		fmt.Println("No chats yet — they appear here once someone messages you or adds you to a group.")
+	}
+}
+
+func runChat(spaces []*space, needle string) {
+	st := resolveThread(spaces, needle)
+	sp, t := st.sp, st.t
 	name := displayName(t)
 
-	history, err := c.History(t.ID, 25)
+	history, err := sp.c.History(t.ID, 25)
 	if err != nil {
 		die("%v", err)
 	}
-	fmt.Printf("── %s ── (type to send · Ctrl-C to leave)\n", name)
+	if len(spaces) > 1 {
+		fmt.Printf("── %s · %s ── (type to send · Ctrl-C to leave)\n", name, spaceLabel(sp.sess))
+	} else {
+		fmt.Printf("── %s ── (type to send · Ctrl-C to leave)\n", name)
+	}
 	for _, m := range history {
 		printMessage(m)
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	c.OnMessage = func(m client.Message) {
+	sp.c.OnMessage = func(m client.Message) {
 		if m.ThreadID != t.ID || m.Echo {
 			return // this terminal's own sends are already on screen as the typed line
 		}
 		printMessage(m) // Mine-but-not-Echo = sent from another of your devices → "you"
 	}
 	errc := make(chan error, 1)
-	go func() { errc <- c.Run(ctx) }()
+	go func() { errc <- sp.c.Run(ctx) }()
 
 	in := bufio.NewScanner(os.Stdin)
 	in.Buffer(make([]byte, 64*1024), 64*1024)
@@ -229,7 +349,7 @@ func runChat(c *client.Client, needle string) {
 		if text == "" {
 			continue
 		}
-		if err := c.Send(t.ID, text); err != nil {
+		if err := sp.c.Send(t.ID, text); err != nil {
 			fmt.Fprintf(os.Stderr, "eleven: not sent: %v\n", err)
 		}
 	}
@@ -237,11 +357,11 @@ func runChat(c *client.Client, needle string) {
 	<-errc
 }
 
-func runSend(c *client.Client, args []string) {
+func runSend(spaces []*space, args []string) {
 	if len(args) == 0 {
 		die("usage: eleven send <chat> [text]  (reads stdin when text is omitted)")
 	}
-	t := resolveThread(c, args[0])
+	st := resolveThread(spaces, args[0])
 	text := strings.TrimSpace(strings.Join(args[1:], " "))
 	if text == "" {
 		raw, err := readAllStdin()
@@ -253,10 +373,10 @@ func runSend(c *client.Client, args []string) {
 	if text == "" {
 		die("nothing to send")
 	}
-	if err := c.Send(t.ID, text); err != nil {
+	if err := st.sp.c.Send(st.t.ID, text); err != nil {
 		die("%v", err)
 	}
-	fmt.Printf("Sent to %s.\n", displayName(t))
+	fmt.Printf("Sent to %s.\n", displayName(st.t))
 }
 
 func readAllStdin() (string, error) {
@@ -264,31 +384,51 @@ func readAllStdin() (string, error) {
 	return string(raw), err
 }
 
-// resolveThread finds a chat by (case-insensitive) name substring; an empty
-// needle picks the newest chat. Exact match beats substring; ambiguity lists
-// the candidates instead of guessing.
-func resolveThread(c *client.Client, needle string) client.Thread {
-	threads, err := c.Threads()
-	if err != nil {
-		die("%v", err)
+// resolveThread finds a chat by (case-insensitive) name substring across every
+// space; "space/name" scopes to one space first. An empty needle picks the
+// most recently active chat overall. Exact match beats substring; ambiguity
+// lists the candidates instead of guessing.
+func resolveThread(spaces []*space, needle string) spaceThread {
+	needle = strings.ToLower(strings.TrimSpace(needle))
+	if i := strings.Index(needle, "/"); i >= 0 {
+		spaceNeedle, rest := needle[:i], needle[i+1:]
+		var scoped []*space
+		for _, sp := range spaces {
+			if matchesSpace(sp.sess, spaceNeedle) {
+				scoped = append(scoped, sp)
+			}
+		}
+		if len(scoped) == 0 {
+			die("no space matches %q — see `eleven spaces`", spaceNeedle)
+		}
+		spaces, needle = scoped, rest
 	}
-	if len(threads) == 0 {
+	all := allThreads(spaces)
+	if len(all) == 0 {
 		die("no chats yet — someone needs to message you or add you to a group first")
 	}
-	needle = strings.ToLower(strings.TrimSpace(needle))
 	if needle == "" {
-		return threads[0] // server order: pinned, then most recent
+		newest := all[0]
+		for _, st := range all[1:] {
+			if st.t.LastAt > newest.t.LastAt {
+				newest = st
+			}
+		}
+		return newest
 	}
-	var matches []client.Thread
-	for _, t := range threads {
-		n := strings.ToLower(displayName(t))
+	var exact, partial []spaceThread
+	for _, st := range all {
+		n := strings.ToLower(displayName(st.t))
 		if n == needle {
-			return t
-		}
-		if strings.Contains(n, needle) || t.ID == needle {
-			matches = append(matches, t)
+			exact = append(exact, st)
+		} else if strings.Contains(n, needle) || st.t.ID == needle {
+			partial = append(partial, st)
 		}
 	}
+	if len(exact) == 1 {
+		return exact[0]
+	}
+	matches := append(exact, partial...)
 	switch len(matches) {
 	case 1:
 		return matches[0]
@@ -296,8 +436,8 @@ func resolveThread(c *client.Client, needle string) client.Thread {
 		die("no chat matches %q — see `eleven chats`", needle)
 	default:
 		names := make([]string, len(matches))
-		for i, t := range matches {
-			names[i] = displayName(t)
+		for i, st := range matches {
+			names[i] = spaceHost(st.sp.sess) + "/" + displayName(st.t)
 		}
 		die("%q matches several chats: %s", needle, strings.Join(names, ", "))
 	}

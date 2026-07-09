@@ -30,6 +30,11 @@ type Session struct {
 	// which a fresh member is granted asynchronously, so the CLI retries on
 	// later runs until it lands.
 	LabelPublished bool `json:"labelPublished,omitempty"`
+	// SpaceName/Starred mirror the member's home-vault entry for this space
+	// (its saved display name and star) — CLI display bookkeeping, refreshed
+	// on each signin sync.
+	SpaceName string `json:"spaceName,omitempty"`
+	Starred   bool   `json:"starred,omitempty"`
 }
 
 // LoadSession reads a session file. A missing file returns (nil, nil) — "not

@@ -48,6 +48,12 @@ type Client struct {
 
 	sentMu  sync.Mutex // guards sentIDs
 	sentIDs map[int64]bool
+	// sendMu is held for a Send's whole store round trip. The server
+	// broadcasts as soon as it stores, so our own echo can race the POST
+	// response that carries the stored id — delivery of own-name messages
+	// takes this lock first, waiting out the in-flight Send so the echo is
+	// never misread as another device's message.
+	sendMu sync.Mutex
 }
 
 type keyEntry struct {
@@ -239,6 +245,13 @@ func (c *Client) deliver(threadID string, id int64, blob string) {
 		return // a typed payload (mini-app event, connect traffic), not chat text
 	}
 	if c.OnMessage != nil {
+		if p.Name == c.Session.Name {
+			// Our own message: let any in-flight Send finish recording its
+			// stored id before deciding whether this is its echo.
+			c.sendMu.Lock()
+			//lint:ignore SA2001 the lock is a barrier, not a critical section
+			c.sendMu.Unlock()
+		}
 		c.sentMu.Lock()
 		echo := c.sentIDs[id]
 		c.sentMu.Unlock()
@@ -486,6 +499,9 @@ func (c *Client) Send(threadID, text string) error {
 	if err != nil {
 		return err
 	}
+	// Held until the stored id is recorded — see sendMu.
+	c.sendMu.Lock()
+	defer c.sendMu.Unlock()
 	blob, err := e2ee.EncryptJSON(key, map[string]any{
 		"name": c.Session.Name, "text": text, "ts": time.Now().UnixMilli(),
 	})

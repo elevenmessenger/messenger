@@ -1,9 +1,10 @@
 # 🤖 eleven — the command-line client
 
 `eleven` is Eleven Messenger in your terminal: a full E2EE member, not a
-gateway or a bot. It joins with the same invite links every device uses, holds
-its private key in a local file, and encrypts/decrypts everything itself — the
-server sees exactly what it sees from any other device: ciphertext.
+gateway or a bot. It signs in with the same passkey backup or invite links
+every device uses, holds its private keys in local files, and
+encrypts/decrypts everything itself — the servers see exactly what they see
+from any other device: ciphertext.
 
 It's a separate small binary (like `push/` and `home/`): members install the
 client, operators install the server.
@@ -12,7 +13,35 @@ client, operators install the server.
 go build -o eleven ./eleven
 ```
 
-## Joining
+## Sign in with Eleven (`eleven signin`)
+
+One passkey, every space. `eleven signin` pulls the spaces saved in your
+Eleven account (the home server's passkey-protected backup) and signs the
+terminal into all of them at once.
+
+A terminal can't run a passkey ceremony, so the browser does it — the same
+handoff the native Mac app uses when its passkey provider can't help:
+
+1. `eleven signin` mints an ephemeral keypair + nonce, opens a local loopback
+   listener, and sends your browser to home's restore page (payload in the
+   `#fragment` — the home server never sees it).
+2. You approve with Face ID / Touch ID / your passkey. The page decrypts your
+   backup **in the browser**, seals the home session to the ephemeral key, and
+   redirects to `http://127.0.0.1:<port>` — hardcoded loopback, ciphertext all
+   the way.
+3. The CLI unwraps it, pulls the vault, and writes one identity per space
+   under `~/.eleven/spaces/`. Archived spaces are skipped.
+
+SSH'd into a box whose browser is elsewhere? `eleven signin --paste` prints
+the link and takes the sealed code by paste instead of a redirect.
+
+The home session lands in `~/.eleven/home.json`, so later `eleven signin`
+runs re-sync silently — no browser. Note the trust profile: that file (like
+the native apps' Keychain copy) can fetch and open your whole backup, and the
+space session files are the space keys themselves. `~/.eleven` *is* your key
+ring; deleting it signs the terminal out of everything.
+
+## Joining one space by invite (`eleven join`)
 
 ```sh
 eleven join                      # prompts for an invite link (and your name)
@@ -29,10 +58,11 @@ All three link shapes work:
   *you*: the link carries your keypair in its `#fragment`, so the terminal
   becomes another of your devices and can read everything your others can.
 
-Your identity lands in `~/.eleven/session.json` (0600) — override with
-`-session` or `ELEVEN_SESSION`. That file **is** your private key: anyone who
-reads it can read your chats. Deleting it signs the terminal out (and, if it
-was your only device, loses those keys for good — same as any device).
+Your identity lands in `~/.eleven/spaces/<host>.json` (0600) — or pass
+`-session file` (`ELEVEN_SESSION`) to pin one identity file and ignore the
+store, for scripts. Session files **are** private keys: anyone who reads one
+can read those chats, and deleting your only device's key loses it for good —
+same as any device.
 
 Two honest gaps on a *fresh* join, both inherent to how keys travel: your
 roster name waits for the instance key, which another member's device grants
@@ -44,9 +74,11 @@ welcome DM shows up on its own.
 ## Talking
 
 ```sh
-eleven chats                     # your chats: name, kind, last line
-eleven chat                      # open your most recent chat
+eleven spaces                    # what this terminal is signed into
+eleven chats                     # your chats across every space
+eleven chat                      # open your most recently active chat
 eleven chat kitchen              # …or match one by name (case-insensitive)
+eleven chat family/kitchen       # space/name scopes when names collide
 eleven send eleven "what's the weather like for Saturday?"
 git log --oneline -5 | eleven send eleven   # pipe stdin as the message
 ```

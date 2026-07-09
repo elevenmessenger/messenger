@@ -11,6 +11,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -295,5 +296,122 @@ func TestElevenClientAddDeviceJoin(t *testing.T) {
 	}
 	if got, ok := s.db.deviceTokenUser(sess.Token); !ok || got != uid {
 		t.Errorf("new device token maps to %q, want %q", got, uid)
+	}
+}
+
+// The signin round trip's last leg: credentials restored from a home-vault
+// blob must be a working member session on the instance they point at. This
+// is the real contract behind `eleven signin` — the vault entry IS the
+// session.
+func TestVaultRestoredSessionTalksToInstance(t *testing.T) {
+	ts, _ := newTestServer(t)
+	phone := joinForTest(t, ts.URL, "Paul")
+	friend := joinForTest(t, ts.URL, "Friend")
+
+	// A DM between them, so the restored terminal has something to read.
+	phoneUID, err := phone.Me()
+	if err != nil {
+		t.Fatal(err)
+	}
+	friendUID, err := friend.Me()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tk, err := e2ee.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tkB64 := e2ee.B64uEncode(tk)
+	wrapP, err := e2ee.WrapThreadKey(tkB64, phone.Session.UserPub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrapF, err := e2ee.WrapThreadKey(tkB64, friend.Session.UserPub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := json.Marshal(map[string]any{
+		"token": phone.Session.Token, "kind": "dm",
+		"members": []map[string]string{
+			{"user_id": phoneUID, "wrapped": wrapP},
+			{"user_id": friendUID, "wrapped": wrapF},
+		},
+	})
+	resp, err := http.Post(ts.URL+"/api/threads", "application/json", bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var created struct {
+		ThreadID string `json:"thread_id"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&created); err != nil || created.ThreadID == "" {
+		t.Fatalf("create dm: %v (%q)", err, created.ThreadID)
+	}
+	resp.Body.Close()
+	if err := friend.Send(created.ThreadID, "seen from the phone"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Seal the phone's credentials into a vault blob (what the member's other
+	// devices keep in home), then restore it the way FetchVault does.
+	vault := &lclient.Vault{V: 1, Servers: []lclient.VaultServer{{
+		URL: ts.URL, Name: "Test Space",
+		Credentials: &lclient.VaultCredentials{
+			Token: phone.Session.Token, UserPub: phone.Session.UserPub,
+			UserPriv: phone.Session.UserPriv, Name: phone.Session.Name,
+		},
+	}}}
+	dek, err := e2ee.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	envelope, err := lclient.SealHomeBlob(vault, dek, map[string]string{"cred": "opaque"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	homeMux := http.NewServeMux()
+	homeMux.HandleFunc("GET /api/blob", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer hometok" {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		w.Write(envelope)
+	})
+	home := httptest.NewServer(homeMux)
+	defer home.Close()
+
+	got, err := lclient.FetchVault(&lclient.HomeSession{V: 1, Base: home.URL, Token: "hometok", DEK: e2ee.B64uEncode(dek)})
+	if err != nil {
+		t.Fatalf("FetchVault: %v", err)
+	}
+	if len(got.Servers) != 1 {
+		t.Fatalf("vault: %+v", got)
+	}
+	sess := got.Servers[0].Session()
+	if sess == nil || sess.SpaceName != "Test Space" {
+		t.Fatalf("restored session: %+v", sess)
+	}
+	terminal := &lclient.Client{Base: sess.Base, Session: sess}
+	hist, err := terminal.History(created.ThreadID, 5)
+	if err != nil {
+		t.Fatalf("restored History: %v", err)
+	}
+	if len(hist) != 1 || hist[0].Text != "seen from the phone" {
+		t.Fatalf("restored terminal reads: %+v", hist)
+	}
+	if err := terminal.Send(created.ThreadID, "and the terminal answers"); err != nil {
+		t.Fatalf("restored Send: %v", err)
+	}
+	fhist, err := friend.History(created.ThreadID, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(fhist) != 2 || fhist[1].Text != "and the terminal answers" || fhist[1].Name != "Paul" {
+		t.Fatalf("friend sees: %+v", fhist)
+	}
+
+	// A revoked home token surfaces as ErrHomeAuth (the rerun-ceremony signal).
+	if _, err := lclient.FetchVault(&lclient.HomeSession{V: 1, Base: home.URL, Token: "wrong", DEK: e2ee.B64uEncode(dek)}); err != lclient.ErrHomeAuth {
+		t.Fatalf("bad token: %v", err)
 	}
 }
