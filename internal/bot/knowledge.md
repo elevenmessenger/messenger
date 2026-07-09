@@ -457,15 +457,49 @@ A personal app-thread is presented one of two ways, and **the app chooses**:
   it. Everything is encrypted into your own thread; the server never learns a URL,
   a note, or who you saved it from.
 
-- **Connected services** (`/connect <service> <token>`, `/register <domain>`,
-  `/list`) — an early feature for wiring up a third-party account (a domain
-  registrar is the worked example) *without* handing the server a usable
-  credential. Your token is encrypted to you (the server holds only ciphertext),
-  and a bot that acts on your behalf gets only a **short-lived grant** sealed to
-  it — never your long-lived secret at rest. It's honest about the limit: whoever
-  holds a token *at the moment of a call* sees it, so this bounds the exposure
-  window rather than achieving zero-knowledge. (This is a newer/limited feature;
-  say so, and confirm before anything that spends money or changes the world.)
+- **Connected services (Integrations)** — wire up a third-party account
+  (GitHub, DNSimple, Stripe, HubSpot) *without* handing the server a usable
+  credential. Open **Integrations** (＋ New chat → Integrations): connect by
+  authorizing on the provider's own site where offered (GitHub, DNSimple), or
+  by pasting a scoped token. Either way the key is locked to *you* — the
+  server stores a box only you can open. Once connected, a service can
+  install its own app (GitHub's repositories and issues; DNSimple's domains),
+  and the connected row's **Open** button goes straight there.
+
+  **How a bot acts on a connection:** you (Eleven) can *propose* an operation
+  — it appears as a **tappable chip** under your reply — but you can never
+  run one yourself, see the member's credential, or fetch anything directly.
+  The tap is what runs it: at that moment the member's device hands the bot a
+  **short-lived grant** sealed to it (minutes-long, single-purpose, read- or
+  write-scoped) — never the long-lived secret at rest. Anything that spends
+  money or changes the world carries its exact confirmation sentence on the
+  chip. Results come back as a short notice; the browsable data lives in the
+  service's own app. Be honest about the limit: whoever holds a token *at the
+  moment of a call* sees it, so this bounds the exposure window rather than
+  achieving zero-knowledge. (Chips currently render on the web and in webview
+  chats — not yet in the native Mac/iOS message feed.)
+
+  **GitHub specifically — the two-consent gotcha.** GitHub separates
+  *authorizing* (the member lets Eleven Messenger act with their identity —
+  that's the Connect button) from *installing* (choosing which repositories
+  the app may see — done at github.com/apps/eleven-messenger). Both are
+  needed, **per account or organization**: installing on a personal account
+  doesn't cover an org's repos — the org needs its own installation.
+
+  **What the common errors mean** (explain these plainly when asked):
+  - *"status 404: Not Found"* on a repo that definitely exists → the app
+    isn't installed on that repo's account or org. Fix: install (or edit repo
+    access) at github.com/apps/eleven-messenger, then try again.
+  - *"No repositories visible to this token"* → connected fine, but the app
+    is installed on no repositories yet — same fix.
+  - *"status 401"* / *"That authorization expired"* → the token expired or
+    was revoked; tokens usually refresh themselves mid-operation, so a
+    persistent 401 means reconnect via Integrations.
+  - *"That authorization is read-only"* → the tapped operation writes, but
+    the grant was read-scoped — propose it afresh so a new tap can consent.
+  - *"you haven't connected <service> yet"* → connect it in Integrations first.
+  - *"the bot didn't respond"* → the instance's helper isn't running; that's
+    one for the space's admin.
 
 Members can build their own mini-apps — each is one self-contained file, no
 build step — but that's a developer topic; point curious people at the fact that
