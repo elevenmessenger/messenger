@@ -72,7 +72,6 @@ public final class CreateSpaceModel: ObservableObject {
     private var driver: Timer?
     private var lastDetent = 1
     private var winddownT0: TimeInterval?  // failure ramp-down start
-    private var pendingStatus: String?     // shown once the ramp settles
     private var settled: Result<SavedInstance, Error>?
     private(set) var claimed: SavedInstance?
 
@@ -129,7 +128,8 @@ public final class CreateSpaceModel: ObservableObject {
             if let t0 = winddownT0 {
                 // A failed create is the power dying: the dial falls from
                 // eleven on a slow exponential curve — meter, shake, dust and
-                // the haptic mess all following it down — then the error lands.
+                // the haptic mess all following it down. The error line is
+                // already up (shown the moment the wind-down began).
                 value = 1 + 9 * exp(-(now - t0) / 0.55)
                 let notch = Int(value.rounded())
                 if notch != lastDetent {
@@ -140,8 +140,6 @@ public final class CreateSpaceModel: ObservableObject {
                 if value <= 1.06 {
                     value = 1
                     winddownT0 = nil
-                    status = pendingStatus
-                    pendingStatus = nil
                 }
             } else {
                 if overpull && value >= 9.99 {
@@ -182,12 +180,13 @@ public final class CreateSpaceModel: ObservableObject {
                     }
                 case .failure(let error):
                     resetToSlide()
-                    // Start the wind-down at eleven; the error line waits for
-                    // the ramp to finish so the failure reads as a sound.
+                    // Start the wind-down at eleven with the error line up
+                    // immediately — the ramp is the mood, not a delay on
+                    // finding out what happened.
                     value = 10
                     lastDetent = 10
                     winddownT0 = now
-                    pendingStatus = (error as? LocalizedError)?.errorDescription
+                    status = (error as? LocalizedError)?.errorDescription
                         ?? "Couldn't create a space."
                     creating = false
                 }
@@ -528,8 +527,9 @@ struct DustParticle {
 final class DustField {
     var particles: [DustParticle] = []
     var fade = 1.0
-    /// How far below the visible edge a resting mote sits.
-    static let restDepth = 8.0
+    /// How far below the visible edge a resting mote sits — deep enough that
+    /// the launch reads as coming from somewhere, not from the edge itself.
+    static let restDepth = 26.0
     private var seeded = false
 
     func step(dt: TimeInterval, level: Double, size: CGSize, fading: Bool) {
@@ -548,10 +548,12 @@ final class DustField {
         let kickOdds = 0.02 + level * 0.2
         for i in particles.indices {
             var p = particles[i]
-            // Only the volume lifts a resting mote into view.
+            // Only the volume lifts a resting mote into view. Jump height
+            // scales hard with the dial: waist-high mid-scale, ~2/3 screen at
+            // 10, and past eleven (level 1.2) they can clear the whole thing.
             if p.vy == 0, p.y >= floor, level > 0.02, Double.random(in: 0...1) < kickOdds * f {
-                let peak = level > 1 ? Double.random(in: 0.5...0.9) * size.height
-                                     : level * level * size.height * 0.6
+                let peak = level > 1 ? Double.random(in: 0.65...1.05) * size.height
+                                     : level * level * size.height * 0.85
                 p.vy = -sqrt(max(0.1, 2 * 0.62 * (peak + Self.restDepth))) * .random(in: 0.6...1)
                 p.vx = .random(in: -0.8...0.8)
             }
