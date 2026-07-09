@@ -151,16 +151,13 @@ struct ThreadListView: View {
                         signIn: signIn,
                         spacesOffered: spacesOffered,
                         onSelect: onSelect,
-                        onMore: { followUp = .more; showSwitcher = false },
-                        onCreate: { followUp = .create; showSwitcher = false },
-                        onSignOut: { followUp = .signOut; showSwitcher = false })
+                        onMore: { queueFollowUp(.more) },
+                        onCreate: { queueFollowUp(.create) },
+                        onSignOut: { queueFollowUp(.signOut) })
                         .presentationCompactAdaptation(.popover)
-                        // Runs the follow-up a switcher row queued. Presenting
-                        // the next surface in the same tick as a dismissal
-                        // reliably drops it, so wait for the popover content to
-                        // actually leave the screen — a one-tick hop from
-                        // there, not a timed guess, keeps More/create/sign-out
-                        // feeling immediate.
+                        // Runs the follow-up a switcher row queued, once the
+                        // popover content is actually off screen (presenting
+                        // in the same tick as a dismissal reliably drops it).
                         .onDisappear(perform: runFollowUp)
                 }
             }
@@ -381,10 +378,28 @@ struct ThreadListView: View {
         .padding()
     }
 
+    // A follow-up action should feel like a menu item: the popover vanishes
+    // instantly (a system menu doesn't make you sit through its dismiss
+    // animation before the thing you asked for appears) and the next surface
+    // is the only transition you see. Animations are force-disabled for the
+    // dismissal tick because the popover animates in UIKit, out of reach of
+    // the SwiftUI transaction alone.
+    private func queueFollowUp(_ next: SwitcherFollowUp) {
+        followUp = next
+        var t = Transaction()
+        t.disablesAnimations = true
+        UIView.setAnimationsEnabled(false)
+        withTransaction(t) { showSwitcher = false }
+        // Re-enabled in runFollowUp, once the popover is actually gone; the
+        // timed fallback only covers a dismissal that never reaches onDisappear.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { UIView.setAnimationsEnabled(true) }
+    }
+
     // The switcher row that was tapped, executed from the popover content's
     // onDisappear: More / create / sign-out each present a new surface, which
     // drops if presented in the same tick the popover is dismissing.
     private func runFollowUp() {
+        UIView.setAnimationsEnabled(true)
         guard let next = followUp else { return }
         followUp = nil
         DispatchQueue.main.async {
