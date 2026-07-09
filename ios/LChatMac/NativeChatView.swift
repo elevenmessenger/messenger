@@ -609,69 +609,60 @@ struct NativeChatView: View {
                 set: { groupAppSel[t.id] = $0 })
     }
 
-    // The group header's view switch: Chat | Both | <app dropdown>. Same
-    // hand-rolled segments as appModeSwitch, but the third segment is a MENU
-    // listing every added app — pick one to show it (from Chat that opens the
-    // split; picking the already-shown app in Both zooms it full-pane).
+    // The group header's controls: the SAME Chat | Both | View segments a
+    // companion app-thread gets (the third segment wears the shown app's
+    // glyph and zooms it full-pane), plus a separate menu button OUTSIDE the
+    // group — the view selector: pick which added app the pane shows, and
+    // Manage Apps….
     private func groupModeSwitch(_ t: ChatThread, apps: [GroupApps.Item]) -> some View {
         let binding = groupModeBinding(t)
         let sel = groupAppSelBinding(t)
         let active = apps.first { $0.id == sel.wrappedValue }?.id ?? apps.first?.id
-        return HStack(spacing: 2) {
-            appModeButton(.chat, binding) {
-                Image(systemName: "bubble.left")
-                    .font(.system(size: 12, weight: .medium))
+        return HStack(spacing: 6) {
+            HStack(spacing: 2) {
+                appModeButton(.chat, binding) {
+                    Image(systemName: "bubble.left")
+                        .font(.system(size: 12, weight: .medium))
+                }
+                appModeButton(.split, binding) {
+                    Image(systemName: "rectangle.split.2x1")
+                        .font(.system(size: 12, weight: .medium))
+                }
+                appModeButton(.interface, binding) {
+                    Text(GroupApps.glyph(active ?? ""))
+                        .font(.system(size: 11))
+                }
             }
-            appModeButton(.split, binding) {
-                Image(systemName: "rectangle.split.2x1")
-                    .font(.system(size: 12, weight: .medium))
-            }
+            .padding(2)
+            .background(RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(.primary.opacity(0.06)))
+            // The view selector, its own affordance beside the segments:
+            // glyph + name per added app (picking one shows it — beside the
+            // chat first, like tapping its web widget button), then the
+            // management door.
             Menu {
                 ForEach(apps) { app in
                     Button {
-                        let mode = binding.wrappedValue
-                        let wasActive = active == app.id
                         sel.wrappedValue = app.id
-                        if mode == .chat {
-                            binding.wrappedValue = .split
-                        } else if mode == .split, wasActive {
-                            binding.wrappedValue = .interface
-                        }
+                        if binding.wrappedValue == .chat { binding.wrappedValue = .split }
                     } label: {
-                        // Glyph then name, nothing else — the shown app is
-                        // already the segment's face, so no checkmark state
-                        // (To-do's glyph IS "✓"; a checkmark column reads as
-                        // every row being ticked).
                         Text("\(GroupApps.glyph(app.id))  \(GroupApps.title(app.id))")
                     }
                 }
                 Divider()
                 Button("Manage Apps…") { appsSheetThread = t }
             } label: {
-                HStack(spacing: 3) {
-                    Text(GroupApps.glyph(active ?? ""))
-                        .font(.system(size: 11))
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 7, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                }
-                .frame(width: 40, height: 20)
-                .background(RoundedRectangle(cornerRadius: 5, style: .continuous)
-                    .fill(binding.wrappedValue != .chat
-                        ? AnyShapeStyle(theme.panel.resolved(scheme))
-                        : AnyShapeStyle(.clear))
-                    .shadow(color: .black.opacity(binding.wrappedValue != .chat ? 0.15 : 0),
-                            radius: 1, y: 0.5))
-                .contentShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 12, weight: .medium))
+                    .frame(width: 28, height: 28, alignment: .center)
+                    .contentShape(Rectangle())
             }
             .menuStyle(.button)
             .buttonStyle(.plain)
             .menuIndicator(.hidden)
+            .hoverCircle()
             .help("Apps")
         }
-        .padding(2)
-        .background(RoundedRectangle(cornerRadius: 7, style: .continuous)
-            .fill(.primary.opacity(0.06)))
     }
 
     @ViewBuilder private var feed: some View {
