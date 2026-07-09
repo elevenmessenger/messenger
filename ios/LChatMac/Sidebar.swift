@@ -178,19 +178,56 @@ struct Sidebar: View {
         .railTooltip("More")
     }
 
-    // A space as a menu row: click opens it; the submenu holds star/archive
-    // (identity-gated, like the icon context menu).
+    // A space as a menu row — its face beside its name; click opens it; the
+    // submenu leads with Open (the row's own action, spelled out), then
+    // star/archive (identity-gated, like the icon context menu).
     @ViewBuilder private func chatMenuItem(_ chat: SavedChat) -> some View {
         if app.canStar(chat) {
-            Menu(app.serverName(chat)) {
+            Menu {
+                Button("Open") { app.selection = chat.id }
+                Divider()
                 Button(app.isStarred(chat) ? "Unstar" : "Star") { app.toggleStar(chat) }
                 Button(app.isArchived(chat) ? "Unarchive" : "Archive") { app.toggleArchive(chat) }
+            } label: {
+                menuRowLabel(chat)
             } primaryAction: {
                 app.selection = chat.id
             }
         } else {
-            Button(app.serverName(chat)) { app.selection = chat.id }
+            Button { app.selection = chat.id } label: { menuRowLabel(chat) }
         }
+    }
+
+    private func menuRowLabel(_ chat: SavedChat) -> some View {
+        Label {
+            Text(app.serverName(chat))
+        } icon: {
+            if let icon = menuIcon(chat) { Image(nsImage: icon) }
+        }
+    }
+
+    // A small circular face for the menu row: the server photo, else the same
+    // monogram the notification faces use (MonogramImage — name-hashed colour,
+    // first initial). Menus want a fixed-size template-ish image, so draw the
+    // circle crop here rather than fighting SwiftUI clipping inside NSMenu.
+    private func menuIcon(_ chat: SavedChat) -> NSImage? {
+        let source: NSImage?
+        if let photo = app.avatars[chat.id] {
+            source = photo
+        } else if let data = MonogramImage.pngData(name: app.serverName(chat), size: 64) {
+            source = NSImage(data: data)
+        } else {
+            source = nil
+        }
+        guard let source else { return nil }
+        let side: CGFloat = 18
+        let img = NSImage(size: NSSize(width: side, height: side))
+        img.lockFocus()
+        NSBezierPath(ovalIn: NSRect(x: 0, y: 0, width: side, height: side)).addClip()
+        source.draw(in: NSRect(x: 0, y: 0, width: side, height: side),
+                    from: .zero, operation: .sourceOver, fraction: 1)
+        img.unlockFocus()
+        return img
     }
 
 
