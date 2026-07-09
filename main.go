@@ -336,6 +336,11 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("GET /api/member-apps/{id}/versions", s.memberAppVersionsHandler)
 	mux.HandleFunc("PUT /api/member-apps/{id}", s.putMemberAppHandler)
 	mux.HandleFunc("DELETE /api/member-apps/{id}", s.deleteMemberAppHandler)
+	// Member bots (memberbots.go): opaque charter blobs, stored like member
+	// apps; the sidecar decrypts and runs them (docs/member-bots.md).
+	mux.HandleFunc("GET /api/member-bots", s.listMemberBotsHandler)
+	mux.HandleFunc("PUT /api/member-bots/{id}", s.putMemberBotHandler)
+	mux.HandleFunc("DELETE /api/member-bots/{id}", s.deleteMemberBotHandler)
 	// The sandbox frame document: an opaque-origin cage for member-app code.
 	mux.HandleFunc("GET /app-sandbox", s.serveAppSandbox)
 
