@@ -46,6 +46,7 @@ import {
 import { richTokens, blockTokens, firstLink, typingSummary, replySnippet, formatBytes, autoGroupTitle, nameList, membershipLine, emojiOnlyCount, youtubeId } from "/static/format.js";
 import { emojify, emojiMatches } from "/static/emoji.js";
 import { startBootScene, finishBootScene } from "/static/bootscene.js";
+import { encodeBlurhash } from "/static/blurhash.js";
 import { MESSAGE_TYPE_TYPING } from "/static/message.js";
 import {
   setEmitTransport,
@@ -3293,10 +3294,12 @@ async function chatAppUpload(threadId, file, onProgress) {
       return uploadEncrypted(threadId, enc, onProg);
     };
     if (isImage) {
-      const { bytes, type, w, h } = await processImage(file);
+      const { bytes, type, w, h, bh } = await processImage(file);
       if (bytes.length > MAX_UPLOAD) return "photo";
       const id = await post(bytes);
-      return { id, name: (file.name || "photo").replace(/\.[^.]+$/, "") + ".jpg", type, w, h };
+      const att = { id, name: (file.name || "photo").replace(/\.[^.]+$/, "") + ".jpg", type, w, h };
+      if (bh) att.bh = bh;
+      return att;
     }
     if (isVideo) {
       // Send-and-play: encrypt the clip whole + upload it, plus a client-extracted
@@ -4554,7 +4557,23 @@ async function processImage(file, maxDim = MAX_IMAGE_DIM) {
   canvas.height = h;
   canvas.getContext("2d").drawImage(bitmap, 0, 0, w, h);
   const out = await new Promise((res) => canvas.toBlob(res, "image/jpeg", 0.85));
-  return { bytes: new Uint8Array(await out.arrayBuffer()), type: "image/jpeg", w, h };
+  // The BlurHash placeholder, from a tiny second draw (DCT cost is O(pixels) —
+  // hash a ~32px thumbnail, never the full image). Rides INSIDE the encrypted
+  // payload (attachments[].bh) like w/h — it's derived from image content.
+  let bh = null;
+  try {
+    const ts = Math.min(1, 32 / Math.max(w, h));
+    const tw = Math.max(1, Math.round(w * ts));
+    const th = Math.max(1, Math.round(h * ts));
+    const tiny = document.createElement("canvas");
+    tiny.width = tw;
+    tiny.height = th;
+    tiny.getContext("2d").drawImage(bitmap, 0, 0, tw, th);
+    bh = encodeBlurhash(tiny.getContext("2d").getImageData(0, 0, tw, th).data, tw, th);
+  } catch {
+    // No hash is fine — receivers keep the flat placeholder.
+  }
+  return { bytes: new Uint8Array(await out.arrayBuffer()), type: "image/jpeg", w, h, bh };
 }
 
 // Stage one attachment. Several can ride a single message, so each gets its own

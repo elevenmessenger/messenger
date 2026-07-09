@@ -27,6 +27,7 @@ import { blockTokens, richTokens, replySnippet, formatBytes, emojiOnlyCount, fir
 import { renderCard, CARD_CSS } from "../cards.js";
 import { emojify } from "../emoji.js";
 import { fileIcon, shouldSend, composerToken, ownMessage } from "../ui.js";
+import { decodeBlurhash } from "../blurhash.js";
 
 // The host bridge: chat.js injects the pieces that are server mechanisms,
 // key-holding machinery, or host state — the app never touches crypto/tokens.
@@ -879,6 +880,24 @@ function renderItem(m, ctx) {
         img.style.aspectRatio = `${a.w} / ${a.h}`;
         const scale = Math.min(260 / a.w, 320 / a.h, 1);
         img.style.width = Math.round(a.w * scale) + "px";
+      }
+      // The BlurHash ghost of the photo while its blob downloads + decrypts
+      // (attachments[].bh, inside the encrypted payload): decoded into a tiny
+      // canvas and painted as the element's background — the decoded pixels
+      // simply cover it, and matching colours make the swap read gently.
+      if (a.bh) {
+        try {
+          const pw = 32, ph = a.w && a.h ? Math.max(1, Math.round((32 * a.h) / a.w)) : 24;
+          const px = decodeBlurhash(a.bh, pw, ph);
+          if (px) {
+            const c = document.createElement("canvas");
+            c.width = pw;
+            c.height = ph;
+            c.getContext("2d").putImageData(new ImageData(px, pw, ph), 0, 0);
+            img.style.backgroundImage = `url(${c.toDataURL()})`;
+            img.style.backgroundSize = "cover";
+          }
+        } catch { /* a bad hash keeps the flat placeholder */ }
       }
       if (host) {
         host.loadBlob(ctx.threadId, a).then((url) => {

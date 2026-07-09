@@ -1,6 +1,7 @@
 import Foundation
 import SwiftUI
 import AVFoundation
+import ImageIO
 
 // One thread's decrypted message list, folded natively: history via
 // GET /api/messages + live frames via ChatSocket, every blob opened on-device
@@ -212,9 +213,20 @@ public final class ChatFeedModel: ObservableObject {
                                                   operation: { processImage(data) }).value,
               processed.bytes.count <= maxUploadBytes,
               let id = await upload(processed.bytes, onProgress: onProgress) else { return nil }
+        // The BlurHash placeholder, hashed from a ~32px re-decode of the upload
+        // bytes (DCT cost is O(pixels) — never hash the full image).
+        let bh = await Task.detached(priority: .utility, operation: { () -> String? in
+            guard let src = CGImageSourceCreateWithData(processed.bytes as CFData, nil),
+                  let tiny = CGImageSourceCreateThumbnailAtIndex(src, 0, [
+                      kCGImageSourceCreateThumbnailFromImageAlways: true,
+                      kCGImageSourceThumbnailMaxPixelSize: 32,
+                  ] as CFDictionary) else { return nil }
+            return Blurhash.encode(tiny)
+        }).value
         let base = name.replacingOccurrences(of: "\\.[^.]+$", with: "", options: .regularExpression)
         return Attachment(id: id, name: base + ".jpg", type: "image/jpeg",
-                          w: processed.w, h: processed.h, size: Int64(processed.bytes.count))
+                          w: processed.w, h: processed.h, size: Int64(processed.bytes.count),
+                          bh: bh)
     }
 
     /// Stage a video, the web's send-and-play shape: the clip uploads whole
