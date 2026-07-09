@@ -67,6 +67,12 @@ public enum SpaceCreationFlow {
         let inst = try await SpaceClaim.claim(setupLink: creation.setup_link,
                                               screenName: screenName)
         await SpaceSetup.finish(origin: inst.origin, token: inst.deviceToken, name: "")
+        // Eleven's setup conversation: create its app-thread now and flag the
+        // landing, so the creator's first screen is that chat (SetupLanding).
+        // Best-effort — without it they land on the (empty) list, like today.
+        if await SpaceSetup.createSetupThread(inst) {
+            await SetupLanding.markPending(inst)
+        }
         return inst
     }
 }
@@ -237,6 +243,29 @@ public enum SpaceSetup {
         ok = await retrying { await post(base, "/api/admin/settings", token: token,
                                          json: ["user_invites": true, "setup_complete": true]) } && ok
         return ok
+    }
+
+    /// Create the "setup" app-thread — Eleven's admin setup conversation, the
+    /// thread the creator lands in (the web's resolveAppThread("setup"),
+    /// natively): a self thread whose encrypted name_blob is {app, title},
+    /// key wrapped only to us. Nil myUserId (roster lag) skips quietly.
+    static func createSetupThread(_ inst: SavedInstance) async -> Bool {
+        guard let base = inst.baseURL, !inst.myUserId.isEmpty else { return false }
+        let api = LChatAPI(baseURL: base, token: inst.deviceToken)
+        let userPub = inst.userPub
+        let built: (nameBlob: String, wrapped: String)? =
+            await Task.detached(priority: .userInitiated) {
+                let raw = ECIES.randomAESKey()
+                guard let key = try? GroupKey(rawKey: raw),
+                      let nameBlob = try? key.encryptJSON(["app": "setup", "title": "Eleven"]),
+                      let wrapped = try? ECIES.wrap(rawKey: raw, recipientPubB64: userPub)
+                else { return nil }
+                return (nameBlob, wrapped)
+            }.value
+        guard let built else { return false }
+        return await api.createThread(kind: "self", nameBlob: built.nameBlob,
+                                      members: [["user_id": inst.myUserId,
+                                                 "wrapped": built.wrapped]]) != nil
     }
 
     /// Up to three attempts with a short breath between — the call runs right

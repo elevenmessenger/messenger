@@ -1,0 +1,219 @@
+import SwiftUI
+
+// 🤖 The native surface for Eleven's onboarding conversations. The transcript
+// renders through the CANONICAL components — MessageBubble for bubbles (same
+// theme, reading size, selection, and look as every native feed), TypingBubble
+// for the beat, and the feeds' exact action-line recipe — so this view adds
+// only what's unique to a conversation: tappable chips and a composer pill
+// built to the Mac feed composer's recipe. Logic lives in
+// ElevenConversationModel/FlowEngine; this view only draws.
+public struct ElevenChatView: View {
+    @ObservedObject var model: ElevenConversationModel
+    var theme: ChatTheme = .classic
+    @State private var input = ""
+    @FocusState private var focused: Bool
+    @Environment(\.chatFontSize) private var fontSize
+    @Environment(\.colorScheme) private var scheme
+
+    public init(model: ElevenConversationModel, theme: ChatTheme = .classic) {
+        self.model = model
+        self.theme = theme
+    }
+
+    public var body: some View {
+        VStack(spacing: 0) {
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 2) {
+                        if model.rows.isEmpty && model.ready {
+                            Text("This is the start of your chat with Eleven.")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                                .frame(maxWidth: .infinity, alignment: .center)
+                                .padding(.top, 24)
+                        }
+                        ForEach(model.rows) { row in
+                            rowView(row)
+                        }
+                        if model.typing {
+                            typingRow.id("typing")
+                        }
+                        Color.clear.frame(height: 1).id("bottom")
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 12)
+                }
+                .onChange(of: model.rows.count) {
+                    withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo("bottom") }
+                }
+                .onChange(of: model.typing) {
+                    withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo("bottom") }
+                }
+            }
+            composer
+        }
+    }
+
+    @ViewBuilder private func rowView(_ row: ElevenConversationModel.Row) -> some View {
+        switch row.kind {
+        case .eleven(let text):
+            VStack(alignment: .leading, spacing: 6) {
+                MessageBubble(message: bubbleMessage(row, text: text, mine: false),
+                              showSender: false, theme: theme)
+                if let chips = row.chips {
+                    FlowChipWrap(chips: chips, accent: theme.accent.resolved(scheme))
+                        .padding(.leading, 4)
+                }
+            }
+            .padding(.vertical, 2)
+        case .mine(let text):
+            MessageBubble(message: bubbleMessage(row, text: text, mine: true),
+                          showSender: false, theme: theme)
+                .padding(.vertical, 2)
+        case .action(let text):
+            // The feeds' exact /me action-line recipe (NativeFeedView.row).
+            Text(text)
+                .font(.system(size: 13))
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity)
+                .padding(EdgeInsets(top: 3, leading: 14, bottom: 3, trailing: 14))
+        }
+    }
+
+    private func bubbleMessage(_ row: ElevenConversationModel.Row, text: String, mine: Bool) -> ChatFeedModel.Message {
+        ChatFeedModel.Message(id: row.seq, name: mine ? model.instance.screenName : "Eleven",
+                              text: text, mine: mine, at: row.at, edited: false)
+    }
+
+    private var typingRow: some View {
+        HStack(alignment: .bottom, spacing: 8) {
+            TypingBubble(theme: theme)
+            Spacer()
+        }
+        .transition(.opacity)
+    }
+
+    // The Mac feed composer's pill recipe (NativeFeedView.composerRow), shared
+    // here by both platforms: a plain field in a bordered pill on the panel
+    // background, with the same send disc.
+    private var composer: some View {
+        HStack(alignment: .bottom, spacing: 8) {
+            TextField(model.composerHint ?? "Message Eleven", text: $input, axis: .vertical)
+                .textFieldStyle(.plain)
+                .font(.system(size: fontSize))
+                .lineLimit(1...9)
+                .focused($focused)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 9)
+                .background(RoundedRectangle(cornerRadius: 19, style: .continuous)
+                    .fill(.background))
+                .overlay(RoundedRectangle(cornerRadius: 19, style: .continuous)
+                    .strokeBorder(.quaternary, lineWidth: 1))
+                .onSubmit(send)
+                // A prompt change under an ACTIVE field editor wedges the
+                // AppKit-backed field (caret blinks, keys ignored). Recreate
+                // the field on each hint and hand focus straight back.
+                .id("composer-" + (model.composerHint ?? ""))
+                .onChange(of: model.composerHint) {
+                    DispatchQueue.main.async { focused = true }
+                }
+            Button(action: send) {
+                Image(systemName: "arrow.up.circle.fill")
+                    .font(.system(size: 28))
+                    .symbolRenderingMode(.palette)
+                    .foregroundStyle(.white, input.trimmingCharacters(in: .whitespaces).isEmpty
+                        ? AnyShapeStyle(.gray.opacity(0.5))
+                        : AnyShapeStyle(theme.accent.resolved(scheme)))
+            }
+            .buttonStyle(.plain)
+            .disabled(input.trimmingCharacters(in: .whitespaces).isEmpty)
+            .accessibilityLabel("Send")
+            .padding(.bottom, 2)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+    }
+
+    private func send() {
+        let text = input
+        input = ""
+        Task { await model.send(text) }
+    }
+}
+
+// A wrapping row of chips; each greys to its spent label once tapped or stale.
+struct FlowChipWrap: View {
+    let chips: [FlowChip]
+    var accent: Color = .accentColor
+    @Environment(\.chatFontSize) private var fontSize
+    @State private var tapped: Set<UUID> = []
+    @State private var beat = 0
+
+    var body: some View {
+        FlowLayoutHStack {
+            ForEach(chips) { chip in
+                // `beat < 0` is always false — it exists to make body READ the
+                // beat so staleness re-evaluates, WITHOUT the identity-destroying
+                // .id(beat) (which re-created subtrees every 500ms and fought
+                // the composer's field editor for first responder).
+                let spent = tapped.contains(chip.id) || chip.isStale() || beat < 0
+                Button {
+                    guard !spent else { return }
+                    tapped.insert(chip.id)
+                    chip.run()
+                } label: {
+                    Text(spent ? (chip.spentLabel ?? chip.label) : chip.label)
+                        .font(.system(size: max(12, fontSize - 2)))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(Capsule().fill(spent ? AnyShapeStyle(.quaternary.opacity(0.4))
+                                                         : AnyShapeStyle(accent.opacity(0.14))))
+                        .foregroundStyle(spent ? Color.secondary : accent)
+                }
+                .buttonStyle(.plain)
+                .disabled(spent)
+            }
+        }
+        // Staleness is a closure over engine state — re-read it on a slow beat.
+        .task {
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 500_000_000)
+                beat += 1
+            }
+        }
+    }
+}
+
+// A minimal wrapping layout (chips can outgrow one line).
+struct FlowLayoutHStack: Layout {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.width ?? 400
+        var x: CGFloat = 0, y: CGFloat = 0, rowH: CGFloat = 0
+        for sub in subviews {
+            let size = sub.sizeThatFits(.unspecified)
+            if x + size.width > width, x > 0 {
+                x = 0
+                y += rowH + 6
+                rowH = 0
+            }
+            x += size.width + 6
+            rowH = max(rowH, size.height)
+        }
+        return CGSize(width: width, height: y + rowH)
+    }
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var x = bounds.minX, y = bounds.minY, rowH: CGFloat = 0
+        for sub in subviews {
+            let size = sub.sizeThatFits(.unspecified)
+            if x + size.width > bounds.maxX, x > bounds.minX {
+                x = bounds.minX
+                y += rowH + 6
+                rowH = 0
+            }
+            sub.place(at: CGPoint(x: x, y: y), proposal: .unspecified)
+            x += size.width + 6
+            rowH = max(rowH, size.height)
+        }
+    }
+}

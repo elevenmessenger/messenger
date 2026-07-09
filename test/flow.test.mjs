@@ -169,7 +169,8 @@ await test("setup: the full first-run transcript, happy path with detours", asyn
   // They finish the ceremony elsewhere; Continue records the verified label.
   h.enrolled = true;
   await h.tap("Continue");
-  assert.deepEqual(h.records.at(-1), { step: "keys", label: "Saved your credentials securely with a passkey", value: "passkey" });
+  assert.deepEqual(h.records.find((r) => r.step === "keys"), { step: "keys", label: "Saved your credentials securely with a passkey", value: "passkey" });
+  assert.deepEqual(h.records.at(-1), { step: "finish", label: "Your space is ready", value: "done" }, "finish persists its completion marker");
 
   // Finish: complete marked, no reminder deferral (backed up), no nag line.
   assert.ok(h.verbLog.find((v) => v[0] === "markSetupComplete"));
@@ -182,7 +183,9 @@ await test("setup: the full first-run transcript, happy path with detours", asyn
 });
 
 await test("setup: resumed run — skips, Keep chip, skip-everything path", async () => {
-  const h = harness({ myName: "Paul", verbs: { setContactEmail: () => "ok" } });
+  // Resumed = a recorded step (done.name), not merely a set name — a name
+  // alone is the native creator's FIRST run and still gets the greeting.
+  const h = harness({ myName: "Paul", done: { name: true }, verbs: { setContactEmail: () => "ok" } });
   h.env.space = { name: "Old Name", nameSet: true };
   runFlow(SETUP_FLOW, h.env, h.io);
   await tick();
@@ -206,7 +209,8 @@ await test("setup: resumed run — skips, Keep chip, skip-everything path", asyn
   await h.tap("Not now");
   assert.match(h.lastText(), /I have to be straight with you/);
   await h.tap("I understand the risk");
-  assert.deepEqual(h.records.at(-1), { step: "keys", label: "Skipped the credentials backup for now", value: "skipped" });
+  assert.deepEqual(h.records.find((r) => r.step === "keys"), { step: "keys", label: "Skipped the credentials backup for now", value: "skipped" });
+  assert.deepEqual(h.records.at(-1), { step: "finish", label: "Your space is ready", value: "done" });
 
   // Finish without a backup: reminders deferred, the nag line present.
   assert.ok(h.verbLog.find((v) => v[0] === "deferBackupReminders"));
@@ -232,7 +236,8 @@ await test("setup: already enrolled — keys short-circuits with the once-only a
   const h2 = harness({ myName: "Paul", enrolled: true, done: { name: true, group: true, email: true, photo: true, invites: true, keys: true } });
   runFlow(SETUP_FLOW, h2.env, h2.io);
   await tick();
-  assert.equal(h2.records.length, 0);
+  // No duplicate keys record — only finish stamping its completion marker.
+  assert.deepEqual(h2.records, [{ step: "finish", label: "Your space is ready", value: "done" }]);
   assert.equal(h2.transcript.some((t) => /safely backed up/.test(t.text)), false);
 });
 
@@ -257,9 +262,46 @@ await test("setup: from-home key step + settle auto-detects the enrolment return
   settle.fn();
   await tick();
   await tick();
-  assert.deepEqual(h.records.at(-1), { step: "keys-home", label: "Saved your credentials securely with a passkey", value: "passkey" });
+  assert.deepEqual(h.records.find((r) => r.step === "keys-home"), { step: "keys-home", label: "Saved your credentials securely with a passkey", value: "passkey" });
+  assert.deepEqual(h.records.at(-1), { step: "finish", label: "Your space is ready", value: "done" });
   assert.ok(h.transcript.find((t) => /safely backed up behind your passkey. ✅/.test(t.text)));
   assert.ok(h.verbLog.find((v) => v[0] === "markSetupComplete"), "reached finish without a tap");
+});
+
+await test("setup: native creator — greeting shows, name pre-set, passkey never pitched, no admin hop", async () => {
+  // The native create-space landing: screen name typed in the create UI, the
+  // conversation runs in the app-thread's embedded webview with env.native.
+  const h = harness({ myName: "Paul", verbs: { setGroupName: () => "ok", setContactEmail: () => "ok" } });
+  h.env.native = true;
+  runFlow(SETUP_FLOW, h.env, h.io);
+  await tick();
+
+  // First run WITH a name: still greeted (not "resumed"), name step skipped.
+  assert.match(h.transcript[0].text, /^Hi — I'm Eleven! 👋/);
+  assert.equal(h.transcript.some((t) => /Welcome back/.test(t.text)), false);
+  assert.equal(h.transcript.some((t) => /what should everyone here call you/.test(t.text)), false);
+  assert.ok(h.transcript.find((t) => t.extra.key === "q-group"));
+
+  await h.answer("Team Awesome");
+  await h.tap("Skip for now"); // email; photo auto-skips under native
+  assert.equal(h.transcript.some((t) => t.extra.key === "q-photo"), false);
+  await h.tap("Members can invite people");
+
+  // Keys: never pitched — recorded as covered by the Eleven account.
+  assert.equal(h.transcript.some((t) => /Now the most important thing of all/.test(t.text)), false);
+  assert.equal(h.verbLog.some((v) => v[0] === "savePasskey"), false);
+  assert.deepEqual(h.records.find((r) => r.step === "keys"), { step: "keys", label: "Your space's key is saved with your Eleven account", value: "native" });
+
+  // Finish: completion marker recorded, complete marked, no backup nag or
+  // reminder deferral (the key IS backed up), and no web-only chips (admin
+  // hop, tour) — the finish bubble's /admin pointer covers it.
+  assert.deepEqual(h.records.at(-1), { step: "finish", label: "Your space is ready", value: "done" });
+  assert.ok(h.verbLog.find((v) => v[0] === "markSetupComplete"));
+  assert.equal(h.verbLog.some((v) => v[0] === "deferBackupReminders"), false);
+  assert.equal(h.transcript.some((t) => /come back to that key backup/.test(t.text)), false);
+  const chipLabels = h.transcript.flatMap((t) => t.chips || []); // harness stores labels
+  assert.equal(chipLabels.includes("Take the tour"), false);
+  assert.equal(chipLabels.includes("Open admin"), false);
 });
 
 await test("engine: template + condition mini-language", () => {
@@ -331,7 +373,8 @@ await test("welcome: invited fresh join — passkey probe, suggested name, photo
   assert.equal(h.transcript.at(-1).extra.img, "IMG($myAvatar)");
   assert.equal(h.transcript.at(-1).extra.imgRound, true);
   await h.tap("Keep this photo");
-  assert.deepEqual(h.records.at(-1), { step: "photo", label: "set your profile photo", value: "" });
+  assert.deepEqual(h.records.find((r) => r.step === "photo"), { step: "photo", label: "set your profile photo", value: "" });
+  assert.deepEqual(h.records.at(-1), { step: "finish", label: "You're all set", value: "done" }, "finish persists its completion marker");
 
   // Finish: welcome marked done, no backup nag (enrolled), inviter chip first.
   assert.ok(h.verbLog.find((v) => v[0] === "markWelcomeDone"));
@@ -370,6 +413,31 @@ await test("welcome: skip everything — nudge acks, photo skip disarms, nag on 
   assert.deepEqual(h.lastChips.map((c) => c.label), ["Take the tour"]);
 });
 
+await test("welcome: native embed — passkey step skipped, access secured by the sign-in, finish records completion", async () => {
+  const h = harness({ envExtra: welcomeEnv({ native: true, inviterName: "Ciara" }) });
+  h.env.accessBackedUp = () => true; // native: secured by Sign in with Eleven
+  runFlow(WELCOME_FLOW, h.env, h.io);
+  await tick();
+
+  // The passkey ask never renders; the access step records the native reason
+  // and the conversation goes straight from the greeting to the name.
+  assert.equal(h.transcript.some((t) => /Shall we save it behind a passkey/.test(t.text)), false);
+  assert.deepEqual(h.records[0], { step: "access", label: "Your access is already secured by your Eleven sign-in", value: "native" });
+  assert.ok(h.transcript.find((t) => t.extra.key === "q-name"));
+
+  // Run it to the end: finish persists its completion marker (what the native
+  // embed gates on — no localStorage marker there) and never nags about the
+  // access backup.
+  await h.answer("Paul");
+  // The photo step auto-skips under native (no attachment flow in the
+  // conversation composer yet) — finish follows the name directly.
+  const fin = h.transcript.find((t) => t.extra.key === "q-finish");
+  assert.ok(fin, "finish reached without a photo ask");
+  assert.equal(h.transcript.some((t) => t.extra.key === "q-photo"), false);
+  assert.equal(/access backup/.test(fin.text), false, "no backup nag — access is the sign-in");
+  assert.ok(h.records.find((r) => r.step === "finish" && r.value === "done"), "finish records the completion marker");
+});
+
 await test("welcome: passkey-return leg — richer ack, no generic re-greet, question never re-asked", async () => {
   const h = harness({ enrolled: true, envExtra: welcomeEnv() });
   h.env.accessBackedUp = () => true;
@@ -393,4 +461,20 @@ await test("welcome: passkey-return leg — richer ack, no generic re-greet, que
   assert.match(h2.transcript[0].text, /^Welcome back — let's pick up/);
   assert.equal(h2.transcript.some((t) => /^Welcome! 👋/.test(t.text)), false, "hello step skipped on resume");
   assert.ok(h2.transcript.find((t) => t.extra.key === "q-photo"), "resumes at the first undone step");
+});
+
+// ---- native bundle drift gate ------------------------------------------------
+// The Swift interpreter (ios/.../FlowEngine.swift) runs byte-derived copies of
+// these flow documents (Flows/*.json). Regenerate after editing a flow:
+//   node -e 'import("./web/static/apps/setup.flow.js").then(async m => { (await import("fs")).writeFileSync("ios/LChatCore/Sources/LChatCore/Flows/setup.json", JSON.stringify(m.default, null, 2) + "\n"); })'
+// (and the welcome twin).
+import { readFileSync } from "fs";
+import { fileURLToPath } from "url";
+import { dirname, join } from "path";
+const __dir = dirname(fileURLToPath(import.meta.url));
+await test("native flow bundles match the canonical flow documents", () => {
+  for (const [name, flow] of [["setup", SETUP_FLOW], ["welcome", WELCOME_FLOW]]) {
+    const bundled = JSON.parse(readFileSync(join(__dir, "..", "ios", "LChatCore", "Sources", "LChatCore", "Flows", `${name}.json`), "utf8"));
+    assert.deepEqual(bundled, flow, `${name}.json drifted — regenerate from ${name}.flow.js (see comment above)`);
+  }
 });

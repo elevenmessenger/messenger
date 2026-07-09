@@ -126,6 +126,19 @@ struct NativeChatView: View {
         )
         .task {
             await store.refresh()
+            // Creators land in Eleven's admin SETUP conversation, fresh
+            // members in the WELCOME one (the web's maybeStartSetup /
+            // maybeStartWelcome, natively) — once per device, and only while
+            // the conversation is unfinished; the thread's webview runs the
+            // same client-local script the web runs.
+            if selectedID == nil,
+               let setup = await SetupLanding.threadToLand(instance: instance, threads: store.threads) {
+                selectedID = setup.id
+            }
+            if selectedID == nil,
+               let welcome = await WelcomeLanding.threadToLand(instance: instance, threads: store.threads) {
+                selectedID = welcome.id
+            }
             if selectedID == nil {
                 selectedID = store.threads.first(where: { !$0.hidden })?.id
             }
@@ -274,7 +287,7 @@ struct NativeChatView: View {
                         selectedID = thread.id
                         store.markRead(thread)
                     } label: {
-                        ThreadAvatar(title: thread.title, source: thread.avatar, glyph: thread.glyph)
+                        ThreadAvatar(title: thread.title, source: thread.avatar, photo: thread.isEleven ? ElevenBrand.icon : nil, glyph: thread.glyph)
                             .overlay(alignment: .topTrailing) {
                                 if thread.unread {
                                     Circle().fill(theme.accent.resolved(scheme))
@@ -476,7 +489,7 @@ struct NativeChatView: View {
 
     private func feedHeader(_ t: ChatThread) -> some View {
         HStack(spacing: 10) {
-            ThreadAvatar(title: t.title, source: t.avatar, size: 34, glyph: t.glyph,
+            ThreadAvatar(title: t.title, source: t.avatar, size: 34, photo: t.isEleven ? ElevenBrand.icon : nil, glyph: t.glyph,
                          onTap: t.glyph == nil ? openAvatarLightbox(named: t.title) : nil)
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 5) {
@@ -669,6 +682,13 @@ struct NativeChatView: View {
     @ViewBuilder private var feed: some View {
         if let thread = selectedThread, isCompanion(thread) {
             companionSplit(thread)
+        } else if let thread = selectedThread,
+                  thread.appId == "setup" || thread.appId == "welcome" {
+            // Eleven's onboarding conversations run FULLY native — the
+            // bundled flow interpreter + a SwiftUI chat, no webview.
+            ElevenConversationPane(instance: instance, thread: thread, store: store,
+                                   selectedID: $selectedID)
+                .id(thread.id + "|" + thread.threadKeyB64 + "|eleven")
         } else if let thread = selectedThread, thread.isApp {
             // Takeover mini-apps get the app's own web interface, full pane —
             // never the raw native event-log feed.
@@ -867,7 +887,7 @@ struct NativeChatView: View {
                     .padding(EdgeInsets(top: 8, leading: 12, bottom: 4, trailing: 12))
                 ForEach(Array(convoMatches.enumerated()), id: \.element.id) { i, t in
                     searchRow(index: i) {
-                        ThreadAvatar(title: t.title, source: t.avatar, size: 24, glyph: t.glyph)
+                        ThreadAvatar(title: t.title, source: t.avatar, size: 24, photo: t.isEleven ? ElevenBrand.icon : nil, glyph: t.glyph)
                         Text(t.title).font(.system(size: 13, weight: .medium)).lineLimit(1)
                     }
                 }
@@ -1026,7 +1046,7 @@ struct NativeChatView: View {
             store.reopenIfHidden(t) // opening a closed chat from search reopens it
         } label: {
             HStack(spacing: 10) {
-                ThreadAvatar(title: t.title, source: t.avatar, glyph: t.glyph)
+                ThreadAvatar(title: t.title, source: t.avatar, photo: t.isEleven ? ElevenBrand.icon : nil, glyph: t.glyph)
                 VStack(alignment: .leading, spacing: 1) {
                     HStack(spacing: 4) {
                         Text(t.title)
@@ -1080,6 +1100,8 @@ struct NativeChatView: View {
         let title: String
         let source: AvatarSource?
         var size: CGFloat = 40
+        /// A ready image that wins over everything (Eleven's brand icon).
+        var photo: PlatformImage? = nil
         /// A mini-app's emoji face — overrides photo/initials (apps have no
         /// member photo; a self-thread would show YOUR face otherwise).
         var glyph: String? = nil
@@ -1092,7 +1114,9 @@ struct NativeChatView: View {
 
         var body: some View {
             ZStack {
-                if let glyph {
+                if let photo {
+                    Image(platform: photo).resizable().scaledToFill()
+                } else if let glyph {
                     Circle().fill(.primary.opacity(0.08))
                     Text(glyph).font(.system(size: size * 0.45))
                 } else if let image {

@@ -72,7 +72,12 @@ Everything the two shipped flows actually do — this list is derived from
    (`cancelAnswer`), and an effect can be guarded so it never runs if the step
    already resolved (the photo-vs-Skip race).
 6. **Recording.** A completed step emits its `*.step` event (label + value) —
-   the ✓ action lines that make the transcript real history.
+   the ✓ action lines that make the transcript real history. A step may also
+   carry a top-level `record` that persists ON ARRIVAL (once — skipped when the
+   step is already recorded): welcome's `finish` records its completion marker
+   this way, so a host with no run-local state (the native embed has no
+   localStorage join marker) can tell a finished conversation from a half-done
+   one purely from recorded state.
 
 **What the schema deliberately does NOT express: feel.** Typing beats, pacing
 jitter, the reply queue, persistence retry/echo-wait, spent-chip rendering,

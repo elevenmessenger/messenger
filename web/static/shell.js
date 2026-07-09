@@ -84,13 +84,13 @@ import {
   appWantsChatView,
   appDefaultView,
   appChatOnly,
+  appStateFor,
   personalApps,
   groupCapableApps,
   groupAppsFor,
   emitAppEvent,
   messageActionsFor,
   renderInline as renderAppLine,
-  appStateFor,
   setCommandPanelObserver,
   closeCommandPanel,
 } from "/static/apps.js";
@@ -809,8 +809,9 @@ async function bootEmbed() {
     // 🤖 The native shell can ask for a specific view — its companion split
     // renders chat NATIVELY and embeds this page purely as the app's
     // interface, so without this the pane would default to the chat view and
-    // show a second, redundant web chat beside the native one.
-    if (embed.view && threadApp[tid]) appThreadView[tid] = embed.view;
+    // show a second, redundant web chat beside the native one. Chat-only apps
+    // (the welcome conversation) have no Interface — the chat view stands.
+    if (embed.view && threadApp[tid] && !appChatOnly(threadApp[tid])) appThreadView[tid] = embed.view;
     // 🤖 A GROUP's shared app pane: the native shell names which added app to
     // show (its own header switch renders chat natively, so this page is
     // purely that app's interface). Assigned directly — the groupapps fold

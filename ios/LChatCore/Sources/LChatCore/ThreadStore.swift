@@ -549,6 +549,7 @@ public final class ThreadStore: ObservableObject {
         "todo": "To-do", "remind": "Reminders", "poll": "Poll",
         "bookmarks": "Bookmarks", "board": "Whiteboard", "chat": "Chat",
         "connect": "Integrations", "dnsimple": "DNSimple", "github": "GitHub", "admin": "Admin",
+        "welcome": "Eleven", "setup": "Eleven", // the onboarding conversations — host-mounted, never in pickers
     ]
 
     // Each app's emoji face — the sidebar/list avatar, mirroring the `glyph`
@@ -557,7 +558,7 @@ public final class ThreadStore: ObservableObject {
     nonisolated private static let appGlyphs: [String: String] = [
         "todo": "✓", "remind": "⏰", "poll": "📊",
         "bookmarks": "🔖", "board": "🎨", "chat": "💬", "admin": "🛠️",
-        "connect": "🔌", "dnsimple": "🌐", "github": "🐙",
+        "connect": "🔌", "dnsimple": "🌐", "github": "🐙", "welcome": "🕚", "setup": "🕚",
     ]
 
     // A one-line "what you'd do here" blurb, shown as the sidebar subtitle for an
