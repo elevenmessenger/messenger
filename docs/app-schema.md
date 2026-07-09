@@ -132,6 +132,10 @@ list of declarative ops applied in order:
 - `update` — `{ "in": "items", "id": "$event.id", "set": { … } }`; a missing id
   is a no-op (a `remind.fire` racing a dismiss must land silently).
 - `remove` — `{ "from": "items", "id": "$event.id" }`.
+- `move` — `{ "in": "items", "id": "$event.id", "after": "$event.after" }`:
+  reposition the item to immediately follow `after` in the collection array
+  (`""`/missing = the array's start). A missing id, or an `after` id that no
+  longer exists (removed concurrently), is a no-op.
 - `sort` — `{ "in": "items", "by": "when", "dir": "asc" }`, stable on both
   runtimes.
 
@@ -201,7 +205,8 @@ each runtime implements them (`parseReminder` in `remind.js`; its Swift twin in
     ],
     "search": { "fields": ["text"] },
     "sections": [
-      { "id": "open", "source": ["active", "grace"], "order": { "by": "_index", "dir": "desc" } },
+      { "id": "open", "source": ["active", "grace"], "order": { "by": "_index", "dir": "desc" },
+        "reorder": { "action": "move" } },
       { "id": "completed", "source": "archived", "title": "Completed ({count})",
         "collapsible": true, "collapsed": true, "order": { "by": "doneAt", "dir": "desc" } }
     ],
@@ -222,7 +227,14 @@ each runtime implements them (`parseReminder` in `remind.js`; its Swift twin in
 - `sections` — each draws from one or more partition buckets (`source`),
   ordered by an item field or `_index` (position in the collection — `desc`
   gives newest-first for append-ordered lists). `collapsible` sections render
-  as a disclosure with a count and start `collapsed` if set.
+  as a disclosure with a count and start `collapsed` if set. A
+  `reorder: { "action": name }` makes the section's rows draggable: the drop
+  runs the action with `$item` plus `$after` bound (the id of the item the
+  moved one now follows in the *collection array*; `""` = the start — the
+  renderer maps the visual drop by the section's order direction, and
+  suppresses reorder while a search query is active). Only meaningful on
+  `_index`-ordered sections — a field-sorted section would immediately re-sort
+  away the drop.
 - `refreshSeconds` — re-resolve rows on a tick (live relative times).
 
 **`row`** describes one item:

@@ -38,6 +38,12 @@
       "fold": [
         { "remove": { "from": "items", "id": "$event.id" } }
       ]
+    },
+    "todo.move": {
+      "require": ["$event.id"],
+      "fold": [
+        { "move": { "in": "items", "id": "$event.id", "after": "$event.after" } }
+      ]
     }
   },
   "partition": { "flag": "done", "at": "doneAt", "graceMs": 750 },
@@ -58,6 +64,11 @@
       "steps": [
         { "emit": { "type": "todo.remove", "id": "$item.id" } }
       ]
+    },
+    "move": {
+      "steps": [
+        { "emit": { "type": "todo.move", "id": "$item.id", "after": "$after" } }
+      ]
     }
   },
   "chat": {
@@ -74,7 +85,7 @@
       ],
       "search": { "fields": ["text"] },
       "sections": [
-        { "id": "open", "source": ["active", "grace"], "order": { "by": "_index", "dir": "desc" } },
+        { "id": "open", "source": ["active", "grace"], "order": { "by": "_index", "dir": "desc" }, "reorder": { "action": "move" } },
         { "id": "completed", "source": "archived", "title": "Completed ({count})", "collapsible": true, "collapsed": true, "order": { "by": "doneAt", "dir": "desc" } }
       ],
       "row": {

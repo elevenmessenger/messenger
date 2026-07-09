@@ -43,6 +43,9 @@ public final class SchemaAppStore: ObservableObject {
     // overwritten. All on the main actor, so this is just ordering, not races.
     private var loading = true
     private var pendingLive: [AppJSON] = []
+    // Optimistic sends queue behind each other so events reach the server in
+    // fold order (the web's ws.send is ordered; parallel POSTs wouldn't be).
+    private var sendChain: Task<Void, Never>?
 
     public init?(instance: SavedInstance, thread: ChatThread, myUserId: String) {
         guard let appId = thread.appId, let schema = AppSchemaRegistry.schema(for: appId) else { return nil }
@@ -77,6 +80,14 @@ public final class SchemaAppStore: ObservableObject {
 
     private func load() async {
         guard let api, let key else { return }
+        // Re-entrant, and a pure rebuild from the server's truth (snapshot +
+        // newer events ≡ all of history): a failed optimistic send reloads to
+        // reconcile, and starting clean is what makes the phantom fold — the
+        // event the server never saw — disappear. Live frames buffer again
+        // while this pass computes a fresh state.
+        loading = true
+        seededUpTo = 0
+        var next = SchemaEngine.initialState(schema)
         // Seed from the encrypted snapshot so the list is complete even when
         // old events have fallen out of the message window (1,000 todos work
         // as well as 10 — Memory, apps/README.md).
@@ -85,12 +96,11 @@ public final class SchemaAppStore: ObservableObject {
            let json = AppJSON.parse(data) {
             let seeded = json["states"][appId]
             if case .object = seeded {
-                state = seeded
+                next = seeded
                 seededUpTo = Int64(SchemaEngine.num(json["upTo"]))
             }
         }
         let rows = await api.messages(thread: thread.id, after: 0)
-        var next = state
         for row in rows where row.id > seededUpTo {
             if let event = decryptEvent(row.blob) {
                 next = SchemaEngine.fold(schema, state: next, event: event)
@@ -194,8 +204,10 @@ public final class SchemaAppStore: ObservableObject {
 
     // MARK: actions
 
-    public func run(_ name: String, item: AppJSON = .null, input: String = "") async {
-        _ = await SchemaEngine.runAction(schema, name: name, item: item, input: input, io: self)
+    public func run(_ name: String, item: AppJSON = .null, input: String = "",
+                    extra: [String: AppJSON] = [:]) async {
+        _ = await SchemaEngine.runAction(schema, name: name, item: item, input: input,
+                                         extra: extra, io: self)
     }
 }
 
@@ -203,8 +215,12 @@ public final class SchemaAppStore: ObservableObject {
 
 extension SchemaAppStore: SchemaActionIO {
     /// Stamp the transport fields (web: apps.js emit injects name/ts/uid) and
-    /// send the encrypted event as a normal message. Folds locally on success;
-    /// the socket echo re-folds harmlessly (reducers are idempotent by id).
+    /// send the encrypted event as a normal message. Folds OPTIMISTICALLY —
+    /// the row appears the instant the gesture lands (the web's socket echo is
+    /// near-instant; a REST round-trip is a visible pause) — then queues the
+    /// POST. The socket echo re-folds harmlessly (reducers are idempotent by
+    /// id); a failed send hints inline and reloads from the server, which
+    /// drops the optimistic fold the server never saw.
     public func emit(_ event: AppJSON) async -> Bool {
         guard let key, var obj = event.objectValue, let base = instance.baseURL else { return false }
         obj["name"] = .string(instance.screenName)
@@ -217,17 +233,28 @@ extension SchemaAppStore: SchemaActionIO {
         comps.queryItems = [URLQueryItem(name: "token", value: instance.deviceToken)]
         guard let url = comps.url,
               let body = try? JSONSerialization.data(withJSONObject: ["thread_id": thread.id, "blob": blob]) else { return false }
+        publish(SchemaEngine.fold(schema, state: state, event: stamped))
+        let prev = sendChain
+        // Strong self: a queued send must survive cache eviction of the store.
+        sendChain = Task {
+            await prev?.value
+            await self.post(url: url, body: body, event: stamped)
+        }
+        return true
+    }
+
+    private func post(url: URL, body: Data, event: AppJSON) async {
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = body
-        guard let (_, resp) = try? await URLSession.shared.data(for: req),
-              ((resp as? HTTPURLResponse)?.statusCode ?? 500) < 300 else {
-            hint("Couldn't send — check your connection and try again.")
-            return false
-        }
-        publish(SchemaEngine.fold(schema, state: state, event: stamped))
-        return true
+        if let (_, resp) = try? await URLSession.shared.data(for: req),
+           ((resp as? HTTPURLResponse)?.statusCode ?? 500) < 300 { return }
+        let text = event["text"].stringValue ?? ""
+        hint(text.isEmpty
+            ? "Couldn't send — check your connection and try again."
+            : "Couldn't send “\(text)” — check your connection and try again.")
+        await load()
     }
 
     /// Encrypt a future event now and hand the ciphertext to the server's

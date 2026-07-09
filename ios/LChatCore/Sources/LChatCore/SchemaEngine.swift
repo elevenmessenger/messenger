@@ -351,6 +351,34 @@ public enum SchemaEngine {
             return .object(out)
         }
 
+        if case .object(let move) = op["move"] {
+            guard let name = move["in"]?.stringValue else { return state }
+            let keyField = collectionKey(schema, name)
+            let id = evalValue(move["id"] ?? .null, scope)
+            let list = state[name].arrayValue
+            guard let from = list.firstIndex(where: { $0[keyField] == id }) else {
+                out[name] = .array(list)
+                return .object(out)
+            }
+            // `after` names the item this one now follows; ""/missing = the
+            // list's start. An unknown `after` id (removed concurrently) is a
+            // no-op — the rule is pinned in the JS twin; keep them identical.
+            let after = str(evalValue(move["after"] ?? .null, scope))
+            var next = list
+            let moved = next.remove(at: from)
+            var to = 0
+            if !after.isEmpty {
+                guard let anchor = next.firstIndex(where: { str($0[keyField]) == after }) else {
+                    out[name] = .array(list)
+                    return .object(out)
+                }
+                to = anchor + 1
+            }
+            next.insert(moved, at: to)
+            out[name] = .array(next)
+            return .object(out)
+        }
+
         if case .object(let sort) = op["sort"] {
             guard let name = sort["in"]?.stringValue, let by = sort["by"]?.stringValue else { return state }
             let dir: Double = sort["dir"]?.stringValue == "desc" ? -1 : 1
@@ -412,6 +440,11 @@ public enum SchemaEngine {
         public let title: String
         public let collapsible: Bool
         public let collapsed: Bool
+        /// Manual reorder: the action a drag runs ("" = not reorderable, or
+        /// suppressed while searching). `descending` tells the renderer how a
+        /// visual drop maps to the array anchor.
+        public let reorder: String
+        public let descending: Bool
         public let rows: [ListRow]
     }
 
@@ -492,6 +525,8 @@ public enum SchemaEngine {
                 title: s["title"].stringValue.map { template($0, titleScope) } ?? "",
                 collapsible: isCollapsible,
                 collapsed: isCollapsed,
+                reorder: q.isEmpty ? (s["reorder"]["action"].stringValue ?? "") : "",
+                descending: s["order"]["dir"].stringValue == "desc",
                 rows: rows.map { ListRow(id: str($0[keyField]), item: $0, grace: graceKeys.contains(str($0[keyField]))) }
             ))
         }
@@ -613,12 +648,15 @@ public enum SchemaEngine {
     // MARK: actions
 
     /// Run a named action. `item` binds a row action's `$item`; `input` binds
-    /// the composer's `$input` (already trimmed). `$newId` is minted once per
-    /// run so a schedule step and the emit recording its sid share the id.
+    /// the composer's `$input` (already trimmed); `extra` carries any
+    /// trigger-specific bindings (a reorder's `$after`). `$newId` is minted
+    /// once per run so a schedule step and the emit recording its sid share
+    /// the id.
     @discardableResult
     @MainActor
     public static func runAction(_ schema: AppJSON, name: String,
                                  item: AppJSON = .null, input: String = "",
+                                 extra: [String: AppJSON] = [:],
                                  io: SchemaActionIO) async -> Bool {
         let action = schema["actions"][name]
         guard !action.isNull else { return false }
@@ -629,6 +667,7 @@ public enum SchemaEngine {
             "sid": .string(""),
             "parsed": .null,
         ])
+        for (k, v) in extra { scope.roots[k] = v }
         for r in action["require"].arrayValue {
             if !truthy(evalValue(r, scope)) { return false }
         }

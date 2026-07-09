@@ -108,6 +108,33 @@ final class SchemaEngineTests: XCTestCase {
         XCTAssertEqual(done.rows.map(\.id), ["b"])
     }
 
+    func testTodoReorderMoveOpAndSurface() throws {
+        let todo = try schema("todo")
+        var s = SchemaEngine.initialState(todo)
+        for (id, text) in [("a", "one"), ("b", "two"), ("c", "three")] {
+            s = SchemaEngine.fold(todo, state: s, event: .object(["type": .string("todo.add"), "id": .string(id), "text": .string(text), "name": .string("Ana")]))
+        }
+        // Visual (newest-first): c, b, a. Drag c below b = c now follows a in
+        // the array → array a, c, b → visual b, c, a.
+        s = SchemaEngine.fold(todo, state: s, event: .object(["type": .string("todo.move"), "id": .string("c"), "after": .string("a")]))
+        XCTAssertEqual(s["items"].arrayValue.map { $0["id"].stringValue }, ["a", "c", "b"])
+        let m = SchemaEngine.listModel(todo, state: s, now: NOW)
+        let open = try XCTUnwrap(m.sections.first { $0.id == "open" })
+        XCTAssertEqual(open.rows.map(\.id), ["b", "c", "a"])
+        // The open section is reorderable (newest-first); Completed is not.
+        XCTAssertEqual(open.reorder, "move")
+        XCTAssertTrue(open.descending)
+        XCTAssertEqual(m.sections.first { $0.id == "completed" }?.reorder, "")
+        // Searching suppresses reorder — a filtered list has no meaningful drop.
+        let filtered = SchemaEngine.listModel(todo, state: s, now: NOW, query: "t")
+        XCTAssertEqual(filtered.sections.first { $0.id == "open" }?.reorder, "")
+        // Anchor to the start, and an unknown anchor no-ops.
+        s = SchemaEngine.fold(todo, state: s, event: .object(["type": .string("todo.move"), "id": .string("b"), "after": .string("")]))
+        XCTAssertEqual(s["items"].arrayValue.map { $0["id"].stringValue }, ["b", "a", "c"])
+        s = SchemaEngine.fold(todo, state: s, event: .object(["type": .string("todo.move"), "id": .string("a"), "after": .string("gone")]))
+        XCTAssertEqual(s["items"].arrayValue.map { $0["id"].stringValue }, ["b", "a", "c"])
+    }
+
     func testTodoSummaryCases() throws {
         let todo = try schema("todo")
         XCTAssertEqual(SchemaEngine.listModel(todo, state: SchemaEngine.initialState(todo), now: NOW).summary,

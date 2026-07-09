@@ -235,6 +235,28 @@ function applyFoldOp(schema, state, op, event) {
     const id = evalValue(op.remove.id, scope);
     return { ...state, [op.remove.from]: (state[op.remove.from] || []).filter((i) => i[keyField] !== id) };
   }
+  if (op.move) {
+    const decl = collectionDecl(schema, op.move.in);
+    const keyField = decl.key || "id";
+    const id = evalValue(op.move.id, scope);
+    const list = state[op.move.in] || [];
+    const from = list.findIndex((i) => i[keyField] === id);
+    if (from < 0) return { ...state, [op.move.in]: list.slice() };
+    // `after` names the item this one now follows; ""/missing = the list's
+    // start. An unknown `after` id (it was removed concurrently) is a no-op —
+    // both runtimes must agree, so the rule is pinned here.
+    const after = str(evalValue(op.move.after, scope));
+    const next = list.slice();
+    const [moved] = next.splice(from, 1);
+    let to = 0;
+    if (after) {
+      const anchor = next.findIndex((i) => i[keyField] === after);
+      if (anchor < 0) return { ...state, [op.move.in]: list.slice() };
+      to = anchor + 1;
+    }
+    next.splice(to, 0, moved);
+    return { ...state, [op.move.in]: next };
+  }
   if (op.sort) {
     const by = op.sort.by;
     const dir = op.sort.dir === "desc" ? -1 : 1;
@@ -329,6 +351,12 @@ export function listModel(schema, state, now, ui = {}) {
       title: s.title ? evalTemplate(s.title, { ...scope, count: rows.length }) : "",
       collapsible: !!s.collapsible,
       collapsed,
+      // Manual reorder: the action a drag runs (with $item + $after bound by
+      // the renderer). Suppressed while searching — a filtered list has no
+      // meaningful drop position. descending tells the renderer how a visual
+      // drop maps to the array anchor.
+      reorder: (!query && s.reorder && s.reorder.action) || "",
+      descending: !!(s.order && s.order.dir === "desc"),
       rows: rows.map((item) => ({ item, grace: graceIds.has(item[keyField]) })),
     });
   }

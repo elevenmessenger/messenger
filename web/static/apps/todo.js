@@ -6,7 +6,7 @@
 //
 // Relative import (not "/static/apps.js") so the reducer is exercisable in Node
 // tests while still resolving to /static/apps.js in the browser.
-import { defineApp, addItem, updateItem, removeItem, partitionByGrace } from "../apps.js";
+import { defineApp, addItem, updateItem, removeItem, moveItemAfter, partitionByGrace } from "../apps.js";
 
 // How long a checked-off to-do lingers before it tucks into Completed. The
 // completion flourish is the Reminders-app convention (and the schema
@@ -42,6 +42,9 @@ export const app = defineApp({
     "todo.done": (s, e) => ({ items: updateItem(s.items, e.id, { done: true, doneAt: e.ts || 0 }) }),
     "todo.reopen": (s, e) => ({ items: updateItem(s.items, e.id, { done: false, doneAt: 0 }) }),
     "todo.remove": (s, e) => ({ items: removeItem(s.items, e.id) }),
+    // Manual reorder (drag in the native Interface): reposition to follow
+    // `after` in the array ("" = the start). Silent in chat, like done/remove.
+    "todo.move": (s, e) => (e.id ? { items: moveItemAfter(s.items, e.id, e.after || "") } : s),
   },
   commands: {
     // The global routing verb: /todo typed in ANY chat files into your app-thread.

@@ -164,6 +164,32 @@ await ok("todo partition + section order", () => {
   assert.deepStrictEqual(done.rows.map((r) => r.item.id), ["b"]);
 });
 
+await ok("todo reorder: move fold op + the section's reorder surface", () => {
+  let s = initialState(todoSchema);
+  for (const [id, text] of [["a", "one"], ["b", "two"], ["c", "three"]]) {
+    s = foldSchemaEvent(todoSchema, s, { type: "todo.add", id, text, name: "Ana" });
+  }
+  // Visual (newest-first): c, b, a. Drag c below b = c now follows a in the
+  // array → array a, c, b → visual b, c, a.
+  s = foldSchemaEvent(todoSchema, s, { type: "todo.move", id: "c", after: "a" });
+  assert.deepStrictEqual(s.items.map((i) => i.id), ["a", "c", "b"]);
+  const m = listModel(todoSchema, s, NOW);
+  const open = m.sections.find((x) => x.id === "open");
+  assert.deepStrictEqual(open.rows.map((r) => r.item.id), ["b", "c", "a"]);
+  // The open section is reorderable (newest-first); Completed is not.
+  assert.strictEqual(open.reorder, "move");
+  assert.strictEqual(open.descending, true);
+  assert.strictEqual(m.sections.find((x) => x.id === "completed").reorder, "");
+  // Searching suppresses reorder — a filtered list has no meaningful drop.
+  const filtered = listModel(todoSchema, s, NOW, { query: "t" });
+  assert.strictEqual(filtered.sections.find((x) => x.id === "open").reorder, "");
+  // Anchor to the start, and an unknown anchor no-ops.
+  s = foldSchemaEvent(todoSchema, s, { type: "todo.move", id: "b", after: "" });
+  assert.deepStrictEqual(s.items.map((i) => i.id), ["b", "a", "c"]);
+  s = foldSchemaEvent(todoSchema, s, { type: "todo.move", id: "a", after: "gone" });
+  assert.deepStrictEqual(s.items.map((i) => i.id), ["b", "a", "c"]);
+});
+
 await ok("todo summary cases", () => {
   const empty = listModel(todoSchema, initialState(todoSchema), NOW);
   assert.strictEqual(empty.summary, "No to-dos yet — add one above");

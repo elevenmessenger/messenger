@@ -143,14 +143,23 @@ public struct SchemaAppView: View {
                         .textFieldStyle(.plain)
                         .onSubmit(submit)
                         .onChange(of: input) { store.hintText = nil }
-                    Button(action: submit) {
-                        Image(systemName: "plus.circle.fill")
-                            .font(.title2)
-                            .symbolRenderingMode(.hierarchical)
+                    // Emits fold optimistically, so `sending` is normally too
+                    // brief to see — the spinner covers actions with a real
+                    // round-trip before the fold (Reminders' schedule step).
+                    if sending {
+                        ProgressView()
+                            .controlSize(.small)
+                            .frame(width: 24, height: 24)
+                    } else {
+                        Button(action: submit) {
+                            Image(systemName: "plus.circle.fill")
+                                .font(.title2)
+                                .symbolRenderingMode(.hierarchical)
+                        }
+                        .buttonStyle(.borderless)
+                        .disabled(input.trimmingCharacters(in: .whitespaces).isEmpty)
+                        .accessibilityLabel(view["composer"]["button"].stringValue ?? "Add")
                     }
-                    .buttonStyle(.borderless)
-                    .disabled(sending || input.trimmingCharacters(in: .whitespaces).isEmpty)
-                    .accessibilityLabel(view["composer"]["button"].stringValue ?? "Add")
                 }
                 .padding(.vertical, 2)
             } footer: {
@@ -192,30 +201,11 @@ public struct SchemaAppView: View {
     }
 
     #if os(macOS)
+    // The platform's own search field — magnifier, clear button, and a stable
+    // focused appearance for free (a hand-drawn capsule around a plain
+    // TextField flashed the field-editor's white background on focus).
     private var searchField: some View {
-        HStack(spacing: 6) {
-            Image(systemName: "magnifyingglass")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            // No focus ring / white field-editor chrome — the capsule itself
-            // is the affordance, and it must stay quiet when focused.
-            TextField("Search", text: $query)
-                .textFieldStyle(.plain)
-                .focusEffectDisabled()
-            if !query.isEmpty {
-                Button {
-                    query = ""
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .foregroundStyle(.secondary)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Clear search")
-            }
-        }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 5)
-        .background(RoundedRectangle(cornerRadius: 8).fill(.quaternary.opacity(0.5)))
+        MacSearchField(text: $query)
     }
     #endif
 
@@ -272,12 +262,31 @@ public struct SchemaAppView: View {
                 ForEach(section.rows) { row in
                     self.row(row, now: now)
                 }
+                .onMove(perform: section.reorder.isEmpty ? nil : { from, to in
+                    moveRows(section, from: from, to: to)
+                })
             } header: {
                 if !section.title.isEmpty {
                     Text(section.title).textCase(nil)
                 }
             }
         }
+    }
+
+    /// A drag lands as a visual move; the event wire wants an array anchor —
+    /// the id of the item the moved one now FOLLOWS in the collection. In a
+    /// descending (newest-first) section that anchor is the row now *below*
+    /// the drop; ascending, the row above. Visually first-in-a-descending /
+    /// last-in-an-ascending section = the array's start ("").
+    private func moveRows(_ section: SchemaEngine.ListSection, from: IndexSet, to: Int) {
+        guard let src = from.first.map({ section.rows[$0] }) else { return }
+        var rows = section.rows
+        rows.move(fromOffsets: from, toOffset: to)
+        guard let i = rows.firstIndex(where: { $0.id == src.id }) else { return }
+        let anchor = section.descending
+            ? (i + 1 < rows.count ? rows[i + 1].id : "")
+            : (i > 0 ? rows[i - 1].id : "")
+        Task { await store.run(section.reorder, item: src.item, extra: ["after": .string(anchor)]) }
     }
 
     // MARK: rows
@@ -414,6 +423,39 @@ public struct SchemaAppView: View {
     }
     #endif
 }
+
+#if os(macOS)
+import AppKit
+
+// NSSearchField, bridged: SwiftUI has no in-content search field on macOS
+// (.searchable wants the window toolbar, and this one lives inside a pane).
+private struct MacSearchField: NSViewRepresentable {
+    @Binding var text: String
+
+    func makeNSView(context: Context) -> NSSearchField {
+        let field = NSSearchField()
+        field.placeholderString = "Search"
+        field.delegate = context.coordinator
+        field.focusRingType = .none
+        return field
+    }
+
+    func updateNSView(_ field: NSSearchField, context: Context) {
+        if field.stringValue != text { field.stringValue = text }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(text: $text) }
+
+    final class Coordinator: NSObject, NSSearchFieldDelegate {
+        var text: Binding<String>
+        init(text: Binding<String>) { self.text = text }
+        func controlTextDidChange(_ obj: Notification) {
+            guard let field = obj.object as? NSSearchField else { return }
+            text.wrappedValue = field.stringValue
+        }
+    }
+}
+#endif
 
 // Pull-down search on iOS (the platform idiom inside a navigation stack); the
 // Mac pane draws its own compact field instead, so this is a no-op there.
