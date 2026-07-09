@@ -155,6 +155,13 @@ struct ThreadListView: View {
                         onCreate: { followUp = .create; showSwitcher = false },
                         onSignOut: { followUp = .signOut; showSwitcher = false })
                         .presentationCompactAdaptation(.popover)
+                        // Runs the follow-up a switcher row queued. Presenting
+                        // the next surface in the same tick as a dismissal
+                        // reliably drops it, so wait for the popover content to
+                        // actually leave the screen — a one-tick hop from
+                        // there, not a timed guess, keeps More/create/sign-out
+                        // feeling immediate.
+                        .onDisappear(perform: runFollowUp)
                 }
             }
             // The space name in the leading button is the title now — blank
@@ -232,20 +239,6 @@ struct ThreadListView: View {
             isPresented: $confirmSignOut, titleVisibility: .visible
         ) {
             Button("Sign Out & Clear This iPhone", role: .destructive, action: onSignOut)
-        }
-        // Runs the follow-up a switcher row queued: only after the popover has
-        // fully dismissed (presenting the next surface in the same tick as a
-        // dismissal reliably drops it).
-        .onChange(of: showSwitcher) { _, open in
-            guard !open, let next = followUp else { return }
-            followUp = nil
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-                switch next {
-                case .more: showAllSpaces = true
-                case .create: onCreate()
-                case .signOut: confirmSignOut = true
-                }
-            }
         }
         // Shared from the system share sheet: pick which chat gets the files.
         .sheet(isPresented: Binding(get: { !shareFiles.isEmpty },
@@ -386,6 +379,21 @@ struct ThreadListView: View {
                 .font(.callout).foregroundStyle(.secondary)
         }
         .padding()
+    }
+
+    // The switcher row that was tapped, executed from the popover content's
+    // onDisappear: More / create / sign-out each present a new surface, which
+    // drops if presented in the same tick the popover is dismissing.
+    private func runFollowUp() {
+        guard let next = followUp else { return }
+        followUp = nil
+        DispatchQueue.main.async {
+            switch next {
+            case .more: showAllSpaces = true
+            case .create: onCreate()
+            case .signOut: confirmSignOut = true
+            }
+        }
     }
 
     // One instance-wide socket keeps the LIST live (the Mac sidebar's trick):
