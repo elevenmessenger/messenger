@@ -177,6 +177,22 @@ await test("richTokens: bold beats italic at a double asterisk", () => {
   assert.deepEqual(richTokens("**b**"), [{ text: "b", mark: "b" }]);
 });
 
+await test("richTokens: triple asterisk is combined bold italic", () => {
+  assert.deepEqual(richTokens("***both***"), [{ text: "both", mark: "bi" }]);
+  assert.deepEqual(richTokens("a ***b c*** d"), [
+    { text: "a " },
+    { text: "b c", mark: "bi" },
+    { text: " d" },
+  ]);
+  // Neighbours don't bleed: bi next to bold, and markers still can't span lines.
+  assert.deepEqual(richTokens("***x*** **y**"), [
+    { text: "x", mark: "bi" },
+    { text: " " },
+    { text: "y", mark: "b" },
+  ]);
+  assert.deepEqual(richTokens("***a\nb***"), [{ text: "***a\nb***" }]);
+});
+
 await test("richTokens: mixes plain text, a mark, and a link", () => {
   const t = richTokens("hi *there* see https://x.com");
   assert.deepEqual(t[0], { text: "hi " });

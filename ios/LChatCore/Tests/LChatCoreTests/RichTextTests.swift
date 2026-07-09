@@ -58,6 +58,15 @@ final class RichTextTests: XCTestCase {
         XCTAssertEqual(richTokens("well ~nope~ then"), [.text("well "), .strike("nope"), .text(" then")])
     }
 
+    // test/format.test.mjs "triple asterisk is combined bold italic"
+    func testTripleAsteriskIsCombinedBoldItalic() {
+        XCTAssertEqual(richTokens("***both***"), [.boldItalic("both")])
+        XCTAssertEqual(richTokens("a ***b c*** d"), [.text("a "), .boldItalic("b c"), .text(" d")])
+        // Neighbours don't bleed: bi next to bold, and markers still can't span lines.
+        XCTAssertEqual(richTokens("***x*** **y**"), [.boldItalic("x"), .text(" "), .bold("y")])
+        XCTAssertEqual(richTokens("***a\nb***"), [.text("***a\nb***")])
+    }
+
     func testUnderscoreItalicsNeedWordBoundaries() {
         // file_names must not italicize (format.js's lookbehind/lookahead).
         XCTAssertEqual(richTokens("see file_name_here"), [.text("see file_name_here")])
