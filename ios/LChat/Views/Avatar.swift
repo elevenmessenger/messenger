@@ -16,6 +16,12 @@ struct Avatar: View {
     var photo: UIImage? = nil
     // An app-thread's emoji glyph (⏰, ✓, …) — replaces the initial.
     var glyph: String? = nil
+    // Presence, iOS-style: a subtle green ring just outside the avatar edge.
+    // Mobile has no room for the web/Mac dot+word status line, so online is
+    // signalled here — and ONLY online; away/offline draw nothing (see
+    // LChatCore/Presence.swift). Opt-in per call site; only the DM chat
+    // header turns it on today.
+    var onlineRing: Bool = false
 
     @State private var image: UIImage?
 
@@ -35,8 +41,21 @@ struct Avatar: View {
         }
         .frame(width: size, height: size)
         .clipShape(Circle())
+        // The ring rides OUTSIDE the clip (overlay after clipShape isn't
+        // clipped): a 2pt stroke inset -3 leaves a ~2pt breathing gap between
+        // the avatar edge and the ring, so it reads as a halo, not a border.
+        .overlay {
+            if onlineRing {
+                Circle()
+                    .inset(by: -3)
+                    .stroke(Self.onlineGreen, lineWidth: 2)
+            }
+        }
         .task(id: source) { await load() }
     }
+
+    // The presence green (#34C759) — same as PresenceStatusLine's online dot.
+    static let onlineGreen = Color(red: 0x34 / 255, green: 0xC7 / 255, blue: 0x59 / 255)
 
     private func load() async {
         guard let source else { image = nil; return }

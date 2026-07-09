@@ -2,8 +2,10 @@ import SwiftUI
 
 // Presence, shared by iOS + Mac. The pure rules mirror web/static/ui.js
 // (presenceLabel / onlineFilterKeeps / chatCategory) so a member's status
-// reads identically on every surface — status is a dot + WORD under a name,
-// never a pip on an avatar.
+// MEANS the same everywhere. Presentation splits by platform: web + Mac show
+// the dot + word status line (there's room); iOS/mobile shows online as a
+// green ring on the DM header avatar and nothing at all for away/offline
+// (see ios/LChat/Views/Avatar.swift `onlineRing`).
 
 /// ui.js presenceLabel: "Online" / "Away" / "Offline"; nil when the state is
 /// unknown (a keyless invitee, a server without presence yet) — show nothing.
@@ -54,7 +56,9 @@ public func chatCategory(isApp: Bool, others: [MemberPresence]) -> ChatFilterCat
 /// The status line under a name: a coloured dot + the word, the native mirror
 /// of the web's .presence-line (green online / yellow away / red offline).
 /// Renders nothing when the state is unknown. Text font/colour follow the
-/// caller's modifiers; only the dot's colour is fixed.
+/// caller's modifiers; only the dot's colour is fixed. Web + Mac only —
+/// iOS/mobile has no room for it, so there online is a green ring on the DM
+/// header avatar and away/offline show nothing.
 public struct PresenceStatusLine: View {
     let state: String?
 

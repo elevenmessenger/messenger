@@ -190,7 +190,12 @@ struct NativeChatScreen: View {
     // bar buttons, the name in a glass pill tucked under it.
     private var chatHeader: some View {
         VStack(spacing: -5) {
-            Avatar(name: thread.title, size: 54, source: thread.avatar)
+            // Presence on mobile is the avatar ring, not a status line: online
+            // wears a green halo; away/offline/unknown look like any other
+            // header. (Web + Mac keep the dot+word line — they have the room.)
+            // zIndex(1) keeps the ring above the glass capsule below.
+            Avatar(name: thread.title, size: 54, source: thread.avatar,
+                   onlineRing: thread.kind == "dm" && dmPresence == "online")
                 .scaleEffect(avatarPop ? 1 : 0.7)
                 .zIndex(1)
             VStack(spacing: 0) {
@@ -203,11 +208,6 @@ struct NativeChatScreen: View {
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
-                } else if thread.kind == "dm" {
-                    // Dot + Online/Away/Offline under the name (web parity).
-                    PresenceStatusLine(dmPresence)
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
                 }
             }
             .padding(.horizontal, 12)
