@@ -1222,6 +1222,9 @@ function syncThreadKeysToSW() {
     }
   }
   idbSet("threadKeys", map).catch(() => {});
+  // The SW also needs to know who "me" is: reaction pushes are shown only to
+  // the reacted-to message's author (see sw.js), decided after decryption.
+  if (session && session.uid) idbSet("myUid", session.uid).catch(() => {});
 }
 
 // The frontend build this page loaded with (server-injected into the HTML).
@@ -2727,7 +2730,7 @@ setChatAppHost({
     const t = threads.find((x) => x.id === threadId);
     return !!t && t.kind === "self";
   },
-  react: async (threadId, targetSid, emoji, on) => {
+  react: async (threadId, targetSid, emoji, on, targetUid) => {
     const key = threadKeys[threadId];
     if (!key || !ws || ws.readyState !== WebSocket.OPEN) return false;
     const payload = {
@@ -2739,6 +2742,11 @@ setChatAppHost({
       uid: session.uid,
       ts: Date.now(),
     };
+    // The reacted-to message's author, riding inside the ciphertext: push
+    // handlers (sw.js, the iOS NSE) use it to show the reaction only to the
+    // author — the server never learns whose message it was. Absent for
+    // legacy uid-less messages (then no one is notified).
+    if (targetUid) payload.targetUid = targetUid;
     try {
       const blob = await encrypt(key, payload);
       ws.send(JSON.stringify({ type: "msg", thread_id: threadId, blob }));

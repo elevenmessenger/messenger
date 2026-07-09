@@ -131,6 +131,10 @@ public struct MessagePayload: Codable, Equatable, Sendable {
     public var replyTo: ReplyRef?
     // Reaction event fields (type == "reaction"):
     public var targetSid: Int64?  // message id being reacted to
+    public var targetUid: String? // the reacted-to message's AUTHOR — stamped by the
+                                  // reacting client (inside the ciphertext, so the server
+                                  // stays blind) so push handlers can show the reaction
+                                  // only to the author; nil for legacy uid-less targets
     public var emoji: String?     // the reaction emoji
     public var on: Bool?          // true to add, false to remove
 

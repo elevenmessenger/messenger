@@ -263,6 +263,7 @@
       "decrypted_payload": {
         "type": "reaction",
         "targetSid": 12345,
+        "targetUid": "user-eve-1",
         "emoji": "👍",
         "name": "Alice",
         "uid": "user-alice-1",
@@ -284,11 +285,12 @@
       "expected_native_fields": {
         "type": "reaction",
         "targetSid": 12345,
+        "targetUid": "user-eve-1",
         "emoji": "👍",
         "uid": "user-alice-1",
         "on": true
       },
-      "note": "Reactions are encrypted events stored as messages. Clients decrypt and fold them into the target message's reactions array. Count and mine-flag are derived client-side from the accumulated reaction events. on=true adds the reaction; on=false removes it. The mine-flag is true if uid===me, false otherwise."
+      "note": "Reactions are encrypted events stored as messages. Clients decrypt and fold them into the target message's reactions array. Count and mine-flag are derived client-side from the accumulated reaction events. on=true adds the reaction; on=false removes it. The mine-flag is true if uid===me, false otherwise. targetUid is the reacted-to message's author, stamped by the reacting client so push handlers (sw.js, the iOS NSE) can show the notification only to the author; the fold ignores it. Omitted when the target is a legacy uid-less message — then no one is notified."
     },
     {
       "name": "reaction_remove",
@@ -296,6 +298,7 @@
       "decrypted_payload": {
         "type": "reaction",
         "targetSid": 12346,
+        "targetUid": "user-eve-1",
         "emoji": "❤️",
         "name": "Bob",
         "uid": "user-bob-1",
@@ -317,11 +320,12 @@
       "expected_native_fields": {
         "type": "reaction",
         "targetSid": 12346,
+        "targetUid": "user-eve-1",
         "emoji": "❤️",
         "uid": "user-bob-1",
         "on": false
       },
-      "note": "Removal is signaled by on=false. Clients fold both add and remove into the target message's reaction array; the current state is derived by filtering for on=true and counting."
+      "note": "Removal is signaled by on=false. Clients fold both add and remove into the target message's reaction array; the current state is derived by filtering for on=true and counting. Removals never notify anyone (push handlers suppress on=false)."
     },
     {
       "name": "edit",

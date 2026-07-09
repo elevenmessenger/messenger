@@ -919,7 +919,7 @@ function buildReactionsRow(m, ctx) {
     chip.textContent = r.count > 1 ? `${r.emoji} ${r.count}` : r.emoji;
     chip.onclick = (e) => {
       e.stopPropagation();
-      toggleReaction(m.sid, r.emoji, ctx);
+      toggleReaction(m, r.emoji, ctx);
     };
     row.appendChild(chip);
   }
@@ -1014,14 +1014,17 @@ function scrollToMessage(near, sid) {
   target.classList.add("flash");
 }
 
-function toggleReaction(sid, emoji, ctx) {
+function toggleReaction(m, emoji, ctx) {
   if (!host) return;
+  const sid = m.sid;
   const key = `${sid}|${emoji}`;
   const mine = myReactions.has(key);
   // Reactions are now encrypted events. Optimistically update local state, but
   // if the send fails, revert on the next render. host.react is now async.
+  // m.uid (the reacted-to message's author) rides inside the encrypted payload
+  // so push handlers can show the reaction only to the author.
   const onVal = !mine;
-  host.react(ctx.threadId, sid, emoji, onVal).then((sent) => {
+  host.react(ctx.threadId, sid, emoji, onVal, m.uid || "").then((sent) => {
     if (!sent) {
       if (onVal) myReactions.delete(key);
       else myReactions.add(key);
@@ -1043,7 +1046,7 @@ function openMessagePicker(m, ctx, anchor) {
     b.className = "emoji-opt";
     b.textContent = emoji;
     b.onclick = () => {
-      toggleReaction(m.sid, emoji, ctx);
+      toggleReaction(m, emoji, ctx);
       pop.remove();
     };
     pop.appendChild(b);
@@ -1128,7 +1131,7 @@ function openMessagePicker(m, ctx, anchor) {
     if (num >= 1 && num <= REACTIONS.length) {
       e.preventDefault();
       e.stopImmediatePropagation();
-      toggleReaction(m.sid, REACTIONS[num - 1], ctx);
+      toggleReaction(m, REACTIONS[num - 1], ctx);
       teardown();
     }
   };
@@ -1228,7 +1231,7 @@ function openMessageSheet(m, ctx, wrap) {
     b.className = "sheet-emoji";
     b.textContent = emoji;
     b.onclick = () => {
-      toggleReaction(m.sid, emoji, ctx);
+      toggleReaction(m, emoji, ctx);
       close();
     };
     reactions.appendChild(b);
@@ -1326,7 +1329,7 @@ function openReactionBar(m, ctx, anchor) {
     b.className = "emoji-opt";
     b.textContent = emoji;
     b.onclick = () => {
-      toggleReaction(m.sid, emoji, ctx);
+      toggleReaction(m, emoji, ctx);
       pop.remove();
     };
     pop.appendChild(b);

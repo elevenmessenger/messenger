@@ -254,7 +254,8 @@ public final class ThreadStore: ObservableObject {
             // Park the key + decrypted title for the notification extension: a
             // push's ciphertext is decrypted on-device against this store.
             SharedThreadKeys.save(threadID: t.id, entry: .init(
-                key: raw, title: title, origin: instance.origin, group: t.kind == "group"))
+                key: raw, title: title, origin: instance.origin, group: t.kind == "group",
+                myUid: myUserId))
             rows.append(ChatThread(
                 id: t.id,
                 kind: t.kind,
