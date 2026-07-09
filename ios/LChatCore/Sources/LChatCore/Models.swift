@@ -21,6 +21,13 @@ public struct SavedInstance: Codable, Identifiable, Equatable, Hashable {
     // Archived spaces hide from the rail AND the overflow list (reachable only
     // via the "…" menu's Archived group). Same optional/sync shape as starred.
     public var archived: Bool?
+    // When this device gained the space (epoch ms) — compared against the home
+    // vault's removal tombstones: a tombstone newer than addedAt means the space
+    // was deleted on the home page after we got it, so sync drops it here and
+    // never re-pushes it; an instance added AFTER the tombstone wins instead.
+    // Optional so pre-tombstone lists decode; missing reads as 0 (older than
+    // any tombstone) — exactly right for entries that predate the feature.
+    public var addedAt: Double?
 
     public var isStarred: Bool { starred ?? false }
     public var isArchived: Bool { archived ?? false }
@@ -28,7 +35,7 @@ public struct SavedInstance: Codable, Identifiable, Equatable, Hashable {
     public init(origin: String, deviceToken: String, screenName: String,
                 userPub: String, userPriv: String,
                 myUserId: String = "", groupName: String = "", starred: Bool? = nil,
-                archived: Bool? = nil) {
+                archived: Bool? = nil, addedAt: Double? = nil) {
         self.origin = origin
         self.deviceToken = deviceToken
         self.screenName = screenName
@@ -38,6 +45,7 @@ public struct SavedInstance: Codable, Identifiable, Equatable, Hashable {
         self.groupName = groupName
         self.starred = starred
         self.archived = archived
+        self.addedAt = addedAt
     }
 
     // One identity per instance per device (v1). The origin is the stable handle.

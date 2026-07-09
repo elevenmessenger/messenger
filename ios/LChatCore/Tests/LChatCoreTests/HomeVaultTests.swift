@@ -122,6 +122,23 @@ final class HomeVaultTests: XCTestCase {
         let jsonOn = try JSONEncoder().encode(srv("a", starred: true))
         XCTAssertTrue(String(data: jsonOn, encoding: .utf8)!.contains("\"starred\":true"))
     }
+
+    // ---- removal tombstones (mirrors serverlist.test.mjs) -------------------
+
+    func testTombstonedAtReadsTsAndToleratesAbsence() {
+        let removed = [HomeVault.Tombstone(url: "a", ts: 42)]
+        XCTAssertEqual(HomeVault.tombstonedAt(removed, url: "a"), 42)
+        XCTAssertEqual(HomeVault.tombstonedAt(removed, url: "b"), 0)
+        XCTAssertEqual(HomeVault.tombstonedAt(nil, url: "a"), 0)
+    }
+
+    func testContentsDecodesWithAndWithoutRemoved() throws {
+        let legacy = #"{"v":1,"servers":[]}"#.data(using: .utf8)!
+        XCTAssertNil(try JSONDecoder().decode(HomeVault.Contents.self, from: legacy).removed)
+        let modern = #"{"v":1,"servers":[],"removed":[{"url":"a","ts":100}]}"#.data(using: .utf8)!
+        let contents = try JSONDecoder().decode(HomeVault.Contents.self, from: modern)
+        XCTAssertEqual(contents.removed, [HomeVault.Tombstone(url: "a", ts: 100)])
+    }
 }
 
 // 🤖 The raw read-modify-write cycle HomeSync.push uses must round-trip fields
@@ -161,5 +178,65 @@ extension HomeVaultTests {
         XCTAssertEqual((outServers[0]["credentials"] as? [String: Any])?["futureCred"] as? Int, 7)
         XCTAssertEqual(outServers[1]["name"] as? String, "Bookmark only",
                        "credential-less entry must ride through untouched")
+    }
+}
+
+// 🤖 HomeSync.patchedVault — the pure merge step of push. The tombstone rules
+// are the load-bearing part: a server deleted on the home page must not be
+// resurrected by a device that still holds a copy (the original bug), while a
+// deliberate re-add (addedAt newer than the tombstone) wins and clears it.
+extension HomeVaultTests {
+    private func inst(_ origin: String, addedAt: Double? = nil) -> SavedInstance {
+        SavedInstance(origin: origin, deviceToken: "tok", screenName: "Me",
+                      userPub: "pub", userPriv: "priv", addedAt: addedAt)
+    }
+    private func serverUrls(_ obj: [String: Any]) -> [String] {
+        ((obj["servers"] as? [[String: Any]]) ?? []).compactMap { $0["url"] as? String }
+    }
+
+    func testPushSkipsTombstonedServerOlderThanRemoval() {
+        // Device copy predates the removal (no addedAt = 0) → never re-pushed,
+        // and the tombstone survives for other devices to see.
+        let vault: [String: Any] = [
+            "v": 1, "servers": [],
+            "removed": [["url": "https://gone.example", "ts": 1000.0]],
+        ]
+        let out = HomeSync.patchedVault(vault, instances: [inst("https://gone.example")])
+        XCTAssertEqual(serverUrls(out), [], "deleted server must not come back")
+        XCTAssertEqual((out["removed"] as? [[String: Any]])?.count, 1, "tombstone kept")
+    }
+
+    func testPushReAddAfterRemovalWinsAndClearsTombstone() {
+        let vault: [String: Any] = [
+            "v": 1, "servers": [],
+            "removed": [["url": "https://back.example", "ts": 1000.0]],
+        ]
+        let out = HomeSync.patchedVault(vault, instances: [inst("https://back.example", addedAt: 2000)])
+        XCTAssertEqual(serverUrls(out), ["https://back.example"], "deliberate re-add wins")
+        XCTAssertNil(out["removed"], "its tombstone is cleared (and the empty list dropped)")
+    }
+
+    func testPushHealsTombstonedVaultOnlyEntry() {
+        // A stale client re-pushed a removed server this device doesn't hold:
+        // the tail must not preserve it verbatim.
+        let vault: [String: Any] = [
+            "v": 1,
+            "servers": [["url": "https://zombie.example", "name": "Zombie"]],
+            "removed": [["url": "https://zombie.example", "ts": 1000.0]],
+        ]
+        let out = HomeSync.patchedVault(vault, instances: [inst("https://kept.example", addedAt: 500)])
+        XCTAssertEqual(serverUrls(out), ["https://kept.example"])
+        XCTAssertEqual((out["removed"] as? [[String: Any]])?.count, 1, "tombstone kept for others")
+    }
+
+    func testPushWithoutTombstonesKeepsUpsertBehaviour() {
+        let vault: [String: Any] = [
+            "v": 1,
+            "servers": [["url": "https://other.example", "name": "Elsewhere"]],
+        ]
+        let out = HomeSync.patchedVault(vault, instances: [inst("https://mine.example", addedAt: 1)])
+        XCTAssertEqual(serverUrls(out), ["https://mine.example", "https://other.example"],
+                       "device order first, vault-only entries tail")
+        XCTAssertNil(out["removed"])
     }
 }

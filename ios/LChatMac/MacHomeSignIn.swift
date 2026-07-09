@@ -158,7 +158,7 @@ final class MacHomeSignIn: ObservableObject {
             let contents = try HomeVault.open(fetch.bytes, dek: dek)
             HomeSessionStore.save(HomeSession(token: h.token, credentialID: h.credId, dek: dek))
             sessionExists = true
-            let added = app.applyVault(contents.servers)
+            let added = app.applyVault(contents.servers, removed: contents.removed)
             app.syncHome()
             phase = added > 0 ? .restored(added) : .emptyBackup
         } catch {
@@ -205,7 +205,7 @@ final class MacHomeSignIn: ObservableObject {
         HomeSessionStore.save(HomeSession(token: result.token,
                                           credentialID: result.credentialID,
                                           dek: opened.dek))
-        let added = app.applyVault(opened.contents.servers)
+        let added = app.applyVault(opened.contents.servers, removed: opened.contents.removed)
         app.syncHome()
         return added > 0 ? .restored(added) : .emptyBackup
     }

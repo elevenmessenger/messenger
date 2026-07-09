@@ -169,6 +169,9 @@ final class HomeSignInModel: ObservableObject {
         HomeSessionStore.save(HomeSession(token: result.token,
                                           credentialID: result.credentialID,
                                           dek: opened.dek))
+        // Removals made on the home page win over stale device copies — apply
+        // their tombstones before anything flows back up.
+        app.dropTombstoned(opened.contents.removed)
         var added = 0
         for server in opened.contents.servers {   // array order is the master order
             // A credential-less entry (a space saved by URL alone on the home
