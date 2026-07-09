@@ -96,7 +96,8 @@ public func typeaheadItems(_ token: ComposerToken, roster: [RosterEntry],
         // theming and /me (SlashCommands.swift) while /help falls through to a
         // bot — the web's mirror image — so each side ungates exactly what it
         // can answer itself.
-        let floor = botCommands.filter { hasBot || clientAnswered.contains($0.name) } + [meCommand]
+        let floor = botCommands.filter { hasBot || clientAnswered.contains($0.name) }
+            + WebPanelCommands.catalog + [meCommand]
         return (appCommands + floor)
             .filter { $0.name.dropFirst().lowercased().hasPrefix(q) }
             .prefix(8)
