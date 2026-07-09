@@ -900,11 +900,14 @@ function installCommandHost(tid) {
   };
   const postPanel = (spec) => {
     if (!spec) return nativePost({ panel: null });
-    requestAnimationFrame(() => {
-      nativePost({ panel: { title: spec.title || (spec.sender && spec.sender.name) || "", height: measure() } });
-      // Once more after late layout (fonts, first images) settles the height.
-      setTimeout(() => nativePost({ panelHeight: measure() }), 300);
-    });
+    // Measure synchronously — scrollHeight forces layout, and this page is
+    // DETACHED from the native view hierarchy until the shell reveals it, so
+    // a requestAnimationFrame here never fires (WebKit suspends rendering
+    // callbacks for unparented webviews) and the panel would deadlock hidden.
+    // Timers still run detached, so the late re-measure (fonts, images, and
+    // the real width once the shell attaches the frame) uses setTimeout.
+    nativePost({ panel: { title: spec.title || (spec.sender && spec.sender.name) || "", height: measure() } });
+    setTimeout(() => nativePost({ panelHeight: measure() }), 350);
   };
   setCommandPanelObserver((threadId, spec) => {
     if (threadId === tid) postPanel(spec);

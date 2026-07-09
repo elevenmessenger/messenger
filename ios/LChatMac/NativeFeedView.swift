@@ -1049,9 +1049,14 @@ struct NativeFeedView: View {
             // inline notice, a panel reveals the webview above the composer.
             // Cleared immediately, like the web composer — runCommand consumes
             // a command attempt synchronously (a booting page queues it).
-            if WebPanelCommands.owns(draft), let host = ensureCommandHost() {
-                host.run(draft)
-                draft = "" // onChange(of: draft) ends the typing beat
+            if WebPanelCommands.owns(draft) {
+                if let host = ensureCommandHost() {
+                    cmdLog.info("forwarding to the command host: \(draft, privacy: .public)")
+                    host.run(draft)
+                    draft = "" // onChange(of: draft) ends the typing beat
+                } else {
+                    cmdLog.error("no command host (no instance for this pane) — command dropped")
+                }
                 return
             }
             switch SlashCommand.parse(draft, meName: model.myScreenName) {
