@@ -7,6 +7,14 @@ OAuth API. **The plan evolved during implementation** — DNSimple turned out to
 confidential-only, so the public/PKCE sections further down are **superseded** by
 *What shipped* immediately below.
 
+> **Generalised since:** the single-service proof below grew into the
+> **integrations registry** — services as reviewed JSON manifests (auth + a
+> pinned host + a closed, read/write-scoped op list with response
+> projections), a generic executor, a catalog UI, and `service_op` consent
+> chips. New services (GitHub is the first) are added as manifests, not Go
+> code. See **`docs/integrations.md`**; this document remains the trust-model
+> reference for credential custody, grants, and the broker.
+
 ## The goal
 
 A **seamless, out-of-the-box** "Connect a service" experience on a *fresh*
