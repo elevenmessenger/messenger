@@ -43,14 +43,17 @@ You also get, for free:
 ## What a member app can and can't use
 
 The sandbox now supports **slash commands** (with a **`defaultCommand`** so plain
-text captures), a **companion Chat view**, and the pure **`../format.js`** text
-helpers, in addition to the surface + events core.
+text captures), a **companion Chat view**, a **`groupCapable`** opt-in (see
+Group-capable apps), and the pure **`../format.js`** text helpers, in addition
+to the surface + events core.
 These fields still do **nothing** in a member app — do not emit them:
 
 - `messageAction`, `renderEvent`, `preview`, `unread`, `notify`, `hostEvents`,
   `requiresService`, `chatOnly` — host-side hooks.
-- `scope` — member apps are always `"personal"`: the member's own private
-  tool, its own thread in the sidebar. Omit the field or set `"personal"`.
+- `scope` — member apps are always `"personal"`: the member always gets their
+  own private instance, its own thread in the sidebar. Omit the field or set
+  `"personal"`. (`groupCapable` is a separate, orthogonal opt-in — it doesn't
+  change `scope`.)
 - `ctx.open`, `ctx.host` — absent in the sandbox. (`ctx.reply` **is**
   available inside a command handler; see Commands.)
 
@@ -118,6 +121,7 @@ export const app = defineApp({ /* fields below */ });
 | `commands`     |   | `{ "/cmd": (args, ctx) => void }` or `{ "/cmd": { run, desc, args } }`. `args` passed to the handler is the **raw text string** (not a parsed object); the object form's `desc`/`args` are typeahead labels. See Commands. |
 | `defaultCommand` |   | The name of one of your `commands` (e.g. `"/add"`). In the companion Chat view, plain (non-slash) text runs it — so typing "buy milk" adds an item, just like To-do. Requires that command; omit if not wanted. |
 | `chatMessage`  |   | `(event) => { text, action? } \| string \| null`. Opting in makes the app a **companion** (Chat + Interface views); see Companion chat. |
+| `groupCapable` |   | `true` to let members ALSO add this app to a group chat, one shared instance for everyone; see Group-capable apps. |
 | `styles`       |   | A CSS string, injected once. Use the theme variables below. |
 | `incremental`  |   | `true` to keep the surface between renders and reconcile with `keyedList`. |
 | `ephemeral`    |   | `(event, ctx) => void`. Relay-only events (live presence), rarely needed. |
@@ -344,6 +348,48 @@ chatMessage(e) {
 
 Use companion for list-like tools where "added X" reads naturally as a
 conversation; use takeover (omit `chatMessage`) for boards, games, dashboards.
+
+## Group-capable apps — one shared instance for a whole chat
+
+By default a member app is **personal**: only its author ever opens it, in
+their own private thread. Set **`groupCapable: true`** and a member can also
+add it to a group chat (⋮ → Add apps) — the same app, but now **one shared
+instance runs for everyone in that group**. Its events post into the *group
+thread's* encrypted log instead of your personal one, so every member's
+sandboxed frame folds the same events and arrives at the same state. Nothing
+else about the app changes — same `events`, same reducer, same `render`.
+
+```js
+export const app = defineApp({
+  name: "scoreboard",
+  title: "Scoreboard",
+  glyph: "🏆",
+  groupCapable: true,
+  // ...initialState, events, render as normal
+});
+```
+
+Adding or removing the app from a group is a member's own call — any member
+can do it, like adding a person, and it's visible to everyone (an action line
+in the chat), never silent or server-tracked. There is no admin review step:
+the app runs whatever code its author deployed.
+
+**What this means for state and secrecy:**
+
+- **A group thread's copy of the app has its own state**, independent of your
+  personal instance (or any other group it's added to) — same app definition,
+  different thread, different fold.
+- **Every member of the group can decrypt every event and every snapshot**,
+  because a thread's encrypted log is readable by every member of that thread
+  by construction — that's not a bug to work around, it's how E2EE threads
+  work here. So a group-capable app has **no way to keep a secret from one
+  member of the group while showing it to another** — there is no per-member
+  privacy inside a shared thread.
+- If your app wants to show different members different things (e.g. "your
+  own stuff in full, everyone else's summarised"), that's a **rendering**
+  choice, not a secrecy one: use `ctx.me` in `render` to decide what to draw
+  for the current viewer. The underlying state — and anyone determined enough
+  to inspect it directly — sees everything regardless.
 
 ## Formatting — safe rich text from `../format.js`
 
