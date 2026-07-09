@@ -33,7 +33,7 @@ import {
   normalizeCommands,
   manifestOf,
 } from "../web/static/sandbox-frame.js";
-import { validateManifest, cleanJSON, sanitizeAppEvent, sanitizeChat, registerMemberApp, resolveDark } from "../web/static/sandbox.js";
+import { validateManifest, cleanJSON, sanitizeAppEvent, sanitizeChat, sanitizePanelSpec, registerMemberApp, resolveDark } from "../web/static/sandbox.js";
 import { tokenizeText as realTokenize, formatBytes as realBytes } from "../web/static/format.js";
 
 // ---- SDK drift pins: the sandbox copies must behave exactly like apps.js ----
@@ -447,4 +447,37 @@ test("registerMemberApp refuses collisions and double registration", () => {
     }).reason,
     /prefixed/,
   );
+});
+
+// ---- command panels (the declarative sandbox form) --------------------------
+
+test("sanitizePanelSpec clamps the title, whitelists position/animate, caps data", () => {
+  const sp = sanitizePanelSpec({ title: "Hi", position: "top", animate: false, data: { a: 1 } });
+  assert.deepEqual(sp, { title: "Hi", data: { a: 1 }, position: "top", animate: false });
+  assert.equal(sanitizePanelSpec({ title: "x".repeat(200) }).title.length, 80);
+  // A hostile position/animate never passes through; missing data → null.
+  const loose = sanitizePanelSpec({ position: "overlay", animate: "yes" });
+  assert.equal(loose.position, undefined);
+  assert.equal(loose.animate, undefined);
+  assert.equal(loose.data, null);
+  // Un-cleanable or oversize data rejects the whole request.
+  assert.equal(sanitizePanelSpec({ data: { f: () => {} } }), null);
+  assert.equal(sanitizePanelSpec({ data: "y".repeat(70 * 1024) }), null);
+  assert.equal(sanitizePanelSpec("nope"), null);
+});
+
+test("evalMemberApp captures a panel hook; the mood example evaluates whole", async () => {
+  const { readFileSync } = await import("node:fs");
+  const src = readFileSync(new URL("../web/static/apps-disabled/mood.js", import.meta.url), "utf8");
+  const spec = evalMemberApp(src, "mood");
+  assert.equal(typeof spec.panel, "function", "the panel hook survives the sandbox transform");
+  assert.ok(spec.commands["/mood"], "the /mood command registers");
+  // The reducer folds a check-in and validates hostile input to a no-op.
+  const s1 = spec.reduce(undefined, { type: "mood.set", id: "a", mood: "🙂", note: "ok", name: "Ana", ts: 5 });
+  assert.equal(s1.items.length, 1);
+  assert.equal(spec.reduce(s1, { type: "mood.set", id: "b", mood: "<script>" }).items.length, 1, "unknown mood folds to a no-op");
+  // Its manifest extracts cleanly and validates for deploy.
+  const m = manifestOf(spec);
+  assert.equal(validateManifest(m), null);
+  assert.equal(m.chat, true);
 });

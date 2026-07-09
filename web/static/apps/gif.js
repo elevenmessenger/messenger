@@ -5,7 +5,9 @@
 // is an ordinary attachment blob, encrypted client-side to the thread key. The
 // server never sees the search, the pick, or the bytes; Giphy sees the query
 // from YOUR client (the one deliberate trade-off — see CLAUDE.md, next to
-// unfurl's). Posting is direct — tap = send, like Slack's /giphy — so the same
+// unfurl's), authenticated with YOUR OWN free Giphy key — asked for on first
+// launch, kept in this device's localStorage, never sent to the lchat server.
+// Posting is direct — tap = send, like Slack's /giphy — so the same
 // flow works in the native shells' command-host webview, where there is no web
 // composer to stage into.
 import { defineApp } from "../apps.js";
@@ -111,6 +113,17 @@ export const app = defineApp({
 }
 .gif-status { font-size: 12px; color: var(--muted); padding: 6px 2px; }
 .gif-credit { font-size: 10px; color: var(--muted); text-align: right; padding-top: 6px; }
+.gif-keylink { border: none; background: none; padding: 0; font: inherit; color: var(--link); cursor: pointer; }
+.gif-keyform { display: flex; flex-direction: column; gap: 8px; max-width: 46ch; padding: 4px 0 8px; }
+.gif-keyintro { margin: 0; font-size: 13px; color: var(--ink); line-height: 1.45; }
+.gif-keyform a { font-size: 12px; color: var(--link); }
+.gif-keyrow { display: flex; gap: 6px; }
+.gif-keyrow .gif-search { margin: 0; flex: 1 1 auto; }
+.gif-keysave {
+  flex: 0 0 auto; border: none; border-radius: 8px; padding: 6px 14px;
+  font: inherit; font-size: 13px; font-weight: 600; cursor: pointer;
+  background: var(--accent); color: var(--accent-ink, #fff);
+}
 `,
 });
 
@@ -132,7 +145,13 @@ function buildGifPanel(el, panel, ctx, gifHost, initialQuery) {
   status.className = "gif-status";
   const credit = document.createElement("div");
   credit.className = "gif-credit";
-  credit.textContent = "Powered by GIPHY";
+  credit.append("Powered by GIPHY · ");
+  const keyLink = document.createElement("button");
+  keyLink.type = "button";
+  keyLink.className = "gif-keylink";
+  keyLink.textContent = "API key…";
+  keyLink.onclick = () => showKeyForm("");
+  credit.appendChild(keyLink);
   // Status sits ABOVE the grid: the panel scrolls, and an error appended
   // below a tall grid would land out of view exactly when it matters.
   el.append(search, status, grid, credit);
@@ -140,6 +159,54 @@ function buildGifPanel(el, panel, ctx, gifHost, initialQuery) {
   const setStatus = (text) => {
     status.textContent = text || "";
     status.style.display = text ? "" : "none";
+  };
+
+  // First-launch setup (and the recovery path for a rejected key): /gif uses
+  // YOUR OWN free Giphy key, stored on this device only — never sent to the
+  // lchat server. The form replaces the grid until a key is saved.
+  const showKeyForm = (problem) => {
+    grid.replaceChildren();
+    setStatus("");
+    const box = document.createElement("div");
+    box.className = "gif-keyform";
+    const intro = document.createElement("p");
+    intro.className = "gif-keyintro";
+    intro.textContent = problem ||
+      "GIF search uses your own (free) Giphy API key — it stays on this device and is only ever sent to Giphy.";
+    const how = document.createElement("a");
+    how.href = "https://developers.giphy.com/dashboard/";
+    how.target = "_blank";
+    how.rel = "noopener noreferrer";
+    how.textContent = "Get a key at developers.giphy.com";
+    const row = document.createElement("div");
+    row.className = "gif-keyrow";
+    const input = document.createElement("input");
+    input.className = "gif-search";
+    input.type = "text";
+    input.placeholder = "Paste your Giphy API key";
+    input.autocomplete = "off";
+    input.spellcheck = false;
+    const save = document.createElement("button");
+    save.type = "button";
+    save.className = "gif-keysave";
+    save.textContent = "Save";
+    const submit = () => {
+      const key = gifHost.setKey(input.value);
+      if (!key) return;
+      box.remove();
+      load(search.value.trim());
+    };
+    save.onclick = submit;
+    input.onkeydown = (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        submit();
+      }
+    };
+    row.append(input, save);
+    box.append(intro, how, row);
+    grid.appendChild(box);
+    input.focus();
   };
 
   const post = async (item, tile) => {
@@ -196,6 +263,14 @@ function buildGifPanel(el, panel, ctx, gifHost, initialQuery) {
     setStatus("Searching…");
     const data = await gifHost.search(q);
     if (seq !== searchSeq) return; // a newer search superseded this one
+    if (data === "key") {
+      show([]);
+      return showKeyForm("");
+    }
+    if (data === "auth") {
+      show([]);
+      return showKeyForm("Giphy rejected that API key — check it and save again.");
+    }
     if (!data) {
       show([]);
       setStatus("Couldn't reach Giphy — check your connection and try again.");

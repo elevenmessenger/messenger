@@ -70,10 +70,7 @@ public enum SlashCommand: Equatable {
 public enum WebPanelCommands {
     public static let catalog: [(name: String, desc: String)] = [
         ("/emoji", "browse emoji — tap one to add it to your message"),
-        // /gif moved to web/static/apps-disabled (an install-it-yourself
-        // reference, not a default) — forwarding commands that only exist
-        // when an admin has INSTALLED an app needs a dynamic catalog, an
-        // open follow-up. Until then only always-present commands live here.
+        ("/gif", "find a GIF — tap one to send it here"),
     ]
 
     /// Whether composer text names a command the command host answers —

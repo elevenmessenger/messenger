@@ -67,7 +67,7 @@ import { app as adminApp } from "../web/static/apps/admin.js"; // the admin pane
 import { app as chatApp, viewItems, threadItems } from "../web/static/apps/chat.js"; // the chat app
 import { app as vaultApp } from "../web/static/apps/vault.js"; // the Vault app (registers /vault)
 import { app as emojiApp, searchEmoji } from "../web/static/apps/emoji.js"; // registers /emoji (the command-panel reference app)
-import { app as gifApp, pickRendition, renditionCandidates, gifItems, GIF_MAX_BYTES } from "../web/static/apps-disabled/gif.js"; // registers /gif (a reference app — not imported by shell.js)
+import { app as gifApp, pickRendition, renditionCandidates, gifItems, GIF_MAX_BYTES } from "../web/static/apps/gif.js"; // registers /gif
 
 // Each app's fold is synthesised from its `events` map by defineApp — the same
 // (state, event) → state reducer the framework folds with. Test it directly.
@@ -1785,6 +1785,42 @@ await test("gif: /gif opens a panel where you typed; no host doorway → a reply
   assert.equal(opened.length, 1, "no panel without the doorway");
   setCommandPanelHost(null);
   assert.equal(gifApp.personal, false);
+});
+
+await test("the declarative panel form: ctx.panel({data}) + a panel() hook synthesizes render", async () => {
+  const seen = [];
+  const fixture = defineApp({
+    name: "paneldemo",
+    title: "Panel Demo",
+    glyph: "▣",
+    personal: false,
+    listed: false,
+    initialState: () => ({}),
+    events: {},
+    commands: { "/paneldemo": (args, ctx) => ctx.panel({ title: "Demo", data: { args } }) },
+    panel(data, el, pctx) {
+      seen.push({ data, el, keys: Object.keys(pctx).sort() });
+    },
+  });
+  const opened = [];
+  setCommandPanelHost((threadId, spec) => (opened.push({ threadId, spec }), true));
+  assert.equal(runCommand("/paneldemo hello", "chatX"), true);
+  await tick();
+  assert.equal(opened.length, 1);
+  const spec = opened[0].spec;
+  assert.equal(typeof spec.render, "function", "the hook synthesizes the host render");
+  // The host invokes render(el, handle); the hook gets (data, el, panelCtx)
+  // with the handle's members plus the app ctx's emit/id/me/getState.
+  const el = {};
+  spec.render(el, { close() {}, insertText() {}, refresh() {}, attachFiles() {}, threadId: "chatX" });
+  assert.equal(seen.length, 1);
+  assert.deepEqual(seen[0].data, { args: "hello" });
+  assert.equal(seen[0].el, el);
+  for (const k of ["close", "insertText", "emit", "id", "me", "getState"]) {
+    assert.ok(seen[0].keys.includes(k), `panelCtx offers ${k}`);
+  }
+  assert.ok(fixture.panel, "the hook stays on the app object");
+  setCommandPanelHost(null);
 });
 
 await test("a no-match /emoji answers with a reply, and the app stays command-only", async () => {

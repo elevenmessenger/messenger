@@ -368,12 +368,11 @@ still the "answer in place" doctrine: nothing navigates, nothing overlays what
 you're reading (the panel takes layout space), and leaving is always the user's
 tap. Two working references: `apps/emoji.js` (`/emoji cat` opens a picker; a
 tap drops the emoji into your message via `panel.insertText`) and
-`apps-disabled/gif.js` (`/gif high five` shows Giphy results; a tap posts the
-GIF into the chat as an ordinary encrypted attachment and closes the panel —
-its network + upload go through the host's scoped `ctx.host.gif` doorway,
-because apps never fetch). The gif app deliberately isn't loaded by default:
-it's the upload-it-yourself reference for the custom-app path (see
-`apps-disabled/README.md`).
+`apps/gif.js` (`/gif high five` shows Giphy results — it asks for the member's
+own free Giphy key on first launch, stored device-side; a tap posts the GIF
+into the chat as an ordinary encrypted attachment and closes the panel — its
+network + upload go through the host's scoped `ctx.host.gif` doorway, because
+apps never fetch).
 
 ```js
 "/emoji": {
@@ -436,7 +435,7 @@ app event:
 },
 ```
 
-`/gif` (`apps-disabled/gif.js`) composes the same pieces the other way round: its tiles call a
+`/gif` composes the same pieces the other way round: its tiles call a
 privileged **host doorway** (`ctx.host.gif` — search/download/upload) and then
 `ctx.emit` a chat message with the uploaded attachment. If your panel needs
 the network or another privileged capability, don't reach for `fetch` (apps
@@ -444,6 +443,16 @@ never fetch — Invariants #7): add a narrow, named doorway to `setHostBridge`
 in `shell.js`, the way `gif` and the connected services do, and route any new
 external host through the server's CSP deliberately (CLAUDE.md documents the
 Giphy exception).
+
+**The declarative form (and member apps).** Instead of a `render` closure you
+may declare a top-level **`panel(data, el, panelCtx)`** hook on the app and
+call `ctx.panel({ title, data })` — the host synthesizes the render, handing
+your hook the JSON `data` plus a panelCtx of `{ close, insertText, emit, id,
+me, getState }`. This is the ONLY form the member-app sandbox supports (a
+closure can't cross its bridge — the hook runs in a fresh sandboxed frame
+mounted inside the panel), and it works identically compiled-in, so one file
+runs in both worlds: see `apps-disabled/mood.js` and
+`docs/building-member-apps.md § Command panels`.
 
 **On the native apps.** The Mac app runs panel commands through a hidden
 per-thread *command-host* webview — your panel code runs there unchanged

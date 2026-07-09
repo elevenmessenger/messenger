@@ -1087,7 +1087,7 @@ export function runAppMention(text, threadId, respond) {
   };
   // Mentions get the same transient-panel doorway a slash command does — the
   // mention is typed in this thread, so the panel opens right here.
-  ctx.panel = (s) => openCommandPanel(threadId, { sender, ...s });
+  ctx.panel = (s) => openCommandPanel(threadId, panelSpecFor(m.app, ctx, sender, s));
   ctx.closePanel = () => closeCommandPanel(threadId);
   Promise.resolve(spec.run(m.args, ctx)).catch((e) => console.error(e));
   return true;
@@ -1145,6 +1145,23 @@ export function notifyCommandPanel(threadId, spec) {
   } catch (e) {
     console.error(e);
   }
+}
+
+// panelSpecFor resolves a command's panel request to the host spec. Two forms:
+// a `render` closure (the trusted-world original), or the DECLARATIVE form —
+// ctx.panel({ title, data }) plus a top-level `panel(data, el, panelCtx)` hook
+// on the app. The declarative form is the one the member-app sandbox supports
+// (a closure can't cross its bridge), and it works identically here, so one
+// app file runs compiled-in or uploaded. panelCtx = the host handle (close /
+// insertText / …) plus the app ctx's emit/id/me/getState.
+function panelSpecFor(app, ctx, sender, spec) {
+  const s = { sender, ...spec };
+  if (typeof s.render !== "function" && app && typeof app.panel === "function") {
+    const data = s.data === undefined ? null : s.data;
+    s.render = (el, handle) =>
+      app.panel(data, el, { ...handle, emit: ctx.emit, id: ctx.id, me: ctx.me, getState: ctx.getState });
+  }
+  return s;
 }
 
 // /me is unlike every other command: it BROADCASTS a real message (an
@@ -1259,7 +1276,7 @@ export function runCommand(text, activeThreadId, respond) {
     // ctx.reply, it's bound to the active thread, not the routed target) —
     // see the command-panels section above. Returns false when this thread
     // can't draw one, so the command can answer with a reply instead.
-    ctx.panel = (spec) => openCommandPanel(activeThreadId, { sender, ...spec });
+    ctx.panel = (spec) => openCommandPanel(activeThreadId, panelSpecFor(app, ctx, sender, spec));
     ctx.closePanel = () => closeCommandPanel(activeThreadId);
     await app.commands[cmd.name].run(args, ctx);
   })();

@@ -107,6 +107,7 @@ import "/static/apps/connect.js";
 import "/static/apps/dnsimple.js";
 import "/static/apps/github.js";
 import "/static/apps/emoji.js"; // /emoji — the command-panel reference app
+import "/static/apps/gif.js"; // /gif — Giphy search in a command panel (bring-your-own key; posts via ctx.host.gif)
 import { startTour } from "/static/apps/tutorial.js"; // also registers the /tutorial floor command
 import { startSetup } from "/static/apps/setup.js"; // the first-run setup conversation (also registers its app)
 import { startWelcome } from "/static/apps/welcome.js"; // the joiner welcome conversation (also registers its app)
@@ -2934,17 +2935,43 @@ setHostBridge({
   // The /gif app's scoped Giphy doorway (apps never fetch — the host does, and
   // only to *.giphy.com, which the CSP pins). This is the client-side sibling
   // of the unfurl exception: the SERVER never sees the search, the pick, or
-  // the bytes — Giphy sees the query from the member's own client. The API key
-  // is client-visible by design (Giphy web keys are public identifiers);
-  // making it an instance setting is a fine follow-up.
+  // the bytes — Giphy sees the query from the member's own client. The API
+  // key is the member's own (the panel asks on first use — free at
+  // developers.giphy.com) and lives in THIS device's localStorage: it's a
+  // public client identifier, not a secret, and it never touches the server.
   gif: {
+    hasKey() {
+      try {
+        return !!localStorage.getItem(GIPHY_KEY_STORE);
+      } catch {
+        return false;
+      }
+    },
+    // Store (or clear, with "") the member's key. Returns the trimmed value.
+    setKey(k) {
+      const key = String(k || "").trim();
+      try {
+        if (key) localStorage.setItem(GIPHY_KEY_STORE, key);
+        else localStorage.removeItem(GIPHY_KEY_STORE);
+      } catch {}
+      return key;
+    },
+    // Search returns the raw data[] page — or a reason string: "key" (no key
+    // stored yet), "auth" (Giphy rejected the key), null (network/other), so
+    // the panel can ask for a key exactly when one is the problem.
     async search(q, limit = 24) {
+      let key = "";
+      try {
+        key = localStorage.getItem(GIPHY_KEY_STORE) || "";
+      } catch {}
+      if (!key) return "key";
       const base = "https://api.giphy.com/v1/gifs/";
       const url = q
-        ? `${base}search?api_key=${GIPHY_KEY}&q=${encodeURIComponent(q)}&limit=${limit}&rating=pg-13`
-        : `${base}trending?api_key=${GIPHY_KEY}&limit=${limit}&rating=pg-13`;
+        ? `${base}search?api_key=${encodeURIComponent(key)}&q=${encodeURIComponent(q)}&limit=${limit}&rating=pg-13`
+        : `${base}trending?api_key=${encodeURIComponent(key)}&limit=${limit}&rating=pg-13`;
       try {
         const r = await fetch(url, { signal: AbortSignal.timeout(15000) });
+        if (r.status === 401 || r.status === 403) return "auth";
         if (!r.ok) return null;
         return (await r.json()).data || [];
       } catch (e) {
@@ -2999,8 +3026,8 @@ setHostBridge({
   },
 });
 
-// Giphy's public web API key (see the hostBridge.gif note above).
-const GIPHY_KEY = "nSBaGXtK3RZen3flz0vlyKLjytF5BgWv";
+// Where the member's own Giphy key lives (see the hostBridge.gif note above).
+const GIPHY_KEY_STORE = "lchat-giphy-key";
 
 // The OAuth popup lands on /oauth/<service>/callback, which postMessages the
 // one-time code back here; we hold the matching verifier. Complete on receipt.

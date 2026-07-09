@@ -16,9 +16,9 @@ the *installable*-app paths:
 
 Current residents:
 
-- `gif.js` — `/gif` Giphy search in a command panel, posting the pick as an
-  encrypted attachment. Needs the host's `gif` doorway (`hostBridge.gif` in
-  `shell.js`) and the `*.giphy.com` CSP entry — both stay in the client, so an
-  installed copy works. The native shells' `WebPanelCommands` allowlist no
-  longer lists `/gif`; a Mac-side forward for *installed* panel commands is an
-  open follow-up.
+- `mood.js` — `/mood` opens a command panel of feeling buttons; a tap
+  dispatches a `mood.set` event and dismisses. THE member-app panel example:
+  written against the declarative `ctx.panel({ title, data })` +
+  `panel(data, el, panelCtx)` form, so it runs identically pasted into App
+  Studio (sandboxed) or compiled in. Sandbox-legal by construction — imports
+  only from `../apps.js`, no fetch, no host doorways.
