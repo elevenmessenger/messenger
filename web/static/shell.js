@@ -6157,7 +6157,7 @@ function viewProfile(uid) {
   // them (clearing it follows their published name again).
   if (!e.is_agent && uid !== myUserId && e.public_key) {
     const nickArea = document.createElement("div");
-    nickArea.style.cssText = "text-align:center;margin:2px 0 4px";
+    nickArea.className = "nick-area";
     // The card's name/notice lines change under AT users' feet as they choose —
     // a polite live region announces the outcome without stealing focus.
     nickArea.setAttribute("role", "status");
@@ -6171,20 +6171,10 @@ function viewProfile(uid) {
       const notice = renameNotice(nick, e.label);
       if (notice) {
         const row = document.createElement("p");
-        row.className = "sub rename-note";
-        const msg = document.createElement("span");
-        msg.textContent = `${notice.from} now goes by ${notice.to}`;
-        row.appendChild(msg);
-        const use = document.createElement("button");
-        use.className = "linkish";
-        use.textContent = `Use ${notice.to}`;
-        use.onclick = async () => paintNick(true, await resolveRename(uid, false));
-        const keep = document.createElement("button");
-        keep.className = "linkish";
-        keep.textContent = `Keep ${notice.from}`;
-        keep.onclick = async () => paintNick(true, await resolveRename(uid, true));
-        row.appendChild(use);
-        row.appendChild(keep);
+        row.className = "rename-note";
+        row.appendChild(renameLine(notice));
+        const choose = async (keepMine) => paintNick(true, await resolveRename(uid, keepMine));
+        for (const b of renameChoices(notice, choose)) row.appendChild(b);
         nickArea.appendChild(row);
       } else if (nick && nick.name && e.label && e.label !== nick.name) {
         const p = document.createElement("p");
@@ -6202,11 +6192,11 @@ function viewProfile(uid) {
         input.type = "text";
         input.maxLength = 80;
         input.value = displayNameFor(nick, e.label);
+        input.className = "eleven-input nick-input";
+        input.placeholder = e.label || "";
         input.setAttribute("aria-label", "Your name for them");
-        input.style.cssText = "max-width:220px;text-align:center";
         const row = document.createElement("div");
         row.className = "row";
-        row.style.cssText = "justify-content:center;margin-top:6px";
         const save = document.createElement("button");
         save.textContent = "Save";
         save.onclick = async () => {
@@ -6286,10 +6276,7 @@ function updateRenameBanner(t) {
     view.insertBefore(bar, document.getElementById("app-surface"));
   }
   bar.textContent = "";
-  const msg = document.createElement("span");
-  msg.className = "rename-msg";
-  msg.textContent = `${notice.from} now goes by ${notice.to}`;
-  bar.appendChild(msg);
+  bar.appendChild(renameLine(notice));
   // Choosing removes the bar (and the focused button with it) — hand focus to
   // the composer so keyboard users aren't dropped onto <body>.
   const choose = async (keepMine) => {
@@ -6297,16 +6284,38 @@ function updateRenameBanner(t) {
     const box = view.querySelector(".chatapp-root .composer textarea") || document.getElementById("text");
     if (box) box.focus();
   };
+  for (const b of renameChoices(notice, choose)) bar.appendChild(b);
+}
+
+// "<from> now goes by <to>" with the two NAMES carrying the weight — the
+// emphasis encodes which words matter; the sentence around them stays plain.
+function renameLine(notice) {
+  const msg = document.createElement("span");
+  msg.className = "rename-msg";
+  const from = document.createElement("span");
+  from.className = "rename-name";
+  from.textContent = notice.from;
+  const to = document.createElement("span");
+  to.className = "rename-name";
+  to.textContent = notice.to;
+  msg.appendChild(from);
+  msg.appendChild(document.createTextNode(" now goes by "));
+  msg.appendChild(to);
+  return msg;
+}
+
+// The keep/adopt pair, in the app's one-tap-decision shape (action chips).
+// choose(keepMine) resolves; both surfaces (banner + profile card) share this.
+function renameChoices(notice, choose) {
   const use = document.createElement("button");
-  use.className = "linkish";
+  use.className = "action-chip";
   use.textContent = `Use ${notice.to}`;
   use.onclick = () => choose(false);
   const keep = document.createElement("button");
-  keep.className = "linkish";
+  keep.className = "action-chip";
   keep.textContent = `Keep ${notice.from}`;
   keep.onclick = () => choose(true);
-  bar.appendChild(use);
-  bar.appendChild(keep);
+  return [use, keep];
 }
 
 // The group info incl. the space description — plaintext branding-adjacent
