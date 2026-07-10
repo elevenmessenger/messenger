@@ -3,75 +3,40 @@
 How to observe a web/chat change in a real browser, fast (no fixtures in the
 repo; everything is provisioned over the real protocol).
 
-Two provisioning paths, pick by how you're driving the browser:
+## Live browser (claude-in-chrome): sign in via the dev server
 
-- **Live browser (`claude-in-chrome`)** — you can't inject `localStorage`
-  before page scripts run, so use the **dev server sign-in link** below. It's
-  one click ("Sign in" on the welcome card), not a full name-entry/onboarding
-  flow.
-- **Headless (Playwright)** — you *can* seed `localStorage` via
-  `addInitScript` before the page ever loads, so use the **Node
-  provisioning** section further down for a zero-click start.
-
-## Live browser: sign in via the dev server (skip onboarding)
-
-`tools/lchat-dev-up.mjs` (wrapped by `./tools/dev up` / `./tools/dev link`)
-builds this checkout, runs it, and seeds a fully-joined "you" account plus a
-group thread with a buddy — see `local-dev-server-script` project memory.
-Don't hand-roll `go build` + env vars + a Node invite script for this; the
-script already does it and persists the db/port across restarts.
+You can't seed `localStorage` before page load in a live browser, so use
+`tools/lchat-dev-up.mjs` instead of clicking through onboarding by hand (see
+`local-dev-server-script` project memory):
 
 ```sh
-node tools/lchat-dev-up.mjs &     # first run: builds, seeds "you" + Dev Buddy + group chat
-node tools/dev link               # prints the invite URL (also printed by lchat-dev-up itself)
+node tools/lchat-dev-up.mjs &   # builds, runs, seeds "you" + Dev Buddy + group chat
+node tools/dev link             # prints the invite URL
 ```
 
-Navigate `claude-in-chrome` straight to that URL. `join.js` recognises it as
-an add-device link (it carries your keypair) and shows a "Sign in" welcome
-card — one click/tap and you land in the seeded group chat, no name entry, no
-onboarding cards. Re-running `lchat-dev-up.mjs` later reuses the same db/port
-(your browser session survives restarts) and just re-mints a fresh sign-in
-link — `./tools/dev link` after a restart still works without re-seeding.
+Navigate straight to that URL — `join.js` treats it as an add-device link
+(carries your keypair), so it's one click ("Sign in") into the seeded group
+chat, no name entry. Restarts reuse the same db/port/link; `Ctrl-C` keeps
+them, `--clean` wipes them.
 
-`Ctrl-C` stops the server but **keeps** the db + `.lchat-dev.json` config, so
-the next `node tools/lchat-dev-up.mjs` picks up right where you left off. Use
-`--clean` to wipe both and start over.
+**Verifying onboarding itself** (the fast path above skips it):
+- Admin/setup flow: `node tools/lchat-dev-up.mjs --onboarding --clean`, then
+  open the printed setup invite — "setup" welcome card → real setup
+  conversation with Eleven.
+- New-member join flow: mint a *regular* invite (`claim_hash`, no `wrapped`
+  keypair — see the Node recipe below) against a running instance, open it in
+  a fresh/private browser session (an existing session on that origin gets
+  "adopt", not "join").
+- `--clean` matters either way — reusing `.lchat-dev.json` skips seeding.
 
-### If you actually want to verify onboarding itself
+## Headless (Playwright): provision from Node, zero clicks
 
-The fast path above deliberately *skips* onboarding — use it when the thing
-you're testing is unrelated to first-run UI. When the change you're verifying
-*is* the onboarding/welcome/setup flow, seed differently:
-
-- **New-instance admin setup** (the "first person becomes admin, setup
-  conversation with Eleven" flow): `node tools/lchat-dev-up.mjs --onboarding
-  --clean`. This seeds no buddies/chats and mints an admin-granting **setup**
-  invite — opening it shows the "setup" welcome card, and after the click you
-  land in the real setup conversation (`payload.grants_admin` branch in
-  `join.js`), exactly like a brand-new instance's first admin.
-- **A brand-new member joining an existing space** (the "join" welcome card +
-  chat-first name-ask flow, not admin setup): mint a *regular* invite against
-  a running (non-onboarding) instance instead of using the seeded device
-  link — `POST /api/admin/key-invites` with a `claim_hash` but no `wrapped`
-  keypair (see the Node recipe below for the crypto calls), then open
-  `/join/join#<fragment>` in the browser as a **fresh** session (new/private
-  browser profile, or clear `localStorage` for that origin first — an
-  existing session on the same origin gets the "adopt" branch instead of
-  "join"). This exercises `join.js`'s chat-first flow: click "Join", Eleven
-  asks your name in-chat.
-- Either way, `--clean` before reseeding matters — reusing an existing
-  `.lchat-dev.json` skips seeding entirely (`lchat-dev-up.mjs` just re-mints a
-  link for the account that already exists), so a stale db won't show a fresh
-  onboarding flow.
-
-## Build + run (manual, no seeding)
+Build + run manually (or reuse a `tools/dev up` instance):
 
 ```sh
 go build -o /tmp/lchat .
 LCHAT_ADMIN_TOKEN=verifytok LCHAT_DB=/tmp/verify.db ADDR=127.0.0.1:18711 /tmp/lchat &
 ```
-
-## Provision a member + thread from Node (no UI clicking)
 
 `web/static/crypto.js` runs under Node (`globalThis.crypto = webcrypto`):
 
@@ -82,8 +47,6 @@ LCHAT_ADMIN_TOKEN=verifytok LCHAT_DB=/tmp/verify.db ADDR=127.0.0.1:18711 /tmp/lc
 5. `GET /api/roster?token=` → **`{roster: [...]}`** — find yourself by `public_key`.
 6. `generateKey()` → `{key, b64}`; `wrapThreadKey(b64, myPub)`;
    `POST /api/threads` `{token, kind:"group", name_blob: encrypt(key,{name}), members:[{user_id, wrapped}]}` — a group of one is valid and mounts the real chat engine (a `self` thread mounts a mini-app instead).
-
-## Drive it in Chromium (Playwright)
 
 Seed the session *before* page scripts run, then assert on the live DOM:
 
