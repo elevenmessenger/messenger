@@ -270,6 +270,12 @@ struct NativeChatScreen: View {
                         .transition(.opacity.combined(with: .offset(y: 12)))
                 }
             }
+            // iOS 26's swipe-from-anywhere pop fights the per-row rightward
+            // swipe-to-reply — the system gesture gate waits on the contest and
+            // times out ("System gesture gate timed out"), deferring touch
+            // delivery. Same suppression ChatView applies; edge-swipe back
+            // still works. (#580)
+            .background(EdgeOnlyBackGesture())
             .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(.hidden, for: .navigationBar)
