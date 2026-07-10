@@ -1662,8 +1662,10 @@ function renderRichText(el, text) {
       if (mt.index > last) target.appendChild(document.createTextNode(t.slice(last, mt.index)));
       const span = document.createElement("span");
       span.className = "mention";
-      span.textContent = mt[0];
       const label = mt[0].slice(1);
+      // The chip shows the viewer's own name for the person when the host has
+      // one (per-viewer names); the match above stays on the published name.
+      span.textContent = "@" + ((host && host.mentionDisplay && host.mentionDisplay(label)) || label);
       // Only OTHER members get the tappable link/menu; a self-mention (or an
       // unresolved name) stays a plain bold chip, matching the classic feed.
       if (host && host.mention && (!host.mentionable || host.mentionable(label))) {

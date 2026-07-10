@@ -3348,6 +3348,13 @@ setChatAppHost({
     const entry = roster.find((e) => e.label === label);
     return !!entry && entry.user_id !== myUserId;
   },
+  // The chip text for a matched @mention: my name for them when I have one
+  // (#577). Read-side only — matching, the menu, and the wire text all stay
+  // on published names; only what THIS viewer sees on the chip changes.
+  mentionDisplay: (label) => {
+    const entry = roster.find((e) => e.label === label);
+    return (entry && displayNameFor(nicknames[entry.user_id], entry.label)) || label;
+  },
   // Presentation facts the app needs to render the CLASSIC markup exactly:
   // sender names show only in groups; helper senders get the AI/BOT badge; the
   // hover icons are the same static in-code SVGs the original feed uses.
