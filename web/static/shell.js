@@ -713,8 +713,14 @@ async function boot() {
     ]);
     await loadRoster();
     // Nicknames need only our own keypair (not the instance key), so they load
-    // alongside — before thread titles are derived below.
-    await Promise.all([setupInstanceKey(), loadThreads(), loadNicknames()]);
+    // alongside — before thread titles are derived below. Time-boxed: a stalled
+    // /api/nicknames must not hold the reveal hostage — on timeout the app
+    // opens with published names, and repaints when the fetch finally lands
+    // (the thread-list check skips the repaint when it landed pre-paint).
+    const nickLoad = loadNicknames().then(() => {
+      if (document.getElementById("thread-list")) refreshNamesUI();
+    });
+    await Promise.all([setupInstanceKey(), loadThreads(), Promise.race([nickLoad, new Promise((res) => setTimeout(res, 3000))])]);
     // Member-built apps are sealed under the instance key, so they can only
     // register now (a late-arriving key retries from onInstanceKeyReady).
     // Before renderApp + connectWS on purpose: their threads and live events
@@ -1114,38 +1120,96 @@ async function publishMyDescription(text) {
 // syncs across my devices for free. The native embed never holds userPriv, so
 // there this stays empty and published names render (native parity follows).
 let nicknames = {};
+// Ops this device has made that the server copy may not have yet: uid → the
+// entry to write, or null for "cleared". Saves re-read the server blob and
+// replay only these on top — so a stale tab never clobbers names set on
+// another device, and a boot whose load failed can't turn the next save into
+// a wipe of everything stored. Ops stay queued (and retry) until a save lands.
+const nicknameOps = new Map();
+let nickRetryTimer = 0;
 
-async function loadNicknames() {
-  if (!session.userPriv) return;
+// The server's current map, or null when it can't be known right now (fetch
+// failed, blob won't open, no key). null means "don't write" — never guess.
+async function fetchServerNicknames() {
+  if (!session.userPriv) return null;
   try {
-    const r = await (await fetch(`/api/nicknames?token=${encodeURIComponent(session.token)}`)).json();
-    if (r.nicknames_blob) {
-      const obj = await openSealed(r.nicknames_blob, session.userPriv);
-      if (obj && obj.names) nicknames = obj.names;
-    }
-  } catch {}
+    const r = await fetch(`/api/nicknames?token=${encodeURIComponent(session.token)}`);
+    if (!r.ok) return null;
+    const body = await r.json();
+    if (!body.nicknames_blob) return {};
+    const obj = await openSealed(body.nicknames_blob, session.userPriv);
+    return (obj && obj.names) || {};
+  } catch {
+    return null;
+  }
 }
 
-async function saveNicknames() {
-  if (!session.userPriv || !session.userPub) return;
+async function loadNicknames() {
+  const server = await fetchServerNicknames();
+  if (server) nicknames = server;
+}
+
+// Read-modify-write: re-read the server copy and replay only this device's
+// pending ops on top, then seal + store. Returns false — leaving the ops
+// queued and a retry scheduled — when the read or the write fails. Saves are
+// serialized on a chain: two quick renames must not interleave their
+// fetch/POST pairs (the second's op would be dropped by the first's cleanup).
+let nickSaveChain = Promise.resolve(true);
+function saveNicknames() {
+  nickSaveChain = nickSaveChain.then(saveNicknamesNow, saveNicknamesNow);
+  return nickSaveChain;
+}
+
+async function saveNicknamesNow() {
+  if (!session.userPriv || !session.userPub) return true;
+  if (!nicknameOps.size) return true;
+  const included = [...nicknameOps.entries()];
+  const base = await fetchServerNicknames();
+  if (!base) return queueNickRetry();
+  const merged = { ...base };
+  for (const [uid, entry] of included) {
+    if (entry) merged[uid] = entry;
+    else delete merged[uid];
+  }
   try {
-    const blob = await sealForPub(session.userPub, { v: 1, names: nicknames });
-    await fetch("/api/nicknames", {
+    const blob = await sealForPub(session.userPub, { v: 1, names: merged });
+    const r = await fetch("/api/nicknames", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ token: session.token, nicknames_blob: blob }),
     });
-  } catch {}
+    if (!r.ok) return queueNickRetry();
+    nicknames = merged; // adopt anything another device stored meanwhile too
+    // Clear only what this save wrote — an op re-set mid-save stays queued.
+    for (const [uid, entry] of included) if (nicknameOps.get(uid) === entry) nicknameOps.delete(uid);
+    return true;
+  } catch {
+    return queueNickRetry();
+  }
+}
+
+// A failed save must not be a silent loss: keep trying while ops are queued.
+// Always returns false so saveNicknames' failure paths read as one-liners.
+function queueNickRetry() {
+  clearTimeout(nickRetryTimer);
+  nickRetryTimer = setTimeout(async () => {
+    if (nicknameOps.size && (await saveNicknames())) await refreshNamesUI();
+  }, 5000);
+  return false;
 }
 
 // Set (or with "" clear) my name for someone, stamping `seen` with their
 // current published label so a later rename of theirs prompts me exactly once.
+// Returns whether the save has landed (false = applied locally, still syncing).
 async function setNickname(uid, name) {
   const e = roster.find((x) => x.user_id === uid);
-  if (name) nicknames[uid] = { name, seen: (e && e.label) || "" };
+  const entry = name ? { name, seen: (e && e.label) || "" } : null;
+  if (entry) nicknames[uid] = entry;
   else delete nicknames[uid];
-  await saveNicknames();
+  nicknameOps.set(uid, entry);
+  const ok = await saveNicknames();
   await refreshNamesUI();
+  return ok;
 }
 
 // Acknowledge a rename: keep my name but stop prompting (keep=true), or drop
@@ -1153,16 +1217,36 @@ async function setNickname(uid, name) {
 async function resolveRename(uid, keep) {
   const e = roster.find((x) => x.user_id === uid);
   const nick = nicknames[uid];
-  if (!nick) return;
-  if (keep) nick.seen = (e && e.label) || nick.seen;
+  if (!nick) return true;
+  const entry = keep ? { name: nick.name, seen: (e && e.label) || nick.seen } : null;
+  if (entry) nicknames[uid] = entry;
   else delete nicknames[uid];
-  await saveNicknames();
+  nicknameOps.set(uid, entry);
+  const ok = await saveNicknames();
   await refreshNamesUI();
+  return ok;
 }
 
 function rosterLabel(userId) {
   const e = roster.find((x) => x.user_id === userId);
   return displayNameFor(nicknames[userId], e && e.label) || "Someone";
+}
+
+// The published label only — for anything that leaves this device inside a
+// shared payload (membership announce texts, invite pre-fills): my private
+// names for people must never ride where other members can read them.
+function publishedLabel(userId) {
+  const e = roster.find((x) => x.user_id === userId);
+  return e && e.label ? e.label : "Someone";
+}
+
+// Does a roster entry match a (lowercased) search query? Both names count:
+// what pickers display is my name for them, so searching the name you can see
+// must find them — and searching their published name must too.
+function rosterMatches(e, q) {
+  if ((e.label || "").toLowerCase().includes(q)) return true;
+  const nick = nicknames[e.user_id];
+  return !!nick && !!nick.name && nick.name.toLowerCase().includes(q);
 }
 
 // Presence ("online" | "away" | "offline" | "") rides on roster entries: seeded
@@ -4096,7 +4180,8 @@ function sendAndConfirm(threadId, blob) {
 async function announceJoin(threadId, uids) {
   const key = threadKeys[threadId];
   if (!key || !uids.length || !ws || ws.readyState !== WebSocket.OPEN) return;
-  const payload = { name: session.name || "New member", text: `${session.name || "New member"} added ${nameList(uids.map(rosterLabel))}`, join: uids.slice(), ts: Date.now(), action: true };
+  // publishedLabel, NOT rosterLabel: this text is read by every member.
+  const payload = { name: session.name || "New member", text: `${session.name || "New member"} added ${nameList(uids.map(publishedLabel))}`, join: uids.slice(), ts: Date.now(), action: true };
   if (myUserId) payload.uid = myUserId;
   const blob = await encrypt(key, payload);
   ws.send(JSON.stringify({ type: "msg", thread_id: threadId, blob }));
@@ -4124,7 +4209,8 @@ function announceLeave(threadId) {
 async function announceRemove(threadId, uids) {
   const key = threadKeys[threadId];
   if (!key || !uids.length || !ws || ws.readyState !== WebSocket.OPEN) return;
-  const payload = { name: session.name || "New member", text: `${session.name || "New member"} removed ${nameList(uids.map(rosterLabel))}`, removed: uids.slice(), ts: Date.now(), action: true };
+  // publishedLabel, NOT rosterLabel: this text is read by every member.
+  const payload = { name: session.name || "New member", text: `${session.name || "New member"} removed ${nameList(uids.map(publishedLabel))}`, removed: uids.slice(), ts: Date.now(), action: true };
   if (myUserId) payload.uid = myUserId;
   const blob = await encrypt(key, payload);
   ws.send(JSON.stringify({ type: "msg", thread_id: threadId, blob }));
@@ -6065,8 +6151,13 @@ function viewProfile(uid) {
   if (!e.is_agent && uid !== myUserId && e.public_key) {
     const nickArea = document.createElement("div");
     nickArea.style.cssText = "text-align:center;margin:2px 0 4px";
+    // The card's name/notice lines change under AT users' feet as they choose —
+    // a polite live region announces the outcome without stealing focus.
+    nickArea.setAttribute("role", "status");
     card.appendChild(nickArea);
-    const paintNick = () => {
+    // synced=false appends an inline "still syncing" line — a failed save is
+    // applied locally and retries, but must never read as a clean success.
+    const paintNick = (focusEdit, synced = true) => {
       nickArea.textContent = "";
       nm.textContent = displayNameFor(nicknames[uid], e.label) || "Someone";
       const nick = nicknames[uid];
@@ -6080,11 +6171,11 @@ function viewProfile(uid) {
         const use = document.createElement("button");
         use.className = "linkish";
         use.textContent = `Use ${notice.to}`;
-        use.onclick = async () => (await resolveRename(uid, false), paintNick());
+        use.onclick = async () => paintNick(true, await resolveRename(uid, false));
         const keep = document.createElement("button");
         keep.className = "linkish";
         keep.textContent = `Keep ${notice.from}`;
-        keep.onclick = async () => (await resolveRename(uid, true), paintNick());
+        keep.onclick = async () => paintNick(true, await resolveRename(uid, true));
         row.appendChild(use);
         row.appendChild(keep);
         nickArea.appendChild(row);
@@ -6114,16 +6205,17 @@ function viewProfile(uid) {
         save.onclick = async () => {
           const v = input.value.trim();
           // Typing their published name back = no override to keep.
-          await setNickname(uid, v === e.label ? "" : v);
-          paintNick();
+          paintNick(true, await setNickname(uid, v === e.label ? "" : v));
         };
         const cancel = document.createElement("button");
         cancel.className = "secondary";
         cancel.textContent = "Cancel";
-        cancel.onclick = () => paintNick();
+        cancel.onclick = () => paintNick(true);
         input.onkeydown = (ev) => {
           if (ev.key === "Enter") (ev.preventDefault(), save.onclick());
-          if (ev.key === "Escape") paintNick();
+          // stopPropagation: Escape here cancels the edit, not the whole sheet
+          // (modal() closes on a document-level Escape otherwise).
+          if (ev.key === "Escape") (ev.stopPropagation(), paintNick(true));
         };
         row.appendChild(save);
         row.appendChild(cancel);
@@ -6133,6 +6225,16 @@ function viewProfile(uid) {
         input.select();
       };
       nickArea.appendChild(edit);
+      if (!synced) {
+        const warn = document.createElement("p");
+        warn.className = "sub";
+        warn.style.margin = "2px 0 0";
+        warn.textContent = "Couldn't reach the server just now — saved here, still syncing.";
+        nickArea.appendChild(warn);
+      }
+      // Save/Cancel/Escape destroy the control that held focus; hand it to the
+      // edit button so keyboard focus never drops out of the sheet's Tab trap.
+      if (focusEdit) edit.focus();
     };
     paintNick();
   }
@@ -6150,8 +6252,8 @@ function viewProfile(uid) {
 // A DM partner renamed themself while I hold my own name for them (#577): a
 // slim inline row between the header and the feed — occupying layout space,
 // never floating — offering the choice once. Clears itself when there's
-// nothing to ask (no nickname, acknowledged, or not a DM; groups get the same
-// choice on the person's profile card instead).
+// nothing to ask (no nickname, acknowledged, or not a DM; the person's profile
+// card — today opened from your DM's header — shows the same choice).
 function updateRenameBanner(t) {
   const view = document.getElementById("thread-view");
   if (!view) return;
@@ -6171,6 +6273,9 @@ function updateRenameBanner(t) {
     bar = document.createElement("div");
     bar.id = "rename-banner";
     bar.className = "rename-banner";
+    // A polite live region: the row appears mid-conversation, so AT users are
+    // told the choice exists without focus being stolen from the composer.
+    bar.setAttribute("role", "status");
     view.insertBefore(bar, document.getElementById("app-surface"));
   }
   bar.textContent = "";
@@ -6178,14 +6283,21 @@ function updateRenameBanner(t) {
   msg.className = "rename-msg";
   msg.textContent = `${notice.from} now goes by ${notice.to}`;
   bar.appendChild(msg);
+  // Choosing removes the bar (and the focused button with it) — hand focus to
+  // the composer so keyboard users aren't dropped onto <body>.
+  const choose = async (keepMine) => {
+    await resolveRename(other, keepMine);
+    const box = view.querySelector(".chatapp-root .composer textarea") || document.getElementById("text");
+    if (box) box.focus();
+  };
   const use = document.createElement("button");
   use.className = "linkish";
   use.textContent = `Use ${notice.to}`;
-  use.onclick = () => resolveRename(other, false);
+  use.onclick = () => choose(false);
   const keep = document.createElement("button");
   keep.className = "linkish";
   keep.textContent = `Keep ${notice.from}`;
-  keep.onclick = () => resolveRename(other, true);
+  keep.onclick = () => choose(true);
   bar.appendChild(use);
   bar.appendChild(keep);
 }
@@ -6372,7 +6484,7 @@ function addPeople() {
   const renderList = () => {
     const q = filter.value.trim().toLowerCase();
     list.innerHTML = "";
-    const matches = candidates.filter((x) => x.label.toLowerCase().includes(q));
+    const matches = candidates.filter((x) => rosterMatches(x, q));
     const addRow = (e) => {
       const row = document.createElement("label");
       row.className = "list-row";
@@ -6782,8 +6894,8 @@ function showNewChat(startMode) {
       // member list can't include an app). People get a heading only when another
       // group sits alongside them (a lone people list needs no label); helpers and
       // apps always get theirs, since each is deliberately "not a person".
-      const people = others.filter((e) => !e.is_agent && e.label.toLowerCase().includes(q));
-      const helpers = others.filter((e) => e.is_agent && e.label.toLowerCase().includes(q));
+      const people = others.filter((e) => !e.is_agent && rosterMatches(e, q));
+      const helpers = others.filter((e) => e.is_agent && rosterMatches(e, q));
       const apps = mode === "people" ? matchingApps(q) : [];
       if (!people.length && !helpers.length && !apps.length) {
         const p = document.createElement("p");
@@ -6954,7 +7066,8 @@ async function inviteSomeone(name) {
   // a different one at signup I keep this, and their rename prompts me once.
   if (r.user_id) {
     nicknames[r.user_id] = { name, seen: name };
-    await saveNicknames();
+    nicknameOps.set(r.user_id, { name, seen: name });
+    await saveNicknames(); // a failed save self-retries; never blocks the invite
   }
   return r.thread_id;
 }
@@ -6967,7 +7080,7 @@ async function resendInvite(threadId) {
   if (!b64) throw new Error("no key");
   const t = threads.find((x) => x.id === threadId);
   const other = (t.members || []).find((uid) => uid !== myUserId);
-  const name = rosterLabel(other);
+  const name = publishedLabel(other); // rides in the link they open — never my private name for them
   const T = randomSecret();
   const { id, wrapKey, claimHash } = await deriveInvite(T);
   const wrapped = await encrypt(wrapKey, { threadKey: b64 });
@@ -7725,7 +7838,9 @@ function typeaheadItems(tok) {
     .map((a) => ({ name: a.title || a.name, glyph: a.glyph || "▦", insert: "@" + (a.title || a.name) + " " }));
   return [
     ...roster
-      .filter((e) => e.user_id !== myUserId && e.label && e.label.toLowerCase().includes(q))
+      // rosterMatches: typing the name YOU call someone finds them too — but
+      // what inserts is always the published @name every member can resolve.
+      .filter((e) => e.user_id !== myUserId && e.label && rosterMatches(e, q))
       .map((e) => ({ name: e.label, userId: e.user_id, insert: "@" + e.label + " " })),
     ...appMatches,
   ].slice(0, 8);
