@@ -102,7 +102,15 @@ struct ThreadListView: View {
                 }
             }
         }
-        .overlay { if store.loading && store.threads.isEmpty { ProgressView() } }
+        // First load only — entering a space whose chats we already hold shows
+        // them immediately; otherwise the brand's smoke plays under the (already
+        // slid-in) chrome and dissolves as the rows land.
+        .overlay {
+            if store.loading && store.threads.isEmpty {
+                ChatsLoadingScene().transition(.opacity)
+            }
+        }
+        .animation(.easeOut(duration: 0.2), value: store.loading && store.threads.isEmpty)
         .overlay { if !store.loading && store.threads.isEmpty { empty } }
         // The funnel can narrow the list to nothing — say so instead of
         // presenting a silently blank pane.
@@ -399,6 +407,32 @@ struct ThreadListView: View {
         NativeFeedModelCache.shared.warm(instance: store.instance,
                                          threads: store.threads.filter { !$0.hidden },
                                          myUserId: store.myUserId)
+    }
+}
+
+// The chat list's first-load state: an opaque surface carrying the brand's
+// smoke-and-motes scene (web bootscene.js's native twin), with the spinner
+// joining only if the load drags — the same tuned feel as the retired
+// space-switch scene it replaces. Reduce Motion drops the drifting particles.
+private struct ChatsLoadingScene: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var spinner = false
+
+    var body: some View {
+        ZStack {
+            Color(.systemBackground).ignoresSafeArea()
+            // A fraction of full strength: the shared AmbientField is tuned
+            // for the create-space stage, where the scene IS the show — in a
+            // loading beat it's barely noticeable, by design.
+            if !reduceMotion { SmokeSceneView().opacity(0.2) }
+            if spinner {
+                ProgressView().accessibilityLabel("Loading chats")
+            }
+        }
+        .task {
+            try? await Task.sleep(for: .seconds(0.5))
+            withAnimation(.easeInOut(duration: 0.25)) { spinner = true }
+        }
     }
 }
 

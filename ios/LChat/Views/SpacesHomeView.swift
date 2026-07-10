@@ -3,17 +3,22 @@ import SwiftUI
 
 // 🤖 The app's root screen: your spaces (the Mimestream shape — the account
 // screen sits BEHIND the mailbox you live in). Day to day you're in a space's
-// chat list, pushed on top of this; "back" brings you here to switch. Starred
-// spaces lead, the rest follow in the order you know them (capped, with More…
-// opening the full management sheet), creating a space is the bottom-right +,
-// and your own avatar (top-left) holds the account acts — Edit profile, Sign
-// in/out. Archived spaces stay hidden here, exactly as in the old switcher.
+// chat list, pushed on top of this; "back" brings you here to switch. The
+// space you live in leads under "Current", starred spaces follow, then the
+// rest in the order you know them (capped, with More… opening the full
+// management sheet). Creating a space is the top-right +, and your own avatar
+// (top-left) holds the account acts — Edit profile, Sign in/out. Archived
+// spaces stay hidden here, exactly as in the old switcher.
 struct SpacesHomeView: View {
     @EnvironmentObject var app: AppState
     @ObservedObject var nav: NavModel
     /// Shared with the first-run screen (owned by RootView): a device that has
     /// spaces but no Eleven session yet can sign in / back up from here.
     @ObservedObject var signIn: HomeSignInModel
+    /// The space you actually live in (stamped by opening one) — nil on a
+    /// device that doesn't know yet (fresh sign-in). Distinct from
+    /// nav.instanceID, which may be a context-only selection.
+    var currentID: String?
     // "Create a new space" gate — home must offer provisioning AND the member
     // must already have a space (the web's canCreateSpace; the server 403s too).
     var spacesOffered = false
@@ -25,8 +30,9 @@ struct SpacesHomeView: View {
     @State private var showProfile = false
 
     private var active: [SavedInstance] { app.instances.filter { !$0.isArchived } }
-    private var starred: [SavedInstance] { active.filter(\.isStarred) }
-    private var others: [SavedInstance] { active.filter { !$0.isStarred } }
+    // Current sits in its own group; the lower groups list everywhere ELSE.
+    private var starred: [SavedInstance] { active.filter { $0.isStarred && $0.id != currentID } }
+    private var others: [SavedInstance] { active.filter { !$0.isStarred && $0.id != currentID } }
     // Beyond the cap the list stops being a launcher — More… opens the full
     // sheet (same number the old dropdown used for its favourites).
     private let othersCap = 11
@@ -39,17 +45,20 @@ struct SpacesHomeView: View {
 
     var body: some View {
         List {
+            if let cur = app.instances.first(where: { $0.id == currentID }) {
+                Section("Current") { row(cur) }
+            }
             if !starred.isEmpty {
                 Section("Starred") {
                     ForEach(starred) { row($0) }
-                        .onMove { app.moveInGroup(starred: true, from: $0, to: $1) }
+                        .onMove { moveVisible(starred: true, from: $0, to: $1) }
                 }
             }
             if !others.isEmpty {
                 // Named only when Starred is up — alone, the title says it.
                 Section(starred.isEmpty ? "" : "Spaces") {
                     ForEach(others.prefix(othersCap)) { row($0) }
-                        .onMove { app.moveInGroup(starred: false, from: $0, to: $1) }
+                        .onMove { moveVisible(starred: false, from: $0, to: $1) }
                     if others.count > othersCap {
                         Button { showAllSpaces = true } label: {
                             Label("More…", systemImage: "ellipsis.circle")
@@ -69,20 +78,13 @@ struct SpacesHomeView: View {
         .navigationTitle("Spaces")
         .toolbar {
             ToolbarItem(placement: .topBarLeading) { accountMenu }
-        }
-        // Create a new space: the idiomatic bottom-right +.
-        .overlay(alignment: .bottomTrailing) {
+            // Create a new space — a quiet, secondary act: a plain toolbar
+            // glyph, not a floating prominent button.
             if createOffered {
-                Button(action: onCreate) {
-                    Image(systemName: "plus")
-                        .font(.title2.weight(.semibold))
-                        .foregroundStyle(.white)
-                        .frame(width: 56, height: 56)
-                        .background(Circle().fill(Color.accentColor))
-                        .shadow(color: .black.opacity(0.25), radius: 8, y: 4)
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button(action: onCreate) { Image(systemName: "plus") }
+                        .accessibilityLabel("Create a new space")
                 }
-                .padding(20)
-                .accessibilityLabel("Create a new space")
             }
         }
         // The full space list (management lives there).
@@ -103,11 +105,26 @@ struct SpacesHomeView: View {
 
     private func row(_ inst: SavedInstance) -> some View {
         Button { onSelect(inst) } label: {
-            SpaceRow(instance: inst, active: inst.id == nav.instanceID,
-                     photo: app.serverAvatars[inst.id])
+            SpaceRow(instance: inst, active: false,
+                     photo: app.serverAvatars[inst.id], chevron: true)
         }
         .foregroundStyle(.primary)
         .contextMenu { SpaceMenuItems(instance: inst) }
+    }
+
+    // A drag in Starred/Spaces moves rows in a list that HIDES the current
+    // space, but AppState's group arrays still contain it — map the visible
+    // indices past its slot so the reorder lands where the finger left it.
+    private func moveVisible(starred: Bool, from: IndexSet, to: Int) {
+        guard let s = from.first else { return }
+        let group = active.filter { $0.isStarred == starred }
+        guard let c = group.firstIndex(where: { $0.id == currentID }) else {
+            app.moveInGroup(starred: starred, from: from, to: to)
+            return
+        }
+        app.moveInGroup(starred: starred,
+                        from: IndexSet(integer: s >= c ? s + 1 : s),
+                        to: to > c ? to + 1 : to)
     }
 
     // ---- account (avatar → Edit profile / Sign in / Sign out) ---------------

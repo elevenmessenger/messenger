@@ -59,12 +59,14 @@ struct SpaceListSheet: View {
     }
 }
 
-// One space: avatar, name, host subtitle, checkmark on the active one —
-// shared by the home screen's lists and the More sheet.
+// One space: avatar, name, host subtitle — shared by the home screen's lists
+// (a trailing disclosure chevron: every row navigates) and the More sheet
+// (a checkmark on the active one instead).
 struct SpaceRow: View {
     let instance: SavedInstance
     let active: Bool
     var photo: UIImage?
+    var chevron = false
 
     var body: some View {
         HStack(spacing: 12) {
@@ -78,7 +80,11 @@ struct SpaceRow: View {
                 }
             }
             Spacer()
-            if active {
+            if chevron {
+                Image(systemName: "chevron.right")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+            } else if active {
                 Image(systemName: "checkmark")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(Color.accentColor)
