@@ -2057,9 +2057,16 @@ type Message struct {
 }
 
 func (db *DB) insertMessage(threadID, blob, authorHash string) (Message, error) {
-	now := time.Now().Unix()
+	return db.insertMessageAt(threadID, blob, authorHash, time.Now().Unix())
+}
+
+// insertMessageAt is insertMessage with a caller-supplied created_at — the
+// backfill path for history imports (see importMessage). created_at is delivery
+// metadata, not content: the blob stays opaque either way, so a backdated row
+// changes nothing about what the server can read.
+func (db *DB) insertMessageAt(threadID, blob, authorHash string, createdAt int64) (Message, error) {
 	res, err := db.sql.Exec(
-		"INSERT INTO messages(created_at, blob, author_hash, thread_id) VALUES(?, ?, ?, ?)", now, blob, authorHash, threadID,
+		"INSERT INTO messages(created_at, blob, author_hash, thread_id) VALUES(?, ?, ?, ?)", createdAt, blob, authorHash, threadID,
 	)
 	if err != nil {
 		return Message{}, err
@@ -2070,7 +2077,7 @@ func (db *DB) insertMessage(threadID, blob, authorHash string) (Message, error) 
 	}
 	// New activity reopens the thread for anyone who'd closed it (best-effort).
 	_ = db.clearThreadHidden(threadID)
-	return Message{ID: id, CreatedAt: now, Blob: blob}, nil
+	return Message{ID: id, CreatedAt: createdAt, Blob: blob}, nil
 }
 
 // editMessage replaces a message's ciphertext in place, but only if authorHash
