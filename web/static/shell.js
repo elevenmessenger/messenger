@@ -1346,6 +1346,19 @@ async function loadThreads() {
         console.error("unwrap thread", t.id, e);
         continue;
       }
+    } else if (!threadKeys[t.id] && t.open_key) {
+      // An open group joined self-serve has no per-member wrapped copy — its
+      // key travels encrypted under the instance key instead. If that key
+      // hasn't arrived yet, skip for now; onInstanceKeyReady reloads the list.
+      if (!instanceKey) continue;
+      try {
+        const b64 = (await decrypt(instanceKey, t.open_key)).k;
+        threadKeys[t.id] = await importKey(b64);
+        threadKeyB64[t.id] = b64;
+      } catch (e) {
+        console.error("unwrap open thread", t.id, e);
+        continue;
+      }
     }
     threadName[t.id] = await displayName(t);
     hidden[t.id] = !!t.hidden; // closed chats (server-synced) are dropped from the list
@@ -1562,6 +1575,7 @@ window.lchatPaletteItems = () => {
   const others = roster.some((e) => e.user_id !== myUserId && e.public_key);
   const actions = [{ id: "new-chat", label: "New chat" }];
   if (others) actions.push({ id: "new-group", label: "New group" });
+  actions.push({ id: "discover", label: "Discover groups" });
   if (USER_INVITES) actions.push({ id: "invite", label: "Invite someone" });
   if (personalApps().length) actions.push({ id: "apps", label: "Open apps" });
   actions.push(
@@ -1577,6 +1591,7 @@ window.lchatPaletteRun = (kind, id) => {
   const run = {
     "new-chat": () => showNewChat(),
     "new-group": () => showNewChat("group"),
+    discover: showDiscover,
     invite: () => showNewChat("invite"),
     apps: showApps,
     "add-device": addDevice,
@@ -1681,6 +1696,10 @@ async function refreshNamesUI() {
 async function onInstanceKeyReady() {
   if (!instanceKey) return;
   await decryptRosterLabels();
+  // Open groups joined on another device were skipped at boot (their key
+  // travels under the instance key) — re-fold the list now the key is here.
+  await loadThreads();
+  renderThreadList();
   // Member apps couldn't decrypt at boot without the key — register them now.
   await loadMemberAppsNow();
   await publishMyLabel();
@@ -5847,6 +5866,24 @@ async function editGroup() {
   card.appendChild(label);
   card.appendChild(input);
 
+  // Open/close for discovery: any member may flip it (groups are flat, like
+  // rename). Opening ships the group key encrypted under the instance key —
+  // once; the server never overwrites a stored open_key — so the choice is
+  // only offered when this device holds both keys it needs to mint the blob.
+  let openCb = null;
+  if (instanceKey && threadKeyB64[id]) {
+    const row = document.createElement("label");
+    row.className = "list-row";
+    openCb = document.createElement("input");
+    openCb.type = "checkbox";
+    openCb.checked = t.visibility === "open";
+    const txt = document.createElement("span");
+    txt.textContent = "Open group — anyone in this space can find and join it";
+    row.appendChild(openCb);
+    row.appendChild(txt);
+    card.appendChild(row);
+  }
+
   const foot = document.createElement("div");
   foot.className = "sheet-foot";
   const cancel = document.createElement("button");
@@ -5857,21 +5894,35 @@ async function editGroup() {
   save.textContent = "Save";
   save.onclick = async () => {
     const next = input.value.trim();
-    if (next !== stored) {
+    const flipOpen = openCb && openCb.checked !== (t.visibility === "open");
+    if (next !== stored || flipOpen) {
       save.disabled = true;
       try {
-        // A blank name clears it (name_blob=""), so the group reverts to its
-        // auto-generated member-name title.
-        const name_blob = next ? await encrypt(threadKeys[id], { name: next }) : "";
-        const r = await fetch(`/api/threads/${encodeURIComponent(id)}/name`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ token: session.token, name_blob }),
-        });
-        if (!r.ok) throw new Error("server");
-        t.name_blob = name_blob;
-        threadName[id] = next || autoName;
-        if (activeId === id) document.getElementById("thread-title").textContent = threadName[id];
+        if (next !== stored) {
+          // A blank name clears it (name_blob=""), so the group reverts to its
+          // auto-generated member-name title.
+          const name_blob = next ? await encrypt(threadKeys[id], { name: next }) : "";
+          const r = await fetch(`/api/threads/${encodeURIComponent(id)}/name`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ token: session.token, name_blob }),
+          });
+          if (!r.ok) throw new Error("server");
+          t.name_blob = name_blob;
+          threadName[id] = next || autoName;
+          if (activeId === id) document.getElementById("thread-title").textContent = threadName[id];
+        }
+        if (flipOpen) {
+          const body = { token: session.token, visibility: openCb.checked ? "open" : "invite" };
+          if (openCb.checked) body.open_key = await encrypt(instanceKey, { k: threadKeyB64[id] });
+          const r = await fetch(`/api/threads/${encodeURIComponent(id)}/visibility`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(body),
+          });
+          if (!r.ok) throw new Error("server");
+          t.visibility = openCb.checked ? "open" : "";
+        }
         renderThreadList();
       } catch {
         save.disabled = false;
@@ -6467,6 +6518,14 @@ function showNewChat(startMode) {
         toggle.onclick = () => render("group");
         head.appendChild(toggle);
       }
+      const disc = document.createElement("button");
+      disc.className = "linkish";
+      disc.textContent = "Discover";
+      disc.onclick = () => {
+        backdrop.remove();
+        showDiscover();
+      };
+      head.appendChild(disc);
       if (USER_INVITES) {
         const inv = document.createElement("button");
         inv.className = "linkish";
@@ -6534,13 +6593,28 @@ function showNewChat(startMode) {
       return;
     }
 
-    let nameInput;
+    let nameInput, openCb;
     if (mode === "group") {
       nameInput = document.createElement("input");
       nameInput.placeholder = "Group name (optional)";
       nameInput.maxLength = 60;
       nameInput.className = "sheet-input";
       card.appendChild(nameInput);
+      // Open community group: any member can find it in Discover and join
+      // without an invite. Needs the instance key (it carries the group key to
+      // future joiners) — until that arrives the choice simply isn't offered,
+      // matching how photos wait for the same key.
+      if (instanceKey) {
+        const row = document.createElement("label");
+        row.className = "list-row";
+        openCb = document.createElement("input");
+        openCb.type = "checkbox";
+        const txt = document.createElement("span");
+        txt.textContent = "Open group — anyone in this space can find and join it";
+        row.appendChild(openCb);
+        row.appendChild(txt);
+        card.appendChild(row);
+      }
     }
 
     const filter = document.createElement("input");
@@ -6554,6 +6628,12 @@ function showNewChat(startMode) {
 
     const selected = new Set();
     const create = document.createElement("button");
+    // An open group may start with just its creator (others join via
+    // Discover); a closed group still needs at least one other member.
+    const updateCreate = () => {
+      create.disabled = selected.size === 0 && !(openCb && openCb.checked);
+    };
+    if (openCb) openCb.onchange = updateCreate;
 
     const renderList = () => {
       const q = filter.value.trim().toLowerCase();
@@ -6567,7 +6647,7 @@ function showNewChat(startMode) {
           cb.checked = selected.has(e.user_id);
           cb.onchange = () => {
             cb.checked ? selected.add(e.user_id) : selected.delete(e.user_id);
-            create.disabled = selected.size === 0;
+            updateCreate();
           };
           row.appendChild(cb);
           row.appendChild(pickerName(e));
@@ -6632,7 +6712,14 @@ function showNewChat(startMode) {
       create.textContent = "Create group";
       create.disabled = true;
       create.onclick = () =>
-        go(createThread([...selected], { group: true, name: nameInput.value.trim() }), create);
+        go(
+          createThread([...selected], {
+            group: true,
+            name: nameInput.value.trim(),
+            open: !!(openCb && openCb.checked),
+          }),
+          create,
+        );
       foot.appendChild(cancel);
       foot.appendChild(create);
       card.appendChild(foot);
@@ -6643,6 +6730,106 @@ function showNewChat(startMode) {
   if (startMode === "group" && others.length) start = "group";
   if (startMode === "invite" && USER_INVITES) start = "invite";
   render(start);
+}
+
+// Discover (⌘K → "Discover groups", or the new-chat sheet): the community
+// directory of open groups — join any of them on the spot. Each row's name
+// decrypts via its open_key + the instance key, so the whole directory is
+// readable by any member and by nobody else (the server sees only blobs).
+async function showDiscover() {
+  const backdrop = modal();
+  const card = backdrop.querySelector(".sheet");
+  const head = document.createElement("div");
+  head.className = "sheet-head";
+  const h = document.createElement("h2");
+  h.textContent = "Discover groups";
+  head.appendChild(h);
+  card.appendChild(head);
+  const note = document.createElement("p");
+  note.className = "sub";
+  note.style.padding = "0 4px 6px";
+  note.textContent = "Loading…";
+  card.appendChild(note);
+
+  let rows = [];
+  try {
+    const r = await (await fetch(`/api/threads/open?token=${encodeURIComponent(session.token)}`)).json();
+    rows = r.threads || [];
+  } catch (e) {
+    console.error(e);
+    note.textContent = "Couldn't load open groups — try again.";
+    return;
+  }
+  if (!rows.length) {
+    note.textContent =
+      "No open groups yet. Tick “Open group” when you create one and it shows up here for everyone.";
+    return;
+  }
+  if (!instanceKey) {
+    // Same key-pending state as photos: the instance key hasn't reached this
+    // device yet, so the directory can't be decrypted (or joined usefully).
+    note.textContent = "Waiting for your key to arrive — try again in a moment.";
+    return;
+  }
+  note.remove();
+
+  const list = document.createElement("div");
+  list.className = "pick-list";
+  card.appendChild(list);
+  for (const row of rows) {
+    let name = "Open group";
+    try {
+      const key = await importKey((await decrypt(instanceKey, row.open_key)).k);
+      if (row.name_blob) name = (await decrypt(key, row.name_blob)).name || name;
+    } catch (e) {
+      console.error("discover row", row.id, e);
+      continue; // an undecryptable row is unjoinable — don't offer it
+    }
+    const item = document.createElement("div");
+    item.className = "list-row static";
+    const info = document.createElement("div");
+    info.style.flex = "1";
+    const title = document.createElement("div");
+    title.textContent = name;
+    const sub = document.createElement("div");
+    sub.className = "sub";
+    sub.textContent = row.member_count === 1 ? "1 member" : `${row.member_count} members`;
+    info.appendChild(title);
+    info.appendChild(sub);
+    item.appendChild(info);
+    const btn = document.createElement("button");
+    btn.className = "secondary";
+    if (row.joined) {
+      btn.textContent = "Open";
+      btn.onclick = () => {
+        backdrop.remove();
+        openThread(row.id);
+      };
+    } else {
+      btn.textContent = "Join";
+      btn.onclick = async () => {
+        btn.disabled = true;
+        try {
+          const r = await fetch(`/api/threads/${encodeURIComponent(row.id)}/join`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ token: session.token }),
+          });
+          if (!r.ok) throw new Error("join failed");
+          backdrop.remove();
+          await loadThreads();
+          renderThreadList();
+          openThread(row.id);
+        } catch (e) {
+          console.error(e);
+          btn.disabled = false;
+          btn.textContent = "Couldn't join — try again";
+        }
+      };
+    }
+    item.appendChild(btn);
+    list.appendChild(item);
+  }
 }
 
 // Apps directory (⌘K → "Open apps"): the personal apps as a plain pick list —
@@ -6709,6 +6896,14 @@ async function createThread(otherIds, opts = {}) {
   // Only store a name when one was actually given — a nameless group falls back
   // to its member names for display (see displayName), rather than "Group".
   if (group && opts.name) body.name_blob = await encrypt(key, { name: opts.name });
+  // An open community group also ships its key encrypted under the instance
+  // key, so any member can discover it and self-join (the server can open
+  // neither blob). Picked members still get their normal wrapped copy above.
+  if (group && opts.open) {
+    if (!instanceKey) throw new Error("no instance key yet");
+    body.visibility = "open";
+    body.open_key = await encrypt(instanceKey, { k: b64 });
+  }
   const r = await (
     await fetch("/api/threads", {
       method: "POST",
