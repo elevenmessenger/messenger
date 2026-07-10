@@ -531,6 +531,11 @@ CREATE TABLE IF NOT EXISTS member_bots (
 		// A person's free-text "about me", encrypted under the instance key like
 		// their name and photo alt — user content, never readable by the server.
 		"ALTER TABLE users ADD COLUMN description_blob TEXT",
+		// A member's private per-viewer name overrides ("I call them Dermo",
+		// issue #577), sealed to their OWN public key — unlike the instance-key
+		// blobs above, not even other members can open it; the server holds
+		// ciphertext either way.
+		"ALTER TABLE users ADD COLUMN nicknames_blob TEXT",
 	} {
 		if _, err := db.sql.Exec(c); err != nil && !strings.Contains(err.Error(), "duplicate column") {
 			return err
@@ -828,6 +833,22 @@ func (db *DB) setUserLabelBlob(userID, blob string) error {
 func (db *DB) setUserDescriptionBlob(userID, blob string) error {
 	_, err := db.sql.Exec("UPDATE users SET description_blob = ? WHERE id = ? AND COALESCE(is_agent, 0) = 0", blob, userID)
 	return err
+}
+
+// setUserNicknamesBlob stores the member's per-viewer name overrides (issue
+// #577), sealed to their OWN public key — readable only by their devices,
+// which share the keypair ("" clears it).
+func (db *DB) setUserNicknamesBlob(userID, blob string) error {
+	_, err := db.sql.Exec("UPDATE users SET nicknames_blob = ? WHERE id = ? AND COALESCE(is_agent, 0) = 0", blob, userID)
+	return err
+}
+
+// userNicknamesBlob returns the member's own sealed nickname overrides ("" when
+// never set).
+func (db *DB) userNicknamesBlob(userID string) (string, error) {
+	var blob string
+	err := db.sql.QueryRow("SELECT COALESCE(nicknames_blob, '') FROM users WHERE id = ?", userID).Scan(&blob)
+	return blob, err
 }
 
 func (db *DB) userExists(id string) bool {

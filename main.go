@@ -370,6 +370,8 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("POST /api/presence", s.postPresence)
 	mux.HandleFunc("POST /api/avatar", s.postAvatar)
 	mux.HandleFunc("POST /api/description", s.postDescription)
+	mux.HandleFunc("GET /api/nicknames", s.getNicknames)
+	mux.HandleFunc("POST /api/nicknames", s.postNicknames)
 	mux.HandleFunc("POST /api/group-description", s.postGroupDescription)
 	mux.HandleFunc("GET /api/threads", s.getThreads)
 	mux.HandleFunc("POST /api/threads", s.postThread)
@@ -1321,6 +1323,58 @@ func (s *Server) postDescription(w http.ResponseWriter, r *http.Request) {
 	}
 	out, _ := json.Marshal(map[string]any{"type": "description", "user_id": uid, "description_blob": body.DescriptionBlob})
 	s.hub.broadcast <- outbound{data: out}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// The caller's per-viewer name overrides (issue #577): one blob holding every
+// "I call them Dermo", sealed by the client to the caller's OWN public key.
+// Viewer-private user content — it never rides the roster and never broadcasts
+// (a nickname is nobody else's business, not even its subject's); only the
+// owner's devices, which share the keypair, can open it. Opaque here, as ever.
+func (s *Server) getNicknames(w http.ResponseWriter, r *http.Request) {
+	token := r.URL.Query().Get("token")
+	if !s.tokenOK(token) {
+		httpError(w, http.StatusForbidden, "not a member")
+		return
+	}
+	uid, ok := s.db.deviceTokenUser(token)
+	if !ok {
+		httpError(w, http.StatusForbidden, "not a member")
+		return
+	}
+	blob, err := s.db.userNicknamesBlob(uid)
+	if err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"nicknames_blob": blob})
+}
+
+func (s *Server) postNicknames(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Token         string `json:"token"`
+		NicknamesBlob string `json:"nicknames_blob"`
+	}
+	if json.NewDecoder(r.Body).Decode(&body) != nil {
+		httpError(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	if !s.tokenOK(body.Token) {
+		httpError(w, http.StatusForbidden, "not a member")
+		return
+	}
+	uid, ok := s.db.deviceTokenUser(body.Token)
+	// One sealed entry is ~100 bytes of ciphertext; 64 KiB covers hundreds of
+	// members with room to spare (the description's 4 KiB is one field, this
+	// blob is a whole map).
+	if !ok || len(body.NicknamesBlob) > 64*1024 {
+		httpError(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	if err := s.db.setUserNicknamesBlob(uid, body.NicknamesBlob); err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
