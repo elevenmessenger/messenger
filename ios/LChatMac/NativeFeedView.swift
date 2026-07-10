@@ -430,8 +430,13 @@ struct NativeFeedView: View {
         // accept list bounced them), movies. No overlay chrome: the system's
         // own + drag badge is the affordance (Paul's call — idiomatic macOS).
         // In a default-command thread (text-only surface) the type list is
-        // empty, so the feed is not a drop target at all.
-        .onDrop(of: defaultCommand == nil ? Self.droppableTypes : [], isTargeted: nil) { providers in
+        // empty, so the feed is not a drop target at all. Same for a HIDDEN
+        // pane: RootView keeps every visited space alive in its ZStack, and
+        // AppKit's drag targeting ignores opacity/allowsHitTesting — without
+        // this gate the hidden space claims the drop and stages the file
+        // invisibly in ITS composer (the swipe monitor learned this first).
+        .onDrop(of: (isActive && defaultCommand == nil) ? Self.droppableTypes : [], isTargeted: nil) { providers in
+            guard isActive else { return false }
             stageProviders(providers)
             return true
         }
