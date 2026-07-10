@@ -15,6 +15,17 @@ or even recognise app logic — everything happens in the browser.
 > emit events and fold them back into state. Two devices that fold the same
 > events arrive at the same state by construction.
 
+> **The app schema.** To-do and Reminders are SCHEMA-DESCRIBED: a declarative
+> JSON schema (`schemas/<name>.json`, spec: `docs/app-schema.md`) declares
+> their state, folds, actions, and views, and BOTH platforms interpret it —
+> the web via `schema-engine.js` + `schema-render.js` (their app files wire
+> `schemaEvents`/`schemaRender` into defineApp and keep only the glue:
+> commands, preview/unread, chat wording, named parsers), the native apps via
+> the Swift twin engine with SwiftUI components. To change those apps' events,
+> folds, or view behaviour, change the schema (and its byte-identical copy in
+> `ios/LChatCore/Sources/LChatCore/Schemas/`) in the same PR; `npm test` holds
+> the twins together.
+
 An app is four small things:
 
 1. an **events map** — the event types it owns and how each folds into state,
@@ -359,6 +370,127 @@ render.) Three rules keep this honest:
 A default-command thread is text-only: the composer hides its attach affordances
 (there's no one to read a file), and they return if a bot joins.
 
+### Command panels — a transient results surface
+
+A command can answer with more than a private reply: `ctx.panel(spec)` opens a
+**panel** — a temporary, interactive surface in the chat you *typed* in, sitting
+just above the composer (or pinned above the feed with `position: "top"`). It's
+still the "answer in place" doctrine: nothing navigates, nothing overlays what
+you're reading (the panel takes layout space), and leaving is always the user's
+tap. Two working references: `apps/emoji.js` (`/emoji cat` opens a picker; a
+tap drops the emoji into your message via `panel.insertText`) and
+`apps/gif.js` (`/gif high five` shows Giphy results — it asks for the member's
+own free Giphy key on first launch, stored device-side; a tap posts the GIF
+into the chat as an ordinary encrypted attachment and closes the panel — its
+network + upload go through the host's scoped `ctx.host.gif` doorway, because
+apps never fetch).
+
+```js
+"/emoji": {
+  run(args, ctx) {
+    const results = searchEmoji(args);
+    if (!results.length) return ctx.reply({ text: "No matches." });
+    const opened = ctx.panel({
+      title: `Emoji matching “${args}”`,   // header line, next to the app's glyph
+      // position: "top",                  // pin above the feed instead (default: above the composer)
+      // animate: false,                   // appear/vanish instantly (default: ease up on open, roll down on dismiss)
+      render(el, panel) {                  // build DOM into el — textContent for anything user-typed
+        for (const r of results) {
+          const b = document.createElement("button");
+          b.textContent = r.ch;
+          b.onclick = () => { panel.insertText(r.ch); panel.close(); };
+          el.appendChild(b);
+        }
+      },
+      onClose() {},                        // optional: told when the panel is replaced or dismissed
+    });
+    if (!opened) ctx.reply({ text: "…" }); // no chat surface here → answer with a reply
+  },
+},
+```
+
+The `panel` handle a render gets:
+
+| member | what it does |
+| ------ | ------------ |
+| `panel.close()` | Dismiss the panel (the app deciding it's done). |
+| `panel.refresh()` | Re-run `render` (e.g. async results arrived — render a spinner first, refresh when ready). |
+| `panel.insertText(t)` | Insert `t` at the caret of the composer the panel sits above (forwarded to the native composer in the embedded shell). |
+| `panel.attachFiles(files)` | Stage files on that composer — the same encrypt-and-upload path the attach button uses. |
+| `panel.threadId` | The thread the panel is showing in (where you typed). |
+
+**A panel is generic UI, not a picker widget.** `render` gets a bare container
+and full control: build any DOM you like, own its clicks, and — because the
+handler's `ctx` is your app's real context — a button can dispatch a typed
+event straight into the thread's encrypted log, where it folds like any other
+app event:
+
+```js
+"/lunch": (args, ctx) => {
+  ctx.panel({
+    title: "Start the lunch poll?",
+    render(el, panel) {
+      for (const q of ["Pizza or noodles?", "Eat out or order in?"]) {
+        const b = document.createElement("button");
+        b.textContent = q;
+        b.onclick = async () => {
+          // An ordinary app event — encrypted, attributed, folded by every
+          // member. The panel was just the UI that chose it.
+          await ctx.emit({ type: "poll.create", id: ctx.id(), q, options: ["👍", "👎"] });
+          panel.close();
+        };
+        el.appendChild(b);
+      }
+    },
+  });
+},
+```
+
+`/gif` composes the same pieces the other way round: its tiles call a
+privileged **host doorway** (`ctx.host.gif` — search/download/upload) and then
+`ctx.emit` a chat message with the uploaded attachment. If your panel needs
+the network or another privileged capability, don't reach for `fetch` (apps
+never fetch — Invariants #7): add a narrow, named doorway to `setHostBridge`
+in `shell.js`, the way `gif` and the connected services do, and route any new
+external host through the server's CSP deliberately (CLAUDE.md documents the
+Giphy exception).
+
+**The declarative form (and member apps).** Instead of a `render` closure you
+may declare a top-level **`panel(data, el, panelCtx)`** hook on the app and
+call `ctx.panel({ title, data })` — the host synthesizes the render, handing
+your hook the JSON `data` plus a panelCtx of `{ close, insertText, emit, id,
+me, getState }`. This is the ONLY form the member-app sandbox supports (a
+closure can't cross its bridge — the hook runs in a fresh sandboxed frame
+mounted inside the panel), and it works identically compiled-in, so one file
+runs in both worlds: see `apps-disabled/mood.js` and
+`docs/building-member-apps.md § Command panels`.
+
+**On the native apps.** The Mac app runs panel commands through a hidden
+per-thread *command-host* webview — your panel code runs there unchanged
+(`insertText` reaches the native composer; `ctx.emit` posts for real). One
+extra step: add your command to `WebPanelCommands.catalog`
+(`ios/LChatCore/Sources/LChatCore/SlashCommands.swift`) so the native composer
+forwards it and lists it in the typeahead. Only commands that act in the
+CURRENT thread (or need no thread) belong there — the native page holds a
+single thread's key, so a command that routes elsewhere (/todo) can't resolve
+in it.
+
+Rules that keep panels honest:
+
+- **A panel is client-only chrome.** Never sent, never folded, gone on dismissal
+  or when the pane closes — state that matters goes through events, as ever.
+- **One per thread.** Opening another replaces it (the outgoing one's `onClose`
+  fires). The user can always dismiss it — its ✕, or Escape.
+- **It's a response, not an ambush.** Only open one from a command the user just
+  ran (`ctx.panel` exists only in command/mention handlers) — never spontaneously.
+- **`ctx.panel` returns `false`** when the thread has no mounted chat surface to
+  draw in — fall back to `ctx.reply`.
+- **It eases open and shut by default** (and honours reduce-motion); pass
+  `animate: false` for an instant panel. On the Mac the native shell drives the
+  one animation, from the same flag.
+- The usual surface rules apply: build DOM nodes, `textContent` for user
+  content, theme variables for styling (ship the CSS in your app's `styles`).
+
 ## The events map & the reducer
 
 Each handler is `(state, event, meta) => newState`. Rules:
@@ -442,6 +574,8 @@ server.
 | `ctx.threadId`               | anywhere      | The thread the app is acting in. |
 | `ctx.interval(fn,ms)`        | render only   | A ticker the framework stops for you on redraw / reset. |
 | `ctx.onCleanup(fn)`          | render only   | Run `fn` before the next redraw or on thread reset. |
+| `ctx.panel(spec)`            | commands only | Open a transient results panel where the command was typed (see "Command panels"). Returns `false` when the thread can't draw one. |
+| `ctx.closePanel()`           | commands only | Dismiss that thread's open command panel. |
 
 `ctx.interval` is how `remind.js` keeps its relative labels live without leaking
 a timer — never call `setInterval` directly in a render, or you'll leak one per
@@ -814,5 +948,7 @@ Keep any non-trivial parsing pure and exported (like `parseReminder` in
 - [ ] `import "/static/apps/<name>.js";` added in `web/static/shell.js`.
 - [ ] `node --check web/static/apps/<name>.js` passes.
 - [ ] Reducer / parser tests added to `test/apps.test.mjs`; `npm test` green.
+- [ ] A panel-opening command? Add it to `WebPanelCommands.catalog`
+      (`ios/LChatCore/.../SlashCommands.swift`) so the native apps forward it.
 - [ ] A user-facing changelog entry in `changelog/<date>-<slug>.md`.
 - [ ] No trailing whitespace; user content rendered with `textContent`.

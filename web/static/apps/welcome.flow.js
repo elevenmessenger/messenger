@@ -39,6 +39,13 @@ export default {
       id: "access",
       entries: [
         {
+          // Native shells (iOS/Mac): access is already secured by Sign in
+          // with Eleven — no browser key to lose, so the passkey ask is moot.
+          if: "native",
+          recordIfNew: { label: "Your access is already secured by your Eleven sign-in", value: "native" },
+          goto: "name",
+        },
+        {
           if: { any: ["bridge.enrolled", "done"] },
           recordIfNew: { label: "Saved your access securely with a passkey", value: "passkey" },
           // Just back from the passkey ceremony: acknowledge it worked, then
@@ -139,7 +146,9 @@ export default {
     },
     {
       id: "photo",
-      skipIf: ["done"],
+      // Native v1: no attachment flow in the conversation composer — the
+      // profile photo lives in your profile there.
+      skipIf: ["done", "native"],
       skipTo: "finish",
       bubbles: [
         {
@@ -210,6 +219,10 @@ export default {
     },
     {
       id: "finish",
+      // The completion marker: hosts without the web's localStorage flag (the
+      // native embed) read this recorded step to know the conversation is
+      // over and must not re-arm.
+      record: { label: "You're all set", value: "done" },
       effects: [{ verb: "markWelcomeDone" }],
       bubbles: [
         {
@@ -235,7 +248,8 @@ export default {
           advancing: false,
           effect: { verb: "openPendingThread" },
         },
-        { label: "Take the tour", advancing: false, effect: { verb: "startTour" } },
+        // The tour is the web's guided overlay — web-only for now.
+        { if: "!native", label: "Take the tour", advancing: false, effect: { verb: "startTour" } },
       ],
       end: true,
     },

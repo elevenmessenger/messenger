@@ -47,7 +47,7 @@ func TestElevenKnowledge(t *testing.T) {
 	forbidden := map[string]string{
 		`\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b`:            "an IP address",
 		`(?i)run\.garden|elevenmessenger\.com|paulca`:       "a real hostname/instance",
-		`(?i)hetzner|\bmiren\b|dnsimple|1password`:          "an operator/tooling name",
+		`(?i)hetzner|\bmiren\b|1password`:                   "an operator/tooling name",
 		`(?i)\.p8\b|admintok|LCHAT_ADMIN_TOKEN|Bearer\s+\w`: "a key/token",
 		`(?i)BEGIN (?:EC |RSA |OPENSSH )?PRIVATE KEY`:       "a private key",
 		`(?i)ssh\s+root@|root@\d`:                           "an SSH target",

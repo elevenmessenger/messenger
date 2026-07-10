@@ -49,6 +49,22 @@ public final class ThreadStore: ObservableObject {
         return AvatarSource(blobID: blobID, keyB64: key, baseURL: base, token: instance.deviceToken)
     }
 
+    /// Local-first render: publish the last session's folded rows (parked in
+    /// the Keychain by refresh) so entering a space you've been to shows its
+    /// chats immediately — the network refresh then reconciles in the
+    /// background, however long it takes. A no-op once anything is loaded, so
+    /// the loading scene is a truly-first-visit state.
+    public func hydrate() async {
+        guard threads.isEmpty else { return }
+        let origin = instance.origin
+        guard let snap = await Task.detached(priority: .userInitiated, operation: {
+            ThreadListSnapshot.load(origin: origin)
+        }).value else { return }
+        guard threads.isEmpty else { return } // a refresh raced us — it wins
+        threads = snap.rows
+        if instanceName.isEmpty { instanceName = snap.name }
+    }
+
     public func refresh() async {
         guard let api else { loadError = "This instance's address is invalid."; return }
         loading = true
@@ -90,7 +106,23 @@ public final class ThreadStore: ObservableObject {
         for (tid, mark) in folded.readMarks {
             serverReadMarks[tid] = max(serverReadMarks[tid] ?? 0, mark)
         }
-        threads = folded.rows
+        // A zero-thread fetch against rows we already hold is almost certainly
+        // a failed/offline fetch (the API calls degrade to empty) — keep what
+        // we have and let the next refresh reconcile, rather than blanking a
+        // list the member is looking at (and its snapshot with it).
+        if !folded.rows.isEmpty || threads.isEmpty {
+            threads = folded.rows
+        }
+        // Park the rows for next time: the hydrate() above is what makes
+        // re-entering a space instant across launches. Off-main, dedup-skipped
+        // (refresh refires on every socket frame; Keychain writes aren't free).
+        if !folded.rows.isEmpty {
+            let name = instanceName
+            let rows = folded.rows
+            Task.detached(priority: .utility) {
+                ThreadListSnapshot.save(origin: origin, name: name, rows: rows)
+            }
+        }
     }
 
     // Everything refresh() publishes, computed off the main actor.
@@ -263,7 +295,8 @@ public final class ThreadStore: ObservableObject {
             // Park the key + decrypted title for the notification extension: a
             // push's ciphertext is decrypted on-device against this store.
             SharedThreadKeys.save(threadID: t.id, entry: .init(
-                key: raw, title: title, origin: instance.origin, group: t.kind == "group"))
+                key: raw, title: title, origin: instance.origin, group: t.kind == "group",
+                myUid: myUserId))
             rows.append(ChatThread(
                 id: t.id,
                 kind: t.kind,
@@ -548,6 +581,7 @@ public final class ThreadStore: ObservableObject {
         "todo": "To-do", "remind": "Reminders", "poll": "Poll",
         "bookmarks": "Bookmarks", "board": "Whiteboard", "chat": "Chat",
         "connect": "Integrations", "dnsimple": "DNSimple", "github": "GitHub", "admin": "Admin",
+        "welcome": "Eleven", "setup": "Eleven", // the onboarding conversations — host-mounted, never in pickers
     ]
 
     // Each app's emoji face — the sidebar/list avatar, mirroring the `glyph`
@@ -556,7 +590,7 @@ public final class ThreadStore: ObservableObject {
     nonisolated private static let appGlyphs: [String: String] = [
         "todo": "✓", "remind": "⏰", "poll": "📊",
         "bookmarks": "🔖", "board": "🎨", "chat": "💬", "admin": "🛠️",
-        "connect": "🔌", "dnsimple": "🌐", "github": "🐙",
+        "connect": "🔌", "dnsimple": "🌐", "github": "🐙", "welcome": "🕚", "setup": "🕚",
     ]
 
     // A one-line "what you'd do here" blurb, shown as the sidebar subtitle for an

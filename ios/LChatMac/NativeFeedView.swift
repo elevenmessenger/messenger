@@ -1,6 +1,7 @@
 import LChatCore
 import SwiftUI
 import AVFoundation
+import os
 // One thread's natively-folded feed — the real native chat surface (mounted by
 // the takeover's NativeChatView and the Debug diff pane alike), rendered with
 // the shared MessageBubble leaf views.
@@ -46,6 +47,7 @@ struct NativeFeedView: View {
 
     init(model: ChatFeedModel, thread: ChatThread, myUserId: String, isGroup: Bool,
          isActive: Bool = true, roster: [RosterEntry],
+         instance: SavedInstance? = nil, instanceKeyB64: String? = nil,
          mentionAvatar: @escaping (String) -> AvatarSource?) {
         // The model arrives PARKED (NativeFeedModelCache) — folded messages and
         // a live socket survive leaving the chat, so re-opening never flashes.
@@ -61,16 +63,25 @@ struct NativeFeedView: View {
         // The app-thread's default command (To-do: plain text adds a to-do) —
         // the web's defaultCommandFor, so every composer routes identically.
         self.defaultCommand = AppDefaultCommand.spec(appID: thread.appId, hasBot: self.hasBot)
-        // The thread's app-local verbs for the "/" typeahead (/add in To-do) —
-        // shown bot or no bot, like the web's commandCatalog(threadId).
-        self.appCommands = AppDefaultCommand.localCommands(appID: thread.appId)
+        // The thread's app-local verbs for the "/" typeahead (/add in To-do),
+        // then the command-host verbs (/emoji) — every native composer offers
+        // what the per-thread command webview can answer (see sendDraft).
+        self.appCommands = AppDefaultCommand.localCommands(appID: thread.appId) + WebPanelCommands.catalog
         self.threadID = thread.id
+        // The command host needs the full thread (key) + instance to seed its
+        // webview; nil (a mount without an instance) just disables forwarding.
+        self.thread = thread
+        self.instance = instance
+        self.instanceKeyB64 = instanceKeyB64
     }
 
     private let defaultCommand: AppDefaultCommand.Spec?
     private let appCommands: [(name: String, desc: String)]
 
     private let threadID: String
+    private let thread: ChatThread
+    private let instance: SavedInstance?
+    private let instanceKeyB64: String?
 
     // The companion app's start-of-history intro (chatIntro on the web),
     // shown above the earliest message once all history is loaded.
@@ -90,6 +101,13 @@ struct NativeFeedView: View {
     @State private var routeNotice: String?
     @State private var routeNoticeGen = 0
     @State private var dcRouting = false
+    // The thread's COMMAND HOST — the hidden per-thread webview that runs
+    // mini-app slash commands (/emoji) and shows their panels; the panel
+    // reveals the webview above the composer (see CommandPanelWebView.swift).
+    @State private var commandHost: CommandHost?
+    @State private var panelVisible = false
+    @State private var panelHeight: CGFloat = 240
+    @State private var panelAnimates = true // the open post's animate flag, reused on close
     // The native composer's draft — cleared only when a send actually reaches
     // the server (model.send returns false on a down socket, keeping the text).
     @State private var draft = ""
@@ -128,8 +146,6 @@ struct NativeFeedView: View {
     // True while a horizontal swipe is actively dragging the gutter — the
     // zero-delta release event snaps only when a drag was in flight.
     @State private var draggingTimes = false
-    // A Finder drag is hovering the feed (drop-to-attach highlight).
-    @State private var dropTargeted = false
     // The bubble stage is sized from the VIEWPORT (minus row padding 20, run
     // spacer 48, and the gutter — reserved whether or not it's on screen, so
     // revealing times never resizes a bubble), capped at a readable measure.
@@ -401,37 +417,26 @@ struct NativeFeedView: View {
             if let swipeMonitor { NSEvent.removeMonitor(swipeMonitor) }
             swipeMonitor = nil
         }
-        // Drop-to-attach: files dragged from the Finder stage exactly like the
-        // + button's picks (downscale/allowlist/encrypt), with the web's
-        // drop-overlay highlight while hovering.
+        // Drop-to-attach: anything draggable stages exactly like the + button's
+        // picks — Finder files (fileURL), app-vended images (CleanShot, Photos:
+        // raw image data and/or a FILE PROMISE, which is why a fileURL-only
+        // accept list bounced them), movies. No overlay chrome: the system's
+        // own + drag badge is the affordance (Paul's call — idiomatic macOS).
         // In a default-command thread (text-only surface) the type list is
-        // empty, so the feed is NOT a drop target — no "Drop to attach"
-        // highlight inviting a drop that would only be refused.
-        .onDrop(of: defaultCommand == nil ? [.fileURL] : [], isTargeted: $dropTargeted) { providers in
-            for provider in providers {
-                _ = provider.loadObject(ofClass: URL.self) { url, _ in
-                    guard let url else { return }
-                    DispatchQueue.main.async { stage(url) }
-                }
-            }
+        // empty, so the feed is not a drop target at all.
+        .onDrop(of: defaultCommand == nil ? Self.droppableTypes : [], isTargeted: nil) { providers in
+            stageProviders(providers)
             return true
         }
-        .overlay {
-            if dropTargeted {
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .strokeBorder(Color.accentColor, style: StrokeStyle(lineWidth: 2, dash: [7, 5]))
-                    .background(RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .fill(Color.accentColor.opacity(0.06)))
-                    .overlay {
-                        Label("Drop to attach", systemImage: "paperclip")
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(Color.accentColor)
-                    }
-                    .padding(8)
-                    .allowsHitTesting(false)
-            }
-        }
     }
+
+    // What the feed accepts on a drop: real files, promised files (how most
+    // apps vend drags — screenshots, Photos), and raw image/movie data.
+    static let droppableTypes: [UTType] = {
+        var types: [UTType] = [.fileURL, .image, .movie]
+        types += NSFilePromiseReceiver.readableDraggedTypes.compactMap { UTType($0) }
+        return types
+    }()
 
     static let bottomSentinel = "bottom-sentinel"
 
@@ -481,6 +486,17 @@ struct NativeFeedView: View {
             }
             if let f = frames.rows[id], f.maxY <= frames.viewport.height + 2 {
                 settled = true // flush — reveal
+                // Flush NOW isn't flush in a beat: a send clears the staged
+                // strip a moment after this verify passes, the composer inset
+                // shrinks, and the content shifts under the satisfied pin —
+                // an image bubble lands below the fold (Paul's screenshot).
+                // Confirm the pin HELD; if the layout moved, keep pinning.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                    guard model.messages.last?.id == id,
+                          let f2 = frames.rows[id],
+                          f2.maxY > frames.viewport.height + 2 else { return }
+                    pinUntilSettled(proxy, attempts: max(attempts - 1, 2), rescues: rescues)
+                }
                 return
             }
             if frames.rows.isEmpty, let first = model.messages.first?.id {
@@ -586,6 +602,7 @@ struct NativeFeedView: View {
                           onImageTap: { att, image, frame in
                               app.lightbox = LightboxItem(id: att.id, name: att.name,
                                                           image: image, sourceFrame: frame)
+                              upgradeLightbox(att, frame: frame)
                           },
                           onFileTap: { att in download(att) },
                           onVideoTap: { att, frame in playVideo(att, from: frame) },
@@ -674,6 +691,33 @@ struct NativeFeedView: View {
                                mentionAvatar: mentionAvatar) { pick($0, token: token) }
                     .padding(.horizontal, 10)
             }
+            // A command's results panel (the command-host webview — the page
+            // draws its own header + ✕): in-flow above the banners, occupying
+            // layout like the web's .cmd-panel, sized by the page's measure.
+            // Mounted PERMANENTLY at height 0 once the host exists, for three
+            // reasons: revealing by height (not insertion) animates as a real
+            // ease-up instead of SwiftUI's insertion fade; the page always has
+            // the pane's true width, so its height measure is right the first
+            // time (no post-reveal jump); and an attached webview keeps its
+            // rendering callbacks live.
+            if let host = commandHost {
+                // The command-host page suppresses its own border/shadow (the
+                // webview is edge-to-edge there) — this frame is the panel's
+                // chrome: a hairline and a subtle lift, matching the web's
+                // .cmd-panel. Both fade with visibility so the parked 0-height
+                // frame leaves no ghost line above the composer.
+                CommandPanelWebView(host: host)
+                    .frame(height: panelVisible ? panelHeight : 0)
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .strokeBorder(.primary.opacity(panelVisible ? 0.08 : 0), lineWidth: 1)
+                    )
+                    .shadow(color: .black.opacity(panelVisible ? 0.10 : 0), radius: 7, y: 2)
+                    .padding(.horizontal, 8)
+                    .allowsHitTesting(panelVisible)
+                    .accessibilityHidden(!panelVisible)
+            }
             if let replyTo {
                 composerBanner("Replying to \(replyTo.name ?? "")",
                                detail: replyTo.snippet) { cancelReply() }
@@ -724,6 +768,9 @@ struct NativeFeedView: View {
             // The typing beats: alive while there's a draft, an immediate
             // clear when it empties (edits don't announce themselves).
             model.typingBeat(active: !text.isEmpty && editingID == nil)
+            // A "/" draft pre-warms the command host, so the page has booted
+            // by the time Enter runs the command (a cold page queues it).
+            if text.first == "/", commandHost == nil { ensureCommandHost() }
         }
     }
 
@@ -908,10 +955,20 @@ struct NativeFeedView: View {
                     return .ignored
                 }
                 .onKeyPress(.escape) {
-                    guard !taItems.isEmpty else { return .ignored }
-                    taToken = nil
-                    taItems = []
-                    return .handled
+                    if !taItems.isEmpty {
+                        taToken = nil
+                        taItems = []
+                        return .handled
+                    }
+                    // An open command panel is the most recently summoned
+                    // layer — Escape peels it before reply/edit below (the
+                    // page posts {panel: null} back, which collapses the
+                    // frame, so the panel's onClose hook always runs).
+                    if panelVisible {
+                        commandHost?.dismissPanel()
+                        return .handled
+                    }
+                    return .ignored
                 }
                 .focused($composerFocused)
                 // Regaining the app drops the caret into the message box, the
@@ -982,6 +1039,54 @@ struct NativeFeedView: View {
         }
     }
 
+    // The thread's command host, created on first use (and pre-warmed the
+    // moment a draft turns into a "/" — see onChange(of: draft)). Re-points
+    // `sink` at THIS mount every call, like the model-cache re-point pattern,
+    // so a revisited thread's cached host talks to the pane on screen.
+    @discardableResult
+    private func ensureCommandHost() -> CommandHost? {
+        guard let instance else { return nil }
+        let host = commandHost ?? CommandHostCache.shared.host(
+            for: instance, thread: thread, myUserId: myUserId, instanceKeyB64: instanceKeyB64)
+        if commandHost == nil { commandHost = host }
+        host.sink = { event in
+            switch event {
+            case .panel(_, let height, let animate): // the web panel draws its own header
+                // The app's call (spec.animate): ease the reveal, or appear
+                // instantly. The web panel skips its in-page ease in command-
+                // host mode, so this is the ONE animation either way.
+                panelAnimates = animate
+                withAnimation(animate ? .easeOut(duration: 0.22) : nil) {
+                    panelHeight = min(height, 340)
+                    panelVisible = true
+                }
+            case .panelClosed:
+                withAnimation(panelAnimates ? .easeIn(duration: 0.2) : nil) {
+                    panelVisible = false
+                }
+            case .panelHeight(let h):
+                // Late re-measures (fonts, images) ease too — an abrupt snap
+                // here read as a "jump" after the reveal.
+                if panelVisible {
+                    withAnimation(panelAnimates ? .easeInOut(duration: 0.18) : nil) {
+                        panelHeight = min(h, 340)
+                    }
+                }
+            case .composerInsert(let text):
+                // A panel acting on the composer (an /emoji tap). Caret-aware
+                // splicing needs the NSTextView-backed field (the typeahead's
+                // known limitation) — append, the common caret-at-end case.
+                draft += text
+                composerFocused = true
+            case .notice(let from, let text):
+                // A command's private "only visible to you" reply — the same
+                // inline slot the default-command push-back uses.
+                setRouteNotice(from.isEmpty ? text : "\(from) — \(text)")
+            }
+        }
+        return host
+    }
+
     private func sendDraft() {
         // An edit replaces the message in place — no attachments/reply staging.
         // cancelEdit (not inline clears) so an edit inside an open thread view
@@ -996,6 +1101,21 @@ struct NativeFeedView: View {
         // theme, everything else falls through to a normal send so a bot
         // answers it (matching the web).
         if staged.isEmpty, replyTo == nil, draft.first == "/" {
+            // A command the web engine owns (/emoji — WebPanelCommands) runs in
+            // the thread's command-host webview: its reply posts back as an
+            // inline notice, a panel reveals the webview above the composer.
+            // Cleared immediately, like the web composer — runCommand consumes
+            // a command attempt synchronously (a booting page queues it).
+            if WebPanelCommands.owns(draft) {
+                if let host = ensureCommandHost() {
+                    cmdLog.notice("forwarding to the command host: \(draft, privacy: .public)")
+                    host.run(draft)
+                    draft = "" // onChange(of: draft) ends the typing beat
+                } else {
+                    cmdLog.error("no command host (no instance for this pane) — command dropped")
+                }
+                return
+            }
             switch SlashCommand.parse(draft, meName: model.myScreenName) {
             case .me(let line):
                 if model.sendAction(line) { draft = "" }
@@ -1093,6 +1213,21 @@ struct NativeFeedView: View {
                         row: { m, showSender in threadBubble(m, showSender: showSender) })
     }
 
+    // The feed hands the lightbox its downsampled thumbnail so the zoom opens
+    // instantly; the full-fidelity decode (off-main, cached under its own size
+    // class) swaps in underneath once it lands — unless the lightbox has
+    // already moved on or closed. (Animated GIFs decode full in the feed, so
+    // the swap is a cache hit and a no-op.)
+    private func upgradeLightbox(_ att: Attachment, frame: CGRect) {
+        guard let source = model.blobSource(att) else { return }
+        Task {
+            guard let full = await BlobImageLoader.shared.image(source),
+                  app.lightbox?.id == att.id else { return }
+            app.lightbox = LightboxItem(id: att.id, name: att.name,
+                                        image: full, sourceFrame: frame)
+        }
+    }
+
     private func threadBubble(_ m: ChatFeedModel.Message, showSender: Bool) -> some View {
         MessageBubble(message: m, showSender: showSender,
                       theme: theme,
@@ -1100,6 +1235,7 @@ struct NativeFeedView: View {
                       onImageTap: { att, image, frame in
                           app.lightbox = LightboxItem(id: att.id, name: att.name,
                                                       image: image, sourceFrame: frame)
+                          upgradeLightbox(att, frame: frame)
                       },
                       onFileTap: { att in download(att) },
                       onVideoTap: { att, frame in playVideo(att, from: frame) },
@@ -1247,25 +1383,46 @@ struct NativeFeedView: View {
         }
     }
 
-    // Pasted content: file URLs route through stage(url); raw image data
-    // stages as a PNG (like the web composer's paste-to-upload).
+    // Pasted content routes through the same provider pipeline as drops.
     private func handlePaste(_ providers: [NSItemProvider]) {
+        stageProviders(providers)
+    }
+
+    // ONE pipeline for every provider source (paste, drop): a real file URL
+    // stages directly; anything else that reads as an image or movie is
+    // materialised via loadFileRepresentation — which works whether the app
+    // vended raw data or a file promise (CleanShot, Photos: the provider
+    // fulfils the promise into the temp file it hands us). The temp URL dies
+    // when the closure returns, so the bytes are read inside it.
+    private func stageProviders(_ providers: [NSItemProvider]) {
         for provider in providers {
+            // Verification tap (names, never content) — drags arrive in wildly
+            // different shapes per source app; this is how the next "my drag
+            // doesn't work" gets diagnosed without an instrumented build.
+            Logger.identity.info("drop provider types: \(provider.registeredTypeIdentifiers.joined(separator: ", "), privacy: .public) suggested: \(provider.suggestedName ?? "-", privacy: .public)")
             if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
                 _ = provider.loadObject(ofClass: URL.self) { url, _ in
                     if let url { DispatchQueue.main.async { stage(url) } }
                 }
                 continue
             }
-            let types: [UTType] = [.png, .jpeg, .tiff, .image]
+            let types: [UTType] = [.png, .jpeg, .tiff, .heic, .image, .movie]
             guard let type = types.first(where: {
                 provider.hasItemConformingToTypeIdentifier($0.identifier)
             }) else { continue }
-            provider.loadDataRepresentation(forTypeIdentifier: type.identifier) { data, _ in
-                guard let data else { return }
-                DispatchQueue.main.async {
-                    stage(data: data, name: "pasted.png", type: .png)
+            _ = provider.loadFileRepresentation(forTypeIdentifier: type.identifier) { url, error in
+                if let error {
+                    Logger.identity.error("drop fileRep failed: \(String(describing: error), privacy: .public)")
                 }
+                guard let url, let data = try? Data(contentsOf: url) else { return }
+                // Prefer the drag's human name; the temp file supplies the
+                // extension (its name is machine-generated but correctly typed).
+                let ext = url.pathExtension
+                let base = provider.suggestedName ?? url.deletingPathExtension().lastPathComponent
+                let name = ext.isEmpty || base.lowercased().hasSuffix("." + ext.lowercased())
+                    ? base : base + "." + ext
+                let staged = UTType(filenameExtension: url.pathExtension) ?? type
+                DispatchQueue.main.async { stage(data: data, name: name, type: staged) }
             }
         }
     }

@@ -2,23 +2,24 @@ import LChatCore
 import SwiftUI
 
 // The main index: the active server's chats (DMs, groups, Notes), each with a
-// decrypted name + last-message preview. Tapping one pushes its feed; the top-left
-// server button slides in the server drawer (see RootView). The ThreadStore does
-// the native ECIES unwrap + preview decryption; this view is just presentation.
+// decrypted name + last-message preview, titled with the space's name — pushed
+// over the spaces home screen, so "back" is how you switch space. Tapping a
+// chat pushes its feed. The ThreadStore does the native ECIES unwrap + preview
+// decryption; this view is just presentation.
 struct ThreadListView: View {
     @State private var showSettings = false
     @EnvironmentObject var app: AppState
     @ObservedObject var store: ThreadStore
-    @Binding var path: [String]
-    @Binding var showServers: Bool
-    // Freezes this list's scroll while a finger that might be opening the drawer
-    // is down, so the panel slides in without the list scrolling under it.
-    var lockScroll: Bool = false
+    @Binding var path: [Route]
     @State private var showNew = false
     @State private var search = ""
     @Environment(\.scenePhase) private var scenePhase
     // Files waiting in the share-extension inbox (app-group container).
     @State private var shareFiles: [URL] = []
+
+    // One landing check per view lifetime (WelcomeLanding's UserDefaults flag
+    // makes it once per device+instance across launches).
+    @State private var welcomeChecked = false
 
     // The funnel menu's filters (web parity: Online only + People/Bots/Apps).
     @State private var filterOnline = false
@@ -57,12 +58,10 @@ struct ThreadListView: View {
             if search.trimmingCharacters(in: .whitespaces).isEmpty {
                 ThreadListCollection(
                     threads: visibleThreads,
-                    lockScroll: lockScroll,
-                    onSelect: { path.append($0) },
+                    onSelect: { path.append(.thread($0)) },
                     onClose: { store.setHidden($0, true) },
                     onPin: { store.setPinned($0, !$0.pinned) },
-                    onToggleUnread: { $0.unread ? store.markRead($0) : store.markUnread($0) },
-                    onRefresh: { await load() }
+                    onToggleUnread: { $0.unread ? store.markRead($0) : store.markUnread($0) }
                 )
                 // Extend under the nav bar (and home indicator) so the list scrolls
                 // *behind* the frosted bar; the collection view's automatic content
@@ -75,36 +74,80 @@ struct ThreadListView: View {
                 searchResults
             }
         }
+        // An active funnel says so in words, in the layout, right where the
+        // missing rows would be — the toolbar's filled glyph alone proved too
+        // quiet a cue when a chat silently vanished from the list. Occupies
+        // safe-area space (never floats over rows), with a one-tap way back.
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if filtering { filterChip }
+        }
         .searchable(text: $search, prompt: "Search chats")
-        .overlay { if store.loading && store.threads.isEmpty { ProgressView() } }
+        // A fresh member lands straight in Eleven's welcome conversation (the
+        // web's maybeStartWelcome, natively): open the welcome app-thread on
+        // first entry while its conversation is unfinished — the thread's
+        // webview runs the same client-local script the web runs.
+        .onReceive(store.$threads) { list in
+            guard !welcomeChecked, !list.isEmpty else { return }
+            welcomeChecked = true
+            Task {
+                // Creators land in the admin SETUP conversation, joiners in
+                // the WELCOME one — mutually exclusive by construction (a
+                // creator has no welcome thread, a joiner no pending setup).
+                if let setup = await SetupLanding.threadToLand(instance: store.instance, threads: list),
+                   path == [.chats] {
+                    path.append(.thread(setup.id))
+                } else if let welcome = await WelcomeLanding.threadToLand(instance: store.instance, threads: list),
+                          path == [.chats] {
+                    path.append(.thread(welcome.id))
+                }
+            }
+        }
+        // First load only — entering a space whose chats we already hold shows
+        // them immediately; otherwise the brand's smoke plays under the (already
+        // slid-in) chrome until the rows land. Deliberately NO fade in or out:
+        // the only motion is the navigation slide itself — any animation here
+        // repaints around the large title and reads as the space name fading.
+        .overlay {
+            if store.loading && store.threads.isEmpty {
+                ChatsLoadingScene()
+            }
+        }
         .overlay { if !store.loading && store.threads.isEmpty { empty } }
-        .navigationTitle(serverTitle) // backs the chat screen's back button
-        .navigationBarTitleDisplayMode(.inline)
+        // The funnel can narrow the list to nothing — say so instead of
+        // presenting a silently blank pane.
+        .overlay {
+            if !store.loading, !store.threads.isEmpty, filtering, visibleThreads.isEmpty,
+               search.trimmingCharacters(in: .whitespaces).isEmpty {
+                filteredEmpty
+            }
+        }
+        // The space's name IS the screen's title (the Mimestream "Inbox:
+        // Primary" shape) — and it backs the chat screen's back button, so
+        // leaving a chat reads "‹ Family". Back from HERE is the spaces home.
+        .navigationTitle(serverTitle)
+        .navigationBarTitleDisplayMode(.large)
         .toolbar {
-            ToolbarItem(placement: .topBarLeading) {
-                Button { showServers = true } label: {
-                    Avatar(name: serverTitle, size: 30, photo: app.serverAvatars[store.instance.id])
-                }
-                .accessibilityLabel("Servers")
+            // Cog then filter, each its OWN glass capsule (the spacer splits
+            // them) — settings and filtering are unrelated acts, not a group.
+            ToolbarItem(placement: .topBarTrailing) {
+                Button { showSettings = true } label: { Image(systemName: "gearshape") }
+                    .accessibilityLabel("Server settings")
             }
-            // Centered two-line title: server name over its host (the NetNewsWire
-            // pattern). A large collapsing title doesn't work over the UIKit list.
-            ToolbarItem(placement: .principal) {
-                VStack(spacing: 0) {
-                    Text(serverTitle).font(.headline).lineLimit(1)
-                    Text(store.instance.hostLabel).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                }
-                .accessibilityElement(children: .combine)
-            }
-            ToolbarItem(placement: .primaryAction) {
-                Button { showNew = true } label: { Image(systemName: "square.and.pencil") }
-                    .accessibilityLabel("New chat")
+            if #available(iOS 26.0, *) {
+                ToolbarSpacer(.fixed, placement: .topBarTrailing)
             }
             // List filters (web's funnel beside search): online-only + the
             // People/Bots/Apps categories. Filled glyph while narrowing.
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
-                    Toggle("Online only", isOn: $filterOnline)
+                    // A picker in a fixed order — the checkmark marks the view
+                    // you're in, and the usual accidental tap (the top row,
+                    // while unfiltered) re-picks "All chats", a no-op.
+                    Picker("View", selection: $filterOnline) {
+                        Text("All chats").tag(false)
+                        Text("Online only").tag(true)
+                    }
+                    .pickerStyle(.inline)
                     Divider()
                     Toggle("People", isOn: $filterPeople)
                     Toggle("Bots", isOn: $filterBots)
@@ -116,14 +159,24 @@ struct ThreadListView: View {
                 }
                 .accessibilityLabel("Filter chats")
             }
-            // Per-server settings (profile name, theme) — the cog beside search.
-            ToolbarItem(placement: .topBarTrailing) {
-                Button { showSettings = true } label: { Image(systemName: "gearshape") }
-                    .accessibilityLabel("Server settings")
+            // Compose sits beside the bottom search field, like Messages.
+            // Pre-26 systems keep it top-right (no bottom search bar there).
+            if #available(iOS 26.0, *) {
+                DefaultToolbarItem(kind: .search, placement: .bottomBar)
+                ToolbarSpacer(.fixed, placement: .bottomBar)
+                ToolbarItem(placement: .bottomBar) {
+                    Button { showNew = true } label: { Image(systemName: "square.and.pencil") }
+                        .accessibilityLabel("New chat")
+                }
+            } else {
+                ToolbarItem(placement: .primaryAction) {
+                    Button { showNew = true } label: { Image(systemName: "square.and.pencil") }
+                        .accessibilityLabel("New chat")
+                }
             }
         }
         .sheet(isPresented: $showNew) {
-            NewChatView(store: store) { newID in path.append(newID) }
+            NewChatView(store: store) { newID in path.append(.thread(newID)) }
         }
         .sheet(isPresented: $showSettings) {
             ServerSettingsSheet(store: store)
@@ -136,10 +189,10 @@ struct ThreadListView: View {
                     Button {
                         NativeChatScreen.pendingShare = (t.id, shareFiles)
                         shareFiles = []
-                        path.append(t.id)
+                        path.append(.thread(t.id))
                     } label: {
                         HStack(spacing: 10) {
-                            Avatar(name: t.title, size: 34, source: t.avatar, glyph: t.glyph)
+                            Avatar(name: t.title, size: 34, source: t.avatar, photo: t.isEleven ? ElevenBrand.icon : nil, glyph: t.glyph)
                             Text(t.title).font(.body.weight(.medium)).lineLimit(1)
                             if let badge = t.badge { AgentBadge(badge) }
                         }
@@ -162,11 +215,6 @@ struct ThreadListView: View {
             if phase == .active { shareFiles = ShareInbox.pending() }
         }
         .onAppear { shareFiles = ShareInbox.pending() }
-        .navigationDestination(for: String.self) { id in
-            ThreadDestination(store: store, id: id)
-        }
-        // Pull-to-refresh lives on the UIKit collection view (ThreadListCollection),
-        // not SwiftUI's .refreshable, since the scroll view is now UIKit's.
         // Keyed on the instance: when the store swaps in place (switching server),
         // SwiftUI reuses this view, so an un-keyed .task would not re-fire and the new
         // server's chats would never load.
@@ -189,10 +237,10 @@ struct ThreadListView: View {
                 Section("Conversations") {
                     ForEach(visibleThreads) { t in
                         Button {
-                            path.append(t.id)
+                            path.append(.thread(t.id))
                         } label: {
                             HStack(spacing: 10) {
-                                Avatar(name: t.title, size: 34, source: t.avatar, glyph: t.glyph)
+                                Avatar(name: t.title, size: 34, source: t.avatar, photo: t.isEleven ? ElevenBrand.icon : nil, glyph: t.glyph)
                                 Text(t.title).font(.body.weight(.medium)).lineLimit(1)
                                 if let badge = t.badge { AgentBadge(badge) }
                             }
@@ -206,7 +254,7 @@ struct ThreadListView: View {
                     ForEach(Array(messageMatches.enumerated()), id: \.offset) { _, hit in
                         Button {
                             NativeChatScreen.pendingJump = (hit.thread.id, hit.message.id)
-                            path.append(hit.thread.id)
+                            path.append(.thread(hit.thread.id))
                         } label: {
                             HStack(spacing: 10) {
                                 Avatar(name: hit.thread.title, size: 34,
@@ -257,6 +305,60 @@ struct ThreadListView: View {
         .padding()
     }
 
+    // The quiet capsule under the nav bar while the funnel narrows: what the
+    // filter is doing in plain words (chatFilterSummary, shared with the Mac)
+    // plus the ✕ that restores the defaults. Secondary tones on purpose — it
+    // informs, the list stays the subject.
+    private var filterChip: some View {
+        HStack(spacing: 5) {
+            Image(systemName: "line.3.horizontal.decrease")
+                .font(.caption2.weight(.semibold))
+            Text(chatFilterSummary(onlineOnly: filterOnline, people: filterPeople,
+                                   bots: filterBots, apps: filterApps) ?? "")
+                .font(.footnote)
+                .lineLimit(1)
+            Button { resetFilters() } label: {
+                Image(systemName: "xmark.circle.fill")
+                    .font(.footnote)
+                    .foregroundStyle(.tertiary)
+                    // Grow the tap target without growing the capsule.
+                    .padding(6)
+                    .contentShape(Rectangle())
+            }
+            .padding(-6)
+            .accessibilityLabel("Show all chats")
+        }
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(Capsule().fill(.fill.tertiary))
+        .padding(.vertical, 6)
+        .frame(maxWidth: .infinity)
+        // The list scrolls behind this strip (it ignores the top safe area),
+        // so frost it like the bar above rather than letting rows collide.
+        .background(.bar)
+    }
+
+    // Back to the funnel's defaults: every category on, online-only off.
+    private func resetFilters() {
+        filterOnline = false
+        filterPeople = true
+        filterBots = true
+        filterApps = true
+    }
+
+    // The funnel emptied the list. Name the online case — it's the one people
+    // actually hit — and fall back to a generic line for the category toggles.
+    private var filteredEmpty: some View {
+        VStack(spacing: 8) {
+            Image(systemName: "line.3.horizontal.decrease.circle")
+                .font(.system(size: 36)).foregroundStyle(.secondary)
+            Text(filterOnline ? "Nobody is online" : "No chats match your filters")
+                .font(.callout).foregroundStyle(.secondary)
+        }
+        .padding()
+    }
+
     // One instance-wide socket keeps the LIST live (the Mac sidebar's trick):
     // the hub fans every thread's frames to any member connection, so stored-
     // message activity — including a brand-new member's first message —
@@ -296,6 +398,9 @@ struct ThreadListView: View {
     }
 
     private func load() async {
+        // Local first: last session's rows render instantly (loading is a
+        // truly-first-visit state); the network refresh reconciles behind them.
+        await store.hydrate()
         await store.refresh()
         startLive()
         app.note(id: store.instance.id, myUserId: store.myUserId, groupName: store.instanceName)
@@ -309,15 +414,43 @@ struct ThreadListView: View {
     }
 }
 
+// The chat list's first-load state: an opaque surface carrying the brand's
+// smoke-and-motes scene (web bootscene.js's native twin), with the spinner
+// joining only if the load drags — the same tuned feel as the retired
+// space-switch scene it replaces. Reduce Motion drops the drifting particles.
+// The surface stays out of the large-title region (it respects the safe area)
+// so the space name never has loader pixels moving under it.
+private struct ChatsLoadingScene: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var spinner = false
+
+    var body: some View {
+        ZStack {
+            Color(.systemBackground)
+            // A fraction of full strength: the shared AmbientField is tuned
+            // for the create-space stage, where the scene IS the show — in a
+            // loading beat it's barely noticeable, by design.
+            if !reduceMotion { SmokeSceneView().opacity(0.2) }
+            if spinner {
+                ProgressView().accessibilityLabel("Loading chats")
+            }
+        }
+        .task {
+            try? await Task.sleep(for: .seconds(0.5))
+            spinner = true
+        }
+    }
+}
+
 // Resolves a pushed thread id against the (observed) store, tolerating the store
 // still loading — a notification tap routes here before the fresh ThreadStore has
 // fetched anything, and bailing to "not found" on that race strands the tap.
 struct ThreadDestination: View {
     @ObservedObject var store: ThreadStore
     let id: String
-    // iOS adoption of the native feed (docs/native-chat.md), behind the server
-    // drawer's "Native chat (beta)" toggle — the webview ChatView stays the
-    // default until parity.
+    // The navigation path, for surfaces that hop threads (the Eleven
+    // conversation's "Say hi to {inviter}" chip).
+    @Binding var path: [Route]
 
     var body: some View {
         if let t = store.threads.first(where: { $0.id == id }) {
@@ -333,17 +466,28 @@ struct ThreadDestination: View {
                 }
         } else if store.loading || store.threads.isEmpty {
             ProgressView()
-                .task { await store.refresh() } // cold-launch tap: make sure a load is in flight
+                // Cold-launch tap: the snapshot usually resolves the thread
+                // instantly; the refresh covers a genuinely new one.
+                .task { await store.hydrate(); await store.refresh() }
         } else {
             ContentUnavailableView("Chat not found", systemImage: "bubble.left")
         }
     }
 
     @ViewBuilder private func chatSurface(_ t: ChatThread) -> some View {
-        // Mini-app threads always take the webview surface — the app's own
-        // interface — whatever the native-feed flag says.
+        // Mini-app threads take the webview surface — with two native
+        // exceptions: Eleven's onboarding conversations (setup, welcome) run
+        // on the bundled flow interpreter, and schema-described mini-apps
+        // (To-do, Reminders) render the schema-driven Interface plus the
+        // companion Chat view. Everything else keeps the webview, whatever
+        // the native-feed flag says.
         if !t.isApp {
             NativeChatScreen(instance: store.instance, thread: t, store: store)
+        } else if t.appId == "setup" || t.appId == "welcome" {
+            ElevenChatScreen(instance: store.instance, thread: t, store: store, path: $path)
+        } else if AppSchemaRegistry.hasSchema(for: t.appId), !t.threadKeyB64.isEmpty,
+                  let screen = SchemaAppScreen(instance: store.instance, thread: t, store: store) {
+            screen
         } else {
             ChatView(instance: store.instance, thread: t, store: store,
                      myUserId: store.myUserId, instanceKeyB64: store.instanceKey())

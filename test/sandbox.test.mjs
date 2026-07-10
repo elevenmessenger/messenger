@@ -18,6 +18,8 @@ import {
   resetThread,
   installMemberAppState,
   isAppType,
+  appByName,
+  groupCapableApps,
 } from "../web/static/apps.js";
 import {
   addItem,
@@ -33,7 +35,7 @@ import {
   normalizeCommands,
   manifestOf,
 } from "../web/static/sandbox-frame.js";
-import { validateManifest, cleanJSON, sanitizeAppEvent, sanitizeChat, registerMemberApp, resolveDark } from "../web/static/sandbox.js";
+import { validateManifest, cleanJSON, sanitizeAppEvent, sanitizeChat, sanitizePanelSpec, registerMemberApp, resolveDark } from "../web/static/sandbox.js";
 import { tokenizeText as realTokenize, formatBytes as realBytes } from "../web/static/format.js";
 
 // ---- SDK drift pins: the sandbox copies must behave exactly like apps.js ----
@@ -211,6 +213,7 @@ test("manifestOf derives a valid manifest from an evaluated spec", () => {
   assert.deepEqual(m.types.sort(), ["mx.a", "mx.b"]);
   assert.deepEqual(m.commands, [{ name: "/mx", desc: "do", args: "<x>" }]);
   assert.equal(m.chat, true);
+  assert.equal(m.groupCapable, false); // not declared → false, not just absent
   assert.equal(m.defaultCommand, undefined); // none declared
 
   // defaultCommand is derived and must name a declared command.
@@ -238,6 +241,18 @@ test("manifestOf derives a valid manifest from an evaluated spec", () => {
   );
   assert.equal(manifestOf(plain).chat, false);
   assert.deepEqual(manifestOf(plain).commands, []);
+
+  // groupCapable is read verbatim from what the source declares — it can't be
+  // derived from code shape the way chat is, since it's a trust decision.
+  const grouped = evalMemberApp(
+    `import { defineApp } from "../apps.js";
+     const app = defineApp({
+       name: "gx", title: "GX", glyph: "G", groupCapable: true,
+       initialState: () => ({}), events: { "gx.a": (s) => s }, render() {},
+     });`,
+    "gx",
+  );
+  assert.equal(manifestOf(grouped).groupCapable, true);
 });
 
 test("normalizeCommands accepts a bare function or a {run} object", () => {
@@ -324,6 +339,11 @@ test("validateManifest accepts the good and names the bad", () => {
   assert.match(validateManifest({ ...MANIFEST, commands: [{ name: "/UP" }] }), /command name/);
   assert.match(validateManifest({ ...MANIFEST, commands: [{ name: "/n", desc: "x".repeat(90) }] }), /command desc/);
   assert.match(validateManifest({ ...MANIFEST, chat: "yes" }), /chat flag/);
+  // Optional groupCapable — orthogonal to (and doesn't loosen) scope: personal.
+  assert.equal(validateManifest({ ...MANIFEST, groupCapable: true }), null);
+  assert.equal(validateManifest({ ...MANIFEST, groupCapable: false }), null);
+  assert.match(validateManifest({ ...MANIFEST, groupCapable: "yes" }), /groupCapable flag/);
+  assert.equal(validateManifest({ ...MANIFEST, groupCapable: true, scope: "personal" }), null);
 });
 
 test("cleanJSON admits plain data and rejects the hostile", () => {
@@ -403,6 +423,22 @@ test("registerMemberApp registers a queueing proxy; frame state installs and tri
   assert.equal(appStateFor(tid, "plainapp-sbtest").hacked, undefined);
 });
 
+test("a groupCapable member app registers as group-capable; a personal one doesn't", () => {
+  const grouped = { v: 1, name: "gscore", title: "Scoreboard", glyph: "🏆", types: ["gscore.set"], groupCapable: true };
+  const res = registerMemberApp({ id: "app-group1", manifest: grouped, source: NOTES_APP.replace(/notes/g, "gscore"), author: "Ana" });
+  assert.equal(res.ok, true, res.reason);
+  const app = appByName("gscore");
+  assert.equal(app.groupCapable, true);
+  assert.equal(app.scope, "personal"); // still gets its own personal thread too
+  assert.ok(groupCapableApps().some((a) => a.name === "gscore"));
+
+  const personal = { v: 1, name: "gplain", title: "Plain", glyph: "P", types: ["gplain.set"] };
+  const res2 = registerMemberApp({ id: "app-group2", manifest: personal, source: NOTES_APP.replace(/notes/g, "gplain") });
+  assert.equal(res2.ok, true, res2.reason);
+  assert.equal(appByName("gplain").groupCapable, undefined);
+  assert.ok(!groupCapableApps().some((a) => a.name === "gplain"));
+});
+
 test("installMemberAppState preserves the `lost` overflow flag", () => {
   const manifest = { v: 1, name: "lossyapp", title: "L", glyph: "L", types: ["lossyapp.e"] };
   const res = registerMemberApp({ id: "app-lost1", manifest, source: NOTES_APP.replace(/notes/g, "lossyapp") });
@@ -447,4 +483,37 @@ test("registerMemberApp refuses collisions and double registration", () => {
     }).reason,
     /prefixed/,
   );
+});
+
+// ---- command panels (the declarative sandbox form) --------------------------
+
+test("sanitizePanelSpec clamps the title, whitelists position/animate, caps data", () => {
+  const sp = sanitizePanelSpec({ title: "Hi", position: "top", animate: false, data: { a: 1 } });
+  assert.deepEqual(sp, { title: "Hi", data: { a: 1 }, position: "top", animate: false });
+  assert.equal(sanitizePanelSpec({ title: "x".repeat(200) }).title.length, 80);
+  // A hostile position/animate never passes through; missing data → null.
+  const loose = sanitizePanelSpec({ position: "overlay", animate: "yes" });
+  assert.equal(loose.position, undefined);
+  assert.equal(loose.animate, undefined);
+  assert.equal(loose.data, null);
+  // Un-cleanable or oversize data rejects the whole request.
+  assert.equal(sanitizePanelSpec({ data: { f: () => {} } }), null);
+  assert.equal(sanitizePanelSpec({ data: "y".repeat(70 * 1024) }), null);
+  assert.equal(sanitizePanelSpec("nope"), null);
+});
+
+test("evalMemberApp captures a panel hook; the mood example evaluates whole", async () => {
+  const { readFileSync } = await import("node:fs");
+  const src = readFileSync(new URL("../web/static/apps-disabled/mood.js", import.meta.url), "utf8");
+  const spec = evalMemberApp(src, "mood");
+  assert.equal(typeof spec.panel, "function", "the panel hook survives the sandbox transform");
+  assert.ok(spec.commands["/mood"], "the /mood command registers");
+  // The reducer folds a check-in and validates hostile input to a no-op.
+  const s1 = spec.reduce(undefined, { type: "mood.set", id: "a", mood: "🙂", note: "ok", name: "Ana", ts: 5 });
+  assert.equal(s1.items.length, 1);
+  assert.equal(spec.reduce(s1, { type: "mood.set", id: "b", mood: "<script>" }).items.length, 1, "unknown mood folds to a no-op");
+  // Its manifest extracts cleanly and validates for deploy.
+  const m = manifestOf(spec);
+  assert.equal(validateManifest(m), null);
+  assert.equal(m.chat, true);
 });

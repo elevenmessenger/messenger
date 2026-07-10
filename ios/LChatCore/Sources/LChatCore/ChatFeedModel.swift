@@ -1,6 +1,7 @@
 import Foundation
 import SwiftUI
 import AVFoundation
+import ImageIO
 
 // One thread's decrypted message list, folded natively: history via
 // GET /api/messages + live frames via ChatSocket, every blob opened on-device
@@ -23,6 +24,11 @@ public final class ChatFeedModel: ObservableObject {
         public var attachments: [Attachment] = []
         public var reply: ReplyRef?    // set when this message quotes another
         public var reactions: [Reaction] = []
+        // The reaction EVENTS folded so far, keyed by (emoji, uid) — the same
+        // accumulate-then-derive fold as chat.js: the latest event per key wins
+        // (on/off), `reactions` above is derived from it, and replaying history
+        // is idempotent so a re-pull can never double-count.
+        public var reactionEvents: [ReactionEvent] = []
         // Folded from the other direction: how many messages are in the reply
         // thread THIS message tops, and where that thread starts (the web's
         // "N Replies" tag). Tallies group on the resolved ROOT message.
@@ -36,8 +42,17 @@ public final class ChatFeedModel: ObservableObject {
         public var raw = MessagePayload()
     }
 
-    /// The fixed reaction set (hub.go allowedReactions — plaintext by design,
-    /// so the server can count; anything else is rejected).
+    // One decrypted reaction event (type="reaction" payload) as folded into a
+    // message — see Message.reactionEvents.
+    public struct ReactionEvent: Equatable, Sendable {
+        public var emoji: String
+        public var uid: String
+        public var on: Bool
+        public var ts: Int64?
+    }
+
+    /// The fixed reaction set the UI offers (mirrors chat.js REACTIONS — the
+    /// server can no longer enforce it, reactions are ciphertext to it now).
     public static let allowedReactions = ["👍", "❤️", "😂", "😮", "😢", "🎉"]
 
     /// The web's EDIT_WINDOW_MS: own messages are editable for 15 minutes
@@ -66,6 +81,12 @@ public final class ChatFeedModel: ObservableObject {
     @Published public private(set) var ready = false
     private var loadingOlder = false
     private var lastOlderLoad = Date.distantPast
+    // The connect-time re-pull's debounce inputs: only a RE-connect can have
+    // missed frames, and a pull in flight (or one that just landed) already
+    // covers the socket's first connect — see onStatus in start().
+    private var hasConnected = false
+    private var loadingHistory = false
+    private var lastHistoryLoad = Date.distantPast
 
     private let instance: SavedInstance
     /// The sender's screen name — the composer needs it to build a /me line.
@@ -198,9 +219,20 @@ public final class ChatFeedModel: ObservableObject {
                                                   operation: { processImage(data) }).value,
               processed.bytes.count <= maxUploadBytes,
               let id = await upload(processed.bytes, onProgress: onProgress) else { return nil }
+        // The BlurHash placeholder, hashed from a ~32px re-decode of the upload
+        // bytes (DCT cost is O(pixels) — never hash the full image).
+        let bh = await Task.detached(priority: .utility, operation: { () -> String? in
+            guard let src = CGImageSourceCreateWithData(processed.bytes as CFData, nil),
+                  let tiny = CGImageSourceCreateThumbnailAtIndex(src, 0, [
+                      kCGImageSourceCreateThumbnailFromImageAlways: true,
+                      kCGImageSourceThumbnailMaxPixelSize: 32,
+                  ] as CFDictionary) else { return nil }
+            return Blurhash.encode(tiny)
+        }).value
         let base = name.replacingOccurrences(of: "\\.[^.]+$", with: "", options: .regularExpression)
         return Attachment(id: id, name: base + ".jpg", type: "image/jpeg",
-                          w: processed.w, h: processed.h, size: Int64(processed.bytes.count))
+                          w: processed.w, h: processed.h, size: Int64(processed.bytes.count),
+                          bh: bh)
     }
 
     /// Stage a video, the web's send-and-play shape: the clip uploads whole
@@ -353,9 +385,19 @@ public final class ChatFeedModel: ObservableObject {
         socket?.onStatus = { [weak self] s in
             guard let self else { return }
             self.status = s
+            guard s == "connected" else { return }
             // A reconnect may have missed frames; re-pull history (upsert by id,
-            // so this is idempotent) to converge.
-            if s == "connected", !self.messages.isEmpty { Task { await self.loadHistory(api) } }
+            // so this is idempotent) to converge. The socket's FIRST connect is
+            // exempt while the open's own pull is in flight or just landed —
+            // re-pulling then re-ran the whole fetch→fold→publish moments after
+            // the initial page, doubling the open's layout work for no new data.
+            let reconnect = self.hasConnected
+            self.hasConnected = true
+            if !reconnect,
+               self.loadingHistory || Date().timeIntervalSince(self.lastHistoryLoad) < 3 {
+                return
+            }
+            if !self.messages.isEmpty { Task { await self.loadHistory(api) } }
         }
         self.socket = socket
         socket?.start()
@@ -602,27 +644,28 @@ public final class ChatFeedModel: ObservableObject {
     }
 
     /// Toggle a reaction, like the web's toggleReaction: react if it isn't
-    /// yours yet, unreact if it is. The hub rebroadcasts the full tally either
-    /// way, which folds back through the "reaction" frame.
+    /// yours yet, unreact if it is. A reaction is an end-to-end encrypted event
+    /// (type="reaction") sent as an ordinary message — the server never sees
+    /// the emoji or the target; every client folds the event into the target's
+    /// tally. targetUid (the reacted-to message's author) rides inside the
+    /// ciphertext so push handlers can show the notification only to the author.
     public func toggleReaction(_ id: Int64, emoji: String) {
-        guard Self.allowedReactions.contains(emoji),
+        guard Self.allowedReactions.contains(emoji), key != nil,
+              let socket, socket.isLive,
               let m = messages.first(where: { $0.id == id }) else { return }
         let mine = m.reactions.first { $0.emoji == emoji }?.isMine ?? false
-        sendFrame(ActionFrame(type: mine ? "unreact" : "react",
-                              thread_id: threadID, message_id: id, emoji: emoji))
-        // Optimistic local flip so the chip responds instantly; the broadcast
-        // corrects any drift.
-        var list = messages
-        if let i = list.firstIndex(where: { $0.id == id }) {
-            if let j = list[i].reactions.firstIndex(where: { $0.emoji == emoji }) {
-                list[i].reactions[j].mine = !mine
-                list[i].reactions[j].count += mine ? -1 : 1
-                if list[i].reactions[j].count <= 0 { list[i].reactions.remove(at: j) }
-            } else {
-                list[i].reactions.append(Reaction(emoji: emoji, count: 1, mine: true))
-            }
-        }
-        messages = list
+        var payload = MessagePayload(type: "reaction",
+                                     name: instance.screenName,
+                                     ts: Int64(Date().timeIntervalSince1970 * 1000),
+                                     targetSid: id,
+                                     targetUid: m.raw.uid,
+                                     emoji: emoji,
+                                     on: !mine)
+        if !myUserId.isEmpty { payload.uid = myUserId }
+        encryptAndSend(payload, via: socket)
+        // Optimistic local fold so the chip responds instantly; the echo frame
+        // replays the same event and the (emoji, uid)-keyed fold is idempotent.
+        applyReactionEvent(payload)
     }
 
     /// Delete your own message. The server verifies authorship; the "delete"
@@ -708,6 +751,11 @@ public final class ChatFeedModel: ObservableObject {
     }
 
     private func loadHistory(_ api: LChatAPI) async {
+        loadingHistory = true
+        defer {
+            loadingHistory = false
+            lastHistoryLoad = Date()
+        }
         // INSTANT open: the local store (decrypted once, at ingest) renders
         // before the network answers; the fetch below then converges by
         // upsert. Cold threads just wait for the fetch as before.
@@ -812,21 +860,30 @@ public final class ChatFeedModel: ObservableObject {
         let myUserId = self.myUserId
         let screenName = self.instance.screenName
         let wantGroupApps = threadKind == "group"
-        let (fresh, stored, appEvents): ([Message], [MessageStore.StoredMessage],
-                                         [(Int64, GroupApps.Event)]) =
+        let (fresh, stored, appEvents, reactionRows): ([Message], [MessageStore.StoredMessage],
+                                                       [(Int64, GroupApps.Event)], [MessagePayload]) =
             await Task.detached(priority: .userInitiated) {
             var out: [Message] = []
             var toStore: [MessageStore.StoredMessage] = []
             var events: [(Int64, GroupApps.Event)] = []
+            var reacts: [MessagePayload] = []
             for row in rows {
                 if wantGroupApps, let e = Self.groupAppsEvent(row.blob, key: key) {
                     events.append((row.id, e))
+                }
+                // Reaction events live in history as ordinary encrypted rows —
+                // collect them here (row order = chronological) and fold them
+                // after the page's messages have merged.
+                if let p = try? key.decryptJSON(MessagePayload.self, blob: row.blob),
+                   p.isReactionEvent {
+                    reacts.append(p)
+                    continue
                 }
                 guard let p = Self.renderable(row.blob, key: key, group: wantGroupApps)
                 else { continue }
                 toStore.append(.init(id: row.id, at: row.created_at,
                                      edited: (row.edited_at ?? 0) > 0,
-                                     reactions: row.reactions ?? [], payload: p))
+                                     reactions: [], payload: p))
                 guard p.isRenderableChat else { continue }
                 let mine = p.uid.map { !myUserId.isEmpty && $0 == myUserId }
                     ?? (p.name == screenName)
@@ -835,9 +892,9 @@ public final class ChatFeedModel: ObservableObject {
                                    action: p.action ?? false,
                                    edited: (row.edited_at ?? 0) > 0,
                                    attachments: p.attachments ?? [], reply: p.replyTo,
-                                   reactions: row.reactions ?? [], raw: p))
+                                   reactions: [], raw: p))
             }
-            return (out, toStore, events)
+            return (out, toStore, events, reacts)
         }.value
         if !appEvents.isEmpty {
             for (id, e) in appEvents { groupAppsEvents[id] = e }
@@ -852,12 +909,35 @@ public final class ChatFeedModel: ObservableObject {
         var indexByID = Dictionary(uniqueKeysWithValues: list.enumerated().map { ($1.id, $0) })
         for var msg in fresh {
             if let i = indexByID[msg.id] {
-                if msg.reactions.isEmpty { msg.reactions = list[i].reactions }
+                // Page rows carry no tally — reactions fold from events below.
+                // Keep whatever this model already folded (the keyed fold makes
+                // the page's events re-apply idempotently on top).
+                msg.reactionEvents = list[i].reactionEvents
+                msg.reactions = list[i].reactions
                 if !msg.edited { msg.edited = list[i].edited }
                 list[i] = msg
             } else {
                 list.append(msg)
                 indexByID[msg.id] = list.count - 1
+            }
+        }
+        // Fold the page's reaction events into their targets, then mirror the
+        // touched tallies so a reopened chat renders them from disk. Events
+        // whose target is outside the loaded window are dropped, like the web.
+        var touched: [Int64] = []
+        for p in reactionRows {
+            guard let sid = p.targetSid, let i = indexByID[sid] else { continue }
+            if Self.foldReaction(p, into: &list[i], me: myUserId), !touched.contains(sid) {
+                touched.append(sid)
+            }
+        }
+        if !touched.isEmpty {
+            let tallies = touched.map { sid in (sid, list[indexByID[sid]!].reactions) }
+            Task.detached(priority: .utility) {
+                for (sid, tally) in tallies {
+                    await MessageStore.shared.updateReactions(instance: instanceID, thread: tid,
+                                                              id: sid, tally)
+                }
             }
         }
         list.sort { $0.id < $1.id }
@@ -878,37 +958,29 @@ public final class ChatFeedModel: ObservableObject {
             guard let id = frame.id, let blob = frame.blob, let key else { return }
             let at = frame.created_at ?? 0
             let wantGroupApps = threadKind == "group"
-            decryptThenFold({ (payload: Self.renderable(blob, key: key, group: wantGroupApps),
-                               groupApps: wantGroupApps ? Self.groupAppsEvent(blob, key: key) : nil)
-            }) { model, decrypted in
-                model.foldDecrypted(id: id, at: at, payload: decrypted.payload,
-                                    edited: false, reactions: [])
-                if let e = decrypted.groupApps { model.foldGroupAppsEvent(id: id, e) }
+            // A stored frame is either an encrypted reaction event or a
+            // chat/app message (with an optional group-apps projection) —
+            // decrypt off-main either way, then fold the right shape on main.
+            decryptThenFold({ () -> InboundStored? in
+                if let p = try? key.decryptJSON(MessagePayload.self, blob: blob),
+                   p.isReactionEvent {
+                    return .reaction(p)
+                }
+                return .message(Self.renderable(blob, key: key, group: wantGroupApps),
+                                wantGroupApps ? Self.groupAppsEvent(blob, key: key) : nil)
+            }) { model, inbound in
+                switch inbound {
+                case .reaction(let p):
+                    model.applyReactionEvent(p)
+                case .message(let payload, let groupApps):
+                    model.foldDecrypted(id: id, at: at, payload: payload,
+                                        edited: false, reactions: [])
+                    if let e = groupApps { model.foldGroupAppsEvent(id: id, e) }
+                }
             }
         case "typing":
             // The dedicated relay frame (bots use this path) — same payload.
             if let blob = frame.blob { foldTypingBlob(blob) }
-        case "reaction":
-            // The hub rebroadcasts the FULL per-emoji tally after every toggle.
-            // The broadcast can't carry `mine` (one frame fans out to the whole
-            // thread), so keep our own flag for any emoji that survives — only
-            // wrong in the rare case of un-reacting from another device, and
-            // self-heals on the next history load.
-            guard let id = frame.message_id,
-                  let i = messages.firstIndex(where: { $0.id == id }) else { return }
-            let previous = messages[i].reactions
-            messages[i].reactions = (frame.reactions ?? []).map { r in
-                var r = r
-                if r.mine == nil { r.mine = previous.first { $0.emoji == r.emoji }?.mine }
-                return r
-            }
-            let tally = messages[i].reactions
-            let instanceID = instance.id
-            let tid = threadID
-            Task.detached(priority: .utility) {
-                await MessageStore.shared.updateReactions(instance: instanceID, thread: tid,
-                                                          id: id, tally)
-            }
         case "edit":
             guard let id = frame.id, let blob = frame.blob, let key else { return }
             decryptThenFold({ try? key.decryptJSON(MessagePayload.self, blob: blob) }) { model, p in
@@ -939,7 +1011,62 @@ public final class ChatFeedModel: ObservableObject {
                 await MessageStore.shared.delete(instance: instanceID, thread: tid, id: id)
             }
         default:
-            break // react/unreact/typing — later message types
+            break // presence/read ride the store's socket; unknown types ignored
+        }
+    }
+
+    // What a stored "msg" frame decrypts to: a reaction event folds into its
+    // target's tally; anything else is a message (or app-event projection),
+    // possibly carrying a group-apps event alongside.
+    private enum InboundStored: Sendable {
+        case reaction(MessagePayload)
+        case message(MessagePayload?, GroupApps.Event?)
+    }
+
+    // Fold one reaction event into a message and re-derive its rendered tally
+    // (per-emoji count + mine, emoji-sorted — chat.js's derived array; the
+    // chat.json vectors pin the shape). Keyed by (emoji, uid): the latest
+    // event wins, so echoes and history re-pulls fold idempotently. Returns
+    // false when the event is malformed, targets another message, or removes
+    // a reaction that was never folded.
+    nonisolated static func foldReaction(_ p: MessagePayload, into m: inout Message,
+                                         me: String) -> Bool {
+        guard p.isReactionEvent, let emoji = p.emoji, let on = p.on,
+              let uid = p.uid, p.targetSid == m.id else { return false }
+        if let j = m.reactionEvents.firstIndex(where: { $0.emoji == emoji && $0.uid == uid }) {
+            m.reactionEvents[j].on = on
+            m.reactionEvents[j].ts = p.ts
+        } else if on {
+            m.reactionEvents.append(ReactionEvent(emoji: emoji, uid: uid, on: true, ts: p.ts))
+        } else {
+            return false
+        }
+        var reactors: [String: [String]] = [:]
+        for ev in m.reactionEvents where ev.on {
+            reactors[ev.emoji, default: []].append(ev.uid)
+        }
+        m.reactions = reactors.keys.sorted().map {
+            Reaction(emoji: $0, count: reactors[$0]!.count,
+                     mine: !me.isEmpty && reactors[$0]!.contains(me))
+        }
+        return true
+    }
+
+    /// Fold a live reaction event (or the local optimistic copy) into the
+    /// target message, and mirror the derived tally into the local store so a
+    /// reopened chat renders it from disk.
+    private func applyReactionEvent(_ payload: MessagePayload) {
+        guard let sid = payload.targetSid,
+              let i = messages.firstIndex(where: { $0.id == sid }) else { return }
+        var m = messages[i]
+        guard Self.foldReaction(payload, into: &m, me: myUserId) else { return }
+        messages[i] = m
+        let tally = m.reactions
+        let instanceID = instance.id
+        let tid = threadID
+        Task.detached(priority: .utility) {
+            await MessageStore.shared.updateReactions(instance: instanceID, thread: tid,
+                                                      id: sid, tally)
         }
     }
 

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -71,6 +72,7 @@ type connectPayload struct {
 	State   string            `json:"state"` // OAuth
 	UID     string            `json:"uid"`   // sender's user id (to seal the token back)
 	Name    string            `json:"name"`
+	Src     string            `json:"src"` // "chip" = a tapped bot proposal (its failure gets a spoken explanation)
 }
 
 // grant is what a member sealed to the bot for one capability op.
@@ -107,6 +109,17 @@ func (r *Runtime) handleConnect(threadID string, key []byte, p *connectPayload) 
 			r.logf("connect.result: %v", err)
 		}
 	}
+	// A chip is this bot's own proposal, so its failure is answered in the
+	// bot's voice: the raw error still goes back on the result (the instant
+	// notice), and the brain follows with a plain-language explanation in the
+	// same thread. Chip ops only — an app surface (the GitHub app's Refresh)
+	// renders its own inline errors, and a bot message there would be noise.
+	fail := func(msg string) {
+		reply(map[string]any{"error": msg})
+		if p.Src == "chip" {
+			go r.explainConnectError(threadID, key, p, msg)
+		}
+	}
 	if g.Exp != 0 && g.Exp < time.Now().UnixMilli() {
 		reply(map[string]any{"error": "That authorization expired — try again."})
 		return
@@ -139,7 +152,7 @@ func (r *Runtime) handleConnect(threadID string, key []byte, p *connectPayload) 
 			if g.Refresh != "" && g.TokenExp != 0 && time.Now().UnixMilli() > g.TokenExp-60_000 {
 				pair, err := r.refreshGrant(&g, p.UID)
 				if err != nil {
-					reply(map[string]any{"error": err.Error()})
+					fail(err.Error())
 					return
 				}
 				token, renewed = pair.Access, pair
@@ -156,7 +169,7 @@ func (r *Runtime) handleConnect(threadID string, key []byte, p *connectPayload) 
 				}
 			}
 			if err != nil {
-				reply(map[string]any{"error": err.Error()})
+				fail(err.Error())
 				return
 			}
 			// An op result rides inside ONE encrypted message (64 KB blob cap,
@@ -164,7 +177,7 @@ func (r *Runtime) handleConnect(threadID string, key []byte, p *connectPayload) 
 			// would hand the app broken JSON — refuse honestly instead; ops
 			// bound their responses with the manifest's `pick` projection.
 			if len(data) > maxOpResultBytes {
-				reply(map[string]any{"error": "That result is too large to bring into the chat — narrow the request."})
+				fail("That result is too large to bring into the chat — narrow the request.")
 				return
 			}
 			out := map[string]any{"data": data}
@@ -237,6 +250,35 @@ func (r *Runtime) handleOAuthExchange(threadID string, key []byte, p *connectPay
 		"type": "connect.token", "service": p.Service, "sealed": sealed, "name": r.Session.Name, "ts": time.Now().UnixMilli(),
 	}); err != nil {
 		r.logf("connect.token: %v", err)
+	}
+}
+
+// explainConnectError has the brain own a failed chip op conversationally:
+// the chip was this bot's proposal, so its failure gets a short plain-language
+// reply in-thread — what went wrong and the concrete fix (the knowledge base
+// carries the decoder for the common cases, e.g. GitHub's 404-means-not-
+// installed). The raw error already went back on the connect.result; a bot
+// with no brain just leaves it at that.
+func (r *Runtime) explainConnectError(threadID string, key []byte, p *connectPayload, errMsg string) {
+	if r.ai == nil {
+		return
+	}
+	resp, err := r.ai.create(anthRequest{
+		Model:     r.model,
+		MaxTokens: 1024,
+		System:    r.systemBlocks(),
+		Messages: []anthMessage{{Role: "user", Content: "[automatic system note — not written by the member] " +
+			"The member just tapped your \"" + p.Op + "\" chip for " + p.Service + " and the operation FAILED. " +
+			"The raw error (already shown to them as a notice): " + errMsg + " — " +
+			"In one short, friendly message: acknowledge it didn't work, explain the likely cause in plain " +
+			"language, and give the concrete fix. No tool calls, no new chips, no apologising twice."}},
+	})
+	if err != nil {
+		r.logf("connect explain: %v", err)
+		return
+	}
+	if text := strings.TrimSpace(resp.text()); text != "" {
+		r.postReply(threadID, key, Reply{Text: text})
 	}
 }
 

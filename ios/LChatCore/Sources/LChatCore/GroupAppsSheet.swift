@@ -50,7 +50,7 @@ public struct GroupAppsSheet: View {
         #endif
     }
 
-    private func row(_ app: (id: String, title: String, glyph: String)) -> some View {
+    private func row(_ app: (id: String, title: String, glyph: String, symbol: String)) -> some View {
         let added = model.groupApps.contains { $0.id == app.id }
         return HStack(spacing: 12) {
             Text(app.glyph)

@@ -155,15 +155,93 @@ final class EventVectorTests: XCTestCase {
     XCTAssertEqual(att?.poster, "blob-vid-1-poster", "video poster should be set")
   }
 
-  func testReactionFrame() {
-    // Reactions are stored separately from payloads.
-    let reaction = Reaction(emoji: "👍", count: 1, mine: false)
-    XCTAssertEqual(reaction.emoji, "👍", "emoji should match")
-    XCTAssertEqual(reaction.count, 1, "count should be 1")
-    XCTAssertFalse(reaction.isMine, "mine should default to false")
+  func testReactionEvent() {
+    // Reactions are now encrypted events (type="reaction") that fold into message reactions.
+    let reactionAdd = MessagePayload(
+      type: "reaction",
+      uid: "user-alice-1",
+      name: "Alice",
+      text: nil,
+      ts: 1700000010000,
+      action: nil,
+      attachments: nil,
+      replyTo: nil,
+      targetSid: 12345,
+      targetUid: "user-eve-1",
+      emoji: "👍",
+      on: true
+    )
 
-    let myReaction = Reaction(emoji: "❤️", count: 2, mine: true)
-    XCTAssertTrue(myReaction.isMine, "isMine should return the mine flag")
+    XCTAssertTrue(reactionAdd.isReactionEvent, "should be identified as a reaction event")
+    XCTAssertEqual(reactionAdd.type, "reaction", "type should be 'reaction'")
+    XCTAssertEqual(reactionAdd.targetSid, 12345, "targetSid should be the message id")
+    XCTAssertEqual(reactionAdd.targetUid, "user-eve-1", "targetUid should be the reacted-to message's author")
+    XCTAssertEqual(reactionAdd.emoji, "👍", "emoji should match")
+    XCTAssertTrue(reactionAdd.on ?? false, "on should be true for adding")
+    XCTAssertEqual(reactionAdd.uid, "user-alice-1", "uid should be the reactor's id")
+    XCTAssertEqual(reactionAdd.name, "Alice", "name should be the reactor's name")
+
+    // The push-side contract (sw.js + the NSE): only the reacted-to message's
+    // author is shown a reaction notification, decided by comparing targetUid
+    // to the local user after decryption.
+    XCTAssertEqual(reactionAdd.targetUid, "user-eve-1")
+    XCTAssertNotEqual(reactionAdd.targetUid, reactionAdd.uid, "reactor and author differ in this vector")
+
+    let reactionRemove = MessagePayload(
+      type: "reaction",
+      uid: "user-bob-1",
+      name: "Bob",
+      text: nil,
+      ts: 1700000015000,
+      action: nil,
+      attachments: nil,
+      replyTo: nil,
+      targetSid: 12346,
+      targetUid: "user-eve-1",
+      emoji: "❤️",
+      on: false
+    )
+
+    XCTAssertTrue(reactionRemove.isReactionEvent, "should be identified as a reaction event")
+    XCTAssertFalse(reactionRemove.on ?? true, "on should be false for removing")
+    XCTAssertEqual(reactionRemove.targetUid, "user-eve-1", "targetUid rides on removals too")
+  }
+
+  func testReactionFold() {
+    // The native fold must match chat.js's "chat.reaction" handler: events
+    // accumulate keyed by (emoji, uid), the tally derives from the on=true
+    // set, and replaying an event is idempotent (a history re-pull can never
+    // double-count).
+    var m = ChatFeedModel.Message(id: 12345, name: "Eve", text: "hello",
+                                  mine: false, at: 1700000000, edited: false)
+    let add = MessagePayload(type: "reaction", uid: "user-alice-1", name: "Alice",
+                             ts: 1700000010000, targetSid: 12345,
+                             targetUid: "user-eve-1", emoji: "👍", on: true)
+
+    XCTAssertTrue(ChatFeedModel.foldReaction(add, into: &m, me: "user-eve-1"))
+    XCTAssertEqual(m.reactions, [Reaction(emoji: "👍", count: 1, mine: false)],
+                   "add derives a count of 1, not mine")
+
+    XCTAssertTrue(ChatFeedModel.foldReaction(add, into: &m, me: "user-eve-1"))
+    XCTAssertEqual(m.reactions, [Reaction(emoji: "👍", count: 1, mine: false)],
+                   "re-folding the same event is a no-op on the tally")
+
+    var mine = add
+    mine.uid = "user-eve-1"
+    XCTAssertTrue(ChatFeedModel.foldReaction(mine, into: &m, me: "user-eve-1"))
+    XCTAssertEqual(m.reactions, [Reaction(emoji: "👍", count: 2, mine: true)],
+                   "my own uid among the reactors sets the mine flag")
+
+    var remove = add
+    remove.on = false
+    XCTAssertTrue(ChatFeedModel.foldReaction(remove, into: &m, me: "user-eve-1"))
+    XCTAssertEqual(m.reactions, [Reaction(emoji: "👍", count: 1, mine: true)],
+                   "a removal folds that reactor out of the tally")
+
+    var elsewhere = add
+    elsewhere.targetSid = 99999
+    XCTAssertFalse(ChatFeedModel.foldReaction(elsewhere, into: &m, me: "user-eve-1"),
+                   "an event for another message never touches this one")
   }
 
   func testEditedMessage() {

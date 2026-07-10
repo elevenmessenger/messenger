@@ -7,14 +7,16 @@ import UniformTypeIdentifiers
 // The iOS native feed (docs/native-chat.md, iOS adoption): the same shared
 // pieces the Mac takeover renders — ChatFeedModel (parked via
 // NativeFeedModelCache), MessageBubble and friends — in a phone-shaped
-// container. Behind the "Native chat (beta)" toggle in the server drawer;
-// ChatView's webview feed stays the default until this reaches parity.
+// container. The default surface for plain chats (ThreadDestination); app
+// threads keep ChatView's webview feed.
 //
 // Phone-appropriate divergences from the Mac container: actions ride the
 // long-press context menu MessageBubble already provides on iOS (no hover, no
 // NSMenu); photos open a full-screen viewer; encrypted videos play in a
-// full-screen VideoPlayer (fine on iOS — the macOS crash was in the Mac
-// overlay); attachments come from PhotosPicker + the document picker. Not yet
+// full-screen native player (VideoViewer — an AVPlayerViewController; the
+// macOS crash was in the Mac overlay, and SwiftUI's VideoPlayer couldn't do
+// the layered dismiss); attachments come from PhotosPicker + the document
+// picker. Not yet
 // here: Show Times, file-chip export, scroll-back wave.
 struct NativeChatScreen: View {
     let instance: SavedInstance
@@ -147,6 +149,10 @@ struct NativeChatScreen: View {
     @State private var avatarPop = false
     // Whether the bottom sentinel is on screen — gates the scroll pins.
     @State private var bottomVisible = false
+    // The composer inset's measured height — its growth re-pins the feed (see
+    // the onChange in `feed`): the inset resolves a frame or two AFTER the
+    // opening pin, which left the newest message hiding under the composer.
+    @State private var composerHeight: CGFloat = 0
 
     @State private var showMembers = false
     @State private var showRename = false
@@ -190,7 +196,12 @@ struct NativeChatScreen: View {
     // bar buttons, the name in a glass pill tucked under it.
     private var chatHeader: some View {
         VStack(spacing: -5) {
-            Avatar(name: thread.title, size: 54, source: thread.avatar)
+            // Presence on mobile is the avatar ring, not a status line: online
+            // wears a green halo; away/offline/unknown look like any other
+            // header. (Web + Mac keep the dot+word line — they have the room.)
+            // zIndex(1) keeps the ring above the glass capsule below.
+            Avatar(name: thread.title, size: 54, source: thread.avatar,
+                   onlineRing: thread.kind == "dm" && dmPresence == "online")
                 .scaleEffect(avatarPop ? 1 : 0.7)
                 .zIndex(1)
             VStack(spacing: 0) {
@@ -203,11 +214,6 @@ struct NativeChatScreen: View {
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
-                } else if thread.kind == "dm" {
-                    // Dot + Online/Away/Offline under the name (web parity).
-                    PresenceStatusLine(dmPresence)
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
                 }
             }
             .padding(.horizontal, 12)
@@ -220,13 +226,27 @@ struct NativeChatScreen: View {
         .accessibilityElement(children: .combine)
     }
 
+    // A group's shared-app surface: schema-described apps (To-do, Reminders)
+    // render the shared instance NATIVE, folded from the group's log; the
+    // rest keep the webview embed.
+    @ViewBuilder private func groupAppSurface(_ appID: String) -> some View {
+        if AppSchemaRegistry.hasSchema(for: appID), !thread.threadKeyB64.isEmpty,
+           let schemaStore = SchemaAppStoreCache.shared.store(
+               for: instance, thread: thread, myUserId: store.myUserId, appId: appID) {
+            SchemaAppView(store: schemaStore)
+                .id(thread.id + "|" + thread.threadKeyB64 + "|" + appID + "|schema")
+        } else {
+            GroupAppPane(instance: instance, thread: thread, myUserId: store.myUserId,
+                         instanceKeyB64: store.instanceKey(), app: appID)
+        }
+    }
+
     var body: some View {
         Group {
             // A picked shared app takes the feed's place (iOS has no split —
             // like the web on a narrow layout); Chat brings the feed back.
             if let appID = activeGroupAppID {
-                GroupAppPane(instance: instance, thread: thread, myUserId: store.myUserId,
-                             instanceKeyB64: store.instanceKey(), app: appID)
+                groupAppSurface(appID)
             } else {
                 feed
             }
@@ -248,7 +268,16 @@ struct NativeChatScreen: View {
             .safeAreaInset(edge: .bottom) {
                 // An app surface owns the whole pane, inputs included — the
                 // chat composer steps aside (ChatView's interface-view rule).
-                if activeGroupAppID == nil { composerCluster }
+                if activeGroupAppID == nil {
+                    composerCluster
+                        .background(GeometryReader { g in
+                            // Measured for the feed's inset-growth re-pin —
+                            // a background probe, so it never shapes layout.
+                            Color.clear
+                                .onAppear { composerHeight = g.size.height }
+                                .onChange(of: g.size.height) { _, h in composerHeight = h }
+                        })
+                }
             }
             .toolbar {
                 ToolbarItem(placement: .primaryAction) {
@@ -260,7 +289,12 @@ struct NativeChatScreen: View {
                             Picker("View", selection: groupViewSelection) {
                                 Label("Chat", systemImage: "bubble.left").tag("")
                                 ForEach(groupApps) { app in
-                                    Text("\(GroupApps.glyph(app.id))  \(GroupApps.title(app.id))")
+                                    // Every row a Label with an SF-symbol
+                                    // icon: iOS menus align Labels on one
+                                    // grid but silently DROP non-image icons
+                                    // (the emoji glyphs never rendered).
+                                    Label(GroupApps.title(app.id),
+                                          systemImage: GroupApps.symbol(app.id))
                                         .tag(app.id)
                                 }
                             }
@@ -317,19 +351,25 @@ struct NativeChatScreen: View {
                                     title: thread.title)
                 // Share-sheet handoff: stage each shared file as an upload
                 // (encrypt + upload run exactly like a picked photo), then
-                // burn the inbox copies.
+                // burn the inbox copies. The reads run detached — a shared
+                // video is whole-file IO, and this fires during the chat-open
+                // layout crunch.
                 if let share = Self.pendingShare, share.thread == thread.id {
                     Self.pendingShare = nil
-                    for url in share.files {
-                        guard let data = try? Data(contentsOf: url) else { continue }
-                        let ext = url.pathExtension.lowercased()
-                        if ["mp4", "mov", "m4v"].contains(ext) {
-                            stageVideoData(data, name: url.lastPathComponent)
-                        } else {
-                            stageImageData(data, name: url.lastPathComponent)
+                    Task {
+                        for url in share.files {
+                            guard let data = await Task.detached(operation: {
+                                try? Data(contentsOf: url)
+                            }).value else { continue }
+                            let ext = url.pathExtension.lowercased()
+                            if ["mp4", "mov", "m4v"].contains(ext) {
+                                stageVideoData(data, name: url.lastPathComponent)
+                            } else {
+                                stageImageData(data, name: url.lastPathComponent)
+                            }
                         }
+                        ShareInbox.clear(share.files)
                     }
-                    ShareInbox.clear(share.files)
                 }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
                     withAnimation(.spring(response: 0.42, dampingFraction: 0.45)) { avatarPop = true }
@@ -358,6 +398,19 @@ struct NativeChatScreen: View {
         withTransaction(t, clear)
     }
 
+    // The feed hands the lightbox its downsampled thumbnail so the zoom opens
+    // instantly; the full-fidelity decode (off-main, cached under its own size
+    // class) swaps in underneath once it lands — unless the viewer has already
+    // moved on to another photo or closed.
+    private func upgradeViewerImage(_ att: Attachment) {
+        guard let source = model.blobSource(att) else { return }
+        Task {
+            guard let full = await BlobImageLoader.shared.image(source),
+                  viewerImage?.id == att.id else { return }
+            viewerImage = IdentifiedImage(id: att.id, image: full)
+        }
+    }
+
     // ---- feed --------------------------------------------------------------
 
     // Once the feed has landed, arriving messages spring up from beneath the
@@ -365,9 +418,13 @@ struct NativeChatScreen: View {
     @State private var landed = false
     // The feed stays invisible until the pin sequence has run.
     @State private var settled = false
+    // True while the OPENING bottom pin is in flight (never for the jump /
+    // unread-cutoff opens). The sentinel's onAppear uses it to tell "the
+    // opening pin needs me" from an ordinary later scroll to the bottom.
+    @State private var pinningToBottom = false
 
     private func settle(_ proxy: ScrollViewProxy) {
-        guard let id = model.messages.last?.id else {
+        guard !model.messages.isEmpty else {
             settled = true // empty chat — nothing to pin
             return
         }
@@ -406,15 +463,43 @@ struct NativeChatScreen: View {
                 return
             }
         }
+        // The immediate jump runs against ESTIMATED row heights — the
+        // LazyVStack hasn't materialised anything yet, and attachment-heavy
+        // threads (320pt image rows vs ~40pt text rows) estimate so far off
+        // that the computed offset can strand the viewport BEYOND the real
+        // content: a blank feed with nothing on screen to re-anchor it. So the
+        // pin isn't a timed beat, it's a phase that ends when the bottom
+        // sentinel GENUINELY materialises (its onAppear re-pins against real
+        // layout and reveals — see the sentinel below). Everything here is
+        // pre-reveal, where a scrollTo stalls nobody; the settled feed still
+        // gets no redundant pins.
+        pinningToBottom = true
         proxy.scrollTo(Self.bottomSentinel, anchor: .bottom)
-        // Tight: every pin cancels an in-progress user scroll, so this window
-        // is exactly the "scrolling feels dead" period — keep it minimal.
+        // One correction after first layout, for when the jump landed in
+        // empty space and the sentinel never appeared to finish the pin. The
+        // pin is deliberately NOT skipped on bottomVisible: the flag can be
+        // stale-true from the transient estimated pass (the sentinel flashed
+        // through the viewport, then the reflow stranded it with no layout
+        // pass left to deliver onDisappear) — trust the pin, not the flag.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-            if model.messages.last?.id == id {
+            guard !settled else { return }
+            proxy.scrollTo(Self.bottomSentinel, anchor: .bottom)
+            if bottomVisible { finishBottomPin() }
+        }
+        // Bounded fallback: the reveal must never deadlock. If the sentinel
+        // still hasn't reported in, pin once more and show the feed anyway.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+            guard !settled else { return }
+            if !bottomVisible {
                 proxy.scrollTo(Self.bottomSentinel, anchor: .bottom)
             }
+            finishBottomPin()
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { settled = true }
+    }
+
+    private func finishBottomPin() {
+        pinningToBottom = false
+        settled = true
     }
 
     private var feed: some View {
@@ -422,7 +507,13 @@ struct NativeChatScreen: View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(spacing: 0) {
-                    ForEach(Array(model.messages.enumerated()), id: \.element.id) { i, m in
+                    // Iterate the published array directly: the old
+                    // Array(enumerated()) copied every heavy Message struct on
+                    // EVERY body evaluation (each publish, each keystroke) just
+                    // to know a row's position — with lazy rows, a per-row
+                    // binary search only runs for what's actually on screen.
+                    ForEach(model.messages) { m in
+                        let i = messageIndex(of: m.id) ?? 0
                         row(m, previous: i > 0 ? model.messages[i - 1] : nil, proxy: proxy)
                             .id(m.id)
                             // Removal is a plain fade, NOT a scale-implosion:
@@ -465,7 +556,23 @@ struct NativeChatScreen: View {
                     // ~100ms layout stall, and while the sentinel is visible
                     // the bottom anchor keeps growth pinned for free.
                     Color.clear.frame(height: 1).id(Self.bottomSentinel)
-                        .onAppear { bottomVisible = true }
+                        .onAppear {
+                            bottomVisible = true
+                            // The opening pin computed its offset from
+                            // ESTIMATED row heights; the sentinel materialising
+                            // means layout is now real — one unanimated re-pin
+                            // (deferred out of this layout pass) lands the
+                            // bottom exactly, and the feed reveals actually
+                            // pinned. Later visits to the bottom skip this:
+                            // pinningToBottom is only up during the open.
+                            if pinningToBottom {
+                                DispatchQueue.main.async {
+                                    guard pinningToBottom else { return }
+                                    proxy.scrollTo(Self.bottomSentinel, anchor: .bottom)
+                                    finishBottomPin()
+                                }
+                            }
+                        }
                         .onDisappear { bottomVisible = false }
                 }
                 .padding(.vertical, 6)
@@ -545,6 +652,23 @@ struct NativeChatScreen: View {
                     }
                 }
             }
+            // The composer inset resolves its height a frame or two AFTER the
+            // opening pin (GrowingTextView's intrinsic size + the glass), and
+            // defaultScrollAnchor(.bottom) does NOT hold through bottom-inset
+            // growth — so chats opened with the last message under the
+            // composer. Mirror the keyboard handler: growth re-pins, but only
+            // before the reveal or while the reader is at the bottom — never
+            // yanking someone who has scrolled up into history.
+            .onChange(of: composerHeight) { old, new in
+                guard new > old, model.ready else { return }
+                if !settled {
+                    proxy.scrollTo(Self.bottomSentinel, anchor: .bottom)
+                } else if bottomVisible {
+                    withAnimation(.easeOut(duration: 0.15)) {
+                        proxy.scrollTo(Self.bottomSentinel, anchor: .bottom)
+                    }
+                }
+            }
             .onAppear {
                 // A parked model is ready immediately — onChange(ready) never
                 // fires on a revisit, so settle from here too.
@@ -574,6 +698,19 @@ struct NativeChatScreen: View {
         }
     }
 
+    // A row's position in the feed — binary search, safe because every fold
+    // path in ChatFeedModel sorts by id before publishing.
+    private func messageIndex(of id: Int64) -> Int? {
+        let list = model.messages
+        var lo = 0, hi = list.count - 1
+        while lo <= hi {
+            let mid = (lo + hi) / 2
+            if list[mid].id == id { return mid }
+            if list[mid].id < id { lo = mid + 1 } else { hi = mid - 1 }
+        }
+        return nil
+    }
+
     @ViewBuilder
     private func row(_ m: ChatFeedModel.Message, previous: ChatFeedModel.Message?,
                      proxy: ScrollViewProxy) -> some View {
@@ -601,6 +738,7 @@ struct NativeChatScreen: View {
                                   blobSource: { model.blobSource($0) },
                                   onImageTap: { att, image, _ in
                                       viewerImage = IdentifiedImage(id: att.id, image: image)
+                                      upgradeViewerImage(att)
                                   },
                                   onVideoTap: { att, _ in playVideo(att) },
                                   downloading: videoDownload,
@@ -657,16 +795,23 @@ struct NativeChatScreen: View {
                 }
                 // The times peek (Messages): dragging left slides a time in at
                 // the trailing edge — landing INSIDE the viewport with a
-                // margin — springing back on release.
+                // margin — springing back on release. Built only while a drag
+                // is revealing it: chatTime's ICU formatting for every row on
+                // every body eval is pure waste the other 99% of the time.
                 .overlay(alignment: .trailing) {
-                    Text(chatTime(m.at))
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                        .fixedSize()
-                        .padding(.trailing, 10)
-                        .offset(x: max(0, Self.timesGutter - timesReveal))
-                        .opacity(timesReveal / Self.timesGutter)
-                        .allowsHitTesting(false)
+                    if timesReveal > 0 {
+                        Text(chatTime(m.at))
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .fixedSize()
+                            .padding(.trailing, 10)
+                            .offset(x: max(0, Self.timesGutter - timesReveal))
+                            .opacity(timesReveal / Self.timesGutter)
+                            .allowsHitTesting(false)
+                            // Removal rides the release spring, so letting go
+                            // still slides the times away instead of blinking.
+                            .transition(.move(edge: .trailing).combined(with: .opacity))
+                    }
                 }
                 .simultaneousGesture(rowSwipe(m))
                 .clipped()
@@ -702,6 +847,7 @@ struct NativeChatScreen: View {
                       blobSource: { model.blobSource($0) },
                       onImageTap: { att, image, _ in
                           viewerImage = IdentifiedImage(id: att.id, image: image)
+                          upgradeViewerImage(att)
                       },
                       onVideoTap: { att, _ in playVideo(att) },
                       downloading: videoDownload,
@@ -939,6 +1085,42 @@ struct NativeChatScreen: View {
         .fileImporter(isPresented: $showFilePicker, allowedContentTypes: [.item]) { result in
             if case .success(let url) = result { stageFile(url) }
         }
+        // Drop-to-attach (iPad split view, iPhone app-to-app drags): images,
+        // movies and files stage exactly like the pickers' choices. The system
+        // drag badge is the whole affordance — no overlay (matching the Mac).
+        .onDrop(of: defaultCommand == nil ? [.image, .movie, .fileURL] : [],
+                isTargeted: nil) { providers in
+            stageDroppedProviders(providers)
+            return true
+        }
+    }
+
+    // One provider pipeline for drops: prefer a real file (name + full
+    // quality), else raw image/movie data with the provider's suggested name.
+    private func stageDroppedProviders(_ providers: [NSItemProvider]) {
+        for provider in providers {
+            if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+                _ = provider.loadObject(ofClass: URL.self) { url, _ in
+                    if let url { DispatchQueue.main.async { stageFile(url) } }
+                }
+                continue
+            }
+            if provider.hasItemConformingToTypeIdentifier(UTType.movie.identifier) {
+                provider.loadDataRepresentation(forTypeIdentifier: UTType.movie.identifier) { data, _ in
+                    guard let data else { return }
+                    let name = provider.suggestedName ?? "video"
+                    DispatchQueue.main.async { stageVideoData(data, name: name) }
+                }
+                continue
+            }
+            if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
+                provider.loadDataRepresentation(forTypeIdentifier: UTType.image.identifier) { data, _ in
+                    guard let data else { return }
+                    let name = provider.suggestedName ?? "photo.jpg"
+                    DispatchQueue.main.async { stageImageData(data, name: name) }
+                }
+            }
+        }
     }
 
     @State private var showPhotoPicker = false
@@ -1142,39 +1324,82 @@ struct NativeChatScreen: View {
 
     // ---- uploads -------------------------------------------------------------
 
+    // Staged pictures read as a real preview — a thumbnail tray, WhatsApp/
+    // Signal proportions. No filename on an image (a synthetic "pasted.jpg"
+    // is pure noise); non-image files keep the compact name chip, because
+    // there the filename IS the content.
     private var stagedChips: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 6) {
+            HStack(alignment: .bottom, spacing: 8) {
                 ForEach(staged) { s in
-                    HStack(spacing: 5) {
-                        if let preview = s.preview {
-                            Image(uiImage: preview)
-                                .resizable().scaledToFill()
-                                .frame(width: 26, height: 26)
-                                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                                .opacity(s.attachment == nil ? 0.55 : 1)
-                        }
-                        if s.attachment == nil {
-                            ProgressView(value: s.progress).frame(width: 40)
-                        } else if s.preview == nil {
-                            Text(fileIcon(s.name)).font(.system(size: 13))
-                        }
-                        Text(s.name).font(.system(size: 12)).lineLimit(1)
-                        Button {
-                            staged.removeAll { $0.id == s.id }
-                        } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .font(.system(size: 12))
-                                .foregroundStyle(.tertiary)
-                        }
+                    if let preview = s.preview {
+                        stagedThumb(s, preview: preview)
+                    } else {
+                        stagedFileChip(s)
                     }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .background(Capsule().fill(.primary.opacity(0.06)))
                 }
             }
             .padding(.horizontal, 14)
         }
+    }
+
+    private func stagedThumb(_ s: StagedUpload, preview: UIImage) -> some View {
+        // Fixed height, width follows the image's aspect (clamped so a
+        // panorama can't swallow the tray and a tall shot stays readable).
+        let h: CGFloat = 96
+        let aspect = preview.size.height > 0 ? preview.size.width / preview.size.height : 1
+        let w = min(max(h * aspect, 64), 160)
+        return Image(uiImage: preview)
+            .resizable().scaledToFill()
+            .frame(width: w, height: h)
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .opacity(s.attachment == nil ? 0.55 : 1)
+            .overlay(alignment: .bottom) {
+                if s.attachment == nil {
+                    ProgressView(value: s.progress)
+                        .tint(.white)
+                        .padding(.horizontal, 10)
+                        .padding(.bottom, 8)
+                }
+            }
+            .overlay(alignment: .topTrailing) {
+                // Dark scrim keeps the ✕ legible over any photo, either theme.
+                Button {
+                    staged.removeAll { $0.id == s.id }
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 22, height: 22)
+                        .background(Circle().fill(.black.opacity(0.55)))
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .padding(5)
+                .accessibilityLabel("Remove attachment")
+            }
+    }
+
+    private func stagedFileChip(_ s: StagedUpload) -> some View {
+        HStack(spacing: 5) {
+            if s.attachment == nil {
+                ProgressView(value: s.progress).frame(width: 40)
+            } else {
+                Text(fileIcon(s.name)).font(.system(size: 13))
+            }
+            Text(s.name).font(.system(size: 12)).lineLimit(1)
+            Button {
+                staged.removeAll { $0.id == s.id }
+            } label: {
+                Image(systemName: "xmark.circle.fill")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.tertiary)
+            }
+            .accessibilityLabel("Remove attachment")
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .background(Capsule().fill(.primary.opacity(0.06)))
     }
 
     private func stagePickerItem(_ item: PhotosPickerItem) {
@@ -1190,7 +1415,10 @@ struct NativeChatScreen: View {
                 staged.removeAll { $0.id == entry.id }
                 return
             }
-            if !isVideo, let thumb = processImage(data, maxDim: 288),
+            // The composer-chip preview downscale is a full decode — detached,
+            // like the upload-side processImage in ChatFeedModel.
+            if !isVideo,
+               let thumb = await Task.detached(operation: { processImage(data, maxDim: 288) }).value,
                let i = staged.firstIndex(where: { $0.id == entry.id }) {
                 staged[i].preview = UIImage(data: thumb.bytes)
             }
@@ -1207,15 +1435,18 @@ struct NativeChatScreen: View {
 
     // Stage raw image bytes (paste / share-sheet handoff) as an upload.
     private func stageImageData(_ data: Data, name: String = "pasted.jpg") {
-        var entry = StagedUpload(name: name)
-        if let thumb = processImage(data, maxDim: 288) {
-            entry.preview = UIImage(data: thumb.bytes)
-        }
+        let entry = StagedUpload(name: name)
         staged.append(entry)
         let onProgress: @MainActor (Double) -> Void = { p in
             if let i = staged.firstIndex(where: { $0.id == entry.id }) { staged[i].progress = p }
         }
         Task {
+            // The chip shows name-only for a beat while the preview downscale
+            // (a full decode of the pasted image) runs detached.
+            if let thumb = await Task.detached(operation: { processImage(data, maxDim: 288) }).value,
+               let i = staged.firstIndex(where: { $0.id == entry.id }) {
+                staged[i].preview = UIImage(data: thumb.bytes)
+            }
             let att = await model.uploadImage(data, name: name, onProgress: onProgress)
             if let att, let i = staged.firstIndex(where: { $0.id == entry.id }) {
                 staged[i].attachment = att
@@ -1243,9 +1474,6 @@ struct NativeChatScreen: View {
     }
 
     private func stageFile(_ url: URL) {
-        guard url.startAccessingSecurityScopedResource() else { return }
-        defer { url.stopAccessingSecurityScopedResource() }
-        guard let data = try? Data(contentsOf: url) else { return }
         let name = url.lastPathComponent
         let entry = StagedUpload(name: name)
         staged.append(entry)
@@ -1254,6 +1482,17 @@ struct NativeChatScreen: View {
             if let i = staged.firstIndex(where: { $0.id == entry.id }) { staged[i].progress = p }
         }
         Task {
+            // Whole-file read detached — a picked file can be tens of MB, and
+            // the security scope only needs to bracket the read itself.
+            let data = await Task.detached { () -> Data? in
+                guard url.startAccessingSecurityScopedResource() else { return nil }
+                defer { url.stopAccessingSecurityScopedResource() }
+                return try? Data(contentsOf: url)
+            }.value
+            guard let data else {
+                staged.removeAll { $0.id == entry.id }
+                return
+            }
             let att = await model.uploadFile(data, name: name, mimeType: type, onProgress: onProgress)
             if let att, let i = staged.firstIndex(where: { $0.id == entry.id }) {
                 staged[i].attachment = att
@@ -1383,30 +1622,45 @@ private struct ImageViewer: View {
     }
 }
 
-// Full-screen encrypted-video playback — SwiftUI's VideoPlayer is fine on iOS
-// (the macOS overlay is what crashed); bytes still come from memory only.
-// Swipe down to dismiss (the player rides the finger, the backdrop fades), and
-// a rotate button turns the video sideways for orientation-locked phones.
+// Full-screen encrypted-video playback — an AVPlayerViewController wrapped so
+// its letterbox is TRANSPARENT (PlayerSurface): the backdrop is our own layer,
+// so the dismiss swipe translates only the video surface (scaling down as it
+// goes) while the black backdrop stays put and fades with the drag — the
+// Photos grammar the photo viewer already follows. (SwiftUI's VideoPlayer
+// painted its whole full-screen frame opaque black, so the swipe visibly
+// dragged the entire lightbox, dim and all.) Bytes still come from memory only.
+//
+// Rotating the phone rotates the player into landscape fullscreen even though
+// the app is portrait-locked (VideoOrientation gates the mask while this view
+// is up), and a YouTube-style expand button covers phones whose rotation lock
+// blocks auto-rotation (RotationLockSensor infers the lock).
 private struct VideoViewer: View {
     let player: AVPlayer
     let onClose: () -> Void
 
     @State private var dismissOffset: CGFloat = 0
     @State private var exiting = false
-    @State private var rotated = false
+    // Our overlay buttons shadow the system chrome's visibility: any touch on
+    // the player shows them + restarts the hide timer. We can't SEE the real
+    // chrome's state (no public API), so we never tap-to-hide — erring visible
+    // keeps the fullscreen path reachable at the cost of occasionally outliving
+    // the system fade by a moment.
+    @State private var controlsVisible = true
+    @State private var hideGen = 0
+    @StateObject private var lockSensor = RotationLockSensor()
 
     private var dismissProgress: CGFloat { min(1, abs(dismissOffset) / 300) }
+    private var chromeShown: Bool { controlsVisible && !exiting && dismissOffset == 0 }
 
     var body: some View {
         GeometryReader { geo in
+            let landscape = geo.size.width > geo.size.height
             ZStack(alignment: .topTrailing) {
                 Color.black.opacity(exiting ? 0 : Double(1 - dismissProgress * 0.9))
                     .ignoresSafeArea()
-                VideoPlayer(player: player)
-                    .frame(width: rotated ? geo.size.height : geo.size.width,
-                           height: rotated ? geo.size.width : geo.size.height)
-                    .rotationEffect(.degrees(rotated ? 90 : 0))
-                    .position(x: geo.size.width / 2, y: geo.size.height / 2)
+                PlayerSurface(player: player, onTouch: pokeChrome)
+                    .ignoresSafeArea() // full-bleed; the chrome insets itself
+                    .scaleEffect(1 - dismissProgress * 0.15)
                     .offset(y: dismissOffset)
                     .simultaneousGesture(
                         DragGesture(minimumDistance: 25)
@@ -1425,38 +1679,116 @@ private struct VideoViewer: View {
                                 }
                             }
                     )
-                HStack {
-                    // For the orientation-locked: turn the video, not the phone.
-                    Button {
-                        withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
-                            rotated.toggle()
-                        }
-                    } label: {
-                        Image(systemName: "rotate.right")
-                            .font(.system(size: 22))
-                            .foregroundStyle(.white.opacity(0.8))
-                            .padding()
-                    }
-                    Spacer()
-                    Button(action: close) {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 28))
-                            .foregroundStyle(.white.opacity(0.8))
-                            .padding()
-                    }
+                Button(action: close) {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 28))
+                        .foregroundStyle(.white.opacity(0.8))
+                        .padding()
                 }
-                .opacity(exiting ? 0 : 1)
+                .opacity(chromeShown ? 1 : 0)
+                // The YouTube-style fullscreen toggle, tucked bottom-right above
+                // the transport bar. Portrait shows expand only while rotation
+                // looks blocked (locked or no signal yet — .unknown defaults to
+                // showing: a spare button beats no path to fullscreen);
+                // landscape always shows collapse, because the lock could have
+                // been flipped on mid-video, stranding auto-rotation back.
+                if landscape || lockSensor.verdict != .unlocked {
+                    Button {
+                        lockSensor.noteManualRotation()
+                        VideoOrientation.rotate(to: landscape ? .portrait : .landscapeRight)
+                    } label: {
+                        Image(systemName: landscape
+                            ? "arrow.down.right.and.arrow.up.left"
+                            : "arrow.up.left.and.arrow.down.right")
+                            .font(.system(size: 17, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 44, height: 44)
+                            .background(.black.opacity(0.55), in: Circle())
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity,
+                           alignment: .bottomTrailing)
+                    .padding(.trailing, 16)
+                    .padding(.bottom, 84) // clear the system transport bar
+                    .opacity(chromeShown ? 1 : 0)
+                    .accessibilityLabel(landscape ? "Exit fullscreen" : "Fullscreen")
+                }
             }
+            .animation(.easeInOut(duration: 0.25), value: chromeShown)
+        }
+        .onAppear {
+            VideoOrientation.setAllowsLandscape(true)
+            pokeChrome()
+        }
+        // Belt-and-braces: close() already re-locks, but a cover torn down any
+        // other way must still return the app to portrait-only.
+        .onDisappear { VideoOrientation.setAllowsLandscape(false) }
+    }
+
+    // Show the overlay buttons and (while playing) fade them after the same
+    // few seconds the system chrome lingers; paused keeps them up, as it does.
+    private func pokeChrome() {
+        controlsVisible = true
+        hideGen += 1
+        let gen = hideGen
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4) {
+            guard gen == hideGen, player.timeControlStatus == .playing else { return }
+            controlsVisible = false
         }
     }
 
     private func close() {
         player.pause()
+        // Re-lock portrait BEFORE the cover starts leaving, or the chat behind
+        // gets caught (or stuck) sideways.
+        VideoOrientation.setAllowsLandscape(false)
+        if VideoOrientation.interfaceIsLandscape { VideoOrientation.rotate(to: .portrait) }
         withAnimation(.easeIn(duration: 0.18)) {
             exiting = true
             if dismissOffset != 0 { dismissOffset = dismissOffset > 0 ? 900 : -900 }
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.18, execute: onClose)
+    }
+}
+
+// The AVPlayerViewController host. Two jobs SwiftUI's VideoPlayer can't do:
+// a CLEAR view background, so the letterbox doesn't paint the whole screen
+// black (the opaque full-screen surface is what made the dismiss swipe look
+// like it dragged the entire lightbox); and a non-stealing touch recognizer
+// that mirrors "the user touched the player" up to SwiftUI, so our overlay
+// buttons can fade roughly in step with the system chrome.
+private struct PlayerSurface: UIViewControllerRepresentable {
+    let player: AVPlayer
+    let onTouch: () -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(onTouch: onTouch) }
+
+    func makeUIViewController(context: Context) -> AVPlayerViewController {
+        let vc = AVPlayerViewController()
+        vc.player = player
+        vc.showsPlaybackControls = true
+        vc.updatesNowPlayingInfoCenter = false
+        vc.view.backgroundColor = .clear
+        let tap = UITapGestureRecognizer(target: context.coordinator,
+                                         action: #selector(Coordinator.tapped))
+        tap.cancelsTouchesInView = false
+        tap.delegate = context.coordinator
+        vc.view.addGestureRecognizer(tap)
+        return vc
+    }
+
+    func updateUIViewController(_ vc: AVPlayerViewController, context: Context) {
+        vc.view.backgroundColor = .clear // AVKit relayouts can repaint it black
+    }
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        let onTouch: () -> Void
+        init(onTouch: @escaping () -> Void) { self.onTouch = onTouch }
+        @objc func tapped() { onTouch() }
+        // Recognise alongside the player's own recognisers — never instead of.
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                               shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+            true
+        }
     }
 }
 import SwiftUI

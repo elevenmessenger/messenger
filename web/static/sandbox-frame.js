@@ -32,7 +32,20 @@
 //                        { type: "unschedule", seq, sid }
 //                        { type: "ephemeral", event }
 //                        { type: "command-reply", seq, spec }
+//                        { type: "panel-open", seq, cmdSeq, spec }   (a command asking for a panel)
+//                        { type: "panel-size", h }                    (panel frame → fit my content)
+//                        { type: "panel-close" }                      (panel frame dismissing itself)
+//                        { type: "panel-insert", text }               (panel frame → composer insert)
 //                        { type: "error", message }
+//
+// PANEL frames: a member app's command can open a command panel (the
+// transient surface above the composer — apps/README.md § Command panels).
+// A render closure can't cross the bridge, so the sandbox form is
+// declarative: the command calls ctx.panel({ title, data }) and the app
+// declares a top-level panel(data, el, panelCtx) hook. The host mounts a
+// FRESH sandboxed frame inside the real panel and initialises it with
+// { panel: { data } } — this runtime then calls the hook instead of starting
+// the render/fold loop. panelCtx = ctx + { close, insertText }.
 
 // The pure text helpers from ../format.js — the SAME module the trusted apps
 // use, so a member app's linkifying/formatting behaves identically. In Node
@@ -294,8 +307,8 @@ export function evalMemberApp(source, expectedName) {
 
 // manifestOf derives the deploy manifest from an evaluated app spec — the
 // authoritative extractor App Studio uses (it runs the real defineApp in the
-// cage, so name/title/glyph/types/commands/chat are exactly what the app
-// declares). Mirrors the shape validateManifest (sandbox.js) checks.
+// cage, so name/title/glyph/types/commands/chat/groupCapable are exactly what
+// the app declares). Mirrors the shape validateManifest (sandbox.js) checks.
 export function manifestOf(spec) {
   const m = {
     v: 1,
@@ -310,6 +323,10 @@ export function manifestOf(spec) {
       args: (c && c.args) || "",
     })),
     chat: typeof spec.chatMessage === "function",
+    // groupCapable, unlike chat, can't be derived from code shape — it's a
+    // trust decision the author makes explicitly (defineApp({ groupCapable:
+    // true, ... })), so we just read what they declared.
+    groupCapable: !!spec.groupCapable,
   };
   // defaultCommand: the command plain (non-slash) text runs in the app's Chat
   // view (like To-do's /add). Host-side routing hint — validateManifest checks it
@@ -537,6 +554,24 @@ function bootFrame() {
             replySpec = { text: String(r.text || ""), short: r.short != null ? String(r.short) : undefined };
           }
         },
+        // Open a command panel (declarative — see the header). The host mounts
+        // a fresh panel frame that runs the app's panel(data, el, panelCtx)
+        // hook; everything crossing the bridge is plain JSON. Resolves whether
+        // a panel actually opened (false: no hook, no chat surface, rejected).
+        panel: (p) => {
+          if (!spec || typeof spec.panel !== "function") {
+            console.warn("ctx.panel needs a top-level panel(data, el, panelCtx) hook in the sandbox");
+            return Promise.resolve(false);
+          }
+          const c = p && typeof p === "object" ? p : {};
+          // Unset fields are OMITTED (an `undefined` property would trip the
+          // host's whole-object JSON validation).
+          const out = { data: c.data === undefined ? null : c.data };
+          if (c.title !== undefined) out.title = c.title;
+          if (c.position !== undefined) out.position = c.position;
+          if (c.animate !== undefined) out.animate = c.animate;
+          return rpc("panel-open", { cmdSeq: m.seq, spec: out }).then((v) => !!v);
+        },
       });
       try {
         await handler.run(String(m.args || ""), cctx);
@@ -635,6 +670,41 @@ function bootFrame() {
     }
     chatLines = Array.isArray(seed.chat) ? seed.chat.slice(-CHAT_CAP) : [];
     for (const it of seed.pend || []) if (it && it.e) fold(it.e, it.meta);
+
+    // PANEL mode: this frame IS a command panel's body. Run the app's panel
+    // hook against the seeded state and keep the host sized to the content —
+    // no render/fold loop and no state reports (the app-thread's own frame
+    // owns those; the host ignores a panel frame's "state" anyway).
+    if (m.panel) {
+      if (state === undefined) {
+        try {
+          state = spec.reduce(undefined, { type: "@@lchat/init" }, {});
+        } catch {
+          state = null;
+        }
+      }
+      if (typeof spec.panel !== "function") {
+        showFatal("this app has no panel(data, el, panelCtx) hook");
+        return;
+      }
+      const pctx = Object.assign({}, ctx, {
+        close: () => send({ type: "panel-close" }),
+        insertText: (t) => send({ type: "panel-insert", text: String(t == null ? "" : t).slice(0, 2000) }),
+      });
+      try {
+        spec.panel(m.panel.data === undefined ? null : m.panel.data, root, pctx);
+      } catch (e) {
+        showFatal((e && e.message) || String(e));
+        return;
+      }
+      const postSize = () => {
+        const h = Math.max(document.body.scrollHeight, root.scrollHeight || 0);
+        send({ type: "panel-size", h: Math.min(600, Math.max(24, h)) });
+      };
+      if (typeof ResizeObserver !== "undefined") new ResizeObserver(postSize).observe(document.body);
+      postSize();
+      return;
+    }
     // Materialise initialState even with zero events to fold: the reducer only
     // seeds on the first fold, so a freshly-deployed app opened before any event
     // would otherwise render with state === undefined — and a render that reads

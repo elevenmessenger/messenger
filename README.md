@@ -330,6 +330,14 @@ WebSocket `msg` frame — **it never sees the plaintext, the private key, or the
 thread key.** Keep those on the calling host, never on the server, so the server
 holds only ciphertext it can't open (the message-content guarantee above).
 
+## Accessibility
+
+Eleven Messenger commits to **[WCAG 2.2 Level AA](https://www.w3.org/TR/WCAG22/)**
+across the web surfaces, and to the same bar on iOS/Mac via VoiceOver, Dynamic
+Type, and Reduce Motion support. The full statement — what the commitment means
+for UI changes, and where we honestly are today — is
+**[docs/accessibility.md](docs/accessibility.md)**.
+
 ## Tests
 
 ```sh

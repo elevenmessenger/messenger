@@ -178,6 +178,46 @@ public struct LChatAPI {
         return (resp as? HTTPURLResponse)?.statusCode == 200
     }
 
+    /// Update the admin group settings, merging over the current trio (the
+    /// server's setGroup clears any field it isn't sent — the web's
+    /// saveGroupSettings does the same GET+merge). Admin: the device token's
+    /// user holds the role.
+    public func setGroupSettings(name: String? = nil, adminEmail: String? = nil) async -> Bool {
+        var current: [String: Any] = [:]
+        if let url = URL(string: "/api/admin/group", relativeTo: baseURL) {
+            var req = URLRequest(url: url)
+            req.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
+            if let (data, resp) = try? await session.data(for: req),
+               (resp as? HTTPURLResponse)?.statusCode == 200,
+               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                current = obj
+            }
+        }
+        let body: [String: Any] = [
+            "name": name ?? (current["name"] as? String ?? ""),
+            "admin_name": current["admin_name"] as? String ?? "",
+            "admin_email": adminEmail ?? (current["admin_email"] as? String ?? ""),
+        ]
+        return await postAdmin("/api/admin/group", body)
+    }
+
+    /// POST /api/admin/settings (user_invites, setup_complete, …).
+    public func setAdminSettings(_ fields: [String: Any]) async -> Bool {
+        await postAdmin("/api/admin/settings", fields)
+    }
+
+    private func postAdmin(_ path: String, _ body: [String: Any]) async -> Bool {
+        guard let url = URL(string: path, relativeTo: baseURL),
+              let data = try? JSONSerialization.data(withJSONObject: body) else { return false }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
+        req.httpBody = data
+        guard let (_, resp) = try? await session.data(for: req) else { return false }
+        return (resp as? HTTPURLResponse)?.statusCode == 200
+    }
+
     /// Pin/unpin a chat for this user — a per-user marker the server syncs across
     /// the user's devices and floats to the top of their list.
     public func setPinned(thread: String, pinned: Bool) async {

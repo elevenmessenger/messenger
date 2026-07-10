@@ -109,6 +109,11 @@ export function validateManifest(m) {
   }
   // Optional companion opt-in: the app projects each event into a Chat view.
   if (m.chat !== undefined && typeof m.chat !== "boolean") return "bad chat flag";
+  // Optional group opt-in: the app may ALSO be added to a group chat, where
+  // one shared instance runs for everyone (same meaning as a built-in app's
+  // `groupCapable` — see apps.js). Orthogonal to `scope`, which stays
+  // "personal": the app still gets its own personal thread too.
+  if (m.groupCapable !== undefined && typeof m.groupCapable !== "boolean") return "bad groupCapable flag";
   // Optional defaultCommand: plain text in the Chat view runs it. Must name a
   // command the app declares (so the host has a handler to route text to).
   if (m.defaultCommand !== undefined) {
@@ -181,6 +186,28 @@ export function sanitizeAppEvent(appName, ownedTypes, event) {
     return null;
   }
   return e;
+}
+
+// sanitizePanelSpec admits a command panel request from a frame (the
+// declarative ctx.panel form — see sandbox-frame.js's header): clamped title,
+// whitelisted position/animate, and `data` (the JSON handed to the app's
+// panel hook) cleaned and size-capped. Returns the cleaned spec or null.
+export function sanitizePanelSpec(spec) {
+  if (!spec || typeof spec !== "object" || Array.isArray(spec)) return null;
+  // Field-wise, not cleanJSON on the whole object: an app that leaves
+  // position/animate unset ships them as `undefined` properties, which
+  // cleanJSON (rightly) rejects wholesale — only `data` is arbitrary JSON.
+  const data = spec.data === undefined || spec.data === null ? null : cleanJSON(spec.data);
+  if (data === undefined) return null;
+  const out = { title: String(spec.title || "").slice(0, 80), data };
+  if (spec.position === "top") out.position = "top";
+  if (spec.animate === false) out.animate = false;
+  try {
+    if (JSON.stringify(data).length > 64 * 1024) return null;
+  } catch {
+    return null;
+  }
+  return out;
 }
 
 // ---- the proxy app ---------------------------------------------------------
@@ -269,16 +296,19 @@ function initMount(rec) {
   const state = rec.ctx.getState();
   const seed = seedFrom(state);
   for (const it of seed.pend) if (it && it.meta && it.meta.id != null) rec.sent.add(it.meta.id);
+  const init = {
+    type: "lchat-sandbox-init",
+    source: rec.app.memberApp.source,
+    manifest: rec.app.memberApp.manifest,
+    threadId: rec.ctx.threadId,
+    me: { uid: rec.ctx.me, name: rec.ctx.meName },
+    theme: themeSnapshot(),
+    seed,
+  };
+  // A panel frame boots straight into the app's panel hook (sandbox-frame.js).
+  if (rec.panelFrame) init.panel = { data: rec.panelData === undefined ? null : rec.panelData };
   rec.iframe.contentWindow.postMessage(
-    {
-      type: "lchat-sandbox-init",
-      source: rec.app.memberApp.source,
-      manifest: rec.app.memberApp.manifest,
-      threadId: rec.ctx.threadId,
-      me: { uid: rec.ctx.me, name: rec.ctx.meName },
-      theme: themeSnapshot(),
-      seed,
-    },
+    init,
     // The frame's origin is opaque, so "*" is the only addressable target;
     // the transferred port scopes the channel to exactly this frame.
     "*",
@@ -308,6 +338,7 @@ function onFrameMessage(rec, ev) {
   const ctx = rec.ctx;
   switch (m.type) {
     case "state": {
+      if (rec.panelFrame) return; // the app-thread's own frame owns state
       const upTo = m.upTo;
       if (typeof upTo !== "number" || !Number.isFinite(upTo) || upTo < 0) return;
       const state = cleanJSON(m.state);
@@ -372,10 +403,101 @@ function onFrameMessage(rec, ev) {
       Promise.resolve(ctx.unschedule(sid)).then((ok) => reply(rec, m.seq, !!ok));
       break;
     }
+    case "panel-open": {
+      // A COMMAND asking for a panel (declarative ctx.panel). Gated to a
+      // still-live command invocation — the host ctx (with its panel opener,
+      // bound to where the member typed) is looked up by the command's seq,
+      // so a frame can't pop panels outside a command it was just asked to
+      // run ("a response, not an ambush", for member apps too).
+      const hostCtx = rec.cmdCtx && rec.cmdCtx.get(m.cmdSeq);
+      const spec = hostCtx && typeof hostCtx.panel === "function" ? sanitizePanelSpec(m.spec) : null;
+      if (!spec) {
+        reply(rec, m.seq, false);
+        return;
+      }
+      const opened = hostCtx.panel({
+        title: spec.title,
+        position: spec.position,
+        animate: spec.animate,
+        render: (el, handle) => mountPanelFrame(app, hostCtx.threadId, spec.data, el, handle),
+        onClose: () => teardownPanelMount(app.name),
+      });
+      reply(rec, m.seq, !!opened);
+      break;
+    }
+    case "panel-size": {
+      // The panel frame fitting its content: clamp and size the iframe; the
+      // host panel's own body scrolls beyond the cap.
+      if (!rec.panelFrame) return;
+      const h = typeof m.h === "number" && Number.isFinite(m.h) ? Math.min(600, Math.max(24, m.h)) : 0;
+      if (h) rec.iframe.style.height = h + "px";
+      break;
+    }
+    case "panel-close": {
+      if (rec.panelFrame && rec.panelHandle) rec.panelHandle.close();
+      break;
+    }
+    case "panel-insert": {
+      // A panel acting on the composer it sits above (clamped; the same
+      // doorway a trusted panel's insertText uses). Should follow a user tap.
+      if (rec.panelFrame && rec.panelHandle && typeof m.text === "string") {
+        rec.panelHandle.insertText(m.text.slice(0, 2000));
+      }
+      break;
+    }
     case "error":
       note(rec, `App error: ${String(m.message || "unknown").slice(0, 200)}`, true);
       break;
   }
+}
+
+// ---- command panels for member apps ----------------------------------------
+
+// One live panel frame per app (opening another replaces it, like the host
+// panel itself). The frame is just another mount: its emits/schedules ride the
+// same sanitized, rate-limited bridge; only `state` reports are ignored.
+const panelMounts = new Map(); // app name → mount record
+
+function mountPanelFrame(app, threadId, data, el, handle) {
+  teardownPanelMount(app.name);
+  injectSandboxStyles();
+  const iframe = document.createElement("iframe");
+  iframe.className = "sandbox-frame sandbox-panel-frame";
+  iframe.setAttribute("sandbox", "allow-scripts");
+  iframe.setAttribute("allow", "");
+  iframe.referrerPolicy = "no-referrer";
+  iframe.src = "/app-sandbox";
+  iframe.style.cssText = "width:100%;border:0;display:block;height:96px";
+  const rec = {
+    iframe,
+    el,
+    app,
+    ctx: memberCtx(threadId, app),
+    port: null,
+    sent: new Set(),
+    emits: [],
+    panelFrame: true,
+    panelHandle: handle,
+    panelData: data,
+  };
+  mounts.set(iframe, rec);
+  panelMounts.set(app.name, rec);
+  iframe.addEventListener("load", () => {
+    rec.port = null;
+    initMount(rec);
+  });
+  el.appendChild(iframe);
+}
+
+function teardownPanelMount(name) {
+  const rec = panelMounts.get(name);
+  if (!rec) return;
+  panelMounts.delete(name);
+  // Small grace so a click's in-flight emit still crosses before removal.
+  setTimeout(() => {
+    mounts.delete(rec.iframe);
+    if (rec.iframe.parentNode) rec.iframe.remove();
+  }, 2000);
 }
 
 function reply(rec, seq, value) {
@@ -541,7 +663,7 @@ async function runMemberCommand(app, hostCtx, cmdName, args) {
   // must still be torn down, or it leaks a stranded hidden iframe.
   try {
     if (!rec.port) return;
-    const spec = await sendCommand(rec, cmdName, args);
+    const spec = await sendCommand(rec, cmdName, args, hostCtx);
     if (spec && hostCtx.reply) hostCtx.reply(sanitizeReply(spec, app, hostCtx));
   } finally {
     teardownTransient(rec);
@@ -549,9 +671,14 @@ async function runMemberCommand(app, hostCtx, cmdName, args) {
 }
 
 let cmdSeq = 0;
-function sendCommand(rec, cmd, args) {
+function sendCommand(rec, cmd, args, hostCtx) {
   if (!rec.cmdWaiters) rec.cmdWaiters = new Map();
+  if (!rec.cmdCtx) rec.cmdCtx = new Map();
   const seq = ++cmdSeq;
+  // The host ctx stays addressable past the command's reply: a handler may
+  // reply first and open its panel after an await. The window is bounded.
+  rec.cmdCtx.set(seq, hostCtx);
+  setTimeout(() => rec.cmdCtx.delete(seq), 20000);
   return new Promise((resolve) => {
     rec.cmdWaiters.set(seq, resolve);
     rec.port.postMessage({ type: "command", seq, cmd, args: String(args || "") });
@@ -636,6 +763,13 @@ export function registerMemberApp({ id, manifest, source, author }) {
     // above to be one of `commands`). defaultCommandFor(threadId) reads it, so a
     // member app gets the same "type to add" behaviour trusted apps have.
     ...(manifest.defaultCommand && commands[manifest.defaultCommand] ? { defaultCommand: manifest.defaultCommand } : {}),
+    // groupCapable: the author opted this app into ALSO running as one shared
+    // instance in a group thread (manifest.groupCapable, declared explicitly
+    // in the source's defineApp — never derived from code shape, since this is
+    // a trust decision, not a capability the code happens to have). Once set,
+    // groupCapableApps() (apps.js) lists it in "Add apps" and the ordinary
+    // groupapps.add/remove + per-thread fold machinery does the rest.
+    ...(manifest.groupCapable ? { groupCapable: true } : {}),
     // memberApp marks the proxy (apps.js gates installMemberAppState on it)
     // and carries what the frame needs at init.
     memberApp: { id, source, manifest, author: author || "" },

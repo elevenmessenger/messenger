@@ -196,7 +196,7 @@ public struct MessageBubble: View {
                 }
                 // The web's precedence (chat.js): a YouTube link gets the
                 // click-to-play card; any other link gets the unfurl preview.
-                if let link = firstLink(message.text) {
+                if let link = Self.cachedFirstLink(message.text) {
                     if let yt = youtubeId(link) {
                         YouTubeCard(id: yt.id, start: yt.start, onPlay: onYouTube)
                     } else if let unfurl {
@@ -479,9 +479,16 @@ public struct MessageBubble: View {
     }
 
     private var hoverTime: String {
-        Date(timeIntervalSince1970: TimeInterval(message.at))
+        if let hit = Self.hoverTimeMemo[message.at] { return hit }
+        if Self.hoverTimeMemo.count > 600 { Self.hoverTimeMemo.removeAll() }
+        let built = Date(timeIntervalSince1970: TimeInterval(message.at))
             .formatted(date: .abbreviated, time: .shortened)
+        Self.hoverTimeMemo[message.at] = built
+        return built
     }
+    // .formatted goes through ICU — cheap once, real money when every visible
+    // bubble re-evaluates its body on each model publish.
+    @MainActor private static var hoverTimeMemo: [Int64: String] = [:]
 
     // A block's text with the web's inline formatting applied — richTokens
     // (RichText.swift) mirrors format.js exactly, so **bold**, _italics_,
@@ -499,6 +506,19 @@ public struct MessageBubble: View {
         let parsed = blockTokens(text)
         blockMemo[text] = parsed
         return parsed
+    }
+
+    // firstLink re-runs the block + URL regex scan from scratch — memoised for
+    // the same reason as the parses above: it's called from every non-card
+    // bubble's body, on every publish and every row materialisation.
+    @MainActor private static var linkMemo: [String: URL?] = [:]
+
+    @MainActor static func cachedFirstLink(_ text: String) -> URL? {
+        if let hit = linkMemo[text] { return hit }
+        if linkMemo.count > 600 { linkMemo.removeAll() }
+        let link = firstLink(text)
+        linkMemo[text] = link
+        return link
     }
 
     private func richText(_ text: String) -> AttributedString {
@@ -748,7 +768,8 @@ public struct MessageBubble: View {
             .onTapGesture { onTap?(attachment, globalFrame) }
             .task(id: attachment.id) {
                 guard poster == nil, let posterSource else { return }
-                poster = await BlobImageLoader.shared.image(posterSource)
+                poster = await BlobImageLoader.shared.image(posterSource,
+                                                            maxPixel: feedImageMaxPixel)
             }
             .help(attachment.name ?? "video")
         }
@@ -774,20 +795,37 @@ public struct MessageBubble: View {
 
         @Environment(\.colorScheme) private var scheme
         @State private var image: PlatformImage?
+        @State private var blur: PlatformImage?
         // The thumbnail's live window frame — the lightbox zooms out from here.
         @State private var globalFrame = CGRect.zero
+        // Animated GIFs only: reduced-motion users get them paused at first.
+        @State private var playing = !gifsStartPaused()
 
         var body: some View {
             let box = displaySize()
             ZStack {
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .fill(theme.bubbleThem.resolved(scheme))
-                if let image {
-                    Image(platform: image)
+                // Under everything: the BlurHash ghost of the photo when the
+                // payload carries one (native sends do; web sends fall back to
+                // the flat bubble fill until the web adopts bh).
+                if let blur {
+                    Image(platform: blur)
                         .resizable()
-                        .scaledToFill()
+                        .interpolation(.medium)
                         .frame(width: box.width, height: box.height)
                         .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                } else {
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .fill(theme.bubbleThem.resolved(scheme))
+                }
+                if let image {
+                    loadedImage(image, box: box)
+                        // A freshly decrypted photo fades over the placeholder
+                        // (the flash read as a glitch); the fade only animates
+                        // when the load path wraps the assignment in
+                        // withAnimation — cache hits (every scroll-back
+                        // rematerialisation) insert without animation and pop
+                        // instantly, so history never shimmers.
+                        .transition(.opacity)
                 }
             }
             .frame(width: box.width, height: box.height)
@@ -798,17 +836,71 @@ public struct MessageBubble: View {
             })
             .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
             .onTapGesture {
-                if let image { onTap?(attachment, image, globalFrame) } // the web's zoom-in click
+                guard let image else { return }
+                // An animated GIF claims the click for play/pause (as on the
+                // web); everything else keeps the zoom-in lightbox click.
+                if isAnimatedGIF(image) { playing.toggle() }
+                else { onTap?(attachment, image, globalFrame) }
             }
             .task(id: attachment.id) {
                 guard image == nil, let source else { return }
-                if let hit = BlobImageLoader.shared.cached(source.blobID) {
-                    image = hit
+                // The feed decodes downsampled to its box class; a Mac
+                // animated GIF keeps the full multi-frame NSImage so it plays.
+                #if canImport(AppKit) && !targetEnvironment(macCatalyst)
+                let px: Int? = attachment.isGIF ? nil : feedImageMaxPixel
+                #else
+                let px: Int? = feedImageMaxPixel
+                #endif
+                if let hit = BlobImageLoader.shared.cached(source.blobID, maxPixel: px) {
+                    image = hit // instant — no fade for cached rematerialisation
                     return
                 }
-                image = await BlobImageLoader.shared.image(source)
+                // Decode the BlurHash ghost first (sub-millisecond at 32px) so
+                // the wait shows the photo's shape, not a grey slab.
+                if let bh = attachment.bh, blur == nil,
+                   let cg = await Task.detached(operation: { Blurhash.decode(bh) }).value {
+                    #if canImport(AppKit) && !targetEnvironment(macCatalyst)
+                    blur = PlatformImage(cgImage: cg, size: .zero)
+                    #else
+                    blur = PlatformImage(cgImage: cg)
+                    #endif
+                }
+                guard let loaded = await BlobImageLoader.shared.image(source, maxPixel: px) else { return }
+                withAnimation(.easeOut(duration: 0.18)) { image = loaded }
             }
             .help(attachment.name ?? "photo")
+        }
+
+        @ViewBuilder private func loadedImage(_ image: PlatformImage, box: CGSize) -> some View {
+            #if canImport(AppKit) && !targetEnvironment(macCatalyst)
+            if isAnimatedGIF(image) {
+                AnimatedGIFView(image: image, playing: playing)
+                    .frame(width: box.width, height: box.height)
+                    .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+            } else {
+                still(image, box: box)
+            }
+            #else
+            still(image, box: box)
+            #endif
+        }
+
+        private func still(_ image: PlatformImage, box: CGSize) -> some View {
+            Image(platform: image)
+                .resizable()
+                .scaledToFill()
+                .frame(width: box.width, height: box.height)
+                .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        }
+
+        // A GIF that actually has frames to play — a single-frame "GIF" is
+        // just a photo and keeps photo behaviour (SwiftUI still + lightbox).
+        private func isAnimatedGIF(_ image: PlatformImage) -> Bool {
+            #if canImport(AppKit) && !targetEnvironment(macCatalyst)
+            return attachment.isGIF && image.gifFrameCount > 1
+            #else
+            return false // iOS native beta renders GIFs as stills for now
+            #endif
         }
 
         // chat.js: scale = min(260/w, 320/h, 1). Unknown dimensions (very old

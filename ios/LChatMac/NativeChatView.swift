@@ -126,6 +126,19 @@ struct NativeChatView: View {
         )
         .task {
             await store.refresh()
+            // Creators land in Eleven's admin SETUP conversation, fresh
+            // members in the WELCOME one (the web's maybeStartSetup /
+            // maybeStartWelcome, natively) — once per device, and only while
+            // the conversation is unfinished; the thread's webview runs the
+            // same client-local script the web runs.
+            if selectedID == nil,
+               let setup = await SetupLanding.threadToLand(instance: instance, threads: store.threads) {
+                selectedID = setup.id
+            }
+            if selectedID == nil,
+               let welcome = await WelcomeLanding.threadToLand(instance: instance, threads: store.threads) {
+                selectedID = welcome.id
+            }
             if selectedID == nil {
                 selectedID = store.threads.first(where: { !$0.hidden })?.id
             }
@@ -274,7 +287,7 @@ struct NativeChatView: View {
                         selectedID = thread.id
                         store.markRead(thread)
                     } label: {
-                        ThreadAvatar(title: thread.title, source: thread.avatar, glyph: thread.glyph)
+                        ThreadAvatar(title: thread.title, source: thread.avatar, photo: thread.isEleven ? ElevenBrand.icon : nil, glyph: thread.glyph)
                             .overlay(alignment: .topTrailing) {
                                 if thread.unread {
                                     Circle().fill(theme.accent.resolved(scheme))
@@ -350,8 +363,10 @@ struct NativeChatView: View {
         return online > 0 ? label + " · \(online) online" : label
     }
 
-    // Chat = the native feed; View = the app's webview; Both = chat with the
-    // webview in a resizable sidebar.
+    // Chat = the native feed; View = the app's interface; Both = chat with the
+    // interface in a resizable sidebar. Schema-described apps (To-do,
+    // Reminders) draw the interface pane NATIVE (SchemaAppView, assembled from
+    // the app's schema); anything else keeps the webview.
     @ViewBuilder private func companionSplit(_ thread: ChatThread) -> some View {
         let mode = appModes[thread.id] ?? .split
         HStack(spacing: 0) {
@@ -362,11 +377,22 @@ struct NativeChatView: View {
                 appPaneResizeHandle
             }
             if mode != .chat {
-                AppWebSurface(instance: instance, thread: thread,
-                              myUserId: store.myUserId, instanceKeyB64: store.instanceKey())
-                    .id(thread.id + "|" + thread.threadKeyB64 + "|app")
+                appInterfacePane(thread)
                     .frame(width: mode == .split ? appPaneWidth : nil)
             }
+        }
+    }
+
+    @ViewBuilder private func appInterfacePane(_ thread: ChatThread) -> some View {
+        if AppSchemaRegistry.hasSchema(for: thread.appId), !thread.threadKeyB64.isEmpty,
+           let schemaStore = SchemaAppStoreCache.shared.store(for: instance, thread: thread,
+                                                              myUserId: store.myUserId) {
+            SchemaAppView(store: schemaStore)
+                .id(thread.id + "|" + thread.threadKeyB64 + "|schema")
+        } else {
+            AppWebSurface(instance: instance, thread: thread,
+                          myUserId: store.myUserId, instanceKeyB64: store.instanceKey())
+                .id(thread.id + "|" + thread.threadKeyB64 + "|app")
         }
     }
 
@@ -384,12 +410,25 @@ struct NativeChatView: View {
                            feed: { AnyView(nativeFeed(thread)) },
                            handle: { AnyView(appPaneResizeHandle) },
                            pane: { appID in
-                               AnyView(AppWebSurface(instance: instance, thread: thread,
-                                                     myUserId: store.myUserId,
-                                                     instanceKeyB64: store.instanceKey(),
-                                                     app: appID)
-                                   .id(thread.id + "|" + thread.threadKeyB64 + "|group-pane"))
+                               AnyView(groupAppPane(thread, app: appID))
                            })
+    }
+
+    // A group's shared-app pane: schema-described apps (To-do, Reminders)
+    // render the shared instance NATIVE, folded from the group's log; the
+    // rest keep the webview embed.
+    @ViewBuilder private func groupAppPane(_ thread: ChatThread, app appID: String) -> some View {
+        if AppSchemaRegistry.hasSchema(for: appID), !thread.threadKeyB64.isEmpty,
+           let schemaStore = SchemaAppStoreCache.shared.store(for: instance, thread: thread,
+                                                              myUserId: store.myUserId, appId: appID) {
+            SchemaAppView(store: schemaStore)
+                .id(thread.id + "|" + thread.threadKeyB64 + "|" + appID + "|group-schema")
+        } else {
+            AppWebSurface(instance: instance, thread: thread,
+                          myUserId: store.myUserId, instanceKeyB64: store.instanceKey(),
+                          app: appID)
+                .id(thread.id + "|" + thread.threadKeyB64 + "|group-pane")
+        }
     }
 
     // Chat = a bubble, Both = a split pane, View = the app's own face.
@@ -461,6 +500,7 @@ struct NativeChatView: View {
                               isGroup: thread.kind == "group" || thread.members.count > 2,
                               isActive: isActive,
                               roster: store.roster,
+                              instance: instance, instanceKeyB64: store.instanceKey(),
                               mentionAvatar: { [weak store] uid in
                                   store.flatMap { s in
                                       s.roster.first { $0.user_id == uid }.flatMap(s.avatarSource(for:))
@@ -475,7 +515,7 @@ struct NativeChatView: View {
 
     private func feedHeader(_ t: ChatThread) -> some View {
         HStack(spacing: 10) {
-            ThreadAvatar(title: t.title, source: t.avatar, size: 34, glyph: t.glyph,
+            ThreadAvatar(title: t.title, source: t.avatar, size: 34, photo: t.isEleven ? ElevenBrand.icon : nil, glyph: t.glyph,
                          onTap: t.glyph == nil ? openAvatarLightbox(named: t.title) : nil)
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 5) {
@@ -668,12 +708,18 @@ struct NativeChatView: View {
     @ViewBuilder private var feed: some View {
         if let thread = selectedThread, isCompanion(thread) {
             companionSplit(thread)
+        } else if let thread = selectedThread,
+                  thread.appId == "setup" || thread.appId == "welcome" {
+            // Eleven's onboarding conversations run FULLY native — the
+            // bundled flow interpreter + a SwiftUI chat, no webview.
+            ElevenConversationPane(instance: instance, thread: thread, store: store,
+                                   selectedID: $selectedID)
+                .id(thread.id + "|" + thread.threadKeyB64 + "|eleven")
         } else if let thread = selectedThread, thread.isApp {
-            // Takeover mini-apps get the app's own web interface, full pane —
-            // never the raw native event-log feed.
-            AppWebSurface(instance: instance, thread: thread,
-                          myUserId: store.myUserId, instanceKeyB64: store.instanceKey())
-                .id(thread.id + "|" + thread.threadKeyB64)
+            // Takeover mini-apps get the app's own interface, full pane —
+            // never the raw native event-log feed. Schema-described apps
+            // render it native; the rest keep their webview.
+            appInterfacePane(thread)
         } else if let thread = selectedThread, thread.kind == "group" {
             groupSurface(thread)
         } else if let thread = selectedThread {
@@ -789,7 +835,14 @@ struct NativeChatView: View {
                 // List filters (web's funnel beside search): online-only +
                 // the People/Bots/Apps categories. Filled while narrowing.
                 Menu {
-                    Toggle("Online only", isOn: $filterOnline)
+                    // A picker in a fixed order — the checkmark marks the view
+                    // you're in, and the usual accidental click (the top row,
+                    // while unfiltered) re-picks "All chats", a no-op.
+                    Picker("View", selection: $filterOnline) {
+                        Text("All chats").tag(false)
+                        Text("Online only").tag(true)
+                    }
+                    .pickerStyle(.inline)
                     Divider()
                     Toggle("People", isOn: $filterPeople)
                     Toggle("Bots", isOn: $filterBots)
@@ -866,7 +919,7 @@ struct NativeChatView: View {
                     .padding(EdgeInsets(top: 8, leading: 12, bottom: 4, trailing: 12))
                 ForEach(Array(convoMatches.enumerated()), id: \.element.id) { i, t in
                     searchRow(index: i) {
-                        ThreadAvatar(title: t.title, source: t.avatar, size: 24, glyph: t.glyph)
+                        ThreadAvatar(title: t.title, source: t.avatar, size: 24, photo: t.isEleven ? ElevenBrand.icon : nil, glyph: t.glyph)
                         Text(t.title).font(.system(size: 13, weight: .medium)).lineLimit(1)
                     }
                 }
@@ -1006,8 +1059,23 @@ struct NativeChatView: View {
     private var threadList: some View {
         ScrollView {
             LazyVStack(spacing: 1) {
+                // An active funnel says so in words at the top of the list —
+                // the filled glyph alone proved too quiet a cue when a chat
+                // silently vanished. Inline (scrolls with the rows), with a
+                // one-click way back to everything.
+                if filtering { filterChip }
                 ForEach(visibleThreads) { thread in
                     threadRow(thread)
+                }
+                // The funnel emptied the list — say so instead of presenting
+                // a silently blank pane. (Search's empty case is the panel's.)
+                if visibleThreads.isEmpty, filtering,
+                   search.trimmingCharacters(in: .whitespaces).isEmpty {
+                    Text(filterOnline ? "Nobody is online" : "No chats match your filters")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 14)
                 }
             }
             .padding(6)
@@ -1018,6 +1086,43 @@ struct NativeChatView: View {
         }
     }
 
+    // The quiet capsule above the rows while the funnel narrows: what the
+    // filter is doing in plain words (chatFilterSummary, shared with iOS)
+    // plus the ✕ that restores the defaults. Tones and fill match the search
+    // box above it — it informs, the list stays the subject.
+    private var filterChip: some View {
+        HStack(spacing: 5) {
+            Image(systemName: "line.3.horizontal.decrease")
+                .font(.system(size: 10, weight: .semibold))
+            Text(chatFilterSummary(onlineOnly: filterOnline, people: filterPeople,
+                                   bots: filterBots, apps: filterApps) ?? "")
+                .font(.system(size: 11))
+                .lineLimit(1)
+            Button { resetFilters() } label: {
+                Image(systemName: "xmark.circle.fill")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.tertiary)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Show all chats")
+        }
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 4)
+        .background(Capsule().fill(.primary.opacity(0.06)))
+        .frame(maxWidth: .infinity)
+        .padding(.bottom, 5)
+    }
+
+    // Back to the funnel's defaults: every category on, online-only off.
+    private func resetFilters() {
+        filterOnline = false
+        filterPeople = true
+        filterBots = true
+        filterApps = true
+    }
+
     private func threadRow(_ t: ChatThread) -> some View {
         Button {
             selectedID = t.id
@@ -1025,7 +1130,7 @@ struct NativeChatView: View {
             store.reopenIfHidden(t) // opening a closed chat from search reopens it
         } label: {
             HStack(spacing: 10) {
-                ThreadAvatar(title: t.title, source: t.avatar, glyph: t.glyph)
+                ThreadAvatar(title: t.title, source: t.avatar, photo: t.isEleven ? ElevenBrand.icon : nil, glyph: t.glyph)
                 VStack(alignment: .leading, spacing: 1) {
                     HStack(spacing: 4) {
                         Text(t.title)
@@ -1079,6 +1184,8 @@ struct NativeChatView: View {
         let title: String
         let source: AvatarSource?
         var size: CGFloat = 40
+        /// A ready image that wins over everything (Eleven's brand icon).
+        var photo: PlatformImage? = nil
         /// A mini-app's emoji face — overrides photo/initials (apps have no
         /// member photo; a self-thread would show YOUR face otherwise).
         var glyph: String? = nil
@@ -1091,7 +1198,9 @@ struct NativeChatView: View {
 
         var body: some View {
             ZStack {
-                if let glyph {
+                if let photo {
+                    Image(platform: photo).resizable().scaledToFill()
+                } else if let glyph {
                     Circle().fill(.primary.opacity(0.08))
                     Text(glyph).font(.system(size: size * 0.45))
                 } else if let image {
@@ -1119,11 +1228,12 @@ struct NativeChatView: View {
             }
             .task(id: source?.blobID) {
                 guard let source else { return }
-                if let hit = BlobImageLoader.shared.cached(source.blobID) {
+                if let hit = BlobImageLoader.shared.cached(source.blobID,
+                                                           maxPixel: avatarImageMaxPixel) {
                     image = hit
                     return
                 }
-                image = await BlobImageLoader.shared.image(source)
+                image = await BlobImageLoader.shared.image(source, maxPixel: avatarImageMaxPixel)
             }
         }
 
@@ -1187,7 +1297,20 @@ struct NativeChatView: View {
             else { return }
             let content = UNMutableNotificationContent()
             content.title = thread.title
-            content.body = previewText(kind: thread.kind, payload: p)
+            if p.isReactionEvent {
+                // Reactions notify only the reacted-to message's author — and
+                // the Mac posts local notifications, so unlike the iOS NSE it
+                // can drop the rest outright. Un-reacts and reactions to
+                // legacy uid-less messages notify no one.
+                guard p.on == true, let target = p.targetUid, target == myUserId else { return }
+                let sender = p.name ?? "Someone"
+                let emoji = p.emoji ?? ""
+                content.body = thread.kind == "group"
+                    ? "\(sender) reacted \(emoji) to your message"
+                    : "Reacted \(emoji) to your message"
+            } else {
+                content.body = previewText(kind: thread.kind, payload: p)
+            }
             content.sound = .default
             content.userInfo = ["instance": instanceID, "thread": tid]
             // Sender's face on the banner where possible — same restyle the

@@ -29,10 +29,16 @@ nothing."** Every change must preserve that:
   and MIME type ride *inside* the encrypted message payload, never as server
   metadata.
 
-The single deliberate exception: **link previews** (`unfurl.go`) — the server
-fetches a posted URL to build an OpenGraph card, so it briefly sees URLs (not
-message text). This was an explicit, accepted trade-off and is easy to gate
-behind a setting later.
+Two deliberate exceptions, both easy to gate behind a setting later:
+
+- **Link previews** (`unfurl.go`) — the *server* fetches a posted URL to build
+  an OpenGraph card, so it briefly sees URLs (not message text).
+- **GIF search** (`apps/gif.js` + `hostBridge.gif` in `shell.js`) — the
+  *client* queries Giphy directly (CSP pins `connect-src` to `*.giphy.com`),
+  so Giphy sees the member's search terms and IP; the lchat server sees
+  nothing — the chosen GIF is downloaded client-side, encrypted to the thread
+  key, and posted as an ordinary opaque attachment. The Giphy API key in
+  `shell.js` is a public client identifier, not a secret.
 
 Instance **branding** is plaintext by design and doesn't count against the rule —
 it's admin-set, never user content. Three things: the **group name** (`config`
@@ -157,7 +163,11 @@ mode is being too clever.
   needs to move you or change the UI, offer that as an **action chip** on the
   response, so leaving the current context is always the user's tap, never the
   command's side effect. (Personal commands that navigate in the app are a
-  possible *later* addition — never the default.)
+  possible *later* addition — never the default.) A response may also be a
+  **command panel** — a temporary, interactive results surface in the same chat
+  (above the composer, or pinned above the feed) that the user or the app
+  dismisses: still in place, still transient, never a navigation (`ctx.panel`;
+  see `web/static/apps/README.md § Command panels`).
 - **Apps can live *alongside* the chat — but never must.** A mini-app may present
   as a second view onto the same thread (a Chat conversation *and* an Interface,
   toggled in the header), or it may take over the thread's full surface. The
@@ -232,6 +242,14 @@ open with the note itself) carry the 🤖 on their first line.
   render inline, occupying layout space — nothing overlays content someone may
   be reading or about to tap. Existing floating-`#toast` uses migrate to
   inline feedback as they're touched (see `docs/onboarding-and-home-server.md`).
+- 🤖 **Accessibility is a shipping requirement — WCAG 2.2 AA** (statement:
+  `docs/accessibility.md`). New/changed UI is keyboard-operable with visible,
+  managed focus; icon-only controls are labelled (give DOM nodes their ARIA as
+  you build them); contrast holds in light *and* dark; drags/swipes have
+  non-drag alternatives and ≥24px targets; ambient motion (smoke/motes etc.)
+  respects `prefers-reduced-motion` / Reduce Motion; state is never color
+  alone. Native views carry accessibility labels/traits and survive the
+  largest Dynamic Type sizes.
 - **Token-gate every data endpoint** with `s.tokenOK(token)` (or the equivalent
   invite check) — messages, uploads, blob downloads, unfurl, push subscribe.
 - **Pull pure logic into a testable module** rather than burying it in DOM code,
@@ -336,7 +354,7 @@ Both apps are personal (one thread per user), so native implementations don't ex
 
 **To-do app** (web/static/apps/todo.js):
 - State: `{ items: [{ id, text, done, doneAt, by }] }`
-- Events: `todo.add` (text, name), `todo.done` (ts for grace-period animation), `todo.reopen`, `todo.remove`
+- Events: `todo.add` (text, name), `todo.done` (ts for grace-period animation), `todo.reopen`, `todo.remove`, `todo.move` (after = id the item now follows in the array, "" = start)
 - Grace period: done items linger ~750ms with a depleting ring, then tuck into "Completed"
 - Chat projection: `/todo X` shows as an action line; done/reopen/remove are silent
 

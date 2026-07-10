@@ -46,6 +46,7 @@ import {
 import { richTokens, blockTokens, firstLink, typingSummary, replySnippet, formatBytes, autoGroupTitle, nameList, membershipLine, emojiOnlyCount, youtubeId } from "/static/format.js";
 import { emojify, emojiMatches } from "/static/emoji.js";
 import { startBootScene, finishBootScene } from "/static/bootscene.js";
+import { encodeBlurhash } from "/static/blurhash.js";
 import { MESSAGE_TYPE_TYPING } from "/static/message.js";
 import {
   setEmitTransport,
@@ -84,13 +85,15 @@ import {
   appWantsChatView,
   appDefaultView,
   appChatOnly,
+  appStateFor,
   personalApps,
   groupCapableApps,
   groupAppsFor,
   emitAppEvent,
   messageActionsFor,
   renderInline as renderAppLine,
-  appStateFor,
+  setCommandPanelObserver,
+  closeCommandPanel,
 } from "/static/apps.js";
 // Register the mini-apps (side-effect imports). Each is a single self-contained
 // file (JS + its own CSS). Personal apps get their own sidebar thread; shared
@@ -104,6 +107,8 @@ import "/static/apps/board.js";
 import "/static/apps/connect.js";
 import "/static/apps/dnsimple.js";
 import "/static/apps/github.js";
+import "/static/apps/emoji.js"; // /emoji — the command-panel reference app
+import "/static/apps/gif.js"; // /gif — Giphy search in a command panel (bring-your-own key; posts via ctx.host.gif)
 import { startTour } from "/static/apps/tutorial.js"; // also registers the /tutorial floor command
 import { startSetup } from "/static/apps/setup.js"; // the first-run setup conversation (also registers its app)
 import { startWelcome } from "/static/apps/welcome.js"; // the joiner welcome conversation (also registers its app)
@@ -234,8 +239,14 @@ const CHIP_RUNNERS = {
   // notice in the thread the chip was tapped in.
   service_op: (a) => {
     const threadId = activeId;
-    requestOp(a.service, a.op, a.args, a.access).then((res) =>
-      appendNotice(threadId, { text: res.ok ? summarizeOpResult(a, res) : `Couldn't run that: ${res.error}` })
+    requestOp(a.service, a.op, a.args, a.access, 120000, "chip").then((res) =>
+      // On failure: a plain-words line with the raw error QUOTED under it
+      // (never dumped into the prose), and the bot follows up in-thread with
+      // an explanation (the src:"chip" tag).
+      appendNotice(
+        threadId,
+        res.ok ? { text: summarizeOpResult(a, res) } : { text: "That didn't work.", quote: res.error }
+      )
     );
     return a.access === "write" ? "Confirmed ✓" : "Requested ✓";
   },
@@ -764,6 +775,9 @@ function hideLoading() {
 // that (feed render, send, reactions, edits, typing, attachments) is reused as-is.
 async function bootEmbed() {
   document.body.classList.add("native-embed");
+  // Command-host pages collapse to just the panel (style.css .command-host
+  // rules) — classed before the first render so the feed never flashes.
+  if (embed.mode === "command") document.body.classList.add("command-host");
   try {
     // The native shell can land straight in a custom app's thread, so the
     // embed path needs registration complete before its render too.
@@ -796,8 +810,9 @@ async function bootEmbed() {
     // 🤖 The native shell can ask for a specific view — its companion split
     // renders chat NATIVELY and embeds this page purely as the app's
     // interface, so without this the pane would default to the chat view and
-    // show a second, redundant web chat beside the native one.
-    if (embed.view && threadApp[tid]) appThreadView[tid] = embed.view;
+    // show a second, redundant web chat beside the native one. Chat-only apps
+    // (the welcome conversation) have no Interface — the chat view stands.
+    if (embed.view && threadApp[tid] && !appChatOnly(threadApp[tid])) appThreadView[tid] = embed.view;
     // 🤖 A GROUP's shared app pane: the native shell names which added app to
     // show (its own header switch renders chat natively, so this page is
     // purely that app's interface). Assigned directly — the groupapps fold
@@ -811,6 +826,10 @@ async function bootEmbed() {
     await openThread(tid);
     connectWS();
     installNativeBridge();
+    // Command-host mode (the Mac shell's panel webview): this page exists to
+    // RUN slash commands and show their panels — the native feed renders the
+    // chat itself. See installCommandHost.
+    if (embed.mode === "command") installCommandHost(tid);
     startHeartbeat();
     // The pane has real content now — the native shell drops its loading
     // veil on this (didFinish fires long before the app has painted).
@@ -922,6 +941,70 @@ function installNativeBridge() {
       if (feed && (force || feedAtBottom)) pinFeedToBottom(feed, openSeq);
     },
   };
+}
+
+// ---- command host (embed.mode === "command") -------------------------------
+//
+// The native Mac shell renders chat NATIVELY, so it has no JS command engine —
+// this page is that engine, one per thread: the shell keeps it hidden, forwards
+// a typed slash command to window.lchatNative.runCommand, and reveals the
+// webview only while a panel is showing (body.command-host CSS collapses
+// everything except the .cmd-panel, so the webview IS the panel). Private
+// replies post back as {notice} for the shell to render inline; panel
+// visibility and height post as {panel}; a panel's insertText already posts
+// {composerInsert} (chat.js) for the shell's own composer.
+function installCommandHost(tid) {
+  // Content height for the shell's frame. scrollHeight is the content EXTENT,
+  // immune to the max-height clamp and to the webview being 0-tall while
+  // hidden — the one measurement that works before the shell reveals it.
+  const measure = () => {
+    const body = document.querySelector(".cmd-panel-body");
+    const head = document.querySelector(".cmd-panel-head");
+    return Math.min(600, (body ? body.scrollHeight : 200) + (head ? head.offsetHeight : 26) + 12);
+  };
+  const postPanel = (spec) => {
+    if (!spec) return nativePost({ panel: null });
+    // Measure synchronously — scrollHeight forces layout, and this page is
+    // DETACHED from the native view hierarchy until the shell reveals it, so
+    // a requestAnimationFrame here never fires (WebKit suspends rendering
+    // callbacks for unparented webviews) and the panel would deadlock hidden.
+    // Timers still run detached, so the late re-measure (fonts, images, and
+    // the real width once the shell attaches the frame) uses setTimeout.
+    nativePost({
+      panel: {
+        title: spec.title || (spec.sender && spec.sender.name) || "",
+        height: measure(),
+        // The app's animation choice (animate: false = appear instantly) —
+        // in command-host mode the NATIVE shell owns the reveal, so the flag
+        // rides the post instead of easing in-page (see panelEases, chat.js).
+        animate: spec.animate !== false,
+      },
+    });
+    setTimeout(() => nativePost({ panelHeight: measure() }), 350);
+  };
+  setCommandPanelObserver((threadId, spec) => {
+    if (threadId === tid) postPanel(spec);
+  });
+  // The shell can't see this page's console, so surface page-side failures as
+  // {error} posts — they land in the native unified log (CommandHost).
+  window.addEventListener("error", (e) => nativePost({ error: "page: " + (e.message || "error") }));
+  window.addEventListener("unhandledrejection", (e) =>
+    nativePost({ error: "page: " + ((e.reason && (e.reason.message || e.reason)) || "unhandled rejection") }));
+  const origConsoleError = console.error.bind(console);
+  console.error = (...args) => {
+    origConsoleError(...args);
+    try {
+      nativePost({ error: "console: " + args.map((a) => (a && a.message) || String(a)).join(" ").slice(0, 300) });
+    } catch {}
+  };
+  // Returns whether the text was a command this engine answered (panel or
+  // reply) — false lets the shell send it as a normal message (bot commands).
+  window.lchatNative.runCommand = (text) =>
+    runCommand(text, tid, (r) =>
+      nativePost({ notice: { from: (r && r.sender && r.sender.name) || "", text: (r && r.text) || "" } }));
+  // Escape in the native composer (and the shell's own chrome) dismisses.
+  window.lchatNative.dismissPanel = () => closeCommandPanel(tid);
+  nativePost({ commandHostReady: true });
 }
 
 // ---- data ---------------------------------------------------------------
@@ -1280,7 +1363,9 @@ async function loadThreads() {
         if (isAppType(payload.type)) {
           const pv = appPreview(payload);
           if (pv) threadPreview[t.id] = pv;
-        } else {
+        } else if (payload.type !== "reaction") {
+          // A trailing reaction event stays silent (like the live path) —
+          // previewText would render it as "Name: " with nothing after.
           threadPreview[t.id] = previewText(t, payload);
         }
         // Seed the unread dot from the synced watermark, applying the same
@@ -1291,6 +1376,9 @@ async function loadThreads() {
         if (t.id !== activeId) {
           if ((t.last_at || 0) <= readMarks[t.id] || ownMessage(payload, myUserId, session.name)) {
             unread[t.id] = false;
+          } else if (payload.type === "reaction") {
+            // Someone reacting never lights the dot (matching the live path);
+            // an earlier lit dot stays lit.
           } else if (!isAppType(payload.type) || appUnread(payload)) {
             unread[t.id] = true;
           }
@@ -1328,6 +1416,9 @@ function syncThreadKeysToSW() {
     }
   }
   idbSet("threadKeys", map).catch(() => {});
+  // The SW also needs to know who "me" is: reaction pushes are shown only to
+  // the reacted-to message's author (see sw.js), decided after decryption.
+  if (myUserId) idbSet("myUid", myUserId).catch(() => {});
 }
 
 // The frontend build this page loaded with (server-injected into the HTML).
@@ -2707,7 +2798,7 @@ async function openOpChannel(service) {
 // with the manifest's named args, and await the structured `connect.result`
 // matched by rid. Used by the service_op consent chip and exposed to apps as
 // ctx.host.connected.requestOp.
-async function requestOp(service, op, args, access, ttlMs = 120000) {
+async function requestOp(service, op, args, access, ttlMs = 120000, src = "") {
   const ch = await openOpChannel(service);
   if (ch.error) return { ok: false, error: ch.error };
   const rid = bytesToB64url(crypto.getRandomValues(new Uint8Array(12)));
@@ -2722,6 +2813,10 @@ async function requestOp(service, op, args, access, ttlMs = 120000) {
     token_expires_at: ch.opened.expires_at,
   });
   const payload = { type: "connect.op", service, op, args: args || {}, grant, rid, name: session.name, ts: Date.now() };
+  // Chip-originated ops are the bot's own proposals: tagging them lets the
+  // sidecar answer a FAILURE in the bot's voice (a plain-language explanation
+  // in-thread) — app-surface fetches stay untagged and render their own errors.
+  if (src) payload.src = src;
   if (myUserId) payload.uid = myUserId;
   ws.send(JSON.stringify({ type: "msg", thread_id: ch.target.thread.id, blob: await encrypt(ch.key, payload) }));
   const res = await awaitConnectResult(ch.target.thread.id, ch.key, rid);
@@ -2857,7 +2952,102 @@ setHostBridge({
       }
     },
   },
+  // The /gif app's scoped Giphy doorway (apps never fetch — the host does, and
+  // only to *.giphy.com, which the CSP pins). This is the client-side sibling
+  // of the unfurl exception: the SERVER never sees the search, the pick, or
+  // the bytes — Giphy sees the query from the member's own client. The API
+  // key is the member's own (the panel asks on first use — free at
+  // developers.giphy.com) and lives in THIS device's localStorage: it's a
+  // public client identifier, not a secret, and it never touches the server.
+  gif: {
+    hasKey() {
+      try {
+        return !!localStorage.getItem(GIPHY_KEY_STORE);
+      } catch {
+        return false;
+      }
+    },
+    // Store (or clear, with "") the member's key. Returns the trimmed value.
+    setKey(k) {
+      const key = String(k || "").trim();
+      try {
+        if (key) localStorage.setItem(GIPHY_KEY_STORE, key);
+        else localStorage.removeItem(GIPHY_KEY_STORE);
+      } catch {}
+      return key;
+    },
+    // Search returns the raw data[] page — or a reason string: "key" (no key
+    // stored yet), "auth" (Giphy rejected the key), null (network/other), so
+    // the panel can ask for a key exactly when one is the problem.
+    async search(q, limit = 24) {
+      let key = "";
+      try {
+        key = localStorage.getItem(GIPHY_KEY_STORE) || "";
+      } catch {}
+      if (!key) return "key";
+      const base = "https://api.giphy.com/v1/gifs/";
+      const url = q
+        ? `${base}search?api_key=${encodeURIComponent(key)}&q=${encodeURIComponent(q)}&limit=${limit}&rating=pg-13`
+        : `${base}trending?api_key=${encodeURIComponent(key)}&limit=${limit}&rating=pg-13`;
+      try {
+        const r = await fetch(url, { signal: AbortSignal.timeout(15000) });
+        if (r.status === 401 || r.status === 403) return "auth";
+        if (!r.ok) return null;
+        return (await r.json()).data || [];
+      } catch (e) {
+        console.error("gif search failed:", e);
+        return null;
+      }
+    },
+    // Download one rendition's bytes — Giphy hosts only, size-capped (checked
+    // again after download; Content-Length can be absent). Failures log the
+    // step, so a native shell's unified log shows WHERE a post died.
+    async bytes(url, maxBytes) {
+      try {
+        const u = new URL(url);
+        if (u.protocol !== "https:" || !(u.hostname === "giphy.com" || u.hostname.endsWith(".giphy.com"))) {
+          console.error("gif bytes refused non-giphy url");
+          return null;
+        }
+        const r = await fetch(u, { signal: AbortSignal.timeout(30000) });
+        if (!r.ok) {
+          console.error("gif bytes fetch not ok:", r.status);
+          return null;
+        }
+        const buf = new Uint8Array(await r.arrayBuffer());
+        if (maxBytes && buf.length > maxBytes) {
+          console.error("gif bytes over cap:", buf.length);
+          return null;
+        }
+        return buf;
+      } catch (e) {
+        console.error("gif bytes failed:", e);
+        return null;
+      }
+    },
+    // Encrypt + upload bytes AS-IS to the thread's blob store (no image
+    // re-encode — an animated GIF must survive; the caller already bounded the
+    // size), returning the attachment metadata that rides inside the payload.
+    async upload(threadId, bytes, meta = {}) {
+      const key = threadKeys[threadId];
+      if (!key || !bytes || !bytes.length || bytes.length > MAX_UPLOAD) return null;
+      try {
+        const enc = await encryptBytes(key, bytes);
+        const id = await uploadEncrypted(threadId, enc);
+        const att = { id, name: meta.name || "gif.gif", type: meta.type || "image/gif", size: bytes.length };
+        if (meta.w) att.w = meta.w;
+        if (meta.h) att.h = meta.h;
+        return att;
+      } catch (e) {
+        console.error("gif upload failed:", e);
+        return null;
+      }
+    },
+  },
 });
+
+// Where the member's own Giphy key lives (see the hostBridge.gif note above).
+const GIPHY_KEY_STORE = "lchat-giphy-key";
 
 // The OAuth popup lands on /oauth/<service>/callback, which postMessages the
 // one-time code back here; we hold the matching verifier. Complete on receipt.
@@ -2924,10 +3114,34 @@ setChatAppHost({
     const t = threads.find((x) => x.id === threadId);
     return !!t && t.kind === "self";
   },
-  react: (threadId, messageId, emoji, on) => {
-    if (!ws || ws.readyState !== WebSocket.OPEN) return false;
-    ws.send(JSON.stringify({ type: on ? "react" : "unreact", thread_id: threadId, message_id: messageId, emoji }));
-    return true;
+  react: async (threadId, targetSid, emoji, on, targetUid) => {
+    const key = threadKeys[threadId];
+    if (!key || !ws || ws.readyState !== WebSocket.OPEN) return false;
+    const payload = {
+      type: "reaction",
+      targetSid,
+      emoji,
+      on,
+      name: session.name || "",
+      uid: myUserId,
+      ts: Date.now(),
+    };
+    // The fold (chat.js "chat.reaction") keys reactions by (emoji, uid) and
+    // drops uid-less events — without an identity the reaction can't render
+    // or be un-reacted, so don't send one.
+    if (!myUserId) return false;
+    // The reacted-to message's author, riding inside the ciphertext: push
+    // handlers (sw.js, the iOS NSE) use it to show the reaction only to the
+    // author — the server never learns whose message it was. Absent for
+    // legacy uid-less messages (then no one is notified).
+    if (targetUid) payload.targetUid = targetUid;
+    try {
+      const blob = await encrypt(key, payload);
+      ws.send(JSON.stringify({ type: "msg", thread_id: threadId, blob }));
+      return true;
+    } catch {
+      return false;
+    }
   },
   del: (threadId, messageId, blobIds) => {
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
@@ -3080,10 +3294,12 @@ async function chatAppUpload(threadId, file, onProgress) {
       return uploadEncrypted(threadId, enc, onProg);
     };
     if (isImage) {
-      const { bytes, type, w, h } = await processImage(file);
+      const { bytes, type, w, h, bh } = await processImage(file);
       if (bytes.length > MAX_UPLOAD) return "photo";
       const id = await post(bytes);
-      return { id, name: (file.name || "photo").replace(/\.[^.]+$/, "") + ".jpg", type, w, h };
+      const att = { id, name: (file.name || "photo").replace(/\.[^.]+$/, "") + ".jpg", type, w, h };
+      if (bh) att.bh = bh;
+      return att;
     }
     if (isVideo) {
       // Send-and-play: encrypt the clip whole + upload it, plus a client-extracted
@@ -3928,6 +4144,10 @@ function chatAppFor(id) {
 async function chatAppFoldMessage(threadId, m) {
   try {
     const data = await decrypt(threadKeys[threadId], m.blob);
+    if (data.type === "reaction") {
+      foldHostEvent(threadId, "chat", { type: "chat.reaction", targetSid: data.targetSid, emoji: data.emoji, uid: data.uid, on: data.on, ts: data.ts });
+      return;
+    }
     if (isAppType(data.type)) {
       foldEvent(threadId, data, { id: m.id, ts: data.ts });
       // The event also projects into the conversation — the same one-log-two-
@@ -3943,9 +4163,6 @@ async function chatAppFoldMessage(threadId, m) {
     }
     if (data.type || (!data.text && !data.attachments)) return;
     foldHostEvent(threadId, "chat", chatMsgEvent(data), { id: m.id, ts: data.ts || m.created_at * 1000 });
-    if (m.reactions && m.reactions.length) {
-      foldHostEvent(threadId, "chat", { type: "chat.react", msgId: m.id, reactions: m.reactions });
-    }
     if (m.edited_at) foldHostEvent(threadId, "chat", { type: "chat.edit", msgId: m.id });
   } catch {}
 }
@@ -4340,7 +4557,23 @@ async function processImage(file, maxDim = MAX_IMAGE_DIM) {
   canvas.height = h;
   canvas.getContext("2d").drawImage(bitmap, 0, 0, w, h);
   const out = await new Promise((res) => canvas.toBlob(res, "image/jpeg", 0.85));
-  return { bytes: new Uint8Array(await out.arrayBuffer()), type: "image/jpeg", w, h };
+  // The BlurHash placeholder, from a tiny second draw (DCT cost is O(pixels) —
+  // hash a ~32px thumbnail, never the full image). Rides INSIDE the encrypted
+  // payload (attachments[].bh) like w/h — it's derived from image content.
+  let bh = null;
+  try {
+    const ts = Math.min(1, 32 / Math.max(w, h));
+    const tw = Math.max(1, Math.round(w * ts));
+    const th = Math.max(1, Math.round(h * ts));
+    const tiny = document.createElement("canvas");
+    tiny.width = tw;
+    tiny.height = th;
+    tiny.getContext("2d").drawImage(bitmap, 0, 0, tw, th);
+    bh = encodeBlurhash(tiny.getContext("2d").getImageData(0, 0, tw, th).data, tw, th);
+  } catch {
+    // No hash is fine — receivers keep the flat placeholder.
+  }
+  return { bytes: new Uint8Array(await out.arrayBuffer()), type: "image/jpeg", w, h, bh };
 }
 
 // Stage one attachment. Several can ride a single message, so each gets its own
@@ -5185,16 +5418,6 @@ function connectWS() {
       if (!hasUnsentDraft()) offerAppReload();
       return;
     }
-    if (msg.type === "reaction") {
-      // Chat app: reactions fold into the app's state (rev-bumped, so exactly
-      // that bubble re-renders). The frame is server-computed — hostEvents keep
-      // it unspoofable by wire payloads.
-      if (chatAppFor(msg.thread_id)) {
-        foldHostEvent(msg.thread_id, "chat", { type: "chat.react", msgId: msg.message_id, reactions: msg.reactions || [] });
-        if (msg.thread_id === activeId) renderActiveSurfaces();
-      }
-      return;
-    }
     if (msg.type === "edit") {
       // Chat app: an edit (server-verified author) replaces the message text in
       // the fold; the original feed's in-place bubble update follows unchanged.
@@ -5269,6 +5492,20 @@ function connectWS() {
     try {
       payload = await decrypt(threadKeys[tid], msg.blob);
     } catch {}
+    // A reaction event: fold it so the target bubble's chips update live, then
+    // stop — reactions stay silent in the thread list (no preview, no unread
+    // dot, no native notify), like the plaintext reaction frames they replace.
+    // last_at still advances (the server counts the event as the thread's
+    // latest message, so a reload would order the list the same way).
+    if (payload && payload.type === "reaction") {
+      foldHostEvent(tid, "chat", { type: "chat.reaction", targetSid: payload.targetSid, emoji: payload.emoji, uid: payload.uid, on: payload.on, ts: payload.ts });
+      if (tid === activeId) renderActiveSurfaces();
+      const rt = threads.find((x) => x.id === tid);
+      if (rt) rt.last_at = msg.created_at || Math.floor(Date.now() / 1000);
+      if (tid === activeId && document.hasFocus()) markThreadRead(tid);
+      renderThreadList();
+      return;
+    }
     // A mini-app event, not a chat message: fold it (so the app's state stays
     // current), then let the OWNING APP decide its presence — its notify hook
     // may toast/alert (a live event, possibly a scheduled one the server just

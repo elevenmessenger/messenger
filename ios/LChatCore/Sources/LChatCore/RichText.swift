@@ -21,7 +21,9 @@ public enum RichToken: Equatable {
 private let urlRE = try! NSRegularExpression(
     pattern: "https?://[^\\s<]+|www\\.[^\\s<]+|[a-z0-9][a-z0-9-]*(?:\\.[a-z0-9-]+)+(?:/[^\\s<]*)?",
     options: [.caseInsensitive])
-private let trailingRE = try! NSRegularExpression(pattern: "[.,!?;:'\")\\]}]+$")
+// Emphasis markers join the strip (format.js twin): "**github.com/apps/x**"
+// must not get the closing ** swallowed into the href.
+private let trailingRE = try! NSRegularExpression(pattern: "[.,!?;:'\")\\]}*_~`]+$")
 private let formatRE = try! NSRegularExpression(
     pattern: "`([^`\\n]+)`|\\*\\*\\*([^*\\n]+)\\*\\*\\*|\\*\\*([^*\\n]+)\\*\\*|\\*([^*\\n]+)\\*|(?<![\\w])_([^_\\n]+)_(?![\\w])|~([^~\\n]+)~")
 
@@ -217,6 +219,10 @@ public func firstLink(_ text: String) -> URL? {
     return nil
 }
 
+// Compiled once — youtubeId runs from every link-bearing bubble's body, and
+// NSRegularExpression construction is the expensive half.
+private let ytStartRE = try! NSRegularExpression(pattern: "^(?:(\\d+)h)?(?:(\\d+)m)?(?:(\\d+)s)?$")
+
 /// format.js youtubeId: parse a YouTube URL into (id, start seconds), or nil
 /// for anything else. Covers the shapes people paste: watch?v=, youtu.be/,
 /// /shorts/, /live/, /embed/, /v/, with t= / start= offsets (90, 90s, 1h2m3s).
@@ -245,7 +251,7 @@ public func youtubeId(_ url: URL) -> (id: String, start: Int)? {
     var start = 0
     if t.range(of: "^\\d+s?$", options: .regularExpression) != nil {
         start = Int(t.hasSuffix("s") ? String(t.dropLast()) : t) ?? 0
-    } else if let m = try? NSRegularExpression(pattern: "^(?:(\\d+)h)?(?:(\\d+)m)?(?:(\\d+)s)?$")
+    } else if let m = ytStartRE
         .firstMatch(in: t, range: NSRange(location: 0, length: (t as NSString).length)) {
         let ns = t as NSString
         func group(_ i: Int) -> Int {
