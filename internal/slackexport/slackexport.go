@@ -40,6 +40,7 @@ type Stats struct {
 type User struct {
 	ID      string
 	Name    string
+	Handle  string // the raw @handle (users.json "name") — collision tiebreaker
 	Deleted bool
 	IsBot   bool
 }
@@ -156,7 +157,7 @@ func Parse(fsys fs.FS) (*Export, error) {
 	}
 	for _, u := range rawUsers {
 		name := firstNonEmpty(u.Profile.DisplayName, u.Profile.RealName, u.Name)
-		ex.Users[u.ID] = User{ID: u.ID, Name: name, Deleted: u.Deleted, IsBot: u.IsBot}
+		ex.Users[u.ID] = User{ID: u.ID, Name: name, Handle: u.Name, Deleted: u.Deleted, IsBot: u.IsBot}
 	}
 
 	var rawChannels []struct {
