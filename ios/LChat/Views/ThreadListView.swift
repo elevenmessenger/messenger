@@ -51,6 +51,13 @@ struct ThreadListView: View {
         store.instanceName.isEmpty ? store.instance.displayName : store.instanceName
     }
 
+    // The chat currently on top of the stack (nil = this list is on top) —
+    // feeds the idempotent-push guard so queued taps can't stack duplicates.
+    private var topThreadID: String? {
+        if case let .thread(id)? = path.last { return id }
+        return nil
+    }
+
     var body: some View {
         // A UIKit UICollectionView list, not SwiftUI's List — see ThreadListCollection
         // for why (stock UITableView row highlight that SwiftUI's List can't match).
@@ -58,7 +65,15 @@ struct ThreadListView: View {
             if search.trimmingCharacters(in: .whitespaces).isEmpty {
                 ThreadListCollection(
                     threads: visibleThreads,
-                    onSelect: { path.append(.thread($0)) },
+                    // Idempotent push (issue #580): while the main thread is
+                    // stalled a member's taps queue, and each ran append — so
+                    // "back" surfaced a phantom second copy of the chat. Skip
+                    // the push when that chat is already on top.
+                    onSelect: { id in
+                        if ChatNavGuard.shouldPush(threadID: id, topThreadID: topThreadID) {
+                            path.append(.thread(id))
+                        }
+                    },
                     onClose: { store.setHidden($0, true) },
                     onPin: { store.setPinned($0, !$0.pinned) },
                     onToggleUnread: { $0.unread ? store.markRead($0) : store.markUnread($0) }

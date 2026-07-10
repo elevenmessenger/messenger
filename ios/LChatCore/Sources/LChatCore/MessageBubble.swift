@@ -728,7 +728,9 @@ public struct MessageBubble: View {
         @Environment(\.colorScheme) private var scheme
         @State private var poster: PlatformImage?
         // The card's live window frame — the video lightbox zooms out from here.
-        @State private var globalFrame = CGRect.zero
+        // A non-observed holder, not @State: reactively storing it looped layout
+        // (see LiveFrame / #580). Read at tap time only.
+        @State private var liveFrame = LiveFrame()
 
         var body: some View {
             let box = displaySize()
@@ -778,13 +780,9 @@ public struct MessageBubble: View {
                 }
             }
             .frame(width: box.width, height: box.height)
-            .background(GeometryReader { g in
-                Color.clear
-                    .onAppear { globalFrame = g.frame(in: .global) }
-                    .onChange(of: g.frame(in: .global)) { _, f in globalFrame = f }
-            })
+            .trackingFrame(into: liveFrame)
             .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-            .onTapGesture { onTap?(attachment, globalFrame) }
+            .onTapGesture { onTap?(attachment, liveFrame.rect) }
             .task(id: attachment.id) {
                 guard poster == nil, let posterSource else { return }
                 poster = await BlobImageLoader.shared.image(posterSource,
@@ -816,7 +814,9 @@ public struct MessageBubble: View {
         @State private var image: PlatformImage?
         @State private var blur: PlatformImage?
         // The thumbnail's live window frame — the lightbox zooms out from here.
-        @State private var globalFrame = CGRect.zero
+        // A non-observed holder, not @State: reactively storing it looped layout
+        // (see LiveFrame / #580). Read at tap time only.
+        @State private var liveFrame = LiveFrame()
         // Animated GIFs only: reduced-motion users get them paused at first.
         @State private var playing = !gifsStartPaused()
 
@@ -848,18 +848,14 @@ public struct MessageBubble: View {
                 }
             }
             .frame(width: box.width, height: box.height)
-            .background(GeometryReader { g in
-                Color.clear
-                    .onAppear { globalFrame = g.frame(in: .global) }
-                    .onChange(of: g.frame(in: .global)) { _, f in globalFrame = f }
-            })
+            .trackingFrame(into: liveFrame)
             .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
             .onTapGesture {
                 guard let image else { return }
                 // An animated GIF claims the click for play/pause (as on the
                 // web); everything else keeps the zoom-in lightbox click.
                 if isAnimatedGIF(image) { playing.toggle() }
-                else { onTap?(attachment, image, globalFrame) }
+                else { onTap?(attachment, image, liveFrame.rect) }
             }
             .task(id: attachment.id) {
                 guard image == nil, let source else { return }
