@@ -330,10 +330,10 @@ struct RootView: View {
             }
         }
         .confirmationDialog(
-            "Sign out? Your spaces, messages and keys are removed from this iPhone. Sign back in to get them back.",
+            "Sign out? Your spaces, messages and keys are removed from this \(DeviceName.current). Sign back in to get them back.",
             isPresented: $confirmSignOut, titleVisibility: .visible
         ) {
-            Button("Sign Out & Clear This iPhone", role: .destructive, action: signOut)
+            Button("Sign Out & Clear This \(DeviceName.current)", role: .destructive, action: signOut)
         }
         // Load server photos once at launch (and when the server set changes) so both
         // the toolbar space button and the switcher show them without opening anything.
@@ -557,7 +557,7 @@ struct RootView: View {
                 Image(systemName: "person.badge.key")
                     .font(.system(size: 44)).foregroundStyle(.secondary)
                 Text("Sign in needs iOS 18").font(.headline)
-                Text("Update your iPhone to sign in to Eleven — or use your space in the browser meanwhile.")
+                Text("Update your \(DeviceName.current) to sign in to Eleven — or use your space in the browser meanwhile.")
                     .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
             }
             .padding()
