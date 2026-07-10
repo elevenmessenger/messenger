@@ -340,9 +340,13 @@ public final class ChatFeedModel: ObservableObject {
     private final class ProgressFetch: NSObject, URLSessionDataDelegate {
         private let onProgress: @MainActor (Double) -> Void
         private let done: (Data?) -> Void
-        private var buffer = Data()
-        private var expected: Int64 = 0
-        private var ok = false
+        // A URLSession serialises its delegate callbacks on its delegateQueue
+        // (nil → a private serial queue), so these are only ever touched one at
+        // a time — despite the delegate protocol requiring Sendable. The
+        // compiler can't prove that serialisation, hence nonisolated(unsafe).
+        private nonisolated(unsafe) var buffer = Data()
+        private nonisolated(unsafe) var expected: Int64 = 0
+        private nonisolated(unsafe) var ok = false
 
         init(onProgress: @escaping @MainActor (Double) -> Void, done: @escaping (Data?) -> Void) {
             self.onProgress = onProgress
