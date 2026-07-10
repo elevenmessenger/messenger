@@ -72,7 +72,7 @@ func (s *Server) createSpaceHandler(w http.ResponseWriter, r *http.Request) {
 	// needs a space you were invited into — so this keeps creation invite-gated
 	// (not open to the world) without the server ever reading the E2E-encrypted
 	// list. The client hides the button too; this is the boundary behind it.
-	if _, _, hasBlob, err := s.db.getBlob(uid); err != nil {
+	if _, _, hasBlob, err := s.store.getBlob(uid); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{
 			"error": "create_failed", "message": "could not check your account",
 		})
