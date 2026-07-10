@@ -215,6 +215,29 @@
   @media (hover: none) { .row-archive { opacity: .4; } }
   @media (prefers-reduced-motion: reduce) { .row-archive { transition: none; } }
 
+  /* The per-row Upgrade: a quiet pill that reveals on hover like the archive
+     glyph — shown only on spaces this account created, when the provisioner
+     offers billing. Always focusable (focus reveals it), ≥24px tall. */
+  .row-upgrade {
+    flex: none; font: inherit; font-size: .72rem; font-weight: 600; cursor: pointer;
+    min-height: 24px; padding: 3px 10px; border-radius: 999px;
+    color: var(--muted); background: none; border: 1px solid var(--border);
+    opacity: 0; transition: opacity .12s ease, color .12s ease, border-color .12s ease;
+  }
+  .row-upgrade:hover { color: var(--accent); border-color: var(--accent); }
+  .row-upgrade:focus-visible { opacity: 1; outline: 2px solid var(--accent); outline-offset: 1px; }
+  .row-upgrade:disabled { opacity: .4; cursor: default; }
+  @media (hover: hover) { ul.servers li:hover .row-upgrade { opacity: .7; } }
+  @media (hover: none) { .row-upgrade { opacity: .55; } }
+  @media (prefers-reduced-motion: reduce) { .row-upgrade { transition: none; } }
+  /* The Supporter badge on an upgraded space's row. */
+  .supporter-badge {
+    align-self: flex-start; margin-top: 2px;
+    font-size: .62rem; font-weight: 700; text-transform: uppercase; letter-spacing: .05em;
+    color: var(--accent); border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent);
+    border-radius: 999px; padding: 1px 7px;
+  }
+
   /* The inline "Archived <name> · Undo" note — occupies layout, never a toast. */
   .undo-note {
     display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap;

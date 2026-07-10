@@ -62,7 +62,10 @@ CREATE TABLE IF NOT EXISTS spaces (
 );`); err != nil {
 		return err
 	}
-	return db.migrateSpacesID()
+	if err := db.migrateSpacesID(); err != nil {
+		return err
+	}
+	return db.migrateBilling()
 }
 
 // migrateSpacesID rebuilds a spaces table created under the original host-PK
@@ -104,6 +107,40 @@ CREATE TABLE spaces (
 INSERT INTO spaces (host, caller_id, requester, created_at)
   SELECT host, caller_id, requester, created_at FROM spaces_old ORDER BY created_at;
 DROP TABLE spaces_old;`)
+	return err
+}
+
+// migrateBilling adds the billing columns to spaces (see billing.go). This is
+// the ENTIRE billing data footprint, by design: two opaque Stripe ids, a flag,
+// and a period end — never an email, name, or card detail (Stripe holds those;
+// see docs/cloud-provisioner.md § Billing).
+func (db *cloudDB) migrateBilling() error {
+	rows, err := db.sql.Query(`PRAGMA table_info(spaces)`)
+	if err != nil {
+		return err
+	}
+	hasBilling := false
+	for rows.Next() {
+		var cid, notnull, pk int
+		var name, ctype string
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err != nil {
+			rows.Close()
+			return err
+		}
+		if name == "entitlement" {
+			hasBilling = true
+		}
+	}
+	rows.Close()
+	if hasBilling {
+		return nil
+	}
+	_, err = db.sql.Exec(`
+ALTER TABLE spaces ADD COLUMN stripe_customer_id TEXT;
+ALTER TABLE spaces ADD COLUMN stripe_subscription_id TEXT;
+ALTER TABLE spaces ADD COLUMN entitlement TEXT NOT NULL DEFAULT 'free';
+ALTER TABLE spaces ADD COLUMN paid_until INTEGER NOT NULL DEFAULT 0;`)
 	return err
 }
 
@@ -229,11 +266,14 @@ type reapCandidate struct {
 
 // spacesOlderThan returns finalized spaces created at/before cutoff (unix secs),
 // oldest first — the reaper's candidate set. A NULL host (create in flight or
-// rolled back) is never a candidate.
+// rolled back) is never a candidate, and neither is a paid space: someone paying
+// for a space is the strongest possible "claimed" signal, so it's excluded here
+// at the source rather than trusted to a downstream guard.
 func (db *cloudDB) spacesOlderThan(cutoff int64) ([]reapCandidate, error) {
 	rows, err := db.sql.Query(
 		`SELECT id, host, created_at FROM spaces
-		 WHERE host IS NOT NULL AND created_at <= ? ORDER BY created_at`, cutoff)
+		 WHERE host IS NOT NULL AND created_at <= ? AND entitlement = 'free'
+		 ORDER BY created_at`, cutoff)
 	if err != nil {
 		return nil, err
 	}
@@ -269,16 +309,18 @@ func (db *cloudDB) spaceOwned(callerID, requester, host string) (int64, bool, er
 
 // Space is one provisioned instance in a requester's listing.
 type Space struct {
-	Host      string `json:"host"`
-	URL       string `json:"url"`
-	CreatedAt int64  `json:"created_at"`
+	Host        string `json:"host"`
+	URL         string `json:"url"`
+	CreatedAt   int64  `json:"created_at"`
+	Entitlement string `json:"entitlement"`
+	PaidUntil   int64  `json:"paid_until,omitempty"`
 }
 
 // listSpaces returns a requester's finalized spaces (a NULL host is a create
 // still in flight or one that failed before rollback — not shown).
 func (db *cloudDB) listSpaces(callerID, requester string) ([]Space, error) {
 	rows, err := db.sql.Query(
-		`SELECT host, created_at FROM spaces
+		`SELECT host, created_at, entitlement, paid_until FROM spaces
 		 WHERE caller_id = ? AND requester = ? AND host IS NOT NULL ORDER BY id`,
 		callerID, requester,
 	)
@@ -289,11 +331,72 @@ func (db *cloudDB) listSpaces(callerID, requester string) ([]Space, error) {
 	out := []Space{}
 	for rows.Next() {
 		var s Space
-		if err := rows.Scan(&s.Host, &s.CreatedAt); err != nil {
+		if err := rows.Scan(&s.Host, &s.CreatedAt, &s.Entitlement, &s.PaidUntil); err != nil {
 			return nil, err
 		}
 		s.URL = "https://" + s.Host
 		out = append(out, s)
 	}
 	return out, rows.Err()
+}
+
+// ---- billing state (see billing.go) -------------------------------------------
+
+const (
+	entFree = "free"
+	entPaid = "paid"
+)
+
+// spaceEntitlement reads one space's entitlement flag.
+func (db *cloudDB) spaceEntitlement(id int64) (string, error) {
+	var ent string
+	err := db.sql.QueryRow(`SELECT entitlement FROM spaces WHERE id = ?`, id).Scan(&ent)
+	return ent, err
+}
+
+// markSpacePaid records a completed checkout: the opaque Stripe ids plus the
+// paid flag. paid_until is left alone — the subscription event that follows the
+// checkout carries the period end (see handleSubscriptionEvent).
+func (db *cloudDB) markSpacePaid(id int64, customerID, subscriptionID string) error {
+	res, err := db.sql.Exec(
+		`UPDATE spaces SET stripe_customer_id = ?, stripe_subscription_id = ?, entitlement = ? WHERE id = ?`,
+		customerID, subscriptionID, entPaid, id,
+	)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
+// setEntitlement flips a space's entitlement + subscription period end.
+func (db *cloudDB) setEntitlement(id int64, ent string, paidUntil int64) error {
+	res, err := db.sql.Exec(
+		`UPDATE spaces SET entitlement = ?, paid_until = ? WHERE id = ?`, ent, paidUntil, id,
+	)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
+// findSpaceBySubscription maps a Stripe subscription id back to its space — the
+// fallback for subscription events that arrive without space_id metadata.
+func (db *cloudDB) findSpaceBySubscription(subscriptionID string) (int64, bool, error) {
+	var id int64
+	err := db.sql.QueryRow(
+		`SELECT id FROM spaces WHERE stripe_subscription_id = ?`, subscriptionID,
+	).Scan(&id)
+	if err == sql.ErrNoRows {
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, err
+	}
+	return id, true, nil
 }

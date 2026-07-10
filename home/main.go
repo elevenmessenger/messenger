@@ -49,7 +49,10 @@ type Server struct {
 	limiter *rateLimiter
 	// cloud is the optional space provisioner client (see provision.go); nil
 	// means this home server doesn't offer space creation.
-	cloud       *cloudProvisioner
+	cloud *cloudProvisioner
+	// origin is this server's public origin (also the WebAuthn RP origin) —
+	// used to build the checkout return URLs.
+	origin      string
 	page        []byte
 	enrollPage  []byte
 	restorePage []byte
@@ -140,6 +143,7 @@ func newServer(store vaultStore, origin string) (*Server, error) {
 		sessions:    newSessionStore(),
 		limiter:     newRateLimiter(10, 10.0/60), // burst of 10, refills 10/minute
 		page:        page,
+		origin:      strings.TrimRight(origin, "/"),
 	}, nil
 }
 
@@ -189,6 +193,9 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("GET /api/spaces", s.listSpacesHandler)
 	// …and permanent deletion of one — ceremony-gated like every destructive op.
 	mux.HandleFunc("DELETE /api/spaces/{host}", s.deleteSpaceHandler)
+	// Upgrading a space (a Stripe Checkout round trip) is additive, so it takes
+	// the link token; rate-limited because each call mints a checkout session.
+	mux.HandleFunc("POST /api/spaces/{host}/checkout", s.rateLimited(s.checkoutSpaceHandler))
 
 	// Devices: list with a link token; revoke only with a fresh ceremony. The
 	// asymmetry is deliberate — a stolen link token must never reduce access.
