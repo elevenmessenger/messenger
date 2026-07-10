@@ -158,6 +158,11 @@ struct NativeChatScreen: View {
     @State private var avatarPop = false
     // Whether the bottom sentinel is on screen — gates the scroll pins.
     @State private var bottomVisible = false
+    // Non-observed handle to the feed's UIScrollView (set by the existing
+    // ScrollViewIntrospect) — real geometry for the verify-after-pin reads. A
+    // reference holder on purpose: writing it must never dirty the view.
+    private final class ScrollHolder { weak var view: UIScrollView? }
+    @State private var feedScroll = ScrollHolder()
     // The composer inset's measured height — its growth re-pins the feed (see
     // the onChange in `feed`): the inset resolves a frame or two AFTER the
     // opening pin, which left the newest message hiding under the composer.
@@ -521,6 +526,31 @@ struct NativeChatScreen: View {
     private func finishBottomPin() {
         pinningToBottom = false
         settled = true
+        // The pin trusted scrollTo against layout that may still have been
+        // estimating — verify against real geometry and heal if it missed.
+        DispatchQueue.main.async { verifyBottomPin() }
+    }
+
+    // Verify-after-pin (#580 "chat opens blank"): the opening pin computes
+    // against ESTIMATED row heights, and the sentinel's onAppear can fire on a
+    // transient flash-through — the following reflow strands the viewport past
+    // the real content and the feed reveals blank, with bottomVisible
+    // stale-true (no layout pass left to deliver onDisappear). Only a manual
+    // scroll healed it. The introspected UIScrollView knows the REAL content
+    // size, so after the reveal take up to three discrete looks (reveal,
+    // +0.2s, +0.4s — the Mac feed's held re-check cadence) and clamp the
+    // offset back to the true bottom when the pin missed either way (stranded
+    // beyond, or landed short). Discrete reads, never a continuous frame
+    // observation — that churn was #599's root cause.
+    private func verifyBottomPin(_ attempt: Int = 0) {
+        guard attempt < 3, let sv = feedScroll.view,
+              !sv.isDragging, !sv.isDecelerating else { return } // the reader took over
+        let inset = sv.adjustedContentInset
+        let target = max(-inset.top, sv.contentSize.height + inset.bottom - sv.bounds.height)
+        if sv.contentSize.height > 0, abs(sv.contentOffset.y - target) > 24 {
+            sv.setContentOffset(CGPoint(x: sv.contentOffset.x, y: target), animated: false)
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { verifyBottomPin(attempt + 1) }
     }
 
     private var feed: some View {
@@ -608,6 +638,7 @@ struct NativeChatScreen: View {
                 // through the real UIScrollView.
                 .background(ScrollViewIntrospect { scroll in
                     scroll.keyboardDismissMode = .interactive
+                    feedScroll.view = scroll
                 })
             }
             // Anchor to the bottom BEFORE first layout — a prewarmed model
@@ -666,6 +697,13 @@ struct NativeChatScreen: View {
             // report — keep the boring known-good behaviour.)
             .onReceive(NotificationCenter.default.publisher(
                 for: UIResponder.keyboardWillShowNotification)) { _ in
+                // Only when OUR composer owns the keyboard. Interactive-dismiss
+                // frame tracking and other responders spam will-show/will-hide
+                // ("keyboard will change frame … but keyboard was not even
+                // present"), and each unguarded re-pin is a ~100ms layout
+                // stall — landing exactly when a first tap on the composer is
+                // mid-becomeFirstResponder, the "slow to focus" feel (#580).
+                guard composerFocused else { return }
                 proxy.scrollTo(Self.bottomSentinel, anchor: .bottom)
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
                     withAnimation(.easeOut(duration: 0.15)) {
