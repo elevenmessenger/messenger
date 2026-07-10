@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-webauthn/webauthn/webauthn"
 )
@@ -20,7 +21,7 @@ func newTestServer(t *testing.T) (*httptest.Server, *Server) {
 	if err != nil {
 		t.Fatalf("openSQLiteStore: %v", err)
 	}
-	s, err := newServer(store, "http://localhost:1748")
+	s, err := newServer(store, "http://localhost:1748", []byte("test-state-secret"))
 	if err != nil {
 		t.Fatalf("newServer: %v", err)
 	}
@@ -254,27 +255,21 @@ func TestDestructiveOpsRequireCeremony(t *testing.T) {
 		t.Fatalf("device delete with link token: want 401, got %d", r.StatusCode)
 	}
 
-	// A STALE proof (older than the freshness window) is refused.
-	stale, err := s.store.createCeremonyProof(uid)
-	if err != nil {
-		t.Fatalf("proof: %v", err)
-	}
-	// Backdating needs the raw table — a SQLite-impl detail the interface
-	// deliberately doesn't expose, hence the type assertion.
-	s.store.(*sqliteStore).sql.Exec("UPDATE ceremony_proofs SET created_at = created_at - 600 WHERE proof_hash = ?", hashToken(stale))
+	// A STALE proof (past its embedded expiry) is refused.
+	stale := s.keys.mintCeremonyProofAt(uid, time.Now().Add(-time.Minute))
 	if r := do(t, "DELETE", ts.URL+"/api/blob", "", map[string]string{"X-Ceremony-Proof": stale}, nil); r.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("stale proof: want 401, got %d", r.StatusCode)
 	}
 
 	// A fresh proof from ANOTHER user can't touch this user's devices.
 	other, _ := seedUser(t, s)
-	otherProof, _ := s.store.createCeremonyProof(other)
+	otherProof := s.keys.mintCeremonyProof(other)
 	if r := do(t, "DELETE", ts.URL+"/api/devices/"+devID, "", map[string]string{"X-Ceremony-Proof": otherProof}, nil); r.StatusCode != http.StatusNotFound {
 		t.Fatalf("cross-user proof: want 404, got %d", r.StatusCode)
 	}
 
 	// A fresh proof for the right user works.
-	proof, _ := s.store.createCeremonyProof(uid)
+	proof := s.keys.mintCeremonyProof(uid)
 	if r := do(t, "DELETE", ts.URL+"/api/devices/"+devID, "", map[string]string{"X-Ceremony-Proof": proof}, nil); r.StatusCode != http.StatusOK {
 		t.Fatalf("device delete with fresh proof: want 200, got %d", r.StatusCode)
 	}
@@ -321,7 +316,7 @@ func TestRegisterBeginOptions(t *testing.T) {
 	// credentials are excluded so the same authenticator can't double-enrol.
 	uid, _ := seedUser(t, s)
 	creds, _ := s.store.credentialsFor(uid)
-	proof, _ := s.store.createCeremonyProof(uid)
+	proof := s.keys.mintCeremonyProof(uid)
 	r = do(t, "POST", ts.URL+"/api/register/begin", "", map[string]string{"X-Ceremony-Proof": proof}, nil)
 	if r.StatusCode != http.StatusOK {
 		t.Fatalf("begin with proof: want 200, got %d", r.StatusCode)
@@ -369,12 +364,12 @@ func TestCredentialDeleteRequiresCeremony(t *testing.T) {
 	}
 	// Nor may another user's fresh proof.
 	other, _ := seedUser(t, s)
-	otherProof, _ := s.store.createCeremonyProof(other)
+	otherProof := s.keys.mintCeremonyProof(other)
 	if r := do(t, "DELETE", ts.URL+"/api/credentials/"+secondID, "", map[string]string{"X-Ceremony-Proof": otherProof}, nil); r.StatusCode != http.StatusNotFound {
 		t.Fatalf("cross-user proof: want 404, got %d", r.StatusCode)
 	}
 	// A fresh proof for the owner works.
-	proof, _ := s.store.createCeremonyProof(uid)
+	proof := s.keys.mintCeremonyProof(uid)
 	if r := do(t, "DELETE", ts.URL+"/api/credentials/"+secondID, "", map[string]string{"X-Ceremony-Proof": proof}, nil); r.StatusCode != http.StatusOK {
 		t.Fatalf("delete with fresh proof: want 200, got %d", r.StatusCode)
 	}

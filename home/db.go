@@ -83,9 +83,9 @@ CREATE TABLE IF NOT EXISTS link_tokens (
   created_at INTEGER NOT NULL,
   last_seen  INTEGER NOT NULL
 );
--- Ceremony proofs: short-lived, hashed bearer values minted by login/finish.
--- Presenting one proves a passkey ceremony happened within ceremonyWindow —
--- the gate for destructive ops. Expired rows are pruned opportunistically.
+-- RETIRED: ceremony proofs became stateless HMAC tokens (stateless.go) —
+-- nothing reads or writes this table any more. It stays declared because
+-- migrations are additive-only; any leftover rows are expired and inert.
 CREATE TABLE IF NOT EXISTS ceremony_proofs (
   proof_hash TEXT PRIMARY KEY,
   user_id    TEXT NOT NULL,
@@ -354,33 +354,4 @@ func (db *sqliteStore) deleteDevice(userID, id string) (bool, error) {
 	}
 	n, _ := res.RowsAffected()
 	return n > 0, nil
-}
-
-// ---- ceremony proofs ----------------------------------------------------------
-
-// createCeremonyProof mints the short-lived proof returned by a verified
-// passkey ceremony (login/register finish). Expired rows are swept here so the
-// table never needs external housekeeping.
-func (db *sqliteStore) createCeremonyProof(userID string) (string, error) {
-	proof, err := randToken()
-	if err != nil {
-		return "", err
-	}
-	now := time.Now().Unix()
-	db.sql.Exec("DELETE FROM ceremony_proofs WHERE created_at < ?", now-int64(ceremonyWindow.Seconds()))
-	_, err = db.sql.Exec(
-		"INSERT INTO ceremony_proofs(proof_hash, user_id, created_at) VALUES(?, ?, ?)",
-		hashToken(proof), userID, now,
-	)
-	return proof, err
-}
-
-// ceremonyUser resolves a presented proof hash, honouring the freshness window.
-func (db *sqliteStore) ceremonyUser(proofHash string) (string, bool) {
-	var uid string
-	err := db.sql.QueryRow(
-		"SELECT user_id FROM ceremony_proofs WHERE proof_hash = ? AND created_at >= ?",
-		proofHash, time.Now().Unix()-int64(ceremonyWindow.Seconds()),
-	).Scan(&uid)
-	return uid, err == nil
 }
