@@ -165,6 +165,29 @@ export function presenceLabel(presence) {
   return presence === "online" ? "Online" : presence === "away" ? "Away" : presence === "offline" ? "Offline" : "";
 }
 
+// ---- per-viewer names (#577) ----------------------------------------------
+// A member may keep their own name for someone ("Dermo"), independent of the
+// name that person publishes ("Dermot"). A nickname entry is { name, seen }:
+// `name` is what the viewer calls them, `seen` is the published label the
+// viewer last acknowledged. Pure so both rules are unit-tested in Node and
+// mirrorable by ios/LChatCore when native lands.
+
+// The name to show: the viewer's own name for someone wins over the name they
+// publish. "" when neither exists (callers pick their own fallback).
+export function displayNameFor(nick, label) {
+  return (nick && nick.name) || label || "";
+}
+
+// When the published name has moved on from what the viewer last acknowledged,
+// they get a choice (keep my name / use theirs) — returns { from, to }, or null
+// when there's nothing to ask: no nickname, no published name yet, the change
+// is already acknowledged, or they renamed to exactly what I call them.
+export function renameNotice(nick, label) {
+  if (!nick || !nick.name || !label) return null;
+  if (label === nick.seen || label === nick.name) return null;
+  return { from: nick.name, to: label };
+}
+
 // ---- chat list ordering --------------------------------------------------
 // Pinned-first ordering of the thread list: pinned chats float to the top, and
 // WITHIN each band chats are ordered most-recent-first by `lastOf(t)` (a

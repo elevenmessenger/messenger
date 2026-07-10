@@ -1809,6 +1809,26 @@ input.switch:disabled { opacity: 0.5; cursor: default; }
 .pending-card .row { justify-content: center; gap: 10px; flex-wrap: wrap; }
 .linkish.danger { color: var(--danger); }
 
+/* Per-viewer names (#577): a DM partner renamed themself while you hold your
+   own name for them. A slim inline row between header and feed — it occupies
+   layout space (never floats over content) and clears once you choose. */
+.rename-banner {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  flex-wrap: wrap;
+  padding: 6px 12px;
+  font-size: 14px;
+  color: var(--muted);
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+}
+.rename-banner .rename-msg { margin-right: 4px; }
+/* The same choice on a profile card (the group-chat path to it). */
+.rename-note { display: flex; align-items: center; justify-content: center; gap: 4px; flex-wrap: wrap; margin: 0; }
+
 /* ---- multi-thread layout (docs/threads-and-dms.md) ---- */
 .tt { display: flex; height: 100%; width: 100%; background: var(--panel); }
 /* floating connection-status pill (only shown during a sustained outage) */

@@ -42,6 +42,8 @@ import {
   onlineFilterKeeps,
   chatCategory,
   presenceLabel,
+  displayNameFor,
+  renameNotice,
 } from "/static/ui.js";
 import { richTokens, blockTokens, firstLink, typingSummary, replySnippet, formatBytes, autoGroupTitle, nameList, membershipLine, emojiOnlyCount, youtubeId } from "/static/format.js";
 import { emojify, emojiMatches } from "/static/emoji.js";
@@ -710,7 +712,9 @@ async function boot() {
       new Promise((resolve) => setTimeout(() => resolve(null), 4000)),
     ]);
     await loadRoster();
-    await Promise.all([setupInstanceKey(), loadThreads()]);
+    // Nicknames need only our own keypair (not the instance key), so they load
+    // alongside — before thread titles are derived below.
+    await Promise.all([setupInstanceKey(), loadThreads(), loadNicknames()]);
     // Member-built apps are sealed under the instance key, so they can only
     // register now (a late-arriving key retries from onInstanceKeyReady).
     // Before renderApp + connectWS on purpose: their threads and live events
@@ -1101,9 +1105,64 @@ async function publishMyDescription(text) {
   } catch {}
 }
 
+// ---- per-viewer names (#577) ---------------------------------------------
+// What *I* call people, independent of the name they publish: uid → { name,
+// seen } (see ui.js displayNameFor/renameNotice for the two rules). The whole
+// map is one blob sealed to MY OWN public key (sealForPub) — deliberately
+// stricter than the instance-key blobs: my names for people are mine, not the
+// group's, so other members can't open it. Devices share the keypair, so it
+// syncs across my devices for free. The native embed never holds userPriv, so
+// there this stays empty and published names render (native parity follows).
+let nicknames = {};
+
+async function loadNicknames() {
+  if (!session.userPriv) return;
+  try {
+    const r = await (await fetch(`/api/nicknames?token=${encodeURIComponent(session.token)}`)).json();
+    if (r.nicknames_blob) {
+      const obj = await openSealed(r.nicknames_blob, session.userPriv);
+      if (obj && obj.names) nicknames = obj.names;
+    }
+  } catch {}
+}
+
+async function saveNicknames() {
+  if (!session.userPriv || !session.userPub) return;
+  try {
+    const blob = await sealForPub(session.userPub, { v: 1, names: nicknames });
+    await fetch("/api/nicknames", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token: session.token, nicknames_blob: blob }),
+    });
+  } catch {}
+}
+
+// Set (or with "" clear) my name for someone, stamping `seen` with their
+// current published label so a later rename of theirs prompts me exactly once.
+async function setNickname(uid, name) {
+  const e = roster.find((x) => x.user_id === uid);
+  if (name) nicknames[uid] = { name, seen: (e && e.label) || "" };
+  else delete nicknames[uid];
+  await saveNicknames();
+  await refreshNamesUI();
+}
+
+// Acknowledge a rename: keep my name but stop prompting (keep=true), or drop
+// my name and follow theirs from now on (keep=false).
+async function resolveRename(uid, keep) {
+  const e = roster.find((x) => x.user_id === uid);
+  const nick = nicknames[uid];
+  if (!nick) return;
+  if (keep) nick.seen = (e && e.label) || nick.seen;
+  else delete nicknames[uid];
+  await saveNicknames();
+  await refreshNamesUI();
+}
+
 function rosterLabel(userId) {
   const e = roster.find((x) => x.user_id === userId);
-  return e && e.label ? e.label : "Someone";
+  return displayNameFor(nicknames[userId], e && e.label) || "Someone";
 }
 
 // Presence ("online" | "away" | "offline" | "") rides on roster entries: seeded
@@ -1159,7 +1218,7 @@ function pickerName(e) {
   const line = document.createElement("span");
   line.style.cssText = "display:flex;align-items:center;";
   const txt = document.createElement("span");
-  txt.textContent = e.label;
+  txt.textContent = displayNameFor(nicknames[e.user_id], e.label);
   line.appendChild(txt);
   if (e.is_agent) line.appendChild(agentTag(false, e.kind));
   nm.appendChild(line);
@@ -1670,6 +1729,9 @@ async function refreshNamesUI() {
   if (activeId) {
     const el = document.getElementById("thread-title");
     if (el) el.textContent = threadName[activeId] || "Chat";
+    // A label change may mean a DM partner renamed themself past my nickname
+    // for them (#577) — offer the keep/adopt choice (or clear a settled one).
+    updateRenameBanner(threads.find((x) => x.id === activeId));
   }
   syncThreadKeysToSW();
 }
@@ -2493,6 +2555,7 @@ async function openThread(id) {
   // A pending DM (invitee not joined yet) shows a waiting-to-join banner with the
   // share link; a normal chat clears any stale banner.
   updatePendingBanner(threads.find((x) => x.id === id));
+  updateRenameBanner(threads.find((x) => x.id === id));
   document.getElementById("tt").classList.add("show-thread");
   renderThreadList();
 
@@ -3179,14 +3242,17 @@ setChatAppHost({
   },
   loadOlder: (threadId, beforeSid) => chatAppLoadOlder(threadId, beforeSid),
   // A member's current (client-decrypted) roster name by uid, "" when unknown —
-  // the bubble-header lookup. Deliberately NOT rosterLabel: no "Someone"
-  // fallback, so the renderer can fall through to the payload's name snapshot.
+  // the bubble-header lookup, my own name for them winning (#577). Deliberately
+  // no "Someone" fallback, so the renderer can fall through to the payload's
+  // name snapshot.
   memberName: (uid) => {
     const e = roster.find((x) => x.user_id === uid);
-    return (e && e.label) || "";
+    return displayNameFor(nicknames[uid], e && e.label);
   },
   // Mentions: the roster's (client-decrypted) display names, and the original
-  // tap-a-mention member menu (Message them …).
+  // tap-a-mention member menu (Message them …). Deliberately the PUBLISHED
+  // names, not my nicknames — a mention travels as text every member must
+  // resolve, so "@Dermo" would highlight for no one else.
   mentionNames: () => roster.map((e) => e.label).filter(Boolean),
   mention: (label, anchor) => {
     const entry = roster.find((e) => e.label === label);
@@ -5978,7 +6044,7 @@ function viewProfile(uid) {
   if (!e) return;
   const backdrop = modal();
   const card = backdrop.querySelector(".sheet");
-  const av = avatarEl(e.label || "?", () => avatarFor(uid));
+  const av = avatarEl(displayNameFor(nicknames[uid], e.label) || "?", () => avatarFor(uid));
   av.classList.add("avatar-lg");
   const avWrap = document.createElement("div");
   avWrap.style.cssText = "text-align:center;margin:6px 0 12px";
@@ -5987,10 +6053,90 @@ function viewProfile(uid) {
   const name = document.createElement("h2");
   name.style.cssText = "display:flex;align-items:center;justify-content:center";
   const nm = document.createElement("span");
-  nm.textContent = e.label || "Someone";
+  nm.textContent = displayNameFor(nicknames[uid], e.label) || "Someone";
   name.appendChild(nm);
   if (e.is_agent) name.appendChild(agentTag(false, e.kind));
   card.appendChild(name);
+
+  // Per-viewer names (#577), people only: when I call them something of my
+  // own, their published name shows beneath; a fresh rename of theirs offers
+  // the keep/adopt choice; and "Call them something else" edits my name for
+  // them (clearing it follows their published name again).
+  if (!e.is_agent && uid !== myUserId && e.public_key) {
+    const nickArea = document.createElement("div");
+    nickArea.style.cssText = "text-align:center;margin:2px 0 4px";
+    card.appendChild(nickArea);
+    const paintNick = () => {
+      nickArea.textContent = "";
+      nm.textContent = displayNameFor(nicknames[uid], e.label) || "Someone";
+      const nick = nicknames[uid];
+      const notice = renameNotice(nick, e.label);
+      if (notice) {
+        const row = document.createElement("p");
+        row.className = "sub rename-note";
+        const msg = document.createElement("span");
+        msg.textContent = `${notice.from} now goes by ${notice.to}`;
+        row.appendChild(msg);
+        const use = document.createElement("button");
+        use.className = "linkish";
+        use.textContent = `Use ${notice.to}`;
+        use.onclick = async () => (await resolveRename(uid, false), paintNick());
+        const keep = document.createElement("button");
+        keep.className = "linkish";
+        keep.textContent = `Keep ${notice.from}`;
+        keep.onclick = async () => (await resolveRename(uid, true), paintNick());
+        row.appendChild(use);
+        row.appendChild(keep);
+        nickArea.appendChild(row);
+      } else if (nick && nick.name && e.label && e.label !== nick.name) {
+        const p = document.createElement("p");
+        p.className = "sub";
+        p.style.margin = "0";
+        p.textContent = `Goes by ${e.label}`;
+        nickArea.appendChild(p);
+      }
+      const edit = document.createElement("button");
+      edit.className = "linkish";
+      edit.textContent = nick && nick.name ? "Change what you call them" : "Call them something else";
+      edit.onclick = () => {
+        nickArea.textContent = "";
+        const input = document.createElement("input");
+        input.type = "text";
+        input.maxLength = 80;
+        input.value = displayNameFor(nick, e.label);
+        input.setAttribute("aria-label", "Your name for them");
+        input.style.cssText = "max-width:220px;text-align:center";
+        const row = document.createElement("div");
+        row.className = "row";
+        row.style.cssText = "justify-content:center;margin-top:6px";
+        const save = document.createElement("button");
+        save.textContent = "Save";
+        save.onclick = async () => {
+          const v = input.value.trim();
+          // Typing their published name back = no override to keep.
+          await setNickname(uid, v === e.label ? "" : v);
+          paintNick();
+        };
+        const cancel = document.createElement("button");
+        cancel.className = "secondary";
+        cancel.textContent = "Cancel";
+        cancel.onclick = () => paintNick();
+        input.onkeydown = (ev) => {
+          if (ev.key === "Enter") (ev.preventDefault(), save.onclick());
+          if (ev.key === "Escape") paintNick();
+        };
+        row.appendChild(save);
+        row.appendChild(cancel);
+        nickArea.appendChild(input);
+        nickArea.appendChild(row);
+        input.focus();
+        input.select();
+      };
+      nickArea.appendChild(edit);
+    };
+    paintNick();
+  }
+
   const blurb = e.is_agent ? e.description : e.about;
   if (blurb) {
     const p = document.createElement("p");
@@ -5999,6 +6145,49 @@ function viewProfile(uid) {
     p.textContent = blurb;
     card.appendChild(p);
   }
+}
+
+// A DM partner renamed themself while I hold my own name for them (#577): a
+// slim inline row between the header and the feed — occupying layout space,
+// never floating — offering the choice once. Clears itself when there's
+// nothing to ask (no nickname, acknowledged, or not a DM; groups get the same
+// choice on the person's profile card instead).
+function updateRenameBanner(t) {
+  const view = document.getElementById("thread-view");
+  if (!view) return;
+  let bar = document.getElementById("rename-banner");
+  let notice = null;
+  let other = null;
+  if (t && t.kind === "dm") {
+    other = (t.members || []).find((uid) => uid !== myUserId);
+    const e = roster.find((x) => x.user_id === other);
+    notice = renameNotice(nicknames[other], e && e.label);
+  }
+  if (!notice) {
+    if (bar) bar.remove();
+    return;
+  }
+  if (!bar) {
+    bar = document.createElement("div");
+    bar.id = "rename-banner";
+    bar.className = "rename-banner";
+    view.insertBefore(bar, document.getElementById("app-surface"));
+  }
+  bar.textContent = "";
+  const msg = document.createElement("span");
+  msg.className = "rename-msg";
+  msg.textContent = `${notice.from} now goes by ${notice.to}`;
+  bar.appendChild(msg);
+  const use = document.createElement("button");
+  use.className = "linkish";
+  use.textContent = `Use ${notice.to}`;
+  use.onclick = () => resolveRename(other, false);
+  const keep = document.createElement("button");
+  keep.className = "linkish";
+  keep.textContent = `Keep ${notice.from}`;
+  keep.onclick = () => resolveRename(other, true);
+  bar.appendChild(use);
+  bar.appendChild(keep);
 }
 
 // The group info incl. the space description — plaintext branding-adjacent
@@ -6760,6 +6949,12 @@ async function inviteSomeone(name) {
   // their name straight away — without waiting for the next connections reload.
   if (r.user_id && !roster.some((e) => e.user_id === r.user_id)) {
     roster.push({ user_id: r.user_id, label: name, label_blob: labelBlob, public_key: "", avatar: "" });
+  }
+  // The name I invited them under becomes MY name for them (#577): if they pick
+  // a different one at signup I keep this, and their rename prompts me once.
+  if (r.user_id) {
+    nicknames[r.user_id] = { name, seen: name };
+    await saveNicknames();
   }
   return r.thread_id;
 }
