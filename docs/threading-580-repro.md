@@ -50,7 +50,23 @@ Filter Console.app on the app process with text `multiple times per frame` or
   `ChatNavGuardTests`. This makes navigation robust *to* a stall; it does not
   remove the stall.
 
-_Still to land (tracked, not yet on this branch): break the `globalFrame`
-layout feedback loop; apply `EdgeOnlyBackGesture` to `NativeChatScreen` on
-iOS 26; coalesce presence frames / skip no-op row reconfigures; make the feed
-reveal robust to a missed opening pin (blank feed)._
+- **`onChange(of: CGRect)` layout churn (likely a root-cause contributor):** the
+  image / video / YouTube cards tracked their `.global` frame with a
+  `GeometryReader` + `onChange`. That's a *continuous observation of a value
+  that changes on every layout pass* — and a chat open runs several layout
+  passes per displayed frame (scroll-settle pin, avatar spring, composer inset,
+  keyboard), so the frame changes several times per frame and SwiftUI flags
+  `onChange(of: CGRect) action tried to update multiple times per frame`.
+  (Not a self-invalidation loop — moving the write off `@State` did NOT silence
+  it, confirmed by breakpoint at `MessageBubble` image bubble: the trigger is
+  observing a high-frequency value at all.) The frame is read **only at tap
+  time** and **only on macOS** (the lightbox zooms out from it; iOS ignores it —
+  every `onImageTap` consumer takes `_`), so the tracker is compiled out on iOS
+  via `trackingFrame(into:)` and kept on macOS. **Validate via the console
+  signal** — the warning should no longer appear while scrolling / animating the
+  keyboard in a media chat on iOS (runtime behaviour the test suite can't cover).
+
+_Still to land (tracked, not yet on this branch): apply `EdgeOnlyBackGesture`
+to `NativeChatScreen` on iOS 26; coalesce presence frames / skip no-op row
+reconfigures; make the feed reveal robust to a missed opening pin (blank
+feed)._

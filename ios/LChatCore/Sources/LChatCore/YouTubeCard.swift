@@ -15,7 +15,9 @@ public struct YouTubeCard: View {
     public let onPlay: ((String, Int, CGRect) -> Void)?
 
     @State private var playing = false
-    @State private var globalFrame = CGRect.zero
+    // Non-observed holder, not @State: reactively storing the frame looped
+    // layout (see LiveFrame / #580). Read at tap time only.
+    @State private var liveFrame = LiveFrame()
 
     public init(id: String, start: Int, onPlay: ((String, Int, CGRect) -> Void)? = nil) {
         self.id = id
@@ -35,7 +37,7 @@ public struct YouTubeCard: View {
             } else {
                 Button {
                     if let onPlay {
-                        onPlay(id, start, globalFrame)
+                        onPlay(id, start, liveFrame.rect)
                     } else {
                         playing = true
                     }
@@ -60,11 +62,7 @@ public struct YouTubeCard: View {
             }
         }
         .frame(width: width, height: height)
-        .background(GeometryReader { g in
-            Color.clear
-                .onAppear { globalFrame = g.frame(in: .global) }
-                .onChange(of: g.frame(in: .global)) { _, f in globalFrame = f }
-        })
+        .trackingFrame(into: liveFrame)
         .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
         .task(id: id) {
             if thumb == nil { thumb = await YouTubeThumbCache.shared.image(for: id) }
