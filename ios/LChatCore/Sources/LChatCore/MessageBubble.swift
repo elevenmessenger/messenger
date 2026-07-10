@@ -181,6 +181,7 @@ public struct MessageBubble: View {
                         .draggableAttachment(dragItem?(att))
                 } else {
                     FileChip(attachment: att, mine: message.mine, theme: theme,
+                             ringProgress: downloading?.id == att.id ? downloading?.progress : nil,
                              onTap: onFileTap)
                 }
             }
@@ -654,11 +655,14 @@ public struct MessageBubble: View {
 
     // A download chip for a non-image, non-video attachment — style.css
     // .file-chip: emoji icon, name + size, bubble colours (me-tinted on own
-    // messages). Tapping downloads (fetch + decrypt happens in the container).
+    // messages). Tapping downloads (fetch + decrypt happens in the container);
+    // while that runs the icon becomes a progress ring, mirroring the video
+    // card's showVideoRing.
     private struct FileChip: View {
         let attachment: Attachment
         let mine: Bool
         let theme: ChatTheme
+        let ringProgress: Double?   // non-nil while this file downloads
         let onTap: ((Attachment) -> Void)?
 
         @Environment(\.colorScheme) private var scheme
@@ -666,7 +670,17 @@ public struct MessageBubble: View {
         var body: some View {
             Button { onTap?(attachment) } label: {
                 HStack(spacing: 6) {
-                    Text(fileIcon(attachment.name)).font(.system(size: 22))
+                    if let ringProgress {
+                        ZStack {
+                            Circle().stroke(.primary.opacity(0.2), lineWidth: 2)
+                            Circle().trim(from: 0, to: max(0.05, ringProgress))
+                                .stroke(style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                                .rotationEffect(.degrees(-90))
+                        }
+                        .frame(width: 22, height: 22)
+                    } else {
+                        Text(fileIcon(attachment.name)).font(.system(size: 22))
+                    }
                     VStack(alignment: .leading, spacing: 0) {
                         Text(attachment.name ?? "file")
                             .font(.system(size: 14))

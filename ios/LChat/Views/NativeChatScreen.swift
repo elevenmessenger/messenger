@@ -84,6 +84,15 @@ struct NativeChatScreen: View {
     @State private var sendQueued = false
     @State private var viewerImage: IdentifiedImage?
     @State private var playingVideo: PlayingVideo?
+    // A downloaded file staged on disk for Quick Look, plus the temp directory
+    // to burn once the preview closes (decrypted plaintext never lingers).
+    @State private var filePreview: FilePreviewItem?
+    @State private var previewCleanupDir: URL?
+
+    struct FilePreviewItem: Identifiable {
+        let id = UUID()
+        let url: URL
+    }
 
     struct StagedUpload: Identifiable {
         let id = UUID()
@@ -382,6 +391,12 @@ struct NativeChatScreen: View {
             .fullScreenCover(item: $playingVideo) { item in
                 VideoViewer(player: item.player) { dismissCover { playingVideo = nil } }
                     .presentationBackground(.clear)
+            }
+            // Tapping a file chip previews it in Quick Look (with the system
+            // share button) once its bytes are decrypted to a temp file.
+            .sheet(item: $filePreview, onDismiss: cleanupPreview) { item in
+                QuickLookPreview(url: item.url) { filePreview = nil }
+                    .ignoresSafeArea()
             }
             // /themes opens the per-server settings, where the theme picker lives.
             .sheet(isPresented: $showThemeSettings) {
@@ -740,8 +755,9 @@ struct NativeChatScreen: View {
                                       viewerImage = IdentifiedImage(id: att.id, image: image)
                                       upgradeViewerImage(att)
                                   },
+                                  onFileTap: { openFile($0) },
                                   onVideoTap: { att, _ in playVideo(att) },
-                                  downloading: videoDownload,
+                                  downloading: blobDownload,
                                   actions: MessageActions(
                                       canEdit: model.canEdit(m),
                                       onReply: { startReply(m) },
@@ -849,8 +865,9 @@ struct NativeChatScreen: View {
                           viewerImage = IdentifiedImage(id: att.id, image: image)
                           upgradeViewerImage(att)
                       },
+                      onFileTap: { openFile($0) },
                       onVideoTap: { att, _ in playVideo(att) },
-                      downloading: videoDownload,
+                      downloading: blobDownload,
                       actions: MessageActions(
                           canEdit: model.canEdit(m),
                           onReply: { startReply(m) },
@@ -962,22 +979,73 @@ struct NativeChatScreen: View {
         .padding(.bottom, 8)
     }
 
-    // The clip currently downloading + its 0…1 progress — the card's radial
-    // ring, same as the Mac.
-    @State private var videoDownload: (id: String, progress: Double)?
+    // The attachment currently downloading + its 0…1 progress — drives the
+    // video card's radial ring and the file chip's, same as the Mac. Shared
+    // across both: a given attachment is either a video or a file, never both.
+    @State private var blobDownload: (id: String, progress: Double)?
 
     private func playVideo(_ att: Attachment) {
-        guard videoDownload == nil else { return }
-        videoDownload = (att.id, 0)
+        guard blobDownload == nil else { return }
+        blobDownload = (att.id, 0)
         Task {
-            let data = await model.blobData(att) { p in videoDownload = (att.id, p) }
-            videoDownload = nil
+            let data = await model.blobData(att) { p in blobDownload = (att.id, p) }
+            blobDownload = nil
             guard let data else { return }
             let loader = MemoryVideoAsset(data: data, mimeType: att.type)
             let player = AVPlayer(playerItem: AVPlayerItem(asset: loader.makeAsset()))
             playingVideo = PlayingVideo(id: att.id, player: player, loader: loader)
             player.play()
         }
+    }
+
+    // A file chip tap: fetch + decrypt the blob (the chip grows a progress ring
+    // meanwhile), stage it to a temp file, and open Quick Look — whose share
+    // button gives Save to Files / AirDrop / open-in. Writing plaintext to a
+    // temp dir is fine here: it's the member's deliberate act (like the web's
+    // file-chip download), and the dir is burned when the preview closes.
+    private func openFile(_ att: Attachment) {
+        guard blobDownload == nil else { return }
+        blobDownload = (att.id, 0)
+        // The web's 150ms grace: a fetch that finishes instantly never flashes
+        // a ring — only one that outlives the grace grows it.
+        let started = Date()
+        Task {
+            let data = await model.blobData(att) { p in
+                if Date().timeIntervalSince(started) > 0.15 { blobDownload = (att.id, p) }
+            }
+            blobDownload = nil
+            guard let data,
+                  let dest = stagePreviewFile(
+                    data, name: AttachmentDownload.safeFilename(name: att.name, mime: att.type))
+            else {
+                setRouteNotice("Couldn’t open that file.")
+                return
+            }
+            filePreview = FilePreviewItem(url: dest)
+        }
+    }
+
+    // Write decrypted bytes into a fresh temp subdirectory so the file keeps its
+    // real name (Quick Look titles + previews by filename). Returns the file URL
+    // and records the directory for cleanup.
+    private func stagePreviewFile(_ data: Data, name: String) -> URL? {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("preview-\(UUID().uuidString)", isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let dest = dir.appendingPathComponent(name)
+            try data.write(to: dest, options: .atomic)
+            previewCleanupDir = dir
+            return dest
+        } catch {
+            return nil
+        }
+    }
+
+    private func cleanupPreview() {
+        guard let dir = previewCleanupDir else { return }
+        try? FileManager.default.removeItem(at: dir)
+        previewCleanupDir = nil
     }
 
     // ---- composer ------------------------------------------------------------
