@@ -398,9 +398,10 @@ func (s *Server) putBlobHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("ETag", `"`+newVersion+`"`)
-	// The version is a JSON number today (json.Number keeps the wire byte-for-
-	// byte identical); Phase 0 item 4 of #550 switches it to a plain string.
-	writeJSON(w, http.StatusOK, map[string]any{"version": json.Number(newVersion)})
+	// The version is an opaque string on the wire, like the ETag — clients
+	// already treat it that way (#550 Phase 0), so a future backend's
+	// non-numeric versions need no client change.
+	writeJSON(w, http.StatusOK, map[string]any{"version": newVersion})
 }
 
 func (s *Server) deleteBlobHandler(w http.ResponseWriter, r *http.Request) {
