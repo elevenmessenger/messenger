@@ -225,7 +225,7 @@ public struct LinkPreview: Equatable {
 // (no UIKit) so it can ride in the shared model; AvatarLoader turns it into an
 // image. Mirrors avatarFor / threadAvatarFor in web/static/chat.js — the server
 // only ever serves ciphertext, and the key never leaves the device.
-public struct AvatarSource: Equatable {
+public struct AvatarSource: Equatable, Codable {
     public var blobID: String
     public var keyB64: String
     public var baseURL: URL
@@ -245,7 +245,9 @@ public struct AvatarSource: Equatable {
 // One row in the native thread sidebar — fully decrypted, ready to render.
 // (ChatThread, not Thread: an unqualified `Thread` from a library would collide
 // with Foundation's in every importing file.)
-public struct ChatThread: Identifiable, Equatable {
+// Codable so ThreadListSnapshot can park the folded rows (Keychain — they
+// carry thread keys) for instant re-entry into a space.
+public struct ChatThread: Identifiable, Equatable, Codable {
     /// Eleven-the-guide's conversation threads (setup / welcome) — they wear
     /// the brand icon (ElevenBrand.icon) instead of an app glyph.
     public var isEleven: Bool { appId == "setup" || appId == "welcome" }

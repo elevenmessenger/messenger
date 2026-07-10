@@ -2,22 +2,15 @@ import LChatCore
 import SwiftUI
 
 // The main index: the active server's chats (DMs, groups, Notes), each with a
-// decrypted name + last-message preview. Tapping one pushes its feed; the top-left
-// space button (avatar + name) drops down the space switcher. The ThreadStore does
-// the native ECIES unwrap + preview decryption; this view is just presentation.
+// decrypted name + last-message preview, titled with the space's name — pushed
+// over the spaces home screen, so "back" is how you switch space. Tapping a
+// chat pushes its feed. The ThreadStore does the native ECIES unwrap + preview
+// decryption; this view is just presentation.
 struct ThreadListView: View {
     @State private var showSettings = false
     @EnvironmentObject var app: AppState
     @ObservedObject var store: ThreadStore
-    @Binding var path: [String]
-    @Binding var showSwitcher: Bool
-    // The switcher's collaborators, owned by RootView (which owns the nav,
-    // the sign-in model and the create-a-space flow).
-    let signIn: HomeSignInModel
-    var spacesOffered = false
-    var onSelect: (SavedInstance) -> Void = { _ in }
-    var onSignOut: () -> Void = {}
-    var onCreate: () -> Void = {}
+    @Binding var path: [Route]
     @State private var showNew = false
     @State private var search = ""
     @Environment(\.scenePhase) private var scenePhase
@@ -27,14 +20,6 @@ struct ThreadListView: View {
     // One landing check per view lifetime (WelcomeLanding's UserDefaults flag
     // makes it once per device+instance across launches).
     @State private var welcomeChecked = false
-
-    // The switcher's follow-up surfaces: the More sheet and the sign-out
-    // confirmation present here (not inside the popover), so they outlive its
-    // dismissal; `followUp` carries the tapped action across that dismissal.
-    private enum SwitcherFollowUp { case more, create, signOut }
-    @State private var followUp: SwitcherFollowUp?
-    @State private var showAllSpaces = false
-    @State private var confirmSignOut = false
 
     // The funnel menu's filters (web parity: Online only + People/Bots/Apps).
     @State private var filterOnline = false
@@ -73,7 +58,7 @@ struct ThreadListView: View {
             if search.trimmingCharacters(in: .whitespaces).isEmpty {
                 ThreadListCollection(
                     threads: visibleThreads,
-                    onSelect: { path.append($0) },
+                    onSelect: { path.append(.thread($0)) },
                     onClose: { store.setHidden($0, true) },
                     onPin: { store.setPinned($0, !$0.pinned) },
                     onToggleUnread: { $0.unread ? store.markRead($0) : store.markUnread($0) }
@@ -109,15 +94,24 @@ struct ThreadListView: View {
                 // the WELCOME one — mutually exclusive by construction (a
                 // creator has no welcome thread, a joiner no pending setup).
                 if let setup = await SetupLanding.threadToLand(instance: store.instance, threads: list),
-                   path.isEmpty {
-                    path.append(setup.id)
+                   path == [.chats] {
+                    path.append(.thread(setup.id))
                 } else if let welcome = await WelcomeLanding.threadToLand(instance: store.instance, threads: list),
-                          path.isEmpty {
-                    path.append(welcome.id)
+                          path == [.chats] {
+                    path.append(.thread(welcome.id))
                 }
             }
         }
-        .overlay { if store.loading && store.threads.isEmpty { ProgressView() } }
+        // First load only — entering a space whose chats we already hold shows
+        // them immediately; otherwise the brand's smoke plays under the (already
+        // slid-in) chrome until the rows land. Deliberately NO fade in or out:
+        // the only motion is the navigation slide itself — any animation here
+        // repaints around the large title and reads as the space name fading.
+        .overlay {
+            if store.loading && store.threads.isEmpty {
+                ChatsLoadingScene()
+            }
+        }
         .overlay { if !store.loading && store.threads.isEmpty { empty } }
         // The funnel can narrow the list to nothing — say so instead of
         // presenting a silently blank pane.
@@ -127,53 +121,12 @@ struct ThreadListView: View {
                 filteredEmpty
             }
         }
-        .navigationTitle("Chats") // also backs the chat screen's back button
-        .navigationBarTitleDisplayMode(.inline)
+        // The space's name IS the screen's title (the Mimestream "Inbox:
+        // Primary" shape) — and it backs the chat screen's back button, so
+        // leaving a chat reads "‹ Family". Back from HERE is the spaces home.
+        .navigationTitle(serverTitle)
+        .navigationBarTitleDisplayMode(.large)
         .toolbar {
-            // The screen's identity: the space's avatar + name, one control —
-            // tapping it drops down the space switcher, anchored underneath.
-            ToolbarItem(placement: .topBarLeading) {
-                Button { showSwitcher = true } label: {
-                    HStack(spacing: 7) {
-                        Avatar(name: serverTitle, size: 26,
-                               photo: app.serverAvatars[store.instance.id])
-                        Text(serverTitle)
-                            .font(.headline)
-                            .foregroundStyle(.primary)
-                            .lineLimit(1)
-                        Image(systemName: "chevron.down")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                    }
-                    .frame(maxWidth: 200)
-                }
-                .accessibilityLabel("Servers")
-                // On iPhone .popover presents as a sheet unless told otherwise
-                // (iOS 16.4+); adapted, it's the menu-like anchored card we
-                // want — rounded, shadowed, dismissed by tapping outside.
-                .popover(isPresented: $showSwitcher, arrowEdge: .top) {
-                    SpaceSwitcherPanel(
-                        activeID: store.instance.id,
-                        signIn: signIn,
-                        spacesOffered: spacesOffered,
-                        onSelect: onSelect,
-                        onMore: { queueFollowUp(.more) },
-                        onCreate: { queueFollowUp(.create) },
-                        onSignOut: { queueFollowUp(.signOut) })
-                        .presentationCompactAdaptation(.popover)
-                        // Runs the follow-up a switcher row queued, once the
-                        // popover content is actually off screen (presenting
-                        // in the same tick as a dismissal reliably drops it).
-                        .onDisappear(perform: runFollowUp)
-                }
-            }
-            // The space name in the leading button is the title now — blank
-            // the principal slot so the inline navigationTitle ("Chats", which
-            // pushed screens' back buttons still need) doesn't render a
-            // second, centered title.
-            ToolbarItem(placement: .principal) {
-                Text(verbatim: "")
-            }
             // Cog then filter, each its OWN glass capsule (the spacer splits
             // them) — settings and filtering are unrelated acts, not a group.
             ToolbarItem(placement: .topBarTrailing) {
@@ -223,25 +176,10 @@ struct ThreadListView: View {
             }
         }
         .sheet(isPresented: $showNew) {
-            NewChatView(store: store) { newID in path.append(newID) }
+            NewChatView(store: store) { newID in path.append(.thread(newID)) }
         }
         .sheet(isPresented: $showSettings) {
             ServerSettingsSheet(store: store)
-        }
-        // The switcher's More: the full space list (management lives there).
-        .sheet(isPresented: $showAllSpaces) {
-            SpaceListSheet(activeID: store.instance.id) { inst in
-                showAllSpaces = false
-                onSelect(inst)
-            }
-        }
-        // Sign out clears the device — the switcher row only *requests* it;
-        // the destructive confirmation gates the actual wipe.
-        .confirmationDialog(
-            "Sign out? Your spaces, messages and keys are removed from this iPhone. Sign back in to get them back.",
-            isPresented: $confirmSignOut, titleVisibility: .visible
-        ) {
-            Button("Sign Out & Clear This iPhone", role: .destructive, action: onSignOut)
         }
         // Shared from the system share sheet: pick which chat gets the files.
         .sheet(isPresented: Binding(get: { !shareFiles.isEmpty },
@@ -251,7 +189,7 @@ struct ThreadListView: View {
                     Button {
                         NativeChatScreen.pendingShare = (t.id, shareFiles)
                         shareFiles = []
-                        path.append(t.id)
+                        path.append(.thread(t.id))
                     } label: {
                         HStack(spacing: 10) {
                             Avatar(name: t.title, size: 34, source: t.avatar, photo: t.isEleven ? ElevenBrand.icon : nil, glyph: t.glyph)
@@ -277,9 +215,6 @@ struct ThreadListView: View {
             if phase == .active { shareFiles = ShareInbox.pending() }
         }
         .onAppear { shareFiles = ShareInbox.pending() }
-        .navigationDestination(for: String.self) { id in
-            ThreadDestination(store: store, id: id, path: $path)
-        }
         // Keyed on the instance: when the store swaps in place (switching server),
         // SwiftUI reuses this view, so an un-keyed .task would not re-fire and the new
         // server's chats would never load.
@@ -302,7 +237,7 @@ struct ThreadListView: View {
                 Section("Conversations") {
                     ForEach(visibleThreads) { t in
                         Button {
-                            path.append(t.id)
+                            path.append(.thread(t.id))
                         } label: {
                             HStack(spacing: 10) {
                                 Avatar(name: t.title, size: 34, source: t.avatar, photo: t.isEleven ? ElevenBrand.icon : nil, glyph: t.glyph)
@@ -319,7 +254,7 @@ struct ThreadListView: View {
                     ForEach(Array(messageMatches.enumerated()), id: \.offset) { _, hit in
                         Button {
                             NativeChatScreen.pendingJump = (hit.thread.id, hit.message.id)
-                            path.append(hit.thread.id)
+                            path.append(.thread(hit.thread.id))
                         } label: {
                             HStack(spacing: 10) {
                                 Avatar(name: hit.thread.title, size: 34,
@@ -424,39 +359,6 @@ struct ThreadListView: View {
         .padding()
     }
 
-    // A follow-up action should feel like a menu item: the popover vanishes
-    // instantly (a system menu doesn't make you sit through its dismiss
-    // animation before the thing you asked for appears) and the next surface
-    // is the only transition you see. Animations are force-disabled for the
-    // dismissal tick because the popover animates in UIKit, out of reach of
-    // the SwiftUI transaction alone.
-    private func queueFollowUp(_ next: SwitcherFollowUp) {
-        followUp = next
-        var t = Transaction()
-        t.disablesAnimations = true
-        UIView.setAnimationsEnabled(false)
-        withTransaction(t) { showSwitcher = false }
-        // Re-enabled in runFollowUp, once the popover is actually gone; the
-        // timed fallback only covers a dismissal that never reaches onDisappear.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { UIView.setAnimationsEnabled(true) }
-    }
-
-    // The switcher row that was tapped, executed from the popover content's
-    // onDisappear: More / create / sign-out each present a new surface, which
-    // drops if presented in the same tick the popover is dismissing.
-    private func runFollowUp() {
-        UIView.setAnimationsEnabled(true)
-        guard let next = followUp else { return }
-        followUp = nil
-        DispatchQueue.main.async {
-            switch next {
-            case .more: showAllSpaces = true
-            case .create: onCreate()
-            case .signOut: confirmSignOut = true
-            }
-        }
-    }
-
     // One instance-wide socket keeps the LIST live (the Mac sidebar's trick):
     // the hub fans every thread's frames to any member connection, so stored-
     // message activity — including a brand-new member's first message —
@@ -496,6 +398,9 @@ struct ThreadListView: View {
     }
 
     private func load() async {
+        // Local first: last session's rows render instantly (loading is a
+        // truly-first-visit state); the network refresh reconciles behind them.
+        await store.hydrate()
         await store.refresh()
         startLive()
         app.note(id: store.instance.id, myUserId: store.myUserId, groupName: store.instanceName)
@@ -509,6 +414,34 @@ struct ThreadListView: View {
     }
 }
 
+// The chat list's first-load state: an opaque surface carrying the brand's
+// smoke-and-motes scene (web bootscene.js's native twin), with the spinner
+// joining only if the load drags — the same tuned feel as the retired
+// space-switch scene it replaces. Reduce Motion drops the drifting particles.
+// The surface stays out of the large-title region (it respects the safe area)
+// so the space name never has loader pixels moving under it.
+private struct ChatsLoadingScene: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var spinner = false
+
+    var body: some View {
+        ZStack {
+            Color(.systemBackground)
+            // A fraction of full strength: the shared AmbientField is tuned
+            // for the create-space stage, where the scene IS the show — in a
+            // loading beat it's barely noticeable, by design.
+            if !reduceMotion { SmokeSceneView().opacity(0.2) }
+            if spinner {
+                ProgressView().accessibilityLabel("Loading chats")
+            }
+        }
+        .task {
+            try? await Task.sleep(for: .seconds(0.5))
+            spinner = true
+        }
+    }
+}
+
 // Resolves a pushed thread id against the (observed) store, tolerating the store
 // still loading — a notification tap routes here before the fresh ThreadStore has
 // fetched anything, and bailing to "not found" on that race strands the tap.
@@ -517,7 +450,7 @@ struct ThreadDestination: View {
     let id: String
     // The navigation path, for surfaces that hop threads (the Eleven
     // conversation's "Say hi to {inviter}" chip).
-    @Binding var path: [String]
+    @Binding var path: [Route]
 
     var body: some View {
         if let t = store.threads.first(where: { $0.id == id }) {
@@ -533,7 +466,9 @@ struct ThreadDestination: View {
                 }
         } else if store.loading || store.threads.isEmpty {
             ProgressView()
-                .task { await store.refresh() } // cold-launch tap: make sure a load is in flight
+                // Cold-launch tap: the snapshot usually resolves the thread
+                // instantly; the refresh covers a genuinely new one.
+                .task { await store.hydrate(); await store.refresh() }
         } else {
             ContentUnavailableView("Chat not found", systemImage: "bubble.left")
         }
