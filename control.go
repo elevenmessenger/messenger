@@ -115,6 +115,8 @@ type addInstanceOpts struct {
 	HomeOrigin     string
 	PushRelayURL   string
 	PushRelayToken string
+	HomeRegion     string // geo seam (#550 Part 7): "" = the single implicit region
+	Provider       string // co-op seam (#550 Part 10): "" = the single implicit provider
 	UnitTmpl       string // default "lchat@"
 	RouterUnit     string // default "lchat-router"
 }
@@ -130,17 +132,73 @@ type addInstanceResult struct {
 }
 
 // addInstance is the shared creation core behind `lchat add-instance` and the
-// control daemon (controld.go): mint token + env file, register the route, stage
-// + link the binary, start the unit, health-check, reload the router.
+// control daemon (controld.go). It is deliberately two named steps — register
+// (the row) then materialize (the machinery) — because the planet-scale plan
+// (#550 Part 4 v2 / Part 5) eventually makes "create a space" *just* register:
+// a registry row plus a storage prefix, microseconds and uncapped, with
+// materialization deferred to the first wake (hibernation kills the day-one
+// blip). Today the two always run back to back and the caller's capacity cap
+// (controld.atCapacity) guards the pair, exactly as it did before the split.
 func addInstance(reg *Registry, opts addInstanceOpts) (*addInstanceResult, error) {
+	route, token, err := registerInstance(reg, opts)
+	if err != nil {
+		return nil, err
+	}
+	return materializeInstance(reg, route, token, opts)
+}
+
+// registerInstance records that the space exists: validate the host, mint (or
+// import) the admin token, and write the registry row (status "creating").
+// Pure metadata — no env file, no unit, no process — so it never consumes box
+// capacity. Placement (HomeRegion/Provider) is recorded here because it's a
+// property of the space, not of any one materialization.
+func registerInstance(reg *Registry, opts addInstanceOpts) (Route, string, error) {
 	host := strings.ToLower(strings.TrimSpace(opts.Host))
 	if !validHost(host) {
-		return nil, fmt.Errorf("%w: %q (want a hostname like chat.example.com)", errInvalidHost, host)
+		return Route{}, "", fmt.Errorf("%w: %q (want a hostname like chat.example.com)", errInvalidHost, host)
 	}
 	socket := filepath.Join(instanceSocketDir, host+".sock")
 	if err := checkSocketLen(socket); err != nil {
-		return nil, fmt.Errorf("%w: %v", errInvalidHost, err)
+		return Route{}, "", fmt.Errorf("%w: %v", errInvalidHost, err)
 	}
+
+	if existing, err := reg.get(host); err != nil {
+		return Route{}, "", err
+	} else if existing != nil && existing.Status == "ready" {
+		return Route{}, "", fmt.Errorf("%w: %q", errHostExists, host)
+	}
+	// A prior failed/creating attempt is overwritten on retry.
+
+	// An imported AdminToken (migration): the instance's boot rewrites
+	// admin_token_hash from the env, so passing the old token over a pre-placed
+	// migrated DB leaves the hash — and every saved admin link — intact.
+	token := opts.AdminToken
+	if token == "" {
+		var err error
+		if token, err = randToken(); err != nil {
+			return Route{}, "", fmt.Errorf("token: %v", err)
+		}
+	}
+
+	route := Route{Host: host, Kind: "instance", Socket: socket,
+		DBPath: filepath.Join(instanceDataDir, host+".db"), Status: "creating",
+		AppStoreURL: opts.AppStoreURL, HomeOrigin: opts.HomeOrigin, PushRelayURL: opts.PushRelayURL,
+		HomeRegion: opts.HomeRegion, Provider: opts.Provider}
+	if err := reg.upsert(route); err != nil {
+		return Route{}, "", fmt.Errorf("register: %v", err)
+	}
+	return route, token, nil
+}
+
+// materializeInstance turns a registered row into a running instance: env file,
+// staged binary + live symlink, systemd unit, health check, router reload,
+// setup invite. This is the half that consumes real capacity (a process, a
+// socket, disk), which is why the capacity cap conceptually belongs to it — and
+// the seam exists so it can later run at first *wake* rather than at create
+// (#550 Part 4 v2).
+func materializeInstance(reg *Registry, route Route, token string, opts addInstanceOpts) (*addInstanceResult, error) {
+	host := route.Host
+	socket := route.Socket
 	unitTmpl := opts.UnitTmpl
 	if unitTmpl == "" {
 		unitTmpl = "lchat@"
@@ -150,26 +208,9 @@ func addInstance(reg *Registry, opts addInstanceOpts) (*addInstanceResult, error
 		routerUnit = "lchat-router"
 	}
 
-	if existing, err := reg.get(host); err != nil {
-		return nil, err
-	} else if existing != nil && existing.Status == "ready" {
-		return nil, fmt.Errorf("%w: %q", errHostExists, host)
-	}
-	// A prior failed/creating attempt is overwritten on retry.
-
 	// The instance stores only the token's hash, so this is the one chance to
 	// capture the plaintext. Persist it (and per-instance config) to an
 	// EnvironmentFile the unit reads — that keeps it recoverable via `admin-link`.
-	// An imported AdminToken (migration): the instance's boot rewrites
-	// admin_token_hash from the env, so passing the old token over a pre-placed
-	// migrated DB leaves the hash — and every saved admin link — intact.
-	token := opts.AdminToken
-	if token == "" {
-		var err error
-		if token, err = randToken(); err != nil {
-			return nil, fmt.Errorf("token: %v", err)
-		}
-	}
 	env := map[string]string{"LCHAT_ADMIN_TOKEN": token}
 	for k, v := range map[string]string{
 		"LCHAT_APP_STORE_URL":    opts.AppStoreURL,
@@ -184,13 +225,6 @@ func addInstance(reg *Registry, opts addInstanceOpts) (*addInstanceResult, error
 	envPath := filepath.Join(instanceDataDir, host+".env")
 	if err := writeEnvFile(envPath, env); err != nil {
 		return nil, fmt.Errorf("write env file: %v", err)
-	}
-
-	dbPath := filepath.Join(instanceDataDir, host+".db")
-	route := Route{Host: host, Kind: "instance", Socket: socket, DBPath: dbPath, Status: "creating",
-		AppStoreURL: opts.AppStoreURL, HomeOrigin: opts.HomeOrigin, PushRelayURL: opts.PushRelayURL}
-	if err := reg.upsert(route); err != nil {
-		return nil, fmt.Errorf("register: %v", err)
 	}
 
 	// The instance's unit execs /opt/lchat/live/<host>; stage the running control
