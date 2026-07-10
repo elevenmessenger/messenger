@@ -101,6 +101,19 @@ export function ownMessage(payload, myUserId, myName) {
   return !!myName && payload.name === myName;
 }
 
+// Whether two feed messages came from the same sender — the sender-run rule
+// (consecutive same-sender bubbles share one name header). Prefer the uid
+// (inside the ciphertext, stable across renames and present even when the
+// sender hadn't picked a name yet); the payload's name snapshot is only the
+// tiebreak for uid-less legacy messages. Two nameless legacy messages never
+// group: "" === "" says nothing about who sent them.
+// Twin: ChatFeedModel.sameSender (native renders the same runs).
+export function sameSender(a, b) {
+  if (!a || !b) return false;
+  if (a.uid && b.uid) return a.uid === b.uid;
+  return !!a.name && a.name === b.name;
+}
+
 // ---- group header ---------------------------------------------------------
 // The member-count subtitle for a group header, counting people and bots
 // separately ("2 members, 3 bots") so a room's bot presence is visible at a

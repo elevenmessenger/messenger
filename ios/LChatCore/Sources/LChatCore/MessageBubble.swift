@@ -80,6 +80,9 @@ public struct MessageBubble: View {
     public let message: ChatFeedModel.Message
     /// Show the sender name above the bubble (group chats, first of a run).
     public let showSender: Bool
+    /// The resolved sender name to show — the model's roster-by-uid lookup
+    /// (ChatFeedModel.senderName). Nil falls back to the payload's snapshot.
+    public let senderName: String?
     public let theme: ChatTheme
     /// Jump to another message (a quote's parent, or the first reply) — the
     /// container owns scrolling, the leaf just asks.
@@ -125,6 +128,7 @@ public struct MessageBubble: View {
     @Environment(\.inReplyThread) private var inReplyThread
 
     public init(message: ChatFeedModel.Message, showSender: Bool,
+                senderName: String? = nil,
                 theme: ChatTheme = .classic, onJump: ((Int64) -> Void)? = nil,
                 onOpenThread: ((Int64) -> Void)? = nil,
                 blobSource: ((Attachment) -> AvatarSource?)? = nil,
@@ -139,6 +143,7 @@ public struct MessageBubble: View {
                 onYouTube: ((String, Int, CGRect) -> Void)? = nil) {
         self.message = message
         self.showSender = showSender
+        self.senderName = senderName
         self.theme = theme
         self.onJump = onJump
         self.onOpenThread = onOpenThread
@@ -157,8 +162,8 @@ public struct MessageBubble: View {
 
     public var body: some View {
         VStack(alignment: message.mine ? .trailing : .leading, spacing: 3) {
-            if showSender, !message.mine, !message.name.isEmpty {
-                Text(message.name)
+            if showSender, !message.mine, !(senderName ?? message.name).isEmpty {
+                Text(senderName ?? message.name)
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 6)

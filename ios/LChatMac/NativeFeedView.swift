@@ -578,7 +578,7 @@ struct NativeFeedView: View {
         // the feed opens or the day changes, time-only past a 15-minute gap;
         // a same-sender run only continues when no separator intervenes.
         let separator = timeSeparator(at: m.at, previous: previous?.at)
-        let startsRun = separator != nil || previous?.name != m.name
+        let startsRun = separator != nil || !ChatFeedModel.sameSender(previous, m)
         if let separator {
             HStack(spacing: 4) {
                 if separator == .dated {
@@ -595,6 +595,7 @@ struct NativeFeedView: View {
         HStack(spacing: 0) {
             if m.mine { Spacer(minLength: 48) }
             MessageBubble(message: m, showSender: isGroup && startsRun,
+                          senderName: model.senderName(m),
                           theme: theme,
                           onJump: { target in jump(to: target, proxy: proxy) },
                           onOpenThread: { root in openThread(root) },
@@ -1230,6 +1231,7 @@ struct NativeFeedView: View {
 
     private func threadBubble(_ m: ChatFeedModel.Message, showSender: Bool) -> some View {
         MessageBubble(message: m, showSender: showSender,
+                      senderName: model.senderName(m),
                       theme: theme,
                       blobSource: { att in model.blobSource(att) },
                       onImageTap: { att, image, frame in

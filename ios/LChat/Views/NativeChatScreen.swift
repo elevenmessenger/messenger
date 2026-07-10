@@ -715,7 +715,7 @@ struct NativeChatScreen: View {
     private func row(_ m: ChatFeedModel.Message, previous: ChatFeedModel.Message?,
                      proxy: ScrollViewProxy) -> some View {
         let sep = timeSeparator(at: m.at, previous: previous?.at)
-        let startsRun = sep != nil || previous?.name != m.name
+        let startsRun = sep != nil || !ChatFeedModel.sameSender(previous, m)
         VStack(spacing: 0) {
             if let sep {
                 separator(sep, at: m.at)
@@ -732,6 +732,7 @@ struct NativeChatScreen: View {
                 HStack(spacing: 0) {
                     if m.mine { Spacer(minLength: 40) }
                     MessageBubble(message: m, showSender: isGroup && startsRun,
+                                  senderName: model.senderName(m),
                                   theme: .named(themeName),
                                   onJump: { target in jumpAndWave(target, proxy: proxy) },
                                   onOpenThread: { root in openThread(root) },
@@ -843,6 +844,7 @@ struct NativeChatScreen: View {
 
     private func threadBubble(_ m: ChatFeedModel.Message, showSender: Bool) -> some View {
         MessageBubble(message: m, showSender: showSender,
+                      senderName: model.senderName(m),
                       theme: .named(themeName),
                       blobSource: { model.blobSource($0) },
                       onImageTap: { att, image, _ in

@@ -259,7 +259,7 @@ public struct ReplyThreadView<Row: View>: View {
         // panel reuses): the first reply opens with a dated separator, then
         // day-change/15-minute rules; a run only continues uninterrupted.
         let sep = timeSeparator(at: m.at, previous: previous?.at)
-        let startsRun = sep != nil || previous?.name != m.name
+        let startsRun = sep != nil || !ChatFeedModel.sameSender(previous, m)
         if let sep {
             Group {
                 if sep == .dated {

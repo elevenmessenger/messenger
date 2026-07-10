@@ -9,6 +9,7 @@ struct ElevenConversationPane: View {
     let thread: ChatThread
     @ObservedObject var store: ThreadStore
     @Binding var selectedID: String?
+    @EnvironmentObject private var app: MacAppState
     @State private var model: ElevenConversationModel?
     @AppStorage(ChatTextSize.key) private var chatTextSize = ChatTextSize.defaultSize
     @AppStorage("nativeTheme") private var themeName = "classic"
@@ -33,6 +34,12 @@ struct ElevenConversationPane: View {
                         selectedID = id
                     }
                 }
+            }
+            // Outgoing payloads stamp the SavedInstance's name — persist a
+            // flow rename, the way MacSettingsView persists a manual one.
+            m?.onNameSet = { name in
+                app.noteIdentity(origin: instance.origin, token: instance.deviceToken,
+                                 name: name, userPub: instance.userPub, userPriv: instance.userPriv)
             }
             m?.start(roster: store.roster, threads: store.threads)
             model = m

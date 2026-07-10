@@ -3178,6 +3178,13 @@ setChatAppHost({
     }
   },
   loadOlder: (threadId, beforeSid) => chatAppLoadOlder(threadId, beforeSid),
+  // A member's current (client-decrypted) roster name by uid, "" when unknown —
+  // the bubble-header lookup. Deliberately NOT rosterLabel: no "Someone"
+  // fallback, so the renderer can fall through to the payload's name snapshot.
+  memberName: (uid) => {
+    const e = roster.find((x) => x.user_id === uid);
+    return (e && e.label) || "";
+  },
   // Mentions: the roster's (client-decrypted) display names, and the original
   // tap-a-mention member menu (Message them …).
   mentionNames: () => roster.map((e) => e.label).filter(Boolean),

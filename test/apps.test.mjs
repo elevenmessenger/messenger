@@ -1051,6 +1051,19 @@ await test("chat: viewItems derives time separators and sender runs (original fe
   assert.notEqual(v[1].vrev, v[2].vrev);
 });
 
+await test("chat: viewItems groups runs by uid — a rename doesn't split, nameless senders don't merge", () => {
+  const base = Date.UTC(2026, 6, 1, 12, 0, 0);
+  const v = viewItems([
+    { id: "m1", sid: 1, uid: "u1", name: "Dermo", ts: base, rev: 0 },
+    { id: "m2", sid: 2, uid: "u1", name: "Dermot", ts: base + 1000, rev: 0 },
+    { id: "m3", sid: 3, uid: "u2", name: "", ts: base + 2000, rev: 0 },
+    { id: "m4", sid: 4, uid: "u3", name: "", ts: base + 3000, rev: 0 },
+  ]);
+  assert.equal(v[1].cont, true, "same uid continues the run across a rename");
+  assert.equal(v[2].cont, false);
+  assert.equal(v[3].cont, false, "different uids never group, even both nameless");
+});
+
 await test("chat: threadItems selects a root's whole thread — legacy chains resolve into it", () => {
   const msgs = [
     { id: "m1", sid: 1, name: "Al", text: "root", ts: 1, reply: null, rev: 0 },
