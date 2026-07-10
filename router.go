@@ -25,7 +25,12 @@ import (
 // never drop a live connection. See docs/instance-router.md.
 type router struct {
 	reg       *Registry
-	upstreams atomic.Pointer[map[string]*httputil.ReverseProxy]
+	upstreams atomic.Pointer[map[string]upstream]
+	// act, when non-nil, is the hibernation activator (activator.go): instance
+	// routes stop being always-on systemd backends and become on-demand child
+	// processes woken per request. Nil (LCHAT_HIBERNATE_BUCKET unset) keeps
+	// today's proxy-only behavior.
+	act *activatorSvc
 	// fallbackURL, when set, is where requests for unknown hosts are redirected
 	// (e.g. the apex marketing site) instead of a bare 404 — a wildcard DNS
 	// record then makes typo'd or retired subdomains land somewhere useful. Note
@@ -36,8 +41,19 @@ type router struct {
 	fallbackURL string
 }
 
-func newRouter(reg *Registry) (*router, error) {
-	rt := &router{reg: reg}
+// upstream is one served host: the proxy to its backend, plus — when the
+// activator manages it — the route itself, so a request can trigger the wake.
+type upstream struct {
+	proxy *httputil.ReverseProxy
+	route Route
+	// hibernating marks an activator-managed instance: the router itself
+	// knows whether its process is live (it's the router's child), so "dead
+	// backend" detection is the activator's state table, not a failed dial.
+	hibernating bool
+}
+
+func newRouter(reg *Registry, act *activatorSvc) (*router, error) {
+	rt := &router{reg: reg, act: act}
 	if err := rt.reload(); err != nil {
 		return nil, err
 	}
@@ -51,20 +67,26 @@ func (rt *router) reload() error {
 	if err != nil {
 		return err
 	}
-	m := make(map[string]*httputil.ReverseProxy, len(routes))
+	m := make(map[string]upstream, len(routes))
 	for _, t := range routes {
 		// Only serve ready routes: a 'creating'/'failed' entry has no working
 		// backend, so proxying it (and minting a cert for it) would just stall → 502.
 		if t.Socket == "" || t.Status != "ready" {
 			continue
 		}
-		m[t.Host] = unixProxy(t.Socket)
+		// With hibernation on, every instance is activator-managed; sibling
+		// services (home, push) are externally run and stay proxy-only.
+		m[t.Host] = upstream{
+			proxy:       unixProxy(t.Socket),
+			route:       t,
+			hibernating: rt.act != nil && t.Kind == "instance",
+		}
 	}
 	rt.upstreams.Store(&m)
 	return nil
 }
 
-func (rt *router) current() map[string]*httputil.ReverseProxy {
+func (rt *router) current() map[string]upstream {
 	if p := rt.upstreams.Load(); p != nil {
 		return *p
 	}
@@ -83,12 +105,19 @@ func (rt *router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if h, _, err := net.SplitHostPort(host); err == nil {
 		host = h
 	}
-	proxy, ok := rt.current()[host]
+	up, ok := rt.current()[host]
 	if !ok {
 		rt.unknownHost(w, r)
 		return
 	}
-	proxy.ServeHTTP(w, r)
+	if up.hibernating {
+		// Wake (or join an in-progress wake) before proxying; the activator
+		// also stamps this request's activity for the idle clock. Note a bare
+		// TLS handshake never wakes anything — only a proxied request does.
+		rt.act.serveHTTP(w, r, up.route, up.proxy)
+		return
+	}
+	up.proxy.ServeHTTP(w, r)
 }
 
 // unknownHost answers a request for a host we don't serve: a redirect to the
@@ -175,7 +204,21 @@ func runRouter(args []string) {
 	if err != nil {
 		log.Fatalf("router: open registry %s: %v", *registryPath, err)
 	}
-	rt, err := newRouter(reg)
+
+	// Instance hibernation (activator.go): opt-in via LCHAT_HIBERNATE_BUCKET.
+	// Unset keeps the classic shape — instances under systemd, router as a
+	// pure proxy — so self-hosters and the current fleet are untouched.
+	var act *activatorSvc
+	if hc, err := hibernateConfigFromEnv(); err != nil {
+		log.Fatalf("router: %v", err)
+	} else if hc != nil {
+		act = newActivator(*hc, &s3Backend{cfg: *hc})
+		act.start()
+		log.Printf("router: hibernation active (bucket %s, prefix %q, idle %s) — instances wake on demand",
+			hc.Bucket, hc.Prefix, hc.Idle)
+	}
+
+	rt, err := newRouter(reg, act)
 	if err != nil {
 		log.Fatalf("router: load routes: %v", err)
 	}
@@ -280,4 +323,12 @@ func runRouter(args []string) {
 	defer cancel()
 	_ = httpsSrv.Shutdown(ctx)
 	_ = httpSrv.Shutdown(ctx)
+	if act != nil {
+		// Hibernated instances are the router's children: checkpoint each to
+		// S3 and release its lease before exiting, so the next incarnation
+		// wakes them cleanly instead of finding bound sockets and held leases.
+		sctx, scancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer scancel()
+		act.shutdown(sctx)
+	}
 }
