@@ -1895,6 +1895,55 @@ await test("appIsQuiet reads the flag off the app registry", () => {
   assert.equal(appIsQuiet(undefined), false, "no app name (e.g. a non-app thread) → not quiet");
 });
 
+// quiet and groupCapable are orthogonal (like personal/groupCapable already
+// are) — quiet only ever governs a PERSONAL thread's visibility. Prove both
+// halves of that claim against a single app that's both.
+defineApp({
+  name: "questpin",
+  title: "Quest Pin",
+  glyph: "📌",
+  personal: true,
+  groupCapable: true,
+  quiet: true,
+  initialState: () => ({}),
+  events: { "questpin.set": (s) => s },
+  commands: { "/questpin": (args, ctx) => ctx.emit({ type: "questpin.set", id: ctx.id() }) },
+  render() {}, // groupAppsFor requires a render to count as addable to a group
+});
+
+await test("quiet + groupCapable: PERSONAL routing (not added here) still resolves the app-thread", async () => {
+  let resolves = 0;
+  setAppThreadResolver(async () => {
+    resolves++;
+    return "questpinThread";
+  });
+  const sent = [];
+  setEmitTransport((threadId, event) => (sent.push({ threadId, event }), Promise.resolve(true)));
+  assert.equal(runCommand("/questpin", "chatX"), true);
+  await tick();
+  setAppThreadResolver(async () => "todoThread"); // restore for later tests
+  assert.equal(resolves, 1, "quiet doesn't change WHETHER the personal thread resolves, only its visibility");
+  assert.equal(sent[0].threadId, "questpinThread");
+});
+
+await test("quiet + groupCapable: ADDED to a group targets the group thread — quiet's create/hide path never runs", async () => {
+  resetThread("questpinGrp");
+  foldEvent("questpinGrp", { type: "groupapps.add", app: "questpin", name: "Ana" }, { id: 1 });
+  // Resolver poisoned: the group's shared instance is the nearer scope, so
+  // resolveAppThread (and therefore createAppThread's hide-on-create logic)
+  // must never even be consulted — quiet has nothing to do here.
+  setAppThreadResolver(async () => {
+    throw new Error("group-scoped commands never route to the personal thread");
+  });
+  const sent = [];
+  setEmitTransport((threadId, event) => (sent.push({ threadId, event }), Promise.resolve(true)));
+  assert.equal(runCommand("/questpin", "questpinGrp"), true);
+  await tick();
+  setAppThreadResolver(async () => "todoThread"); // restore for later tests
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].threadId, "questpinGrp", "targets the GROUP thread, not a personal one");
+});
+
 await test("parseSides reads a die size, defaults to d6, rejects out-of-range/garbage", () => {
   assert.equal(parseSides(""), 6);
   assert.equal(parseSides("   "), 6);
