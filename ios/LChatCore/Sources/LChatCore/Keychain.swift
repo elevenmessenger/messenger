@@ -109,6 +109,48 @@ public enum InstancesStore {
     }
 }
 
+// 🤖 The last folded thread list per space, so re-entering one renders its
+// chats instantly (ThreadStore.hydrate) instead of waiting on the network —
+// loading is a first-visit-only state. Keychain, not a file: the rows carry
+// unwrapped thread keys and decrypted titles/previews — the SharedThreadKeys
+// posture. Presence dots are stripped on save (they're live-only state).
+public enum ThreadListSnapshot {
+    public struct Snap: Codable {
+        public var name: String       // the space's group name (title)
+        public var rows: [ChatThread]
+    }
+
+    // Refresh refires on every socket frame; skip the (5-50ms) Keychain write
+    // when nothing changed — the SharedThreadKeys fingerprint trick.
+    private static var savedFingerprints: [String: Int] = [:]
+    private static let lock = NSLock()
+
+    private static func account(_ origin: String) -> String { "threads-snapshot|\(origin)" }
+
+    public static func load(origin: String) -> Snap? {
+        Keychain.load(Snap.self, account: account(origin))
+    }
+
+    /// Call off the main thread (hydrate/refresh already do).
+    public static func save(origin: String, name: String, rows: [ChatThread]) {
+        var snap = Snap(name: name, rows: rows)
+        for i in snap.rows.indices { snap.rows[i].presence = nil }
+        guard let data = try? JSONEncoder().encode(snap) else { return }
+        let fp = data.hashValue
+        lock.lock()
+        let unchanged = savedFingerprints[origin] == fp
+        if !unchanged { savedFingerprints[origin] = fp }
+        lock.unlock()
+        guard !unchanged else { return }
+        Keychain.save(snap, account: account(origin))
+    }
+
+    public static func clear(origin: String) {
+        Keychain.clear(account: account(origin))
+        lock.lock(); savedFingerprints[origin] = nil; lock.unlock()
+    }
+}
+
 // 🤖 The most recent chat the member had open — the share extension's
 // "Suggested" row. Kept in the shared-keychain group (NOT app-group defaults)
 // because the decrypted title is user content: same posture as

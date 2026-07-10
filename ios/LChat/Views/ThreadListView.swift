@@ -398,6 +398,9 @@ struct ThreadListView: View {
     }
 
     private func load() async {
+        // Local first: last session's rows render instantly (loading is a
+        // truly-first-visit state); the network refresh reconciles behind them.
+        await store.hydrate()
         await store.refresh()
         startLive()
         app.note(id: store.instance.id, myUserId: store.myUserId, groupName: store.instanceName)

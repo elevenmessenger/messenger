@@ -82,6 +82,7 @@ final class AppState: ObservableObject {
     func remove(_ inst: SavedInstance) {
         instances.removeAll { $0.id == inst.id }
         InstancesStore.save(instances)
+        ThreadListSnapshot.clear(origin: inst.origin) // no keys linger for a space we left
         // Sync never deletes from the vault — the removed space just stops being
         // device-ordered and tails as a vault-only entry (see HomeSync).
         HomeSync.pushSoon(instances: instances)
@@ -230,6 +231,10 @@ final class AppState: ObservableObject {
 final class NavModel: ObservableObject {
     @Published var instanceID: String?
     @Published var store: ThreadStore?
+    // One live store per visited space, reused on re-entry — its rows are
+    // already folded, so going back into a space never shows loading again
+    // this session (the Keychain snapshot covers the cross-launch case).
+    private var stores: [String: ThreadStore] = [:]
 
     /// `remember: false` selects a space as CONTEXT only (the home screen's
     /// avatar / Edit profile need one) without stamping it as where you live —
@@ -237,7 +242,20 @@ final class NavModel: ObservableObject {
     func selectInstance(_ inst: SavedInstance?, remember: Bool = true) {
         guard inst?.id != instanceID else { return }
         instanceID = inst?.id
-        store = inst.map { ThreadStore(instance: $0) }
+        if let inst {
+            // Reuse unless the credentials changed underneath (a re-join
+            // replaces the SavedInstance in place with a fresh token/keypair).
+            if let cached = stores[inst.id], cached.instance.deviceToken == inst.deviceToken {
+                store = cached
+            } else {
+                let fresh = ThreadStore(instance: inst)
+                stores[inst.id] = fresh
+                store = fresh
+            }
+        } else {
+            store = nil
+            stores = [:] // sign-out: nothing decrypted survives in memory
+        }
         // Remembered across launches: reopening the app (or restoring a
         // backup) lands in the space you were last in.
         if remember, let id = inst?.id {
