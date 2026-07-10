@@ -8,6 +8,7 @@ import (
 	"embed"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"html"
@@ -375,6 +376,9 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("POST /api/group-description", s.postGroupDescription)
 	mux.HandleFunc("GET /api/threads", s.getThreads)
 	mux.HandleFunc("POST /api/threads", s.postThread)
+	mux.HandleFunc("GET /api/threads/open", s.getOpenThreads)
+	mux.HandleFunc("POST /api/threads/{id}/join", s.postThreadJoin)
+	mux.HandleFunc("POST /api/threads/{id}/visibility", s.postThreadVisibility)
 	mux.HandleFunc("POST /api/threads/{id}/members", s.postThreadMember)
 	mux.HandleFunc("POST /api/threads/{id}/name", s.postThreadName)
 	mux.HandleFunc("POST /api/threads/{id}/avatar", s.postThreadAvatar)
@@ -988,10 +992,12 @@ func (s *Server) getThreads(w http.ResponseWriter, r *http.Request) {
 // deduped to one per pair.
 func (s *Server) postThread(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Token    string            `json:"token"`
-		Kind     string            `json:"kind"`
-		NameBlob string            `json:"name_blob"`
-		Members  []ThreadMemberKey `json:"members"`
+		Token      string            `json:"token"`
+		Kind       string            `json:"kind"`
+		NameBlob   string            `json:"name_blob"`
+		Members    []ThreadMemberKey `json:"members"`
+		Visibility string            `json:"visibility"`
+		OpenKey    string            `json:"open_key"`
 	}
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
 		httpError(w, http.StatusBadRequest, "bad request")
@@ -1016,9 +1022,27 @@ func (s *Server) postThread(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusBadRequest, "bad member count")
 		return
 	}
+	// Open community groups: group-only, and the client must supply open_key —
+	// the thread key encrypted under the instance key (opaque to the server) —
+	// so any member can later discover, decrypt, and self-join.
+	if body.Visibility != "" && body.Visibility != "invite" && body.Visibility != "open" {
+		httpError(w, http.StatusBadRequest, "bad visibility")
+		return
+	}
+	open := body.Visibility == "open"
+	if open && body.Kind != "group" {
+		httpError(w, http.StatusBadRequest, "only groups can be open")
+		return
+	}
+	if (open && (body.OpenKey == "" || len(body.OpenKey) > 4096)) || (!open && body.OpenKey != "") {
+		httpError(w, http.StatusBadRequest, "bad open key")
+		return
+	}
 	inSet := false
 	for _, m := range body.Members {
-		if m.Wrapped == "" || len(m.Wrapped) > 4096 || !s.db.userExists(m.UserID) {
+		// An open group's members may omit their per-member wrap — the key
+		// reaches everyone via open_key instead.
+		if (m.Wrapped == "" && !open) || len(m.Wrapped) > 4096 || !s.db.userExists(m.UserID) {
 			httpError(w, http.StatusBadRequest, "bad member")
 			return
 		}
@@ -1041,7 +1065,7 @@ func (s *Server) postThread(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	id, err := s.db.createThread(body.Kind, body.NameBlob, body.Members)
+	id, err := s.db.createThreadVis(body.Kind, body.NameBlob, body.Members, body.Visibility, body.OpenKey)
 	if err != nil {
 		httpError(w, http.StatusInternalServerError, "db error")
 		return
@@ -1065,6 +1089,110 @@ func (s *Server) postThread(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"thread_id": id})
+}
+
+// getOpenThreads lists the community directory: every open group, joined or
+// not, each carrying its instance-key-wrapped open_key so any member's client
+// can decrypt names/photos and self-join. Members only — never public: someone
+// outside the space sees nothing.
+func (s *Server) getOpenThreads(w http.ResponseWriter, r *http.Request) {
+	token := r.URL.Query().Get("token")
+	if !s.tokenOK(token) {
+		httpError(w, http.StatusForbidden, "not a member")
+		return
+	}
+	uid, ok := s.db.deviceTokenUser(token)
+	if !ok {
+		writeJSON(w, http.StatusOK, map[string]any{"threads": []OpenThread{}})
+		return
+	}
+	ts, err := s.db.openThreads(uid)
+	if err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"threads": ts})
+}
+
+// postThreadJoin self-serve-joins the caller to an open group. No key material
+// changes hands: the joiner already holds the instance key, and the group's
+// open_key rides their next thread-list fetch.
+func (s *Server) postThreadJoin(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Token string `json:"token"`
+	}
+	if json.NewDecoder(r.Body).Decode(&body) != nil {
+		httpError(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	if !s.tokenOK(body.Token) {
+		httpError(w, http.StatusForbidden, "not a member")
+		return
+	}
+	uid, ok := s.db.deviceTokenUser(body.Token)
+	if !ok {
+		httpError(w, http.StatusForbidden, "no user for token")
+		return
+	}
+	if err := s.db.joinOpenThread(r.PathValue("id"), uid); err != nil {
+		if errors.Is(err, errNotOpen) {
+			httpError(w, http.StatusForbidden, "not an open group")
+			return
+		}
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// postThreadVisibility opens or closes a group for discovery. Any member may
+// flip it (groups are flat, like rename). Opening requires open_key — the
+// thread key encrypted under the instance key by the caller's browser; the
+// server can open neither. An existing open_key is never overwritten (see
+// setThreadVisibility), and closing keeps it so self-serve joiners keep their
+// key source — 'invite' only stops discovery and new joins.
+func (s *Server) postThreadVisibility(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Token      string `json:"token"`
+		Visibility string `json:"visibility"`
+		OpenKey    string `json:"open_key"`
+	}
+	if json.NewDecoder(r.Body).Decode(&body) != nil {
+		httpError(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	if !s.tokenOK(body.Token) {
+		httpError(w, http.StatusForbidden, "not a member")
+		return
+	}
+	uid, ok := s.db.deviceTokenUser(body.Token)
+	if !ok {
+		httpError(w, http.StatusForbidden, "no user for token")
+		return
+	}
+	threadID := r.PathValue("id")
+	if !s.db.threadMember(threadID, uid) {
+		httpError(w, http.StatusForbidden, "not a thread member")
+		return
+	}
+	if s.db.threadKind(threadID) != "group" {
+		httpError(w, http.StatusBadRequest, "only groups can be open")
+		return
+	}
+	open := body.Visibility == "open"
+	if body.Visibility != "invite" && !open {
+		httpError(w, http.StatusBadRequest, "bad visibility")
+		return
+	}
+	if (open && (body.OpenKey == "" || len(body.OpenKey) > 4096)) || (!open && body.OpenKey != "") {
+		httpError(w, http.StatusBadRequest, "bad open key")
+		return
+	}
+	if err := s.db.setThreadVisibility(threadID, body.Visibility, body.OpenKey); err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 // postThreadMember adds an existing instance member to a thread the caller is in.
