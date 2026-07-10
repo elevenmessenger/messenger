@@ -75,6 +75,16 @@ function labelOf(s) { return s.name || hostOf(s.url); }
 // /api/features). The create-a-space controls only appear when it's both
 // enabled here and you're signed in.
 let spacesEnabled = false;
+// provisioned: host → row from GET /api/spaces — which listed spaces THIS
+// account created, plus their entitlement. billingEnabled mirrors the
+// provisioner's flag; both drive the quiet Upgrade affordance + Supporter
+// badge. null = not fetched yet (fetched lazily, once per sign-in).
+let provisioned = null;
+let billingEnabled = false;
+// A checkout round trip lands back here with ?upgraded=<host>; consumed (once)
+// by the first showVault after return.
+let upgradedHost = new URLSearchParams(location.search).get("upgraded") || "";
+if (upgradedHost) history.replaceState(null, "", location.pathname + location.hash);
 
 // Ceremony options are pre-fetched so the button click reaches
 // navigator.credentials.* synchronously — Safari drops the user activation
@@ -209,6 +219,7 @@ function signOut() {
   sessionStorage.removeItem("home_cred");
   vault = null;
   dekKey = null;
+  provisioned = null; // the ledger read is per-sign-in
   $("vault").classList.add("hidden");
   $("create").classList.add("hidden");
   $("archive").classList.add("hidden");
@@ -281,6 +292,32 @@ function showVault() {
   }
 
   if (archived.length) box.append(archivedButton(archived.length));
+
+  // The ledger read behind the Upgrade affordance — lazy, once per sign-in.
+  if (spacesEnabled && provisioned === null && state.token) refreshProvisioned();
+
+  // Back from a completed checkout: thank inline, then re-read the ledger a few
+  // seconds later — the webhook that flips the badge can lag the redirect.
+  if (upgradedHost) {
+    vaultStatus("Payment received — " + upgradedHost + " is upgraded. Thank you!", "ok");
+    upgradedHost = "";
+    setTimeout(() => { provisioned = null; if (vault && !$("vault").classList.contains("hidden")) showVault(); }, 5000);
+  }
+}
+
+// refreshProvisioned learns which spaces this account created and their
+// entitlement (the provisioner's ledger, via home). No answer just means no
+// Upgrade affordance — the list renders fine without it.
+function refreshProvisioned() {
+  provisioned = {}; // in flight — re-renders don't refetch
+  apiJSON("/api/spaces", { headers: { Authorization: "Bearer " + state.token } })
+    .then((r) => {
+      billingEnabled = !!r.billing;
+      provisioned = {};
+      for (const sp of r.spaces || []) provisioned[sp.host] = sp;
+      if (vault && !$("vault").classList.contains("hidden")) showVault();
+    })
+    .catch(() => { /* ledger unreachable — render without the affordance */ });
 }
 
 // ---- archive: undo banner + entry point --------------------------------------
@@ -408,7 +445,27 @@ function serverRow(s, sortable) {
   url.textContent = s.url;
   main.append(name, url);
 
+  // Billing state, for spaces this account created (the provisioner's ledger):
+  // upgraded rows carry a quiet Supporter badge; free ones offer Upgrade.
+  const ledger = billingEnabled && provisioned ? provisioned[hostOf(s.url)] : null;
+  if (ledger && ledger.entitlement === "paid") {
+    const badge = document.createElement("span");
+    badge.className = "supporter-badge";
+    badge.textContent = "Supporter";
+    main.append(badge);
+  }
+
   li.append(star, main);
+
+  if (ledger && ledger.entitlement !== "paid") {
+    const up = document.createElement("button");
+    up.type = "button";
+    up.className = "row-upgrade";
+    up.textContent = "Upgrade";
+    up.setAttribute("aria-label", "Upgrade " + labelOf(s));
+    up.addEventListener("click", () => startUpgrade(hostOf(s.url), up));
+    li.append(up);
+  }
 
   // Archive: a quiet box glyph that reveals on hover (like the grip). One tap
   // sets it aside (reversible via the inline Undo); no confirmation — the archive
@@ -561,6 +618,30 @@ async function persistVault(status = vaultStatus) {
     status("Saved.", "ok");
   } catch (e) {
     status(e.message || "Couldn't save your changes.", "error");
+  }
+}
+
+// ---- upgrade a space ----------------------------------------------------------
+
+// startUpgrade begins the checkout round trip for a space this account created:
+// home mints a Stripe Checkout link (ownership enforced by the provisioner's
+// ledger) and we follow it in the same tab — Stripe brings you back here with
+// ?upgraded=<host> when it's done, and Cancel comes straight back too.
+async function startUpgrade(host, btn) {
+  btn.disabled = true;
+  vaultStatus("Opening checkout…", "busy");
+  try {
+    const res = await fetch("/api/spaces/" + encodeURIComponent(host) + "/checkout", {
+      method: "POST",
+      headers: { Authorization: "Bearer " + state.token },
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(body.message || body.error || `Couldn't start the upgrade (HTTP ${res.status}).`);
+    if (!body.url) throw new Error("The checkout link didn't come back — try again.");
+    location.href = body.url;
+  } catch (e) {
+    vaultStatus(e.message || "Couldn't start the upgrade.", "error");
+    btn.disabled = false;
   }
 }
 
@@ -1050,6 +1131,9 @@ apiJSON("/api/features")
   .then((f) => {
     spacesEnabled = !!f.spaces;
     if (vault) $("open-create").classList.toggle("hidden", !canCreateSpace());
+    // If the list rendered before this answer, re-render: the lazy ledger read
+    // (Upgrade affordance) only triggers once spacesEnabled is known.
+    if (vault && !$("vault").classList.contains("hidden")) showVault();
   })
   .catch(() => { /* older home server without the endpoint: leave the + hidden */ });
 

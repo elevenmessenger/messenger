@@ -75,12 +75,13 @@ type cloudServer struct {
 	db           *cloudDB
 	adminHash    string // sha256 of LCHAT_ADMIN_TOKEN; gates token mint/list/revoke
 	controlToken string
-	control      *http.Client  // dials the control daemon's unix socket
-	baseDomain   string        // spaces land at <slug>.<baseDomain>
-	quota        int           // max spaces per (caller, requester)
-	reapAfter    time.Duration // reclaim never-claimed spaces older than this (0 = reaper off)
-	reapDryRun   bool          // log what the reaper would reclaim, delete nothing
-	reapMax      int           // max reclaims per sweep (blast-radius cap; 0 = unlimited)
+	control      *http.Client   // dials the control daemon's unix socket
+	baseDomain   string         // spaces land at <slug>.<baseDomain>
+	quota        int            // max spaces per (caller, requester)
+	reapAfter    time.Duration  // reclaim never-claimed spaces older than this (0 = reaper off)
+	reapDryRun   bool           // log what the reaper would reclaim, delete nothing
+	reapMax      int            // max reclaims per sweep (blast-radius cap; 0 = unlimited)
+	billing      *stripeBilling // optional space upgrades (billing.go); nil = not offered
 }
 
 func (s *cloudServer) handler() http.Handler {
@@ -89,6 +90,10 @@ func (s *cloudServer) handler() http.Handler {
 	mux.HandleFunc("POST /api/instances", s.callerAuth(s.createSpaceHandler))
 	mux.HandleFunc("GET /api/instances", s.callerAuth(s.listSpacesHandler))
 	mux.HandleFunc("DELETE /api/instances/{host}", s.callerAuth(s.deleteSpaceHandler))
+	// Billing (optional — 501 unless Stripe is configured; see billing.go). The
+	// webhook is signature-gated rather than token-gated: Stripe calls it.
+	mux.HandleFunc("POST /api/instances/{host}/checkout", s.callerAuth(s.checkoutHandler))
+	mux.HandleFunc("POST /api/stripe/webhook", s.stripeWebhookHandler)
 	// Admin surface: mint / list / revoke caller tokens at runtime (mirrors the
 	// push relay's admin API).
 	mux.HandleFunc("POST /api/admin/tokens", s.admin(s.mintTokenHandler))
@@ -292,7 +297,8 @@ func (s *cloudServer) listSpacesHandler(w http.ResponseWriter, r *http.Request) 
 		writeControlErr(w, http.StatusInternalServerError, "list_failed", "db error")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"spaces": spaces})
+	// billing tells the client whether an Upgrade affordance would go anywhere.
+	writeJSON(w, http.StatusOK, map[string]any{"spaces": spaces, "billing": s.billing != nil})
 }
 
 // ---- admin: caller tokens ---------------------------------------------------
@@ -386,6 +392,15 @@ func runCloud(args []string) {
 	if err != nil {
 		die("cloud: open db: %v", err)
 	}
+	billing, err := newStripeBilling(
+		os.Getenv("LCHAT_STRIPE_SECRET_KEY"),
+		os.Getenv("LCHAT_STRIPE_WEBHOOK_SECRET"),
+		os.Getenv("LCHAT_STRIPE_PRICE_ID"),
+		envOr("LCHAT_STRIPE_API_BASE", "https://api.stripe.com"),
+	)
+	if err != nil {
+		die("cloud: %v", err)
+	}
 
 	s := &cloudServer{
 		db:           db,
@@ -397,6 +412,10 @@ func runCloud(args []string) {
 		reapAfter:    time.Duration(*reapAfterDays) * 24 * time.Hour,
 		reapDryRun:   *reapDryRun,
 		reapMax:      *reapMax,
+		billing:      billing,
+	}
+	if billing != nil {
+		log.Printf("cloud: billing on (price %s)", billing.priceID)
 	}
 	go s.reapLoop(time.Duration(*reapIntervalHours) * time.Hour)
 	ln, where, err := listen(*addr, *socketPath)
