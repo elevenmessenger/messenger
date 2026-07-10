@@ -153,6 +153,29 @@ final class FlowEngineTests: XCTestCase {
 
     // MARK: the native joiner welcome run
 
+    // Twin of the cleanNameAnswer cases in test/flow.test.mjs — both engines
+    // must clean a conversational name reply identically.
+    func testCleanNameAnswer() {
+        XCTAssertEqual(cleanNameAnswer("I'm Dermot"), "Dermot")
+        XCTAssertEqual(cleanNameAnswer("I\u{2019}m Dermot"), "Dermot") // iOS smart apostrophe
+        XCTAssertEqual(cleanNameAnswer("i am dermot"), "dermot") // case kept as typed
+        XCTAssertEqual(cleanNameAnswer("My name is Ana."), "Ana")
+        XCTAssertEqual(cleanNameAnswer("Hi, I'm Dermot!"), "Dermot")
+        XCTAssertEqual(cleanNameAnswer("hello my name's Bo"), "Bo")
+        XCTAssertEqual(cleanNameAnswer("you can call me Dermo"), "Dermo")
+        XCTAssertEqual(cleanNameAnswer("It's Maud"), "Maud")
+        XCTAssertEqual(cleanNameAnswer("Im Dermot"), "Dermot") // apostrophe skipped
+
+        XCTAssertEqual(cleanNameAnswer("Dermot"), "Dermot")
+        XCTAssertEqual(cleanNameAnswer("  Dermot  "), "Dermot")
+        XCTAssertEqual(cleanNameAnswer("Hilary"), "Hilary") // "hi" needs a boundary
+        XCTAssertEqual(cleanNameAnswer("Ima Jean"), "Ima Jean") // "im" needs a space
+        XCTAssertEqual(cleanNameAnswer("Mary-Kate O'Brien"), "Mary-Kate O'Brien")
+        // Stripping must never clean a name to nothing — keep the original.
+        XCTAssertEqual(cleanNameAnswer("I'm"), "I'm")
+        XCTAssertEqual(cleanNameAnswer(""), "")
+    }
+
     func testNativeWelcomeRun() async throws {
         let flow = try moduleFlow("welcome")
         let io = Harness()
@@ -172,7 +195,8 @@ final class FlowEngineTests: XCTestCase {
         XCTAssertEqual(access?.value, "native")
         XCTAssertTrue(io.transcript.contains { $0.extra.key == "q-name" })
 
-        await io.answer("Paul")
+        // A conversational reply is cleaned to the bare name (input.clean).
+        await io.answer("Hi, I'm Paul!")
         XCTAssertTrue(io.verbLog.contains { $0.0 == "setMyName" && $0.1.first == .string("Paul") })
         // The photo step auto-skips under native — finish follows directly.
         XCTAssertFalse(io.transcript.contains { $0.extra.key == "q-photo" })

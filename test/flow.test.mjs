@@ -5,7 +5,7 @@
 // fixture discipline the Swift interpreter will inherit.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { runFlow, renderText, evalCond } from "../web/static/apps/flow.js";
+import { runFlow, renderText, evalCond, cleanNameAnswer } from "../web/static/apps/flow.js";
 import SETUP_FLOW from "../web/static/apps/setup.flow.js";
 import WELCOME_FLOW from "../web/static/apps/welcome.flow.js";
 
@@ -83,6 +83,41 @@ function harness({ verbs = {}, done = {}, enrolled = false, fromHome = false, my
   h.lastText = () => h.transcript[h.transcript.length - 1].text;
   return h;
 }
+
+await test("cleanNameAnswer strips conversational replies down to the name", () => {
+  // The exact live failure: the "I'm {name}" chip primes typed replies too.
+  assert.equal(cleanNameAnswer("I'm Dermot"), "Dermot");
+  assert.equal(cleanNameAnswer("I’m Dermot"), "Dermot"); // iOS smart apostrophe
+  assert.equal(cleanNameAnswer("i am dermot"), "dermot"); // case kept as typed
+  assert.equal(cleanNameAnswer("My name is Ana."), "Ana");
+  assert.equal(cleanNameAnswer("Hi, I'm Dermot!"), "Dermot");
+  assert.equal(cleanNameAnswer("hello my name's Bo"), "Bo");
+  assert.equal(cleanNameAnswer("you can call me Dermo"), "Dermo");
+  assert.equal(cleanNameAnswer("It's Maud"), "Maud");
+  assert.equal(cleanNameAnswer("Im Dermot"), "Dermot"); // apostrophe skipped
+});
+
+await test("cleanNameAnswer leaves plain names (and lookalikes) alone", () => {
+  assert.equal(cleanNameAnswer("Dermot"), "Dermot");
+  assert.equal(cleanNameAnswer("  Dermot  "), "Dermot");
+  assert.equal(cleanNameAnswer("Hilary"), "Hilary"); // "hi" needs a boundary
+  assert.equal(cleanNameAnswer("Ima Jean"), "Ima Jean"); // "im" needs a space
+  assert.equal(cleanNameAnswer("Mary-Kate O'Brien"), "Mary-Kate O'Brien");
+  // Stripping must never clean a name to nothing — keep the original.
+  assert.equal(cleanNameAnswer("I'm"), "I'm");
+  assert.equal(cleanNameAnswer(""), "");
+});
+
+await test("the name step cleans the typed answer — verb, record, and echo all use it", async () => {
+  const h = harness();
+  runFlow(SETUP_FLOW, h.env, h.io);
+  await tick();
+  await h.answer("Hi, I'm Dermot!");
+  assert.deepEqual(h.verbLog[0], ["setMyName", "Dermot"], "the screen name is the cleaned name");
+  assert.deepEqual(h.records[0], { step: "name", label: "noted: you're Dermot", value: "Dermot" });
+  const group = h.transcript.find((t) => /Lovely to meet you/.test(t.text));
+  assert.match(group.text, /^Lovely to meet you, Dermot! 🤝/, "the echo shows the cleaned name");
+});
 
 await test("flows are pure JSON — shippable to native interpreters", () => {
   for (const FLOW of [SETUP_FLOW, WELCOME_FLOW]) {

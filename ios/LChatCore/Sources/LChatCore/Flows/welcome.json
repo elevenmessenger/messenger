@@ -187,7 +187,8 @@
       "input": {
         "kind": "text",
         "required": true,
-        "maxLen": 32
+        "maxLen": 32,
+        "clean": "name"
       },
       "effect": {
         "verb": "setMyName",
