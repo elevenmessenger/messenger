@@ -15,9 +15,9 @@ package main
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"net/http"
-	"sync"
 	"time"
 
 	"github.com/go-webauthn/webauthn/protocol"
@@ -60,53 +60,55 @@ func (u *homeUser) WebAuthnDisplayName() string                { return "Sign in
 func (u *homeUser) WebAuthnCredentials() []webauthn.Credential { return u.creds }
 
 // ---- in-flight ceremony sessions -------------------------------------------
+//
+// Between begin and finish the only state a ceremony needs is the library's
+// SessionData plus a couple of our own fields — and the client already
+// round-trips an opaque handle through the ?session= query param. So instead
+// of an in-memory map (which pinned a ceremony to one process), the whole
+// entry is AES-GCM sealed into that param (stateless.go) and the server keeps
+// nothing. Same param, same endpoints — the wire flow is unchanged.
+//
+// One deliberate trade against the old map: sessions are no longer single-use
+// (there is nothing to delete on take). Within sessionTTL a captured finish
+// request could be replayed — but its bearer already holds everything that
+// finish returned, and the authenticator's signed response is still bound to
+// this one challenge, so replay buys nothing a first read didn't.
 
 const sessionTTL = 5 * time.Minute
 
 type sessionEntry struct {
-	data *webauthn.SessionData
-	kind string // "register" | "login"
-	// userID + existing carry the register flow's decision from begin to
+	Data *webauthn.SessionData `json:"d"`
+	Kind string                `json:"k"` // "register" | "login"
+	// UserID + Existing carry the register flow's decision from begin to
 	// finish: which user the new credential attaches to, and whether that user
 	// already exists (vs. is created on finish).
-	userID   string
-	existing bool
-	expires  time.Time
+	UserID   string `json:"u,omitempty"`
+	Existing bool   `json:"e,omitempty"`
+	Expires  int64  `json:"x"` // unix seconds; enforced server-side on open
 }
 
-type sessionStore struct {
-	mu sync.Mutex
-	m  map[string]sessionEntry
-}
-
-func newSessionStore() *sessionStore { return &sessionStore{m: map[string]sessionEntry{}} }
-
-func (st *sessionStore) put(e sessionEntry) (string, error) {
-	id, err := randToken()
+// sealSession stamps the expiry and seals the entry into the opaque string the
+// client will echo back on finish.
+func (s *Server) sealSession(e sessionEntry) (string, error) {
+	e.Expires = time.Now().Add(sessionTTL).Unix()
+	b, err := json.Marshal(e)
 	if err != nil {
 		return "", err
 	}
-	e.expires = time.Now().Add(sessionTTL)
-	st.mu.Lock()
-	defer st.mu.Unlock()
-	for k, v := range st.m {
-		if time.Now().After(v.expires) {
-			delete(st.m, k)
-		}
-	}
-	st.m[id] = e
-	return id, nil
+	return s.keys.seal(b)
 }
 
-// take removes and returns a session — one finish attempt per begin.
-func (st *sessionStore) take(id string) (sessionEntry, bool) {
-	st.mu.Lock()
-	defer st.mu.Unlock()
-	e, ok := st.m[id]
-	if ok {
-		delete(st.m, id)
+// openSession unseals a presented session param and checks it's the right
+// kind of ceremony and still fresh. Tampering, a wrong key, garbage — all
+// fail the GCM open and land here as !ok.
+func (s *Server) openSession(token, kind string) (sessionEntry, bool) {
+	raw, ok := s.keys.open(token)
+	if !ok {
+		return sessionEntry{}, false
 	}
-	if !ok || time.Now().After(e.expires) {
+	var e sessionEntry
+	if json.Unmarshal(raw, &e) != nil || e.Kind != kind || e.Data == nil ||
+		time.Now().Unix() > e.Expires {
 		return sessionEntry{}, false
 	}
 	return e, true
@@ -171,7 +173,7 @@ func (s *Server) registerBegin(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "begin registration failed", http.StatusInternalServerError)
 		return
 	}
-	sid, err := s.sessions.put(sessionEntry{data: session, kind: "register", userID: userID, existing: existing})
+	sid, err := s.sealSession(sessionEntry{Data: session, Kind: "register", UserID: userID, Existing: existing})
 	if err != nil {
 		http.Error(w, "server error", http.StatusInternalServerError)
 		return
@@ -180,36 +182,36 @@ func (s *Server) registerBegin(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) registerFinish(w http.ResponseWriter, r *http.Request) {
-	ent, ok := s.sessions.take(r.URL.Query().Get("session"))
-	if !ok || ent.kind != "register" {
+	ent, ok := s.openSession(r.URL.Query().Get("session"), "register")
+	if !ok {
 		http.Error(w, "unknown or expired session", http.StatusBadRequest)
 		return
 	}
-	u := &homeUser{id: ent.userID}
-	if ent.existing {
-		creds, err := s.store.credentialsFor(ent.userID)
+	u := &homeUser{id: ent.UserID}
+	if ent.Existing {
+		creds, err := s.store.credentialsFor(ent.UserID)
 		if err != nil {
 			http.Error(w, "db error", http.StatusInternalServerError)
 			return
 		}
 		u.creds = creds
 	}
-	cred, err := s.wa.FinishRegistration(u, *ent.data, r)
+	cred, err := s.wa.FinishRegistration(u, *ent.Data, r)
 	if err != nil {
 		http.Error(w, "registration failed", http.StatusBadRequest)
 		return
 	}
-	if !ent.existing {
-		if err := s.store.createUser(ent.userID); err != nil {
+	if !ent.Existing {
+		if err := s.store.createUser(ent.UserID); err != nil {
 			http.Error(w, "db error", http.StatusInternalServerError)
 			return
 		}
 	}
-	if err := s.store.insertCredential(ent.userID, cred); err != nil {
+	if err := s.store.insertCredential(ent.UserID, cred); err != nil {
 		http.Error(w, "db error", http.StatusInternalServerError)
 		return
 	}
-	s.finishCeremony(w, ent.userID, cred)
+	s.finishCeremony(w, ent.UserID, cred)
 }
 
 // ---- login --------------------------------------------------------------------
@@ -224,7 +226,7 @@ func (s *Server) loginBegin(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "begin login failed", http.StatusInternalServerError)
 		return
 	}
-	sid, err := s.sessions.put(sessionEntry{data: session, kind: "login"})
+	sid, err := s.sealSession(sessionEntry{Data: session, Kind: "login"})
 	if err != nil {
 		http.Error(w, "server error", http.StatusInternalServerError)
 		return
@@ -233,8 +235,8 @@ func (s *Server) loginBegin(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) loginFinish(w http.ResponseWriter, r *http.Request) {
-	ent, ok := s.sessions.take(r.URL.Query().Get("session"))
-	if !ok || ent.kind != "login" {
+	ent, ok := s.openSession(r.URL.Query().Get("session"), "login")
+	if !ok {
 		http.Error(w, "unknown or expired session", http.StatusBadRequest)
 		return
 	}
@@ -247,7 +249,7 @@ func (s *Server) loginFinish(w http.ResponseWriter, r *http.Request) {
 		}
 		userID = uid
 		return &homeUser{id: uid, creds: creds}, nil
-	}, *ent.data, r)
+	}, *ent.Data, r)
 	if err != nil {
 		http.Error(w, "login failed", http.StatusUnauthorized)
 		return
@@ -270,14 +272,9 @@ func (s *Server) finishCeremony(w http.ResponseWriter, userID string, cred *weba
 		http.Error(w, "db error", http.StatusInternalServerError)
 		return
 	}
-	proof, err := s.store.createCeremonyProof(userID)
-	if err != nil {
-		http.Error(w, "db error", http.StatusInternalServerError)
-		return
-	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"token":         tok,
-		"proof":         proof,
+		"proof":         s.keys.mintCeremonyProof(userID),
 		"credential_id": base64.RawURLEncoding.EncodeToString(cred.ID),
 	})
 }

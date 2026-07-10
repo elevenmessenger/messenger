@@ -352,24 +352,8 @@ func testVaultStore(t *testing.T, newStore func(t *testing.T) vaultStore) {
 		}
 	})
 
-	t.Run("CeremonyProofs", func(t *testing.T) {
-		st := newStore(t)
-		st.createUser("u1")
-		proof, err := st.createCeremonyProof("u1")
-		if err != nil || proof == "" {
-			t.Fatalf("createCeremonyProof: %q %v", proof, err)
-		}
-		if uid, ok := st.ceremonyUser(hashToken(proof)); !ok || uid != "u1" {
-			t.Fatalf("ceremonyUser: want (u1, true), got (%q, %v)", uid, ok)
-		}
-		// Hash-keyed, like link tokens.
-		if _, ok := st.ceremonyUser(proof); ok {
-			t.Fatalf("plaintext proof resolved — store must be keyed by hash")
-		}
-		if _, ok := st.ceremonyUser(hashToken("wrong")); ok {
-			t.Fatalf("unknown proof hash resolved")
-		}
-	})
+	// Ceremony proofs deliberately have no contract entry: they left the store
+	// entirely — stateless HMAC tokens, tested in stateless_test.go.
 }
 
 // b64CredID renders a raw credential id the way stores key it (base64url,

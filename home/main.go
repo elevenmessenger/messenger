@@ -40,10 +40,11 @@ type Server struct {
 	// object store later; handlers never know which.
 	store vaultStore
 	wa    *waRelyingParty
-	// sessions holds in-flight WebAuthn ceremony state (challenge -> finish).
-	// In-memory on purpose: ceremonies live seconds, and losing them on a
-	// redeploy just means re-tapping the button.
-	sessions *sessionStore
+	// keys mints/verifies home's stateless auth tokens (stateless.go): HMAC
+	// ceremony proofs and AES-GCM-sealed in-flight WebAuthn sessions. Nothing
+	// per-ceremony is held in this process — any replica can finish what
+	// another began.
+	keys *stateKeys
 	// limiter rate-limits the ceremony begin endpoints per IP — the abuse
 	// surface of an open, anonymous registration endpoint.
 	limiter *rateLimiter
@@ -70,7 +71,17 @@ func main() {
 	if err != nil {
 		log.Fatalf("open db: %v", err)
 	}
-	s, err := newServer(store, *origin)
+	// LCHAT_HOME_SESSION_KEY signs/seals home's stateless ceremony proofs and
+	// in-flight WebAuthn sessions (stateless.go). It is auth plumbing, NOT a
+	// decryption key for any vault. Any long random string works (e.g.
+	// `openssl rand -base64 32`); it only needs setting when several replicas
+	// must honour each other's tokens. Env-only, deliberately not a flag —
+	// secrets don't belong in process listings.
+	secret := []byte(os.Getenv("LCHAT_HOME_SESSION_KEY"))
+	if len(secret) == 0 {
+		log.Printf("LCHAT_HOME_SESSION_KEY not set; using an ephemeral key — in-flight ceremonies won't survive a restart, and multiple replicas need a shared key")
+	}
+	s, err := newServer(store, *origin, secret)
 	if err != nil {
 		log.Fatalf("server: %v", err)
 	}
@@ -111,12 +122,19 @@ func serve(addr string, h http.Handler) error {
 	return http.Serve(ln, h)
 }
 
-func newServer(store vaultStore, origin string) (*Server, error) {
+// newServer builds the server. stateSecret keys the stateless ceremony/session
+// tokens; empty means "ephemeral random key" (fine single-process — main logs
+// the caveat).
+func newServer(store vaultStore, origin string, stateSecret []byte) (*Server, error) {
 	u, err := url.Parse(origin)
 	if err != nil {
 		return nil, err
 	}
 	wa, err := newRelyingParty(u.Hostname(), origin)
+	if err != nil {
+		return nil, err
+	}
+	keys, err := newStateKeys(stateSecret)
 	if err != nil {
 		return nil, err
 	}
@@ -137,7 +155,7 @@ func newServer(store vaultStore, origin string) (*Server, error) {
 		enrollPage:  enrollPage,
 		restorePage: restorePage,
 		wa:          wa,
-		sessions:    newSessionStore(),
+		keys:        keys,
 		limiter:     newRateLimiter(10, 10.0/60), // burst of 10, refills 10/minute
 		page:        page,
 	}, nil
@@ -305,12 +323,14 @@ func (s *Server) linkUser(r *http.Request) (string, bool) {
 // ceremonyUser authenticates a request by fresh ceremony proof (the
 // X-Ceremony-Proof header, minted by login/register finish within
 // ceremonyWindow). Required for destructive ops — never accept a link token.
+// Verification is stateless: the proof carries its uid + expiry under an HMAC
+// (stateless.go), so nothing is looked up.
 func (s *Server) ceremonyUser(r *http.Request) (string, bool) {
 	proof := r.Header.Get("X-Ceremony-Proof")
 	if proof == "" {
 		return "", false
 	}
-	return s.store.ceremonyUser(hashToken(proof))
+	return s.keys.ceremonyUser(proof)
 }
 
 // ---- blob -------------------------------------------------------------------
