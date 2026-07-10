@@ -77,6 +77,14 @@ async function start() {
     return showError("Couldn't reach the server. Try again.");
   }
   if (!info.ok) {
+    // A dead link in an existing member's hands is just a stale bookmark —
+    // they're already in, so go to the chat instead of an error card telling
+    // them to ask for an invite they don't need. liveSession (not a raw
+    // localStorage read) so a token from a reset instance still falls through
+    // to the honest error. Embed keeps the error: the native add-chat webview
+    // owns navigation, and its shell expects a join, not a redirect.
+    const existing = window.__lchatEmbed ? null : await liveSession();
+    if (existing) return location.replace("/");
     return showError("This invite has been used or is no longer valid. Ask for a new one.");
   }
 
