@@ -8,7 +8,6 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -166,11 +165,11 @@ func (db *DB) setUpdatePin(v string) error { return db.setConfig("update_pin", v
 // ciphertext blobs produced by the browser.
 type DB struct {
 	sql *sql.DB
-	// blobDir holds attachment/photo bytes as files (see putBlob/getBlob). It sits
-	// next to the DB file (<db>-blobs/) so it's per-instance and a data snapshot
-	// captures both by copying the DB and its sibling dir. Large media never bloats
-	// the SQLite file itself (keeping WAL/VACUUM/snapshots lean).
-	blobDir string
+	// blobs holds attachment/photo bytes (see putBlob / the upload handler).
+	// It's the blobStore seam: the default is on-disk files next to the DB
+	// (<db>-blobs/), but nothing outside blobstore.go may assume that — the
+	// blobs *table* keeps the metadata (size, thread tag) either way.
+	blobs blobStore
 }
 
 func openDB(path string) (*DB, error) {
@@ -190,10 +189,11 @@ func openDB(path string) (*DB, error) {
 			return nil, err
 		}
 	}
-	db := &DB{sql: d, blobDir: strings.TrimSuffix(path, filepath.Ext(path)) + "-blobs"}
-	if err := os.MkdirAll(db.blobDir, 0o755); err != nil {
+	blobs, err := newDiskBlobStore(strings.TrimSuffix(path, filepath.Ext(path)) + "-blobs")
+	if err != nil {
 		return nil, err
 	}
+	db := &DB{sql: d, blobs: blobs}
 	if err := db.migrate(); err != nil {
 		return nil, err
 	}
@@ -2183,15 +2183,10 @@ func (db *DB) messagesAfter(threadID string, after int64, limit int) ([]Message,
 // the server stores only opaque bytes — no filename, type, or content. The
 // referencing message (also encrypted) carries the metadata.
 
-// blobPath is the on-disk location of a disk-backed blob's bytes. Blob ids are
-// randToken (base64url), so they're always safe filename components — but the
-// HTTP handler still validates the id (validBlobID) before building this path.
-func (db *DB) blobPath(id string) string { return filepath.Join(db.blobDir, id) }
-
-// recordBlob inserts the metadata row for a disk-backed blob whose bytes the
-// caller has already written to blobPath(id). `data` is stored empty — the row
-// exists only for quota accounting and thread-scoped GC. threadID ties the blob
-// to its thread (empty → NULL, e.g. profile-avatar uploads that aren't
+// recordBlob inserts the metadata row for a store-backed blob whose bytes the
+// caller has already committed to db.blobs under id. `data` is stored empty —
+// the row exists only for quota accounting and thread-scoped GC. threadID ties
+// the blob to its thread (empty → NULL, e.g. profile-avatar uploads that aren't
 // thread-scoped and are replaced rather than message-GC'd).
 func (db *DB) recordBlob(id, threadID string, size int64) error {
 	var tid any
@@ -2205,23 +2200,31 @@ func (db *DB) recordBlob(id, threadID string, size int64) error {
 	return err
 }
 
-// putBlob stores small in-memory blob bytes on disk + records the row. Kept for
-// callers that already hold the bytes (tests, any non-streaming path); the HTTP
-// upload path streams straight to disk instead (see uploadBlob).
+// putBlob stores small in-memory blob bytes in the store + records the row.
+// Kept for callers that already hold the bytes (tests, any non-streaming path);
+// the HTTP upload path streams through a staged write instead (see uploadBlob).
 func (db *DB) putBlob(id, threadID string, data []byte) error {
-	if err := os.WriteFile(db.blobPath(id), data, 0o644); err != nil {
+	w, err := db.blobs.create()
+	if err != nil {
+		return err
+	}
+	if _, err := w.Write(data); err != nil {
+		w.abort()
+		return err
+	}
+	if err := w.commit(id); err != nil {
 		return err
 	}
 	if err := db.recordBlob(id, threadID, int64(len(data))); err != nil {
-		_ = os.Remove(db.blobPath(id))
+		_ = db.blobs.remove(id)
 		return err
 	}
 	return nil
 }
 
 // legacyBlob returns the bytes of a pre-disk (column-stored) blob, or nil if the
-// blob is disk-backed (empty column) or unknown. Only the HTTP handler's fallback
-// path calls this, after it fails to find the blob file.
+// blob is store-backed (empty column) or unknown. Only the HTTP handler's
+// fallback path calls this, after the store reports no such blob.
 func (db *DB) legacyBlob(id string) ([]byte, error) {
 	var data []byte
 	err := db.sql.QueryRow("SELECT data FROM blobs WHERE id = ?", id).Scan(&data)
@@ -2247,8 +2250,8 @@ func (db *DB) blobBytesTotal() (int64, error) {
 
 // deleteBlobs removes the given blobs *scoped to one thread*: a row only goes if
 // its thread_id matches, so a client reporting ids to GC when it deletes its own
-// message can never drop another thread's (or another member's) blobs. On-disk
-// bytes are unlinked best-effort for each row actually removed.
+// message can never drop another thread's (or another member's) blobs. Stored
+// bytes are removed best-effort for each row actually removed.
 func (db *DB) deleteBlobs(threadID string, ids []string) error {
 	for _, id := range ids {
 		if !validBlobID(id) {
@@ -2259,7 +2262,7 @@ func (db *DB) deleteBlobs(threadID string, ids []string) error {
 			return err
 		}
 		if n, _ := res.RowsAffected(); n > 0 {
-			_ = os.Remove(db.blobPath(id))
+			_ = db.blobs.remove(id)
 		}
 	}
 	return nil
@@ -2289,7 +2292,7 @@ func (db *DB) deleteThreadBlobs(threadID string) error {
 		return err
 	}
 	for _, id := range ids {
-		_ = os.Remove(db.blobPath(id))
+		_ = db.blobs.remove(id)
 	}
 	return nil
 }

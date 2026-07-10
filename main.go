@@ -1647,38 +1647,33 @@ func (s *Server) uploadBlob(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusInternalServerError, "id error")
 		return
 	}
-	// Stream to a temp file (never buffer a whole video in RAM); rename into place
-	// only once it's fully written, so a partial/aborted upload is never served.
-	// The "." in the temp name makes it an invalid blob id (validBlobID), so an
-	// in-flight temp can never be fetched via /api/blob. Same dir as the final
-	// file so the rename is atomic (same filesystem).
-	tmp, err := os.CreateTemp(s.db.blobDir, "up.*.part")
+	// Stream into a staged store write (never buffer a whole video in RAM);
+	// commit under the id only once it's fully written, so a partial/aborted
+	// upload is never served.
+	blob, err := s.db.blobs.create()
 	if err != nil {
 		httpError(w, http.StatusInternalServerError, "storage error")
 		return
 	}
-	tmpName := tmp.Name()
-	size, err := io.Copy(tmp, r.Body)
-	tmp.Close()
+	size, err := io.Copy(blob, r.Body)
 	if err != nil {
-		os.Remove(tmpName)
+		blob.abort()
 		// MaxBytesReader trips here when the body exceeds the cap.
 		httpError(w, http.StatusRequestEntityTooLarge, "file too large")
 		return
 	}
 	if size == 0 {
-		os.Remove(tmpName)
+		blob.abort()
 		httpError(w, http.StatusBadRequest, "empty upload")
 		return
 	}
 	// Re-check the quota against the real size now we have it.
 	if total, err := s.db.blobBytesTotal(); err == nil && total+size > s.blobQuota {
-		os.Remove(tmpName)
+		blob.abort()
 		httpError(w, http.StatusInsufficientStorage, "storage full")
 		return
 	}
-	if err := os.Rename(tmpName, s.db.blobPath(id)); err != nil {
-		os.Remove(tmpName)
+	if err := blob.commit(id); err != nil {
 		httpError(w, http.StatusInternalServerError, "storage error")
 		return
 	}
@@ -1686,7 +1681,7 @@ func (s *Server) uploadBlob(w http.ResponseWriter, r *http.Request) {
 	// with its thread / when the referencing message is deleted. Optional: avatar
 	// uploads carry no thread.
 	if err := s.db.recordBlob(id, r.URL.Query().Get("thread"), size); err != nil {
-		os.Remove(s.db.blobPath(id))
+		_ = s.db.blobs.remove(id)
 		httpError(w, http.StatusInternalServerError, "db error")
 		return
 	}
@@ -1708,15 +1703,13 @@ func (s *Server) getBlobHandler(w http.ResponseWriter, r *http.Request) {
 	// nosniff (set globally) stops a mistyped blob being sniffed as HTML; we serve
 	// everything as opaque bytes.
 	w.Header().Set("Content-Type", "application/octet-stream")
-	// Disk-backed (all new blobs): stream from the file. ServeContent gives Range
-	// support + conditional requests for free (matters for large video), and never
-	// loads the whole file into RAM.
-	if f, err := os.Open(s.db.blobPath(id)); err == nil {
+	// Store-backed (all new blobs): stream from the store. ServeContent gives
+	// Range support + conditional requests for free (matters for large video),
+	// and never loads the whole blob into RAM.
+	if f, _, modTime, err := s.db.blobs.open(id); err == nil {
 		defer f.Close()
-		if fi, err := f.Stat(); err == nil {
-			http.ServeContent(w, r, "", fi.ModTime(), f)
-			return
-		}
+		http.ServeContent(w, r, "", modTime, f)
+		return
 	}
 	// Legacy: bytes still in the DB column (photos uploaded before disk-backing).
 	data, err := s.db.legacyBlob(id)
