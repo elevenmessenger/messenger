@@ -2099,6 +2099,30 @@ input.filter-check:focus-visible { outline: 2px solid var(--accent); outline-off
 .member-remove { flex: none; background: transparent; color: var(--danger); font-weight: 600; font-size: 14px; padding: 4px 8px; }
 .sheet-foot { display: flex; justify-content: flex-end; gap: 10px; margin-top: 16px; }
 
+/* Open groups. Two pieces of vocabulary, both built from the sheet's existing
+   language so community UI reads as native, not bolted on:
+   - .opt-row: a choice with its consequence spelled out underneath (label sets
+     the what, .opt-desc the so-what) — checkboxes stop needing run-on labels.
+   - Discover rows: roster-style avatar + name + quiet facts, action on the
+     right. Join is the sheet's ONE loud control (accent pill); everything a
+     member already has (Open) stays quiet. */
+.opt-row {
+  display: flex; align-items: flex-start; gap: 12px;
+  padding: 10px 2px; cursor: pointer; font-weight: 550;
+}
+.opt-row input { width: auto; flex: none; margin-top: 4px; accent-color: var(--accent); }
+.opt-desc { display: block; font-size: 13px; font-weight: 400; color: var(--muted); margin-top: 1px; }
+/* A dependent option that can't apply right now (default needs open) dims as a
+   unit — state is the row's opacity AND the disabled input, never color alone. */
+.opt-row:has(input:disabled) { opacity: 0.45; cursor: default; }
+.pill-btn {
+  flex: none; background: var(--accent); color: var(--accent-ink);
+  border-radius: 999px; padding: 7px 16px; font-weight: 650; font-size: 14px;
+}
+.pill-btn.quiet { background: var(--bubble-them); color: var(--ink); }
+.discover-main { flex: 1; min-width: 0; }
+.discover-main > div:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
 /* theme picker (kebab → Theme) */
 .appearance-seg { display: flex; gap: 6px; background: var(--bubble-them); border-radius: 12px; padding: 4px; }
 .appearance-seg button { flex: 1; background: transparent; color: var(--muted); border-radius: 9px; padding: 9px; font-weight: 600; }
