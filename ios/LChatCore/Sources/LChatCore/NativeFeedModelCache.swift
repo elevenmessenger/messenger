@@ -21,6 +21,21 @@ public final class NativeFeedModelCache {
     private var entries: [String: Entry] = [:] // "instanceID|threadID"
     private let maxEntries = 8
 
+    // The latest decrypted roster names per instance (uid → name) — seeded
+    // into every model this cache hands out and pushed into parked ones on
+    // each ThreadStore fold, so bubble headers resolve against the current
+    // roster without a model rebuild.
+    private var senderNames: [String: [String: String]] = [:]
+
+    /// A fresh roster fold's names: remember them for models created later,
+    /// and update the live/parked ones now.
+    public func updateSenderNames(instance instanceID: String, labels: [String: String]) {
+        senderNames[instanceID] = labels
+        for (key, entry) in entries where key.hasPrefix(instanceID + "|") {
+            if entry.model.senderNames != labels { entry.model.senderNames = labels }
+        }
+    }
+
     /// The live model for a thread — reused (and re-marked recent) when parked,
     /// created and started when not.
     public func model(for instance: SavedInstance, thread: ChatThread, myUserId: String) -> ChatFeedModel {
@@ -37,6 +52,7 @@ public final class NativeFeedModelCache {
         }
         entries.removeValue(forKey: key)?.model.stop()
         let model = ChatFeedModel(instance: instance, thread: thread, myUserId: myUserId)
+        model.senderNames = senderNames[instance.id] ?? [:]
         model.start()
         entries[key] = Entry(model: model, seedKey: thread.threadKeyB64)
         evictIfNeeded()

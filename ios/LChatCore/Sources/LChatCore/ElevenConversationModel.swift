@@ -55,6 +55,11 @@ public final class ElevenConversationModel: ObservableObject {
     /// The finish chip's Admin hop: open (creating if needed) the Admin app
     /// thread — the host owns thread creation and navigation.
     public var openAdmin: (() -> Void)?
+    /// The welcome flow's name step just published a label — the host must
+    /// also persist the name into the saved instance (outgoing payloads stamp
+    /// SavedInstance.screenName; without this a flow rename fixes the roster
+    /// but new messages keep carrying the old — or empty — name snapshot).
+    public var onNameSet: ((String) -> Void)?
 
     public init?(instance: SavedInstance, thread: ChatThread, myUserId: String) {
         guard let appId = thread.appId, appId == "setup" || appId == "welcome",
@@ -299,6 +304,7 @@ extension ElevenConversationModel: FlowIO {
             let capped = String(raw.prefix(32))
             guard !capped.isEmpty else { return .bool(false) }
             await publishLabel(capped)
+            onNameSet?(capped)
             return .null
         case "setGroupName":
             let name = (args.first?.stringValue ?? "").trimmingCharacters(in: .whitespaces)

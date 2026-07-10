@@ -94,6 +94,10 @@ public final class ThreadStore: ObservableObject {
         instanceKeyB64 = folded.instanceKeyB64
         roster = folded.people
         rosterLabels = folded.rosterLabels
+        // Hand the fresh names to the native feed models (live and parked) —
+        // bubble headers resolve senders by uid against the current roster.
+        NativeFeedModelCache.shared.updateSenderNames(instance: instance.id,
+                                                      labels: folded.rosterLabels)
         // Park every member's decrypted profile photo (downscaled) in the
         // shared cache — the way the fold parks thread keys in
         // SharedThreadKeys — so the notification extension can show a sender's
