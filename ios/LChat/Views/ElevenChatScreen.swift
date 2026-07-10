@@ -9,7 +9,7 @@ struct ElevenChatScreen: View {
     let instance: SavedInstance
     let thread: ChatThread
     @ObservedObject var store: ThreadStore
-    @Binding var path: [String]
+    @Binding var path: [Route]
     @State private var model: ElevenConversationModel?
     @ScaledMetric(relativeTo: .body) private var chatFontSize: CGFloat = 17
     @AppStorage("nativeTheme") private var themeName = "classic"
@@ -29,11 +29,11 @@ struct ElevenChatScreen: View {
             guard model == nil else { return }
             let m = ElevenConversationCache.shared.model(for: instance, thread: thread,
                                                          myUserId: store.myUserId)
-            m?.openThread = { id in path.append(id) }
+            m?.openThread = { id in path.append(.thread(id)) }
             m?.openAdmin = {
                 Task { @MainActor in
                     if let id = await store.openOrCreateAppThread(app: "admin", title: "Admin") {
-                        path.append(id)
+                        path.append(.thread(id))
                     }
                 }
             }

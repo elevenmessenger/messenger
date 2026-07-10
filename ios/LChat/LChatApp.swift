@@ -231,22 +231,32 @@ final class NavModel: ObservableObject {
     @Published var instanceID: String?
     @Published var store: ThreadStore?
 
-    func selectInstance(_ inst: SavedInstance?) {
+    /// `remember: false` selects a space as CONTEXT only (the home screen's
+    /// avatar / Edit profile need one) without stamping it as where you live —
+    /// only a space you actually open becomes the next launch's landing.
+    func selectInstance(_ inst: SavedInstance?, remember: Bool = true) {
         guard inst?.id != instanceID else { return }
         instanceID = inst?.id
         store = inst.map { ThreadStore(instance: $0) }
         // Remembered across launches: reopening the app (or restoring a
         // backup) lands in the space you were last in.
-        if let id = inst?.id {
+        if remember, let id = inst?.id {
             UserDefaults.standard.set(id, forKey: "lastInstanceID")
         }
     }
 }
 
-// The shell, structured like the Mac app translated to a phone: the main index is
-// the active server's chat list; the top-left space button (avatar + name) drops
-// down the space switcher to change spaces or create one; tapping a chat pushes
-// its feed.
+// What the NavigationStack pushes over the spaces home screen: the selected
+// space's chat list, then chats within it.
+enum Route: Hashable {
+    case chats
+    case thread(String)
+}
+
+// The shell, the Mimestream shape: the stack's ROOT is the spaces home screen
+// (SpacesHomeView); the active space's chat list is PUSHED on top, so "back"
+// from your chats is how you switch space. Day to day you never see home —
+// launch lands straight in the space you were last in.
 struct RootView: View {
     @EnvironmentObject var app: AppState
     @EnvironmentObject private var push: PushManager
@@ -254,11 +264,10 @@ struct RootView: View {
     @StateObject private var nav = NavModel()
     // Drives the first-run "Sign in with Eleven" ceremony + restore state.
     @StateObject private var signIn = HomeSignInModel()
-    @State private var path: [String] = [] // pushed thread ids
-    // Whether the space-switcher dropdown (anchored to the chat list's top-left
-    // space button) is up. Owned here so external acts — a chat select, an
-    // invite link — can close it.
-    @State private var showSwitcher = false
+    @State private var path: [Route] = [] // home → .chats → .thread(id)…
+    // Sign out clears the device — home's menu row only *requests* it; this
+    // destructive confirmation gates the actual wipe.
+    @State private var confirmSignOut = false
     // Create-a-space (the goes-to-eleven flow): whether home offers it (GET
     // /api/features), and the in-flight model while the instrument is up
     // (item-based presentation — no present-before-content race).
@@ -271,26 +280,67 @@ struct RootView: View {
     var body: some View {
         NavigationStack(path: $path) {
             Group {
-                if let store = nav.store {
-                    ThreadListView(store: store, path: $path, showSwitcher: $showSwitcher,
-                                   signIn: signIn, spacesOffered: spacesOffered,
-                                   onSelect: select,
-                                   onSignOut: signOut,
-                                   onCreate: { createModel = makeCreateModel() })
-                } else {
+                if app.instances.isEmpty {
                     noServers
+                } else {
+                    SpacesHomeView(nav: nav, signIn: signIn,
+                                   spacesOffered: spacesOffered,
+                                   onSelect: select,
+                                   onSignOut: { confirmSignOut = true },
+                                   onCreate: { createModel = makeCreateModel() })
                 }
             }
-            // The switch scene covers only the LIST — inside the stack, under
-            // the navigation chrome, so the header, search and toolbar hold
-            // still while the chats crossfade through smoke.
-            .overlay { SpaceSwitchOverlay(model: switchScene) }
+            .navigationDestination(for: Route.self) { route in
+                // The store is always live when something is pushed (selection
+                // precedes the push); the fallbacks just keep a race from
+                // rendering nothing.
+                switch route {
+                case .chats:
+                    if let store = nav.store {
+                        ThreadListView(store: store, path: $path)
+                    } else {
+                        ProgressView()
+                    }
+                case .thread(let id):
+                    if let store = nav.store {
+                        ThreadDestination(store: store, id: id, path: $path)
+                    } else {
+                        ProgressView()
+                    }
+                }
+            }
+        }
+        // The switch scene covers the WHOLE stack: switching space is now a
+        // pop-to-home + push, and the smoke hides that plumbing — the old
+        // space fades into smoke, the new one's chats fade out of it.
+        .overlay { SpaceSwitchOverlay(model: switchScene) }
+        .confirmationDialog(
+            "Sign out? Your spaces, messages and keys are removed from this iPhone. Sign back in to get them back.",
+            isPresented: $confirmSignOut, titleVisibility: .visible
+        ) {
+            Button("Sign Out & Clear This iPhone", role: .destructive, action: signOut)
         }
         // Load server photos once at launch (and when the server set changes) so both
         // the toolbar space button and the switcher show them without opening anything.
         .task(id: Set(app.instances.map(\.id))) { await app.loadServerAvatars() }
         .onAppear {
-            if nav.instanceID == nil { nav.selectInstance(rememberedInstance) }
+            if nav.instanceID == nil {
+                // The space you were last in opens straight to its chats; a
+                // device that doesn't KNOW where you live (fresh sign-in,
+                // never opened a space) lands on the spaces home screen —
+                // with the head of the list selected as context (remember:
+                // false: only a space you open becomes the landing).
+                if let known = knownLastInstance {
+                    nav.selectInstance(known)
+                    // Restored state, not a navigation — landing in your space
+                    // must not play a push animation over the home screen.
+                    var t = Transaction()
+                    t.disablesAnimations = true
+                    withTransaction(t) { path = [.chats] }
+                } else {
+                    nav.selectInstance(fallbackInstance, remember: false)
+                }
+            }
             // Someone with chats wants to hear about them (no-op without the
             // push entitlement; asks permission the first time).
             if !app.instances.isEmpty { push.enablePush() }
@@ -301,11 +351,12 @@ struct RootView: View {
             routeChangelogTap()
         }
         // Sign-in restore populates instances while the first-run screen is
-        // up — carry the user straight into their spaces rather than leaving
-        // them parked on the welcome screen.
+        // up — the root folds to the spaces home screen (the restored list),
+        // with the head of it selected as context. Deliberately NOT pushed
+        // into a space: a fresh sign-in doesn't know where you live yet.
         .onChange(of: app.instances.map(\.id)) { _, _ in
-            guard nav.instanceID == nil, let inst = rememberedInstance else { return }
-            nav.selectInstance(inst)
+            guard nav.instanceID == nil, let inst = fallbackInstance else { return }
+            nav.selectInstance(inst, remember: false)
             push.enablePush()
         }
         // A tap that arrives while we're already up: the published id changes and
@@ -338,9 +389,10 @@ struct RootView: View {
             CreateSpaceSheet(model: model)
         }
         // A features() fetch that failed once must not hide the affordance for
-        // the whole session — re-check whenever the switcher opens.
-        .onChange(of: showSwitcher) { _, open in
-            guard open, !spacesOffered, signIn.sessionExists, !app.instances.isEmpty else { return }
+        // the whole session — re-check whenever you come back to the home
+        // screen (the only place the + lives).
+        .onChange(of: path) { _, p in
+            guard p.isEmpty, !spacesOffered, signIn.sessionExists, !app.instances.isEmpty else { return }
             Task { spacesOffered = await HomeClient().features() }
         }
     }
@@ -368,11 +420,17 @@ struct RootView: View {
             cancel: { createModel = nil })
     }
 
-    // The space to open when none is selected: the one last open on this
-    // device, else the first in the list (vault order — starred first).
-    private var rememberedInstance: SavedInstance? {
+    // The space this device KNOWS you were last in — the launch-straight-to-
+    // chats case. nil when there's no record (fresh sign-in): home shows.
+    private var knownLastInstance: SavedInstance? {
         let last = UserDefaults.standard.string(forKey: "lastInstanceID")
-        return app.instances.first { $0.id == last } ?? app.instances.first
+        return app.instances.first { $0.id == last }
+    }
+
+    // The context space while you're parked on home: the head of the list
+    // (vault order — starred first), skipping archived.
+    private var fallbackInstance: SavedInstance? {
+        app.instances.first { !$0.isArchived } ?? app.instances.first
     }
 
     // The silent vault pull (no-op when signed out or rate-limited).
@@ -399,10 +457,9 @@ struct RootView: View {
         guard let entry = SharedThreadKeys.lookup(threadID: threadID),
               let inst = app.instances.first(where: { $0.origin == entry.origin }) else { return }
         if nav.instanceID != inst.id {
-            path = []
             nav.selectInstance(inst)
         }
-        if path.last != threadID { path.append(threadID) }
+        if path.last != .thread(threadID) { path = [.chats, .thread(threadID)] }
     }
 
     // A tapped "What's new" banner (the release-notes push, announce.go). The
@@ -414,23 +471,28 @@ struct RootView: View {
         guard push.pendingChangelogTap else { return }
         push.pendingChangelogTap = false
         guard let admin = nav.store?.threads.first(where: { $0.appId == "admin" }) else { return }
-        if path.last != admin.id { path.append(admin.id) }
+        if path.last != .thread(admin.id) { path = [.chats, .thread(admin.id)] }
     }
 
     private func select(_ inst: SavedInstance) {
-        showSwitcher = false
-        // Re-picking the space you're already in loads nothing — no transition.
-        guard inst.id != nav.instanceID else { return }
+        // The space already selected as context loads nothing — just open it
+        // (and NOW it's where you live; the context selection deliberately
+        // didn't stamp that, and selectInstance no-ops on a same-id re-call).
+        if inst.id == nav.instanceID {
+            UserDefaults.standard.set(inst.id, forKey: "lastInstanceID")
+            if path != [.chats] { path = [.chats] }
+            return
+        }
         // First join included: ask for notification permission the moment there's
         // a chat worth hearing about, and (re)register this instance.
         push.enablePush()
         push.subscribeNewInstance(inst)
-        // The current chat list fades into the smoke-and-motes scene; the real
-        // swap happens at full cover, and the reveal waits for the new space's
+        // Home fades into the smoke-and-motes scene; the swap AND the push
+        // happen at full cover, and the reveal waits for the new space's
         // chats plus a minimum beat (SpaceSwitchModel has the choreography).
         switchScene.begin {
-            path = [] // pushed chats belong to the previous server
             nav.selectInstance(inst)
+            path = [.chats]
             return nav.store
         }
     }
@@ -439,7 +501,7 @@ struct RootView: View {
     // account; signing back in restores them). A last sync push first, so even
     // seconds-old changes are in the account before the wipe; then wipe, drop
     // the in-memory mirrors, and fold to first-run in place. The destructive
-    // confirmation already happened (ThreadListView's dialog).
+    // confirmation already happened (RootView's dialog).
     private func signOut() {
         Task {
             if let session = HomeSessionStore.load() {
@@ -450,7 +512,6 @@ struct RootView: View {
             signIn.refreshSession()
             path = []
             nav.selectInstance(nil)
-            showSwitcher = false
         }
     }
 
