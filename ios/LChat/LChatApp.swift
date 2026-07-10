@@ -353,9 +353,16 @@ struct RootView: View {
                     // hydrate races the first frame so last session's rows are
                     // up before (or with) the view's own load.
                     Task { await nav.store?.hydrate() }
-                    var t = Transaction()
-                    t.disablesAnimations = true
-                    withTransaction(t) { path = [.chats] }
+                    // A cold launch from a notification tap routes below in this
+                    // same pass — writing [.chats] first would mutate the nav
+                    // path twice in one frame ("NavigationRequestObserver tried
+                    // to update multiple times per frame", #580). Let the route
+                    // be the only write.
+                    if push.pendingThreadID == nil {
+                        var t = Transaction()
+                        t.disablesAnimations = true
+                        withTransaction(t) { path = [.chats] }
+                    }
                 } else {
                     nav.selectInstance(fallbackInstance, remember: false)
                 }
