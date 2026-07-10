@@ -510,7 +510,6 @@ struct RootView: View {
             // re-call), so opening it stamps here.
             UserDefaults.standard.set(inst.id, forKey: "lastInstanceID")
         }
-        currentSpaceID = inst.id
         // Rows first, then the slide: hydrate is a few-ms Keychain read (a
         // no-op on a store that's already live), so the chat list is visible
         // DURING the push animation instead of materialising after it.
@@ -518,6 +517,13 @@ struct RootView: View {
         Task {
             await store?.hydrate()
             if path != [.chats] { path = [.chats] }
+        }
+        // The Current row is a shortcut — flipping it mid-slide repaints home
+        // under the outgoing view. Hold the flip until the push has fully
+        // covered it (the row is correct by the time home is next seen).
+        Task {
+            try? await Task.sleep(for: .seconds(0.75))
+            currentSpaceID = inst.id
         }
     }
 

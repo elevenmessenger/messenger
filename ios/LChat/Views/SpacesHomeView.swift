@@ -28,13 +28,16 @@ struct SpacesHomeView: View {
 
     @State private var showAllSpaces = false
     @State private var showProfile = false
+    // The More group's disclosure, remembered across launches (Mimestream's
+    // collapsible Favorites).
+    @AppStorage("homeMoreExpanded") private var moreExpanded = true
 
     private var active: [SavedInstance] { app.instances.filter { !$0.isArchived } }
-    // Current sits in its own group; the lower groups list everywhere ELSE.
-    private var starred: [SavedInstance] { active.filter { $0.isStarred && $0.id != currentID } }
-    private var others: [SavedInstance] { active.filter { !$0.isStarred && $0.id != currentID } }
-    // Beyond the cap the list stops being a launcher — More… opens the full
-    // sheet (same number the old dropdown used for its favourites).
+    // "Current" is a SHORTCUT — the space also keeps its ordinary slot in
+    // Starred/More, so nothing reshuffles when the current space changes.
+    private var starred: [SavedInstance] { active.filter(\.isStarred) }
+    private var others: [SavedInstance] { active.filter { !$0.isStarred } }
+    // Beyond the cap the list stops being a launcher — the full sheet has the rest.
     private let othersCap = 11
 
     // The space whose hat you're currently wearing — the selected one, else
@@ -51,20 +54,16 @@ struct SpacesHomeView: View {
             if !starred.isEmpty {
                 Section("Starred") {
                     ForEach(starred) { row($0) }
-                        .onMove { moveVisible(starred: true, from: $0, to: $1) }
+                        .onMove { app.moveInGroup(starred: true, from: $0, to: $1) }
                 }
             }
             if !others.isEmpty {
-                // Named only when Starred is up — alone, the title says it.
-                Section(starred.isEmpty ? "" : "Spaces") {
-                    ForEach(others.prefix(othersCap)) { row($0) }
-                        .onMove { moveVisible(starred: false, from: $0, to: $1) }
-                    if others.count > othersCap {
-                        Button { showAllSpaces = true } label: {
-                            Label("More…", systemImage: "ellipsis.circle")
-                        }
-                        .foregroundStyle(.primary)
-                    }
+                Section {
+                    if moreExpanded || untitled { moreRows }
+                } header: {
+                    // With nothing above it, a "More" header has no referent —
+                    // the rows just ARE the list, always shown.
+                    if !untitled { moreHeader }
                 }
             }
             // EVERY terminal sign-in state renders inline — a silent reset
@@ -112,19 +111,39 @@ struct SpacesHomeView: View {
         .contextMenu { SpaceMenuItems(instance: inst) }
     }
 
-    // A drag in Starred/Spaces moves rows in a list that HIDES the current
-    // space, but AppState's group arrays still contain it — map the visible
-    // indices past its slot so the reorder lands where the finger left it.
-    private func moveVisible(starred: Bool, from: IndexSet, to: Int) {
-        guard let s = from.first else { return }
-        let group = active.filter { $0.isStarred == starred }
-        guard let c = group.firstIndex(where: { $0.id == currentID }) else {
-            app.moveInGroup(starred: starred, from: from, to: to)
-            return
+    // ---- the More group (collapsible) ----------------------------------------
+
+    // No Current or Starred group above → "More" would have no referent.
+    private var untitled: Bool { currentID == nil && starred.isEmpty }
+
+    @ViewBuilder private var moreRows: some View {
+        ForEach(others.prefix(othersCap)) { row($0) }
+            .onMove { app.moveInGroup(starred: false, from: $0, to: $1) }
+        if others.count > othersCap {
+            Button { showAllSpaces = true } label: {
+                Label("All spaces…", systemImage: "ellipsis.circle")
+            }
+            .foregroundStyle(.primary)
         }
-        app.moveInGroup(starred: starred,
-                        from: IndexSet(integer: s >= c ? s + 1 : s),
-                        to: to > c ? to + 1 : to)
+    }
+
+    private var moreHeader: some View {
+        Button {
+            withAnimation(.easeInOut(duration: 0.2)) { moreExpanded.toggle() }
+        } label: {
+            HStack {
+                Text("More")
+                Spacer()
+                Image(systemName: "chevron.down")
+                    .font(.caption2.weight(.semibold))
+                    .rotationEffect(.degrees(moreExpanded ? 0 : -90))
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("More spaces")
+        .accessibilityValue(moreExpanded ? "Expanded" : "Collapsed")
+        .accessibilityAddTraits(.isHeader)
     }
 
     // ---- account (avatar → Edit profile / Sign in / Sign out) ---------------
