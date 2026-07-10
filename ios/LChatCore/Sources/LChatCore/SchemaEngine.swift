@@ -205,11 +205,18 @@ public enum SchemaEngine {
     }
 
     /// The absolute form ("Sat 4 Jul at 23:16") — the same shape the native
-    /// chat projection already uses (AppChatProjection.absTime).
-    public static func absTime(_ ms: Double) -> String {
+    /// chat projection already uses (AppChatProjection.absTime). One shared
+    /// formatter: allocation is the expensive part, and formatting through an
+    /// existing DateFormatter is thread-safe on every OS we ship (folds run
+    /// detached).
+    private static let absTimeFormatter: DateFormatter = {
         let f = DateFormatter()
         f.dateFormat = "EEE d MMM 'at' HH:mm"
-        return f.string(from: Date(timeIntervalSince1970: ms / 1000))
+        return f
+    }()
+
+    public static func absTime(_ ms: Double) -> String {
+        absTimeFormatter.string(from: Date(timeIntervalSince1970: ms / 1000))
     }
 
     static func applyFilter(_ v: AppJSON, _ filter: String, _ scope: Scope) -> String {

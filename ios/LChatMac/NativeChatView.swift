@@ -1228,11 +1228,12 @@ struct NativeChatView: View {
             }
             .task(id: source?.blobID) {
                 guard let source else { return }
-                if let hit = BlobImageLoader.shared.cached(source.blobID) {
+                if let hit = BlobImageLoader.shared.cached(source.blobID,
+                                                           maxPixel: avatarImageMaxPixel) {
                     image = hit
                     return
                 }
-                image = await BlobImageLoader.shared.image(source)
+                image = await BlobImageLoader.shared.image(source, maxPixel: avatarImageMaxPixel)
             }
         }
 

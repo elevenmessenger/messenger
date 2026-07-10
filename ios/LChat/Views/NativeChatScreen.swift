@@ -351,19 +351,25 @@ struct NativeChatScreen: View {
                                     title: thread.title)
                 // Share-sheet handoff: stage each shared file as an upload
                 // (encrypt + upload run exactly like a picked photo), then
-                // burn the inbox copies.
+                // burn the inbox copies. The reads run detached — a shared
+                // video is whole-file IO, and this fires during the chat-open
+                // layout crunch.
                 if let share = Self.pendingShare, share.thread == thread.id {
                     Self.pendingShare = nil
-                    for url in share.files {
-                        guard let data = try? Data(contentsOf: url) else { continue }
-                        let ext = url.pathExtension.lowercased()
-                        if ["mp4", "mov", "m4v"].contains(ext) {
-                            stageVideoData(data, name: url.lastPathComponent)
-                        } else {
-                            stageImageData(data, name: url.lastPathComponent)
+                    Task {
+                        for url in share.files {
+                            guard let data = await Task.detached(operation: {
+                                try? Data(contentsOf: url)
+                            }).value else { continue }
+                            let ext = url.pathExtension.lowercased()
+                            if ["mp4", "mov", "m4v"].contains(ext) {
+                                stageVideoData(data, name: url.lastPathComponent)
+                            } else {
+                                stageImageData(data, name: url.lastPathComponent)
+                            }
                         }
+                        ShareInbox.clear(share.files)
                     }
-                    ShareInbox.clear(share.files)
                 }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
                     withAnimation(.spring(response: 0.42, dampingFraction: 0.45)) { avatarPop = true }
@@ -390,6 +396,19 @@ struct NativeChatScreen: View {
         var t = Transaction()
         t.disablesAnimations = true
         withTransaction(t, clear)
+    }
+
+    // The feed hands the lightbox its downsampled thumbnail so the zoom opens
+    // instantly; the full-fidelity decode (off-main, cached under its own size
+    // class) swaps in underneath once it lands — unless the viewer has already
+    // moved on to another photo or closed.
+    private func upgradeViewerImage(_ att: Attachment) {
+        guard let source = model.blobSource(att) else { return }
+        Task {
+            guard let full = await BlobImageLoader.shared.image(source),
+                  viewerImage?.id == att.id else { return }
+            viewerImage = IdentifiedImage(id: att.id, image: full)
+        }
     }
 
     // ---- feed --------------------------------------------------------------
@@ -719,6 +738,7 @@ struct NativeChatScreen: View {
                                   blobSource: { model.blobSource($0) },
                                   onImageTap: { att, image, _ in
                                       viewerImage = IdentifiedImage(id: att.id, image: image)
+                                      upgradeViewerImage(att)
                                   },
                                   onVideoTap: { att, _ in playVideo(att) },
                                   downloading: videoDownload,
@@ -775,16 +795,23 @@ struct NativeChatScreen: View {
                 }
                 // The times peek (Messages): dragging left slides a time in at
                 // the trailing edge — landing INSIDE the viewport with a
-                // margin — springing back on release.
+                // margin — springing back on release. Built only while a drag
+                // is revealing it: chatTime's ICU formatting for every row on
+                // every body eval is pure waste the other 99% of the time.
                 .overlay(alignment: .trailing) {
-                    Text(chatTime(m.at))
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                        .fixedSize()
-                        .padding(.trailing, 10)
-                        .offset(x: max(0, Self.timesGutter - timesReveal))
-                        .opacity(timesReveal / Self.timesGutter)
-                        .allowsHitTesting(false)
+                    if timesReveal > 0 {
+                        Text(chatTime(m.at))
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .fixedSize()
+                            .padding(.trailing, 10)
+                            .offset(x: max(0, Self.timesGutter - timesReveal))
+                            .opacity(timesReveal / Self.timesGutter)
+                            .allowsHitTesting(false)
+                            // Removal rides the release spring, so letting go
+                            // still slides the times away instead of blinking.
+                            .transition(.move(edge: .trailing).combined(with: .opacity))
+                    }
                 }
                 .simultaneousGesture(rowSwipe(m))
                 .clipped()
@@ -820,6 +847,7 @@ struct NativeChatScreen: View {
                       blobSource: { model.blobSource($0) },
                       onImageTap: { att, image, _ in
                           viewerImage = IdentifiedImage(id: att.id, image: image)
+                          upgradeViewerImage(att)
                       },
                       onVideoTap: { att, _ in playVideo(att) },
                       downloading: videoDownload,
@@ -1387,7 +1415,10 @@ struct NativeChatScreen: View {
                 staged.removeAll { $0.id == entry.id }
                 return
             }
-            if !isVideo, let thumb = processImage(data, maxDim: 288),
+            // The composer-chip preview downscale is a full decode — detached,
+            // like the upload-side processImage in ChatFeedModel.
+            if !isVideo,
+               let thumb = await Task.detached(operation: { processImage(data, maxDim: 288) }).value,
                let i = staged.firstIndex(where: { $0.id == entry.id }) {
                 staged[i].preview = UIImage(data: thumb.bytes)
             }
@@ -1404,15 +1435,18 @@ struct NativeChatScreen: View {
 
     // Stage raw image bytes (paste / share-sheet handoff) as an upload.
     private func stageImageData(_ data: Data, name: String = "pasted.jpg") {
-        var entry = StagedUpload(name: name)
-        if let thumb = processImage(data, maxDim: 288) {
-            entry.preview = UIImage(data: thumb.bytes)
-        }
+        let entry = StagedUpload(name: name)
         staged.append(entry)
         let onProgress: @MainActor (Double) -> Void = { p in
             if let i = staged.firstIndex(where: { $0.id == entry.id }) { staged[i].progress = p }
         }
         Task {
+            // The chip shows name-only for a beat while the preview downscale
+            // (a full decode of the pasted image) runs detached.
+            if let thumb = await Task.detached(operation: { processImage(data, maxDim: 288) }).value,
+               let i = staged.firstIndex(where: { $0.id == entry.id }) {
+                staged[i].preview = UIImage(data: thumb.bytes)
+            }
             let att = await model.uploadImage(data, name: name, onProgress: onProgress)
             if let att, let i = staged.firstIndex(where: { $0.id == entry.id }) {
                 staged[i].attachment = att
@@ -1440,9 +1474,6 @@ struct NativeChatScreen: View {
     }
 
     private func stageFile(_ url: URL) {
-        guard url.startAccessingSecurityScopedResource() else { return }
-        defer { url.stopAccessingSecurityScopedResource() }
-        guard let data = try? Data(contentsOf: url) else { return }
         let name = url.lastPathComponent
         let entry = StagedUpload(name: name)
         staged.append(entry)
@@ -1451,6 +1482,17 @@ struct NativeChatScreen: View {
             if let i = staged.firstIndex(where: { $0.id == entry.id }) { staged[i].progress = p }
         }
         Task {
+            // Whole-file read detached — a picked file can be tens of MB, and
+            // the security scope only needs to bracket the read itself.
+            let data = await Task.detached { () -> Data? in
+                guard url.startAccessingSecurityScopedResource() else { return nil }
+                defer { url.stopAccessingSecurityScopedResource() }
+                return try? Data(contentsOf: url)
+            }.value
+            guard let data else {
+                staged.removeAll { $0.id == entry.id }
+                return
+            }
             let att = await model.uploadFile(data, name: name, mimeType: type, onProgress: onProgress)
             if let att, let i = staged.firstIndex(where: { $0.id == entry.id }) {
                 staged[i].attachment = att

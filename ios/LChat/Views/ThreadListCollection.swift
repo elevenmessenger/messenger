@@ -43,6 +43,8 @@ final class ThreadListController: UICollectionViewController {
     private var latestThreads: [ChatThread] = []
     private var dataSource: UICollectionViewDiffableDataSource<Section, String>!
     private var populated = false
+    // Mirrors the applied snapshot's row count for the separator handler.
+    private var itemCount = 0
 
     init() {
         // A placeholder list layout; viewDidLoad swaps in the real one, which needs
@@ -87,12 +89,14 @@ final class ThreadListController: UICollectionViewController {
             return UISwipeActionsConfiguration(actions: [toggle])
         }
         // Separators run only *between* rows: no line above the first, none below the
-        // last (a plain list would otherwise cap both ends).
+        // last (a plain list would otherwise cap both ends). The count comes from
+        // the var apply() maintains — dataSource.snapshot() COPIES the whole
+        // snapshot, and this handler runs per row, so reading it here was O(n²)
+        // across a layout pass.
         config.itemSeparatorHandler = { [weak self] indexPath, proposed in
             var sep = proposed
             if indexPath.item == 0 { sep.topSeparatorVisibility = .hidden }
-            if let n = self?.dataSource.snapshot().numberOfItems(inSection: .main),
-               indexPath.item == n - 1 {
+            if indexPath.item == (self?.itemCount ?? 0) - 1 {
                 sep.bottomSeparatorVisibility = .hidden
             }
             return sep
@@ -149,6 +153,7 @@ final class ThreadListController: UICollectionViewController {
         let existing = Set(threadsByID.keys)
         threadsByID = Dictionary(threads.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         let ids = threads.map(\.id)
+        itemCount = ids.count
         var snap = NSDiffableDataSourceSnapshot<Section, String>()
         snap.appendSections([.main])
         snap.appendItems(ids, toSection: .main)

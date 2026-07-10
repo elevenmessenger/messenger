@@ -90,26 +90,42 @@ public final class SchemaAppStore: ObservableObject {
         // while this pass computes a fresh state.
         loading = true
         seededUpTo = 0
-        var next = SchemaEngine.initialState(schema)
         // Seed from the encrypted snapshot so the list is complete even when
         // old events have fallen out of the message window (1,000 todos work
         // as well as 10 — Memory, apps/README.md).
-        if let snap = await api.threadState(thread: thread.id, slot: "apps"), !snap.blob.isEmpty,
-           let data = try? key.decryptData(blob: snap.blob),
-           let json = AppJSON.parse(data) {
-            let seeded = json["states"][appId]
-            if case .object = seeded {
-                next = seeded
-                seededUpTo = Int64(SchemaEngine.num(json["upTo"]))
-            }
-        }
+        let snap = await api.threadState(thread: thread.id, slot: "apps")
         let rows = await api.messages(thread: thread.id, after: 0)
-        for row in rows where row.id > seededUpTo {
-            if let event = decryptEvent(row.blob) {
-                next = SchemaEngine.fold(schema, state: next, event: event)
-                maxFolded = max(maxFolded, row.id)
+        // The snapshot open + a decrypt/parse/fold per history row is the same
+        // work chat's foldPageDetached moved off the main actor — on it, an
+        // app-thread with a full window froze the UI on open exactly the way
+        // chats used to. Only the publish tail below touches main.
+        let schema = self.schema
+        let appId = self.appId
+        let folded = await Task.detached(priority: .userInitiated) {
+            () -> (state: AppJSON, seededUpTo: Int64, maxFolded: Int64) in
+            var next = SchemaEngine.initialState(schema)
+            var seededUpTo: Int64 = 0
+            if let snap, !snap.blob.isEmpty,
+               let data = try? key.decryptData(blob: snap.blob),
+               let json = AppJSON.parse(data) {
+                let seeded = json["states"][appId]
+                if case .object = seeded {
+                    next = seeded
+                    seededUpTo = Int64(SchemaEngine.num(json["upTo"]))
+                }
             }
-        }
+            var maxFolded: Int64 = 0
+            for row in rows where row.id > seededUpTo {
+                if let event = Self.decryptEvent(key: key, blob: row.blob) {
+                    next = SchemaEngine.fold(schema, state: next, event: event)
+                    maxFolded = max(maxFolded, row.id)
+                }
+            }
+            return (next, seededUpTo, maxFolded)
+        }.value
+        seededUpTo = folded.seededUpTo
+        maxFolded = max(maxFolded, folded.maxFolded)
+        var next = folded.state
         // Anything that arrived live while we were loading folds on top (the
         // fetch may already contain it — reducers are idempotent by id).
         for event in pendingLive {
@@ -121,7 +137,12 @@ public final class SchemaAppStore: ObservableObject {
     }
 
     private func decryptEvent(_ blob: String) -> AppJSON? {
-        guard let key, let data = try? key.decryptData(blob: blob),
+        guard let key else { return nil }
+        return Self.decryptEvent(key: key, blob: blob)
+    }
+
+    private nonisolated static func decryptEvent(key: GroupKey, blob: String) -> AppJSON? {
+        guard let data = try? key.decryptData(blob: blob),
               let json = AppJSON.parse(data), case .object = json else { return nil }
         // Chat payloads (and anything without a type this schema owns) are not
         // app events; fold() itself ignores unknown types, this just skips the

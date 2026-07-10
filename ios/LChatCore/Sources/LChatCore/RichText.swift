@@ -219,6 +219,10 @@ public func firstLink(_ text: String) -> URL? {
     return nil
 }
 
+// Compiled once — youtubeId runs from every link-bearing bubble's body, and
+// NSRegularExpression construction is the expensive half.
+private let ytStartRE = try! NSRegularExpression(pattern: "^(?:(\\d+)h)?(?:(\\d+)m)?(?:(\\d+)s)?$")
+
 /// format.js youtubeId: parse a YouTube URL into (id, start seconds), or nil
 /// for anything else. Covers the shapes people paste: watch?v=, youtu.be/,
 /// /shorts/, /live/, /embed/, /v/, with t= / start= offsets (90, 90s, 1h2m3s).
@@ -247,7 +251,7 @@ public func youtubeId(_ url: URL) -> (id: String, start: Int)? {
     var start = 0
     if t.range(of: "^\\d+s?$", options: .regularExpression) != nil {
         start = Int(t.hasSuffix("s") ? String(t.dropLast()) : t) ?? 0
-    } else if let m = try? NSRegularExpression(pattern: "^(?:(\\d+)h)?(?:(\\d+)m)?(?:(\\d+)s)?$")
+    } else if let m = ytStartRE
         .firstMatch(in: t, range: NSRange(location: 0, length: (t as NSString).length)) {
         let ns = t as NSString
         func group(_ i: Int) -> Int {
