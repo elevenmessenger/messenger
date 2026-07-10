@@ -453,6 +453,33 @@ sessions (they trample each other):
   `deploy --all`): check `lchat update status` first — every `AUTO=pinned`
   row is someone's live canary; leave it alone.
 
+## Dev CLI (`tools/dev`)
+
+Simple command-line interface for common dev tasks. Run from anywhere in the repo.
+
+```sh
+./tools/dev build mac              # Build native Mac app (xcodebuild)
+./tools/dev build ios              # Build native iOS app (xcodebuild)
+./tools/dev run mac                # Launch the Mac app
+./tools/dev run ios                # Run iOS app on simulator
+./tools/dev up                     # Start local dev server (persistent config)
+./tools/dev seed-mac               # Seed Mac app with dev server credentials
+./tools/dev link                   # Print dev server sign-in link
+./tools/dev test                   # Run full test suite (Go + Node)
+./tools/dev test web               # Run web tests only
+./tools/dev test go                # Run Go tests only
+```
+
+All build and test commands are thin wrappers around the underlying toolchain (xcodebuild, go, npm). The `dev` subcommands orchestrate the dev server (`tools/lchat-dev-up.mjs`) and app seeding scripts. The `run` commands automatically build if needed, so you can skip the explicit build step. **Reuse and extend this as the single entry point for all dev workflows** — don't hand-roll xcodebuild invocations or embed them in Claude prompts. When adding new dev commands, document them here and in the script's usage header.
+
+Typical workflow:
+
+```sh
+./tools/dev up                     # 1. Start dev server in one terminal
+./tools/dev seed-mac               # 2. Seed Mac app with dev server credentials
+./tools/dev run mac                # 3. Build (if needed) and launch it
+```
+
 ## Branches, commits & PRs
 
 - **Prefer small, focused PRs that ship incrementally.** When iterating, slice
