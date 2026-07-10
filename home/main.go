@@ -9,6 +9,7 @@ package main
 import (
 	"embed"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -18,7 +19,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -36,8 +36,10 @@ const maxBlobBytes = 18 << 10
 var webFS embed.FS
 
 type Server struct {
-	db *DB
-	wa *waRelyingParty
+	// store is the persistence seam (vaultStore, store.go) — SQLite today, an
+	// object store later; handlers never know which.
+	store vaultStore
+	wa    *waRelyingParty
 	// sessions holds in-flight WebAuthn ceremony state (challenge -> finish).
 	// In-memory on purpose: ceremonies live seconds, and losing them on a
 	// redeploy just means re-tapping the button.
@@ -64,11 +66,11 @@ func main() {
 		"caller token for the space provisioner (env: LCHAT_CLOUD_TOKEN)")
 	flag.Parse()
 
-	db, err := openDB(*dbPath)
+	store, err := openSQLiteStore(*dbPath)
 	if err != nil {
 		log.Fatalf("open db: %v", err)
 	}
-	s, err := newServer(db, *origin)
+	s, err := newServer(store, *origin)
 	if err != nil {
 		log.Fatalf("server: %v", err)
 	}
@@ -109,7 +111,7 @@ func serve(addr string, h http.Handler) error {
 	return http.Serve(ln, h)
 }
 
-func newServer(db *DB, origin string) (*Server, error) {
+func newServer(store vaultStore, origin string) (*Server, error) {
 	u, err := url.Parse(origin)
 	if err != nil {
 		return nil, err
@@ -131,13 +133,13 @@ func newServer(db *DB, origin string) (*Server, error) {
 		return nil, err
 	}
 	return &Server{
-		db:          db,
+		store:       store,
 		enrollPage:  enrollPage,
 		restorePage: restorePage,
-		wa:         wa,
-		sessions:   newSessionStore(),
-		limiter:    newRateLimiter(10, 10.0/60), // burst of 10, refills 10/minute
-		page:       page,
+		wa:          wa,
+		sessions:    newSessionStore(),
+		limiter:     newRateLimiter(10, 10.0/60), // burst of 10, refills 10/minute
+		page:        page,
 	}, nil
 }
 
@@ -290,13 +292,14 @@ func bearerToken(r *http.Request) string {
 }
 
 // linkUser authenticates a request by device link token; ""/false when absent
-// or unknown.
+// or unknown. Hashing happens here — the store is keyed by hash and never sees
+// a presented plaintext.
 func (s *Server) linkUser(r *http.Request) (string, bool) {
 	tok := bearerToken(r)
 	if tok == "" {
 		return "", false
 	}
-	return s.db.linkTokenUser(tok)
+	return s.store.linkTokenUser(hashToken(tok))
 }
 
 // ceremonyUser authenticates a request by fresh ceremony proof (the
@@ -307,7 +310,7 @@ func (s *Server) ceremonyUser(r *http.Request) (string, bool) {
 	if proof == "" {
 		return "", false
 	}
-	return s.db.ceremonyUser(proof)
+	return s.store.ceremonyUser(hashToken(proof))
 }
 
 // ---- blob -------------------------------------------------------------------
@@ -318,7 +321,7 @@ func (s *Server) getBlobHandler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
-	data, version, found, err := s.db.getBlob(uid)
+	data, version, found, err := s.store.getBlob(uid)
 	if err != nil {
 		http.Error(w, "db error", http.StatusInternalServerError)
 		return
@@ -327,7 +330,7 @@ func (s *Server) getBlobHandler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "no blob", http.StatusNotFound)
 		return
 	}
-	etag := `"` + strconv.FormatInt(version, 10) + `"`
+	etag := `"` + version + `"`
 	w.Header().Set("ETag", etag)
 	if r.Header.Get("If-None-Match") == etag {
 		w.WriteHeader(http.StatusNotModified)
@@ -351,11 +354,6 @@ func (s *Server) putBlobHandler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "If-Match required", http.StatusPreconditionRequired)
 		return
 	}
-	want, err := strconv.ParseInt(ifMatch, 10, 64)
-	if err != nil || want < 0 {
-		http.Error(w, "bad If-Match", http.StatusBadRequest)
-		return
-	}
 	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBlobBytes))
 	if err != nil {
 		http.Error(w, "blob too large", http.StatusRequestEntityTooLarge)
@@ -365,18 +363,24 @@ func (s *Server) putBlobHandler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "empty blob", http.StatusBadRequest)
 		return
 	}
-	newVersion, conflict, err := s.db.putBlob(uid, data, want)
+	newVersion, conflict, err := s.store.putBlob(uid, data, ifMatch)
+	if errors.Is(err, errBadVersion) {
+		http.Error(w, "bad If-Match", http.StatusBadRequest)
+		return
+	}
 	if err != nil {
 		http.Error(w, "db error", http.StatusInternalServerError)
 		return
 	}
 	if conflict {
-		w.Header().Set("ETag", `"`+strconv.FormatInt(newVersion, 10)+`"`)
+		w.Header().Set("ETag", `"`+newVersion+`"`)
 		http.Error(w, "version conflict", http.StatusConflict)
 		return
 	}
-	w.Header().Set("ETag", `"`+strconv.FormatInt(newVersion, 10)+`"`)
-	writeJSON(w, http.StatusOK, map[string]any{"version": newVersion})
+	w.Header().Set("ETag", `"`+newVersion+`"`)
+	// The version is a JSON number today (json.Number keeps the wire byte-for-
+	// byte identical); Phase 0 item 4 of #550 switches it to a plain string.
+	writeJSON(w, http.StatusOK, map[string]any{"version": json.Number(newVersion)})
 }
 
 func (s *Server) deleteBlobHandler(w http.ResponseWriter, r *http.Request) {
@@ -385,7 +389,7 @@ func (s *Server) deleteBlobHandler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "fresh passkey ceremony required", http.StatusUnauthorized)
 		return
 	}
-	if err := s.db.deleteBlob(uid); err != nil {
+	if err := s.store.deleteBlob(uid); err != nil {
 		http.Error(w, "db error", http.StatusInternalServerError)
 		return
 	}
@@ -400,12 +404,12 @@ func (s *Server) listDevicesHandler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
-	devices, err := s.db.listDevices(uid)
+	devices, err := s.store.listDevices(uid)
 	if err != nil {
 		http.Error(w, "db error", http.StatusInternalServerError)
 		return
 	}
-	current := s.db.linkTokenID(bearerToken(r))
+	current := s.store.linkTokenID(hashToken(bearerToken(r)))
 	for i := range devices {
 		devices[i].Current = devices[i].ID == current
 	}
@@ -418,7 +422,7 @@ func (s *Server) deleteDeviceHandler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "fresh passkey ceremony required", http.StatusUnauthorized)
 		return
 	}
-	deleted, err := s.db.deleteDevice(uid, r.PathValue("id"))
+	deleted, err := s.store.deleteDevice(uid, r.PathValue("id"))
 	if err != nil {
 		http.Error(w, "db error", http.StatusInternalServerError)
 		return
@@ -438,7 +442,7 @@ func (s *Server) deleteCredentialHandler(w http.ResponseWriter, r *http.Request)
 		http.Error(w, "fresh passkey ceremony required", http.StatusUnauthorized)
 		return
 	}
-	deleted, last, err := s.db.deleteCredential(uid, r.PathValue("id"))
+	deleted, last, err := s.store.deleteCredential(uid, r.PathValue("id"))
 	if err != nil {
 		http.Error(w, "db error", http.StatusInternalServerError)
 		return

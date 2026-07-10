@@ -154,7 +154,7 @@ func (s *Server) registerBegin(w http.ResponseWriter, r *http.Request) {
 		webauthn.WithResidentKeyRequirement(protocol.ResidentKeyRequirementRequired),
 	}
 	if existing {
-		creds, err := s.db.credentialsFor(userID)
+		creds, err := s.store.credentialsFor(userID)
 		if err != nil {
 			http.Error(w, "db error", http.StatusInternalServerError)
 			return
@@ -187,7 +187,7 @@ func (s *Server) registerFinish(w http.ResponseWriter, r *http.Request) {
 	}
 	u := &homeUser{id: ent.userID}
 	if ent.existing {
-		creds, err := s.db.credentialsFor(ent.userID)
+		creds, err := s.store.credentialsFor(ent.userID)
 		if err != nil {
 			http.Error(w, "db error", http.StatusInternalServerError)
 			return
@@ -200,12 +200,12 @@ func (s *Server) registerFinish(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !ent.existing {
-		if err := s.db.createUser(ent.userID); err != nil {
+		if err := s.store.createUser(ent.userID); err != nil {
 			http.Error(w, "db error", http.StatusInternalServerError)
 			return
 		}
 	}
-	if err := s.db.insertCredential(ent.userID, cred); err != nil {
+	if err := s.store.insertCredential(ent.userID, cred); err != nil {
 		http.Error(w, "db error", http.StatusInternalServerError)
 		return
 	}
@@ -241,7 +241,7 @@ func (s *Server) loginFinish(w http.ResponseWriter, r *http.Request) {
 	var userID string
 	cred, err := s.wa.FinishDiscoverableLogin(func(rawID, userHandle []byte) (webauthn.User, error) {
 		uid := string(userHandle)
-		creds, err := s.db.credentialsFor(uid)
+		creds, err := s.store.credentialsFor(uid)
 		if err != nil || len(creds) == 0 {
 			return nil, errors.New("unknown user")
 		}
@@ -253,7 +253,7 @@ func (s *Server) loginFinish(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Persist the updated sign count / backup flags for clone detection.
-	if err := s.db.updateCredential(cred); err != nil {
+	if err := s.store.updateCredential(cred); err != nil {
 		http.Error(w, "db error", http.StatusInternalServerError)
 		return
 	}
@@ -265,12 +265,12 @@ func (s *Server) loginFinish(w http.ResponseWriter, r *http.Request) {
 // "I just did Face ID" credential destructive ops demand), and tell the client
 // which credential id it used, so it can pick its wrapped DEK out of the blob.
 func (s *Server) finishCeremony(w http.ResponseWriter, userID string, cred *webauthn.Credential) {
-	tok, err := s.db.createLinkToken(userID)
+	tok, err := s.store.createLinkToken(userID)
 	if err != nil {
 		http.Error(w, "db error", http.StatusInternalServerError)
 		return
 	}
-	proof, err := s.db.createCeremonyProof(userID)
+	proof, err := s.store.createCeremonyProof(userID)
 	if err != nil {
 		http.Error(w, "db error", http.StatusInternalServerError)
 		return

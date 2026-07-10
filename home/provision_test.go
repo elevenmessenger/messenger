@@ -44,7 +44,7 @@ func postSpaces(t *testing.T, ts *httptest.Server, token string) *http.Response 
 func seedMember(t *testing.T, s *Server) (userID, token string) {
 	t.Helper()
 	userID, token = seedUser(t, s)
-	if _, _, err := s.db.putBlob(userID, []byte("vault"), 0); err != nil {
+	if _, _, err := s.store.putBlob(userID, []byte("vault"), "0"); err != nil {
 		t.Fatalf("putBlob: %v", err)
 	}
 	return userID, token
@@ -158,7 +158,7 @@ func TestCreateSpaceRequiresExistingSpace(t *testing.T) {
 	}
 
 	// Once they have a saved space (a blob), creation goes through.
-	if _, _, err := s.db.putBlob(uid, []byte("vault"), 0); err != nil {
+	if _, _, err := s.store.putBlob(uid, []byte("vault"), "0"); err != nil {
 		t.Fatal(err)
 	}
 	if resp2 := postSpaces(t, ts, token); resp2.StatusCode != http.StatusCreated {
@@ -247,7 +247,7 @@ func TestDeleteSpaceRequiresFreshCeremony(t *testing.T) {
 	}
 
 	// A fresh ceremony proof authorises it, and home forwards the requester uid.
-	proof, err := s.db.createCeremonyProof(uid)
+	proof, err := s.store.createCeremonyProof(uid)
 	if err != nil {
 		t.Fatal(err)
 	}
