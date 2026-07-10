@@ -1,8 +1,12 @@
-// 🤖 Package activator is a SPIKE (issue #550 Part 4 v2): validate that
-// litestream v0.5.x can be embedded as a Go library — no cgo, pure
-// modernc.org/sqlite — and that its S3 lease (lock.json via conditional
-// writes) gives us loud single-writer mutual exclusion for instance
-// hibernation. Not production code; the findings report is the deliverable.
+// 🤖 Package activator holds the replication primitive for instance
+// hibernation (issue #550 Part 4 v2): litestream embedded as a library — pure
+// modernc.org/sqlite, no cgo — with its S3 lease (lock.json via conditional
+// writes) wrapped around replication as a single-writer lock. The lease is
+// the truth of ownership: a second claimant fails loudly with a typed
+// *litestream.LeaseExistsError (the CLI, by contrast, silently absorbs a
+// second replicator — proven on #550), and a failed renewal means leadership
+// is lost and the caller must stand down. Nothing imports this package yet;
+// the Phase 2 activator (wake/sleep) builds on it.
 package activator
 
 import (
@@ -17,9 +21,9 @@ import (
 	lss3 "github.com/benbjohnson/litestream/s3"
 )
 
-// LeaseTTL is deliberately short for the spike so expiry behaviour is
-// observable in tests; production would tune this (litestream's own default
-// is 30s with renewal well inside the TTL).
+// LeaseTTL matches litestream's own default. Renewal runs at TTL/3, so a
+// wedged process loses the lease (and a healthy peer can claim it) within
+// ~30s of its last renewal — the failover window of the whole design.
 const LeaseTTL = 30 * time.Second
 
 // LeasedReplicator couples an exclusive S3 lease with a running litestream
