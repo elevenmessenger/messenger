@@ -67,9 +67,9 @@ func main() {
 		"caller token for the space provisioner (env: LCHAT_CLOUD_TOKEN)")
 	flag.Parse()
 
-	store, err := openSQLiteStore(*dbPath)
+	store, storeDesc, err := openStore(*dbPath)
 	if err != nil {
-		log.Fatalf("open db: %v", err)
+		log.Fatalf("open store: %v", err)
 	}
 	// LCHAT_HOME_SESSION_KEY signs/seals home's stateless ceremony proofs and
 	// in-flight WebAuthn sessions (stateless.go). It is auth plumbing, NOT a
@@ -88,9 +88,32 @@ func main() {
 	if s.cloud = newCloudProvisioner(*cloudURL, *cloudToken); s.cloud != nil {
 		log.Printf("space provisioning via %s", s.cloud.url)
 	}
-	log.Printf("home listening on %s (db: %s, origin: %s)", *addr, *dbPath, *origin)
+	log.Printf("home listening on %s (store: %s, origin: %s)", *addr, storeDesc, *origin)
 	if err := serve(*addr, s.handler()); err != nil {
 		log.Fatal(err)
+	}
+}
+
+// openStore selects the vaultStore backend by LCHAT_HOME_STORE. Unset (or
+// "sqlite") keeps today's zero-config self-hoster default; "s3" is the
+// flagship-deployment backend (#550): LCHAT_HOME_S3_BUCKET + _REGION required,
+// _PREFIX and _ENDPOINT optional, credentials from the standard AWS env.
+// Misconfiguration fails fast — an s3-selected deployment must never limp
+// along on an accidental empty local DB.
+func openStore(dbPath string) (vaultStore, string, error) {
+	switch backend := os.Getenv("LCHAT_HOME_STORE"); backend {
+	case "", "sqlite":
+		st, err := openSQLiteStore(dbPath)
+		return st, "sqlite " + dbPath, err
+	case "s3":
+		bucket, region := os.Getenv("LCHAT_HOME_S3_BUCKET"), os.Getenv("LCHAT_HOME_S3_REGION")
+		st, err := newS3Store(bucket, region, os.Getenv("LCHAT_HOME_S3_PREFIX"), os.Getenv("LCHAT_HOME_S3_ENDPOINT"))
+		if err != nil {
+			return nil, "", fmt.Errorf("LCHAT_HOME_STORE=s3: %w (need LCHAT_HOME_S3_BUCKET, LCHAT_HOME_S3_REGION, AWS credentials in env)", err)
+		}
+		return st, fmt.Sprintf("s3 bucket %s (%s)", bucket, region), nil
+	default:
+		return nil, "", fmt.Errorf("unknown LCHAT_HOME_STORE %q (want \"sqlite\" or \"s3\")", backend)
 	}
 }
 
