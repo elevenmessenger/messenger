@@ -543,6 +543,11 @@ CREATE TABLE IF NOT EXISTS member_bots (
 		// the server (which never holds the instance key) cannot.
 		"ALTER TABLE threads ADD COLUMN visibility TEXT NOT NULL DEFAULT 'invite'",
 		"ALTER TABLE threads ADD COLUMN open_key TEXT",
+		// Default groups (Slack's #general): open groups every NEW member is
+		// auto-joined to on their first device claim (existing members are
+		// never force-joined). Admin-set, meaningful only while visibility is
+		// 'open' — joining still needs no key material beyond open_key.
+		"ALTER TABLE threads ADD COLUMN default_join INTEGER NOT NULL DEFAULT 0",
 	} {
 		if _, err := db.sql.Exec(c); err != nil && !strings.Contains(err.Error(), "duplicate column") {
 			return err
@@ -1047,6 +1052,9 @@ func (db *DB) claimKeyInvite(id, deviceLabel, wrappedSelf, claimSecret string) (
 	if n, _ := res.RowsAffected(); n == 0 {
 		return "", false, nil // already claimed
 	}
+	// First device = this person is entering the space (an add-device claim
+	// has devices already). Checked before the token insert below creates one.
+	firstDevice := db.deviceCount(ki.UserID) == 0
 	tok, err := randToken()
 	if err != nil {
 		return "", false, err
@@ -1057,6 +1065,13 @@ func (db *DB) claimKeyInvite(id, deviceLabel, wrappedSelf, claimSecret string) (
 	)
 	if err != nil {
 		return "", false, err
+	}
+	if firstDevice {
+		// Land the newcomer in every default open group. Best-effort ON
+		// PURPOSE: used_at is already burned above, so failing the claim here
+		// would brick the invite — and a missed default join is recoverable
+		// (the group is one Discover tap away).
+		_ = db.joinDefaultThreads(ki.UserID)
 	}
 	if ki.ThreadID != "" && wrappedSelf != "" {
 		// They're already a member of the pending DM (added at invite time); this
@@ -1619,6 +1634,8 @@ type Thread struct {
 	// only) — the key source for members who joined self-serve and so have no
 	// per-member wrapped copy in thread_keys.
 	OpenKey string `json:"open_key,omitempty"`
+	// DefaultJoin marks an open group new members are auto-joined to.
+	DefaultJoin bool `json:"default_join,omitempty"`
 }
 
 // ThreadMemberKey pairs a member with the thread key wrapped to their pubkey.
@@ -1765,7 +1782,7 @@ func (db *DB) threadsForUser(userID string) ([]Thread, error) {
 		  COALESCE((SELECT blob FROM messages WHERE thread_id = t.id ORDER BY id DESC LIMIT 1), ''),
 		  COALESCE((SELECT created_at FROM messages WHERE thread_id = t.id ORDER BY id DESC LIMIT 1), 0),
 		  COALESCE(t.avatar_blob, ''),
-		  COALESCE(t.visibility, 'invite'), COALESCE(t.open_key, ''),
+		  COALESCE(t.visibility, 'invite'), COALESCE(t.open_key, ''), COALESCE(t.default_join, 0),
 		  EXISTS(SELECT 1 FROM hidden_threads h WHERE h.thread_id = t.id AND h.user_id = m.user_id),
 		  EXISTS(SELECT 1 FROM pinned_threads p WHERE p.thread_id = t.id AND p.user_id = m.user_id) AS pinned,
 		  COALESCE((SELECT last_read_at FROM read_marks r WHERE r.thread_id = t.id AND r.user_id = m.user_id), 0)
@@ -1786,7 +1803,7 @@ func (db *DB) threadsForUser(userID string) ([]Thread, error) {
 	out := []Thread{}
 	for rows.Next() {
 		var t Thread
-		if err := rows.Scan(&t.ID, &t.Kind, &t.NameBlob, &t.CreatedAt, &t.Wrapped, &t.LastBlob, &t.LastAt, &t.Avatar, &t.Visibility, &t.OpenKey, &t.Hidden, &t.Pinned, &t.LastReadAt); err != nil {
+		if err := rows.Scan(&t.ID, &t.Kind, &t.NameBlob, &t.CreatedAt, &t.Wrapped, &t.LastBlob, &t.LastAt, &t.Avatar, &t.Visibility, &t.OpenKey, &t.DefaultJoin, &t.Hidden, &t.Pinned, &t.LastReadAt); err != nil {
 			return nil, err
 		}
 		if t.Visibility == "invite" {
@@ -1817,6 +1834,7 @@ type OpenThread struct {
 	OpenKey     string `json:"open_key"`
 	MemberCount int    `json:"member_count"`
 	Joined      bool   `json:"joined"`
+	DefaultJoin bool   `json:"default_join,omitempty"`
 }
 
 // openThreads lists every open group (joined or not) for the community
@@ -1825,7 +1843,8 @@ func (db *DB) openThreads(userID string) ([]OpenThread, error) {
 	rows, err := db.sql.Query(`
 		SELECT t.id, COALESCE(t.name_blob, ''), t.created_at, COALESCE(t.avatar_blob, ''), COALESCE(t.open_key, ''),
 		  (SELECT COUNT(*) FROM thread_members m WHERE m.thread_id = t.id) AS n,
-		  EXISTS(SELECT 1 FROM thread_members m WHERE m.thread_id = t.id AND m.user_id = ?)
+		  EXISTS(SELECT 1 FROM thread_members m WHERE m.thread_id = t.id AND m.user_id = ?),
+		  COALESCE(t.default_join, 0)
 		FROM threads t
 		WHERE t.visibility = 'open'
 		ORDER BY n DESC, t.created_at DESC`, userID)
@@ -1836,12 +1855,48 @@ func (db *DB) openThreads(userID string) ([]OpenThread, error) {
 	out := []OpenThread{}
 	for rows.Next() {
 		var t OpenThread
-		if err := rows.Scan(&t.ID, &t.NameBlob, &t.CreatedAt, &t.Avatar, &t.OpenKey, &t.MemberCount, &t.Joined); err != nil {
+		if err := rows.Scan(&t.ID, &t.NameBlob, &t.CreatedAt, &t.Avatar, &t.OpenKey, &t.MemberCount, &t.Joined, &t.DefaultJoin); err != nil {
 			return nil, err
 		}
 		out = append(out, t)
 	}
 	return out, rows.Err()
+}
+
+// threadIsOpen reports whether a thread is an open (discoverable) group.
+func (db *DB) threadIsOpen(threadID string) bool {
+	var v string
+	if db.sql.QueryRow("SELECT COALESCE(visibility, 'invite') FROM threads WHERE id = ?", threadID).Scan(&v) != nil {
+		return false
+	}
+	return v == "open"
+}
+
+// setThreadDefault flags (or unflags) an open group as joined-by-default for
+// new members. Policy, not key material — flipping it moves no keys.
+func (db *DB) setThreadDefault(threadID string, def bool) error {
+	v := 0
+	if def {
+		v = 1
+	}
+	_, err := db.sql.Exec("UPDATE threads SET default_join = ? WHERE id = ?", v, threadID)
+	return err
+}
+
+// joinDefaultThreads adds a brand-new member to every default open group —
+// membership rows only, like any self-serve join (open_key carries the key).
+// Closed groups stop defaulting even if their flag is still set. Agents are
+// skipped: auto-adding a bot would silently widen what its sidecar can read,
+// and bot membership must stay a deliberate, disclosed choice (docs/bots.md).
+func (db *DB) joinDefaultThreads(userID string) error {
+	_, err := db.sql.Exec(`
+		INSERT OR IGNORE INTO thread_members(thread_id, user_id, created_at)
+		SELECT t.id, ?, ?
+		FROM threads t
+		WHERE t.visibility = 'open' AND COALESCE(t.default_join, 0) = 1
+		  AND (SELECT COALESCE(is_agent, 0) FROM users WHERE id = ?) = 0`,
+		userID, time.Now().Unix(), userID)
+	return err
 }
 
 var errNotOpen = errors.New("not an open thread")

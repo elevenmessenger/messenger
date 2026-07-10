@@ -5887,6 +5887,7 @@ async function editGroup() {
   // once; the server never overwrites a stored open_key — so the choice is
   // only offered when this device holds both keys it needs to mint the blob.
   let openCb = null;
+  let defaultCb = null;
   if (instanceKey && threadKeyB64[id]) {
     const row = document.createElement("label");
     row.className = "list-row";
@@ -5898,6 +5899,27 @@ async function editGroup() {
     row.appendChild(openCb);
     row.appendChild(txt);
     card.appendChild(row);
+    // Default groups are space policy (who lands where on arrival), so the
+    // choice is admin-only — and only meaningful while the group is open.
+    const meEntry = roster.find((e) => e.user_id === myUserId);
+    if (meEntry && meEntry.role === "admin") {
+      const drow = document.createElement("label");
+      drow.className = "list-row";
+      defaultCb = document.createElement("input");
+      defaultCb.type = "checkbox";
+      defaultCb.checked = !!t.default_join;
+      const dtxt = document.createElement("span");
+      dtxt.textContent = "New members join automatically";
+      drow.appendChild(defaultCb);
+      drow.appendChild(dtxt);
+      card.appendChild(drow);
+      const syncDefault = () => {
+        defaultCb.disabled = !openCb.checked;
+        if (!openCb.checked) defaultCb.checked = false;
+      };
+      syncDefault();
+      openCb.addEventListener("change", syncDefault);
+    }
   }
 
   const foot = document.createElement("div");
@@ -5911,7 +5933,8 @@ async function editGroup() {
   save.onclick = async () => {
     const next = input.value.trim();
     const flipOpen = openCb && openCb.checked !== (t.visibility === "open");
-    if (next !== stored || flipOpen) {
+    const flipDefault = defaultCb && defaultCb.checked !== !!t.default_join;
+    if (next !== stored || flipOpen || flipDefault) {
       save.disabled = true;
       try {
         if (next !== stored) {
@@ -5938,6 +5961,18 @@ async function editGroup() {
           });
           if (!r.ok) throw new Error("server");
           t.visibility = openCb.checked ? "open" : "";
+        }
+        if (flipDefault) {
+          // After the visibility flip on purpose: making a group open AND
+          // default in one save must open it first (the server refuses a
+          // default flag on a closed group).
+          const r = await fetch(`/api/threads/${encodeURIComponent(id)}/default`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ token: session.token, default: defaultCb.checked }),
+          });
+          if (!r.ok) throw new Error("server");
+          t.default_join = defaultCb.checked;
         }
         renderThreadList();
       } catch {

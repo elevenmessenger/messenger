@@ -1971,3 +1971,119 @@ func TestAdminCanAlwaysInvite(t *testing.T) {
 		t.Fatalf("member with invites on: want 200, got %d", r.StatusCode)
 	}
 }
+
+// TestDefaultGroups: admins flag open groups as joined-by-default; brand-new
+// members land in them on their first device claim, add-device claims and
+// closed groups don't auto-join.
+func TestDefaultGroups(t *testing.T) {
+	ts, srv := newTestServer(t)
+
+	mkUser := func(label string) (tok, uid string) {
+		u, err := srv.db.createUser(label)
+		if err != nil {
+			t.Fatalf("createUser %s: %v", label, err)
+		}
+		if err := srv.db.createKeyInvite("inv-"+label, u, "wrap", testClaimHash, 0); err != nil {
+			t.Fatalf("createKeyInvite %s: %v", label, err)
+		}
+		tk, ok, err := srv.db.claimKeyInvite("inv-"+label, label, "", testClaimSecret)
+		if err != nil || !ok {
+			t.Fatalf("claimKeyInvite %s: ok=%v err=%v", label, ok, err)
+		}
+		if err := srv.db.setUserPublicKey(u, "pub-"+label); err != nil {
+			t.Fatalf("setUserPublicKey %s: %v", label, err)
+		}
+		return tk, u
+	}
+	post := func(path, body string) int {
+		resp, err := http.Post(ts.URL+path, "application/json", strings.NewReader(body))
+		if err != nil {
+			t.Fatalf("post %s: %v", path, err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+
+	tokAdmin, uidAdmin := mkUser("Root")
+	if err := srv.db.setUserRole(uidAdmin, "admin"); err != nil {
+		t.Fatalf("setUserRole: %v", err)
+	}
+	tokPeer, uidPeer := mkUser("Peer")
+
+	// One open group (will be default), one open non-default, one closed+flagged.
+	mkGroup := func(vis, openKey string) string {
+		body := `{"token":"` + tokAdmin + `","kind":"group","members":[{"user_id":"` + uidAdmin + `","wrapped":"w"}]}`
+		if vis == "open" {
+			body = `{"token":"` + tokAdmin + `","kind":"group","visibility":"open","open_key":"` + openKey + `","members":[{"user_id":"` + uidAdmin + `","wrapped":""}]}`
+		}
+		resp, err := http.Post(ts.URL+"/api/threads", "application/json", strings.NewReader(body))
+		if err != nil {
+			t.Fatalf("create group: %v", err)
+		}
+		defer resp.Body.Close()
+		var out struct {
+			ThreadID string `json:"thread_id"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&out); err != nil || out.ThreadID == "" {
+			t.Fatalf("create group: id=%q err=%v", out.ThreadID, err)
+		}
+		return out.ThreadID
+	}
+	defGid := mkGroup("open", "ok-def")
+	plainGid := mkGroup("open", "ok-plain")
+	closedGid := mkGroup("invite", "")
+
+	// Gating: members can't set it; a closed group can't be default.
+	if code := post("/api/threads/"+defGid+"/default", `{"token":"`+tokPeer+`","default":true}`); code != 403 {
+		t.Fatalf("non-admin default: code=%d, want 403", code)
+	}
+	if code := post("/api/threads/"+closedGid+"/default", `{"token":"`+tokAdmin+`","default":true}`); code != 400 {
+		t.Fatalf("default on closed group: code=%d, want 400", code)
+	}
+	if code := post("/api/threads/"+defGid+"/default", `{"token":"`+tokAdmin+`","default":true}`); code != 200 {
+		t.Fatalf("set default: code=%d", code)
+	}
+	// Flag the closed group directly in the DB: even if flagged, a closed
+	// group must never auto-join (the sweep filters on visibility).
+	if err := srv.db.setThreadDefault(closedGid, true); err != nil {
+		t.Fatalf("setThreadDefault: %v", err)
+	}
+
+	// Existing members are never force-joined.
+	if srv.db.threadMember(defGid, uidPeer) {
+		t.Fatalf("existing member force-joined")
+	}
+
+	// A brand-new member lands in the default group only.
+	_, uidNew := mkUser("Newbie")
+	if !srv.db.threadMember(defGid, uidNew) {
+		t.Fatalf("new member not auto-joined to default group")
+	}
+	if srv.db.threadMember(plainGid, uidNew) || srv.db.threadMember(closedGid, uidNew) {
+		t.Fatalf("new member auto-joined to a non-default or closed group")
+	}
+	if w, ok, _ := srv.db.wrappedKeyFor(defGid, uidNew); ok || w != "" {
+		t.Fatalf("auto-join must not mint a thread_keys row: %q", w)
+	}
+
+	// Leaving sticks: an add-device claim later must not re-join.
+	if code := post("/api/threads/"+defGid+"/leave", `{"token":"`+tokPeer+`"}`); code != 200 {
+		// tokPeer isn't a member (never joined) — use the newbie's leave instead.
+		t.Logf("peer leave (not a member): code=%d", code)
+	}
+	newTok := func(uid, label string) {
+		if err := srv.db.createKeyInvite("dev-"+label, uid, "wrap", testClaimHash, 0); err != nil {
+			t.Fatalf("device invite: %v", err)
+		}
+		if _, ok, err := srv.db.claimKeyInvite("dev-"+label, label, "", testClaimSecret); !ok || err != nil {
+			t.Fatalf("device claim: ok=%v err=%v", ok, err)
+		}
+	}
+	if err := srv.db.removeThreadMember(defGid, uidNew); err != nil {
+		t.Fatalf("leave: %v", err)
+	}
+	newTok(uidNew, "second-device")
+	if srv.db.threadMember(defGid, uidNew) {
+		t.Fatalf("add-device claim re-joined a left default group")
+	}
+}
