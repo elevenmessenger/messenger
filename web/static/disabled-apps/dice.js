@@ -1,9 +1,19 @@
+// 🤖 DISABLED — not wired into shell.js, not shipped in the live app. This was
+// the proof-of-concept for `quiet: true` (apps/README.md § Quiet apps, issue
+// #227): a personal app whose `/roll` answers right where you typed it and
+// still records every roll into its own Dice thread, but that thread never
+// forces its own way into the sidebar — the reducer, the command, and the
+// `quiet` declaration below are exactly what a real quiet app looks like.
+// Kept here (not deleted) as a living reference and for its unit tests
+// (test/apps.test.mjs); it never ran live outside a dev-server verification
+// pass. Move it back to web/static/apps/ + re-add the shell.js import if it's
+// ever wanted as a real feature.
+//
 // The dice mini-app: `/roll` (or `/roll d20`) answers right where you typed
-// it — a QUIET personal app, the reference implementation for `quiet: true`
-// (see apps/README.md § Quiet apps, issue #227). Every roll is still recorded
-// into your own Dice thread, so your history is real and syncs across
-// devices — quiet only means the thread never forces its own way into your
-// sidebar; your own tap (the "Roll history" chip, or the Apps menu) opens it.
+// it — a QUIET personal app. Every roll is still recorded into your own Dice
+// thread, so your history is real and syncs across devices — quiet only
+// means the thread never forces its own way into your sidebar; your own tap
+// (the "Roll history" chip, or the Apps menu) opens it.
 import { defineApp, addItem } from "../apps.js";
 
 const ROLL_RE = /^d?(\d{1,3})$/i;
