@@ -193,8 +193,11 @@ public final class ThreadStore: ObservableObject {
             if let wrapped = t.wrapped, !wrapped.isEmpty {
                 rawKey = try? ECIES.unwrap(wrappedB64: wrapped,
                                            privPkcs8B64: instance.userPriv)
-            } else if let openKey = t.open_key, !openKey.isEmpty, let ik = instanceGroupKey,
-                      let payload = try? ik.decryptJSON(OpenKeyPayload.self, blob: openKey) {
+            }
+            // A true fallback, not an else: a bad wrapped blob must not hide
+            // an open group the instance key can decrypt.
+            if rawKey == nil, let openKey = t.open_key, !openKey.isEmpty, let ik = instanceGroupKey,
+               let payload = try? ik.decryptJSON(OpenKeyPayload.self, blob: openKey) {
                 rawKey = Data(base64urlEncoded: payload.k)
             }
             guard let raw = rawKey else { continue }

@@ -1231,6 +1231,16 @@ func (s *Server) postThreadMember(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusBadRequest, "bad member")
 		return
 	}
+	// Adding an existing member is a no-op, checked here on purpose: a
+	// self-serve joiner of an open group has membership but no thread_keys
+	// row, and that empty slot must not be fillable with another member's
+	// arbitrary blob (addThreadMember's DO NOTHING only protects rows that
+	// already exist). The one sanctioned fill-an-existing-member's-slot path
+	// is invite claiming, which writes the joiner's OWN wrap (claimKeyInvite).
+	if s.db.threadMember(threadID, body.UserID) {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+		return
+	}
 	if err := s.db.addThreadMember(threadID, body.UserID, body.Wrapped); err != nil {
 		httpError(w, http.StatusInternalServerError, "db error")
 		return

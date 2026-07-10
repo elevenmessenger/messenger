@@ -711,6 +711,9 @@ async function boot() {
     ]);
     await loadRoster();
     await Promise.all([setupInstanceKey(), loadThreads()]);
+    // The two loads race: when the thread list landed first, any open group
+    // (key under the instance key) was skipped — fold it in now the key's here.
+    if (instanceKey && threads.some((t) => t.open_key && !threadKeys[t.id])) await loadThreads();
     // Member-built apps are sealed under the instance key, so they can only
     // register now (a late-arriving key retries from onInstanceKeyReady).
     // Before renderApp + connectWS on purpose: their threads and live events
@@ -1337,28 +1340,30 @@ async function loadThreads() {
   const r = await (await fetch(`/api/threads?token=${encodeURIComponent(session.token)}`)).json();
   threads = r.threads || [];
   for (const t of threads) {
-    if (!threadKeys[t.id] && t.wrapped) {
-      try {
-        const b64 = await unwrapThreadKey(t.wrapped, session.userPriv);
-        threadKeys[t.id] = await importKey(b64);
-        threadKeyB64[t.id] = b64;
-      } catch (e) {
-        console.error("unwrap thread", t.id, e);
-        continue;
+    if (!threadKeys[t.id] && (t.wrapped || t.open_key)) {
+      // Two key sources: the per-member wrapped copy, then — for open groups —
+      // open_key (the thread key encrypted under the instance key). open_key is
+      // a true fallback, not an else: a bad wrapped blob must not hide an open
+      // group the instance key can decrypt. If the instance key hasn't arrived
+      // yet, skip for now; boot / onInstanceKeyReady re-fold the list.
+      let b64 = null;
+      if (t.wrapped) {
+        try {
+          b64 = await unwrapThreadKey(t.wrapped, session.userPriv);
+        } catch (e) {
+          console.error("unwrap thread", t.id, e);
+        }
       }
-    } else if (!threadKeys[t.id] && t.open_key) {
-      // An open group joined self-serve has no per-member wrapped copy — its
-      // key travels encrypted under the instance key instead. If that key
-      // hasn't arrived yet, skip for now; onInstanceKeyReady reloads the list.
-      if (!instanceKey) continue;
-      try {
-        const b64 = (await decrypt(instanceKey, t.open_key)).k;
-        threadKeys[t.id] = await importKey(b64);
-        threadKeyB64[t.id] = b64;
-      } catch (e) {
-        console.error("unwrap open thread", t.id, e);
-        continue;
+      if (!b64 && t.open_key && instanceKey) {
+        try {
+          b64 = (await decrypt(instanceKey, t.open_key)).k;
+        } catch (e) {
+          console.error("unwrap open thread", t.id, e);
+        }
       }
+      if (!b64) continue;
+      threadKeys[t.id] = await importKey(b64);
+      threadKeyB64[t.id] = b64;
     }
     threadName[t.id] = await displayName(t);
     hidden[t.id] = !!t.hidden; // closed chats (server-synced) are dropped from the list
@@ -6816,7 +6821,6 @@ async function showDiscover() {
             body: JSON.stringify({ token: session.token }),
           });
           if (!r.ok) throw new Error("join failed");
-          backdrop.remove();
           await loadThreads();
           renderThreadList();
           // Tell the room — the same action-line shape announceJoin sends,
@@ -6829,6 +6833,10 @@ async function showDiscover() {
             if (myUserId) payload.uid = myUserId;
             ws.send(JSON.stringify({ type: "msg", thread_id: row.id, blob: await encrypt(key, payload) }));
           }
+          // The sheet stays up until we're actually in: a failure above lands
+          // in the catch with the retry button still visible (re-running the
+          // join is safe — the server treats it as idempotent).
+          backdrop.remove();
           openThread(row.id);
         } catch (e) {
           console.error(e);
@@ -6839,6 +6847,15 @@ async function showDiscover() {
     }
     item.appendChild(btn);
     list.appendChild(item);
+  }
+  if (!list.childElementCount) {
+    // Every row failed to decrypt (e.g. open_keys minted against a different
+    // instance key) — say so rather than presenting a silently empty sheet.
+    const p = document.createElement("p");
+    p.className = "sub";
+    p.style.padding = "0 4px 6px";
+    p.textContent = "Couldn't read the group directory on this device — try again in a moment.";
+    card.appendChild(p);
   }
 }
 

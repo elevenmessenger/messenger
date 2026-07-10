@@ -1923,4 +1923,14 @@ func TestOpenGroups(t *testing.T) {
 	if dir = directory(tokC); len(dir) != 1 || dir[0].OpenKey != "ok1" {
 		t.Fatalf("open_key must survive a reopen: %+v", dir)
 	}
+
+	// A self-serve joiner has an EMPTY thread_keys slot; another member must
+	// not be able to fill it with an arbitrary blob (add-member is a no-op for
+	// existing members — the junk-wrap lockout the DO NOTHING rule exists for).
+	if code, _ := post("/api/threads/"+gid+"/members", `{"token":"`+tokA+`","user_id":"`+uidB+`","wrapped":"junk-wrap"}`); code != 200 {
+		t.Fatalf("re-add existing member: code=%d", code)
+	}
+	if w, ok, _ := srv.db.wrappedKeyFor(gid, uidB); ok || w != "" {
+		t.Fatalf("joiner's empty key slot was filled: %q", w)
+	}
 }
