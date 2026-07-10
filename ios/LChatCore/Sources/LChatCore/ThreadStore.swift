@@ -65,7 +65,29 @@ public final class ThreadStore: ObservableObject {
         if instanceName.isEmpty { instanceName = snap.name }
     }
 
+    // Coalesce concurrent refreshes (#580): foregrounding lands the scenePhase
+    // refresh, the push inboxPing refresh, and the live-socket debounce
+    // near-simultaneously, and each ran a full fetch → fold → publish →
+    // whole-list reconfigure. One flight runs; callers that arrive mid-flight
+    // queue exactly one trailing re-run, so an event the in-flight pass
+    // already missed still gets fetched.
+    private var refreshing = false
+    private var refreshQueued = false
+
     public func refresh() async {
+        if refreshing {
+            refreshQueued = true
+            return
+        }
+        refreshing = true
+        repeat {
+            refreshQueued = false
+            await performRefresh()
+        } while refreshQueued
+        refreshing = false
+    }
+
+    private func performRefresh() async {
         guard let api else { loadError = "This instance's address is invalid."; return }
         loading = true
         defer { loading = false }
@@ -385,10 +407,16 @@ public final class ThreadStore: ObservableObject {
     /// roster and any DM/self row showing that member — the between-refresh
     /// counterpart of the stamp refresh() reads off /api/roster.
     public func applyPresence(userID: String, state: String) {
-        if let i = roster.firstIndex(where: { $0.user_id == userID }) {
+        // Equality-guarded: a mutation of the value-type arrays republishes the
+        // WHOLE list (and reconfigures every visible row), so a frame that
+        // changes nothing — reconnect replays, a state we already hold — must
+        // not touch them. Main-thread churn here is #580 territory.
+        if let i = roster.firstIndex(where: { $0.user_id == userID }),
+           roster[i].presence != state {
             roster[i].presence = state
         }
         for i in threads.indices where !threads[i].isApp
+            && threads[i].presence != state
             && presenceUserID(kind: threads[i].kind, members: threads[i].members) == userID {
             threads[i].presence = state
         }

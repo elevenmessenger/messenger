@@ -45,6 +45,9 @@ final class ThreadListController: UICollectionViewController {
     private var populated = false
     // Mirrors the applied snapshot's row count for the separator handler.
     private var itemCount = 0
+    // The row order last handed to the data source — lets a publish that
+    // changed nothing skip the snapshot apply entirely.
+    private var appliedIDs: [String] = []
 
     init() {
         // A placeholder list layout; viewDidLoad swaps in the real one, which needs
@@ -150,17 +153,29 @@ final class ThreadListController: UICollectionViewController {
     func apply(_ threads: [ChatThread]) {
         latestThreads = threads
         guard isViewLoaded, dataSource != nil else { return } // deferred to viewDidLoad
-        let existing = Set(threadsByID.keys)
+        let previous = threadsByID
         threadsByID = Dictionary(threads.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         let ids = threads.map(\.id)
         itemCount = ids.count
         var snap = NSDiffableDataSourceSnapshot<Section, String>()
         snap.appendSections([.main])
         snap.appendItems(ids, toSection: .main)
-        // Rows that survive may have a fresh preview / time / unread dot — re-render them.
-        let survivors = ids.filter { existing.contains($0) }
+        // Only rows whose CONTENT changed (preview / time / unread / presence)
+        // re-render. Reconfiguring every survivor rebuilt a hosting
+        // configuration per visible row on every publish — presence and read
+        // frames each paid for the whole list (#580 main-thread churn).
+        // ChatThread is Equatable, so the diff is a value compare. When
+        // nothing changed and the order held, skip the apply entirely.
+        let survivors = ids.filter { id in
+            guard let old = previous[id] else { return false }
+            return old != threadsByID[id]
+        }
+        // A publish that changed no row and kept the order is a no-op — don't
+        // hand the data source a snapshot to diff at all.
+        if populated, survivors.isEmpty, ids == appliedIDs { return }
         if !survivors.isEmpty { snap.reconfigureItems(survivors) }
         dataSource.apply(snap, animatingDifferences: populated)
+        appliedIDs = ids
         populated = true
     }
 
