@@ -104,13 +104,17 @@ struct ThreadListView: View {
         }
         // First load only — entering a space whose chats we already hold shows
         // them immediately; otherwise the brand's smoke plays under the (already
-        // slid-in) chrome and dissolves as the rows land.
+        // slid-in) chrome and dissolves as the rows land. The animation is
+        // scoped INSIDE the overlay: hung on the outer view it crossfaded the
+        // navigation title (the space name) every time the load settled.
         .overlay {
-            if store.loading && store.threads.isEmpty {
-                ChatsLoadingScene().transition(.opacity)
+            ZStack {
+                if store.loading && store.threads.isEmpty {
+                    ChatsLoadingScene().transition(.opacity)
+                }
             }
+            .animation(.easeOut(duration: 0.2), value: store.loading && store.threads.isEmpty)
         }
-        .animation(.easeOut(duration: 0.2), value: store.loading && store.threads.isEmpty)
         .overlay { if !store.loading && store.threads.isEmpty { empty } }
         // The funnel can narrow the list to nothing — say so instead of
         // presenting a silently blank pane.
