@@ -530,9 +530,6 @@ struct CommandPalette: View {
         }
     }
 
-    @ViewBuilder
-
-
     // Chat-name initials, mirroring MacAppState.initials(): one letter for a
     // single-word name, first letters of the first two words otherwise.
     private func chatInitials(_ name: String) -> String {

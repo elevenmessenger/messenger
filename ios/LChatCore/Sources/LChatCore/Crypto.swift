@@ -220,7 +220,7 @@ public extension Data {
         self.init(base64Encoded: str)
     }
 
-    public func base64urlEncodedString() -> String {
+    func base64urlEncodedString() -> String {
         base64EncodedString()
             .replacingOccurrences(of: "+", with: "-")
             .replacingOccurrences(of: "/", with: "_")

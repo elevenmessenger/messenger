@@ -76,13 +76,26 @@ struct ComposerField: UIViewRepresentable {
         init(_ parent: ComposerField) { self.parent = parent }
 
         func textViewDidChange(_ tv: UITextView) {
+            // Kept SYNCHRONOUS on purpose. This fires only for user-driven edits
+            // (a programmatic `tv.text` set does NOT call it), so it never runs
+            // inside a SwiftUI view update — no "modifying state during update".
+            // And the text write MUST stay sync: deferring it would open a
+            // runloop window where tv.text and the binding disagree, and an
+            // unrelated re-render landing there (socket/presence churn) would let
+            // updateUIView clobber the just-typed character.
             parent.text = tv.text
             parent.caret?.wrappedValue = tv.selectedRange.location
             (tv as? GrowingTextView)?.placeholderLabel.isHidden = !tv.text.isEmpty
         }
 
         func textViewDidChangeSelection(_ tv: UITextView) {
-            parent.caret?.wrappedValue = tv.selectedRange.location
+            // This DOES fire synchronously when updateUIView sets `tv.text` (a
+            // programmatic text change moves the selection), so writing the caret
+            // binding here lands mid-view-update — undefined behaviour
+            // ("Modifying state during view update"). Defer it to the next
+            // runloop, the same async idiom the first-responder wiring uses.
+            let caret = tv.selectedRange.location
+            DispatchQueue.main.async { self.parent.caret?.wrappedValue = caret }
         }
 
         func textView(_ tv: UITextView, shouldChangeTextIn range: NSRange,

@@ -58,22 +58,41 @@ final class ShareViewController: UIViewController {
         return saved
     }
 
+    // Prefer a file representation (keeps the original filename); fall back to
+    // raw data only when NO file was offered — a file that WAS offered but
+    // couldn't be copied is a hard failure, not a data retry (original
+    // behaviour). The two loads are separate awaited steps rather than nested,
+    // so the fallback never sits inside — and captures `provider` in — the
+    // first load's @Sendable completion closure (NSItemProvider isn't Sendable).
     private func save(_ provider: NSItemProvider, as type: UTType, into inbox: URL) async -> URL? {
+        switch await loadFile(provider, as: type, into: inbox) {
+        case .saved(let dest): return dest
+        case .failed: return nil
+        case .absent: return await loadData(provider, as: type, into: inbox)
+        }
+    }
+
+    private enum FileLoad { case saved(URL); case failed; case absent }
+
+    private func loadFile(_ provider: NSItemProvider, as type: UTType, into inbox: URL) async -> FileLoad {
         await withCheckedContinuation { cont in
             provider.loadFileRepresentation(forTypeIdentifier: type.identifier) { url, _ in
-                if let url {
-                    let dest = inbox.appendingPathComponent(
-                        UUID().uuidString + "-" + url.lastPathComponent)
-                    cont.resume(returning:
-                        (try? FileManager.default.copyItem(at: url, to: dest)) != nil ? dest : nil)
-                    return
-                }
-                provider.loadDataRepresentation(forTypeIdentifier: type.identifier) { data, _ in
-                    guard let data else { return cont.resume(returning: nil) }
-                    let ext = type == .movie ? "mp4" : "jpg"
-                    let dest = inbox.appendingPathComponent(UUID().uuidString + "." + ext)
-                    cont.resume(returning: (try? data.write(to: dest)) != nil ? dest : nil)
-                }
+                guard let url else { return cont.resume(returning: .absent) }
+                let dest = inbox.appendingPathComponent(
+                    UUID().uuidString + "-" + url.lastPathComponent)
+                cont.resume(returning:
+                    (try? FileManager.default.copyItem(at: url, to: dest)) != nil ? .saved(dest) : .failed)
+            }
+        }
+    }
+
+    private func loadData(_ provider: NSItemProvider, as type: UTType, into inbox: URL) async -> URL? {
+        let ext = type == .movie ? "mp4" : "jpg"
+        return await withCheckedContinuation { cont in
+            provider.loadDataRepresentation(forTypeIdentifier: type.identifier) { data, _ in
+                guard let data else { return cont.resume(returning: nil) }
+                let dest = inbox.appendingPathComponent(UUID().uuidString + "." + ext)
+                cont.resume(returning: (try? data.write(to: dest)) != nil ? dest : nil)
             }
         }
     }
