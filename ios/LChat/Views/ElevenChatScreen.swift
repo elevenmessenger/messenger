@@ -29,10 +29,16 @@ struct ElevenChatScreen: View {
             guard model == nil else { return }
             let m = ElevenConversationCache.shared.model(for: instance, thread: thread,
                                                          myUserId: store.myUserId)
-            m?.openThread = { id in path.append(.thread(id)) }
+            // Idempotent pushes (#580): a queued double-tap on a chip must not
+            // stack duplicate copies of the chat — same inline idiom as
+            // RootView.routeNotificationTap.
+            m?.openThread = { id in
+                if path.last != .thread(id) { path.append(.thread(id)) }
+            }
             m?.openAdmin = {
                 Task { @MainActor in
-                    if let id = await store.openOrCreateAppThread(app: "admin", title: "Admin") {
+                    if let id = await store.openOrCreateAppThread(app: "admin", title: "Admin"),
+                       path.last != .thread(id) {
                         path.append(.thread(id))
                     }
                 }

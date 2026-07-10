@@ -191,7 +191,11 @@ struct ThreadListView: View {
             }
         }
         .sheet(isPresented: $showNew) {
-            NewChatView(store: store) { newID in path.append(.thread(newID)) }
+            NewChatView(store: store) { newID in
+                if ChatNavGuard.shouldPush(threadID: newID, topThreadID: topThreadID) {
+                    path.append(.thread(newID))
+                }
+            }
         }
         .sheet(isPresented: $showSettings) {
             ServerSettingsSheet(store: store)
@@ -204,7 +208,9 @@ struct ThreadListView: View {
                     Button {
                         NativeChatScreen.pendingShare = (t.id, shareFiles)
                         shareFiles = []
-                        path.append(.thread(t.id))
+                        if ChatNavGuard.shouldPush(threadID: t.id, topThreadID: topThreadID) {
+                            path.append(.thread(t.id))
+                        }
                     } label: {
                         HStack(spacing: 10) {
                             Avatar(name: t.title, size: 34, source: t.avatar, photo: t.isEleven ? ElevenBrand.icon : nil, glyph: t.glyph)
@@ -252,7 +258,11 @@ struct ThreadListView: View {
                 Section("Conversations") {
                     ForEach(visibleThreads) { t in
                         Button {
-                            path.append(.thread(t.id))
+                            // Same idempotent push as the list rows (#580):
+                            // queued taps under a stall must not stack copies.
+                            if ChatNavGuard.shouldPush(threadID: t.id, topThreadID: topThreadID) {
+                                path.append(.thread(t.id))
+                            }
                         } label: {
                             HStack(spacing: 10) {
                                 Avatar(name: t.title, size: 34, source: t.avatar, photo: t.isEleven ? ElevenBrand.icon : nil, glyph: t.glyph)
@@ -269,7 +279,9 @@ struct ThreadListView: View {
                     ForEach(Array(messageMatches.enumerated()), id: \.offset) { _, hit in
                         Button {
                             NativeChatScreen.pendingJump = (hit.thread.id, hit.message.id)
-                            path.append(.thread(hit.thread.id))
+                            if ChatNavGuard.shouldPush(threadID: hit.thread.id, topThreadID: topThreadID) {
+                                path.append(.thread(hit.thread.id))
+                            }
                         } label: {
                             HStack(spacing: 10) {
                                 Avatar(name: hit.thread.title, size: 34,
