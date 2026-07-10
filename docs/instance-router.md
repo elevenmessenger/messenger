@@ -300,6 +300,7 @@ CREATE TABLE routes (
   host             TEXT PRIMARY KEY,
   kind             TEXT NOT NULL,   -- 'instance' (messenger, lifecycle-managed) | 'service' (home, push, …)
   socket           TEXT NOT NULL,   -- unix socket the router proxies to
+  hooks_socket     TEXT NOT NULL,   -- optional second backend: /hooks/* → the webhook-ingest sidecar ('' = none)
   status           TEXT NOT NULL,   -- pending|creating|starting|issuing|ready|failed
   last_error       TEXT,
   -- instance-only fields (null for registered services):
@@ -312,6 +313,15 @@ CREATE TABLE routes (
   created_at       INTEGER
 );
 ```
+
+When a host has a `hooks_socket`, the router splits its traffic by path:
+`/hooks` and `/hooks/*` go to that socket (the webhook-ingest sidecar,
+`lchat hooks run` — issue #610), everything else to `socket` as before. The
+split rides the host's existing DNS + certificate — no `hooks.<host>` record,
+which a single-label DNS wildcard couldn't cover anyway — and it keeps the
+webhook plaintext out of the instance process entirely: the instance still
+only ever receives ciphertext. A host with no `hooks_socket` is untouched
+(`/hooks/*` falls through to the app and 404s there).
 
 ### Per-instance config: a per-instance EnvironmentFile
 

@@ -16,10 +16,15 @@ type Registry struct{ sql *sql.DB }
 // the home server or push relay). The instance-only fields hold per-instance
 // config that used to live in process env.
 type Route struct {
-	Host           string
-	Kind           string
-	Socket         string
-	Status         string
+	Host   string
+	Kind   string
+	Socket string
+	// HooksSocket, when set, is a second backend for this host that takes only
+	// /hooks/* — the webhook-ingest sidecar (`lchat hooks run`, issue #610). It
+	// rides the host's existing DNS + cert; the instance process never sees the
+	// (plaintext) webhook traffic.
+	HooksSocket string
+	Status      string
 	LastError      string
 	DBPath         string
 	Version        string
@@ -62,6 +67,7 @@ CREATE TABLE IF NOT EXISTS routes (
   host             TEXT PRIMARY KEY,
   kind             TEXT NOT NULL,
   socket           TEXT NOT NULL,
+  hooks_socket     TEXT NOT NULL DEFAULT '',
   status           TEXT NOT NULL DEFAULT 'ready',
   last_error       TEXT NOT NULL DEFAULT '',
   db_path          TEXT NOT NULL DEFAULT '',
@@ -80,6 +86,7 @@ CREATE TABLE IF NOT EXISTS routes (
 	// "duplicate column" error so this stays idempotent.
 	for _, stmt := range []string{
 		`ALTER TABLE routes ADD COLUMN prev_version TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE routes ADD COLUMN hooks_socket TEXT NOT NULL DEFAULT ''`,
 	} {
 		if _, err := r.sql.Exec(stmt); err != nil && !strings.Contains(err.Error(), "duplicate column") {
 			return err
@@ -91,7 +98,7 @@ CREATE TABLE IF NOT EXISTS routes (
 // list returns every route, ordered by host.
 func (r *Registry) list() ([]Route, error) {
 	rows, err := r.sql.Query(`
-SELECT host, kind, socket, status, last_error, db_path, version, prev_version,
+SELECT host, kind, socket, hooks_socket, status, last_error, db_path, version, prev_version,
        app_store_url, home_origin, push_relay_url, push_relay_token, created_at
 FROM routes ORDER BY host`)
 	if err != nil {
@@ -101,7 +108,7 @@ FROM routes ORDER BY host`)
 	var out []Route
 	for rows.Next() {
 		var t Route
-		if err := rows.Scan(&t.Host, &t.Kind, &t.Socket, &t.Status, &t.LastError,
+		if err := rows.Scan(&t.Host, &t.Kind, &t.Socket, &t.HooksSocket, &t.Status, &t.LastError,
 			&t.DBPath, &t.Version, &t.PrevVersion, &t.AppStoreURL, &t.HomeOrigin,
 			&t.PushRelayURL, &t.PushRelayToken, &t.CreatedAt); err != nil {
 			return nil, err
@@ -115,9 +122,9 @@ FROM routes ORDER BY host`)
 func (r *Registry) get(host string) (*Route, error) {
 	var t Route
 	err := r.sql.QueryRow(`
-SELECT host, kind, socket, status, last_error, db_path, version, prev_version,
+SELECT host, kind, socket, hooks_socket, status, last_error, db_path, version, prev_version,
        app_store_url, home_origin, push_relay_url, push_relay_token, created_at
-FROM routes WHERE host = ?`, host).Scan(&t.Host, &t.Kind, &t.Socket, &t.Status,
+FROM routes WHERE host = ?`, host).Scan(&t.Host, &t.Kind, &t.Socket, &t.HooksSocket, &t.Status,
 		&t.LastError, &t.DBPath, &t.Version, &t.PrevVersion, &t.AppStoreURL, &t.HomeOrigin,
 		&t.PushRelayURL, &t.PushRelayToken, &t.CreatedAt)
 	if err == sql.ErrNoRows {
@@ -150,16 +157,16 @@ func (r *Registry) upsert(t Route) error {
 		t.Kind = "instance"
 	}
 	_, err := r.sql.Exec(`
-INSERT INTO routes (host, kind, socket, status, last_error, db_path, version, prev_version,
+INSERT INTO routes (host, kind, socket, hooks_socket, status, last_error, db_path, version, prev_version,
                     app_store_url, home_origin, push_relay_url, push_relay_token, created_at)
-VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
+VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 ON CONFLICT(host) DO UPDATE SET
-  kind=excluded.kind, socket=excluded.socket, status=excluded.status,
+  kind=excluded.kind, socket=excluded.socket, hooks_socket=excluded.hooks_socket, status=excluded.status,
   last_error=excluded.last_error, db_path=excluded.db_path, version=excluded.version,
   prev_version=excluded.prev_version,
   app_store_url=excluded.app_store_url, home_origin=excluded.home_origin,
   push_relay_url=excluded.push_relay_url, push_relay_token=excluded.push_relay_token`,
-		t.Host, t.Kind, t.Socket, t.Status, t.LastError, t.DBPath, t.Version, t.PrevVersion,
+		t.Host, t.Kind, t.Socket, t.HooksSocket, t.Status, t.LastError, t.DBPath, t.Version, t.PrevVersion,
 		t.AppStoreURL, t.HomeOrigin, t.PushRelayURL, t.PushRelayToken, t.CreatedAt)
 	return err
 }

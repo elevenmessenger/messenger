@@ -128,6 +128,84 @@ func TestRouterProxiesWebSocket(t *testing.T) {
 	}
 }
 
+func TestRouterHooksPathRouting(t *testing.T) {
+	// Two backends: the app, and a hooks receiver that must get /hooks/* only.
+	serveOn := func(label string) string {
+		sock := tmpSock(t)
+		ln, err := net.Listen("unix", sock)
+		if err != nil {
+			t.Fatalf("listen unix: %v", err)
+		}
+		srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			io.WriteString(w, label+":"+r.URL.Path)
+		})}
+		go srv.Serve(ln)
+		t.Cleanup(func() { srv.Close() })
+		return sock
+	}
+	appSock, hooksSock := serveOn("app"), serveOn("hooks")
+
+	reg, err := openRegistry(filepath.Join(t.TempDir(), "registry.db"))
+	if err != nil {
+		t.Fatalf("open registry: %v", err)
+	}
+	for _, rt := range []Route{
+		{Host: "hooked.example.com", Kind: "instance", Socket: appSock, HooksSocket: hooksSock},
+		{Host: "plain.example.com", Kind: "instance", Socket: appSock},
+	} {
+		if err := reg.upsert(rt); err != nil {
+			t.Fatalf("upsert %s: %v", rt.Host, err)
+		}
+	}
+	rt, err := newRouter(reg)
+	if err != nil {
+		t.Fatalf("new router: %v", err)
+	}
+	front := httptest.NewServer(rt)
+	t.Cleanup(front.Close)
+
+	get := func(host, path string) string {
+		t.Helper()
+		req, _ := http.NewRequest(http.MethodGet, front.URL+path, nil)
+		req.Host = host
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("GET %s%s: %v", host, path, err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return string(b)
+	}
+
+	// /hooks and /hooks/* reach the hooks backend; everything else stays on the app.
+	for path, want := range map[string]string{
+		"/hooks/abc123":       "hooks:/hooks/abc123",
+		"/hooks":              "hooks:/hooks",
+		"/":                   "app:/",
+		"/api/messages":       "app:/api/messages",
+		"/hooksish":           "app:/hooksish", // prefix must not over-match
+		"/api/hooks/whatever": "app:/api/hooks/whatever",
+	} {
+		if got := get("hooked.example.com", path); got != want {
+			t.Errorf("hooked host %s: got %q, want %q", path, got, want)
+		}
+	}
+	// A host with no hooks socket keeps today's behaviour: /hooks/* falls
+	// through to the app.
+	if got := get("plain.example.com", "/hooks/abc123"); got != "app:/hooks/abc123" {
+		t.Errorf("plain host /hooks/*: got %q, want app fallthrough", got)
+	}
+
+	// The registry round-trips the hooks socket (additive column).
+	row, err := reg.get("hooked.example.com")
+	if err != nil || row == nil {
+		t.Fatalf("get route: %v", err)
+	}
+	if row.HooksSocket != hooksSock {
+		t.Errorf("HooksSocket = %q, want %q", row.HooksSocket, hooksSock)
+	}
+}
+
 func TestIsRetryableDialErr(t *testing.T) {
 	sock := tmpSock(t) // a path with no listener → ENOENT
 	if _, err := net.Dial("unix", sock); err == nil {

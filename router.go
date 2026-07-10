@@ -12,6 +12,7 @@ import (
 	"net/http/httputil"
 	"os"
 	"os/signal"
+	"strings"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -23,9 +24,18 @@ import (
 // reverse-proxies each configured host to its backend's unix socket. The
 // host→backend map is swapped atomically, so reloads and zero-downtime deploys
 // never drop a live connection. See docs/instance-router.md.
+// backend is the proxy pair for one host: the app itself, plus the optional
+// webhook-ingest sidecar that takes only /hooks/* (issue #610). Splitting at
+// the router keeps the (plaintext) webhook traffic out of the instance
+// process entirely — the instance still never sees anything but ciphertext.
+type backend struct {
+	app   *httputil.ReverseProxy
+	hooks *httputil.ReverseProxy
+}
+
 type router struct {
 	reg       *Registry
-	upstreams atomic.Pointer[map[string]*httputil.ReverseProxy]
+	upstreams atomic.Pointer[map[string]backend]
 	// fallbackURL, when set, is where requests for unknown hosts are redirected
 	// (e.g. the apex marketing site) instead of a bare 404 — a wildcard DNS
 	// record then makes typo'd or retired subdomains land somewhere useful. Note
@@ -51,20 +61,24 @@ func (rt *router) reload() error {
 	if err != nil {
 		return err
 	}
-	m := make(map[string]*httputil.ReverseProxy, len(routes))
+	m := make(map[string]backend, len(routes))
 	for _, t := range routes {
 		// Only serve ready routes: a 'creating'/'failed' entry has no working
 		// backend, so proxying it (and minting a cert for it) would just stall → 502.
 		if t.Socket == "" || t.Status != "ready" {
 			continue
 		}
-		m[t.Host] = unixProxy(t.Socket)
+		b := backend{app: unixProxy(t.Socket)}
+		if t.HooksSocket != "" {
+			b.hooks = unixProxy(t.HooksSocket)
+		}
+		m[t.Host] = b
 	}
 	rt.upstreams.Store(&m)
 	return nil
 }
 
-func (rt *router) current() map[string]*httputil.ReverseProxy {
+func (rt *router) current() map[string]backend {
 	if p := rt.upstreams.Load(); p != nil {
 		return *p
 	}
@@ -83,12 +97,19 @@ func (rt *router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if h, _, err := net.SplitHostPort(host); err == nil {
 		host = h
 	}
-	proxy, ok := rt.current()[host]
+	b, ok := rt.current()[host]
 	if !ok {
 		rt.unknownHost(w, r)
 		return
 	}
-	proxy.ServeHTTP(w, r)
+	// /hooks/* goes to the host's webhook-ingest sidecar when one is configured;
+	// a host without one falls through to the app (which 404s), so behaviour for
+	// existing hosts is unchanged.
+	if b.hooks != nil && (r.URL.Path == "/hooks" || strings.HasPrefix(r.URL.Path, "/hooks/")) {
+		b.hooks.ServeHTTP(w, r)
+		return
+	}
+	b.app.ServeHTTP(w, r)
 }
 
 // unknownHost answers a request for a host we don't serve: a redirect to the
