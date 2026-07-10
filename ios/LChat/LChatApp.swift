@@ -349,7 +349,10 @@ struct RootView: View {
                     nav.selectInstance(known)
                     currentSpaceID = known.id
                     // Restored state, not a navigation — landing in your space
-                    // must not play a push animation over the home screen.
+                    // must not play a push animation over the home screen. The
+                    // hydrate races the first frame so last session's rows are
+                    // up before (or with) the view's own load.
+                    Task { await nav.store?.hydrate() }
                     var t = Transaction()
                     t.disablesAnimations = true
                     withTransaction(t) { path = [.chats] }
@@ -508,7 +511,14 @@ struct RootView: View {
             UserDefaults.standard.set(inst.id, forKey: "lastInstanceID")
         }
         currentSpaceID = inst.id
-        if path != [.chats] { path = [.chats] }
+        // Rows first, then the slide: hydrate is a few-ms Keychain read (a
+        // no-op on a store that's already live), so the chat list is visible
+        // DURING the push animation instead of materialising after it.
+        let store = nav.store
+        Task {
+            await store?.hydrate()
+            if path != [.chats] { path = [.chats] }
+        }
     }
 
     // Sign out = clear this device (the spaces live in the member's Eleven

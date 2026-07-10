@@ -466,7 +466,9 @@ struct ThreadDestination: View {
                 }
         } else if store.loading || store.threads.isEmpty {
             ProgressView()
-                .task { await store.refresh() } // cold-launch tap: make sure a load is in flight
+                // Cold-launch tap: the snapshot usually resolves the thread
+                // instantly; the refresh covers a genuinely new one.
+                .task { await store.hydrate(); await store.refresh() }
         } else {
             ContentUnavailableView("Chat not found", systemImage: "bubble.left")
         }
