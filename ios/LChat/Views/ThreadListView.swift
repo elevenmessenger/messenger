@@ -104,16 +104,13 @@ struct ThreadListView: View {
         }
         // First load only — entering a space whose chats we already hold shows
         // them immediately; otherwise the brand's smoke plays under the (already
-        // slid-in) chrome and dissolves as the rows land. The animation is
-        // scoped INSIDE the overlay: hung on the outer view it crossfaded the
-        // navigation title (the space name) every time the load settled.
+        // slid-in) chrome until the rows land. Deliberately NO fade in or out:
+        // the only motion is the navigation slide itself — any animation here
+        // repaints around the large title and reads as the space name fading.
         .overlay {
-            ZStack {
-                if store.loading && store.threads.isEmpty {
-                    ChatsLoadingScene().transition(.opacity)
-                }
+            if store.loading && store.threads.isEmpty {
+                ChatsLoadingScene()
             }
-            .animation(.easeOut(duration: 0.2), value: store.loading && store.threads.isEmpty)
         }
         .overlay { if !store.loading && store.threads.isEmpty { empty } }
         // The funnel can narrow the list to nothing — say so instead of
@@ -418,13 +415,15 @@ struct ThreadListView: View {
 // smoke-and-motes scene (web bootscene.js's native twin), with the spinner
 // joining only if the load drags — the same tuned feel as the retired
 // space-switch scene it replaces. Reduce Motion drops the drifting particles.
+// The surface stays out of the large-title region (it respects the safe area)
+// so the space name never has loader pixels moving under it.
 private struct ChatsLoadingScene: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var spinner = false
 
     var body: some View {
         ZStack {
-            Color(.systemBackground).ignoresSafeArea()
+            Color(.systemBackground)
             // A fraction of full strength: the shared AmbientField is tuned
             // for the create-space stage, where the scene IS the show — in a
             // loading beat it's barely noticeable, by design.
@@ -435,7 +434,7 @@ private struct ChatsLoadingScene: View {
         }
         .task {
             try? await Task.sleep(for: .seconds(0.5))
-            withAnimation(.easeInOut(duration: 0.25)) { spinner = true }
+            spinner = true
         }
     }
 }
