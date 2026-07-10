@@ -309,7 +309,7 @@ struct NativeChatView: View {
                             // button unclickable.
                             .contentShape(Circle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(NoPressDimButtonStyle())
                     .help(thread.title)
                     .contextMenu { threadMenu(thread) }
                 }
@@ -1174,7 +1174,7 @@ struct NativeChatView: View {
                 .fill(t.id == selectedID ? Color.accentColor.opacity(0.16) : .clear))
             .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(NoPressDimButtonStyle())
         .contextMenu { threadMenu(t) }
     }
 
@@ -1413,5 +1413,14 @@ private struct GroupThreadSurface: View {
         } else {
             feed()
         }
+    }
+}
+
+// Chat-index buttons (rows, rail avatars): selection is the only highlight.
+// The stock .plain style dims the label on mousedown, which reads as a
+// translucency flicker on every chat switch — this style just doesn't.
+struct NoPressDimButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
     }
 }
