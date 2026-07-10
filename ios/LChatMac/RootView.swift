@@ -190,6 +190,21 @@ struct RootView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onAppear { if let s = app.selection { activated.insert(s) } }
         .onChange(of: app.selection) { _, s in if let s { activated.insert(s) } }
+        // THE drop-to-attach region — one for the whole detail area, delivered
+        // to whichever feed currently claims the router. Never per-pane: the
+        // keep-alive ZStack means overlapping regions, and drop targeting picks
+        // the topmost one regardless of opacity/allowsHitTesting, so a hidden
+        // space's region hijacks or dead-ends drops meant for the visible one.
+        .onDrop(of: NativeFeedView.droppableTypes, delegate: PaneDropDelegate())
+    }
+}
+
+// validateDrop is consulted per drag session (unlike the registered type list),
+// so the + badge tracks the live claimant: no active feed → the drag bounces.
+private struct PaneDropDelegate: DropDelegate {
+    func validateDrop(info: DropInfo) -> Bool { PaneDropRouter.shared.canDrop }
+    func performDrop(info: DropInfo) -> Bool {
+        PaneDropRouter.shared.deliver(info.itemProviders(for: NativeFeedView.droppableTypes))
     }
 }
 
