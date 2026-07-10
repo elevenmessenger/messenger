@@ -190,6 +190,8 @@ func runRouter(args []string) {
 		"redirect requests for unknown hosts here, e.g. https://elevenmessenger.com (env: LCHAT_FALLBACK_URL); empty keeps the plain 404")
 	wildcardDomains := fs.String("wildcard-domains", envOr("LCHAT_WILDCARD_DOMAINS", ""),
 		"comma-separated base domains to serve a *.domain wildcard cert for, obtained via ACME DNS-01 (env: LCHAT_WILDCARD_DOMAINS; needs LCHAT_DNSIMPLE_TOKEN)")
+	devHTTP := fs.String("dev-http", os.Getenv("LCHAT_ROUTER_DEV_HTTP"),
+		"serve plain HTTP on this address INSTEAD of TLS+ACME — local development only, never in production (env: LCHAT_ROUTER_DEV_HTTP)")
 	_ = fs.Parse(args)
 
 	reg, err := openRegistry(*registryPath)
@@ -201,6 +203,39 @@ func runRouter(args []string) {
 		log.Fatalf("router: load routes: %v", err)
 	}
 	rt.fallbackURL = *fallbackURL
+
+	// Local development only: serve the real routing handler (host dispatch,
+	// /hooks/* split, reload-on-SIGHUP) over plain HTTP, skipping TLS/ACME
+	// entirely — no public DNS or certs on a laptop. Everything below this
+	// block is the production TLS front door.
+	if *devHTTP != "" {
+		sighup := make(chan os.Signal, 1)
+		signal.Notify(sighup, syscall.SIGHUP)
+		go func() {
+			for range sighup {
+				if err := rt.reload(); err != nil {
+					log.Printf("router: reload failed: %v", err)
+					continue
+				}
+				log.Printf("router: reloaded (%d route(s))", len(rt.current()))
+			}
+		}()
+		srv := &http.Server{Addr: *devHTTP, Handler: rt, ReadHeaderTimeout: 10 * time.Second}
+		go func() {
+			log.Printf("router: DEV MODE — plain HTTP on %s (no TLS, no ACME), %d route(s), registry %s",
+				*devHTTP, len(rt.current()), *registryPath)
+			if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+				log.Fatalf("router: dev listener %s: %v", *devHTTP, err)
+			}
+		}()
+		stop := make(chan os.Signal, 1)
+		signal.Notify(stop, syscall.SIGTERM, syscall.SIGINT)
+		<-stop
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(ctx)
+		return
+	}
 
 	m := &autocert.Manager{
 		Prompt: autocert.AcceptTOS,
