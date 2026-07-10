@@ -1,0 +1,184 @@
+package main
+
+// eleven import slack — migrate a Slack workspace export into a fresh Eleven
+// space. See docs/slack-import.md for the design and trust model.
+
+import (
+	"flag"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"strconv"
+	"time"
+
+	"lchat/internal/slackexport"
+	"lchat/internal/slackimport"
+)
+
+func runImport(args []string) {
+	if len(args) < 1 || args[0] != "slack" {
+		die("usage: eleven import slack <export.zip> --url <space> --admin-token <token>")
+	}
+	fs := flag.NewFlagSet("import slack", flag.ExitOnError)
+	baseURL := fs.String("url", "", "the space to import into (https://…)")
+	adminToken := fs.String("admin-token", os.Getenv("ELEVEN_ADMIN_TOKEN"), "the space's admin token (env: ELEVEN_ADMIN_TOKEN)")
+	slackToken := fs.String("slack-token", os.Getenv("SLACK_TOKEN"), "Slack token for downloading files (env: SLACK_TOKEN); omit to skip file bytes")
+	expireDays := fs.Int("expire-days", 14, "days before unclaimed sign-in links die")
+	journalPath := fs.String("journal", "", "resume-state file (default: <export>.eleven-import.db)")
+	dryRun := fs.Bool("dry-run", false, "parse and print the plan; import nothing")
+	force := fs.Bool("force", false, "skip the fresh-space check")
+	// Go's flag package stops at the first positional arg — parse, take the
+	// export path, then parse the remainder so flags work on either side.
+	_ = fs.Parse(args[1:])
+	rest := fs.Args()
+	if len(rest) < 1 {
+		die("usage: eleven import slack <export.zip> --url <space> --admin-token <token>")
+	}
+	exportPath := rest[0]
+	_ = fs.Parse(rest[1:])
+	if len(fs.Args()) != 0 {
+		die("usage: eleven import slack <export.zip> --url <space> --admin-token <token>")
+	}
+
+	fmt.Fprintf(os.Stderr, "reading %s…\n", exportPath)
+	ex, err := slackexport.ReadZip(exportPath)
+	if err != nil {
+		die("%v", err)
+	}
+	printPlan(ex, *slackToken != "")
+	if *dryRun {
+		return
+	}
+	if *baseURL == "" || *adminToken == "" {
+		die("--url and --admin-token are required (get the token from your admin link)")
+	}
+
+	jp := *journalPath
+	if jp == "" {
+		jp = exportPath + ".eleven-import.db"
+	}
+	journal, err := slackimport.OpenJournal(jp, *adminToken)
+	if err != nil {
+		die("%v", err)
+	}
+	defer journal.Close()
+
+	var fetch func(slackexport.File) ([]byte, error)
+	if *slackToken != "" {
+		fetch = slackFetcher(*slackToken)
+	}
+	rep, err := slackimport.Run(slackimport.Options{
+		Base:        *baseURL,
+		AdminToken:  *adminToken,
+		Export:      ex,
+		Journal:     journal,
+		FetchFile:   fetch,
+		ClaimExpiry: time.Duration(*expireDays) * 24 * time.Hour,
+		Force:       *force,
+		Logf: func(format string, a ...any) {
+			fmt.Fprintf(os.Stderr, format+"\n", a...)
+		},
+	})
+	if err != nil {
+		die("%v\n\nThe import can be resumed: run the same command again (state: %s)", err, jp)
+	}
+	printReport(rep, *expireDays)
+}
+
+func printPlan(ex *slackexport.Export, withFiles bool) {
+	users, bots, deleted := 0, 0, 0
+	for _, u := range ex.Users {
+		switch {
+		case u.IsBot:
+			bots++
+		case u.Deleted:
+			deleted++
+		default:
+			users++
+		}
+	}
+	msgs, files := 0, 0
+	for _, ch := range ex.Channels {
+		msgs += len(ch.Messages)
+		for _, m := range ch.Messages {
+			files += len(m.Files)
+		}
+	}
+	fmt.Printf("export: %d people (+%d deactivated, %d apps), %d channels, %d messages, %d files\n",
+		users, deleted, bots, len(ex.Channels), msgs, files)
+	for _, ch := range ex.Channels {
+		fmt.Printf("  #%-24s %6d messages\n", ch.Name, len(ch.Messages))
+	}
+	if files > 0 && !withFiles {
+		fmt.Println("note: no --slack-token, so file bytes will NOT be imported (placeholders instead)")
+	}
+	if len(ex.Stats.PrivateSources) > 0 {
+		fmt.Printf("note: %v present but never imported — Eleven doesn't let an importer read private conversations\n",
+			ex.Stats.PrivateSources)
+	}
+}
+
+func printReport(rep *slackimport.Report, expireDays int) {
+	fmt.Printf("\nimported: %d members, %d chats, %d messages, %d reactions, %d files (%d skipped)\n",
+		rep.Ghosts, rep.Threads, rep.Messages, rep.Reactions, rep.FilesUploaded, rep.FilesSkipped)
+	if len(rep.Stats.UnmappedEmoji) > 0 {
+		fmt.Printf("reactions with custom emoji were skipped: %v\n", rep.Stats.UnmappedEmoji)
+	}
+	if len(rep.Unclaimable) > 0 {
+		fmt.Printf("members with no sign-in link (deactivated/apps): %v\n", rep.Unclaimable)
+	}
+	fmt.Printf(`
+Sign-in links — send each person THEIR link, individually (a link IS that
+person's account: never post the list anywhere shared). Links die in %d days;
+whoever misses the window can join fresh with a normal invite.
+
+`, expireDays)
+	for _, cl := range rep.ClaimLinks {
+		fmt.Printf("%-30s %s\n", cl.Name, cl.Link)
+	}
+}
+
+// slackFetcher downloads url_private file bytes with the Slack token,
+// honouring 429 Retry-After (Slack throttles file downloads hard).
+func slackFetcher(token string) func(slackexport.File) ([]byte, error) {
+	hc := &http.Client{Timeout: 5 * time.Minute}
+	const maxBytes = 50 << 20 // the server's per-upload cap
+	return func(f slackexport.File) ([]byte, error) {
+		if f.Size > maxBytes {
+			return nil, fmt.Errorf("%s is %d bytes (over the 50 MB cap)", f.Name, f.Size)
+		}
+		for attempt := 0; ; attempt++ {
+			req, err := http.NewRequest("GET", f.URLPrivate, nil)
+			if err != nil {
+				return nil, err
+			}
+			req.Header.Set("Authorization", "Bearer "+token)
+			resp, err := hc.Do(req)
+			if err != nil {
+				return nil, err
+			}
+			if resp.StatusCode == http.StatusTooManyRequests && attempt < 5 {
+				wait := 10 * time.Second
+				if s, err := strconv.Atoi(resp.Header.Get("Retry-After")); err == nil && s > 0 {
+					wait = time.Duration(s) * time.Second
+				}
+				resp.Body.Close()
+				time.Sleep(wait)
+				continue
+			}
+			defer resp.Body.Close()
+			if resp.StatusCode != http.StatusOK {
+				return nil, fmt.Errorf("%s: HTTP %d", f.Name, resp.StatusCode)
+			}
+			data, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
+			if err != nil {
+				return nil, err
+			}
+			if len(data) > maxBytes {
+				return nil, fmt.Errorf("%s exceeds the 50 MB cap", f.Name)
+			}
+			return data, nil
+		}
+	}
+}
