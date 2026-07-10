@@ -1697,3 +1697,66 @@ func TestCustomAppsBroadcastsAppsChanged(t *testing.T) {
 	}
 	expectAppsChanged("delete")
 }
+
+func TestNicknamesRoundTrip(t *testing.T) {
+	ts, srv := newTestServer(t)
+	tok, _, _ := joinedMember(t, srv, "viewer")
+	other, _, _ := joinedMember(t, srv, "other")
+
+	get := func(token string) (*http.Response, string) {
+		r, err := http.Get(ts.URL + "/api/nicknames?token=" + token)
+		if err != nil {
+			t.Fatalf("get: %v", err)
+		}
+		var body struct {
+			Blob string `json:"nicknames_blob"`
+		}
+		json.NewDecoder(r.Body).Decode(&body)
+		return r, body.Blob
+	}
+	post := func(token, blob string) *http.Response {
+		r, err := http.Post(ts.URL+"/api/nicknames", "application/json",
+			strings.NewReader(`{"token":"`+token+`","nicknames_blob":"`+blob+`"}`))
+		if err != nil {
+			t.Fatalf("post: %v", err)
+		}
+		return r
+	}
+
+	// Token-gated on both verbs.
+	if r, _ := get("bogus"); r.StatusCode != http.StatusForbidden {
+		t.Fatalf("bad-token get: want 403, got %d", r.StatusCode)
+	}
+	if r := post("bogus", "sealed"); r.StatusCode != http.StatusForbidden {
+		t.Fatalf("bad-token post: want 403, got %d", r.StatusCode)
+	}
+
+	// Never set → empty blob, not an error.
+	if r, blob := get(tok); r.StatusCode != http.StatusOK || blob != "" {
+		t.Fatalf("unset: want 200/empty, got %d/%q", r.StatusCode, blob)
+	}
+
+	// Round-trip; the blob is opaque ciphertext to the server.
+	if r := post(tok, "sealed-overrides-v1"); r.StatusCode != http.StatusOK {
+		t.Fatalf("post: want 200, got %d", r.StatusCode)
+	}
+	if _, blob := get(tok); blob != "sealed-overrides-v1" {
+		t.Fatalf("round-trip: got %q", blob)
+	}
+
+	// Viewer-private: another member reads their OWN (empty) blob, never yours.
+	if _, blob := get(other); blob != "" {
+		t.Fatalf("other member saw a foreign blob: %q", blob)
+	}
+
+	// Oversized blob is rejected; "" clears.
+	if r := post(tok, strings.Repeat("a", 64*1024+1)); r.StatusCode != http.StatusBadRequest {
+		t.Fatalf("oversized: want 400, got %d", r.StatusCode)
+	}
+	if r := post(tok, ""); r.StatusCode != http.StatusOK {
+		t.Fatalf("clear: want 200, got %d", r.StatusCode)
+	}
+	if _, blob := get(tok); blob != "" {
+		t.Fatalf("clear: got %q", blob)
+	}
+}
