@@ -1325,7 +1325,7 @@ struct NativeChatView: View {
                    messageText: previewText(kind: "dm", payload: p)) {
                 deliver = styled
             }
-            UNUserNotificationCenter.current().add(
+            try? await UNUserNotificationCenter.current().add(
                 UNNotificationRequest(identifier: UUID().uuidString, content: deliver, trigger: nil))
         }
     }
