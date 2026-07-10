@@ -86,6 +86,7 @@ import {
   renderSurfaces,
   renderApp as renderMiniApp,
   appByName,
+  appIsQuiet,
   appForType,
   appWantsChatView,
   appDefaultView,
@@ -113,6 +114,7 @@ import "/static/apps/connect.js";
 import "/static/apps/dnsimple.js";
 import "/static/apps/github.js";
 import "/static/apps/emoji.js"; // /emoji — the command-panel reference app
+import "/static/apps/dice.js"; // /roll — the quiet-app (quiet:true) reference app
 import "/static/apps/gif.js"; // /gif — Giphy search in a command panel (bring-your-own key; posts via ctx.host.gif)
 import { startTour } from "/static/apps/tutorial.js"; // also registers the /tutorial floor command
 import { startSetup } from "/static/apps/setup.js"; // the first-run setup conversation (also registers its app)
@@ -5052,6 +5054,17 @@ async function createAppThread(appName) {
   threadApp[r.thread_id] = appName;
   const a = appByName(appName);
   threadName[r.thread_id] = a ? a.title || a.name : appName;
+  // A quiet app's thread exists (so its events have somewhere to land) but must
+  // not force its own way into view on first use — hide it server-side before
+  // loadThreads() ever has a chance to render it visible (issue #227).
+  if (appIsQuiet(appName)) {
+    hidden[r.thread_id] = true;
+    await fetch(`/api/threads/${encodeURIComponent(r.thread_id)}/hidden`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token: session.token, hidden: true }),
+    }).catch(() => {});
+  }
   await loadThreads();
   renderThreadList();
   return r.thread_id;
@@ -6478,8 +6491,22 @@ function connectWS() {
       } catch {}
       return;
     }
-    // New activity reopens a closed chat (the server clears its hidden flag too).
-    hidden[tid] = false;
+    // New activity normally reopens a closed chat — the server clears its hidden
+    // flag on every message insert (db.go's insertMessage), unconditionally,
+    // because it never learns which app owns a thread (see CLAUDE.md) and so
+    // can't tell a quiet app's activity from anything else. A quiet app's
+    // thread must stay exactly as the user left it, so when activity lands in
+    // one we're keeping hidden, reassert the hide the server just cleared
+    // (issue #227) — otherwise the very next reload would show it again.
+    if (hidden[tid] && appIsQuiet(threadApp[tid])) {
+      fetch(`/api/threads/${encodeURIComponent(tid)}/hidden`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token: session.token, hidden: true }),
+      }).catch(() => {});
+    } else {
+      hidden[tid] = false;
+    }
     // Decrypt once up front: the payload feeds the list preview, and the sender
     // identity inside it decides the unread dot — your own message (sent from
     // another device or tab) must not light the chat up, and replying elsewhere

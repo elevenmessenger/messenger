@@ -206,6 +206,7 @@ without naming the secret in the line.
 | `groupCapable` |   | `true` if the app can ALSO be added to a group chat (⋮ → Add apps), where one shared instance runs for everyone. Orthogonal to `personal`. See "Group-scoped apps". |
 | `groupChatOnly`|   | 🤖 Pairs with a `chatMessage` hook: the app still projects into a GROUP chat's feed, but its own personal thread stays a takeover (never grows a Chat view). See "Companion projection" above; `vault.js` is the example. |
 | `listed`       |   | `false` for a host-mounted app that is never user-instantiable (the chat feed, `setup`, the `groupapps` registry). Defaults to `true`. |
+| `quiet`        |   | 🤖 `true` if a command answering in place must never itself force this app's PERSONAL thread into view. The thread still exists and still gets every event — that's the only durable record of the interaction — this only governs visibility. See "Quiet apps" below and issue #227. |
 | `scope`        |   | **Deprecated** — being dissolved into the flags above (#405). Still accepted: `"personal"`/`"shared"`/`"system"` derive the flags, and vice-versa. See "Instance & discovery flags". |
 | `requiresService`| | A connected-service name (e.g. `"dnsimple"`). The app is hidden from New chat until that service is linked — how a service "installs" its companion app. See `docs/connected-services.md`. |
 | `initialState` | ✓ | `() => state`. A **factory**, called to seed each thread's empty state. |
@@ -369,6 +370,44 @@ render.) Three rules keep this honest:
 
 A default-command thread is text-only: the composer hides its attach affordances
 (there's no one to read a file), and they return if a bot joins.
+
+### Quiet apps
+
+🤖 A personal command answers **in place** by design (CLAUDE.md), but by
+default it still has a side effect on your sidebar: the first time you run
+a personal app's global command, its app-thread is created — via
+`resolveAppThread`/`createAppThread` in `shell.js` — and appears in the
+thread list, whether or not the command actually did anything. That's right
+for To-do or Notes (the thread IS where the item now lives, so surfacing it
+is the point), but wrong for an app whose commands mostly just answer a
+question or offer an action chip — it shouldn't spawn a sidebar entry the
+user never asked for.
+
+Set **`quiet: true`** and the app's personal thread stops forcing its own way
+into view. The thread still exists — it's still the only durable record of
+the interaction, and every event you `ctx.emit` still lands there exactly as
+before — `quiet` only changes *visibility*, never storage:
+
+- **Brand new** (never interacted with before): the thread is created (so
+  your command has somewhere to emit into) but stays hidden — no new sidebar
+  row.
+- **Already visible** (the user has it open or it's in their list): nothing
+  changes. Quiet is a no-op once the thread is already showing.
+- **Was visible, then the user closed it**: your command's activity — a
+  reply, a panel, or an emitted event — must not reopen it. Only the user's
+  own tap (an action chip's `ctx.open`, or finding it via the Apps menu)
+  brings it back, and when it does, every event sent while it was hidden is
+  already there waiting.
+
+You don't have to do anything else to get this — no different `ctx.emit`,
+no different reply shape. The enforcement lives entirely in the host
+(`createAppThread` creates it pre-hidden; the WS message handler reasserts
+the hide instead of letting the server's default "new activity reopens a
+closed chat" rule apply) because the **server never learns which app owns a
+thread** (see CLAUDE.md), so only the client can make this call. See issue
+#227. `quiet` only means something for a **personal** app-thread — it has no
+effect on a `groupCapable` app's shared group instance, since that thread is
+the chat the user already has open, never one the command creates.
 
 ### Command panels — a transient results surface
 
