@@ -309,13 +309,19 @@ func (db *sqliteStore) createLinkToken(userID string) (string, error) {
 	return tok, err
 }
 
-// linkTokenUser resolves a token hash to its user and bumps last_seen.
+// linkTokenUser resolves a token hash to its user and bumps last_seen — but
+// only when the recorded value is over a day stale. last_seen exists solely
+// for the devices list, where day granularity is plenty, and on a CAS'd
+// object store a write-per-read would turn every authenticated GET into a
+// PUT (#550 Phase 0).
 func (db *sqliteStore) linkTokenUser(tokenHash string) (string, bool) {
 	var uid string
 	if db.sql.QueryRow("SELECT user_id FROM link_tokens WHERE token_hash = ?", tokenHash).Scan(&uid) != nil {
 		return "", false
 	}
-	db.sql.Exec("UPDATE link_tokens SET last_seen = ? WHERE token_hash = ?", time.Now().Unix(), tokenHash)
+	now := time.Now().Unix()
+	db.sql.Exec("UPDATE link_tokens SET last_seen = ? WHERE token_hash = ? AND last_seen < ?",
+		now, tokenHash, now-lastSeenGranularity)
 	return uid, true
 }
 
