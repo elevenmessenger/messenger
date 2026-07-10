@@ -6819,6 +6819,16 @@ async function showDiscover() {
           backdrop.remove();
           await loadThreads();
           renderThreadList();
+          // Tell the room — the same action-line shape announceJoin sends,
+          // but in the joiner's own voice ("Paul joined", not "… added Paul").
+          // The join field nudges other clients to refresh their member list.
+          const key = threadKeys[row.id];
+          if (key && ws && ws.readyState === WebSocket.OPEN) {
+            const me = session.name || "New member";
+            const payload = { name: me, text: `${me} joined`, join: myUserId ? [myUserId] : [], ts: Date.now(), action: true };
+            if (myUserId) payload.uid = myUserId;
+            ws.send(JSON.stringify({ type: "msg", thread_id: row.id, blob: await encrypt(key, payload) }));
+          }
           openThread(row.id);
         } catch (e) {
           console.error(e);
