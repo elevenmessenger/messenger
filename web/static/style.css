@@ -1854,7 +1854,7 @@ input.switch:disabled { opacity: 0.5; cursor: default; }
   text-align: center;
   font-size: 15px;
 }
-.nick-area .row { justify-content: center; gap: 10px; margin-top: 8px; }
+.nick-area .row { display: flex; justify-content: center; gap: 10px; margin-top: 8px; }
 
 /* ---- multi-thread layout (docs/threads-and-dms.md) ---- */
 .tt { display: flex; height: 100%; width: 100%; background: var(--panel); }
