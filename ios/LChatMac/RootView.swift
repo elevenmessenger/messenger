@@ -191,20 +191,34 @@ struct RootView: View {
         .onAppear { if let s = app.selection { activated.insert(s) } }
         .onChange(of: app.selection) { _, s in if let s { activated.insert(s) } }
         // THE drop-to-attach region — one for the whole detail area, delivered
-        // to whichever feed currently claims the router. Never per-pane: the
-        // keep-alive ZStack means overlapping regions, and drop targeting picks
-        // the topmost one regardless of opacity/allowsHitTesting, so a hidden
-        // space's region hijacks or dead-ends drops meant for the visible one.
-        .onDrop(of: NativeFeedView.droppableTypes, delegate: PaneDropDelegate())
+        // to the registered feed of the pane selected at drag time. Never
+        // per-pane: the keep-alive ZStack means overlapping regions, and drop
+        // targeting picks the topmost one regardless of opacity or
+        // allowsHitTesting, so a hidden space's region hijacks or dead-ends
+        // drops meant for the visible one.
+        .onDrop(of: NativeFeedView.droppableTypes, delegate: PaneDropDelegate(app: app))
     }
 }
 
-// validateDrop is consulted per drag session (unlike the registered type list),
-// so the + badge tracks the live claimant: no active feed → the drag bounces.
+// Resolves the drop's pane at DRAG time, from the live selection — never from
+// view-lifecycle events (an isActive-flip claim scheme lost the owner to a
+// coalesced onChange; see PaneDropRouter). The key mirrors nativeInstance(for:):
+// a chat routes to the feed registered under its instance's origin.
 private struct PaneDropDelegate: DropDelegate {
-    func validateDrop(info: DropInfo) -> Bool { PaneDropRouter.shared.canDrop }
+    let app: MacAppState
+    private var selectedPaneKey: String? {
+        guard let sel = app.selection,
+              let chat = app.chats.first(where: { $0.id == sel }) else { return nil }
+        return chat.origin?.absoluteString
+    }
+    // Consulted per drag session (unlike the registered type list), so the
+    // + badge tracks the live selection: no registered feed → the drag bounces.
+    func validateDrop(info: DropInfo) -> Bool {
+        PaneDropRouter.shared.canDrop(over: selectedPaneKey)
+    }
     func performDrop(info: DropInfo) -> Bool {
-        PaneDropRouter.shared.deliver(info.itemProviders(for: NativeFeedView.droppableTypes))
+        PaneDropRouter.shared.deliver(info.itemProviders(for: NativeFeedView.droppableTypes),
+                                      over: selectedPaneKey)
     }
 }
 
