@@ -41,6 +41,55 @@ func TestSQLitePutBlobBadVersion(t *testing.T) {
 	}
 }
 
+// SQLite-specific (backdating needs SQL): last_seen bumps at most once per
+// lastSeenGranularity — an hour-stale value stays put, a two-day-stale one
+// refreshes. Guards the no-write-per-read property an object store depends on.
+func TestSQLiteLastSeenCoarse(t *testing.T) {
+	st, err := openSQLiteStore(t.TempDir() + "/store.db")
+	if err != nil {
+		t.Fatalf("openSQLiteStore: %v", err)
+	}
+	if err := st.createUser("u1"); err != nil {
+		t.Fatalf("createUser: %v", err)
+	}
+	tok, err := st.createLinkToken("u1")
+	if err != nil {
+		t.Fatalf("createLinkToken: %v", err)
+	}
+	lastSeen := func() int64 {
+		var v int64
+		if err := st.sql.QueryRow("SELECT last_seen FROM link_tokens WHERE token_hash = ?",
+			hashToken(tok)).Scan(&v); err != nil {
+			t.Fatalf("read last_seen: %v", err)
+		}
+		return v
+	}
+	backdate := func(by int64) int64 {
+		v := lastSeen() - by
+		if _, err := st.sql.Exec("UPDATE link_tokens SET last_seen = ? WHERE token_hash = ?",
+			v, hashToken(tok)); err != nil {
+			t.Fatalf("backdate: %v", err)
+		}
+		return v
+	}
+
+	fresh := backdate(3600) // an hour stale: within granularity, must not rewrite
+	if _, ok := st.linkTokenUser(hashToken(tok)); !ok {
+		t.Fatalf("linkTokenUser: want ok")
+	}
+	if got := lastSeen(); got != fresh {
+		t.Fatalf("hour-stale last_seen rewritten: want %d, got %d", fresh, got)
+	}
+
+	stale := backdate(2 * lastSeenGranularity) // two days stale: must refresh
+	if _, ok := st.linkTokenUser(hashToken(tok)); !ok {
+		t.Fatalf("linkTokenUser: want ok")
+	}
+	if got := lastSeen(); got <= stale {
+		t.Fatalf("two-day-stale last_seen not refreshed: still %d", got)
+	}
+}
+
 // testVaultStore runs the shared contract suite against one backend.
 func testVaultStore(t *testing.T, newStore func(t *testing.T) vaultStore) {
 	mkCred := func(id string) *webauthn.Credential {
@@ -303,24 +352,8 @@ func testVaultStore(t *testing.T, newStore func(t *testing.T) vaultStore) {
 		}
 	})
 
-	t.Run("CeremonyProofs", func(t *testing.T) {
-		st := newStore(t)
-		st.createUser("u1")
-		proof, err := st.createCeremonyProof("u1")
-		if err != nil || proof == "" {
-			t.Fatalf("createCeremonyProof: %q %v", proof, err)
-		}
-		if uid, ok := st.ceremonyUser(hashToken(proof)); !ok || uid != "u1" {
-			t.Fatalf("ceremonyUser: want (u1, true), got (%q, %v)", uid, ok)
-		}
-		// Hash-keyed, like link tokens.
-		if _, ok := st.ceremonyUser(proof); ok {
-			t.Fatalf("plaintext proof resolved — store must be keyed by hash")
-		}
-		if _, ok := st.ceremonyUser(hashToken("wrong")); ok {
-			t.Fatalf("unknown proof hash resolved")
-		}
-	})
+	// Ceremony proofs deliberately have no contract entry: they left the store
+	// entirely — stateless HMAC tokens, tested in stateless_test.go.
 }
 
 // b64CredID renders a raw credential id the way stores key it (base64url,

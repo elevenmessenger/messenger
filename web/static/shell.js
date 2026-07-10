@@ -1446,6 +1446,17 @@ const APP_VERSION = (document.querySelector('meta[name="app-version"]') || {}).c
 // the invite UI only; the server enforces it regardless.
 const USER_INVITES = ((document.querySelector('meta[name="user-invites"]') || {}).content || "") === "1";
 
+// Whether THIS member may invite: the toggle governs ordinary members, but an
+// admin always can — otherwise the person who just set the space up couldn't
+// bring anyone in without a trip to the admin console (a path we're
+// sunsetting). Live read, so it's correct once the roster (which carries our
+// role) has loaded.
+function inviteAllowed() {
+  if (USER_INVITES) return true;
+  const me = roster.find((e) => e.user_id === myUserId);
+  return !!(me && me.role === "admin");
+}
+
 // True when a composer holds unsent text — reload paths check this so picking up
 // an update never eats someone's draft. Covers every mounted chat-app composer
 // (Split view shows two) plus the legacy #text box.
@@ -1580,8 +1591,8 @@ window.lchatPaletteItems = () => {
   const others = roster.some((e) => e.user_id !== myUserId && e.public_key);
   const actions = [{ id: "new-chat", label: "New chat" }];
   if (others) actions.push({ id: "new-group", label: "New group" });
-  actions.push({ id: "discover", label: "Discover groups" });
-  if (USER_INVITES) actions.push({ id: "invite", label: "Invite someone" });
+actions.push({ id: "discover", label: "Discover groups" });
+  if (inviteAllowed()) actions.push({ id: "invite", label: "Invite someone" });
   if (personalApps().length) actions.push({ id: "apps", label: "Open apps" });
   actions.push(
     { id: "add-device", label: "Add a device" },
@@ -6523,7 +6534,7 @@ function showNewChat(startMode) {
         toggle.onclick = () => render("group");
         head.appendChild(toggle);
       }
-      const disc = document.createElement("button");
+const disc = document.createElement("button");
       disc.className = "linkish";
       disc.textContent = "Discover";
       disc.onclick = () => {
@@ -6531,7 +6542,7 @@ function showNewChat(startMode) {
         showDiscover();
       };
       head.appendChild(disc);
-      if (USER_INVITES) {
+      if (inviteAllowed()) {
         const inv = document.createElement("button");
         inv.className = "linkish";
         inv.textContent = "Invite someone";
@@ -6576,7 +6587,7 @@ function showNewChat(startMode) {
     if (!others.length) {
       const p = document.createElement("p");
       p.className = "sub";
-      if (USER_INVITES) {
+      if (inviteAllowed()) {
         p.textContent = "No connections yet — invite someone to start chatting.";
         card.appendChild(p);
         const btn = document.createElement("button");
@@ -6733,7 +6744,7 @@ function showNewChat(startMode) {
   // Honour a requested start view only when it's usable, else fall back.
   let start = "people";
   if (startMode === "group" && others.length) start = "group";
-  if (startMode === "invite" && USER_INVITES) start = "invite";
+  if (startMode === "invite" && inviteAllowed()) start = "invite";
   render(start);
 }
 

@@ -2,7 +2,6 @@ package main
 
 import (
 	"errors"
-	"time"
 
 	"github.com/go-webauthn/webauthn/webauthn"
 )
@@ -12,10 +11,10 @@ import (
 // token can write, but the previous versions survive until pushed out).
 const blobKeepVersions = 5
 
-// ceremonyWindow is how long a ceremony proof stays "fresh". Destructive ops
-// (revoking devices, deleting the blob) demand a passkey ceremony completed
-// within this window, so a stolen link token can never reduce access.
-const ceremonyWindow = 5 * time.Minute
+// lastSeenGranularity is how stale a link token's last_seen must be before a
+// lookup rewrites it (seconds). Day-coarse keeps the devices list honest while
+// sparing an object-store backend a write per authenticated read.
+const lastSeenGranularity = int64(24 * 60 * 60)
 
 // errBadVersion reports an If-Match version string the store cannot even
 // interpret (as opposed to one that merely mismatches, which is a conflict).
@@ -85,7 +84,9 @@ type vaultStore interface {
 	// createLinkToken mints a bearer token for a user and returns the plaintext
 	// (shown/stored client-side once; only the hash persists in the store).
 	createLinkToken(uid string) (token string, err error)
-	// linkTokenUser resolves a token HASH to its user and bumps last_seen.
+	// linkTokenUser resolves a token HASH to its user, bumping last_seen at
+	// most once per lastSeenGranularity (day-coarse — the devices list doesn't
+	// need better, and an object store shouldn't pay a write per read).
 	// Callers hash the presented plaintext (hashToken) — the store is keyed by
 	// hash and never sees a live token after minting.
 	linkTokenUser(tokenHash string) (uid string, ok bool)
@@ -97,13 +98,8 @@ type vaultStore interface {
 	// doesn't exist or belongs to someone else.
 	deleteDevice(uid, id string) (ok bool, err error)
 
-	// ---- ceremony proofs (short-lived; slated to become stateless HMACs) ----
-
-	// createCeremonyProof mints the short-lived proof returned by a verified
-	// passkey ceremony; ceremonyUser resolves a proof HASH, honouring the
-	// ceremonyWindow freshness cut-off.
-	createCeremonyProof(uid string) (proof string, err error)
-	ceremonyUser(proofHash string) (uid string, ok bool)
+	// Ceremony proofs are deliberately NOT here: they became stateless HMAC
+	// tokens (stateless.go) — a store that persists nothing needs no methods.
 }
 
 // Device is link-token metadata for the devices list — ids and timestamps

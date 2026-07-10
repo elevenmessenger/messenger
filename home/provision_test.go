@@ -247,10 +247,7 @@ func TestDeleteSpaceRequiresFreshCeremony(t *testing.T) {
 	}
 
 	// A fresh ceremony proof authorises it, and home forwards the requester uid.
-	proof, err := s.store.createCeremonyProof(uid)
-	if err != nil {
-		t.Fatal(err)
-	}
+	proof := s.keys.mintCeremonyProof(uid)
 	if r := del(map[string]string{"X-Ceremony-Proof": proof}); r.StatusCode != http.StatusOK {
 		t.Fatalf("with ceremony: %d, want 200", r.StatusCode)
 	}

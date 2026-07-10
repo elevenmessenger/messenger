@@ -2302,8 +2302,9 @@ func (s *Server) createDeviceInvite(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
-// postUserInvite lets an ordinary member invite a brand-new person straight into a
-// DM — gated by the "users can invite" admin setting (off by default). The browser
+// postUserInvite lets a member invite a brand-new person straight into a DM.
+// Ordinary members are gated by the "users can invite" admin setting (off by
+// default); an admin may always invite. The browser
 // generates the DM key and hands us only wrapped blobs: `wrapped` is the key
 // encrypted to the invite secret (so the joiner recovers it), `self_wrapped` is it
 // wrapped to the inviter's own public key. With no thread_id we create the pending
@@ -2327,13 +2328,17 @@ func (s *Server) postUserInvite(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusForbidden, "not a member")
 		return
 	}
-	if !s.db.usersCanInvite() {
-		httpError(w, http.StatusForbidden, "inviting is turned off")
-		return
-	}
 	uid, ok := s.db.deviceTokenUser(body.Token)
 	if !ok {
 		httpError(w, http.StatusForbidden, "no user for token")
+		return
+	}
+	// The "members can invite" toggle governs ordinary members; an admin can
+	// always invite. Without the bypass the person who just set the space up
+	// couldn't bring anyone in without flipping the toggle in the admin
+	// console — a path we're sunsetting.
+	if !s.db.usersCanInvite() && s.db.userRole(uid) != "admin" {
+		httpError(w, http.StatusForbidden, "inviting is turned off")
 		return
 	}
 	if body.ID == "" || len(body.ID) > 200 || body.Wrapped == "" || len(body.Wrapped) > 4096 ||

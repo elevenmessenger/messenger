@@ -1934,3 +1934,40 @@ func TestOpenGroups(t *testing.T) {
 		t.Fatalf("joiner's empty key slot was filled: %q", w)
 	}
 }
+
+func TestAdminCanAlwaysInvite(t *testing.T) {
+	ts, srv := newTestServer(t)
+	adminTok, adminUID, _ := joinedMember(t, srv, "boss")
+	if err := srv.db.setUserRole(adminUID, "admin"); err != nil {
+		t.Fatalf("setUserRole: %v", err)
+	}
+	memberTok, _, _ := joinedMember(t, srv, "pal")
+	if err := srv.db.setUsersCanInvite(false); err != nil {
+		t.Fatalf("setUsersCanInvite: %v", err)
+	}
+
+	post := func(token, id string) *http.Response {
+		body := `{"token":"` + token + `","id":"` + id + `","wrapped":"w","claim_hash":"h","label_blob":"lb","self_wrapped":"sw"}`
+		r, err := http.Post(ts.URL+"/api/invites", "application/json", strings.NewReader(body))
+		if err != nil {
+			t.Fatalf("post: %v", err)
+		}
+		return r
+	}
+
+	// The toggle governs ordinary members…
+	if r := post(memberTok, "inv-member-try"); r.StatusCode != http.StatusForbidden {
+		t.Fatalf("member with invites off: want 403, got %d", r.StatusCode)
+	}
+	// …but never the admin.
+	if r := post(adminTok, "inv-admin-try"); r.StatusCode != http.StatusOK {
+		t.Fatalf("admin with invites off: want 200, got %d", r.StatusCode)
+	}
+	// Flipping the toggle on admits members too (the pre-existing behaviour).
+	if err := srv.db.setUsersCanInvite(true); err != nil {
+		t.Fatalf("setUsersCanInvite: %v", err)
+	}
+	if r := post(memberTok, "inv-member-ok"); r.StatusCode != http.StatusOK {
+		t.Fatalf("member with invites on: want 200, got %d", r.StatusCode)
+	}
+}

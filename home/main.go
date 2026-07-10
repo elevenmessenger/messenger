@@ -40,10 +40,11 @@ type Server struct {
 	// object store later; handlers never know which.
 	store vaultStore
 	wa    *waRelyingParty
-	// sessions holds in-flight WebAuthn ceremony state (challenge -> finish).
-	// In-memory on purpose: ceremonies live seconds, and losing them on a
-	// redeploy just means re-tapping the button.
-	sessions *sessionStore
+	// keys mints/verifies home's stateless auth tokens (stateless.go): HMAC
+	// ceremony proofs and AES-GCM-sealed in-flight WebAuthn sessions. Nothing
+	// per-ceremony is held in this process — any replica can finish what
+	// another began.
+	keys *stateKeys
 	// limiter rate-limits the ceremony begin endpoints per IP — the abuse
 	// surface of an open, anonymous registration endpoint.
 	limiter *rateLimiter
@@ -66,20 +67,53 @@ func main() {
 		"caller token for the space provisioner (env: LCHAT_CLOUD_TOKEN)")
 	flag.Parse()
 
-	store, err := openSQLiteStore(*dbPath)
+	store, storeDesc, err := openStore(*dbPath)
 	if err != nil {
-		log.Fatalf("open db: %v", err)
+		log.Fatalf("open store: %v", err)
 	}
-	s, err := newServer(store, *origin)
+	// LCHAT_HOME_SESSION_KEY signs/seals home's stateless ceremony proofs and
+	// in-flight WebAuthn sessions (stateless.go). It is auth plumbing, NOT a
+	// decryption key for any vault. Any long random string works (e.g.
+	// `openssl rand -base64 32`); it only needs setting when several replicas
+	// must honour each other's tokens. Env-only, deliberately not a flag —
+	// secrets don't belong in process listings.
+	secret := []byte(os.Getenv("LCHAT_HOME_SESSION_KEY"))
+	if len(secret) == 0 {
+		log.Printf("LCHAT_HOME_SESSION_KEY not set; using an ephemeral key — in-flight ceremonies won't survive a restart, and multiple replicas need a shared key")
+	}
+	s, err := newServer(store, *origin, secret)
 	if err != nil {
 		log.Fatalf("server: %v", err)
 	}
 	if s.cloud = newCloudProvisioner(*cloudURL, *cloudToken); s.cloud != nil {
 		log.Printf("space provisioning via %s", s.cloud.url)
 	}
-	log.Printf("home listening on %s (db: %s, origin: %s)", *addr, *dbPath, *origin)
+	log.Printf("home listening on %s (store: %s, origin: %s)", *addr, storeDesc, *origin)
 	if err := serve(*addr, s.handler()); err != nil {
 		log.Fatal(err)
+	}
+}
+
+// openStore selects the vaultStore backend by LCHAT_HOME_STORE. Unset (or
+// "sqlite") keeps today's zero-config self-hoster default; "s3" is the
+// flagship-deployment backend (#550): LCHAT_HOME_S3_BUCKET + _REGION required,
+// _PREFIX and _ENDPOINT optional, credentials from the standard AWS env.
+// Misconfiguration fails fast — an s3-selected deployment must never limp
+// along on an accidental empty local DB.
+func openStore(dbPath string) (vaultStore, string, error) {
+	switch backend := os.Getenv("LCHAT_HOME_STORE"); backend {
+	case "", "sqlite":
+		st, err := openSQLiteStore(dbPath)
+		return st, "sqlite " + dbPath, err
+	case "s3":
+		bucket, region := os.Getenv("LCHAT_HOME_S3_BUCKET"), os.Getenv("LCHAT_HOME_S3_REGION")
+		st, err := newS3Store(bucket, region, os.Getenv("LCHAT_HOME_S3_PREFIX"), os.Getenv("LCHAT_HOME_S3_ENDPOINT"))
+		if err != nil {
+			return nil, "", fmt.Errorf("LCHAT_HOME_STORE=s3: %w (need LCHAT_HOME_S3_BUCKET, LCHAT_HOME_S3_REGION, AWS credentials in env)", err)
+		}
+		return st, fmt.Sprintf("s3 bucket %s (%s)", bucket, region), nil
+	default:
+		return nil, "", fmt.Errorf("unknown LCHAT_HOME_STORE %q (want \"sqlite\" or \"s3\")", backend)
 	}
 }
 
@@ -111,12 +145,19 @@ func serve(addr string, h http.Handler) error {
 	return http.Serve(ln, h)
 }
 
-func newServer(store vaultStore, origin string) (*Server, error) {
+// newServer builds the server. stateSecret keys the stateless ceremony/session
+// tokens; empty means "ephemeral random key" (fine single-process — main logs
+// the caveat).
+func newServer(store vaultStore, origin string, stateSecret []byte) (*Server, error) {
 	u, err := url.Parse(origin)
 	if err != nil {
 		return nil, err
 	}
 	wa, err := newRelyingParty(u.Hostname(), origin)
+	if err != nil {
+		return nil, err
+	}
+	keys, err := newStateKeys(stateSecret)
 	if err != nil {
 		return nil, err
 	}
@@ -137,7 +178,7 @@ func newServer(store vaultStore, origin string) (*Server, error) {
 		enrollPage:  enrollPage,
 		restorePage: restorePage,
 		wa:          wa,
-		sessions:    newSessionStore(),
+		keys:        keys,
 		limiter:     newRateLimiter(10, 10.0/60), // burst of 10, refills 10/minute
 		page:        page,
 	}, nil
@@ -305,12 +346,14 @@ func (s *Server) linkUser(r *http.Request) (string, bool) {
 // ceremonyUser authenticates a request by fresh ceremony proof (the
 // X-Ceremony-Proof header, minted by login/register finish within
 // ceremonyWindow). Required for destructive ops — never accept a link token.
+// Verification is stateless: the proof carries its uid + expiry under an HMAC
+// (stateless.go), so nothing is looked up.
 func (s *Server) ceremonyUser(r *http.Request) (string, bool) {
 	proof := r.Header.Get("X-Ceremony-Proof")
 	if proof == "" {
 		return "", false
 	}
-	return s.store.ceremonyUser(hashToken(proof))
+	return s.keys.ceremonyUser(proof)
 }
 
 // ---- blob -------------------------------------------------------------------
@@ -378,9 +421,10 @@ func (s *Server) putBlobHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("ETag", `"`+newVersion+`"`)
-	// The version is a JSON number today (json.Number keeps the wire byte-for-
-	// byte identical); Phase 0 item 4 of #550 switches it to a plain string.
-	writeJSON(w, http.StatusOK, map[string]any{"version": json.Number(newVersion)})
+	// The version is an opaque string on the wire, like the ETag — clients
+	// already treat it that way (#550 Phase 0), so a future backend's
+	// non-numeric versions need no client change.
+	writeJSON(w, http.StatusOK, map[string]any{"version": newVersion})
 }
 
 func (s *Server) deleteBlobHandler(w http.ResponseWriter, r *http.Request) {
