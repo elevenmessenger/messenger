@@ -106,11 +106,11 @@ func TestBlobPutGet304(t *testing.T) {
 	if got := r.Header.Get("ETag"); got != `"1"` {
 		t.Fatalf("PUT ETag: want %q, got %q", `"1"`, got)
 	}
-	// The response's version is (still) a bare JSON number on the wire —
-	// Phase 0 item 4 of #550 changes it to a string, deliberately, not by
-	// accident of a storage refactor.
-	if body, _ := io.ReadAll(r.Body); !strings.Contains(string(body), `"version":1`) {
-		t.Fatalf("PUT body should carry version as a JSON number, got %s", body)
+	// The response's version is an opaque JSON string, like the ETag (#550
+	// Phase 0) — a future backend's non-numeric versions must not need a wire
+	// change.
+	if body, _ := io.ReadAll(r.Body); !strings.Contains(string(body), `"version":"1"`) {
+		t.Fatalf("PUT body should carry version as a JSON string, got %s", body)
 	}
 
 	r = do(t, "GET", ts.URL+"/api/blob", tok, nil, nil)
