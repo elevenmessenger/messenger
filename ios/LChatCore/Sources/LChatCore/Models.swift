@@ -83,6 +83,8 @@ public struct ServerThread: Codable {
     public var pinned: Bool?
     public var hidden: Bool?         // this user "closed" the chat (per-user, server-synced)
     public var last_read_at: Int64?  // this user's read watermark (per-user, server-synced)
+    public var visibility: String?   // "open" for a community group anyone can join
+    public var open_key: String?     // the thread key, encrypted under the instance key
 }
 
 public struct RosterEntry: Codable, Equatable {
@@ -200,6 +202,10 @@ public struct GroupNamePayload: Codable { public var name: String? }
 // for threads created by newer web clients — its display title, so a new app needs
 // no native change to be labelled correctly. (web: createAppThread in shell.js.)
 public struct AppThreadPayload: Codable { public var app: String?; public var title: String? }
+
+// An open group's open_key decrypts (under the instance key) to {k: <the
+// thread key, base64url>} — written by createThread in web/static/shell.js.
+public struct OpenKeyPayload: Codable { public var k: String }
 
 // An unfurled OpenGraph card for a posted URL (GET /api/unfurl — the one
 // deliberate E2E exception: the server sees the URL, never message text).

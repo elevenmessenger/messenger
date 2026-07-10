@@ -184,11 +184,20 @@ public final class ThreadStore: ObservableObject {
         var rows: [ChatThread] = []
         var readMarks: [String: Int64] = [:]
         for t in serverThreads {
-            // No usable key → can't decrypt anything about this thread; skip it.
-            guard let wrapped = t.wrapped, !wrapped.isEmpty,
-                  let raw = try? ECIES.unwrap(wrappedB64: wrapped,
-                                              privPkcs8B64: instance.userPriv)
-            else { continue }
+            // Two key sources: the normal per-member ECIES wrap, or — for an
+            // open community group joined self-serve, which has no per-member
+            // copy — open_key, the thread key encrypted under the instance key
+            // (mirrors loadThreads in web/static/shell.js). No usable key →
+            // can't decrypt anything about this thread; skip it.
+            var rawKey: Data?
+            if let wrapped = t.wrapped, !wrapped.isEmpty {
+                rawKey = try? ECIES.unwrap(wrappedB64: wrapped,
+                                           privPkcs8B64: instance.userPriv)
+            } else if let openKey = t.open_key, !openKey.isEmpty, let ik = instanceGroupKey,
+                      let payload = try? ik.decryptJSON(OpenKeyPayload.self, blob: openKey) {
+                rawKey = Data(base64urlEncoded: payload.k)
+            }
+            guard let raw = rawKey else { continue }
             let key = try? GroupKey(rawKey: raw)
             let members = t.members ?? []
             let other = members.first { $0 != myUserId } ?? ""
