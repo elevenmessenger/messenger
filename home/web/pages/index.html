@@ -244,9 +244,17 @@
   .tier-btn:disabled { opacity: .5; cursor: default; }
   .tier-btn .tier-name { font-weight: 700; }
   .tier-btn .tier-price { color: var(--muted); font-size: .9rem; }
-  /* The tier badge on an upgraded space's row. */
+  /* The tier badge on an upgraded space's row, with Manage beside it. */
+  .badge-row { display: inline-flex; align-items: center; gap: 8px; align-self: flex-start; margin-top: 2px; }
+  .row-manage {
+    font: inherit; font-size: .62rem; font-weight: 600; cursor: pointer;
+    min-height: 24px; padding: 1px 8px; border-radius: 999px;
+    color: var(--muted); background: none; border: 1px solid var(--border);
+  }
+  .row-manage:hover { color: var(--accent); border-color: var(--accent); }
+  .row-manage:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .row-manage:disabled { opacity: .4; cursor: default; }
   .supporter-badge {
-    align-self: flex-start; margin-top: 2px;
     font-size: .62rem; font-weight: 700; text-transform: uppercase; letter-spacing: .05em;
     color: var(--accent); border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent);
     border-radius: 999px; padding: 1px 7px;
