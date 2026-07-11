@@ -9,6 +9,7 @@ package main
 import (
 	"embed"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -18,7 +19,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -36,18 +36,24 @@ const maxBlobBytes = 18 << 10
 var webFS embed.FS
 
 type Server struct {
-	db *DB
-	wa *waRelyingParty
-	// sessions holds in-flight WebAuthn ceremony state (challenge -> finish).
-	// In-memory on purpose: ceremonies live seconds, and losing them on a
-	// redeploy just means re-tapping the button.
-	sessions *sessionStore
+	// store is the persistence seam (vaultStore, store.go) — SQLite today, an
+	// object store later; handlers never know which.
+	store vaultStore
+	wa    *waRelyingParty
+	// keys mints/verifies home's stateless auth tokens (stateless.go): HMAC
+	// ceremony proofs and AES-GCM-sealed in-flight WebAuthn sessions. Nothing
+	// per-ceremony is held in this process — any replica can finish what
+	// another began.
+	keys *stateKeys
 	// limiter rate-limits the ceremony begin endpoints per IP — the abuse
 	// surface of an open, anonymous registration endpoint.
 	limiter *rateLimiter
 	// cloud is the optional space provisioner client (see provision.go); nil
 	// means this home server doesn't offer space creation.
-	cloud       *cloudProvisioner
+	cloud *cloudProvisioner
+	// origin is this server's public origin (also the WebAuthn RP origin) —
+	// used to build the checkout return URLs.
+	origin      string
 	page        []byte
 	enrollPage  []byte
 	restorePage []byte
@@ -64,20 +70,53 @@ func main() {
 		"caller token for the space provisioner (env: LCHAT_CLOUD_TOKEN)")
 	flag.Parse()
 
-	db, err := openDB(*dbPath)
+	store, storeDesc, err := openStore(*dbPath)
 	if err != nil {
-		log.Fatalf("open db: %v", err)
+		log.Fatalf("open store: %v", err)
 	}
-	s, err := newServer(db, *origin)
+	// LCHAT_HOME_SESSION_KEY signs/seals home's stateless ceremony proofs and
+	// in-flight WebAuthn sessions (stateless.go). It is auth plumbing, NOT a
+	// decryption key for any vault. Any long random string works (e.g.
+	// `openssl rand -base64 32`); it only needs setting when several replicas
+	// must honour each other's tokens. Env-only, deliberately not a flag —
+	// secrets don't belong in process listings.
+	secret := []byte(os.Getenv("LCHAT_HOME_SESSION_KEY"))
+	if len(secret) == 0 {
+		log.Printf("LCHAT_HOME_SESSION_KEY not set; using an ephemeral key — in-flight ceremonies won't survive a restart, and multiple replicas need a shared key")
+	}
+	s, err := newServer(store, *origin, secret)
 	if err != nil {
 		log.Fatalf("server: %v", err)
 	}
 	if s.cloud = newCloudProvisioner(*cloudURL, *cloudToken); s.cloud != nil {
 		log.Printf("space provisioning via %s", s.cloud.url)
 	}
-	log.Printf("home listening on %s (db: %s, origin: %s)", *addr, *dbPath, *origin)
+	log.Printf("home listening on %s (store: %s, origin: %s)", *addr, storeDesc, *origin)
 	if err := serve(*addr, s.handler()); err != nil {
 		log.Fatal(err)
+	}
+}
+
+// openStore selects the vaultStore backend by LCHAT_HOME_STORE. Unset (or
+// "sqlite") keeps today's zero-config self-hoster default; "s3" is the
+// flagship-deployment backend (#550): LCHAT_HOME_S3_BUCKET + _REGION required,
+// _PREFIX and _ENDPOINT optional, credentials from the standard AWS env.
+// Misconfiguration fails fast — an s3-selected deployment must never limp
+// along on an accidental empty local DB.
+func openStore(dbPath string) (vaultStore, string, error) {
+	switch backend := os.Getenv("LCHAT_HOME_STORE"); backend {
+	case "", "sqlite":
+		st, err := openSQLiteStore(dbPath)
+		return st, "sqlite " + dbPath, err
+	case "s3":
+		bucket, region := os.Getenv("LCHAT_HOME_S3_BUCKET"), os.Getenv("LCHAT_HOME_S3_REGION")
+		st, err := newS3Store(bucket, region, os.Getenv("LCHAT_HOME_S3_PREFIX"), os.Getenv("LCHAT_HOME_S3_ENDPOINT"))
+		if err != nil {
+			return nil, "", fmt.Errorf("LCHAT_HOME_STORE=s3: %w (need LCHAT_HOME_S3_BUCKET, LCHAT_HOME_S3_REGION, AWS credentials in env)", err)
+		}
+		return st, fmt.Sprintf("s3 bucket %s (%s)", bucket, region), nil
+	default:
+		return nil, "", fmt.Errorf("unknown LCHAT_HOME_STORE %q (want \"sqlite\" or \"s3\")", backend)
 	}
 }
 
@@ -109,12 +148,19 @@ func serve(addr string, h http.Handler) error {
 	return http.Serve(ln, h)
 }
 
-func newServer(db *DB, origin string) (*Server, error) {
+// newServer builds the server. stateSecret keys the stateless ceremony/session
+// tokens; empty means "ephemeral random key" (fine single-process — main logs
+// the caveat).
+func newServer(store vaultStore, origin string, stateSecret []byte) (*Server, error) {
 	u, err := url.Parse(origin)
 	if err != nil {
 		return nil, err
 	}
 	wa, err := newRelyingParty(u.Hostname(), origin)
+	if err != nil {
+		return nil, err
+	}
+	keys, err := newStateKeys(stateSecret)
 	if err != nil {
 		return nil, err
 	}
@@ -131,13 +177,14 @@ func newServer(db *DB, origin string) (*Server, error) {
 		return nil, err
 	}
 	return &Server{
-		db:          db,
+		store:       store,
 		enrollPage:  enrollPage,
 		restorePage: restorePage,
-		wa:         wa,
-		sessions:   newSessionStore(),
-		limiter:    newRateLimiter(10, 10.0/60), // burst of 10, refills 10/minute
-		page:       page,
+		wa:          wa,
+		keys:        keys,
+		limiter:     newRateLimiter(10, 10.0/60), // burst of 10, refills 10/minute
+		page:        page,
+		origin:      strings.TrimRight(origin, "/"),
 	}, nil
 }
 
@@ -187,6 +234,9 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("GET /api/spaces", s.listSpacesHandler)
 	// …and permanent deletion of one — ceremony-gated like every destructive op.
 	mux.HandleFunc("DELETE /api/spaces/{host}", s.deleteSpaceHandler)
+	// Upgrading a space (a Stripe Checkout round trip) is additive, so it takes
+	// the link token; rate-limited because each call mints a checkout session.
+	mux.HandleFunc("POST /api/spaces/{host}/checkout", s.rateLimited(s.checkoutSpaceHandler))
 
 	// Devices: list with a link token; revoke only with a fresh ceremony. The
 	// asymmetry is deliberate — a stolen link token must never reduce access.
@@ -290,24 +340,27 @@ func bearerToken(r *http.Request) string {
 }
 
 // linkUser authenticates a request by device link token; ""/false when absent
-// or unknown.
+// or unknown. Hashing happens here — the store is keyed by hash and never sees
+// a presented plaintext.
 func (s *Server) linkUser(r *http.Request) (string, bool) {
 	tok := bearerToken(r)
 	if tok == "" {
 		return "", false
 	}
-	return s.db.linkTokenUser(tok)
+	return s.store.linkTokenUser(hashToken(tok))
 }
 
 // ceremonyUser authenticates a request by fresh ceremony proof (the
 // X-Ceremony-Proof header, minted by login/register finish within
 // ceremonyWindow). Required for destructive ops — never accept a link token.
+// Verification is stateless: the proof carries its uid + expiry under an HMAC
+// (stateless.go), so nothing is looked up.
 func (s *Server) ceremonyUser(r *http.Request) (string, bool) {
 	proof := r.Header.Get("X-Ceremony-Proof")
 	if proof == "" {
 		return "", false
 	}
-	return s.db.ceremonyUser(proof)
+	return s.keys.ceremonyUser(proof)
 }
 
 // ---- blob -------------------------------------------------------------------
@@ -318,7 +371,7 @@ func (s *Server) getBlobHandler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
-	data, version, found, err := s.db.getBlob(uid)
+	data, version, found, err := s.store.getBlob(uid)
 	if err != nil {
 		http.Error(w, "db error", http.StatusInternalServerError)
 		return
@@ -327,7 +380,7 @@ func (s *Server) getBlobHandler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "no blob", http.StatusNotFound)
 		return
 	}
-	etag := `"` + strconv.FormatInt(version, 10) + `"`
+	etag := `"` + version + `"`
 	w.Header().Set("ETag", etag)
 	if r.Header.Get("If-None-Match") == etag {
 		w.WriteHeader(http.StatusNotModified)
@@ -351,11 +404,6 @@ func (s *Server) putBlobHandler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "If-Match required", http.StatusPreconditionRequired)
 		return
 	}
-	want, err := strconv.ParseInt(ifMatch, 10, 64)
-	if err != nil || want < 0 {
-		http.Error(w, "bad If-Match", http.StatusBadRequest)
-		return
-	}
 	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBlobBytes))
 	if err != nil {
 		http.Error(w, "blob too large", http.StatusRequestEntityTooLarge)
@@ -365,17 +413,24 @@ func (s *Server) putBlobHandler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "empty blob", http.StatusBadRequest)
 		return
 	}
-	newVersion, conflict, err := s.db.putBlob(uid, data, want)
+	newVersion, conflict, err := s.store.putBlob(uid, data, ifMatch)
+	if errors.Is(err, errBadVersion) {
+		http.Error(w, "bad If-Match", http.StatusBadRequest)
+		return
+	}
 	if err != nil {
 		http.Error(w, "db error", http.StatusInternalServerError)
 		return
 	}
 	if conflict {
-		w.Header().Set("ETag", `"`+strconv.FormatInt(newVersion, 10)+`"`)
+		w.Header().Set("ETag", `"`+newVersion+`"`)
 		http.Error(w, "version conflict", http.StatusConflict)
 		return
 	}
-	w.Header().Set("ETag", `"`+strconv.FormatInt(newVersion, 10)+`"`)
+	w.Header().Set("ETag", `"`+newVersion+`"`)
+	// The version is an opaque string on the wire, like the ETag — clients
+	// already treat it that way (#550 Phase 0), so a future backend's
+	// non-numeric versions need no client change.
 	writeJSON(w, http.StatusOK, map[string]any{"version": newVersion})
 }
 
@@ -385,7 +440,7 @@ func (s *Server) deleteBlobHandler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "fresh passkey ceremony required", http.StatusUnauthorized)
 		return
 	}
-	if err := s.db.deleteBlob(uid); err != nil {
+	if err := s.store.deleteBlob(uid); err != nil {
 		http.Error(w, "db error", http.StatusInternalServerError)
 		return
 	}
@@ -400,12 +455,12 @@ func (s *Server) listDevicesHandler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
-	devices, err := s.db.listDevices(uid)
+	devices, err := s.store.listDevices(uid)
 	if err != nil {
 		http.Error(w, "db error", http.StatusInternalServerError)
 		return
 	}
-	current := s.db.linkTokenID(bearerToken(r))
+	current := s.store.linkTokenID(hashToken(bearerToken(r)))
 	for i := range devices {
 		devices[i].Current = devices[i].ID == current
 	}
@@ -418,7 +473,7 @@ func (s *Server) deleteDeviceHandler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "fresh passkey ceremony required", http.StatusUnauthorized)
 		return
 	}
-	deleted, err := s.db.deleteDevice(uid, r.PathValue("id"))
+	deleted, err := s.store.deleteDevice(uid, r.PathValue("id"))
 	if err != nil {
 		http.Error(w, "db error", http.StatusInternalServerError)
 		return
@@ -438,7 +493,7 @@ func (s *Server) deleteCredentialHandler(w http.ResponseWriter, r *http.Request)
 		http.Error(w, "fresh passkey ceremony required", http.StatusUnauthorized)
 		return
 	}
-	deleted, last, err := s.db.deleteCredential(uid, r.PathValue("id"))
+	deleted, last, err := s.store.deleteCredential(uid, r.PathValue("id"))
 	if err != nil {
 		http.Error(w, "db error", http.StatusInternalServerError)
 		return

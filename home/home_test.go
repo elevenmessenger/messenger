@@ -10,17 +10,18 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-webauthn/webauthn/webauthn"
 )
 
 func newTestServer(t *testing.T) (*httptest.Server, *Server) {
 	t.Helper()
-	db, err := openDB(t.TempDir() + "/home.db")
+	store, err := openSQLiteStore(t.TempDir() + "/home.db")
 	if err != nil {
-		t.Fatalf("openDB: %v", err)
+		t.Fatalf("openSQLiteStore: %v", err)
 	}
-	s, err := newServer(db, "http://localhost:1748")
+	s, err := newServer(store, "http://localhost:1748", []byte("test-state-secret"))
 	if err != nil {
 		t.Fatalf("newServer: %v", err)
 	}
@@ -38,7 +39,7 @@ func seedUser(t *testing.T, s *Server) (userID, token string) {
 	if err != nil {
 		t.Fatalf("randToken: %v", err)
 	}
-	if err := s.db.createUser(userID); err != nil {
+	if err := s.store.createUser(userID); err != nil {
 		t.Fatalf("createUser: %v", err)
 	}
 	cred := &webauthn.Credential{
@@ -49,10 +50,10 @@ func seedUser(t *testing.T, s *Server) (userID, token string) {
 			SignCount: 1,
 		},
 	}
-	if err := s.db.insertCredential(userID, cred); err != nil {
+	if err := s.store.insertCredential(userID, cred); err != nil {
 		t.Fatalf("insertCredential: %v", err)
 	}
-	token, err = s.db.createLinkToken(userID)
+	token, err = s.store.createLinkToken(userID)
 	if err != nil {
 		t.Fatalf("createLinkToken: %v", err)
 	}
@@ -105,6 +106,12 @@ func TestBlobPutGet304(t *testing.T) {
 	}
 	if got := r.Header.Get("ETag"); got != `"1"` {
 		t.Fatalf("PUT ETag: want %q, got %q", `"1"`, got)
+	}
+	// The response's version is an opaque JSON string, like the ETag (#550
+	// Phase 0) — a future backend's non-numeric versions must not need a wire
+	// change.
+	if body, _ := io.ReadAll(r.Body); !strings.Contains(string(body), `"version":"1"`) {
+		t.Fatalf("PUT body should carry version as a JSON string, got %s", body)
 	}
 
 	r = do(t, "GET", ts.URL+"/api/blob", tok, nil, nil)
@@ -177,13 +184,15 @@ func TestBlobVersionHistory(t *testing.T) {
 			t.Fatalf("PUT %d: want 200, got %d", i+1, r.StatusCode)
 		}
 	}
-	var n, min int
-	s.db.sql.QueryRow("SELECT COUNT(*), MIN(version) FROM blobs WHERE user_id = ?", uid).Scan(&n, &min)
-	if n != blobKeepVersions {
-		t.Fatalf("history: want %d versions kept, got %d", blobKeepVersions, n)
+	versions, err := s.store.listBlobVersions(uid)
+	if err != nil {
+		t.Fatalf("listBlobVersions: %v", err)
 	}
-	if min != 3 { // 7 writes, keep 5 -> versions 3..7
-		t.Fatalf("history: want oldest kept = 3, got %d", min)
+	if len(versions) != blobKeepVersions {
+		t.Fatalf("history: want %d versions kept, got %d", blobKeepVersions, len(versions))
+	}
+	if oldest := versions[len(versions)-1]; oldest != "3" { // 7 writes, keep 5 -> versions 3..7
+		t.Fatalf("history: want oldest kept = 3, got %s", oldest)
 	}
 }
 
@@ -192,7 +201,7 @@ func itoa(i int) string { return strconv.Itoa(i) }
 func TestDevicesListing(t *testing.T) {
 	ts, s := newTestServer(t)
 	uid, tok := seedUser(t, s)
-	tok2, _ := s.db.createLinkToken(uid) // a second device
+	tok2, _ := s.store.createLinkToken(uid) // a second device
 
 	if r := do(t, "GET", ts.URL+"/api/devices", "", nil, nil); r.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("no token: want 401, got %d", r.StatusCode)
@@ -234,7 +243,7 @@ func TestDestructiveOpsRequireCeremony(t *testing.T) {
 	uid, tok := seedUser(t, s)
 	do(t, "PUT", ts.URL+"/api/blob", tok, map[string]string{"If-Match": `"0"`}, []byte("precious"))
 
-	devices, _ := s.db.listDevices(uid)
+	devices, _ := s.store.listDevices(uid)
 	devID := devices[0].ID
 
 	// A link token alone must never authorise a destructive op — that's the
@@ -246,32 +255,28 @@ func TestDestructiveOpsRequireCeremony(t *testing.T) {
 		t.Fatalf("device delete with link token: want 401, got %d", r.StatusCode)
 	}
 
-	// A STALE proof (older than the freshness window) is refused.
-	stale, err := s.db.createCeremonyProof(uid)
-	if err != nil {
-		t.Fatalf("proof: %v", err)
-	}
-	s.db.sql.Exec("UPDATE ceremony_proofs SET created_at = created_at - 600 WHERE proof_hash = ?", hashToken(stale))
+	// A STALE proof (past its embedded expiry) is refused.
+	stale := s.keys.mintCeremonyProofAt(uid, time.Now().Add(-time.Minute))
 	if r := do(t, "DELETE", ts.URL+"/api/blob", "", map[string]string{"X-Ceremony-Proof": stale}, nil); r.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("stale proof: want 401, got %d", r.StatusCode)
 	}
 
 	// A fresh proof from ANOTHER user can't touch this user's devices.
 	other, _ := seedUser(t, s)
-	otherProof, _ := s.db.createCeremonyProof(other)
+	otherProof := s.keys.mintCeremonyProof(other)
 	if r := do(t, "DELETE", ts.URL+"/api/devices/"+devID, "", map[string]string{"X-Ceremony-Proof": otherProof}, nil); r.StatusCode != http.StatusNotFound {
 		t.Fatalf("cross-user proof: want 404, got %d", r.StatusCode)
 	}
 
 	// A fresh proof for the right user works.
-	proof, _ := s.db.createCeremonyProof(uid)
+	proof := s.keys.mintCeremonyProof(uid)
 	if r := do(t, "DELETE", ts.URL+"/api/devices/"+devID, "", map[string]string{"X-Ceremony-Proof": proof}, nil); r.StatusCode != http.StatusOK {
 		t.Fatalf("device delete with fresh proof: want 200, got %d", r.StatusCode)
 	}
 	if r := do(t, "DELETE", ts.URL+"/api/blob", "", map[string]string{"X-Ceremony-Proof": proof}, nil); r.StatusCode != http.StatusOK {
 		t.Fatalf("blob delete with fresh proof: want 200, got %d", r.StatusCode)
 	}
-	if _, _, found, _ := s.db.getBlob(uid); found {
+	if _, _, found, _ := s.store.getBlob(uid); found {
 		t.Fatalf("blob (and history) should be gone after ceremony-gated delete")
 	}
 }
@@ -310,8 +315,8 @@ func TestRegisterBeginOptions(t *testing.T) {
 	// With a FRESH ceremony proof, begin targets the existing account: its
 	// credentials are excluded so the same authenticator can't double-enrol.
 	uid, _ := seedUser(t, s)
-	creds, _ := s.db.credentialsFor(uid)
-	proof, _ := s.db.createCeremonyProof(uid)
+	creds, _ := s.store.credentialsFor(uid)
+	proof := s.keys.mintCeremonyProof(uid)
 	r = do(t, "POST", ts.URL+"/api/register/begin", "", map[string]string{"X-Ceremony-Proof": proof}, nil)
 	if r.StatusCode != http.StatusOK {
 		t.Fatalf("begin with proof: want 200, got %d", r.StatusCode)
@@ -346,10 +351,10 @@ func TestCredentialDeleteRequiresCeremony(t *testing.T) {
 	uid, tok := seedUser(t, s)
 	// A second credential, as register/finish with a fresh proof would store it.
 	second := &webauthn.Credential{ID: []byte("cred-second"), PublicKey: []byte("pk2")}
-	if err := s.db.insertCredential(uid, second); err != nil {
+	if err := s.store.insertCredential(uid, second); err != nil {
 		t.Fatalf("insertCredential: %v", err)
 	}
-	creds, _ := s.db.credentialsFor(uid)
+	creds, _ := s.store.credentialsFor(uid)
 	firstID := base64.RawURLEncoding.EncodeToString(creds[0].ID)
 	secondID := base64.RawURLEncoding.EncodeToString(second.ID)
 
@@ -359,12 +364,12 @@ func TestCredentialDeleteRequiresCeremony(t *testing.T) {
 	}
 	// Nor may another user's fresh proof.
 	other, _ := seedUser(t, s)
-	otherProof, _ := s.db.createCeremonyProof(other)
+	otherProof := s.keys.mintCeremonyProof(other)
 	if r := do(t, "DELETE", ts.URL+"/api/credentials/"+secondID, "", map[string]string{"X-Ceremony-Proof": otherProof}, nil); r.StatusCode != http.StatusNotFound {
 		t.Fatalf("cross-user proof: want 404, got %d", r.StatusCode)
 	}
 	// A fresh proof for the owner works.
-	proof, _ := s.db.createCeremonyProof(uid)
+	proof := s.keys.mintCeremonyProof(uid)
 	if r := do(t, "DELETE", ts.URL+"/api/credentials/"+secondID, "", map[string]string{"X-Ceremony-Proof": proof}, nil); r.StatusCode != http.StatusOK {
 		t.Fatalf("delete with fresh proof: want 200, got %d", r.StatusCode)
 	}
@@ -373,7 +378,7 @@ func TestCredentialDeleteRequiresCeremony(t *testing.T) {
 	if r := do(t, "DELETE", ts.URL+"/api/credentials/"+firstID, "", map[string]string{"X-Ceremony-Proof": proof}, nil); r.StatusCode != http.StatusConflict {
 		t.Fatalf("delete last credential: want 409, got %d", r.StatusCode)
 	}
-	if left, _ := s.db.credentialsFor(uid); len(left) != 1 {
+	if left, _ := s.store.credentialsFor(uid); len(left) != 1 {
 		t.Fatalf("want exactly 1 credential left, got %d", len(left))
 	}
 }

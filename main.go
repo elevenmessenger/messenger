@@ -8,6 +8,7 @@ import (
 	"embed"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"html"
@@ -375,6 +376,10 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("POST /api/group-description", s.postGroupDescription)
 	mux.HandleFunc("GET /api/threads", s.getThreads)
 	mux.HandleFunc("POST /api/threads", s.postThread)
+	mux.HandleFunc("GET /api/threads/open", s.getOpenThreads)
+	mux.HandleFunc("POST /api/threads/{id}/join", s.postThreadJoin)
+	mux.HandleFunc("POST /api/threads/{id}/visibility", s.postThreadVisibility)
+	mux.HandleFunc("POST /api/threads/{id}/default", s.postThreadDefault)
 	mux.HandleFunc("POST /api/threads/{id}/members", s.postThreadMember)
 	mux.HandleFunc("POST /api/threads/{id}/name", s.postThreadName)
 	mux.HandleFunc("POST /api/threads/{id}/avatar", s.postThreadAvatar)
@@ -988,10 +993,12 @@ func (s *Server) getThreads(w http.ResponseWriter, r *http.Request) {
 // deduped to one per pair.
 func (s *Server) postThread(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Token    string            `json:"token"`
-		Kind     string            `json:"kind"`
-		NameBlob string            `json:"name_blob"`
-		Members  []ThreadMemberKey `json:"members"`
+		Token      string            `json:"token"`
+		Kind       string            `json:"kind"`
+		NameBlob   string            `json:"name_blob"`
+		Members    []ThreadMemberKey `json:"members"`
+		Visibility string            `json:"visibility"`
+		OpenKey    string            `json:"open_key"`
 	}
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
 		httpError(w, http.StatusBadRequest, "bad request")
@@ -1016,9 +1023,27 @@ func (s *Server) postThread(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusBadRequest, "bad member count")
 		return
 	}
+	// Open community groups: group-only, and the client must supply open_key —
+	// the thread key encrypted under the instance key (opaque to the server) —
+	// so any member can later discover, decrypt, and self-join.
+	if body.Visibility != "" && body.Visibility != "invite" && body.Visibility != "open" {
+		httpError(w, http.StatusBadRequest, "bad visibility")
+		return
+	}
+	open := body.Visibility == "open"
+	if open && body.Kind != "group" {
+		httpError(w, http.StatusBadRequest, "only groups can be open")
+		return
+	}
+	if (open && (body.OpenKey == "" || len(body.OpenKey) > 4096)) || (!open && body.OpenKey != "") {
+		httpError(w, http.StatusBadRequest, "bad open key")
+		return
+	}
 	inSet := false
 	for _, m := range body.Members {
-		if m.Wrapped == "" || len(m.Wrapped) > 4096 || !s.db.userExists(m.UserID) {
+		// An open group's members may omit their per-member wrap — the key
+		// reaches everyone via open_key instead.
+		if (m.Wrapped == "" && !open) || len(m.Wrapped) > 4096 || !s.db.userExists(m.UserID) {
 			httpError(w, http.StatusBadRequest, "bad member")
 			return
 		}
@@ -1041,7 +1066,7 @@ func (s *Server) postThread(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	id, err := s.db.createThread(body.Kind, body.NameBlob, body.Members)
+	id, err := s.db.createThreadVis(body.Kind, body.NameBlob, body.Members, body.Visibility, body.OpenKey)
 	if err != nil {
 		httpError(w, http.StatusInternalServerError, "db error")
 		return
@@ -1065,6 +1090,149 @@ func (s *Server) postThread(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"thread_id": id})
+}
+
+// getOpenThreads lists the community directory: every open group, joined or
+// not, each carrying its instance-key-wrapped open_key so any member's client
+// can decrypt names/photos and self-join. Members only — never public: someone
+// outside the space sees nothing.
+func (s *Server) getOpenThreads(w http.ResponseWriter, r *http.Request) {
+	token := r.URL.Query().Get("token")
+	if !s.tokenOK(token) {
+		httpError(w, http.StatusForbidden, "not a member")
+		return
+	}
+	uid, ok := s.db.deviceTokenUser(token)
+	if !ok {
+		writeJSON(w, http.StatusOK, map[string]any{"threads": []OpenThread{}})
+		return
+	}
+	ts, err := s.db.openThreads(uid)
+	if err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"threads": ts})
+}
+
+// postThreadJoin self-serve-joins the caller to an open group. No key material
+// changes hands: the joiner already holds the instance key, and the group's
+// open_key rides their next thread-list fetch.
+func (s *Server) postThreadJoin(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Token string `json:"token"`
+	}
+	if json.NewDecoder(r.Body).Decode(&body) != nil {
+		httpError(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	if !s.tokenOK(body.Token) {
+		httpError(w, http.StatusForbidden, "not a member")
+		return
+	}
+	uid, ok := s.db.deviceTokenUser(body.Token)
+	if !ok {
+		httpError(w, http.StatusForbidden, "no user for token")
+		return
+	}
+	if err := s.db.joinOpenThread(r.PathValue("id"), uid); err != nil {
+		if errors.Is(err, errNotOpen) {
+			httpError(w, http.StatusForbidden, "not an open group")
+			return
+		}
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// postThreadVisibility opens or closes a group for discovery. Any member may
+// flip it (groups are flat, like rename). Opening requires open_key — the
+// thread key encrypted under the instance key by the caller's browser; the
+// server can open neither. An existing open_key is never overwritten (see
+// setThreadVisibility), and closing keeps it so self-serve joiners keep their
+// key source — 'invite' only stops discovery and new joins.
+func (s *Server) postThreadVisibility(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Token      string `json:"token"`
+		Visibility string `json:"visibility"`
+		OpenKey    string `json:"open_key"`
+	}
+	if json.NewDecoder(r.Body).Decode(&body) != nil {
+		httpError(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	if !s.tokenOK(body.Token) {
+		httpError(w, http.StatusForbidden, "not a member")
+		return
+	}
+	uid, ok := s.db.deviceTokenUser(body.Token)
+	if !ok {
+		httpError(w, http.StatusForbidden, "no user for token")
+		return
+	}
+	threadID := r.PathValue("id")
+	if !s.db.threadMember(threadID, uid) {
+		httpError(w, http.StatusForbidden, "not a thread member")
+		return
+	}
+	if s.db.threadKind(threadID) != "group" {
+		httpError(w, http.StatusBadRequest, "only groups can be open")
+		return
+	}
+	open := body.Visibility == "open"
+	if body.Visibility != "invite" && !open {
+		httpError(w, http.StatusBadRequest, "bad visibility")
+		return
+	}
+	if (open && (body.OpenKey == "" || len(body.OpenKey) > 4096)) || (!open && body.OpenKey != "") {
+		httpError(w, http.StatusBadRequest, "bad open key")
+		return
+	}
+	if err := s.db.setThreadVisibility(threadID, body.Visibility, body.OpenKey); err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// postThreadDefault flags an open group as joined-by-default for new members
+// (Slack's #general). Space policy rather than group housekeeping, so unlike
+// rename/visibility it's admin-role-gated, not any-member. Only open groups
+// can default (a default group must be self-joinable); unflagging is always
+// allowed. Existing members are never force-joined.
+func (s *Server) postThreadDefault(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Token   string `json:"token"`
+		Default bool   `json:"default"`
+	}
+	if json.NewDecoder(r.Body).Decode(&body) != nil {
+		httpError(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	if !s.tokenOK(body.Token) {
+		httpError(w, http.StatusForbidden, "not a member")
+		return
+	}
+	uid, ok := s.db.deviceTokenUser(body.Token)
+	if !ok || s.db.userRole(uid) != "admin" {
+		httpError(w, http.StatusForbidden, "admins only")
+		return
+	}
+	threadID := r.PathValue("id")
+	if !s.db.threadMember(threadID, uid) {
+		httpError(w, http.StatusForbidden, "not a thread member")
+		return
+	}
+	if body.Default && !s.db.threadIsOpen(threadID) {
+		httpError(w, http.StatusBadRequest, "only open groups can be default")
+		return
+	}
+	if err := s.db.setThreadDefault(threadID, body.Default); err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 // postThreadMember adds an existing instance member to a thread the caller is in.
@@ -1101,6 +1269,16 @@ func (s *Server) postThreadMember(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.UserID == "" || !s.db.userExists(body.UserID) || body.Wrapped == "" || len(body.Wrapped) > 4096 {
 		httpError(w, http.StatusBadRequest, "bad member")
+		return
+	}
+	// Adding an existing member is a no-op, checked here on purpose: a
+	// self-serve joiner of an open group has membership but no thread_keys
+	// row, and that empty slot must not be fillable with another member's
+	// arbitrary blob (addThreadMember's DO NOTHING only protects rows that
+	// already exist). The one sanctioned fill-an-existing-member's-slot path
+	// is invite claiming, which writes the joiner's OWN wrap (claimKeyInvite).
+	if s.db.threadMember(threadID, body.UserID) {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 		return
 	}
 	if err := s.db.addThreadMember(threadID, body.UserID, body.Wrapped); err != nil {
@@ -1647,38 +1825,33 @@ func (s *Server) uploadBlob(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusInternalServerError, "id error")
 		return
 	}
-	// Stream to a temp file (never buffer a whole video in RAM); rename into place
-	// only once it's fully written, so a partial/aborted upload is never served.
-	// The "." in the temp name makes it an invalid blob id (validBlobID), so an
-	// in-flight temp can never be fetched via /api/blob. Same dir as the final
-	// file so the rename is atomic (same filesystem).
-	tmp, err := os.CreateTemp(s.db.blobDir, "up.*.part")
+	// Stream into a staged store write (never buffer a whole video in RAM);
+	// commit under the id only once it's fully written, so a partial/aborted
+	// upload is never served.
+	blob, err := s.db.blobs.create()
 	if err != nil {
 		httpError(w, http.StatusInternalServerError, "storage error")
 		return
 	}
-	tmpName := tmp.Name()
-	size, err := io.Copy(tmp, r.Body)
-	tmp.Close()
+	size, err := io.Copy(blob, r.Body)
 	if err != nil {
-		os.Remove(tmpName)
+		blob.abort()
 		// MaxBytesReader trips here when the body exceeds the cap.
 		httpError(w, http.StatusRequestEntityTooLarge, "file too large")
 		return
 	}
 	if size == 0 {
-		os.Remove(tmpName)
+		blob.abort()
 		httpError(w, http.StatusBadRequest, "empty upload")
 		return
 	}
 	// Re-check the quota against the real size now we have it.
 	if total, err := s.db.blobBytesTotal(); err == nil && total+size > s.blobQuota {
-		os.Remove(tmpName)
+		blob.abort()
 		httpError(w, http.StatusInsufficientStorage, "storage full")
 		return
 	}
-	if err := os.Rename(tmpName, s.db.blobPath(id)); err != nil {
-		os.Remove(tmpName)
+	if err := blob.commit(id); err != nil {
 		httpError(w, http.StatusInternalServerError, "storage error")
 		return
 	}
@@ -1686,7 +1859,7 @@ func (s *Server) uploadBlob(w http.ResponseWriter, r *http.Request) {
 	// with its thread / when the referencing message is deleted. Optional: avatar
 	// uploads carry no thread.
 	if err := s.db.recordBlob(id, r.URL.Query().Get("thread"), size); err != nil {
-		os.Remove(s.db.blobPath(id))
+		_ = s.db.blobs.remove(id)
 		httpError(w, http.StatusInternalServerError, "db error")
 		return
 	}
@@ -1708,15 +1881,13 @@ func (s *Server) getBlobHandler(w http.ResponseWriter, r *http.Request) {
 	// nosniff (set globally) stops a mistyped blob being sniffed as HTML; we serve
 	// everything as opaque bytes.
 	w.Header().Set("Content-Type", "application/octet-stream")
-	// Disk-backed (all new blobs): stream from the file. ServeContent gives Range
-	// support + conditional requests for free (matters for large video), and never
-	// loads the whole file into RAM.
-	if f, err := os.Open(s.db.blobPath(id)); err == nil {
+	// Store-backed (all new blobs): stream from the store. ServeContent gives
+	// Range support + conditional requests for free (matters for large video),
+	// and never loads the whole blob into RAM.
+	if f, _, modTime, err := s.db.blobs.open(id); err == nil {
 		defer f.Close()
-		if fi, err := f.Stat(); err == nil {
-			http.ServeContent(w, r, "", fi.ModTime(), f)
-			return
-		}
+		http.ServeContent(w, r, "", modTime, f)
+		return
 	}
 	// Legacy: bytes still in the DB column (photos uploaded before disk-backing).
 	data, err := s.db.legacyBlob(id)
@@ -2164,8 +2335,9 @@ func (s *Server) createDeviceInvite(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
-// postUserInvite lets an ordinary member invite a brand-new person straight into a
-// DM — gated by the "users can invite" admin setting (off by default). The browser
+// postUserInvite lets a member invite a brand-new person straight into a DM.
+// Ordinary members are gated by the "users can invite" admin setting (off by
+// default); an admin may always invite. The browser
 // generates the DM key and hands us only wrapped blobs: `wrapped` is the key
 // encrypted to the invite secret (so the joiner recovers it), `self_wrapped` is it
 // wrapped to the inviter's own public key. With no thread_id we create the pending
@@ -2189,13 +2361,17 @@ func (s *Server) postUserInvite(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusForbidden, "not a member")
 		return
 	}
-	if !s.db.usersCanInvite() {
-		httpError(w, http.StatusForbidden, "inviting is turned off")
-		return
-	}
 	uid, ok := s.db.deviceTokenUser(body.Token)
 	if !ok {
 		httpError(w, http.StatusForbidden, "no user for token")
+		return
+	}
+	// The "members can invite" toggle governs ordinary members; an admin can
+	// always invite. Without the bypass the person who just set the space up
+	// couldn't bring anyone in without flipping the toggle in the admin
+	// console — a path we're sunsetting.
+	if !s.db.usersCanInvite() && s.db.userRole(uid) != "admin" {
+		httpError(w, http.StatusForbidden, "inviting is turned off")
 		return
 	}
 	if body.ID == "" || len(body.ID) > 200 || body.Wrapped == "" || len(body.Wrapped) > 4096 ||

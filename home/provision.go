@@ -72,7 +72,7 @@ func (s *Server) createSpaceHandler(w http.ResponseWriter, r *http.Request) {
 	// needs a space you were invited into — so this keeps creation invite-gated
 	// (not open to the world) without the server ever reading the E2E-encrypted
 	// list. The client hides the button too; this is the boundary behind it.
-	if _, _, hasBlob, err := s.db.getBlob(uid); err != nil {
+	if _, _, hasBlob, err := s.store.getBlob(uid); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{
 			"error": "create_failed", "message": "could not check your account",
 		})
@@ -157,6 +157,48 @@ func (s *Server) deleteSpaceHandler(w http.ResponseWriter, r *http.Request) {
 	default:
 		writeJSON(w, http.StatusBadGateway, map[string]any{
 			"error": "delete_failed", "message": "space deletion failed",
+		})
+	}
+}
+
+// checkoutSpaceHandler: POST /api/spaces/{host}/checkout — ask the provisioner
+// for a Stripe Checkout link to upgrade a space this user created. Link-token
+// auth (paying is additive, not destructive — same bar as creating); ownership
+// is enforced downstream by the provisioner's ledger. The success/cancel URLs
+// land back on this page, so the checkout is a same-tab round trip.
+func (s *Server) checkoutSpaceHandler(w http.ResponseWriter, r *http.Request) {
+	uid, ok := s.linkUser(r)
+	if !ok {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	if s.cloud == nil {
+		writeJSON(w, http.StatusNotImplemented, map[string]any{
+			"error": "unavailable", "message": "this home server does not offer upgrades",
+		})
+		return
+	}
+	host := r.PathValue("host")
+	payload, _ := json.Marshal(map[string]string{
+		"requester":   uid,
+		"success_url": s.origin + "/?upgraded=" + url.QueryEscape(host),
+		"cancel_url":  s.origin + "/",
+	})
+	status, body, err := s.cloud.do("POST", "/api/instances/"+url.PathEscape(host)+"/checkout", payload)
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{
+			"error": "checkout_failed", "message": "could not reach the space provisioner",
+		})
+		return
+	}
+	// Relay the provisioner's stable codes (200 link, 404 not yours, 409 already
+	// upgraded, 501 no billing); flatten anything else.
+	switch status {
+	case http.StatusOK, http.StatusNotFound, http.StatusConflict, http.StatusNotImplemented:
+		writeJSON(w, status, body)
+	default:
+		writeJSON(w, http.StatusBadGateway, map[string]any{
+			"error": "checkout_failed", "message": "couldn't start the upgrade",
 		})
 	}
 }

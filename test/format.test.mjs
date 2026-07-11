@@ -357,6 +357,16 @@ await test("membershipLine renders joins from the viewer's point of view", () =>
   assert.equal(membershipLine({ uid: "u1", join: ["u2", "u3"] }, "u1", label), "You added Alice and Bob");
 });
 
+await test("membershipLine renders a self-serve join as 'joined', not 'added themselves'", () => {
+  const names = { u1: "Paul" };
+  const label = (id) => names[id] || "Someone";
+  // Joining an open group via Discover: join = [the actor themselves].
+  assert.equal(membershipLine({ uid: "u1", join: ["u1"] }, "u9", label), "Paul joined");
+  assert.equal(membershipLine({ uid: "u1", join: ["u1"] }, "u1", label), "You joined");
+  // A uid-less legacy payload keeps the added-list rendering.
+  assert.equal(membershipLine({ name: "Paul", join: ["u2"] }, "u9", label), "Paul added Someone");
+});
+
 await test("membershipLine renders removals from the viewer's point of view", () => {
   const names = { u1: "Paul", u2: "Alice", u3: "Bob" };
   const label = (id) => names[id] || "Someone";

@@ -317,7 +317,12 @@ export function membershipLine(payload, meId, labelOf) {
   const actor = payload.uid;
   const actorName = actor ? (actor === meId ? "You" : labelOf(actor)) : payload.name || "Someone";
   const names = (ids) => nameList(ids.map((uid) => (uid === meId ? "you" : labelOf(uid))));
-  if (Array.isArray(payload.join) && payload.join.length) return `${actorName} added ${names(payload.join)}`;
+  if (Array.isArray(payload.join) && payload.join.length) {
+    // A self-serve join (an open group's Discover): the joiner announces
+    // themselves — "Paul joined" / "You joined", never "Paul added Paul".
+    if (actor && payload.join.length === 1 && payload.join[0] === actor) return `${actorName} joined`;
+    return `${actorName} added ${names(payload.join)}`;
+  }
   if (Array.isArray(payload.removed) && payload.removed.length) return `${actorName} removed ${names(payload.removed)}`;
   if (payload.left) return `${actorName} left`;
   return null;
