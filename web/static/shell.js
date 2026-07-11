@@ -44,6 +44,7 @@ import {
   presenceLabel,
   displayNameFor,
   renameNotice,
+  translateMentions,
 } from "/static/ui.js";
 import { richTokens, blockTokens, firstLink, typingSummary, replySnippet, formatBytes, autoGroupTitle, nameList, membershipLine, emojiOnlyCount, youtubeId } from "/static/format.js";
 import { emojify, emojiMatches } from "/static/emoji.js";
@@ -1733,6 +1734,9 @@ window.lchatPaletteRun = (kind, id) => {
 // A one-line snippet for the chat list: "Name: text" in groups, just text in DMs.
 function previewText(t, data) {
   let body = (data.text || "").replace(/\s+/g, " ").trim();
+  // The feed shows @mentions as the viewer's own names for people (#577); the
+  // plain-text preview says the same thing (also rides into native notify).
+  body = translateMentions(body, nicknameRenames());
   const atts = data.attachments || [];
   if (!body && atts.length) {
     const n = atts.length;
@@ -1743,8 +1747,22 @@ function previewText(t, data) {
     }
   }
   // An action line ("Alice waves") already names the actor — skip the group
-  // prefix so it doesn't double up ("Alice: Alice waves").
-  return t.kind === "group" && data.name && !data.action ? `${data.name}: ${body}` : body;
+  // prefix so it doesn't double up ("Alice: Alice waves"). The prefix resolves
+  // by uid like the bubble headers (#592) — my name for them, their current
+  // name, then the payload snapshot.
+  const who = (data.uid && displayNameFor(nicknames[data.uid], (roster.find((x) => x.user_id === data.uid) || {}).label)) || data.name;
+  return t.kind === "group" && who && !data.action ? `${who}: ${body}` : body;
+}
+
+// Published label → my name for them, for every member I've renamed — the map
+// translateMentions rewrites plain text with.
+function nicknameRenames() {
+  const map = {};
+  for (const e of roster) {
+    const nick = nicknames[e.user_id];
+    if (nick && nick.name && e.label && nick.name !== e.label) map[e.label] = nick.name;
+  }
+  return map;
 }
 
 // Native (Eleven) local notification: inside the Mac wrapper, hand a decrypted

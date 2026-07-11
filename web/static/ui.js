@@ -188,6 +188,23 @@ export function renameNotice(nick, label) {
   return { from: nick.name, to: label };
 }
 
+// The chat feed translates @mention chips to the viewer's names at render
+// time; plain-text surfaces that can't parse rich text (the sidebar preview)
+// get the same courtesy as a string rewrite. `renames` maps published label →
+// the viewer's name. Boundary rules mirror the feed's mention renderer
+// (chat.js): longest label wins, no trailing word char, and a preceding
+// word/@/. char means mid-word or an email — leave it alone.
+export function translateMentions(text, renames) {
+  const labels = Object.keys(renames || {});
+  if (!text || !labels.length || !text.includes("@")) return text;
+  const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const re = new RegExp("@(" + labels.sort((a, b) => b.length - a.length).map(esc).join("|") + ")(?![\\w])", "g");
+  return text.replace(re, (m, label, idx) => {
+    const prev = text[idx - 1];
+    return prev !== undefined && /[\w@.]/.test(prev) ? m : "@" + renames[label];
+  });
+}
+
 // ---- chat list ordering --------------------------------------------------
 // Pinned-first ordering of the thread list: pinned chats float to the top, and
 // WITHIN each band chats are ordered most-recent-first by `lastOf(t)` (a
