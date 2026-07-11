@@ -437,6 +437,7 @@ public final class ThreadStore: ObservableObject {
                                       manualUnreadAt: ReadState.manualUnreadAt(instance: instance.id, thread: t.id)),
                 pinned: t.pinned ?? false,
                 hidden: t.hidden ?? false,
+                dmClosed: t.dm_closed ?? false,
                 members: members,
                 threadKeyB64: raw.base64urlEncodedString(),
                 avatar: avatar,
@@ -693,6 +694,68 @@ public final class ThreadStore: ObservableObject {
         setHidden(threads[i], false)
     }
 
+    // MARK: DM privacy + end conversation (#578)
+
+    /// End a DM for BOTH people (the web's endConversation): it drops off both
+    /// lists and the server refuses new messages until someone reopens it.
+    /// Optimistic — the row marks closed+hidden immediately (and the parked
+    /// feed model swaps its composer for the banner); a refused POST puts
+    /// everything back, so a network blip never fakes a mutual close.
+    public func endConversation(_ thread: ChatThread) async -> Bool {
+        guard thread.kind == "dm", let api else { return false }
+        setDMClosedLocally(thread.id, true)
+        guard await api.closeDM(thread: thread.id) else {
+            setDMClosedLocally(thread.id, false)
+            return false
+        }
+        return true
+    }
+
+    /// Reopen an ended DM — for both parties, like ending it. .dmsClosed means
+    /// the OTHER side's DM door is shut (their choice wins; admins/bots pass
+    /// server-side), so the banner can say so honestly.
+    public func reopenDM(_ threadID: String) async -> LChatAPI.ReopenDM {
+        guard let api else { return .failed }
+        let r = await api.reopenDM(thread: threadID)
+        if case .ok = r { setDMClosedLocally(threadID, false) }
+        return r
+    }
+
+    /// A live dm_closed/dm_reopened frame — either party acted, possibly on
+    /// another device. Fold the flag straight into the row like presence (no
+    /// refetch; the frame carries the whole change); closing also hides, the
+    /// web's WS handler rule.
+    public func applyDMClosed(threadID: String, closed: Bool) {
+        guard let i = threads.firstIndex(where: { $0.id == threadID }) else { return }
+        threads[i].dmClosed = closed
+        if closed { threads[i].hidden = true }
+    }
+
+    // The shared local fold for our OWN close/reopen: row flag + hidden move
+    // together (ending hides for both sides; reopening restores the row), and
+    // the parked feed model learns immediately so an open pane swaps its
+    // composer/banner without waiting for the echo frame.
+    private func setDMClosedLocally(_ threadID: String, _ closed: Bool) {
+        if let i = threads.firstIndex(where: { $0.id == threadID }) {
+            threads[i].dmClosed = closed
+            threads[i].hidden = closed
+        }
+        NativeFeedModelCache.shared.noteDMClosed(instance: instance.id,
+                                                 thread: threadID, closed: closed)
+    }
+
+    /// The DM-privacy door for the settings picker ("" / "everyone" /
+    /// "nobody"; nil = couldn't load — keep the picker gated, like Away).
+    public func loadDMPrivacy() async -> String? {
+        await api?.dmPrivacy()
+    }
+
+    /// Set who may start a DM with you — "everyone" or "nobody".
+    @discardableResult
+    public func setDMPrivacy(_ value: String) async -> Bool {
+        await api?.setDMPrivacy(value) ?? false
+    }
+
     // Start a chat with the given other members (empty = a "Notes" self thread, one =
     // DM, more = group). Generates a fresh thread key, wraps it to every member
     // MARK: Open groups (community)
@@ -909,8 +972,17 @@ public final class ThreadStore: ObservableObject {
             return nil
         }
 
-        guard let tid = await api.createThread(kind: kind, nameBlob: built.nameBlob,
-                                               members: built.members, openKey: built.openKey) else {
+        let tid: String
+        switch await api.createThread(kind: kind, nameBlob: built.nameBlob,
+                                      members: built.members, openKey: built.openKey) {
+        case .success(let id):
+            tid = id
+        case .failure(.dmsClosed):
+            // Their DM door is shut (issue #578) — honest copy, inline where
+            // the picker already shows loadError, not a generic failure.
+            loadError = "They're not accepting messages"
+            return nil
+        case .failure:
             loadError = "Couldn't start the chat. Try again."
             return nil
         }
@@ -1124,9 +1196,9 @@ public final class ThreadStore: ObservableObject {
                 return (nameBlob, wrapped)
             }.value
         guard let built,
-              let tid = await api.createThread(kind: "self", nameBlob: built.nameBlob,
-                                               members: [["user_id": myUserId,
-                                                          "wrapped": built.wrapped]]) else {
+              case .success(let tid) = await api.createThread(
+                  kind: "self", nameBlob: built.nameBlob,
+                  members: [["user_id": myUserId, "wrapped": built.wrapped]]) else {
             return nil
         }
         await refresh()

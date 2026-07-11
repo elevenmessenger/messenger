@@ -18,6 +18,13 @@ struct ServerSettingsSheet: View {
     @State private var awayLoaded = false // gate the toggle until /api/me answers
     @State private var awayNote: String?
     @State private var hasPaidLevels = false // this space sells (or I'm subscribed to) an access level
+    // DM privacy (#578): who may START a direct message with you. Same
+    // load/save discipline as Away — gated until /api/me answers, saved on
+    // change, reverted with an inline note if the save doesn't stick.
+    @State private var dmPrivacy = "everyone"
+    @State private var savedDMPrivacy = "everyone"
+    @State private var dmPrivacyLoaded = false
+    @State private var dmPrivacyNote: String?
 
     var body: some View {
         NavigationStack {
@@ -38,6 +45,21 @@ struct ServerSettingsSheet: View {
                     Text("Presence")
                 } footer: {
                     Text("Your dot stays yellow until you switch this off — being active won't flip you back to online.")
+                }
+                Section {
+                    Picker("Who can message you directly", selection: $dmPrivacy) {
+                        Text("Everyone in this space").tag("everyone")
+                        Text("No one").tag("nobody")
+                    }
+                    .disabled(!dmPrivacyLoaded)
+                    .onChange(of: dmPrivacy) { _, next in setDMPrivacy(next) }
+                    if let dmPrivacyNote {
+                        Text(dmPrivacyNote).font(.footnote).foregroundStyle(.secondary)
+                    }
+                } header: {
+                    Text("Direct messages")
+                } footer: {
+                    Text("Existing chats keep working. Admins and helper bots can always reach you.")
                 }
                 if hasPaidLevels {
                     Section {
@@ -91,6 +113,17 @@ struct ServerSettingsSheet: View {
             }
         }
         .task {
+            if let current = await store.loadDMPrivacy() {
+                // The server stores "everyone" as "" — normalise for the tags.
+                let v = current == "nobody" ? "nobody" : "everyone"
+                savedDMPrivacy = v
+                dmPrivacy = v
+                dmPrivacyLoaded = true
+            } else {
+                dmPrivacyNote = "Couldn't load this setting."
+            }
+        }
+        .task {
             // Only surface Membership where paid access levels exist (or the
             // member already has a subscription) — no dead entry otherwise.
             let tiers = await store.membershipTiers()
@@ -107,6 +140,19 @@ struct ServerSettingsSheet: View {
             } else {
                 away = savedAway // didn't stick — put the switch back, say so inline
                 awayNote = "Couldn't update — try again."
+            }
+        }
+    }
+
+    private func setDMPrivacy(_ next: String) {
+        guard dmPrivacyLoaded, next != savedDMPrivacy else { return } // skip programmatic sets
+        dmPrivacyNote = nil
+        Task {
+            if await store.setDMPrivacy(next) {
+                savedDMPrivacy = next
+            } else {
+                dmPrivacy = savedDMPrivacy // didn't stick — put it back, say so inline
+                dmPrivacyNote = "Couldn't save — try again."
             }
         }
     }

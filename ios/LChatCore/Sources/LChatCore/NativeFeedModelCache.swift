@@ -61,6 +61,9 @@ public final class NativeFeedModelCache {
             // a notification tap lands on an already-caught-up chat.
             let model = entry.model
             Task { await model.catchUpFromStore() }
+            // Same staleness for an ended DM (#578): the row the caller holds
+            // is fresher than a park that slept through the dm_closed frame.
+            model.noteDMClosed(thread.dmClosed)
             return entry.model
         }
         entries.removeValue(forKey: key)?.model.stop()
@@ -70,6 +73,14 @@ public final class NativeFeedModelCache {
         entries[key] = Entry(model: model, seedKey: thread.threadKeyB64)
         evictIfNeeded()
         return model
+    }
+
+    /// Flip a parked model's ended-DM flag (#578): ThreadStore's own
+    /// close/reopen reaches an open pane immediately, without waiting for the
+    /// server's echo frame. A thread with no parked model is a no-op — the
+    /// next model is seeded from its (already updated) row.
+    public func noteDMClosed(instance instanceID: String, thread threadID: String, closed: Bool) {
+        entries[instanceID + "|" + threadID]?.model.noteDMClosed(closed)
     }
 
     /// Warm the top of the sidebar so first taps land on already-folded feeds.

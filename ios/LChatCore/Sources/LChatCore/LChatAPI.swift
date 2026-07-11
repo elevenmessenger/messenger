@@ -177,11 +177,17 @@ public struct LChatAPI {
         return (try? await getJSON("/api/messages", Resp.self, query: items))?.messages ?? []
     }
 
+    /// Why createThread failed: .dmsClosed = the target's DM door is shut
+    /// (403 {"error":"dms closed"}, issue #578 — admins and bots pass
+    /// server-side), so callers can answer with honest copy; anything else
+    /// stays a generic failure.
+    public enum CreateThreadError: Error { case dmsClosed, failed }
+
     /// Creates a thread (self/dm/group) with the per-member wrapped keys. Returns the
     /// new (or, for a deduped DM, existing) thread id. `members` is [{user_id, wrapped}].
     public func createThread(kind: String, nameBlob: String, members: [[String: String]],
-                             openKey: String = "") async -> String? {
-        struct Resp: Codable { let thread_id: String? }
+                             openKey: String = "") async -> Result<String, CreateThreadError> {
+        struct Resp: Codable { let thread_id: String?; let error: String? }
         var body: [String: Any] = ["token": token, "kind": kind, "name_blob": nameBlob, "members": members]
         if !openKey.isEmpty {
             // An open community group: the thread key encrypted under the
@@ -190,14 +196,15 @@ public struct LChatAPI {
             body["open_key"] = openKey
         }
         guard let url = URL(string: "/api/threads", relativeTo: baseURL),
-              let data = try? JSONSerialization.data(withJSONObject: body) else { return nil }
+              let data = try? JSONSerialization.data(withJSONObject: body) else { return .failure(.failed) }
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = data
         guard let (respData, _) = try? await session.data(for: req),
-              let r = try? JSONDecoder().decode(Resp.self, from: respData) else { return nil }
-        return r.thread_id
+              let r = try? JSONDecoder().decode(Resp.self, from: respData) else { return .failure(.failed) }
+        if let tid = r.thread_id { return .success(tid) }
+        return .failure((r.error ?? "").contains("dms closed") ? .dmsClosed : .failed)
     }
 
     /// Schedule an encrypted event for future delivery into a thread (the web's
@@ -504,6 +511,59 @@ public struct LChatAPI {
     @discardableResult
     public func setAway(_ away: Bool) async -> Bool {
         await postJSON("api/presence", ["token": token, "away": away])
+    }
+
+    /// The caller's DM door (GET /api/me): "" (or "everyone") = anyone in the
+    /// space may start a DM with them; "nobody" = only admins and helper bots
+    /// (issue #578). nil when the fetch failed or the server predates the
+    /// setting — callers keep their picker gated, like the away toggle.
+    public func dmPrivacy() async -> String? {
+        struct Resp: Codable { let dm_privacy: String? }
+        return (try? await getJSON("/api/me", Resp.self))?.dm_privacy
+    }
+
+    /// Set who may START a DM with you — "everyone" or "nobody" (POST
+    /// /api/dm-privacy). Existing chats keep working; admins and bots always
+    /// pass (the operator must stay reachable, Eleven's welcome DM is how
+    /// onboarding speaks).
+    @discardableResult
+    public func setDMPrivacy(_ value: String) async -> Bool {
+        await postJSON("api/dm-privacy", ["token": token, "dm_privacy": value])
+    }
+
+    /// End a DM for BOTH parties (POST close-dm, issue #578): the server hides
+    /// it on both sides and refuses new messages until someone reopens it.
+    /// Strict about the status — endConversation reverts its optimistic close
+    /// on anything but a real 200.
+    public func closeDM(thread: String) async -> Bool {
+        guard let url = URL(string: "api/threads/\(thread)/close-dm", relativeTo: baseURL),
+              let data = try? JSONSerialization.data(withJSONObject: ["token": token]) else { return false }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = data
+        guard let (_, resp) = try? await session.data(for: req) else { return false }
+        return (resp as? HTTPURLResponse)?.statusCode == 200
+    }
+
+    /// reopenDM's outcome: .dmsClosed = the OTHER side's DM door is shut
+    /// (403 {"error":"dms closed"}) — the one refusal with its own copy.
+    public enum ReopenDM { case ok, dmsClosed, failed }
+
+    /// Reopen an ended DM (POST reopen-dm) — for both parties, like ending it.
+    public func reopenDM(thread: String) async -> ReopenDM {
+        guard let url = URL(string: "api/threads/\(thread)/reopen-dm", relativeTo: baseURL),
+              let data = try? JSONSerialization.data(withJSONObject: ["token": token]) else { return .failed }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = data
+        guard let (body, resp) = try? await session.data(for: req),
+              let code = (resp as? HTTPURLResponse)?.statusCode else { return .failed }
+        if code == 200 { return .ok }
+        struct R: Codable { let error: String? }
+        let err = (try? JSONDecoder().decode(R.self, from: body))?.error ?? ""
+        return err.contains("dms closed") ? .dmsClosed : .failed
     }
 
     /// Add a member to a thread: their copy of the thread key, wrapped to
