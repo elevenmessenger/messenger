@@ -493,6 +493,18 @@ func (db *cloudDB) spaceBillingByID(id int64) (m meterRow, err error) {
 	return m, err
 }
 
+// spaceCustomer reads a space's opaque Stripe customer id ("" = never paid).
+func (db *cloudDB) spaceCustomer(id int64) (string, error) {
+	var c *string
+	if err := db.sql.QueryRow(`SELECT stripe_customer_id FROM spaces WHERE id = ?`, id).Scan(&c); err != nil {
+		return "", err
+	}
+	if c == nil {
+		return "", nil
+	}
+	return *c, nil
+}
+
 // setQuotaBytes records what the cloud last pushed into an instance's env.
 func (db *cloudDB) setQuotaBytes(id, quota int64) error {
 	_, err := db.sql.Exec(`UPDATE spaces SET quota_bytes = ? WHERE id = ?`, quota, id)

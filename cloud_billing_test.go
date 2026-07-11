@@ -472,3 +472,59 @@ func TestCreateBudgetCircuitBreaker(t *testing.T) {
 		t.Errorf("post-delete create: %d, want 503 (budget must not reset)", r.StatusCode)
 	}
 }
+
+// TestPortalSession pins the manage path: only an upgraded space's owner gets
+// a portal link, minted for that space's own Stripe customer.
+func TestPortalSession(t *testing.T) {
+	stripe := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/billing_portal/sessions" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		r.ParseForm()
+		if r.PostForm.Get("customer") != "cus_9" || r.PostForm.Get("return_url") == "" {
+			t.Errorf("portal form = %v", r.PostForm)
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"url": "https://billing.stripe.com/p/session_x"})
+	}))
+	t.Cleanup(stripe.Close)
+
+	srv, s, _ := billingTestCloud(t)
+	s.billing.apiBase = stripe.URL
+	tok := mintCaller(t, srv, "home")
+	host, _ := decodeBody(t, createSpace(t, srv, tok, "user-1"))["host"].(string)
+
+	post := func(requester string) *http.Response {
+		body, _ := json.Marshal(map[string]string{"requester": requester, "return_url": "https://home.example.com/"})
+		req, _ := http.NewRequest("POST", srv.URL+"/api/instances/"+host+"/portal", bytes.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+tok)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { resp.Body.Close() })
+		return resp
+	}
+
+	// Not upgraded yet → 409 not_subscribed; wrong owner → 404.
+	if r := post("user-1"); r.StatusCode != http.StatusConflict {
+		t.Fatalf("unsubscribed portal: %d, want 409", r.StatusCode)
+	}
+	if r := post("someone-else"); r.StatusCode != http.StatusNotFound {
+		t.Fatalf("wrong owner: %d, want 404", r.StatusCode)
+	}
+
+	// Upgrade it, then the portal link mints against its customer.
+	label, _, _ := strings.Cut(host, ".")
+	id, _ := spaceID(label)
+	if err := s.db.markSpacePaid(id, "cus_9", "sub_9", "family"); err != nil {
+		t.Fatal(err)
+	}
+	resp := post("user-1")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("portal: %d, want 200", resp.StatusCode)
+	}
+	if u, _ := decodeBody(t, resp)["url"].(string); !strings.Contains(u, "billing.stripe.com") {
+		t.Errorf("url = %q", u)
+	}
+}

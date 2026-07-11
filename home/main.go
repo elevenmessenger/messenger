@@ -248,6 +248,8 @@ func (s *Server) handler() http.Handler {
 	// Upgrading a space (a Stripe Checkout round trip) is additive, so it takes
 	// the link token; rate-limited because each call mints a checkout session.
 	mux.HandleFunc("POST /api/spaces/{host}/checkout", s.rateLimited(s.checkoutSpaceHandler))
+	// Managing an existing subscription (Stripe's hosted Billing Portal).
+	mux.HandleFunc("POST /api/spaces/{host}/portal", s.rateLimited(s.portalSpaceHandler))
 
 	// Devices: list with a link token; revoke only with a fresh ceremony. The
 	// asymmetry is deliberate — a stolen link token must never reduce access.
