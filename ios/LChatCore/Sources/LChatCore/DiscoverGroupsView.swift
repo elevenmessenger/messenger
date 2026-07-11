@@ -66,6 +66,13 @@ public struct DiscoverGroupsView: View {
                     .buttonStyle(.bordered)
                     .buttonBorderShape(.capsule)
                     .accessibilityLabel("Open \(g.title)")
+            } else if g.locked || g.keyPending {
+                // No dead Join buttons: a lock is information, not an error,
+                // and the state is carried by the row text too (never a
+                // glyph alone).
+                Image(systemName: g.locked ? "lock" : "hourglass")
+                    .foregroundStyle(.secondary)
+                    .accessibilityLabel(g.locked ? "Locked" : "Waiting for your key")
             } else {
                 Button { join(g) } label: {
                     if joining == g.id { ProgressView().controlSize(.small) } else { Text("Join") }
@@ -82,6 +89,8 @@ public struct DiscoverGroupsView: View {
     private func subtitle(_ g: DiscoverGroup) -> String {
         if failedJoin == g.id { return "Couldn't join — try again." }
         let count = g.memberCount == 1 ? "1 member" : "\(g.memberCount) members"
+        if g.locked { return g.tierName.isEmpty ? "\(count) · limited access" : "\(count) · for \(g.tierName) only" }
+        if g.keyPending { return "\(count) · your key is on its way" }
         return g.defaultJoin ? "\(count) · everyone starts here" : count
     }
 

@@ -1007,6 +1007,7 @@ func (s *Server) postThread(w http.ResponseWriter, r *http.Request) {
 		Members    []ThreadMemberKey `json:"members"`
 		Visibility string            `json:"visibility"`
 		OpenKey    string            `json:"open_key"`
+		OpenTier   string            `json:"open_tier"`
 	}
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
 		httpError(w, http.StatusBadRequest, "bad request")
@@ -1047,6 +1048,13 @@ func (s *Server) postThread(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusBadRequest, "bad open key")
 		return
 	}
+	// A level gate rides only on open groups, and only a member of that level
+	// can set it — they wrapped open_key under the level's key, which only
+	// members hold (the server can verify membership, not the wrap itself).
+	if body.OpenTier != "" && (!open || !s.db.tierExists(body.OpenTier) || !s.db.tierMember(body.OpenTier, uid)) {
+		httpError(w, http.StatusBadRequest, "bad access level")
+		return
+	}
 	inSet := false
 	for _, m := range body.Members {
 		// An open group's members may omit their per-member wrap — the key
@@ -1074,7 +1082,7 @@ func (s *Server) postThread(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	id, err := s.db.createThreadVis(body.Kind, body.NameBlob, body.Members, body.Visibility, body.OpenKey)
+	id, err := s.db.createThreadVis(body.Kind, body.NameBlob, body.Members, body.Visibility, body.OpenKey, body.OpenTier)
 	if err != nil {
 		httpError(w, http.StatusInternalServerError, "db error")
 		return
@@ -1165,6 +1173,7 @@ func (s *Server) postThreadVisibility(w http.ResponseWriter, r *http.Request) {
 		Token      string `json:"token"`
 		Visibility string `json:"visibility"`
 		OpenKey    string `json:"open_key"`
+		OpenTier   string `json:"open_tier"`
 	}
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
 		httpError(w, http.StatusBadRequest, "bad request")
@@ -1193,11 +1202,31 @@ func (s *Server) postThreadVisibility(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusBadRequest, "bad visibility")
 		return
 	}
-	if (open && (body.OpenKey == "" || len(body.OpenKey) > 4096)) || (!open && body.OpenKey != "") {
+	hasKey, curTier := s.db.threadOpenInfo(threadID)
+	// First open requires the key blob; a REOPEN must not (the stored
+	// open_key survives closing and is never overwritten) — otherwise only
+	// wrap-key holders could reopen, while any member could close.
+	if (open && !hasKey && (body.OpenKey == "" || len(body.OpenKey) > 4096)) ||
+		len(body.OpenKey) > 4096 || (!open && body.OpenKey != "") {
 		httpError(w, http.StatusBadRequest, "bad open key")
 		return
 	}
-	if err := s.db.setThreadVisibility(threadID, body.Visibility, body.OpenKey); err != nil {
+	// A NEW gate needs its setter to be in the level (they wrapped open_key
+	// under the level's key, which only members hold). Re-naming the stored
+	// gate on reopen moves no key material, so it needs no such check.
+	if body.OpenTier != "" && body.OpenTier != curTier &&
+		(!open || !s.db.tierExists(body.OpenTier) || !s.db.tierMember(body.OpenTier, uid)) {
+		httpError(w, http.StatusBadRequest, "bad access level")
+		return
+	}
+	// The gate is fixed once an open_key exists (changing it would need the
+	// rekey the never-overwrite rule forbids) — refuse loudly rather than
+	// letting a caller believe the gate moved.
+	if open && hasKey && body.OpenTier != curTier {
+		httpError(w, http.StatusBadRequest, "access level is fixed once a group has opened")
+		return
+	}
+	if err := s.db.setThreadVisibility(threadID, body.Visibility, body.OpenKey, body.OpenTier); err != nil {
 		httpError(w, http.StatusInternalServerError, "db error")
 		return
 	}
@@ -1234,6 +1263,12 @@ func (s *Server) postThreadDefault(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.Default && !s.db.threadIsOpen(threadID) {
 		httpError(w, http.StatusBadRequest, "only open groups can be default")
+		return
+	}
+	// The default sweep deliberately skips level-gated groups (a newcomer
+	// holds no level yet) — refuse the flag rather than save-and-ignore it.
+	if _, gate := s.db.threadOpenInfo(threadID); body.Default && gate != "" {
+		httpError(w, http.StatusBadRequest, "limited groups can't be default")
 		return
 	}
 	if err := s.db.setThreadDefault(threadID, body.Default); err != nil {
@@ -1499,7 +1534,15 @@ func (s *Server) deleteTierHandler(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.tierAdmin(w, body.Token); !ok {
 		return
 	}
-	if err := s.db.deleteTier(r.PathValue("id")); err != nil {
+	id := r.PathValue("id")
+	// A level that still gates groups can't be deleted: those groups' keys
+	// are wrapped under it forever, and for self-serve joiners that wrap is
+	// their only key source (see deleteTier's comment).
+	if n := s.db.tierGatesThreads(id); n > 0 {
+		httpError(w, http.StatusConflict, "this level still limits groups")
+		return
+	}
+	if err := s.db.deleteTier(id); err != nil {
 		httpError(w, http.StatusInternalServerError, "db error")
 		return
 	}
@@ -1584,25 +1627,49 @@ func (s *Server) postTierKeys(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusBadRequest, "no such tier")
 		return
 	}
-	if s.db.tierKeyCount(tierID) == 0 {
-		if s.db.userRole(uid) != "admin" {
-			httpError(w, http.StatusForbidden, "admins only")
-			return
-		}
-	} else if !s.db.tierHolder(tierID, uid) {
-		httpError(w, http.StatusForbidden, "not a key holder")
-		return
-	}
+	valid := []ThreadMemberKey{}
 	granted := map[string]bool{}
 	for _, g := range body.Grants {
 		if g.UserID == "" || g.Wrapped == "" || len(g.Wrapped) > 4096 || !s.db.tierMember(tierID, g.UserID) {
 			continue
 		}
-		if err := s.db.grantTierKey(tierID, g.UserID, g.Wrapped); err != nil {
+		valid = append(valid, g)
+		granted[g.UserID] = true
+	}
+	if !s.db.tierKeyMinted(tierID) {
+		// The mint moment — admin-only, one-way, transactional: concurrent
+		// minters serialize on key_minted, exactly one key ever enters a
+		// level. The loser gets 409 and must reload (never install its key).
+		if s.db.userRole(uid) != "admin" {
+			httpError(w, http.StatusForbidden, "admins only")
+			return
+		}
+		if err := s.db.mintTierKeys(tierID, valid); err != nil {
+			if errors.Is(err, errAlreadyMinted) {
+				httpError(w, http.StatusConflict, "already minted")
+				return
+			}
 			httpError(w, http.StatusInternalServerError, "db error")
 			return
 		}
-		granted[g.UserID] = true
+	} else if s.db.tierKeyCount(tierID) == 0 {
+		// Minted once, but every holder is gone — the key is unrecoverable.
+		// Refuse loudly instead of silently minting a second key that would
+		// seal every group gated under the first: the honest path is to
+		// delete this level and create a fresh one.
+		httpError(w, http.StatusGone, "this level's key is lost — delete the level and create a new one")
+		return
+	} else {
+		if !s.db.tierHolder(tierID, uid) {
+			httpError(w, http.StatusForbidden, "not a key holder")
+			return
+		}
+		for _, g := range valid {
+			if err := s.db.grantTierKey(tierID, g.UserID, g.Wrapped); err != nil {
+				httpError(w, http.StatusInternalServerError, "db error")
+				return
+			}
+		}
 	}
 	if len(granted) > 0 {
 		out, _ := json.Marshal(map[string]any{"type": "tier_key_granted", "tier_id": tierID})
