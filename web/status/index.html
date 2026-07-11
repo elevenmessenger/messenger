@@ -266,7 +266,12 @@ function render(d) {
     // The word is the state; the glyph + color are supplementary.
     s.textContent = (up ? "✓ up" : "✕ down");
     if (name === "Replication" && up && d.replication.lag_seconds !== null) {
-      s.textContent += " · " + d.replication.lag_seconds + "s ago";
+      // The lag is frozen into each snapshot, not live — "0s ago" read like a
+      // ticking clock. 0 means the replicator was mid-sync at snapshot time
+      // (its normal state); anything else is how far behind it had fallen.
+      const lag = d.replication.lag_seconds;
+      s.textContent = lag === 0 ? "✓ syncing · current at snapshot"
+                                : "✓ up · " + lag + "s behind at snapshot";
     }
     li.append(n, s);
     svc.append(li);
