@@ -91,6 +91,11 @@ type Runtime struct {
 	// there until the script ends or the entry expires — the fail-safe for a
 	// client that dies mid-flow. Frame goroutine only.
 	muted map[string]time.Time
+
+	// charterRuns records when each charter last ran — the duplicate-tick
+	// guard for the connect-time catch-up arm (see charterTick). Frame
+	// goroutine only, like muted.
+	charterRuns map[string]time.Time
 }
 
 // ThreadCtx hands a Handler the thread's services: decrypted history, the
@@ -205,6 +210,7 @@ func (r *Runtime) Run(ctx context.Context) error {
 	r.cursors = map[string]int64{}
 	r.agents = map[string]bool{}
 	r.muted = map[string]time.Time{}
+	r.charterRuns = map[string]time.Time{}
 	r.mention = regexp.MustCompile(`(?i)(^|[^a-z0-9])@` + regexp.QuoteMeta(r.Session.Name) + `\b`)
 	r.bare = regexp.MustCompile(`(?i)(^|[^a-z0-9])` + regexp.QuoteMeta(r.Session.Name) + `\b`)
 	if r.AIKey != "" {

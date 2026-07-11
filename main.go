@@ -357,6 +357,9 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("GET /api/member-bots", s.listMemberBotsHandler)
 	mux.HandleFunc("PUT /api/member-bots/{id}", s.putMemberBotHandler)
 	mux.HandleFunc("DELETE /api/member-bots/{id}", s.deleteMemberBotHandler)
+	// The charter host's wake-time report (bot-token-gated; folded into
+	// GET /api/next-due so hibernated charters still fire on time).
+	mux.HandleFunc("POST /api/charter-next-due", s.postCharterNextDue)
 	// The sandbox frame document: an opaque-origin cage for member-app code.
 	mux.HandleFunc("GET /app-sandbox", s.serveAppSandbox)
 
