@@ -6682,6 +6682,25 @@ function viewProfile(uid) {
     card.appendChild(p);
   }
 
+  // The person's access levels, as chips. Level names are plaintext space
+  // policy already listed to every member by /api/tiers, so this surfaces
+  // what the roster view exposes — no new disclosure. Populated from a fresh
+  // fetch (the cache can lag a just-made level); hidden until there's one.
+  if (!e.is_agent) {
+    const chips = document.createElement("div");
+    chips.className = "level-chips";
+    card.appendChild(chips);
+    loadTiers().then(() => {
+      const mine = tiers.filter((tt) => (tt.members || []).includes(uid));
+      for (const tt of mine) {
+        const chip = document.createElement("span");
+        chip.className = "level-chip";
+        chip.textContent = tt.name;
+        chips.appendChild(chip);
+      }
+    });
+  }
+
   // Message them — the card's action when it was reached from somewhere other
   // than their DM (the member sheet, a mention). Inside their DM it's noise.
   const dm = existingDM(uid);
