@@ -103,6 +103,9 @@ type Server struct {
 	// upd caches the last verified release-manifest fetch, so the admin console
 	// can say whether the tracked channel has something newer (updatecheck.go).
 	upd updateState
+	// pay is the payment provider for paid access levels (subscriptions.go).
+	// noPay unless Stripe Connect is configured — the feature is dormant then.
+	pay PayProvider
 }
 
 func main() {
@@ -240,6 +243,12 @@ func main() {
 		s.vapidPub, s.vapidPriv = pub, priv
 	}
 	s.apns = newAPNsClient()
+
+	// Paid access levels (subscriptions.go): the Stripe Connect provider, or
+	// noPay (dormant) when unconfigured. The grace→revoke sweep only matters
+	// once entitlements exist; harmless to always run.
+	s.pay = newPayProvider(db)
+	s.startBillingSweep()
 
 	// Mini-app scheduling: deliver due "future messages" (miniapps.go). Tests
 	// call sweepDueScheduled directly, so only the real server runs the ticker.
@@ -380,6 +389,18 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("POST /api/tiers/{id}/nudge", s.nudgeTierKey)
 	mux.HandleFunc("POST /api/tiers/{id}/policy", s.postTierPolicy)
 	mux.HandleFunc("POST /api/tiers/{id}/show", s.postTierShow)
+	// Paid access levels (subscriptions.go): admin price + account, member
+	// subscribe/change/cancel/portal, and the provider webhook (public — its
+	// signature is the auth). Dormant when no provider is configured.
+	mux.HandleFunc("POST /api/tiers/{id}/price", s.postTierPrice)
+	mux.HandleFunc("POST /api/tiers/{id}/subscribe", s.postTierSubscribe)
+	mux.HandleFunc("POST /api/tiers/{id}/change", s.postTierChange)
+	mux.HandleFunc("POST /api/tiers/{id}/cancel-subscription", s.postTierCancelSub)
+	mux.HandleFunc("POST /api/tiers/{id}/resume", s.postTierResume)
+	mux.HandleFunc("POST /api/tiers/{id}/portal", s.postTierPortal)
+	mux.HandleFunc("POST /api/admin/billing/account", s.postBillingAccount)
+	mux.HandleFunc("GET /api/admin/billing", s.getBillingStatus)
+	mux.HandleFunc("POST /api/billing/webhook", s.stripeConnectWebhook)
 	mux.HandleFunc("POST /api/label", s.postLabel)
 	mux.HandleFunc("POST /api/presence", s.postPresence)
 	mux.HandleFunc("POST /api/avatar", s.postAvatar)

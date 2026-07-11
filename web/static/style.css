@@ -2052,6 +2052,29 @@ input.filter-check:focus-visible { outline: 2px solid var(--accent); outline-off
   color: var(--accent-ink); background: var(--accent);
   border-radius: 999px; padding: 5px 10px;
 }
+
+/* Membership sheet (paid access levels). Quiet cards in the app's own
+   vocabulary; the price is the one emphasized number, one accent, and the
+   state line ("Renews …" / "Access ends …") is the reassuring signature —
+   always dated, never color alone. */
+.plan-card {
+  border: 1px solid var(--border); border-radius: 14px;
+  padding: 14px 16px; margin: 10px 0; display: flex; flex-direction: column; gap: 8px;
+}
+.plan-card.current { border-color: color-mix(in srgb, var(--accent) 55%, var(--border)); }
+.plan-head { display: flex; align-items: baseline; gap: 10px; }
+.plan-name { font-size: 16px; font-weight: 650; color: var(--ink); flex: 1; min-width: 0; }
+.plan-price { font-size: 15px; font-weight: 700; color: var(--ink); white-space: nowrap; }
+.plan-price .per { font-size: 12px; font-weight: 500; color: var(--muted); }
+/* The dated status line — the one thing a member always reads. Icon + words,
+   so a state is never carried by colour alone (WCAG 2.2 AA). */
+.plan-state { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); }
+.plan-state.warn { color: light-dark(#9a6a00, #f0b84a); } /* payment-failed, still icon+words */
+.plan-state .dot { width: 7px; height: 7px; border-radius: 999px; background: currentColor; flex: none; }
+.plan-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 2px; }
+.plan-actions .pill-btn { font-size: 13px; }
+.membership-note { font-size: 13px; color: var(--muted); margin: 4px 0 10px; }
+.membership-sec { font-size: 11px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); margin: 16px 0 2px; }
 .thread-row-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
 .thread-row-name { font-size: 16px; font-weight: 600; display: flex; align-items: center; min-width: 0; }
 .thread-row-name-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

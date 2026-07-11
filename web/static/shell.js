@@ -1506,6 +1506,49 @@ async function setTierShown(id, show) {
   }
 }
 
+// ---- paid access levels: member billing calls (subscriptions.go) ----------
+// Each returns {url} for a redirect, true for a plain ok, or null on failure.
+async function billingPost(path, body) {
+  try {
+    const r = await fetch(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token: session.token, ...body }),
+    });
+    if (!r.ok) return null;
+    return await r.json().catch(() => ({}));
+  } catch {
+    return null;
+  }
+}
+const subscribeToLevel = (id) => billingPost(`/api/tiers/${encodeURIComponent(id)}/subscribe`, {});
+const cancelLevelSub = (id) => billingPost(`/api/tiers/${encodeURIComponent(id)}/cancel-subscription`, {});
+// Resume un-cancels the EXISTING subscription (clears cancel-at-period-end) —
+// never a fresh checkout, which would open a second, double-charging sub.
+const resumeLevelSub = (id) => billingPost(`/api/tiers/${encodeURIComponent(id)}/resume`, {});
+const changeLevelSub = (fromId, toId) => billingPost(`/api/tiers/${encodeURIComponent(fromId)}/change`, { to_tier: toId });
+const levelPortal = (id) => billingPost(`/api/tiers/${encodeURIComponent(id)}/portal`, {});
+
+// A calm, dated day like "5 February 2026" from unix seconds.
+function billingDate(unixSecs) {
+  if (!unixSecs) return "";
+  try {
+    return new Date(unixSecs * 1000).toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" });
+  } catch {
+    return "";
+  }
+}
+
+// A level's price as "€5 / month" (symbol-lite: uses the currency code when we
+// don't know the symbol — clearer than guessing).
+function levelPrice(t) {
+  if (!t.price_cents) return "";
+  const amount = (t.price_cents / 100).toFixed(t.price_cents % 100 ? 2 : 0);
+  const sym = { usd: "$", eur: "€", gbp: "£" }[(t.currency || "").toLowerCase()] || (t.currency || "").toUpperCase() + " ";
+  const per = t.interval === "year" ? "year" : "month";
+  return { text: `${sym}${amount}`, per };
+}
+
 // Make sure every member of a level holds its key, as far as THIS client can:
 // wrap with our copy if we hold one, or mint if nobody holds one yet (the mint
 // moment — the server allows it for admins only). A minting admin who isn't a
@@ -1925,6 +1968,8 @@ window.lchatPaletteItems = () => {
   const actions = [{ id: "new-chat", label: "New chat" }];
   if (others) actions.push({ id: "new-group", label: "New group" });
 actions.push({ id: "discover", label: "Discover groups" });
+  // Membership: only when the space sells any level, or you already subscribe.
+  if (tiers.some((t) => t.price_cents > 0 || t.status)) actions.push({ id: "membership", label: "Membership" });
   if (inviteAllowed()) actions.push({ id: "invite", label: "Invite someone" });
   if (ENABLE_APPS && personalApps().length) actions.push({ id: "apps", label: "Open apps" });
   // Deliberately outside the apps gate: Admin is how an admin would switch
@@ -1944,6 +1989,7 @@ window.lchatPaletteRun = (kind, id) => {
     "new-chat": () => showNewChat(),
     "new-group": () => showNewChat("group"),
     discover: showDiscover,
+    membership: showMembership,
     invite: () => showNewChat("invite"),
     apps: showApps,
     admin: async () => {
@@ -4267,6 +4313,41 @@ setSetupBridge({
         body: JSON.stringify({ token: session.token, policy }),
       });
       return r.ok;
+    } catch {
+      return false;
+    }
+  },
+  // Paid access levels (admin): whether payments are set up for this space,
+  // set/clear a level's price, and link the Stripe account.
+  billingStatus: async () => {
+    try {
+      return await (await fetch(`/api/admin/billing?token=${encodeURIComponent(session.token)}`)).json();
+    } catch {
+      return { platform: false, available: false, account: false };
+    }
+  },
+  setTierPrice: async (id, price) => {
+    try {
+      return (
+        await fetch(`/api/tiers/${encodeURIComponent(id)}/price`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ token: session.token, ...price }),
+        })
+      ).ok;
+    } catch {
+      return false;
+    }
+  },
+  setBillingAccount: async (account) => {
+    try {
+      return (
+        await fetch("/api/admin/billing/account", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ token: session.token, account }),
+        })
+      ).ok;
     } catch {
       return false;
     }
@@ -8037,6 +8118,268 @@ const disc = document.createElement("button");
 // directory of open groups — join any of them on the spot. Each row's name
 // decrypts via its open_key + the instance key, so the whole directory is
 // readable by any member and by nobody else (the server sees only blobs).
+// Membership: the member's paid-access-levels surface. Their current
+// subscription (with the dated "renews / ends on" line — the reassuring
+// heart), plus any levels they can subscribe to. Reachable from Edit profile
+// and ⌘K when the space sells any level or the member already subscribes.
+// Anti-dark-pattern: cancel is a plain, equal-weight action and always states
+// the exact keep-until date; price + interval are shown before any commitment.
+async function showMembership() {
+  const backdrop = modal();
+  const card = backdrop.querySelector(".sheet");
+  const head = document.createElement("div");
+  head.className = "sheet-head";
+  const h = document.createElement("h2");
+  h.textContent = "Membership";
+  head.appendChild(h);
+  card.appendChild(head);
+
+  const status = statusLineEl();
+  card.appendChild(status);
+
+  const paint = async () => {
+    await loadTiers();
+    // Clear everything below the header + status line.
+    while (status.nextSibling) status.nextSibling.remove();
+
+    const sellable = tiers.filter((t) => t.price_cents > 0);
+    const subscribed = tiers.filter((t) => t.status); // active | past_due | canceled
+    if (!sellable.length && !subscribed.length) {
+      const p = document.createElement("p");
+      p.className = "membership-note";
+      p.textContent = "This space doesn't offer paid access levels.";
+      card.appendChild(p);
+      return;
+    }
+
+    const note = document.createElement("p");
+    note.className = "membership-note";
+    note.textContent = "Subscriptions are handled securely by Stripe. You can change or cancel anytime.";
+    card.appendChild(note);
+
+    const busy = (btn, fn) => async () => {
+      btn.disabled = true;
+      const prev = btn.textContent;
+      btn.textContent = "…";
+      const res = await fn();
+      if (res && res.url) {
+        location.href = res.url; // hosted checkout / billing portal
+        return;
+      }
+      btn.disabled = false;
+      btn.textContent = prev;
+      if (res) {
+        flash(status, "Done.");
+        await paint();
+      } else {
+        flash(status, "Something went wrong — try again.");
+      }
+    };
+
+    // ---- Your subscription (current state) --------------------------------
+    for (const t of subscribed) {
+      const box = document.createElement("div");
+      box.className = "plan-card current";
+      const hd = document.createElement("div");
+      hd.className = "plan-head";
+      const nm = document.createElement("span");
+      nm.className = "plan-name";
+      nm.textContent = t.name;
+      hd.appendChild(nm);
+      const pr = levelPrice(t);
+      if (pr) {
+        const price = document.createElement("span");
+        price.className = "plan-price";
+        price.textContent = pr.text;
+        const per = document.createElement("span");
+        per.className = "per";
+        per.textContent = " / " + pr.per;
+        price.appendChild(per);
+        hd.appendChild(price);
+      }
+      box.appendChild(hd);
+
+      // The dated status line — icon (shape) + words, never colour alone.
+      const st = document.createElement("div");
+      st.className = "plan-state";
+      const dot = document.createElement("span");
+      dot.className = "dot";
+      st.appendChild(dot);
+      const txt = document.createElement("span");
+      if (t.status === "active") {
+        txt.textContent = t.paid_until ? `Renews on ${billingDate(t.paid_until)}` : "Active";
+      } else if (t.status === "past_due") {
+        st.classList.add("warn");
+        dot.textContent = "";
+        const warn = document.createElement("span");
+        warn.setAttribute("aria-hidden", "true");
+        warn.textContent = "⚠ ";
+        st.replaceChild(warn, dot);
+        txt.textContent = `Payment didn't go through — access ends ${billingDate(t.grace_deadline)} unless it's fixed.`;
+      } else {
+        // canceled / ending
+        txt.textContent = `Your access ends on ${billingDate(t.grace_deadline || t.paid_until)}.`;
+      }
+      st.appendChild(txt);
+      box.appendChild(st);
+
+      const acts = document.createElement("div");
+      acts.className = "plan-actions";
+      if (t.status === "active") {
+        // Change level (to another sellable level), Cancel, Manage billing.
+        const others = sellable.filter((x) => x.id !== t.id);
+        if (others.length) {
+          const chg = pillBtn("Change level", true);
+          chg.onclick = () => showChangeLevel(t, others, paint, status);
+          acts.appendChild(chg);
+        }
+        const cancel = pillBtn("Cancel", true);
+        cancel.onclick = () => confirmCancel(t, paint, status);
+        acts.appendChild(cancel);
+      } else if (t.status === "past_due") {
+        const fix = pillBtn("Update payment", false);
+        fix.onclick = busy(fix, () => levelPortal(t.id));
+        acts.appendChild(fix);
+      } else {
+        // ending — offer to resume (un-cancels the same subscription, no new charge).
+        const resume = pillBtn("Resume", false);
+        resume.onclick = busy(resume, () => resumeLevelSub(t.id));
+        acts.appendChild(resume);
+      }
+      const manage = pillBtn("Manage billing", true);
+      manage.onclick = busy(manage, () => levelPortal(t.id));
+      acts.appendChild(manage);
+      box.appendChild(acts);
+      card.appendChild(box);
+    }
+
+    // ---- Levels you can subscribe to --------------------------------------
+    const canSubscribe = sellable.filter((t) => !t.status);
+    if (canSubscribe.length) {
+      if (subscribed.length) {
+        const sec = document.createElement("div");
+        sec.className = "membership-sec";
+        sec.textContent = "Other access levels";
+        card.appendChild(sec);
+      }
+      for (const t of canSubscribe) {
+        const box = document.createElement("div");
+        box.className = "plan-card";
+        const hd = document.createElement("div");
+        hd.className = "plan-head";
+        const nm = document.createElement("span");
+        nm.className = "plan-name";
+        nm.textContent = t.name;
+        hd.appendChild(nm);
+        const pr = levelPrice(t);
+        const price = document.createElement("span");
+        price.className = "plan-price";
+        price.textContent = pr.text;
+        const per = document.createElement("span");
+        per.className = "per";
+        per.textContent = " / " + pr.per;
+        price.appendChild(per);
+        hd.appendChild(price);
+        box.appendChild(hd);
+        const acts = document.createElement("div");
+        acts.className = "plan-actions";
+        const sub = pillBtn("Subscribe", false);
+        sub.onclick = busy(sub, () => subscribeToLevel(t.id));
+        acts.appendChild(sub);
+        box.appendChild(acts);
+        card.appendChild(box);
+      }
+    }
+  };
+  await paint();
+}
+
+// A quiet pill button; loud=accent (the one prominent action), else the quiet
+// variant. Reuses the .pill-btn vocabulary from Discover.
+function pillBtn(label, quiet) {
+  const b = document.createElement("button");
+  b.className = "pill-btn" + (quiet ? " quiet" : "");
+  b.textContent = label;
+  return b;
+}
+
+// A small inline status line (reused across the membership flows).
+function statusLineEl() {
+  const p = document.createElement("div");
+  p.className = "admin-status";
+  p.setAttribute("role", "status");
+  p.style.cssText = "min-height:18px;font-size:13px;color:var(--muted)";
+  return p;
+}
+
+// Show a transient message in an inline status element (never a floating toast).
+function flash(el, msg) {
+  if (!el) return;
+  el.textContent = msg;
+  setTimeout(() => {
+    if (el.textContent === msg) el.textContent = "";
+  }, 2500);
+}
+
+// Cancel confirmation as a DATED PROMISE, not a threat: it names the exact day
+// access continues to, so cancelling never feels like losing everything now.
+function confirmCancel(t, repaint, status) {
+  const until = billingDate(t.paid_until);
+  const msg = until
+    ? `You'll keep ${t.name} until ${until}. Cancel your subscription?`
+    : `Cancel your ${t.name} subscription?`;
+  if (!confirm(msg)) return;
+  flash(status, "Cancelling…");
+  cancelLevelSub(t.id).then((ok) => {
+    flash(status, ok ? "Cancelled — you keep access until it ends." : "Couldn't cancel — try again.");
+    repaint();
+  });
+}
+
+// Change level: pick another sellable level; switches the subscription in place
+// (Stripe prorates the difference).
+function showChangeLevel(from, others, repaint, status) {
+  const backdrop = modal();
+  const card = backdrop.querySelector(".sheet");
+  const h = document.createElement("h2");
+  h.textContent = "Change level";
+  card.appendChild(h);
+  const note = document.createElement("p");
+  note.className = "membership-note";
+  note.textContent = `You're on ${from.name}. Switching adjusts your next bill for the difference.`;
+  card.appendChild(note);
+  for (const t of others) {
+    const row = document.createElement("button");
+    row.className = "list-row";
+    const nm = document.createElement("span");
+    nm.style.flex = "1";
+    nm.textContent = t.name;
+    const pr = levelPrice(t);
+    const price = document.createElement("span");
+    price.className = "plan-price";
+    price.textContent = `${pr.text} / ${pr.per}`;
+    row.append(nm, price);
+    row.onclick = () => {
+      if (!confirm(`Switch to ${t.name} (${pr.text} / ${pr.per})?`)) return;
+      backdrop.remove();
+      flash(status, "Switching…");
+      changeLevelSub(from.id, t.id).then((ok) => {
+        flash(status, ok ? "Switched." : "Couldn't switch — try again.");
+        repaint();
+      });
+    };
+    card.appendChild(row);
+  }
+  const foot = document.createElement("div");
+  foot.className = "sheet-foot";
+  const cancel = document.createElement("button");
+  cancel.className = "secondary";
+  cancel.textContent = "Back";
+  cancel.onclick = () => backdrop.remove();
+  foot.appendChild(cancel);
+  card.appendChild(foot);
+}
+
 async function showDiscover() {
   const backdrop = modal();
   const card = backdrop.querySelector(".sheet");
@@ -8729,6 +9072,21 @@ function editProfile() {
   const levelNotes = document.createElement("div");
   card.appendChild(levelNotes);
   loadTiers().then(() => {
+    // A membership link when the space sells any level, or you already
+    // subscribe — the way in to subscribe/change/cancel.
+    if (tiers.some((tt) => tt.price_cents > 0 || tt.status)) {
+      const mrow = document.createElement("div");
+      mrow.style.cssText = "margin-top:12px";
+      const mbtn = document.createElement("button");
+      mbtn.className = "linkish";
+      mbtn.textContent = "Manage membership";
+      mbtn.onclick = () => {
+        backdrop.remove();
+        showMembership();
+      };
+      mrow.appendChild(mbtn);
+      card.appendChild(mrow);
+    }
     const mine = tiers.filter((tt) => (tt.members || []).includes(myUserId));
     if (!mine.length) return;
     levelLabel.style.display = "";

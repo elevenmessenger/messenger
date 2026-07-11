@@ -231,13 +231,38 @@ public struct OpenThreadRow: Codable {
 
 // One access level from GET /api/tiers, personalised to this user (mirrors
 // the web's Tier rows; names are plaintext space policy, like branding).
-public struct TierRow: Codable {
+public struct TierRow: Codable, Identifiable {
     public let id: String
     public var name: String?
     public var wrapped: String?      // our copy of the level key (ECIES), if granted
     public var mine: Bool?
     public var members: [String]?
     public var have: [String]?
+    // Paid access (layer 3), same fields the web reads off a Tier. price_cents>0
+    // means the level is sellable; status/paid_until/grace_deadline describe THIS
+    // member's own subscription (source='stripe'). Plaintext commerce config.
+    public var price_cents: Int?
+    public var currency: String?
+    public var interval: String?         // 'month' | 'year'
+    public var status: String?           // '' | 'active' | 'past_due' | 'canceled'
+    public var paid_until: Int64?
+    public var grace_deadline: Int64?
+
+    /// A sellable level — a member can subscribe to it.
+    public var sellable: Bool { (price_cents ?? 0) > 0 }
+    /// The requesting member has (or recently had) a subscription here.
+    public var subscribed: Bool { !(status ?? "").isEmpty }
+    /// Price as "€5" (symbol-lite: falls back to the code when unknown), or nil.
+    public var priceText: String? {
+        guard let cents = price_cents, cents > 0 else { return nil }
+        let amount = Double(cents) / 100
+        let str = cents % 100 == 0 ? String(Int(amount)) : String(format: "%.2f", amount)
+        let sym = ["usd": "$", "eur": "€", "gbp": "£"][(currency ?? "").lowercased()]
+            ?? ((currency ?? "").uppercased() + " ")
+        return sym + str
+    }
+    /// The billing period word for the price ("month" / "year").
+    public var pricePer: String { interval == "year" ? "year" : "month" }
 }
 
 // A decrypted directory row, ready for the Discover list on either platform.

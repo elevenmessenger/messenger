@@ -51,6 +51,61 @@ public struct LChatAPI {
         _ = await postJSON("/api/tiers/\(tier)/nudge", ["token": token])
     }
 
+    // MARK: Paid access levels (member side, subscriptions.go)
+
+    /// A billing action's outcome: a hosted URL to send the member to (Stripe
+    /// checkout or the billing portal), a plain success (change/cancel), or a
+    /// failure. Mirrors the web's billingPost, which follows `url` when present.
+    public enum BillingResult { case url(URL), ok, failed }
+
+    /// Start checkout for a sellable level. On success returns the hosted
+    /// payment URL; entitlement is granted by the webhook once payment clears.
+    public func subscribeTier(_ id: String) async -> BillingResult {
+        await billingPost("/api/tiers/\(id)/subscribe", ["token": token])
+    }
+
+    /// Switch an existing subscription to another sellable level (Stripe
+    /// prorates). Returns .ok / .failed — no redirect.
+    public func changeTier(from: String, to: String) async -> BillingResult {
+        await billingPost("/api/tiers/\(from)/change", ["token": token, "to_tier": to])
+    }
+
+    /// Cancel at period end — access continues until the paid period runs out.
+    public func cancelTierSub(_ id: String) async -> BillingResult {
+        await billingPost("/api/tiers/\(id)/cancel-subscription", ["token": token])
+    }
+
+    /// Resume an ending subscription: un-cancels the SAME subscription (no new
+    /// checkout, no new charge). Returns .ok / .failed.
+    public func resumeTier(_ id: String) async -> BillingResult {
+        await billingPost("/api/tiers/\(id)/resume", ["token": token])
+    }
+
+    /// Open the Stripe billing portal (card / invoices / cancellation). Returns
+    /// the portal URL to send the member to.
+    public func tierPortal(_ id: String) async -> BillingResult {
+        await billingPost("/api/tiers/\(id)/portal", ["token": token])
+    }
+
+    /// POST a billing action, checking the status and following a `{url}` body.
+    /// Strict about status (unlike postJSON) so a 4xx never reads as success.
+    private func billingPost(_ path: String, _ body: [String: Any]) async -> BillingResult {
+        guard let url = URL(string: path, relativeTo: baseURL),
+              let data = try? JSONSerialization.data(withJSONObject: body) else { return .failed }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = data
+        guard let (respBody, resp) = try? await session.data(for: req),
+              (resp as? HTTPURLResponse)?.statusCode == 200 else { return .failed }
+        struct R: Codable { let url: String? }
+        if let s = (try? JSONDecoder().decode(R.self, from: respBody))?.url,
+           !s.isEmpty, let u = URL(string: s) {
+            return .url(u)
+        }
+        return .ok
+    }
+
     /// Self-serve join an open group. True only on a real 200 — a 403 (the
     /// group closed while the sheet was up) must not read as joined.
     public func joinThread(_ thread: String) async -> Bool {
