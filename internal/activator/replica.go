@@ -241,7 +241,14 @@ func (r *LeasedReplicator) Close(ctx context.Context) error {
 
 	lease := r.rn.stop()
 	if lease != nil {
-		if e := r.leaser.ReleaseLease(ctx, lease); e != nil && err == nil {
+		// The release gets its OWN budget, never the caller's: a wedged final
+		// sync exhausts ctx, and releasing under a dead context leaves the
+		// lease held until TTL — the next wake then 503s for up to 30s over
+		// nothing (hit live on the first real instance flip). The release is
+		// one small S3 DELETE; five seconds is generous.
+		relCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if e := r.leaser.ReleaseLease(relCtx, lease); e != nil && err == nil {
 			err = e
 		}
 	}
