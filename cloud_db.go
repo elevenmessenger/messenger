@@ -65,7 +65,10 @@ CREATE TABLE IF NOT EXISTS spaces (
 	if err := db.migrateSpacesID(); err != nil {
 		return err
 	}
-	return db.migrateBilling()
+	if err := db.migrateBilling(); err != nil {
+		return err
+	}
+	return db.migrateMeter()
 }
 
 // migrateSpacesID rebuilds a spaces table created under the original host-PK
@@ -158,6 +161,19 @@ ALTER TABLE spaces ADD COLUMN paid_until INTEGER NOT NULL DEFAULT 0;`); err != n
 		}
 	}
 	return nil
+}
+
+// migrateMeter adds the storage meter's columns (#668 slice 1): the byte count
+// controld last measured and when. Bytes of ciphertext — content-blind, like
+// everything in this ledger.
+func (db *cloudDB) migrateMeter() error {
+	if has, err := db.spacesHasColumn("storage_bytes"); err != nil || has {
+		return err
+	}
+	_, err := db.sql.Exec(`
+ALTER TABLE spaces ADD COLUMN storage_bytes INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE spaces ADD COLUMN metered_at INTEGER NOT NULL DEFAULT 0;`)
+	return err
 }
 
 // mintCallerToken creates a caller token, stores only its hash, and returns the
@@ -337,13 +353,17 @@ type Space struct {
 	Entitlement string `json:"entitlement"`
 	Tier        string `json:"tier,omitempty"`
 	PaidUntil   int64  `json:"paid_until,omitempty"`
+	// The storage meter's last reading (bytes of ciphertext; 0 = not yet
+	// metered) and when it was taken.
+	StorageBytes int64 `json:"storage_bytes,omitempty"`
+	MeteredAt    int64 `json:"metered_at,omitempty"`
 }
 
 // listSpaces returns a requester's finalized spaces (a NULL host is a create
 // still in flight or one that failed before rollback — not shown).
 func (db *cloudDB) listSpaces(callerID, requester string) ([]Space, error) {
 	rows, err := db.sql.Query(
-		`SELECT host, created_at, entitlement, tier, paid_until FROM spaces
+		`SELECT host, created_at, entitlement, tier, paid_until, storage_bytes, metered_at FROM spaces
 		 WHERE caller_id = ? AND requester = ? AND host IS NOT NULL ORDER BY id`,
 		callerID, requester,
 	)
@@ -354,7 +374,7 @@ func (db *cloudDB) listSpaces(callerID, requester string) ([]Space, error) {
 	out := []Space{}
 	for rows.Next() {
 		var s Space
-		if err := rows.Scan(&s.Host, &s.CreatedAt, &s.Entitlement, &s.Tier, &s.PaidUntil); err != nil {
+		if err := rows.Scan(&s.Host, &s.CreatedAt, &s.Entitlement, &s.Tier, &s.PaidUntil, &s.StorageBytes, &s.MeteredAt); err != nil {
 			return nil, err
 		}
 		s.URL = "https://" + s.Host
@@ -406,6 +426,30 @@ func (db *cloudDB) setEntitlement(id int64, ent string, paidUntil int64) error {
 		return sql.ErrNoRows
 	}
 	return nil
+}
+
+// allFinalizedSpaces is the meter's sweep set: every space with a hostname.
+func (db *cloudDB) allFinalizedSpaces() ([]reapCandidate, error) {
+	rows, err := db.sql.Query(`SELECT id, host, created_at FROM spaces WHERE host IS NOT NULL ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []reapCandidate
+	for rows.Next() {
+		var c reapCandidate
+		if err := rows.Scan(&c.ID, &c.Host, &c.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+// setStorageBytes records one meter reading.
+func (db *cloudDB) setStorageBytes(id, bytes, at int64) error {
+	_, err := db.sql.Exec(`UPDATE spaces SET storage_bytes = ?, metered_at = ? WHERE id = ?`, bytes, at, id)
+	return err
 }
 
 // findSpaceBySubscription maps a Stripe subscription id back to its space — the

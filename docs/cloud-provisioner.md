@@ -286,6 +286,18 @@ window: `LCHAT_TRASH_KEEP_DAYS` (opt-in — 0/unset keeps trash forever) removes
 `/data/trash/<host>-<unix>` entries older than that, swept daily. Keep it well
 above the reap threshold so a mistaken reap stays recoverable for a while.
 
+## The storage meter (#668 slice 1)
+
+Every sweep interval (`LCHAT_CLOUD_METER_INTERVAL_HOURS`, default 6, 0
+disables), the cloud service asks controld for each ledger space's on-disk
+footprint — the SQLite files plus the attachment blob dir, **pure filesystem
+metadata: nothing is read, and a hibernating space is never woken**. The
+reading lands on the ledger row (`storage_bytes`, `metered_at`), rides the
+space listing, and home shows it to the member ("2.1 GB stored"). Transparency
+only — quota enforcement is #561, and its numbers should come from this data.
+Bytes of ciphertext are exactly the kind of thing this ledger is allowed to
+know (#562: price only what ciphertext exposes).
+
 ## Billing (Stripe) — tiers, quota exemption, no metering
 
 Optional space upgrades (`billing.go`): a person who created a space can pay a

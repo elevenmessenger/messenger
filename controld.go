@@ -128,7 +128,7 @@ func (c *controld) statsHandler(w http.ResponseWriter, r *http.Request) {
 			// skips those, as before.)
 			if c.reg != nil {
 				if rt, rerr := c.reg.get(host); rerr == nil && rt != nil && rt.Kind == "instance" && rt.Hibernate {
-					writeJSON(w, http.StatusOK, map[string]any{"host": host, "members": 0, "setup_complete": false, "has_content": false})
+					writeJSON(w, http.StatusOK, map[string]any{"host": host, "members": 0, "setup_complete": false, "has_content": false, "storage_bytes": 0})
 					return
 				}
 			}
@@ -139,7 +139,12 @@ func (c *controld) statsHandler(w http.ResponseWriter, r *http.Request) {
 		writeControlErr(w, http.StatusInternalServerError, "stats_failed", err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"host": host, "members": members, "setup_complete": setupComplete, "has_content": hasContent})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"host": host, "members": members, "setup_complete": setupComplete, "has_content": hasContent,
+		// The storage meter's read (meter.go) — pure filesystem metadata,
+		// measured alongside the DB stats so one endpoint serves both sweeps.
+		"storage_bytes": instanceStorageBytes(host),
+	})
 }
 
 // deleteHandler deprovisions one instance (self-serve space deletion, reached
