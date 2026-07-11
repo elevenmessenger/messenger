@@ -813,50 +813,54 @@ public struct MessageBubble: View {
         @Environment(\.colorScheme) private var scheme
         @State private var image: PlatformImage?
         @State private var blur: PlatformImage?
-        // The thumbnail's live window frame — the lightbox zooms out from here.
-        // A non-observed holder, not @State: reactively storing it looped layout
-        // (see LiveFrame / #580). Read at tap time only.
-        @State private var liveFrame = LiveFrame()
         // Animated GIFs only: reduced-motion users get them paused at first.
         @State private var playing = !gifsStartPaused()
 
         var body: some View {
             let box = displaySize()
-            ZStack {
-                // Under everything: the BlurHash ghost of the photo when the
-                // payload carries one (native sends do; web sends fall back to
-                // the flat bubble fill until the web adopts bh).
-                if let blur {
-                    Image(platform: blur)
-                        .resizable()
-                        .interpolation(.medium)
-                        .frame(width: box.width, height: box.height)
-                        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-                } else {
-                    RoundedRectangle(cornerRadius: 18, style: .continuous)
-                        .fill(theme.bubbleThem.resolved(scheme))
+            // A box-sized GeometryReader (not greedy — pinned to the display box)
+            // so the tap handler can read the thumbnail's live `.global` frame AT
+            // TAP TIME — the lightbox zooms out from there. Reading it in the tap
+            // closure rather than tracking it with a continuous onChange observer
+            // is what keeps this OFF the #580 layout-churn path: nothing is
+            // observed between taps, so no per-layout-pass work.
+            GeometryReader { geo in
+                ZStack {
+                    // Under everything: the BlurHash ghost of the photo when the
+                    // payload carries one (native sends do; web sends fall back to
+                    // the flat bubble fill until the web adopts bh).
+                    if let blur {
+                        Image(platform: blur)
+                            .resizable()
+                            .interpolation(.medium)
+                            .frame(width: box.width, height: box.height)
+                            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    } else {
+                        RoundedRectangle(cornerRadius: 18, style: .continuous)
+                            .fill(theme.bubbleThem.resolved(scheme))
+                    }
+                    if let image {
+                        loadedImage(image, box: box)
+                            // A freshly decrypted photo fades over the placeholder
+                            // (the flash read as a glitch); the fade only animates
+                            // when the load path wraps the assignment in
+                            // withAnimation — cache hits (every scroll-back
+                            // rematerialisation) insert without animation and pop
+                            // instantly, so history never shimmers.
+                            .transition(.opacity)
+                    }
                 }
-                if let image {
-                    loadedImage(image, box: box)
-                        // A freshly decrypted photo fades over the placeholder
-                        // (the flash read as a glitch); the fade only animates
-                        // when the load path wraps the assignment in
-                        // withAnimation — cache hits (every scroll-back
-                        // rematerialisation) insert without animation and pop
-                        // instantly, so history never shimmers.
-                        .transition(.opacity)
+                .frame(width: box.width, height: box.height)
+                .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                .onTapGesture {
+                    guard let image else { return }
+                    // An animated GIF claims the click for play/pause (as on the
+                    // web); everything else keeps the zoom-in lightbox click.
+                    if isAnimatedGIF(image) { playing.toggle() }
+                    else { onTap?(attachment, image, geo.frame(in: .global)) }
                 }
             }
             .frame(width: box.width, height: box.height)
-            .trackingFrame(into: liveFrame)
-            .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-            .onTapGesture {
-                guard let image else { return }
-                // An animated GIF claims the click for play/pause (as on the
-                // web); everything else keeps the zoom-in lightbox click.
-                if isAnimatedGIF(image) { playing.toggle() }
-                else { onTap?(attachment, image, liveFrame.rect) }
-            }
             .task(id: attachment.id) {
                 guard image == nil, let source else { return }
                 // The feed decodes downsampled to its box class; a Mac
