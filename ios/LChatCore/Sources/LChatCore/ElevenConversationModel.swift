@@ -343,6 +343,13 @@ extension ElevenConversationModel: FlowIO {
             let on = args.first.map { $0.truthy } ?? true
             _ = await api.setAdminSettings(["user_invites": on])
             return .null
+        case "setFeature":
+            // The extras steps' gates ("ai" | "bots" | "apps" → ai_enabled etc.).
+            // Whitelisted so flow data can't name an arbitrary settings key.
+            guard let key = args.first?.stringValue, ["ai", "bots", "apps"].contains(key) else { return .null }
+            let enabled = args.count > 1 ? args[1].truthy : true
+            _ = await api.setAdminSettings(["\(key)_enabled": enabled])
+            return .null
         case "markSetupComplete":
             _ = await api.setAdminSettings(["setup_complete": true])
             return .null

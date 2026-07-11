@@ -4066,6 +4066,17 @@ setSetupBridge({
       return false;
     }
   },
+  // The setup extras steps write the feature gates ("ai" | "bots" | "apps" →
+  // ai_enabled etc., #712). The whitelist keeps the flow data from naming an
+  // arbitrary settings key.
+  setFeature: async (key, on) => {
+    if (!["ai", "bots", "apps"].includes(key)) return false;
+    try {
+      return (await fetch("/api/admin/settings", { method: "POST", headers: adminAuth(), body: JSON.stringify({ [`${key}_enabled`]: !!on }) })).ok;
+    } catch {
+      return false;
+    }
+  },
   markSetupComplete: async () => {
     try {
       return (await fetch("/api/admin/settings", { method: "POST", headers: adminAuth(), body: JSON.stringify({ setup_complete: true }) })).ok;

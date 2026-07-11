@@ -10,7 +10,7 @@ export default {
   // Resumed = a step was actually recorded in an earlier session. (A name
   // alone doesn't count: the native creator arrives with one pre-set from the
   // create screen, and that first run must still get the greeting.)
-  resumedIf: { any: ["done.name", "done.group", "done.email", "done.photo", "done.invites", "done.keys"] },
+  resumedIf: { any: ["done.name", "done.group", "done.email", "done.photo", "done.invites", "done.extras", "done.keys"] },
   // The passkey RETURN leg gets its own richer ack in the keys step's entry,
   // so it skips the generic re-greeting (mirrors welcome.flow.js).
   resumeUnless: { all: ["bridge.enrolled", "!done.keys"] },
@@ -183,12 +183,116 @@ export default {
           label: "Members can invite people",
           effect: { verb: "setUserInvites", args: [true] },
           record: { label: "decided members can invite people", value: "members" },
-          goto: "keys",
+          goto: "extras",
         },
         {
           label: "Only me",
           effect: { verb: "setUserInvites", args: [false] },
           record: { label: "decided only the admin invites people", value: "admin only" },
+          goto: "extras",
+        },
+      ],
+    },
+    {
+      // The extras trio (AI / bots / apps — the #712 gates) as ONE question
+      // with a one-tap common path; "Let me choose" opens the granular three.
+      // Defaults are already on server-side, so keeping everything on writes
+      // nothing — the granular chips write the setting either way.
+      id: "extras",
+      skipIf: ["done"],
+      skipTo: "keys", // past the granular trio, which only "Let me choose" enters
+      entries: [
+        // A resume that already finished the granular path: close this out.
+        {
+          if: "done.extras-apps",
+          recordIfNew: { label: "chose this space's extras", value: "chosen" },
+          goto: "keys",
+        },
+      ],
+      bubbles: [
+        {
+          text:
+            "Nearly there. Your space comes with a few extras:\n\n" +
+            "• AI — ask Eleven things in plain language and it helps out.\n" +
+            "• Bots — little helpers members can create for reminders and jobs.\n" +
+            "• Apps — to-dos, polls, whiteboards, and a studio for building your own.\n\n" +
+            "Everything essential works with any of these off, and you can change your mind anytime in Admin.",
+        },
+      ],
+      chips: [
+        {
+          label: "Keep everything on",
+          spent: "Kept",
+          record: { label: "kept all the extras on", value: "all-on" },
+          goto: "keys",
+        },
+        { label: "Let me choose", goto: "extras-ai" },
+      ],
+    },
+    {
+      id: "extras-ai",
+      skipIf: ["done"],
+      bubbles: [
+        {
+          text: "AI first. With it on, members can ask Eleven things in plain language and it answers, builds, and helps out. Everything works without it — you just won't have the natural-language help.",
+        },
+      ],
+      chips: [
+        {
+          label: "Enable AI",
+          effect: { verb: "setFeature", args: ["ai", true] },
+          record: { label: "enabled AI", value: "on" },
+          goto: "extras-bots",
+        },
+        {
+          label: "No AI here",
+          spent: "Off",
+          effect: { verb: "setFeature", args: ["ai", false] },
+          record: { label: "switched AI off", value: "off" },
+          goto: "extras-bots",
+        },
+      ],
+    },
+    {
+      id: "extras-bots",
+      skipIf: ["done"],
+      bubbles: [
+        { text: "Bots next — helpers that live in chats and do jobs: reminders, summaries, little tools. Members can create their own." },
+      ],
+      chips: [
+        {
+          label: "Enable bots",
+          effect: { verb: "setFeature", args: ["bots", true] },
+          record: { label: "enabled bots", value: "on" },
+          goto: "extras-apps",
+        },
+        {
+          label: "No bots here",
+          spent: "Off",
+          effect: { verb: "setFeature", args: ["bots", false] },
+          record: { label: "switched bots off", value: "off" },
+          goto: "extras-apps",
+        },
+      ],
+    },
+    {
+      id: "extras-apps",
+      skipIf: ["done"],
+      bubbles: [
+        { text: "And apps — the built-in extras like to-dos, polls, and whiteboards, plus the App Studio where members build their own." },
+      ],
+      chips: [
+        {
+          label: "Enable apps",
+          effect: { verb: "setFeature", args: ["apps", true] },
+          record: { label: "enabled apps", value: "on" },
+          goto: "keys",
+        },
+        {
+          label: "No apps here",
+          spent: "Off",
+          effect: { verb: "setFeature", args: ["apps", false] },
+          record: { label: "switched apps off", value: "off" },
           goto: "keys",
         },
       ],
