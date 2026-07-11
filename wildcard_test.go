@@ -16,6 +16,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"golang.org/x/crypto/acme/autocert"
 )
 
 // selfSignedWildcard mints a throwaway *.domain cert for dispatch tests.
@@ -44,7 +46,7 @@ func selfSignedWildcard(t *testing.T, domain string, notAfter time.Time) (*tls.C
 }
 
 func TestCertForMatchesExactlyOneLabel(t *testing.T) {
-	w := newWildcardManager([]string{"11ch.at"}, t.TempDir(), "tok")
+	w := newWildcardManager([]string{"11ch.at"}, autocert.DirCache(t.TempDir()), "tok")
 
 	// Nothing loaded yet: every host falls through to autocert.
 	if w.certFor("abc.11ch.at") != nil {
@@ -60,11 +62,11 @@ func TestCertForMatchesExactlyOneLabel(t *testing.T) {
 		}
 	}
 	for _, host := range []string{
-		"11ch.at",             // apex isn't covered by *.11ch.at
-		"a.b.11ch.at",         // deeper level isn't either
-		"chat.example.com",    // other domains take the autocert path
-		"evil-11ch.at",        // suffix must be a label boundary
-		"x.11ch.at.evil.com",  // not our domain at all
+		"11ch.at",            // apex isn't covered by *.11ch.at
+		"a.b.11ch.at",        // deeper level isn't either
+		"chat.example.com",   // other domains take the autocert path
+		"evil-11ch.at",       // suffix must be a label boundary
+		"x.11ch.at.evil.com", // not our domain at all
 	} {
 		if w.certFor(host) != nil {
 			t.Errorf("%s: wildcard wrongly served", host)
@@ -82,7 +84,7 @@ func TestCertForMatchesExactlyOneLabel(t *testing.T) {
 }
 
 func TestWrappedGetCertificateFallsThrough(t *testing.T) {
-	w := newWildcardManager([]string{"11ch.at"}, t.TempDir(), "tok")
+	w := newWildcardManager([]string{"11ch.at"}, autocert.DirCache(t.TempDir()), "tok")
 	cert, _ := selfSignedWildcard(t, "11ch.at", time.Now().Add(60*24*time.Hour))
 	w.certs["11ch.at"].Store(cert)
 
@@ -106,22 +108,30 @@ func TestWrappedGetCertificateFallsThrough(t *testing.T) {
 
 func TestWildcardPEMRoundTripAndRenewDecision(t *testing.T) {
 	dir := t.TempDir()
-	w := newWildcardManager([]string{"11ch.at"}, dir, "tok")
+	cache := autocert.DirCache(dir)
+	w := newWildcardManager([]string{"11ch.at"}, cache, "tok")
 
 	if !w.needsObtain("11ch.at", time.Now()) {
 		t.Fatal("no cert loaded but needsObtain is false")
 	}
 
 	cert, key := selfSignedWildcard(t, "11ch.at", time.Now().Add(60*24*time.Hour))
-	if err := saveWildcardPEM(w.pemPath("11ch.at"), cert, key); err != nil {
+	raw, err := encodeWildcardPEM(cert, key)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if fi, err := os.Stat(w.pemPath("11ch.at")); err != nil || fi.Mode().Perm() != 0o600 {
+	if err := cache.Put(context.Background(), wildcardPEMKey("11ch.at"), raw); err != nil {
+		t.Fatal(err)
+	}
+	// The dir backend must keep the pre-seam on-disk contract: the historical
+	// file name inside the acme cache dir, key material 0600.
+	pemPath := filepath.Join(dir, "wildcard-11ch.at.pem")
+	if fi, err := os.Stat(pemPath); err != nil || fi.Mode().Perm() != 0o600 {
 		t.Fatalf("pem mode = %v, err %v (key material must be 0600)", fi.Mode(), err)
 	}
 
 	// A fresh manager picks the persisted cert up at startup (the restart path).
-	w2 := newWildcardManager([]string{"11ch.at"}, dir, "tok")
+	w2 := newWildcardManager([]string{"11ch.at"}, cache, "tok")
 	loaded := w2.certs["11ch.at"].Load()
 	if loaded == nil || !loaded.Leaf.NotAfter.Equal(cert.Leaf.NotAfter) {
 		t.Fatal("cached cert not loaded on startup")
@@ -134,9 +144,38 @@ func TestWildcardPEMRoundTripAndRenewDecision(t *testing.T) {
 		t.Fatal("cert 10 days from expiry not flagged for renewal")
 	}
 	os.WriteFile(filepath.Join(dir, "wildcard-bad.example.pem"), []byte("junk"), 0o600)
-	w3 := newWildcardManager([]string{"bad.example"}, dir, "tok")
+	w3 := newWildcardManager([]string{"bad.example"}, cache, "tok")
 	if w3.certs["bad.example"].Load() != nil {
 		t.Fatal("junk pem loaded as a cert")
+	}
+
+	// The no-migration guarantee, from the other side: a PEM a pre-seam binary
+	// wrote with plain file I/O at the historical path is loaded through the
+	// cache unchanged (/data/acme must survive the upgrade + a restart).
+	if err := os.WriteFile(filepath.Join(dir, "wildcard-old.example.pem"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	w4 := newWildcardManager([]string{"old.example"}, cache, "tok")
+	if w4.certs["old.example"].Load() == nil {
+		t.Fatal("pre-seam pem file not loaded via the cache")
+	}
+}
+
+// The ACME account key must round-trip through the cache: minting a fresh key
+// per issuance would register a new ACME account every renewal.
+func TestWildcardAccountKeyStableAcrossManagers(t *testing.T) {
+	cache := autocert.DirCache(t.TempDir())
+	ctx := context.Background()
+	k1, err := newWildcardManager([]string{"11ch.at"}, cache, "tok").accountKey(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	k2, err := newWildcardManager([]string{"11ch.at"}, cache, "tok").accountKey(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !k1.Equal(k2) {
+		t.Fatal("account key not persisted across managers")
 	}
 }
 

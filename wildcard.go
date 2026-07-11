@@ -17,13 +17,12 @@ import (
 	"log"
 	"net"
 	"net/http"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"time"
 
 	"golang.org/x/crypto/acme"
+	"golang.org/x/crypto/acme/autocert"
 )
 
 // Wildcard TLS (ACME DNS-01) for the space base domain(s).
@@ -51,18 +50,22 @@ const letsEncryptDirectory = "https://acme-v02.api.letsencrypt.org/directory"
 const wildcardRenewBefore = 30 * 24 * time.Hour
 
 type wildcardManager struct {
-	domains   []string
-	cacheDir  string // the autocert cache dir; our PEMs live alongside
+	domains []string
+	// cache is the shared cert cache (certcache.go) — the same backend
+	// autocert uses for per-host certs, so pooled routers share the wildcard
+	// too. Under the dir backend the keys land as the historical file names
+	// beside autocert's certs (wildcard-<domain>.pem, wildcard-account.key).
+	cache     autocert.Cache
 	dns       *dnsimpleDNS
 	directory string
 	// One atomically-swapped cert per domain, read on every 11ch.at handshake.
 	certs map[string]*atomic.Pointer[tls.Certificate]
 }
 
-func newWildcardManager(domains []string, cacheDir, dnsToken string) *wildcardManager {
+func newWildcardManager(domains []string, cache autocert.Cache, dnsToken string) *wildcardManager {
 	w := &wildcardManager{
-		domains:  domains,
-		cacheDir: cacheDir,
+		domains: domains,
+		cache:   cache,
 		dns: &dnsimpleDNS{
 			base:  envOr("LCHAT_DNSIMPLE_BASE", "https://api.dnsimple.com"),
 			token: dnsToken,
@@ -70,20 +73,35 @@ func newWildcardManager(domains []string, cacheDir, dnsToken string) *wildcardMa
 		directory: envOr("LCHAT_ACME_DIRECTORY", letsEncryptDirectory),
 		certs:     map[string]*atomic.Pointer[tls.Certificate]{},
 	}
+	// The startup load is synchronous (runRouter wires certFor into the TLS
+	// config right after this), so bound it: a dir read is instant, but a
+	// remote cache backend must degrade to "re-obtain" rather than hang boot.
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
 	for _, d := range domains {
 		w.certs[d] = &atomic.Pointer[tls.Certificate]{}
-		if cert, err := loadWildcardPEM(w.pemPath(d)); err == nil {
-			w.certs[d].Store(cert)
-			log.Printf("router: wildcard *.%s loaded from cache (valid until %s)", d, cert.Leaf.NotAfter.Format(time.RFC3339))
-		} else if !os.IsNotExist(err) {
-			log.Printf("router: wildcard *.%s: cached cert unreadable (%v) — will re-obtain", d, err)
+		raw, err := w.cache.Get(ctx, wildcardPEMKey(d))
+		if errors.Is(err, autocert.ErrCacheMiss) {
+			continue // first run for this domain — run() obtains one
 		}
+		if err == nil {
+			var cert *tls.Certificate
+			if cert, err = parseWildcardPEM(raw); err == nil {
+				w.certs[d].Store(cert)
+				log.Printf("router: wildcard *.%s loaded from cache (valid until %s)", d, cert.Leaf.NotAfter.Format(time.RFC3339))
+				continue
+			}
+		}
+		log.Printf("router: wildcard *.%s: cached cert unreadable (%v) — will re-obtain", d, err)
 	}
 	return w
 }
 
-func (w *wildcardManager) pemPath(domain string) string {
-	return filepath.Join(w.cacheDir, "wildcard-"+domain+".pem")
+// wildcardPEMKey is the cache key for a domain's wildcard cert+key PEM. It is
+// deliberately the pre-seam file name, so the dir backend reads the PEMs an
+// older binary wrote to the acme cache dir with no migration.
+func wildcardPEMKey(domain string) string {
+	return "wildcard-" + domain + ".pem"
 }
 
 // certFor returns the wildcard cert for serverName, or nil when the name isn't
@@ -140,7 +158,7 @@ func (w *wildcardManager) needsObtain(domain string, now time.Time) bool {
 
 // obtain runs one full ACME DNS-01 issuance for *.domain and swaps the result in.
 func (w *wildcardManager) obtain(ctx context.Context, domain string) error {
-	acctKey, err := w.accountKey()
+	acctKey, err := w.accountKey(ctx)
 	if err != nil {
 		return fmt.Errorf("account key: %v", err)
 	}
@@ -179,7 +197,11 @@ func (w *wildcardManager) obtain(ctx context.Context, domain string) error {
 		return fmt.Errorf("parse issued cert: %v", err)
 	}
 	cert := &tls.Certificate{Certificate: ders, PrivateKey: certKey, Leaf: leaf}
-	if err := saveWildcardPEM(w.pemPath(domain), cert, certKey); err != nil {
+	raw, err := encodeWildcardPEM(cert, certKey)
+	if err != nil {
+		return fmt.Errorf("encode: %v", err)
+	}
+	if err := w.cache.Put(ctx, wildcardPEMKey(domain), raw); err != nil {
 		return fmt.Errorf("persist: %v", err)
 	}
 	w.certs[domain].Store(cert)
@@ -239,16 +261,26 @@ func (w *wildcardManager) solveDNS01(ctx context.Context, client *acme.Client, d
 	return nil
 }
 
+// wildcardAccountKeyName is the ACME account key's cache key — the pre-seam
+// file name, for the same no-migration reason as wildcardPEMKey.
+const wildcardAccountKeyName = "wildcard-account.key"
+
 // accountKey loads (or mints) the ACME account key. Separate from autocert's
 // account on purpose: this flow manages its own registration lifecycle.
-func (w *wildcardManager) accountKey() (*ecdsa.PrivateKey, error) {
-	path := filepath.Join(w.cacheDir, "wildcard-account.key")
-	if raw, err := os.ReadFile(path); err == nil {
+func (w *wildcardManager) accountKey(ctx context.Context) (*ecdsa.PrivateKey, error) {
+	raw, err := w.cache.Get(ctx, wildcardAccountKeyName)
+	if err == nil {
 		block, _ := pem.Decode(raw)
 		if block == nil {
-			return nil, fmt.Errorf("%s: not PEM", path)
+			return nil, fmt.Errorf("%s: not PEM", wildcardAccountKeyName)
 		}
 		return x509.ParseECPrivateKey(block.Bytes)
+	}
+	if !errors.Is(err, autocert.ErrCacheMiss) {
+		// Only a genuine miss mints a key: treating a backend fault as "no key
+		// yet" would register a fresh ACME account on every hiccup. Fail and
+		// let obtain()'s hourly retry come back around.
+		return nil, err
 	}
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -258,17 +290,10 @@ func (w *wildcardManager) accountKey() (*ecdsa.PrivateKey, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := os.MkdirAll(w.cacheDir, 0o700); err != nil {
-		return nil, err
-	}
-	raw := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: der})
-	// Temp + rename, like the cert PEM: a crash mid-write must not leave a
-	// corrupt account key that reads fine but never works.
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
-		return nil, err
-	}
-	if err := os.Rename(tmp, path); err != nil {
+	// Crash-safety (temp + rename, 0600) is the cache backend's contract now —
+	// the dir backend inherits it from autocert.DirCache.
+	raw = pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: der})
+	if err := w.cache.Put(ctx, wildcardAccountKeyName, raw); err != nil {
 		return nil, err
 	}
 	return key, nil
@@ -290,38 +315,27 @@ func waitForTXT(ctx context.Context, name, value string, timeout time.Duration) 
 	}
 }
 
-// ---- PEM persistence (key + chain in one 0600 file, like the autocert cache) --
+// ---- PEM encode/parse (key + chain in one blob; the cert cache owns
+// placement, permissions, and write atomicity) ----------------------------------
 
-func saveWildcardPEM(path string, cert *tls.Certificate, key *ecdsa.PrivateKey) error {
+func encodeWildcardPEM(cert *tls.Certificate, key *ecdsa.PrivateKey) ([]byte, error) {
 	var buf bytes.Buffer
 	der, err := x509.MarshalECPrivateKey(key)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if err := pem.Encode(&buf, &pem.Block{Type: "EC PRIVATE KEY", Bytes: der}); err != nil {
-		return err
+		return nil, err
 	}
 	for _, c := range cert.Certificate {
 		if err := pem.Encode(&buf, &pem.Block{Type: "CERTIFICATE", Bytes: c}); err != nil {
-			return err
+			return nil, err
 		}
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
-	}
-	// Temp + rename so a crash never leaves a half-written cert for load to trip on.
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, buf.Bytes(), 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
+	return buf.Bytes(), nil
 }
 
-func loadWildcardPEM(path string) (*tls.Certificate, error) {
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
+func parseWildcardPEM(raw []byte) (*tls.Certificate, error) {
 	cert := &tls.Certificate{}
 	for {
 		var block *pem.Block
@@ -341,7 +355,7 @@ func loadWildcardPEM(path string) (*tls.Certificate, error) {
 		}
 	}
 	if cert.PrivateKey == nil || len(cert.Certificate) == 0 {
-		return nil, fmt.Errorf("%s: missing key or certificate", path)
+		return nil, errors.New("missing key or certificate in PEM")
 	}
 	leaf, err := x509.ParseCertificate(cert.Certificate[0])
 	if err != nil {
