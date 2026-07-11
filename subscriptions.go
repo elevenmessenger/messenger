@@ -56,6 +56,10 @@ type SubEvent struct {
 	CurrentPeriodEnd  int64  // unix seconds the current paid period runs to
 	CancelAtPeriodEnd bool   // member asked to cancel; access ends at CurrentPeriodEnd
 	Deleted           bool   // the subscription is fully gone (revoke now)
+	Created           int64  // the provider event's `created` time (event ordering)
+	AllowCreate       bool   // a genuine "new subscription" signal (checkout completed,
+	                         // or subscription.created) — the ONLY kind that may CREATE a
+	                         // membership, so a bare update/delete can't resurrect a revoked one
 }
 
 // CheckoutReq is what a member's subscribe needs from the provider.
@@ -73,6 +77,10 @@ type PayProvider interface {
 	Configured() bool
 	Checkout(ctx context.Context, req CheckoutReq) (url string, err error)
 	Cancel(ctx context.Context, extSub string) error
+	// Resume un-cancels a subscription still in its paid period (clears
+	// cancel_at_period_end) — the correct "Resume" for an ending membership,
+	// so it never starts a second subscription that double-charges.
+	Resume(ctx context.Context, extSub string) error
 	// SwitchLevel moves an existing subscription to a different level's price
 	// (upgrade/downgrade in place, prorated), re-pointing its metadata so the
 	// next webhook routes to the new level.
@@ -92,6 +100,7 @@ type noPay struct{}
 func (noPay) Configured() bool                                          { return false }
 func (noPay) Checkout(context.Context, CheckoutReq) (string, error)     { return "", errBillingOff }
 func (noPay) Cancel(context.Context, string) error                      { return errBillingOff }
+func (noPay) Resume(context.Context, string) error                      { return errBillingOff }
 func (noPay) SwitchLevel(context.Context, string, string, string) error { return errBillingOff }
 func (noPay) CreatePrice(context.Context, string, int, string, string) (string, error) {
 	return "", errBillingOff
@@ -165,9 +174,18 @@ func applySubEvent(db *DB, ev SubEvent, tierID, userID string, now int64) (activ
 	default: // active, healthy
 		e.Status = "active"
 		e.PaidUntil = ev.CurrentPeriodEnd
+		// checkout.session.completed carries no period end (0). If a later-numbered
+		// but earlier-arriving .updated already stored the real renewal date, don't
+		// stomp it back to 0 (the Membership screen would show a blank date).
+		if e.PaidUntil == 0 {
+			if prev, ok := db.memberEntitlement(tierID, userID); ok && prev.PaidUntil > 0 {
+				e.PaidUntil = prev.PaidUntil
+			}
+		}
 		e.GraceDeadline = 0
 		active = true
 	}
+	e.EventTS = ev.Created
 	if err := db.setEntitlement(e); err != nil {
 		return false, err
 	}
@@ -186,7 +204,10 @@ func (s *Server) runBillingSweep(now int64) int {
 	}
 	n := 0
 	for _, e := range due {
-		if err := s.db.unassignTier(e.TierID, e.UserID); err != nil {
+		// revokeEntitlement drops the tier key + membership for a pure-stripe
+		// membership, or just clears the sub tracking when an admin/invite grant
+		// sits underneath (that access must survive a payment lapse).
+		if _, err := s.db.revokeEntitlement(e.TierID, e.UserID); err != nil {
 			continue
 		}
 		n++
@@ -297,6 +318,15 @@ func (p *stripeConnect) Cancel(ctx context.Context, extSub string) error {
 	return err
 }
 
+func (p *stripeConnect) Resume(ctx context.Context, extSub string) error {
+	// Un-cancel: clear cancel_at_period_end on the still-live subscription. No new
+	// subscription, no new charge — the member simply keeps the one they have.
+	form := url.Values{}
+	form.Set("cancel_at_period_end", "false")
+	_, err := p.post(ctx, "/v1/subscriptions/"+url.PathEscape(extSub), form)
+	return err
+}
+
 func (p *stripeConnect) SwitchLevel(ctx context.Context, extSub, newPriceRef, newTierRef string) error {
 	// Fetch the current item id (Stripe needs it to replace the price), then
 	// update the subscription's single item to the new price with proration,
@@ -373,13 +403,23 @@ func (p *stripeConnect) ParseWebhook(sig string, body []byte) ([]SubEvent, error
 		return nil, errors.New("webhook signature verification failed")
 	}
 	var ev struct {
-		Type string `json:"type"`
-		Data struct {
+		Type    string `json:"type"`
+		Account string `json:"account"` // the connected account this event is for
+		Created int64  `json:"created"`
+		Data    struct {
 			Object json.RawMessage `json:"object"`
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(body, &ev); err != nil {
 		return nil, err
+	}
+	// A Connect platform endpoint receives EVERY connected account's events, all
+	// signed with the one platform secret — so a valid signature is not proof the
+	// event is ours. Bind to THIS space's connected account, or an attacker who
+	// onboards their own account could forge metadata to grant free access. Drop
+	// (ack, don't retry) anything for another account.
+	if acct := p.connectAccount(); acct == "" || ev.Account != acct {
+		return nil, nil
 	}
 	switch {
 	case ev.Type == "checkout.session.completed":
@@ -395,7 +435,7 @@ func (p *stripeConnect) ParseWebhook(sig string, body []byte) ([]SubEvent, error
 		return []SubEvent{{
 			ExtSub: o.Subscription, ExtCustomer: o.Customer,
 			UserRef: o.Metadata["user_ref"], TierRef: o.Metadata["tier_ref"],
-			Status: "active",
+			Status: "active", Created: ev.Created, AllowCreate: true,
 		}}, nil
 	case strings.HasPrefix(ev.Type, "customer.subscription."):
 		var o struct {
@@ -424,6 +464,8 @@ func (p *stripeConnect) ParseWebhook(sig string, body []byte) ([]SubEvent, error
 			CurrentPeriodEnd:  cpe,
 			CancelAtPeriodEnd: o.CancelAtPeriodEnd,
 			Deleted:           ev.Type == "customer.subscription.deleted",
+			Created:           ev.Created,
+			AllowCreate:       ev.Type == "customer.subscription.created",
 		}
 		// Stripe's active|trialing keep access; past_due keeps it too but starts
 		// the grace clock; canceled/unpaid end it.
@@ -457,9 +499,4 @@ func (p *stripeConnect) CreatePrice(ctx context.Context, name string, cents int,
 		return "", fmt.Errorf("stripe: price created but no id")
 	}
 	return id, nil
-}
-
-// strMinorUnits formats cents as a display price, e.g. 500 → "5.00".
-func strMinorUnits(cents int) string {
-	return strconv.FormatFloat(float64(cents)/100, 'f', 2, 64)
 }

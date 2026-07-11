@@ -16,6 +16,7 @@ type fakePay struct {
 	checkoutURL string
 	switched    [][2]string // (extSub, newPriceRef) pairs seen by SwitchLevel
 	cancelled   []string
+	resumed     []string
 	events      []SubEvent // returned by the next ParseWebhook
 }
 
@@ -25,6 +26,10 @@ func (f *fakePay) Checkout(context.Context, CheckoutReq) (string, error) {
 }
 func (f *fakePay) Cancel(_ context.Context, sub string) error {
 	f.cancelled = append(f.cancelled, sub)
+	return nil
+}
+func (f *fakePay) Resume(_ context.Context, sub string) error {
+	f.resumed = append(f.resumed, sub)
 	return nil
 }
 func (f *fakePay) SwitchLevel(_ context.Context, sub, price, _ string) error {
@@ -117,10 +122,10 @@ func TestBillingSweepRevokes(t *testing.T) {
 	// Bea: past grace. Cal: still within grace.
 	srv.db.assignTier(tid, uid, "stripe")
 	srv.db.grantTierKey(tid, uid, "wrapped-bea")
-	srv.db.setEntitlement(Entitlement{TierID: tid, UserID: uid, Status: "past_due", PaidUntil: now - 100, GraceDeadline: now - 1})
+	srv.db.setEntitlement(Entitlement{TierID: tid, UserID: uid, Status: "past_due", PaidUntil: now - 100, GraceDeadline: now - 1, ExtSub: "sub-bea"})
 	srv.db.assignTier(tid2, uid2, "stripe")
 	srv.db.grantTierKey(tid2, uid2, "wrapped-cal")
-	srv.db.setEntitlement(Entitlement{TierID: tid2, UserID: uid2, Status: "past_due", PaidUntil: now, GraceDeadline: now + 1000})
+	srv.db.setEntitlement(Entitlement{TierID: tid2, UserID: uid2, Status: "past_due", PaidUntil: now, GraceDeadline: now + 1000, ExtSub: "sub-cal"})
 
 	if n := srv.runBillingSweep(now); n != 1 {
 		t.Fatalf("sweep revoked %d, want 1", n)
@@ -143,10 +148,11 @@ func TestWebhookActivates(t *testing.T) {
 	tid, uid := seedTierAndMember(t, srv, "Gold", "bea")
 	now := int64(3_000_000)
 
-	// Activate via a normalized subscription event carrying our refs.
+	// Activate via a normalized checkout event carrying our refs (AllowCreate —
+	// only a genuine new-subscription signal creates a membership).
 	srv.applyWebhookEvent(context.Background(), SubEvent{
 		ExtSub: "sub9", ExtCustomer: "cus9", UserRef: uid, TierRef: tid,
-		Status: "active", CurrentPeriodEnd: now + 100000,
+		Status: "active", CurrentPeriodEnd: now + 100000, AllowCreate: true, Created: now,
 	}, now)
 	if !srv.db.tierMember(tid, uid) {
 		t.Fatalf("member not assigned after active webhook")
@@ -243,7 +249,7 @@ func TestSubscribeHandlers(t *testing.T) {
 	}
 
 	// Simulate the webhook activating Bea, then cancel routes to the provider.
-	srv.applyWebhookEvent(context.Background(), SubEvent{ExtSub: "s1", ExtCustomer: "c1", UserRef: uidBea, TierRef: tid, Status: "active", CurrentPeriodEnd: 9999999999}, 1000)
+	srv.applyWebhookEvent(context.Background(), SubEvent{ExtSub: "s1", ExtCustomer: "c1", UserRef: uidBea, TierRef: tid, Status: "active", CurrentPeriodEnd: 9999999999, AllowCreate: true, Created: 1000}, 1000)
 	if code, _ := post("/api/tiers/"+tid+"/cancel-subscription", `{"token":"`+tokBea+`"}`); code != 200 {
 		t.Fatalf("cancel: %d", code)
 	}
@@ -251,9 +257,133 @@ func TestSubscribeHandlers(t *testing.T) {
 		t.Fatalf("cancel didn't route to provider: %v", fake.cancelled)
 	}
 
+	// Bea already holds a subscription here → a second subscribe is refused (no
+	// duplicate checkout, no double charge), and Resume routes to the provider.
+	if code, _ := post("/api/tiers/"+tid+"/subscribe", `{"token":"`+tokBea+`"}`); code != 409 {
+		t.Fatalf("duplicate subscribe: %d, want 409", code)
+	}
+	if code, _ := post("/api/tiers/"+tid+"/resume", `{"token":"`+tokBea+`"}`); code != 200 {
+		t.Fatalf("resume: %d", code)
+	}
+	if len(fake.resumed) != 1 || fake.resumed[0] != "s1" {
+		t.Fatalf("resume didn't route to provider: %v", fake.resumed)
+	}
+
+	// A zero-decimal currency (would be charged 100×) is rejected.
+	if code, _ := post("/api/tiers/"+tid+"/price", `{"token":"`+tokAdmin+`","cents":50000,"currency":"jpy","interval":"month"}`); code != 400 {
+		t.Fatalf("jpy price: %d, want 400", code)
+	}
+
 	// Dormant provider → subscribe refuses cleanly.
 	srv.pay = noPay{}
 	if code, _ := post("/api/tiers/"+tid+"/subscribe", `{"token":"`+tokBea+`"}`); code != 503 {
 		t.Fatalf("dormant subscribe: %d, want 503", code)
+	}
+}
+
+// TestWebhookNoResurrect: after a subscription is revoked (row gone), a stale
+// redelivered "active" (a bare update, not a new-subscription signal) must NOT
+// re-create the membership.
+func TestWebhookNoResurrect(t *testing.T) {
+	_, srv := newTestServer(t)
+	tid, uid := seedTierAndMember(t, srv, "Gold", "bea")
+	now := int64(5_000_000)
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("applyWebhookEvent: %v", err)
+		}
+	}
+	must(srv.applyWebhookEvent(context.Background(), SubEvent{ExtSub: "s1", ExtCustomer: "c1", UserRef: uid, TierRef: tid, Status: "active", CurrentPeriodEnd: now + 1000, AllowCreate: true, Created: now}, now))
+	must(srv.applyWebhookEvent(context.Background(), SubEvent{ExtSub: "s1", UserRef: uid, TierRef: tid, Status: "canceled", Deleted: true, Created: now + 10}, now+10))
+	if srv.db.tierMember(tid, uid) {
+		t.Fatalf("should be revoked after delete")
+	}
+	// Stale redelivered active (older, no AllowCreate) → dropped, not resurrected.
+	must(srv.applyWebhookEvent(context.Background(), SubEvent{ExtSub: "s1", UserRef: uid, TierRef: tid, Status: "active", CurrentPeriodEnd: now + 1000, Created: now + 5}, now+20))
+	if srv.db.tierMember(tid, uid) {
+		t.Fatalf("stale active resurrected a revoked membership")
+	}
+}
+
+// TestWebhookSupersededSubIgnored: a member active on a NEW subscription isn't
+// kicked (nor is their record corrupted) by a late event for the OLD one.
+func TestWebhookSupersededSubIgnored(t *testing.T) {
+	_, srv := newTestServer(t)
+	tid, uid := seedTierAndMember(t, srv, "Gold", "bea")
+	now := int64(6_000_000)
+	srv.applyWebhookEvent(context.Background(), SubEvent{ExtSub: "S2", ExtCustomer: "c", UserRef: uid, TierRef: tid, Status: "active", CurrentPeriodEnd: now + 1000, AllowCreate: true, Created: now}, now)
+	// Late delete for the superseded S1 must not touch the S2 membership.
+	srv.applyWebhookEvent(context.Background(), SubEvent{ExtSub: "S1", UserRef: uid, TierRef: tid, Status: "canceled", Deleted: true, Created: now + 5}, now+5)
+	if !srv.db.tierMember(tid, uid) {
+		t.Fatalf("member on S2 wrongly revoked by S1's delete")
+	}
+	e, _ := srv.db.memberEntitlement(tid, uid)
+	if e.ExtSub != "S2" || e.Status != "active" {
+		t.Fatalf("S1 event corrupted the S2 entitlement: %+v", e)
+	}
+}
+
+// TestSubscriptionLapseKeepsAdminGrant: a paid subscription over an admin comp
+// tracks its lifecycle but never flips the sticky source, so a lapse clears the
+// subscription yet keeps the admin-granted access + key.
+func TestSubscriptionLapseKeepsAdminGrant(t *testing.T) {
+	_, srv := newTestServer(t)
+	tid, uid := seedTierAndMember(t, srv, "Gold", "bea")
+	now := int64(7_000_000)
+	if err := srv.db.assignTier(tid, uid, "admin"); err != nil {
+		t.Fatalf("assignTier: %v", err)
+	}
+	srv.db.grantTierKey(tid, uid, "wrapped")
+	srv.applyWebhookEvent(context.Background(), SubEvent{ExtSub: "s1", ExtCustomer: "c1", UserRef: uid, TierRef: tid, Status: "active", CurrentPeriodEnd: now + 1000, AllowCreate: true, Created: now}, now)
+	if src, _ := srv.db.tierSource(tid, uid); src != "admin" {
+		t.Fatalf("source flipped to %q, want admin", src)
+	}
+	srv.applyWebhookEvent(context.Background(), SubEvent{ExtSub: "s1", UserRef: uid, TierRef: tid, Status: "canceled", Deleted: true, Created: now + 10}, now+10)
+	if !srv.db.tierMember(tid, uid) || !srv.db.tierHolder(tid, uid) {
+		t.Fatalf("admin-granted access/key wrongly removed on subscription lapse")
+	}
+	if e, ok := srv.db.memberEntitlement(tid, uid); ok && e.ExtSub != "" {
+		t.Fatalf("subscription tracking not cleared: %+v", e)
+	}
+}
+
+// TestPaidUntilZeroGuard: a checkout event (no period end) arriving after an
+// update that already stored the renewal date must not zero it.
+func TestPaidUntilZeroGuard(t *testing.T) {
+	_, srv := newTestServer(t)
+	tid, uid := seedTierAndMember(t, srv, "Gold", "bea")
+	now := int64(8_000_000)
+	applySubEvent(srv.db, SubEvent{ExtSub: "s1", Status: "active", CurrentPeriodEnd: now + 5000, Created: now}, tid, uid, now)
+	applySubEvent(srv.db, SubEvent{ExtSub: "s1", Status: "active", CurrentPeriodEnd: 0, Created: now + 1}, tid, uid, now+1)
+	if e, _ := srv.db.memberEntitlement(tid, uid); e.PaidUntil != now+5000 {
+		t.Fatalf("paid_until zeroed to %d, want %d", e.PaidUntil, now+5000)
+	}
+}
+
+// TestBillingSweepBackstop: the sweep revokes a subscription whose paid period
+// lapsed more than the grace window ago even if no lapse webhook ever arrived
+// (grace_deadline still 0) — the true backstop — while leaving a healthy sub.
+func TestBillingSweepBackstop(t *testing.T) {
+	_, srv := newTestServer(t)
+	billingGrace = 30 * 24 * time.Hour
+	grace := int64(billingGrace.Seconds())
+	now := int64(9_000_000)
+	tid, uid := seedTierAndMember(t, srv, "Gold", "bea")     // silently lapsed
+	tid2, uid2 := seedTierAndMember(t, srv, "Silver", "cal") // healthy
+	srv.db.assignTier(tid, uid, "stripe")
+	srv.db.grantTierKey(tid, uid, "w")
+	srv.db.setEntitlement(Entitlement{TierID: tid, UserID: uid, Status: "active", PaidUntil: now - grace - 100, GraceDeadline: 0, ExtSub: "s1"})
+	srv.db.assignTier(tid2, uid2, "stripe")
+	srv.db.grantTierKey(tid2, uid2, "w2")
+	srv.db.setEntitlement(Entitlement{TierID: tid2, UserID: uid2, Status: "active", PaidUntil: now + grace + 100000, GraceDeadline: 0, ExtSub: "s2"})
+	if n := srv.runBillingSweep(now); n != 1 {
+		t.Fatalf("backstop sweep revoked %d, want 1", n)
+	}
+	if srv.db.tierMember(tid, uid) {
+		t.Fatalf("silently-lapsed sub not revoked")
+	}
+	if !srv.db.tierMember(tid2, uid2) {
+		t.Fatalf("healthy sub wrongly revoked")
 	}
 }

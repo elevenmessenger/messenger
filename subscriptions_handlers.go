@@ -15,15 +15,25 @@ import (
 	"time"
 )
 
+// supportedCurrency gates prices to 2-decimal currencies the UI renders. The
+// whole system treats amounts as minor units (cents/100); a zero-decimal
+// currency (JPY, KRW…) would be charged 100× at Stripe. Widen only alongside
+// zero-decimal handling.
+func supportedCurrency(code string) bool {
+	switch strings.ToLower(strings.TrimSpace(code)) {
+	case "usd", "eur", "gbp":
+		return true
+	}
+	return false
+}
+
 // origin reconstructs this instance's public origin for return URLs.
 func (s *Server) origin(r *http.Request) string {
 	scheme := "https"
-	if r.TLS == nil && !strings.HasPrefix(r.Host, "localhost") && r.Header.Get("X-Forwarded-Proto") != "https" {
-		// The router terminates TLS and proxies over a unix socket, so r.TLS is
-		// nil in production; trust the forwarded proto, default https.
-		if r.Header.Get("X-Forwarded-Proto") == "http" {
-			scheme = "http"
-		}
+	// The router terminates TLS and proxies over a unix socket, so r.TLS is nil
+	// in production; trust the forwarded proto, defaulting to https.
+	if r.TLS == nil && !strings.HasPrefix(r.Host, "localhost") && r.Header.Get("X-Forwarded-Proto") == "http" {
+		scheme = "http"
 	}
 	return scheme + "://" + r.Host
 }
@@ -103,8 +113,12 @@ func (s *Server) postTierPrice(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 		return
 	}
+	// Only 2-decimal currencies we render — cents are minor units everywhere
+	// (price/100 in the UI, unit_amount at Stripe). A zero-decimal currency like
+	// JPY would be charged 100× (Stripe reads unit_amount as whole yen), so gate
+	// to the allowlist rather than accept any 3-letter code.
 	if body.Cents < 0 || body.Cents > 100_000_00 || (body.Interval != "month" && body.Interval != "year") ||
-		len(body.Currency) != 3 {
+		!supportedCurrency(body.Currency) {
 		httpError(w, http.StatusBadRequest, "bad price")
 		return
 	}
@@ -144,12 +158,19 @@ func (s *Server) postTierSubscribe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	tierID := r.PathValue("id")
-	cents, _, _, ref, sellable := s.db.tierPrice(tierID)
+	_, _, _, ref, sellable := s.db.tierPrice(tierID)
 	if !sellable || ref == "" {
 		httpError(w, http.StatusBadRequest, "this level isn't for sale")
 		return
 	}
-	_ = cents
+	// Never open a second checkout for a member who already has a subscription
+	// here — a fresh Checkout would create a duplicate live subscription and
+	// double-charge. An 'ending' (cancel-at-period-end) sub resumes; an active
+	// one is already theirs.
+	if ent, ok := s.db.memberEntitlement(tierID, uid); ok && ent.ExtSub != "" {
+		httpError(w, http.StatusConflict, "you already have a subscription to this level")
+		return
+	}
 	// They must hold a keypair so they can be granted the level key on
 	// activation — otherwise they'd pay and see nothing until they publish one.
 	if s.db.userPublicKey(uid) == "" {
@@ -236,6 +257,38 @@ func (s *Server) postTierCancelSub(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
+// postTierResume (member) un-cancels a subscription still in its paid period —
+// clears cancel-at-period-end so it keeps renewing, no new charge. This is what
+// the "Resume" control does; it must never open a fresh checkout (which would
+// create a second, double-charging subscription).
+func (s *Server) postTierResume(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Token string `json:"token"`
+	}
+	if json.NewDecoder(r.Body).Decode(&body) != nil {
+		httpError(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	uid, ok := s.memberFor(w, body.Token)
+	if !ok {
+		return
+	}
+	if s.pay == nil || !s.pay.Configured() {
+		httpError(w, http.StatusServiceUnavailable, "subscriptions aren't available on this space")
+		return
+	}
+	ent, have := s.db.memberEntitlement(r.PathValue("id"), uid)
+	if !have || ent.ExtSub == "" {
+		httpError(w, http.StatusBadRequest, "no subscription to resume")
+		return
+	}
+	if err := s.pay.Resume(r.Context(), ent.ExtSub); err != nil {
+		httpError(w, http.StatusBadGateway, "couldn't resume — try again")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
 // postTierPortal (member) returns a Stripe Billing Portal URL for managing the
 // card / invoices / cancellation of their subscription to this level.
 func (s *Server) postTierPortal(w http.ResponseWriter, r *http.Request) {
@@ -286,46 +339,96 @@ func (s *Server) stripeConnectWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := time.Now().Unix()
+	failed := false
 	for _, ev := range events {
-		s.applyWebhookEvent(r.Context(), ev, now)
+		if err := s.applyWebhookEvent(r.Context(), ev, now); err != nil {
+			failed = true
+		}
+	}
+	if failed {
+		// A member may have paid but not been activated — 500 so Stripe retries
+		// (a swallowed error under a 200 would strand the payment).
+		httpError(w, http.StatusInternalServerError, "event processing failed")
+		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"received": true})
 }
 
-// applyWebhookEvent resolves the event to (tier, member) and folds it in. A
-// checkout.session.completed with no period end just records the ids (an
-// immediate customer.subscription.updated carries the dates); the entitlement
-// state machine + the tier machinery do the rest.
-func (s *Server) applyWebhookEvent(ctx context.Context, ev SubEvent, now int64) {
+// applyWebhookEvent resolves the event to (tier, member) and folds it in,
+// returning an error only for a genuine processing failure (so the caller can
+// let the provider retry). The guards defend the money path against Connect's
+// realities — cross-account forgery, at-least-once + reordered delivery, and
+// events for members/subs that no longer match our records:
+//
+//   - identity: resolve (tier,user) from event metadata, falling back to the
+//     recorded subscription; require BOTH the tier and the user to still exist.
+//   - ordering: ignore an event older than the last one folded for this sub
+//     (Stripe redelivers and can reorder).
+//   - no-resurrect: only a checkout may CREATE a membership; a bare
+//     update/delete for a sub we no longer track is dropped (so a redelivered
+//     pre-cancellation "active" can't revive a revoked membership).
+//   - revoke safety: a lapse/cancel revokes ONLY if the event's subscription is
+//     still the one we have on file (a superseded sub's late delete can't kick
+//     a member who has since re-subscribed), and it keeps any admin/invite grant
+//     underneath (revokeEntitlement is source-aware).
+func (s *Server) applyWebhookEvent(ctx context.Context, ev SubEvent, now int64) error {
 	tierID, userID := ev.TierRef, ev.UserRef
+	bySub, haveBySub := s.db.entitlementBySub(ev.ExtSub)
 	if tierID == "" || userID == "" {
-		if e, ok := s.db.entitlementBySub(ev.ExtSub); ok {
-			tierID, userID = e.TierID, e.UserID
+		if haveBySub {
+			tierID, userID = bySub.TierID, bySub.UserID
 		}
 	}
-	if tierID == "" || userID == "" || !s.db.tierExists(tierID) {
-		return
+	if tierID == "" || userID == "" || !s.db.tierExists(tierID) || !s.db.userExists(userID) {
+		return nil // nothing actionable — ack, don't retry
 	}
-	// A level switch (SwitchLevel changed the sub's metadata) moves the
+	// Ordering: drop an event strictly older than the last one folded for this
+	// subscription (Stripe redelivers and can reorder).
+	if haveBySub && ev.Created > 0 && bySub.EventTS > 0 && ev.Created < bySub.EventTS {
+		return nil
+	}
+	// When this event's subscription isn't one we track, decide before touching
+	// anything (applySubEvent would overwrite the recorded ext_sub):
+	//   - member already holds a DIFFERENT current subscription here → this event
+	//     is for a superseded/replaced sub; ignore it (a late delete for the old
+	//     sub must not kick a member who re-subscribed).
+	//   - member holds none here → only a genuine new-subscription signal may
+	//     CREATE the membership; a bare update/delete is a stale redelivery that
+	//     would resurrect a revoked membership, so drop it.
+	if !haveBySub {
+		if _, haveCur := s.db.memberEntitlement(tierID, userID); haveCur {
+			return nil
+		} else if !ev.AllowCreate {
+			return nil
+		}
+	}
+	// A level switch (SwitchLevel re-pointed the sub's metadata) moves the
 	// membership: drop the old level before the new one takes over.
-	if prev, ok := s.db.entitlementBySub(ev.ExtSub); ok && prev.TierID != tierID {
-		_ = s.db.unassignTier(prev.TierID, userID)
+	if haveBySub && bySub.TierID != tierID {
+		if _, err := s.db.revokeEntitlement(bySub.TierID, userID); err != nil {
+			return err
+		}
 		s.prodTiersChanged(userID)
 	}
 	active, err := applySubEvent(s.db, ev, tierID, userID, now)
 	if err != nil {
-		return
+		return err // transient — let Stripe retry (webhook responds 500)
 	}
 	if active {
-		_ = s.db.assignTier(tierID, userID, "stripe")
+		if err := s.db.assignTier(tierID, userID, "stripe"); err != nil {
+			return err
+		}
 		s.prodTierHolders(tierID, userID) // an online holder wraps the level key to them
 		s.prodTiersChanged(userID)
-		return
+		return nil
 	}
-	// Not active: past grace, or an outright cancel/deletion — revoke now
-	// (the hourly sweep is the backstop for grace that elapses with no event).
-	_ = s.db.unassignTier(tierID, userID)
+	// Not active (past grace, or an outright cancel/deletion) — revoke, keeping
+	// any admin/invite grant underneath (revokeEntitlement is source-aware).
+	if _, err := s.db.revokeEntitlement(tierID, userID); err != nil {
+		return err
+	}
 	s.prodTiersChanged(userID)
+	return nil
 }
 
 // memberFor resolves a token to a member user id, writing the error otherwise.

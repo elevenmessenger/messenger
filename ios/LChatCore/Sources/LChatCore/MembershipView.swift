@@ -177,8 +177,8 @@ public struct MembershipView: View {
             } else if status == "past_due" {
                 loud("Update payment", busy: busy) { act(t.id) { await store.tierPortal(t.id) } }
                 quiet("Manage billing", busy: busy) { act(t.id) { await store.tierPortal(t.id) } }
-            } else { // ending — offer to resume
-                loud("Resume", busy: busy) { act(t.id) { await store.subscribeTier(t.id) } }
+            } else { // ending — offer to resume (un-cancels the same sub, no new charge)
+                loud("Resume", busy: busy) { act(t.id) { await store.resumeTier(t.id) } }
                 quiet("Manage billing", busy: busy) { act(t.id) { await store.tierPortal(t.id) } }
             }
             Spacer(minLength: 0)

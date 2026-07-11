@@ -789,6 +789,14 @@ public final class ThreadStore: ObservableObject {
         return r
     }
 
+    /// Resume an ending subscription (un-cancel the same sub, no new charge).
+    public func resumeTier(_ id: String) async -> LChatAPI.BillingResult {
+        guard let api else { return .failed }
+        let r = await api.resumeTier(id)
+        if case .ok = r { await refresh() }
+        return r
+    }
+
     /// Open the Stripe billing portal for this level's subscription.
     public func tierPortal(_ id: String) async -> LChatAPI.BillingResult {
         guard let api else { return .failed }

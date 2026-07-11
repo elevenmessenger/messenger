@@ -75,6 +75,12 @@ public struct LChatAPI {
         await billingPost("/api/tiers/\(id)/cancel-subscription", ["token": token])
     }
 
+    /// Resume an ending subscription: un-cancels the SAME subscription (no new
+    /// checkout, no new charge). Returns .ok / .failed.
+    public func resumeTier(_ id: String) async -> BillingResult {
+        await billingPost("/api/tiers/\(id)/resume", ["token": token])
+    }
+
     /// Open the Stripe billing portal (card / invoices / cancellation). Returns
     /// the portal URL to send the member to.
     public func tierPortal(_ id: String) async -> BillingResult {

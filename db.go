@@ -628,6 +628,10 @@ CREATE TABLE IF NOT EXISTS member_bots (
 		"ALTER TABLE user_tiers ADD COLUMN grace_deadline INTEGER NOT NULL DEFAULT 0",
 		"ALTER TABLE user_tiers ADD COLUMN ext_sub TEXT",
 		"ALTER TABLE user_tiers ADD COLUMN ext_customer TEXT",
+		// The provider event `created` time last folded for this subscription —
+		// so a redelivered or out-of-order webhook (Stripe is at-least-once and
+		// can reorder) is ignored rather than resurrecting a revoked membership.
+		"ALTER TABLE user_tiers ADD COLUMN ext_event_ts INTEGER NOT NULL DEFAULT 0",
 	} {
 		if _, err := db.sql.Exec(c); err != nil && !strings.Contains(err.Error(), "duplicate column") {
 			return err
@@ -1863,13 +1867,18 @@ type Entitlement struct {
 	GraceDeadline int64
 	ExtSub        string
 	ExtCustomer   string
+	EventTS       int64  // provider event `created` last folded, for ordering
+	Source        string // how the membership was assigned: admin | invite | stripe
 }
 
-// setEntitlement upserts a member's paid membership. It always ensures the
-// user_tiers row (source='stripe') exists, then stamps the lifecycle — so a
-// webhook can create-or-update in one call. Assigning the level to the member
-// (key delivery) is the caller's job on activation, via assignTier + a
-// tier-key prod, exactly like an admin assignment.
+// setEntitlement upserts a member's paid membership. It ensures the user_tiers
+// row exists, then stamps the subscription lifecycle — so a webhook can
+// create-or-update in one call. It NEVER changes an existing row's source: a
+// paid subscription tracks its lifecycle in the ext_* columns, but an
+// admin/invite grant underneath stays sticky (so a lapse can't strip an
+// admin's permanent comp — the revoke path checks source). Assigning the level
+// to the member (key delivery) is the caller's job on activation, via
+// assignTier + a tier-key prod, exactly like an admin assignment.
 func (db *DB) setEntitlement(e Entitlement) error {
 	tx, err := db.sql.Begin()
 	if err != nil {
@@ -1881,12 +1890,48 @@ func (db *DB) setEntitlement(e Entitlement) error {
 		e.TierID, e.UserID, time.Now().Unix()); err != nil {
 		return err
 	}
+	// No source= here: preserve an existing admin/invite grant (see doc above).
 	if _, err := tx.Exec(
-		"UPDATE user_tiers SET source='stripe', status=?, paid_until=?, grace_deadline=?, ext_sub=?, ext_customer=? WHERE tier_id=? AND user_id=?",
-		e.Status, e.PaidUntil, e.GraceDeadline, nullable(e.ExtSub), nullable(e.ExtCustomer), e.TierID, e.UserID); err != nil {
+		"UPDATE user_tiers SET status=?, paid_until=?, grace_deadline=?, ext_sub=?, ext_customer=?, ext_event_ts=? WHERE tier_id=? AND user_id=?",
+		e.Status, e.PaidUntil, e.GraceDeadline, nullable(e.ExtSub), nullable(e.ExtCustomer), e.EventTS, e.TierID, e.UserID); err != nil {
 		return err
 	}
 	return tx.Commit()
+}
+
+// clearEntitlement drops only the subscription tracking (status + provider ids)
+// from a membership, KEEPING the row, its source, and the tier key. Used when a
+// stripe subscription lapses on a membership whose sticky source is admin/invite
+// — the paid lifecycle ends, but the admin-granted access must not.
+func (db *DB) clearEntitlement(tierID, userID string) error {
+	_, err := db.sql.Exec(
+		"UPDATE user_tiers SET status='', paid_until=0, grace_deadline=0, ext_sub=NULL, ext_customer=NULL, ext_event_ts=0 WHERE tier_id=? AND user_id=?",
+		tierID, userID)
+	return err
+}
+
+// revokeEntitlement ends a lapsed/cancelled subscription. If the membership
+// exists ONLY because of the subscription (source='stripe'), it fully unassigns
+// the tier (key + membership); if an admin/invite grant sits underneath, it
+// keeps that access and just clears the subscription tracking. removed reports
+// whether access was actually taken away.
+func (db *DB) revokeEntitlement(tierID, userID string) (removed bool, err error) {
+	src, _ := db.tierSource(tierID, userID)
+	if src == "stripe" {
+		return true, db.unassignTier(tierID, userID)
+	}
+	return false, db.clearEntitlement(tierID, userID)
+}
+
+// tierSource reads how a membership was assigned (admin | invite | stripe).
+func (db *DB) tierSource(tierID, userID string) (string, bool) {
+	var src sql.NullString
+	err := db.sql.QueryRow(
+		"SELECT source FROM user_tiers WHERE tier_id=? AND user_id=?", tierID, userID).Scan(&src)
+	if err != nil {
+		return "", false
+	}
+	return src.String, true
 }
 
 // entitlementBySub finds the paid membership a provider subscription id maps to
@@ -1895,8 +1940,8 @@ func (db *DB) entitlementBySub(extSub string) (Entitlement, bool) {
 	var e Entitlement
 	var status sql.NullString
 	err := db.sql.QueryRow(
-		"SELECT tier_id, user_id, COALESCE(status,''), COALESCE(paid_until,0), COALESCE(grace_deadline,0) FROM user_tiers WHERE ext_sub = ?",
-		extSub).Scan(&e.TierID, &e.UserID, &status, &e.PaidUntil, &e.GraceDeadline)
+		"SELECT tier_id, user_id, COALESCE(status,''), COALESCE(paid_until,0), COALESCE(grace_deadline,0), COALESCE(ext_event_ts,0) FROM user_tiers WHERE ext_sub = ?",
+		extSub).Scan(&e.TierID, &e.UserID, &status, &e.PaidUntil, &e.GraceDeadline, &e.EventTS)
 	if err != nil {
 		return Entitlement{}, false
 	}
@@ -1905,14 +1950,15 @@ func (db *DB) entitlementBySub(extSub string) (Entitlement, bool) {
 	return e, true
 }
 
-// memberEntitlement returns a member's paid membership of one level (for the
-// subscription-management UI), or ok=false if they hold none.
+// memberEntitlement returns a member's subscription on one level (for the
+// subscription-management UI). Identified by holding a provider subscription id
+// (any source — an admin-granted member can still self-subscribe), or ok=false.
 func (db *DB) memberEntitlement(tierID, userID string) (Entitlement, bool) {
 	var e Entitlement
 	var status, sub, cust sql.NullString
 	err := db.sql.QueryRow(
-		"SELECT COALESCE(status,''), COALESCE(paid_until,0), COALESCE(grace_deadline,0), ext_sub, ext_customer FROM user_tiers WHERE tier_id=? AND user_id=? AND source='stripe'",
-		tierID, userID).Scan(&status, &e.PaidUntil, &e.GraceDeadline, &sub, &cust)
+		"SELECT COALESCE(status,''), COALESCE(paid_until,0), COALESCE(grace_deadline,0), ext_sub, ext_customer, COALESCE(ext_event_ts,0) FROM user_tiers WHERE tier_id=? AND user_id=? AND ext_sub IS NOT NULL AND ext_sub != ''",
+		tierID, userID).Scan(&status, &e.PaidUntil, &e.GraceDeadline, &sub, &cust, &e.EventTS)
 	if err != nil {
 		return Entitlement{}, false
 	}
@@ -1921,12 +1967,21 @@ func (db *DB) memberEntitlement(tierID, userID string) (Entitlement, bool) {
 	return e, true
 }
 
-// entitlementsDueForRevoke lists paid memberships whose grace window has fully
-// elapsed — the revoke sweep unassigns each (dropping key + membership).
+// entitlementsDueForRevoke lists subscriptions to revoke: those whose explicit
+// grace deadline has elapsed, AND — the true backstop — active/past-due subs
+// whose paid period ran out more than the grace window ago with no renewal
+// webhook ever arriving (endpoint down, instance hibernated). source rides along
+// so the sweep can tell a pure-stripe membership (fully unassign) from one with
+// an admin/invite grant underneath (keep access, just drop the sub).
 func (db *DB) entitlementsDueForRevoke(now int64) ([]Entitlement, error) {
+	graceSecs := int64(billingGrace.Seconds())
 	rows, err := db.sql.Query(
-		"SELECT tier_id, user_id FROM user_tiers WHERE source='stripe' AND grace_deadline > 0 AND grace_deadline <= ?",
-		now)
+		`SELECT tier_id, user_id, source FROM user_tiers
+		 WHERE ext_sub IS NOT NULL AND ext_sub != '' AND (
+		   (grace_deadline > 0 AND grace_deadline <= ?)
+		   OR (paid_until > 0 AND paid_until + ? <= ?)
+		 )`,
+		now, graceSecs, now)
 	if err != nil {
 		return nil, err
 	}
@@ -1934,9 +1989,11 @@ func (db *DB) entitlementsDueForRevoke(now int64) ([]Entitlement, error) {
 	out := []Entitlement{}
 	for rows.Next() {
 		var e Entitlement
-		if err := rows.Scan(&e.TierID, &e.UserID); err != nil {
+		var src sql.NullString
+		if err := rows.Scan(&e.TierID, &e.UserID, &src); err != nil {
 			return nil, err
 		}
+		e.Source = src.String
 		out = append(out, e)
 	}
 	return out, rows.Err()

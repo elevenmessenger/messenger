@@ -1520,6 +1520,9 @@ async function billingPost(path, body) {
 }
 const subscribeToLevel = (id) => billingPost(`/api/tiers/${encodeURIComponent(id)}/subscribe`, {});
 const cancelLevelSub = (id) => billingPost(`/api/tiers/${encodeURIComponent(id)}/cancel-subscription`, {});
+// Resume un-cancels the EXISTING subscription (clears cancel-at-period-end) —
+// never a fresh checkout, which would open a second, double-charging sub.
+const resumeLevelSub = (id) => billingPost(`/api/tiers/${encodeURIComponent(id)}/resume`, {});
 const changeLevelSub = (fromId, toId) => billingPost(`/api/tiers/${encodeURIComponent(fromId)}/change`, { to_tier: toId });
 const levelPortal = (id) => billingPost(`/api/tiers/${encodeURIComponent(id)}/portal`, {});
 
@@ -7892,9 +7895,9 @@ async function showMembership() {
         fix.onclick = busy(fix, () => levelPortal(t.id));
         acts.appendChild(fix);
       } else {
-        // ending — offer to resume (re-subscribe keeps them on).
+        // ending — offer to resume (un-cancels the same subscription, no new charge).
         const resume = pillBtn("Resume", false);
-        resume.onclick = busy(resume, () => subscribeToLevel(t.id));
+        resume.onclick = busy(resume, () => resumeLevelSub(t.id));
         acts.appendChild(resume);
       }
       const manage = pillBtn("Manage billing", true);

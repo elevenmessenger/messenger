@@ -396,6 +396,7 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("POST /api/tiers/{id}/subscribe", s.postTierSubscribe)
 	mux.HandleFunc("POST /api/tiers/{id}/change", s.postTierChange)
 	mux.HandleFunc("POST /api/tiers/{id}/cancel-subscription", s.postTierCancelSub)
+	mux.HandleFunc("POST /api/tiers/{id}/resume", s.postTierResume)
 	mux.HandleFunc("POST /api/tiers/{id}/portal", s.postTierPortal)
 	mux.HandleFunc("POST /api/admin/billing/account", s.postBillingAccount)
 	mux.HandleFunc("GET /api/admin/billing", s.getBillingStatus)
