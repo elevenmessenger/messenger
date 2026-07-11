@@ -496,6 +496,10 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("GET /api/member-app-guide", s.getMemberAppGuide)
 	mux.HandleFunc("GET /api/check-app.mjs", s.getAppChecker)
 	mux.HandleFunc("POST /api/admin/group", s.setGroup)
+	// Sealed branding (docs/no-plaintext.md): the client-sealed branding set
+	// and its reversal. Admin-gated; the ciphertext is produced client-side.
+	mux.HandleFunc("POST /api/admin/branding/seal", s.sealBranding)
+	mux.HandleFunc("POST /api/admin/branding/unseal", s.unsealBranding)
 
 	// Admin API (requires admin token)
 	mux.HandleFunc("GET /api/admin/settings", s.getSettings)
@@ -630,7 +634,9 @@ func (s *Server) servePage(name string) http.HandlerFunc {
 		if name == "join.html" {
 			base := requestBase(r)
 			ogImage := base + "/static/icon-512.png"
-			if _, _, _, hasAvatar := s.db.getInstanceAvatar(); hasAvatar {
+			// A sealed avatar is ciphertext — crawlers can't render it, so OG
+			// cards keep the app logo (the group name is likewise the default).
+			if _, mime, _, hasAvatar := s.db.getInstanceAvatar(); hasAvatar && mime != sealedAvatarMime {
 				ogImage = base + "/api/server-avatar"
 			}
 			page = strings.ReplaceAll(page, "__OG_URL__", html.EscapeString(base+r.URL.EscapedPath()))
@@ -2036,6 +2042,9 @@ func (s *Server) postGroupDescription(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAdmin(w, r) {
 		return
 	}
+	if !s.requireUnsealed(w) {
+		return
+	}
 	var body struct {
 		Description string `json:"description"`
 	}
@@ -2621,6 +2630,15 @@ func (s *Server) getKeyInvite(w http.ResponseWriter, r *http.Request) {
 		if d := s.db.getGroupDescription(); d != "" {
 			resp["description"] = d
 		}
+		// Sealed branding: the invite link's #fragment carries B, so the join
+		// card decrypts the full branding set (name, description, avatar alt)
+		// from this blob instead of the plaintext fields above.
+		if s.db.brandingSealed() {
+			blob, _, _ := s.db.getConfig("branding_blob")
+			salt, _, _ := s.db.getConfig("branding_salt")
+			resp["branding_blob"] = blob
+			resp["branding_salt"] = salt
+		}
 		// A cohort invite says which access level the joiner lands in — the
 		// level NAME is branding-class by design (plaintext space policy), and
 		// like the description it's served to link-holders only.
@@ -3184,10 +3202,27 @@ func (s *Server) getGroup(w http.ResponseWriter, r *http.Request) {
 		alt, _, _ := s.db.getConfig("server_avatar_alt")
 		out["avatar_alt"] = alt
 	}
+	// Sealed branding (docs/no-plaintext.md): serve the ciphertext + salt on
+	// the public read — only link-holders (who carry B) can open it, so a bare
+	// visitor learns nothing, not even the name. `name` above already fell back
+	// to the compiled-in default (seal clears group_name).
+	if s.db.brandingSealed() {
+		out["sealed"] = true
+		blob, _, _ := s.db.getConfig("branding_blob")
+		salt, _, _ := s.db.getConfig("branding_salt")
+		out["branding_blob"] = blob
+		out["branding_salt"] = salt
+	}
 	// The administrator identity is member-only, not public branding: this
 	// endpoint is also the unauthenticated onboarding read, so only add the
 	// admin's name + contact email when a valid member token is presented.
 	if s.tokenOK(r.URL.Query().Get("token")) {
+		// Members bootstrap the branding key from a copy sealed under the
+		// instance key, so nobody has to re-visit an invite link.
+		if s.db.brandingSealed() {
+			ks, _, _ := s.db.getConfig("branding_key_sealed")
+			out["branding_key_sealed"] = ks
+		}
 		out["admin_name"] = s.db.getAdminName()
 		out["admin_email"] = s.db.getAdminEmail()
 		// The space description is member-gated like the admin identity: this
@@ -3233,8 +3268,13 @@ func (s *Server) getServerAvatar(w http.ResponseWriter, r *http.Request) {
 
 // setServerAvatar (admin) stores a new branding photo. The body is the raw image
 // bytes; the type is sniffed from the content, not trusted from a header.
+// While branding is sealed, photos go through sealBranding instead (the bytes
+// here would be readable at rest).
 func (s *Server) setServerAvatar(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAdmin(w, r) {
+		return
+	}
+	if !s.requireUnsealed(w) {
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxServerAvatarBytes)
@@ -3285,6 +3325,9 @@ func (s *Server) deleteServerAvatar(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) setGroup(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAdmin(w, r) {
+		return
+	}
+	if !s.requireUnsealed(w) {
 		return
 	}
 	var body struct {

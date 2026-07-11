@@ -3,7 +3,15 @@
 // the server. Joining sets up the user's keypair — generated fresh for a new
 // person, or unwrapped from the link for an added device — registers the public
 // key in the roster, claims a device token, and stores the session.
-import { decrypt, generateUserKeypair, deriveInvite, wrapThreadKey } from "/static/crypto.js";
+import {
+  decrypt,
+  decryptBytes,
+  deriveBrandingKey,
+  b64urlToBytes,
+  generateUserKeypair,
+  deriveInvite,
+  wrapThreadKey,
+} from "/static/crypto.js";
 import { parseInviteFragment } from "/static/invite.js";
 
 const SESSION_KEY = "lchat_session";
@@ -24,7 +32,7 @@ function showCard() {
 const isStandalone =
   window.matchMedia("(display-mode: standalone)").matches || window.navigator.standalone === true;
 
-const { T, name: fragName } = parseInviteFragment(location.hash.slice(1));
+const { T, name: fragName, b: fragB } = parseInviteFragment(location.hash.slice(1));
 
 // ?src=home marks a link opened from the person's Eleven sign-in page (the
 // create-a-space flow). Remember it on this origin so the setup conversation's
@@ -59,11 +67,15 @@ function init() {
 // claiming/adopting). Set once in start(); read by finish()/adoptExisting().
 let inviteClaimSecret = "";
 
-// Whether this instance has a branding photo (public, unencrypted — like the
-// group name). Fetched in start() and shown on the onboarding cards in place of
-// the generic emoji. See docs/onboarding-and-home-server.md.
+// Whether this instance has a branding photo. Fetched in start() and shown on
+// the onboarding cards in place of the generic emoji. On a sealed instance
+// (docs/no-plaintext.md) the photo is ciphertext: serverPhotoURL becomes a
+// decrypted blob: URL when the link carries the branding key, else the photo
+// (and the readable name/description) simply doesn't show — the link still
+// claims fine. See docs/onboarding-and-home-server.md.
 let serverHasAvatar = false;
 let serverAvatarAlt = "";
+let serverPhotoURL = "/api/server-avatar";
 
 async function start() {
   let id, wrapKey, info;
@@ -91,18 +103,44 @@ async function start() {
   // The space's description rides on the invite lookup (holders of a valid link
   // only — it's never on the public read), so the welcome card can say what
   // this place is before the joiner holds any key.
-  const spaceDesc = typeof info.description === "string" ? info.description : "";
+  let spaceDesc = typeof info.description === "string" ? info.description : "";
   // A cohort invite names the access level the joiner lands in (plaintext by
   // design, like the description — served to link-holders only).
   cohortName = typeof info.tier_name === "string" ? info.tier_name : "";
 
   // Note whether this instance has a branding photo (a public flag), so the
   // onboarding cards below can show it instead of the placeholder emoji.
+  let groupInfo = {};
   try {
-    const g = await (await fetch("/api/group")).json();
-    serverHasAvatar = !!g.avatar;
-    serverAvatarAlt = g.avatar_alt || "";
+    groupInfo = await (await fetch("/api/group")).json();
+    serverHasAvatar = !!groupInfo.avatar;
+    serverAvatarAlt = groupInfo.avatar_alt || "";
   } catch {}
+
+  // Sealed branding: this link's fragment carries the branding key, so open
+  // the blob and render the real name/description/photo in place of the
+  // defaults. A link without the key (minted before sealing) still claims —
+  // the card just stays generic. Decrypt failures are treated the same way.
+  if (info.branding_blob && info.branding_salt && fragB) {
+    try {
+      const bKey = await deriveBrandingKey(fragB, info.branding_salt);
+      const branding = await decrypt(bKey, info.branding_blob);
+      if (branding.name) document.title = branding.name;
+      if (branding.description) spaceDesc = branding.description;
+      serverAvatarAlt = branding.avatar_alt || serverAvatarAlt;
+      if (serverHasAvatar && groupInfo.sealed) {
+        const sealedBytes = await (await fetch("/api/server-avatar")).text();
+        const photo = await decryptBytes(bKey, b64urlToBytes(sealedBytes));
+        serverPhotoURL = URL.createObjectURL(new Blob([photo], { type: branding.avatar_mime || "image/jpeg" }));
+      }
+      // Post-claim, the app bootstraps the branding key from here (it also
+      // has the instance-key-sealed copy as a fallback).
+      try { localStorage.setItem("lchat_branding_b", fragB); } catch {}
+    } catch { /* stay generic */ }
+  } else if (groupInfo.sealed && serverHasAvatar) {
+    // Sealed photo but no key in this link: the ciphertext isn't an image.
+    serverHasAvatar = false;
+  }
 
   // Everything below only *decides* what continuing means for this link — the
   // claim itself waits for an explicit choice on the welcome card. Claiming on
@@ -477,7 +515,7 @@ function applyServerPhoto(root) {
   if (!serverHasAvatar) return;
   const img = root.querySelector(".onboard-photo");
   if (!img) return;
-  img.src = "/api/server-avatar";
+  img.src = serverPhotoURL; // same-origin endpoint, or a decrypted blob: URL when sealed
   img.alt = serverAvatarAlt; // the admin's alt text travels with the photo
   img.classList.remove("hidden");
   const emoji = root.querySelector(".onboard-icon");

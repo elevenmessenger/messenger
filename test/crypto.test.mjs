@@ -17,6 +17,9 @@ import {
   generateUserKeypair,
   wrapThreadKey,
   unwrapThreadKey,
+  mintBrandingKey,
+  deriveBrandingKey,
+  BRANDING_KEY_CHARS,
 } from "../web/static/crypto.js";
 
 let failures = 0;
@@ -147,6 +150,24 @@ await test("user keypair: a group of members each unwrap the same thread key", a
     const wrapped = await wrapThreadKey(threadKey, m.publicKey);
     assert.equal(await unwrapThreadKey(wrapped, m.privateKey), threadKey);
   }
+});
+
+
+await test("branding key: mint shape + derive round-trips + wrong key fails", async () => {
+  const b = mintBrandingKey();
+  assert.match(b, new RegExp(`^[a-z2-7]{${BRANDING_KEY_CHARS}}$`));
+  const salt = bytesToB64url(crypto.getRandomValues(new Uint8Array(16)));
+  const key = await deriveBrandingKey(b, salt);
+  const blob = await encrypt(key, { name: "Family Chat", description: "Our cosy corner" });
+  const opened = await decrypt(await deriveBrandingKey(b, salt), blob);
+  assert.equal(opened.name, "Family Chat");
+  // A different key (or a different salt) must not open it.
+  let leaked = false;
+  try {
+    await decrypt(await deriveBrandingKey(mintBrandingKey(), salt), blob);
+    leaked = true;
+  } catch {}
+  assert.equal(leaked, false);
 });
 
 console.log(failures === 0 ? "\nALL PASSED" : `\n${failures} FAILED`);

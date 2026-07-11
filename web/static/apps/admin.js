@@ -369,6 +369,43 @@ export const app = defineApp({
       }
     };
 
+    // ---- Privacy: sealed branding (docs/no-plaintext.md) ------------------------
+    // One switch: lock the space's name, description, photo, and admin contact
+    // into a sealed blob only link-holders can open. The shell does all crypto;
+    // this is pure UI over bridge.brandingSeal/brandingUnseal.
+    const sealSec = section("Privacy");
+    const sealDesc = document.createElement("p");
+    sealDesc.style.cssText = "font-size:13px;color:var(--muted);margin:0 0 8px";
+    sealDesc.textContent =
+      "Normally the space's name, photo, and description sit on the server so invite pages can show them. " +
+      "Sealing locks them in a box only your invite links can open — the people who run the server are never sent a key. " +
+      "Messages and photos people share are always locked, either way.";
+    sealSec.appendChild(sealDesc);
+    const sealCheck = switchRow(sealSec, "Seal the space's name and photo");
+    const sealStatus = statusLine(sealSec);
+    sealCheck.disabled = true;
+    bridge.brandingSealed().then((sealed) => {
+      sealCheck.checked = sealed;
+      sealCheck.disabled = false;
+    });
+    sealCheck.onchange = async () => {
+      const want = sealCheck.checked;
+      sealCheck.disabled = true;
+      const r = want ? await bridge.brandingSeal() : await bridge.brandingUnseal();
+      sealCheck.disabled = false;
+      if (r === "ok") {
+        flash(
+          sealStatus,
+          want
+            ? "Sealed. New invite links carry the key; the server holds only the locked box."
+            : "Unsealed. The name and description are readable on the server again — re-add the photo if you had one.",
+        );
+      } else {
+        sealCheck.checked = !want; // revert — the server didn't take it
+        flash(sealStatus, "Couldn't change the seal — try again.");
+      }
+    };
+
     // ---- Features --------------------------------------------------------------
     // The per-instance gates (default on). Each switch is one partial write;
     // the server enforces the gate — these entry points just follow suit on
