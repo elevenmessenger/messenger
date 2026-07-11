@@ -92,7 +92,7 @@ A per-instance symmetric key one trust rung below the instance key:
 - **Minted client-side** by an admin the first time branding is sealed (and
   by the setup flow for new instances). The server never sees B — only
   ciphertext sealed under a key derived from it.
-- **Format**: 10 characters of lowercase base32 (50 bits), e.g. `k3m9p2qx7f`.
+- **Format**: 10 characters of lowercase base32 (50 bits), e.g. `k3m7p2qx4f`.
   Never typed by humans — links and client storage carry it — so the length
   is a link-aesthetics choice, not a usability one. The dial: 8 chars resists
   bulk scraping only; 10 (default) makes a targeted offline attack cost
