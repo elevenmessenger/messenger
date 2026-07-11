@@ -1,16 +1,18 @@
-// The home landing page: one "Sign in" button that unlocks your list of
-// spaces, plus a Sign out that forgets this browser's session. All crypto is
-// client-side (crypto.js); the WebAuthn ceremonies + blob I/O live in
-// backup-core.js. Status renders inline — never a toast.
+// The home landing page: "Sign in" unlocks your list of spaces, plus a Sign
+// out that forgets this browser's session. All crypto is client-side
+// (crypto.js); the WebAuthn ceremonies + blob I/O live in backup-core.js.
+// Status renders inline — never a toast.
 //
-// Sign-in comes first, always. Only after a FAILED sign-in does the page offer
-// to create a passkey (the #newhere panel): a cancelled prompt and a missing
-// credential are deliberately indistinguishable (NotAllowedError either way),
-// so the panel steers a returning user back to Sign in — one vault opens every
-// space, and a duplicate empty vault would shadow the real one — while giving
-// someone genuinely new the create path. "Sign in" is the friendly name for
-// unlocking the encrypted key vault; the server only ever holds opaque
-// ciphertext, never a usable key.
+// Both intents are visible up front: Sign in (primary) and, quieter beneath a
+// divider, Create your sign-in for someone genuinely new — nobody has to fail
+// a ceremony to find their path. Sign-in still leads: a cancelled prompt and a
+// missing credential are deliberately indistinguishable (NotAllowedError
+// either way), so a failed sign-in reveals the #newhere explainer steering a
+// returning user back to Sign in — one sign-in opens every space, and a
+// duplicate empty account would shadow the real one — while pointing someone
+// genuinely new at Create. "Sign in" is the friendly name for unlocking the
+// encrypted key vault; the server only ever holds opaque ciphertext, never a
+// usable key.
 
 import {
   kekFromPRF, generateDEK, exportDEK, importDEK, wrapDEK, unwrapDEK,
@@ -19,6 +21,7 @@ import {
 import {
   apiJSON, beginLogin, beginRegister, runLogin, runRegister, fetchBlob, putBlob,
 } from "/static/backup-core.js";
+import { friendlyCeremonyError, formatCeremonyError } from "/static/ceremony-errors.js";
 import {
   partitionServers, partitionArchived, setArchived,
   toggleStar, moveInGroup, orderServers, filterServers, soleAdminHold,
@@ -144,29 +147,36 @@ async function saveVault() {
 
 // ---- sign in ------------------------------------------------------------------
 
+// Both signed-out buttons disable together while either ceremony runs — a
+// second WebAuthn request would only cancel the sheet that's already up.
+function setSignedOutBusy(busy) {
+  $("signin").disabled = busy;
+  $("create-passkey").disabled = busy;
+}
+
 async function signIn() {
-  $("signin").disabled = true;
-  setStatus("Waiting for your passkey…", "busy");
+  setSignedOutBusy(true);
+  setStatus("Confirming it’s you…", "busy");
   const { token, credId, prf } = await runLogin(loginBegin);
   state.token = token;
   state.credId = credId;
   const got = await fetchBlob(token);
   if (!got) {
-    setStatus("Signed in, but no spaces are saved to this passkey yet.", "error");
-    $("signin").disabled = false;
+    setStatus("Signed in, but no spaces are saved to this sign-in yet.", "error");
+    setSignedOutBusy(false);
     return;
   }
   if (!prf) {
     setStatus("Signed in, but this browser didn't return a PRF result, so your spaces can't be unlocked here.", "error");
-    $("signin").disabled = false;
+    setSignedOutBusy(false);
     return;
   }
   const kek = await kekFromPRF(prf);
   const { keys } = unpackBlob(got.bytes);
   const wrapped = keys[credId];
   if (!wrapped) {
-    setStatus("This passkey isn't one of this account's keys.", "error");
-    $("signin").disabled = false;
+    setStatus("That sign-in can't unlock these spaces.", "error");
+    setSignedOutBusy(false);
     return;
   }
   dekKey = await unwrapDEK(wrapped, kek);
@@ -177,15 +187,15 @@ async function signIn() {
   showVault();
 }
 
-// ---- create a sign-in (the #newhere panel's action) ----------------------------
+// ---- create a sign-in (the up-front "Create your sign-in" action) --------------
 
 // createPasskey registers a brand-new passkey and starts an empty vault under
-// it, then lands in the (empty) spaces list like any sign-in. Reached only via
-// the after-failure panel — sign-in is always tried first (see the header note).
+// it, then lands in the (empty) spaces list like any sign-in. Reached from the
+// up-front create button — quieter than Sign in, but never hidden behind a
+// failed ceremony (see the header note).
 async function createPasskey() {
-  const btn = $("create-passkey");
-  btn.disabled = true;
-  setStatus("Waiting for your passkey…", "busy");
+  setSignedOutBusy(true);
+  setStatus("Creating your sign-in…", "busy");
   let reg;
   try {
     reg = await runRegister(registerBegin);
@@ -193,8 +203,8 @@ async function createPasskey() {
     registerBegin = null;
     prefetchRegister(); // options were spent — refresh for a retry
     if (e.message === "no-prf") {
-      setStatus("This passkey manager can't protect your sign-in here (no PRF support). You can still use add-device links to move between devices.", "error");
-      btn.disabled = false;
+      setStatus("This device can't protect your sign-in here (no PRF support). You can still use add-device links to move between devices.", "error");
+      setSignedOutBusy(false);
       return;
     }
     throw e;
@@ -215,7 +225,7 @@ async function createPasskey() {
     keys: { [reg.credId]: await wrapDEK(dekKey, kek) },
     version: "0",
   };
-  btn.disabled = false;
+  setSignedOutBusy(false);
   setStatus("Your sign-in is ready — next time it's one tap.", "ok");
   showVault();
 }
@@ -241,9 +251,9 @@ function signOut() {
   clearUndo();
   $("spaces").textContent = "";
   $("signed-out").classList.remove("hidden");
-  $("newhere").classList.add("hidden"); // fresh signed-out state, no stale panel
+  $("newhere").classList.add("hidden"); // fresh signed-out state, no stale explainer
   $("reassure").classList.remove("hidden");
-  $("signin").disabled = false;
+  setSignedOutBusy(false);
   setStatus("Signed out.", "");
   prefetchLogin(); // ready a fresh ceremony for the next sign-in
 }
@@ -1207,13 +1217,13 @@ async function destroyForEveryone() {
   const host = $("stern-host").textContent;
   const btn = $("destroy-forever");
   btn.disabled = true;
-  archiveStatus("Confirm with your passkey…", "busy");
+  archiveStatus("Confirm it’s you…", "busy");
   let proof;
   try {
     ({ proof } = await runLogin(loginBegin));
   } catch (e) {
     prefetchLogin();
-    archiveStatus(e.name === "NotAllowedError" ? "Passkey prompt was dismissed." : (e.message || String(e)), "error");
+    archiveStatus(friendlyCeremonyError(e, "signin").message, "error");
     btn.disabled = false;
     return;
   }
@@ -1242,32 +1252,34 @@ async function destroyForEveryone() {
 // ---- wiring -------------------------------------------------------------------
 
 const onSignInError = (err) => {
-  // A cancelled prompt and a missing credential both surface as NotAllowedError,
-  // deliberately. The #newhere panel handles both readings — it steers returning
-  // users back to Sign in and offers create to the genuinely new — so it carries
-  // the whole message and the status line stays quiet.
+  // A friendly, specific line for what went wrong (ceremony-errors.js), with
+  // the technical crumb parenthesised. A cancelled prompt and a missing
+  // credential both surface as NotAllowedError, deliberately — so that case
+  // also reveals the #newhere explainer, which serves both readings: it steers
+  // returning users back to Sign in and the genuinely new at Create (already
+  // visible above it).
+  setStatus(formatCeremonyError(err, "signin"), "error");
   if (err && err.name === "NotAllowedError") {
-    setStatus("");
     $("newhere").classList.remove("hidden");
     prefetchRegister(); // ready the create ceremony in case they're new
-  } else {
-    setStatus((err && err.message) || String(err), "error");
   }
-  $("signin").disabled = false;
+  setSignedOutBusy(false);
   prefetchLogin(); // options were spent — refresh for a retry
 };
 
 const onCreatePasskeyError = (err) => {
-  if (err && err.name === "NotAllowedError") setStatus("Passkey prompt was dismissed.", "");
-  else setStatus((err && err.message) || String(err), "error");
-  $("create-passkey").disabled = false;
+  setStatus(formatCeremonyError(err, "create"), "error");
+  setSignedOutBusy(false);
 };
 
 if (!window.PublicKeyCredential) {
-  setStatus("This browser doesn't support passkeys.", "error");
-  $("signin").disabled = true;
+  setStatus("This browser can't sign you in — try another browser.", "error");
+  setSignedOutBusy(true);
 } else {
+  // Both up-front buttons get pre-fetched ceremony options, so either click
+  // reaches navigator.credentials.* inside the gesture (Safari activation).
   prefetchLogin();
+  prefetchRegister();
   $("signin").addEventListener("click", () => signIn().catch(onSignInError));
   $("create-passkey").addEventListener("click", () => createPasskey().catch(onCreatePasskeyError));
 }

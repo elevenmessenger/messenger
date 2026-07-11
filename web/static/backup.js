@@ -174,20 +174,20 @@ export function initBackupBanner(session, opts = {}) {
 
 function renderBanner(el, session) {
   el.textContent = "";
-  prefetchServerIcon(); // ready the branding photo before the user taps "Save securely"
+  prefetchServerIcon(); // ready the branding photo before the user taps "Sign in"
 
   const title = document.createElement("div");
   title.className = "backup-banner-title";
-  title.textContent = "Save your chat securely";
+  title.textContent = "Keep your access safe";
 
   const body = document.createElement("div");
   body.className = "backup-banner-body";
   body.textContent =
-    "Saving lets you get back to your chats later and on your other devices. It's protected by a passkey — nothing to remember.";
+    "Sign in with Eleven and you can get back to your chats anytime, on any device — one tap, nothing to remember.";
 
   const cta = document.createElement("button");
   cta.className = "backup-banner-cta";
-  cta.textContent = "Save securely";
+  cta.textContent = "Sign in";
   cta.addEventListener("click", () => launchEnrol(session));
 
   // Dismissal. On the deferral schedule's early rungs (24h / 72h), "later" just
