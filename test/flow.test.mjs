@@ -498,6 +498,66 @@ await test("welcome: passkey-return leg — richer ack, no generic re-greet, que
   assert.ok(h2.transcript.find((t) => t.extra.key === "q-photo"), "resumes at the first undone step");
 });
 
+// The ceremony can finish in ANOTHER browsing context (iOS home-screen apps run
+// it in an in-app overlay; the native wrapper in the system browser) — the
+// completion poll flips bridge.enrolled while the flow sits on the WAITING
+// step. The waiting step's settle must then carry the flow on, with the access
+// step's proper record + ack, and never require the manual "Continue" tap.
+await test("welcome: enrolment confirmed while on access-waiting settles through", async () => {
+  const h = harness({ envExtra: welcomeEnv() });
+  runFlow(WELCOME_FLOW, h.env, h.io);
+  await tick();
+
+  await h.tap("Save my access (recommended)"); // fire-and-forget verb; page stays (stay mode)
+  const probe = h.pendingDelays.find((d) => d.ms === 1500);
+  assert.ok(probe, "the save chip arms its fall-to-waiting probe");
+  probe.fn();
+  await tick();
+  assert.ok(h.transcript.find((t) => /I'll wait here while you finish saving/.test(t.text)), "fell to access-waiting");
+
+  // The poll confirms; access-waiting's settle re-enters access, whose entry
+  // records the backup and acks — no Continue tap.
+  h.enrolled = true;
+  const settle = h.pendingDelays.filter((d) => d.ms === 700).at(-1);
+  assert.ok(settle, "access-waiting arms a settle poll");
+  settle.fn();
+  await tick();
+  await tick();
+  assert.deepEqual(h.records.find((r) => r.step === "access"),
+    { step: "access", label: "Saved your access securely with a passkey", value: "passkey" });
+  assert.ok(h.transcript.find((t) => /^Great — welcome back\. 🔒/.test(t.text)));
+  assert.ok(h.transcript.find((t) => t.extra.key === "q-name"), "carried on to the name step");
+});
+
+await test("setup: enrolment confirmed while on keys-waiting settles through", async () => {
+  const h = harness({
+    myName: "Paul",
+    done: { name: true, group: true, email: true, photo: true, invites: true },
+  });
+  runFlow(SETUP_FLOW, h.env, h.io);
+  await tick();
+  assert.ok(h.transcript.find((t) => /Now the most important thing of all/.test(t.text)), "keys pitch shown");
+
+  await h.tap("Sign in");
+  const probe = h.pendingDelays.find((d) => d.ms === 1500);
+  probe.fn();
+  await tick();
+  assert.ok(h.transcript.find((t) => /I'll wait here while you finish signing in/.test(t.text)), "fell to keys-waiting");
+
+  h.enrolled = true;
+  const settle = h.pendingDelays.filter((d) => d.ms === 700).at(-1);
+  assert.ok(settle, "keys-waiting arms a settle poll");
+  settle.fn();
+  await tick();
+  await tick();
+  assert.deepEqual(h.records.find((r) => r.step === "keys"),
+    { step: "keys", label: "Saved your credentials securely with a passkey", value: "passkey" });
+  assert.ok(h.transcript.find((t) => /safely backed up behind your passkey. ✅/.test(t.text)));
+  assert.ok(h.verbLog.find((v) => v[0] === "markSetupComplete"), "reached finish without a tap");
+  // Backed up → the finish bubble must NOT nag about coming back to it.
+  assert.equal(h.transcript.some((t) => /come back to that key backup/.test(t.text)), false);
+});
+
 // ---- native bundle drift gate ------------------------------------------------
 // The Swift interpreter (ios/.../FlowEngine.swift) runs byte-derived copies of
 // these flow documents (Flows/*.json). Regenerate after editing a flow:

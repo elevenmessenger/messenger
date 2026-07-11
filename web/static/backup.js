@@ -150,6 +150,11 @@ export function initBackupBanner(session, opts = {}) {
   // If we've just returned from the home server's /enroll page, record the
   // backup (and scrub the marker) before deciding whether to nudge.
   checkEnrolReturn();
+  // An enrolment that's still pending (the redirect never reached us — see
+  // startEnrolPoll) may have finished in another browsing context: ask the
+  // home server. Runs before the suppress bail so a mid-conversation reload
+  // still picks the completion up.
+  startEnrolPoll();
   // While the setup conversation is running, backup messaging is Eleven's job —
   // one voice, not a sidebar banner competing with the in-chat key ceremony.
   if (opts.suppress) return;
@@ -237,13 +242,20 @@ export function launchEnrol(session) {
   const home = window.__homeOrigin;
   if (!home) return;
   const native = isNativeWrapper();
+  // "Stay" contexts keep THIS page alive and run the ceremony elsewhere: the
+  // native wrapper opens the system browser, and an iOS home-screen app opens
+  // cross-origin links in an in-app overlay whose storage we don't share — a
+  // redirect back would land in the wrong context (and, in the overlay, boot
+  // the whole app inside it). In stay mode /enroll ends on a "done" screen
+  // instead of redirecting, and completion reaches us via startEnrolPoll.
+  const stay = native || isStandalonePWA();
   const nonce = randomNonce();
   localStorage.setItem(PENDING_KEY, nonce);
   const payload = {
     v: 1,
     nonce, // echoed back in the return fragment to prove the redirect is genuine
     ret: location.origin, // where /enroll sends the user back to (web only)
-    native, // native wrapper: /enroll ends on a "done" screen, no redirect back
+    native: stay, // stay mode: /enroll ends on a "done" screen, no redirect back
     entry: {
       url: location.origin, // the instance being enrolled
       name: groupName(), // best-effort, for the confirmation UI
@@ -261,16 +273,17 @@ export function launchEnrol(session) {
   };
   const encoded = bytesToB64url(new TextEncoder().encode(JSON.stringify(payload)));
   const url = `${home}/enroll#${encoded}`; // payload rides in the #fragment — never sent to a server
-  if (native) {
-    // In the native wrapper (Mac app), the passkey ceremony can't run in the
-    // WKWebView, and navigating the instance's own webview cross-origin trips the
-    // app's join fallback. Open the system browser instead (the app routes
-    // window.open there), where passkeys work. Snooze the nudge so it doesn't nag
-    // while the user finishes in the browser. (Native auto-clear on return is a
-    // follow-up — needs a deep-link handshake back into the app.)
-    localStorage.setItem(SNOOZE_KEY, String(Date.now() + SNOOZE_MS));
-    removeBanner();
+  if (stay) {
+    // Native wrapper: the ceremony can't run in the WKWebView, and navigating
+    // the instance's own webview cross-origin trips the app's join fallback —
+    // the app routes window.open to the system browser, where passkeys work.
+    // Standalone PWA: window.open keeps the app page alive under the overlay.
+    // Either way this page survives, so the poller below picks up completion
+    // and flips the flag the conversation flows are settling on. The native
+    // snooze stays as a belt-and-braces fallback should the poll miss.
+    if (native) localStorage.setItem(SNOOZE_KEY, String(Date.now() + SNOOZE_MS));
     window.open(url, "_blank");
+    startEnrolPoll();
   } else {
     location.assign(url); // same-tab redirect: Safari blocks WebAuthn in a popup
   }
@@ -278,6 +291,77 @@ export function launchEnrol(session) {
 
 function isNativeWrapper() {
   return document.documentElement.classList.contains("native");
+}
+
+// Standalone (installed / home-screen) PWA display context — where cross-origin
+// navigations open an in-app browser overlay instead of leaving the page.
+function isStandalonePWA() {
+  try {
+    return (window.matchMedia && window.matchMedia("(display-mode: standalone)").matches) ||
+      window.navigator.standalone === true;
+  } catch {
+    return false;
+  }
+}
+
+// ---- enrolment completion poll ------------------------------------------------
+// The success redirect can land in a DIFFERENT browsing context than the page
+// that launched the enrolment: iOS home-screen apps open cross-origin links in
+// an in-app overlay with its own storage, and the native wrapper hands off to
+// the system browser. So the redirect's nonce marker (checkEnrolReturn) can't be
+// the only completion signal. While an enrolment is pending, ask the home
+// server's completion oracle — keyed by the same client-random nonce — and flip
+// the local flag the moment it confirms; the conversation flows' settle polls
+// (and the banner rules) advance from there on their own. An old home server
+// without the oracle 404s — we stop quietly and behave exactly as before.
+let enrolPollActive = false;
+
+export function startEnrolPoll() {
+  const home = window.__homeOrigin;
+  if (enrolPollActive || !home || isEnrolled() || !localStorage.getItem(PENDING_KEY)) return;
+  enrolPollActive = true;
+  const deadline = Date.now() + 10 * 60 * 1000; // long enough for a slow ceremony, not forever
+  let timer = null;
+  let misses = 0; // consecutive 404s → the home server has no oracle
+  const stop = () => {
+    enrolPollActive = false;
+    clearTimeout(timer);
+    document.removeEventListener("visibilitychange", kick);
+  };
+  const schedule = () => {
+    timer = setTimeout(tick, 3000);
+  };
+  // A hidden tab pauses the loop; coming back (tabbing back from the ceremony)
+  // checks immediately — that's the moment completion is most likely.
+  const kick = () => {
+    if (!document.hidden) {
+      clearTimeout(timer);
+      tick();
+    }
+  };
+  const tick = async () => {
+    if (!enrolPollActive) return;
+    const nonce = localStorage.getItem(PENDING_KEY);
+    if (!nonce || isEnrolled() || Date.now() > deadline) return stop();
+    if (document.hidden) return; // resumes via the visibilitychange kick
+    try {
+      const r = await fetch(`${home}/api/enroll-status?nonce=${encodeURIComponent(nonce)}`);
+      if (r.status === 404) {
+        if (++misses >= 3) return stop();
+      } else if (r.ok) {
+        misses = 0;
+        if ((await r.json()).done) {
+          localStorage.setItem(ENROLLED_KEY, "1");
+          localStorage.removeItem(PENDING_KEY);
+          removeBanner();
+          return stop();
+        }
+      }
+    } catch {}
+    schedule();
+  };
+  document.addEventListener("visibilitychange", kick);
+  schedule();
 }
 
 function randomNonce() {

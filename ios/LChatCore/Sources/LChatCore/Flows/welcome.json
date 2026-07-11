@@ -114,6 +114,10 @@
     },
     {
       "id": "access-waiting",
+      "settle": {
+        "when": "bridge.enrolled",
+        "goto": "access"
+      },
       "bubbles": [
         {
           "text": "I'll wait here while you finish saving the passkey. When you're done, tap Continue."
