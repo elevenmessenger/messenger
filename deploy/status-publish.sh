@@ -204,7 +204,7 @@ stripe_get() {
     cp "$FIXDIR/stripe-$kind-$STRIPE_FIXTURE_N.json" "$2"
     return
   fi
-  curl -sS --fail --max-time 30 -H "Authorization: Bearer $STRIPE_KEY" \
+  curl -sSg --fail --max-time 30 -H "Authorization: Bearer $STRIPE_KEY" \
     "$STRIPE_API$1" > "$2"
 }
 
