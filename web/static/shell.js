@@ -407,6 +407,11 @@ let attachSeq = 0; // local id counter for staged attachments (drives per-chip r
 const blobURLs = {}; // blob id -> decrypted object URL (cache)
 let instanceKey = null; // shared key for all-members content (profile photos)
 let instanceKeyB64 = null;
+// Tiers — "access levels" in every UI surface: admin-curated member sets,
+// each with its own key on the instance-key pattern (docs/community-and-tiers.md).
+let tiers = []; // /api/tiers rows, personalised to this user
+const tierKeys = {}; // tier id -> CryptoKey
+const tierKeyB64 = {}; // tier id -> raw base64url (kept to wrap for others)
 const avatarURLs = {}; // user id -> decrypted profile-photo object URL (cache)
 
 // The fixed reaction set (mirrors allowedReactions in hub.go).
@@ -711,6 +716,7 @@ async function boot() {
     ]);
     await loadRoster();
     await Promise.all([setupInstanceKey(), loadThreads()]);
+    loadTiers(); // access levels — nothing at boot blocks on them (fire-and-forget)
     // The two loads race: when the thread list landed first, any open group
     // (key under the instance key) was skipped — fold it in now the key's here.
     if (instanceKey && threads.some((t) => t.open_key && !threadKeys[t.id])) await loadThreads();
@@ -1252,6 +1258,75 @@ async function pollForInstanceKey(tries = 24) {
       return;
     }
   }
+}
+
+// Fetch the access levels and unwrap our tier keys (each an instance-key-style
+// wrapped blob). A level we belong to but hold no key for yet gets a targeted
+// nudge — the server prods current holders, one of whom wraps it to us.
+async function loadTiers() {
+  let rows;
+  try {
+    rows = (await (await fetch(`/api/tiers?token=${encodeURIComponent(session.token)}`)).json()).tiers || [];
+  } catch {
+    return; // offline — the next boot or WS prod retries
+  }
+  tiers = rows;
+  for (const t of tiers) {
+    if (!tierKeys[t.id] && t.wrapped) {
+      try {
+        const b64 = await unwrapThreadKey(t.wrapped, session.userPriv);
+        tierKeys[t.id] = await importKey(b64);
+        tierKeyB64[t.id] = b64;
+      } catch (e) {
+        console.error("unwrap tier", t.id, e);
+      }
+    }
+    if (t.mine && !t.wrapped && (t.have || []).length) {
+      fetch(`/api/tiers/${encodeURIComponent(t.id)}/nudge`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token: session.token }),
+      }).catch(() => {});
+    }
+  }
+}
+
+// Make sure every member of a level holds its key, as far as THIS client can:
+// wrap with our copy if we hold one, or mint if nobody holds one yet (the mint
+// moment — the server allows it for admins only). A minting admin who isn't a
+// member of the level DISCARDS the raw key after wrapping: curating a level
+// must not silently grant the curator read access to what it will gate.
+async function ensureTierKeys(id) {
+  await loadTiers();
+  const level = tiers.find((t) => t.id === id);
+  if (!level) return;
+  const have = new Set(level.have || []);
+  const need = (level.members || []).filter((uid) => !have.has(uid));
+  if (!need.length) return;
+  let b64 = tierKeyB64[id];
+  let minting = false;
+  if (!b64) {
+    if (have.size) return; // holders exist — the server's prod asks them instead
+    minting = true;
+    b64 = (await generateKey()).b64;
+  }
+  const grants = [];
+  for (const uid of need) {
+    const e = roster.find((x) => x.user_id === uid && x.public_key);
+    if (e) grants.push({ user_id: uid, wrapped: await wrapThreadKey(b64, e.public_key) });
+  }
+  if (grants.length) {
+    await fetch(`/api/tiers/${encodeURIComponent(id)}/keys`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token: session.token, grants }),
+    });
+  }
+  if (minting && (level.members || []).includes(myUserId)) {
+    tierKeyB64[id] = b64;
+    tierKeys[id] = await importKey(b64);
+  }
+  // minting && not a member → b64 goes out of scope right here, on purpose.
 }
 
 // Flip the open Edit-profile sheet's photo control from "Photo syncing…" to
@@ -3777,6 +3852,72 @@ setSetupBridge({
       return false;
     }
   },
+  // ---- Access levels (tiers) — the Admin app's management surface ---------
+  // All crypto stays here in the shell: the app sees plain rows and verbs.
+  tiers: async () => {
+    await loadTiers();
+    return tiers;
+  },
+  // Joined people for the level editor (agents excluded on purpose: adding a
+  // bot to a level would widen what its sidecar can read — bot access stays a
+  // deliberate per-thread choice, docs/bots.md).
+  levelMembers: () =>
+    roster.filter((e) => e.public_key && !e.is_agent).map((e) => ({ user_id: e.user_id, label: e.label })),
+  createTier: async (name) => {
+    try {
+      const r = await fetch("/api/tiers", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token: session.token, name }),
+      });
+      if (!r.ok) return null;
+      return (await r.json()).id || null;
+    } catch {
+      return null;
+    }
+  },
+  deleteTier: async (id) => {
+    try {
+      const r = await fetch(`/api/tiers/${encodeURIComponent(id)}`, {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token: session.token }),
+      });
+      return r.ok;
+    } catch {
+      return false;
+    }
+  },
+  // Set a level's membership to exactly memberIds: assign the missing, remove
+  // the dropped, then get keys to whoever this client can reach (minting on
+  // first use — see ensureTierKeys for the no-copy-for-curators rule).
+  setTierMembers: async (id, memberIds) => {
+    try {
+      await loadTiers();
+      const level = tiers.find((t) => t.id === id);
+      if (!level) return false;
+      const want = new Set(memberIds);
+      const post = (path, body) =>
+        fetch(path, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ token: session.token, ...body }),
+        });
+      for (const uid of level.members || []) {
+        if (!want.has(uid)) await post(`/api/tiers/${encodeURIComponent(id)}/remove`, { user_id: uid });
+      }
+      for (const uid of want) {
+        if (!(level.members || []).includes(uid)) {
+          await post(`/api/tiers/${encodeURIComponent(id)}/members`, { user_id: uid });
+        }
+      }
+      await ensureTierKeys(id);
+      await loadTiers();
+      return true;
+    } catch {
+      return false;
+    }
+  },
   // Create an admin-granting invite. The claimer can either join as a new
   // member or claim it on their existing account to get promoted to admin.
   // Returns {link} or null on failure.
@@ -5365,6 +5506,34 @@ function connectWS() {
         await setupInstanceKey();
         await onInstanceKeyReady();
       }
+      return;
+    }
+    if (msg.type === "tier_key_nudge") {
+      // A member of an access level we hold the key for needs their copy. Same
+      // rule as the instance-key nudge: never wrap to a key from a raw frame —
+      // refresh, then wrap only to the PUBLISHED key of a current level member.
+      const b64 = tierKeyB64[msg.tier_id];
+      if (b64 && msg.user_id) {
+        try {
+          await Promise.all([loadRoster(), loadTiers()]);
+          const target = roster.find((e) => e.user_id === msg.user_id && e.public_key);
+          const level = tiers.find((t) => t.id === msg.tier_id);
+          if (target && level && (level.members || []).includes(target.user_id)) {
+            const wrapped = await wrapThreadKey(b64, target.public_key);
+            await fetch(`/api/tiers/${encodeURIComponent(msg.tier_id)}/keys`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ token: session.token, grants: [{ user_id: target.user_id, wrapped }] }),
+            });
+          }
+        } catch {}
+      }
+      return;
+    }
+    if (msg.type === "tier_key_granted" || msg.type === "tiers_changed") {
+      // Our level set or key state changed — refetch (loadTiers unwraps the
+      // new copy, or nudges holders if we were just assigned without one).
+      await loadTiers();
       return;
     }
     if (msg.type === "label") {

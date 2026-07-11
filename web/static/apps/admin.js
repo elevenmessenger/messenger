@@ -369,6 +369,155 @@ export const app = defineApp({
       }
     };
 
+    // ---- Access levels ---------------------------------------------------------
+    // Tiers server-side: named member sets, each with its own key held only by
+    // its members (the shell does all crypto — this section is pure UI).
+    const levelsSec = section("Access levels");
+    const levelsDesc = document.createElement("p");
+    levelsDesc.style.cssText = "font-size:13px;color:var(--muted);margin:0 0 12px";
+    levelsDesc.textContent =
+      "Named sets of members — Coaches, Family, Founders. Soon a group can be limited to an access level: only its members can find and join it.";
+    levelsSec.appendChild(levelsDesc);
+    const levelsList = document.createElement("div");
+    levelsSec.appendChild(levelsList);
+    const levelAddRow = document.createElement("div");
+    levelAddRow.className = "admin-row";
+    const levelName = document.createElement("input");
+    levelName.type = "text";
+    levelName.maxLength = 60;
+    levelName.placeholder = "New level name (e.g. Coaches)";
+    levelName.setAttribute("aria-label", "New access level name");
+    const levelAddBtn = document.createElement("button");
+    levelAddBtn.textContent = "Add level";
+    levelAddRow.append(levelName, levelAddBtn);
+    levelsSec.appendChild(levelAddRow);
+    const levelsStatus = statusLine(levelsSec);
+
+    const paintLevels = async () => {
+      const [levels, people] = await Promise.all([bridge.tiers(), Promise.resolve(bridge.levelMembers())]);
+      levelsList.textContent = "";
+      if (!levels.length) {
+        const p = document.createElement("p");
+        p.style.cssText = "font-size:13px;color:var(--muted);margin:0 0 8px";
+        p.textContent = "No access levels yet.";
+        levelsList.appendChild(p);
+        return;
+      }
+      const labelOf = (uid) => {
+        const e = people.find((p) => p.user_id === uid);
+        return e ? e.label : "";
+      };
+      for (const level of levels) {
+        const box = document.createElement("div");
+        box.className = "admin-row";
+        box.style.cssText = "display:block;padding:10px 0";
+        const head = document.createElement("div");
+        head.style.cssText = "display:flex;align-items:center;gap:8px";
+        const name = document.createElement("strong");
+        name.textContent = level.name;
+        const count = document.createElement("span");
+        count.style.cssText = "font-size:13px;color:var(--muted)";
+        const n = (level.members || []).length;
+        count.textContent = n === 1 ? "1 member" : `${n} members`;
+        const spacer = document.createElement("span");
+        spacer.style.flex = "1";
+        const editBtn = document.createElement("button");
+        editBtn.className = "linkish";
+        editBtn.textContent = "Members";
+        editBtn.setAttribute("aria-expanded", "false");
+        const delBtn = document.createElement("button");
+        delBtn.className = "linkish danger";
+        delBtn.textContent = "Delete";
+        head.append(name, count, spacer, editBtn, delBtn);
+        box.appendChild(head);
+
+        // Members whose key copy hasn't landed yet: honest inline status, the
+        // same "on its way" register as photo syncing (never a toast).
+        const missing = (level.members || []).filter((uid) => !(level.have || []).includes(uid));
+        if (missing.length) {
+          const wait = document.createElement("div");
+          wait.style.cssText = "font-size:12px;color:var(--muted);margin-top:4px";
+          wait.textContent =
+            missing.length === 1
+              ? "1 member's key is on its way — it arrives when a key holder is online."
+              : `${missing.length} members' keys are on their way — they arrive when a key holder is online.`;
+          box.appendChild(wait);
+        }
+
+        let editor = null;
+        editBtn.onclick = () => {
+          if (editor) {
+            editor.remove();
+            editor = null;
+            editBtn.setAttribute("aria-expanded", "false");
+            return;
+          }
+          editBtn.setAttribute("aria-expanded", "true");
+          editor = document.createElement("div");
+          editor.style.cssText = "margin:8px 0 4px;padding-left:4px";
+          const selected = new Set(level.members || []);
+          for (const p of people) {
+            const row = document.createElement("label");
+            row.style.cssText = "display:flex;align-items:center;gap:8px;padding:4px 0;cursor:pointer";
+            const cb = document.createElement("input");
+            cb.type = "checkbox";
+            cb.checked = selected.has(p.user_id);
+            cb.onchange = () => (cb.checked ? selected.add(p.user_id) : selected.delete(p.user_id));
+            const l = document.createElement("span");
+            l.textContent = p.label;
+            row.append(cb, l);
+            editor.appendChild(row);
+          }
+          const foot = document.createElement("div");
+          foot.style.cssText = "display:flex;gap:8px;margin-top:6px";
+          const save = document.createElement("button");
+          save.textContent = "Save members";
+          save.onclick = async () => {
+            save.disabled = true;
+            flash(levelsStatus, "Saving…");
+            const ok = await bridge.setTierMembers(level.id, [...selected]);
+            flash(levelsStatus, ok ? "Saved." : "Couldn't save — try again.");
+            await paintLevels();
+          };
+          const cancel = document.createElement("button");
+          cancel.className = "secondary";
+          cancel.textContent = "Cancel";
+          cancel.onclick = () => {
+            editor.remove();
+            editor = null;
+            editBtn.setAttribute("aria-expanded", "false");
+          };
+          foot.append(save, cancel);
+          editor.appendChild(foot);
+          box.appendChild(editor);
+        };
+        delBtn.onclick = async () => {
+          if (!confirm(`Delete the "${level.name}" access level? Members keep their chats; only the level goes away.`)) return;
+          delBtn.disabled = true;
+          const ok = await bridge.deleteTier(level.id);
+          flash(levelsStatus, ok ? "Deleted." : "Couldn't delete — try again.");
+          await paintLevels();
+        };
+        levelsList.appendChild(box);
+      }
+    };
+    levelAddBtn.onclick = async () => {
+      const name = levelName.value.trim();
+      if (!name) return;
+      levelAddBtn.disabled = true;
+      flash(levelsStatus, "Creating…");
+      const id = await bridge.createTier(name);
+      levelAddBtn.disabled = false;
+      if (!id) {
+        flash(levelsStatus, "Couldn't create — try again.");
+        return;
+      }
+      levelName.value = "";
+      flash(levelsStatus, `"${name}" created — now add its members.`);
+      await paintLevels();
+    };
+    paintLevels();
+
     // ---- Updates ---------------------------------------------------------------
     const updSec = section("Updates");
     const updDesc = document.createElement("p");
