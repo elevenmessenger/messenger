@@ -12,7 +12,8 @@ public *ledger* repo is still roadmap — see `docs/planet-scale.md`).
   replication health.
 - **The books** (`books.html` + `books.json`) — income, in aggregate: active
   paid subscriptions (total and by tier — tier names are the public price
-  book), MRR in EUR, and gross collected this month.
+  book), MRR in EUR, and gross collected this month — plus infrastructure
+  spend, itemized per provider (AWS, Hetzner, Anthropic API, claude.ai).
 - **The carbon tally** (`carbon.html` + `carbon.json`) — the running estimate
   of the CO₂e cost of the LLM tokens spent *building* Eleven, as a cumulative
   chart + ledger with everyday equivalents. Unlike the other two feeds, the
@@ -46,7 +47,14 @@ aggregation boundary lives in the generator and holds by construction:
 - **Books: aggregated income only** (decision #19 in #550: income publishes
   aggregated, never per-payer; invariant 12: no PII in our stores). Never
   customer ids, emails, subscription ids, per-payer lines, or timestamps of
-  individual payments. Expenses/disbursements publish *itemized* — but those
+  individual payments.
+- **Expenses: itemized by design** — decision #19's other half: our spend is
+  ours to disclose, so it publishes one line per provider with the real
+  amount, in that provider's *own billing currency* (never FX-converted — no
+  exchange rate to misstate). Still never account ids, invoice ids, workspace
+  ids, or resource-level lines — provider word + amount + currency is the
+  entire schema, and the contract test allowlists it. A provider that can't
+  be honestly resolved is omitted, never zeroed or guessed. Disbursements
   belong to the future ledger repo, not these dashboards.
 - **Carbon: aggregate token counts and kg estimates only.** Never per-session
   data, never prompt or transcript content — the tally reads token *usage
@@ -106,7 +114,13 @@ configured / Stripe is unreachable):
   "month": "2026-07",
   "subscriptions": { "active": 3, "by_tier": [ { "tier": "friends", "count": 2 } ] },
   "mrr_cents": 1600,
-  "collected_month_cents": 1200
+  "collected_month_cents": 1200,
+  "expenses": { "month": "2026-07", "providers": [
+    { "provider": "aws", "month_to_date_cents": 1234, "currency": "usd" },
+    { "provider": "hetzner", "monthly_cents": 1400, "currency": "eur" },
+    { "provider": "anthropic", "month_to_date_cents": 250, "currency": "usd" },
+    { "provider": "claude.ai", "monthly_cents": 2000, "currency": "usd" }
+  ] }
 }
 ```
 
@@ -114,6 +128,34 @@ MRR sums each active subscription item's `unit_amount × quantity` normalized
 to a month (yearly ÷ 12, etc.), EUR items only. Collected-this-month is the
 gross of positive `charge`/`payment` balance transactions since the month
 started (refunds and payouts excluded — it's gross income, not net cash).
+
+`expenses` is infrastructure spend, itemized per provider — the deliberate
+mirror image of income's aggregation (see the privacy rules above). Two
+provider shapes exist: metered providers carry `month_to_date_cents`, flat
+subscriptions carry `monthly_cents`; each in its own billing currency.
+
+- **aws** — month-to-date UnblendedCost from Cost Explorer (a us-east-1
+  global endpoint, regardless of where the bucket lives). CE bills ~$0.01
+  per request and the publisher runs every 5 minutes, so the result is
+  cached in `$DATA_DIR/status-costs-cache.json` (per-provider entries with
+  `fetched_at`) and refetched only when older than
+  `STATUS_COSTS_MAX_AGE_HOURS` (default 6) or from a previous month. A
+  failed refetch serves the same-month stale cache; failure with no cache
+  omits the entry.
+- **hetzner** — Hetzner has no billing API, so the flat-rate box publishes
+  the honest operator-set constant `STATUS_HETZNER_MONTHLY_CENTS` (EUR);
+  unset omits it. Revisit if Hetzner ships a billing API.
+- **anthropic** — the bot sidecars' API spend: month-to-date from the Admin
+  API cost report (`GET /v1/organizations/cost_report`, daily buckets summed;
+  amounts arrive as decimal cents, USD). Authenticated with
+  `STATUS_ANTHROPIC_ADMIN_KEY` — an *Admin* key with read-only usage scope,
+  not the sidecars' completion key. Same cache treatment as AWS.
+- **claude.ai** — the claude.ai subscription: fixed monthly with no API for
+  it, so the operator-set constant `STATUS_CLAUDE_MONTHLY_CENTS` (USD).
+
+No providers → the whole `expenses` object is omitted. Expenses ride the
+degraded income-unavailable shape too — a Stripe outage doesn't hide spend
+the generator can still honestly state.
 
 `carbon.json` (committed at `web/status/carbon.json`, republished as-is): an
 `entries[]` ledger of measurement periods — `period_start`/`period_end`,
@@ -163,7 +205,11 @@ carries the sources and the "as of" date).
    `aws iam create-access-key --user-name status-publisher` (keys never land
    in tofu state).
 2. **Creds on the box**: write `/data/status.env` with
-   `AWS_ACCESS_KEY_ID=…` / `AWS_SECRET_ACCESS_KEY=…`; `chown lchat:lchat`,
+   `AWS_ACCESS_KEY_ID=…` / `AWS_SECRET_ACCESS_KEY=…` (the status-publisher
+   key also covers the Cost Explorer read), plus the optional expense vars:
+   `STATUS_HETZNER_MONTHLY_CENTS=…`, `STATUS_CLAUDE_MONTHLY_CENTS=…`, and
+   `STATUS_ANTHROPIC_ADMIN_KEY=…` (an `sk-ant-admin…` key with read-only
+   usage scope — never the sidecars' completion key). `chown lchat:lchat`,
    `chmod 0600`.
 3. **Pages on the box**: `scp web/status/{index.html,books.html,carbon.html,carbon.json,icon-192.png}
    root@<box>:/opt/lchat/status-pages/`.
@@ -187,16 +233,22 @@ origin unchanged.
 ## Testing
 
 - `./deploy/status-publish.sh --dry-run <dir>` builds both JSONs from
-  self-constructed fake registry/Stripe fixtures (exercising pagination and
-  the awake/asleep split) and fails on invalid JSON or a privacy leak —
-  including any digit inside the capacity subtree. No box state, no network,
-  no upload. `STATUS_DRY_CAPACITY=getting-full|at-capacity` swaps in the
-  capacity fixture set for that band (default: plenty), so every abstract
-  level is derivable in tests.
+  self-constructed fake registry/Stripe/provider-billing fixtures (exercising
+  pagination and the awake/asleep split) and fails on invalid JSON or a
+  privacy leak — including any digit inside the capacity subtree, or a
+  fixture workspace/request id surviving into the expenses. No box state, no
+  network, no upload. `STATUS_DRY_CAPACITY=getting-full|at-capacity` swaps in
+  the capacity fixture set for that band (default: plenty).
+  `STATUS_DRY_EXPENSES=omit` removes every expense source (asserts the whole
+  object is omitted); `STATUS_DRY_EXPENSES=stale-cache` fails both metered
+  fetches against a seeded, past-max-age same-month cache (asserts the stale
+  figures serve) — so the cache seams are testable end-to-end.
 - `node test/status-contract.test.mjs` (in `npm test`) pins the pages' FIELDS
   manifests against the dry-run fixtures in `test/status-fixtures/` — if the
   generator's shape and the pages drift, it fails. It also allowlists the
-  hosts/capacity schema (any extra key fails, so a precise number can't ship)
-  and pins one fleet fixture per capacity band (`fleet-getting-full.json`,
-  `fleet-at-capacity.json`). Regenerate fixtures from a fresh dry-run after
-  changing the generator (the per-band ones via `STATUS_DRY_CAPACITY`).
+  hosts/capacity schema **and** the expenses schema (any extra key fails, so
+  a precise number or an account id can't ship), pins one fleet fixture per
+  capacity band (`fleet-getting-full.json`, `fleet-at-capacity.json`), and
+  pins expense omission (`books-no-expenses.json`). Regenerate fixtures from
+  a fresh dry-run after changing the generator (the per-band ones via
+  `STATUS_DRY_CAPACITY`, the no-expenses one via `STATUS_DRY_EXPENSES=omit`).
