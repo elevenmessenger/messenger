@@ -298,13 +298,16 @@ CREATE TABLE IF NOT EXISTS device_tokens (
   label      TEXT NOT NULL DEFAULT '',
   created_at INTEGER NOT NULL
 );
-CREATE TABLE IF NOT EXISTS link_previews (
-  url         TEXT PRIMARY KEY,
-  title       TEXT NOT NULL DEFAULT '',
-  description TEXT NOT NULL DEFAULT '',
-  image       TEXT NOT NULL DEFAULT '',
-  ok          INTEGER NOT NULL DEFAULT 0,
-  fetched_at  INTEGER NOT NULL
+-- Link-preview cache, sealed at rest (docs/no-plaintext.md): the row key is a
+-- salted hash of the URL and the card is AES-GCM ciphertext under a key derived
+-- from the URL itself (convergent — only someone who knows the URL can find or
+-- open a row; the server derives it transiently at request time, when it sees
+-- the URL anyway). fetched_at stays plaintext for TTL eviction — a timestamp,
+-- like messages.created_at.
+CREATE TABLE IF NOT EXISTS link_previews_sealed (
+  url_hash   TEXT PRIMARY KEY,
+  blob       TEXT NOT NULL,
+  fetched_at INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS threads (
   id         TEXT PRIMARY KEY,
@@ -548,6 +551,11 @@ CREATE TABLE IF NOT EXISTS member_bots (
 		// the table so a stolen DB retains no plaintext credentials (same
 		// rationale as the invites drop above).
 		"DROP TABLE IF EXISTS reactions",
+		// The old link-preview cache stored plaintext URLs + OpenGraph cards
+		// derived from message content, unevicted. Superseded by
+		// link_previews_sealed (ciphertext at rest); it's a cache, so old rows
+		// are simply dropped and re-fetched on demand.
+		"DROP TABLE IF EXISTS link_previews",
 		// Which user a push subscription belongs to, so removing a user can drop their
 		// subscriptions (sign-out clears them by token; removal has only the user id).
 		"ALTER TABLE push_subscriptions ADD COLUMN user_id TEXT",
@@ -753,36 +761,76 @@ func (db *DB) backfillTokenHash(table, keyCol string) error {
 	return nil
 }
 
-// ---- link previews (cache) ----------------------------------------------
+// ---- link previews (cache, sealed at rest) -------------------------------
+//
+// Rows are found by a salted hash of the URL and opened with a key derived
+// from the URL (see sealPreview/openPreview in unfurl.go). The per-instance
+// random salt only defeats precomputation across instances — it is not a
+// secret; the protection at rest is the URL's own entropy, which is exactly
+// the honest claim: bulk reading of the cache is gone, guessable URLs are
+// guessable (docs/no-plaintext.md § the plan).
+
+// previewSalt returns the instance's preview-cache salt, minting it on first
+// use (INSERT OR IGNORE + read-back keeps concurrent first calls agreeing).
+func (db *DB) previewSalt() (string, error) {
+	salt, err := randToken()
+	if err != nil {
+		return "", err
+	}
+	if _, err := db.sql.Exec(
+		"INSERT OR IGNORE INTO config(key, value) VALUES('preview_salt', ?)", salt); err != nil {
+		return "", err
+	}
+	v, _, err := db.getConfig("preview_salt")
+	return v, err
+}
 
 func (db *DB) getLinkPreview(u string) (LinkPreview, bool, error) {
-	var pv LinkPreview
-	var ok int
-	err := db.sql.QueryRow(
-		"SELECT url, title, description, image, ok, fetched_at FROM link_previews WHERE url = ?", u,
-	).Scan(&pv.URL, &pv.Title, &pv.Description, &pv.Image, &ok, &pv.FetchedAt)
+	salt, err := db.previewSalt()
+	if err != nil {
+		return LinkPreview{}, false, err
+	}
+	var blob string
+	var fetchedAt int64
+	err = db.sql.QueryRow(
+		"SELECT blob, fetched_at FROM link_previews_sealed WHERE url_hash = ?", previewURLHash(salt, u),
+	).Scan(&blob, &fetchedAt)
 	if err == sql.ErrNoRows {
 		return LinkPreview{}, false, nil
 	}
 	if err != nil {
 		return LinkPreview{}, false, err
 	}
-	pv.OK = ok != 0
+	pv, ok := openPreview(salt, u, blob)
+	if !ok {
+		// Undecryptable row (corruption): treat as a miss; the next put
+		// overwrites it under the same hash.
+		return LinkPreview{}, false, nil
+	}
+	pv.URL = u
+	pv.FetchedAt = fetchedAt
 	return pv, true, nil
 }
 
 func (db *DB) putLinkPreview(pv LinkPreview) error {
-	ok := 0
-	if pv.OK {
-		ok = 1
+	salt, err := db.previewSalt()
+	if err != nil {
+		return err
 	}
-	_, err := db.sql.Exec(
-		`INSERT INTO link_previews(url, title, description, image, ok, fetched_at)
-		 VALUES(?, ?, ?, ?, ?, ?)
-		 ON CONFLICT(url) DO UPDATE SET
-		   title=excluded.title, description=excluded.description,
-		   image=excluded.image, ok=excluded.ok, fetched_at=excluded.fetched_at`,
-		pv.URL, pv.Title, pv.Description, pv.Image, ok, pv.FetchedAt,
+	blob, err := sealPreview(salt, pv)
+	if err != nil {
+		return err
+	}
+	// Put-time TTL sweep: the cache self-prunes with activity, so previews of
+	// long-forgotten URLs don't sit at rest (or in hibernation replicas) forever.
+	db.sql.Exec("DELETE FROM link_previews_sealed WHERE fetched_at < ?",
+		time.Now().Unix()-previewMaxAge)
+	_, err = db.sql.Exec(
+		`INSERT INTO link_previews_sealed(url_hash, blob, fetched_at)
+		 VALUES(?, ?, ?)
+		 ON CONFLICT(url_hash) DO UPDATE SET
+		   blob=excluded.blob, fetched_at=excluded.fetched_at`,
+		previewURLHash(salt, pv.URL), blob, pv.FetchedAt,
 	)
 	return err
 }
