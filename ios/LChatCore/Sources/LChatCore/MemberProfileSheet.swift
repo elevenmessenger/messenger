@@ -50,7 +50,19 @@ public struct MemberProfileSheet<AvatarView: View>: View {
             }
         }
         .padding(24)
+        .padding(.top, 8) // room for the Done control above the avatar
         .frame(minWidth: 280)
+        // A sheet needs an explicit way out — macOS has no swipe-down and no
+        // click-outside, and Esc only works when a button claims cancelAction.
+        // While the rename editor is up, ITS Cancel owns Esc (cancel the edit,
+        // not the card), so Done yields the shortcut.
+        .overlay(alignment: .topTrailing) {
+            Button("Done") { dismiss() }
+                .buttonStyle(.borderless)
+                .keyboardShortcut(editing ? nil : .cancelAction)
+                .padding(10)
+                .accessibilityLabel("Close profile")
+        }
     }
 
     // The per-viewer names block: the pending keep/adopt choice, the
@@ -101,6 +113,7 @@ public struct MemberProfileSheet<AvatarView: View>: View {
                 .buttonStyle(.borderedProminent)
             Button("Cancel") { editing = false }
                 .buttonStyle(.bordered)
+                .keyboardShortcut(.cancelAction) // Esc cancels the edit, not the card
         }
     }
 
