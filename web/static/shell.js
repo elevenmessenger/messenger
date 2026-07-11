@@ -4104,7 +4104,18 @@ setSetupBridge({
   // bot to a level would widen what its sidecar can read — bot access stays a
   // deliberate per-thread choice, docs/bots.md).
   levelMembers: () =>
-    roster.filter((e) => e.public_key && !e.is_agent).map((e) => ({ user_id: e.user_id, label: e.label })),
+    roster
+      .filter((e) => e.public_key && !e.is_agent)
+      .map((e) => ({
+        user_id: e.user_id,
+        // Labels decrypt under the instance key and can be momentarily (or
+        // legitimately) empty — a naked checkbox is not a member row. Name
+        // yourself properly; strangers get an honest placeholder.
+        label:
+          e.user_id === myUserId
+            ? `${e.label || session.name || "You"} (you)`
+            : e.label || "Unnamed member",
+      })),
   createTier: async (name) => {
     try {
       const r = await fetch("/api/tiers", {
@@ -7258,6 +7269,28 @@ const disc = document.createElement("button");
       who.maxLength = 60;
       who.className = "sheet-input";
       card.appendChild(who);
+      // Cohort invites, right where an admin actually invites: pick a level
+      // and the joiner lands in it on arrival. Members never see this —
+      // level assignment is an admin power (the server enforces it too).
+      let inviteTierSel = null;
+      const meEntry = roster.find((e) => e.user_id === myUserId);
+      const usableLevels = tiers.filter((t) => !t.key_lost);
+      if (meEntry && meEntry.role === "admin" && usableLevels.length) {
+        inviteTierSel = document.createElement("select");
+        inviteTierSel.className = "sheet-input";
+        inviteTierSel.setAttribute("aria-label", "Access level for this invite");
+        const none = document.createElement("option");
+        none.value = "";
+        none.textContent = "No access level";
+        inviteTierSel.appendChild(none);
+        for (const t of usableLevels) {
+          const o = document.createElement("option");
+          o.value = t.id;
+          o.textContent = `Add them to ${t.name}`;
+          inviteTierSel.appendChild(o);
+        }
+        card.appendChild(inviteTierSel);
+      }
       const foot = document.createElement("div");
       foot.className = "sheet-foot";
       const cancel = document.createElement("button");
@@ -7268,7 +7301,8 @@ const disc = document.createElement("button");
       create.textContent = "Create invite";
       create.disabled = true;
       who.addEventListener("input", () => (create.disabled = !who.value.trim()));
-      create.onclick = () => go(inviteSomeone(who.value.trim()), create);
+      create.onclick = () =>
+        go(inviteSomeone(who.value.trim(), (inviteTierSel && inviteTierSel.value) || ""), create);
       submitOnEnter(who, () => create.click());
       foot.appendChild(cancel);
       foot.appendChild(create);
@@ -7736,7 +7770,7 @@ async function createThread(otherIds, opts = {}) {
 // to join. The browser generates the DM key, wraps it to us (so we hold it) and
 // encrypts it to the invite secret (so the joiner recovers it) — the server only
 // stores blobs. Returns the pending thread id; the link lands in inviteLinks.
-async function inviteSomeone(name) {
+async function inviteSomeone(name, tierID = "") {
   const T = randomSecret();
   const { id, wrapKey, claimHash } = await deriveInvite(T);
   const { key, b64 } = await generateKey();
@@ -7752,7 +7786,7 @@ async function inviteSomeone(name) {
     await fetch("/api/invites", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ token: session.token, label_blob: labelBlob, id, wrapped, self_wrapped: selfWrapped, claim_hash: claimHash }),
+      body: JSON.stringify({ token: session.token, label_blob: labelBlob, id, wrapped, self_wrapped: selfWrapped, claim_hash: claimHash, tier_id: tierID }),
     })
   ).json();
   if (!r.thread_id) throw new Error("invite failed");

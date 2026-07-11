@@ -389,6 +389,14 @@ export const app = defineApp({
     levelName.setAttribute("aria-label", "New access level name");
     const levelAddBtn = document.createElement("button");
     levelAddBtn.textContent = "Add level";
+    levelName.addEventListener("keydown", (e) => {
+      // The row isn't a <form> (the app builds plain DOM), so give the input
+      // the form behavior people expect: Return creates the level.
+      if (e.key === "Enter") {
+        e.preventDefault();
+        levelAddBtn.click();
+      }
+    });
     levelAddRow.append(levelName, levelAddBtn);
     levelsSec.appendChild(levelAddRow);
     const levelsStatus = statusLine(levelsSec);

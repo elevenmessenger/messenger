@@ -2662,3 +2662,69 @@ func TestCohortInvites(t *testing.T) {
 		t.Fatalf("assignment to a deleted level")
 	}
 }
+
+// TestCohortInviteFromChat: the in-chat invite path accepts a level from
+// role-admins only — a member invite can't smuggle anyone into a level.
+func TestCohortInviteFromChat(t *testing.T) {
+	ts, srv := newTestServer(t)
+
+	mkUser := func(label string) (tok, uid string) {
+		u, err := srv.db.createUser(label)
+		if err != nil {
+			t.Fatalf("createUser: %v", err)
+		}
+		if err := srv.db.createKeyInvite("inv-"+label, u, "wrap", testClaimHash, 0); err != nil {
+			t.Fatalf("createKeyInvite: %v", err)
+		}
+		tk, ok, err := srv.db.claimKeyInvite("inv-"+label, label, "", testClaimSecret)
+		if err != nil || !ok {
+			t.Fatalf("claim: ok=%v err=%v", ok, err)
+		}
+		if err := srv.db.setUserPublicKey(u, "pub-"+label); err != nil {
+			t.Fatalf("setUserPublicKey: %v", err)
+		}
+		return tk, u
+	}
+	tokAdmin, uidAdmin := mkUser("Root")
+	if err := srv.db.setUserRole(uidAdmin, "admin"); err != nil {
+		t.Fatalf("setUserRole: %v", err)
+	}
+	tokB, _ := mkUser("Bea")
+	if err := srv.db.setUsersCanInvite(true); err != nil {
+		t.Fatalf("setUsersCanInvite: %v", err)
+	}
+	tid, err := srv.db.createTier("VIP")
+	if err != nil {
+		t.Fatalf("createTier: %v", err)
+	}
+
+	mint := func(tok, inviteID, tierID string) int {
+		body := `{"token":"` + tok + `","label_blob":"lb","id":"` + inviteID + `","wrapped":"w","self_wrapped":"sw","claim_hash":"` + testClaimHash + `","tier_id":"` + tierID + `"}`
+		resp, err := http.Post(ts.URL+"/api/invites", "application/json", strings.NewReader(body))
+		if err != nil {
+			t.Fatalf("post: %v", err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+
+	if code := mint(tokB, "chat-coh-1", tid); code != 400 {
+		t.Fatalf("member cohort invite: code=%d, want 400", code)
+	}
+	if code := mint(tokAdmin, "chat-coh-2", "nope"); code != 400 {
+		t.Fatalf("unknown level: code=%d, want 400", code)
+	}
+	if code := mint(tokAdmin, "chat-coh-3", tid); code != 200 {
+		t.Fatalf("admin cohort invite: code=%d", code)
+	}
+	ki, found, _ := srv.db.getKeyInvite("chat-coh-3")
+	if !found || ki.TierID != tid {
+		t.Fatalf("tier not stored on chat invite: %+v", ki)
+	}
+	if _, ok, err := srv.db.claimKeyInvite("chat-coh-3", "", "sw2", testClaimSecret); !ok || err != nil {
+		t.Fatalf("claim: ok=%v err=%v", ok, err)
+	}
+	if !srv.db.tierMember(tid, ki.UserID) {
+		t.Fatalf("chat-invite claimer not in the level")
+	}
+}

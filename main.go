@@ -2742,6 +2742,10 @@ func (s *Server) postUserInvite(w http.ResponseWriter, r *http.Request) {
 		SelfWrapped string `json:"self_wrapped"`
 		ClaimHash   string `json:"claim_hash"`
 		ThreadID    string `json:"thread_id"`
+		// TierID makes this a cohort invite (claimer lands in the level on
+		// first-device claim). Role-admins only — level assignment is an
+		// admin power, so a member invite can't smuggle anyone in.
+		TierID string `json:"tier_id"`
 	}
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
 		httpError(w, http.StatusBadRequest, "bad request")
@@ -2801,10 +2805,20 @@ func (s *Server) postUserInvite(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusBadRequest, "bad request")
 		return
 	}
+	if body.TierID != "" && (s.db.userRole(uid) != "admin" || !s.db.tierExists(body.TierID)) {
+		httpError(w, http.StatusBadRequest, "bad access level")
+		return
+	}
 	threadID, inviteeID, err := s.db.createUserInvite(uid, body.ID, body.LabelBlob, body.Wrapped, body.SelfWrapped, body.ClaimHash, 0)
 	if err != nil {
 		httpError(w, http.StatusInternalServerError, "db error")
 		return
+	}
+	if body.TierID != "" {
+		if err := s.db.setInviteTier(body.ID, body.TierID); err != nil {
+			httpError(w, http.StatusInternalServerError, "db error")
+			return
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "thread_id": threadID, "user_id": inviteeID})
 }
