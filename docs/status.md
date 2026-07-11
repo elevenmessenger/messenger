@@ -50,7 +50,7 @@ aggregation boundary lives in the generator and holds by construction:
 {
   "generated_at": "2026-07-11T13:00:00Z",
   "instances": { "total": 6, "systemd": 2, "hibernating": 4, "awake": 2, "asleep": 2 },
-  "hosts": { "count": 1, "boxes": [ { "label": "box-1", "awake": 2, "asleep": 2, "load": "comfortable" } ] },
+  "hosts": { "count": 1, "boxes": [ { "label": "ada-stargazing", "awake": 2, "asleep": 2, "load": "comfortable" } ] },
   "capacity": { "level": "plenty" },
   "versions": [ { "version": "v100", "count": 3 } ],
   "services": { "home": true, "push": true, "cloud": true, "connect": true },
