@@ -81,6 +81,7 @@ let spacesEnabled = false;
 // badge. null = not fetched yet (fetched lazily, once per sign-in).
 let provisioned = null;
 let billingEnabled = false;
+let billingTiers = []; // the provisioner's price book: [{key, name, label}]
 // A checkout round trip lands back here with ?upgraded=<host>; consumed (once)
 // by the first showVault after return.
 let upgradedHost = new URLSearchParams(location.search).get("upgraded") || "";
@@ -222,6 +223,7 @@ function signOut() {
   provisioned = null; // the ledger read is per-sign-in
   $("vault").classList.add("hidden");
   $("create").classList.add("hidden");
+  $("upgrade").classList.add("hidden");
   $("archive").classList.add("hidden");
   archiving = null;
   clearUndo();
@@ -312,7 +314,8 @@ function refreshProvisioned() {
   provisioned = {}; // in flight — re-renders don't refetch
   apiJSON("/api/spaces", { headers: { Authorization: "Bearer " + state.token } })
     .then((r) => {
-      billingEnabled = !!r.billing;
+      billingTiers = (r.billing && r.billing.tiers) || [];
+      billingEnabled = billingTiers.length > 0;
       provisioned = {};
       for (const sp of r.spaces || []) provisioned[sp.host] = sp;
       if (vault && !$("vault").classList.contains("hidden")) showVault();
@@ -451,7 +454,7 @@ function serverRow(s, sortable) {
   if (ledger && ledger.entitlement === "paid") {
     const badge = document.createElement("span");
     badge.className = "supporter-badge";
-    badge.textContent = "Supporter";
+    badge.textContent = tierName(ledger.tier);
     main.append(badge);
   }
 
@@ -463,7 +466,7 @@ function serverRow(s, sortable) {
     up.className = "row-upgrade";
     up.textContent = "Upgrade";
     up.setAttribute("aria-label", "Upgrade " + labelOf(s));
-    up.addEventListener("click", () => startUpgrade(hostOf(s.url), up));
+    up.addEventListener("click", () => openUpgrade(s));
     li.append(up);
   }
 
@@ -623,25 +626,69 @@ async function persistVault(status = vaultStatus) {
 
 // ---- upgrade a space ----------------------------------------------------------
 
-// startUpgrade begins the checkout round trip for a space this account created:
-// home mints a Stripe Checkout link (ownership enforced by the provisioner's
-// ledger) and we follow it in the same tab — Stripe brings you back here with
-// ?upgraded=<host> when it's done, and Cancel comes straight back too.
-async function startUpgrade(host, btn) {
-  btn.disabled = true;
-  vaultStatus("Opening checkout…", "busy");
+function upgradeStatus(msg, kind) {
+  const el = $("upgrade-status");
+  el.textContent = msg || "";
+  el.className = "status" + (kind ? " " + kind : "");
+}
+
+// tierName maps a ledger tier key to its member-facing name; spaces upgraded
+// under a tier that's since left the price book still get a badge.
+function tierName(key) {
+  const t = billingTiers.find((x) => x.key === key);
+  return (t && t.name) || "Supporter";
+}
+
+// openUpgrade shows the plan picker for one space. The payment itself is
+// Stripe's hosted page; this screen only chooses the plan and hands off.
+function openUpgrade(s) {
+  $("vault").classList.add("hidden");
+  $("upgrade").classList.remove("hidden");
+  $("upgrade-host").textContent = hostOf(s.url);
+  upgradeStatus("");
+  const box = $("upgrade-tiers");
+  box.textContent = "";
+  for (const t of billingTiers) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "tier-btn";
+    const name = document.createElement("span");
+    name.className = "tier-name";
+    name.textContent = t.name;
+    const price = document.createElement("span");
+    price.className = "tier-price";
+    price.textContent = t.label;
+    btn.append(name, price);
+    btn.addEventListener("click", () => startUpgrade(hostOf(s.url), t.key, box));
+    box.append(btn);
+  }
+}
+
+function closeUpgrade() {
+  $("upgrade").classList.add("hidden");
+  showVault();
+}
+
+// startUpgrade begins the checkout round trip for the chosen plan: home mints a
+// Stripe Checkout link (ownership enforced by the provisioner's ledger) and we
+// follow it in the same tab — Stripe brings you back here with ?upgraded=<host>
+// when it's done, and Cancel comes straight back too.
+async function startUpgrade(host, tier, box) {
+  for (const b of box.querySelectorAll("button")) b.disabled = true;
+  upgradeStatus("Opening checkout…", "busy");
   try {
     const res = await fetch("/api/spaces/" + encodeURIComponent(host) + "/checkout", {
       method: "POST",
-      headers: { Authorization: "Bearer " + state.token },
+      headers: { Authorization: "Bearer " + state.token, "Content-Type": "application/json" },
+      body: JSON.stringify({ tier }),
     });
     const body = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(body.message || body.error || `Couldn't start the upgrade (HTTP ${res.status}).`);
     if (!body.url) throw new Error("The checkout link didn't come back — try again.");
     location.href = body.url;
   } catch (e) {
-    vaultStatus(e.message || "Couldn't start the upgrade.", "error");
-    btn.disabled = false;
+    upgradeStatus(e.message || "Couldn't start the upgrade.", "error");
+    for (const b of box.querySelectorAll("button")) b.disabled = false;
   }
 }
 
@@ -1110,6 +1157,7 @@ $("create-back").addEventListener("click", closeCreate);
 $("create-done").addEventListener("click", closeCreate);
 // (Creating a space is the fader now — mounted in openCreate; see fader.js.)
 $("archive-back").addEventListener("click", closeArchive);
+$("upgrade-back").addEventListener("click", closeUpgrade);
 $("archive-cancel").addEventListener("click", closeArchiveStern);
 $("delete-access").addEventListener("click", deleteAccess);
 $("destroy-forever").addEventListener("click", destroyForEveryone);

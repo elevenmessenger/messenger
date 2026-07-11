@@ -157,7 +157,7 @@ func (s *cloudServer) createSpaceHandler(w http.ResponseWriter, r *http.Request)
 	}
 	if overQuota {
 		writeControlErr(w, http.StatusConflict, "quota_exceeded",
-			fmt.Sprintf("this account already has %d spaces (the limit)", s.quota))
+			fmt.Sprintf("this account already has %d free spaces (the limit) — upgrading a space frees its slot", s.quota))
 		return
 	}
 
@@ -297,8 +297,12 @@ func (s *cloudServer) listSpacesHandler(w http.ResponseWriter, r *http.Request) 
 		writeControlErr(w, http.StatusInternalServerError, "list_failed", "db error")
 		return
 	}
-	// billing tells the client whether an Upgrade affordance would go anywhere.
-	writeJSON(w, http.StatusOK, map[string]any{"spaces": spaces, "billing": s.billing != nil})
+	// billing carries the tier picker's price book (or false — no Upgrade UI).
+	billing := any(false)
+	if s.billing != nil {
+		billing = map[string]any{"tiers": s.billing.publicTiers()}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"spaces": spaces, "billing": billing})
 }
 
 // ---- admin: caller tokens ---------------------------------------------------
@@ -395,7 +399,7 @@ func runCloud(args []string) {
 	billing, err := newStripeBilling(
 		os.Getenv("LCHAT_STRIPE_SECRET_KEY"),
 		os.Getenv("LCHAT_STRIPE_WEBHOOK_SECRET"),
-		os.Getenv("LCHAT_STRIPE_PRICE_ID"),
+		os.Getenv("LCHAT_STRIPE_PRICES"),
 		envOr("LCHAT_STRIPE_API_BASE", "https://api.stripe.com"),
 	)
 	if err != nil {
@@ -415,7 +419,7 @@ func runCloud(args []string) {
 		billing:      billing,
 	}
 	if billing != nil {
-		log.Printf("cloud: billing on (price %s)", billing.priceID)
+		log.Printf("cloud: billing on (%d tiers)", len(billing.tiers))
 	}
 	go s.reapLoop(time.Duration(*reapIntervalHours) * time.Hour)
 	ln, where, err := listen(*addr, *socketPath)

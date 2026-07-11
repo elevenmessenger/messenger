@@ -110,38 +110,54 @@ DROP TABLE spaces_old;`)
 	return err
 }
 
-// migrateBilling adds the billing columns to spaces (see billing.go). This is
-// the ENTIRE billing data footprint, by design: two opaque Stripe ids, a flag,
-// and a period end — never an email, name, or card detail (Stripe holds those;
-// see docs/cloud-provisioner.md § Billing).
-func (db *cloudDB) migrateBilling() error {
+// spacesHasColumn reports whether the spaces table already carries a column —
+// the guard that keeps the billing migrations additive and re-runnable.
+func (db *cloudDB) spacesHasColumn(column string) (bool, error) {
 	rows, err := db.sql.Query(`PRAGMA table_info(spaces)`)
 	if err != nil {
-		return err
+		return false, err
 	}
-	hasBilling := false
+	defer rows.Close()
 	for rows.Next() {
 		var cid, notnull, pk int
 		var name, ctype string
 		var dflt sql.NullString
 		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err != nil {
-			rows.Close()
-			return err
+			return false, err
 		}
-		if name == "entitlement" {
-			hasBilling = true
+		if name == column {
+			return true, nil
 		}
 	}
-	rows.Close()
-	if hasBilling {
-		return nil
-	}
-	_, err = db.sql.Exec(`
+	return false, rows.Err()
+}
+
+// migrateBilling adds the billing columns to spaces (see billing.go). This is
+// the ENTIRE billing data footprint, by design: two opaque Stripe ids, a flag,
+// a tier key, and a period end — never an email, name, or card detail (Stripe
+// holds those; see docs/cloud-provisioner.md § Billing).
+func (db *cloudDB) migrateBilling() error {
+	if has, err := db.spacesHasColumn("entitlement"); err != nil {
+		return err
+	} else if !has {
+		if _, err := db.sql.Exec(`
 ALTER TABLE spaces ADD COLUMN stripe_customer_id TEXT;
 ALTER TABLE spaces ADD COLUMN stripe_subscription_id TEXT;
 ALTER TABLE spaces ADD COLUMN entitlement TEXT NOT NULL DEFAULT 'free';
-ALTER TABLE spaces ADD COLUMN paid_until INTEGER NOT NULL DEFAULT 0;`)
-	return err
+ALTER TABLE spaces ADD COLUMN paid_until INTEGER NOT NULL DEFAULT 0;`); err != nil {
+			return err
+		}
+	}
+	// tier landed one change after the columns above, so it gets its own guard
+	// (a DB migrated in between has entitlement but not tier).
+	if has, err := db.spacesHasColumn("tier"); err != nil {
+		return err
+	} else if !has {
+		if _, err := db.sql.Exec(`ALTER TABLE spaces ADD COLUMN tier TEXT NOT NULL DEFAULT ''`); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // mintCallerToken creates a caller token, stores only its hash, and returns the
@@ -215,6 +231,11 @@ func (db *cloudDB) revokeCallerToken(id string) (bool, error) {
 // slip past the limit. The row is inserted with a NULL host — the caller turns
 // the returned id into a hostname via sqids, then finalizeSpace records it.
 // overQuota=true (with a zero id) means the request is at/over the limit.
+//
+// Only FREE spaces count against the quota: a paid space carries itself
+// (per-space pricing, #562), so upgrading one frees its slot. Pending creates
+// (NULL host) are free by default and still count — they hold a slot until
+// they finalize or roll back.
 func (db *cloudDB) allocateSpace(callerID, requester string, quota int) (id int64, overQuota bool, err error) {
 	tx, err := db.sql.Begin()
 	if err != nil {
@@ -223,7 +244,8 @@ func (db *cloudDB) allocateSpace(callerID, requester string, quota int) (id int6
 	defer tx.Rollback()
 	var n int
 	if err := tx.QueryRow(
-		`SELECT COUNT(*) FROM spaces WHERE caller_id = ? AND requester = ?`, callerID, requester,
+		`SELECT COUNT(*) FROM spaces WHERE caller_id = ? AND requester = ? AND entitlement = 'free'`,
+		callerID, requester,
 	).Scan(&n); err != nil {
 		return 0, false, err
 	}
@@ -313,6 +335,7 @@ type Space struct {
 	URL         string `json:"url"`
 	CreatedAt   int64  `json:"created_at"`
 	Entitlement string `json:"entitlement"`
+	Tier        string `json:"tier,omitempty"`
 	PaidUntil   int64  `json:"paid_until,omitempty"`
 }
 
@@ -320,7 +343,7 @@ type Space struct {
 // still in flight or one that failed before rollback — not shown).
 func (db *cloudDB) listSpaces(callerID, requester string) ([]Space, error) {
 	rows, err := db.sql.Query(
-		`SELECT host, created_at, entitlement, paid_until FROM spaces
+		`SELECT host, created_at, entitlement, tier, paid_until FROM spaces
 		 WHERE caller_id = ? AND requester = ? AND host IS NOT NULL ORDER BY id`,
 		callerID, requester,
 	)
@@ -331,7 +354,7 @@ func (db *cloudDB) listSpaces(callerID, requester string) ([]Space, error) {
 	out := []Space{}
 	for rows.Next() {
 		var s Space
-		if err := rows.Scan(&s.Host, &s.CreatedAt, &s.Entitlement, &s.PaidUntil); err != nil {
+		if err := rows.Scan(&s.Host, &s.CreatedAt, &s.Entitlement, &s.Tier, &s.PaidUntil); err != nil {
 			return nil, err
 		}
 		s.URL = "https://" + s.Host
@@ -354,13 +377,13 @@ func (db *cloudDB) spaceEntitlement(id int64) (string, error) {
 	return ent, err
 }
 
-// markSpacePaid records a completed checkout: the opaque Stripe ids plus the
-// paid flag. paid_until is left alone — the subscription event that follows the
-// checkout carries the period end (see handleSubscriptionEvent).
-func (db *cloudDB) markSpacePaid(id int64, customerID, subscriptionID string) error {
+// markSpacePaid records a completed checkout: the opaque Stripe ids, the tier
+// bought, plus the paid flag. paid_until is left alone — the subscription event
+// that follows the checkout carries the period end (see handleSubscriptionEvent).
+func (db *cloudDB) markSpacePaid(id int64, customerID, subscriptionID, tier string) error {
 	res, err := db.sql.Exec(
-		`UPDATE spaces SET stripe_customer_id = ?, stripe_subscription_id = ?, entitlement = ? WHERE id = ?`,
-		customerID, subscriptionID, entPaid, id,
+		`UPDATE spaces SET stripe_customer_id = ?, stripe_subscription_id = ?, tier = ?, entitlement = ? WHERE id = ?`,
+		customerID, subscriptionID, tier, entPaid, id,
 	)
 	if err != nil {
 		return err
