@@ -67,10 +67,14 @@ public struct TypeaheadStrip: View {
                     .frame(width: 24)
                 Text(":" + code + ":").font(.system(size: 15)).foregroundStyle(.secondary)
             }
-        case .mention(let name, let userId):
+        case .mention(let name, let userId, let display):
             HStack(spacing: 8) {
-                MentionAvatar(name: name, source: mentionAvatar?(userId))
-                Text(name).font(.system(size: 15, weight: .medium))
+                MentionAvatar(name: display, source: mentionAvatar?(userId))
+                Text(display).font(.system(size: 15, weight: .medium))
+                // I call them something else — say whose @name will insert.
+                if display != name {
+                    Text(name).font(.system(size: 13)).foregroundStyle(.secondary)
+                }
             }
         }
     }

@@ -55,14 +55,17 @@ public func composerToken(_ text: String, caret caretIn: Int? = nil) -> Composer
 public enum TypeaheadItem: Equatable, Identifiable {
     case command(name: String, desc: String)
     case emoji(glyph: String, code: String)
-    case mention(name: String, userId: String)
+    // `name` is the PUBLISHED name — what the mention inserts, since every
+    // member must resolve it; `display` is the name THIS member shows for the
+    // person (per-viewer names, #577) — what the row renders.
+    case mention(name: String, userId: String, display: String)
 
     /// What a pick splices into the draft, replacing token.start…caret.
     public var insert: String {
         switch self {
         case .command(let name, _): return name + " "
         case .emoji(let glyph, _): return glyph
-        case .mention(let name, _): return "@" + name + " "
+        case .mention(let name, _, _): return "@" + name + " "
         }
     }
 
@@ -70,7 +73,7 @@ public enum TypeaheadItem: Equatable, Identifiable {
         switch self {
         case .command(let name, _): return "c|" + name
         case .emoji(_, let code): return "e|" + code
-        case .mention(_, let userId): return "m|" + userId
+        case .mention(_, let userId, _): return "m|" + userId
         }
     }
 }
@@ -130,7 +133,11 @@ public func typeaheadItems(_ token: ComposerToken, roster: [RosterEntry],
                 && (q.isEmpty || $0.label.lowercased().contains(q)
                     || (displayNames[$0.user_id]?.lowercased().contains(q) ?? false)) }
             .prefix(8)
-            .map { .mention(name: $0.label, userId: $0.user_id) }
+            .map { e -> TypeaheadItem in
+                let shown = displayNames[e.user_id] ?? ""
+                return .mention(name: e.label, userId: e.user_id,
+                                display: shown.isEmpty ? e.label : shown)
+            }
     }
 }
 
