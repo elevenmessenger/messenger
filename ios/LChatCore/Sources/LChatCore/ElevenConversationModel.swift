@@ -61,6 +61,9 @@ public final class ElevenConversationModel: ObservableObject {
     /// The welcome finish's "Browse open groups" chip — the host presents the
     /// Discover surface (the twin of the web's showDiscover).
     public var openDiscover: (() -> Void)?
+    /// The "Fill in a form instead" chip — the host presents the quick-form
+    /// sheet (ElevenQuickFormView), which submits back through applyQuickForm.
+    public var openQuickForm: (() -> Void)?
     /// The welcome flow's name step just published a label — the host must
     /// also persist the name into the saved instance (outgoing payloads stamp
     /// SavedInstance.screenName; without this a flow rename fixes the roster
@@ -96,13 +99,20 @@ public final class ElevenConversationModel: ObservableObject {
 
     private func load(roster: [RosterEntry], threads: [ChatThread]) async {
         guard let api, let key else { return }
+        // Kept for engine re-entries (the quick form's fast-fill restarts the
+        // run the way a fresh open would — see restartFlow).
+        envRoster = roster
+        envThreads = threads
         let messages = await api.messages(thread: thread.id, after: 0)
         for m in messages { fold(id: m.id, blob: m.blob, key: key) }
         startSocket()
         ready = true
+        await startEngine()
+    }
 
-        guard let flow = AppFlows.flow(appId) else { return }
-        env = FlowEnv()
+    private func startEngine() async {
+        guard let api, let flow = AppFlows.flow(appId) else { return }
+        let env = FlowEnv()
         env.flags["native"] = .bool(true)
         env.flags["suggested"] = .string("")
         // The roster carries no role natively — the greeting falls back to
@@ -111,9 +121,9 @@ public final class ElevenConversationModel: ObservableObject {
         // The inviter: the other member of the joiner's first person-DM.
         var inviter = ""
         var pendingThreadId: String?
-        if let dm = threads.first(where: { $0.kind == "dm" && $0.appId == nil }) {
+        if let dm = envThreads.first(where: { $0.kind == "dm" && $0.appId == nil }) {
             if let other = dm.members.first(where: { $0 != myUserId }),
-               let entry = roster.first(where: { $0.user_id == other }) {
+               let entry = envRoster.first(where: { $0.user_id == other }) {
                 inviter = entry.label
                 pendingThreadId = dm.id
             }
@@ -137,12 +147,15 @@ public final class ElevenConversationModel: ObservableObject {
         env.live["accessBackedUp"] = { .bool(true) } // native: secured by the sign-in
         let hop = pendingThreadId
         pendingHop = hop
+        self.env = env
         let engine = FlowEngine(flow: flow, env: env, io: self)
         self.engine = engine
         engine.start()
     }
 
     private var pendingHop: String?
+    private var envRoster: [RosterEntry] = []
+    private var envThreads: [ChatThread] = []
 
     // Folds dedupe on CONVERSATION state (said keys, recorded steps, pending
     // own sends), not just message ids — our own optimistic rows race the
@@ -240,6 +253,104 @@ public final class ElevenConversationModel: ObservableObject {
         }
         return true
     }
+
+    // MARK: the quick form ("Fill in a form instead")
+
+    /// Which quick form the sheet draws ("setup" | "welcome") + its prefills.
+    public var quickFormIsSetup: Bool { appId == "setup" }
+    /// The current space name, only when it was explicitly set (the flow's
+    /// "Keep" affordance becomes a prefill).
+    public var quickFormSpaceName: String {
+        (env.space["nameSet"]?.truthy == true) ? (env.space["name"]?.stringValue ?? "") : ""
+    }
+
+    /// Fast-fill: run the SAME verbs and emit the SAME step records the
+    /// conversational path would (labels verbatim from the flow documents),
+    /// then re-enter the flow so it resumes over the recorded steps — no taps
+    /// needed. Native flows skip the access/keys sign-in and the photo step,
+    /// so no records are needed for those here. Returns a user-facing error
+    /// message (the sheet stays open), or nil on success.
+    public func applyQuickForm(_ v: QuickFormValues) async -> String? {
+        // The typed answer's clean-before-cap rule (flow.js / FlowEngine twin).
+        let name = String(cleanNameAnswer(v.name).prefix(32))
+        guard !name.isEmpty else { return "Add your name to continue." }
+        _ = await verb("setMyName", args: [.string(name)])
+        await recordIfNew(step: "name", label: "noted: you're \(name)", value: name)
+        if appId == "setup" {
+            let space = v.spaceName.trimmingCharacters(in: .whitespacesAndNewlines)
+            let r = await verb("setGroupName", args: [.string(space)])
+            if FlowEngine.resultKey(r) == "invalid" {
+                return "That space name didn't stick — it needs to be 1–60 characters."
+            }
+            if FlowEngine.resultKey(r) != "ok" {
+                return "Something went wrong saving the space name — try again in a moment."
+            }
+            await recordIfNew(step: "group", label: "named this space “\(space)”", value: space)
+            let email = v.email.trimmingCharacters(in: .whitespacesAndNewlines)
+            if email.isEmpty {
+                await recordIfNew(step: "email", label: "skipped the contact email", value: "skipped")
+            } else {
+                if FlowEngine.resultKey(await verb("setContactEmail", args: [.string(email)])) != "ok" {
+                    return "That doesn't look like an email address — fix it, or leave it empty."
+                }
+                await recordIfNew(step: "email", label: "noted a contact email", value: email)
+            }
+            _ = await verb("setUserInvites", args: [.bool(v.membersInvite)])
+            await recordIfNew(step: "invites",
+                              label: v.membersInvite ? "decided members can invite people"
+                                                     : "decided only the admin invites people",
+                              value: v.membersInvite ? "members" : "admin only")
+            // The extras trio mirrors the conversation's two paths: everything
+            // on is the one-tap record (defaults are already on server-side),
+            // anything off walks the granular records, writing each gate.
+            if v.ai && v.bots && v.apps {
+                await recordIfNew(step: "extras", label: "kept all the extras on", value: "all-on")
+            } else {
+                for (key, on, noun) in [("ai", v.ai, "AI"), ("bots", v.bots, "bots"), ("apps", v.apps, "apps")] {
+                    _ = await verb("setFeature", args: [.string(key), .bool(on)])
+                    await recordIfNew(step: "extras-\(key)",
+                                      label: on ? "enabled \(noun)" : "switched \(noun) off",
+                                      value: on ? "on" : "off")
+                }
+            }
+        }
+        restartFlow()
+        return nil
+    }
+
+    // The flow never re-records a done step (recordIfNew discipline) — a form
+    // submitted after some conversational answers mustn't duplicate their
+    // action lines; its verbs still ran, so the changed values apply.
+    private func recordIfNew(step: String, label: String, value: String) async {
+        if done(step) { return }
+        await record(step: step, label: label, value: value)
+    }
+
+    /// A clean re-entry: the live engine is parked mid-step (its armed ask and
+    /// settle belong to the step the form just answered), so rather than poke
+    /// its internals, drop it and start a fresh run — the exact path a fresh
+    /// open takes. The new run folds the fast-filled records (the model's
+    /// `steps`/`said` maps carry them) and walks the remaining steps to the
+    /// finish on its own — the "advance without user taps".
+    private func restartFlow() {
+        cancelAnswer()
+        engine = nil
+        Task { @MainActor in await startEngine() }
+    }
+}
+
+/// What the quick-form sheet collects. Native flows skip the access/keys
+/// sign-in and the photo step, so: welcome = name only; setup adds the space
+/// name, contact email, invites, and the extras trio.
+public struct QuickFormValues: Sendable {
+    public var name = ""
+    public var spaceName = ""
+    public var email = ""
+    public var membersInvite = true
+    public var ai = true
+    public var bots = true
+    public var apps = true
+    public init() {}
 }
 
 // MARK: - the flow io
@@ -363,6 +474,9 @@ extension ElevenConversationModel: FlowIO {
             return .null
         case "openDiscover":
             openDiscover?()
+            return .null
+        case "openQuickForm":
+            openQuickForm?()
             return .null
         default:
             return .null // unknown/web-only verbs are quiet no-ops natively

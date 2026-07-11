@@ -182,6 +182,10 @@ public struct ElevenChatView: View {
 }
 
 // A wrapping row of chips; each greys to its spent label once tapped or stale.
+// Trailing chips (the quiet alternative path, e.g. the quick form) render in
+// their own right-aligned row BELOW the others — the simplest correct twin of
+// the web's end-of-row alignment; a step with no trailing chips renders through
+// the exact pre-existing single-layout path, pixel-identical.
 struct FlowChipWrap: View {
     let chips: [FlowChip]
     var accent: Color = .accentColor
@@ -190,28 +194,25 @@ struct FlowChipWrap: View {
     @State private var beat = 0
 
     var body: some View {
-        FlowLayoutHStack {
-            ForEach(chips) { chip in
-                // `beat < 0` is always false — it exists to make body READ the
-                // beat so staleness re-evaluates, WITHOUT the identity-destroying
-                // .id(beat) (which re-created subtrees every 500ms and fought
-                // the composer's field editor for first responder).
-                let spent = tapped.contains(chip.id) || chip.isStale() || beat < 0
-                Button {
-                    guard !spent else { return }
-                    tapped.insert(chip.id)
-                    chip.run()
-                } label: {
-                    Text(spent ? (chip.spentLabel ?? chip.label) : chip.label)
-                        .font(.system(size: max(12, fontSize - 2)))
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 6)
-                        .background(Capsule().fill(spent ? AnyShapeStyle(.quaternary.opacity(0.4))
-                                                         : AnyShapeStyle(accent.opacity(0.14))))
-                        .foregroundStyle(spent ? Color.secondary : accent)
+        let leading = chips.filter { !$0.trailing }
+        let trailing = chips.filter { $0.trailing }
+        Group {
+            if trailing.isEmpty {
+                FlowLayoutHStack {
+                    ForEach(chips) { chipButton($0) }
                 }
-                .buttonStyle(.plain)
-                .disabled(spent)
+            } else {
+                VStack(alignment: .leading, spacing: 6) {
+                    if !leading.isEmpty {
+                        FlowLayoutHStack {
+                            ForEach(leading) { chipButton($0) }
+                        }
+                    }
+                    HStack(spacing: 6) {
+                        Spacer(minLength: 0)
+                        ForEach(trailing) { chipButton($0) }
+                    }
+                }
             }
         }
         // Staleness is a closure over engine state — re-read it on a slow beat.
@@ -221,6 +222,29 @@ struct FlowChipWrap: View {
                 beat += 1
             }
         }
+    }
+
+    @ViewBuilder private func chipButton(_ chip: FlowChip) -> some View {
+        // `beat < 0` is always false — it exists to make body READ the
+        // beat so staleness re-evaluates, WITHOUT the identity-destroying
+        // .id(beat) (which re-created subtrees every 500ms and fought
+        // the composer's field editor for first responder).
+        let spent = tapped.contains(chip.id) || chip.isStale() || beat < 0
+        Button {
+            guard !spent else { return }
+            tapped.insert(chip.id)
+            chip.run()
+        } label: {
+            Text(spent ? (chip.spentLabel ?? chip.label) : chip.label)
+                .font(.system(size: max(12, fontSize - 2)))
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(Capsule().fill(spent ? AnyShapeStyle(.quaternary.opacity(0.4))
+                                                 : AnyShapeStyle(accent.opacity(0.14))))
+                .foregroundStyle(spent ? Color.secondary : accent)
+        }
+        .buttonStyle(.plain)
+        .disabled(spent)
     }
 }
 
