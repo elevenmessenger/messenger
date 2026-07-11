@@ -1105,8 +1105,10 @@ async function decryptRosterLabels() {
 // predates label_blob still has it readable at rest until THEY next load the
 // app — which an inactive member never does. We hold the instance key, so seal
 // it for them; the server's gate is strictly fill-once (people only, plaintext
-// still present, no existing blob), so this only re-encodes the name the
-// server already stored — it can never rename anyone. Fire-and-forget.
+// still present, no existing blob), so this client only re-encodes the name
+// the server already stored. (The server can't verify blob content — the
+// honest-member assumption here is stated at postLabelBackfill in main.go.)
+// Fire-and-forget.
 const labelBackfillSent = new Set();
 function backfillLegacyLabels() {
   if (!instanceKey) return;

@@ -1904,8 +1904,14 @@ func (s *Server) postLabel(w http.ResponseWriter, r *http.Request) {
 // instance key (docs/no-plaintext.md): any member's client that holds the key
 // may do this on roster load, so one visit from anyone scrubs names members
 // left at rest before label_blob existed. The DB gate is strictly fill-once
-// (people only, plaintext still present, no existing blob), so this can never
-// rename anyone — it only re-encodes the name the server already stored.
+// (people only, plaintext still present, no existing blob), so an HONEST
+// client only re-encodes the name the server already stored. The server
+// cannot verify the blob's content (it has no key), so a malicious MEMBER
+// could seal a different name here — a deliberate, narrow trade: it needs a
+// roster member holding the instance key, it works once per legacy row only,
+// it touches nothing but a display name, and the victim re-setting their name
+// overrides it. The alternative (leaving inactive members' real names in
+// plaintext at rest, forever) loses to that.
 func (s *Server) postLabelBackfill(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Token     string `json:"token"`
