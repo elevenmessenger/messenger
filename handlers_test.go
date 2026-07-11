@@ -2565,3 +2565,100 @@ func TestTierKeyLifecycle(t *testing.T) {
 		t.Fatalf("ghost key holder after removeUser: %v", hs)
 	}
 }
+
+// TestCohortInvites: an admin-minted invite carries an access level; its
+// claimer lands in the level on FIRST-device claim (source 'invite'), the
+// welcome card learns the level's name, and stale/invalid gates fail safely.
+func TestCohortInvites(t *testing.T) {
+	ts, srv := newTestServer(t)
+
+	tid, err := srv.db.createTier("January 2027")
+	if err != nil {
+		t.Fatalf("createTier: %v", err)
+	}
+
+	mint := func(inviteID, tierID string) int {
+		body := `{"id":"` + inviteID + `","wrapped":"","claim_hash":"` + testClaimHash + `","tier_id":"` + tierID + `"}`
+		req, _ := http.NewRequest("POST", ts.URL+"/api/admin/key-invites", strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer admintok")
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("mint: %v", err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+
+	if code := mint("coh-bad", "nope"); code != 400 {
+		t.Fatalf("mint with unknown level: code=%d, want 400", code)
+	}
+	if code := mint("coh-1", tid); code != 200 {
+		t.Fatalf("mint cohort invite: code=%d", code)
+	}
+
+	// The invite lookup names the level (link-holders only, like description).
+	resp, err := http.Get(ts.URL + "/api/key-invite/coh-1")
+	if err != nil {
+		t.Fatalf("lookup: %v", err)
+	}
+	var info struct {
+		OK       bool   `json:"ok"`
+		TierName string `json:"tier_name"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&info); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	resp.Body.Close()
+	if !info.OK || info.TierName != "January 2027" {
+		t.Fatalf("lookup: %+v", info)
+	}
+
+	// Claim → the joiner is in the level, attributed to the invite.
+	ki, _, _ := srv.db.getKeyInvite("coh-1")
+	if _, ok, err := srv.db.claimKeyInvite("coh-1", "phone", "", testClaimSecret); !ok || err != nil {
+		t.Fatalf("claim: ok=%v err=%v", ok, err)
+	}
+	if !srv.db.tierMember(tid, ki.UserID) {
+		t.Fatalf("claimer not in the cohort level")
+	}
+	var src string
+	srv.db.sql.QueryRow("SELECT source FROM user_tiers WHERE tier_id = ? AND user_id = ?", tid, ki.UserID).Scan(&src)
+	if src != "invite" {
+		t.Fatalf("assignment source = %q, want invite", src)
+	}
+
+	// An add-device claim later never re-assigns: leave the level, add a
+	// device, still out.
+	if err := srv.db.unassignTier(tid, ki.UserID); err != nil {
+		t.Fatalf("unassign: %v", err)
+	}
+	if err := srv.db.createKeyInvite("coh-dev", ki.UserID, "wrap", testClaimHash, 0); err != nil {
+		t.Fatalf("device invite: %v", err)
+	}
+	if err := srv.db.setInviteTier("coh-dev", tid); err != nil {
+		t.Fatalf("setInviteTier: %v", err)
+	}
+	if _, ok, err := srv.db.claimKeyInvite("coh-dev", "laptop", "", testClaimSecret); !ok || err != nil {
+		t.Fatalf("device claim: ok=%v err=%v", ok, err)
+	}
+	if srv.db.tierMember(tid, ki.UserID) {
+		t.Fatalf("add-device claim re-assigned a left level")
+	}
+
+	// A level deleted between mint and claim fails safe: claim succeeds, no
+	// assignment (tierExists guard in claimKeyInvite).
+	if code := mint("coh-2", tid); code != 200 {
+		t.Fatalf("mint 2: code=%d", code)
+	}
+	if err := srv.db.deleteTier(tid); err != nil {
+		t.Fatalf("deleteTier: %v", err)
+	}
+	ki2, _, _ := srv.db.getKeyInvite("coh-2")
+	if _, ok, err := srv.db.claimKeyInvite("coh-2", "", "", testClaimSecret); !ok || err != nil {
+		t.Fatalf("claim after delete: ok=%v err=%v", ok, err)
+	}
+	if srv.db.tierMember(tid, ki2.UserID) {
+		t.Fatalf("assignment to a deleted level")
+	}
+}

@@ -436,6 +436,7 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("POST /api/key-invite/{id}/claim", s.claimKeyInvite)
 	mux.HandleFunc("POST /api/key-invite/{id}/adopt", s.adoptKeyInvite)
 	mux.HandleFunc("POST /api/admin/key-invites", s.createKeyInvite)
+	mux.HandleFunc("GET /api/admin/tiers", s.adminTiers)
 	mux.HandleFunc("GET /api/admin/users", s.listUsers)
 	mux.HandleFunc("POST /api/admin/users/{id}/remove", s.removeUser)
 	mux.HandleFunc("POST /api/admin/users/{id}/label", s.renameUser)
@@ -875,6 +876,12 @@ func (s *Server) setPubkey(w http.ResponseWriter, r *http.Request) {
 	if firstKey {
 		out, _ := json.Marshal(map[string]any{"type": "joined", "user_id": uid})
 		s.hub.broadcast <- outbound{data: out}
+		// A cohort joiner is only NOW wrappable-to: prod each of their levels'
+		// key holders (targeted, keyless). The holder backfill in loadTiers
+		// self-heals later regardless; this makes the common case immediate.
+		for _, tid := range s.db.userTiersNeedingKeys(uid) {
+			s.prodTierHolders(tid, uid)
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
@@ -1456,6 +1463,21 @@ func (s *Server) nudgeInstanceKey(w http.ResponseWriter, r *http.Request) {
 	out, _ := json.Marshal(msg)
 	s.hub.broadcast <- outbound{data: out} // members:nil → everyone
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// adminTiers lists the access levels for the admin console's cohort picker
+// (bearer-token surface — the console holds no member token). Same rows the
+// member endpoint serves, unpersonalised.
+func (s *Server) adminTiers(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAdmin(w, r) {
+		return
+	}
+	ts, err := s.db.listTiers("")
+	if err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"tiers": ts})
 }
 
 // ---- tiers ----------------------------------------------------------------
@@ -2389,6 +2411,10 @@ func (s *Server) createKeyInvite(w http.ResponseWriter, r *http.Request) {
 		// add-instance for a fresh instance's first user (and available to admins
 		// for promoting someone at invite time). See docs/conversational-onboarding.md.
 		GrantsAdmin bool `json:"grants_admin"`
+		// TierID makes this a COHORT invite: the claimer is assigned that
+		// access level on first-device claim ('invite' source). Admin-minted
+		// only, which is what keeps level assignment an admin power.
+		TierID string `json:"tier_id"`
 	}
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
 		httpError(w, http.StatusBadRequest, "bad request")
@@ -2435,12 +2461,22 @@ func (s *Server) createKeyInvite(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if body.TierID != "" && !s.db.tierExists(body.TierID) {
+		httpError(w, http.StatusBadRequest, "bad access level")
+		return
+	}
 	if err := s.db.createKeyInvite(body.ID, userID, body.Wrapped, body.ClaimHash, body.Expires); err != nil {
 		httpError(w, http.StatusInternalServerError, "db error")
 		return
 	}
 	if body.GrantsAdmin {
 		if err := s.db.setInviteGrantsAdmin(body.ID); err != nil {
+			httpError(w, http.StatusInternalServerError, "db error")
+			return
+		}
+	}
+	if body.TierID != "" {
+		if err := s.db.setInviteTier(body.ID, body.TierID); err != nil {
 			httpError(w, http.StatusInternalServerError, "db error")
 			return
 		}
@@ -2472,6 +2508,14 @@ func (s *Server) getKeyInvite(w http.ResponseWriter, r *http.Request) {
 		// id, so this stays "invited people only" — it's never on the public read.
 		if d := s.db.getGroupDescription(); d != "" {
 			resp["description"] = d
+		}
+		// A cohort invite says which access level the joiner lands in — the
+		// level NAME is branding-class by design (plaintext space policy), and
+		// like the description it's served to link-holders only.
+		if ki.TierID != "" {
+			if n := s.db.tierName(ki.TierID); n != "" {
+				resp["tier_name"] = n
+			}
 		}
 		// The suggested pre-fill name is NOT returned here — it rides in the invite
 		// link's #fragment (never sent to the server), so the server never sees it.

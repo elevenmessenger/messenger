@@ -472,12 +472,42 @@ function wireCreate() {
   document.getElementById("createForm").onsubmit = async (e) => {
     e.preventDefault();
     const label = document.getElementById("label").value.trim();
-    const minted = await mintInvite(label, null);
+    const tierSel = document.getElementById("inviteTier");
+    const minted = await mintInvite(label, null, false, null, false, (tierSel && tierSel.value) || "");
     if (!minted) return;
     document.getElementById("label").value = "";
     showInviteModal(minted.link, label || "New invite");
     loadUsers();
   };
+  loadInviteTiers();
+}
+
+// Cohort invites: when the space has access levels, the invite form offers
+// "add them to <level>" — the claimer lands in that level on join (their
+// level key follows from a holder once they publish a pubkey).
+async function loadInviteTiers() {
+  const sel = document.getElementById("inviteTier");
+  if (!sel) return;
+  let tiers = [];
+  try {
+    tiers = (await (await api("GET", "/api/admin/tiers")).json()).tiers || [];
+  } catch {
+    return; // older server or offline — the picker just stays hidden
+  }
+  if (!tiers.length) return;
+  sel.textContent = "";
+  const none = document.createElement("option");
+  none.value = "";
+  none.textContent = "No access level";
+  sel.appendChild(none);
+  for (const t of tiers) {
+    if (t.key_lost) continue; // a dead level can't receive anyone
+    const o = document.createElement("option");
+    o.value = t.id;
+    o.textContent = `Add them to ${t.name}`;
+    sel.appendChild(o);
+  }
+  sel.classList.remove("hidden");
 }
 
 // Adding an agent is a deliberate, separate action from inviting a person: it
@@ -512,7 +542,7 @@ function wireCreateAgent() {
 // Mint a single-use invite: generate the secret T client-side, wrap the group
 // key under it, and store only {id, wrapped} server-side. Pass a userId to
 // re-issue for an existing person (add/recover a device). Returns the link.
-async function mintInvite(label, userId, agent, config, grantsAdmin) {
+async function mintInvite(label, userId, agent, config, grantsAdmin, tierID) {
   // Auth-only invite (threads model): no instance-wide key to wrap — the joiner
   // generates their own user keypair on join. See docs/threads-and-dms.md.
   const T = randomSecret();
@@ -528,6 +558,7 @@ async function mintInvite(label, userId, agent, config, grantsAdmin) {
     claim_hash: claimHash,
     agent: !!agent,
     grants_admin: !!grantsAdmin,
+    tier_id: tierID || "",
     ...(config || {}), // model, system_prompt, docs — agent only
   });
   if (!res.ok) {

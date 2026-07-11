@@ -582,6 +582,10 @@ CREATE TABLE IF NOT EXISTS member_bots (
 		// never force-joined). Admin-set, meaningful only while visibility is
 		// 'open' — joining still needs no key material beyond open_key.
 		"ALTER TABLE threads ADD COLUMN default_join INTEGER NOT NULL DEFAULT 0",
+		// Cohort invites (docs/community-and-tiers.md): an invite may carry an
+		// access level — its claimer is assigned the level on first-device
+		// claim ('invite' source). Admin-set only.
+		"ALTER TABLE key_invites ADD COLUMN tier_id TEXT",
 		// One-way mint marker: set (transactionally, with the first grants)
 		// when a level's key is first created. "Zero key rows" must NOT mean
 		// "never minted" — holders can all be removed later, and silently
@@ -1014,6 +1018,7 @@ type KeyInvite struct {
 	ThreadID    string // the pending DM this invite drops the joiner into ("" if none)
 	ClaimHash   string // hashToken of the claim secret; "" for pre-migration invites
 	GrantsAdmin bool   // a setup invite: claiming makes the user the (first) admin
+	TierID      string // cohort invite: the access level its claimer joins ("" = none)
 	Used        bool
 	Expired     bool
 }
@@ -1024,8 +1029,8 @@ func (db *DB) getKeyInvite(id string) (KeyInvite, bool, error) {
 	var threadID, claimHash sql.NullString
 	var grantsAdmin int
 	err := db.sql.QueryRow(
-		"SELECT id, user_id, wrapped, thread_id, claim_hash, COALESCE(grants_admin, 0), used_at, expires_at FROM key_invites WHERE id = ?", id,
-	).Scan(&ki.ID, &ki.UserID, &ki.Wrapped, &threadID, &claimHash, &grantsAdmin, &used, &exp)
+		"SELECT id, user_id, wrapped, thread_id, claim_hash, COALESCE(grants_admin, 0), COALESCE(tier_id, ''), used_at, expires_at FROM key_invites WHERE id = ?", id,
+	).Scan(&ki.ID, &ki.UserID, &ki.Wrapped, &threadID, &claimHash, &grantsAdmin, &ki.TierID, &used, &exp)
 	if err == sql.ErrNoRows {
 		return KeyInvite{}, false, nil
 	}
@@ -1136,6 +1141,12 @@ func (db *DB) claimKeyInvite(id, deviceLabel, wrappedSelf, claimSecret string) (
 		// would brick the invite — and a missed default join is recoverable
 		// (the group is one Discover tap away).
 		_ = db.joinDefaultThreads(ki.UserID)
+		// A cohort invite also carries an access level — assign it now
+		// ('invite' source), same best-effort rule. Their level key follows
+		// once they publish a pubkey (setPubkey prods the holders).
+		if ki.TierID != "" && db.tierExists(ki.TierID) {
+			_ = db.assignTier(ki.TierID, ki.UserID, "invite")
+		}
 	}
 	if ki.ThreadID != "" && wrappedSelf != "" {
 		// They're already a member of the pending DM (added at invite time); this
@@ -1818,6 +1829,45 @@ func (db *DB) tierKeyMinted(tierID string) bool {
 		return false
 	}
 	return x == 1
+}
+
+// setInviteTier attaches an access level to an invite (a cohort invite): the
+// claimer is assigned the level on first-device claim (claimKeyInvite).
+func (db *DB) setInviteTier(inviteID, tierID string) error {
+	_, err := db.sql.Exec("UPDATE key_invites SET tier_id = ? WHERE id = ?", tierID, inviteID)
+	return err
+}
+
+// tierName returns a level's plaintext name ("" if unknown). Names are
+// branding-class by design — they render on claim screens where no key exists.
+func (db *DB) tierName(id string) string {
+	var n string
+	if db.sql.QueryRow("SELECT name FROM tiers WHERE id = ?", id).Scan(&n) != nil {
+		return ""
+	}
+	return n
+}
+
+// userTiersNeedingKeys lists the levels a member belongs to but holds no key
+// copy for — the setPubkey prod targets (a cohort joiner becomes wrappable-to
+// the moment their pubkey lands).
+func (db *DB) userTiersNeedingKeys(userID string) []string {
+	rows, err := db.sql.Query(`
+		SELECT ut.tier_id FROM user_tiers ut
+		LEFT JOIN tier_keys k ON k.tier_id = ut.tier_id AND k.user_id = ut.user_id
+		WHERE ut.user_id = ? AND k.user_id IS NULL`, userID)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	out := []string{}
+	for rows.Next() {
+		var id string
+		if rows.Scan(&id) == nil {
+			out = append(out, id)
+		}
+	}
+	return out
 }
 
 // tierGatesThreads counts threads (any visibility) whose gate is this level —

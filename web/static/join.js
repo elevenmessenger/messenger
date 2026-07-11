@@ -92,6 +92,9 @@ async function start() {
   // only — it's never on the public read), so the welcome card can say what
   // this place is before the joiner holds any key.
   const spaceDesc = typeof info.description === "string" ? info.description : "";
+  // A cohort invite names the access level the joiner lands in (plaintext by
+  // design, like the description — served to link-holders only).
+  cohortName = typeof info.tier_name === "string" ? info.tier_name : "";
 
   // Note whether this instance has a branding photo (a public flag), so the
   // onboarding cards below can show it instead of the placeholder emoji.
@@ -244,6 +247,8 @@ function markWelcomePending(suggested) {
 // The welcome card: the invite is inspected (a non-consuming GET) but nothing is
 // claimed until a button is pressed. In the native add-chat flow (__lchatEmbed)
 // the person already chose explicitly in the app, so continue straight on.
+let cohortName = ""; // cohort invite: the level the joiner will be part of
+
 // `spaceDesc` is the space's admin-set description (from the invite lookup).
 function showWelcome(kind, onContinue, spaceDesc = "") {
   if (window.__lchatEmbed) return onContinue();
@@ -258,6 +263,15 @@ function showWelcome(kind, onContinue, spaceDesc = "") {
     const d = card.querySelector("#welcome-desc");
     d.textContent = spaceDesc.slice(0, 600);
     d.classList.remove("hidden");
+  }
+  if (cohortName && kind !== "device") {
+    // The cohort line sits under the subtitle: arriving somewhere and being
+    // told which circle you're joining is half the welcome.
+    const c = document.createElement("p");
+    c.className = "sub";
+    c.textContent = `You'll be part of ${cohortName}.`.slice(0, 120);
+    const sub = card.querySelector("#welcome-sub");
+    if (sub) sub.after(c);
   }
   if (kind === "device") {
     // document.title carries the substituted group name.
