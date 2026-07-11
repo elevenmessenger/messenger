@@ -82,20 +82,27 @@ echo "──────── generated schemes ────────"
 ls -la "$IOS_DIR/LChat.xcodeproj/xcshareddata/xcschemes/" || true
 echo "✓ project present: $IOS_DIR/LChat.xcodeproj"
 
-# Xcode Cloud's build step runs with -disableAutomaticPackageResolution, so it
-# needs a Package.resolved committed inside the project. Ours is generated fresh
-# (and gitignored), so no such file exists — resolve here to write it before the
-# locked-down build step. Our own invocation isn't passed the disable flag, so
-# it resolves normally. (We deliberately don't pass -derivedDataPath: that dir
-# isn't writable yet during post-clone and errored with EX_IOERR/74; the resolve
-# writes Package.resolved into the project workspace regardless.)
-RESOLVED="$IOS_DIR/LChat.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved"
-echo "──────── resolving Swift packages ────────"
-xcodebuild -resolvePackageDependencies -project "$IOS_DIR/LChat.xcodeproj" -scheme LChat
-if [ ! -f "$RESOLVED" ]; then
-  echo "✗ ERROR: package resolution did not write $RESOLVED" >&2
+# Xcode Cloud's build step runs with automatic package resolution DISABLED
+# (environment-wide), so it demands a Package.resolved already inside the
+# project and refuses to resolve one itself. Our .xcodeproj is generated fresh
+# (and gitignored), and we can't resolve on the runner either (same disabled
+# state — `xcodebuild -resolvePackageDependencies` exits 74 there). So we ship a
+# committed Package.resolved next to this script and stage it into the generated
+# workspace. Xcode Cloud then finds it and never needs to resolve.
+#
+# KEEP IN SYNC with the Sparkle pin in project.yml: when Sparkle's version
+# changes, regenerate locally and re-copy —
+#   cd ios && xcodebuild -resolvePackageDependencies -project LChat.xcodeproj -scheme LChat
+#   cp LChat.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved ci_scripts/Package.resolved
+SRC_RESOLVED="$IOS_DIR/ci_scripts/Package.resolved"
+SWIFTPM_DIR="$IOS_DIR/LChat.xcodeproj/project.xcworkspace/xcshareddata/swiftpm"
+echo "──────── staging committed Package.resolved ────────"
+if [ ! -f "$SRC_RESOLVED" ]; then
+  echo "✗ ERROR: $SRC_RESOLVED missing — commit it (see comment above)" >&2
   exit 1
 fi
-echo "✓ Package.resolved written:"
-cat "$RESOLVED"
+mkdir -p "$SWIFTPM_DIR"
+cp "$SRC_RESOLVED" "$SWIFTPM_DIR/Package.resolved"
+echo "✓ staged Package.resolved:"
+cat "$SWIFTPM_DIR/Package.resolved"
 echo "════════════ ci_post_clone: done ════════════"
