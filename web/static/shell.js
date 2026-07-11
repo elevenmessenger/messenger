@@ -1769,6 +1769,14 @@ function inviteAllowed() {
   return !!(me && me.role === "admin");
 }
 
+// Whether THIS member holds the admin role — gates the Admin app's entry
+// points in the pickers. A UI nicety, not security: the Admin app re-checks
+// the role through its host bridge (/api/me) before doing anything.
+function isAdmin() {
+  const me = roster.find((e) => e.user_id === myUserId);
+  return !!(me && me.role === "admin");
+}
+
 // True when a composer holds unsent text — reload paths check this so picking up
 // an update never eats someone's draft. Covers every mounted chat-app composer
 // (Split view shows two) plus the legacy #text box.
@@ -1906,6 +1914,7 @@ window.lchatPaletteItems = () => {
 actions.push({ id: "discover", label: "Discover groups" });
   if (inviteAllowed()) actions.push({ id: "invite", label: "Invite someone" });
   if (personalApps().length) actions.push({ id: "apps", label: "Open apps" });
+  if (isAdmin()) actions.push({ id: "admin", label: "Open admin" });
   actions.push(
     { id: "add-device", label: "Add a device" },
     { id: "theme", label: "Theme" },
@@ -1922,6 +1931,10 @@ window.lchatPaletteRun = (kind, id) => {
     discover: showDiscover,
     invite: () => showNewChat("invite"),
     apps: showApps,
+    admin: async () => {
+      const id = await resolveAppThread("admin");
+      if (id) openThread(id);
+    },
     "add-device": addDevice,
     theme: showThemePicker,
     "edit-profile": editProfile,
@@ -7343,6 +7356,11 @@ function showNewChat(startMode) {
         (a.title || a.name).toLowerCase().includes(q) &&
         (!a.requiresService || (connectedServices && connectedServices.has(a.requiresService))),
     );
+  // The Admin app is system-scope (deliberately absent from personalApps), but
+  // admins get its row in the Apps section all the same — the discoverable way
+  // in, beyond the /admin command. Null for everyone else.
+  const adminApp = isAdmin() ? { name: "admin", title: "Admin", glyph: "🛠️" } : null;
+  const adminMatches = (q) => !!adminApp && adminApp.title.toLowerCase().includes(q);
   const addAppRow = (listEl, app) => {
     const b = document.createElement("button");
     b.className = "list-row";
@@ -7476,11 +7494,12 @@ const disc = document.createElement("button");
         card.appendChild(p);
       }
       const apps = matchingApps("");
-      if (apps.length) {
+      if (apps.length || adminApp) {
         const list = document.createElement("div");
         list.className = "pick-list";
         list.appendChild(pickerSection("Apps"));
         for (const app of apps) addAppRow(list, app);
+        if (adminApp) addAppRow(list, adminApp);
         card.appendChild(list);
       }
       return;
@@ -7626,7 +7645,8 @@ const disc = document.createElement("button");
       const people = others.filter((e) => !e.is_agent && rosterMatches(e, q));
       const helpers = others.filter((e) => e.is_agent && rosterMatches(e, q));
       const apps = mode === "people" ? matchingApps(q) : [];
-      if (!people.length && !helpers.length && !apps.length) {
+      const showAdmin = mode === "people" && adminMatches(q);
+      if (!people.length && !helpers.length && !apps.length && !showAdmin) {
         const p = document.createElement("p");
         p.className = "sub";
         p.style.padding = "12px 28px";
@@ -7634,12 +7654,13 @@ const disc = document.createElement("button");
         list.appendChild(p);
         return;
       }
-      if (people.length && (helpers.length || apps.length)) list.appendChild(pickerSection("People"));
+      if (people.length && (helpers.length || apps.length || showAdmin)) list.appendChild(pickerSection("People"));
       for (const e of people) addRow(e);
       if (helpers.length) list.appendChild(pickerSection("Helpers"));
       for (const e of helpers) addRow(e);
-      if (apps.length) list.appendChild(pickerSection("Apps"));
+      if (apps.length || showAdmin) list.appendChild(pickerSection("Apps"));
       for (const app of apps) addAppRow(list, app);
+      if (showAdmin) addAppRow(list, adminApp);
     };
     filter.addEventListener("input", renderList);
     renderList();

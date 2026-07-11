@@ -105,6 +105,15 @@ struct NewChatPopover: View {
                         ForEach(ThreadStore.personalApps, id: \.id) { appEntry in
                             appRow(appEntry)
                         }
+                        // The Admin app is system-scope (never in personalApps);
+                        // admins get its row here all the same — the discoverable
+                        // way in beyond /admin. Same open action, popover closes
+                        // into the thread via onCreated like every app row.
+                        if store.isAdmin {
+                            appRow(("admin", "Admin", "🛠️"))
+                                .accessibilityLabel("Admin")
+                                .accessibilityHint("Opens this space's admin panel")
+                        }
                     } else {
                         Text("SHARED APPS")
                             .font(.system(size: 10, weight: .semibold))
