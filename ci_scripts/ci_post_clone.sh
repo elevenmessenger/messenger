@@ -18,22 +18,46 @@
 
 set -eu
 
-echo "▸ ci_post_clone: generating the Xcode project with XcodeGen"
+echo "════════════ ci_post_clone: start ════════════"
+echo "pwd                        = $(pwd)"
+echo "script                     = $0"
+echo "CI_PRIMARY_REPOSITORY_PATH = ${CI_PRIMARY_REPOSITORY_PATH:-<unset>}"
+echo "CI_WORKSPACE               = ${CI_WORKSPACE:-<unset>}"
+echo "CI_WORKSPACE_PATH          = ${CI_WORKSPACE_PATH:-<unset>}"
+echo "CI_DERIVED_DATA_PATH       = ${CI_DERIVED_DATA_PATH:-<unset>}"
+echo "CI_XCODE_PROJECT           = ${CI_XCODE_PROJECT:-<unset>}"
+echo "CI_XCODE_SCHEME            = ${CI_XCODE_SCHEME:-<unset>}"
+echo "CI_BUILD_NUMBER            = ${CI_BUILD_NUMBER:-<unset>}"
 
 # Don't let brew spend minutes auto-updating itself/formulae on every build.
 export HOMEBREW_NO_AUTO_UPDATE=1
 export HOMEBREW_NO_INSTALL_CLEANUP=1
 
+# Locate the repo root. Prefer the documented env var; fall back to walking up
+# from this script's own directory (the working dir is ci_scripts/).
+REPO="${CI_PRIMARY_REPOSITORY_PATH:-}"
+if [ -z "$REPO" ]; then
+  REPO="$(cd "$(dirname "$0")/.." && pwd)"
+  echo "▸ CI_PRIMARY_REPOSITORY_PATH unset — derived REPO from script dir"
+fi
+echo "REPO = $REPO"
+echo "──────── repo root listing ────────"
+ls -la "$REPO" || true
+
 if ! command -v xcodegen >/dev/null 2>&1; then
   echo "▸ installing xcodegen via Homebrew"
   brew install xcodegen
 fi
+echo "xcodegen at $(command -v xcodegen) — $(xcodegen --version)"
 
-xcodegen --version
+if [ ! -f "$REPO/ios/project.yml" ]; then
+  echo "✗ ERROR: $REPO/ios/project.yml not found — repo layout is not what we expect" >&2
+  exit 1
+fi
 
-# project.yml lives in ios/. Generate in place so ios/LChat.xcodeproj (and its
-# shared schemes) exist for the build.
-cd "$CI_PRIMARY_REPOSITORY_PATH/ios"
+cd "$REPO/ios"
+echo "──────── ios/ before generate ────────"
+ls -la
 
 # TestFlight rejects a re-uploaded build number, so stamp Xcode Cloud's
 # monotonic CI_BUILD_NUMBER into CURRENT_PROJECT_VERSION before generating.
@@ -47,4 +71,14 @@ fi
 
 xcodegen generate
 
-echo "▸ ci_post_clone: done — $(ls -d LChat.xcodeproj)"
+echo "──────── ios/ after generate ────────"
+ls -la
+
+if [ ! -d "$REPO/ios/LChat.xcodeproj" ]; then
+  echo "✗ ERROR: xcodegen ran but $REPO/ios/LChat.xcodeproj does not exist" >&2
+  exit 1
+fi
+echo "──────── generated schemes ────────"
+ls -la "$REPO/ios/LChat.xcodeproj/xcshareddata/xcschemes/" || true
+echo "✓ project present: $REPO/ios/LChat.xcodeproj"
+echo "════════════ ci_post_clone: done ════════════"
