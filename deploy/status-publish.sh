@@ -320,6 +320,7 @@ build_fleet() {
   local boxes
   boxes=$(sqj "SELECT json_array(json_object(
     'label', '$(box_label)',
+    'always_on', $systemd_n,
     'awake', json('$awake_json'),
     'asleep', json('$asleep_json'),
     'load', json('$load_json')))")
