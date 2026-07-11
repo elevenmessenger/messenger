@@ -12,6 +12,12 @@
       "done.keys"
     ]
   },
+  "resumeUnless": {
+    "all": [
+      "bridge.enrolled",
+      "!done.keys"
+    ]
+  },
   "resumeSay": "Welcome back — let's pick up where we left off.",
   "steps": [
     {
@@ -137,6 +143,10 @@
         {
           "label": "Skip for now",
           "spent": "Skipped",
+          "record": {
+            "label": "skipped the contact email",
+            "value": "skipped"
+          },
           "goto": "photo"
         }
       ],
@@ -186,6 +196,10 @@
           "label": "Skip for now",
           "spent": "Skipped",
           "cancelInput": true,
+          "record": {
+            "label": "skipped the space photo",
+            "value": "skipped"
+          },
           "goto": "invites"
         }
       ],
@@ -309,10 +323,10 @@
             "vars.backedUp": true
           },
           "recordIfNew": {
-            "label": "Saved your credentials securely with a passkey",
+            "label": "Signed in — your space's key is safe",
             "value": "passkey"
           },
-          "sayIfNew": "Your key is safely backed up behind your passkey. ✅",
+          "sayIfNew": "You're signed in — your space's key is safe. ✅",
           "goto": "finish"
         },
         {
@@ -328,7 +342,7 @@
           "text": "Now the most important thing of all. 🔑\n\nEverything here is locked with a key that exists only on your devices. There's no password reset and no support desk — not even whoever runs the server can read your messages or recover that key. That's not a flaw; it's the whole point.\n\nBut it means: right now, this browser holds the only key to your space. If it's lost — cleared, broken, stolen — your space is gone with it, and nobody can get it back."
         },
         {
-          "text": "Sign in with Eleven and your key stays safe with your passkey — one tap, and you'll be brought straight back."
+          "text": "Sign in with Eleven and your key stays safe — one tap, your face or fingerprint, and you'll be brought straight back."
         }
       ],
       "chips": [
@@ -360,10 +374,10 @@
             "vars.backedUp": true
           },
           "recordIfNew": {
-            "label": "Saved your credentials securely with a passkey",
+            "label": "Signed in — your space's key is safe",
             "value": "passkey"
           },
-          "sayIfNew": "Your key is safely backed up behind your passkey. ✅",
+          "sayIfNew": "You're signed in — your space's key is safe. ✅",
           "goto": "finish"
         }
       ],
@@ -375,7 +389,7 @@
           "text": "Last thing — the key. 🔑\n\nThis space is locked with a key that was just created here, in this browser. Your Eleven sign-in doesn't hold it yet — so if this browser is lost, the space goes with it."
         },
         {
-          "text": "Sign in and it's added to your passkey — one tap, and you'll be brought straight back."
+          "text": "Sign in and it's added to your account — one tap, and you'll be brought straight back."
         }
       ],
       "chips": [
@@ -416,8 +430,8 @@
             "step": "keys",
             "label": {
               "if": "bridge.enrolled",
-              "then": "Saved your credentials securely with a passkey",
-              "else": "Saved your credentials with a passkey (in your browser)"
+              "then": "Signed in — your space's key is safe",
+              "else": "Signed in (in this browser)"
             },
             "value": "passkey"
           },
@@ -431,7 +445,7 @@
           "spent": "Skipped",
           "record": {
             "step": "keys",
-            "label": "Skipped the credentials backup for now",
+            "label": "Skipped signing in for now",
             "value": "skipped"
           },
           "set": {
@@ -449,12 +463,12 @@
       },
       "bubbles": [
         {
-          "text": "I have to be straight with you: without a backup, one lost or cleared browser means this space and everything in it is gone — permanently, for everyone, and no one can help. I'll remind you again in a day or so."
+          "text": "I have to be straight with you: if you don't sign in, one lost or cleared browser means this space and everything in it is gone — permanently, for everyone, and no one can help. I'll remind you again in a day or so."
         }
       ],
       "chips": [
         {
-          "label": "Go back and save it",
+          "label": "Go back and sign in",
           "advancing": false,
           "effect": {
             "verb": "savePasskey"
@@ -470,7 +484,7 @@
           "spent": "Understood",
           "record": {
             "step": "keys",
-            "label": "Skipped the credentials backup for now",
+            "label": "Skipped signing in for now",
             "value": "skipped"
           },
           "set": {
@@ -502,7 +516,7 @@
             "Everything we just set up lives in your Admin panel — invite links, the space's name and photo, who can invite. Type `/admin` anywhere to open it; it's yours alone as this space's admin.",
             {
               "if": "!vars.backedUp",
-              "text": "\n\nAnd do come back to that key backup soon."
+              "text": "\n\nOne more reminder before you go: you haven't signed in, so this browser holds the only key to this space. If it's lost or cleared, the space is gone with it — for everyone. Sign in any time and it's safe."
             }
           ]
         },
@@ -511,6 +525,14 @@
         }
       ],
       "chips": [
+        {
+          "if": "!vars.backedUp",
+          "label": "Sign in",
+          "advancing": false,
+          "effect": {
+            "verb": "savePasskey"
+          }
+        },
         {
           "label": "Open admin",
           "advancing": false,
