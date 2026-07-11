@@ -69,6 +69,9 @@ function verb(name, args, env) {
       return bridge.setContactEmail(args[0]);
     case "setUserInvites":
       return bridge.setUserInvites(args[0]);
+    case "setFeature":
+      // The extras steps' gates ("ai" | "bots" | "apps" → the #712 settings).
+      return bridge.setFeature(args[0], args[1]);
     case "adoptServerPhoto":
       return bridge.adoptServerPhoto(env.threadId, args[0], args[1]);
     case "savePasskey":
