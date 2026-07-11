@@ -536,6 +536,18 @@ CREATE TABLE IF NOT EXISTS member_bots (
 		// blobs above, not even other members can open it; the server holds
 		// ciphertext either way.
 		"ALTER TABLE users ADD COLUMN nicknames_blob TEXT",
+		// Open "community" groups (docs/community-and-tiers.md): a group any
+		// member can discover and self-join. visibility is 'invite' (default)
+		// or 'open'; open_key is the thread's AES key encrypted under the
+		// shared instance key — every member can unwrap it client-side, while
+		// the server (which never holds the instance key) cannot.
+		"ALTER TABLE threads ADD COLUMN visibility TEXT NOT NULL DEFAULT 'invite'",
+		"ALTER TABLE threads ADD COLUMN open_key TEXT",
+		// Default groups (Slack's #general): open groups every NEW member is
+		// auto-joined to on their first device claim (existing members are
+		// never force-joined). Admin-set, meaningful only while visibility is
+		// 'open' — joining still needs no key material beyond open_key.
+		"ALTER TABLE threads ADD COLUMN default_join INTEGER NOT NULL DEFAULT 0",
 	} {
 		if _, err := db.sql.Exec(c); err != nil && !strings.Contains(err.Error(), "duplicate column") {
 			return err
@@ -1040,6 +1052,9 @@ func (db *DB) claimKeyInvite(id, deviceLabel, wrappedSelf, claimSecret string) (
 	if n, _ := res.RowsAffected(); n == 0 {
 		return "", false, nil // already claimed
 	}
+	// First device = this person is entering the space (an add-device claim
+	// has devices already). Checked before the token insert below creates one.
+	firstDevice := db.deviceCount(ki.UserID) == 0
 	tok, err := randToken()
 	if err != nil {
 		return "", false, err
@@ -1050,6 +1065,13 @@ func (db *DB) claimKeyInvite(id, deviceLabel, wrappedSelf, claimSecret string) (
 	)
 	if err != nil {
 		return "", false, err
+	}
+	if firstDevice {
+		// Land the newcomer in every default open group. Best-effort ON
+		// PURPOSE: used_at is already burned above, so failing the claim here
+		// would brick the invite — and a missed default join is recoverable
+		// (the group is one Discover tap away).
+		_ = db.joinDefaultThreads(ki.UserID)
 	}
 	if ki.ThreadID != "" && wrappedSelf != "" {
 		// They're already a member of the pending DM (added at invite time); this
@@ -1605,6 +1627,15 @@ type Thread struct {
 	// Pinned is true when the requesting user keeps this chat at the top of
 	// their list.
 	Pinned bool `json:"pinned,omitempty"`
+	// Visibility is "open" for a community group any member can discover and
+	// join (see openThreads); omitted for ordinary invite-only threads.
+	Visibility string `json:"visibility,omitempty"`
+	// OpenKey is the thread key encrypted under the instance key (open groups
+	// only) — the key source for members who joined self-serve and so have no
+	// per-member wrapped copy in thread_keys.
+	OpenKey string `json:"open_key,omitempty"`
+	// DefaultJoin marks an open group new members are auto-joined to.
+	DefaultJoin bool `json:"default_join,omitempty"`
 }
 
 // ThreadMemberKey pairs a member with the thread key wrapped to their pubkey.
@@ -1616,6 +1647,14 @@ type ThreadMemberKey struct {
 // createThread creates a thread with its members and their wrapped key blobs in
 // one transaction. nameBlob is the client-encrypted group name ("" for dm/self).
 func (db *DB) createThread(kind, nameBlob string, members []ThreadMemberKey) (string, error) {
+	return db.createThreadVis(kind, nameBlob, members, "", "")
+}
+
+// createThreadVis also stamps visibility + open_key for open community groups
+// (see openThreads). "" visibility means the default 'invite'. Members with an
+// empty Wrapped get no thread_keys row — an open group's key reaches them via
+// open_key instead.
+func (db *DB) createThreadVis(kind, nameBlob string, members []ThreadMemberKey, visibility, openKey string) (string, error) {
 	id, err := randToken()
 	if err != nil {
 		return "", err
@@ -1630,12 +1669,22 @@ func (db *DB) createThread(kind, nameBlob string, members []ThreadMemberKey) (st
 	if nameBlob != "" {
 		nb = nameBlob
 	}
-	if _, err := tx.Exec("INSERT INTO threads(id, kind, name_blob, created_at) VALUES(?, ?, ?, ?)", id, kind, nb, now); err != nil {
+	if visibility == "" {
+		visibility = "invite"
+	}
+	var ok any
+	if openKey != "" {
+		ok = openKey
+	}
+	if _, err := tx.Exec("INSERT INTO threads(id, kind, name_blob, created_at, visibility, open_key) VALUES(?, ?, ?, ?, ?, ?)", id, kind, nb, now, visibility, ok); err != nil {
 		return "", err
 	}
 	for _, m := range members {
 		if _, err := tx.Exec("INSERT INTO thread_members(thread_id, user_id, created_at) VALUES(?, ?, ?)", id, m.UserID, now); err != nil {
 			return "", err
+		}
+		if m.Wrapped == "" {
+			continue
 		}
 		if _, err := tx.Exec("INSERT INTO thread_keys(thread_id, user_id, wrapped) VALUES(?, ?, ?)", id, m.UserID, m.Wrapped); err != nil {
 			return "", err
@@ -1733,6 +1782,7 @@ func (db *DB) threadsForUser(userID string) ([]Thread, error) {
 		  COALESCE((SELECT blob FROM messages WHERE thread_id = t.id ORDER BY id DESC LIMIT 1), ''),
 		  COALESCE((SELECT created_at FROM messages WHERE thread_id = t.id ORDER BY id DESC LIMIT 1), 0),
 		  COALESCE(t.avatar_blob, ''),
+		  COALESCE(t.visibility, 'invite'), COALESCE(t.open_key, ''), COALESCE(t.default_join, 0),
 		  EXISTS(SELECT 1 FROM hidden_threads h WHERE h.thread_id = t.id AND h.user_id = m.user_id),
 		  EXISTS(SELECT 1 FROM pinned_threads p WHERE p.thread_id = t.id AND p.user_id = m.user_id) AS pinned,
 		  COALESCE((SELECT last_read_at FROM read_marks r WHERE r.thread_id = t.id AND r.user_id = m.user_id), 0)
@@ -1753,8 +1803,11 @@ func (db *DB) threadsForUser(userID string) ([]Thread, error) {
 	out := []Thread{}
 	for rows.Next() {
 		var t Thread
-		if err := rows.Scan(&t.ID, &t.Kind, &t.NameBlob, &t.CreatedAt, &t.Wrapped, &t.LastBlob, &t.LastAt, &t.Avatar, &t.Hidden, &t.Pinned, &t.LastReadAt); err != nil {
+		if err := rows.Scan(&t.ID, &t.Kind, &t.NameBlob, &t.CreatedAt, &t.Wrapped, &t.LastBlob, &t.LastAt, &t.Avatar, &t.Visibility, &t.OpenKey, &t.DefaultJoin, &t.Hidden, &t.Pinned, &t.LastReadAt); err != nil {
 			return nil, err
+		}
+		if t.Visibility == "invite" {
+			t.Visibility = "" // the default; keep the JSON row lean
 		}
 		out = append(out, t)
 	}
@@ -1767,6 +1820,126 @@ func (db *DB) threadsForUser(userID string) ([]Thread, error) {
 		}
 	}
 	return out, nil
+}
+
+// OpenThread is a community-directory row: enough for any member to render
+// and self-join an open group. The name/avatar blobs decrypt with the thread
+// key, which every member can reach via open_key + the instance key — so the
+// whole directory is readable by any member and by nobody else.
+type OpenThread struct {
+	ID          string `json:"id"`
+	NameBlob    string `json:"name_blob,omitempty"`
+	CreatedAt   int64  `json:"created_at"`
+	Avatar      string `json:"avatar,omitempty"`
+	OpenKey     string `json:"open_key"`
+	MemberCount int    `json:"member_count"`
+	Joined      bool   `json:"joined"`
+	DefaultJoin bool   `json:"default_join,omitempty"`
+}
+
+// openThreads lists every open group (joined or not) for the community
+// directory, busiest first.
+func (db *DB) openThreads(userID string) ([]OpenThread, error) {
+	rows, err := db.sql.Query(`
+		SELECT t.id, COALESCE(t.name_blob, ''), t.created_at, COALESCE(t.avatar_blob, ''), COALESCE(t.open_key, ''),
+		  (SELECT COUNT(*) FROM thread_members m WHERE m.thread_id = t.id) AS n,
+		  EXISTS(SELECT 1 FROM thread_members m WHERE m.thread_id = t.id AND m.user_id = ?),
+		  COALESCE(t.default_join, 0)
+		FROM threads t
+		WHERE t.visibility = 'open'
+		ORDER BY n DESC, t.created_at DESC`, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []OpenThread{}
+	for rows.Next() {
+		var t OpenThread
+		if err := rows.Scan(&t.ID, &t.NameBlob, &t.CreatedAt, &t.Avatar, &t.OpenKey, &t.MemberCount, &t.Joined, &t.DefaultJoin); err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
+// threadIsOpen reports whether a thread is an open (discoverable) group.
+func (db *DB) threadIsOpen(threadID string) bool {
+	var v string
+	if db.sql.QueryRow("SELECT COALESCE(visibility, 'invite') FROM threads WHERE id = ?", threadID).Scan(&v) != nil {
+		return false
+	}
+	return v == "open"
+}
+
+// setThreadDefault flags (or unflags) an open group as joined-by-default for
+// new members. Policy, not key material — flipping it moves no keys.
+func (db *DB) setThreadDefault(threadID string, def bool) error {
+	v := 0
+	if def {
+		v = 1
+	}
+	_, err := db.sql.Exec("UPDATE threads SET default_join = ? WHERE id = ?", v, threadID)
+	return err
+}
+
+// joinDefaultThreads adds a brand-new member to every default open group —
+// membership rows only, like any self-serve join (open_key carries the key).
+// Closed groups stop defaulting even if their flag is still set. Agents are
+// skipped: auto-adding a bot would silently widen what its sidecar can read,
+// and bot membership must stay a deliberate, disclosed choice (docs/bots.md).
+func (db *DB) joinDefaultThreads(userID string) error {
+	_, err := db.sql.Exec(`
+		INSERT OR IGNORE INTO thread_members(thread_id, user_id, created_at)
+		SELECT t.id, ?, ?
+		FROM threads t
+		WHERE t.visibility = 'open' AND COALESCE(t.default_join, 0) = 1
+		  AND (SELECT COALESCE(is_agent, 0) FROM users WHERE id = ?) = 0`,
+		userID, time.Now().Unix(), userID)
+	return err
+}
+
+var errNotOpen = errors.New("not an open thread")
+
+// joinOpenThread self-serve-joins a member to an open group: a membership row
+// only, no thread_keys row — the group's key reaches them via open_key, which
+// they can already unwrap with the instance key. Errors errNotOpen for
+// anything that isn't an open group (including unknown threads).
+func (db *DB) joinOpenThread(threadID, userID string) error {
+	tx, err := db.sql.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var v string
+	if err := tx.QueryRow("SELECT COALESCE(visibility, 'invite') FROM threads WHERE id = ?", threadID).Scan(&v); err != nil {
+		if err == sql.ErrNoRows {
+			return errNotOpen
+		}
+		return err
+	}
+	if v != "open" {
+		return errNotOpen
+	}
+	if _, err := tx.Exec("INSERT OR IGNORE INTO thread_members(thread_id, user_id, created_at) VALUES(?, ?, ?)", threadID, userID, time.Now().Unix()); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// setThreadVisibility opens or closes a group for discovery. Opening stores
+// open_key only when none exists yet (COALESCE, the grantInstanceKey
+// anti-brick rule: any member may call this, so an overwrite could replace a
+// good key blob with junk and cut off every self-serve joiner). Closing keeps
+// open_key — members who joined self-serve still decrypt through it; 'invite'
+// only stops discovery and new joins.
+func (db *DB) setThreadVisibility(threadID, visibility, openKey string) error {
+	if visibility == "open" {
+		_, err := db.sql.Exec("UPDATE threads SET visibility = 'open', open_key = COALESCE(open_key, ?) WHERE id = ?", openKey, threadID)
+		return err
+	}
+	_, err := db.sql.Exec("UPDATE threads SET visibility = ? WHERE id = ?", visibility, threadID)
+	return err
 }
 
 // removeThreadMember drops a user from a thread (their membership + key copy).

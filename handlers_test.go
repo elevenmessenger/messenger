@@ -1761,6 +1761,180 @@ func TestNicknamesRoundTrip(t *testing.T) {
 	}
 }
 
+// TestOpenGroups covers the community directory: creating an open group,
+// discovering it, self-serve joining, and flipping visibility — including the
+// open_key overwrite guard.
+func TestOpenGroups(t *testing.T) {
+	ts, srv := newTestServer(t)
+
+	mkUser := func(label string) (tok, uid string) {
+		u, err := srv.db.createUser(label)
+		if err != nil {
+			t.Fatalf("createUser %s: %v", label, err)
+		}
+		if err := srv.db.createKeyInvite("inv-"+label, u, "wrap", testClaimHash, 0); err != nil {
+			t.Fatalf("createKeyInvite %s: %v", label, err)
+		}
+		tk, ok, err := srv.db.claimKeyInvite("inv-"+label, label, "", testClaimSecret)
+		if err != nil || !ok {
+			t.Fatalf("claimKeyInvite %s: ok=%v err=%v", label, ok, err)
+		}
+		if err := srv.db.setUserPublicKey(u, "pub-"+label); err != nil {
+			t.Fatalf("setUserPublicKey %s: %v", label, err)
+		}
+		return tk, u
+	}
+	tokA, uidA := mkUser("Alice")
+	tokB, uidB := mkUser("Bob")
+
+	post := func(path, body string) (int, map[string]any) {
+		resp, err := http.Post(ts.URL+path, "application/json", strings.NewReader(body))
+		if err != nil {
+			t.Fatalf("post %s: %v", path, err)
+		}
+		defer resp.Body.Close()
+		var out map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		return resp.StatusCode, out
+	}
+
+	// Open must be group-only, and open requires open_key (and only open may carry one).
+	if code, _ := post("/api/threads", `{"token":"`+tokA+`","kind":"self","visibility":"open","open_key":"ok1","members":[{"user_id":"`+uidA+`","wrapped":"w"}]}`); code != 400 {
+		t.Fatalf("open self thread: code=%d, want 400", code)
+	}
+	if code, _ := post("/api/threads", `{"token":"`+tokA+`","kind":"group","visibility":"open","members":[{"user_id":"`+uidA+`","wrapped":"w"}]}`); code != 400 {
+		t.Fatalf("open group without open_key: code=%d, want 400", code)
+	}
+	if code, _ := post("/api/threads", `{"token":"`+tokA+`","kind":"group","open_key":"ok1","members":[{"user_id":"`+uidA+`","wrapped":"w"}]}`); code != 400 {
+		t.Fatalf("invite group with open_key: code=%d, want 400", code)
+	}
+	// An invite-only group still requires per-member wraps.
+	if code, _ := post("/api/threads", `{"token":"`+tokA+`","kind":"group","members":[{"user_id":"`+uidA+`","wrapped":""}]}`); code != 400 {
+		t.Fatalf("invite group with empty wrap: code=%d, want 400", code)
+	}
+
+	// Create an open group; the creator may omit their wrap (open_key covers them).
+	code, out := post("/api/threads", `{"token":"`+tokA+`","kind":"group","name_blob":"nb","visibility":"open","open_key":"ok1","members":[{"user_id":"`+uidA+`","wrapped":""}]}`)
+	if code != 200 {
+		t.Fatalf("create open group: code=%d", code)
+	}
+	gid, _ := out["thread_id"].(string)
+	if gid == "" {
+		t.Fatalf("create open group: no thread_id in %v", out)
+	}
+	// And an ordinary invite-only group to check the directory filters it out.
+	code, out = post("/api/threads", `{"token":"`+tokA+`","kind":"group","members":[{"user_id":"`+uidA+`","wrapped":"w"}]}`)
+	if code != 200 {
+		t.Fatalf("create invite group: code=%d", code)
+	}
+	inviteGid, _ := out["thread_id"].(string)
+
+	directory := func(tok string) []OpenThread {
+		resp, err := http.Get(ts.URL + "/api/threads/open?token=" + tok)
+		if err != nil {
+			t.Fatalf("directory: %v", err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("directory: code=%d", resp.StatusCode)
+		}
+		var out struct {
+			Threads []OpenThread `json:"threads"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+			t.Fatalf("directory decode: %v", err)
+		}
+		return out.Threads
+	}
+
+	// The directory is token-gated.
+	if resp, _ := http.Get(ts.URL + "/api/threads/open?token=bogus"); resp.StatusCode != 403 {
+		t.Fatalf("directory with bad token: code=%d, want 403", resp.StatusCode)
+	}
+	// Bob (not a member of the group) sees exactly the open group, with its key blob.
+	dir := directory(tokB)
+	if len(dir) != 1 || dir[0].ID != gid {
+		t.Fatalf("directory: %+v, want just %s", dir, gid)
+	}
+	if dir[0].OpenKey != "ok1" || dir[0].Joined || dir[0].MemberCount != 1 || dir[0].NameBlob != "nb" {
+		t.Fatalf("directory row: %+v", dir[0])
+	}
+
+	// Self-serve join; joining twice is idempotent; invite-only groups refuse.
+	if code, _ := post("/api/threads/"+gid+"/join", `{"token":"`+tokB+`"}`); code != 200 {
+		t.Fatalf("join: code=%d", code)
+	}
+	if code, _ := post("/api/threads/"+gid+"/join", `{"token":"`+tokB+`"}`); code != 200 {
+		t.Fatalf("re-join: code=%d", code)
+	}
+	if code, _ := post("/api/threads/"+inviteGid+"/join", `{"token":"`+tokB+`"}`); code != 403 {
+		t.Fatalf("join invite-only: code=%d, want 403", code)
+	}
+	if code, _ := post("/api/threads/nope/join", `{"token":"`+tokB+`"}`); code != 403 {
+		t.Fatalf("join unknown: code=%d, want 403", code)
+	}
+	if !srv.db.threadMember(gid, uidB) {
+		t.Fatalf("Bob should be a member after joining")
+	}
+	dir = directory(tokB)
+	if !dir[0].Joined || dir[0].MemberCount != 2 {
+		t.Fatalf("directory after join: %+v", dir[0])
+	}
+
+	// Bob's thread list carries the open group with open_key and no per-member wrap.
+	resp, err := http.Get(ts.URL + "/api/threads?token=" + tokB)
+	if err != nil {
+		t.Fatalf("threads: %v", err)
+	}
+	defer resp.Body.Close()
+	var tl struct {
+		Threads []Thread `json:"threads"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&tl); err != nil {
+		t.Fatalf("threads decode: %v", err)
+	}
+	if len(tl.Threads) != 1 {
+		t.Fatalf("Bob's threads: %+v", tl.Threads)
+	}
+	if got := tl.Threads[0]; got.ID != gid || got.Visibility != "open" || got.OpenKey != "ok1" || got.Wrapped != "" {
+		t.Fatalf("Bob's open-group row: %+v", got)
+	}
+
+	// Closing hides it from discovery but keeps open_key (Bob's key source).
+	if code, _ := post("/api/threads/"+gid+"/visibility", `{"token":"`+tokA+`","visibility":"invite"}`); code != 200 {
+		t.Fatalf("close: code=%d", code)
+	}
+	if dir = directory(tokB); len(dir) != 0 {
+		t.Fatalf("directory after close: %+v", dir)
+	}
+	tokC, _ := mkUser("Carol")
+	if code, _ := post("/api/threads/"+gid+"/join", `{"token":"`+tokC+`"}`); code != 403 {
+		t.Fatalf("join closed group: code=%d, want 403", code)
+	}
+
+	// Reopening never overwrites the stored open_key (anti-brick rule), and
+	// non-members / non-groups can't flip visibility.
+	if code, _ := post("/api/threads/"+gid+"/visibility", `{"token":"`+tokC+`","visibility":"open","open_key":"junk"}`); code != 403 {
+		t.Fatalf("non-member flip: code=%d, want 403", code)
+	}
+	if code, _ := post("/api/threads/"+gid+"/visibility", `{"token":"`+tokA+`","visibility":"open","open_key":"junk"}`); code != 200 {
+		t.Fatalf("reopen: code=%d", code)
+	}
+	if dir = directory(tokC); len(dir) != 1 || dir[0].OpenKey != "ok1" {
+		t.Fatalf("open_key must survive a reopen: %+v", dir)
+	}
+
+	// A self-serve joiner has an EMPTY thread_keys slot; another member must
+	// not be able to fill it with an arbitrary blob (add-member is a no-op for
+	// existing members — the junk-wrap lockout the DO NOTHING rule exists for).
+	if code, _ := post("/api/threads/"+gid+"/members", `{"token":"`+tokA+`","user_id":"`+uidB+`","wrapped":"junk-wrap"}`); code != 200 {
+		t.Fatalf("re-add existing member: code=%d", code)
+	}
+	if w, ok, _ := srv.db.wrappedKeyFor(gid, uidB); ok || w != "" {
+		t.Fatalf("joiner's empty key slot was filled: %q", w)
+	}
+}
+
 func TestAdminCanAlwaysInvite(t *testing.T) {
 	ts, srv := newTestServer(t)
 	adminTok, adminUID, _ := joinedMember(t, srv, "boss")
@@ -1795,5 +1969,121 @@ func TestAdminCanAlwaysInvite(t *testing.T) {
 	}
 	if r := post(memberTok, "inv-member-ok"); r.StatusCode != http.StatusOK {
 		t.Fatalf("member with invites on: want 200, got %d", r.StatusCode)
+	}
+}
+
+// TestDefaultGroups: admins flag open groups as joined-by-default; brand-new
+// members land in them on their first device claim, add-device claims and
+// closed groups don't auto-join.
+func TestDefaultGroups(t *testing.T) {
+	ts, srv := newTestServer(t)
+
+	mkUser := func(label string) (tok, uid string) {
+		u, err := srv.db.createUser(label)
+		if err != nil {
+			t.Fatalf("createUser %s: %v", label, err)
+		}
+		if err := srv.db.createKeyInvite("inv-"+label, u, "wrap", testClaimHash, 0); err != nil {
+			t.Fatalf("createKeyInvite %s: %v", label, err)
+		}
+		tk, ok, err := srv.db.claimKeyInvite("inv-"+label, label, "", testClaimSecret)
+		if err != nil || !ok {
+			t.Fatalf("claimKeyInvite %s: ok=%v err=%v", label, ok, err)
+		}
+		if err := srv.db.setUserPublicKey(u, "pub-"+label); err != nil {
+			t.Fatalf("setUserPublicKey %s: %v", label, err)
+		}
+		return tk, u
+	}
+	post := func(path, body string) int {
+		resp, err := http.Post(ts.URL+path, "application/json", strings.NewReader(body))
+		if err != nil {
+			t.Fatalf("post %s: %v", path, err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+
+	tokAdmin, uidAdmin := mkUser("Root")
+	if err := srv.db.setUserRole(uidAdmin, "admin"); err != nil {
+		t.Fatalf("setUserRole: %v", err)
+	}
+	tokPeer, uidPeer := mkUser("Peer")
+
+	// One open group (will be default), one open non-default, one closed+flagged.
+	mkGroup := func(vis, openKey string) string {
+		body := `{"token":"` + tokAdmin + `","kind":"group","members":[{"user_id":"` + uidAdmin + `","wrapped":"w"}]}`
+		if vis == "open" {
+			body = `{"token":"` + tokAdmin + `","kind":"group","visibility":"open","open_key":"` + openKey + `","members":[{"user_id":"` + uidAdmin + `","wrapped":""}]}`
+		}
+		resp, err := http.Post(ts.URL+"/api/threads", "application/json", strings.NewReader(body))
+		if err != nil {
+			t.Fatalf("create group: %v", err)
+		}
+		defer resp.Body.Close()
+		var out struct {
+			ThreadID string `json:"thread_id"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&out); err != nil || out.ThreadID == "" {
+			t.Fatalf("create group: id=%q err=%v", out.ThreadID, err)
+		}
+		return out.ThreadID
+	}
+	defGid := mkGroup("open", "ok-def")
+	plainGid := mkGroup("open", "ok-plain")
+	closedGid := mkGroup("invite", "")
+
+	// Gating: members can't set it; a closed group can't be default.
+	if code := post("/api/threads/"+defGid+"/default", `{"token":"`+tokPeer+`","default":true}`); code != 403 {
+		t.Fatalf("non-admin default: code=%d, want 403", code)
+	}
+	if code := post("/api/threads/"+closedGid+"/default", `{"token":"`+tokAdmin+`","default":true}`); code != 400 {
+		t.Fatalf("default on closed group: code=%d, want 400", code)
+	}
+	if code := post("/api/threads/"+defGid+"/default", `{"token":"`+tokAdmin+`","default":true}`); code != 200 {
+		t.Fatalf("set default: code=%d", code)
+	}
+	// Flag the closed group directly in the DB: even if flagged, a closed
+	// group must never auto-join (the sweep filters on visibility).
+	if err := srv.db.setThreadDefault(closedGid, true); err != nil {
+		t.Fatalf("setThreadDefault: %v", err)
+	}
+
+	// Existing members are never force-joined.
+	if srv.db.threadMember(defGid, uidPeer) {
+		t.Fatalf("existing member force-joined")
+	}
+
+	// A brand-new member lands in the default group only.
+	_, uidNew := mkUser("Newbie")
+	if !srv.db.threadMember(defGid, uidNew) {
+		t.Fatalf("new member not auto-joined to default group")
+	}
+	if srv.db.threadMember(plainGid, uidNew) || srv.db.threadMember(closedGid, uidNew) {
+		t.Fatalf("new member auto-joined to a non-default or closed group")
+	}
+	if w, ok, _ := srv.db.wrappedKeyFor(defGid, uidNew); ok || w != "" {
+		t.Fatalf("auto-join must not mint a thread_keys row: %q", w)
+	}
+
+	// Leaving sticks: an add-device claim later must not re-join.
+	if code := post("/api/threads/"+defGid+"/leave", `{"token":"`+tokPeer+`"}`); code != 200 {
+		// tokPeer isn't a member (never joined) — use the newbie's leave instead.
+		t.Logf("peer leave (not a member): code=%d", code)
+	}
+	newTok := func(uid, label string) {
+		if err := srv.db.createKeyInvite("dev-"+label, uid, "wrap", testClaimHash, 0); err != nil {
+			t.Fatalf("device invite: %v", err)
+		}
+		if _, ok, err := srv.db.claimKeyInvite("dev-"+label, label, "", testClaimSecret); !ok || err != nil {
+			t.Fatalf("device claim: ok=%v err=%v", ok, err)
+		}
+	}
+	if err := srv.db.removeThreadMember(defGid, uidNew); err != nil {
+		t.Fatalf("leave: %v", err)
+	}
+	newTok(uidNew, "second-device")
+	if srv.db.threadMember(defGid, uidNew) {
+		t.Fatalf("add-device claim re-joined a left default group")
 	}
 }

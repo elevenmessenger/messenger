@@ -44,6 +44,17 @@ struct NewChatView: View {
                                 .foregroundStyle(Color.accentColor)
                         }
                     }
+                    // The community directory: open groups anyone can join.
+                    NavigationLink {
+                        DiscoverGroupsView(store: store, onOpen: finish)
+                    } label: {
+                        Label {
+                            Text("Discover groups").font(.body.weight(.medium))
+                        } icon: {
+                            Image(systemName: "safari")
+                                .foregroundStyle(Color.accentColor)
+                        }
+                    }
                 }
 
                 if others.isEmpty {
@@ -115,6 +126,7 @@ struct NewGroupView: View {
     @State private var selected: Set<String> = []
     @State private var selectedApps: Set<String> = []
     @State private var groupName = ""
+    @State private var openGroup = false
     @State private var busy = false
     @State private var error: String?
 
@@ -125,6 +137,16 @@ struct NewGroupView: View {
             Section("Group name") {
                 TextField("Optional", text: $groupName)
                     .autocorrectionDisabled()
+            }
+            // Open community group — offered only once the instance key is
+            // here (it carries the group key to future joiners), matching the
+            // web sheet and how photos wait on the same key.
+            if store.instanceKey() != nil {
+                Section {
+                    Toggle("Open group", isOn: $openGroup)
+                } footer: {
+                    Text("Anyone in this space can find it under Discover and join.")
+                }
             }
             Section(header: Text(selected.isEmpty ? "Add people" : "\(selected.count) selected")) {
                 ForEach(others, id: \.user_id) { person in
@@ -186,8 +208,10 @@ struct NewGroupView: View {
             ToolbarItem(placement: .confirmationAction) {
                 if busy { ProgressView() }
                 else {
+                    // An open group may start with just its creator — others
+                    // find it in Discover; a closed group still needs people.
                     Button("Create") { create() }
-                        .disabled(selected.isEmpty)
+                        .disabled(selected.isEmpty && !openGroup)
                 }
             }
         }
@@ -206,7 +230,8 @@ struct NewGroupView: View {
         error = nil
         Task {
             let id = await store.createChat(memberIDs: Array(selected), groupName: groupName,
-                                            group: true, apps: Array(selectedApps).sorted())
+                                            group: true, apps: Array(selectedApps).sorted(),
+                                            openGroup: openGroup)
             busy = false
             if let id { onCreated(id) } else { error = store.loadError ?? "Couldn't create the group." }
         }
