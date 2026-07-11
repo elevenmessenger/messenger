@@ -140,6 +140,26 @@ func (s *Server) deleteSchedule(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
+// getNextDue reports the instance's earliest pending scheduled delivery:
+// {due: <unix seconds>}, 0 when nothing is scheduled. It exists for the
+// router's activator: at sleep time it records this so a hibernating instance
+// is woken when the delivery comes due (activator.go's due-time index).
+// Admin-gated — the payload is a single timestamp the server already stores in
+// the clear (the schedule's (thread, time) metadata), but every data endpoint
+// carries auth, and the activator already holds the instance's admin token via
+// the env file it spawns instances with.
+func (s *Server) getNextDue(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAdmin(w, r) {
+		return
+	}
+	due, err := s.db.nextScheduledDeliverAt()
+	if err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"due": due})
+}
+
 // getThreadStateHandler returns a slot's snapshot: {blob, version}. version 0 +
 // empty blob means nothing saved yet (the client starts a fresh fold).
 func (s *Server) getThreadStateHandler(w http.ResponseWriter, r *http.Request) {

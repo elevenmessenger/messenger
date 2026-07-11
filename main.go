@@ -395,6 +395,9 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("POST /api/schedule", s.postSchedule)
 	mux.HandleFunc("GET /api/schedule", s.getSchedules)
 	mux.HandleFunc("DELETE /api/schedule/{id}", s.deleteSchedule)
+	// The activator's due-time probe (admin-gated; queried over the instance
+	// socket at sleep time so hibernated schedules still fire on time).
+	mux.HandleFunc("GET /api/next-due", s.getNextDue)
 	mux.HandleFunc("GET /api/threads/{id}/state", s.getThreadStateHandler)
 	mux.HandleFunc("PUT /api/threads/{id}/state", s.putThreadStateHandler)
 
