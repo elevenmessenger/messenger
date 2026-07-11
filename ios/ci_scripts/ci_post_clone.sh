@@ -81,4 +81,26 @@ fi
 echo "──────── generated schemes ────────"
 ls -la "$IOS_DIR/LChat.xcodeproj/xcshareddata/xcschemes/" || true
 echo "✓ project present: $IOS_DIR/LChat.xcodeproj"
+
+# Xcode Cloud's build step runs with -disableAutomaticPackageResolution, so it
+# needs a Package.resolved committed inside the project. Ours is generated fresh
+# (and gitignored), so no such file exists — resolve here to write it before the
+# locked-down build step. Our own invocation isn't passed the disable flag, so
+# it resolves normally. Reuse Xcode Cloud's derived data (if exported) to avoid
+# a duplicate package clone.
+RESOLVED="$IOS_DIR/LChat.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved"
+echo "──────── resolving Swift packages ────────"
+if [ -n "${CI_DERIVED_DATA_PATH:-}" ]; then
+  xcodebuild -resolvePackageDependencies -project "$IOS_DIR/LChat.xcodeproj" \
+    -scheme LChat -derivedDataPath "$CI_DERIVED_DATA_PATH"
+else
+  xcodebuild -resolvePackageDependencies -project "$IOS_DIR/LChat.xcodeproj" \
+    -scheme LChat
+fi
+if [ ! -f "$RESOLVED" ]; then
+  echo "✗ ERROR: package resolution did not write $RESOLVED" >&2
+  exit 1
+fi
+echo "✓ Package.resolved written:"
+cat "$RESOLVED"
 echo "════════════ ci_post_clone: done ════════════"
