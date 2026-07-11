@@ -39,6 +39,11 @@
 #     lines, or timestamps of individual payments. The Stripe key is read for
 #     the API calls and must never be echoed, logged, or uploaded.
 #
+#   carbon.json — NOT generated here: it's COMMITTED data (the AI-build carbon
+#     tally, web/status/carbon.json, accrued by tools/carbon-tally.mjs),
+#     staged with the pages and republished as-is. Aggregate token counts and
+#     kg estimates only — never per-session data.
+#
 # Adding a field? It must be an aggregate over the whole fleet / all payers,
 # or it doesn't ship.
 # ==============================================================================
@@ -64,7 +69,8 @@
 #                       (infra/prod/status.tf; Put/Get/List on the status
 #                       bucket only, no Delete). chown lchat, chmod 0600.
 #   /opt/lchat/status-pages/ — the viewer pages, copied from web/status/
-#                       (index.html, books.html, icon-192.png).
+#                       (index.html, books.html, carbon.html, carbon.json,
+#                       icon-192.png).
 #   aws CLI + sqlite3 (apt install awscli sqlite3).
 set -euo pipefail
 
@@ -553,11 +559,14 @@ publish() {
   if [ -d "$PAGES_DIR" ]; then
     [ -f "$PAGES_DIR/index.html" ]   && upload "$PAGES_DIR/index.html"   index.html   "text/html; charset=utf-8" "max-age=300"
     [ -f "$PAGES_DIR/books.html" ]   && upload "$PAGES_DIR/books.html"   books.html   "text/html; charset=utf-8" "max-age=300"
+    [ -f "$PAGES_DIR/carbon.html" ]  && upload "$PAGES_DIR/carbon.html"  carbon.html  "text/html; charset=utf-8" "max-age=300"
+    # The carbon tally is committed data (see header) — republished, not built.
+    [ -f "$PAGES_DIR/carbon.json" ]  && upload "$PAGES_DIR/carbon.json"  carbon.json  "application/json" "max-age=300"
     [ -f "$PAGES_DIR/icon-192.png" ] && upload "$PAGES_DIR/icon-192.png" icon-192.png "image/png" "max-age=86400"
   else
     echo "warning: $PAGES_DIR missing — JSONs published, pages skipped (copy web/status/* there)" >&2
   fi
-  echo "published to s3://$BUCKET (fleet + books, $(now_iso))"
+  echo "published to s3://$BUCKET (fleet + books + pages, $(now_iso))"
 }
 
 # ---- install (root) ----------------------------------------------------------

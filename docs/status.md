@@ -1,6 +1,6 @@
-# 🤖 Public status dashboards — fleet state & the books
+# 🤖 Public status dashboards — fleet state, the books & the carbon tally
 
-Two world-readable pages, published every 5 minutes from the router box: the
+Three world-readable pages, published every 5 minutes from the router box: the
 running half of #550 Part 11/12's transparency direction (the append-only
 public *ledger* repo is still roadmap — see `docs/planet-scale.md`).
 
@@ -13,6 +13,13 @@ public *ledger* repo is still roadmap — see `docs/planet-scale.md`).
 - **The books** (`books.html` + `books.json`) — income, in aggregate: active
   paid subscriptions (total and by tier — tier names are the public price
   book), MRR in EUR, and gross collected this month.
+- **The carbon tally** (`carbon.html` + `carbon.json`) — the running estimate
+  of the CO₂e cost of the LLM tokens spent *building* Eleven, as a cumulative
+  chart + ledger with everyday equivalents. Unlike the other two feeds, the
+  JSON is **committed data** (`web/status/carbon.json`, accrued by
+  `tools/carbon-tally.mjs` — see *Keeping the carbon tally accruing* below);
+  the box timer just republishes it with the pages. Methodology + error bars:
+  `docs/comparison-carbon.md`.
 
 Pieces: generator `deploy/status-publish.sh` (box timer, mirrors
 `deploy/fleet-backup.sh`), viewer pages `web/status/`, bucket + IAM
@@ -41,6 +48,9 @@ aggregation boundary lives in the generator and holds by construction:
   customer ids, emails, subscription ids, per-payer lines, or timestamps of
   individual payments. Expenses/disbursements publish *itemized* — but those
   belong to the future ledger repo, not these dashboards.
+- **Carbon: aggregate token counts and kg estimates only.** Never per-session
+  data, never prompt or transcript content — the tally reads token *usage
+  numbers* from local transcripts and publishes only their sums.
 - Adding a field? It must be an aggregate over the whole fleet / all payers,
   or it doesn't ship. The `--dry-run` self-check and the contract test both
   fail if a fixture hostname or per-payer id reaches the output.
@@ -105,6 +115,47 @@ to a month (yearly ÷ 12, etc.), EUR items only. Collected-this-month is the
 gross of positive `charge`/`payment` balance transactions since the month
 started (refunds and payouts excluded — it's gross income, not net cash).
 
+`carbon.json` (committed at `web/status/carbon.json`, republished as-is): an
+`entries[]` ledger of measurement periods — `period_start`/`period_end`,
+`source` (which contributor machine, as an anonymous name-pair label — same
+no-hostnames rule as the fleet's box labels), `basis`
+(`measured` | `extrapolated`), `sessions`, `output_tokens`,
+`fresh_input_tokens`, `cache_read_tokens`, `kg_low`/`kg_central`/`kg_high` —
+plus the conversion `factors_mg_co2e_per_output_token`, a `totals` block, and
+a `not_counted` honesty string. The contract test pins the arithmetic: totals
+must equal the ledger sum, each entry's kg must derive from its tokens × the
+factors, and each source's periods must be chronological and non-overlapping.
+
+## Keeping the carbon tally accruing
+
+The tally's raw material is the local Claude Code transcripts on **each
+contributor's machine**, and those are **pruned after roughly a week** — a
+missed week is lost to the ledger and has to be extrapolated by hand (like
+the tally's first entry). Every contributor machine accrues its own entries
+under a stable anonymous `source` label (hashed from user@host; the tool
+prints yours; override with `LCHAT_CARBON_SOURCE`).
+
+**The nudge is automatic.** A `SessionStart` hook in `.claude/settings.json`
+runs `node tools/carbon-tally.mjs check` (fast — no transcript sweep): when
+this machine's newest entry is older than 5 days (`LCHAT_CARBON_STALE_DAYS`),
+the session is told to accrue. The accrual itself:
+
+1. `node tools/carbon-tally.mjs --write` (from the repo root) — sweeps this
+   machine's transcripts and appends a `measured` entry. Cutoffs are
+   **per-source** and consult both the working tree and `origin/main`, so
+   repeated runs and parallel machines never double-count.
+2. Commit the updated `web/status/carbon.json` — prefer a tiny standalone PR,
+   merged promptly: two long-lived branches accruing the same window is the
+   one race the cutoffs can't see, and the contract test fails main on the
+   overlap (fix: drop the younger duplicate entry, re-run `--write`).
+3. Copy `web/status/carbon.json` to the box's `/opt/lchat/status-pages/` (with
+   `carbon.html` if the page changed); the next 5-minute publish uploads it.
+
+The conversion factors live in the JSON so a recalibration (better public
+data) is one committed change; if the factors change, recompute the whole
+ledger's kg columns rather than mixing eras (`docs/comparison-carbon.md`
+carries the sources and the "as of" date).
+
 ## Install (router box)
 
 1. **Apply the infra** (deliberate, named — not yet applied):
@@ -114,7 +165,7 @@ started (refunds and payouts excluded — it's gross income, not net cash).
 2. **Creds on the box**: write `/data/status.env` with
    `AWS_ACCESS_KEY_ID=…` / `AWS_SECRET_ACCESS_KEY=…`; `chown lchat:lchat`,
    `chmod 0600`.
-3. **Pages on the box**: `scp web/status/{index.html,books.html,icon-192.png}
+3. **Pages on the box**: `scp web/status/{index.html,books.html,carbon.html,carbon.json,icon-192.png}
    root@<box>:/opt/lchat/status-pages/`.
 4. **Install the timer**: `scp deploy/status-publish.sh root@<box>:/opt/lchat/`
    then `ssh root@<box> /opt/lchat/status-publish.sh install`. The unit runs
