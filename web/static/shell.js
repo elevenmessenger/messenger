@@ -1758,6 +1758,16 @@ const APP_VERSION = (document.querySelector('meta[name="app-version"]') || {}).c
 // the invite UI only; the server enforces it regardless.
 const USER_INVITES = ((document.querySelector('meta[name="user-invites"]') || {}).content || "") === "1";
 
+// Per-instance feature gates (server-injected admin settings). Default ON — a
+// missing meta (an older server) reads as enabled — and, like USER_INVITES,
+// they only hide entry points; the server enforces each gate. ENABLE_AI has no
+// web entry point to hide (the sidecar enforces it), but rides along so copy
+// can consult it.
+const gateMeta = (name) => ((document.querySelector(`meta[name="${name}"]`) || {}).content || "") !== "0";
+const ENABLE_AI = gateMeta("enable-ai");
+const ENABLE_BOTS = gateMeta("enable-bots");
+const ENABLE_APPS = gateMeta("enable-apps");
+
 // Whether THIS member may invite: the toggle governs ordinary members, but an
 // admin always can — otherwise the person who just set the space up couldn't
 // bring anyone in without a trip to the admin console (a path we're
@@ -1913,7 +1923,9 @@ window.lchatPaletteItems = () => {
   if (others) actions.push({ id: "new-group", label: "New group" });
 actions.push({ id: "discover", label: "Discover groups" });
   if (inviteAllowed()) actions.push({ id: "invite", label: "Invite someone" });
-  if (personalApps().length) actions.push({ id: "apps", label: "Open apps" });
+  if (ENABLE_APPS && personalApps().length) actions.push({ id: "apps", label: "Open apps" });
+  // Deliberately outside the apps gate: Admin is how an admin would switch
+  // apps back on, so it must stay reachable when they're off.
   if (isAdmin()) actions.push({ id: "admin", label: "Open admin" });
   actions.push(
     { id: "add-device", label: "Add a device" },
@@ -4132,6 +4144,10 @@ setSetupBridge({
         avatar: !!g.avatar,
         avatarAlt: g.avatar_alt || "",
         userInvites: !!s.user_invites,
+        // Feature gates (default on — a missing field is an older server).
+        aiEnabled: s.ai_enabled !== false,
+        botsEnabled: s.bots_enabled !== false,
+        appsEnabled: s.apps_enabled !== false,
         updateAuto: !!s.update_auto,
         updateDownload: !!s.update_download,
         updateChannel: s.update_channel || "stable",
@@ -4140,6 +4156,16 @@ setSetupBridge({
       };
     } catch {
       return null;
+    }
+  },
+  // Feature gates — a partial update; pass only the flipped flag
+  // (ai_enabled / bots_enabled / apps_enabled). Same settings path as
+  // setUserInvites; the picker/palette gates read it on the next page load.
+  setFeatures: async (patch) => {
+    try {
+      return (await fetch("/api/admin/settings", { method: "POST", headers: adminAuth(), body: JSON.stringify(patch) })).ok;
+    } catch {
+      return false;
     }
   },
   // Auto-update prefs — a partial update; pass only the changed field
@@ -7126,8 +7152,9 @@ function addPeople() {
     };
     // Same People/Helpers split as the new-chat picker: adding a bot to a group
     // is a distinct, visible act — never something buried among the people.
+    // And the same bots gate: off hides the helpers here too.
     const people = matches.filter((e) => !e.is_agent);
-    const helpers = matches.filter((e) => e.is_agent);
+    const helpers = ENABLE_BOTS ? matches.filter((e) => e.is_agent) : [];
     if (people.length && helpers.length) list.appendChild(pickerSection("People"));
     for (const e of people) addRow(e);
     if (helpers.length) list.appendChild(pickerSection("Helpers"));
@@ -7350,15 +7377,21 @@ function showNewChat(startMode) {
       render(currentMode);
     })
     .catch(() => (connectedServices = new Set()));
+  // The apps gate empties this (both the picker's Apps section and the
+  // no-connections fallback list go through here); existing app THREADS still
+  // open from the sidebar — only the entry point for new ones hides.
   const matchingApps = (q) =>
-    personalApps().filter(
-      (a) =>
-        (a.title || a.name).toLowerCase().includes(q) &&
-        (!a.requiresService || (connectedServices && connectedServices.has(a.requiresService))),
-    );
+    !ENABLE_APPS
+      ? []
+      : personalApps().filter(
+          (a) =>
+            (a.title || a.name).toLowerCase().includes(q) &&
+            (!a.requiresService || (connectedServices && connectedServices.has(a.requiresService))),
+        );
   // The Admin app is system-scope (deliberately absent from personalApps), but
   // admins get its row in the Apps section all the same — the discoverable way
-  // in, beyond the /admin command. Null for everyone else.
+  // in, beyond the /admin command. Null for everyone else. Deliberately exempt
+  // from the apps gate: Admin is how an admin switches apps back on.
   const adminApp = isAdmin() ? { name: "admin", title: "Admin", glyph: "🛠️" } : null;
   const adminMatches = (q) => !!adminApp && adminApp.title.toLowerCase().includes(q);
   const addAppRow = (listEl, app) => {
@@ -7643,7 +7676,9 @@ const disc = document.createElement("button");
       // group sits alongside them (a lone people list needs no label); helpers and
       // apps always get theirs, since each is deliberately "not a person".
       const people = others.filter((e) => !e.is_agent && rosterMatches(e, q));
-      const helpers = others.filter((e) => e.is_agent && rosterMatches(e, q));
+      // Bots off empties the Helpers section — existing bot DMs stay in the
+      // sidebar; only starting new ones hides.
+      const helpers = ENABLE_BOTS ? others.filter((e) => e.is_agent && rosterMatches(e, q)) : [];
       const apps = mode === "people" ? matchingApps(q) : [];
       const showAdmin = mode === "people" && adminMatches(q);
       if (!people.length && !helpers.length && !apps.length && !showAdmin) {
