@@ -98,7 +98,7 @@ func (s *cloudServer) meterOnce() (metered int) {
 			log.Printf("cloud: meter: skip %s (stats unavailable): %v", sp.Host, err)
 			continue
 		}
-		if err := s.db.setStorageBytes(sp.ID, st.StorageBytes, now); err != nil {
+		if err := s.db.setStorageBytes(sp.ID, st.StorageBytes, st.SetupComplete, st.Members, now); err != nil {
 			log.Printf("cloud: meter: record %s: %v", sp.Host, err)
 			continue
 		}
