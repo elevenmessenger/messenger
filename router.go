@@ -312,6 +312,34 @@ func runRouter(args []string) {
 		}
 	}
 
+	// Watch the registry for writes from other processes (the tunnel gateway
+	// publishes trial routes this way, without needing rights to signal us).
+	// SQLite's data_version increments on any commit by another connection, so
+	// this is one cheap PRAGMA every couple of seconds — the route map itself
+	// is only rebuilt when something actually changed.
+	go func() {
+		var last int64 = -1
+		for range time.Tick(2 * time.Second) {
+			var v int64
+			if err := reg.sql.QueryRow("PRAGMA data_version").Scan(&v); err != nil {
+				continue
+			}
+			if last == -1 {
+				last = v
+				continue
+			}
+			if v == last {
+				continue
+			}
+			last = v
+			if err := rt.reload(); err != nil {
+				log.Printf("router: registry-watch reload failed: %v", err)
+				continue
+			}
+			log.Printf("router: registry changed — reloaded (%d route(s))", len(rt.current()))
+		}
+	}()
+
 	// Reload routes on SIGHUP (add-instance/deploy will also trigger this via the
 	// control socket in a later step).
 	sighup := make(chan os.Signal, 1)
