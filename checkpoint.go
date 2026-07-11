@@ -14,8 +14,15 @@
 // process and holds the seed. The property is chain continuity: a host can
 // forge a fresh chain, but not one that both extends a head someone already
 // witnessed (a client, the escrow replica) and omits what that head committed
-// to. The seed therefore lives in a file NEXT TO the DB, not in it, so the
-// escrow replica (which is the DB) never contains it.
+// to. The seed therefore lives in the DB config by default, so it survives
+// every path that moves instance state (hibernation wake, VACUUM-INTO
+// migration, escrow restore) — a key that silently changes on routine ops
+// would make every legitimate restore read as forgery. The trade: anyone
+// holding a DB copy can sign as the instance; acceptable, because the
+// signature is attribution, not the security (docs/tamper-evidence.md).
+// LCHAT_CHECKPOINT_KEY_FILE keeps the seed off-DB for operators who'd rather
+// carry the file themselves. Each checkpoint embeds its public key, so a key
+// change is an explicit, investigable event — never a silent false alarm.
 package main
 
 import (
@@ -27,6 +34,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"os"
 	"strconv"
@@ -52,7 +60,10 @@ const (
 // journalLeafHash is the canonical leaf encoding. Fields are newline-joined
 // in fixed order; thread_id goes last so the one non-fixed-width field can't
 // create an ambiguous boundary. Changing this encoding breaks every existing
-// chain — it is wire format, not an implementation detail.
+// chain — it is wire format, not an implementation detail. The fields after
+// `kind` are that kind's detail record: future kinds (roster/key events, the
+// key-transparency slice) define their own fields there without touching the
+// encoding of existing kinds.
 func journalLeafHash(r JournalRow) [32]byte {
 	enc := ckptLeafDomain +
 		strconv.FormatInt(r.Seq, 10) + "\n" +
@@ -98,6 +109,11 @@ type ckptPayload struct {
 	PrevChain string `json:"prev_chain"` // hex chain of the predecessor ("" = genesis)
 	Chain     string `json:"chain"`      // hex chainHash(prev_chain, root, seq_to)
 	TS        int64  `json:"ts"`         // unix seconds, sign time
+	// The signing key's public half, so every checkpoint names its own key: a
+	// verifier walking the chain sees a key CHANGE as an explicit event to
+	// investigate, instead of old checkpoints suddenly failing against the
+	// instance's current key.
+	Pub string `json:"pub"` // base64 ed25519 public key
 }
 
 // signedCheckpoint mirrors release.go's signedManifest wire shape.
@@ -146,28 +162,45 @@ func verifyCheckpoint(pub ed25519.PublicKey, wrapper string) (ckptPayload, error
 	if p.SeqFrom <= 0 || p.SeqTo < p.SeqFrom || p.Root == "" || p.Chain == "" {
 		return ckptPayload{}, errors.New("malformed checkpoint payload")
 	}
+	// The payload must name the key that signed it — a payload claiming a
+	// different key than the one whose signature just verified is confused or
+	// hostile either way.
+	if p.Pub != base64.StdEncoding.EncodeToString(pub) {
+		return ckptPayload{}, errors.New("checkpoint payload names a different key")
+	}
 	return p, nil
 }
 
-// checkpointKey lazily loads (or mints) the per-instance signing key. An empty
-// path means an ephemeral in-memory key — that only happens in tests; main()
-// always sets a path (LCHAT_CHECKPOINT_KEY_FILE, default <db>.ckpt-key).
+// checkpointKey lazily loads (or mints) the per-instance signing key: from
+// LCHAT_CHECKPOINT_KEY_FILE when set, else from the DB config (the default —
+// the seed must ride hibernation wakes and VACUUM-INTO migrations, which move
+// only the DB). Only success is cached: a transient read failure must not
+// disable checkpointing for the process lifetime.
 func (s *Server) checkpointKey() (ed25519.PrivateKey, error) {
-	s.ckptOnce.Do(func() {
-		if s.ckptKeyPath == "" {
-			_, s.ckptKey, s.ckptKeyErr = ed25519.GenerateKey(rand.Reader)
-			return
-		}
-		s.ckptKey, s.ckptKeyErr = loadOrCreateCheckpointKey(s.ckptKeyPath)
-	})
-	return s.ckptKey, s.ckptKeyErr
+	s.ckptMu.Lock()
+	defer s.ckptMu.Unlock()
+	if s.ckptKey != nil {
+		return s.ckptKey, nil
+	}
+	var priv ed25519.PrivateKey
+	var err error
+	if s.ckptKeyPath != "" {
+		priv, err = loadOrCreateCheckpointKey(s.ckptKeyPath)
+	} else {
+		priv, err = s.db.ensureCheckpointSeed()
+	}
+	if err != nil {
+		return nil, err
+	}
+	s.ckptKey = priv
+	return priv, nil
 }
 
 // loadOrCreateCheckpointKey reads a base64 Ed25519 seed from path, minting one
-// on first use. Same storage shape as the release signing key (release.go),
-// but auto-generated: every instance checkpoints from its first boot with no
-// operator step, and the key's continuity — not its secrecy from the operator
-// — is what verification leans on.
+// on first use (temp-file + rename, so a crash mid-write can't leave a
+// truncated seed). Same storage shape as the release signing key (release.go).
+// A corrupt existing file is a loud error, never silently regenerated — a new
+// key mid-chain is exactly the event this feature exists to make visible.
 func loadOrCreateCheckpointKey(path string) (ed25519.PrivateKey, error) {
 	b, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -176,20 +209,30 @@ func loadOrCreateCheckpointKey(path string) (ed25519.PrivateKey, error) {
 			return nil, gerr
 		}
 		enc := base64.StdEncoding.EncodeToString(priv.Seed())
-		if werr := os.WriteFile(path, []byte(enc+"\n"), 0o600); werr != nil {
+		tmp := path + ".tmp"
+		if werr := os.WriteFile(tmp, []byte(enc+"\n"), 0o600); werr != nil {
 			return nil, fmt.Errorf("write checkpoint key: %w", werr)
+		}
+		if rerr := os.Rename(tmp, path); rerr != nil {
+			return nil, fmt.Errorf("write checkpoint key: %w", rerr)
 		}
 		return priv, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	seed, err := base64.StdEncoding.DecodeString(strings.TrimSpace(string(b)))
+	return checkpointSeedKey(strings.TrimSpace(string(b)), path)
+}
+
+// checkpointSeedKey turns a stored base64 seed back into a key, shared by the
+// file and DB storage paths.
+func checkpointSeedKey(enc, what string) (ed25519.PrivateKey, error) {
+	seed, err := base64.StdEncoding.DecodeString(enc)
 	if err != nil {
-		return nil, fmt.Errorf("checkpoint key %s: %w", path, err)
+		return nil, fmt.Errorf("checkpoint key %s: %w", what, err)
 	}
 	if len(seed) != ed25519.SeedSize {
-		return nil, fmt.Errorf("checkpoint key %s: want %d-byte seed, got %d", path, ed25519.SeedSize, len(seed))
+		return nil, fmt.Errorf("checkpoint key %s: want %d-byte seed, got %d", what, ed25519.SeedSize, len(seed))
 	}
 	return ed25519.NewKeyFromSeed(seed), nil
 }
@@ -205,23 +248,28 @@ func (s *Server) runCheckpointer() {
 // sweepCheckpoint folds new journal rows into checkpoints until the backlog is
 // drained, returning how many checkpoints it wrote. Zero new rows → zero work:
 // an idle instance's chain simply doesn't grow (no heartbeat checkpoints —
-// "nothing happened" is exactly what an unchanged head attests).
+// "nothing happened" is exactly what an unchanged head attests). The mutex
+// (plus the UNIQUE index on checkpoints.seq_from) keeps a second caller from
+// forking the chain — two checkpoints claiming the same predecessor would
+// read as tampering to a verifier.
 func (s *Server) sweepCheckpoint() int {
+	s.ckptSweepMu.Lock()
+	defer s.ckptSweepMu.Unlock()
+	prev, havePrev, err := s.db.latestCheckpoint()
+	if err != nil {
+		log.Printf("checkpoint latest: %v", err)
+		return 0
+	}
+	after := int64(0)
+	prevChain := ""
+	if havePrev {
+		after, prevChain = prev.SeqTo, prev.Chain
+	}
 	wrote := 0
 	for {
-		prev, havePrev, err := s.db.latestCheckpoint()
-		if err != nil {
-			logCkptErr("latest", err)
-			return wrote
-		}
-		after := int64(0)
-		prevChain := ""
-		if havePrev {
-			after, prevChain = prev.SeqTo, prev.Chain
-		}
 		rows, err := s.db.journalAfter(after, checkpointBatchSize)
 		if err != nil {
-			logCkptErr("journal", err)
+			log.Printf("checkpoint journal: %v", err)
 			return wrote
 		}
 		if len(rows) == 0 {
@@ -232,45 +280,46 @@ func (s *Server) sweepCheckpoint() int {
 			leaves[i] = journalLeafHash(r)
 		}
 		root := merkleRoot(leaves)
+		priv, err := s.checkpointKey()
+		if err != nil {
+			log.Printf("checkpoint key: %v", err)
+			return wrote
+		}
 		p := ckptPayload{
 			SeqFrom:   rows[0].Seq,
 			SeqTo:     rows[len(rows)-1].Seq,
 			Root:      hex.EncodeToString(root[:]),
 			PrevChain: prevChain,
 			TS:        time.Now().Unix(),
+			Pub:       base64.StdEncoding.EncodeToString(priv.Public().(ed25519.PublicKey)),
 		}
 		p.Chain = chainHash(p.PrevChain, p.Root, p.SeqTo)
-		priv, err := s.checkpointKey()
-		if err != nil {
-			logCkptErr("key", err)
-			return wrote
-		}
 		signed, err := signCheckpoint(priv, p)
 		if err != nil {
-			logCkptErr("sign", err)
+			log.Printf("checkpoint sign: %v", err)
 			return wrote
 		}
 		if err := s.db.insertCheckpoint(p, signed); err != nil {
-			logCkptErr("store", err)
+			log.Printf("checkpoint store: %v", err)
 			return wrote
 		}
 		wrote++
+		// Carry the new head forward instead of re-reading it — the loop must
+		// not depend on observing its own insert through the DB.
+		after, prevChain = p.SeqTo, p.Chain
 		if len(rows) < checkpointBatchSize {
 			return wrote
 		}
 	}
 }
 
-// logCkptErr keeps sweep failures loud but rate-sane: a broken checkpointer
-// must never take messaging down with it, and must never fail silently either.
-func logCkptErr(stage string, err error) {
-	fmt.Fprintf(os.Stderr, "checkpoint %s: %v\n", stage, err)
-}
-
 // getCheckpoints serves the chain, member-token-gated: the chain leaks
 // activity volume and timing, so it is for members and monitors (who hold
 // member credentials), not the public. `after` is a checkpoint row id — a
-// verifier keeps its last-seen head and pages forward from it.
+// verifier keeps its last-seen head and pages forward from it. Each
+// checkpoint's payload embeds its own public key, so the chain stays
+// verifiable even when the current key is unavailable — key trouble degrades
+// public_key to "", it never withholds the evidence.
 func (s *Server) getCheckpoints(w http.ResponseWriter, r *http.Request) {
 	token := r.URL.Query().Get("token")
 	if !s.tokenOK(token) {
@@ -283,13 +332,14 @@ func (s *Server) getCheckpoints(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusInternalServerError, "db error")
 		return
 	}
-	priv, err := s.checkpointKey()
-	if err != nil {
-		httpError(w, http.StatusInternalServerError, "key error")
-		return
+	pub := ""
+	if priv, err := s.checkpointKey(); err != nil {
+		log.Printf("checkpoint key: %v", err)
+	} else {
+		pub = base64.StdEncoding.EncodeToString(priv.Public().(ed25519.PublicKey))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"checkpoints": cps,
-		"public_key":  base64.StdEncoding.EncodeToString(priv.Public().(ed25519.PublicKey)),
+		"public_key":  pub,
 	})
 }

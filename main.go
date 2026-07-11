@@ -107,12 +107,15 @@ type Server struct {
 	// pay is the payment provider for paid access levels (subscriptions.go).
 	// noPay unless Stripe Connect is configured — the feature is dormant then.
 	pay PayProvider
-	// Tamper evidence (checkpoint.go): the per-instance checkpoint signing key,
-	// loaded lazily from ckptKeyPath (empty path = ephemeral, tests only).
+	// Tamper evidence (checkpoint.go): the per-instance checkpoint signing key.
+	// Empty ckptKeyPath (the default) stores the seed in the DB config so it
+	// rides restores; LCHAT_CHECKPOINT_KEY_FILE overrides to a file. ckptMu
+	// guards lazy loading (success-only caching); ckptSweepMu serializes the
+	// checkpoint sweep so the chain can't fork.
 	ckptKeyPath string
-	ckptOnce    sync.Once
+	ckptMu      sync.Mutex
 	ckptKey     ed25519.PrivateKey
-	ckptKeyErr  error
+	ckptSweepMu sync.Mutex
 }
 
 func main() {
@@ -249,12 +252,10 @@ func main() {
 		blobQuota: envBytes("LCHAT_BLOB_QUOTA_BYTES", defaultBlobQuotaBytes),
 		appsDir:   strings.TrimSpace(os.Getenv("LCHAT_APPS_DIR"))}
 
-	// Tamper evidence (checkpoint.go): the signing key lives NEXT TO the db,
-	// not in it, so the escrow replica (which is the db) never holds it.
+	// Tamper evidence (checkpoint.go): by default the signing seed lives in
+	// the DB config so it survives hibernation wakes and migrations; set
+	// LCHAT_CHECKPOINT_KEY_FILE to keep it in a file outside the DB instead.
 	s.ckptKeyPath = strings.TrimSpace(os.Getenv("LCHAT_CHECKPOINT_KEY_FILE"))
-	if s.ckptKeyPath == "" {
-		s.ckptKeyPath = *dbPath + ".ckpt-key"
-	}
 
 	// Web Push: self-generated VAPID keypair (no third-party account).
 	if pub, priv, err := db.ensureVAPID(); err != nil {

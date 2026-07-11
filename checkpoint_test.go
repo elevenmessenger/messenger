@@ -7,6 +7,9 @@ import (
 	"encoding/json"
 	"net/http"
 	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
 	"testing"
 	"time"
 )
@@ -341,5 +344,122 @@ func TestCheckpointKeyPersistence(t *testing.T) {
 	}
 	if fi.Mode().Perm() != 0o600 {
 		t.Errorf("key file mode %v, want 0600", fi.Mode().Perm())
+	}
+}
+
+// The DB-stored seed persists across "restarts" (same DB → same key) — it must
+// ride every path that moves instance state (hibernation, migration), which
+// carry only the DB.
+func TestCheckpointSeedInDB(t *testing.T) {
+	db := newTestDB(t)
+	k1, err := db.ensureCheckpointSeed()
+	if err != nil {
+		t.Fatal(err)
+	}
+	k2, err := db.ensureCheckpointSeed()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !k1.Equal(k2) {
+		t.Error("seed did not persist in config")
+	}
+}
+
+// Messages that predate the journal get baselined at migration, so editing or
+// unsending an old message never produces a journal row for a message the
+// journal can't account for.
+func TestBackfillEventJournal(t *testing.T) {
+	dir := t.TempDir()
+	db, err := openDB(dir + "/test.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := db.insertMessage("t1", "old-blob", "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Simulate a pre-journal database: erase the journal and the marker, as if
+	// the message had been written by a build before this feature.
+	if _, err := db.sql.Exec("DELETE FROM event_journal"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.sql.Exec("DELETE FROM config WHERE key = 'journal_backfilled'"); err != nil {
+		t.Fatal(err)
+	}
+	// Re-running migrate (what a deploy does) must backfill exactly once.
+	if err := db.migrate(); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.migrate(); err != nil {
+		t.Fatal(err)
+	}
+	rows := journalRows(t, db)
+	if len(rows) != 1 {
+		t.Fatalf("want 1 backfilled row, got %d: %+v", len(rows), rows)
+	}
+	r := rows[0]
+	if r.Kind != "msg" || r.MsgID != m.ID || r.ThreadID != "t1" || r.BlobHash != ciphertextHash("old-blob") || r.TS != m.CreatedAt {
+		t.Errorf("backfilled row %+v", r)
+	}
+}
+
+// The checkpoints table's bare columns are denormalized copies of the signed
+// payload; nothing may let them drift.
+func TestCheckpointColumnsMatchPayload(t *testing.T) {
+	_, srv := newTestServer(t)
+	if _, err := srv.db.insertMessage("t1", "x", "a"); err != nil {
+		t.Fatal(err)
+	}
+	srv.sweepCheckpoint()
+	cp, ok, err := srv.db.latestCheckpoint()
+	if err != nil || !ok {
+		t.Fatalf("latestCheckpoint: ok=%v err=%v", ok, err)
+	}
+	priv, _ := srv.checkpointKey()
+	p, err := verifyCheckpoint(priv.Public().(ed25519.PublicKey), cp.Signed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cp.SeqFrom != p.SeqFrom || cp.SeqTo != p.SeqTo || cp.Root != p.Root || cp.Chain != p.Chain || cp.TS != p.TS {
+		t.Errorf("columns %+v drifted from payload %+v", cp, p)
+	}
+}
+
+// Structural guard: every write to the messages table must journal in the same
+// transaction (see event_journal in db.go). This test scans the source so a
+// future write path can't quietly bypass the journal — an unexplained message
+// row reads as tampering to a verifier. If you add a legitimate, journaled
+// write site, update the expected counts here.
+func TestMessageWritesAreJournaled(t *testing.T) {
+	want := map[string]int{ // file → number of messages-table write statements
+		"db.go": 6, // insertMessage, editMessage, deleteMessage, removeUser ×2, deliverScheduledMessage
+	}
+	re := regexp.MustCompile(`INSERT INTO messages|UPDATE messages|DELETE FROM messages`)
+	files, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]int{}
+	for _, f := range files {
+		if strings.HasSuffix(f, "_test.go") {
+			continue
+		}
+		b, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n := len(re.FindAll(b, -1)); n > 0 {
+			got[f] = n
+		}
+	}
+	for f, n := range got {
+		if want[f] != n {
+			t.Errorf("%s has %d messages-table writes (expected %d): a new write site MUST append to event_journal in the same tx (docs/tamper-evidence.md), then update this test", f, n, want[f])
+		}
+	}
+	for f, n := range want {
+		if got[f] != n {
+			t.Errorf("expected %d messages-table writes in %s, found %d — update this test if sites moved", n, f, got[f])
+		}
 	}
 }

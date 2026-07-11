@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -538,7 +539,11 @@ CREATE TABLE IF NOT EXISTS checkpoints (
   chain      TEXT NOT NULL,
   ts         INTEGER NOT NULL,
   signed     TEXT NOT NULL
-);`)
+);
+-- Two checkpoints claiming the same journal range would fork the chain — a
+-- second writer (e.g. two processes briefly overlapping on one DB during an
+-- activator wake race) must fail loudly, not fork silently.
+CREATE UNIQUE INDEX IF NOT EXISTS idx_checkpoints_seq_from ON checkpoints(seq_from);`)
 	if err != nil {
 		return err
 	}
@@ -713,6 +718,13 @@ CREATE TABLE IF NOT EXISTS checkpoints (
 	// before version tracking existed, so History always shows at least the
 	// current version (never empty for an app that hasn't been updated since).
 	if err := db.backfillMemberAppVersions(); err != nil {
+		return err
+	}
+	// Baseline pre-journal messages into the event journal (tamper evidence) —
+	// without this, editing or unsending a message that predates the journal
+	// would append an 'edit'/'delete' row for a message the journal never saw,
+	// which reads as tampering to a verifier.
+	if err := db.backfillEventJournal(); err != nil {
 		return err
 	}
 	// Established instances never ran the setup conversation — mark it complete
@@ -3939,7 +3951,10 @@ type JournalRow struct {
 // ciphertextHash is the journal's commitment to a message blob: sha256 hex of
 // the stored ciphertext text. Hashing the base64url string as stored (rather
 // than decoded bytes) keeps verification a straight string comparison against
-// what /api/messages serves.
+// what /api/messages serves. It happens to match hashToken today but is
+// deliberately NOT shared with it: this is journal wire format — recorded
+// hashes must stay verifiable forever — and must never follow a change to how
+// tokens are hashed.
 func ciphertextHash(blob string) string {
 	sum := sha256.Sum256([]byte(blob))
 	return hex.EncodeToString(sum[:])
@@ -3958,36 +3973,88 @@ func appendJournalTx(tx *sql.Tx, ts int64, kind string, msgID int64, threadID, b
 // same transaction, so the journal and the table can't disagree about what was
 // removed. Bulk removals (thread teardown, member removal) journal one row per
 // message on purpose: every vanished message row has exactly one explaining
-// journal row, so a verifier never has to guess.
+// journal row, so a verifier never has to guess. One set-based statement, so
+// purging a prolific member doesn't hold the single connection through N
+// round-trips.
 func journalMessageDeletesTx(tx *sql.Tx, where string, args ...any) error {
-	rows, err := tx.Query("SELECT id, COALESCE(thread_id, '') FROM messages WHERE "+where, args...)
+	_, err := tx.Exec(
+		"INSERT INTO event_journal(ts, kind, msg_id, thread_id, blob_hash) "+
+			"SELECT ?, 'delete', id, COALESCE(thread_id, ''), '' FROM messages WHERE "+where,
+		append([]any{time.Now().Unix()}, args...)...,
+	)
+	return err
+}
+
+// ensureCheckpointSeed loads (or mints) the checkpoint signing seed from the
+// config table. In the DB on purpose: the seed must survive everything that
+// moves instance state — hibernation wake, VACUUM-INTO migration, escrow
+// restore — all of which carry only the DB. A key that silently changed on
+// routine ops would make every legitimate restore read as forgery. The trade
+// (a DB copy can sign as the instance) is accepted: the signature is
+// attribution, not the security boundary (docs/tamper-evidence.md).
+func (db *DB) ensureCheckpointSeed() (ed25519.PrivateKey, error) {
+	enc, ok, err := db.getConfig("ckpt_seed")
+	if err != nil {
+		return nil, err
+	}
+	if ok && enc != "" {
+		return checkpointSeedKey(enc, "config ckpt_seed")
+	}
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return nil, err
+	}
+	if err := db.setConfig("ckpt_seed", base64.StdEncoding.EncodeToString(priv.Seed())); err != nil {
+		return nil, err
+	}
+	return priv, nil
+}
+
+// backfillEventJournal baselines messages that predate the journal: one 'msg'
+// row per existing message, once (config-marked), in a single transaction.
+// A backfilled row commits to the ciphertext as it stood at upgrade — evidence
+// can't be retroactive (a pre-upgrade rewrite is invisible), but from this
+// baseline forward every change to old messages is accounted for.
+func (db *DB) backfillEventJournal() error {
+	if v, _, _ := db.getConfig("journal_backfilled"); v == "1" {
+		return nil
+	}
+	tx, err := db.sql.Begin()
 	if err != nil {
 		return err
 	}
-	type doomed struct {
-		id     int64
-		thread string
+	defer tx.Rollback()
+	// Buffer then insert: blob hashes are computed in Go (no sha256 in SQL),
+	// and interleaving inserts with an open cursor on one connection is asking
+	// for trouble. Fleet instances hold a few thousand messages at most.
+	rows, err := tx.Query("SELECT id, created_at, COALESCE(thread_id, ''), blob FROM messages ORDER BY id")
+	if err != nil {
+		return err
 	}
-	var ds []doomed
+	var rs []JournalRow
 	for rows.Next() {
-		var d doomed
-		if err := rows.Scan(&d.id, &d.thread); err != nil {
+		var r JournalRow
+		var blob string
+		if err := rows.Scan(&r.MsgID, &r.TS, &r.ThreadID, &blob); err != nil {
 			rows.Close()
 			return err
 		}
-		ds = append(ds, d)
+		r.BlobHash = ciphertextHash(blob)
+		rs = append(rs, r)
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	now := time.Now().Unix()
-	for _, d := range ds {
-		if err := appendJournalTx(tx, now, "delete", d.id, d.thread, ""); err != nil {
+	for _, r := range rs {
+		if err := appendJournalTx(tx, r.TS, "msg", r.MsgID, r.ThreadID, r.BlobHash); err != nil {
 			return err
 		}
 	}
-	return nil
+	if err := setConfigTx(tx, "journal_backfilled", "1"); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // journalAfter returns up to limit rows with seq > after, in order — the
