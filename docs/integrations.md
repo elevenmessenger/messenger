@@ -45,15 +45,26 @@ grant is sealed to exactly one bot's public key, **access is per-bot by
 construction**: seal Eleven a write grant for DNSimple and your reporting bot
 a read-only one, and the executor enforces the difference — a read grant
 cannot run a write op, whatever the model asks for. Least privilege stacks in
-three layers:
+four layers:
 
 1. **The token itself** — mint scoped PATs (GitHub fine-grained, Stripe
    restricted keys, DNSimple domain-scoped); the manifest's `pat_help` points
    at each service's scoping page, and the catalog verifies a pasted token
    immediately through the manifest's `viewer` op when one exists.
-2. **The grant** — read/write + expiry, sealed per bot, minted per operation
+2. **The connection cap** — chosen by the member AT CONNECT TIME (read-only
+   is the default; read & write is the explicit choice), sealed inside the
+   credential blob so the server never learns it. The member's client refuses
+   to mint any grant beyond the cap (`capAllows`, `ui.js`) — a read-only
+   connection cannot produce a write grant whatever a chip or proposal asks —
+   and for OAuth services whose manifests declare `scopes` / `scopes_write`,
+   the cap also picks the provider-side scope set on the authorize URL, so a
+   read-only connection's token is born read-only at the provider too. The
+   cap is changeable later in Integrations (re-sealing the blob; the member's
+   presence is the consent). Connections stored before caps existed carry no
+   cap and behave as before.
+3. **The grant** — read/write + expiry, sealed per bot, minted per operation
    (the apps and chips use one-shot ~2-minute grants).
-3. **The tap** — every write op renders its `confirm` line as a consent chip
+4. **The tap** — every write op renders its `confirm` line as a consent chip
    ("Register blip.com? This buys the domain and costs real money.");
    nothing irreversible runs from model output alone.
 
@@ -68,6 +79,28 @@ sidecar executor runs it → the outcome lands as a private notice, never a
 data dump. Reads work the same minus the drama. `TestServiceOpEndToEnd`
 drives the whole flow, including the negative (a read grant refused before
 the registrar is touched).
+
+**Research sessions** widen the interactive flow one notch: a question that
+needs *reading* one or more connected services — especially cross-referencing
+two ("which of my DNSimple domains point at GitHub Pages?") — gets a single
+`service_research` consent chip naming the services. The tap seals a
+~10-minute READ grant per service to the bot; the sidecar then runs a bounded
+tool loop (`internal/bot/research.go`) whose palette is exactly the granted
+manifests' read ops — write ops are never in the model's world here, whatever
+the grants say — and posts one answer in the thread that asked. Results ride
+fenced in `tool_result` blocks (data, never instructions), each is
+pick-projected by the same pinned executor, and a provider pair rotated
+mid-loop is handed back sealed to the member exactly like a single op's.
+
+**What the model sees — and never sees.** The op *results* (pick-projected
+data) enter the model's context — that is the point of research — and so, like
+any conversation a bot takes part in, they transit the Anthropic API from the
+sidecar. The *credentials* never do: tokens, grants, and refresh secrets live
+only in the sidecar handler's locals and are never interpolated into a prompt,
+a tool description, or a tool_result (`TestResearchEndToEnd` pins this — no
+request to the model may contain the provider token). Say it to members the
+honest way round: "the bot can read what you let it read, and nobody — not
+the server, not the model — is ever handed your keys."
 
 Standing (designed, deliberately not built): a member-bot charter gains
 `connections: [{service, access}]` — shown on the creation consent card like
@@ -164,8 +197,15 @@ can do, growable by PR without touching this codebase. The pipeline:
    idle) errors with "reconnect it in Integrations".
 
 Out of scope, called out honestly: standing charter grants (above),
-registering the OAuth apps themselves (a human act per provider; Stripe and
-HubSpot manifests stay `pat` until theirs exist),
+registering the OAuth apps themselves (a human act per provider — the Stripe
+and HubSpot manifests are OAuth-ready, scopes mapped to the connection cap
+[Stripe `read_only`/`read_write`; HubSpot CRM read scopes, contacts.write
+only on a read & write connection]; the broker offers each Connect button
+the moment `LCHAT_OAUTH_<ID>_CLIENT_ID`/`_CLIENT_SECRET` land in its env,
+and until then the catalog offers paste-a-token alone. NB Stripe's OAuth
+`client_secret` is the platform's own secret key — treat its env value with
+that weight. HubSpot's 30-minute access tokens ride the expiring-pair
+rotation above unchanged),
 Disconnect-revokes-provider-side, native catalog UI (connected services
 remain web-only), and the Node reference sidecar (`agent/`) neither executes
 registry ops nor proposes `service_op` — the Go sidecar is the production

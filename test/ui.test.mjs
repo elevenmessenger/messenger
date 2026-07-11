@@ -23,6 +23,7 @@ import {
   DEFAULT_THEME,
   DEFAULT_APPEARANCE,
   sanitizeActions,
+  capAllows,
   normalizeTextSize,
   TEXT_SIZES,
   DEFAULT_TEXT_SIZE,
@@ -379,6 +380,52 @@ await test("translateMentions: rewrites published @names to the viewer's, same b
   assert.equal(translateMentions("no mentions here", renames), "no mentions here");
   assert.equal(translateMentions("@Robert", {}), "@Robert"); // no renames → untouched
   assert.equal(translateMentions("", renames), "");
+});
+
+await test("sanitizeActions: service_research validates services and goal", () => {
+  const ok = sanitizeActions([
+    { type: "service_research", services: ["github", "dnsimple", "github"], goal: " which domains point at Pages? ", label: "Look" },
+  ]);
+  assert.equal(ok.length, 1);
+  assert.deepEqual(ok[0].services, ["github", "dnsimple"]); // deduped
+  assert.equal(ok[0].goal, "which domains point at Pages?"); // trimmed
+  const bad = sanitizeActions([
+    { type: "service_research", services: [], goal: "x" }, // no services
+    { type: "service_research", services: ["github"], goal: "  " }, // blank goal
+    { type: "service_research", services: ["GH!"], goal: "x" }, // bad id
+    { type: "service_research", services: ["a", "b", "c", "d", "e"], goal: "x" }, // too many
+    { type: "service_research", services: ["github"], goal: "x".repeat(301) }, // goal too long
+  ]);
+  assert.equal(bad.length, 0);
+});
+
+await test("sanitizeActions: run_command takes one clean app command, label is the command", () => {
+  const ok = sanitizeActions([{ type: "run_command", command: " /remind pick up the kids at 4pm ", label: "Open theme picker" }]);
+  assert.equal(ok.length, 1);
+  assert.equal(ok[0].command, "/remind pick up the kids at 4pm"); // trimmed
+  assert.equal(ok[0].label, undefined); // a free label could lie about the tap — always render the command
+  const bad = sanitizeActions([
+    { type: "run_command", command: "remind me at 4" }, // no slash
+    { type: "run_command", command: "/" }, // empty verb
+    { type: "run_command", command: "/todo @here buy milk" }, // group side effect from a tap
+    { type: "run_command", command: "/todo a\nb" }, // multi-line
+    { type: "run_command", command: "/" + "x".repeat(300) }, // too long
+    { type: "run_command", command: "/todo a\x07b" }, // control chars
+  ]);
+  assert.equal(bad.length, 0);
+});
+await test("capAllows: a connection's cap is the grant ceiling", () => {
+  // Reads pass under every cap (and under no cap at all).
+  assert.equal(capAllows("read", "read"), true);
+  assert.equal(capAllows("write", "read"), true);
+  assert.equal(capAllows(undefined, "read"), true);
+  assert.equal(capAllows("read", undefined), true); // access defaults to read
+  // Writes need a read+write connection…
+  assert.equal(capAllows("write", "write"), true);
+  assert.equal(capAllows("read", "write"), false);
+  // …except legacy cap-less connections, which keep their old behaviour.
+  assert.equal(capAllows(undefined, "write"), true);
+  assert.equal(capAllows(null, "write"), true);
 });
 
 console.log(failures === 0 ? "\nALL PASSED" : `\n${failures} FAILED`);

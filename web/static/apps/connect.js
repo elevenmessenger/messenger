@@ -110,6 +110,48 @@ export const app = defineApp({
       return kind === "oauth" || kind === "both";
     };
 
+    // The access cap: what this connection is ALLOWED to do, chosen by the
+    // member. capChoice is the pre-connect pick (default read-only — least
+    // privilege unless you say otherwise); capNow is the cap read back off a
+    // connected credential (undefined = a legacy connection from before caps,
+    // which stays unrestricted until the member sets one).
+    const capChoice = {};
+    const capNow = {};
+    const capLabel = (cap) => (cap === "read" ? "read only" : "read & write");
+
+    // The pre-connect access picker: two mutually-exclusive options rendered
+    // as a small segmented row. Applies to BOTH connect paths (OAuth and
+    // paste-a-token) — the choice is about the connection, not the mechanism.
+    function buildCapPicker(svc) {
+      const wrap = document.createElement("div");
+      wrap.className = "connect-cap";
+      wrap.setAttribute("role", "radiogroup");
+      wrap.setAttribute("aria-label", `${svc.name || svc.id} access`);
+      const lab = document.createElement("span");
+      lab.className = "connect-cap-label";
+      lab.textContent = "Allow:";
+      wrap.appendChild(lab);
+      const current = () => capChoice[svc.id] || "read";
+      for (const [cap, text] of [["read", "Read only"], ["write", "Read & write"]]) {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "connect-cap-btn" + (current() === cap ? " on" : "");
+        b.setAttribute("role", "radio");
+        b.setAttribute("aria-checked", String(current() === cap));
+        b.textContent = text;
+        b.onclick = () => {
+          capChoice[svc.id] = cap;
+          for (const el of wrap.querySelectorAll(".connect-cap-btn")) {
+            const isOn = el === b;
+            el.classList.toggle("on", isOn);
+            el.setAttribute("aria-checked", String(isOn));
+          }
+        };
+        wrap.appendChild(b);
+      }
+      return wrap;
+    }
+
     // One catalog row: name · category · status, then the action buttons and
     // the (collapsed) paste-a-token detail. All text via textContent.
     function buildRow(svc, on, pending) {
@@ -126,10 +168,15 @@ export const app = defineApp({
       cat.textContent = svc.category || "";
       const status = document.createElement("span");
       status.className = "connect-status";
-      status.textContent = pending ? "Connecting…" : on ? "Connected ✓" : "Not connected";
+      const capText = on && capNow[svc.id] ? ` · ${capLabel(capNow[svc.id])}` : "";
+      status.textContent = pending ? "Connecting…" : on ? `Connected ✓${capText}` : "Not connected";
       status.classList.toggle("on", on && !pending);
       row.append(name, cat, status);
       item.appendChild(row);
+
+      // Choose the connection's access BEFORE connecting — the cap seals into
+      // the stored credential and grants can never exceed it.
+      if (!on && !pending) item.appendChild(buildCapPicker(svc));
 
       const actions = document.createElement("div");
       actions.className = "connect-actions";
@@ -158,7 +205,7 @@ export const app = defineApp({
           note.textContent = "";
           busy = true;
           paint();
-          const res = await host.startOAuth(svc.id);
+          const res = await host.startOAuth(svc.id, capChoice[svc.id] || "read");
           busy = false;
           paint();
           if (!res.ok) note.textContent = res.error || "Couldn't start connecting.";
@@ -211,7 +258,7 @@ export const app = defineApp({
         rowNote.textContent = "";
         save.disabled = true;
         save.textContent = "Saving…";
-        const res = await host.store(svc.id, v);
+        const res = await host.store(svc.id, v, capChoice[svc.id] || "read");
         save.disabled = false;
         save.textContent = "Save";
         if (!res.ok) {
@@ -259,6 +306,31 @@ export const app = defineApp({
         ops.className = "connect-ops";
         ops.textContent = sum;
         detail.appendChild(ops);
+      }
+
+      if (on && host.setCap) {
+        // Flip the connection's cap in place (re-seals the credential — needs
+        // no re-paste and no provider round-trip). Loosening to read & write
+        // is an explicit tap; note that an OAuth token minted under read-only
+        // provider scopes stays read-limited at the provider regardless.
+        const flip = capNow[svc.id] === "read" ? "write" : "read";
+        const capBtn = document.createElement("button");
+        capBtn.type = "button";
+        capBtn.className = "connect-btn connect-secondary";
+        capBtn.textContent = flip === "write" ? "Allow writes" : "Make read-only";
+        capBtn.onclick = async () => {
+          capBtn.disabled = true;
+          const res = await host.setCap(svc.id, flip);
+          capBtn.disabled = false;
+          if (!res.ok) {
+            rowNote.textContent = res.error || "Couldn't change access.";
+            return;
+          }
+          capNow[svc.id] = flip;
+          note.textContent = `${svc.name || svc.id} is now ${capLabel(flip)}.`;
+          paint();
+        };
+        actions.appendChild(capBtn);
       }
 
       if (on) {
@@ -311,12 +383,17 @@ export const app = defineApp({
       const services = catalog && catalog.length ? catalog : FALLBACK_CATALOG;
       // Resolve which oauth-capable services the broker actually offers (each
       // answer is cached by the bridge, so repaints are cheap) — and warm the
-      // config so a Connect click can open the consent page directly.
-      await Promise.all(
-        services.filter(oauthCapable).map(async (svc) => {
+      // config so a Connect click can open the consent page directly. Connected
+      // services also read back their access cap for the status line.
+      await Promise.all([
+        ...services.filter(oauthCapable).map(async (svc) => {
           if (oauthOK[svc.id] === undefined && host.oauthReady) oauthOK[svc.id] = await host.oauthReady(svc.id);
         }),
-      );
+        ...services.map(async (svc) => {
+          if (!connected.includes(svc.id) || !host.status) return;
+          if (capNow[svc.id] === undefined) capNow[svc.id] = ((await host.status(svc.id)) || {}).cap || null;
+        }),
+      ]);
       if (seq !== paintSeq) return; // superseded
       // Mid-exchange (just came back from consent): that service's row shows a
       // loading state, not a flash of "Not connected".
@@ -364,5 +441,9 @@ export const app = defineApp({
     .connect-confirm span { flex: 1 1 200px; color: var(--ink, #222); }
     .connect-danger { background: #d64545; }
     .connect-cancel { background: transparent; color: var(--muted, #667); border: 1px solid var(--line, #e3e3e8); }
+    .connect-cap { display: flex; align-items: center; gap: 6px; margin-top: 10px; }
+    .connect-cap-label { font-size: 13px; color: var(--muted, #667); }
+    .connect-cap-btn { padding: 5px 11px; border-radius: 999px; border: 1px solid var(--line, #e3e3e8); background: transparent; color: var(--muted, #667); font: inherit; font-size: 13px; cursor: pointer; }
+    .connect-cap-btn.on { border-color: var(--accent, #2f6fed); color: var(--accent, #2f6fed); font-weight: 600; }
   `,
 });

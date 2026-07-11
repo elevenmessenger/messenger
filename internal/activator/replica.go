@@ -28,6 +28,45 @@ import (
 // ~30s of its last renewal — the failover window of the whole design.
 const LeaseTTL = 30 * time.Second
 
+// compactionLevels replaces litestream.DefaultCompactionLevels (L1 30s /
+// L2 5m / L3 1h) with a ~10× gentler ladder. The defaults are tuned for a
+// long-lived replicator where background compaction promptness matters; a
+// hibernating instance instead checkpoints deterministically at sleep via
+// SyncAndWait (which calls db.Sync + Replica.Sync directly, independent of
+// every interval here), so aggressive background compaction buys nothing —
+// it only burns S3 Tier-1 LISTs: each level's monitor tick costs up to two
+// LISTs per DB, and L1 at 30s dominated the fleet's idle request bill.
+// Correctness is untouched — compaction is purely a restore-time
+// read-amplification optimisation (restore replays snapshot + whatever L0
+// files exist), and each level's monitor still runs one immediate pass at
+// store.Open, so every wake compacts anything a previous short awake window
+// left pending. Same three-level geometric shape, so restore reads stay
+// bounded.
+var compactionLevels = litestream.CompactionLevels{
+	{Level: 0, Interval: 0},
+	{Level: 1, Interval: 5 * time.Minute},
+	{Level: 2, Interval: 30 * time.Minute},
+	{Level: 3, Interval: 3 * time.Hour},
+}
+
+// dbMonitorInterval slows litestream's DB monitor (default 1s) — the local
+// WAL poll that shovels new frames into shadow LTX. It makes no S3 calls,
+// but 1s polling per awake instance is pointless churn when the sleep-time
+// SyncAndWait ships everything regardless; 10s keeps an awake instance's
+// background replication lag negligible against the 30s lease TTL.
+// (Replica.SyncInterval stays at its 1s default on purpose: idle replica
+// ticks make zero S3 calls — the upload loop no-ops when the local TXID
+// hasn't moved — and while awake it bounds crash-loss to ~1s.)
+const dbMonitorInterval = 10 * time.Second
+
+// l0RetentionCheckInterval slows the store's L0 retention monitor (default
+// 15s — tuned for litestream's VFS read replicas, which we don't run). Every
+// tick LISTs L1 and usually L0 per DB even with zero writes — the single
+// biggest idle-request source. L0 files only become reclaimable after an L1
+// compaction, so checking more often than the L1 interval (5m above) is pure
+// waste; matching it cuts the LISTs 20× with no change to what gets deleted.
+const l0RetentionCheckInterval = 5 * time.Minute
+
 // renewer keeps a held lease alive on a ticker. A failed renewal is recorded
 // and renewal stops — leadership is lost and the owner must stand down;
 // retrying could fence with a new claimant who took over after expiry.
@@ -165,13 +204,15 @@ func (h *HeldLease) Replicate(ctx context.Context, dbPath string) (*LeasedReplic
 	// error loop until their meta dirs were cleared by hand. A distinct
 	// namespace ends the class.
 	db.SetMetaPath(filepath.Join(filepath.Dir(dbPath), ".activator-"+filepath.Base(dbPath)+"-litestream"))
+	db.MonitorInterval = dbMonitorInterval
 	client := lss3.NewReplicaClient()
 	client.Bucket = h.leaser.Bucket
 	client.Path = h.leaser.Path
 	client.Region = h.region
 	db.Replica = litestream.NewReplicaWithClient(db, client)
 
-	store := litestream.NewStore([]*litestream.DB{db}, litestream.DefaultCompactionLevels)
+	store := litestream.NewStore([]*litestream.DB{db}, compactionLevels)
+	store.L0RetentionCheckInterval = l0RetentionCheckInterval
 	if err := store.Open(ctx); err != nil {
 		return nil, fmt.Errorf("open litestream store: %w", err)
 	}

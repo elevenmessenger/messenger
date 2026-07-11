@@ -76,6 +76,30 @@ the signer + aps envelope lives in `internal/apns/` (shared by the messenger and
 the relay so they can't drift). Web Push is unaffected (per-instance VAPID, no
 shared secret). See `docs/push-relay.md`.
 
+## 🤖 The second rule: built to outlive AI
+
+Everything built here is designed to **outlive AI**. This codebase was largely
+produced with AI assistance, and it must never *depend* on that assistance:
+
+- **All code stays human-manageable.** If AI became unavailable or
+  unaffordable tomorrow, a small human team could read, maintain, extend, and
+  ship this product. That's a load-bearing reason for standing choices:
+  vanilla JS with no build step, one boring Go binary, additive migrations,
+  pure helpers split out for testing, comments that explain *why*.
+- **All tools stay human-understandable.** Scripts, deploy paths, and dev
+  harnesses must be readable in one sitting and operable by hand. Never add
+  machinery that only an LLM can drive, and never encode critical operational
+  knowledge solely in prompts or agent memory — it belongs in the repo's docs.
+- **Nothing assumes AI stays cheap.** Features, operations, and the product's
+  economics must outlast today's low relative cost of AI-assisted production.
+  When a design choice trades human legibility for AI-assisted convenience,
+  legibility wins.
+
+The upside cuts the other way too: if high-capability AI keeps getting
+cheaper, a human-legible, well-tested baseline is the most solid floor it can
+build from. Either way the product doesn't wobble with the AI industry's
+fortunes.
+
 ## Architecture
 
 Single static Go binary; the frontend and a pure-Go SQLite engine are compiled
@@ -87,8 +111,10 @@ in, so deploy is one file (no cgo).
 - `db.go` — SQLite (WAL, `modernc.org/sqlite`), all tables + queries. Migrations
   are additive `CREATE TABLE IF NOT EXISTS`, so deploying over existing data is
   safe.
-- `hub.go` — WebSocket fan-out (`coder/websocket`). Handles `msg` / `react` /
-  `unreact`; ignores unknown types (e.g. the client keepalive `ping`).
+- `hub.go` — WebSocket fan-out (`coder/websocket`). Handles `msg` (incl.
+  relay-only ephemeral frames) / `edit` / `delete` / `typing`; ignores unknown
+  types (e.g. the client keepalive `ping`). Reactions are not a frame type —
+  they ride inside encrypted message events, folded client-side.
 - `miniapps.go` — the mini-app server surface: scheduled "future messages"
   (encrypted blobs delivered into a thread at a set time by a sweep goroutine)
   and per-thread encrypted state snapshots with optimistic versioning.
@@ -313,6 +339,21 @@ open with the note itself) carry the 🤖 on their first line.
   hand-measured and drift every release, so re-measure and update them (and the
   "as of" date) every so often — a quick `git ls-files '*.go' …| wc -l` for
   lines, and `du -h` on the built binaries / `.app` bundles for sizes.
+- 🤖 **Keep the carbon tally accruing — act on the session nudge.**
+  `web/status/carbon.json` is the public running estimate of the AI tokens
+  spent building this app, per contributor machine (served at
+  status.elevenmessenger.com/carbon.html; methodology
+  `docs/comparison-carbon.md`). A `SessionStart` hook runs
+  `node tools/carbon-tally.mjs check` and tells the session when this
+  machine's entries are stale (>5 days) — its raw material, local Claude Code
+  transcripts, prunes after about a week, so a missed week is lost to the
+  ledger. When nudged (or before starting long work): run
+  `node tools/carbon-tally.mjs --write` (per-source cutoffs — re-runs and
+  other machines never double-count), commit the tally as a **tiny standalone
+  PR merged promptly** (two open branches accruing the same window is the one
+  race the cutoffs can't see; the contract test catches it on main), and copy
+  it to the router box's status-pages dir (`docs/status.md § Keeping the
+  carbon tally accruing`).
 
 ## 🤖 Cross-platform event contract (web ↔ native)
 
