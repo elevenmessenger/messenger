@@ -24,6 +24,7 @@ import {
   DEFAULT_APPEARANCE,
   sanitizeActions,
   capAllows,
+  sanitizeCompletions,
   normalizeTextSize,
   TEXT_SIZES,
   DEFAULT_TEXT_SIZE,
@@ -178,6 +179,47 @@ await test("composerToken: / only triggers on the command name, at the start", (
   assert.equal(composerToken("/todo buy milk", 10), null); // caret in args → no menu
   assert.equal(composerToken("hey /todo", 9), null); // "/" mid-line isn't a command
   assert.equal(composerToken("/todo", 5)?.query, "todo"); // caret at end of the name
+});
+
+await test("composerToken: app triggers open the app-completions token", () => {
+  const t = composerToken("see #12", 7, "#");
+  assert.equal(t?.kind, "app");
+  assert.equal(t.trigger, "#");
+  assert.equal(t.query, "12");
+  assert.equal(t.start, 4); // index of the "#"
+  assert.equal(composerToken("#", 1, "#")?.kind, "app"); // bare trigger browses, like "@"
+  assert.equal(composerToken("#", 1, "#")?.query, "");
+});
+
+await test("composerToken: app triggers hold the same boundary rules", () => {
+  assert.equal(composerToken("we're#1", 7, "#"), null); // mid-word, no boundary
+  assert.equal(composerToken("see #12", 7), null); // trigger not registered → inert
+  assert.equal(composerToken("see #12", 7, "~"), null); // a different registered trigger
+  const t = composerToken("hi ~x #12", 9, "~#"); // several registered — the caret's token wins
+  assert.equal(t?.trigger, "#");
+});
+
+await test("composerToken: app triggers never shadow the built-ins", () => {
+  assert.equal(composerToken("hi @so", 6, "@")?.kind, "mention");
+  assert.equal(composerToken("hey :tad", 8, ":")?.kind, "emoji");
+  assert.equal(composerToken("/tod", 4, "/")?.kind, "command");
+  assert.equal(composerToken("hey /x", 6, "/"), null); // "/" mid-line stays inert even if registered
+});
+
+await test("sanitizeCompletions: bounds app-supplied completion items", () => {
+  const good = { name: "#1 Fix it", content: "https://example.com/1", detail: "owner/repo" };
+  assert.deepEqual(sanitizeCompletions([good]), [good]);
+  // name and content are required strings; junk entries drop, detail is optional
+  assert.deepEqual(sanitizeCompletions([{ name: "x" }, { content: "y" }, null, "z", { name: " ", content: "y" }]), []);
+  assert.deepEqual(sanitizeCompletions([{ name: "a", content: "b", detail: 3 }]), [{ name: "a", content: "b" }]);
+  assert.deepEqual(sanitizeCompletions("nope"), []);
+  // the cap holds, and long fields are trimmed to their bounds
+  assert.equal(sanitizeCompletions(Array(20).fill(good)).length, 8);
+  assert.equal(sanitizeCompletions(Array(20).fill(good), 3).length, 3);
+  const long = sanitizeCompletions([{ name: "n".repeat(200), content: "c".repeat(5000), detail: "d".repeat(200) }])[0];
+  assert.equal(long.name.length, 120);
+  assert.equal(long.content.length, 2048);
+  assert.equal(long.detail.length, 120);
 });
 
 await test("pinnedFirst: floats pinned chats, keeping order within each band", () => {

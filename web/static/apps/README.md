@@ -239,6 +239,7 @@ companion that wants *different* group wording implements both, and returning
 | `commands`     |   | `{ "/cmd": (args, ctx) => void }`. Slash commands. The richer form `{ run, desc, args, local }` feeds the `/` typeahead; `local: true` scopes a command to the app's **own thread** (see "Local & default commands"). |
 | `defaultCommand` |  | The name of one of the app's commands that plain, non-slash text typed into the app's thread runs — a local verb (To-do's `"/add"`) or, when the global verb IS the in-thread grammar, that global (Reminders' `"/remind"`). Only honoured while no bot member is in the thread. |
 | `composerPlaceholder` | | The composer placeholder shown in the app's thread while `defaultCommand` is active (e.g. `"Add a to-do…"`) — it's how the implicit routing announces itself; set it whenever you set `defaultCommand`. |
+| `completions`  |   | `{ trigger: "#", items: (state, query) => [{ name, content, detail? }] }` (or an array of those). Extra composer completions the app supplies, offered only in threads the app is in. See "Composer completions". |
 | `render`       |   | `(state, el, ctx) => void`. Draws the surface. |
 | `messageAction`|   | `(msg) => spec \| null`. Adds an item to the chat message menu. |
 | `renderEvent`  |   | `(event, meta) => Node \| null`. An inline line in the message feed. |
@@ -622,6 +623,43 @@ Rules that keep panels honest:
   one animation, from the same flag.
 - The usual surface rules apply: build DOM nodes, `textContent` for user
   content, theme variables for styling (ship the CSS in your app's `styles`).
+
+### Composer completions — feeding the typeahead
+
+The composer already completes three token kinds — `/command`, `:emoji`,
+`@mention` — through one shared menu. `completions` lets an app register a
+**fourth trigger character** and supply the candidates (issue #616):
+
+```js
+completions: {
+  trigger: "#",
+  items(state, query) {
+    return state.items
+      .filter((it) => !it.done && it.text.toLowerCase().includes(query.toLowerCase()))
+      .map((it) => ({ name: it.text, detail: "to-do", content: it.text }));
+  },
+},
+```
+
+- **`trigger`** — one character, and never a letter/digit, whitespace, a
+  token character (`_ + -`), or a built-in (`/ : @`). An invalid trigger
+  registers nothing. Several apps may share a trigger; their candidates merge.
+- **`items(state, query)`** — called on each keystroke inside the token, with
+  the app's **folded state for the thread being typed in** and the query typed
+  after the trigger (may be `""` — a bare trigger opens the menu to browse,
+  like `@`). Return `[{ name, content, detail? }]`: `name` is the row label,
+  `content` what accepting inserts (plus a trailing space), `detail` an
+  optional muted second line. The list is capped at 8; return your own best
+  ranking. Matching is yours too — filter against `query` however suits the
+  data.
+- **Thread-scoped by design.** Completions are offered only where the app is
+  *in* the thread — its own app-thread's chat view, or a group chat it's been
+  added to — and read *that thread's* state, so a group's shared To-do list
+  completes in the group and your personal one in your own thread.
+- **State only, never a fetch.** Candidates must come from already-folded
+  state — a keystroke never triggers a network call or a grant. If your data
+  needs refreshing (e.g. GitHub's cached issues), that's the app surface's
+  job, not the typeahead's.
 
 ## The events map & the reducer
 

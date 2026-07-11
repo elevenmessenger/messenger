@@ -90,6 +90,34 @@ export const app = defineApp({
   requiresService: "github",
   initialState: () => ({ repos: [], fetchedAt: 0, issues: {} }),
 
+  // "#" composer completions: reference a cached issue/PR ("#123", "#fix the")
+  // or repository ("#messenger") from the thread's already-fetched state —
+  // never a live call, so candidates are as fresh as the last Refresh (the
+  // refresh strategy is deliberately pinned for now, issue #616). Inserts the
+  // html_url, which reads as a link and unfurls into a preview card. Issues
+  // lead (most recently fetched repo first), repos follow.
+  completions: {
+    trigger: "#",
+    items(state, query) {
+      const q = (query || "").toLowerCase();
+      const s = state || {};
+      const out = [];
+      const issues = s.issues || {};
+      const repoKeys = Object.keys(issues).sort((a, b) => (issues[b].fetchedAt || 0) - (issues[a].fetchedAt || 0));
+      for (const repo of repoKeys) {
+        for (const it of issues[repo].items || []) {
+          if (!it.html_url || !`${it.number} ${it.title} ${repo}`.toLowerCase().includes(q)) continue;
+          out.push({ name: `#${it.number} ${it.title}`, detail: repo, content: it.html_url });
+        }
+      }
+      for (const r of normalizeRepos(s.repos)) {
+        if (!r.html_url || !r.full_name.toLowerCase().includes(q)) continue;
+        out.push({ name: r.full_name, detail: r.description, content: r.html_url });
+      }
+      return out;
+    },
+  },
+
   // Two events: the fetched repo list (latest refresh replaces), and one
   // repo's fetched open issues (keyed by full_name, trimmed to a handful).
   events: {

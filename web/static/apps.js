@@ -23,6 +23,7 @@
 
 import { BOT_COMMANDS } from "./bot-commands.js";
 import { parseMessage, renderTree } from "./markdown.js";
+import { sanitizeCompletions } from "./ui.js";
 
 const apps = [];
 const typeOwner = new Map(); // event type → owning app
@@ -250,6 +251,11 @@ export function namespace(ns) {
 //          (remind's "/remind"). Only honoured while NO bot member is in the
 //          thread — with an LLM present, plain text stays a real message for
 //          it to answer (see defaultCommandFor).
+//   completions — extra composer completions the app supplies (the "#"-style
+//          typeahead; see README § Composer completions), as { trigger: "#",
+//          items: (state, query) => [{ name, content, detail? }] } or an array.
+//          For each app, the provider reads the NEAREST already-loaded instance:
+//          this chat's copy, then the space's, then the member's personal copy.
 //   render, styles (styles injected once → self-contained)
 //   snapshot: false — opt out of state snapshots (for an app whose state IS the
 //          log, like chat, where snapshotting would duplicate the whole thread)
@@ -297,6 +303,7 @@ export function defineApp(spec) {
   // Normalise each command to { run, desc, args } so a bare handler function and
   // the richer {run,desc,args} form both work — desc/args feed the "/" typeahead.
   app.commands = normalizeCommands(app.commands);
+  app.completions = normalizeCompletions(app.completions);
   // Wire types (events) are registered in typeOwner, so anything a member posts
   // can reach them. hostEvents fold identically but are HOST-ONLY: never
   // registered, so no wire payload can trigger them — for state mutations the
@@ -367,6 +374,16 @@ function normalizeCommands(cmds) {
         : { run: v.run, desc: v.desc || "", args: v.args || "", local: !!v.local };
   }
   return out;
+}
+
+// A completion trigger is one punctuation character that cannot be part of a
+// token and cannot shadow the built-in /, :, or @ providers. Invalid declarations
+// fail closed rather than becoming half-registered.
+function normalizeCompletions(decl) {
+  const list = Array.isArray(decl) ? decl : decl ? [decl] : [];
+  return list.filter(
+    (p) => p && typeof p.items === "function" && typeof p.trigger === "string" && p.trigger.length === 1 && !/[a-z0-9_+\s/@:-]/i.test(p.trigger),
+  );
 }
 
 // makeReducer turns an events map + initialState factory into a fold function
@@ -809,6 +826,68 @@ export function groupAppsFor(threadId) {
   return out;
 }
 
+// ---- app completions: nearest loaded instance per app --------------------
+//
+// Completion providers follow the same places hierarchy as commands. For each
+// app, candidates come from exactly one already-loaded copy: the owning/current
+// chat instance first, then the space instance, then the member's personal
+// instance. We never create or fetch an instance on a keystroke. Providers at
+// nearer places run first, with app registration order breaking ties.
+function completionInstancesFor(threadId) {
+  const owner = threadOwnerApp(threadId);
+  const inChat = new Set(groupAppsFor(threadId).map((a) => a.name));
+  const inSpace = new Set(spaceAppsFor().map((a) => a.name));
+  const spaceId = spaceThreadId();
+  const out = [];
+  for (const app of apps) {
+    if (!app.completions.length) continue;
+    let source = null;
+    let rank = 2;
+    if (owner === app || inChat.has(app.name)) {
+      source = threadId;
+      rank = 0;
+    } else if (spaceId && app.places.includes("space") && (!app.listed || inSpace.has(app.name))) {
+      source = spaceId;
+      rank = 1;
+    } else if (app.places.includes("you") && appThreadLookupFn) {
+      source = appThreadLookupFn(app.name);
+    }
+    if (source) out.push({ app, threadId: source, rank });
+  }
+  return out.sort((a, b) => a.rank - b.rank);
+}
+
+// Extra triggers available in this composer. A provider only registers its
+// trigger when one of its legitimate instances is already loaded.
+export function completionTriggersFor(threadId) {
+  let out = "";
+  for (const { app } of completionInstancesFor(threadId)) {
+    for (const p of app.completions) if (!out.includes(p.trigger)) out += p.trigger;
+  }
+  return out;
+}
+
+// Candidates for one app trigger, bounded at the framework edge and stamped
+// with the provider's glyph. Several apps may share a trigger; nearer-place
+// providers consume the eight-row budget first.
+export function completionItemsFor(threadId, trigger, query) {
+  const out = [];
+  for (const { app, threadId: sourceId } of completionInstancesFor(threadId)) {
+    for (const p of app.completions) {
+      if (p.trigger !== trigger) continue;
+      let items;
+      try {
+        items = p.items(appStateFor(sourceId, app.name), query || "");
+      } catch {
+        items = null;
+      }
+      for (const c of sanitizeCompletions(items, 8 - out.length)) out.push({ ...c, glyph: app.glyph || "▦" });
+      if (out.length >= 8) return out;
+    }
+  }
+  return out;
+}
+
 // isAppType reports whether some app owns this payload type — i.e. this message
 // is an app event to fold, not a chat bubble to render.
 export function isAppType(type) {
@@ -1182,6 +1261,13 @@ export function setThreadOwner(fn) {
 function threadOwnerApp(threadId) {
   const name = threadOwnerFn ? threadOwnerFn(threadId) : null;
   return name ? appByName(name) : null;
+}
+// Synchronous reverse lookup for an EXISTING personal app thread. Completions
+// use it to read an already-folded personal fallback without calling the async
+// resolver (which could create/fetch a thread in response to a keystroke).
+let appThreadLookupFn = null;
+export function setAppThreadLookup(fn) {
+  appThreadLookupFn = fn;
 }
 // Open a thread — used ONLY by an action chip a command offers, never by the
 // command itself (a command answers in place; leaving the context is the user's

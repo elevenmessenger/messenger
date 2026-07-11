@@ -3050,6 +3050,22 @@ function buildSkeleton(el, ctx) {
         c.className = "ta-code";
         c.textContent = ":" + it.code + ":";
         row.append(g, c);
+      } else if (typeahead.kind === "app") {
+        // An app-supplied completion: the supplying app's glyph as the row
+        // avatar, the item name, and an optional muted detail line.
+        const g = document.createElement("span");
+        g.className = "avatar app-avatar";
+        g.textContent = it.glyph || "▦";
+        const n = document.createElement("span");
+        n.className = "ta-name";
+        n.textContent = it.name;
+        row.append(g, n);
+        if (it.detail) {
+          const d = document.createElement("span");
+          d.className = "ta-desc";
+          d.textContent = it.detail;
+          row.appendChild(d);
+        }
       } else {
         // A group-added app in the @ typeahead wears its glyph avatar (there's
         // no roster photo to load); people keep the original avatar element.
@@ -3082,7 +3098,10 @@ function buildSkeleton(el, ctx) {
     taBox.children[typeahead.index]?.scrollIntoView({ block: "nearest" });
   };
   const updateTypeahead = () => {
-    const tok = composerToken(composer.getText(), composer.getCaret());
+    // The host also supplies the app-registered trigger characters for this
+    // thread (defineApp `completions`), alongside the built-in "/" ":" "@".
+    const triggers = host && host.typeaheadTriggers ? host.typeaheadTriggers() : "";
+    const tok = composerToken(composer.getText(), composer.getCaret(), triggers);
     if (!tok || !host || !host.typeaheadItems) return closeTypeahead();
     const items = host.typeaheadItems(tok);
     if (!items.length) return closeTypeahead();
