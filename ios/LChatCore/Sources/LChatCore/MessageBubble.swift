@@ -59,12 +59,20 @@ public struct MessageActions {
     /// Messages' "Show Times": toggles the feed's right-hand time gutter.
     public var timesShown = false
     public var onToggleTimes: (() -> Void)?
+    /// Mute/unmute the sender for me (#578) — wired only on others' messages
+    /// that carry a uid (legacy uid-less messages have nothing to key on).
+    /// The label needs the resolved display name, so it rides here too.
+    public var senderMuted = false
+    public var senderLabel = ""
+    public var onMutePerson: (() -> Void)?
 
     public init(canEdit: Bool = false,
                 onReply: (() -> Void)? = nil, onEdit: (() -> Void)? = nil,
                 onDelete: (() -> Void)? = nil, onCopy: (() -> Void)? = nil,
                 onReact: ((String) -> Void)? = nil,
-                timesShown: Bool = false, onToggleTimes: (() -> Void)? = nil) {
+                timesShown: Bool = false, onToggleTimes: (() -> Void)? = nil,
+                senderMuted: Bool = false, senderLabel: String = "",
+                onMutePerson: (() -> Void)? = nil) {
         self.canEdit = canEdit
         self.onReply = onReply
         self.onEdit = onEdit
@@ -73,6 +81,16 @@ public struct MessageActions {
         self.onReact = onReact
         self.timesShown = timesShown
         self.onToggleTimes = onToggleTimes
+        self.senderMuted = senderMuted
+        self.senderLabel = senderLabel
+        self.onMutePerson = onMutePerson
+    }
+
+    /// "Mute Alice" / "Unmute Alice" — one builder so the SwiftUI menu and the
+    /// Mac NSMenu can't drift ("them" when no name resolved, like the web).
+    public var mutePersonTitle: String {
+        let who = senderLabel.isEmpty ? "them" : senderLabel
+        return senderMuted ? "Unmute \(who)" : "Mute \(who)"
     }
 }
 
@@ -268,6 +286,9 @@ public struct MessageBubble: View {
         }
         if actions.canEdit, let edit = actions.onEdit {
             Button("Edit…", action: edit)
+        }
+        if let mute = actions.onMutePerson {
+            Button(actions.mutePersonTitle, action: mute)
         }
         if message.mine, let delete = actions.onDelete {
             Divider() // the native idiom for a destructive action set apart
@@ -942,5 +963,42 @@ public struct MessageBubble: View {
             ),
             style: .continuous
         )
+    }
+}
+
+// The quiet stand-in for a muted member's message (#578) — visible and
+// tappable rather than silently gone, because the honest framing of a mute is
+// "you stop seeing them", not "they stop existing". Tapping reveals that one
+// message for the session (the container tracks reveals; a mute means muted
+// across launches). Shared by the iOS and Mac feeds and their thread views —
+// the web's .muted-stub, mirrored. Always a "them" row: own messages never fold.
+public struct MutedMessageStub: View {
+    let onShow: () -> Void
+
+    public init(onShow: @escaping () -> Void) {
+        self.onShow = onShow
+    }
+
+    public var body: some View {
+        Button(action: onShow) {
+            HStack(spacing: 8) {
+                Text("Muted message")
+                    .italic()
+                    .foregroundStyle(.secondary)
+                Text("Show")
+                    .fontWeight(.semibold)
+                    .foregroundStyle(.tint)
+            }
+            // Relative sizes so the pill tracks Dynamic Type / the Mac's
+            // Text Size pref like every other feed line.
+            .font(.footnote)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(Capsule().strokeBorder(.quaternary, lineWidth: 1))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        // One element, one act: the whole pill is the button, spoken as such.
+        .accessibilityLabel("Muted message, show")
     }
 }

@@ -330,6 +330,13 @@ public struct LChatAPI {
         await postJSON("/api/threads/\(thread)/hidden", ["token": token, "hidden": hidden])
     }
 
+    /// Mute/unmute a chat for this user — a per-user marker synced across their
+    /// devices. While muted the SERVER skips every push for the thread; clients
+    /// drop the unread dot and show the slashed bell instead.
+    public func setMuted(thread: String, muted: Bool) async {
+        await postJSON("/api/threads/\(thread)/muted", ["token": token, "muted": muted])
+    }
+
     /// Advance this user's read watermark for a thread — per-user, synced across
     /// their devices ("read here, read everywhere"). Forward-only server-side, so
     /// a stale write from a lagging device never regresses it.
@@ -486,6 +493,40 @@ public struct LChatAPI {
         guard let url = URL(string: "api/nicknames", relativeTo: baseURL),
               let data = try? JSONSerialization.data(withJSONObject:
                 ["token": token, "nicknames_blob": blob, "version": version]) else { return .failed }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = data
+        guard let (body, resp) = try? await session.data(for: req),
+              let code = (resp as? HTTPURLResponse)?.statusCode else { return .failed }
+        struct Resp: Codable { let version: Int64? }
+        let v = (try? JSONDecoder().decode(Resp.self, from: body))?.version
+        if code == 200 { return .ok(v ?? version + 1) }
+        if code == 409 { return .conflict }
+        return .failed
+    }
+
+    /// The caller's sealed moderation-prefs blob (muted people, #578) and its
+    /// version — the exact contract nicknames() has, including the nil-vs-empty
+    /// distinction (nil = fetch failed, never mistake it for "nothing muted").
+    public func prefs() async -> (blob: String, version: Int64)? {
+        guard var comps = URLComponents(url: baseURL.appendingPathComponent("api/prefs"),
+                                        resolvingAgainstBaseURL: false) else { return nil }
+        comps.queryItems = [URLQueryItem(name: "token", value: token)]
+        guard let url = comps.url,
+              let (data, resp) = try? await session.data(from: url),
+              (resp as? HTTPURLResponse)?.statusCode == 200 else { return nil }
+        struct Resp: Codable { let prefs_blob: String?; let version: Int64? }
+        guard let r = try? JSONDecoder().decode(Resp.self, from: data) else { return nil }
+        return (r.prefs_blob ?? "", r.version ?? 0)
+    }
+
+    /// Store the sealed prefs blob — the same compare-and-swap contract (and
+    /// result shape) as postNicknames: .conflict means re-read and replay.
+    public func postPrefs(blob: String, version: Int64) async -> NicknamesPost {
+        guard let url = URL(string: "api/prefs", relativeTo: baseURL),
+              let data = try? JSONSerialization.data(withJSONObject:
+                ["token": token, "prefs_blob": blob, "version": version]) else { return .failed }
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")

@@ -48,6 +48,20 @@ public struct MemberProfileSheet<AvatarView: View>: View {
                     nickArea
                 }
             }
+
+            // Mute them (#578) — their messages in shared chats fold to a
+            // quiet stub and never notify. Private: they don't find out, and
+            // the server can't read the muted set either. Anyone but yourself
+            // (bots included), matching the web's profile card.
+            if uid != store.myUserId {
+                Button(store.mutedPeople.contains(uid)
+                    ? "Unmute \(shownName.isEmpty ? "them" : shownName)"
+                    : "Mute \(shownName.isEmpty ? "them" : shownName)") {
+                    let on = !store.mutedPeople.contains(uid)
+                    Task { await store.setPersonMuted(uid: uid, muted: on) }
+                }
+                .buttonStyle(.borderless)
+            }
         }
         .padding(24)
         .padding(.top, 8) // room for the Done control above the avatar
