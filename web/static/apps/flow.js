@@ -211,6 +211,9 @@ export function runFlow(flow, env, io) {
     return (stepCtx.step.chips || []).filter((c) => evalCond(env, c.if)).map((c) => ({
       label: renderText(env, c.label),
       done: c.spent,
+      // A trailing chip renders right-aligned — the quiet alternative path
+      // (the quick form) sits apart from the step's primary answers.
+      trailing: c.trailing ? true : undefined,
       // Finish-line chips (advancing:false, no probe) stay live forever.
       stale: c.advancing === false && !c.probe ? undefined : () => go.taken,
       run: () => {

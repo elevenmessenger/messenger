@@ -156,9 +156,11 @@ await test("setup: the full first-run transcript, happy path with detours", asyn
   assert.equal(h.records[0].step, "name");
 
   // Group: ack folded into the context bubble; no Keep chip (nameSet=false).
+  // (lastChips still holds the name step's quick-form chip — a chipless say
+  // doesn't reset it — so check the Keep chip's absence, not emptiness.)
   const group = h.transcript.find((t) => t.extra.key === "q-group");
   assert.match(group.text, /^Lovely to meet you, A{32}! 🤝\n\nNext, this space needs a name/);
-  assert.equal(h.lastChips, null, "no Keep chip on a fresh instance");
+  assert.equal((h.lastChips || []).some((c) => /^Keep/.test(c.label)), false, "no Keep chip on a fresh instance");
 
   // Rejected name says the honest error and re-asks; accepted name records.
   await h.answer("X");
@@ -401,6 +403,35 @@ const welcomeEnv = (over = {}) => ({
   hasPendingThread: false,
   space: { name: "Test Space", nameSet: true },
   ...over,
+});
+
+// The quick-form fast path: both conversations' FIRST interactive step offers
+// a right-aligned "Fill in a form instead" chip whose tap opens the host form
+// (the openQuickForm verb) WITHOUT consuming the step — the conversation stays
+// answerable while the form is up (Cancel walks away scot-free).
+await test("quick form: the trailing fast-path chip on welcome access + setup name", async () => {
+  const h = harness({ envExtra: welcomeEnv() });
+  runFlow(WELCOME_FLOW, h.env, h.io);
+  await tick();
+  const chip = (h.lastChips || []).find((c) => c.label === "Fill in a form instead");
+  assert.ok(chip, "the welcome access step offers the quick-form chip");
+  assert.equal(chip.trailing, true, "flagged trailing — the renderer right-aligns it");
+  assert.equal((h.lastChips || []).find((c) => c.label === "Sign in (recommended)").trailing, undefined, "primary chips stay untagged");
+  await h.tap("Fill in a form instead");
+  assert.ok(h.verbLog.find((v) => v[0] === "openQuickForm"), "the tap fires the openQuickForm verb");
+  await h.tap("Sign in (recommended)"); // non-advancing: the step is still live after peeking at the form
+  assert.ok(h.verbLog.find((v) => v[0] === "savePasskey"));
+
+  const h2 = harness();
+  runFlow(SETUP_FLOW, h2.env, h2.io);
+  await tick();
+  const chip2 = (h2.lastChips || []).find((c) => c.label === "Fill in a form instead");
+  assert.ok(chip2, "the setup name step offers the quick-form chip");
+  assert.equal(chip2.trailing, true);
+  await h2.tap("Fill in a form instead");
+  assert.ok(h2.verbLog.find((v) => v[0] === "openQuickForm"));
+  await h2.answer("Paul"); // the typed answer still lands after the chip tap
+  assert.deepEqual(h2.verbLog.find((v) => v[0] === "setMyName"), ["setMyName", "Paul"]);
 });
 
 await test("welcome: invited fresh join — passkey probe, suggested name, photo nokey retry", async () => {

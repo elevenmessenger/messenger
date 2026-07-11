@@ -84,6 +84,16 @@ export default {
           ack: "No problem — I'll nudge you again in a day or so.",
           goto: "name",
         },
+        // The fast path for people in a hurry: one form with every question at
+        // once, ending in the same sign-in. Lives on this step deliberately —
+        // its settle (bridge.enrolled) is what carries the flow on after the
+        // form's fast-filled records + sign-in hand-off.
+        {
+          label: "Fill in a form instead",
+          trailing: true,
+          advancing: false,
+          effect: { verb: "openQuickForm" },
+        },
       ],
     },
     {

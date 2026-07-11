@@ -942,6 +942,10 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 /* A spent chip (its step was answered/skipped): a quiet part of the record,
    not something that still looks tappable. */
 .action-chip--spent { background: transparent; border-color: transparent; padding-left: 6px; padding-right: 6px; }
+/* A trailing chip run (the quiet alternative path, e.g. the quick form) sits at
+   the row's far end: auto inline-start margin on its first chip pushes it over
+   (RTL-safe), or onto its own right-aligned line when the row wraps. */
+.action-chip--trailing { margin-inline-start: auto; }
 
 /* Local notice: a command's private "only visible to you" reply — a client-only
    feed row (never sent, gone on reload). It lives IN the feed and PERSISTS (no
@@ -2144,6 +2148,12 @@ input.filter-check:focus-visible { outline: 2px solid var(--accent); outline-off
 .sheet-head h2 { margin: 0; }
 .linkish { background: transparent; color: var(--link); padding: 6px 8px; font-weight: 600; }
 .sheet-input { margin-bottom: 10px; }
+/* The quick forms ("Fill in a form instead"): labelled fields over the shared
+   sheet inputs, an Extras group heading, and inline (never floating) errors. */
+.qf-label { display: block; font-size: 13px; font-weight: 600; color: var(--ink); margin: 6px 2px 4px; }
+.qf-note { margin: 2px 2px 0; }
+.qf-error { margin: 8px 2px 0; font-size: 14px; color: var(--danger); }
+.qf-error[hidden] { display: none; }
 /* full-bleed list inside the sheet: rows span the card edges (which pads 28px) */
 .pick-list { margin: 4px -28px 0; max-height: 56vh; overflow-y: auto; }
 /* Picker sheets (new chat / add people) had nested scrolling — the sheet AND the

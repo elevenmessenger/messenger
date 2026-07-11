@@ -82,6 +82,10 @@ function verb(name, args, env) {
       return bridge.deferBackupReminders && bridge.deferBackupReminders();
     case "openAdmin":
       return openAppThread("admin");
+    case "openQuickForm":
+      // The name step's fast path — the host owns the form sheet (web:
+      // openSetupQuickForm in shell.js; native: the quick-form sheet).
+      return env.openQuickForm && env.openQuickForm();
     case "startTour":
       // Reached by tapping "Take the tour" at the end of setup — the user has
       // just spent minutes with Eleven, so skip the tour's own "Hi, fancy a

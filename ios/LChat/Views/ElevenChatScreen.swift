@@ -12,6 +12,7 @@ struct ElevenChatScreen: View {
     @Binding var path: [Route]
     @State private var model: ElevenConversationModel?
     @State private var showDiscover = false
+    @State private var showQuickForm = false
     @ScaledMetric(relativeTo: .body) private var chatFontSize: CGFloat = 17
     @AppStorage("nativeTheme") private var themeName = "classic"
 
@@ -36,10 +37,18 @@ struct ElevenChatScreen: View {
                 }
             }
         }
+        .sheet(isPresented: $showQuickForm) {
+            // "Fill in a form instead" — the whole conversation's questions at
+            // once; submitting fast-fills the flow's records and it resumes.
+            if let model {
+                ElevenQuickFormView(model: model)
+            }
+        }
         .onAppear {
             guard model == nil else { return }
             let m = ElevenConversationCache.shared.model(for: instance, thread: thread,
                                                          myUserId: store.myUserId)
+            m?.openQuickForm = { showQuickForm = true }
             m?.openThread = { id in path.append(.thread(id)) }
             m?.openAdmin = {
                 Task { @MainActor in
