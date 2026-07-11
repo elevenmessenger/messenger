@@ -167,12 +167,21 @@ ALTER TABLE spaces ADD COLUMN paid_until INTEGER NOT NULL DEFAULT 0;`); err != n
 // controld last measured and when. Bytes of ciphertext — content-blind, like
 // everything in this ledger.
 func (db *cloudDB) migrateMeter() error {
-	if has, err := db.spacesHasColumn("storage_bytes"); err != nil || has {
+	if has, err := db.spacesHasColumn("storage_bytes"); err != nil {
+		return err
+	} else if !has {
+		if _, err := db.sql.Exec(`
+ALTER TABLE spaces ADD COLUMN storage_bytes INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE spaces ADD COLUMN metered_at INTEGER NOT NULL DEFAULT 0;`); err != nil {
+			return err
+		}
+	}
+	// quota_bytes landed one change later (enforcement): what the cloud last
+	// pushed into the instance's LCHAT_BLOB_QUOTA_BYTES. 0 = never pushed.
+	if has, err := db.spacesHasColumn("quota_bytes"); err != nil || has {
 		return err
 	}
-	_, err := db.sql.Exec(`
-ALTER TABLE spaces ADD COLUMN storage_bytes INTEGER NOT NULL DEFAULT 0;
-ALTER TABLE spaces ADD COLUMN metered_at INTEGER NOT NULL DEFAULT 0;`)
+	_, err := db.sql.Exec(`ALTER TABLE spaces ADD COLUMN quota_bytes INTEGER NOT NULL DEFAULT 0`)
 	return err
 }
 
@@ -354,16 +363,18 @@ type Space struct {
 	Tier        string `json:"tier,omitempty"`
 	PaidUntil   int64  `json:"paid_until,omitempty"`
 	// The storage meter's last reading (bytes of ciphertext; 0 = not yet
-	// metered) and when it was taken.
+	// metered), when it was taken, and the cap last pushed to the instance
+	// (0 = none — the instance's compiled default applies).
 	StorageBytes int64 `json:"storage_bytes,omitempty"`
 	MeteredAt    int64 `json:"metered_at,omitempty"`
+	StorageCap   int64 `json:"storage_cap,omitempty"`
 }
 
 // listSpaces returns a requester's finalized spaces (a NULL host is a create
 // still in flight or one that failed before rollback — not shown).
 func (db *cloudDB) listSpaces(callerID, requester string) ([]Space, error) {
 	rows, err := db.sql.Query(
-		`SELECT host, created_at, entitlement, tier, paid_until, storage_bytes, metered_at FROM spaces
+		`SELECT host, created_at, entitlement, tier, paid_until, storage_bytes, metered_at, quota_bytes FROM spaces
 		 WHERE caller_id = ? AND requester = ? AND host IS NOT NULL ORDER BY id`,
 		callerID, requester,
 	)
@@ -374,7 +385,7 @@ func (db *cloudDB) listSpaces(callerID, requester string) ([]Space, error) {
 	out := []Space{}
 	for rows.Next() {
 		var s Space
-		if err := rows.Scan(&s.Host, &s.CreatedAt, &s.Entitlement, &s.Tier, &s.PaidUntil, &s.StorageBytes, &s.MeteredAt); err != nil {
+		if err := rows.Scan(&s.Host, &s.CreatedAt, &s.Entitlement, &s.Tier, &s.PaidUntil, &s.StorageBytes, &s.MeteredAt, &s.StorageCap); err != nil {
 			return nil, err
 		}
 		s.URL = "https://" + s.Host
@@ -428,22 +439,48 @@ func (db *cloudDB) setEntitlement(id int64, ent string, paidUntil int64) error {
 	return nil
 }
 
+// meterRow is one space in the meter's sweep set — enough billing state to
+// reconcile its quota alongside the byte reading.
+type meterRow struct {
+	ID          int64
+	Host        string
+	Entitlement string
+	Tier        string
+	QuotaBytes  int64
+}
+
 // allFinalizedSpaces is the meter's sweep set: every space with a hostname.
-func (db *cloudDB) allFinalizedSpaces() ([]reapCandidate, error) {
-	rows, err := db.sql.Query(`SELECT id, host, created_at FROM spaces WHERE host IS NOT NULL ORDER BY id`)
+func (db *cloudDB) allFinalizedSpaces() ([]meterRow, error) {
+	rows, err := db.sql.Query(
+		`SELECT id, host, entitlement, tier, quota_bytes FROM spaces WHERE host IS NOT NULL ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []reapCandidate
+	var out []meterRow
 	for rows.Next() {
-		var c reapCandidate
-		if err := rows.Scan(&c.ID, &c.Host, &c.CreatedAt); err != nil {
+		var m meterRow
+		if err := rows.Scan(&m.ID, &m.Host, &m.Entitlement, &m.Tier, &m.QuotaBytes); err != nil {
 			return nil, err
 		}
-		out = append(out, c)
+		out = append(out, m)
 	}
 	return out, rows.Err()
+}
+
+// spaceBillingByID reads the billing state a quota push needs.
+func (db *cloudDB) spaceBillingByID(id int64) (m meterRow, err error) {
+	m.ID = id
+	err = db.sql.QueryRow(
+		`SELECT COALESCE(host,''), entitlement, tier, quota_bytes FROM spaces WHERE id = ?`, id,
+	).Scan(&m.Host, &m.Entitlement, &m.Tier, &m.QuotaBytes)
+	return m, err
+}
+
+// setQuotaBytes records what the cloud last pushed into an instance's env.
+func (db *cloudDB) setQuotaBytes(id, quota int64) error {
+	_, err := db.sql.Exec(`UPDATE spaces SET quota_bytes = ? WHERE id = ?`, quota, id)
+	return err
 }
 
 // setStorageBytes records one meter reading.

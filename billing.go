@@ -303,6 +303,7 @@ func (s *cloudServer) handleCheckoutCompleted(raw json.RawMessage) error {
 	switch err := s.db.markSpacePaid(id, obj.Customer, obj.Subscription, obj.Metadata["tier"]); err {
 	case nil:
 		log.Printf("cloud: space id %d upgraded (checkout complete, tier %s)", id, obj.Metadata["tier"])
+		s.pushQuotaByID(id) // raise the space's storage cap to its new tier
 		return nil
 	case sql.ErrNoRows:
 		log.Printf("cloud: webhook checkout for unknown space id %d — ignoring", id)
@@ -365,6 +366,7 @@ func (s *cloudServer) handleSubscriptionEvent(evType string, raw json.RawMessage
 	switch err := s.db.setEntitlement(id, ent, paidUntil); err {
 	case nil:
 		log.Printf("cloud: space id %d entitlement → %s (subscription %s)", id, ent, obj.Status)
+		s.pushQuotaByID(id) // entitlement moved — re-apply the matching storage cap
 		return nil
 	case sql.ErrNoRows:
 		log.Printf("cloud: webhook %s for unknown space id %d — ignoring", evType, id)

@@ -1,8 +1,9 @@
 package main
 
-// The storage meter (#668 slice 1): how many bytes each cloud-provisioned
-// space occupies, measured server-side and shown to members — no enforcement
-// (that's #561, and its quota numbers want this data first).
+// The storage meter (#668 slice 1) and its enforcement (#561, insurance-grade):
+// how many bytes each cloud-provisioned space occupies, measured server-side
+// and shown to members — plus, when caps are configured, per-tier storage
+// ceilings pushed into each instance's own LCHAT_BLOB_QUOTA_BYTES guard.
 //
 // Metering only what ciphertext exposes: an instance's bytes are its DB files
 // plus its attachment blobs, all opaque. Nothing here reads content, and
@@ -14,9 +15,14 @@ package main
 // ledger), joined by the existing stats endpoint.
 
 import (
+	"bytes"
+	"encoding/json"
+	"fmt"
 	"log"
+	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -75,7 +81,10 @@ func (s *cloudServer) meterLoop(interval time.Duration) {
 
 // meterOnce asks controld for each finalized space's byte count and records
 // it. A stats error skips that space (its last reading stands, metered_at
-// shows the staleness); the sweep never fails as a whole.
+// shows the staleness); the sweep never fails as a whole. When storage caps
+// are configured, the sweep also RECONCILES quotas: any space whose pushed
+// quota doesn't match its tier's cap gets a fresh push — the self-healing
+// backstop behind the event-driven pushes (webhooks, creation).
 func (s *cloudServer) meterOnce() (metered int) {
 	spaces, err := s.db.allFinalizedSpaces()
 	if err != nil {
@@ -94,9 +103,152 @@ func (s *cloudServer) meterOnce() (metered int) {
 			continue
 		}
 		metered++
+		if want := s.capFor(sp.Entitlement, sp.Tier); want > 0 && want != sp.QuotaBytes {
+			s.pushQuota(sp.ID, sp.Host, sp.Entitlement, sp.Tier)
+		}
 	}
 	if metered > 0 {
 		log.Printf("cloud: meter: refreshed %d space(s)", metered)
 	}
 	return metered
+}
+
+// ---- storage caps (#561 via #668): enforcement as insurance ---------------------
+//
+// The instance already refuses uploads past LCHAT_BLOB_QUOTA_BYTES (507,
+// nothing deleted, text messaging never gated). Enforcement is therefore pure
+// wiring: map each tier to a cap, and push the cap into the instance's env
+// when its tier changes. Caps are config (LCHAT_CLOUD_STORAGE_CAPS); no
+// config = no enforcement anywhere, and self-hosted or operator-run instances
+// are never touched (they're not in this ledger).
+
+// parseByteSize reads "25GB" / "2TB" / "500MB" / plain bytes. Decimal units —
+// matching how storage is priced and displayed.
+func parseByteSize(v string) (int64, error) {
+	v = strings.TrimSpace(strings.ToUpper(v))
+	mult := int64(1)
+	for _, u := range []struct {
+		suffix string
+		mult   int64
+	}{{"TB", 1e12}, {"GB", 1e9}, {"MB", 1e6}, {"KB", 1e3}} {
+		if strings.HasSuffix(v, u.suffix) {
+			v, mult = strings.TrimSpace(strings.TrimSuffix(v, u.suffix)), u.mult
+			break
+		}
+	}
+	n, err := strconv.ParseInt(v, 10, 64)
+	if err != nil || n <= 0 {
+		return 0, fmt.Errorf("bad size %q", v)
+	}
+	return n * mult, nil
+}
+
+// parseStorageCaps reads LCHAT_CLOUD_STORAGE_CAPS: "free=10GB,family=25GB,…" —
+// keys are tier keys from the price book, plus "free" for unpaid spaces.
+func parseStorageCaps(v string) (map[string]int64, error) {
+	if strings.TrimSpace(v) == "" {
+		return nil, nil
+	}
+	caps := map[string]int64{}
+	for _, pair := range strings.Split(v, ",") {
+		k, val, ok := strings.Cut(strings.TrimSpace(pair), "=")
+		if !ok || strings.TrimSpace(k) == "" {
+			return nil, fmt.Errorf("bad entry %q (want key=size)", pair)
+		}
+		n, err := parseByteSize(val)
+		if err != nil {
+			return nil, fmt.Errorf("cap %q: %v", k, err)
+		}
+		caps[strings.TrimSpace(k)] = n
+	}
+	return caps, nil
+}
+
+// capFor maps a space's billing state to its storage cap. 0 = no cap to push
+// (caps unconfigured, or a paid tier with no entry — never guess a limit).
+func (s *cloudServer) capFor(entitlement, tier string) int64 {
+	if len(s.storageCaps) == 0 {
+		return 0
+	}
+	if entitlement == entPaid {
+		return s.storageCaps[tier]
+	}
+	return s.storageCaps["free"]
+}
+
+// controlSetQuota pushes one instance's storage ceiling to controld.
+func (s *cloudServer) controlSetQuota(host string, quota int64) error {
+	payload, _ := json.Marshal(map[string]int64{"bytes": quota})
+	req, err := http.NewRequest("POST", "http://control/instances/"+host+"/quota", bytes.NewReader(payload))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+s.controlToken)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := s.control.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("control quota %s: HTTP %d", host, resp.StatusCode)
+	}
+	return nil
+}
+
+// pushQuota applies a space's tier cap to its instance, recording what was
+// pushed. Best-effort by design: a failed push logs and stands down — the
+// meter sweep reconciles it on the next pass.
+func (s *cloudServer) pushQuota(id int64, host, entitlement, tier string) {
+	cap := s.capFor(entitlement, tier)
+	if cap <= 0 {
+		return
+	}
+	if err := s.controlSetQuota(host, cap); err != nil {
+		log.Printf("cloud: quota push %s: %v (sweep will retry)", host, err)
+		return
+	}
+	if err := s.db.setQuotaBytes(id, cap); err != nil {
+		log.Printf("cloud: quota record %s: %v", host, err)
+		return
+	}
+	log.Printf("cloud: quota %s → %d bytes (%s)", host, cap, entitlementLabel(entitlement, tier))
+}
+
+func entitlementLabel(entitlement, tier string) string {
+	if entitlement == entPaid {
+		return "tier " + tier
+	}
+	return "free"
+}
+
+// ---- quota apply (controld-side, root) -------------------------------------------
+
+// setInstanceQuota upserts LCHAT_BLOB_QUOTA_BYTES in an instance's env file
+// (0 removes it — back to the compiled default), preserving every other var.
+// Pure but for the filesystem, so it's directly testable.
+func setInstanceQuota(envPath string, quota int64) error {
+	env, err := readEnvFile(envPath)
+	if err != nil {
+		return err
+	}
+	if quota <= 0 {
+		delete(env, "LCHAT_BLOB_QUOTA_BYTES")
+	} else {
+		env["LCHAT_BLOB_QUOTA_BYTES"] = strconv.FormatInt(quota, 10)
+	}
+	return writeEnvFile(envPath, env)
+}
+
+// pushQuotaByID looks a space's billing state up and applies its cap —
+// the webhook-side entry point (events carry ids, not rows).
+func (s *cloudServer) pushQuotaByID(id int64) {
+	if len(s.storageCaps) == 0 {
+		return
+	}
+	m, err := s.db.spaceBillingByID(id)
+	if err != nil || m.Host == "" {
+		return // pending create or gone — the sweep reconciles survivors
+	}
+	s.pushQuota(id, m.Host, m.Entitlement, m.Tier)
 }

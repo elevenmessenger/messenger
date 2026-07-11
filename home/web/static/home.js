@@ -467,12 +467,14 @@ function serverRow(s, sortable) {
   }
 
   // The storage meter's reading (spaces this account created; 0 = not yet
-  // metered). Transparency first — quotas come later (#561).
+  // metered), with the space's storage allowance when one is set.
   const metered = provisioned ? provisioned[hostOf(s.url)] : null;
   if (metered && metered.storage_bytes > 0) {
     const usage = document.createElement("span");
     usage.className = "srv-usage";
-    usage.textContent = fmtBytes(metered.storage_bytes) + " stored";
+    usage.textContent = metered.storage_cap > 0
+      ? fmtBytes(metered.storage_bytes) + " of " + fmtBytes(metered.storage_cap) + " stored"
+      : fmtBytes(metered.storage_bytes) + " stored";
     main.append(usage);
   }
 

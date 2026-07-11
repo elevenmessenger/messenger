@@ -33,9 +33,25 @@ Living doc: the *formulas* are the contract; the *numbers* are a snapshot
 | Business | €99/month or €999/year | toggle |
 
 What paying buys today: the space stops counting toward the account's
-three-space creation limit, and it is never reclaimed as unused. Per-tier
-powers (storage quotas, member counts) arrive with #561 and will be recorded
-here when they do.
+three-space creation limit, it is never reclaimed as unused, and it carries a
+larger storage allowance (below).
+
+## Storage allowances (as of 2026-07-11 — insurance-grade)
+
+| Tier | Included storage |
+|---|---|
+| Free | 2 GB |
+| Family | 5 GB |
+| Community & Friends | 10 GB |
+| Business | 25 GB |
+
+These are deliberately **conservative, box-sized caps** — the shared machine
+currently holds ~38 GB of disk, so today's allowances are insurance against
+any one space exhausting it, not the product's ambition. The steady-state
+allowances this document's break-evens support (~20 GB Family, ~100–200 GB
+C&F, ~1–2 TB Business) arrive when attachment storage moves off-box to R2
+(#550); raising a cap is one config change. Uploads past an allowance are
+refused (nothing is ever deleted, and messages always keep working).
 
 ## Input rates (snapshot, 2026-07-11)
 

@@ -26,6 +26,7 @@ import (
 	"net/http"
 	"os"
 	"os/user"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -100,7 +101,60 @@ func (c *controld) handler() http.Handler {
 	mux.HandleFunc("POST /instances", c.auth(c.createHandler))
 	mux.HandleFunc("DELETE /instances/{host}", c.auth(c.deleteHandler))
 	mux.HandleFunc("GET /instances/{host}/stats", c.auth(c.statsHandler))
+	mux.HandleFunc("POST /instances/{host}/quota", c.auth(c.quotaHandler))
 	return mux
+}
+
+// quotaHandler applies a storage cap to one instance: upsert
+// LCHAT_BLOB_QUOTA_BYTES in its env file (0 = back to the compiled default)
+// and bounce a unit-managed instance so it applies now. A hibernating
+// instance's env is read at spawn, so its cap simply applies on next wake —
+// never wake a space to limit it.
+func (c *controld) quotaHandler(w http.ResponseWriter, r *http.Request) {
+	host := strings.ToLower(strings.TrimSpace(r.PathValue("host")))
+	if !validHost(host) {
+		writeControlErr(w, http.StatusBadRequest, "invalid_host", "not a valid hostname")
+		return
+	}
+	var req struct {
+		Bytes int64 `json:"bytes"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4<<10)).Decode(&req); err != nil || req.Bytes < 0 {
+		writeControlErr(w, http.StatusBadRequest, "bad_request", "bytes required (>= 0; 0 restores the default)")
+		return
+	}
+	envPath := filepath.Join(instanceDataDir, host+".env")
+	if err := setInstanceQuota(envPath, req.Bytes); err != nil {
+		if os.IsNotExist(err) {
+			writeControlErr(w, http.StatusNotFound, "unknown_host", "no such instance")
+			return
+		}
+		log.Printf("controld: quota %s: %v", host, err)
+		writeControlErr(w, http.StatusInternalServerError, "quota_failed", err.Error())
+		return
+	}
+	// The router (service user) reads a hibernating instance's env at wake; the
+	// file was just rewritten as root, so hand it back (same rule as creation).
+	if err := matchOwner(envPath, instanceDataDir); err != nil {
+		log.Printf("controld: quota %s: env ownership: %v", host, err)
+	}
+	restarted := false
+	hibernating := false
+	if c.reg != nil {
+		if rt, err := c.reg.get(host); err == nil && rt != nil && rt.Hibernate {
+			hibernating = true
+		}
+	}
+	if !hibernating {
+		// try-restart: bounce only if it's running (data-safe; seconds).
+		if err := systemctl("try-restart", "lchat@"+host); err == nil {
+			restarted = true
+		} else {
+			log.Printf("controld: quota %s: restart: %v (cap applies on next start)", host, err)
+		}
+	}
+	log.Printf("controld: quota %s → %d bytes (restarted=%v)", host, req.Bytes, restarted)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "restarted": restarted})
 }
 
 // statsHandler reports the reaper's guards for a space — setup_complete, member
