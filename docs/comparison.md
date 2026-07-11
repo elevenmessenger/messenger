@@ -6,7 +6,9 @@ a mainstream-grade app — already exists *somewhere* in this landscape.
 Eleven's bet is the **combination**. (This page compares the *product*;
 [comparison-infrastructure.md](comparison-infrastructure.md) compares the
 *infrastructure* — Durable Objects, Sandstorm, Orleans, Fly — where the
-same bet-on-the-combination story holds.)
+same bet-on-the-combination story holds; and
+[comparison-carbon.md](comparison-carbon.md) estimates what that
+infrastructure costs the planet at scale.)
 
 ## At a glance
 
