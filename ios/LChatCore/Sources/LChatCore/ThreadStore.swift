@@ -15,6 +15,11 @@ public final class ThreadStore: ObservableObject {
 
     @Published public var roster: [RosterEntry] = []  // joined members (for the new-chat picker)
 
+    // Per-instance feature gates (admin-set, default on) — the pickers hide
+    // their bot/app entry points when off; the server enforces regardless.
+    @Published public private(set) var botsEnabled = true
+    @Published public private(set) var appsEnabled = true
+
     public let instance: SavedInstance
     public private(set) var myUserId: String
     private var instanceKeyB64: String?      // for member avatars (optional)
@@ -96,6 +101,7 @@ public final class ThreadStore: ObservableObject {
         // Independent of the fetches below — runs concurrently, off the hot
         // path (refresh refires on every socket frame).
         async let nickFetchAsync = api.nicknames()
+        async let gatesAsync = api.featureGates()
 
         let people = await api.roster()
         if myUserId.isEmpty, let me = people.first(where: { $0.public_key == instance.userPub }) {
@@ -107,6 +113,9 @@ public final class ThreadStore: ObservableObject {
         let tierRows = await api.tiers()
         // nil = fetch failed (keep what we hold); "" = genuinely never set.
         let nickFetch = await nickFetchAsync
+        let gates = await gatesAsync
+        botsEnabled = gates.botsEnabled
+        appsEnabled = gates.appsEnabled
 
         // ALL crypto in one detached pass — the instance-key unwrap, roster
         // labels, per-thread ECDH unwraps, previews, titles, app ids. refresh()

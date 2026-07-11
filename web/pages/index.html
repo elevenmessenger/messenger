@@ -5,6 +5,11 @@
 <!-- Whether ordinary members may invite people (admin setting). Gates the invite
      UI only; the server enforces it regardless. "1" = on, "0" = off. -->
 <meta name="user-invites" content="__USER_INVITES__" />
+<!-- Per-instance feature gates (admin settings, default on). Same contract as
+     user-invites: these only hide entry points; the server enforces each gate. -->
+<meta name="enable-ai" content="__ENABLE_AI__" />
+<meta name="enable-bots" content="__ENABLE_BOTS__" />
+<meta name="enable-apps" content="__ENABLE_APPS__" />
 <title>__GROUP_NAME__</title>
 <!-- Native wrapper detection: the Mac app's user agent carries "lchatMac". Tag the
      document so CSS can adopt native conventions (e.g. drop web hand cursors). -->

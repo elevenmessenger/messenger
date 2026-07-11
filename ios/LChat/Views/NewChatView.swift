@@ -16,7 +16,9 @@ struct NewChatView: View {
 
     private var others: [RosterEntry] { store.roster.filter { $0.user_id != store.myUserId } }
     private var people: [RosterEntry] { others.filter { !$0.isAgent } }
-    private var helpers: [RosterEntry] { others.filter { $0.isAgent } }
+    // Bots off empties the Helpers section (matching the web picker) — existing
+    // bot DMs stay in the sidebar; only starting new ones hides.
+    private var helpers: [RosterEntry] { store.botsEnabled ? others.filter { $0.isAgent } : [] }
 
     var body: some View {
         NavigationStack {
@@ -164,7 +166,11 @@ struct NewGroupView: View {
     @State private var busy = false
     @State private var error: String?
 
-    private var others: [RosterEntry] { store.roster.filter { $0.user_id != store.myUserId } }
+    // Bots off drops agents from the member picker, same as the web's
+    // add-to-group sheet (adding a bot to a group is starting new bot use).
+    private var others: [RosterEntry] {
+        store.roster.filter { $0.user_id != store.myUserId && (store.botsEnabled || !$0.isAgent) }
+    }
 
     var body: some View {
         Form {
@@ -206,31 +212,34 @@ struct NewGroupView: View {
             }
             // Shared apps, picked at birth — each one lands as a groupapps.add
             // in the fresh log, so every member folds the same list (the same
-            // apps you could add later from ⋯ → Manage Apps).
-            Section {
-                ForEach(GroupApps.catalog, id: \.id) { app in
-                    Button { toggleApp(app.id) } label: {
-                        HStack(spacing: 12) {
-                            Text(app.glyph)
-                                .font(.system(size: 15))
-                                .frame(width: 32, height: 32)
-                                .background(Circle().fill(.primary.opacity(0.06)))
-                            Text(app.title).foregroundStyle(.primary)
-                            Spacer()
-                            if selectedApps.contains(app.id) {
-                                Image(systemName: "checkmark.circle.fill").foregroundStyle(.tint)
-                            } else {
-                                Image(systemName: "circle").foregroundStyle(.tertiary)
+            // apps you could add later from ⋯ → Manage Apps). Hidden entirely
+            // when the admin turned apps off.
+            if store.appsEnabled {
+                Section {
+                    ForEach(GroupApps.catalog, id: \.id) { app in
+                        Button { toggleApp(app.id) } label: {
+                            HStack(spacing: 12) {
+                                Text(app.glyph)
+                                    .font(.system(size: 15))
+                                    .frame(width: 32, height: 32)
+                                    .background(Circle().fill(.primary.opacity(0.06)))
+                                Text(app.title).foregroundStyle(.primary)
+                                Spacer()
+                                if selectedApps.contains(app.id) {
+                                    Image(systemName: "checkmark.circle.fill").foregroundStyle(.tint)
+                                } else {
+                                    Image(systemName: "circle").foregroundStyle(.tertiary)
+                                }
                             }
+                            .contentShape(Rectangle())
                         }
-                        .contentShape(Rectangle())
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
+                } header: {
+                    Text("Apps")
+                } footer: {
+                    Text("Apps are shared with everyone in the group — one list, one set of data.")
                 }
-            } header: {
-                Text("Apps")
-            } footer: {
-                Text("Apps are shared with everyone in the group — one list, one set of data.")
             }
             if let error {
                 Section { Text(error).foregroundStyle(.red) }

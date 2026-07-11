@@ -323,6 +323,25 @@ public struct LChatAPI {
         return n == "lchat" ? "" : n // pre-name_set servers: filter the default
     }
 
+    /// Per-instance feature gates (admin-set, default on): whether this space
+    /// offers bot creation, apps, and AI replies. They ride the member-gated
+    /// part of /api/group, so this read is authed; optionals in the decode so
+    /// servers that predate the gates (and failed fetches) read as enabled.
+    /// The server enforces each gate — these only hide entry points.
+    public struct FeatureGates: Sendable {
+        public let botsEnabled: Bool
+        public let appsEnabled: Bool
+        public let aiEnabled: Bool
+    }
+
+    public func featureGates() async -> FeatureGates {
+        struct Resp: Codable { let bots_enabled: Bool?; let apps_enabled: Bool?; let ai_enabled: Bool? }
+        let r = try? await getJSON("/api/group", Resp.self)
+        return FeatureGates(botsEnabled: r?.bots_enabled ?? true,
+                            appsEnabled: r?.apps_enabled ?? true,
+                            aiEnabled: r?.ai_enabled ?? true)
+    }
+
     /// The instance's public branding photo bytes, or nil if none is set. Served
     /// in the clear (no key exists yet at add-a-chat time), so this needs no token.
     public func serverAvatar() async -> Data? {
