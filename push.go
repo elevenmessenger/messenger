@@ -145,7 +145,8 @@ func (db *DB) ensureVAPID() (pub, priv string, err error) {
 	// The file is authoritative once it exists. A restored/older DB snapshot may
 	// still carry the legacy config rows — clear them so the DB (and its S3
 	// replica) never re-grows a private key.
-	if b, readErr := os.ReadFile(db.vapidPath); readErr == nil {
+	b, readErr := os.ReadFile(db.vapidPath)
+	if readErr == nil {
 		var k struct{ Public, Private string }
 		if err := json.Unmarshal(b, &k); err != nil || k.Public == "" || k.Private == "" {
 			// Fail loud rather than silently minting a new pair: regenerating
@@ -156,16 +157,34 @@ func (db *DB) ensureVAPID() (pub, priv string, err error) {
 		db.deleteVAPIDConfig()
 		return k.Public, k.Private, nil
 	}
+	if !os.IsNotExist(readErr) {
+		// EACCES/EIO etc. must NOT fall through to the mint path — that would
+		// rename a fresh pair over a file that exists but couldn't be read
+		// (e.g. an operator's root-owned copy after a migration) and silently
+		// break every subscription. Only a genuinely absent file mints.
+		return "", "", fmt.Errorf("vapid keyfile %s: %w", db.vapidPath, readErr)
+	}
 	// Legacy: the pair is still in the DB — move it into the file. Fresh
 	// instance: mint one. Either way the file is written before the config
 	// rows are deleted, so a crash in between leaves both copies (file wins
 	// next boot), never neither.
-	pub, okPub, _ := db.getConfig("vapid_public")
-	priv, okPriv, _ := db.getConfig("vapid_private")
+	pub, okPub, errPub := db.getConfig("vapid_public")
+	priv, okPriv, errPriv := db.getConfig("vapid_private")
+	if errPub != nil || errPriv != nil {
+		// A transient DB error here must not mint a fresh pair (the delete
+		// below would then destroy the intact legacy rows) — retry next boot.
+		return "", "", fmt.Errorf("vapid config read: %v / %v", errPub, errPriv)
+	}
 	if !okPub || !okPriv {
 		priv, pub, err = webpush.GenerateVAPIDKeys()
 		if err != nil {
 			return "", "", err
+		}
+		// A fresh mint with existing subscriptions means the old pair is gone
+		// (a DB restored onto a new box) — say so, since those subscriptions
+		// are now dead until members revisit (docs/secrets.md).
+		if subs, _ := db.listSubscriptions(); len(subs) > 0 {
+			log.Printf("vapid: minted a NEW keypair with %d existing push subscriptions — they break until members re-subscribe on next visit", len(subs))
 		}
 	}
 	blob, err := json.Marshal(struct{ Public, Private string }{pub, priv})

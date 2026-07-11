@@ -285,6 +285,30 @@ func TestVAPIDMalformedKeyfileFailsLoud(t *testing.T) {
 	}
 }
 
+// A keyfile that exists but can't be READ (root-owned after an operator copy,
+// disk trouble) must error too — falling through to the mint path would rename
+// a fresh pair over the real one and silently break every subscription.
+func TestVAPIDUnreadableKeyfileFailsLoud(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root reads through file modes")
+	}
+	db := newTestDB(t)
+	if err := os.WriteFile(db.vapidPath, []byte(`{"Public":"p","Private":"k"}`), 0o000); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := db.ensureVAPID(); err == nil {
+		t.Fatal("an unreadable keyfile must error, not mint over the real pair")
+	}
+	// The file survives untouched for the operator to fix.
+	if err := os.Chmod(db.vapidPath, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pub, _, err := db.ensureVAPID()
+	if err != nil || pub != "p" {
+		t.Fatalf("keyfile should be intact after the failed boot: %v pub=%q", err, pub)
+	}
+}
+
 func findUser(t *testing.T, users []User, id string) User {
 	t.Helper()
 	for _, u := range users {
