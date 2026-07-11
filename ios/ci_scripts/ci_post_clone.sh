@@ -86,17 +86,12 @@ echo "✓ project present: $IOS_DIR/LChat.xcodeproj"
 # needs a Package.resolved committed inside the project. Ours is generated fresh
 # (and gitignored), so no such file exists — resolve here to write it before the
 # locked-down build step. Our own invocation isn't passed the disable flag, so
-# it resolves normally. Reuse Xcode Cloud's derived data (if exported) to avoid
-# a duplicate package clone.
+# it resolves normally. (We deliberately don't pass -derivedDataPath: that dir
+# isn't writable yet during post-clone and errored with EX_IOERR/74; the resolve
+# writes Package.resolved into the project workspace regardless.)
 RESOLVED="$IOS_DIR/LChat.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved"
 echo "──────── resolving Swift packages ────────"
-if [ -n "${CI_DERIVED_DATA_PATH:-}" ]; then
-  xcodebuild -resolvePackageDependencies -project "$IOS_DIR/LChat.xcodeproj" \
-    -scheme LChat -derivedDataPath "$CI_DERIVED_DATA_PATH"
-else
-  xcodebuild -resolvePackageDependencies -project "$IOS_DIR/LChat.xcodeproj" \
-    -scheme LChat
-fi
+xcodebuild -resolvePackageDependencies -project "$IOS_DIR/LChat.xcodeproj" -scheme LChat
 if [ ! -f "$RESOLVED" ]; then
   echo "✗ ERROR: package resolution did not write $RESOLVED" >&2
   exit 1
