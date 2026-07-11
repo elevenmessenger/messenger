@@ -33,6 +33,9 @@ aggregation boundary lives in the generator and holds by construction:
   slot counts, free GB, percentages, or cap values — the caps and ratios are
   read internally to pick the word and die in the generator. Host labels are
   whimsical name-action pairs hashed from the machine id (`ada-stargazing`) — stable per box; never peer URLs, IPs, hostnames, or the machine id itself.
+  A box's optional `region` is coarse by design: an operator-set continent +
+  country pair (`STATUS_BOX_REGION`, e.g. `EU · Germany`) — never a city,
+  datacenter, IP, or hostname; unset, the field is omitted (never guessed).
 - **Books: aggregated income only** (decision #19 in #550: income publishes
   aggregated, never per-payer; invariant 12: no PII in our stores). Never
   customer ids, emails, subscription ids, per-payer lines, or timestamps of
@@ -50,7 +53,7 @@ aggregation boundary lives in the generator and holds by construction:
 {
   "generated_at": "2026-07-11T13:00:00Z",
   "instances": { "total": 6, "systemd": 2, "hibernating": 4, "awake": 2, "asleep": 2 },
-  "hosts": { "count": 1, "boxes": [ { "label": "ada-stargazing", "awake": 2, "asleep": 2, "load": "comfortable" } ] },
+  "hosts": { "count": 1, "boxes": [ { "label": "ada-stargazing", "region": "EU · Germany", "always_on": 2, "awake": 2, "asleep": 2, "load": "comfortable" } ] },
   "capacity": { "level": "plenty" },
   "versions": [ { "version": "v100", "count": 3 } ],
   "services": { "home": true, "push": true, "cloud": true, "connect": true },
@@ -78,7 +81,9 @@ at-capacity outright), and memory utilization (`/proc/meminfo`). The caps are
 read from `/data/control.env`. A box's `load` word bands memory utilization
 the same way (`comfortable` / `busy` / `critical`, null when unknown). Only
 the words publish — never the ratios, GB, or caps behind them. `hosts` v1 is
-the local box alone; multi-box joins when the mesh goes live.
+the local box alone; multi-box joins when the mesh goes live — per-box
+`region` will then ride the mesh heartbeats, with `STATUS_BOX_REGION` as the
+single-box seam until it does.
 
 `books.json` (or `{"available": false, "reason": "…"}` when billing isn't
 configured / Stripe is unreachable):

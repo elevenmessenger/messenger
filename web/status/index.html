@@ -59,6 +59,7 @@
   .tile { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; }
   .tile .label { font-size: 13px; color: var(--ink-2); }
   .tile .value { font-size: 30px; font-weight: 600; margin-top: 2px; }
+  .tile .sub { color: var(--ink-2); font-size: 14px; margin-top: 6px; }
 
   section h2 { font-size: 15px; font-weight: 650; margin: 0 0 10px; }
   section { margin-bottom: 28px; }
@@ -73,10 +74,12 @@
 
   /* Hosts: one compact row per serving box — anonymous ordinals only, never a
      hostname. Load mirrors the service-state pattern: word + glyph. */
+  .hosts-head { font-size: 14px; font-weight: 650; margin: 16px 0 8px; }
   .hosts { display: grid; gap: 10px; list-style: none; padding: 0; }
   .hosts li { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 12px 16px; display: flex; align-items: baseline; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+  .hosts .who { display: inline-flex; gap: 8px; align-items: baseline; }
   .hosts .name { font-weight: 600; }
-  .capacity .cap-sub { color: var(--ink-2); font-size: 14px; margin-top: 6px; }
+  .hosts .region { color: var(--ink-2); font-size: 14px; }
   .hosts .split { color: var(--ink-2); font-size: 14px; }
   .hosts .state { font-size: 14px; font-weight: 600; white-space: nowrap; }
   .hosts .state.ok   { color: var(--good); }
@@ -124,8 +127,9 @@
       <h1>Fleet status</h1>
     </div>
   </header>
-  <p class="lede">Live aggregate health of the Eleven fleet — how many spaces are running,
-  awake, or hibernating, what they run, and whether the shared services are up.
+  <p class="lede">Live aggregate health of the Eleven fleet — how many spaces are running
+  (always-on or on-demand, and of the on-demand ones how many are awake), what
+  they run, and whether the shared services are up.
   Counts only: no space is ever named here.</p>
   <p class="asof">As of <time id="asof" datetime="">—</time><span id="staleness"></span></p>
 
@@ -133,26 +137,33 @@
 
   <section aria-labelledby="h-instances">
     <h2 id="h-instances">Spaces</h2>
+    <!-- On-demand (né Hibernating) is a MODE — activator-managed instances;
+         awake/asleep are the STATE of that same set. The state nests inside
+         the mode's tile so the structure encodes the relationship — five
+         sibling tiles read "Hibernating 17" vs "Awake 17" as a contradiction. -->
     <div class="tiles">
       <div class="tile"><div class="label">Instances</div><div class="value" id="t-total">—</div></div>
       <div class="tile"><div class="label">Always-on</div><div class="value" id="t-systemd">—</div></div>
-      <div class="tile"><div class="label">Hibernating</div><div class="value" id="t-hib">—</div></div>
-      <div class="tile"><div class="label">Awake now</div><div class="value" id="t-awake">—</div></div>
-      <div class="tile"><div class="label">Asleep</div><div class="value" id="t-asleep">—</div></div>
+      <div class="tile">
+        <div class="label">On-demand</div>
+        <div class="value" id="t-ondemand">—</div>
+        <div class="sub" id="t-ondemand-state"></div>
+      </div>
     </div>
   </section>
 
   <!-- Capacity + hosts are deliberately abstract: band words only, no
-       remaining-slot counts, GB, or percentages — and host labels are
-       anonymous ordinals, never hostnames. -->
+       remaining-slot counts, GB, or percentages — host labels are anonymous
+       ordinals, never hostnames, and a box's region is continent + country
+       only. -->
   <section aria-labelledby="h-capacity">
     <h2 id="h-capacity">Capacity</h2>
     <div class="tile capacity">
       <div class="label">Room for new spaces</div>
       <div class="value" id="cap-level">—</div>
-      <div class="cap-sub" id="cap-hosts"></div>
     </div>
-    <ul class="hosts" id="hosts"></ul>
+    <h3 class="hosts-head" id="hosts-head">Serving hosts</h3>
+    <ul class="hosts" id="hosts" aria-labelledby="hosts-head"></ul>
   </section>
 
   <section aria-labelledby="h-services">
@@ -179,8 +190,8 @@ const FIELDS = [
   "generated_at",
   "instances.total", "instances.systemd", "instances.hibernating",
   "instances.awake", "instances.asleep",
-  "hosts.count", "hosts.boxes[].label", "hosts.boxes[].awake",
-  "hosts.boxes[].asleep", "hosts.boxes[].load",
+  "hosts.count", "hosts.boxes[].label", "hosts.boxes[].region",
+  "hosts.boxes[].awake", "hosts.boxes[].asleep", "hosts.boxes[].load",
   "capacity.level",
   "versions[].version", "versions[].count",
   "services.home", "services.push", "services.cloud", "services.connect",
@@ -222,25 +233,37 @@ function render(d) {
 
   $("t-total").textContent  = num(d.instances.total);
   $("t-systemd").textContent = num(d.instances.systemd);
-  $("t-hib").textContent    = num(d.instances.hibernating);
-  $("t-awake").textContent  = num(d.instances.awake);
-  $("t-asleep").textContent = num(d.instances.asleep);
+  // On-demand is the mode; the awake/asleep pair is the state of that set,
+  // rendered as the tile's sub-line rather than as sibling tiles.
+  $("t-ondemand").textContent = num(d.instances.hibernating);
+  $("t-ondemand-state").textContent =
+    num(d.instances.awake) + " awake · " + num(d.instances.asleep) + " asleep";
 
   const cap = d.capacity && CAP_LEVELS[d.capacity.level];
   const capEl = $("cap-level");
   capEl.className = "value" + (cap ? " " + cap.tone : "");
   capEl.textContent = cap ? cap.text : "—";
-  $("cap-hosts").textContent = "Serving hosts: " + num(d.hosts && d.hosts.count);
 
+  $("hosts-head").textContent = "Serving hosts · " + num(d.hosts && d.hosts.count);
   const hosts = $("hosts");
-  hosts.setAttribute("aria-label", "Serving hosts: " + num(d.hosts && d.hosts.count));
   hosts.replaceChildren();
   const boxes = (d.hosts && d.hosts.boxes) || [];
   for (const b of boxes) {
     const li = document.createElement("li");
+    const who = document.createElement("span");
+    who.className = "who";
     const n = document.createElement("span");
     n.className = "name";
     n.textContent = b.label;
+    who.append(n);
+    // Coarse public region (continent + country) — only when the box declares
+    // one; an absent region renders nothing, never a guess.
+    if (typeof b.region === "string" && b.region) {
+      const r = document.createElement("span");
+      r.className = "region";
+      r.textContent = b.region;
+      who.append(r);
+    }
     const split = document.createElement("span");
     split.className = "split";
     // The awake/asleep pair covers only this box's HIBERNATING instances —
@@ -251,7 +274,7 @@ function render(d) {
     const s = document.createElement("span");
     s.className = "state" + (load ? " " + load.tone : "");
     s.textContent = load ? load.text : "—";
-    li.append(n, split, s);
+    li.append(who, split, s);
     hosts.append(li);
   }
 

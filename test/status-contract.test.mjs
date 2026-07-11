@@ -114,7 +114,18 @@ await test("hosts + capacity carry only the allowed abstract schema", () => {
     assert.deepEqual(Object.keys(f.hosts).sort(), ["boxes", "count"], name + ": hosts keys");
     assert.equal(f.hosts.count, f.hosts.boxes.length, name + ": count matches boxes");
     for (const b of f.hosts.boxes) {
-      assert.deepEqual(Object.keys(b).sort(), ["always_on", "asleep", "awake", "label", "load"], name + ": box keys");
+      // region is optional (omitted when the operator sets none). When present
+      // it must be a coarse public area — continent + country — and must never
+      // read like an IP or hostname (no dots-and-digits / label.tld shapes).
+      const base = ["always_on", "asleep", "awake", "label", "load"];
+      if ("region" in b) {
+        assert.deepEqual(Object.keys(b).sort(), base.concat("region"), name + ": box keys");
+        assert.equal(typeof b.region, "string", name + ": region is a string");
+        assert.ok(!/\d+\.\d+|[a-z0-9-]+\.[a-z]{2,}/i.test(b.region),
+          name + ": region reads like an IP/hostname: " + b.region);
+      } else {
+        assert.deepEqual(Object.keys(b).sort(), base, name + ": box keys");
+      }
       // Labels are anonymous ordinals — never a hostname, IP, or URL.
       assert.match(b.label, /^[a-z]+-[a-z]+$/, name + ": box label must be a name-action pair");
       assert.ok([null, "comfortable", "busy", "critical"].includes(b.load),
@@ -137,6 +148,9 @@ await test("capacity fixtures derive plenty / getting-full / at-capacity", () =>
   // box load are independent signals.
   assert.equal(fleetGF.hosts.boxes[0].load, "comfortable");
   assert.equal(fleetAC.hosts.boxes[0].load, "critical");
+  // The STATUS_BOX_REGION seam: the dry-run's fixed coarse region rides
+  // through to the box row verbatim.
+  assert.equal(fleet.hosts.boxes[0].region, "EU · Germany");
 });
 
 if (failures > 0) {
