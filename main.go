@@ -89,6 +89,10 @@ type Server struct {
 	// Directory of sideloaded mini-app modules served at /static/apps-custom/
 	// (LCHAT_APPS_DIR); empty disables the feature. See customapps.go.
 	appsDir string
+	// brakes are the content-blind moderation rate limits (ratelimit.go);
+	// lazily nil-safe via s.brake() so tests constructing Server{} literals
+	// keep working.
+	brakes *modBrakes
 	// inflight de-duplicates concurrent unfurls of the same URL.
 	inflight sync.Map
 	// active tracks the last time each device token reported being open + focused
@@ -241,6 +245,7 @@ func main() {
 		maxUpload: envBytes("LCHAT_MAX_UPLOAD_BYTES", defaultMaxUploadBytes),
 		blobQuota: envBytes("LCHAT_BLOB_QUOTA_BYTES", defaultBlobQuotaBytes),
 		appsDir:   strings.TrimSpace(os.Getenv("LCHAT_APPS_DIR"))}
+	s.brakes = newModBrakes()
 
 	// Web Push: self-generated VAPID keypair (no third-party account).
 	if pub, priv, err := db.ensureVAPID(); err != nil {
@@ -427,6 +432,7 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("POST /api/admin/reports/{id}/resolve", s.resolveReportHandler)
 	mux.HandleFunc("POST /api/admin/warn", s.adminWarn)
 	mux.HandleFunc("GET /api/admin/audit", s.adminAudit)
+	mux.HandleFunc("POST /api/admin/users/{id}/ban", s.banUser)
 	mux.HandleFunc("POST /api/group-description", s.postGroupDescription)
 	mux.HandleFunc("GET /api/threads", s.getThreads)
 	mux.HandleFunc("POST /api/threads", s.postThread)
@@ -877,6 +883,11 @@ func (s *Server) postMessage(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusForbidden, "conversation closed")
 		return
 	}
+	// Same content-blind message brake as the WebSocket case (issue #578).
+	if s.db.userRole(userID) != "admin" && !s.brake().messages.allow(userID) {
+		httpError(w, http.StatusTooManyRequests, "sending too fast — give it a moment")
+		return
+	}
 	m, err := s.db.insertMessage(body.ThreadID, body.Blob, userID)
 	if err != nil {
 		log.Println("insert message:", err)
@@ -888,6 +899,15 @@ func (s *Server) postMessage(w http.ResponseWriter, r *http.Request) {
 	// Notify the thread's other members (not the poster), best-effort, async.
 	go s.pushNewMessage(m.Blob, body.ThreadID, token, m.ID, m.CreatedAt)
 	writeJSON(w, http.StatusOK, m)
+}
+
+// brake returns the rate-limit set, creating it on first use — test servers
+// build Server directly and must brake identically to production.
+func (s *Server) brake() *modBrakes {
+	if s.brakes == nil {
+		s.brakes = newModBrakes()
+	}
+	return s.brakes
 }
 
 // tokenOK reports whether a token is a valid participant credential: either a
@@ -929,6 +949,12 @@ func (s *Server) setPubkey(w http.ResponseWriter, r *http.Request) {
 	// DIFFERENT key — that would orphan every thread wrapped to the old key (e.g. an
 	// admin "device link" that made a new device generate its own keypair). Adding a
 	// device ships the SAME keypair, so re-registering the identical key is fine.
+	// A banned key can't re-register (issue #578) — this one gate covers every
+	// invite path, because a member only becomes real once their key does.
+	if s.db.keyBanned(body.PublicKey) {
+		httpError(w, http.StatusForbidden, "not a member")
+		return
+	}
 	firstKey := s.db.userPublicKey(uid) == ""
 	if cur := s.db.userPublicKey(uid); cur != "" && cur != body.PublicKey {
 		httpError(w, http.StatusConflict, "public key already registered")
@@ -1166,6 +1192,12 @@ func (s *Server) postThread(w http.ResponseWriter, r *http.Request) {
 		// opening contact, not history.
 		if !s.dmAllowed(uid, other) {
 			httpError(w, http.StatusForbidden, "dms closed")
+			return
+		}
+		// The mass-DM brake (issue #578): fresh members get the tighter
+		// first-day bucket — the classic spam-join opens DMs immediately.
+		if s.db.userRole(uid) != "admin" && !s.db.isAgent(uid) && !s.allowDM(uid, s.db.userCreatedAt(uid)) {
+			httpError(w, http.StatusTooManyRequests, "opening chats too fast — give it a moment")
 			return
 		}
 	}
@@ -3194,6 +3226,36 @@ func (s *Server) removeUser(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
+// banUser removes a member AND remembers their public key (issue #578), so
+// the same key can't re-register through any later invite — admin, member, or
+// cohort. removeUser's sweep already covers their content, tokens, queued
+// scheduled messages, and level memberships.
+func (s *Server) banUser(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAdmin(w, r) {
+		return
+	}
+	uid := r.PathValue("id")
+	if !s.db.userExists(uid) {
+		httpError(w, http.StatusBadRequest, "no such user")
+		return
+	}
+	// Capture the key BEFORE removal deletes the row; a keyless member (a
+	// pending invitee) has nothing durable to ban — removal alone covers them.
+	pub := s.db.userPublicKey(uid)
+	if err := s.db.removeUser(uid); err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	if pub != "" {
+		if err := s.db.addBan(pub, uid, s.adminActor(r)); err != nil {
+			httpError(w, http.StatusInternalServerError, "db error")
+			return
+		}
+	}
+	s.db.addAudit(s.adminActor(r), "member.banned", uid, "", "", "")
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
 // adminActor resolves who performed an admin action for the audit log: the
 // admin member's uid when the bearer is a device token, else "console" (the
 // break-glass admin token has no member identity).
@@ -3452,6 +3514,12 @@ func (s *Server) postUserInvite(w http.ResponseWriter, r *http.Request) {
 	// console — a path we're sunsetting.
 	if !s.db.usersCanInvite() && s.db.userRole(uid) != "admin" {
 		httpError(w, http.StatusForbidden, "inviting is turned off")
+		return
+	}
+	// The invite-minting brake (issue #578): content-blind, admin-exempt —
+	// nobody human mints twenty invites in a day by hand.
+	if s.db.userRole(uid) != "admin" && !s.brake().invites.allow(uid) {
+		httpError(w, http.StatusTooManyRequests, "that's a lot of invites — try again tomorrow")
 		return
 	}
 	if body.ID == "" || len(body.ID) > 200 || body.Wrapped == "" || len(body.Wrapped) > 4096 ||
@@ -4024,9 +4092,19 @@ func (s *Server) setSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if body.UserInvites != nil {
+		was := s.db.usersCanInvite()
 		if err := s.db.setUsersCanInvite(*body.UserInvites); err != nil {
 			httpError(w, http.StatusInternalServerError, "db error")
 			return
+		}
+		// The invite pause is the moderation panic switch (issue #578) —
+		// flips get a paper trail like every other moderation action.
+		if was != *body.UserInvites {
+			act := "invites.resumed"
+			if !*body.UserInvites {
+				act = "invites.paused"
+			}
+			s.db.addAudit(s.adminActor(r), act, "", "", "", "")
 		}
 	}
 	if body.AIEnabled != nil {

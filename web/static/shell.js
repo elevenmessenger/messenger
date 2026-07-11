@@ -4565,6 +4565,7 @@ setSetupBridge({
         rep.reported_name = rosterLabel(rep.reported_id) || "A former member";
         rep.resolved_name = rep.resolved_by ? rosterLabel(rep.resolved_by) || "an admin" : "";
         rep.thread_name = rep.thread_id ? threadName[rep.thread_id] || "" : "";
+        rep.invited_by_name = rep.invited_by ? rosterLabel(rep.invited_by) || "a former member" : "";
         rep.reported_gone = !roster.some((x) => x.user_id === rep.reported_id);
         if (rep.blob && session.userPriv) {
           try {
@@ -4626,6 +4627,18 @@ setSetupBridge({
         headers: adminAuth(),
         body: JSON.stringify({ user_id: uid, report_id: reportId || "" }),
       });
+      return r.ok;
+    } catch {
+      return false;
+    }
+  },
+  banFromSpace: async (uid) => {
+    try {
+      const r = await fetch(`/api/admin/users/${encodeURIComponent(uid)}/ban`, {
+        method: "POST",
+        headers: adminAuth(),
+      });
+      if (r.ok) await loadRoster();
       return r.ok;
     } catch {
       return false;

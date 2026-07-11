@@ -300,6 +300,11 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 			if in.Blob == "" || len(in.Blob) > maxBlobBytes {
 				continue
 			}
+			// The content-blind message brake (issue #578): far above any
+			// human pace; a flood just stops landing. Admins exempt.
+			if s.db.userRole(userID) != "admin" && !s.brake().messages.allow(userID) {
+				continue
+			}
 			// Ephemeral: relay to the thread's members and forget — no store, no
 			// push. This generalises the dedicated "typing" frame below for
 			// mini-app presence traffic (the client marks the frame; content
