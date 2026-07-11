@@ -23,6 +23,28 @@
 <script nonce="__CSP_NONCE__">
   window.__homeOrigin = "__HOME_ORIGIN__";
 </script>
+<!-- Pre-paint bounce: a signed-out browser visit belongs on home's sign-in
+     page. This must be client-side — the session lives in localStorage, which
+     the server (deliberately) cannot see, so an HTTP redirect would bounce
+     signed-in members too. Running it here, before first paint, makes it feel
+     like one: nothing renders before the hop. shell.js's showNoInvite keeps
+     the same check as a backstop (corrupt session, storage denied). Stays put:
+     native webviews (__lchatEmbed, injected at documentStart), the installed
+     Home-Screen app (paste-to-join is its only way to consume an invite
+     link), ?stay=1, restore returns from home, and unsubstituted dev pages. -->
+<script nonce="__CSP_NONCE__">
+  (function () {
+    try {
+      if (window.__lchatEmbed) return;
+      if (matchMedia("(display-mode: standalone)").matches || navigator.standalone === true) return;
+      if (localStorage.getItem("lchat_session")) return;
+      if (location.hash.indexOf("lchat_restore=") !== -1) return;
+      if (new URLSearchParams(location.search).has("stay")) return;
+      var home = window.__homeOrigin || "";
+      if (home.indexOf("http") === 0) location.replace(home);
+    } catch (e) {} /* storage denied etc.: route() decides after boot */
+  })();
+</script>
 <link rel="stylesheet" href="/static/style.css" />
 <link rel="manifest" href="/manifest.webmanifest" />
 <link rel="icon" href="/static/icon-192.png" />
