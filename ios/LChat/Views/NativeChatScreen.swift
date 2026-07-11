@@ -82,7 +82,9 @@ struct NativeChatScreen: View {
     @State private var showFilePicker = false
     @State private var staged: [StagedUpload] = []
     @State private var sendQueued = false
-    @State private var viewerImage: IdentifiedImage?
+    @State private var quickLookItem: QuickLookItem?
+    // The temp dir a photo was decrypted into for Quick Look, burned on dismiss.
+    @State private var quickLookCleanupDir: URL?
     @State private var playingVideo: PlayingVideo?
     // A downloaded file staged on disk for Quick Look, plus the temp directory
     // to burn once the preview closes (decrypted plaintext never lingers).
@@ -100,11 +102,6 @@ struct NativeChatScreen: View {
         var preview: UIImage? // image picks/pastes show a real thumbnail
         var progress = 0.0
         var attachment: Attachment?
-    }
-
-    struct IdentifiedImage: Identifiable {
-        let id: String
-        let image: PlatformImage
     }
 
     struct PlayingVideo: Identifiable {
@@ -384,10 +381,15 @@ struct NativeChatScreen: View {
                     withAnimation(.spring(response: 0.42, dampingFraction: 0.45)) { avatarPop = true }
                 }
             }
-            .fullScreenCover(item: $viewerImage) { item in
-                ImageViewer(image: item.image) { dismissCover { viewerImage = nil } }
-                    .presentationBackground(.clear)
-            }
+            // Tapping a photo opens it in Quick Look — which ZOOMS out of the
+            // bubble (and back on dismiss) and carries Apple's own chrome + the
+            // system Share/Save action button. An invisible presenter drives it
+            // from the tapped thumbnail's frame; the temp file is burned on
+            // dismiss (cleanupQuickLook).
+            .background(ImageQuickLookPresenter(item: $quickLookItem) {
+                cleanupQuickLook()
+                quickLookItem = nil
+            })
             .fullScreenCover(item: $playingVideo) { item in
                 VideoViewer(player: item.player) { dismissCover { playingVideo = nil } }
                     .presentationBackground(.clear)
@@ -404,26 +406,61 @@ struct NativeChatScreen: View {
             }
     }
 
-    // The viewers animate their own exits (the image flies off, the backdrop
-    // fades) — the cover must vanish WITHOUT its slide-down, or the whole
-    // lightbox visibly swipes away with the photo.
+    // The viewers animate their own exits (the image zooms back to its bubble,
+    // the backdrop fades) — the cover must vanish WITHOUT its slide-down, or the
+    // whole lightbox visibly swipes away with the photo.
     private func dismissCover(_ clear: @escaping () -> Void) {
         var t = Transaction()
         t.disablesAnimations = true
         withTransaction(t, clear)
     }
 
-    // The feed hands the lightbox its downsampled thumbnail so the zoom opens
-    // instantly; the full-fidelity decode (off-main, cached under its own size
-    // class) swaps in underneath once it lands — unless the viewer has already
-    // moved on to another photo or closed.
-    private func upgradeViewerImage(_ att: Attachment) {
-        guard let source = model.blobSource(att) else { return }
+    // A tapped photo: decrypt the ORIGINAL blob to a temp file (Quick Look reads
+    // by URL, so it renders the full-fidelity image itself), then open the
+    // preview zooming out of the tapped thumbnail. The thumbnail image is the
+    // zoom-transition anchor; sourceFrame is where it zooms from / back to.
+    private func openQuickLook(_ att: Attachment, thumbnail: PlatformImage, sourceFrame: CGRect) {
         Task {
-            guard let full = await BlobImageLoader.shared.image(source),
-                  viewerImage?.id == att.id else { return }
-            viewerImage = IdentifiedImage(id: att.id, image: full)
+            guard let url = await stageForQuickLook(att) else {
+                setRouteNotice("Couldn’t open that photo.")
+                return
+            }
+            // The viewer's dismiss will re-fire the feed's onAppear; don't let
+            // it re-pin to the bottom and strand this photo off-screen.
+            suppressSettleOnReturn = true
+            quickLookItem = QuickLookItem(id: att.id, url: url,
+                                          thumbnail: thumbnail, sourceFrame: sourceFrame)
         }
+    }
+
+    // Decrypt the blob into a fresh temp dir for Quick Look. Plaintext on disk is
+    // the deliberate export the file preview already does — but held to the
+    // MessageStore bar: file-protected at rest (readable only after first
+    // unlock) and excluded from backups, and burned the moment the preview
+    // closes (cleanupQuickLook), so it never lands in an iCloud/iTunes backup.
+    private func stageForQuickLook(_ att: Attachment) async -> URL? {
+        guard let data = await model.blobData(att) else { return nil }
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ql-\(UUID().uuidString)", isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            var dest = dir.appendingPathComponent(
+                AttachmentDownload.safeFilename(name: att.name, mime: att.type))
+            try data.write(to: dest, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            var values = URLResourceValues()
+            values.isExcludedFromBackup = true
+            try? dest.setResourceValues(values)
+            quickLookCleanupDir = dir
+            return dest
+        } catch {
+            return nil
+        }
+    }
+
+    private func cleanupQuickLook() {
+        guard let dir = quickLookCleanupDir else { return }
+        try? FileManager.default.removeItem(at: dir)
+        quickLookCleanupDir = nil
     }
 
     // ---- feed --------------------------------------------------------------
@@ -437,6 +474,11 @@ struct NativeChatScreen: View {
     // unread-cutoff opens). The sentinel's onAppear uses it to tell "the
     // opening pin needs me" from an ordinary later scroll to the bottom.
     @State private var pinningToBottom = false
+    // Quick Look is a full-screen modal, so dismissing it re-fires the feed's
+    // onAppear — which would re-run settle() and yank a scrolled-up reader back
+    // to the bottom, stranding the photo they just viewed off-screen. Set when
+    // we open the viewer, it makes that one return-appear skip the pin.
+    @State private var suppressSettleOnReturn = false
 
     private func settle(_ proxy: ScrollViewProxy) {
         guard !model.messages.isEmpty else {
@@ -686,8 +728,14 @@ struct NativeChatScreen: View {
             }
             .onAppear {
                 // A parked model is ready immediately — onChange(ready) never
-                // fires on a revisit, so settle from here too.
-                if model.ready { settle(proxy) }
+                // fires on a revisit, so settle from here too. But skip it when
+                // we're returning from the image viewer: re-pinning would strand
+                // the just-viewed photo off-screen (see suppressSettleOnReturn).
+                if suppressSettleOnReturn {
+                    suppressSettleOnReturn = false
+                } else if model.ready {
+                    settle(proxy)
+                }
                 // Arm the arrival animation only after the opening render has
                 // settled (parked models are ready immediately).
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { landed = true }
@@ -752,9 +800,8 @@ struct NativeChatScreen: View {
                                   onJump: { target in jumpAndWave(target, proxy: proxy) },
                                   onOpenThread: { root in openThread(root) },
                                   blobSource: { model.blobSource($0) },
-                                  onImageTap: { att, image, _ in
-                                      viewerImage = IdentifiedImage(id: att.id, image: image)
-                                      upgradeViewerImage(att)
+                                  onImageTap: { att, image, frame in
+                                      openQuickLook(att, thumbnail: image, sourceFrame: frame)
                                   },
                                   onFileTap: { openFile($0) },
                                   onVideoTap: { att, _ in playVideo(att) },
@@ -863,9 +910,8 @@ struct NativeChatScreen: View {
                       senderName: model.senderName(m),
                       theme: .named(themeName),
                       blobSource: { model.blobSource($0) },
-                      onImageTap: { att, image, _ in
-                          viewerImage = IdentifiedImage(id: att.id, image: image)
-                          upgradeViewerImage(att)
+                      onImageTap: { att, image, frame in
+                          openQuickLook(att, thumbnail: image, sourceFrame: frame)
                       },
                       onFileTap: { openFile($0) },
                       onVideoTap: { att, _ in playVideo(att) },
@@ -1570,125 +1616,6 @@ struct NativeChatScreen: View {
                 staged.removeAll { $0.id == entry.id }
             }
         }
-    }
-}
-
-// The full-screen photo viewer, Photos-style: pinch to zoom (with pan and
-// double-tap toggle), swipe down to dismiss — the photo follows the finger and
-// the backdrop fades with the drag.
-private struct ImageViewer: View {
-    let image: PlatformImage
-    let onClose: () -> Void
-
-    @State private var scale: CGFloat = 1
-    @State private var pinchBase: CGFloat = 1
-    @State private var offset: CGSize = .zero
-    @State private var panBase: CGSize = .zero
-    @State private var dismissOffset: CGFloat = 0
-    @State private var rotation: Angle = .zero
-
-    private var dismissProgress: CGFloat { min(1, abs(dismissOffset) / 300) }
-    @State private var exiting = false
-
-    var body: some View {
-        ZStack(alignment: .topTrailing) {
-            // The backdrop FADES (fully — the chat shows through the clear
-            // cover); only the image itself rides the swipe.
-            Color.black.opacity(exiting ? 0 : Double(1 - dismissProgress * 0.9))
-                .ignoresSafeArea()
-                .onTapGesture(perform: close)
-            Image(platform: image)
-                .resizable()
-                .scaledToFit()
-                .scaleEffect(scale * (1 - dismissProgress * 0.15))
-                .rotationEffect(rotation)
-                .offset(x: offset.width, y: offset.height + dismissOffset)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .onTapGesture(count: 2) {
-                    withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
-                        if scale > 1 {
-                            scale = 1
-                            offset = .zero
-                            panBase = .zero
-                        } else {
-                            scale = 2.5
-                        }
-                    }
-                }
-                .gesture(drag)
-                .simultaneousGesture(pinch)
-                .simultaneousGesture(rotate)
-            if dismissOffset == 0, !exiting {
-                Button(action: close) {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 28))
-                        .foregroundStyle(.white.opacity(0.8))
-                        .padding()
-                }
-            }
-        }
-    }
-
-    // The image flies off in its swipe direction while the backdrop fades out,
-    // THEN the (animation-less) cover clears.
-    private func close() {
-        withAnimation(.easeIn(duration: 0.18)) {
-            exiting = true
-            if dismissOffset != 0 {
-                dismissOffset = dismissOffset > 0 ? 900 : -900
-            }
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.18, execute: onClose)
-    }
-
-    // One drag, two meanings: pan while zoomed in, pull-to-dismiss at 1:1.
-    private var drag: some Gesture {
-        DragGesture()
-            .onChanged { v in
-                if scale > 1 {
-                    offset = CGSize(width: panBase.width + v.translation.width,
-                                    height: panBase.height + v.translation.height)
-                } else {
-                    dismissOffset = v.translation.height
-                }
-            }
-            .onEnded { v in
-                if scale > 1 {
-                    panBase = offset
-                } else if abs(dismissOffset) > 120 || abs(v.predictedEndTranslation.height) > 400 {
-                    close()
-                } else {
-                    withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
-                        dismissOffset = 0
-                    }
-                }
-            }
-    }
-
-    // Instagram-style peek zoom: pinch stretches the photo (with a little
-    // over-zoom give), and RELEASING springs the whole pose — zoom, pan and
-    // twist — back home. Double-tap remains the way to zoom and stay zoomed.
-    private var pinch: some Gesture {
-        MagnificationGesture()
-            .onChanged { v in scale = min(5, max(0.8, pinchBase * v)) }
-            .onEnded { _ in
-                withAnimation(.spring(response: 0.4, dampingFraction: 0.7)) {
-                    scale = 1
-                    offset = .zero
-                }
-                panBase = .zero
-                pinchBase = 1
-            }
-    }
-
-    // Twist while zooming — RESISTANT (the photo turns at half your fingers'
-    // angle, like it has some weight) and springs back level on release.
-    private var rotate: some Gesture {
-        RotationGesture()
-            .onChanged { rotation = Angle(degrees: $0.degrees * 0.45) }
-            .onEnded { _ in
-                withAnimation(.spring(response: 0.45, dampingFraction: 0.62)) { rotation = .zero }
-            }
     }
 }
 
