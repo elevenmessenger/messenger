@@ -1,7 +1,9 @@
 # 🤖 How the infrastructure compares
 
-Where the Eleven *infrastructure* sits among prior art, honestly — the
-sibling of [comparison.md](comparison.md), which compares the product.
+Where the Eleven *infrastructure* sits among prior art, honestly — a
+sibling of [comparison.md](comparison.md), which compares the product, and
+[comparison-carbon.md](comparison-carbon.md), which estimates this
+architecture's footprint at scale.
 The architecture in question is the
 [#550 plan](https://github.com/elevenmessenger/messenger/issues/550):
 one fully-isolated single-binary instance per space, hibernating when idle,
