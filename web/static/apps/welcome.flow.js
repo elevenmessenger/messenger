@@ -236,6 +236,12 @@ export default {
           text: [
             { if: "vars.skippedPhoto", text: "No problem — you can add one anytime from your profile.\n\n" },
             "That's it — you're all set. 🎉 Enjoy {space.name|this space}!",
+            // Open groups: existence only, never names — a locked level's name
+            // stays sealed by design, and the directory is one tap away.
+            {
+              if: "openGroups",
+              text: "\n\nThis space also has open groups anyone here can join — have a look around whenever you like.",
+            },
             // The one honest parting warning for someone who chose "Not now":
             // plain consequences, no mechanism talk, and the way out right there.
             {
@@ -264,6 +270,7 @@ export default {
           advancing: false,
           effect: { verb: "openPendingThread" },
         },
+        { if: "openGroups", label: "Browse open groups", advancing: false, effect: { verb: "openDiscover" } },
         // The tour is the web's guided overlay — web-only for now.
         { if: "!native", label: "Take the tour", advancing: false, effect: { verb: "startTour" } },
       ],

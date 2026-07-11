@@ -319,6 +319,10 @@
             },
             "That's it — you're all set. 🎉 Enjoy {space.name|this space}!",
             {
+              "if": "openGroups",
+              "text": "\n\nThis space also has open groups anyone here can join — have a look around whenever you like."
+            },
+            {
               "if": "!accessBackedUp",
               "text": "\n\nOne more reminder before you go: you haven't signed in yet, so your access to this space lives only in this browser — if it's cleared or lost, there's no way back in. Sign in any time and you're safe."
             }
@@ -362,6 +366,14 @@
           "advancing": false,
           "effect": {
             "verb": "openPendingThread"
+          }
+        },
+        {
+          "if": "openGroups",
+          "label": "Browse open groups",
+          "advancing": false,
+          "effect": {
+            "verb": "openDiscover"
           }
         },
         {
