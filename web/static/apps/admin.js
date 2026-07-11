@@ -533,6 +533,22 @@ export const app = defineApp({
       for (const level of levels) levelsList.appendChild(buildLevelBox(level));
       syncEmptyNote();
     };
+    levelAddBtn.onclick = async () => {
+      const name = levelName.value.trim();
+      if (!name) return;
+      levelAddBtn.disabled = true;
+      const id = await bridge.createTier(name);
+      levelAddBtn.disabled = false;
+      if (!id) {
+        flash(levelsStatus, "Couldn't create — try again.");
+        return;
+      }
+      levelName.value = "";
+      flash(levelsStatus, `"${name}" created — now add its members.`);
+      // Appears in place — a full repaint here flashed the whole section.
+      levelsList.appendChild(buildLevelBox({ id, name, members: [], have: [] }));
+      syncEmptyNote();
+    };
     paintLevels();
 
     // ---- Updates ---------------------------------------------------------------
