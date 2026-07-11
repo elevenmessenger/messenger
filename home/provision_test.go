@@ -222,7 +222,8 @@ func TestCheckoutSpaceProxies(t *testing.T) {
 	uid, token := seedUser(t, s)
 
 	post := func(tok string) *http.Response {
-		req, _ := http.NewRequest("POST", ts.URL+"/api/spaces/a4f.example.com/checkout", nil)
+		req, _ := http.NewRequest("POST", ts.URL+"/api/spaces/a4f.example.com/checkout",
+			strings.NewReader(`{"tier":"friends"}`))
 		if tok != "" {
 			req.Header.Set("Authorization", "Bearer "+tok)
 		}
@@ -266,6 +267,20 @@ func TestCheckoutSpaceProxies(t *testing.T) {
 	json.Unmarshal(*capturedBody, &sent)
 	if sent["requester"] != uid {
 		t.Errorf("requester = %q, want %s", sent["requester"], uid)
+	}
+	if sent["tier"] != "friends" {
+		t.Errorf("tier = %q, want friends", sent["tier"])
+	}
+	// A missing tier is rejected before the provisioner is ever called.
+	noTier, _ := http.NewRequest("POST", ts.URL+"/api/spaces/a4f.example.com/checkout", nil)
+	noTier.Header.Set("Authorization", "Bearer "+token)
+	ntResp, err := http.DefaultClient.Do(noTier)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ntResp.Body.Close()
+	if ntResp.StatusCode != http.StatusBadRequest {
+		t.Errorf("no tier: %d, want 400", ntResp.StatusCode)
 	}
 	if !strings.HasPrefix(sent["success_url"], "http://localhost:1748/?upgraded=") ||
 		!strings.Contains(sent["success_url"], "a4f.example.com") {

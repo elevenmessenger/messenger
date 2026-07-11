@@ -161,11 +161,13 @@ func (s *Server) deleteSpaceHandler(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// checkoutSpaceHandler: POST /api/spaces/{host}/checkout — ask the provisioner
-// for a Stripe Checkout link to upgrade a space this user created. Link-token
-// auth (paying is additive, not destructive — same bar as creating); ownership
-// is enforced downstream by the provisioner's ledger. The success/cancel URLs
-// land back on this page, so the checkout is a same-tab round trip.
+// checkoutSpaceHandler: POST /api/spaces/{host}/checkout {tier} — ask the
+// provisioner for a Stripe Checkout link to upgrade a space this user created,
+// at the chosen tier (validated downstream against the provisioner's price
+// book). Link-token auth (paying is additive, not destructive — same bar as
+// creating); ownership is enforced downstream by the provisioner's ledger. The
+// success/cancel URLs land back on this page, so the checkout is a same-tab
+// round trip.
 func (s *Server) checkoutSpaceHandler(w http.ResponseWriter, r *http.Request) {
 	uid, ok := s.linkUser(r)
 	if !ok {
@@ -178,9 +180,19 @@ func (s *Server) checkoutSpaceHandler(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	var req struct {
+		Tier string `json:"tier"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4<<10)).Decode(&req); err != nil || req.Tier == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{
+			"error": "bad_request", "message": "tier required",
+		})
+		return
+	}
 	host := r.PathValue("host")
 	payload, _ := json.Marshal(map[string]string{
 		"requester":   uid,
+		"tier":        req.Tier,
 		"success_url": s.origin + "/?upgraded=" + url.QueryEscape(host),
 		"cancel_url":  s.origin + "/",
 	})
@@ -191,10 +203,10 @@ func (s *Server) checkoutSpaceHandler(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	// Relay the provisioner's stable codes (200 link, 404 not yours, 409 already
-	// upgraded, 501 no billing); flatten anything else.
+	// Relay the provisioner's stable codes (200 link, 400 bad tier, 404 not
+	// yours, 409 already upgraded, 501 no billing); flatten anything else.
 	switch status {
-	case http.StatusOK, http.StatusNotFound, http.StatusConflict, http.StatusNotImplemented:
+	case http.StatusOK, http.StatusBadRequest, http.StatusNotFound, http.StatusConflict, http.StatusNotImplemented:
 		writeJSON(w, status, body)
 	default:
 		writeJSON(w, http.StatusBadGateway, map[string]any{
