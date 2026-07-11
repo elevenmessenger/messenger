@@ -63,20 +63,6 @@ export const app = defineApp({
   defaultCommand: "/add",
   composerPlaceholder: "Add a to-do…",
 
-  // "#" composer completions: type "#" to reference one of the thread's open
-  // to-dos by name — the shared list in a group that has To-do added, your own
-  // in the app's chat view. Inserts the task text itself. (Also the first
-  // proof of app-supplied completions, issue #616.)
-  completions: {
-    trigger: "#",
-    items(state, query) {
-      const q = (query || "").toLowerCase();
-      return ((state && state.items) || [])
-        .filter((it) => !it.done && it.text && it.text.toLowerCase().includes(q))
-        .map((it) => ({ name: it.text, detail: "to-do", content: it.text }));
-    },
-  },
-
   // Adding a to-do reads as an action in the chat history (a /me-style line);
   // done/reopen/remove/move happen in the Interface view and carry no text, so
   // they don't clutter the chat. In a group the host prefixes the actor's name.

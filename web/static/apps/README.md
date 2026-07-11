@@ -239,7 +239,7 @@ companion that wants *different* group wording implements both, and returning
 | `commands`     |   | `{ "/cmd": (args, ctx) => void }`. Slash commands. The richer form `{ run, desc, args, local }` feeds the `/` typeahead; `local: true` scopes a command to the app's **own thread** (see "Local & default commands"). |
 | `defaultCommand` |  | The name of one of the app's commands that plain, non-slash text typed into the app's thread runs — a local verb (To-do's `"/add"`) or, when the global verb IS the in-thread grammar, that global (Reminders' `"/remind"`). Only honoured while no bot member is in the thread. |
 | `composerPlaceholder` | | The composer placeholder shown in the app's thread while `defaultCommand` is active (e.g. `"Add a to-do…"`) — it's how the implicit routing announces itself; set it whenever you set `defaultCommand`. |
-| `completions`  |   | `{ trigger: "#", items: (state, query) => [{ name, content, detail? }] }` (or an array of those). Extra composer completions the app supplies, offered only in threads the app is in. See "Composer completions". |
+| `completions`  |   | `{ trigger: "#", items: (state, query) => [{ name, content, detail? }] }` (or an array). Extra composer completions supplied by the app's nearest already-loaded instance — this chat's, then the space's, then yours. See "Composer completions". |
 | `render`       |   | `(state, el, ctx) => void`. Draws the surface. |
 | `messageAction`|   | `(msg) => spec \| null`. Adds an item to the chat message menu. |
 | `renderEvent`  |   | `(event, meta) => Node \| null`. An inline line in the message feed. |
@@ -645,21 +645,24 @@ completions: {
   token character (`_ + -`), or a built-in (`/ : @`). An invalid trigger
   registers nothing. Several apps may share a trigger; their candidates merge.
 - **`items(state, query)`** — called on each keystroke inside the token, with
-  the app's **folded state for the thread being typed in** and the query typed
-  after the trigger (may be `""` — a bare trigger opens the menu to browse,
-  like `@`). Return `[{ name, content, detail? }]`: `name` is the row label,
-  `content` what accepting inserts (plus a trailing space), `detail` an
-  optional muted second line. The list is capped at 8; return your own best
-  ranking. Matching is yours too — filter against `query` however suits the
-  data.
-- **Thread-scoped by design.** Completions are offered only where the app is
-  *in* the thread — its own app-thread's chat view, or a group chat it's been
-  added to — and read *that thread's* state, so a group's shared To-do list
-  completes in the group and your personal one in your own thread.
-- **State only, never a fetch.** Candidates must come from already-folded
-  state — a keystroke never triggers a network call or a grant. If your data
-  needs refreshing (e.g. GitHub's cached issues), that's the app surface's
-  job, not the typeahead's.
+  the app's **folded state for its selected instance** and the query typed after
+  the trigger (may be `""` — a bare trigger opens the menu to browse, like `@`).
+  Return `[{ name, content, detail? }]`: `name` is the row label, `content` what
+  accepting inserts (plus a trailing space), `detail` an optional muted second
+  line. The list is capped at 8; return your own best ranking. Matching is yours
+  too — filter against `query` however suits the data.
+- **Places choose the source.** Each provider follows the same nearest-copy
+  hierarchy as commands: the app's copy in this chat, then its space-wide copy,
+  then its personal copy. Only the nearest copy of a given app contributes. This
+  means a group's shared list wins while typing there; elsewhere a space install
+  wins over your personal list. Providers from nearer places consume the shared
+  eight-row budget first.
+- **Loaded state only, never a fetch.** A candidate source must already exist and
+  have folded state in the client. Typing a trigger never creates a personal or
+  space thread, fetches history, makes a network call, or asks for a grant. If
+  the nearest copy is not loaded, the next already-loaded place may contribute;
+  if no copy is loaded, that app's trigger/provider stays inert. Refreshing data
+  (e.g. GitHub's cached issues) is the app surface's job, not the typeahead's.
 
 ## The events map & the reducer
 

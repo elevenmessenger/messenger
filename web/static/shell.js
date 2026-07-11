@@ -8090,8 +8090,8 @@ function typeaheadItems(tok) {
     return emojiMatches(tok.query, 8).map((m) => ({ glyph: m.emoji, code: m.code, insert: m.emoji }));
   }
   if (tok.kind === "app") {
-    // App-supplied completions (defineApp `completions`): candidates from the
-    // apps in THIS thread, reading this thread's folded state. `content` is
+    // App-supplied completions (defineApp `completions`): each app reads its
+    // nearest already-loaded instance (chat → space → personal). `content` is
     // what accepting inserts — a trailing space keeps it token-like, matching
     // mentions and commands.
     return completionItemsFor(activeId, tok.trigger, tok.query).map((c) => ({ name: c.name, detail: c.detail, glyph: c.glyph, insert: c.content + " " }));
