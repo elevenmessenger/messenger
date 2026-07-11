@@ -4,12 +4,34 @@
   "name": "Stripe",
   "category": "payments",
   "auth": {
-    "kind": "pat",
+    "kind": "both",
     "base": "https://api.stripe.com",
     "authorization": "Bearer",
-    "pat_help": "https://dashboard.stripe.com/apikeys — create a RESTRICTED key with only the permissions you want reachable"
+    "pat_help": "https://dashboard.stripe.com/apikeys — create a RESTRICTED key with only the permissions you want reachable (include Account read so the connection can verify itself)",
+    "oauth": {
+      "authorize_url": "https://connect.stripe.com/oauth/authorize",
+      "token_url": "https://connect.stripe.com/oauth/token",
+      "scopes": ["read_only"],
+      "scopes_write": ["read_write"]
+    }
   },
   "ops": [
+    {
+      "id": "viewer",
+      "label": "Who am I connected as",
+      "access": "read",
+      "method": "GET",
+      "path": "/v1/account",
+      "pick": {
+        "fields": [
+          "id",
+          "email",
+          "business_profile.name",
+          "settings.dashboard.display_name",
+          "default_currency"
+        ]
+      }
+    },
     {
       "id": "balance.get",
       "label": "Current balance",
@@ -17,7 +39,10 @@
       "method": "GET",
       "path": "/v1/balance",
       "pick": {
-        "root": "available"
+        "fields": [
+          "available",
+          "pending"
+        ]
       }
     },
     {
@@ -33,7 +58,44 @@
           "amount",
           "currency",
           "status",
+          "refunded",
           "description",
+          "created"
+        ]
+      }
+    },
+    {
+      "id": "payouts.list",
+      "label": "Recent payouts",
+      "access": "read",
+      "method": "GET",
+      "path": "/v1/payouts?limit=10",
+      "pick": {
+        "root": "data",
+        "fields": [
+          "id",
+          "amount",
+          "currency",
+          "status",
+          "arrival_date",
+          "created"
+        ]
+      }
+    },
+    {
+      "id": "subscriptions.list",
+      "label": "Recent subscriptions",
+      "access": "read",
+      "method": "GET",
+      "path": "/v1/subscriptions?limit=10&status=all",
+      "pick": {
+        "root": "data",
+        "fields": [
+          "id",
+          "status",
+          "customer",
+          "cancel_at_period_end",
+          "current_period_end",
           "created"
         ]
       }
