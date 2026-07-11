@@ -677,6 +677,18 @@ func hibernateOn(reg *Registry, rt *Route, unitTmpl, botUnit, routerUnit string)
 	if err := reg.setHibernate(rt.Host, true); err != nil {
 		return fmt.Errorf("flag: %v", err)
 	}
+	// Two litestream processes on one DB share the same derived meta dir and
+	// corrupt each other's LTX state (hit live on the first real flip: the
+	// box-wide backup replicator still tracked the host when the activator's
+	// embedded one started, and a config regen yanked files out from under
+	// it — a stuck error loop and failed checkpoints). The flag is set above
+	// ON PURPOSE before this guard: the operator's fix — re-running the backup
+	// script, which excludes hibernate=1 hosts — only works because the flag
+	// already reads true, and the flag is inert until the router reload that
+	// happens only after this guard passes.
+	if litestreamConfigTracks(rt.Host) {
+		return fmt.Errorf("%s is still replicated by the box-wide litestream (%s): re-run deploy/fleet-backup.sh — it now excludes this host, the flag is already set — then run this flip again", rt.Host, litestreamConfigPath())
+	}
 	if err := systemctl("disable", "--now", unitTmpl+rt.Host); err != nil {
 		return fmt.Errorf("stop unit: %v (flag is set but the unit still runs — the host serves as before; re-run, or undo with `lchat hibernate %s --off`)", err, rt.Host)
 	}
@@ -1110,6 +1122,28 @@ var systemctl = func(args ...string) error {
 // (the box hardening), so this is "give the file to whoever runs the router"
 // without parsing systemd units for a user name. A no-op when both are
 // already the same (the single-user dev case).
+// litestreamConfigPath is where the box-wide backup replicator's config lives
+// (deploy/fleet-backup.sh writes it); overridable for tests and unusual boxes.
+func litestreamConfigPath() string {
+	if p := os.Getenv("LCHAT_LITESTREAM_CONFIG"); p != "" {
+		return p
+	}
+	return "/etc/litestream.yml"
+}
+
+// litestreamConfigTracks reports whether the box-wide litestream config still
+// lists the host's DB. A missing config means no box-wide replicator (dev
+// machines, self-hosters) — not tracked. The check is a plain line match
+// against the exact "path: /data/<host>.db" the generator emits; parsing YAML
+// for one substring would be ceremony.
+func litestreamConfigTracks(host string) bool {
+	b, err := os.ReadFile(litestreamConfigPath())
+	if err != nil {
+		return false
+	}
+	return strings.Contains(string(b), "path: "+filepath.Join(instanceDataDir, host+".db")+"\n")
+}
+
 func matchOwner(path, dir string) error {
 	st, err := os.Stat(dir)
 	if err != nil {

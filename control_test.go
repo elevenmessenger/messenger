@@ -741,3 +741,58 @@ func TestMatchOwner(t *testing.T) {
 		t.Fatalf("owner mismatch after matchOwner")
 	}
 }
+
+// The flip-window guard: while the box-wide litestream config still tracks a
+// host's DB, flipping it on must stop before touching the unit — two
+// replicators share one meta dir and corrupt it (hit live on the first real
+// flip). The flag must already be SET when the guard fires, because the
+// operator's fix (re-running the backup script, which excludes hibernate=1
+// hosts) depends on it — and the flag is inert until the reload the guard
+// prevents.
+func TestHibernateOnRefusesWhileBoxLitestreamTracks(t *testing.T) {
+	reg := controlTestEnv(t)
+	const host = "flip-guard.example.com"
+	if _, err := addInstance(reg, addInstanceOpts{Host: host}); err != nil {
+		t.Fatalf("addInstance: %v", err)
+	}
+
+	conf := filepath.Join(t.TempDir(), "litestream.yml")
+	body := "dbs:\n  - path: " + filepath.Join(instanceDataDir, host+".db") + "\n"
+	if err := os.WriteFile(conf, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("LCHAT_LITESTREAM_CONFIG", conf)
+
+	var calls []string
+	systemctl = func(args ...string) error {
+		calls = append(calls, strings.Join(args, " "))
+		return nil
+	}
+	confirmPublicReady = func(string, string) { t.Fatal("must not warm while guarded") }
+
+	rt, _ := reg.get(host)
+	err := hibernateOn(reg, rt, "lchat@", "lchat-bot@", "lchat-router")
+	if err == nil || !strings.Contains(err.Error(), "fleet-backup.sh") {
+		t.Fatalf("want the re-run-fleet-backup refusal, got %v", err)
+	}
+	if len(calls) != 0 {
+		t.Fatalf("guarded flip touched systemd: %v", calls)
+	}
+	if got, _ := reg.get(host); !got.Hibernate {
+		t.Fatalf("flag must be set when the guard fires (the operator's fix depends on it)")
+	}
+
+	// The exact two-step flow the error prescribes: the config regen drops the
+	// host (the flag now reads true), and the re-run flip proceeds.
+	if err := os.WriteFile(conf, []byte("dbs: []\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	confirmPublicReady = func(string, string) {}
+	rt, _ = reg.get(host)
+	if err := hibernateOn(reg, rt, "lchat@", "lchat-bot@", "lchat-router"); err != nil {
+		t.Fatalf("re-run flip after exclusion: %v", err)
+	}
+	if len(calls) == 0 || calls[0] != "disable --now lchat@"+host {
+		t.Fatalf("re-run flip sequence = %v", calls)
+	}
+}
