@@ -2087,3 +2087,162 @@ func TestDefaultGroups(t *testing.T) {
 		t.Fatalf("add-device claim re-joined a left default group")
 	}
 }
+
+// TestTiers covers the tier server core: admin-gated management, the
+// mint-vs-holder gate on key grants, the never-overwrite rule, targeted
+// membership checks, and revocation dropping the key row.
+func TestTiers(t *testing.T) {
+	ts, srv := newTestServer(t)
+
+	mkUser := func(label string) (tok, uid string) {
+		u, err := srv.db.createUser(label)
+		if err != nil {
+			t.Fatalf("createUser %s: %v", label, err)
+		}
+		if err := srv.db.createKeyInvite("inv-"+label, u, "wrap", testClaimHash, 0); err != nil {
+			t.Fatalf("createKeyInvite %s: %v", label, err)
+		}
+		tk, ok, err := srv.db.claimKeyInvite("inv-"+label, label, "", testClaimSecret)
+		if err != nil || !ok {
+			t.Fatalf("claimKeyInvite %s: ok=%v err=%v", label, ok, err)
+		}
+		if err := srv.db.setUserPublicKey(u, "pub-"+label); err != nil {
+			t.Fatalf("setUserPublicKey %s: %v", label, err)
+		}
+		return tk, u
+	}
+	do := func(method, path, body string) int {
+		req, _ := http.NewRequest(method, ts.URL+path, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("%s %s: %v", method, path, err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	tiersFor := func(tok string) []Tier {
+		resp, err := http.Get(ts.URL + "/api/tiers?token=" + tok)
+		if err != nil || resp.StatusCode != 200 {
+			t.Fatalf("get tiers: %v code=%d", err, resp.StatusCode)
+		}
+		defer resp.Body.Close()
+		var out struct {
+			Tiers []Tier `json:"tiers"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+			t.Fatalf("decode tiers: %v", err)
+		}
+		return out.Tiers
+	}
+
+	tokAdmin, uidAdmin := mkUser("Root")
+	if err := srv.db.setUserRole(uidAdmin, "admin"); err != nil {
+		t.Fatalf("setUserRole: %v", err)
+	}
+	tokB, uidB := mkUser("Bea")
+	tokC, uidC := mkUser("Cal")
+	_, uidD := mkUser("Dot")
+
+	// Create: members can't, admins can, names are validated.
+	if code := do("POST", "/api/tiers", `{"token":"`+tokB+`","name":"Coaches"}`); code != 403 {
+		t.Fatalf("member create tier: code=%d, want 403", code)
+	}
+	if code := do("POST", "/api/tiers", `{"token":"`+tokAdmin+`","name":"  "}`); code != 400 {
+		t.Fatalf("blank tier name: code=%d, want 400", code)
+	}
+	resp, err := http.Post(ts.URL+"/api/tiers", "application/json",
+		strings.NewReader(`{"token":"`+tokAdmin+`","name":"Coaches"}`))
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatalf("create tier: %v code=%d", err, resp.StatusCode)
+	}
+	var created struct {
+		ID string `json:"id"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&created); err != nil || created.ID == "" {
+		t.Fatalf("create tier: id=%q err=%v", created.ID, err)
+	}
+	resp.Body.Close()
+	tid := created.ID
+
+	// Assign: admin-gated; unknown tier/member rejected.
+	if code := do("POST", "/api/tiers/"+tid+"/members", `{"token":"`+tokB+`","user_id":"`+uidC+`"}`); code != 403 {
+		t.Fatalf("member assign: code=%d, want 403", code)
+	}
+	if code := do("POST", "/api/tiers/nope/members", `{"token":"`+tokAdmin+`","user_id":"`+uidB+`"}`); code != 400 {
+		t.Fatalf("assign to unknown tier: code=%d, want 400", code)
+	}
+	for _, u := range []string{uidB, uidC} {
+		if code := do("POST", "/api/tiers/"+tid+"/members", `{"token":"`+tokAdmin+`","user_id":"`+u+`"}`); code != 200 {
+			t.Fatalf("assign %s: code=%d", u, code)
+		}
+	}
+	got := tiersFor(tokB)
+	if len(got) != 1 || got[0].Name != "Coaches" || !got[0].Mine || len(got[0].Members) != 2 {
+		t.Fatalf("Bea's view: %+v", got)
+	}
+	if admin := tiersFor(tokAdmin); admin[0].Mine {
+		t.Fatalf("assigning admin must not be a member themselves")
+	}
+
+	// Key grants: minting (no copies yet) is admin-only; grants land only on
+	// tier members; a holder can grant; nothing ever overwrites.
+	if code := do("POST", "/api/tiers/"+tid+"/keys", `{"token":"`+tokB+`","grants":[{"user_id":"`+uidB+`","wrapped":"wb"}]}`); code != 403 {
+		t.Fatalf("non-admin mint: code=%d, want 403", code)
+	}
+	if code := do("POST", "/api/tiers/"+tid+"/keys", `{"token":"`+tokAdmin+`","grants":[{"user_id":"`+uidB+`","wrapped":"wb"},{"user_id":"`+uidD+`","wrapped":"junk"}]}`); code != 200 {
+		t.Fatalf("mint: code=%d", code)
+	}
+	got = tiersFor(tokB)
+	if got[0].Wrapped != "wb" || len(got[0].Have) != 1 || got[0].Have[0] != uidB {
+		t.Fatalf("after mint: %+v", got[0])
+	}
+	if d := tiersFor(tokAdmin); len(d[0].Have) != 1 {
+		t.Fatalf("non-member Dot must not receive a key: %+v", d[0])
+	}
+	// Keyless member can't grant; holder can; overwrite is a no-op.
+	if code := do("POST", "/api/tiers/"+tid+"/keys", `{"token":"`+tokC+`","grants":[{"user_id":"`+uidC+`","wrapped":"wc"}]}`); code != 403 {
+		t.Fatalf("keyless grant: code=%d, want 403", code)
+	}
+	if code := do("POST", "/api/tiers/"+tid+"/keys", `{"token":"`+tokB+`","grants":[{"user_id":"`+uidC+`","wrapped":"wc"},{"user_id":"`+uidB+`","wrapped":"evil"}]}`); code != 200 {
+		t.Fatalf("holder grant: code=%d", code)
+	}
+	got = tiersFor(tokB)
+	if got[0].Wrapped != "wb" {
+		t.Fatalf("overwrite must be a no-op: %+v", got[0])
+	}
+	if c := tiersFor(tokC); c[0].Wrapped != "wc" {
+		t.Fatalf("Cal's grant missing: %+v", c[0])
+	}
+
+	// Nudge: members only.
+	if code := do("POST", "/api/tiers/"+tid+"/nudge", `{"token":"`+tokAdmin+`"}`); code != 403 {
+		t.Fatalf("non-member nudge: code=%d, want 403", code)
+	}
+	if code := do("POST", "/api/tiers/"+tid+"/nudge", `{"token":"`+tokC+`"}`); code != 200 {
+		t.Fatalf("member nudge: code=%d", code)
+	}
+
+	// Revocation: unassign drops membership AND the key row.
+	if code := do("POST", "/api/tiers/"+tid+"/remove", `{"token":"`+tokAdmin+`","user_id":"`+uidC+`"}`); code != 200 {
+		t.Fatalf("remove: code=%d", code)
+	}
+	got = tiersFor(tokC)
+	if got[0].Mine || got[0].Wrapped != "" || len(got[0].Members) != 1 || len(got[0].Have) != 1 {
+		t.Fatalf("after remove: %+v", got[0])
+	}
+
+	// Delete: admin-gated, cascades.
+	if code := do("DELETE", "/api/tiers/"+tid, `{"token":"`+tokB+`"}`); code != 403 {
+		t.Fatalf("member delete: code=%d, want 403", code)
+	}
+	if code := do("DELETE", "/api/tiers/"+tid, `{"token":"`+tokAdmin+`"}`); code != 200 {
+		t.Fatalf("delete: code=%d", code)
+	}
+	if got = tiersFor(tokB); len(got) != 0 {
+		t.Fatalf("after delete: %+v", got)
+	}
+	if srv.db.tierKeyCount(tid) != 0 {
+		t.Fatalf("delete must cascade key rows")
+	}
+}

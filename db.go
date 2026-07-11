@@ -299,6 +299,36 @@ CREATE TABLE IF NOT EXISTS instance_keys (
   user_id TEXT PRIMARY KEY,
   wrapped TEXT NOT NULL
 );
+-- Tiers (docs/community-and-tiers.md): admin-curated member sets that CARRY
+-- KEY MATERIAL — the opposite of users.role, which by invariant carries none.
+-- A member holds a set of tiers; each tier has its own AES key (tier_keys),
+-- and tier-gated open groups wrap their thread key under it. The name is
+-- plaintext BY DESIGN, like branding: admin-set space policy, never member
+-- content, and it must render where no key exists yet (invite claim screens,
+-- later checkout).
+CREATE TABLE IF NOT EXISTS tiers (
+  id         TEXT PRIMARY KEY,
+  name       TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+-- who's in a tier, and which assigner put them there ('admin' today;
+-- 'invite' when cohorts land, billing sources later — the assignment axis of
+-- the design doc; the machinery below this line never cares which).
+CREATE TABLE IF NOT EXISTS user_tiers (
+  tier_id    TEXT NOT NULL,
+  user_id    TEXT NOT NULL,
+  source     TEXT NOT NULL DEFAULT 'admin',
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (tier_id, user_id)
+);
+-- each tier's key wrapped to each member's pubkey — instance_keys, per tier.
+-- Client-side wraps only; the server stores blobs it cannot open.
+CREATE TABLE IF NOT EXISTS tier_keys (
+  tier_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  wrapped TEXT NOT NULL,
+  PRIMARY KEY (tier_id, user_id)
+);
 -- per-user "closed" chats: a thread hidden from that user's list (synced across
 -- their devices). Just a marker — no content. Cleared for everyone on new
 -- activity (see insertMessage) so a closed chat returns when it's messaged.
@@ -1599,6 +1629,177 @@ func (db *DB) grantInstanceKey(userID, wrapped string) error {
 		userID, wrapped,
 	)
 	return err
+}
+
+// Tier is one admin-curated member set with key material (see the schema
+// comment). Members/Mine/Wrapped/Have are filled per requesting user by
+// listTiers, so one fetch renders the whole management + key-grant picture.
+type Tier struct {
+	ID        string   `json:"id"`
+	Name      string   `json:"name"`
+	CreatedAt int64    `json:"created_at"`
+	Members   []string `json:"members,omitempty"`
+	// Mine: the requesting user belongs to this tier. Wrapped: their copy of
+	// the tier key (unwrap client-side). Have: who already holds a wrapped
+	// copy, so a holder only wraps to those missing (the grantInstanceKeyTo
+	// rule, per tier).
+	Mine    bool     `json:"mine,omitempty"`
+	Wrapped string   `json:"wrapped,omitempty"`
+	Have    []string `json:"have,omitempty"`
+}
+
+func (db *DB) createTier(name string) (string, error) {
+	id, err := randToken()
+	if err != nil {
+		return "", err
+	}
+	_, err = db.sql.Exec("INSERT INTO tiers(id, name, created_at) VALUES(?, ?, ?)",
+		id, name, time.Now().Unix())
+	return id, err
+}
+
+// deleteTier removes the tier, its memberships and its key rows. Groups whose
+// open_key is wrapped under this tier's key (a later layer) keep their blobs —
+// existing holders keep decrypting, exactly like closing an open group.
+func (db *DB) deleteTier(id string) error {
+	tx, err := db.sql.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, q := range []string{
+		"DELETE FROM tier_keys WHERE tier_id = ?",
+		"DELETE FROM user_tiers WHERE tier_id = ?",
+		"DELETE FROM tiers WHERE id = ?",
+	} {
+		if _, err := tx.Exec(q, id); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func (db *DB) tierExists(id string) bool {
+	var x int
+	return db.sql.QueryRow("SELECT 1 FROM tiers WHERE id = ?", id).Scan(&x) == nil
+}
+
+func (db *DB) tierMember(tierID, userID string) bool {
+	var x int
+	return db.sql.QueryRow("SELECT 1 FROM user_tiers WHERE tier_id = ? AND user_id = ?", tierID, userID).Scan(&x) == nil
+}
+
+// tierHolder reports whether a member holds a wrapped copy of the tier key —
+// the gate for granting to others once the key exists (see postTierKeys).
+func (db *DB) tierHolder(tierID, userID string) bool {
+	var x int
+	return db.sql.QueryRow("SELECT 1 FROM tier_keys WHERE tier_id = ? AND user_id = ?", tierID, userID).Scan(&x) == nil
+}
+
+func (db *DB) tierKeyCount(tierID string) int {
+	var n int
+	db.sql.QueryRow("SELECT COUNT(*) FROM tier_keys WHERE tier_id = ?", tierID).Scan(&n)
+	return n
+}
+
+func (db *DB) assignTier(tierID, userID, source string) error {
+	_, err := db.sql.Exec(
+		"INSERT OR IGNORE INTO user_tiers(tier_id, user_id, source, created_at) VALUES(?, ?, ?, ?)",
+		tierID, userID, source, time.Now().Unix())
+	return err
+}
+
+// unassignTier drops a member from a tier: membership + their key row. Like
+// removeThreadMember, this is service-level revocation — the tier key isn't
+// rotated, so it stops the server serving them tier-gated content, but a
+// device that already holds the key keeps what it has (rekey is deferred;
+// docs/community-and-tiers.md § revocation).
+func (db *DB) unassignTier(tierID, userID string) error {
+	tx, err := db.sql.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec("DELETE FROM user_tiers WHERE tier_id = ? AND user_id = ?", tierID, userID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec("DELETE FROM tier_keys WHERE tier_id = ? AND user_id = ?", tierID, userID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// grantTierKey stores one member's wrapped copy of a tier key. DO NOTHING,
+// never overwrite — the grantInstanceKey anti-brick rule, per tier.
+func (db *DB) grantTierKey(tierID, userID, wrapped string) error {
+	_, err := db.sql.Exec(
+		"INSERT INTO tier_keys(tier_id, user_id, wrapped) VALUES(?, ?, ?) ON CONFLICT(tier_id, user_id) DO NOTHING",
+		tierID, userID, wrapped)
+	return err
+}
+
+// tierMemberIDs / tierHolderIDs feed the targeted WS prods: a key nudge goes
+// only to members who can actually help (holders), a grant prod only to the
+// members who just received a copy.
+func (db *DB) tierMemberIDs(tierID string) ([]string, error) {
+	return db.idColumn("SELECT user_id FROM user_tiers WHERE tier_id = ?", tierID)
+}
+
+func (db *DB) tierHolderIDs(tierID string) ([]string, error) {
+	return db.idColumn("SELECT user_id FROM tier_keys WHERE tier_id = ?", tierID)
+}
+
+func (db *DB) idColumn(query, arg string) ([]string, error) {
+	rows, err := db.sql.Query(query, arg)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []string{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
+// listTiers returns every tier (names are plaintext space policy, visible to
+// all members like the roster), personalised with the caller's membership,
+// their wrapped key copy, and who already holds one.
+func (db *DB) listTiers(userID string) ([]Tier, error) {
+	rows, err := db.sql.Query(`
+		SELECT t.id, t.name, t.created_at, COALESCE(k.wrapped, ''),
+		  EXISTS(SELECT 1 FROM user_tiers m WHERE m.tier_id = t.id AND m.user_id = ?)
+		FROM tiers t
+		LEFT JOIN tier_keys k ON k.tier_id = t.id AND k.user_id = ?
+		ORDER BY t.created_at, t.id`, userID, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Tier{}
+	for rows.Next() {
+		var t Tier
+		if err := rows.Scan(&t.ID, &t.Name, &t.CreatedAt, &t.Wrapped, &t.Mine); err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for i := range out {
+		if out[i].Members, err = db.tierMemberIDs(out[i].ID); err != nil {
+			return nil, err
+		}
+		if out[i].Have, err = db.tierHolderIDs(out[i].ID); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }
 
 type Thread struct {
