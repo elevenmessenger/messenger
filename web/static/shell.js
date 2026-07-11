@@ -258,6 +258,16 @@ const CHIP_RUNNERS = {
     );
     return a.access === "write" ? "Confirmed ✓" : "Requested ✓";
   },
+  // Research session: the tap consents to a short READ-ONLY look across the
+  // named connected services; the bot's answer arrives as a normal reply in
+  // this thread, so success needs no notice — only a failure to start does.
+  service_research: (a) => {
+    const threadId = activeId;
+    requestResearch(a.services, a.goal).then((res) => {
+      if (!res.ok) appendNotice(threadId, { text: "That didn't work.", quote: res.error });
+    });
+    return "Looking ✓";
+  },
 };
 
 // A small, safe line for a completed service op. res.data can be a large JSON
@@ -285,6 +295,7 @@ const chipLabel = (a) =>
     open_tutorial: "Take the tour",
     open_thread: "Open the chat",
     service_op: `Run ${a.op} on ${a.service}`,
+    service_research: `Look at ${(a.services || []).join(" & ")} (read-only)`,
   }[a.type];
 
 function buildActionChips(actions) {
@@ -3321,6 +3332,63 @@ async function requestOp(service, op, args, access, ttlMs = 120000, src = "") {
     } catch {}
   }
   return { ok: true, ...res };
+}
+
+// Start a read-only research session (the service_research chip): seal a
+// short-lived READ grant per service to the bot — reads are within every cap,
+// so a read-only connection joins a research session freely — send ONE
+// connect.research with the goal, and wait for the quick ack (the answer
+// itself arrives as a normal bot reply in the thread). Renewed token pairs
+// (a provider rotation mid-research) come back on `<rid>.renew`; a background
+// poll re-stores them so the connection outlives the rotation.
+async function requestResearch(services, goal) {
+  const ttlMs = 10 * 60 * 1000;
+  const grants = {};
+  const caps = {};
+  let target = null;
+  let key = null;
+  for (const service of services) {
+    const ch = await openOpChannel(service);
+    if (ch.error) return { ok: false, error: ch.error };
+    target = ch.target;
+    key = ch.key;
+    caps[service] = ch.opened.cap;
+    grants[service] = await sealForPub(ch.target.bot.public_key, {
+      service,
+      token: ch.opened.secret,
+      exp: Date.now() + ttlMs,
+      access: "read",
+      refresh: ch.opened.refresh,
+      token_expires_at: ch.opened.expires_at,
+    });
+  }
+  const rid = bytesToB64url(crypto.getRandomValues(new Uint8Array(12)));
+  const payload = { type: "connect.research", goal, grants, rid, name: session.name, ts: Date.now() };
+  if (myUserId) payload.uid = myUserId;
+  ws.send(JSON.stringify({ type: "msg", thread_id: target.thread.id, blob: await encrypt(key, payload) }));
+  const ack = await awaitConnectResult(target.thread.id, key, rid);
+  if (!ack) return { ok: false, error: "the bot didn't respond — is it running?" };
+  if (ack.error) return { ok: false, error: ack.error };
+  pollResearchRenewals(target.thread.id, key, rid, caps);
+  return { ok: true, bot: target.bot.label || "the bot" };
+}
+
+// After a research session, quietly watch (~2 min) for a `<rid>.renew` result
+// carrying rotated token pairs, and re-store each under its connection's cap.
+// Best-effort: the session already answered; this only keeps expiring-token
+// connections (GitHub Apps) alive past the rotation their research consumed.
+async function pollResearchRenewals(threadId, key, rid, caps) {
+  for (let i = 0; i < 40; i++) {
+    await new Promise((r) => setTimeout(r, 3000));
+    const res = await awaitConnectResult(threadId, key, rid + ".renew", 1);
+    if (!res || !res.renewed) continue;
+    for (const [service, sealed] of Object.entries(res.renewed)) {
+      try {
+        await storeCredential(service, { ...(await openSealed(sealed, session.userPriv)), cap: caps[service] });
+      } catch {}
+    }
+    return;
+  }
 }
 
 setHostBridge({

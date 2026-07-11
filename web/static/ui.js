@@ -317,6 +317,23 @@ export const CHIP_TYPES = {
       return true;
     },
   },
+  // A read-only research session across connected services (docs/
+  // integrations.md § research sessions): the tap seals a short-lived READ
+  // grant per named service to the bot, which answers the goal in-thread.
+  // Reads only by construction — the runner mints nothing but read grants and
+  // the sidecar's loop exposes nothing but read ops — so a tampered chip can
+  // at worst read what the member already allowed that bot to read.
+  service_research: {
+    longLabel: true,
+    sanitize: (a, chip) => {
+      if (!Array.isArray(a.services) || a.services.length < 1 || a.services.length > 4) return false;
+      if (a.services.some((s) => typeof s !== "string" || s.length > 64 || !/^[a-z0-9-]+$/.test(s))) return false;
+      if (typeof a.goal !== "string" || !a.goal.trim() || a.goal.length > 300) return false;
+      chip.services = [...new Set(a.services)];
+      chip.goal = a.goal.trim();
+      return true;
+    },
+  },
 };
 
 // capAllows: does a connection's access cap permit an op of this access level?

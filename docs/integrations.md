@@ -80,6 +80,28 @@ data dump. Reads work the same minus the drama. `TestServiceOpEndToEnd`
 drives the whole flow, including the negative (a read grant refused before
 the registrar is touched).
 
+**Research sessions** widen the interactive flow one notch: a question that
+needs *reading* one or more connected services — especially cross-referencing
+two ("which of my DNSimple domains point at GitHub Pages?") — gets a single
+`service_research` consent chip naming the services. The tap seals a
+~10-minute READ grant per service to the bot; the sidecar then runs a bounded
+tool loop (`internal/bot/research.go`) whose palette is exactly the granted
+manifests' read ops — write ops are never in the model's world here, whatever
+the grants say — and posts one answer in the thread that asked. Results ride
+fenced in `tool_result` blocks (data, never instructions), each is
+pick-projected by the same pinned executor, and a provider pair rotated
+mid-loop is handed back sealed to the member exactly like a single op's.
+
+**What the model sees — and never sees.** The op *results* (pick-projected
+data) enter the model's context — that is the point of research — and so, like
+any conversation a bot takes part in, they transit the Anthropic API from the
+sidecar. The *credentials* never do: tokens, grants, and refresh secrets live
+only in the sidecar handler's locals and are never interpolated into a prompt,
+a tool description, or a tool_result (`TestResearchEndToEnd` pins this — no
+request to the model may contain the provider token). Say it to members the
+honest way round: "the bot can read what you let it read, and nobody — not
+the server, not the model — is ever handed your keys."
+
 Standing (designed, deliberately not built): a member-bot charter gains
 `connections: [{service, access}]` — shown on the creation consent card like
 sources are — and at approval the client seals a standing grant to the new
