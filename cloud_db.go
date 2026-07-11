@@ -443,8 +443,15 @@ func (db *cloudDB) markSpacePaid(id int64, customerID, subscriptionID, tier stri
 
 // setEntitlement flips a space's entitlement + subscription period end.
 func (db *cloudDB) setEntitlement(id int64, ent string, paidUntil int64) error {
+	return db.setEntitlementTier(id, ent, "", paidUntil)
+}
+
+// setEntitlementTier additionally moves the tier when one is known ("" keeps
+// the recorded tier — e.g. an event without price data).
+func (db *cloudDB) setEntitlementTier(id int64, ent, tier string, paidUntil int64) error {
 	res, err := db.sql.Exec(
-		`UPDATE spaces SET entitlement = ?, paid_until = ? WHERE id = ?`, ent, paidUntil, id,
+		`UPDATE spaces SET entitlement = ?, paid_until = ?, tier = COALESCE(NULLIF(?, ''), tier) WHERE id = ?`,
+		ent, paidUntil, tier, id,
 	)
 	if err != nil {
 		return err
