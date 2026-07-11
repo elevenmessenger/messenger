@@ -60,23 +60,8 @@ public enum ECIES {
     /// byte-compatible with web/static/crypto.js `wrapThreadKey`. Used when starting
     /// a chat: the new thread key is wrapped to each member (including yourself).
     public static func wrap(rawKey: Data, recipientPubB64: String) throws -> String {
-        guard rawKey.count == 32, let recipientRaw = Data(base64urlEncoded: recipientPubB64) else {
-            throw CryptoError.badWrap
-        }
-        do {
-            let recipient = try P256.KeyAgreement.PublicKey(x963Representation: recipientRaw)
-            let eph = P256.KeyAgreement.PrivateKey()
-            let shared = try eph.sharedSecretFromKeyAgreement(with: recipient)
-            let aes = shared.hkdfDerivedSymmetricKey(
-                using: SHA256.self, salt: Data(), sharedInfo: info, outputByteCount: 32)
-            let box = try AES.GCM.seal(rawKey, using: aes)
-            guard let combined = box.combined else { throw CryptoError.sealFailed } // iv||ct||tag
-            var out = Data(eph.publicKey.x963Representation) // 65-byte uncompressed point
-            out.append(combined)
-            return out.base64urlEncodedString()
-        } catch {
-            throw CryptoError.badWrap
-        }
+        guard rawKey.count == 32 else { throw CryptoError.badWrap }
+        return try seal(bytes: rawKey, recipientPubB64: recipientPubB64)
     }
 
     /// Seals arbitrary bytes to a recipient's public key — the twin of the

@@ -45,6 +45,25 @@ final class FeedWebCache {
         ) { _ in
             Task { @MainActor in FeedWebCache.shared.dropParked() }
         }
+        // The boot seed's names map is baked once at webview creation, but
+        // parked webviews outlive renames (and a pre-first-refresh open bakes
+        // an empty map) — push every fresh fold's names into the live pages.
+        NativeFeedModelCache.shared.onNamesUpdate = { [weak self] instanceID, names in
+            self?.pushNames(instanceID: instanceID, names: names)
+        }
+    }
+
+    // Hand a fresh resolved uid → name map to every cached webview of an
+    // instance (shell.js __lchatSetNames). Names only — never key material.
+    private func pushNames(instanceID: String, names: [String: String]) {
+        guard !names.isEmpty,
+              let data = try? JSONSerialization.data(withJSONObject: names),
+              let json = String(data: data, encoding: .utf8) else { return }
+        for (key, entry) in entries where key.hasPrefix(instanceID + "|") {
+            entry.web.evaluateJavaScript(
+                "window.__lchatSetNames && window.__lchatSetNames(\(json)); undefined;",
+                completionHandler: nil)
+        }
     }
 
     // The live webview for this thread — reused if we have it, created (and left

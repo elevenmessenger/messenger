@@ -812,12 +812,16 @@ async function bootEmbed() {
     // open the nicknames blob — the native shell (which can) hands the
     // RESOLVED uid → name map over the bridge instead. Fold it in as
     // display-only overrides (seen = name: names render; the rename prompt
-    // stays native chrome's job).
-    if (embed.names) {
-      for (const [uid, name] of Object.entries(embed.names)) {
+    // stays native chrome's job — updateRenameBanner bails in embeds).
+    const applyEmbedNames = (map) => {
+      for (const [uid, name] of Object.entries(map || {})) {
         if (name) nicknames[uid] = { name, seen: name };
       }
-    }
+    };
+    applyEmbedNames(embed.names);
+    // The seed is baked at webview creation and parked webviews outlive a
+    // rename — the native shell pushes fresh maps here after each fold.
+    window.__lchatSetNames = (map) => applyEmbedNames(map);
     // The native shell can land straight in a member app's thread too — the
     // sandboxed proxies must be registered before the render below.
     await loadMemberAppsNow();
@@ -6433,6 +6437,10 @@ function viewProfile(uid) {
 // nothing to ask (no nickname, acknowledged, or not a DM; the person's profile
 // card — today opened from your DM's header — shows the same choice).
 function updateRenameBanner(t) {
+  // Never inside a native webview: the rename prompt is native chrome's job
+  // there (RenameBanner.swift), and the embed can't persist a choice anyway
+  // (no userPriv — a tap would fake-succeed and desync from native).
+  if (embed) return;
   const view = document.getElementById("thread-view");
   if (!view) return;
   let bar = document.getElementById("rename-banner");

@@ -34,6 +34,11 @@ public final class NativeFeedModelCache {
         senderNames[instanceID] ?? [:]
     }
 
+    /// Fired on every fresh fold's names, after the models update — the app
+    /// layer pushes the map into its cached webviews (FeedWebCache), whose
+    /// baked boot seeds otherwise go stale when someone renames.
+    public var onNamesUpdate: ((String, [String: String]) -> Void)?
+
     /// A fresh roster fold's names: remember them for models created later,
     /// and update the live/parked ones now.
     public func updateSenderNames(instance instanceID: String, labels: [String: String]) {
@@ -41,6 +46,7 @@ public final class NativeFeedModelCache {
         for (key, entry) in entries where key.hasPrefix(instanceID + "|") {
             if entry.model.senderNames != labels { entry.model.senderNames = labels }
         }
+        onNamesUpdate?(instanceID, labels)
     }
 
     /// The live model for a thread — reused (and re-marked recent) when parked,

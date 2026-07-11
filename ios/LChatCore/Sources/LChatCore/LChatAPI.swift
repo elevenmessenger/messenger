@@ -370,9 +370,18 @@ public struct LChatAPI {
     /// The caller's sealed per-viewer names blob (#577) and its version ("",
     /// 0 when never set). nil when the fetch failed — distinct from empty, so
     /// a network blip can never be mistaken for "no nicknames" and overwritten.
+    /// Hand-rolled rather than getJSON: the status must be checked, or a JSON
+    /// error body ({"error": …} on 403/500) decodes as an all-nil Resp and
+    /// masquerades as "never set" — the exact wipe this contract exists to stop.
     public func nicknames() async -> (blob: String, version: Int64)? {
+        guard var comps = URLComponents(url: baseURL.appendingPathComponent("api/nicknames"),
+                                        resolvingAgainstBaseURL: false) else { return nil }
+        comps.queryItems = [URLQueryItem(name: "token", value: token)]
+        guard let url = comps.url,
+              let (data, resp) = try? await session.data(from: url),
+              (resp as? HTTPURLResponse)?.statusCode == 200 else { return nil }
         struct Resp: Codable { let nicknames_blob: String?; let version: Int64? }
-        guard let r = try? await getJSON("/api/nicknames", Resp.self) else { return nil }
+        guard let r = try? JSONDecoder().decode(Resp.self, from: data) else { return nil }
         return (r.nicknames_blob ?? "", r.version ?? 0)
     }
 

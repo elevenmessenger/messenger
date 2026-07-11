@@ -177,6 +177,12 @@ struct NativeChatView: View {
         .sheet(item: $membersSheetThread) { t in
             MembersSheet(store: store, thread: t)
         }
+        .sheet(item: $headerProfile) { target in
+            MemberProfileSheet(store: store, uid: target.id) { e in
+                ThreadAvatar(title: store.displayName(for: e),
+                             source: store.avatarSource(for: e), size: 72)
+            }
+        }
         .sheet(item: $renameSheetThread) { t in
             RenameGroupSheet(store: store, thread: t)
         }
@@ -543,6 +549,16 @@ struct NativeChatView: View {
                         .foregroundStyle(.secondary)
                 }
             }
+            // A DM's header name opens the person's profile card — where
+            // "call them something else" and the rename notice live (#577),
+            // matching the web header title.
+            .contentShape(Rectangle())
+            .onTapGesture {
+                guard t.kind == "dm",
+                      let other = t.members.first(where: { $0 != store.myUserId }) else { return }
+                headerProfile = HeaderProfileTarget(id: other)
+            }
+            .accessibilityAddTraits(t.kind == "dm" ? .isButton : [])
             Spacer()
             // A companion app's view switch (web: Chat | Split | Interface) —
             // hand-rolled segments so the View segment can be the app's own
@@ -581,6 +597,9 @@ struct NativeChatView: View {
 
     @State private var membersSheetThread: ChatThread?
     @State private var renameSheetThread: ChatThread?
+    // A DM header's profile card (rename them for yourself there — #577).
+    @State private var headerProfile: HeaderProfileTarget?
+    struct HeaderProfileTarget: Identifiable { let id: String }
 
     // One menu for every surface a thread shows on: rows, the rail, the header.
     @ViewBuilder private func threadMenu(_ t: ChatThread) -> some View {
