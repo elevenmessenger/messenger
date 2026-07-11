@@ -10,7 +10,10 @@ export default {
   // Resumed = a step was actually recorded in an earlier session. (A name
   // alone doesn't count: the native creator arrives with one pre-set from the
   // create screen, and that first run must still get the greeting.)
-  resumedIf: { any: ["done.name", "done.group", "done.email", "done.photo", "done.invites", "done.keys"] },
+  resumedIf: { any: ["done.name", "done.group", "done.email", "done.photo", "done.invites", "done.extras", "done.keys"] },
+  // The passkey RETURN leg gets its own richer ack in the keys step's entry,
+  // so it skips the generic re-greeting (mirrors welcome.flow.js).
+  resumeUnless: { all: ["bridge.enrolled", "!done.keys"] },
   resumeSay: "Welcome back — let's pick up where we left off.",
   steps: [
     {
@@ -29,7 +32,18 @@ export default {
       id: "name",
       skipIf: ["done", "bridge.myName"],
       bubbles: [
-        { text: "First — what should everyone here call you? Reply with your name.", hint: "Type your name" },
+        { text: "First — what should everyone here call you? Reply with your name.", label: "Your name:", hint: "e.g. Finn Wolfhard" },
+      ],
+      // The fast path for admins in a hurry: one form with the whole setup at
+      // once, ending in the same sign-in (the keys step's settle picks the
+      // ceremony's return up from the fast-filled records).
+      chips: [
+        {
+          label: "Fill in a form instead",
+          trailing: true,
+          advancing: false,
+          effect: { verb: "openQuickForm" },
+        },
       ],
       input: { kind: "text", required: true, maxLen: 32, clean: "name" },
       effect: { verb: "setMyName", args: ["$answer"] },
@@ -55,7 +69,8 @@ export default {
             then: "It's currently “{space.name}” — keep that, or reply with a new name.",
             else: "What should we call it? Reply with a name.",
           },
-          hint: "Type a name for this space",
+          label: "Space name:",
+          hint: "e.g. The Book Club",
         },
       ],
       chips: [{ if: "space.nameSet", label: "Keep “{space.name}”", spent: "Kept", goto: "email" }],
@@ -83,10 +98,16 @@ export default {
         },
         {
           text: "How can people here reach you outside the chat? Reply with an email address, or skip it.",
-          hint: "Type a contact email",
+          label: "Contact email:",
+          hint: "e.g. finn@example.com",
         },
       ],
-      chips: [{ label: "Skip for now", spent: "Skipped", goto: "photo" }],
+      // The skip RECORDS the step: an unrecorded skip replays on every resume —
+      // notably the passkey return leg, which re-asked the email (and photo)
+      // instead of carrying on. A skip is an answer.
+      chips: [
+        { label: "Skip for now", spent: "Skipped", record: { label: "skipped the contact email", value: "skipped" }, goto: "photo" },
+      ],
       input: { kind: "text" },
       effect: { verb: "setContactEmail", args: ["$answer"] },
       on: {
@@ -110,7 +131,10 @@ export default {
           attachHint: "Optional: type alt text for the photo",
         },
       ],
-      chips: [{ label: "Skip for now", spent: "Skipped", cancelInput: true, goto: "invites" }],
+      // Recorded for the same resume reason as the email skip.
+      chips: [
+        { label: "Skip for now", spent: "Skipped", cancelInput: true, record: { label: "skipped the space photo", value: "skipped" }, goto: "invites" },
+      ],
       input: {
         kind: "photo",
         reject: { text: "Send it as a picture — tap the + next to the message box or drag one in — or tap Skip." },
@@ -170,12 +194,116 @@ export default {
           label: "Members can invite people",
           effect: { verb: "setUserInvites", args: [true] },
           record: { label: "decided members can invite people", value: "members" },
-          goto: "keys",
+          goto: "extras",
         },
         {
           label: "Only me",
           effect: { verb: "setUserInvites", args: [false] },
           record: { label: "decided only the admin invites people", value: "admin only" },
+          goto: "extras",
+        },
+      ],
+    },
+    {
+      // The extras trio (AI / bots / apps — the #712 gates) as ONE question
+      // with a one-tap common path; "Let me choose" opens the granular three.
+      // Defaults are already on server-side, so keeping everything on writes
+      // nothing — the granular chips write the setting either way.
+      id: "extras",
+      skipIf: ["done"],
+      skipTo: "keys", // past the granular trio, which only "Let me choose" enters
+      entries: [
+        // A resume that already finished the granular path: close this out.
+        {
+          if: "done.extras-apps",
+          recordIfNew: { label: "chose this space's extras", value: "chosen" },
+          goto: "keys",
+        },
+      ],
+      bubbles: [
+        {
+          text:
+            "Nearly there. Your space comes with a few extras:\n\n" +
+            "• AI — ask Eleven things in plain language and it helps out.\n" +
+            "• Bots — little helpers members can create for reminders and jobs.\n" +
+            "• Apps — to-dos, polls, whiteboards, and a studio for building your own.\n\n" +
+            "Everything essential works with any of these off, and you can change your mind anytime in Admin.",
+        },
+      ],
+      chips: [
+        {
+          label: "Keep everything on",
+          spent: "Kept",
+          record: { label: "kept all the extras on", value: "all-on" },
+          goto: "keys",
+        },
+        { label: "Let me choose", goto: "extras-ai" },
+      ],
+    },
+    {
+      id: "extras-ai",
+      skipIf: ["done"],
+      bubbles: [
+        {
+          text: "AI first. With it on, members can ask Eleven things in plain language and it answers, builds, and helps out. Everything works without it — you just won't have the natural-language help.",
+        },
+      ],
+      chips: [
+        {
+          label: "Enable AI",
+          effect: { verb: "setFeature", args: ["ai", true] },
+          record: { label: "enabled AI", value: "on" },
+          goto: "extras-bots",
+        },
+        {
+          label: "No AI here",
+          spent: "Off",
+          effect: { verb: "setFeature", args: ["ai", false] },
+          record: { label: "switched AI off", value: "off" },
+          goto: "extras-bots",
+        },
+      ],
+    },
+    {
+      id: "extras-bots",
+      skipIf: ["done"],
+      bubbles: [
+        { text: "Bots next — helpers that live in chats and do jobs: reminders, summaries, little tools. Members can create their own." },
+      ],
+      chips: [
+        {
+          label: "Enable bots",
+          effect: { verb: "setFeature", args: ["bots", true] },
+          record: { label: "enabled bots", value: "on" },
+          goto: "extras-apps",
+        },
+        {
+          label: "No bots here",
+          spent: "Off",
+          effect: { verb: "setFeature", args: ["bots", false] },
+          record: { label: "switched bots off", value: "off" },
+          goto: "extras-apps",
+        },
+      ],
+    },
+    {
+      id: "extras-apps",
+      skipIf: ["done"],
+      bubbles: [
+        { text: "And apps — the built-in extras like to-dos, polls, and whiteboards, plus the App Studio where members build their own." },
+      ],
+      chips: [
+        {
+          label: "Enable apps",
+          effect: { verb: "setFeature", args: ["apps", true] },
+          record: { label: "enabled apps", value: "on" },
+          goto: "keys",
+        },
+        {
+          label: "No apps here",
+          spent: "Off",
+          effect: { verb: "setFeature", args: ["apps", false] },
+          record: { label: "switched apps off", value: "off" },
           goto: "keys",
         },
       ],
@@ -195,18 +323,20 @@ export default {
         {
           if: "bridge.enrolled",
           set: { "vars.backedUp": true },
-          recordIfNew: { label: "Saved your credentials securely with a passkey", value: "passkey" },
-          sayIfNew: "Your key is safely backed up behind your passkey. ✅",
+          recordIfNew: { label: "Signed in — your space's key is safe", value: "passkey" },
+          sayIfNew: "You're signed in — your space's key is safe. ✅",
           goto: "finish",
         },
         // Someone who created this space from their Eleven sign-in page already
-        // holds a passkey — don't pitch passkeys from scratch, offer to add
-        // this space's key to theirs (keys-home).
+        // holds an account — don't pitch signing in from scratch, offer to add
+        // this space's key to it (keys-home).
         { if: "bridge.fromHome", goto: "keys-home" },
       ],
-      // The passkey ceremony returns asynchronously (a redirect back from the
+      // The sign-in ceremony returns asynchronously (a redirect back from the
       // home server); auto-detect that return and advance without a manual tap.
       settle: { when: "bridge.enrolled" },
+      // Member-facing language is "sign in" — never the mechanism (passkeys,
+      // backups). The lock-and-key framing carries the stakes instead.
       bubbles: [
         {
           text:
@@ -214,7 +344,7 @@ export default {
             "Everything here is locked with a key that exists only on your devices. There's no password reset and no support desk — not even whoever runs the server can read your messages or recover that key. That's not a flaw; it's the whole point.\n\n" +
             "But it means: right now, this browser holds the only key to your space. If it's lost — cleared, broken, stolen — your space is gone with it, and nobody can get it back.",
         },
-        { text: "Sign in with Eleven and your key stays safe with your passkey — one tap, and you'll be brought straight back." },
+        { text: "Sign in with Eleven and your key stays safe — one tap, your face or fingerprint, and you'll be brought straight back." },
       ],
       chips: [
         {
@@ -229,19 +359,19 @@ export default {
     {
       // The from-home variant of "keys": they signed in with Eleven to create
       // this space, so the ask is one addition, not a new concept. Mechanics
-      // are identical (the enrol popup signs into their existing passkey and
+      // are identical (the enrol popup signs into their existing account and
       // merges this space's key + name over the address-only stub).
       id: "keys-home",
       entries: [
         {
           if: "bridge.enrolled",
           set: { "vars.backedUp": true },
-          recordIfNew: { label: "Saved your credentials securely with a passkey", value: "passkey" },
-          sayIfNew: "Your key is safely backed up behind your passkey. ✅",
+          recordIfNew: { label: "Signed in — your space's key is safe", value: "passkey" },
+          sayIfNew: "You're signed in — your space's key is safe. ✅",
           goto: "finish",
         },
       ],
-      // Auto-detect the return from the home server's passkey ceremony (same as
+      // Auto-detect the return from the home server's sign-in ceremony (same as
       // the keys step above) so the user is carried on without tapping Continue.
       settle: { when: "bridge.enrolled" },
       bubbles: [
@@ -250,7 +380,7 @@ export default {
             "Last thing — the key. 🔑\n\n" +
             "This space is locked with a key that was just created here, in this browser. Your Eleven sign-in doesn't hold it yet — so if this browser is lost, the space goes with it.",
         },
-        { text: "Sign in and it's added to your passkey — one tap, and you'll be brought straight back." },
+        { text: "Sign in and it's added to your account — one tap, and you'll be brought straight back." },
       ],
       chips: [
         {
@@ -264,6 +394,9 @@ export default {
     },
     {
       id: "keys-waiting",
+      // The ceremony may confirm while we sit here (the completion poll flips
+      // the flag) — re-enter keys so its entry records + acks, no tap needed.
+      settle: { when: "bridge.enrolled", goto: "keys" },
       bubbles: [{ text: "I'll wait here while you finish signing in. When you're done, tap Continue." }],
       chips: [
         {
@@ -272,8 +405,8 @@ export default {
             step: "keys",
             label: {
               if: "bridge.enrolled",
-              then: "Saved your credentials securely with a passkey",
-              else: "Saved your credentials with a passkey (in your browser)",
+              then: "Signed in — your space's key is safe",
+              else: "Signed in (in this browser)",
             },
             value: "passkey",
           },
@@ -283,7 +416,7 @@ export default {
         {
           label: "It didn't work — skip for now",
           spent: "Skipped",
-          record: { step: "keys", label: "Skipped the credentials backup for now", value: "skipped" },
+          record: { step: "keys", label: "Skipped signing in for now", value: "skipped" },
           set: { "vars.backedUp": false },
           goto: "finish",
         },
@@ -291,14 +424,17 @@ export default {
     },
     {
       id: "keys-confirm",
+      // Same late-confirmation catch as keys-waiting: a ceremony finished in
+      // another context can land while the warning is up — advance over it.
+      settle: { when: "bridge.enrolled", goto: "keys" },
       bubbles: [
         {
-          text: "I have to be straight with you: without a backup, one lost or cleared browser means this space and everything in it is gone — permanently, for everyone, and no one can help. I'll remind you again in a day or so.",
+          text: "I have to be straight with you: if you don't sign in, one lost or cleared browser means this space and everything in it is gone — permanently, for everyone, and no one can help. I'll remind you again in a day or so.",
         },
       ],
       chips: [
         {
-          label: "Go back and save it",
+          label: "Go back and sign in",
           advancing: false,
           effect: { verb: "savePasskey" },
           probe: { afterMs: 1500, unless: "bridge.enrolled", goto: "keys-waiting" },
@@ -306,7 +442,7 @@ export default {
         {
           label: "I understand the risk",
           spent: "Understood",
-          record: { step: "keys", label: "Skipped the credentials backup for now", value: "skipped" },
+          record: { step: "keys", label: "Skipped signing in for now", value: "skipped" },
           set: { "vars.backedUp": false },
           goto: "finish",
         },
@@ -325,12 +461,21 @@ export default {
           text: [
             "That's it — {space.name|your space} is ready! 🎉\n\n",
             "Everything we just set up lives in your Admin panel — invite links, the space's name and photo, who can invite. Type `/admin` anywhere to open it; it's yours alone as this space's admin.",
-            { if: "!vars.backedUp", text: "\n\nAnd do come back to that key backup soon." },
+            // The one honest parting warning for an admin who chose "Not now":
+            // plain consequences, no mechanism talk, and the way out right there.
+            {
+              if: "!vars.backedUp",
+              text:
+                "\n\nOne more reminder before you go: you haven't signed in, so this browser holds the only key to this space. If it's lost or cleared, the space is gone with it — for everyone. Sign in any time and it's safe.",
+            },
           ],
         },
         { text: "Where would you like to start?" },
       ],
       chips: [
+        // The parting reminder's action — finish-line chips stay live, and the
+        // completion poll picks the sign-in up even after the flow has ended.
+        { if: "!vars.backedUp", label: "Sign in", advancing: false, effect: { verb: "savePasskey" } },
         // Native hops threads too (the conversation model's openAdmin verb).
         { label: "Open admin", advancing: false, effect: { verb: "openAdmin" } },
         // The tour is the web's guided overlay — web-only for now.

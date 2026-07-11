@@ -99,6 +99,12 @@ func (s *Server) putMemberAppHandler(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusForbidden, "invalid token")
 		return
 	}
+	// The apps gate stops new deploys (and edits); already-deployed apps keep
+	// serving — their threads and state live on miniapps.go, which isn't gated.
+	if !s.db.appsEnabled() {
+		httpError(w, http.StatusForbidden, "apps are turned off for this space")
+		return
+	}
 	if strings.TrimSpace(body.Blob) == "" || len(body.Blob) > maxMemberAppBytes {
 		httpError(w, http.StatusBadRequest, "blob missing or too large")
 		return

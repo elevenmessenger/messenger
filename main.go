@@ -103,6 +103,9 @@ type Server struct {
 	// upd caches the last verified release-manifest fetch, so the admin console
 	// can say whether the tracked channel has something newer (updatecheck.go).
 	upd updateState
+	// pay is the payment provider for paid access levels (subscriptions.go).
+	// noPay unless Stripe Connect is configured — the feature is dormant then.
+	pay PayProvider
 }
 
 func main() {
@@ -241,6 +244,12 @@ func main() {
 	}
 	s.apns = newAPNsClient()
 
+	// Paid access levels (subscriptions.go): the Stripe Connect provider, or
+	// noPay (dormant) when unconfigured. The grace→revoke sweep only matters
+	// once entitlements exist; harmless to always run.
+	s.pay = newPayProvider(db)
+	s.startBillingSweep()
+
 	// Mini-app scheduling: deliver due "future messages" (miniapps.go). Tests
 	// call sweepDueScheduled directly, so only the real server runs the ticker.
 	go s.runScheduler()
@@ -348,6 +357,9 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("GET /api/member-bots", s.listMemberBotsHandler)
 	mux.HandleFunc("PUT /api/member-bots/{id}", s.putMemberBotHandler)
 	mux.HandleFunc("DELETE /api/member-bots/{id}", s.deleteMemberBotHandler)
+	// The charter host's wake-time report (bot-token-gated; folded into
+	// GET /api/next-due so hibernated charters still fire on time).
+	mux.HandleFunc("POST /api/charter-next-due", s.postCharterNextDue)
 	// The sandbox frame document: an opaque-origin cage for member-app code.
 	mux.HandleFunc("GET /app-sandbox", s.serveAppSandbox)
 
@@ -380,6 +392,18 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("POST /api/tiers/{id}/nudge", s.nudgeTierKey)
 	mux.HandleFunc("POST /api/tiers/{id}/policy", s.postTierPolicy)
 	mux.HandleFunc("POST /api/tiers/{id}/show", s.postTierShow)
+	// Paid access levels (subscriptions.go): admin price + account, member
+	// subscribe/change/cancel/portal, and the provider webhook (public — its
+	// signature is the auth). Dormant when no provider is configured.
+	mux.HandleFunc("POST /api/tiers/{id}/price", s.postTierPrice)
+	mux.HandleFunc("POST /api/tiers/{id}/subscribe", s.postTierSubscribe)
+	mux.HandleFunc("POST /api/tiers/{id}/change", s.postTierChange)
+	mux.HandleFunc("POST /api/tiers/{id}/cancel-subscription", s.postTierCancelSub)
+	mux.HandleFunc("POST /api/tiers/{id}/resume", s.postTierResume)
+	mux.HandleFunc("POST /api/tiers/{id}/portal", s.postTierPortal)
+	mux.HandleFunc("POST /api/admin/billing/account", s.postBillingAccount)
+	mux.HandleFunc("GET /api/admin/billing", s.getBillingStatus)
+	mux.HandleFunc("POST /api/billing/webhook", s.stripeConnectWebhook)
 	mux.HandleFunc("POST /api/label", s.postLabel)
 	mux.HandleFunc("POST /api/presence", s.postPresence)
 	mux.HandleFunc("POST /api/avatar", s.postAvatar)
@@ -574,8 +598,10 @@ func (s *Server) servePage(name string) http.HandlerFunc {
 				// *.giphy.com is the /gif app's CLIENT-side doorway (hostBridge.gif in
 				// shell.js): search + GIF download happen in the browser, so the server
 				// never sees the query or the pick — the deliberate, disclosed sibling
-				// of the unfurl trade-off. Keep connect-src pinned to named hosts.
-				"connect-src 'self' https://*.giphy.com; "+
+				// of the unfurl trade-off. The home origin admits exactly one call: the
+				// enrolment completion poll (backup.js startEnrolPoll), which sends only
+				// the client-random nonce. Keep connect-src pinned to named hosts.
+				"connect-src 'self' https://*.giphy.com "+s.homeOrigin+"; "+
 				// 'self' admits exactly one same-origin frame: /app-sandbox, the
 				// opaque-origin cage member apps run in (memberapps.go).
 				"frame-src 'self' https://www.youtube-nocookie.com; "+
@@ -588,6 +614,11 @@ func (s *Server) servePage(name string) http.HandlerFunc {
 		// Whether ordinary members may invite people (gates the invite UI; the server
 		// enforces it regardless). Injected so the client needs no extra round trip.
 		page = strings.ReplaceAll(page, "__USER_INVITES__", boolStr(s.db.usersCanInvite()))
+		// Per-instance feature gates (same deal: hide the entry points here, the
+		// gated endpoints enforce).
+		page = strings.ReplaceAll(page, "__ENABLE_AI__", boolStr(s.db.aiEnabled()))
+		page = strings.ReplaceAll(page, "__ENABLE_BOTS__", boolStr(s.db.botsEnabled()))
+		page = strings.ReplaceAll(page, "__ENABLE_APPS__", boolStr(s.db.appsEnabled()))
 		// The welcome page's "Get the app" destination; empty hides the button.
 		page = strings.ReplaceAll(page, "__APP_STORE_URL__", html.EscapeString(s.appStoreURL))
 		// The home server the chat page enrols into for passkey backup.
@@ -710,6 +741,13 @@ func (s *Server) getAppGuide(w http.ResponseWriter, r *http.Request) {
 // endpoint, so bot and instance can never disagree on the rules), and what a
 // member points an outside LLM at. Public like /api/app-guide.
 func (s *Server) getMemberAppGuide(w http.ResponseWriter, r *http.Request) {
+	// Apps off reads as "no guide": the sidecar already treats a failed fetch
+	// as app building disabled, so a 404 switches its builder off with no new
+	// protocol between them.
+	if !s.db.appsEnabled() {
+		http.NotFound(w, r)
+		return
+	}
 	b, err := appGuideFS.ReadFile("docs/building-member-apps.md")
 	if err != nil {
 		httpError(w, http.StatusInternalServerError, "guide unavailable")
@@ -2404,7 +2442,7 @@ func (s *Server) getBotConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	uid, ok := s.db.deviceTokenUser(token)
 	if !ok {
-		writeJSON(w, http.StatusOK, BotConfig{})
+		writeJSON(w, http.StatusOK, BotConfig{AIEnabled: s.db.aiEnabled()})
 		return
 	}
 	c, _, err := s.db.botConfig(uid)
@@ -2412,6 +2450,7 @@ func (s *Server) getBotConfig(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusInternalServerError, "db error")
 		return
 	}
+	c.AIEnabled = s.db.aiEnabled()
 	writeJSON(w, http.StatusOK, c)
 }
 
@@ -2492,6 +2531,13 @@ func (s *Server) createKeyInvite(w http.ResponseWriter, r *http.Request) {
 	if body.ID == "" || len(body.ID) > 200 || len(body.Wrapped) > 4096 || len(body.Description) > 300 ||
 		body.ClaimHash == "" || len(body.ClaimHash) > 128 {
 		httpError(w, http.StatusBadRequest, "missing id")
+		return
+	}
+	// The bots gate stops NEW bot identities being minted (checked before the
+	// user row exists, so a rejected mint leaves nothing behind); bots already
+	// on the roster keep running — the admin retires those by removal.
+	if body.Agent && !s.db.botsEnabled() {
+		httpError(w, http.StatusForbidden, "bots are turned off for this space")
 		return
 	}
 	userID := body.UserID
@@ -3148,6 +3194,11 @@ func (s *Server) getGroup(w http.ResponseWriter, r *http.Request) {
 		// endpoint is also the public onboarding read, and invitees get the
 		// description via their (unguessable) invite id instead — see getKeyInvite.
 		out["description"] = s.db.getGroupDescription()
+		// The feature gates ride the member read too — the native apps consult
+		// them to hide entry points (the gated endpoints enforce regardless).
+		out["ai_enabled"] = s.db.aiEnabled()
+		out["bots_enabled"] = s.db.botsEnabled()
+		out["apps_enabled"] = s.db.appsEnabled()
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -3341,6 +3392,9 @@ func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"user_invites":    s.db.usersCanInvite(),
+		"ai_enabled":      s.db.aiEnabled(),
+		"bots_enabled":    s.db.botsEnabled(),
+		"apps_enabled":    s.db.appsEnabled(),
 		"admin_name":      s.db.getAdminName(),
 		"admin_email":     s.db.getAdminEmail(),
 		"description":     s.db.getGroupDescription(),
@@ -3361,6 +3415,11 @@ func (s *Server) setSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	var body struct {
 		UserInvites *bool `json:"user_invites"`
+		// The feature gates (default on; see db.go): AI replies, bot creation,
+		// and apps. Enforcement lives at the gated endpoints.
+		AIEnabled   *bool `json:"ai_enabled"`
+		BotsEnabled *bool `json:"bots_enabled"`
+		AppsEnabled *bool `json:"apps_enabled"`
 		// The setup conversation marks itself done (or the admin dismisses it).
 		SetupComplete *bool `json:"setup_complete"`
 		// The photo's alt text, editable without re-uploading the image (the
@@ -3392,6 +3451,24 @@ func (s *Server) setSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.UserInvites != nil {
 		if err := s.db.setUsersCanInvite(*body.UserInvites); err != nil {
+			httpError(w, http.StatusInternalServerError, "db error")
+			return
+		}
+	}
+	if body.AIEnabled != nil {
+		if err := s.db.setAIEnabled(*body.AIEnabled); err != nil {
+			httpError(w, http.StatusInternalServerError, "db error")
+			return
+		}
+	}
+	if body.BotsEnabled != nil {
+		if err := s.db.setBotsEnabled(*body.BotsEnabled); err != nil {
+			httpError(w, http.StatusInternalServerError, "db error")
+			return
+		}
+	}
+	if body.AppsEnabled != nil {
+		if err := s.db.setAppsEnabled(*body.AppsEnabled); err != nil {
 			httpError(w, http.StatusInternalServerError, "db error")
 			return
 		}

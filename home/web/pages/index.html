@@ -10,8 +10,8 @@
 <link rel="apple-touch-icon" href="/static/icon-512.png">
 <link rel="stylesheet" href="/static/home.css">
 <style>
-  /* The landing is a single centered card: the Eleven mark, one button, and a
-     reassuring line. Your spaces appear only once you've signed in. */
+  /* The landing is a single centered card: the Eleven mark, the two sign-in
+     paths, and a reassuring line. Your spaces appear only once you've signed in. */
   /* Center the card + hint as one group. The shared body is a stretch grid
      (fine for the single-card ceremony pages); with two children here it would
      otherwise push them to opposite ends of the viewport. */
@@ -27,18 +27,14 @@
     font-weight: 500; font-size: 26px; letter-spacing: -0.02em;
   }
   #signin { width: 100%; }
-  /* The after-failure panel: a quiet inset, left-aligned so the longer copy
-     reads as a message rather than more hero text. Its button sits on the
-     panel tint, so it wears the card colour instead of .secondary's. */
+  /* The after-failure explainer: a quiet inset, left-aligned so the longer copy
+     reads as a message rather than more hero text. Reinforcement only — both
+     action paths already sit above it, up front. */
   #newhere {
     margin: 14px 0 0; padding: 14px; border-radius: 14px;
     background: var(--quiet); text-align: left; font-size: 14px; line-height: 1.45;
   }
-  #newhere p { margin: 0 0 12px; }
-  #newhere button {
-    width: 100%; background: var(--panel); color: var(--ink);
-    border: 1px solid var(--border);
-  }
+  #newhere p { margin: 0; }
   /* The reassurance sits OUTSIDE the card, under it. */
   .reassure {
     max-width: 360px; text-align: center; margin: 16px auto 0;
@@ -434,23 +430,27 @@
     <div class="brand-word">Eleven</div>
   </div>
 
-  <!-- The signed-out affordances; hidden once you're in (see showVault). -->
+  <!-- The signed-out affordances; hidden once you're in (see showVault). Both
+       intents are visible up front — Sign in for returning members, a quieter
+       create for someone genuinely new — so nobody has to fail a ceremony to
+       find their path. -->
   <div id="signed-out">
     <div class="actions">
       <button id="signin">Sign in</button>
+      <div class="path-divider">New here?</div>
+      <button id="create-passkey" class="secondary" type="button">Create your sign-in</button>
     </div>
 
-    <!-- Revealed only after a failed sign-in. Cancelled and no-passkey are
-         deliberately indistinguishable (NotAllowedError either way), so this
-         panel serves both readings: steer a returning user back to Sign in —
-         one vault opens every space, a duplicate would shadow it — and offer
-         create to someone genuinely new. -->
+    <!-- Revealed after a failed sign-in, as reinforcement. Cancelled and
+         no-sign-in are deliberately indistinguishable (NotAllowedError either
+         way), so this explainer serves both readings: steer a returning user
+         back to Sign in — one sign-in opens every space, a duplicate would
+         shadow it — and point someone genuinely new at Create. -->
     <div id="newhere" class="hidden screen">
-      <p><strong>New here?</strong> Your Eleven sign-in is one vault that opens
-         every space you belong to — you only ever need one. If you already
-         have one, tap Sign in again and choose it. Otherwise, create yours —
-         next time you'll sign in straight away.</p>
-      <button id="create-passkey" type="button">Create your sign-in</button>
+      <p><strong>Which one is yours?</strong> Your Eleven sign-in is one key that
+         opens every space you belong to — you only ever need one. If you've
+         signed in before, tap Sign in and choose it from the list. Create a new
+         sign-in only if you've never made one.</p>
     </div>
   </div>
 
@@ -548,8 +548,9 @@
            When the last-admin hold engages too, destroying is the only real action
            left, so home.js promotes this from a footnote link to THE button. -->
       <div id="destroy-zone" class="hidden">
-        <p class="create-sub stern-copy" id="destroy-note">You created this space, so you can also
-           <b>destroy it for everyone</b> — every message, photo, and member in it.</p>
+        <p class="create-sub stern-copy" id="destroy-note">You created this space — deleting just
+           your access keeps it <b>counting toward your space limit</b>, with nobody able to manage
+           it. Destroying it for everyone frees that slot: every message, photo, and member in it.</p>
         <button id="destroy-forever" type="button" class="linkish danger-link" disabled>Destroy the space for everyone…</button>
       </div>
       <button id="archive-cancel" type="button" class="wide-quiet">Cancel</button>

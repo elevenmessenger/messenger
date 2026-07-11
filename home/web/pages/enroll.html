@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#f6f7fb" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#15171c" media="(prefers-color-scheme: dark)">
-<title>Save this chat securely</title>
+<title>Keep your access to this chat</title>
 <link rel="stylesheet" href="/static/home.css">
 </head>
 <body>
@@ -27,13 +27,19 @@
     <div class="host" id="entry-host"></div>
   </div>
 
-  <h1>Save this chat securely</h1>
-  <p class="sub">Your key to this chat is sealed behind your passkey — your face
-    or fingerprint opens it, nothing to remember. Not even this server can see
-    inside.</p>
+  <h1>Keep your access to this chat</h1>
+  <p class="sub">Sign in with Eleven and your key to this chat stays safe — your
+    face or fingerprint opens it, nothing to remember. Not even this server can
+    see inside.</p>
 
+  <!-- Both intents up front, clearly separated: signing in (the primary path —
+       it adds this chat to the account you already have) and creating a
+       sign-in for someone genuinely new. Nobody has to fail a ceremony to
+       discover the path that was theirs. -->
   <div class="actions" id="actions">
-    <button id="save">Save securely</button>
+    <button id="save">Sign in and save</button>
+    <div class="path-divider">New here?</div>
+    <button id="create-new" class="secondary" type="button">I'm new — create my sign-in</button>
   </div>
 
   <!-- Inline status only — never a floating toast (product-wide rule). -->

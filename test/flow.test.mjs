@@ -146,7 +146,8 @@ await test("setup: the full first-run transcript, happy path with detours", asyn
 
   // Greeting + name question (fresh run: not resumed, no "Welcome back").
   assert.match(h.transcript[0].text, /^Hi — I'm Eleven! 👋/);
-  assert.equal(h.transcript[1].extra.hint, "Type your name");
+  assert.equal(h.transcript[1].extra.label, "Your name:");
+  assert.equal(h.transcript[1].extra.hint, "e.g. Finn Wolfhard");
   assert.equal(h.transcript.some((t) => /Welcome back/.test(t.text)), false);
 
   // Name: 40 chars caps to 32 (the profile-rename cap).
@@ -155,9 +156,11 @@ await test("setup: the full first-run transcript, happy path with detours", asyn
   assert.equal(h.records[0].step, "name");
 
   // Group: ack folded into the context bubble; no Keep chip (nameSet=false).
+  // (lastChips still holds the name step's quick-form chip — a chipless say
+  // doesn't reset it — so check the Keep chip's absence, not emptiness.)
   const group = h.transcript.find((t) => t.extra.key === "q-group");
   assert.match(group.text, /^Lovely to meet you, A{32}! 🤝\n\nNext, this space needs a name/);
-  assert.equal(h.lastChips, null, "no Keep chip on a fresh instance");
+  assert.equal((h.lastChips || []).some((c) => /^Keep/.test(c.label)), false, "no Keep chip on a fresh instance");
 
   // Rejected name says the honest error and re-asks; accepted name records.
   await h.answer("X");
@@ -186,9 +189,13 @@ await test("setup: the full first-run transcript, happy path with detours", asyn
   await h.tap("Keep this photo");
   assert.deepEqual(h.records[3], { step: "photo", label: "set the space photo", value: "Our logo" });
 
-  // Invites → keys: the warning speaks, passkey chip launches the ceremony.
+  // Invites → extras → keys: the one-tap common path records and moves on.
   await h.tap("Only me");
   assert.ok(h.verbLog.find((v) => v[0] === "setUserInvites" && v[1] === false));
+  assert.ok(h.transcript.find((t) => /comes with a few extras/.test(t.text)));
+  await h.tap("Keep everything on");
+  assert.ok(h.records.find((r) => r.step === "extras" && r.value === "all-on"));
+  assert.equal(h.verbLog.some((v) => v[0] === "setFeature"), false, "keeping defaults writes nothing");
   assert.ok(h.transcript.find((t) => /Now the most important thing of all/.test(t.text)));
   await h.tap("Sign in");
   assert.ok(h.verbLog.find((v) => v[0] === "savePasskey"));
@@ -204,14 +211,14 @@ await test("setup: the full first-run transcript, happy path with detours", asyn
   // They finish the ceremony elsewhere; Continue records the verified label.
   h.enrolled = true;
   await h.tap("Continue");
-  assert.deepEqual(h.records.find((r) => r.step === "keys"), { step: "keys", label: "Saved your credentials securely with a passkey", value: "passkey" });
+  assert.deepEqual(h.records.find((r) => r.step === "keys"), { step: "keys", label: "Signed in — your space's key is safe", value: "passkey" });
   assert.deepEqual(h.records.at(-1), { step: "finish", label: "Your space is ready", value: "done" }, "finish persists its completion marker");
 
   // Finish: complete marked, no reminder deferral (backed up), no nag line.
   assert.ok(h.verbLog.find((v) => v[0] === "markSetupComplete"));
   assert.equal(h.verbLog.some((v) => v[0] === "deferBackupReminders"), false);
   const fin = h.transcript.find((t) => /Team Awesome is ready! 🎉/.test(t.text));
-  assert.equal(/come back to that key backup/.test(fin.text), false);
+  assert.equal(/One more reminder/.test(fin.text), false);
   await h.tap("Open admin");
   assert.ok(h.verbLog.find((v) => v[0] === "openAdmin"));
   assert.ok(h.ended, "flow signalled completion");
@@ -239,18 +246,19 @@ await test("setup: resumed run — skips, Keep chip, skip-everything path", asyn
   await h.tap("Skip for now"); // photo — must disarm the waiter
   assert.equal(h.cancelled, 1, "photo skip cancels the pending answer");
   await h.tap("Members can invite people");
+  await h.tap("Keep everything on");
 
   // Keys: decline twice through the plain-words confirm.
   await h.tap("Not now");
   assert.match(h.lastText(), /I have to be straight with you/);
   await h.tap("I understand the risk");
-  assert.deepEqual(h.records.find((r) => r.step === "keys"), { step: "keys", label: "Skipped the credentials backup for now", value: "skipped" });
+  assert.deepEqual(h.records.find((r) => r.step === "keys"), { step: "keys", label: "Skipped signing in for now", value: "skipped" });
   assert.deepEqual(h.records.at(-1), { step: "finish", label: "Your space is ready", value: "done" });
 
   // Finish without a backup: reminders deferred, the nag line present.
   assert.ok(h.verbLog.find((v) => v[0] === "deferBackupReminders"));
   assert.ok(h.verbLog.find((v) => v[0] === "markSetupComplete"));
-  assert.ok(h.transcript.find((t) => /come back to that key backup soon/.test(t.text)));
+  assert.ok(h.transcript.find((t) => /One more reminder before you go/.test(t.text)));
   assert.ok(h.transcript.find((t) => /Old Name is ready! 🎉/.test(t.text)));
 });
 
@@ -258,29 +266,65 @@ await test("setup: already enrolled — keys short-circuits with the once-only a
   const h = harness({
     myName: "Paul",
     enrolled: true,
-    done: { name: true, group: true, email: true, photo: true, invites: true },
+    done: { name: true, group: true, email: true, photo: true, invites: true, extras: true },
   });
   runFlow(SETUP_FLOW, h.env, h.io);
   await tick();
-  assert.deepEqual(h.records[0], { step: "keys", label: "Saved your credentials securely with a passkey", value: "passkey" });
-  assert.ok(h.transcript.find((t) => /safely backed up behind your passkey. ✅/.test(t.text)));
+  assert.deepEqual(h.records[0], { step: "keys", label: "Signed in — your space's key is safe", value: "passkey" });
+  assert.ok(h.transcript.find((t) => /your space's key is safe. ✅/.test(t.text)));
   assert.equal(h.verbLog.some((v) => v[0] === "deferBackupReminders"), false);
   assert.ok(h.verbLog.find((v) => v[0] === "markSetupComplete"));
 
   // Second entry with keys done: no duplicate record, straight to finish.
-  const h2 = harness({ myName: "Paul", enrolled: true, done: { name: true, group: true, email: true, photo: true, invites: true, keys: true } });
+  const h2 = harness({ myName: "Paul", enrolled: true, done: { name: true, group: true, email: true, photo: true, invites: true, extras: true, keys: true } });
   runFlow(SETUP_FLOW, h2.env, h2.io);
   await tick();
   // No duplicate keys record — only finish stamping its completion marker.
   assert.deepEqual(h2.records, [{ step: "finish", label: "Your space is ready", value: "done" }]);
-  assert.equal(h2.transcript.some((t) => /safely backed up/.test(t.text)), false);
+  assert.equal(h2.transcript.some((t) => /key is safe. ✅/.test(t.text)), false);
+});
+
+await test("setup: extras — 'Let me choose' walks the trio and writes each gate", async () => {
+  const h = harness({
+    myName: "Paul",
+    done: { name: true, group: true, email: true, photo: true, invites: true },
+  });
+  runFlow(SETUP_FLOW, h.env, h.io);
+  await tick();
+  assert.ok(h.transcript.find((t) => /comes with a few extras/.test(t.text)));
+
+  await h.tap("Let me choose");
+  assert.ok(h.transcript.find((t) => /AI first/.test(t.text)));
+  await h.tap("No AI here");
+  assert.deepEqual(h.verbLog.at(-1), ["setFeature", "ai", false]);
+  await h.tap("Enable bots");
+  assert.deepEqual(h.verbLog.at(-1), ["setFeature", "bots", true]);
+  await h.tap("No apps here");
+  assert.deepEqual(h.verbLog.at(-1), ["setFeature", "apps", false]);
+  assert.ok(h.records.find((r) => r.step === "extras-ai" && r.value === "off"));
+  assert.ok(h.records.find((r) => r.step === "extras-apps" && r.value === "off"));
+  // The trio lands on the keys pitch like the one-tap path.
+  assert.ok(h.transcript.find((t) => /Now the most important thing of all/.test(t.text)));
+
+  // Resume after the granular path: the extras entry closes the step out and
+  // the trio never replays.
+  const h2 = harness({
+    myName: "Paul",
+    enrolled: true,
+    done: { ...h.doneSteps },
+  });
+  runFlow(SETUP_FLOW, h2.env, h2.io);
+  await tick();
+  assert.equal(h2.transcript.some((t) => /AI first/.test(t.text)), false, "granular steps don't replay");
+  assert.ok(h2.records.find((r) => r.step === "extras" && r.value === "chosen"), "the entry closes extras");
+  assert.ok(h2.records.find((r) => r.step === "keys"), "resume reaches keys");
 });
 
 await test("setup: from-home key step + settle auto-detects the enrolment return", async () => {
   const h = harness({
     myName: "Paul",
     fromHome: true, // arrived from the Eleven sign-in page → the keys-home variant
-    done: { name: true, group: true, email: true, photo: true, invites: true },
+    done: { name: true, group: true, email: true, photo: true, invites: true, extras: true },
   });
   runFlow(SETUP_FLOW, h.env, h.io);
   await tick();
@@ -297,9 +341,9 @@ await test("setup: from-home key step + settle auto-detects the enrolment return
   settle.fn();
   await tick();
   await tick();
-  assert.deepEqual(h.records.find((r) => r.step === "keys-home"), { step: "keys-home", label: "Saved your credentials securely with a passkey", value: "passkey" });
+  assert.deepEqual(h.records.find((r) => r.step === "keys-home"), { step: "keys-home", label: "Signed in — your space's key is safe", value: "passkey" });
   assert.deepEqual(h.records.at(-1), { step: "finish", label: "Your space is ready", value: "done" });
-  assert.ok(h.transcript.find((t) => /safely backed up behind your passkey. ✅/.test(t.text)));
+  assert.ok(h.transcript.find((t) => /your space's key is safe. ✅/.test(t.text)));
   assert.ok(h.verbLog.find((v) => v[0] === "markSetupComplete"), "reached finish without a tap");
 });
 
@@ -321,6 +365,7 @@ await test("setup: native creator — greeting shows, name pre-set, passkey neve
   await h.tap("Skip for now"); // email; photo auto-skips under native
   assert.equal(h.transcript.some((t) => t.extra.key === "q-photo"), false);
   await h.tap("Members can invite people");
+  await h.tap("Keep everything on");
 
   // Keys: never pitched — recorded as covered by the Eleven account.
   assert.equal(h.transcript.some((t) => /Now the most important thing of all/.test(t.text)), false);
@@ -333,7 +378,7 @@ await test("setup: native creator — greeting shows, name pre-set, passkey neve
   assert.deepEqual(h.records.at(-1), { step: "finish", label: "Your space is ready", value: "done" });
   assert.ok(h.verbLog.find((v) => v[0] === "markSetupComplete"));
   assert.equal(h.verbLog.some((v) => v[0] === "deferBackupReminders"), false);
-  assert.equal(h.transcript.some((t) => /come back to that key backup/.test(t.text)), false);
+  assert.equal(h.transcript.some((t) => /One more reminder/.test(t.text)), false);
   const chipLabels = h.transcript.flatMap((t) => t.chips || []); // harness stores labels
   assert.equal(chipLabels.includes("Take the tour"), false, "the tour stays web-only");
   assert.ok(chipLabels.includes("Open admin"), "native hops to Admin");
@@ -360,6 +405,35 @@ const welcomeEnv = (over = {}) => ({
   ...over,
 });
 
+// The quick-form fast path: both conversations' FIRST interactive step offers
+// a right-aligned "Fill in a form instead" chip whose tap opens the host form
+// (the openQuickForm verb) WITHOUT consuming the step — the conversation stays
+// answerable while the form is up (Cancel walks away scot-free).
+await test("quick form: the trailing fast-path chip on welcome access + setup name", async () => {
+  const h = harness({ envExtra: welcomeEnv() });
+  runFlow(WELCOME_FLOW, h.env, h.io);
+  await tick();
+  const chip = (h.lastChips || []).find((c) => c.label === "Fill in a form instead");
+  assert.ok(chip, "the welcome access step offers the quick-form chip");
+  assert.equal(chip.trailing, true, "flagged trailing — the renderer right-aligns it");
+  assert.equal((h.lastChips || []).find((c) => c.label === "Sign in (recommended)").trailing, undefined, "primary chips stay untagged");
+  await h.tap("Fill in a form instead");
+  assert.ok(h.verbLog.find((v) => v[0] === "openQuickForm"), "the tap fires the openQuickForm verb");
+  await h.tap("Sign in (recommended)"); // non-advancing: the step is still live after peeking at the form
+  assert.ok(h.verbLog.find((v) => v[0] === "savePasskey"));
+
+  const h2 = harness();
+  runFlow(SETUP_FLOW, h2.env, h2.io);
+  await tick();
+  const chip2 = (h2.lastChips || []).find((c) => c.label === "Fill in a form instead");
+  assert.ok(chip2, "the setup name step offers the quick-form chip");
+  assert.equal(chip2.trailing, true);
+  await h2.tap("Fill in a form instead");
+  assert.ok(h2.verbLog.find((v) => v[0] === "openQuickForm"));
+  await h2.answer("Paul"); // the typed answer still lands after the chip tap
+  assert.deepEqual(h2.verbLog.find((v) => v[0] === "setMyName"), ["setMyName", "Paul"]);
+});
+
 await test("welcome: invited fresh join — passkey probe, suggested name, photo nokey retry", async () => {
   let photoTries = 0;
   const h = harness({
@@ -378,7 +452,7 @@ await test("welcome: invited fresh join — passkey probe, suggested name, photo
 
   // Passkey first; the ceremony stays put → probe routes to the waiting step.
   // (The step also arms a background settle poll; target the probe by interval.)
-  await h.tap("Save my access (recommended)");
+  await h.tap("Sign in (recommended)");
   const accessProbe = h.pendingDelays.find((d) => d.ms === 1500);
   assert.ok(accessProbe, "the Save-my-access probe schedules a 1500ms check");
   accessProbe.fn();
@@ -386,11 +460,11 @@ await test("welcome: invited fresh join — passkey probe, suggested name, photo
   assert.match(h.lastText(), /I'll wait here while you finish/);
   h.enrolled = true;
   await h.tap("Continue");
-  assert.deepEqual(h.records[0], { step: "access", label: "Saved your access securely with a passkey", value: "passkey" });
+  assert.deepEqual(h.records[0], { step: "access", label: "Signed in — your access is safe", value: "passkey" });
 
   // The ack folds into the name question; the suggested-name chip is offered.
   const nameQ = h.transcript.find((t) => t.extra.key === "q-name");
-  assert.match(nameQ.text, /^Perfect — that's saved\. 🔒\n\nFirst things first/);
+  assert.match(nameQ.text, /^Perfect — you're all set\. 🔒\n\nFirst things first/);
   await h.tap("I'm Luan");
   assert.deepEqual(h.verbLog.find((v) => v[0] === "setMyName"), ["setMyName", "Luan"]);
   assert.equal(h.records[1].label, "noted: you're Luan");
@@ -415,7 +489,7 @@ await test("welcome: invited fresh join — passkey probe, suggested name, photo
   assert.ok(h.verbLog.find((v) => v[0] === "markWelcomeDone"));
   const fin = h.transcript.find((t) => t.extra.key === "q-finish");
   assert.match(fin.text, /you're all set\. 🎉 Enjoy Test Space!/);
-  assert.equal(/access backup/.test(fin.text), false);
+  assert.equal(/One more reminder/.test(fin.text), false);
   await h.tap("Say hi to Ciara");
   assert.ok(h.verbLog.find((v) => v[0] === "openPendingThread"));
   assert.ok(h.lastChips.find((c) => c.label === "Take the tour"));
@@ -444,8 +518,23 @@ await test("welcome: skip everything — nudge acks, photo skip disarms, nag on 
   // Finish: skipped-photo comfort line + the backup nag; no pending-thread chip.
   const fin = h.transcript.find((t) => t.extra.key === "q-finish");
   assert.match(fin.text, /^No problem — you can add one anytime from your profile\./);
-  assert.match(fin.text, /come back to that access backup soon/);
-  assert.deepEqual(h.lastChips.map((c) => c.label), ["Take the tour"]);
+  assert.match(fin.text, /One more reminder before you go/);
+  assert.deepEqual(h.lastChips.map((c) => c.label), ["Sign in", "Take the tour"], "the parting sign-in chip rides the finish");
+  // No open groups in this env — the mention and its chip stay hidden.
+  assert.equal(/open groups/.test(fin.text), false);
+});
+
+await test("welcome: open groups get a finish mention + a Browse chip", async () => {
+  const h = harness({ enrolled: true, envExtra: welcomeEnv({ openGroups: true }) });
+  h.env.accessBackedUp = () => true;
+  runFlow(WELCOME_FLOW, h.env, h.io);
+  await tick();
+  await h.answer("Paul");
+  await h.tap("Skip for now"); // photo
+  const fin = h.transcript.find((t) => t.extra.key === "q-finish");
+  assert.match(fin.text, /This space also has open groups anyone here can join/);
+  await h.tap("Browse open groups");
+  assert.ok(h.verbLog.find((v) => v[0] === "openDiscover"), "the chip hands over to the directory");
 });
 
 await test("welcome: native embed — passkey step skipped, access secured by the sign-in, finish records completion", async () => {
@@ -456,9 +545,13 @@ await test("welcome: native embed — passkey step skipped, access secured by th
 
   // The passkey ask never renders; the access step records the native reason
   // and the conversation goes straight from the greeting to the name.
-  assert.equal(h.transcript.some((t) => /Shall we save it behind a passkey/.test(t.text)), false);
+  assert.equal(h.transcript.some((t) => /Sign in with Eleven and your access is safe/.test(t.text)), false);
   assert.deepEqual(h.records[0], { step: "access", label: "Your access is already secured by your Eleven sign-in", value: "native" });
-  assert.ok(h.transcript.find((t) => t.extra.key === "q-name"));
+  const nameQ = h.transcript.find((t) => t.extra.key === "q-name");
+  assert.ok(nameQ);
+  // The question carries the composer's inset field label + an example hint.
+  assert.equal(nameQ.extra.label, "Your name:");
+  assert.equal(nameQ.extra.hint, "e.g. Finn Wolfhard");
 
   // Run it to the end: finish persists its completion marker (what the native
   // embed gates on — no localStorage marker there) and never nags about the
@@ -469,7 +562,7 @@ await test("welcome: native embed — passkey step skipped, access secured by th
   const fin = h.transcript.find((t) => t.extra.key === "q-finish");
   assert.ok(fin, "finish reached without a photo ask");
   assert.equal(h.transcript.some((t) => t.extra.key === "q-photo"), false);
-  assert.equal(/access backup/.test(fin.text), false, "no backup nag — access is the sign-in");
+  assert.equal(/One more reminder/.test(fin.text), false, "no sign-in nag — access is the sign-in");
   assert.ok(h.records.find((r) => r.step === "finish" && r.value === "done"), "finish records the completion marker");
 });
 
@@ -484,8 +577,8 @@ await test("welcome: passkey-return leg — richer ack, no generic re-greet, que
   // never renders.
   assert.equal(h.transcript.some((t) => /^Welcome back — let's pick up/.test(t.text)), false);
   assert.ok(h.transcript.find((t) => /^Great — welcome back\. 🔒/.test(t.text)));
-  assert.equal(h.transcript.some((t) => /Shall we save it behind a passkey/.test(t.text)), false);
-  assert.deepEqual(h.records[0], { step: "access", label: "Saved your access securely with a passkey", value: "passkey" });
+  assert.equal(h.transcript.some((t) => /Sign in with Eleven and your access is safe/.test(t.text)), false);
+  assert.deepEqual(h.records[0], { step: "access", label: "Signed in — your access is safe", value: "passkey" });
   assert.ok(h.transcript.find((t) => t.extra.key === "q-name"));
 
   // A later reload (name set, access recorded): generic re-greet, hello skipped.
@@ -496,6 +589,66 @@ await test("welcome: passkey-return leg — richer ack, no generic re-greet, que
   assert.match(h2.transcript[0].text, /^Welcome back — let's pick up/);
   assert.equal(h2.transcript.some((t) => /^Welcome! 👋/.test(t.text)), false, "hello step skipped on resume");
   assert.ok(h2.transcript.find((t) => t.extra.key === "q-photo"), "resumes at the first undone step");
+});
+
+// The ceremony can finish in ANOTHER browsing context (iOS home-screen apps run
+// it in an in-app overlay; the native wrapper in the system browser) — the
+// completion poll flips bridge.enrolled while the flow sits on the WAITING
+// step. The waiting step's settle must then carry the flow on, with the access
+// step's proper record + ack, and never require the manual "Continue" tap.
+await test("welcome: enrolment confirmed while on access-waiting settles through", async () => {
+  const h = harness({ envExtra: welcomeEnv() });
+  runFlow(WELCOME_FLOW, h.env, h.io);
+  await tick();
+
+  await h.tap("Sign in (recommended)"); // fire-and-forget verb; page stays (stay mode)
+  const probe = h.pendingDelays.find((d) => d.ms === 1500);
+  assert.ok(probe, "the save chip arms its fall-to-waiting probe");
+  probe.fn();
+  await tick();
+  assert.ok(h.transcript.find((t) => /I'll wait here while you finish signing in/.test(t.text)), "fell to access-waiting");
+
+  // The poll confirms; access-waiting's settle re-enters access, whose entry
+  // records the backup and acks — no Continue tap.
+  h.enrolled = true;
+  const settle = h.pendingDelays.filter((d) => d.ms === 700).at(-1);
+  assert.ok(settle, "access-waiting arms a settle poll");
+  settle.fn();
+  await tick();
+  await tick();
+  assert.deepEqual(h.records.find((r) => r.step === "access"),
+    { step: "access", label: "Signed in — your access is safe", value: "passkey" });
+  assert.ok(h.transcript.find((t) => /^Great — welcome back\. 🔒/.test(t.text)));
+  assert.ok(h.transcript.find((t) => t.extra.key === "q-name"), "carried on to the name step");
+});
+
+await test("setup: enrolment confirmed while on keys-waiting settles through", async () => {
+  const h = harness({
+    myName: "Paul",
+    done: { name: true, group: true, email: true, photo: true, invites: true, extras: true },
+  });
+  runFlow(SETUP_FLOW, h.env, h.io);
+  await tick();
+  assert.ok(h.transcript.find((t) => /Now the most important thing of all/.test(t.text)), "keys pitch shown");
+
+  await h.tap("Sign in");
+  const probe = h.pendingDelays.find((d) => d.ms === 1500);
+  probe.fn();
+  await tick();
+  assert.ok(h.transcript.find((t) => /I'll wait here while you finish signing in/.test(t.text)), "fell to keys-waiting");
+
+  h.enrolled = true;
+  const settle = h.pendingDelays.filter((d) => d.ms === 700).at(-1);
+  assert.ok(settle, "keys-waiting arms a settle poll");
+  settle.fn();
+  await tick();
+  await tick();
+  assert.deepEqual(h.records.find((r) => r.step === "keys"),
+    { step: "keys", label: "Signed in — your space's key is safe", value: "passkey" });
+  assert.ok(h.transcript.find((t) => /your space's key is safe. ✅/.test(t.text)));
+  assert.ok(h.verbLog.find((v) => v[0] === "markSetupComplete"), "reached finish without a tap");
+  // Backed up → the finish bubble must NOT nag about coming back to it.
+  assert.equal(h.transcript.some((t) => /One more reminder/.test(t.text)), false);
 });
 
 // ---- native bundle drift gate ------------------------------------------------

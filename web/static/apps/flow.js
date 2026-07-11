@@ -211,6 +211,9 @@ export function runFlow(flow, env, io) {
     return (stepCtx.step.chips || []).filter((c) => evalCond(env, c.if)).map((c) => ({
       label: renderText(env, c.label),
       done: c.spent,
+      // A trailing chip renders right-aligned — the quiet alternative path
+      // (the quick form) sits apart from the step's primary answers.
+      trailing: c.trailing ? true : undefined,
       // Finish-line chips (advancing:false, no probe) stay live forever.
       stale: c.advancing === false && !c.probe ? undefined : () => go.taken,
       run: () => {
@@ -311,6 +314,7 @@ export function runFlow(flow, env, io) {
       if (b.key) extra.key = template(env, b.key);
       if (b.hint) extra.hint = b.hint;
       if (b.attachHint) extra.attachHint = b.attachHint;
+      if (b.label) extra.label = b.label; // the composer's inset field label
       if (b.local) extra.local = true;
       if (b.img) {
         // imgSource may be async (welcome's profile photo decrypts to an
@@ -362,6 +366,7 @@ export function runFlow(flow, env, io) {
     const src = stepCtx.step.bubbles && stepCtx.step.bubbles[stepCtx.step.bubbles.length - 1];
     if (src && src.hint) extra.hint = src.hint;
     if (src && src.attachHint) extra.attachHint = src.attachHint;
+    if (src && src.label) extra.label = src.label;
     io.say(env, text, orNull(buildChips(stepCtx, stepCtx.go)), extra);
     armInput(stepCtx);
   }

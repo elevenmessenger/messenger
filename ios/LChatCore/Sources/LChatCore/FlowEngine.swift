@@ -181,16 +181,20 @@ func cleanNameAnswer(_ raw: String) -> String {
 
 /// One tappable chip on a bubble. `spentLabel` is its past-tense form once
 /// tapped; `isStale` ties liveness to the step (finish-line chips stay live).
+/// `trailing` right-aligns the chip — the quiet alternative path (the quick
+/// form) sits apart from the step's primary answers.
 @MainActor
 public final class FlowChip: Identifiable {
     public let id = UUID()
     public let label: String
     public let spentLabel: String?
+    public let trailing: Bool
     public let isStale: () -> Bool
     public let run: () -> Void
-    init(label: String, spentLabel: String?, isStale: @escaping () -> Bool, run: @escaping () -> Void) {
+    init(label: String, spentLabel: String?, trailing: Bool = false, isStale: @escaping () -> Bool, run: @escaping () -> Void) {
         self.label = label
         self.spentLabel = spentLabel
+        self.trailing = trailing
         self.isStale = isStale
         self.run = run
     }
@@ -201,6 +205,8 @@ public struct FlowSayExtra: Sendable {
     public var key: String?
     public var hint: String?
     public var attachHint: String?
+    /// The composer's inset field label ("Your name:") — the "To:" pattern.
+    public var label: String?
     public var local = false
     public var imgToken: String?
     public var imgAlt = ""
@@ -447,6 +453,7 @@ public final class FlowEngine {
             return FlowChip(
                 label: renderText(c["label"]),
                 spentLabel: c["spent"].stringValue,
+                trailing: c["trailing"].truthy,
                 isStale: (!advancing && !hasProbe) ? { false } : { go.taken },
                 run: { [weak self] in
                     guard let self else { return }
@@ -581,6 +588,7 @@ public final class FlowEngine {
             if let key = b["key"].stringValue { extra.key = template(key) }
             extra.hint = b["hint"].stringValue
             extra.attachHint = b["attachHint"].stringValue
+            extra.label = b["label"].stringValue
             extra.local = b["local"].truthy
             if let img = b["img"].stringValue {
                 extra.imgToken = img
@@ -625,6 +633,7 @@ public final class FlowEngine {
         if let src = step["bubbles"].arrayValue.last {
             extra.hint = src["hint"].stringValue
             extra.attachHint = src["attachHint"].stringValue
+            extra.label = src["label"].stringValue
         }
         await io.say(text, chips: buildChips(stepId: stepId, go: go), extra: extra)
         armInput(stepId: stepId)

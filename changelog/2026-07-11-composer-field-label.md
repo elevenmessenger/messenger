@@ -1,0 +1,1 @@
+🤖 When Eleven asks you for something, the message box now shows what it's for. A small label sits right inside the box — "Your name:", "Space name:" — with an example alongside, so you always know what to type even after you've started.

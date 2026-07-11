@@ -327,6 +327,9 @@ export function manifestOf(spec) {
     // trust decision the author makes explicitly (defineApp({ groupCapable:
     // true, ... })), so we just read what they declared.
     groupCapable: !!spec.groupCapable,
+    // quiet: same idea — a behavior decision the author declares explicitly
+    // (defineApp({ quiet: true, ... })), not derivable from code shape.
+    quiet: !!spec.quiet,
   };
   // defaultCommand: the command plain (non-slash) text runs in the app's Chat
   // view (like To-do's /add). Host-side routing hint — validateManifest checks it

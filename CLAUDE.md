@@ -235,6 +235,11 @@ open with the note itself) carry the 🤖 on their first line.
 
 ## Conventions
 
+- 🤖 **Every feature ships to web *and* native — unless explicitly scoped
+  otherwise.** Don't stop at the web implementation: a change isn't done until
+  it also lands on the native apps (or genuinely doesn't apply to them — e.g.
+  it lives in a surface natives render through the webview). Only a deliberate,
+  stated decision ("web-only for now") narrows the scope, never an omission.
 - 🤖 **Mac and iOS keep feature parity — and iOS comes first.** The two native
   apps are one product: a feature that lands on one lands on the other in the
   same change (shared logic in `ios/LChatCore`, thin per-platform UI). When
@@ -308,6 +313,21 @@ open with the note itself) carry the 🤖 on their first line.
   hand-measured and drift every release, so re-measure and update them (and the
   "as of" date) every so often — a quick `git ls-files '*.go' …| wc -l` for
   lines, and `du -h` on the built binaries / `.app` bundles for sizes.
+- 🤖 **Keep the carbon tally accruing — act on the session nudge.**
+  `web/status/carbon.json` is the public running estimate of the AI tokens
+  spent building this app, per contributor machine (served at
+  status.elevenmessenger.com/carbon.html; methodology
+  `docs/comparison-carbon.md`). A `SessionStart` hook runs
+  `node tools/carbon-tally.mjs check` and tells the session when this
+  machine's entries are stale (>5 days) — its raw material, local Claude Code
+  transcripts, prunes after about a week, so a missed week is lost to the
+  ledger. When nudged (or before starting long work): run
+  `node tools/carbon-tally.mjs --write` (per-source cutoffs — re-runs and
+  other machines never double-count), commit the tally as a **tiny standalone
+  PR merged promptly** (two open branches accruing the same window is the one
+  race the cutoffs can't see; the contract test catches it on main), and copy
+  it to the router box's status-pages dir (`docs/status.md § Keeping the
+  carbon tally accruing`).
 
 ## 🤖 Cross-platform event contract (web ↔ native)
 

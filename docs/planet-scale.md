@@ -162,8 +162,20 @@ admin-gated, over the socket) and records it in the registry
 wakes any sleeping host whose time has arrived, no client request needed.
 Worst-case lateness ≈ one sweep interval (≤30 s) + spawn + one scheduler tick
 (≤5 s). One honest gap the issue glossed: **member-bot charter schedules run
-in the sidecar** (`docs/member-bots.md`), so they don't wake a sleeping
-instance — the index covers server-side schedules only.
+in the sidecar** (`docs/member-bots.md`), so they didn't wake a sleeping
+instance — the index covered server-side schedules only. Closed by
+**charter-wake registration**: after every schedule recompute the charter host
+reports its earliest next run to the instance (`POST /api/charter-next-due`,
+bot-token-gated — one bare timestamp; the charters stay ciphertext), the
+instance folds it into `GET /api/next-due`, and the same index wakes for it —
+zero activator changes. A stale report from a dead sidecar is ignored once
+past (it changes only when the sidecar re-reports, so honoring it would re-wake
+after every sleep): at most one wasted wake, never a loop — and a sidecar that
+can't come up couldn't run the charter anyway. The due-wake's other half lives
+in the sidecar: a co-spawned host that loses the delivery race (the instance's
+scheduler fires the tick before the host's cursor baseline) treats a live
+charter with no pending alarm at connect as owing a run now, so the woken
+charter actually runs instead of skipping to its next occurrence.
 
 **Sidecar co-spawn** (PR #670). A host with a bot sidecar staged
 (`/data/<host>-bot.env` — the same file `lchat-bot@.service` reads) gets its

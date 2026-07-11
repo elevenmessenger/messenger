@@ -1,7 +1,9 @@
 <!-- 🤖 Public "books" page (issue #550 Parts 11/12, decision #19: income
-     publishes AGGREGATED, never per-payer). Fully self-contained: inline
-     CSS/JS, no external requests except ./books.json (relative). Published by
-     deploy/status-publish.sh from Stripe aggregates — totals only. -->
+     publishes AGGREGATED, never per-payer — and expenses publish ITEMIZED,
+     the deliberate mirror image). Fully self-contained: inline CSS/JS, no
+     external requests except ./books.json (relative). Published by
+     deploy/status-publish.sh from Stripe aggregates (totals only) plus
+     per-provider infrastructure spend. -->
 <!doctype html>
 <html lang="en">
 <head>
@@ -56,6 +58,9 @@
 
   section h2 { font-size: 15px; font-weight: 650; margin: 0 0 10px; }
   section { margin-bottom: 28px; }
+  /* Infrastructure note sits directly under its tiles, in secondary ink. */
+  #infra-tiles { margin-bottom: 10px; }
+  .note { color: var(--ink-2); font-size: 14px; }
 
   /* Per-tier subscriptions: single-series horizontal bar list; rows are real
      text (their own table view), bars aria-hidden. Thin mark, 4px rounded
@@ -93,10 +98,10 @@
   <p class="asof">As of <time id="asof" datetime="">—</time><span id="staleness"></span></p>
 
   <p id="error" role="alert">Couldn’t load the books feed. It may be mid-publish — this page retries every minute.</p>
-  <p id="unavailable" role="status">The books are unavailable right now: <span id="reason"></span>.</p>
+  <p id="unavailable" role="status">Income is unavailable right now: <span id="reason"></span>.</p>
 
   <div id="books">
-    <section aria-labelledby="h-income">
+    <section aria-labelledby="h-income" id="s-income">
       <h2 id="h-income">Income</h2>
       <div class="tiles">
         <div class="tile"><div class="label">Active subscriptions</div><div class="value" id="t-active">—</div></div>
@@ -105,18 +110,25 @@
       </div>
     </section>
 
-    <section aria-labelledby="h-tiers">
+    <section aria-labelledby="h-infra" id="s-infra" hidden>
+      <h2 id="h-infra">Infrastructure</h2>
+      <div class="tiles" id="infra-tiles"></div>
+      <p class="note">Expenses publish itemized by design — one line per
+      provider, in that provider’s own billing currency.</p>
+    </section>
+
+    <section aria-labelledby="h-tiers" id="s-tiers">
       <h2 id="h-tiers">Subscriptions by tier</h2>
       <ul class="bars" id="tiers"><li><span class="empty">Loading…</span></li></ul>
     </section>
   </div>
 
   <footer>
-    <p><a href="./index.html">Fleet status</a></p>
-    <p>Published every 5 minutes from Stripe aggregates. Tier names are the
-    public price book; amounts are EUR. Expenses and disbursements will join
-    these pages as the public ledger lands (see the roadmap in
-    docs/planet-scale.md).</p>
+    <p><a href="./index.html">Fleet status</a> · <a href="./carbon.html">The carbon tally</a></p>
+    <p>Published every 5 minutes from Stripe aggregates and provider billing.
+    Tier names are the public price book; income amounts are EUR, expenses in
+    each provider’s own billing currency. Disbursements join when the public
+    ledger lands (see the roadmap in docs/planet-scale.md).</p>
   </footer>
 </div>
 
@@ -129,6 +141,8 @@ const FIELDS = [
   "month", "currency",
   "subscriptions.active", "subscriptions.by_tier[].tier", "subscriptions.by_tier[].count",
   "mrr_cents", "collected_month_cents",
+  "expenses.month", "expenses.providers[].provider", "expenses.providers[].currency",
+  "expenses.providers[].month_to_date_cents", "expenses.providers[].monthly_cents",
 ];
 
 const $ = (id) => document.getElementById(id);
@@ -148,14 +162,19 @@ function render(d) {
     staleEl.textContent = " — this feed looks stale";
   }
 
+  // Income surfaces fold on the available flag; expenses ride BOTH shapes —
+  // a Stripe outage must not hide infrastructure spend the feed can still
+  // honestly state (and vice versa: no expenses just hides that section).
   if (!d.available) {
     $("reason").textContent = d.reason || "not configured";
     $("unavailable").classList.add("show");
-    $("books").style.display = "none";
-    return;
+  } else {
+    $("unavailable").classList.remove("show");
   }
-  $("unavailable").classList.remove("show");
-  $("books").style.display = "";
+  $("s-income").hidden = !d.available;
+  $("s-tiers").hidden = !d.available;
+  renderExpenses(d.expenses);
+  if (!d.available) return;
 
   $("t-active").textContent = String(d.subscriptions.active);
   $("t-mrr").textContent = eur.format(d.mrr_cents / 100);
@@ -194,6 +213,41 @@ function render(d) {
     li.append(s);
     list.append(li);
   }
+}
+
+// One tile per provider, each formatted in the provider's own billing
+// currency — never converted (no FX rate = no misstatement). Known providers
+// get a friendly label; an unknown future provider still renders honestly
+// under its raw name. A provider without a usable integer amount is skipped
+// rather than shown as zero.
+const EXPENSE_LABELS = {
+  "aws": "AWS · month to date",
+  "hetzner": "Hetzner · monthly flat",
+  "anthropic": "Anthropic API · month to date",
+  "claude.ai": "claude.ai · monthly",
+};
+
+function renderExpenses(exp) {
+  const sec = $("s-infra");
+  const providers = (exp && exp.providers) || [];
+  const tiles = $("infra-tiles");
+  tiles.replaceChildren();
+  for (const p of providers) {
+    const cents = typeof p.month_to_date_cents === "number" ? p.month_to_date_cents : p.monthly_cents;
+    if (typeof cents !== "number") continue;
+    const tile = document.createElement("div");
+    tile.className = "tile";
+    const label = document.createElement("div");
+    label.className = "label";
+    label.textContent = EXPENSE_LABELS[p.provider] || p.provider;
+    const value = document.createElement("div");
+    value.className = "value";
+    const fmt = new Intl.NumberFormat("en-IE", { style: "currency", currency: (p.currency || "eur").toUpperCase() });
+    value.textContent = fmt.format(cents / 100);
+    tile.append(label, value);
+    tiles.append(tile);
+  }
+  sec.hidden = tiles.childElementCount === 0;
 }
 
 async function refresh() {
