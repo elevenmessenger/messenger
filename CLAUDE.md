@@ -235,6 +235,11 @@ open with the note itself) carry the 🤖 on their first line.
 
 ## Conventions
 
+- 🤖 **Every feature ships to web *and* native — unless explicitly scoped
+  otherwise.** Don't stop at the web implementation: a change isn't done until
+  it also lands on the native apps (or genuinely doesn't apply to them — e.g.
+  it lives in a surface natives render through the webview). Only a deliberate,
+  stated decision ("web-only for now") narrows the scope, never an omission.
 - 🤖 **Mac and iOS keep feature parity — and iOS comes first.** The two native
   apps are one product: a feature that lands on one lands on the other in the
   same change (shared logic in `ios/LChatCore`, thin per-platform UI). When
