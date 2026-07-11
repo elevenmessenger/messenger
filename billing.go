@@ -57,6 +57,7 @@ type stripeBilling struct {
 	key           string        // secret (restricted) API key
 	webhookSecret string        // signing secret for the webhook endpoint
 	tiers         []billingTier // the price book, in display order
+	portalConfig  string        // optional Billing Portal configuration id
 	client        *http.Client
 }
 
@@ -170,6 +171,95 @@ func (s *cloudServer) checkoutHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"url": checkoutURL})
+}
+
+// portalHandler: POST /api/instances/{host}/portal — mint a Stripe Billing
+// Portal session for one UPGRADED space, so its payer can cancel, change
+// card, or read invoices on Stripe's hosted page. Same gates as checkout:
+// caller token + ledger ownership. Portals are per-space by construction —
+// each space is its own Stripe customer (checkout sends no customer identity,
+// so there is nothing to merge across spaces, deliberately).
+func (s *cloudServer) portalHandler(w http.ResponseWriter, r *http.Request) {
+	callerID := r.Context().Value(callerKey{}).(string)
+	if s.billing == nil {
+		writeControlErr(w, http.StatusNotImplemented, "billing_unavailable", "this provisioner does not offer upgrades")
+		return
+	}
+	host := strings.ToLower(strings.TrimSpace(r.PathValue("host")))
+	var req struct {
+		Requester string `json:"requester"`
+		ReturnURL string `json:"return_url"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 8<<10)).Decode(&req); err != nil {
+		writeControlErr(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
+		return
+	}
+	req.Requester = strings.TrimSpace(req.Requester)
+	if req.Requester == "" || !validRedirectURL(req.ReturnURL) {
+		writeControlErr(w, http.StatusBadRequest, "bad_request", "requester and return_url required")
+		return
+	}
+	id, owned, err := s.db.spaceOwned(callerID, req.Requester, host)
+	if err != nil {
+		writeControlErr(w, http.StatusInternalServerError, "portal_failed", "db error")
+		return
+	}
+	if !owned {
+		writeControlErr(w, http.StatusNotFound, "not_found", "no such space for this account")
+		return
+	}
+	customer, err := s.db.spaceCustomer(id)
+	if err != nil {
+		writeControlErr(w, http.StatusInternalServerError, "portal_failed", "db error")
+		return
+	}
+	if customer == "" {
+		writeControlErr(w, http.StatusConflict, "not_subscribed", "this space has no subscription to manage")
+		return
+	}
+	portalURL, err := s.billing.createPortalSession(customer, req.ReturnURL)
+	if err != nil {
+		log.Printf("cloud: portal for %s (id %d): %v", host, id, err)
+		writeControlErr(w, http.StatusBadGateway, "portal_failed", "couldn't open the billing page — please try again")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"url": portalURL})
+}
+
+// createPortalSession asks Stripe for a hosted Billing Portal page. The
+// optional portal configuration id (LCHAT_STRIPE_PORTAL_CONFIG) pins which
+// dashboard-defined feature set the portal shows; unset uses Stripe's default.
+func (b *stripeBilling) createPortalSession(customer, returnURL string) (string, error) {
+	form := url.Values{}
+	form.Set("customer", customer)
+	form.Set("return_url", returnURL)
+	if b.portalConfig != "" {
+		form.Set("configuration", b.portalConfig)
+	}
+	req, err := http.NewRequest("POST", b.apiBase+"/v1/billing_portal/sessions", strings.NewReader(form.Encode()))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Authorization", "Bearer "+b.key)
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	resp, err := b.client.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	var body struct {
+		URL   string `json:"url"`
+		Error struct {
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&body); err != nil {
+		return "", fmt.Errorf("stripe: HTTP %d (unparseable body)", resp.StatusCode)
+	}
+	if resp.StatusCode != http.StatusOK || body.URL == "" {
+		return "", fmt.Errorf("stripe: HTTP %d: %s", resp.StatusCode, body.Error.Message)
+	}
+	return body.URL, nil
 }
 
 // validRedirectURL admits the http(s) URLs a checkout may bounce back to. The

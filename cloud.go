@@ -95,6 +95,7 @@ func (s *cloudServer) handler() http.Handler {
 	// Billing (optional — 501 unless Stripe is configured; see billing.go). The
 	// webhook is signature-gated rather than token-gated: Stripe calls it.
 	mux.HandleFunc("POST /api/instances/{host}/checkout", s.callerAuth(s.checkoutHandler))
+	mux.HandleFunc("POST /api/instances/{host}/portal", s.callerAuth(s.portalHandler))
 	mux.HandleFunc("POST /api/stripe/webhook", s.stripeWebhookHandler)
 	// Admin surface: mint / list / revoke caller tokens at runtime (mirrors the
 	// push relay's admin API).
@@ -424,6 +425,9 @@ func runCloud(args []string) {
 	)
 	if err != nil {
 		die("cloud: %v", err)
+	}
+	if billing != nil {
+		billing.portalConfig = os.Getenv("LCHAT_STRIPE_PORTAL_CONFIG")
 	}
 
 	s := &cloudServer{

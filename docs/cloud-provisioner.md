@@ -167,6 +167,9 @@ POST /api/instances/{host}/checkout    bearer: caller token
                              {requester, tier, success_url, cancel_url}
   200 {url}                            the hosted Stripe Checkout page
   400 unknown tier | 404 not yours | 409 already_upgraded | 501 billing off
+POST /api/instances/{host}/portal      bearer: caller token   {requester, return_url}
+  200 {url}                            the hosted Billing Portal (cancel/card/invoices)
+  404 not yours | 409 not_subscribed | 501 billing off
 POST /api/stripe/webhook               signature-gated (Stripe calls it; see Billing)
 POST /api/admin/tokens       bearer: admin token    {label} → {id, token}   (shown once)
 GET  /api/admin/tokens                               list (never the token values)
@@ -194,6 +197,8 @@ DELETE /api/spaces/{host}     X-Ceremony-Proof: fresh passkey ceremony ONLY
   → relays cloud's 200 / 404
 POST /api/spaces/{host}/checkout   bearer: device link token   {tier}
   → relays cloud's 200 {url} / 400 / 404 / 409 / 501; return URLs point back at home
+POST /api/spaces/{host}/portal     bearer: device link token
+  → relays cloud's 200 {url} / 404 / 409 / 501 (Manage on a paid space's row)
 ```
 
 Creation and listing are link-token-authed (additive/reads) and creation is
@@ -388,6 +393,15 @@ Unset = billing off: checkout answers 501, listings say `billing: false`, the
 UI shows nothing. The Stripe-side webhook endpoint must subscribe to
 `checkout.session.completed` and `customer.subscription.*`, pointed at
 `https://<cloud host>/api/stripe/webhook`.
+
+**Managing a subscription** is Stripe's hosted **Billing Portal**: Manage on a
+paid space's row → home → cloud mints a portal session for that space's own
+Stripe customer (same ownership gate as checkout). Portals are per-space by
+construction — every space is a separate Stripe customer, deliberately (no
+cross-space identity exists to merge). `LCHAT_STRIPE_PORTAL_CONFIG` optionally
+pins a portal configuration id; unset uses the account's default (which must
+exist — save the portal settings once in the Stripe dashboard, or create a
+configuration via the API).
 
 ## Enabling it on a box
 
