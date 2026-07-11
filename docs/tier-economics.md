@@ -38,9 +38,13 @@ larger storage allowance (below).
 
 ## Storage allowances (as of 2026-07-11 — insurance-grade)
 
+Space creation is also gated by an account quota (3 free spaces; paid spaces
+don't count) and, when the home server enables it, a hashcash proof-of-work
+per creation — the anti-Sybil cost that runs inside the create animation.
+
 | Tier | Included storage |
 |---|---|
-| Free | 2 GB |
+| Free | 1 GB |
 | Family | 5 GB |
 | Community & Friends | 10 GB |
 | Business | 25 GB |

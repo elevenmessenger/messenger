@@ -51,6 +51,27 @@ func (s *Server) featuresHandler(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"spaces": s.cloud != nil})
 }
 
+// challengeHandler: POST /api/spaces/challenge — mint a proof-of-work
+// challenge for the signed-in account (pow.go). bits 0 = the gate is off and
+// creation needs no proof; the client checks this instead of a feature flag.
+func (s *Server) challengeHandler(w http.ResponseWriter, r *http.Request) {
+	uid, ok := s.linkUser(r)
+	if !ok {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	if s.pow == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"bits": 0})
+		return
+	}
+	challenge, err := s.pow.mint(uid)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "challenge_failed"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"bits": s.pow.bits, "challenge": challenge})
+}
+
 // createSpaceHandler: POST /api/spaces — provision a new space for the
 // signed-in user. Auth is the device link token (creating a space is additive,
 // not destructive, so no fresh ceremony is demanded); the provisioner's
@@ -83,6 +104,27 @@ func (s *Server) createSpaceHandler(w http.ResponseWriter, r *http.Request) {
 			"message": "You need at least one Eleven space before you can create a new one.",
 		})
 		return
+	}
+	// The proof-of-work gate (pow.go): when enabled, creation carries a solved
+	// challenge. Checked AFTER the cheap gates so an ineligible caller never
+	// burns CPU for a refusal, and before the provisioner is ever dialed.
+	if s.pow != nil {
+		var req struct {
+			Challenge string `json:"challenge"`
+			Nonce     string `json:"nonce"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 8<<10)).Decode(&req); err != nil || req.Challenge == "" {
+			writeJSON(w, http.StatusForbidden, map[string]any{
+				"error": "pow_required", "message": "This home server asks for a little proof of work first — try again.",
+			})
+			return
+		}
+		if err := s.pow.verify(uid, req.Challenge, req.Nonce); err != nil {
+			writeJSON(w, http.StatusForbidden, map[string]any{
+				"error": "pow_failed", "message": "The proof of work didn't check out — try again.",
+			})
+			return
+		}
 	}
 	status, body, err := s.cloud.createSpace(uid)
 	if err != nil {

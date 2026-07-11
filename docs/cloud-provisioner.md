@@ -197,7 +197,14 @@ POST /api/spaces/{host}/checkout   bearer: device link token   {tier}
 ```
 
 Creation and listing are link-token-authed (additive/reads) and creation is
-rate-limited per IP; the real abuse bound is the provisioner's quota. **Creation
+rate-limited per IP; the real abuse bound is the provisioner's quota. **With
+`LCHAT_POW_BITS` set on home (default off), creation also demands hashcash**:
+`POST /api/spaces/challenge` mints a sealed, expiring, single-use challenge
+bound to the account; the client grinds SHA-256(challenge:nonce) to that many
+leading zero bits during the fader's build phase and submits it with the
+create. Verification is one hash; a consumed challenge never buys a second
+space. This prices the Sybil loop (invite yourself → fresh account → 3 more
+free spaces) in CPU. **Creation
 is also gated to existing members:** `POST /api/spaces` returns `403 not_eligible`
 unless the caller already has a backup blob. A blob only exists once you've
 enrolled ≥1 space, and enrolling needs a space you were *invited* into — so this
