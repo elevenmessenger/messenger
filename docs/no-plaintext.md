@@ -102,8 +102,10 @@ A per-instance symmetric key one trust rung below the instance key:
   one stretching KDF native to both WebCrypto and CommonCrypto — Argon2id
   would be strictly better against GPUs but needs WASM in the browser, and
   the frontend has a no-build-step rule. The derived key is AES-GCM-256;
-  clients cache it (localStorage / Keychain) so the ~0.5 s derivation is paid
-  once per device, not per load.
+  clients cache **B** (localStorage / Keychain) and re-derive on boot — a
+  sub-second, once-per-load cost. A pinned test vector
+  (`test/crypto.test.mjs`) freezes the parameters: changing them would brick
+  every sealed blob already at rest.
 
 ### What gets sealed
 
@@ -118,14 +120,17 @@ support has shipped) — so the fleet is safe at every intermediate point.
 
 - **Invite / setup / add-device links**: the fragment becomes
   `#<T>~<name>~<B>` — T first, so *old* parsers (web and native) still
-  extract T and can claim; they merely can't decrypt branding. Once an
-  instance seals, the plaintext `~<name>` slot is left empty (`#<T>~~<B>`) —
-  the whole point is that links stop carrying readable names.
+  extract T and can claim; they merely can't decrypt branding. The `~<name>`
+  slot is the *invitee's* name (a prefill), not the space's, and fragments
+  never reach the server — so it stays populated on sealed instances; B is
+  simply appended as a third slot.
 - **Members**: cached client-side on first use; additionally one copy of B is
   sealed under the **instance key** (`config.branding_key_sealed`), so every
   existing member's client can bootstrap B without ever re-visiting a link.
-- **Home**: the saved-space vault entry (already client-encrypted) gains B,
-  so the Save-passkey card renders sealed branding.
+- **Home** (follow-up, not yet wired): the saved-space vault entry (already
+  client-encrypted) gains B so the Save-passkey card can render the photo
+  too. Until then the enrol handoff already carries the decrypted name in
+  its fragment, so home shows the right name either way.
 - **The only orphan**: typing the bare domain with no link and no session —
   renders a generic unbranded page. That is a privacy improvement, not a
   regression: an unauthenticated visitor learns nothing, not even the name.
@@ -154,11 +159,15 @@ servers are never sent one."*
 
 ### Compatibility & rollout order
 
-1. Native apps learn the three-slot fragment and the sealed-branding
-   rendering path (iOS first). Old links keep working forever (T parse is
-   position-stable). New links work on old natives for *claiming*; only the
-   pre-claim branding display degrades — acceptable because sealing is
-   opt-in and ships after native support.
+1. Native apps learn the three-slot fragment, and degrade *gracefully* on a
+   sealed instance (a `sealed` group read renders as unnamed + photoless —
+   never the compiled-in default or ciphertext bytes). Old links keep
+   working forever (T parse is position-stable). New links work on old
+   natives for *claiming*; only the pre-claim branding display degrades.
+   Full native sealed-branding **rendering** (CommonCrypto PBKDF2 against
+   the pinned vector, B in the Keychain) is the follow-up — until it lands,
+   sealing an instance costs native surfaces the name and photo, a stated
+   trade the opt-in admin makes.
 2. Server + web land behind the opt-in. Canary seals; fleet unaffected.
 3. New-space setup seals by default; existing admins get a console nudge.
 4. Renaming re-seals under the same B. B rotates only with a deliberate

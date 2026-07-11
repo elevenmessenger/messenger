@@ -225,3 +225,43 @@ export async function pkcePair() {
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier)));
   return { verifier, challenge: bytesToB64url(digest) };
 }
+
+// ---- the branding key (docs/no-plaintext.md) ------------------------------
+//
+// A per-instance key B, one trust rung below the instance key: it rides share
+// links' #fragments (never sent to the server) and unlocks the sealed branding
+// blob — the space's name, description, photo, and admin identity. B is short
+// by design (bulk-exposure protection, not targeted secrecy — the doc has the
+// honest math), so derivation is deliberately stretched with PBKDF2, the one
+// stretching KDF native to both WebCrypto and CommonCrypto (no-build-step rule
+// rules out WASM Argon2). Clients cache the derived key per session.
+
+export const BRANDING_KEY_CHARS = 10; // lowercase base32 → 50 bits
+export const BRANDING_KDF_ITERATIONS = 600_000;
+
+// mintBrandingKey() -> e.g. "k3m7p2qx4f". Uniform over the base32 alphabet
+// via rejection sampling (no modulo bias).
+export function mintBrandingKey() {
+  const alphabet = "abcdefghijklmnopqrstuvwxyz234567";
+  let out = "";
+  while (out.length < BRANDING_KEY_CHARS) {
+    const [byte] = crypto.getRandomValues(new Uint8Array(1));
+    if (byte < 224) out += alphabet[byte % 32]; // 224 = 7×32: reject the biased tail
+  }
+  return out;
+}
+
+// deriveBrandingKey(b, saltB64) -> AES-GCM CryptoKey usable with the
+// encrypt/decrypt/encryptBytes/decryptBytes helpers above.
+export async function deriveBrandingKey(b, saltB64) {
+  const ikm = await crypto.subtle.importKey("raw", new TextEncoder().encode(b), "PBKDF2", false, [
+    "deriveKey",
+  ]);
+  return crypto.subtle.deriveKey(
+    { name: "PBKDF2", hash: "SHA-256", salt: b64urlToBytes(saltB64), iterations: BRANDING_KDF_ITERATIONS },
+    ikm,
+    { name: "AES-GCM", length: 256 },
+    false,
+    ["encrypt", "decrypt"],
+  );
+}

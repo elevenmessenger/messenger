@@ -35,8 +35,12 @@ func (db *DB) setGroupName(name string) error {
 
 // groupNameSet reports whether an admin explicitly named the instance (vs the
 // compiled-in default) — the setup conversation asks fresh instead of offering
-// a default to keep.
+// a default to keep. A sealed instance is always named: the name lives in the
+// branding blob and the plaintext column is deliberately empty.
 func (db *DB) groupNameSet() bool {
+	if db.brandingSealed() {
+		return true
+	}
 	v, ok, _ := db.getConfig("group_name")
 	return ok && strings.TrimSpace(v) != ""
 }
