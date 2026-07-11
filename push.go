@@ -3,11 +3,13 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -132,23 +134,60 @@ func (db *DB) deleteSubscriptionsForToken(token string) error {
 // ensureVAPID returns the server's VAPID keypair, generating and persisting one on
 // first use. VAPID lets the server authenticate itself to the browser push services
 // with no third-party account — it is unrelated to message encryption.
+//
+// The pair lives in a 0600 sidecar file next to the DB (<db>.vapid, like the
+// <db>-blobs dir), deliberately NOT in the config table: hibernation replicates
+// lchat.db to S3, and a bucket leak must not hand out private keys of any kind
+// (docs/no-plaintext.md § 2). The pair used to live in config — those legacy
+// rows are moved into the file and deleted on first boot, so existing push
+// subscriptions keep working across the change.
 func (db *DB) ensureVAPID() (pub, priv string, err error) {
+	// The file is authoritative once it exists. A restored/older DB snapshot may
+	// still carry the legacy config rows — clear them so the DB (and its S3
+	// replica) never re-grows a private key.
+	if b, readErr := os.ReadFile(db.vapidPath); readErr == nil {
+		var k struct{ Public, Private string }
+		if err := json.Unmarshal(b, &k); err != nil || k.Public == "" || k.Private == "" {
+			// Fail loud rather than silently minting a new pair: regenerating
+			// breaks every existing push subscription, so a corrupt file is an
+			// operator problem (restore or delete it), not something to paper over.
+			return "", "", fmt.Errorf("vapid keyfile %s is malformed; restore it or delete it to re-mint (breaks existing push subscriptions)", db.vapidPath)
+		}
+		db.deleteVAPIDConfig()
+		return k.Public, k.Private, nil
+	}
+	// Legacy: the pair is still in the DB — move it into the file. Fresh
+	// instance: mint one. Either way the file is written before the config
+	// rows are deleted, so a crash in between leaves both copies (file wins
+	// next boot), never neither.
 	pub, okPub, _ := db.getConfig("vapid_public")
 	priv, okPriv, _ := db.getConfig("vapid_private")
-	if okPub && okPriv {
-		return pub, priv, nil
+	if !okPub || !okPriv {
+		priv, pub, err = webpush.GenerateVAPIDKeys()
+		if err != nil {
+			return "", "", err
+		}
 	}
-	priv, pub, err = webpush.GenerateVAPIDKeys()
+	blob, err := json.Marshal(struct{ Public, Private string }{pub, priv})
 	if err != nil {
 		return "", "", err
 	}
-	if err = db.setConfig("vapid_public", pub); err != nil {
+	// Write-temp-then-rename so a crash mid-write can't leave a torn keyfile.
+	tmp := db.vapidPath + ".tmp"
+	if err = os.WriteFile(tmp, blob, 0o600); err != nil {
 		return "", "", err
 	}
-	if err = db.setConfig("vapid_private", priv); err != nil {
+	if err = os.Rename(tmp, db.vapidPath); err != nil {
 		return "", "", err
 	}
+	db.deleteVAPIDConfig()
 	return pub, priv, nil
+}
+
+// deleteVAPIDConfig scrubs the legacy config-table copy of the VAPID pair.
+// Best-effort: a failed delete just means the next boot retries.
+func (db *DB) deleteVAPIDConfig() {
+	db.sql.Exec("DELETE FROM config WHERE key IN ('vapid_public', 'vapid_private')")
 }
 
 // pushNewMessage delivers the ciphertext blob to every subscription. The server

@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"os"
 	"testing"
 	"time"
 )
@@ -228,6 +229,59 @@ func TestVAPIDPersists(t *testing.T) {
 	pub2, priv2, _ := db.ensureVAPID()
 	if pub != pub2 || priv != priv2 {
 		t.Fatal("VAPID keys should persist across calls")
+	}
+	// The pair lives in the sidecar keyfile, never the DB (the DB replicates
+	// to S3 under hibernation; the private key must not ride along).
+	if fi, err := os.Stat(db.vapidPath); err != nil {
+		t.Fatalf("vapid keyfile: %v", err)
+	} else if fi.Mode().Perm() != 0o600 {
+		t.Fatalf("vapid keyfile mode = %v, want 0600", fi.Mode().Perm())
+	}
+	if _, ok, _ := db.getConfig("vapid_private"); ok {
+		t.Fatal("vapid_private must not be stored in the config table")
+	}
+	if _, ok, _ := db.getConfig("vapid_public"); ok {
+		t.Fatal("vapid_public must not be stored in the config table")
+	}
+}
+
+// Pre-keyfile instances hold the pair in the config table; first boot must move
+// it into the file (same keys — regenerating would break every subscription)
+// and scrub the DB copy.
+func TestVAPIDMigratesLegacyConfigRows(t *testing.T) {
+	db := newTestDB(t)
+	if err := db.setConfig("vapid_public", "legacy-pub"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.setConfig("vapid_private", "legacy-priv"); err != nil {
+		t.Fatal(err)
+	}
+	pub, priv, err := db.ensureVAPID()
+	if err != nil || pub != "legacy-pub" || priv != "legacy-priv" {
+		t.Fatalf("ensureVAPID: %v pub=%q priv=%q, want the legacy pair", err, pub, priv)
+	}
+	if _, ok, _ := db.getConfig("vapid_private"); ok {
+		t.Fatal("legacy vapid_private row should be deleted after migration")
+	}
+	// A restored older DB snapshot may resurrect the rows; the file stays
+	// authoritative and the rows are scrubbed again.
+	db.setConfig("vapid_private", "resurrected")
+	pub2, priv2, err := db.ensureVAPID()
+	if err != nil || pub2 != "legacy-pub" || priv2 != "legacy-priv" {
+		t.Fatalf("keyfile should win over resurrected config rows: %v %q %q", err, pub2, priv2)
+	}
+	if _, ok, _ := db.getConfig("vapid_private"); ok {
+		t.Fatal("resurrected vapid_private row should be scrubbed")
+	}
+}
+
+func TestVAPIDMalformedKeyfileFailsLoud(t *testing.T) {
+	db := newTestDB(t)
+	if err := os.WriteFile(db.vapidPath, []byte("not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := db.ensureVAPID(); err == nil {
+		t.Fatal("a corrupt keyfile must error, not silently re-mint (that breaks push subscriptions)")
 	}
 }
 
