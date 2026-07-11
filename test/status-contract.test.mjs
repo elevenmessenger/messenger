@@ -114,7 +114,7 @@ await test("hosts + capacity carry only the allowed abstract schema", () => {
     assert.deepEqual(Object.keys(f.hosts).sort(), ["boxes", "count"], name + ": hosts keys");
     assert.equal(f.hosts.count, f.hosts.boxes.length, name + ": count matches boxes");
     for (const b of f.hosts.boxes) {
-      assert.deepEqual(Object.keys(b).sort(), ["asleep", "awake", "label", "load"], name + ": box keys");
+      assert.deepEqual(Object.keys(b).sort(), ["always_on", "asleep", "awake", "label", "load"], name + ": box keys");
       // Labels are anonymous ordinals — never a hostname, IP, or URL.
       assert.match(b.label, /^[a-z]+-[a-z]+$/, name + ": box label must be a name-action pair");
       assert.ok([null, "comfortable", "busy", "critical"].includes(b.load),

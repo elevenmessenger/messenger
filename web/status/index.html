@@ -76,6 +76,7 @@
   .hosts { display: grid; gap: 10px; list-style: none; padding: 0; }
   .hosts li { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 12px 16px; display: flex; align-items: baseline; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
   .hosts .name { font-weight: 600; }
+  .capacity .cap-sub { color: var(--ink-2); font-size: 14px; margin-top: 6px; }
   .hosts .split { color: var(--ink-2); font-size: 14px; }
   .hosts .state { font-size: 14px; font-weight: 600; white-space: nowrap; }
   .hosts .state.ok   { color: var(--good); }
@@ -149,6 +150,7 @@
     <div class="tile capacity">
       <div class="label">Room for new spaces</div>
       <div class="value" id="cap-level">—</div>
+      <div class="cap-sub" id="cap-hosts"></div>
     </div>
     <ul class="hosts" id="hosts"></ul>
   </section>
@@ -228,6 +230,7 @@ function render(d) {
   const capEl = $("cap-level");
   capEl.className = "value" + (cap ? " " + cap.tone : "");
   capEl.textContent = cap ? cap.text : "—";
+  $("cap-hosts").textContent = "Serving hosts: " + num(d.hosts && d.hosts.count);
 
   const hosts = $("hosts");
   hosts.setAttribute("aria-label", "Serving hosts: " + num(d.hosts && d.hosts.count));
@@ -240,7 +243,10 @@ function render(d) {
     n.textContent = b.label;
     const split = document.createElement("span");
     split.className = "split";
-    split.textContent = num(b.awake) + " awake · " + num(b.asleep) + " asleep";
+    // The awake/asleep pair covers only this box's HIBERNATING instances —
+    // the always-on count sits beside it so the row sums to what the box runs.
+    split.textContent = num(b.always_on) + " always-on · hibernating: " +
+      num(b.awake) + " awake, " + num(b.asleep) + " asleep";
     const load = LOAD_LEVELS[b.load];
     const s = document.createElement("span");
     s.className = "state" + (load ? " " + load.tone : "");
