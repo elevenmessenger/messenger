@@ -45,15 +45,26 @@ grant is sealed to exactly one bot's public key, **access is per-bot by
 construction**: seal Eleven a write grant for DNSimple and your reporting bot
 a read-only one, and the executor enforces the difference — a read grant
 cannot run a write op, whatever the model asks for. Least privilege stacks in
-three layers:
+four layers:
 
 1. **The token itself** — mint scoped PATs (GitHub fine-grained, Stripe
    restricted keys, DNSimple domain-scoped); the manifest's `pat_help` points
    at each service's scoping page, and the catalog verifies a pasted token
    immediately through the manifest's `viewer` op when one exists.
-2. **The grant** — read/write + expiry, sealed per bot, minted per operation
+2. **The connection cap** — chosen by the member AT CONNECT TIME (read-only
+   is the default; read & write is the explicit choice), sealed inside the
+   credential blob so the server never learns it. The member's client refuses
+   to mint any grant beyond the cap (`capAllows`, `ui.js`) — a read-only
+   connection cannot produce a write grant whatever a chip or proposal asks —
+   and for OAuth services whose manifests declare `scopes` / `scopes_write`,
+   the cap also picks the provider-side scope set on the authorize URL, so a
+   read-only connection's token is born read-only at the provider too. The
+   cap is changeable later in Integrations (re-sealing the blob; the member's
+   presence is the consent). Connections stored before caps existed carry no
+   cap and behave as before.
+3. **The grant** — read/write + expiry, sealed per bot, minted per operation
    (the apps and chips use one-shot ~2-minute grants).
-3. **The tap** — every write op renders its `confirm` line as a consent chip
+4. **The tap** — every write op renders its `confirm` line as a consent chip
    ("Register blip.com? This buys the domain and costs real money.");
    nothing irreversible runs from model output alone.
 

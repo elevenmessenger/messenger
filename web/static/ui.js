@@ -319,6 +319,17 @@ export const CHIP_TYPES = {
   },
 };
 
+// capAllows: does a connection's access cap permit an op of this access level?
+// The cap is chosen by the member when they connect a service ("read" = read
+// only, "write" = read & write) and rides inside their sealed credential; the
+// client refuses to mint a grant beyond it. An absent cap is a legacy
+// connection (stored before caps existed) and keeps its old behaviour — both
+// levels allowed. Pure, so the rule is one testable place.
+export function capAllows(cap, access) {
+  if (access !== "write") return true; // reads are always within any cap
+  return cap !== "read"; // writes need a read+write (or legacy, cap-less) connection
+}
+
 // sanitizeActions coerces an untrusted payload `actions` array to renderable
 // chips: whitelist the type, validate the param (plus the type's own sanitize
 // hook, when it has one), cap the count and label size.

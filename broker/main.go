@@ -234,12 +234,25 @@ func (s *Server) configHandler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unknown service", http.StatusNotFound)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	out := map[string]any{
 		"service":       app.service,
 		"client_id":     app.clientID,
 		"authorize_url": app.authorizeURL,
 		"redirect_uri":  app.redirectURI,
-	})
+	}
+	// Manifest-declared provider scopes ride along (public data), so the client
+	// can put the cap-matched scope set on the authorize URL: scopes for a
+	// read-only connection, scopes_write for read & write. Absent for services
+	// that scope elsewhere (GitHub Apps at install; DNSimple not at all).
+	if m := integrations.MustRegistry().Get(app.service); m != nil && m.Auth.OAuth != nil {
+		if len(m.Auth.OAuth.Scopes) > 0 {
+			out["scopes"] = m.Auth.OAuth.Scopes
+		}
+		if len(m.Auth.OAuth.ScopesWrite) > 0 {
+			out["scopes_write"] = m.Auth.OAuth.ScopesWrite
+		}
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 // registryHandler serves the embedded integrations registry. It is public,
