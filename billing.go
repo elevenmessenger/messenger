@@ -2,15 +2,16 @@ package main
 
 // Billing rails for cloud-provisioned spaces (Stripe Checkout + webhooks).
 //
-// This is deliberately just the rails — no price book, no tiers, no metering
-// (that's issues #561/#562). One subscription price upgrades one space; the
-// entitlement lands as a flag on the space's ledger row, where the reaper (and
-// later, per-space limits) read it.
+// A small price book of tiers (Family / Friends / Business — config, not code),
+// each a Stripe subscription price that upgrades one space. The entitlement +
+// tier land on the space's ledger row: paid spaces don't count against the
+// creation quota (allocateSpace), are never reaped, and per-tier powers arrive
+// with #561's limits. No metering yet (that's #562).
 //
 // Privacy invariants (see docs/cloud-provisioner.md § Billing):
-//   - We store two opaque Stripe ids, a flag, and a period end. Never an email,
-//     name, address, or card detail — Stripe holds those; payment deanonymizes
-//     only on Stripe's side (#562's honest residual).
+//   - We store two opaque Stripe ids, a flag, a tier key, and a period end.
+//     Never an email, name, address, or card detail — Stripe holds those;
+//     payment deanonymizes only on Stripe's side (#562's honest residual).
 //   - Checkout Sessions are created WITHOUT customer details; the only thing we
 //     tell Stripe about a space is its numeric ledger id (client_reference_id +
 //     subscription metadata), which is what routes webhook events back to it.
@@ -36,30 +37,81 @@ import (
 	"time"
 )
 
+// billingTier is one purchasable upgrade. key routes (stored in the ledger,
+// carried in Stripe metadata); name + label are what members see on the picker
+// ("Friends — $4/month") and the badge (name); price is the Stripe price id.
+// The display strings live in config, verbatim — the server never asks Stripe
+// what a price costs, so a Stripe outage can't take provisioning down with it;
+// the checkout charges the real price regardless of what the label claims.
+type billingTier struct {
+	Key   string `json:"key"`
+	Name  string `json:"name"`
+	Label string `json:"label"`
+	Price string `json:"price"`
+}
+
 // stripeBilling holds the cloud service's Stripe configuration. nil on a
 // deployment that doesn't offer upgrades — billing stays strictly additive.
 type stripeBilling struct {
-	apiBase       string // https://api.stripe.com (tests point it at a stub)
-	key           string // secret (restricted) API key
-	webhookSecret string // signing secret for the webhook endpoint
-	priceID       string // the one subscription price (slice 1: no price book)
+	apiBase       string        // https://api.stripe.com (tests point it at a stub)
+	key           string        // secret (restricted) API key
+	webhookSecret string        // signing secret for the webhook endpoint
+	tiers         []billingTier // the price book, in display order
 	client        *http.Client
 }
 
+// tier looks a purchasable tier up by key.
+func (b *stripeBilling) tier(key string) (billingTier, bool) {
+	for _, t := range b.tiers {
+		if t.Key == key {
+			return t, true
+		}
+	}
+	return billingTier{}, false
+}
+
+// publicTiers is what listings expose: everything a picker needs. (Price ids
+// aren't secret, but clients have no use for them — keys route instead.)
+func (b *stripeBilling) publicTiers() []map[string]string {
+	out := make([]map[string]string, 0, len(b.tiers))
+	for _, t := range b.tiers {
+		out = append(out, map[string]string{"key": t.Key, "name": t.Name, "label": t.Label})
+	}
+	return out
+}
+
 // newStripeBilling wires billing from config. All-empty → nil (billing off);
-// partial config is a deployment mistake and errors rather than half-working.
-func newStripeBilling(key, webhookSecret, priceID, apiBase string) (*stripeBilling, error) {
-	if key == "" && webhookSecret == "" && priceID == "" {
+// partial or malformed config is a deployment mistake and errors rather than
+// half-working. pricesJSON is a JSON array of billingTier.
+func newStripeBilling(key, webhookSecret, pricesJSON, apiBase string) (*stripeBilling, error) {
+	if key == "" && webhookSecret == "" && pricesJSON == "" {
 		return nil, nil
 	}
-	if key == "" || webhookSecret == "" || priceID == "" {
-		return nil, fmt.Errorf("partial Stripe config: LCHAT_STRIPE_SECRET_KEY, LCHAT_STRIPE_WEBHOOK_SECRET and LCHAT_STRIPE_PRICE_ID must all be set (or none)")
+	if key == "" || webhookSecret == "" || pricesJSON == "" {
+		return nil, fmt.Errorf("partial Stripe config: LCHAT_STRIPE_SECRET_KEY, LCHAT_STRIPE_WEBHOOK_SECRET and LCHAT_STRIPE_PRICES must all be set (or none)")
+	}
+	var tiers []billingTier
+	if err := json.Unmarshal([]byte(pricesJSON), &tiers); err != nil {
+		return nil, fmt.Errorf("LCHAT_STRIPE_PRICES: %w (want a JSON array of {key,name,label,price})", err)
+	}
+	if len(tiers) == 0 {
+		return nil, fmt.Errorf("LCHAT_STRIPE_PRICES: no tiers configured")
+	}
+	seen := map[string]bool{}
+	for _, t := range tiers {
+		if t.Key == "" || t.Name == "" || t.Label == "" || t.Price == "" {
+			return nil, fmt.Errorf("LCHAT_STRIPE_PRICES: tier %+v is missing a field (need key, name, label, price)", t)
+		}
+		if seen[t.Key] {
+			return nil, fmt.Errorf("LCHAT_STRIPE_PRICES: duplicate tier key %q", t.Key)
+		}
+		seen[t.Key] = true
 	}
 	return &stripeBilling{
 		apiBase:       strings.TrimRight(apiBase, "/"),
 		key:           key,
 		webhookSecret: webhookSecret,
-		priceID:       priceID,
+		tiers:         tiers,
 		client:        &http.Client{Timeout: 30 * time.Second},
 	}, nil
 }
@@ -77,6 +129,7 @@ func (s *cloudServer) checkoutHandler(w http.ResponseWriter, r *http.Request) {
 	host := strings.ToLower(strings.TrimSpace(r.PathValue("host")))
 	var req struct {
 		Requester  string `json:"requester"`
+		Tier       string `json:"tier"`
 		SuccessURL string `json:"success_url"`
 		CancelURL  string `json:"cancel_url"`
 	}
@@ -87,6 +140,11 @@ func (s *cloudServer) checkoutHandler(w http.ResponseWriter, r *http.Request) {
 	req.Requester = strings.TrimSpace(req.Requester)
 	if req.Requester == "" || !validRedirectURL(req.SuccessURL) || !validRedirectURL(req.CancelURL) {
 		writeControlErr(w, http.StatusBadRequest, "bad_request", "requester, success_url and cancel_url required")
+		return
+	}
+	tier, ok := s.billing.tier(req.Tier)
+	if !ok {
+		writeControlErr(w, http.StatusBadRequest, "bad_request", "unknown tier")
 		return
 	}
 	id, owned, err := s.db.spaceOwned(callerID, req.Requester, host)
@@ -105,9 +163,9 @@ func (s *cloudServer) checkoutHandler(w http.ResponseWriter, r *http.Request) {
 		writeControlErr(w, http.StatusConflict, "already_upgraded", "this space is already upgraded")
 		return
 	}
-	checkoutURL, err := s.billing.createCheckoutSession(id, req.SuccessURL, req.CancelURL)
+	checkoutURL, err := s.billing.createCheckoutSession(id, tier, req.SuccessURL, req.CancelURL)
 	if err != nil {
-		log.Printf("cloud: checkout for %s (id %d): %v", host, id, err)
+		log.Printf("cloud: checkout for %s (id %d, tier %s): %v", host, id, tier.Key, err)
 		writeControlErr(w, http.StatusBadGateway, "checkout_failed", "couldn't start the checkout — please try again")
 		return
 	}
@@ -123,15 +181,19 @@ func validRedirectURL(raw string) bool {
 
 // createCheckoutSession asks Stripe for a hosted Checkout page. The space's
 // ledger id rides in client_reference_id (routes checkout.session.completed)
-// and in the subscription's metadata (routes every later subscription event).
-func (b *stripeBilling) createCheckoutSession(spaceID int64, successURL, cancelURL string) (string, error) {
+// and in the subscription's metadata (routes every later subscription event);
+// the tier key rides in the session metadata so completion records what was
+// bought.
+func (b *stripeBilling) createCheckoutSession(spaceID int64, tier billingTier, successURL, cancelURL string) (string, error) {
 	id := strconv.FormatInt(spaceID, 10)
 	form := url.Values{}
 	form.Set("mode", "subscription")
-	form.Set("line_items[0][price]", b.priceID)
+	form.Set("line_items[0][price]", tier.Price)
 	form.Set("line_items[0][quantity]", "1")
 	form.Set("client_reference_id", id)
+	form.Set("metadata[tier]", tier.Key)
 	form.Set("subscription_data[metadata][space_id]", id)
+	form.Set("subscription_data[metadata][tier]", tier.Key)
 	form.Set("success_url", successURL)
 	form.Set("cancel_url", cancelURL)
 
@@ -221,10 +283,11 @@ func (s *cloudServer) stripeWebhookHandler(w http.ResponseWriter, r *http.Reques
 // later event.
 func (s *cloudServer) handleCheckoutCompleted(raw json.RawMessage) error {
 	var obj struct {
-		Mode              string `json:"mode"`
-		ClientReferenceID string `json:"client_reference_id"`
-		Customer          string `json:"customer"`
-		Subscription      string `json:"subscription"`
+		Mode              string            `json:"mode"`
+		ClientReferenceID string            `json:"client_reference_id"`
+		Customer          string            `json:"customer"`
+		Subscription      string            `json:"subscription"`
+		Metadata          map[string]string `json:"metadata"`
 	}
 	if err := json.Unmarshal(raw, &obj); err != nil {
 		return err
@@ -237,9 +300,10 @@ func (s *cloudServer) handleCheckoutCompleted(raw json.RawMessage) error {
 		log.Printf("cloud: webhook checkout.session.completed without a space reference (%q) — ignoring", obj.ClientReferenceID)
 		return nil
 	}
-	switch err := s.db.markSpacePaid(id, obj.Customer, obj.Subscription); err {
+	switch err := s.db.markSpacePaid(id, obj.Customer, obj.Subscription, obj.Metadata["tier"]); err {
 	case nil:
-		log.Printf("cloud: space id %d upgraded (checkout complete)", id)
+		log.Printf("cloud: space id %d upgraded (checkout complete, tier %s)", id, obj.Metadata["tier"])
+		s.pushQuotaByID(id) // raise the space's storage cap to its new tier
 		return nil
 	case sql.ErrNoRows:
 		log.Printf("cloud: webhook checkout for unknown space id %d — ignoring", id)
@@ -302,6 +366,7 @@ func (s *cloudServer) handleSubscriptionEvent(evType string, raw json.RawMessage
 	switch err := s.db.setEntitlement(id, ent, paidUntil); err {
 	case nil:
 		log.Printf("cloud: space id %d entitlement → %s (subscription %s)", id, ent, obj.Status)
+		s.pushQuotaByID(id) // entitlement moved — re-apply the matching storage cap
 		return nil
 	case sql.ErrNoRows:
 		log.Printf("cloud: webhook %s for unknown space id %d — ignoring", evType, id)

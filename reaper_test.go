@@ -2,11 +2,13 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -212,6 +214,65 @@ func TestReapOnceSkipsWhenStatsUnavailable(t *testing.T) {
 	}
 	if deleted["flaky.11ch.at"] {
 		t.Error("a space whose emptiness is unknown must NOT be reaped")
+	}
+}
+
+// ---- reaping a hibernating space -----------------------------------------------
+
+// End-to-end through the REAL control daemon: a hibernate-created space that
+// never woke (route + env, no DB, no unit, no process) must be reapable — its
+// stats answer definitionally from the registry, and the delete must not depend
+// on a systemd unit existing.
+func TestReapNeverWokenHibernatingSpace(t *testing.T) {
+	reg := controlTestEnv(t)
+	const host = "dead.11ch.at"
+
+	// Systemd stand-in: stopping the (nonexistent) instance unit FAILS, as a
+	// systemd that errors on unknown units would — the hibernating delete path
+	// must shrug (best-effort), not abort the reap.
+	var calls []string
+	systemctl = func(args ...string) error {
+		call := strings.Join(args, " ")
+		calls = append(calls, call)
+		if call == "disable --now lchat@"+host {
+			return fmt.Errorf("unit lchat@%s not loaded", host)
+		}
+		return nil
+	}
+
+	// The register-only footprint a hibernate-create leaves when its first wake
+	// never happened: a routed row + env file. No DB, no unit, no process.
+	if err := reg.upsert(Route{Host: host, Kind: "instance",
+		Socket: filepath.Join(instanceSocketDir, host+".sock"), Status: "ready", Hibernate: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeEnvFile(filepath.Join(instanceDataDir, host+".env"), map[string]string{"LCHAT_ADMIN_TOKEN": "tok"}); err != nil {
+		t.Fatal(err)
+	}
+
+	token := "ctl"
+	c := &controld{reg: reg, tokenHash: hashToken(token), maxInstances: 40, minFreeGB: 5}
+	sock := fakeControl(t, c.handler().ServeHTTP)
+
+	db := openTestCloudDB(t)
+	now := time.Unix(2_000_000_000, 0)
+	id := insertSpaceRow(t, db, host, now.Add(-20*24*time.Hour).Unix())
+	s := &cloudServer{db: db, control: controlClient(sock), controlToken: token, reapAfter: 14 * 24 * time.Hour}
+
+	reaped, kept := s.reapOnce(now)
+	if reaped != 1 || kept != 0 {
+		t.Fatalf("reaped=%d kept=%d, want 1/0 (calls: %v)", reaped, kept, calls)
+	}
+	// Route gone, env archived (recoverable), ledger row cleared.
+	if rt, _ := reg.get(host); rt != nil {
+		t.Errorf("route still present: %+v", rt)
+	}
+	matches, err := filepath.Glob(filepath.Join(instanceDataDir, "trash", host+"-*", host+".env"))
+	if err != nil || len(matches) != 1 {
+		t.Errorf("archived env not in trash (matches=%v err=%v)", matches, err)
+	}
+	if _, ok, _ := db.spaceOwnedByID(t, id); ok {
+		t.Error("ledger row should be cleared")
 	}
 }
 

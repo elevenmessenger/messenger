@@ -60,7 +60,17 @@ public enum ECIES {
     /// byte-compatible with web/static/crypto.js `wrapThreadKey`. Used when starting
     /// a chat: the new thread key is wrapped to each member (including yourself).
     public static func wrap(rawKey: Data, recipientPubB64: String) throws -> String {
-        guard rawKey.count == 32, let recipientRaw = Data(base64urlEncoded: recipientPubB64) else {
+        guard rawKey.count == 32 else { throw CryptoError.badWrap }
+        return try seal(bytes: rawKey, recipientPubB64: recipientPubB64)
+    }
+
+    /// Seals arbitrary bytes to a recipient's public key — the twin of the
+    /// web's `sealForPub` (web/static/crypto.js): the exact wire shape of
+    /// `wrap`, without the 32-byte payload rule. Used for the per-viewer
+    /// nicknames blob (#577), sealed to one's OWN public key so only the
+    /// member's devices can open it.
+    public static func seal(bytes: Data, recipientPubB64: String) throws -> String {
+        guard let recipientRaw = Data(base64urlEncoded: recipientPubB64) else {
             throw CryptoError.badWrap
         }
         do {
@@ -69,14 +79,25 @@ public enum ECIES {
             let shared = try eph.sharedSecretFromKeyAgreement(with: recipient)
             let aes = shared.hkdfDerivedSymmetricKey(
                 using: SHA256.self, salt: Data(), sharedInfo: info, outputByteCount: 32)
-            let box = try AES.GCM.seal(rawKey, using: aes)
+            let box = try AES.GCM.seal(bytes, using: aes)
             guard let combined = box.combined else { throw CryptoError.sealFailed } // iv||ct||tag
-            var out = Data(eph.publicKey.x963Representation) // 65-byte uncompressed point
+            var out = Data(eph.publicKey.x963Representation)
             out.append(combined)
             return out.base64urlEncodedString()
         } catch {
             throw CryptoError.badWrap
         }
+    }
+
+    /// Opens a `seal`/`sealForPub` blob with the PKCS#8 private key string,
+    /// returning the plaintext bytes — `unwrap` without the thread-key length
+    /// rule (the web twin is `openSealed`).
+    public static func open(sealedB64: String, privPkcs8B64: String) throws -> Data {
+        guard let pkcs8 = Data(base64urlEncoded: privPkcs8B64),
+              let priv = try? P256.KeyAgreement.PrivateKey(derRepresentation: pkcs8) else {
+            throw CryptoError.badWrap
+        }
+        return try unwrapBytes(wrappedB64: sealedB64, priv: priv)
     }
 
     /// Arbitrary-length variant of `unwrap`, taking a live private key: the

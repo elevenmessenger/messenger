@@ -61,6 +61,39 @@ var releasePubKeyB64 = "6pL2QKDCfXqcYGR6Vr5uUZZKrpV6YVwg9rV0Okb8LY8="
 var releaseManifestURL = envOr("LCHAT_UPDATE_MANIFEST_URL",
 	"https://github.com/elevenmessenger/releases/releases/download/server/manifest.json")
 
+// releaseMirrorURL is the optional second home for the feed — a plain HTTPS
+// base (e.g. https://<bucket>.s3.<region>.amazonaws.com/releases) that
+// deploy/release-server.sh keeps in sync when LCHAT_RELEASE_MIRROR_BUCKET is
+// set at publish time. GitHub's asset CDN has served freshly-clobbered
+// manifests stale (and brand-new binaries 404) for minutes after a publish,
+// and that feed is the whole fleet's update path — the mirror exists purely
+// for availability. It needs no integrity trust of its own: everything
+// fetched from it passes the exact same Ed25519 signature and sha256 checks
+// as the primary, so a compromised mirror can only cause a refusal, never an
+// install. Empty (the default) disables all mirror behaviour.
+var releaseMirrorURL = envOr("LCHAT_RELEASE_MIRROR_URL", "")
+
+// mirrorManifestURL is where a mirror base keeps the feed itself.
+func mirrorManifestURL(base string) string {
+	return strings.TrimRight(base, "/") + "/manifest.json"
+}
+
+// mirrorBinaryURL maps a binary's primary URL onto the mirror, which stores
+// each artifact under its last two path segments
+// (server-<ver>/lchat-linux-<arch> — the GitHub layout, copied verbatim by
+// release-server.sh). "" when the primary URL doesn't have that shape.
+func mirrorBinaryURL(base, primary string) string {
+	u, err := url.Parse(primary)
+	if err != nil {
+		return ""
+	}
+	segs := strings.Split(strings.Trim(u.Path, "/"), "/")
+	if len(segs) < 2 || segs[len(segs)-2] == "" || segs[len(segs)-1] == "" {
+		return ""
+	}
+	return strings.TrimRight(base, "/") + "/" + segs[len(segs)-2] + "/" + segs[len(segs)-1]
+}
+
 type releaseEntry struct {
 	Version string `json:"version"`
 	// The flat fields are the amd64 binary — kept flat (not per-arch keyed) so

@@ -31,3 +31,4 @@ CLAUDE.local.md
 ios/LChatCore/.build/
 # Per-user Xcode state for the SwiftPM package (scheme mgmt, breakpoints, etc.)
 ios/LChatCore/.swiftpm/
+home/home

@@ -77,6 +77,16 @@ is a server**, and adding one to a thread extends that thread's E2E envelope to
 the machine the operator chose. Where that machine lives is the single biggest
 security decision the operator makes about bots.
 
+One wrinkle of being a persistent outbound client: on a **hibernating**
+instance (the activator, `activator.go`), an always-on sidecar would either
+hold the instance awake forever or wake it right back on every reconnect. So
+there the sidecar is **co-spawned** — started by the activator when its
+instance wakes, stopped first when it sleeps — and every request the Go
+sidecar makes carries a marker header the router excludes from the instance's
+idle clock (`internal/bot/sidecarmark.go`). None of this changes the trust
+model: the sidecar is still its own process with its own keys, still outbound-
+only. See `docs/instance-router.md § Sidecars on hibernating instances`.
+
 ## Direction: a Go sidecar (decided 2026-07-06, shipped 2026-07-07)
 
 The sidecar was ported to **Go** — a subcommand of the single binary (`lchat

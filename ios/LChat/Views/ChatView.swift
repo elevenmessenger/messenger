@@ -36,6 +36,9 @@ struct ChatView: View {
     @State private var fullFrame: CGRect = .zero // the full-bleed webview, global coords
     @State private var safeFrame: CGRect = .zero // the safe region between the bars
     @State private var avatarPop = false // header avatar springs to full size once the pane lands
+    // The DM partner's profile card (rename them for yourself there — #577).
+    @State private var profileUid: ProfileTarget?
+    struct ProfileTarget: Identifiable { let id: String }
     // The native typeahead (token under the caret + ranked candidates) —
     // computed locally, no webview round-trip.
     @State private var nativeTypeahead: (token: ComposerToken, items: [TypeaheadItem])?
@@ -98,6 +101,13 @@ struct ChatView: View {
     // pill's top edge slightly). The offset lifts the whole stack up into the (now
     // transparent) bar so the avatar's top lines up with the back button / ⋯. The
     // pill's material + explicit colour keep the name legible over any message.
+    // The DM partner's uid — the header opens their profile card (rename them
+    // for yourself there, #577), like tapping the web header title.
+    private var dmPartner: String? {
+        guard thread.kind == "dm" else { return nil }
+        return thread.members.first { $0 != store.myUserId }
+    }
+
     private var chatHeader: some View {
         VStack(spacing: -5) {
             Avatar(name: thread.title, size: 54, source: thread.avatar)
@@ -115,6 +125,10 @@ struct ChatView: View {
         .padding(.bottom, 6)
         .offset(y: -52) // rise up level with the top of the back button / ⋯ menu
         .accessibilityElement(children: .combine)
+        .contentShape(Rectangle())
+        .onTapGesture { if let uid = dmPartner { profileUid = ProfileTarget(id: uid) } }
+        .accessibilityAddTraits(dmPartner != nil ? .isButton : [])
+        .accessibilityHint(dmPartner != nil ? "Shows their profile" : "")
     }
 
     var body: some View {
@@ -187,7 +201,19 @@ struct ChatView: View {
         // pop, and no title-colour flash. Its own offset lifts it into the bar; the
         // feed's top inset (pushInsets) still grows to clear its laid-out height.
         .safeAreaInset(edge: .top, spacing: 0) {
-            if !isMac { chatHeader }
+            VStack(spacing: 0) {
+                if !isMac { chatHeader }
+                // A DM partner renamed themself past my name for them (#577):
+                // the keep/adopt choice, inline under the header.
+                RenameBanner(store: store, thread: thread)
+            }
+        }
+        .sheet(item: $profileUid) { target in
+            MemberProfileSheet(store: store, uid: target.id) { e in
+                Avatar(name: store.displayName(for: e), size: 72,
+                       source: store.avatarSource(for: e))
+            }
+            .presentationDetents([.medium])
         }
         .toolbar {
             // Top-right overflow: the companion-app view switch (named for
@@ -346,7 +372,8 @@ struct ChatView: View {
         // web's commandCatalog(threadId). The webview runs whatever's picked.
         let items = typeaheadItems(token, roster: store.roster,
                                    myUserId: store.myUserId, hasBot: hasBot,
-                                   appCommands: AppDefaultCommand.localCommands(appID: thread.appId))
+                                   appCommands: AppDefaultCommand.localCommands(appID: thread.appId),
+                                   displayNames: store.displayLabelMap())
         nativeTypeahead = items.isEmpty ? nil : (token, items)
     }
 

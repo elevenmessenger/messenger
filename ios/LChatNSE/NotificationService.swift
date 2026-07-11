@@ -56,8 +56,16 @@ final class NotificationService: UNNotificationServiceExtension {
         // reactions to legacy uid-less messages) get a passive, silent entry —
         // no sound, no banner, no lit screen; it only lands in the notification
         // list. The author gets the real banner.
+        // Senders resolve through the parked member-name map — the name THIS
+        // member shows for them (per-viewer names, #577) — falling back to
+        // the payload's snapshot for older entries.
+        let senderName = { (uid: String?, fallback: String?) -> String? in
+            if let uid, let named = entry.names?[uid], !named.isEmpty { return named }
+            return fallback
+        }
+
         if payload.isReactionEvent {
-            let sender = payload.name ?? "Someone"
+            let sender = senderName(payload.uid, payload.name) ?? "Someone"
             let emoji = payload.emoji ?? ""
             content.title = entry.title
             content.threadIdentifier = thread
@@ -78,7 +86,7 @@ final class NotificationService: UNNotificationServiceExtension {
             return
         }
 
-        let sender = payload.name ?? "Someone"
+        let sender = senderName(payload.uid, payload.name) ?? "Someone"
         var text = payload.text ?? ""
         if text.isEmpty {
             let n = payload.attachments?.count ?? 0
@@ -96,7 +104,7 @@ final class NotificationService: UNNotificationServiceExtension {
         // anything the restyle can't handle (no entitlement, no cached photo →
         // monogram is still applied by the system).
         var deliver: UNNotificationContent = content
-        if let name = payload.name, !name.isEmpty,
+        if let name = senderName(payload.uid, payload.name), !name.isEmpty,
            let styled = CommunicationNotification.decorate(
                content, senderName: name, senderUID: payload.uid,
                origin: entry.origin, conversationID: thread,

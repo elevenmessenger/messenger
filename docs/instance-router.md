@@ -249,6 +249,35 @@ regenerate `/etc/hosts` on boot, disable that so the pins persist.)
 Its secrets (an API key, the persisted agent sessions) live in its own env +
 disk, the same way the messenger's admin token lives in the instance DB.
 
+### Sidecars on hibernating instances: co-spawn
+
+A **hibernating** instance (activator-managed, `lchat hibernate <host> --on`)
+doesn't keep its sidecar on the always-on unit — a persistent WebSocket client
+would either hold the sleeping instance awake forever or turn its reconnect
+loop into a wake loop. Instead the activator **co-spawns** the sidecar: when a
+wake brings the instance up (socket healthy, replication running), it also
+execs `live/<host> bot run` under `/data/<host>-bot.env` — the same file the
+unit reads; "has a sidecar" *is* that file existing — and at sleep it SIGTERMs
+the sidecar *first*, then stops the instance. The sidecar exists exactly while
+its instance is awake. If it dies in between, the activator restarts it with
+capped exponential backoff (`Restart=always`, cheaply); if it won't start at
+all, the instance still serves — members before bots.
+
+Because the sidecar dials the instance's *public URL through the router* (the
+loopback pin above), its traffic marks itself with a header
+(`X-Lchat-Sidecar`, `internal/bot/sidecarmark.go`) that the activator excludes
+from the idle clock and refuses to be woken by — otherwise the pair could
+never sleep. The marker is spoofable-but-harmless: it only downgrades the
+sender's own requests (no activity credit; 503 while asleep) and the router
+strips it before proxying. The Node reference sidecar (`agent/`) does **not**
+send the marker, so it isn't suitable for a hibernating instance — use the Go
+sidecar there. The flip commands hand the unit over automatically:
+`hibernate --on` disables `lchat-bot@<host>` (co-spawn takes over),
+`hibernate --off` re-enables it once the instance unit is healthy. One honest
+gap: member-bot charters run in the sidecar, so a sleeping instance's charter
+schedules don't fire until something else wakes it — the due-time index covers
+server-side schedules (future messages, reminders) only.
+
 ### Migrating a Node sidecar to Go
 
 The session files are **byte-compatible** (`internal/bot/session.go` matches the

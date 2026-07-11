@@ -18,6 +18,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"lchat/internal/bot"
 )
 
 // --- fakes -------------------------------------------------------------------
@@ -57,6 +59,10 @@ type fakeProc struct {
 	// stopGate, when non-nil, blocks stop() until closed — holds an entry in
 	// the stopping state so a test can poke at it.
 	stopGate chan struct{}
+	// label + rec feed the backend's order log ("instance" / "sidecar"), so
+	// the co-spawn/co-stop tests can assert interleavings.
+	label string
+	rec   *fakeBackend
 }
 
 func (p *fakeProc) stop(context.Context) error {
@@ -67,8 +73,11 @@ func (p *fakeProc) stop(context.Context) error {
 		<-gate
 	}
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	p.stopped = true
+	p.mu.Unlock()
+	if p.rec != nil {
+		p.rec.record("stop:" + p.label)
+	}
 	return nil
 }
 func (p *fakeProc) exited() bool {
@@ -98,6 +107,30 @@ type fakeBackend struct {
 	procs      []*fakeProc
 	dueVal     int64 // what the instance reports at the sleep-time next-due probe
 	dueErr     error // when non-nil, the probe fails (dead socket, missing token, …)
+
+	// Bot sidecar co-spawn. sidecarStaged is hasSidecar's answer (false by
+	// default, so every pre-co-spawn test doubles as the "host without a
+	// sidecar spawns none" case); sidecarErr injects spawn failures.
+	sidecarStaged bool
+	sidecarErr    error
+	sidecarStarts int
+	sidecars      []*fakeProc
+	// order interleaves backend calls and proc stops (start:instance,
+	// start:sidecar, nextDue, stop:sidecar, stop:instance) for the ordering
+	// assertions.
+	order []string
+}
+
+func (b *fakeBackend) record(ev string) {
+	b.mu.Lock()
+	b.order = append(b.order, ev)
+	b.mu.Unlock()
+}
+
+func (b *fakeBackend) events() []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return append([]string(nil), b.order...)
 }
 
 func (b *fakeBackend) acquire(context.Context, string) (actLease, error) {
@@ -123,8 +156,9 @@ func (b *fakeBackend) restore(context.Context, string, string) error {
 func (b *fakeBackend) start(context.Context, Route) (actProc, error) {
 	b.mu.Lock()
 	b.starts++
+	b.order = append(b.order, "start:instance")
 	gate := b.startGate
-	proc := &fakeProc{}
+	proc := &fakeProc{label: "instance", rec: b}
 	b.procs = append(b.procs, proc)
 	b.mu.Unlock()
 	if gate != nil {
@@ -136,10 +170,48 @@ func (b *fakeBackend) start(context.Context, Route) (actProc, error) {
 func (b *fakeBackend) nextDue(context.Context, Route) (int64, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	b.order = append(b.order, "nextDue")
 	if b.dueErr != nil {
 		return 0, b.dueErr
 	}
 	return b.dueVal, nil
+}
+
+func (b *fakeBackend) hasSidecar(string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.sidecarStaged
+}
+
+func (b *fakeBackend) startSidecar(context.Context, Route) (actProc, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.sidecarStarts++
+	b.order = append(b.order, "start:sidecar")
+	if b.sidecarErr != nil {
+		return nil, b.sidecarErr
+	}
+	p := &fakeProc{label: "sidecar", rec: b}
+	b.sidecars = append(b.sidecars, p)
+	return p, nil
+}
+
+func (b *fakeBackend) sidecarStartCount() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.sidecarStarts
+}
+
+func (b *fakeBackend) lastSidecar() *fakeProc {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.sidecars[len(b.sidecars)-1]
+}
+
+func (b *fakeBackend) setSidecarErr(err error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.sidecarErr = err
 }
 
 func (b *fakeBackend) setDue(v int64) {
@@ -199,8 +271,11 @@ func testActivator(t *testing.T, idle time.Duration) (*activatorSvc, *fakeBacken
 }
 
 func testRoute(host string) Route {
+	// Hibernate is set because these routes model activator-managed hosts —
+	// the per-host gate (dueInstances, the router's upstream flag) only acts
+	// on flagged instances.
 	return Route{Host: host, Kind: "instance", Socket: "/tmp/nope.sock",
-		DBPath: filepath.Join("/tmp", host+".db")}
+		DBPath: filepath.Join("/tmp", host+".db"), Hibernate: true}
 }
 
 // (waitFor — poll until a condition holds — is shared from bot_run_test.go;
@@ -432,7 +507,7 @@ func TestActivatorLeaseContention503(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open registry: %v", err)
 	}
-	if err := reg.upsert(Route{Host: "held.example.com", Kind: "instance", Socket: "/tmp/held.sock"}); err != nil {
+	if err := reg.upsert(Route{Host: "held.example.com", Kind: "instance", Socket: "/tmp/held.sock", Hibernate: true}); err != nil {
 		t.Fatalf("upsert: %v", err)
 	}
 	rt, err := newRouter(reg, a)
@@ -457,6 +532,148 @@ func TestActivatorLeaseContention503(t *testing.T) {
 	}
 	if a.entryCount() != 0 {
 		t.Fatal("failed wake left an entry behind")
+	}
+}
+
+// Per-host gating (#550 Part 4 v2 opt-in): with the activator CONFIGURED, only
+// a hibernate-flagged instance goes through the wake path; an unflagged one is
+// proxied straight, exactly as if there were no activator at all — the
+// deploy-safety property that lets the bucket env ship fleet-wide before any
+// host is flagged.
+func TestRouterPerHostHibernateGating(t *testing.T) {
+	a, b, _, reg := testActivator(t, time.Minute)
+
+	// Two live backends playing the instances. The flagged host's listener
+	// stands in for the child a wake would have spawned (the fake backend's
+	// start() spawns nothing).
+	bind := func(name string) string {
+		sock := tmpSock(t)
+		ln, err := net.Listen("unix", sock)
+		if err != nil {
+			t.Fatalf("listen unix: %v", err)
+		}
+		srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			io.WriteString(w, name)
+		})}
+		go srv.Serve(ln)
+		t.Cleanup(func() { srv.Close() })
+		return sock
+	}
+	if err := reg.upsert(Route{Host: "hib.example.com", Kind: "instance", Socket: bind("hib"), Hibernate: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.upsert(Route{Host: "plain.example.com", Kind: "instance", Socket: bind("plain")}); err != nil {
+		t.Fatal(err)
+	}
+
+	rt, err := newRouter(reg, a)
+	if err != nil {
+		t.Fatalf("new router: %v", err)
+	}
+	front := httptest.NewServer(rt)
+	t.Cleanup(front.Close)
+
+	// The unflagged host: proxied straight, the activator never touched.
+	if body, code := proxyGet(t, front.URL, "plain.example.com"); code != 200 || body != "plain" {
+		t.Fatalf("unflagged host: got %d %q, want 200 plain", code, body)
+	}
+	if acquires, _, starts := b.counts(); acquires != 0 || starts != 0 {
+		t.Fatalf("unflagged instance touched the activator (acquires=%d starts=%d)", acquires, starts)
+	}
+
+	// The flagged host: served through a full wake — lease, restore, spawn.
+	if body, code := proxyGet(t, front.URL, "hib.example.com"); code != 200 || body != "hib" {
+		t.Fatalf("flagged host: got %d %q, want 200 hib", code, body)
+	}
+	if acquires, restores, starts := b.counts(); acquires != 1 || restores != 1 || starts != 1 {
+		t.Fatalf("flagged host skipped the wake path: acquires=%d restores=%d starts=%d (want 1 each)", acquires, restores, starts)
+	}
+}
+
+// A reload that finds an awake host no longer hibernate-flagged retires its
+// child — stopped, final-checkpointed (replication closed), entry forgotten —
+// the router-process half of `lchat hibernate --off`. And once the flag is
+// off, a recorded next_due no longer wakes it: the due index only acts on
+// hibernating hosts, so a systemd-managed instance can never be spawned
+// against its own unit.
+func TestActivatorReloadRetiresUnflaggedHost(t *testing.T) {
+	a, b, clk, reg := testActivator(t, time.Hour)
+	route := testRoute("flip.example.com")
+	if err := reg.upsert(route); err != nil {
+		t.Fatal(err)
+	}
+	rt, err := newRouter(reg, a)
+	if err != nil {
+		t.Fatalf("new router: %v", err)
+	}
+
+	release, err := a.beginRequest(context.Background(), route)
+	if err != nil {
+		t.Fatalf("beginRequest: %v", err)
+	}
+	release()
+	// The retire's sleep re-records next_due AFTER the flag is cleared; an
+	// already-past value must stay inert under the flag filter.
+	b.setDue(clk.now().Add(-5 * time.Second).Unix())
+
+	if err := reg.setHibernate("flip.example.com", false); err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.reload(); err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	waitFor(t, "retire", func() bool { return a.entryCount() == 0 })
+	if !b.lastProc().isStopped() {
+		t.Fatal("retired child was not stopped")
+	}
+	if !b.lastRep().isClosed() {
+		t.Fatal("retired child's replication was not closed (no final checkpoint/lease release)")
+	}
+
+	// The due sweeper must not resurrect a host that's back under systemd.
+	a.sweepOnce()
+	if _, _, starts := b.counts(); starts != 1 {
+		t.Fatalf("starts=%d after retire, want 1 (no due wake for a systemd-managed host)", starts)
+	}
+}
+
+// A retire that lands mid-wake can't stop the child yet — it finishes the job
+// once the wake resolves, so a flip-off during the small wake window still
+// releases cleanly.
+func TestActivatorRetireDuringWake(t *testing.T) {
+	a, b, clk, reg := testActivator(t, time.Hour)
+	route := testRoute("mid.example.com")
+	if err := reg.upsert(route); err != nil {
+		t.Fatal(err)
+	}
+	rt, err := newRouter(reg, a)
+	if err != nil {
+		t.Fatalf("new router: %v", err)
+	}
+
+	// Start a request-less (due-time) wake and hold it in the waking state.
+	b.startGate = make(chan struct{})
+	if err := reg.setNextDue("mid.example.com", clk.now().Add(-time.Second).Unix()); err != nil {
+		t.Fatal(err)
+	}
+	a.sweepOnce()
+	waitFor(t, "the wake to begin", func() bool { _, _, s := b.counts(); return s == 1 })
+
+	// Flip off mid-wake: the reload's retire must defer, not deadlock.
+	if err := reg.setHibernate("mid.example.com", false); err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.reload(); err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	close(b.startGate)
+
+	waitFor(t, "post-wake retire", func() bool { return a.entryCount() == 0 })
+	if !b.lastProc().isStopped() {
+		t.Fatal("child woken mid-retire was not stopped")
+	}
+	if !b.lastRep().isClosed() {
+		t.Fatal("child woken mid-retire left replication open (lease never released)")
 	}
 }
 
@@ -703,6 +920,300 @@ func TestActivatorDueSurvivesRestart(t *testing.T) {
 	waitFor(t, "post-restart due wake", func() bool { return a2.entryAwake(route.Host) })
 	if _, _, starts := b2.counts(); starts != 1 {
 		t.Fatalf("starts=%d on the new activator, want 1", starts)
+	}
+}
+
+// --- bot sidecar co-spawn ----------------------------------------------------
+
+// indexOf: position of ev in the backend's order log (-1 = absent).
+func indexOf(events []string, ev string) int {
+	for i, e := range events {
+		if e == ev {
+			return i
+		}
+	}
+	return -1
+}
+
+// A host with a sidecar staged gets it co-spawned on wake, strictly AFTER the
+// instance process is up — the sidecar dials the instance, so spawning it
+// first would just burn its reconnect backoff. (Every other test in this file
+// runs with sidecarStaged=false and asserts nothing sidecar-ish happens, which
+// is the "host without a sidecar behaves exactly as today" half.)
+func TestActivatorCoSpawnsSidecarAfterInstance(t *testing.T) {
+	a, b, _, _ := testActivator(t, time.Minute)
+	b.sidecarStaged = true
+
+	release, err := a.beginRequest(context.Background(), testRoute("bots.example.com"))
+	if err != nil {
+		t.Fatalf("beginRequest: %v", err)
+	}
+	release()
+
+	if got := b.sidecarStartCount(); got != 1 {
+		t.Fatalf("sidecar starts = %d, want 1", got)
+	}
+	ev := b.events()
+	if i, s := indexOf(ev, "start:instance"), indexOf(ev, "start:sidecar"); i == -1 || s == -1 || s < i {
+		t.Fatalf("sidecar did not start strictly after the instance: %v", ev)
+	}
+}
+
+// A sidecar that fails to spawn must not fail the wake — members > bots: the
+// space serves without its bots, and the sweeper keeps retrying with backoff
+// until a spawn sticks.
+func TestActivatorSidecarFailureDoesNotFailWake(t *testing.T) {
+	a, b, clk, _ := testActivator(t, time.Hour)
+	b.sidecarStaged = true
+	b.setSidecarErr(errors.New("exec: live symlink gone"))
+	route := testRoute("botless.example.com")
+
+	release, err := a.beginRequest(context.Background(), route)
+	if err != nil {
+		t.Fatalf("beginRequest with a failing sidecar: %v", err)
+	}
+	release()
+	if !a.entryAwake(route.Host) {
+		t.Fatal("instance not awake after a sidecar-only failure")
+	}
+	if got := b.sidecarStartCount(); got != 1 {
+		t.Fatalf("sidecar attempts = %d, want 1 (the wake's)", got)
+	}
+
+	// The sweeper retries: attempt 2 immediately (first retry), then gated by
+	// the doubling backoff; once the fault clears, a retry lands the sidecar.
+	a.sweepOnce()
+	if got := b.sidecarStartCount(); got != 2 {
+		t.Fatalf("sidecar attempts after first sweep = %d, want 2", got)
+	}
+	a.sweepOnce() // still inside the 2s gate — no attempt
+	if got := b.sidecarStartCount(); got != 2 {
+		t.Fatalf("backoff gate ignored: attempts = %d, want 2", got)
+	}
+	b.setSidecarErr(nil)
+	clk.advance(3 * time.Second)
+	a.sweepOnce()
+	if got := b.sidecarStartCount(); got != 3 {
+		t.Fatalf("sidecar attempts after fault cleared = %d, want 3", got)
+	}
+	if b.lastSidecar().isStopped() || b.lastSidecar().exited() {
+		t.Fatal("recovered sidecar isn't running")
+	}
+}
+
+// Co-stop ordering at sleep: the sidecar is stopped FIRST — before the
+// next-due probe (so bots can't shift the schedule being recorded) and before
+// the instance's own stop (so the sidecar never outlives its instance).
+func TestActivatorCoStopOrdering(t *testing.T) {
+	a, b, clk, _ := testActivator(t, 10*time.Second)
+	b.sidecarStaged = true
+
+	release, err := a.beginRequest(context.Background(), testRoute("bots.example.com"))
+	if err != nil {
+		t.Fatalf("beginRequest: %v", err)
+	}
+	release()
+
+	clk.advance(11 * time.Second)
+	a.sweepOnce()
+	waitFor(t, "hibernation", func() bool { return a.entryCount() == 0 })
+
+	if !b.lastSidecar().isStopped() {
+		t.Fatal("sidecar not stopped at sleep")
+	}
+	ev := b.events()
+	sc, due, inst := indexOf(ev, "stop:sidecar"), indexOf(ev, "nextDue"), indexOf(ev, "stop:instance")
+	if sc == -1 || due == -1 || inst == -1 || !(sc < due && due < inst) {
+		t.Fatalf("co-stop order wrong: %v (want stop:sidecar < nextDue < stop:instance)", ev)
+	}
+}
+
+// Orphan prevention: whatever takes the instance down — here a crashed child,
+// but a lost lease and a retire ride the identical stop path — takes the
+// sidecar with it. An orphaned sidecar would reconnect-loop against the router
+// forever (503s at best; a wake source if the marker rule ever broke).
+func TestActivatorInstanceDeathStopsSidecar(t *testing.T) {
+	a, b, _, _ := testActivator(t, time.Hour)
+	b.sidecarStaged = true
+
+	release, err := a.beginRequest(context.Background(), testRoute("bots.example.com"))
+	if err != nil {
+		t.Fatalf("beginRequest: %v", err)
+	}
+	release()
+
+	p := b.lastProc()
+	p.mu.Lock()
+	p.dead = true
+	p.mu.Unlock()
+	a.sweepOnce()
+	waitFor(t, "stand-down", func() bool { return a.entryCount() == 0 })
+	if !b.lastSidecar().isStopped() {
+		t.Fatal("instance died but its sidecar was left running (orphan)")
+	}
+}
+
+// Sidecar death while the instance stays awake: restarted with doubling,
+// capped backoff — Restart=always semantics, sweep-driven — and a run that
+// held for sidecarHealthyRun earns a fresh backoff.
+func TestActivatorSidecarRestartBackoff(t *testing.T) {
+	a, b, clk, _ := testActivator(t, time.Hour)
+	b.sidecarStaged = true
+
+	release, err := a.beginRequest(context.Background(), testRoute("bots.example.com"))
+	if err != nil {
+		t.Fatalf("beginRequest: %v", err)
+	}
+	release()
+	kill := func() {
+		sc := b.lastSidecar()
+		sc.mu.Lock()
+		sc.dead = true
+		sc.mu.Unlock()
+	}
+
+	// T0: first crash — restarted on the next sweep (attempt 2), gate 2s.
+	kill()
+	a.sweepOnce()
+	if got := b.sidecarStartCount(); got != 2 {
+		t.Fatalf("first restart: attempts = %d, want 2", got)
+	}
+	// Crash-loop: still inside the 2s gate — no restart.
+	kill()
+	a.sweepOnce()
+	if got := b.sidecarStartCount(); got != 2 {
+		t.Fatalf("gate ignored: attempts = %d, want 2", got)
+	}
+	// T3: past the 2s gate — attempt 3, gate doubles to 4s.
+	clk.advance(3 * time.Second)
+	a.sweepOnce()
+	if got := b.sidecarStartCount(); got != 3 {
+		t.Fatalf("second restart: attempts = %d, want 3", got)
+	}
+	// T6: 3s later is inside the 4s gate — the doubling is real.
+	kill()
+	clk.advance(3 * time.Second)
+	a.sweepOnce()
+	if got := b.sidecarStartCount(); got != 3 {
+		t.Fatalf("doubled gate ignored: attempts = %d, want 3", got)
+	}
+	// T8: past it — attempt 4 (gate now 8s).
+	clk.advance(2 * time.Second)
+	a.sweepOnce()
+	if got := b.sidecarStartCount(); got != 4 {
+		t.Fatalf("third restart: attempts = %d, want 4", got)
+	}
+	// A healthy run (≥ sidecarHealthyRun) resets the ladder: the next crash
+	// restarts immediately and its gate is back to the 2s base…
+	clk.advance(2 * time.Minute)
+	kill()
+	a.sweepOnce()
+	if got := b.sidecarStartCount(); got != 5 {
+		t.Fatalf("post-healthy restart: attempts = %d, want 5", got)
+	}
+	// …which a 3s advance clears (16s — the unreset ladder — would not).
+	kill()
+	clk.advance(3 * time.Second)
+	a.sweepOnce()
+	if got := b.sidecarStartCount(); got != 6 {
+		t.Fatalf("backoff not reset after a healthy run: attempts = %d, want 6", got)
+	}
+}
+
+// The activity question (#550 Part 4 v2): the co-spawned sidecar dials its
+// instance's public URL through this very router (the box pins its hosted
+// names to loopback), so without the marker its keepalives would be member
+// activity and the pair could never sleep. Full front-door check: marked
+// requests are served while awake — with the marker stripped before the
+// backend — but stamp nothing (the host hibernates on schedule beneath them),
+// and once asleep they get 503 and wake nothing. An outsider spoofing the
+// marker gets exactly that same treatment: it can't wake the host and can't
+// suppress anyone else's stamps (stamps are per-request), so the marker is
+// not a DoS lever in either direction.
+func TestActivatorSidecarRequestsInvisibleToActivity(t *testing.T) {
+	a, b, clk, reg := testActivator(t, 10*time.Second)
+
+	// A live backend listener stands in for the child a wake would have
+	// spawned (the fake backend's start() spawns nothing), recording whether
+	// the sidecar marker ever leaks through the proxy.
+	sock := tmpSock(t)
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatalf("listen unix: %v", err)
+	}
+	var leaked atomic.Bool
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get(bot.SidecarHeader) != "" {
+			leaked.Store(true)
+		}
+		io.WriteString(w, "ok")
+	})}
+	go srv.Serve(ln)
+	t.Cleanup(func() { srv.Close() })
+
+	const host = "bots.example.com"
+	if err := reg.upsert(Route{Host: host, Kind: "instance", Socket: sock, Hibernate: true}); err != nil {
+		t.Fatal(err)
+	}
+	rt, err := newRouter(reg, a)
+	if err != nil {
+		t.Fatalf("new router: %v", err)
+	}
+	front := httptest.NewServer(rt)
+	t.Cleanup(front.Close)
+
+	markedGet := func() int {
+		req, _ := http.NewRequest("GET", front.URL+"/", nil)
+		req.Host = host
+		req.Header.Set(bot.SidecarHeader, "1")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("marked request: %v", err)
+		}
+		defer resp.Body.Close()
+		io.Copy(io.Discard, resp.Body)
+		return resp.StatusCode
+	}
+
+	// A member request wakes the host.
+	if body, code := proxyGet(t, front.URL, host); code != 200 || body != "ok" {
+		t.Fatalf("member wake: got %d %q", code, body)
+	}
+	// Marked requests are served while awake…
+	if code := markedGet(); code != 200 {
+		t.Fatalf("marked request while awake: %d, want 200", code)
+	}
+	// …but keep stamping nothing: sidecar traffic riding through the whole
+	// idle window must not delay the sleep.
+	clk.advance(6 * time.Second)
+	if code := markedGet(); code != 200 {
+		t.Fatalf("marked request mid-window: %d, want 200", code)
+	}
+	clk.advance(5 * time.Second) // 11s since the member request
+	a.sweepOnce()
+	waitFor(t, "hibernation beneath sidecar traffic", func() bool { return a.entryCount() == 0 })
+
+	// Asleep: marked requests are refused and wake NOTHING — this is also the
+	// outsider-spoof case, and it's harmless.
+	if code := markedGet(); code != 503 {
+		t.Fatalf("marked request while asleep: %d, want 503", code)
+	}
+	if a.entryCount() != 0 {
+		t.Fatal("a marked request created an entry (a wake) for a sleeping host")
+	}
+	if _, _, starts := b.counts(); starts != 1 {
+		t.Fatalf("starts = %d after marked requests, want 1 (no sidecar-triggered wake)", starts)
+	}
+	// An unmarked request still wakes it, and the marker never reached the
+	// backend on any request.
+	if _, code := proxyGet(t, front.URL, host); code != 200 {
+		t.Fatalf("member re-wake: %d, want 200", code)
+	}
+	if _, _, starts := b.counts(); starts != 2 {
+		t.Fatalf("starts = %d after member re-wake, want 2", starts)
+	}
+	if leaked.Load() {
+		t.Fatal("the sidecar marker leaked through the proxy to the backend")
 	}
 }
 

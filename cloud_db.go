@@ -65,7 +65,10 @@ CREATE TABLE IF NOT EXISTS spaces (
 	if err := db.migrateSpacesID(); err != nil {
 		return err
 	}
-	return db.migrateBilling()
+	if err := db.migrateBilling(); err != nil {
+		return err
+	}
+	return db.migrateMeter()
 }
 
 // migrateSpacesID rebuilds a spaces table created under the original host-PK
@@ -110,37 +113,75 @@ DROP TABLE spaces_old;`)
 	return err
 }
 
-// migrateBilling adds the billing columns to spaces (see billing.go). This is
-// the ENTIRE billing data footprint, by design: two opaque Stripe ids, a flag,
-// and a period end — never an email, name, or card detail (Stripe holds those;
-// see docs/cloud-provisioner.md § Billing).
-func (db *cloudDB) migrateBilling() error {
+// spacesHasColumn reports whether the spaces table already carries a column —
+// the guard that keeps the billing migrations additive and re-runnable.
+func (db *cloudDB) spacesHasColumn(column string) (bool, error) {
 	rows, err := db.sql.Query(`PRAGMA table_info(spaces)`)
 	if err != nil {
-		return err
+		return false, err
 	}
-	hasBilling := false
+	defer rows.Close()
 	for rows.Next() {
 		var cid, notnull, pk int
 		var name, ctype string
 		var dflt sql.NullString
 		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err != nil {
-			rows.Close()
-			return err
+			return false, err
 		}
-		if name == "entitlement" {
-			hasBilling = true
+		if name == column {
+			return true, nil
 		}
 	}
-	rows.Close()
-	if hasBilling {
-		return nil
-	}
-	_, err = db.sql.Exec(`
+	return false, rows.Err()
+}
+
+// migrateBilling adds the billing columns to spaces (see billing.go). This is
+// the ENTIRE billing data footprint, by design: two opaque Stripe ids, a flag,
+// a tier key, and a period end — never an email, name, or card detail (Stripe
+// holds those; see docs/cloud-provisioner.md § Billing).
+func (db *cloudDB) migrateBilling() error {
+	if has, err := db.spacesHasColumn("entitlement"); err != nil {
+		return err
+	} else if !has {
+		if _, err := db.sql.Exec(`
 ALTER TABLE spaces ADD COLUMN stripe_customer_id TEXT;
 ALTER TABLE spaces ADD COLUMN stripe_subscription_id TEXT;
 ALTER TABLE spaces ADD COLUMN entitlement TEXT NOT NULL DEFAULT 'free';
-ALTER TABLE spaces ADD COLUMN paid_until INTEGER NOT NULL DEFAULT 0;`)
+ALTER TABLE spaces ADD COLUMN paid_until INTEGER NOT NULL DEFAULT 0;`); err != nil {
+			return err
+		}
+	}
+	// tier landed one change after the columns above, so it gets its own guard
+	// (a DB migrated in between has entitlement but not tier).
+	if has, err := db.spacesHasColumn("tier"); err != nil {
+		return err
+	} else if !has {
+		if _, err := db.sql.Exec(`ALTER TABLE spaces ADD COLUMN tier TEXT NOT NULL DEFAULT ''`); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// migrateMeter adds the storage meter's columns (#668 slice 1): the byte count
+// controld last measured and when. Bytes of ciphertext — content-blind, like
+// everything in this ledger.
+func (db *cloudDB) migrateMeter() error {
+	if has, err := db.spacesHasColumn("storage_bytes"); err != nil {
+		return err
+	} else if !has {
+		if _, err := db.sql.Exec(`
+ALTER TABLE spaces ADD COLUMN storage_bytes INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE spaces ADD COLUMN metered_at INTEGER NOT NULL DEFAULT 0;`); err != nil {
+			return err
+		}
+	}
+	// quota_bytes landed one change later (enforcement): what the cloud last
+	// pushed into the instance's LCHAT_BLOB_QUOTA_BYTES. 0 = never pushed.
+	if has, err := db.spacesHasColumn("quota_bytes"); err != nil || has {
+		return err
+	}
+	_, err := db.sql.Exec(`ALTER TABLE spaces ADD COLUMN quota_bytes INTEGER NOT NULL DEFAULT 0`)
 	return err
 }
 
@@ -215,6 +256,11 @@ func (db *cloudDB) revokeCallerToken(id string) (bool, error) {
 // slip past the limit. The row is inserted with a NULL host — the caller turns
 // the returned id into a hostname via sqids, then finalizeSpace records it.
 // overQuota=true (with a zero id) means the request is at/over the limit.
+//
+// Only FREE spaces count against the quota: a paid space carries itself
+// (per-space pricing, #562), so upgrading one frees its slot. Pending creates
+// (NULL host) are free by default and still count — they hold a slot until
+// they finalize or roll back.
 func (db *cloudDB) allocateSpace(callerID, requester string, quota int) (id int64, overQuota bool, err error) {
 	tx, err := db.sql.Begin()
 	if err != nil {
@@ -223,7 +269,8 @@ func (db *cloudDB) allocateSpace(callerID, requester string, quota int) (id int6
 	defer tx.Rollback()
 	var n int
 	if err := tx.QueryRow(
-		`SELECT COUNT(*) FROM spaces WHERE caller_id = ? AND requester = ?`, callerID, requester,
+		`SELECT COUNT(*) FROM spaces WHERE caller_id = ? AND requester = ? AND entitlement = 'free'`,
+		callerID, requester,
 	).Scan(&n); err != nil {
 		return 0, false, err
 	}
@@ -313,14 +360,21 @@ type Space struct {
 	URL         string `json:"url"`
 	CreatedAt   int64  `json:"created_at"`
 	Entitlement string `json:"entitlement"`
+	Tier        string `json:"tier,omitempty"`
 	PaidUntil   int64  `json:"paid_until,omitempty"`
+	// The storage meter's last reading (bytes of ciphertext; 0 = not yet
+	// metered), when it was taken, and the cap last pushed to the instance
+	// (0 = none — the instance's compiled default applies).
+	StorageBytes int64 `json:"storage_bytes,omitempty"`
+	MeteredAt    int64 `json:"metered_at,omitempty"`
+	StorageCap   int64 `json:"storage_cap,omitempty"`
 }
 
 // listSpaces returns a requester's finalized spaces (a NULL host is a create
 // still in flight or one that failed before rollback — not shown).
 func (db *cloudDB) listSpaces(callerID, requester string) ([]Space, error) {
 	rows, err := db.sql.Query(
-		`SELECT host, created_at, entitlement, paid_until FROM spaces
+		`SELECT host, created_at, entitlement, tier, paid_until, storage_bytes, metered_at, quota_bytes FROM spaces
 		 WHERE caller_id = ? AND requester = ? AND host IS NOT NULL ORDER BY id`,
 		callerID, requester,
 	)
@@ -331,7 +385,7 @@ func (db *cloudDB) listSpaces(callerID, requester string) ([]Space, error) {
 	out := []Space{}
 	for rows.Next() {
 		var s Space
-		if err := rows.Scan(&s.Host, &s.CreatedAt, &s.Entitlement, &s.PaidUntil); err != nil {
+		if err := rows.Scan(&s.Host, &s.CreatedAt, &s.Entitlement, &s.Tier, &s.PaidUntil, &s.StorageBytes, &s.MeteredAt, &s.StorageCap); err != nil {
 			return nil, err
 		}
 		s.URL = "https://" + s.Host
@@ -354,13 +408,13 @@ func (db *cloudDB) spaceEntitlement(id int64) (string, error) {
 	return ent, err
 }
 
-// markSpacePaid records a completed checkout: the opaque Stripe ids plus the
-// paid flag. paid_until is left alone — the subscription event that follows the
-// checkout carries the period end (see handleSubscriptionEvent).
-func (db *cloudDB) markSpacePaid(id int64, customerID, subscriptionID string) error {
+// markSpacePaid records a completed checkout: the opaque Stripe ids, the tier
+// bought, plus the paid flag. paid_until is left alone — the subscription event
+// that follows the checkout carries the period end (see handleSubscriptionEvent).
+func (db *cloudDB) markSpacePaid(id int64, customerID, subscriptionID, tier string) error {
 	res, err := db.sql.Exec(
-		`UPDATE spaces SET stripe_customer_id = ?, stripe_subscription_id = ?, entitlement = ? WHERE id = ?`,
-		customerID, subscriptionID, entPaid, id,
+		`UPDATE spaces SET stripe_customer_id = ?, stripe_subscription_id = ?, tier = ?, entitlement = ? WHERE id = ?`,
+		customerID, subscriptionID, tier, entPaid, id,
 	)
 	if err != nil {
 		return err
@@ -383,6 +437,56 @@ func (db *cloudDB) setEntitlement(id int64, ent string, paidUntil int64) error {
 		return sql.ErrNoRows
 	}
 	return nil
+}
+
+// meterRow is one space in the meter's sweep set — enough billing state to
+// reconcile its quota alongside the byte reading.
+type meterRow struct {
+	ID          int64
+	Host        string
+	Entitlement string
+	Tier        string
+	QuotaBytes  int64
+}
+
+// allFinalizedSpaces is the meter's sweep set: every space with a hostname.
+func (db *cloudDB) allFinalizedSpaces() ([]meterRow, error) {
+	rows, err := db.sql.Query(
+		`SELECT id, host, entitlement, tier, quota_bytes FROM spaces WHERE host IS NOT NULL ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []meterRow
+	for rows.Next() {
+		var m meterRow
+		if err := rows.Scan(&m.ID, &m.Host, &m.Entitlement, &m.Tier, &m.QuotaBytes); err != nil {
+			return nil, err
+		}
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
+// spaceBillingByID reads the billing state a quota push needs.
+func (db *cloudDB) spaceBillingByID(id int64) (m meterRow, err error) {
+	m.ID = id
+	err = db.sql.QueryRow(
+		`SELECT COALESCE(host,''), entitlement, tier, quota_bytes FROM spaces WHERE id = ?`, id,
+	).Scan(&m.Host, &m.Entitlement, &m.Tier, &m.QuotaBytes)
+	return m, err
+}
+
+// setQuotaBytes records what the cloud last pushed into an instance's env.
+func (db *cloudDB) setQuotaBytes(id, quota int64) error {
+	_, err := db.sql.Exec(`UPDATE spaces SET quota_bytes = ? WHERE id = ?`, quota, id)
+	return err
+}
+
+// setStorageBytes records one meter reading.
+func (db *cloudDB) setStorageBytes(id, bytes, at int64) error {
+	_, err := db.sql.Exec(`UPDATE spaces SET storage_bytes = ?, metered_at = ? WHERE id = ?`, bytes, at, id)
+	return err
 }
 
 // findSpaceBySubscription maps a Stripe subscription id back to its space — the

@@ -54,7 +54,9 @@ type announcerState struct {
 // announcer announces what ships *after* it, not history.
 func (a *Announcer) Tick() error {
 	if a.client == nil {
-		a.client = &http.Client{Timeout: 30 * time.Second}
+		// Marked like all sidecar-to-instance traffic (sidecarmark.go), so a
+		// recipe's announce poller can't hold a hibernating instance awake.
+		a.client = &http.Client{Timeout: 30 * time.Second, Transport: markTransport{}}
 	}
 	a.declareKind()
 

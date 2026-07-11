@@ -26,6 +26,7 @@ import (
 	"net/http"
 	"os"
 	"os/user"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -55,7 +56,21 @@ type controld struct {
 	tokenHash    string
 	maxInstances int
 	minFreeGB    int
-	mu           sync.Mutex
+	// hibernateCreates (env LCHAT_CONTROL_HIBERNATE_CREATES=1) makes every
+	// provisioner-created space born hibernating (#550): registered + routed,
+	// env file + staged binary in place, but no systemd unit and no resident
+	// process — the router's activator wakes it on demand. Off by default: the
+	// flip to hibernate-by-default is this one env var on the box, not a code
+	// deploy. Direct `lchat add-instance` is unaffected either way (its
+	// --hibernate flag stays an explicit per-invocation choice). Requires the
+	// router to run with LCHAT_HIBERNATE_BUCKET, or created spaces never answer.
+	hibernateCreates bool
+	// maxRegistered caps TOTAL instance rows (materialized + hibernating) when
+	// hibernateCreates is on — a sanity ceiling on registry rows/env files, not
+	// a resource cap (hibernating rows hold no process). <=0 defaults to
+	// 10x maxInstances.
+	maxRegistered int
+	mu            sync.Mutex
 }
 
 // controlCreateReq mirrors addInstanceOpts across the socket. AdminToken is the
@@ -86,7 +101,60 @@ func (c *controld) handler() http.Handler {
 	mux.HandleFunc("POST /instances", c.auth(c.createHandler))
 	mux.HandleFunc("DELETE /instances/{host}", c.auth(c.deleteHandler))
 	mux.HandleFunc("GET /instances/{host}/stats", c.auth(c.statsHandler))
+	mux.HandleFunc("POST /instances/{host}/quota", c.auth(c.quotaHandler))
 	return mux
+}
+
+// quotaHandler applies a storage cap to one instance: upsert
+// LCHAT_BLOB_QUOTA_BYTES in its env file (0 = back to the compiled default)
+// and bounce a unit-managed instance so it applies now. A hibernating
+// instance's env is read at spawn, so its cap simply applies on next wake —
+// never wake a space to limit it.
+func (c *controld) quotaHandler(w http.ResponseWriter, r *http.Request) {
+	host := strings.ToLower(strings.TrimSpace(r.PathValue("host")))
+	if !validHost(host) {
+		writeControlErr(w, http.StatusBadRequest, "invalid_host", "not a valid hostname")
+		return
+	}
+	var req struct {
+		Bytes int64 `json:"bytes"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4<<10)).Decode(&req); err != nil || req.Bytes < 0 {
+		writeControlErr(w, http.StatusBadRequest, "bad_request", "bytes required (>= 0; 0 restores the default)")
+		return
+	}
+	envPath := filepath.Join(instanceDataDir, host+".env")
+	if err := setInstanceQuota(envPath, req.Bytes); err != nil {
+		if os.IsNotExist(err) {
+			writeControlErr(w, http.StatusNotFound, "unknown_host", "no such instance")
+			return
+		}
+		log.Printf("controld: quota %s: %v", host, err)
+		writeControlErr(w, http.StatusInternalServerError, "quota_failed", err.Error())
+		return
+	}
+	// The router (service user) reads a hibernating instance's env at wake; the
+	// file was just rewritten as root, so hand it back (same rule as creation).
+	if err := matchOwner(envPath, instanceDataDir); err != nil {
+		log.Printf("controld: quota %s: env ownership: %v", host, err)
+	}
+	restarted := false
+	hibernating := false
+	if c.reg != nil {
+		if rt, err := c.reg.get(host); err == nil && rt != nil && rt.Hibernate {
+			hibernating = true
+		}
+	}
+	if !hibernating {
+		// try-restart: bounce only if it's running (data-safe; seconds).
+		if err := systemctl("try-restart", "lchat@"+host); err == nil {
+			restarted = true
+		} else {
+			log.Printf("controld: quota %s: restart: %v (cap applies on next start)", host, err)
+		}
+	}
+	log.Printf("controld: quota %s → %d bytes (restarted=%v)", host, req.Bytes, restarted)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "restarted": restarted})
 }
 
 // statsHandler reports the reaper's guards for a space — setup_complete, member
@@ -102,6 +170,22 @@ func (c *controld) statsHandler(w http.ResponseWriter, r *http.Request) {
 	members, setupComplete, hasContent, err := instanceStatus(host)
 	if err != nil {
 		if os.IsNotExist(err) {
+			// A hibernating space that has never woken has no local DB at all —
+			// the first wake boots it fresh, and the setup-invite mint seeds the
+			// admin user. Its stats are therefore DEFINITIONAL, answered from
+			// the registry row alone: no users, never set up, no content. No
+			// socket is dialed and no wake is triggered — a reaper sweep over
+			// thousands of dormant spaces must stay a pure metadata read, never
+			// a wave of reaper-induced wakes. (A missing DB on a NON-hibernating
+			// row stays a 404: a systemd-managed instance creates its DB at
+			// first boot, so "no DB" there means a failed create — the reaper
+			// skips those, as before.)
+			if c.reg != nil {
+				if rt, rerr := c.reg.get(host); rerr == nil && rt != nil && rt.Kind == "instance" && rt.Hibernate {
+					writeJSON(w, http.StatusOK, map[string]any{"host": host, "members": 0, "setup_complete": false, "has_content": false, "storage_bytes": 0})
+					return
+				}
+			}
 			writeControlErr(w, http.StatusNotFound, "unknown_host", "no such instance")
 			return
 		}
@@ -109,7 +193,12 @@ func (c *controld) statsHandler(w http.ResponseWriter, r *http.Request) {
 		writeControlErr(w, http.StatusInternalServerError, "stats_failed", err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"host": host, "members": members, "setup_complete": setupComplete, "has_content": hasContent})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"host": host, "members": members, "setup_complete": setupComplete, "has_content": hasContent,
+		// The storage meter's read (meter.go) — pure filesystem metadata,
+		// measured alongside the DB stats so one endpoint serves both sweeps.
+		"storage_bytes": instanceStorageBytes(host),
+	})
 }
 
 // deleteHandler deprovisions one instance (self-serve space deletion, reached
@@ -156,14 +245,34 @@ func (c *controld) atCapacity() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	n := 0
+	total, materialized := 0, 0
 	for _, r := range routes {
-		if r.Kind == "instance" {
-			n++
+		if r.Kind != "instance" {
+			continue
+		}
+		total++
+		if !r.Hibernate {
+			materialized++
 		}
 	}
-	if n >= c.maxInstances {
-		return fmt.Sprintf("instance limit reached (%d/%d)", n, c.maxInstances), nil
+	if c.hibernateCreates {
+		// Hibernating rows hold no unit, no process, no RAM — the per-instance
+		// resource maxInstances guards is what's MATERIALIZED (systemd-managed,
+		// always-on), so only those count against it. Registrations still get a
+		// much higher sanity ceiling (rows, env files, staged symlinks are not
+		// free forever), and disk stays the real floor below.
+		if materialized >= c.maxInstances {
+			return fmt.Sprintf("materialized-instance limit reached (%d/%d)", materialized, c.maxInstances), nil
+		}
+		maxReg := c.maxRegistered
+		if maxReg <= 0 {
+			maxReg = 10 * c.maxInstances
+		}
+		if total >= maxReg {
+			return fmt.Sprintf("registered-space limit reached (%d/%d)", total, maxReg), nil
+		}
+	} else if total >= c.maxInstances {
+		return fmt.Sprintf("instance limit reached (%d/%d)", total, c.maxInstances), nil
 	}
 	free, err := freeDiskBytes(instanceDataDir)
 	if err != nil {
@@ -205,6 +314,13 @@ func (c *controld) createHandler(w http.ResponseWriter, r *http.Request) {
 		HomeOrigin:     req.HomeOrigin,
 		PushRelayURL:   req.PushRelayURL,
 		PushRelayToken: req.PushRelayToken,
+		// Hibernate-by-default (#550): with LCHAT_CONTROL_HIBERNATE_CREATES=1
+		// every provisioner-created space is born activator-managed — the
+		// create's public-readiness probe is its one (first) wake, minting the
+		// setup link and warming the cert, and the idle window then puts it to
+		// sleep. A never-claimed space costs zero RAM from that point on. Off
+		// by default so the flip stays a per-box config decision.
+		Hibernate: c.hibernateCreates,
 	})
 	switch {
 	case errors.Is(err, errInvalidHost):
@@ -251,9 +367,11 @@ func runControld(args []string) {
 	registryPath := fs.String("registry", envOr("LCHAT_REGISTRY", "/data/registry.db"), "router registry SQLite path")
 	socketPath := fs.String("socket", envOr("LCHAT_CONTROL_SOCKET", "/run/lchat/control.sock"), "unix socket to serve the control API on")
 	tokenFile := fs.String("token-file", envOr("LCHAT_CONTROL_TOKEN_FILE", controlTokenPath), "file holding the control bearer token")
-	maxInstances := fs.Int("max-instances", envInt("LCHAT_MAX_INSTANCES", 40), "refuse creation beyond this many instances on the box")
+	maxInstances := fs.Int("max-instances", envInt("LCHAT_MAX_INSTANCES", 40), "refuse creation beyond this many instances on the box (materialized only under -hibernate-creates)")
 	minFreeGB := fs.Int("min-free-gb", envInt("LCHAT_MIN_FREE_GB", 5), "refuse creation when the data disk has less than this free (GB)")
 	trashKeepDays := fs.Int("trash-keep-days", envInt("LCHAT_TRASH_KEEP_DAYS", 0), "purge archived (deleted) spaces from /data/trash after this many days; 0 keeps them forever")
+	hibernateCreates := fs.Bool("hibernate-creates", os.Getenv("LCHAT_CONTROL_HIBERNATE_CREATES") == "1", "create provisioner spaces as hibernating (activator-managed, no systemd unit) — requires the router to run with LCHAT_HIBERNATE_BUCKET")
+	maxRegistered := fs.Int("max-registered", envInt("LCHAT_MAX_REGISTERED", 0), "with -hibernate-creates: refuse registration beyond this many total spaces, hibernating included (0 = 10x -max-instances)")
 	_ = fs.Parse(args)
 
 	tok, err := os.ReadFile(*tokenFile)
@@ -265,10 +383,12 @@ func runControld(args []string) {
 		die("controld: open registry: %v", err)
 	}
 	c := &controld{
-		reg:          reg,
-		tokenHash:    hashToken(string(trimNL(tok))),
-		maxInstances: *maxInstances,
-		minFreeGB:    *minFreeGB,
+		reg:              reg,
+		tokenHash:        hashToken(string(trimNL(tok))),
+		maxInstances:     *maxInstances,
+		minFreeGB:        *minFreeGB,
+		hibernateCreates: *hibernateCreates,
+		maxRegistered:    *maxRegistered,
 	}
 
 	if err := os.Remove(*socketPath); err != nil && !os.IsNotExist(err) {
@@ -291,8 +411,16 @@ func runControld(args []string) {
 
 	go runTrashPurge(time.Duration(*trashKeepDays) * 24 * time.Hour)
 
-	log.Printf("controld: serving on %s (registry %s, max %d instances, %d GB disk floor)",
-		*socketPath, *registryPath, *maxInstances, *minFreeGB)
+	mode := ""
+	if c.hibernateCreates {
+		maxReg := c.maxRegistered
+		if maxReg <= 0 {
+			maxReg = 10 * c.maxInstances
+		}
+		mode = fmt.Sprintf(", hibernate-creates on (max %d registered)", maxReg)
+	}
+	log.Printf("controld: serving on %s (registry %s, max %d instances, %d GB disk floor%s)",
+		*socketPath, *registryPath, *maxInstances, *minFreeGB, mode)
 	srv := &http.Server{Handler: c.handler(), ReadHeaderTimeout: 10 * time.Second}
 	if err := srv.Serve(ln); err != nil {
 		log.Fatal(err)

@@ -71,6 +71,14 @@ function archiveStatus(msg, kind) {
 function hostOf(url) { try { return new URL(url).host; } catch { return url || ""; } }
 function labelOf(s) { return s.name || hostOf(s.url); }
 
+// fmtBytes renders a storage reading for members: decimal units (matching how
+// storage is priced), one decimal for GB, whole numbers below.
+function fmtBytes(n) {
+  if (n >= 1e9) return (n / 1e9).toFixed(1).replace(/\.0$/, "") + " GB";
+  if (n >= 1e6) return Math.round(n / 1e6) + " MB";
+  return "<1 MB";
+}
+
 // Whether this home server offers self-serve space creation (set from
 // /api/features). The create-a-space controls only appear when it's both
 // enabled here and you're signed in.
@@ -81,6 +89,7 @@ let spacesEnabled = false;
 // badge. null = not fetched yet (fetched lazily, once per sign-in).
 let provisioned = null;
 let billingEnabled = false;
+let billingTiers = []; // the provisioner's price book: [{key, name, label}]
 // A checkout round trip lands back here with ?upgraded=<host>; consumed (once)
 // by the first showVault after return.
 let upgradedHost = new URLSearchParams(location.search).get("upgraded") || "";
@@ -222,6 +231,7 @@ function signOut() {
   provisioned = null; // the ledger read is per-sign-in
   $("vault").classList.add("hidden");
   $("create").classList.add("hidden");
+  $("upgrade").classList.add("hidden");
   $("archive").classList.add("hidden");
   archiving = null;
   clearUndo();
@@ -312,7 +322,8 @@ function refreshProvisioned() {
   provisioned = {}; // in flight — re-renders don't refetch
   apiJSON("/api/spaces", { headers: { Authorization: "Bearer " + state.token } })
     .then((r) => {
-      billingEnabled = !!r.billing;
+      billingTiers = (r.billing && r.billing.tiers) || [];
+      billingEnabled = billingTiers.length > 0;
       provisioned = {};
       for (const sp of r.spaces || []) provisioned[sp.host] = sp;
       if (vault && !$("vault").classList.contains("hidden")) showVault();
@@ -451,8 +462,20 @@ function serverRow(s, sortable) {
   if (ledger && ledger.entitlement === "paid") {
     const badge = document.createElement("span");
     badge.className = "supporter-badge";
-    badge.textContent = "Supporter";
+    badge.textContent = tierName(ledger.tier);
     main.append(badge);
+  }
+
+  // The storage meter's reading (spaces this account created; 0 = not yet
+  // metered), with the space's storage allowance when one is set.
+  const metered = provisioned ? provisioned[hostOf(s.url)] : null;
+  if (metered && metered.storage_bytes > 0) {
+    const usage = document.createElement("span");
+    usage.className = "srv-usage";
+    usage.textContent = metered.storage_cap > 0
+      ? fmtBytes(metered.storage_bytes) + " of " + fmtBytes(metered.storage_cap) + " stored"
+      : fmtBytes(metered.storage_bytes) + " stored";
+    main.append(usage);
   }
 
   li.append(star, main);
@@ -463,7 +486,7 @@ function serverRow(s, sortable) {
     up.className = "row-upgrade";
     up.textContent = "Upgrade";
     up.setAttribute("aria-label", "Upgrade " + labelOf(s));
-    up.addEventListener("click", () => startUpgrade(hostOf(s.url), up));
+    up.addEventListener("click", () => openUpgrade(s));
     li.append(up);
   }
 
@@ -623,25 +646,69 @@ async function persistVault(status = vaultStatus) {
 
 // ---- upgrade a space ----------------------------------------------------------
 
-// startUpgrade begins the checkout round trip for a space this account created:
-// home mints a Stripe Checkout link (ownership enforced by the provisioner's
-// ledger) and we follow it in the same tab — Stripe brings you back here with
-// ?upgraded=<host> when it's done, and Cancel comes straight back too.
-async function startUpgrade(host, btn) {
-  btn.disabled = true;
-  vaultStatus("Opening checkout…", "busy");
+function upgradeStatus(msg, kind) {
+  const el = $("upgrade-status");
+  el.textContent = msg || "";
+  el.className = "status" + (kind ? " " + kind : "");
+}
+
+// tierName maps a ledger tier key to its member-facing name; spaces upgraded
+// under a tier that's since left the price book still get a badge.
+function tierName(key) {
+  const t = billingTiers.find((x) => x.key === key);
+  return (t && t.name) || "Supporter";
+}
+
+// openUpgrade shows the plan picker for one space. The payment itself is
+// Stripe's hosted page; this screen only chooses the plan and hands off.
+function openUpgrade(s) {
+  $("vault").classList.add("hidden");
+  $("upgrade").classList.remove("hidden");
+  $("upgrade-host").textContent = hostOf(s.url);
+  upgradeStatus("");
+  const box = $("upgrade-tiers");
+  box.textContent = "";
+  for (const t of billingTiers) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "tier-btn";
+    const name = document.createElement("span");
+    name.className = "tier-name";
+    name.textContent = t.name;
+    const price = document.createElement("span");
+    price.className = "tier-price";
+    price.textContent = t.label;
+    btn.append(name, price);
+    btn.addEventListener("click", () => startUpgrade(hostOf(s.url), t.key, box));
+    box.append(btn);
+  }
+}
+
+function closeUpgrade() {
+  $("upgrade").classList.add("hidden");
+  showVault();
+}
+
+// startUpgrade begins the checkout round trip for the chosen plan: home mints a
+// Stripe Checkout link (ownership enforced by the provisioner's ledger) and we
+// follow it in the same tab — Stripe brings you back here with ?upgraded=<host>
+// when it's done, and Cancel comes straight back too.
+async function startUpgrade(host, tier, box) {
+  for (const b of box.querySelectorAll("button")) b.disabled = true;
+  upgradeStatus("Opening checkout…", "busy");
   try {
     const res = await fetch("/api/spaces/" + encodeURIComponent(host) + "/checkout", {
       method: "POST",
-      headers: { Authorization: "Bearer " + state.token },
+      headers: { Authorization: "Bearer " + state.token, "Content-Type": "application/json" },
+      body: JSON.stringify({ tier }),
     });
     const body = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(body.message || body.error || `Couldn't start the upgrade (HTTP ${res.status}).`);
     if (!body.url) throw new Error("The checkout link didn't come back — try again.");
     location.href = body.url;
   } catch (e) {
-    vaultStatus(e.message || "Couldn't start the upgrade.", "error");
-    btn.disabled = false;
+    upgradeStatus(e.message || "Couldn't start the upgrade.", "error");
+    for (const b of box.querySelectorAll("button")) b.disabled = false;
   }
 }
 
@@ -654,9 +721,14 @@ async function startUpgrade(host, btn) {
 // finds the way back. Throws a member-facing Error for the fader's error path.
 async function requestSpace() {
   if (!vault) throw new Error("Sign in first — your new space is saved into your account.");
+  // The proof-of-work gate, when this home server runs one: fetch a challenge
+  // and grind it out right here, during the fader's build phase — the CPU
+  // burn IS the "Hold on…" moment. bits 0 = no gate, nothing to solve.
+  const proof = await solveCreateChallenge();
   const res = await fetch("/api/spaces", {
     method: "POST",
-    headers: { Authorization: "Bearer " + state.token },
+    headers: { Authorization: "Bearer " + state.token, "Content-Type": "application/json" },
+    body: JSON.stringify(proof || {}),
   });
   const body = await res.json().catch(() => ({}));
   if (!res.ok) {
@@ -675,6 +747,36 @@ async function requestSpace() {
     // entry lands on the next successful save.
   }
   return { host, setupLink: body.setup_link };
+}
+
+// solveCreateChallenge grinds the home server's hashcash challenge: find a
+// nonce where SHA-256(challenge + ":" + nonce) clears the difficulty. Async
+// digests yield to the event loop, so the fader's build animation keeps
+// breathing while we work. null when the server runs no gate.
+async function solveCreateChallenge() {
+  const res = await fetch("/api/spaces/challenge", {
+    method: "POST",
+    headers: { Authorization: "Bearer " + state.token },
+  });
+  const c = await res.json().catch(() => ({}));
+  if (!res.ok || !c.bits) return null;
+  const enc = new TextEncoder();
+  for (let n = 0; ; n++) {
+    const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", enc.encode(c.challenge + ":" + n)));
+    if (leadingZeroBits(digest) >= c.bits) return { challenge: c.challenge, nonce: String(n) };
+  }
+}
+
+function leadingZeroBits(bytes) {
+  let bits = 0;
+  for (const b of bytes) {
+    if (b === 0) { bits += 8; continue; }
+    for (let mask = 128; mask; mask >>= 1) {
+      if (b & mask) return bits;
+      bits++;
+    }
+  }
+  return bits;
 }
 
 // A checkmark for the single-serve confirmation (static, in-code SVG).
@@ -1110,6 +1212,7 @@ $("create-back").addEventListener("click", closeCreate);
 $("create-done").addEventListener("click", closeCreate);
 // (Creating a space is the fader now — mounted in openCreate; see fader.js.)
 $("archive-back").addEventListener("click", closeArchive);
+$("upgrade-back").addEventListener("click", closeUpgrade);
 $("archive-cancel").addEventListener("click", closeArchiveStern);
 $("delete-access").addEventListener("click", deleteAccess);
 $("destroy-forever").addEventListener("click", destroyForEveryone);

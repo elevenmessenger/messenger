@@ -27,6 +27,18 @@ public final class NativeFeedModelCache {
     // roster without a model rebuild.
     private var senderNames: [String: [String: String]] = [:]
 
+    /// The latest resolved names for an instance (uid → the name this member
+    /// shows, per-viewer names included) — the webview embed seed reads this,
+    /// so the page can display my names without ever holding a key.
+    public func names(instance instanceID: String) -> [String: String] {
+        senderNames[instanceID] ?? [:]
+    }
+
+    /// Fired on every fresh fold's names, after the models update — the app
+    /// layer pushes the map into its cached webviews (FeedWebCache), whose
+    /// baked boot seeds otherwise go stale when someone renames.
+    public var onNamesUpdate: ((String, [String: String]) -> Void)?
+
     /// A fresh roster fold's names: remember them for models created later,
     /// and update the live/parked ones now.
     public func updateSenderNames(instance instanceID: String, labels: [String: String]) {
@@ -34,6 +46,7 @@ public final class NativeFeedModelCache {
         for (key, entry) in entries where key.hasPrefix(instanceID + "|") {
             if entry.model.senderNames != labels { entry.model.senderNames = labels }
         }
+        onNamesUpdate?(instanceID, labels)
     }
 
     /// The live model for a thread — reused (and re-marked recent) when parked,

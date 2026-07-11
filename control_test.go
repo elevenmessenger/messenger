@@ -3,11 +3,15 @@ package main
 import (
 	"database/sql"
 	"flag"
+	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
 
 func TestFlagsAfterPositional(t *testing.T) {
@@ -284,10 +288,11 @@ func TestRegistryDueTimeIndex(t *testing.T) {
 		t.Fatal(err)
 	}
 	seed := []Route{
-		{Host: "sleepy.example.com", Kind: "instance", Socket: "/run/a.sock"},
-		{Host: "quiet.example.com", Kind: "instance", Socket: "/run/b.sock"},
+		{Host: "sleepy.example.com", Kind: "instance", Socket: "/run/a.sock", Hibernate: true},
+		{Host: "quiet.example.com", Kind: "instance", Socket: "/run/b.sock", Hibernate: true},
 		{Host: "svc.example.com", Kind: "service", Socket: "/run/c.sock"},
-		{Host: "broken.example.com", Kind: "instance", Socket: "/run/d.sock", Status: "failed"},
+		{Host: "broken.example.com", Kind: "instance", Socket: "/run/d.sock", Status: "failed", Hibernate: true},
+		{Host: "manual.example.com", Kind: "instance", Socket: "/run/e.sock"}, // systemd-managed (hibernate off)
 	}
 	for _, rt := range seed {
 		if err := reg.upsert(rt); err != nil {
@@ -299,6 +304,7 @@ func TestRegistryDueTimeIndex(t *testing.T) {
 		"sleepy.example.com": now - 5, // due
 		"svc.example.com":    now - 5, // due but a service — never woken
 		"broken.example.com": now - 5, // due but not ready — never woken
+		"manual.example.com": now - 5, // due but NOT hibernating — always on, never due-woken
 		// quiet: next_due stays 0 — nothing scheduled, never due-woken
 	} {
 		if err := reg.setNextDue(host, due); err != nil {
@@ -334,8 +340,404 @@ func TestRegistryDueTimeIndex(t *testing.T) {
 		t.Fatalf("route rewrite clobbered next_due: %d, want %d", got.NextDue, now+60)
 	}
 
+	// The narrow setters stay orthogonal: the rewrite above carried the
+	// hibernate flag, and setHibernate must not touch next_due.
+	if got, _ := reg.get("sleepy.example.com"); !got.Hibernate {
+		t.Fatal("route rewrite dropped the hibernate flag")
+	}
+	if err := reg.setHibernate("sleepy.example.com", false); err != nil {
+		t.Fatalf("setHibernate: %v", err)
+	}
+	if got, _ := reg.get("sleepy.example.com"); got.Hibernate || got.NextDue != now+60 {
+		t.Fatalf("setHibernate clobbered the route: hibernate=%v next_due=%d", got.Hibernate, got.NextDue)
+	}
+
 	// An unknown host is a quiet no-op — it can't be woken anyway.
 	if err := reg.setNextDue("ghost.example.com", now); err != nil {
 		t.Fatalf("setNextDue unknown host: %v", err)
+	}
+}
+
+// A registry created before the hibernate column existed must gain it on open,
+// with existing rows reading as hibernate=off — the live fleet's registry is
+// exactly such a DB, so the migration must default every real instance to the
+// classic systemd shape (the whole point of the per-host opt-in).
+func TestRegistryMigratesHibernateColumn(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "reg.db")
+
+	// The schema as of the due-time index — everything current EXCEPT hibernate.
+	old, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := old.Exec(`
+CREATE TABLE routes (
+  host             TEXT PRIMARY KEY,
+  kind             TEXT NOT NULL,
+  socket           TEXT NOT NULL,
+  status           TEXT NOT NULL DEFAULT 'ready',
+  last_error       TEXT NOT NULL DEFAULT '',
+  db_path          TEXT NOT NULL DEFAULT '',
+  version          TEXT NOT NULL DEFAULT '',
+  prev_version     TEXT NOT NULL DEFAULT '',
+  app_store_url    TEXT NOT NULL DEFAULT '',
+  home_origin      TEXT NOT NULL DEFAULT '',
+  push_relay_url   TEXT NOT NULL DEFAULT '',
+  push_relay_token TEXT NOT NULL DEFAULT '',
+  home_region      TEXT NOT NULL DEFAULT '',
+  provider         TEXT NOT NULL DEFAULT '',
+  next_due         INTEGER NOT NULL DEFAULT 0,
+  created_at       INTEGER NOT NULL
+);
+INSERT INTO routes (host, kind, socket, created_at) VALUES ('old.example.com', 'instance', '/run/lchat/old.sock', 1700000000);
+`); err != nil {
+		t.Fatal(err)
+	}
+	if err := old.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	reg, err := openRegistry(path)
+	if err != nil {
+		t.Fatalf("open over pre-hibernate registry: %v", err)
+	}
+	rt, err := reg.get("old.example.com")
+	if err != nil || rt == nil {
+		t.Fatalf("get pre-existing row: %+v, %v", rt, err)
+	}
+	if rt.Hibernate {
+		t.Error("pre-existing row: hibernate=true, want the systemd-managed default (false)")
+	}
+
+	// The flag round-trips through both the narrow setter and a full upsert.
+	if err := reg.setHibernate("old.example.com", true); err != nil {
+		t.Fatalf("setHibernate: %v", err)
+	}
+	if got, _ := reg.get("old.example.com"); got == nil || !got.Hibernate {
+		t.Fatalf("after setHibernate, route = %+v, want hibernate on", got)
+	}
+	rt, _ = reg.get("old.example.com")
+	rt.Hibernate = false
+	if err := reg.upsert(*rt); err != nil {
+		t.Fatalf("upsert with hibernate: %v", err)
+	}
+	if got, _ := reg.get("old.example.com"); got == nil || got.Hibernate {
+		t.Fatalf("after upsert, route = %+v, want hibernate off", got)
+	}
+
+	// migrate is idempotent — reopening must not trip on the added column.
+	if _, err := openRegistry(path); err != nil {
+		t.Errorf("reopen after migration: %v", err)
+	}
+}
+
+// `add-instance --hibernate` produces a registered, unmaterialized-but-
+// spawnable route: everything the activator's spawn needs at first wake (the
+// env file with the admin token, a staged binary behind the live symlink, a
+// ready+flagged route with the router reloaded) and nothing systemd (no unit
+// enabled, no add-time health check, no DB — the first wake boots fresh). The
+// public-readiness probe doubles as that first wake — simulated here by
+// binding the socket when it fires — and the setup-invite mint rides the
+// woken socket, so the space is claimable the moment add-instance returns.
+func TestAddInstanceHibernate(t *testing.T) {
+	reg := controlTestEnv(t)
+	const host = "hib.example.com"
+
+	// Replace the harness's systemd fake with a pure recorder: the hibernating
+	// path must never enable a unit, so nothing here binds the socket for it.
+	var calls []string
+	systemctl = func(args ...string) error {
+		calls = append(calls, strings.Join(args, " "))
+		return nil
+	}
+	// Play the router+activator: the readiness probe is the first request, and
+	// the wake it triggers binds the instance socket — answering the health
+	// check and the invite mint like a freshly spawned child would.
+	confirmPublicReady = func(h, _ string) {
+		calls = append(calls, "confirm "+h)
+		ln, err := net.Listen("unix", filepath.Join(instanceSocketDir, h+".sock"))
+		if err != nil {
+			t.Errorf("bind woken socket: %v", err)
+			return
+		}
+		mux := http.NewServeMux()
+		mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(200) })
+		mux.HandleFunc("POST /api/admin/key-invites", func(w http.ResponseWriter, r *http.Request) {
+			writeJSON(w, 200, map[string]any{"ok": true})
+		})
+		srv := &http.Server{Handler: mux}
+		go srv.Serve(ln)
+		t.Cleanup(func() { srv.Close() })
+	}
+
+	res, err := addInstance(reg, addInstanceOpts{Host: host, Hibernate: true})
+	if err != nil {
+		t.Fatalf("addInstance --hibernate: %v", err)
+	}
+
+	// Registered: ready, flagged, under version management.
+	rt, err := reg.get(host)
+	if err != nil || rt == nil {
+		t.Fatalf("route = %+v, %v", rt, err)
+	}
+	if rt.Status != "ready" || !rt.Hibernate || rt.Version == "" {
+		t.Errorf("route = %+v, want a ready hibernating instance with a version", *rt)
+	}
+
+	// Spawnable: the env file holds the admin token (the spawn's env layering
+	// and every saved admin link depend on it)…
+	env, err := readEnvFile(filepath.Join(instanceDataDir, host+".env"))
+	if err != nil {
+		t.Fatalf("read env: %v", err)
+	}
+	if env["LCHAT_ADMIN_TOKEN"] != res.AdminToken {
+		t.Error("env token != result token")
+	}
+	// …and the live symlink resolves to a staged binary (the spawn execs it).
+	if ver, err := liveVersion(host); err != nil || ver == "" {
+		t.Errorf("live symlink not staged: ver=%q err=%v", ver, err)
+	}
+
+	// Unmaterialized: no unit, no DB; the router WAS reloaded (the route must
+	// serve before any request can wake it) and only then probed.
+	reloadIdx, confirmIdx := -1, -1
+	for i, c := range calls {
+		if strings.HasPrefix(c, "enable ") {
+			t.Errorf("a systemd unit was touched: %q", c)
+		}
+		if c == "reload lchat-router" {
+			reloadIdx = i
+		}
+		if c == "confirm "+host {
+			confirmIdx = i
+		}
+	}
+	if reloadIdx == -1 || confirmIdx == -1 || confirmIdx < reloadIdx {
+		t.Errorf("want router reload before the wake probe, got calls %v", calls)
+	}
+	if _, err := os.Stat(filepath.Join(instanceDataDir, host+".db")); !os.IsNotExist(err) {
+		t.Error("a DB was created — the first wake should boot fresh")
+	}
+
+	// Claimable: the setup link was minted through the woken socket.
+	if !strings.HasPrefix(res.SetupLink, "https://"+host+"/join/setup#") {
+		t.Errorf("setup link = %q (err %v)", res.SetupLink, res.SetupErr)
+	}
+}
+
+// The flip-on ordering (hibernateOn): flag first — it's inert until a reload —
+// then the unit stops BEFORE the router reloads (a wake must be able to bind
+// the socket), then the warm request closes the gap. A crash at any seam
+// leaves the host serveable.
+func TestHibernateOnOrdering(t *testing.T) {
+	reg := controlTestEnv(t)
+	const host = "flip-on.example.com"
+	if _, err := addInstance(reg, addInstanceOpts{Host: host}); err != nil {
+		t.Fatalf("addInstance: %v", err)
+	}
+
+	var calls []string
+	flagAtDisable, flagAtReload := false, false
+	systemctl = func(args ...string) error {
+		call := strings.Join(args, " ")
+		calls = append(calls, call)
+		rt, _ := reg.get(host)
+		switch call {
+		case "disable --now lchat@" + host:
+			flagAtDisable = rt.Hibernate
+		case "reload lchat-router":
+			flagAtReload = rt.Hibernate
+		}
+		return nil
+	}
+	confirmPublicReady = func(h, _ string) { calls = append(calls, "confirm "+h) }
+
+	rt, _ := reg.get(host)
+	if err := hibernateOn(reg, rt, "lchat@", "lchat-bot@", "lchat-router"); err != nil {
+		t.Fatalf("hibernateOn: %v", err)
+	}
+
+	want := []string{"disable --now lchat@" + host, "reload lchat-router", "confirm " + host}
+	if !reflect.DeepEqual(calls, want) {
+		t.Errorf("flip-on sequence = %v, want %v", calls, want)
+	}
+	if !flagAtDisable || !flagAtReload {
+		t.Errorf("flag not set before unit stop/reload (disable=%v reload=%v) — a crash mid-flip would strand the ordering", flagAtDisable, flagAtReload)
+	}
+	if got, _ := reg.get(host); got == nil || !got.Hibernate {
+		t.Error("flag not set after flip-on")
+	}
+}
+
+// The flip-off ordering (hibernateOff): flag cleared, router reloaded (which
+// makes the activator release the host), and the unit started ONLY after the
+// activator's child has let the socket go — verified by a fake child that
+// holds the socket until the reload lands, releasing it a beat later like the
+// real (asynchronous) reconcile.
+func TestHibernateOffOrdering(t *testing.T) {
+	reg := controlTestEnv(t)
+	const host = "flip-off.example.com"
+	sock := filepath.Join(instanceSocketDir, host+".sock")
+	if err := reg.upsert(Route{Host: host, Kind: "instance", Socket: sock, Status: "ready", Hibernate: true}); err != nil {
+		t.Fatal(err)
+	}
+
+	// The fake activator child, awake and holding the socket.
+	child, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	childSrv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(200) })}
+	go childSrv.Serve(child)
+	t.Cleanup(func() { childSrv.Close() })
+
+	var calls []string
+	systemctl = func(args ...string) error {
+		call := strings.Join(args, " ")
+		calls = append(calls, call)
+		switch {
+		case call == "reload lchat-router":
+			// The reconcile's release is asynchronous inside the router
+			// process — model that: the child lets go a beat after the reload.
+			go func() {
+				time.Sleep(300 * time.Millisecond)
+				childSrv.Close()
+			}()
+		case call == "enable --now lchat@"+host:
+			// The ordering crux: by unit-start time the child must be gone…
+			if c, err := net.DialTimeout("unix", sock, 100*time.Millisecond); err == nil {
+				c.Close()
+				t.Error("unit started while the activator's child still held the socket")
+			}
+			// …and the flag off, so systemd unambiguously owns the host.
+			if rt, _ := reg.get(host); rt.Hibernate {
+				t.Error("unit started with the hibernate flag still set")
+			}
+			// Bind like a started unit would (clearing the stale socket file
+			// first, as the instance's listen() does), so waitHealthy passes.
+			_ = os.Remove(sock)
+			ln, err := net.Listen("unix", sock)
+			if err != nil {
+				return err
+			}
+			srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(200) })}
+			go srv.Serve(ln)
+			t.Cleanup(func() { srv.Close() })
+		}
+		return nil
+	}
+
+	rt, _ := reg.get(host)
+	if err := hibernateOff(reg, rt, "lchat@", "lchat-bot@", "lchat-router"); err != nil {
+		t.Fatalf("hibernateOff: %v", err)
+	}
+	want := []string{"reload lchat-router", "enable --now lchat@" + host}
+	if !reflect.DeepEqual(calls, want) {
+		t.Errorf("flip-off sequence = %v, want %v", calls, want)
+	}
+	if got, _ := reg.get(host); got == nil || got.Hibernate {
+		t.Error("flag still set after flip-off")
+	}
+}
+
+// A host with a bot sidecar staged (its -bot.env exists) hands the sidecar
+// over at the hibernate flips: --on disables the always-on unit BEFORE the
+// router reload (the activator co-spawns from then on; a systemd sidecar and
+// a co-spawned one would double every bot reply), and --off re-enables it
+// LAST — only after the instance unit is healthy, add-bot's "instance first"
+// bootstrap order. A host without one (the two ordering tests above) never
+// touches the bot unit.
+func TestHibernateFlipHandsSidecarUnitOver(t *testing.T) {
+	reg := controlTestEnv(t)
+	const host = "flip-bots.example.com"
+	sock := filepath.Join(instanceSocketDir, host+".sock")
+	if err := reg.upsert(Route{Host: host, Kind: "instance", Socket: sock, Status: "ready"}); err != nil {
+		t.Fatal(err)
+	}
+	// The instance env (hibernateOn chowns it) and the sidecar staging —
+	// exactly what add-instance + add-bot leave on disk.
+	if err := os.WriteFile(filepath.Join(instanceDataDir, host+".env"), []byte("LCHAT_ADMIN_TOKEN=t\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(botEnvPath(host), []byte("LCHAT_BASE=https://"+host+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(botSessionDir(host), 0o750); err != nil {
+		t.Fatal(err)
+	}
+
+	var calls []string
+	systemctl = func(args ...string) error {
+		call := strings.Join(args, " ")
+		calls = append(calls, call)
+		if call == "enable --now lchat@"+host {
+			// Bind like a started unit so hibernateOff's health check passes.
+			ln, err := net.Listen("unix", sock)
+			if err != nil {
+				return err
+			}
+			srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(200) })}
+			go srv.Serve(ln)
+			t.Cleanup(func() { srv.Close() })
+		}
+		return nil
+	}
+
+	rt, _ := reg.get(host)
+	if err := hibernateOn(reg, rt, "lchat@", "lchat-bot@", "lchat-router"); err != nil {
+		t.Fatalf("hibernateOn: %v", err)
+	}
+	wantOn := []string{"disable --now lchat@" + host, "disable --now lchat-bot@" + host, "reload lchat-router"}
+	if !reflect.DeepEqual(calls, wantOn) {
+		t.Errorf("flip-on sequence = %v, want %v", calls, wantOn)
+	}
+
+	calls = nil
+	rt, _ = reg.get(host)
+	if err := hibernateOff(reg, rt, "lchat@", "lchat-bot@", "lchat-router"); err != nil {
+		t.Fatalf("hibernateOff: %v", err)
+	}
+	wantOff := []string{"reload lchat-router", "enable --now lchat@" + host, "enable --now lchat-bot@" + host}
+	if !reflect.DeepEqual(calls, wantOff) {
+		t.Errorf("flip-off sequence = %v, want %v", calls, wantOff)
+	}
+}
+
+// waitSocketQuiet is the flip-off's release observation: quiet means no
+// listener (dial failure), whether or not the socket file lingers.
+func TestWaitSocketQuiet(t *testing.T) {
+	sock := tmpSock(t)
+	// No listener: quiet immediately.
+	if err := waitSocketQuiet(sock, time.Second); err != nil {
+		t.Errorf("no listener: %v, want quiet", err)
+	}
+	// A held listener: not quiet — the bounded wait must report it.
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	if err := waitSocketQuiet(sock, 400*time.Millisecond); err == nil {
+		t.Error("live listener reported quiet — the flip-off would start a unit against a live child")
+	}
+}
+
+// matchOwner hands a root-written env file to the service user (the owner of
+// /data) so the router's activator can read it at wake time — the bug the
+// production canary's first wake hit. Unprivileged test: same-owner is a
+// clean no-op and the owners really do match afterwards.
+func TestMatchOwner(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "x.env")
+	if err := os.WriteFile(path, []byte("A=b\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := matchOwner(path, dir); err != nil {
+		t.Fatalf("matchOwner: %v", err)
+	}
+	ds, _ := os.Stat(dir)
+	fs, _ := os.Stat(path)
+	if ds.Sys().(*syscall.Stat_t).Uid != fs.Sys().(*syscall.Stat_t).Uid {
+		t.Fatalf("owner mismatch after matchOwner")
 	}
 }

@@ -230,7 +230,21 @@
   @media (hover: hover) { ul.servers li:hover .row-upgrade { opacity: .7; } }
   @media (hover: none) { .row-upgrade { opacity: .55; } }
   @media (prefers-reduced-motion: reduce) { .row-upgrade { transition: none; } }
-  /* The Supporter badge on an upgraded space's row. */
+  /* Upgrade screen: one button per plan — quiet rows, name left, price right. */
+  #upgrade { text-align: center; }
+  #upgrade-tiers { display: flex; flex-direction: column; gap: 8px; margin-top: 14px; }
+  .tier-btn {
+    display: flex; align-items: baseline; justify-content: space-between; gap: 10px;
+    width: 100%; padding: 12px 14px; border-radius: 12px; cursor: pointer;
+    font: inherit; text-align: left;
+    color: var(--ink); background: var(--quiet); border: 1px solid var(--border);
+  }
+  .tier-btn:hover { border-color: var(--accent); }
+  .tier-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .tier-btn:disabled { opacity: .5; cursor: default; }
+  .tier-btn .tier-name { font-weight: 700; }
+  .tier-btn .tier-price { color: var(--muted); font-size: .9rem; }
+  /* The tier badge on an upgraded space's row. */
   .supporter-badge {
     align-self: flex-start; margin-top: 2px;
     font-size: .62rem; font-weight: 700; text-transform: uppercase; letter-spacing: .05em;
@@ -301,6 +315,8 @@
   ul.servers li a.name { font-weight: 600; line-height: 1.25; color: var(--ink); text-decoration: none; }
   ul.servers li a.name:hover { text-decoration: underline; }
   ul.servers li .url { color: var(--muted); font-size: .8rem; line-height: 1.3; overflow-wrap: anywhere; }
+  /* The storage meter's reading, under the url — quieter still. */
+  ul.servers li .srv-usage { color: var(--muted); opacity: .75; font-size: .72rem; line-height: 1.3; }
   /* Star toggle: a quiet outline star that fills gold when on. */
   .star {
     flex: none; background: none; border: none; padding: 2px; cursor: pointer;
@@ -469,6 +485,17 @@
       <div id="new-space-body"></div>
       <button id="create-done" type="button" class="wide-quiet">Done</button>
     </div>
+  </div>
+
+  <!-- Upgrade a space: pick a plan; the payment itself happens on Stripe's
+       hosted page, so this screen is just the choice + the handoff. -->
+  <div id="upgrade" class="hidden screen">
+    <button id="upgrade-back" class="icon-back" type="button" aria-label="Back to your spaces"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M10 3 5 8l5 5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+    <h2 class="create-title">Upgrade <span id="upgrade-host"></span></h2>
+    <p class="create-sub">An upgraded space doesn't count toward your space limit.
+       You'll pay on Stripe's secure page — we never see your card, name, or email.</p>
+    <div id="upgrade-tiers" role="group" aria-label="Choose a plan"></div>
+    <p class="status" id="upgrade-status"></p>
   </div>
 
   <!-- The archive: spaces you've set aside, hidden from the main list. Bring one

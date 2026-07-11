@@ -17,6 +17,8 @@ import (
 	"time"
 
 	"golang.org/x/crypto/acme/autocert"
+
+	"lchat/internal/bot"
 )
 
 // router is the multi-instance front door: it terminates TLS (autocert) and
@@ -26,10 +28,11 @@ import (
 type router struct {
 	reg       *Registry
 	upstreams atomic.Pointer[map[string]upstream]
-	// act, when non-nil, is the hibernation activator (activator.go): instance
-	// routes stop being always-on systemd backends and become on-demand child
-	// processes woken per request. Nil (LCHAT_HIBERNATE_BUCKET unset) keeps
-	// today's proxy-only behavior.
+	// act, when non-nil, is the hibernation activator (activator.go):
+	// hibernate-flagged instance routes stop being always-on systemd backends
+	// and become on-demand child processes woken per request. Nil
+	// (LCHAT_HIBERNATE_BUCKET unset) keeps today's proxy-only behavior; with it
+	// set, unflagged routes are still proxied straight (the flag is per host).
 	act *activatorSvc
 	// fallbackURL, when set, is where requests for unknown hosts are redirected
 	// (e.g. the apex marketing site) instead of a bare 404 — a wildcard DNS
@@ -68,21 +71,36 @@ func (rt *router) reload() error {
 		return err
 	}
 	m := make(map[string]upstream, len(routes))
+	// The hosts the activator should manage after this reload — feeds both the
+	// per-upstream gate and the retire pass below.
+	managed := make(map[string]bool)
 	for _, t := range routes {
 		// Only serve ready routes: a 'creating'/'failed' entry has no working
 		// backend, so proxying it (and minting a cert for it) would just stall → 502.
 		if t.Socket == "" || t.Status != "ready" {
 			continue
 		}
-		// With hibernation on, every instance is activator-managed; sibling
-		// services (home, push) are externally run and stay proxy-only.
-		m[t.Host] = upstream{
-			proxy:       unixProxy(t.Socket),
-			route:       t,
-			hibernating: rt.act != nil && t.Kind == "instance",
+		// Hibernation is per-host: only an instance whose route carries the
+		// hibernate flag is activator-managed; unflagged instances and sibling
+		// services (home, push) are proxied straight. With the bucket env set
+		// but no route flagged, the router therefore behaves exactly as it does
+		// without the activator — so the binary + env can ship fleet-wide
+		// first, and the flag flips one instance at a time.
+		hib := rt.act != nil && t.Kind == "instance" && t.Hibernate
+		if hib {
+			managed[t.Host] = true
 		}
+		m[t.Host] = upstream{proxy: unixProxy(t.Socket), route: t, hibernating: hib}
 	}
 	rt.upstreams.Store(&m)
+	// Reconcile the activator with the new route set: a host un-flagged (or
+	// removed) since the last reload may still have a live child holding its
+	// socket and S3 lease — retire it so a systemd unit can take over cleanly.
+	// After the map swap above, so no new request re-enters the activator for a
+	// host being retired.
+	if rt.act != nil {
+		rt.act.retireExcept(managed)
+	}
 	return nil
 }
 
@@ -142,6 +160,10 @@ func unixProxy(socketPath string) *httputil.ReverseProxy {
 			pr.Out.URL.Scheme = "http"
 			pr.Out.URL.Host = "lchat" // placeholder; the unix dialer ignores it
 			pr.Out.Host = pr.In.Host  // backend sees the real hostname
+			// The sidecar marker is a router-edge signal only (activity
+			// exclusion, activator.go); strip it so nothing downstream can
+			// ever grow a meaning an outsider could spoof.
+			pr.Out.Header.Del(bot.SidecarHeader)
 		},
 		Transport: &http.Transport{
 			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
@@ -217,7 +239,7 @@ func runRouter(args []string) {
 		// for sleeping instances.
 		act = newActivator(*hc, &s3Backend{cfg: *hc}, reg)
 		act.start()
-		log.Printf("router: hibernation active (bucket %s, prefix %q, idle %s) — instances wake on demand",
+		log.Printf("router: hibernation active (bucket %s, prefix %q, idle %s) — flagged instances wake on demand",
 			hc.Bucket, hc.Prefix, hc.Idle)
 	}
 
@@ -227,9 +249,17 @@ func runRouter(args []string) {
 	}
 	rt.fallbackURL = *fallbackURL
 
+	// One cert cache (certcache.go) backs every issuance artifact — autocert's
+	// per-host certs here AND the wildcard manager's PEMs/account key below —
+	// so swapping the backend (LCHAT_CERT_CACHE) moves all of it at once.
+	certCache, err := newCertCache(*acmeCache)
+	if err != nil {
+		log.Fatalf("router: %v", err)
+	}
+
 	m := &autocert.Manager{
 		Prompt: autocert.AcceptTOS,
-		Cache:  autocert.DirCache(*acmeCache),
+		Cache:  certCache,
 		HostPolicy: func(_ context.Context, host string) error {
 			if rt.allowed(host) {
 				return nil
@@ -249,7 +279,7 @@ func runRouter(args []string) {
 		if token := os.Getenv("LCHAT_DNSIMPLE_TOKEN"); token == "" {
 			log.Printf("router: LCHAT_WILDCARD_DOMAINS set but LCHAT_DNSIMPLE_TOKEN missing — wildcard certs stay off (per-host issuance continues)")
 		} else {
-			wc := newWildcardManager(doms, *acmeCache, token)
+			wc := newWildcardManager(doms, certCache, token)
 			go wc.run()
 			inner := tlsCfg.GetCertificate
 			tlsCfg.GetCertificate = func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {

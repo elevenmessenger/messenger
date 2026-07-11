@@ -49,17 +49,22 @@ func billingTestCloud(t *testing.T) (*httptest.Server, *cloudServer, *url.Values
 		apiBase:       stripe.URL,
 		key:           "sk_test_secret",
 		webhookSecret: "whsec_test_secret",
-		priceID:       "price_test_123",
-		client:        http.DefaultClient,
+		tiers: []billingTier{
+			{Key: "family", Name: "Family", Label: "$5/year", Price: "price_family_y"},
+			{Key: "friends", Name: "Friends", Label: "$4/month", Price: "price_friends_m"},
+			{Key: "business", Name: "Business", Label: "$99/month", Price: "price_business_m"},
+		},
+		client: http.DefaultClient,
 	}
 	return srv, s, captured
 }
 
-// postCheckout starts a checkout for host as (token, requester).
-func postCheckout(t *testing.T, srv *httptest.Server, token, host, requester string) *http.Response {
+// postCheckout starts a checkout for host as (token, requester), buying tier.
+func postCheckout(t *testing.T, srv *httptest.Server, token, host, requester, tier string) *http.Response {
 	t.Helper()
 	body, _ := json.Marshal(map[string]string{
 		"requester":   requester,
+		"tier":        tier,
 		"success_url": "https://home.example.com/?upgraded=" + host,
 		"cancel_url":  "https://home.example.com/",
 	})
@@ -102,7 +107,7 @@ func TestCheckoutMintsSession(t *testing.T) {
 	tok := mintCaller(t, srv, "home")
 	host, _ := decodeBody(t, createSpace(t, srv, tok, "user-1"))["host"].(string)
 
-	resp := postCheckout(t, srv, tok, host, "user-1")
+	resp := postCheckout(t, srv, tok, host, "user-1", "friends")
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("status = %d, want 200", resp.StatusCode)
 	}
@@ -111,14 +116,18 @@ func TestCheckoutMintsSession(t *testing.T) {
 	}
 
 	// The session carried the space's ledger id (id 1 — fresh DB) in both
-	// routing slots, the one price, and NO customer details of any kind.
+	// routing slots, the chosen tier's price + key, and NO customer details.
 	f := *captured
-	if f.Get("mode") != "subscription" || f.Get("line_items[0][price]") != "price_test_123" {
+	if f.Get("mode") != "subscription" || f.Get("line_items[0][price]") != "price_friends_m" {
 		t.Errorf("form = %v", f)
 	}
 	if f.Get("client_reference_id") != "1" || f.Get("subscription_data[metadata][space_id]") != "1" {
 		t.Errorf("space id routing: client_reference_id=%q metadata=%q, want 1/1",
 			f.Get("client_reference_id"), f.Get("subscription_data[metadata][space_id]"))
+	}
+	if f.Get("metadata[tier]") != "friends" || f.Get("subscription_data[metadata][tier]") != "friends" {
+		t.Errorf("tier routing: session=%q subscription=%q, want friends/friends",
+			f.Get("metadata[tier]"), f.Get("subscription_data[metadata][tier]"))
 	}
 	if !strings.Contains(f.Get("success_url"), "upgraded="+host) {
 		t.Errorf("success_url = %q", f.Get("success_url"))
@@ -136,16 +145,20 @@ func TestCheckoutGates(t *testing.T) {
 	host, _ := decodeBody(t, createSpace(t, srv, tok, "user-1"))["host"].(string)
 
 	// No caller token → 401.
-	if r := postCheckout(t, srv, "", host, "user-1"); r.StatusCode != http.StatusUnauthorized {
+	if r := postCheckout(t, srv, "", host, "user-1", "friends"); r.StatusCode != http.StatusUnauthorized {
 		t.Errorf("no token: %d, want 401", r.StatusCode)
 	}
 	// Ownership is the gate: someone else's requester id → 404.
-	if r := postCheckout(t, srv, tok, host, "someone-else"); r.StatusCode != http.StatusNotFound {
+	if r := postCheckout(t, srv, tok, host, "someone-else", "friends"); r.StatusCode != http.StatusNotFound {
 		t.Errorf("wrong requester: %d, want 404", r.StatusCode)
+	}
+	// Unknown tier → 400.
+	if r := postCheckout(t, srv, tok, host, "user-1", "platinum"); r.StatusCode != http.StatusBadRequest {
+		t.Errorf("unknown tier: %d, want 400", r.StatusCode)
 	}
 	// Missing redirect URLs → 400.
 	req, _ := http.NewRequest("POST", srv.URL+"/api/instances/"+host+"/checkout",
-		strings.NewReader(`{"requester":"user-1"}`))
+		strings.NewReader(`{"requester":"user-1","tier":"friends"}`))
 	req.Header.Set("Authorization", "Bearer "+tok)
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -158,15 +171,15 @@ func TestCheckoutGates(t *testing.T) {
 	// Already upgraded → 409.
 	label, _, _ := strings.Cut(host, ".")
 	id, _ := spaceID(label)
-	if err := s.db.markSpacePaid(id, "cus_x", "sub_x"); err != nil {
+	if err := s.db.markSpacePaid(id, "cus_x", "sub_x", "friends"); err != nil {
 		t.Fatal(err)
 	}
-	if r := postCheckout(t, srv, tok, host, "user-1"); r.StatusCode != http.StatusConflict {
+	if r := postCheckout(t, srv, tok, host, "user-1", "friends"); r.StatusCode != http.StatusConflict {
 		t.Errorf("already paid: %d, want 409", r.StatusCode)
 	}
 	// Billing off → 501 (and the webhook too).
 	s.billing = nil
-	if r := postCheckout(t, srv, tok, host, "user-1"); r.StatusCode != http.StatusNotImplemented {
+	if r := postCheckout(t, srv, tok, host, "user-1", "friends"); r.StatusCode != http.StatusNotImplemented {
 		t.Errorf("billing off: %d, want 501", r.StatusCode)
 	}
 	if r := postWebhook(t, srv, []byte("{}"), "t=1,v1=00"); r.StatusCode != http.StatusNotImplemented {
@@ -223,11 +236,12 @@ func TestWebhookEntitlementLifecycle(t *testing.T) {
 		t.Fatalf("fresh space entitlement = %q, want free", got.Entitlement)
 	}
 
-	// Checkout completes → paid, ids recorded.
+	// Checkout completes → paid, ids + tier recorded.
 	deliver(`{"type":"checkout.session.completed","data":{"object":{
-		"mode":"subscription","client_reference_id":"1","customer":"cus_9","subscription":"sub_9"}}}`)
-	if got := entitlement(); got.Entitlement != entPaid {
-		t.Fatalf("after checkout: entitlement = %q, want paid", got.Entitlement)
+		"mode":"subscription","client_reference_id":"1","customer":"cus_9","subscription":"sub_9",
+		"metadata":{"tier":"family"}}}}`)
+	if got := entitlement(); got.Entitlement != entPaid || got.Tier != "family" {
+		t.Fatalf("after checkout: %+v, want paid/family", got)
 	}
 
 	// A subscription update (routed by metadata) refreshes the period end —
@@ -316,7 +330,7 @@ func TestReaperNeverSeesPaidSpaces(t *testing.T) {
 	old := now.Add(-20 * 24 * time.Hour).Unix()
 	paidID := insertSpaceRow(t, db, "paid.11ch.at", old)
 	freeID := insertSpaceRow(t, db, "free.11ch.at", old)
-	if err := db.markSpacePaid(paidID, "cus_1", "sub_1"); err != nil {
+	if err := db.markSpacePaid(paidID, "cus_1", "sub_1", "friends"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -362,13 +376,61 @@ func TestBillingMigrationOverOldDB(t *testing.T) {
 }
 
 func TestNewStripeBillingConfig(t *testing.T) {
+	prices := `[{"key":"friends","name":"Friends","label":"$4/month","price":"price_x"}]`
 	if b, err := newStripeBilling("", "", "", "https://api.stripe.com"); b != nil || err != nil {
 		t.Errorf("all-empty: (%v, %v), want (nil, nil) — billing off", b, err)
 	}
 	if _, err := newStripeBilling("sk_x", "", "", "https://api.stripe.com"); err == nil {
 		t.Error("partial config must error, not half-work")
 	}
-	if b, err := newStripeBilling("sk_x", "whsec_x", "price_x", "https://api.stripe.com/"); err != nil || b == nil || b.apiBase != "https://api.stripe.com" {
+	if b, err := newStripeBilling("sk_x", "whsec_x", prices, "https://api.stripe.com/"); err != nil || b == nil || b.apiBase != "https://api.stripe.com" || len(b.tiers) != 1 {
 		t.Errorf("full config: (%+v, %v)", b, err)
+	}
+	// Malformed price books refuse to start: bad JSON, empty, missing fields, dup keys.
+	for _, bad := range []string{
+		"not-json",
+		"[]",
+		`[{"key":"a","name":"A","label":"$1"}]`,
+		`[{"key":"a","name":"A","label":"$1","price":"p1"},{"key":"a","name":"B","label":"$2","price":"p2"}]`,
+	} {
+		if _, err := newStripeBilling("sk_x", "whsec_x", bad, "https://api.stripe.com"); err == nil {
+			t.Errorf("prices %q accepted, want error", bad)
+		}
+	}
+}
+
+// TestQuotaExemptsPaidSpaces pins the point of the tier system: paid spaces
+// don't count toward the creation quota, so upgrading one frees a slot.
+func TestQuotaExemptsPaidSpaces(t *testing.T) {
+	srv, s, _ := billingTestCloud(t)
+	tok := mintCaller(t, srv, "home")
+
+	// Fill the quota with free spaces.
+	var firstHost string
+	for i := 0; i < s.quota; i++ {
+		resp := createSpace(t, srv, tok, "user-1")
+		if resp.StatusCode != http.StatusCreated {
+			t.Fatalf("create %d: status %d", i, resp.StatusCode)
+		}
+		if i == 0 {
+			firstHost, _ = decodeBody(t, resp)["host"].(string)
+		}
+	}
+	if resp := createSpace(t, srv, tok, "user-1"); resp.StatusCode != http.StatusConflict {
+		t.Fatalf("over quota: status = %d, want 409", resp.StatusCode)
+	}
+
+	// Upgrade the first space → its slot frees → creation works again.
+	label, _, _ := strings.Cut(firstHost, ".")
+	id, _ := spaceID(label)
+	if err := s.db.markSpacePaid(id, "cus_1", "sub_1", "friends"); err != nil {
+		t.Fatal(err)
+	}
+	if resp := createSpace(t, srv, tok, "user-1"); resp.StatusCode != http.StatusCreated {
+		t.Fatalf("after upgrade: status = %d, want 201 (paid space freed a slot)", resp.StatusCode)
+	}
+	// And the limit still holds for the free ones.
+	if resp := createSpace(t, srv, tok, "user-1"); resp.StatusCode != http.StatusConflict {
+		t.Fatalf("refilled quota: status = %d, want 409", resp.StatusCode)
 	}
 }

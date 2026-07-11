@@ -13,6 +13,9 @@ struct MembersSheet: View {
     @State private var selected: Set<String> = []
     @State private var busy = false
     @State private var note: String?
+    // A clicked member's profile card — rename them for yourself there (#577).
+    @State private var profile: ProfileTarget?
+    struct ProfileTarget: Identifiable { let id: String }
 
     private var members: [RosterEntry] {
         thread.members.compactMap { id in store.roster.first { $0.user_id == id } }
@@ -84,6 +87,12 @@ struct MembersSheet: View {
         .padding(14)
         .frame(width: 300)
         .tint(accent)
+        .sheet(item: $profile) { target in
+            MemberProfileSheet(store: store, uid: target.id) { e in
+                NativeChatView.ThreadAvatar(title: store.displayName(for: e),
+                                            source: store.avatarSource(for: e), size: 72)
+            }
+        }
     }
 
     // The user's chosen theme accent, resolved for light/dark — the hard-coded
@@ -94,17 +103,22 @@ struct MembersSheet: View {
 
     private func row(_ person: RosterEntry, selectable: Bool) -> some View {
         Button {
-            guard selectable else { return }
-            if selected.contains(person.user_id) {
-                selected.remove(person.user_id)
-            } else {
-                selected.insert(person.user_id)
+            if selectable {
+                if selected.contains(person.user_id) {
+                    selected.remove(person.user_id)
+                } else {
+                    selected.insert(person.user_id)
+                }
+            } else if person.user_id != store.myUserId {
+                // A member's row opens their profile card — where "call them
+                // something else" and the rename notice live (#577).
+                profile = ProfileTarget(id: person.user_id)
             }
         } label: {
             HStack(spacing: 8) {
-                NativeChatView.ThreadAvatar(title: person.label,
+                NativeChatView.ThreadAvatar(title: store.displayName(for: person),
                                             source: store.avatarSource(for: person), size: 26)
-                Text(person.label).font(.system(size: 13, weight: .medium)).lineLimit(1)
+                Text(store.displayName(for: person)).font(.system(size: 13, weight: .medium)).lineLimit(1)
                 if person.isAgent { AgentBadge(person.isAI ? "AI" : "BOT") }
                 Spacer()
                 if selectable {

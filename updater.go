@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -52,9 +53,9 @@ func writeManifestStamp(t time.Time) error {
 	return os.WriteFile(manifestStampPath(), []byte(t.Format(time.RFC3339)+"\n"), 0o644)
 }
 
-// fetchReleaseManifest downloads and signature-verifies the channel feed.
-// Shared with the instance-side availability checker (updatecheck.go).
-func fetchReleaseManifest(url string) (*releaseManifest, error) {
+// fetchReleaseManifestFrom downloads and signature-verifies the channel feed
+// from one URL.
+func fetchReleaseManifestFrom(url string) (*releaseManifest, error) {
 	pub, err := releasePubKey()
 	if err != nil {
 		return nil, err
@@ -73,6 +74,52 @@ func fetchReleaseManifest(url string) (*releaseManifest, error) {
 		return nil, err
 	}
 	return verifyReleaseManifest(pub, raw)
+}
+
+// fetchReleaseManifest reads the channel feed, falling back to the S3 mirror
+// (LCHAT_RELEASE_MIRROR_URL) when the primary fetch fails — or when it
+// verifies but is STALE: GitHub's CDN has served a pre-publish manifest for
+// minutes after a clobber, which errors nowhere. Stale here means a
+// generated_at strictly older than the newest feed this box ever accepted
+// (the anti-replay stamp); a feed equal to the stamp is indistinguishable
+// from "no new release", so it never consults the mirror — the hourly pass
+// stays a single request in the steady state. Signature verification is
+// identical on both paths (the mirror adds availability, never trust), and
+// every fallback logs loudly. Shared with the instance-side availability
+// checker (updatecheck.go), where no stamp file exists and so only outright
+// primary failure falls back.
+func fetchReleaseManifest(url string) (*releaseManifest, error) {
+	m, err := fetchReleaseManifestFrom(url)
+	base := releaseMirrorURL
+	if base == "" {
+		return m, err
+	}
+	stamp := readManifestStamp()
+	stale := err == nil && m.GeneratedAt.Before(stamp)
+	if err == nil && !stale {
+		return m, nil
+	}
+	murl := mirrorManifestURL(base)
+	mm, merr := fetchReleaseManifestFrom(murl)
+	switch {
+	case err != nil && merr != nil:
+		log.Printf("update: primary feed failed (%v); mirror %s failed too (%v)", err, murl, merr)
+		return nil, err
+	case err != nil:
+		log.Printf("update: primary feed failed (%v) — using mirror %s (signature verified)", err, murl)
+		return mm, nil
+	case merr != nil:
+		log.Printf("update: primary feed is stale (generated_at %s < last accepted %s) and mirror %s failed (%v) — keeping the primary result",
+			m.GeneratedAt.Format(time.RFC3339), stamp.Format(time.RFC3339), murl, merr)
+		return m, nil
+	case mm.GeneratedAt.After(m.GeneratedAt):
+		log.Printf("update: primary feed is stale (generated_at %s < last accepted %s) — using fresher mirror %s (generated_at %s)",
+			m.GeneratedAt.Format(time.RFC3339), stamp.Format(time.RFC3339), murl, mm.GeneratedAt.Format(time.RFC3339))
+		return mm, nil
+	}
+	// The mirror is no fresher: the stale primary stands, and updatePass's
+	// replay check refuses it — the mirror never masks a replayed feed.
+	return m, nil
 }
 
 // updatePrefs is what an instance's admin chose (GET /api/update-prefs).
@@ -119,16 +166,9 @@ func fetchUpdatePrefs(socket string) (updatePrefs, error) {
 // the arm64 resolution without faking runtime.GOARCH.
 var updaterArch = runtime.GOARCH
 
-// downloadReleaseBinary fetches this box's arch of a release into the incoming
-// dir and refuses anything whose sha256 doesn't match the signed manifest
-// entry. Returns the temp path; the caller stages it and removes the temp.
-func downloadReleaseBinary(e releaseEntry) (string, error) {
-	url, sha, ok := e.forArch(updaterArch)
-	if !ok {
-		// An arm64 box facing a pre-arm64 release: skip, never install the
-		// wrong arch. The next release publishes both and the box catches up.
-		return "", fmt.Errorf("release %s has no %s build — skipping", e.Version, updaterArch)
-	}
+// downloadBinaryToTemp streams one URL into a temp file in the incoming dir
+// and refuses bytes whose sha256 doesn't match the signed manifest entry.
+func downloadBinaryToTemp(url, sha, ver string) (string, error) {
 	if err := os.MkdirAll(incomingDir(), 0o755); err != nil {
 		return "", err
 	}
@@ -148,16 +188,49 @@ func downloadReleaseBinary(e releaseEntry) (string, error) {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return fail(fmt.Errorf("download %s: %s", e.Version, resp.Status))
+		return fail(fmt.Errorf("download %s: %s", ver, resp.Status))
 	}
 	h := sha256.New()
 	if _, err := io.Copy(io.MultiWriter(f, h), resp.Body); err != nil {
 		return fail(err)
 	}
 	if got := hex.EncodeToString(h.Sum(nil)); got != sha {
-		return fail(fmt.Errorf("download %s: sha256 mismatch (refusing to stage)", e.Version))
+		return fail(fmt.Errorf("download %s: sha256 mismatch (refusing to stage)", ver))
 	}
 	return f.Name(), nil
+}
+
+// downloadReleaseBinary fetches this box's arch of a release into the incoming
+// dir and refuses anything whose sha256 doesn't match the signed manifest
+// entry. A failed primary download (GitHub 404s brand-new assets for minutes
+// after a publish) falls back to the S3 mirror, loudly; the sha256 gate is
+// identical on both paths, so a mirror serving the wrong bytes only ever
+// causes a refusal. Returns the temp path; the caller stages it and removes
+// the temp.
+func downloadReleaseBinary(e releaseEntry) (string, error) {
+	url, sha, ok := e.forArch(updaterArch)
+	if !ok {
+		// An arm64 box facing a pre-arm64 release: skip, never install the
+		// wrong arch. The next release publishes both and the box catches up.
+		return "", fmt.Errorf("release %s has no %s build — skipping", e.Version, updaterArch)
+	}
+	path, err := downloadBinaryToTemp(url, sha, e.Version)
+	if err == nil {
+		return path, nil
+	}
+	murl := ""
+	if releaseMirrorURL != "" {
+		murl = mirrorBinaryURL(releaseMirrorURL, url)
+	}
+	if murl == "" {
+		return "", err
+	}
+	log.Printf("update: primary download of %s failed (%v) — trying mirror %s", e.Version, err, murl)
+	path, merr := downloadBinaryToTemp(murl, sha, e.Version)
+	if merr != nil {
+		return "", fmt.Errorf("download %s: primary failed (%v); mirror failed too (%v)", e.Version, err, merr)
+	}
+	return path, nil
 }
 
 // ensureVersionStaged makes a manifest entry's binary available in the version
@@ -211,6 +284,14 @@ func updatePass(reg *Registry, unitTmpl string, dryRun bool) error {
 		}
 		if rt.Status != "ready" {
 			fmt.Printf("  %s: skipped (status %s)\n", rt.Host, rt.Status)
+			continue
+		}
+		if rt.Hibernate {
+			// An activator-managed host has no unit for deployHostVersion to
+			// restart — starting one would fight the router's child for the
+			// socket (and an asleep host can't answer the prefs fetch anyway).
+			// Its updates ride the flip-off flow for now.
+			fmt.Printf("  %s: hibernating — left alone (no unit; flip off to update: lchat hibernate %s --off)\n", rt.Host, rt.Host)
 			continue
 		}
 		prefs, err := fetchUpdatePrefs(rt.Socket)

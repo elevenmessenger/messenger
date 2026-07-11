@@ -81,6 +81,30 @@ Past either limit the API answers `503 {error: "at_capacity"}` and the cloud
 layer relays the member-facing message: *"We can't create a new Eleven space
 right now — please try again later."* Clients show it verbatim and stay calm.
 
+### Hibernate-by-default creates (`LCHAT_CONTROL_HIBERNATE_CREATES=1`)
+
+With this env set on `lchat-control` (off by default — the flip is a per-box
+config decision, not a code deploy), every provisioner-created space is born
+**hibernating** (#550): the create registers the route, writes the env file,
+stages the binary — but starts **no systemd unit and no process**. The
+create-path readiness probe is the space's one *first wake* (it mints the setup
+link and warms the cert through the router's activator); after the idle window
+the activator puts it to sleep, and a never-claimed space costs **zero RAM**
+from then on. It requires the **router** to be running with
+`LCHAT_HIBERNATE_BUCKET`, or created spaces never answer. Direct
+`lchat add-instance` keeps its explicit `--hibernate` flag either way.
+
+Under the flag the capacity policy changes shape:
+
+- **`LCHAT_MAX_INSTANCES` counts *materialized* instances only** — the
+  systemd-managed, always-on ones that actually hold RAM. Hibernating rows
+  don't consume it, so the cap stops being the constraint on self-serve
+  creation.
+- **`LCHAT_MAX_REGISTERED`** (default **10× `LCHAT_MAX_INSTANCES`**) is a
+  sanity ceiling on *total* instance rows, hibernating included — registry
+  rows, env files, and staged symlinks aren't free forever.
+- The **disk floor** applies unchanged; disk stays the real long-run bound.
+
 ## Addresses
 
 Spaces get generated friendly slugs — `amber-fox-42.<base-domain>` — from small
@@ -137,12 +161,12 @@ POST /api/instances          bearer: caller token   {requester: <opaque id>}
   201 {host, url, setup_link}
   409 {error: quota_exceeded}          per (caller, requester) quota, default 3
   503 {error: at_capacity, message}    the box is full
-GET  /api/instances?requester=…        this requester's spaces (+ entitlement, and
-                                       a top-level billing flag)
+GET  /api/instances?requester=…        this requester's spaces (+ entitlement/tier,
+                                       and a top-level billing price book)
 POST /api/instances/{host}/checkout    bearer: caller token
-                             {requester, success_url, cancel_url}
+                             {requester, tier, success_url, cancel_url}
   200 {url}                            the hosted Stripe Checkout page
-  404 not yours | 409 already_upgraded | 501 billing not configured
+  400 unknown tier | 404 not yours | 409 already_upgraded | 501 billing off
 POST /api/stripe/webhook               signature-gated (Stripe calls it; see Billing)
 POST /api/admin/tokens       bearer: admin token    {label} → {id, token}   (shown once)
 GET  /api/admin/tokens                               list (never the token values)
@@ -168,12 +192,19 @@ GET  /api/spaces              bearer: device link token
   → the hosts this user provisioned (drives the "Delete space" affordance)
 DELETE /api/spaces/{host}     X-Ceremony-Proof: fresh passkey ceremony ONLY
   → relays cloud's 200 / 404
-POST /api/spaces/{host}/checkout   bearer: device link token
-  → relays cloud's 200 {url} / 404 / 409 / 501; return URLs point back at home
+POST /api/spaces/{host}/checkout   bearer: device link token   {tier}
+  → relays cloud's 200 {url} / 400 / 404 / 409 / 501; return URLs point back at home
 ```
 
 Creation and listing are link-token-authed (additive/reads) and creation is
-rate-limited per IP; the real abuse bound is the provisioner's quota. **Creation
+rate-limited per IP; the real abuse bound is the provisioner's quota. **With
+`LCHAT_POW_BITS` set on home (default off), creation also demands hashcash**:
+`POST /api/spaces/challenge` mints a sealed, expiring, single-use challenge
+bound to the account; the client grinds SHA-256(challenge:nonce) to that many
+leading zero bits during the fader's build phase and submits it with the
+create. Verification is one hash; a consumed challenge never buys a second
+space. This prices the Sybil loop (invite yourself → fresh account → 3 more
+free spaces) in CPU. **Creation
 is also gated to existing members:** `POST /api/spaces` returns `403 not_eligible`
 unless the caller already has a backup blob. A blob only exists once you've
 enrolled ≥1 space, and enrolling needs a space you were *invited* into — so this
@@ -242,33 +273,81 @@ would otherwise sit there forever: empty, but holding a slot and a disk. The
 Because the reaper only ever considers hosts **in the cloud ledger**, operator-run
 instances (family.…, home, push, …) are never candidates.
 
+**Hibernating spaces never wake for the reaper.** Stats always come from local
+state, not from the instance: an *asleep* space is read from its on-disk DB (the
+warm cache the activator left at its last sleep — on one box, the newest truth),
+and a space that **never woke** has no DB at all, so its stats are definitional —
+`members 0, setup_complete false, has_content false`, answered from the registry
+row alone. A sweep over thousands of dormant spaces stays a pure metadata read.
+Reaping a hibernating space follows the same delete path (unit-stop becomes
+best-effort — there is no unit; the route delete + router reload retires any
+awake child via the activator's reconcile) and archives to `/data/trash` as
+usual. The space's **S3 replica prefix is deliberately not deleted**: controld
+holds no bucket credentials, the prefix is opaque ciphertext of a DB whose
+authoritative copy just moved to trash, and the versioned bucket's
+noncurrent-version expiry means it ages rather than grows — orphan-prefix
+cleanup is deferred to the S3 lifecycle work.
+
 A companion **trash purge** in `controld` reclaims the archive after a longer
 window: `LCHAT_TRASH_KEEP_DAYS` (opt-in — 0/unset keeps trash forever) removes
 `/data/trash/<host>-<unix>` entries older than that, swept daily. Keep it well
 above the reap threshold so a mistaken reap stays recoverable for a while.
 
-## Billing (Stripe) — the rails, not the price book
+## The storage meter (#668 slice 1)
+
+Every sweep interval (`LCHAT_CLOUD_METER_INTERVAL_HOURS`, default 6, 0
+disables), the cloud service asks controld for each ledger space's on-disk
+footprint — the SQLite files plus the attachment blob dir, **pure filesystem
+metadata: nothing is read, and a hibernating space is never woken**. The
+reading lands on the ledger row (`storage_bytes`, `metered_at`), rides the
+space listing, and home shows it to the member ("2.1 GB stored"). Bytes of
+ciphertext are exactly the kind of thing this ledger is allowed to know
+(#562: price only what ciphertext exposes).
+
+**Storage caps (#561, insurance-grade).** With `LCHAT_CLOUD_STORAGE_CAPS` set
+("free=2GB,family=5GB,…" — tier keys from the price book plus `free`), the
+cloud pushes each ledger space's cap into its instance env
+(`LCHAT_BLOB_QUOTA_BYTES`, via controld `POST /instances/{host}/quota`), where
+the instance's own upload guard enforces it: uploads past the cap answer 507,
+nothing is ever deleted, and text messaging is never gated. Pushes happen on
+tier changes (checkout/subscription webhooks), at creation, and the meter
+sweep reconciles drift — self-healing, best-effort at every step. A
+unit-managed instance is bounced (`try-restart`, seconds) so the cap applies
+now; a hibernating one picks it up at next wake — never wake a space to limit
+it. Unset = no enforcement, and operator-run instances (not in this ledger)
+are never touched. Caps are sized to the box today (see
+`tier-economics.md`); they rise when attachments move off-box (#550).
+
+## Billing (Stripe) — tiers, quota exemption, no metering
 
 Optional space upgrades (`billing.go`): a person who created a space can pay a
-subscription to upgrade it. This is deliberately **just the rails** — one price,
-one flag — the tiers, numbers, and metering live in issues #561/#562 and layer
-on later without reworking any of this.
+subscription to upgrade it at one of a small set of **tiers** (Family / Friends /
+Business — config, not code). Per-tier powers (storage, member counts, bots) and
+metering are #561/#562 and layer on later; today a paid space of ANY tier gets
+the same two things.
 
 **The flow.** The home page shows a quiet *Upgrade* on spaces this account
-created (only when the provisioner advertises billing). Tapping it asks home →
-cloud for a Stripe **Checkout Session**; the browser goes to Stripe's hosted
-page and comes back to home (`?upgraded=<host>`). Stripe then confirms through
-the **webhook** — `checkout.session.completed` flips the space's ledger row to
-`paid`, and `customer.subscription.updated/deleted` track it for the life of the
-subscription (`past_due` keeps access through Stripe's dunning window; deletion
-drops the space back to `free`). The row's numeric ledger id rides in the
-session's `client_reference_id` and the subscription's metadata — that's how
-events route back to a space.
+created (only when the provisioner advertises billing). It opens a plan picker
+(the price book from the listing response); the chosen tier key goes home →
+cloud, which mints a Stripe **Checkout Session** for that tier's price; the
+browser goes to Stripe's hosted page and comes back to home
+(`?upgraded=<host>`). Stripe then confirms through the **webhook** —
+`checkout.session.completed` flips the space's ledger row to `paid` and records
+the tier, and `customer.subscription.updated/deleted` track it for the life of
+the subscription (`past_due` keeps access through Stripe's dunning window;
+deletion drops the space back to `free`). The row's numeric ledger id rides in
+the session's `client_reference_id` and the subscription's metadata, the tier
+key in both metadata blobs — that's how events route back to a space.
 
-**What the flag does today:** a paid space is **never a reap candidate**
-(excluded in the ledger query itself, the strongest of the guards above), and
-the entitlement is returned on space listings so clients can render it. That's
-all — per-space limits read the same flag when #561 lands.
+**What paying does today:**
+
+- a paid space **doesn't count toward the creation quota** (`allocateSpace`
+  counts only free spaces — upgrading a space frees its slot, and every extra
+  space carries itself);
+- a paid space is **never a reap candidate** (excluded in the ledger query
+  itself, the strongest of the guards above);
+- the entitlement + tier come back on space listings so clients render the
+  badge. Per-space limits read the same columns when #561 lands.
 
 **Privacy (the point):** the ledger stores two opaque Stripe ids
 (`stripe_customer_id`, `stripe_subscription_id`), the `entitlement` flag, and
@@ -283,7 +362,11 @@ its gate is Stripe's HMAC signature over the raw payload (±5 min replay window)
 ```
 LCHAT_STRIPE_SECRET_KEY      restricted API key (write: Checkout Sessions; read: nothing else needed)
 LCHAT_STRIPE_WEBHOOK_SECRET  the webhook endpoint's signing secret
-LCHAT_STRIPE_PRICE_ID        the one subscription price (test or live)
+LCHAT_STRIPE_PRICES          the price book: a JSON array of tiers, e.g.
+                             [{"key":"family","name":"Family","label":"$5/year","price":"price_…"}, …]
+                             (display strings live here verbatim — the server never
+                             asks Stripe what a price costs, so a Stripe outage can't
+                             block a cloud restart; the checkout charges the real price)
 LCHAT_STRIPE_API_BASE        default https://api.stripe.com (tests point it at a stub)
 ```
 

@@ -9,6 +9,15 @@ import (
 	"strings"
 )
 
+// botEnvPath / botSessionDir: the per-instance sidecar convention — the
+// EnvironmentFile add-bot writes (which lchat-bot@.service and the activator's
+// co-spawn both exec against) and the session dir the sidecar persists its
+// identities in. "Does this host have a sidecar?" is defined as botEnvPath
+// existing — derived from the filesystem everywhere, the way the systemd units
+// do it, never a registry column that could drift from what's staged.
+func botEnvPath(host string) string    { return filepath.Join(instanceDataDir, host+"-bot.env") }
+func botSessionDir(host string) string { return filepath.Join(instanceDataDir, host+"-bot") }
+
 // runAddBot: `lchat add-bot <host>` — provision the Node sidecar (Claude +
 // Eleven) for an instance. It mints an agent invite per identity via the
 // instance's admin API (through agent/mint-invite.mjs, which reuses
@@ -57,7 +66,7 @@ func runAddBot(args []string) {
 
 	base := "https://" + host
 	mintScript := filepath.Join(*agentDir, "mint-invite.mjs")
-	sessionDir := filepath.Join(instanceDataDir, host+"-bot")
+	sessionDir := botSessionDir(host)
 
 	// One agent invite per identity. Both are catalog-available so Eleven's
 	// roster baseline sees the joined members (docs/bots.md). (The Announcer is
@@ -91,8 +100,8 @@ func runAddBot(args []string) {
 	if err := os.MkdirAll(sessionDir, 0o750); err != nil {
 		die("add-bot: mkdir %s: %v", sessionDir, err)
 	}
-	botEnvPath := filepath.Join(instanceDataDir, host+"-bot.env")
-	if err := writeEnvFile(botEnvPath, botEnv); err != nil {
+	envPath := botEnvPath(host)
+	if err := writeEnvFile(envPath, botEnv); err != nil {
 		die("add-bot: write bot env: %v", err)
 	}
 	// add-bot runs as root, so MkdirAll/writeEnvFile leave these root-owned. But the
@@ -100,16 +109,23 @@ func runAddBot(args []string) {
 	// into sessionDir — otherwise the sidecar can't persist, and the first boot
 	// crash-loops after burning its one-time invites. Hand both to the service user.
 	chownToService(sessionDir)
-	chownToService(botEnvPath)
+	chownToService(envPath)
 
 	unit := *botUnit + host
-	if err := systemctl("enable", "--now", unit); err != nil {
-		die("add-bot: start %s: %v (invites minted; env written to %s)", unit, err, botEnvPath)
+	if rt.Hibernate {
+		// An activator-managed host co-spawns its sidecar with each wake
+		// (activator.go) — starting the always-on unit here would double-run
+		// it. Staging the env file is enough: the sidecar joins on the host's
+		// next wake and provisions itself from the invites then.
+		fmt.Printf("added bot sidecar for %s (hibernating host: the activator co-spawns it on the next wake — no %s unit)\n", host, unit)
+	} else if err := systemctl("enable", "--now", unit); err != nil {
+		die("add-bot: start %s: %v (invites minted; env written to %s)", unit, err, envPath)
+	} else {
+		fmt.Printf("added bot sidecar for %s (%s)\n", host, unit)
 	}
-	fmt.Printf("added bot sidecar for %s (%s)\n", host, unit)
 	if apiKey == "" {
 		fmt.Printf("  note: no ANTHROPIC_API_KEY in env — bots are deterministic-only (Eleven welcomes +\n"+
-			"        slash commands); add ANTHROPIC_API_KEY to %s and restart %s for AI replies\n", botEnvPath, unit)
+			"        slash commands); add ANTHROPIC_API_KEY to %s and restart %s for AI replies\n", envPath, unit)
 	}
 	fmt.Printf("  logs: journalctl -u %s -f\n", unit)
 }
