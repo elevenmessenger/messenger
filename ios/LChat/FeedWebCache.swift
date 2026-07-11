@@ -151,6 +151,11 @@ final class FeedWebCache {
             seed["view"] = "interface"
         }
         if let ik = instanceKeyB64 { seed["instanceKey"] = ik }
+        // Per-viewer names (#577): the resolved uid → name map, so the page
+        // shows my names for people. Names only — never key material (the
+        // embed can't open the nicknames blob, by design).
+        let names = NativeFeedModelCache.shared.names(instance: instance.id)
+        if !names.isEmpty { seed["names"] = names }
         guard let data = try? JSONSerialization.data(withJSONObject: seed),
               let json = String(data: data, encoding: .utf8) else { return nil }
         // json is a JSON object literal (valid JS). Assigning it as the flag means

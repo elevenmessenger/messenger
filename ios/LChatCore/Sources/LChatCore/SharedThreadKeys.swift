@@ -23,6 +23,11 @@ public enum SharedThreadKeys {
         // message's author. Optional so entries parked by older builds still
         // decode (they fall back to the quiet non-author path).
         public var myUid: String?
+        // This thread's members, uid → the name THIS member shows for them
+        // (per-viewer names resolved, #577) — the NSE names senders with it
+        // instead of the payload's snapshot. Optional: older entries decode
+        // and fall back to the snapshot.
+        public var names: [String: String]?
     }
 
     private static let service = "com.lchat.client.threadkeys"

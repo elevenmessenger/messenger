@@ -275,7 +275,14 @@ struct NativeChatScreen: View {
             .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(.hidden, for: .navigationBar)
-            .safeAreaInset(edge: .top, spacing: 0) { chatHeader }
+            .safeAreaInset(edge: .top, spacing: 0) {
+                VStack(spacing: 0) {
+                    chatHeader
+                    // A DM partner renamed themself past my name for them
+                    // (#577): the keep/adopt choice, inline under the header.
+                    RenameBanner(store: store, thread: thread)
+                }
+            }
             .safeAreaInset(edge: .bottom) {
                 // An app surface owns the whole pane, inputs included — the
                 // chat composer steps aside (ChatView's interface-view rule).
@@ -1365,7 +1372,8 @@ struct NativeChatScreen: View {
         // the web's commandCatalog(threadId).
         let items = typeaheadItems(token, roster: store.roster,
                                    myUserId: store.myUserId, hasBot: hasBot,
-                                   appCommands: AppDefaultCommand.localCommands(appID: thread.appId))
+                                   appCommands: AppDefaultCommand.localCommands(appID: thread.appId),
+                                   displayNames: store.displayLabelMap())
         nativeTypeahead = items.isEmpty ? nil : (token, items)
     }
 

@@ -27,6 +27,13 @@ public final class NativeFeedModelCache {
     // roster without a model rebuild.
     private var senderNames: [String: [String: String]] = [:]
 
+    /// The latest resolved names for an instance (uid → the name this member
+    /// shows, per-viewer names included) — the webview embed seed reads this,
+    /// so the page can display my names without ever holding a key.
+    public func names(instance instanceID: String) -> [String: String] {
+        senderNames[instanceID] ?? [:]
+    }
+
     /// A fresh roster fold's names: remember them for models created later,
     /// and update the live/parked ones now.
     public func updateSenderNames(instance instanceID: String, labels: [String: String]) {

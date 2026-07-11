@@ -842,7 +842,7 @@ struct NativeFeedView: View {
             taToken = composerToken(text)
             taItems = taToken.map {
                 typeaheadItems($0, roster: roster, myUserId: myUserId, hasBot: hasBot,
-                               appCommands: appCommands)
+                               appCommands: appCommands, displayNames: model.senderNames)
             } ?? []
             taIndex = 0
             // The typing beats: alive while there's a draft, an immediate

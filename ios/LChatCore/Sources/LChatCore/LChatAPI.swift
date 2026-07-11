@@ -367,6 +367,37 @@ public struct LChatAPI {
         await postJSON("api/label", ["token": token, "label_blob": labelBlob])
     }
 
+    /// The caller's sealed per-viewer names blob (#577) and its version ("",
+    /// 0 when never set). nil when the fetch failed — distinct from empty, so
+    /// a network blip can never be mistaken for "no nicknames" and overwritten.
+    public func nicknames() async -> (blob: String, version: Int64)? {
+        struct Resp: Codable { let nicknames_blob: String?; let version: Int64? }
+        guard let r = try? await getJSON("/api/nicknames", Resp.self) else { return nil }
+        return (r.nicknames_blob ?? "", r.version ?? 0)
+    }
+
+    public enum NicknamesPost { case ok(Int64), conflict, failed }
+
+    /// Store the sealed nicknames blob with compare-and-swap: `version` is
+    /// what the caller last read. .conflict means another device wrote in
+    /// between — re-read, replay the pending ops, retry.
+    public func postNicknames(blob: String, version: Int64) async -> NicknamesPost {
+        guard let url = URL(string: "api/nicknames", relativeTo: baseURL),
+              let data = try? JSONSerialization.data(withJSONObject:
+                ["token": token, "nicknames_blob": blob, "version": version]) else { return .failed }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = data
+        guard let (body, resp) = try? await session.data(for: req),
+              let code = (resp as? HTTPURLResponse)?.statusCode else { return .failed }
+        struct Resp: Codable { let version: Int64? }
+        let v = (try? JSONDecoder().decode(Resp.self, from: body))?.version
+        if code == 200 { return .ok(v ?? version + 1) }
+        if code == 409 { return .conflict }
+        return .failed
+    }
+
     /// The caller's pinned Away flag (GET /api/me) — what the settings toggle
     /// shows. nil when the fetch failed.
     public func away() async -> Bool? {

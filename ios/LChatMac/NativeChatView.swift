@@ -332,6 +332,9 @@ struct NativeChatView: View {
                     VStack(spacing: 0) {
                         feedHeader(thread)
                         Divider()
+                        // A DM partner renamed themself past my name for them
+                        // (#577): the keep/adopt choice, inline under the header.
+                        RenameBanner(store: store, thread: thread)
                     }
                     .background(FrostedBand())
                 }
@@ -343,6 +346,7 @@ struct NativeChatView: View {
                 if let thread = selectedThread {
                     feedHeader(thread)
                     Divider()
+                    RenameBanner(store: store, thread: thread)
                 }
                 feed
             }

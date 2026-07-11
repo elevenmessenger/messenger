@@ -808,6 +808,16 @@ async function bootEmbed() {
         instanceKey = await importKey(embed.instanceKey);
       } catch {}
     }
+    // Per-viewer names (#577): the embed never holds userPriv, so it can't
+    // open the nicknames blob — the native shell (which can) hands the
+    // RESOLVED uid → name map over the bridge instead. Fold it in as
+    // display-only overrides (seen = name: names render; the rename prompt
+    // stays native chrome's job).
+    if (embed.names) {
+      for (const [uid, name] of Object.entries(embed.names)) {
+        if (name) nicknames[uid] = { name, seen: name };
+      }
+    }
     // The native shell can land straight in a member app's thread too — the
     // sandboxed proxies must be registered before the render below.
     await loadMemberAppsNow();

@@ -187,7 +187,12 @@ struct ChatView: View {
         // pop, and no title-colour flash. Its own offset lifts it into the bar; the
         // feed's top inset (pushInsets) still grows to clear its laid-out height.
         .safeAreaInset(edge: .top, spacing: 0) {
-            if !isMac { chatHeader }
+            VStack(spacing: 0) {
+                if !isMac { chatHeader }
+                // A DM partner renamed themself past my name for them (#577):
+                // the keep/adopt choice, inline under the header.
+                RenameBanner(store: store, thread: thread)
+            }
         }
         .toolbar {
             // Top-right overflow: the companion-app view switch (named for
@@ -346,7 +351,8 @@ struct ChatView: View {
         // web's commandCatalog(threadId). The webview runs whatever's picked.
         let items = typeaheadItems(token, roster: store.roster,
                                    myUserId: store.myUserId, hasBot: hasBot,
-                                   appCommands: AppDefaultCommand.localCommands(appID: thread.appId))
+                                   appCommands: AppDefaultCommand.localCommands(appID: thread.appId),
+                                   displayNames: store.displayLabelMap())
         nativeTypeahead = items.isEmpty ? nil : (token, items)
     }
 

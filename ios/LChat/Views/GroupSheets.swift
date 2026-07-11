@@ -14,6 +14,9 @@ struct MembersSheet: View {
     @State private var selected: Set<String> = []
     @State private var busy = false
     @State private var note: String?
+    // A tapped member's profile card — rename them for yourself there (#577).
+    @State private var profile: ProfileTarget?
+    struct ProfileTarget: Identifiable { let id: String }
 
     private var members: [RosterEntry] {
         thread.members.compactMap { id in store.roster.first { $0.user_id == id } }
@@ -52,6 +55,13 @@ struct MembersSheet: View {
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
             }
+            .sheet(item: $profile) { target in
+                MemberProfileSheet(store: store, uid: target.id) { e in
+                    Avatar(name: store.displayName(for: e), size: 72,
+                           source: store.avatarSource(for: e))
+                }
+                .presentationDetents([.medium])
+            }
             .safeAreaInset(edge: .bottom) {
                 if !selected.isEmpty {
                     Button {
@@ -88,16 +98,22 @@ struct MembersSheet: View {
 
     private func row(_ person: RosterEntry, selectable: Bool) -> some View {
         Button {
-            guard selectable else { return }
-            if selected.contains(person.user_id) {
-                selected.remove(person.user_id)
-            } else {
-                selected.insert(person.user_id)
+            if selectable {
+                if selected.contains(person.user_id) {
+                    selected.remove(person.user_id)
+                } else {
+                    selected.insert(person.user_id)
+                }
+            } else if person.user_id != store.myUserId {
+                // A member's row opens their profile card — where "call them
+                // something else" and the rename notice live (#577).
+                profile = ProfileTarget(id: person.user_id)
             }
         } label: {
             HStack(spacing: 10) {
-                Avatar(name: person.label, size: 32, source: store.avatarSource(for: person))
-                Text(person.label).foregroundStyle(.primary).lineLimit(1)
+                Avatar(name: store.displayName(for: person), size: 32,
+                       source: store.avatarSource(for: person))
+                Text(store.displayName(for: person)).foregroundStyle(.primary).lineLimit(1)
                 if person.isAgent { AgentBadge(person.isAI ? "AI" : "BOT") }
                 Spacer()
                 if selectable {
