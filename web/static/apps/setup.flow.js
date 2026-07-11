@@ -11,6 +11,9 @@ export default {
   // alone doesn't count: the native creator arrives with one pre-set from the
   // create screen, and that first run must still get the greeting.)
   resumedIf: { any: ["done.name", "done.group", "done.email", "done.photo", "done.invites", "done.keys"] },
+  // The passkey RETURN leg gets its own richer ack in the keys step's entry,
+  // so it skips the generic re-greeting (mirrors welcome.flow.js).
+  resumeUnless: { all: ["bridge.enrolled", "!done.keys"] },
   resumeSay: "Welcome back — let's pick up where we left off.",
   steps: [
     {
@@ -86,7 +89,12 @@ export default {
           hint: "Type a contact email",
         },
       ],
-      chips: [{ label: "Skip for now", spent: "Skipped", goto: "photo" }],
+      // The skip RECORDS the step: an unrecorded skip replays on every resume —
+      // notably the passkey return leg, which re-asked the email (and photo)
+      // instead of carrying on. A skip is an answer.
+      chips: [
+        { label: "Skip for now", spent: "Skipped", record: { label: "skipped the contact email", value: "skipped" }, goto: "photo" },
+      ],
       input: { kind: "text" },
       effect: { verb: "setContactEmail", args: ["$answer"] },
       on: {
@@ -110,7 +118,10 @@ export default {
           attachHint: "Optional: type alt text for the photo",
         },
       ],
-      chips: [{ label: "Skip for now", spent: "Skipped", cancelInput: true, goto: "invites" }],
+      // Recorded for the same resume reason as the email skip.
+      chips: [
+        { label: "Skip for now", spent: "Skipped", cancelInput: true, record: { label: "skipped the space photo", value: "skipped" }, goto: "invites" },
+      ],
       input: {
         kind: "photo",
         reject: { text: "Send it as a picture — tap the + next to the message box or drag one in — or tap Skip." },
@@ -264,6 +275,9 @@ export default {
     },
     {
       id: "keys-waiting",
+      // The ceremony may confirm while we sit here (the completion poll flips
+      // the flag) — re-enter keys so its entry records + acks, no tap needed.
+      settle: { when: "bridge.enrolled", goto: "keys" },
       bubbles: [{ text: "I'll wait here while you finish signing in. When you're done, tap Continue." }],
       chips: [
         {
@@ -291,6 +305,9 @@ export default {
     },
     {
       id: "keys-confirm",
+      // Same late-confirmation catch as keys-waiting: a ceremony finished in
+      // another context can land while the warning is up — advance over it.
+      settle: { when: "bridge.enrolled", goto: "keys" },
       bubbles: [
         {
           text: "I have to be straight with you: without a backup, one lost or cleared browser means this space and everything in it is gone — permanently, for everyone, and no one can help. I'll remind you again in a day or so.",

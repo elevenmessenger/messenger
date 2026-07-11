@@ -400,6 +400,10 @@
     },
     {
       "id": "keys-waiting",
+      "settle": {
+        "when": "bridge.enrolled",
+        "goto": "keys"
+      },
       "bubbles": [
         {
           "text": "I'll wait here while you finish signing in. When you're done, tap Continue."
@@ -439,6 +443,10 @@
     },
     {
       "id": "keys-confirm",
+      "settle": {
+        "when": "bridge.enrolled",
+        "goto": "keys"
+      },
       "bubbles": [
         {
           "text": "I have to be straight with you: without a backup, one lost or cleared browser means this space and everything in it is gone — permanently, for everyone, and no one can help. I'll remind you again in a day or so."

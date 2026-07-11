@@ -304,6 +304,21 @@ function succeed() {
   // Seal the tile's key badge (→ green check) and hold a short beat before
   // leaving, so success is legible instead of a flash before the redirect.
   $("badge").classList.add("sealed");
+  // Report completion to the oracle (enrolstatus.go): the page that launched
+  // this enrolment may never receive the redirect (iOS home-screen apps open
+  // cross-origin links in an in-app overlay; the native wrapper hands off to
+  // the system browser) — it polls /api/enroll-status with this same nonce
+  // instead. Fire-and-forget, keepalive so it survives the redirect below.
+  if (payload.nonce) {
+    try {
+      fetch("/api/enroll-done", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ nonce: String(payload.nonce) }),
+        keepalive: true,
+      }).catch(() => {});
+    } catch {}
+  }
   setStatus("Saved. Taking you back to your chat…", "ok");
   setTimeout(() => goBack(true), 700); // returns with the one-time nonce so the instance trusts it
 }

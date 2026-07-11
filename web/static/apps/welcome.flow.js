@@ -87,6 +87,9 @@ export default {
     },
     {
       id: "access-waiting",
+      // The ceremony may confirm while we sit here (the completion poll flips
+      // the flag) — re-enter access so its entry records + acks, no tap needed.
+      settle: { when: "bridge.enrolled", goto: "access" },
       bubbles: [{ text: "I'll wait here while you finish saving the passkey. When you're done, tap Continue." }],
       chips: [
         {
@@ -166,6 +169,9 @@ export default {
           spent: "Skipped",
           cancelInput: true,
           set: { "vars.skippedPhoto": true },
+          // Recorded so a resume (notably the passkey return leg) doesn't
+          // re-ask a step the person already waved away. A skip is an answer.
+          record: { label: "skipped the profile photo", value: "skipped" },
           goto: "finish",
         },
       ],
