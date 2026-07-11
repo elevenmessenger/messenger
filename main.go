@@ -378,6 +378,8 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("POST /api/tiers/{id}/remove", s.postTierRemove)
 	mux.HandleFunc("POST /api/tiers/{id}/keys", s.postTierKeys)
 	mux.HandleFunc("POST /api/tiers/{id}/nudge", s.nudgeTierKey)
+	mux.HandleFunc("POST /api/tiers/{id}/policy", s.postTierPolicy)
+	mux.HandleFunc("POST /api/tiers/{id}/show", s.postTierShow)
 	mux.HandleFunc("POST /api/label", s.postLabel)
 	mux.HandleFunc("POST /api/presence", s.postPresence)
 	mux.HandleFunc("POST /api/avatar", s.postAvatar)
@@ -439,6 +441,7 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("POST /api/key-invite/{id}/claim", s.claimKeyInvite)
 	mux.HandleFunc("POST /api/key-invite/{id}/adopt", s.adoptKeyInvite)
 	mux.HandleFunc("POST /api/admin/key-invites", s.createKeyInvite)
+	mux.HandleFunc("GET /api/admin/tiers", s.adminTiers)
 	mux.HandleFunc("GET /api/admin/users", s.listUsers)
 	mux.HandleFunc("POST /api/admin/users/{id}/remove", s.removeUser)
 	mux.HandleFunc("POST /api/admin/users/{id}/label", s.renameUser)
@@ -878,6 +881,12 @@ func (s *Server) setPubkey(w http.ResponseWriter, r *http.Request) {
 	if firstKey {
 		out, _ := json.Marshal(map[string]any{"type": "joined", "user_id": uid})
 		s.hub.broadcast <- outbound{data: out}
+		// A cohort joiner is only NOW wrappable-to: prod each of their levels'
+		// key holders (targeted, keyless). The holder backfill in loadTiers
+		// self-heals later regardless; this makes the common case immediate.
+		for _, tid := range s.db.userTiersNeedingKeys(uid) {
+			s.prodTierHolders(tid, uid)
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
@@ -1461,6 +1470,21 @@ func (s *Server) nudgeInstanceKey(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
+// adminTiers lists the access levels for the admin console's cohort picker
+// (bearer-token surface — the console holds no member token). Same rows the
+// member endpoint serves, unpersonalised.
+func (s *Server) adminTiers(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAdmin(w, r) {
+		return
+	}
+	ts, err := s.db.listTiers("", true)
+	if err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"tiers": ts})
+}
+
 // ---- tiers ----------------------------------------------------------------
 // Admin-curated member sets that carry key material (docs/community-and-tiers.md).
 // The key machinery is the instance key's, per tier: clients mint and wrap the
@@ -1496,7 +1520,7 @@ func (s *Server) getTiers(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"tiers": []Tier{}})
 		return
 	}
-	ts, err := s.db.listTiers(uid)
+	ts, err := s.db.listTiers(uid, s.db.userRole(uid) == "admin")
 	if err != nil {
 		httpError(w, http.StatusInternalServerError, "db error")
 		return
@@ -1710,6 +1734,67 @@ func (s *Server) nudgeTierKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.prodTierHolders(tierID, uid)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// postTierPolicy sets a level's visibility policy — admin-gated (it's space
+// policy, like management). 'shown' | 'hidden' | 'user'.
+func (s *Server) postTierPolicy(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Token  string `json:"token"`
+		Policy string `json:"policy"`
+	}
+	if json.NewDecoder(r.Body).Decode(&body) != nil {
+		httpError(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	if _, ok := s.tierAdmin(w, body.Token); !ok {
+		return
+	}
+	if body.Policy != "shown" && body.Policy != "hidden" && body.Policy != "user" {
+		httpError(w, http.StatusBadRequest, "bad policy")
+		return
+	}
+	if !s.db.tierExists(r.PathValue("id")) {
+		httpError(w, http.StatusBadRequest, "no such level")
+		return
+	}
+	if err := s.db.setTierVisibility(r.PathValue("id"), body.Policy); err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// postTierShow is a member's own show/hide choice for a level they're in —
+// honoured only while the level's policy is 'user' (else the admin policy
+// decides). Members choose whether THEIR membership shows to non-members.
+func (s *Server) postTierShow(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Token string `json:"token"`
+		Show  bool   `json:"show"`
+	}
+	if json.NewDecoder(r.Body).Decode(&body) != nil {
+		httpError(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	if !s.tokenOK(body.Token) {
+		httpError(w, http.StatusForbidden, "not a member")
+		return
+	}
+	uid, ok := s.db.deviceTokenUser(body.Token)
+	if !ok {
+		httpError(w, http.StatusForbidden, "no user for token")
+		return
+	}
+	if !s.db.tierMember(r.PathValue("id"), uid) {
+		httpError(w, http.StatusForbidden, "not in this level")
+		return
+	}
+	if err := s.db.setUserTierVisible(r.PathValue("id"), uid, body.Show); err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
@@ -2392,6 +2477,10 @@ func (s *Server) createKeyInvite(w http.ResponseWriter, r *http.Request) {
 		// add-instance for a fresh instance's first user (and available to admins
 		// for promoting someone at invite time). See docs/conversational-onboarding.md.
 		GrantsAdmin bool `json:"grants_admin"`
+		// TierID makes this a COHORT invite: the claimer is assigned that
+		// access level on first-device claim ('invite' source). Admin-minted
+		// only, which is what keeps level assignment an admin power.
+		TierID string `json:"tier_id"`
 	}
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
 		httpError(w, http.StatusBadRequest, "bad request")
@@ -2438,12 +2527,22 @@ func (s *Server) createKeyInvite(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if body.TierID != "" && !s.db.tierExists(body.TierID) {
+		httpError(w, http.StatusBadRequest, "bad access level")
+		return
+	}
 	if err := s.db.createKeyInvite(body.ID, userID, body.Wrapped, body.ClaimHash, body.Expires); err != nil {
 		httpError(w, http.StatusInternalServerError, "db error")
 		return
 	}
 	if body.GrantsAdmin {
 		if err := s.db.setInviteGrantsAdmin(body.ID); err != nil {
+			httpError(w, http.StatusInternalServerError, "db error")
+			return
+		}
+	}
+	if body.TierID != "" {
+		if err := s.db.setInviteTier(body.ID, body.TierID); err != nil {
 			httpError(w, http.StatusInternalServerError, "db error")
 			return
 		}
@@ -2475,6 +2574,14 @@ func (s *Server) getKeyInvite(w http.ResponseWriter, r *http.Request) {
 		// id, so this stays "invited people only" — it's never on the public read.
 		if d := s.db.getGroupDescription(); d != "" {
 			resp["description"] = d
+		}
+		// A cohort invite says which access level the joiner lands in — the
+		// level NAME is branding-class by design (plaintext space policy), and
+		// like the description it's served to link-holders only.
+		if ki.TierID != "" {
+			if n := s.db.tierName(ki.TierID); n != "" {
+				resp["tier_name"] = n
+			}
 		}
 		// The suggested pre-fill name is NOT returned here — it rides in the invite
 		// link's #fragment (never sent to the server), so the server never sees it.
@@ -2701,6 +2808,10 @@ func (s *Server) postUserInvite(w http.ResponseWriter, r *http.Request) {
 		SelfWrapped string `json:"self_wrapped"`
 		ClaimHash   string `json:"claim_hash"`
 		ThreadID    string `json:"thread_id"`
+		// TierID makes this a cohort invite (claimer lands in the level on
+		// first-device claim). Role-admins only — level assignment is an
+		// admin power, so a member invite can't smuggle anyone in.
+		TierID string `json:"tier_id"`
 	}
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
 		httpError(w, http.StatusBadRequest, "bad request")
@@ -2760,10 +2871,28 @@ func (s *Server) postUserInvite(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusBadRequest, "bad request")
 		return
 	}
+	// The flat-group rule applied to levels: membership is the power to
+	// extend membership. Anyone may cohort-invite into a level THEY belong to
+	// (they hold its key already — the server can't pretend otherwise);
+	// admins may mint for any level. Nobody mints access they don't hold.
+	if body.TierID != "" && !s.db.tierExists(body.TierID) {
+		httpError(w, http.StatusBadRequest, "bad access level")
+		return
+	}
+	if body.TierID != "" && s.db.userRole(uid) != "admin" && !s.db.tierMember(body.TierID, uid) {
+		httpError(w, http.StatusForbidden, "not in that level")
+		return
+	}
 	threadID, inviteeID, err := s.db.createUserInvite(uid, body.ID, body.LabelBlob, body.Wrapped, body.SelfWrapped, body.ClaimHash, 0)
 	if err != nil {
 		httpError(w, http.StatusInternalServerError, "db error")
 		return
+	}
+	if body.TierID != "" {
+		if err := s.db.setInviteTier(body.ID, body.TierID); err != nil {
+			httpError(w, http.StatusInternalServerError, "db error")
+			return
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "thread_id": threadID, "user_id": inviteeID})
 }

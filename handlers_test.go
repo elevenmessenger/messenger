@@ -2291,7 +2291,9 @@ func TestTiers(t *testing.T) {
 		t.Fatalf("remove: code=%d", code)
 	}
 	got = tiersFor(tokC)
-	if got[0].Mine || got[0].Wrapped != "" || len(got[0].Members) != 1 || len(got[0].Have) != 1 {
+	// Cal is now an outsider: on this default 'shown' level they still see the
+	// member list (Bea), but the holder list is insiders/admins only.
+	if got[0].Mine || got[0].Wrapped != "" || len(got[0].Members) != 1 || len(got[0].Have) != 0 {
 		t.Fatalf("after remove: %+v", got[0])
 	}
 
@@ -2534,7 +2536,7 @@ func TestTierKeyLifecycle(t *testing.T) {
 	if code := do("POST", "/api/tiers/"+tid+"/keys", `{"token":"`+tokAdmin+`","grants":[{"user_id":"`+uidB+`","wrapped":"w2"}]}`); code != 410 {
 		t.Fatalf("grant on lost key: code=%d, want 410 (never a silent re-mint)", code)
 	}
-	tiers, err := srv.db.listTiers(uidAdmin)
+	tiers, err := srv.db.listTiers(uidAdmin, true)
 	if err != nil || len(tiers) != 1 || !tiers[0].KeyLost {
 		t.Fatalf("key_lost not reported: %+v err=%v", tiers, err)
 	}
@@ -2564,5 +2566,289 @@ func TestTierKeyLifecycle(t *testing.T) {
 	}
 	if hs, _ := srv.db.tierHolderIDs(tid2); len(hs) != 0 {
 		t.Fatalf("ghost key holder after removeUser: %v", hs)
+	}
+}
+
+// TestCohortInvites: an admin-minted invite carries an access level; its
+// claimer lands in the level on FIRST-device claim (source 'invite'), the
+// welcome card learns the level's name, and stale/invalid gates fail safely.
+func TestCohortInvites(t *testing.T) {
+	ts, srv := newTestServer(t)
+
+	tid, err := srv.db.createTier("January 2027")
+	if err != nil {
+		t.Fatalf("createTier: %v", err)
+	}
+
+	mint := func(inviteID, tierID string) int {
+		body := `{"id":"` + inviteID + `","wrapped":"","claim_hash":"` + testClaimHash + `","tier_id":"` + tierID + `"}`
+		req, _ := http.NewRequest("POST", ts.URL+"/api/admin/key-invites", strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer admintok")
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("mint: %v", err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+
+	if code := mint("coh-bad", "nope"); code != 400 {
+		t.Fatalf("mint with unknown level: code=%d, want 400", code)
+	}
+	if code := mint("coh-1", tid); code != 200 {
+		t.Fatalf("mint cohort invite: code=%d", code)
+	}
+
+	// The invite lookup names the level (link-holders only, like description).
+	resp, err := http.Get(ts.URL + "/api/key-invite/coh-1")
+	if err != nil {
+		t.Fatalf("lookup: %v", err)
+	}
+	var info struct {
+		OK       bool   `json:"ok"`
+		TierName string `json:"tier_name"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&info); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	resp.Body.Close()
+	if !info.OK || info.TierName != "January 2027" {
+		t.Fatalf("lookup: %+v", info)
+	}
+
+	// Claim → the joiner is in the level, attributed to the invite.
+	ki, _, _ := srv.db.getKeyInvite("coh-1")
+	if _, ok, err := srv.db.claimKeyInvite("coh-1", "phone", "", testClaimSecret); !ok || err != nil {
+		t.Fatalf("claim: ok=%v err=%v", ok, err)
+	}
+	if !srv.db.tierMember(tid, ki.UserID) {
+		t.Fatalf("claimer not in the cohort level")
+	}
+	var src string
+	srv.db.sql.QueryRow("SELECT source FROM user_tiers WHERE tier_id = ? AND user_id = ?", tid, ki.UserID).Scan(&src)
+	if src != "invite" {
+		t.Fatalf("assignment source = %q, want invite", src)
+	}
+
+	// An add-device claim later never re-assigns: leave the level, add a
+	// device, still out.
+	if err := srv.db.unassignTier(tid, ki.UserID); err != nil {
+		t.Fatalf("unassign: %v", err)
+	}
+	if err := srv.db.createKeyInvite("coh-dev", ki.UserID, "wrap", testClaimHash, 0); err != nil {
+		t.Fatalf("device invite: %v", err)
+	}
+	if err := srv.db.setInviteTier("coh-dev", tid); err != nil {
+		t.Fatalf("setInviteTier: %v", err)
+	}
+	if _, ok, err := srv.db.claimKeyInvite("coh-dev", "laptop", "", testClaimSecret); !ok || err != nil {
+		t.Fatalf("device claim: ok=%v err=%v", ok, err)
+	}
+	if srv.db.tierMember(tid, ki.UserID) {
+		t.Fatalf("add-device claim re-assigned a left level")
+	}
+
+	// A level deleted between mint and claim fails safe: claim succeeds, no
+	// assignment (tierExists guard in claimKeyInvite).
+	if code := mint("coh-2", tid); code != 200 {
+		t.Fatalf("mint 2: code=%d", code)
+	}
+	if err := srv.db.deleteTier(tid); err != nil {
+		t.Fatalf("deleteTier: %v", err)
+	}
+	ki2, _, _ := srv.db.getKeyInvite("coh-2")
+	if _, ok, err := srv.db.claimKeyInvite("coh-2", "", "", testClaimSecret); !ok || err != nil {
+		t.Fatalf("claim after delete: ok=%v err=%v", ok, err)
+	}
+	if srv.db.tierMember(tid, ki2.UserID) {
+		t.Fatalf("assignment to a deleted level")
+	}
+}
+
+// TestCohortInviteFromChat: the in-chat invite path accepts a level from
+// role-admins only — a member invite can't smuggle anyone into a level.
+func TestCohortInviteFromChat(t *testing.T) {
+	ts, srv := newTestServer(t)
+
+	mkUser := func(label string) (tok, uid string) {
+		u, err := srv.db.createUser(label)
+		if err != nil {
+			t.Fatalf("createUser: %v", err)
+		}
+		if err := srv.db.createKeyInvite("inv-"+label, u, "wrap", testClaimHash, 0); err != nil {
+			t.Fatalf("createKeyInvite: %v", err)
+		}
+		tk, ok, err := srv.db.claimKeyInvite("inv-"+label, label, "", testClaimSecret)
+		if err != nil || !ok {
+			t.Fatalf("claim: ok=%v err=%v", ok, err)
+		}
+		if err := srv.db.setUserPublicKey(u, "pub-"+label); err != nil {
+			t.Fatalf("setUserPublicKey: %v", err)
+		}
+		return tk, u
+	}
+	tokAdmin, uidAdmin := mkUser("Root")
+	if err := srv.db.setUserRole(uidAdmin, "admin"); err != nil {
+		t.Fatalf("setUserRole: %v", err)
+	}
+	tokB, _ := mkUser("Bea")
+	if err := srv.db.setUsersCanInvite(true); err != nil {
+		t.Fatalf("setUsersCanInvite: %v", err)
+	}
+	tid, err := srv.db.createTier("VIP")
+	if err != nil {
+		t.Fatalf("createTier: %v", err)
+	}
+
+	mint := func(tok, inviteID, tierID string) int {
+		body := `{"token":"` + tok + `","label_blob":"lb","id":"` + inviteID + `","wrapped":"w","self_wrapped":"sw","claim_hash":"` + testClaimHash + `","tier_id":"` + tierID + `"}`
+		resp, err := http.Post(ts.URL+"/api/invites", "application/json", strings.NewReader(body))
+		if err != nil {
+			t.Fatalf("post: %v", err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+
+	// A member NOT in the level can't mint access to it (they don't hold the
+	// key — they couldn't wrap it anyway).
+	if code := mint(tokB, "chat-coh-1", tid); code != 403 {
+		t.Fatalf("outsider cohort invite: code=%d, want 403", code)
+	}
+	if code := mint(tokAdmin, "chat-coh-2", "nope"); code != 400 {
+		t.Fatalf("unknown level: code=%d, want 400", code)
+	}
+	// Admins mint for any level; a member IN the level can too (the flat-group
+	// rule — membership is the power to extend membership).
+	if code := mint(tokAdmin, "chat-coh-3", tid); code != 200 {
+		t.Fatalf("admin cohort invite: code=%d", code)
+	}
+	if err := srv.db.assignTier(tid, mustUID(t, srv, tokB), "admin"); err != nil {
+		t.Fatalf("assignTier: %v", err)
+	}
+	if code := mint(tokB, "chat-coh-4", tid); code != 200 {
+		t.Fatalf("in-level member cohort invite: code=%d, want 200", code)
+	}
+	ki, found, _ := srv.db.getKeyInvite("chat-coh-3")
+	if !found || ki.TierID != tid {
+		t.Fatalf("tier not stored on chat invite: %+v", ki)
+	}
+	if _, ok, err := srv.db.claimKeyInvite("chat-coh-3", "", "sw2", testClaimSecret); !ok || err != nil {
+		t.Fatalf("claim: ok=%v err=%v", ok, err)
+	}
+	if !srv.db.tierMember(tid, ki.UserID) {
+		t.Fatalf("chat-invite claimer not in the level")
+	}
+}
+
+// TestTierVisibility: admin policy (shown/hidden/user) and the per-member
+// choice govern what an OUTSIDER sees in a level's member list; insiders and
+// admins always see the full roster (they hold the shared key).
+func TestTierVisibility(t *testing.T) {
+	ts, srv := newTestServer(t)
+
+	mkUser := func(label string) (tok, uid string) {
+		u, err := srv.db.createUser(label)
+		if err != nil {
+			t.Fatalf("createUser: %v", err)
+		}
+		if err := srv.db.createKeyInvite("inv-"+label, u, "wrap", testClaimHash, 0); err != nil {
+			t.Fatalf("createKeyInvite: %v", err)
+		}
+		tk, ok, err := srv.db.claimKeyInvite("inv-"+label, label, "", testClaimSecret)
+		if err != nil || !ok {
+			t.Fatalf("claim: ok=%v err=%v", ok, err)
+		}
+		if err := srv.db.setUserPublicKey(u, "pub-"+label); err != nil {
+			t.Fatalf("setUserPublicKey: %v", err)
+		}
+		return tk, u
+	}
+	do := func(method, path, body string) int {
+		req, _ := http.NewRequest(method, ts.URL+path, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("%s %s: %v", method, path, err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	tierRow := func(tok, id string) Tier {
+		resp, err := http.Get(ts.URL + "/api/tiers?token=" + tok)
+		if err != nil {
+			t.Fatalf("get tiers: %v", err)
+		}
+		defer resp.Body.Close()
+		var out struct {
+			Tiers []Tier `json:"tiers"`
+		}
+		json.NewDecoder(resp.Body).Decode(&out)
+		for _, tr := range out.Tiers {
+			if tr.ID == id {
+				return tr
+			}
+		}
+		t.Fatalf("tier %s not in %s's view", id, tok)
+		return Tier{}
+	}
+
+	tokAdmin, uidAdmin := mkUser("Root")
+	if err := srv.db.setUserRole(uidAdmin, "admin"); err != nil {
+		t.Fatalf("setUserRole: %v", err)
+	}
+	_, uidB := mkUser("Bea")
+	tokOut, _ := mkUser("Outsider")
+
+	tid, _ := srv.db.createTier("VIP")
+	if err := srv.db.assignTier(tid, uidB, "admin"); err != nil {
+		t.Fatalf("assign: %v", err)
+	}
+
+	// Default 'shown': the outsider sees Bea.
+	if m := tierRow(tokOut, tid).Members; len(m) != 1 || m[0] != uidB {
+		t.Fatalf("shown → outsider sees members: %v", m)
+	}
+
+	// Only admins set policy.
+	if code := do("POST", "/api/tiers/"+tid+"/policy", `{"token":"`+tokOut+`","policy":"hidden"}`); code != 403 {
+		t.Fatalf("non-admin policy: code=%d, want 403", code)
+	}
+	if code := do("POST", "/api/tiers/"+tid+"/policy", `{"token":"`+tokAdmin+`","policy":"nope"}`); code != 400 {
+		t.Fatalf("bad policy value: code=%d, want 400", code)
+	}
+
+	// 'hidden': the outsider sees an empty roster; the admin still sees Bea.
+	if code := do("POST", "/api/tiers/"+tid+"/policy", `{"token":"`+tokAdmin+`","policy":"hidden"}`); code != 200 {
+		t.Fatalf("set hidden: code=%d", code)
+	}
+	if m := tierRow(tokOut, tid).Members; len(m) != 0 {
+		t.Fatalf("hidden → outsider sees nobody: %v", m)
+	}
+	if m := tierRow(tokAdmin, tid).Members; len(m) != 1 {
+		t.Fatalf("hidden → admin still sees members: %v", m)
+	}
+
+	// 'user': Bea shows by default; when she hides, the outsider loses her.
+	if code := do("POST", "/api/tiers/"+tid+"/policy", `{"token":"`+tokAdmin+`","policy":"user"}`); code != 200 {
+		t.Fatalf("set user: code=%d", code)
+	}
+	if m := tierRow(tokOut, tid).Members; len(m) != 1 {
+		t.Fatalf("user default → outsider sees Bea: %v", m)
+	}
+	// Only a member sets their own show/hide — an outsider can't touch it.
+	if code := do("POST", "/api/tiers/"+tid+"/show", `{"token":"`+tokOut+`","show":false}`); code != 403 {
+		t.Fatalf("outsider sets show: code=%d, want 403", code)
+	}
+	// Bea hides herself → the outsider loses her, the admin still sees her.
+	if err := srv.db.setUserTierVisible(tid, uidB, false); err != nil {
+		t.Fatalf("hide: %v", err)
+	}
+	if m := tierRow(tokOut, tid).Members; len(m) != 0 {
+		t.Fatalf("user + Bea hidden → outsider sees nobody: %v", m)
+	}
+	if m := tierRow(tokAdmin, tid).Members; len(m) != 1 {
+		t.Fatalf("user + Bea hidden → admin still sees Bea: %v", m)
 	}
 }

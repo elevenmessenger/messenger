@@ -182,6 +182,8 @@
         <p class="sub" style="margin:0 0 10px">Invite the first person with a short, single-use link (and QR) — they pick a screen name and their device makes its own keys, so the server never sees any key. After someone joins, people are added from inside the chat.</p>
         <form id="createForm" class="inline-form" autocomplete="off">
           <input id="label" placeholder="Their name (e.g. Sophie)" maxlength="60" />
+          <!-- Cohort invites: hidden until the space has access levels. -->
+          <select id="inviteTier" class="hidden" aria-label="Access level for this invite"></select>
           <button type="submit">Create invite</button>
         </form>
       </div>

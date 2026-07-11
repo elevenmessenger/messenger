@@ -1488,6 +1488,21 @@ window.addEventListener("focus", () => {
   loadTiers();
 });
 
+// A member's own show/hide for a level (honoured only under the "user"
+// policy). Used by the self-view in Edit profile; returns true on success.
+async function setTierShown(id, show) {
+  try {
+    const r = await fetch(`/api/tiers/${encodeURIComponent(id)}/show`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token: session.token, show }),
+    });
+    return r.ok;
+  } catch {
+    return false;
+  }
+}
+
 // Make sure every member of a level holds its key, as far as THIS client can:
 // wrap with our copy if we hold one, or mint if nobody holds one yet (the mint
 // moment — the server allows it for admins only). A minting admin who isn't a
@@ -3612,6 +3627,17 @@ setChatAppHost({
       const name = other && rosterLabel(other);
       if (name) return `This is the start of your chat with ${name}.`;
     }
+    // An open community group opens with a start marker that invites the first
+    // hello — a stranger arriving from Discover lands in a room that greets
+    // them rather than a blank feed. Persists as the history's first row (it
+    // scrolls up as the conversation grows); the count stays current as people
+    // join (the intro re-renders when its text changes — see chat.js).
+    if (t && t.kind === "group" && t.visibility === "open") {
+      const name = threadName[threadId] || "this group";
+      const n = (t.members || []).length;
+      const who = n === 1 ? "There's 1 person here." : `There are ${n} people here.`;
+      return `This is the start of the conversation in ${name}. ${who} Say hi!`;
+    }
     return null;
   },
   icons: { reply: ICON_REPLY, edit: ICON_EDIT, react: ICON_REACT, trash: ICON_TRASH, x: ICON_X, play: ICON_PLAY, copy: ICON_COPY },
@@ -4137,7 +4163,18 @@ setSetupBridge({
   // bot to a level would widen what its sidecar can read — bot access stays a
   // deliberate per-thread choice, docs/bots.md).
   levelMembers: () =>
-    roster.filter((e) => e.public_key && !e.is_agent).map((e) => ({ user_id: e.user_id, label: e.label })),
+    roster
+      .filter((e) => e.public_key && !e.is_agent)
+      .map((e) => ({
+        user_id: e.user_id,
+        // Labels decrypt under the instance key and can be momentarily (or
+        // legitimately) empty — a naked checkbox is not a member row. Name
+        // yourself properly; strangers get an honest placeholder.
+        label:
+          e.user_id === myUserId
+            ? `${e.label || session.name || "You"} (you)`
+            : e.label || "Unnamed member",
+      })),
   createTier: async (name) => {
     try {
       const r = await fetch("/api/tiers", {
@@ -4168,6 +4205,32 @@ setSetupBridge({
   // Set a level's membership to exactly memberIds: assign the missing, remove
   // the dropped, then get keys to whoever this client can reach (minting on
   // first use — see ensureTierKeys for the no-copy-for-curators rule).
+  // Admin sets a level's visibility policy: "shown" | "hidden" | "user".
+  setTierPolicy: async (id, policy) => {
+    try {
+      const r = await fetch(`/api/tiers/${encodeURIComponent(id)}/policy`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token: session.token, policy }),
+      });
+      return r.ok;
+    } catch {
+      return false;
+    }
+  },
+  // A member's own show/hide for a level (honoured only under the "user" policy).
+  setTierShown: async (id, show) => {
+    try {
+      const r = await fetch(`/api/tiers/${encodeURIComponent(id)}/show`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token: session.token, show }),
+      });
+      return r.ok;
+    } catch {
+      return false;
+    }
+  },
   setTierMembers: async (id, memberIds) => {
     try {
       await loadTiers();
@@ -6704,6 +6767,25 @@ function viewProfile(uid) {
     card.appendChild(p);
   }
 
+  // The person's access levels, as chips. Level names are plaintext space
+  // policy already listed to every member by /api/tiers, so this surfaces
+  // what the roster view exposes — no new disclosure. Populated from a fresh
+  // fetch (the cache can lag a just-made level); hidden until there's one.
+  if (!e.is_agent) {
+    const chips = document.createElement("div");
+    chips.className = "level-chips";
+    card.appendChild(chips);
+    loadTiers().then(() => {
+      const mine = tiers.filter((tt) => (tt.members || []).includes(uid));
+      for (const tt of mine) {
+        const chip = document.createElement("span");
+        chip.className = "level-chip";
+        chip.textContent = tt.name;
+        chips.appendChild(chip);
+      }
+    });
+  }
+
   // Message them — the card's action when it was reached from somewhere other
   // than their DM (the member sheet, a mention). Inside their DM it's noise.
   const dm = existingDM(uid);
@@ -7295,6 +7377,36 @@ const disc = document.createElement("button");
       who.maxLength = 60;
       who.className = "sheet-input";
       card.appendChild(who);
+      // Cohort invites, right where people actually invite. The select lives
+      // in the DOM from the start (keeping its place between the name field
+      // and the buttons) but populates from a FRESH fetch — the module `tiers`
+      // cache can lag a level just created in the Admin app, or another
+      // member's change this session. Hidden until it has an option.
+      const inviteTierSel = document.createElement("select");
+      inviteTierSel.className = "sheet-input";
+      inviteTierSel.setAttribute("aria-label", "Access level for this invite");
+      inviteTierSel.style.display = "none";
+      card.appendChild(inviteTierSel);
+      loadTiers().then(() => {
+        const meEntry = roster.find((e) => e.user_id === myUserId);
+        const isAdmin = !!(meEntry && meEntry.role === "admin");
+        // The flat-group rule applied to levels: you can bring someone into a
+        // level you're IN (you hold its key already); admins mint for any
+        // level. The server enforces the same line.
+        const usableLevels = tiers.filter((t) => !t.key_lost && (isAdmin || t.mine));
+        if (!usableLevels.length) return;
+        const none = document.createElement("option");
+        none.value = "";
+        none.textContent = "No access level";
+        inviteTierSel.appendChild(none);
+        for (const t of usableLevels) {
+          const o = document.createElement("option");
+          o.value = t.id;
+          o.textContent = `Add them to ${t.name}`;
+          inviteTierSel.appendChild(o);
+        }
+        inviteTierSel.style.display = "";
+      });
       const foot = document.createElement("div");
       foot.className = "sheet-foot";
       const cancel = document.createElement("button");
@@ -7305,7 +7417,8 @@ const disc = document.createElement("button");
       create.textContent = "Create invite";
       create.disabled = true;
       who.addEventListener("input", () => (create.disabled = !who.value.trim()));
-      create.onclick = () => go(inviteSomeone(who.value.trim()), create);
+      create.onclick = () =>
+        go(inviteSomeone(who.value.trim(), (inviteTierSel && inviteTierSel.value) || ""), create);
       submitOnEnter(who, () => create.click());
       foot.appendChild(cancel);
       foot.appendChild(create);
@@ -7339,7 +7452,7 @@ const disc = document.createElement("button");
       return;
     }
 
-    let nameInput, openCb, tierSel;
+    let nameInput, openCb, tierSel, defaultCb;
     if (mode === "group") {
       nameInput = document.createElement("input");
       nameInput.placeholder = "Group name (optional)";
@@ -7387,6 +7500,35 @@ const disc = document.createElement("button");
             tierSel.style.display = openCb.checked ? "" : "none";
           });
           card.appendChild(tierSel);
+        }
+        // Admins can make an open group one that new members auto-join
+        // (a #general). Admin-only, and only while open + ungated (a gated
+        // group can't be default — the server refuses; a newcomer holds no
+        // level yet). Mirrors the Edit-group toggle.
+        const meEntry = roster.find((e) => e.user_id === myUserId);
+        if (meEntry && meEntry.role === "admin") {
+          const drow = document.createElement("label");
+          drow.className = "opt-row";
+          defaultCb = document.createElement("input");
+          defaultCb.type = "checkbox";
+          const dtxt = document.createElement("span");
+          dtxt.textContent = "New members join automatically";
+          const ddesc = document.createElement("span");
+          ddesc.className = "opt-desc";
+          ddesc.textContent = "Everyone who joins the space starts in this group.";
+          dtxt.appendChild(ddesc);
+          drow.appendChild(defaultCb);
+          drow.appendChild(dtxt);
+          card.appendChild(drow);
+          const syncDefault = () => {
+            const gated = tierSel && tierSel.value;
+            const on = openCb.checked && !gated;
+            drow.style.display = on ? "" : "none";
+            if (!on) defaultCb.checked = false;
+          };
+          syncDefault();
+          openCb.addEventListener("change", syncDefault);
+          if (tierSel) tierSel.addEventListener("change", syncDefault);
         }
       }
     }
@@ -7492,6 +7634,7 @@ const disc = document.createElement("button");
             name: nameInput.value.trim(),
             open: !!(openCb && openCb.checked),
             openTier: (openCb && openCb.checked && tierSel && tierSel.value) || "",
+            default: !!(defaultCb && defaultCb.checked),
           }),
           create,
         );
@@ -7764,6 +7907,16 @@ async function createThread(otherIds, opts = {}) {
     threadKeys[r.thread_id] = key;
     threadKeyB64[r.thread_id] = b64;
   }
+  // An open, ungated group can be marked default (new members auto-join) at
+  // creation — a separate admin-gated call after the thread exists. Ungated
+  // only: the server refuses default on a level-gated group.
+  if (opts.default && opts.open && !opts.openTier && !r.existing) {
+    await fetch(`/api/threads/${encodeURIComponent(r.thread_id)}/default`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token: session.token, default: true }),
+    }).catch(() => {});
+  }
   return r.thread_id;
 }
 
@@ -7773,7 +7926,7 @@ async function createThread(otherIds, opts = {}) {
 // to join. The browser generates the DM key, wraps it to us (so we hold it) and
 // encrypts it to the invite secret (so the joiner recovers it) — the server only
 // stores blobs. Returns the pending thread id; the link lands in inviteLinks.
-async function inviteSomeone(name) {
+async function inviteSomeone(name, tierID = "") {
   const T = randomSecret();
   const { id, wrapKey, claimHash } = await deriveInvite(T);
   const { key, b64 } = await generateKey();
@@ -7789,7 +7942,7 @@ async function inviteSomeone(name) {
     await fetch("/api/invites", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ token: session.token, label_blob: labelBlob, id, wrapped, self_wrapped: selfWrapped, claim_hash: claimHash }),
+      body: JSON.stringify({ token: session.token, label_blob: labelBlob, id, wrapped, self_wrapped: selfWrapped, claim_hash: claimHash, tier_id: tierID }),
     })
   ).json();
   if (!r.thread_id) throw new Error("invite failed");
@@ -8178,6 +8331,65 @@ function editProfile() {
   about.value = (e && e.about) || "";
   card.appendChild(aboutLabel);
   card.appendChild(about);
+
+  // Your access levels — read-only here (an admin, or another member of the
+  // level, grants them; docs/community-and-tiers.md). The self-facing mirror
+  // of the chips on someone else's profile card; fetched fresh, hidden when
+  // you're in none so members of spaces without levels see nothing.
+  const levelLabel = document.createElement("label");
+  levelLabel.className = "field-label";
+  levelLabel.style.marginTop = "14px";
+  levelLabel.textContent = "Your access levels";
+  levelLabel.style.display = "none";
+  const levelChips = document.createElement("div");
+  levelChips.className = "level-chips";
+  levelChips.style.justifyContent = "flex-start"; // left-aligned under the label
+  card.appendChild(levelLabel);
+  card.appendChild(levelChips);
+  const levelNotes = document.createElement("div");
+  card.appendChild(levelNotes);
+  loadTiers().then(() => {
+    const mine = tiers.filter((tt) => (tt.members || []).includes(myUserId));
+    if (!mine.length) return;
+    levelLabel.style.display = "";
+    for (const tt of mine) {
+      const chip = document.createElement("span");
+      chip.className = "level-chip";
+      chip.textContent = tt.name;
+      levelChips.appendChild(chip);
+    }
+    // Per-level visibility in the member's own words:
+    //  - "user"  → a live toggle they control.
+    //  - "hidden" → a muted note (members-only; no control).
+    //  - "shown"  → nothing (the default; a note per level would be clutter).
+    for (const tt of mine) {
+      if (tt.visibility === "user") {
+        const row = document.createElement("label");
+        row.style.cssText =
+          "display:flex;align-items:center;gap:8px;font-size:13px;color:var(--muted);margin-top:8px;cursor:pointer";
+        const cb = document.createElement("input");
+        cb.type = "checkbox";
+        cb.checked = !tt.hidden; // hidden=true → currently NOT shown to others
+        cb.onchange = async () => {
+          cb.disabled = true;
+          const ok = await setTierShown(tt.id, cb.checked);
+          cb.disabled = false;
+          if (ok) tt.hidden = !cb.checked;
+          else cb.checked = !cb.checked; // revert on failure
+        };
+        const txt = document.createElement("span");
+        txt.textContent = `Show “${tt.name}” on my profile`;
+        row.append(cb, txt);
+        levelNotes.appendChild(row);
+      } else if (tt.visibility === "hidden") {
+        const note = document.createElement("p");
+        note.className = "sub";
+        note.style.margin = "6px 0 0";
+        note.textContent = `“${tt.name}” shows only to its members.`;
+        levelNotes.appendChild(note);
+      }
+    }
+  });
 
   // Away: pins your presence dot to away, so activity doesn't flip it back to
   // online. Applies immediately (server-stored, follows you across devices) —
