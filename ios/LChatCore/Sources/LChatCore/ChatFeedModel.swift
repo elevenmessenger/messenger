@@ -61,8 +61,37 @@ public final class ChatFeedModel: ObservableObject {
         m.mine && !m.action && Date().timeIntervalSince1970 - TimeInterval(m.at) < 15 * 60
     }
 
+    /// The name to show above a bubble: the sender's CURRENT roster name
+    /// (looked up by the uid inside the ciphertext), falling back to the name
+    /// snapshot the sender stamped into the payload at send time. The lookup
+    /// heals messages sent before a member picked a name — permanently
+    /// nameless snapshots — and retitles history after a rename; the snapshot
+    /// still covers uid-less legacy messages and members gone from the roster.
+    /// Twin: the senderName resolution in chat.js (buildMessageEl).
+    public func senderName(_ m: Message) -> String {
+        if let uid = m.raw.uid, let label = senderNames[uid], !label.isEmpty { return label }
+        return m.name
+    }
+
+    /// Whether two feed messages came from the same sender — the sender-run
+    /// rule (consecutive same-sender bubbles share one name header). Prefer
+    /// the uid (stable across renames, present even when the sender hadn't
+    /// picked a name yet); the payload's name snapshot is only the tiebreak
+    /// for uid-less legacy messages, and two nameless legacy messages never
+    /// group — "" == "" says nothing about who sent them.
+    /// Twin: sameSender in web/static/ui.js (chat.js viewItems).
+    public static func sameSender(_ a: Message?, _ b: Message) -> Bool {
+        guard let a else { return false }
+        if let au = a.raw.uid, !au.isEmpty, let bu = b.raw.uid, !bu.isEmpty { return au == bu }
+        return !a.name.isEmpty && a.name == b.name
+    }
+
     @Published public private(set) var messages: [Message] = []
     @Published public private(set) var status = "loading…"
+    /// The roster's current decrypted names by uid, seeded and refreshed by
+    /// NativeFeedModelCache from each ThreadStore fold — the bubble-header
+    /// lookup (see senderName below).
+    @Published public var senderNames: [String: String] = [:]
     /// Names currently typing (insertion order), for typingSummary above the
     /// composer. Fed by ephemeral chat.typing beats; entries expire on their
     /// own clock.
@@ -340,9 +369,13 @@ public final class ChatFeedModel: ObservableObject {
     private final class ProgressFetch: NSObject, URLSessionDataDelegate {
         private let onProgress: @MainActor (Double) -> Void
         private let done: (Data?) -> Void
-        private var buffer = Data()
-        private var expected: Int64 = 0
-        private var ok = false
+        // A URLSession serialises its delegate callbacks on its delegateQueue
+        // (nil → a private serial queue), so these are only ever touched one at
+        // a time — despite the delegate protocol requiring Sendable. The
+        // compiler can't prove that serialisation, hence nonisolated(unsafe).
+        private nonisolated(unsafe) var buffer = Data()
+        private nonisolated(unsafe) var expected: Int64 = 0
+        private nonisolated(unsafe) var ok = false
 
         init(onProgress: @escaping @MainActor (Double) -> Void, done: @escaping (Data?) -> Void) {
             self.onProgress = onProgress

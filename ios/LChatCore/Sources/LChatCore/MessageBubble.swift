@@ -80,6 +80,9 @@ public struct MessageBubble: View {
     public let message: ChatFeedModel.Message
     /// Show the sender name above the bubble (group chats, first of a run).
     public let showSender: Bool
+    /// The resolved sender name to show — the model's roster-by-uid lookup
+    /// (ChatFeedModel.senderName). Nil falls back to the payload's snapshot.
+    public let senderName: String?
     public let theme: ChatTheme
     /// Jump to another message (a quote's parent, or the first reply) — the
     /// container owns scrolling, the leaf just asks.
@@ -125,6 +128,7 @@ public struct MessageBubble: View {
     @Environment(\.inReplyThread) private var inReplyThread
 
     public init(message: ChatFeedModel.Message, showSender: Bool,
+                senderName: String? = nil,
                 theme: ChatTheme = .classic, onJump: ((Int64) -> Void)? = nil,
                 onOpenThread: ((Int64) -> Void)? = nil,
                 blobSource: ((Attachment) -> AvatarSource?)? = nil,
@@ -139,6 +143,7 @@ public struct MessageBubble: View {
                 onYouTube: ((String, Int, CGRect) -> Void)? = nil) {
         self.message = message
         self.showSender = showSender
+        self.senderName = senderName
         self.theme = theme
         self.onJump = onJump
         self.onOpenThread = onOpenThread
@@ -157,8 +162,8 @@ public struct MessageBubble: View {
 
     public var body: some View {
         VStack(alignment: message.mine ? .trailing : .leading, spacing: 3) {
-            if showSender, !message.mine, !message.name.isEmpty {
-                Text(message.name)
+            if showSender, !message.mine, !(senderName ?? message.name).isEmpty {
+                Text(senderName ?? message.name)
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 6)
@@ -181,6 +186,7 @@ public struct MessageBubble: View {
                         .draggableAttachment(dragItem?(att))
                 } else {
                     FileChip(attachment: att, mine: message.mine, theme: theme,
+                             ringProgress: downloading?.id == att.id ? downloading?.progress : nil,
                              onTap: onFileTap)
                 }
             }
@@ -654,11 +660,14 @@ public struct MessageBubble: View {
 
     // A download chip for a non-image, non-video attachment — style.css
     // .file-chip: emoji icon, name + size, bubble colours (me-tinted on own
-    // messages). Tapping downloads (fetch + decrypt happens in the container).
+    // messages). Tapping downloads (fetch + decrypt happens in the container);
+    // while that runs the icon becomes a progress ring, mirroring the video
+    // card's showVideoRing.
     private struct FileChip: View {
         let attachment: Attachment
         let mine: Bool
         let theme: ChatTheme
+        let ringProgress: Double?   // non-nil while this file downloads
         let onTap: ((Attachment) -> Void)?
 
         @Environment(\.colorScheme) private var scheme
@@ -666,7 +675,17 @@ public struct MessageBubble: View {
         var body: some View {
             Button { onTap?(attachment) } label: {
                 HStack(spacing: 6) {
-                    Text(fileIcon(attachment.name)).font(.system(size: 22))
+                    if let ringProgress {
+                        ZStack {
+                            Circle().stroke(.primary.opacity(0.2), lineWidth: 2)
+                            Circle().trim(from: 0, to: max(0.05, ringProgress))
+                                .stroke(style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                                .rotationEffect(.degrees(-90))
+                        }
+                        .frame(width: 22, height: 22)
+                    } else {
+                        Text(fileIcon(attachment.name)).font(.system(size: 22))
+                    }
                     VStack(alignment: .leading, spacing: 0) {
                         Text(attachment.name ?? "file")
                             .font(.system(size: 14))
@@ -709,7 +728,9 @@ public struct MessageBubble: View {
         @Environment(\.colorScheme) private var scheme
         @State private var poster: PlatformImage?
         // The card's live window frame — the video lightbox zooms out from here.
-        @State private var globalFrame = CGRect.zero
+        // A non-observed holder, not @State: reactively storing it looped layout
+        // (see LiveFrame / #580). Read at tap time only.
+        @State private var liveFrame = LiveFrame()
 
         var body: some View {
             let box = displaySize()
@@ -759,13 +780,9 @@ public struct MessageBubble: View {
                 }
             }
             .frame(width: box.width, height: box.height)
-            .background(GeometryReader { g in
-                Color.clear
-                    .onAppear { globalFrame = g.frame(in: .global) }
-                    .onChange(of: g.frame(in: .global)) { _, f in globalFrame = f }
-            })
+            .trackingFrame(into: liveFrame)
             .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-            .onTapGesture { onTap?(attachment, globalFrame) }
+            .onTapGesture { onTap?(attachment, liveFrame.rect) }
             .task(id: attachment.id) {
                 guard poster == nil, let posterSource else { return }
                 poster = await BlobImageLoader.shared.image(posterSource,
@@ -797,7 +814,9 @@ public struct MessageBubble: View {
         @State private var image: PlatformImage?
         @State private var blur: PlatformImage?
         // The thumbnail's live window frame — the lightbox zooms out from here.
-        @State private var globalFrame = CGRect.zero
+        // A non-observed holder, not @State: reactively storing it looped layout
+        // (see LiveFrame / #580). Read at tap time only.
+        @State private var liveFrame = LiveFrame()
         // Animated GIFs only: reduced-motion users get them paused at first.
         @State private var playing = !gifsStartPaused()
 
@@ -829,18 +848,14 @@ public struct MessageBubble: View {
                 }
             }
             .frame(width: box.width, height: box.height)
-            .background(GeometryReader { g in
-                Color.clear
-                    .onAppear { globalFrame = g.frame(in: .global) }
-                    .onChange(of: g.frame(in: .global)) { _, f in globalFrame = f }
-            })
+            .trackingFrame(into: liveFrame)
             .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
             .onTapGesture {
                 guard let image else { return }
                 // An animated GIF claims the click for play/pause (as on the
                 // web); everything else keeps the zoom-in lightbox click.
                 if isAnimatedGIF(image) { playing.toggle() }
-                else { onTap?(attachment, image, globalFrame) }
+                else { onTap?(attachment, image, liveFrame.rect) }
             }
             .task(id: attachment.id) {
                 guard image == nil, let source else { return }

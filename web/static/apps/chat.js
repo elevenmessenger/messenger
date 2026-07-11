@@ -26,7 +26,7 @@ import { defineApp, keyedList, runCommand, runAppMention, messageActionsFor, ren
 import { blockTokens, richTokens, replySnippet, formatBytes, emojiOnlyCount, firstLink, youtubeId, typingSummary } from "../format.js";
 import { renderCard, CARD_CSS } from "../cards.js";
 import { emojify } from "../emoji.js";
-import { fileIcon, shouldSend, composerToken, ownMessage } from "../ui.js";
+import { fileIcon, shouldSend, composerToken, ownMessage, sameSender } from "../ui.js";
 import { decodeBlurhash } from "../blurhash.js";
 
 // The host bridge: chat.js injects the pieces that are server mechanisms,
@@ -384,7 +384,7 @@ export function viewItems(msgs) {
       const newDay = !sameDay(m.ts, prev.ts);
       if (newDay || m.ts - prev.ts > TIME_SEPARATOR_GAP_MS) timeSep = { withDay: newDay };
     }
-    const cont = !timeSep && !!prev && prev.name === m.name;
+    const cont = !timeSep && sameSender(prev, m);
     const replyCount = replyCounts.get(m.sid) || 0;
     // The soft rev is derived purely from reactions + tally (never myReactions —
     // viewItems stays pure/exported/tested); a chip's count moves on every
@@ -826,13 +826,20 @@ function renderItem(m, ctx) {
   // jump on the root finds legacy chain replies too.
   if (m.reply && m.reply.id) wrap.dataset.replyTo = m.replyRoot || m.reply.id;
 
-  if (!mine && m.name && host && host.isGroup && host.isGroup(ctx.threadId) && !m.cont) {
+  // The header shows the sender's CURRENT roster name (looked up by the uid
+  // inside the ciphertext), falling back to the name snapshot the sender
+  // stamped into the payload. The lookup heals messages sent before a member
+  // picked a name — permanently nameless snapshots — and retitles history
+  // after a rename; the snapshot still covers uid-less legacy messages and
+  // members who've since left the roster.
+  const senderName = (m.uid && host && host.memberName && host.memberName(m.uid)) || m.name;
+  if (!mine && senderName && host && host.isGroup && host.isGroup(ctx.threadId) && !m.cont) {
     const nm = document.createElement("div");
     nm.className = "name";
     nm.style.display = "flex"; // center the name text with its AI/BOT badge
     nm.style.alignItems = "center";
-    nm.textContent = m.name;
-    const kind = host.agentKind && host.agentKind(m.name);
+    nm.textContent = senderName;
+    const kind = host.agentKind && host.agentKind(senderName);
     if (kind) nm.appendChild(agentTag(kind));
     wrap.appendChild(nm);
   }

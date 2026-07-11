@@ -134,7 +134,7 @@ export default {
           goto: "photo",
         },
       ],
-      input: { kind: "text", required: true, maxLen: 32 },
+      input: { kind: "text", required: true, maxLen: 32, clean: "name" },
       effect: { verb: "setMyName", args: ["$answer"] },
       on: {
         ok: {

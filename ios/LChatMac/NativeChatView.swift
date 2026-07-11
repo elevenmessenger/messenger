@@ -14,6 +14,7 @@ struct NativeChatView: View {
     var isActive = true
     @StateObject private var store: ThreadStore
     @State private var selectedID: String?
+    @State private var showDiscover = false
     // One instance-wide socket keeps the SIDEBAR live: the hub fans every
     // thread's frames to us anyway, so any stored-message activity just
     // schedules a (debounced) roster/thread refresh for previews + unread.
@@ -309,7 +310,7 @@ struct NativeChatView: View {
                             // button unclickable.
                             .contentShape(Circle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(NoPressDimButtonStyle())
                     .help(thread.title)
                     .contextMenu { threadMenu(thread) }
                 }
@@ -766,6 +767,7 @@ struct NativeChatView: View {
                     }
                     Divider()
                     Button("Invite Someone…") { showInvite = true }
+                    Button("Discover Groups…") { showDiscover = true }
                     Button("Refresh") { Task { await store.refresh() } }
                 } label: {
                     Image(systemName: "ellipsis")
@@ -793,6 +795,23 @@ struct NativeChatView: View {
                         showNewChat = false
                         selectedID = threadID
                     }
+                }
+                .sheet(isPresented: $showDiscover) {
+                    // The community directory (shared view; web: showDiscover).
+                    VStack(spacing: 0) {
+                        DiscoverGroupsView(store: store) { threadID in
+                            showDiscover = false
+                            selectedID = threadID
+                        }
+                        Divider()
+                        HStack {
+                            Spacer()
+                            Button("Done") { showDiscover = false }
+                                .keyboardShortcut(.cancelAction)
+                        }
+                        .padding(12)
+                    }
+                    .frame(width: 380, height: 420)
                 }
             }
             .padding(.horizontal, 12)
@@ -1174,7 +1193,7 @@ struct NativeChatView: View {
                 .fill(t.id == selectedID ? Color.accentColor.opacity(0.16) : .clear))
             .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(NoPressDimButtonStyle())
         .contextMenu { threadMenu(t) }
     }
 
@@ -1325,7 +1344,7 @@ struct NativeChatView: View {
                    messageText: previewText(kind: "dm", payload: p)) {
                 deliver = styled
             }
-            UNUserNotificationCenter.current().add(
+            try? await UNUserNotificationCenter.current().add(
                 UNNotificationRequest(identifier: UUID().uuidString, content: deliver, trigger: nil))
         }
     }
@@ -1413,5 +1432,14 @@ private struct GroupThreadSurface: View {
         } else {
             feed()
         }
+    }
+}
+
+// Chat-index buttons (rows, rail avatars): selection is the only highlight.
+// The stock .plain style dims the label on mousedown, which reads as a
+// translucency flicker on every chat switch — this style just doesn't.
+struct NoPressDimButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
     }
 }

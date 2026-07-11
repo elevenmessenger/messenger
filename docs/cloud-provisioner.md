@@ -137,7 +137,13 @@ POST /api/instances          bearer: caller token   {requester: <opaque id>}
   201 {host, url, setup_link}
   409 {error: quota_exceeded}          per (caller, requester) quota, default 3
   503 {error: at_capacity, message}    the box is full
-GET  /api/instances?requester=…        this requester's spaces
+GET  /api/instances?requester=…        this requester's spaces (+ entitlement, and
+                                       a top-level billing flag)
+POST /api/instances/{host}/checkout    bearer: caller token
+                             {requester, success_url, cancel_url}
+  200 {url}                            the hosted Stripe Checkout page
+  404 not yours | 409 already_upgraded | 501 billing not configured
+POST /api/stripe/webhook               signature-gated (Stripe calls it; see Billing)
 POST /api/admin/tokens       bearer: admin token    {label} → {id, token}   (shown once)
 GET  /api/admin/tokens                               list (never the token values)
 DELETE /api/admin/tokens/{id}                        revoke
@@ -162,6 +168,8 @@ GET  /api/spaces              bearer: device link token
   → the hosts this user provisioned (drives the "Delete space" affordance)
 DELETE /api/spaces/{host}     X-Ceremony-Proof: fresh passkey ceremony ONLY
   → relays cloud's 200 / 404
+POST /api/spaces/{host}/checkout   bearer: device link token
+  → relays cloud's 200 {url} / 404 / 409 / 501; return URLs point back at home
 ```
 
 Creation and listing are link-token-authed (additive/reads) and creation is
@@ -238,6 +246,51 @@ A companion **trash purge** in `controld` reclaims the archive after a longer
 window: `LCHAT_TRASH_KEEP_DAYS` (opt-in — 0/unset keeps trash forever) removes
 `/data/trash/<host>-<unix>` entries older than that, swept daily. Keep it well
 above the reap threshold so a mistaken reap stays recoverable for a while.
+
+## Billing (Stripe) — the rails, not the price book
+
+Optional space upgrades (`billing.go`): a person who created a space can pay a
+subscription to upgrade it. This is deliberately **just the rails** — one price,
+one flag — the tiers, numbers, and metering live in issues #561/#562 and layer
+on later without reworking any of this.
+
+**The flow.** The home page shows a quiet *Upgrade* on spaces this account
+created (only when the provisioner advertises billing). Tapping it asks home →
+cloud for a Stripe **Checkout Session**; the browser goes to Stripe's hosted
+page and comes back to home (`?upgraded=<host>`). Stripe then confirms through
+the **webhook** — `checkout.session.completed` flips the space's ledger row to
+`paid`, and `customer.subscription.updated/deleted` track it for the life of the
+subscription (`past_due` keeps access through Stripe's dunning window; deletion
+drops the space back to `free`). The row's numeric ledger id rides in the
+session's `client_reference_id` and the subscription's metadata — that's how
+events route back to a space.
+
+**What the flag does today:** a paid space is **never a reap candidate**
+(excluded in the ledger query itself, the strongest of the guards above), and
+the entitlement is returned on space listings so clients can render it. That's
+all — per-space limits read the same flag when #561 lands.
+
+**Privacy (the point):** the ledger stores two opaque Stripe ids
+(`stripe_customer_id`, `stripe_subscription_id`), the `entitlement` flag, and
+`paid_until`. **Never an email, name, address, or card detail** — Stripe holds
+those on its side; paying deanonymizes you *to Stripe*, not to the ledger
+(#562's documented residual). Checkout Sessions are created with no customer
+fields at all. The webhook is the one public unauthenticated-by-token endpoint;
+its gate is Stripe's HMAC signature over the raw payload (±5 min replay window).
+
+**Config** (`/data/cloud.env`; all-or-nothing — partial config refuses to start):
+
+```
+LCHAT_STRIPE_SECRET_KEY      restricted API key (write: Checkout Sessions; read: nothing else needed)
+LCHAT_STRIPE_WEBHOOK_SECRET  the webhook endpoint's signing secret
+LCHAT_STRIPE_PRICE_ID        the one subscription price (test or live)
+LCHAT_STRIPE_API_BASE        default https://api.stripe.com (tests point it at a stub)
+```
+
+Unset = billing off: checkout answers 501, listings say `billing: false`, the
+UI shows nothing. The Stripe-side webhook endpoint must subscribe to
+`checkout.session.completed` and `customer.subscription.*`, pointed at
+`https://<cloud host>/api/stripe/webhook`.
 
 ## Enabling it on a box
 

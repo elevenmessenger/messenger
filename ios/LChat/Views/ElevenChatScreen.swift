@@ -37,6 +37,15 @@ struct ElevenChatScreen: View {
                     }
                 }
             }
+            // Outgoing payloads stamp the SavedInstance's name — persist a
+            // flow rename, the way ServerSettingsSheet persists a manual one.
+            m?.onNameSet = { name in
+                var instances = InstancesStore.load()
+                if let i = instances.firstIndex(where: { $0.id == instance.id }) {
+                    instances[i].screenName = name
+                    InstancesStore.save(instances)
+                }
+            }
             m?.start(roster: store.roster, threads: store.threads)
             model = m
         }

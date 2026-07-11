@@ -17,6 +17,45 @@
 //   delay(ms, fn)                  — a cancellable timer (probes); tests fire it
 // }
 
+// ---- the name-step answer cleaner (input.clean === "name") ---------------
+// People answer a conversational "what should folks here call you?"
+// conversationally — "I'm Dermot", "hi, my name is Ana." — and the raw reply
+// used to become their screen name verbatim (a real member spent days as
+// "I'm Dermot"). Strip one leading greeting, one leading preamble, and any
+// trailing punctuation; if stripping eats everything, keep the trimmed
+// original — never clean a name to nothing. Prefix lists are matched on a
+// lowercased, straight-apostrophe copy (iOS keyboards type ’), longest
+// preamble first so "i'm called" wins over "i'm".
+// Twin: FlowEngine.cleanNameAnswer (native runs the same flows).
+const NAME_GREETINGS = ["hiya", "howdy", "hello", "hey", "hi"];
+const NAME_PREAMBLES = [
+  "you can call me", "everyone calls me", "people call me", "they call me",
+  "i'm called", "i am called", "my name is", "my name's", "the name's",
+  "name is", "name's", "call me", "i am", "i'm", "im", "it's", "its",
+];
+
+export function cleanNameAnswer(raw) {
+  const original = (raw || "").trim();
+  let s = original;
+  const lower = () => s.toLowerCase().replaceAll("’", "'");
+  for (const g of NAME_GREETINGS) {
+    if (!lower().startsWith(g)) continue;
+    let i = g.length; // greeting must end at punctuation-or-space ("hi," yes, "hilary" no)
+    if (i < s.length && ",.!".includes(s[i])) i++;
+    if (i < s.length && s[i] === " ") s = s.slice(i + 1).trim();
+    break;
+  }
+  const l = lower();
+  for (const p of NAME_PREAMBLES) {
+    if (!l.startsWith(p + " ")) continue;
+    s = s.slice(p.length + 1).trim();
+    break;
+  }
+  while (s && ".!,;:".includes(s[s.length - 1])) s = s.slice(0, -1);
+  s = s.trim();
+  return s || original;
+}
+
 // ---- tiny expression + template language ---------------------------------
 // Conditions are dotted paths into the env with an optional leading "!":
 // "vars.photoAlt", "!vars.backedUp", "space.nameSet", "bridge.enrolled",
@@ -204,7 +243,11 @@ export function runFlow(flow, env, io) {
     if (step.input.kind === "text") {
       io.ask(env.threadId, (text) =>
         stepCtx.go(async () => {
-          env.vars.answer = (text || "").trim().slice(0, step.input.maxLen || Infinity);
+          // Clean BEFORE the cap so a chatty preamble can't eat into it
+          // ("my name is " + 25 chars must keep the whole name).
+          let answer = (text || "").trim();
+          if (step.input.clean === "name") answer = cleanNameAnswer(answer);
+          env.vars.answer = answer.slice(0, step.input.maxLen || Infinity);
           // A required answer left empty re-asks the whole step (say-dedupe by
           // key means no duplicate bubbles — the input just re-arms).
           if (step.input.required && !env.vars.answer) return enter(step.id);

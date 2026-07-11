@@ -2,6 +2,62 @@ import LChatCore
 import SwiftUI
 import AVFoundation
 import os
+
+// Routes drop-to-attach from RootView's ONE drop region to the visible feed.
+// Per-pane .onDrop regions can't coexist with the keep-alive ZStack: drop
+// targeting resolves to the topmost region regardless of opacity or
+// allowsHitTesting, so a hidden space's region either swallowed the drop
+// (staging into its own composer, invisibly) or — type-gated — dead-ended
+// the drag with no + badge for the pane actually on screen.
+//
+// Routing is PULL-based, deliberately: feeds register by pane key on mount
+// and unregister on unmount, and the drop asks "which pane is selected NOW"
+// at drag time. The first cut had the active feed claim/release a single
+// slot on isActive flips — and a missed/coalesced onChange left the router
+// unclaimed while the visible feed believed it was the owner (bitten on a
+// return to an earlier space). Mount lifecycle is structural and can't be
+// coalesced away; selection is read live, so there is no event ordering to
+// get wrong. Main-thread only (registration comes from view lifecycle,
+// delivery from the drop delegate).
+final class PaneDropRouter {
+    static let shared = PaneDropRouter()
+    private struct Entry {
+        let token: UUID
+        let handler: ([NSItemProvider]) -> Void
+    }
+    // Keyed by the pane's instance origin — hidden panes stay registered
+    // (they stay mounted); selection picks between them at drop time.
+    private var entries: [String: Entry] = [:]
+
+    func register(_ key: String, token: UUID,
+                  handler: @escaping ([NSItemProvider]) -> Void) {
+        Logger.identity.info("drop router: register \(key, privacy: .public)")
+        entries[key] = Entry(token: token, handler: handler)
+    }
+    // Token-checked so a within-pane thread switch can't misfire: the old
+    // feed's onDisappear may land after the new feed registered the same key.
+    func unregister(_ key: String, token: UUID) {
+        guard entries[key]?.token == token else { return }
+        Logger.identity.info("drop router: unregister \(key, privacy: .public)")
+        entries[key] = nil
+    }
+    // Drives the drag's + badge via validateDrop: no registered feed for the
+    // selected pane (locked pane, default-command thread, first-run) → the
+    // detail area rejects the drag, matching the old empty-type-list gate.
+    func canDrop(over key: String?) -> Bool {
+        key.flatMap { entries[$0] } != nil
+    }
+    func deliver(_ providers: [NSItemProvider], over key: String?) -> Bool {
+        guard let key, let entry = entries[key] else {
+            Logger.identity.error("drop router: no feed for \(key ?? "<no selection>", privacy: .public) — drop bounced")
+            return false
+        }
+        Logger.identity.info("drop router: deliver \(providers.count) provider(s) to \(key, privacy: .public)")
+        entry.handler(providers)
+        return true
+    }
+}
+
 // One thread's natively-folded feed — the real native chat surface (mounted by
 // the takeover's NativeChatView and the Debug diff pane alike), rendered with
 // the shared MessageBubble leaf views.
@@ -52,6 +108,12 @@ struct NativeFeedView: View {
         // The model arrives PARKED (NativeFeedModelCache) — folded messages and
         // a live socket survive leaving the chat, so re-opening never flashes.
         _model = StateObject(wrappedValue: model)
+        // A parked model shows from the FIRST frame: history is folded and
+        // .defaultScrollAnchor(.bottom) makes the first layout land at the
+        // bottom, so there's nothing to hide — holding it behind the settle
+        // verify (a ~50ms round-trip) blinked on every chat switch. Only a
+        // cold model starts hidden; the pin still verifies either way.
+        _settled = State(initialValue: model.ready)
         self.isGroup = isGroup
         self.isActive = isActive
         self.roster = roster
@@ -143,6 +205,10 @@ struct NativeFeedView: View {
     // horizontal scroll events (vertical ones pass through untouched).
     @State private var paneFrame: CGRect = .zero
     @State private var swipeMonitor: Any?
+    // Identifies this feed's registration on the shared drop router, so a
+    // stale unregister (a thread switch's old feed disappearing after the new
+    // one registered the same pane key) can't evict the rightful receiver.
+    @State private var dropToken = UUID()
     // True while a horizontal swipe is actively dragging the gutter — the
     // zero-delta release event snaps only when a drag was in flight.
     @State private var draggingTimes = false
@@ -359,16 +425,17 @@ struct NativeFeedView: View {
             // races layout and loses (the land-at-top bug, same as iOS).
             .defaultScrollAnchor(.bottom)
             // The feed reveals only once history has folded AND the pin has
-            // verifiably landed — a parked chat settles in a frame or two (an
-            // imperceptible blink), a cold one shows the loader; either way
-            // the reader finds it already at the bottom, never mid-snap.
+            // verifiably landed — a parked chat settles in a frame or two, a
+            // cold one shows the loader; either way the reader finds it
+            // already at the bottom, never mid-snap. The reveal is a hard cut
+            // (no animation): with messages in hand, switching chats must
+            // read as instant, not a cross-fade.
             .opacity(model.ready && settled ? 1 : 0)
             .overlay {
                 if !model.ready {
                     ProgressView().controlSize(.small)
                 }
             }
-            .animation(.easeOut(duration: 0.12), value: model.ready && settled)
         }
         // The thread view lifts over the FEED pane only (the web's
         // .chatapp-feedwrap overlay) — applied before the composer inset, so
@@ -409,6 +476,7 @@ struct NativeFeedView: View {
             model.start() // idempotent — a parked model is already live
             frames.isActive = isActive
             installSwipeMonitor()
+            registerForDrops()
         }
         .onChange(of: isActive) { _, active in frames.isActive = active }
         .onDisappear {
@@ -416,18 +484,18 @@ struct NativeFeedView: View {
             // (the FeedWebCache rule); the cache's eviction stops them.
             if let swipeMonitor { NSEvent.removeMonitor(swipeMonitor) }
             swipeMonitor = nil
+            if let key = instance?.origin {
+                PaneDropRouter.shared.unregister(key, token: dropToken)
+            }
         }
-        // Drop-to-attach: anything draggable stages exactly like the + button's
-        // picks — Finder files (fileURL), app-vended images (CleanShot, Photos:
-        // raw image data and/or a FILE PROMISE, which is why a fileURL-only
-        // accept list bounced them), movies. No overlay chrome: the system's
-        // own + drag badge is the affordance (Paul's call — idiomatic macOS).
-        // In a default-command thread (text-only surface) the type list is
-        // empty, so the feed is not a drop target at all.
-        .onDrop(of: defaultCommand == nil ? Self.droppableTypes : [], isTargeted: nil) { providers in
-            stageProviders(providers)
-            return true
-        }
+        // Drop-to-attach is NOT a per-feed .onDrop: every visited space stays
+        // alive in RootView's ZStack, and drop-region resolution picks the
+        // topmost region regardless of opacity/allowsHitTesting — a hidden
+        // pane's region either stole the drop (staging into the wrong space's
+        // composer) or, gated, dead-ended the drag with no + badge at all.
+        // Instead RootView holds the ONE drop region for the whole detail
+        // area and PaneDropRouter (top of file) hands each drop to whichever
+        // registered feed belongs to the pane selected at drag time.
     }
 
     // What the feed accepts on a drop: real files, promised files (how most
@@ -438,11 +506,22 @@ struct NativeFeedView: View {
         return types
     }()
 
+    // Register this feed as its pane's drop receiver for as long as it is
+    // mounted — visibility is the delegate's problem, not ours. A
+    // default-command thread (text-only surface) or an instance-less mount
+    // (the Debug diff pane) registers nothing, so the drag shows no + badge
+    // there — same behaviour the per-feed type-list gate used to give.
+    private func registerForDrops() {
+        guard defaultCommand == nil, let key = instance?.origin else { return }
+        PaneDropRouter.shared.register(key, token: dropToken) { stageProviders($0) }
+    }
+
     static let bottomSentinel = "bottom-sentinel"
 
-    // The feed stays INVISIBLE until the pin is verified flush — the reader
+    // A COLD feed stays invisible until the pin is verified flush — the reader
     // should find the chat already at the bottom, never watch it snap there.
-    @State private var settled = false
+    // A parked one starts settled (see init) so switching chats is instant.
+    @State private var settled: Bool
 
     // Pin to the bottom sentinel and VERIFY it landed: the frame store knows
     // where the last row actually is, so re-pin (a few frames apart) until its
@@ -578,7 +657,7 @@ struct NativeFeedView: View {
         // the feed opens or the day changes, time-only past a 15-minute gap;
         // a same-sender run only continues when no separator intervenes.
         let separator = timeSeparator(at: m.at, previous: previous?.at)
-        let startsRun = separator != nil || previous?.name != m.name
+        let startsRun = separator != nil || !ChatFeedModel.sameSender(previous, m)
         if let separator {
             HStack(spacing: 4) {
                 if separator == .dated {
@@ -595,6 +674,7 @@ struct NativeFeedView: View {
         HStack(spacing: 0) {
             if m.mine { Spacer(minLength: 48) }
             MessageBubble(message: m, showSender: isGroup && startsRun,
+                          senderName: model.senderName(m),
                           theme: theme,
                           onJump: { target in jump(to: target, proxy: proxy) },
                           onOpenThread: { root in openThread(root) },
@@ -1230,6 +1310,7 @@ struct NativeFeedView: View {
 
     private func threadBubble(_ m: ChatFeedModel.Message, showSender: Bool) -> some View {
         MessageBubble(message: m, showSender: showSender,
+                      senderName: model.senderName(m),
                       theme: theme,
                       blobSource: { att in model.blobSource(att) },
                       onImageTap: { att, image, frame in

@@ -44,7 +44,7 @@ func postSpaces(t *testing.T, ts *httptest.Server, token string) *http.Response 
 func seedMember(t *testing.T, s *Server) (userID, token string) {
 	t.Helper()
 	userID, token = seedUser(t, s)
-	if _, _, err := s.db.putBlob(userID, []byte("vault"), 0); err != nil {
+	if _, _, err := s.store.putBlob(userID, []byte("vault"), "0"); err != nil {
 		t.Fatalf("putBlob: %v", err)
 	}
 	return userID, token
@@ -158,7 +158,7 @@ func TestCreateSpaceRequiresExistingSpace(t *testing.T) {
 	}
 
 	// Once they have a saved space (a blob), creation goes through.
-	if _, _, err := s.db.putBlob(uid, []byte("vault"), 0); err != nil {
+	if _, _, err := s.store.putBlob(uid, []byte("vault"), "0"); err != nil {
 		t.Fatal(err)
 	}
 	if resp2 := postSpaces(t, ts, token); resp2.StatusCode != http.StatusCreated {
@@ -217,6 +217,78 @@ func TestCreateSpaceFlattensUnexpectedStatus(t *testing.T) {
 	}
 }
 
+func TestCheckoutSpaceProxies(t *testing.T) {
+	ts, s := newTestServer(t)
+	uid, token := seedUser(t, s)
+
+	post := func(tok string) *http.Response {
+		req, _ := http.NewRequest("POST", ts.URL+"/api/spaces/a4f.example.com/checkout", nil)
+		if tok != "" {
+			req.Header.Set("Authorization", "Bearer "+tok)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { resp.Body.Close() })
+		return resp
+	}
+
+	// No auth → 401; no provisioner → 501.
+	if r := post(""); r.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("no auth: %d, want 401", r.StatusCode)
+	}
+	if r := post(token); r.StatusCode != http.StatusNotImplemented {
+		t.Fatalf("unconfigured: %d, want 501", r.StatusCode)
+	}
+
+	cloud, captured, capturedBody := fakeCloud(t, http.StatusOK, map[string]any{
+		"url": "https://checkout.stripe.com/c/pay/cs_x",
+	})
+	s.cloud = newCloudProvisioner(cloud.URL, "caller-token")
+
+	resp := post(token)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200", resp.StatusCode)
+	}
+	var m map[string]any
+	json.NewDecoder(resp.Body).Decode(&m)
+	if !strings.Contains(m["url"].(string), "checkout.stripe.com") {
+		t.Errorf("relayed url = %v", m["url"])
+	}
+
+	// Home forwarded the uid as requester and return URLs on its own origin —
+	// success carries the host back so the page can thank inline.
+	if captured.URL.Path != "/api/instances/a4f.example.com/checkout" {
+		t.Errorf("cloud saw path %s", captured.URL.Path)
+	}
+	var sent map[string]string
+	json.Unmarshal(*capturedBody, &sent)
+	if sent["requester"] != uid {
+		t.Errorf("requester = %q, want %s", sent["requester"], uid)
+	}
+	if !strings.HasPrefix(sent["success_url"], "http://localhost:1748/?upgraded=") ||
+		!strings.Contains(sent["success_url"], "a4f.example.com") {
+		t.Errorf("success_url = %q", sent["success_url"])
+	}
+	if sent["cancel_url"] != "http://localhost:1748/" {
+		t.Errorf("cancel_url = %q", sent["cancel_url"])
+	}
+
+	// Stable downstream codes relay as-is (409 already upgraded)…
+	conflict, _, _ := fakeCloud(t, http.StatusConflict, map[string]any{"error": "already_upgraded"})
+	s.cloud = newCloudProvisioner(conflict.URL, "caller-token")
+	if r := post(token); r.StatusCode != http.StatusConflict {
+		t.Errorf("conflict relay: %d, want 409", r.StatusCode)
+	}
+	// …anything unexpected flattens to 502.
+	weird, _, _ := fakeCloud(t, http.StatusTeapot, map[string]any{"error": "internal-detail"})
+	s.cloud = newCloudProvisioner(weird.URL, "caller-token")
+	if r := post(token); r.StatusCode != http.StatusBadGateway {
+		t.Errorf("weird relay: %d, want 502", r.StatusCode)
+	}
+}
+
 func TestDeleteSpaceRequiresFreshCeremony(t *testing.T) {
 	ts, s := newTestServer(t)
 	uid, linkToken := seedUser(t, s)
@@ -247,10 +319,7 @@ func TestDeleteSpaceRequiresFreshCeremony(t *testing.T) {
 	}
 
 	// A fresh ceremony proof authorises it, and home forwards the requester uid.
-	proof, err := s.db.createCeremonyProof(uid)
-	if err != nil {
-		t.Fatal(err)
-	}
+	proof := s.keys.mintCeremonyProof(uid)
 	if r := del(map[string]string{"X-Ceremony-Proof": proof}); r.StatusCode != http.StatusOK {
 		t.Fatalf("with ceremony: %d, want 200", r.StatusCode)
 	}

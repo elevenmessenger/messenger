@@ -12,6 +12,7 @@ import {
   composerToken,
   pinnedFirst,
   ownMessage,
+  sameSender,
   memberCountLabel,
   onlineFilterKeeps,
   chatCategory,
@@ -224,6 +225,21 @@ await test("ownMessage: never matches on empty identity", () => {
   assert.equal(ownMessage(null, "u1", "Paul"), false);
   assert.equal(ownMessage({ name: "" }, "u1", ""), false);
   assert.equal(ownMessage({}, "u1", "Paul"), false);
+});
+
+await test("sameSender: uid wins over the name snapshot", () => {
+  // Same person across a rename (snapshots differ) — still one run.
+  assert.equal(sameSender({ uid: "u1", name: "Dermo" }, { uid: "u1", name: "Dermot" }), true);
+  // Two people, even with identical snapshots (both nameless), never group.
+  assert.equal(sameSender({ uid: "u1", name: "" }, { uid: "u2", name: "" }), false);
+});
+
+await test("sameSender: uid-less legacy messages fall back to the name", () => {
+  assert.equal(sameSender({ name: "Al" }, { name: "Al" }), true);
+  assert.equal(sameSender({ name: "Al" }, { name: "Bo" }), false);
+  // A nameless legacy pair says nothing about who sent them — no grouping.
+  assert.equal(sameSender({ name: "" }, { name: "" }), false);
+  assert.equal(sameSender(null, { name: "Al" }), false);
 });
 
 await test("sanitizeActions: whitelists types and validates params", () => {

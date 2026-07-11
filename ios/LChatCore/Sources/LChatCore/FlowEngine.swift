@@ -135,6 +135,48 @@ public final class FlowEnv {
     }
 }
 
+// MARK: - the name-step answer cleaner (input.clean == "name")
+
+// People answer a conversational "what should folks here call you?"
+// conversationally — "I'm Dermot", "hi, my name is Ana." — and the raw reply
+// used to become their screen name verbatim (a real member spent days as
+// "I'm Dermot"). Strip one leading greeting, one leading preamble, and any
+// trailing punctuation; if stripping eats everything, keep the trimmed
+// original — never clean a name to nothing. Prefix lists are matched on a
+// lowercased, straight-apostrophe copy (iOS keyboards type ’), longest
+// preamble first so "i'm called" wins over "i'm".
+// Twin: cleanNameAnswer in web/static/apps/flow.js.
+private let nameGreetings = ["hiya", "howdy", "hello", "hey", "hi"]
+private let namePreambles = [
+    "you can call me", "everyone calls me", "people call me", "they call me",
+    "i'm called", "i am called", "my name is", "my name's", "the name's",
+    "name is", "name's", "call me", "i am", "i'm", "im", "it's", "its",
+]
+
+func cleanNameAnswer(_ raw: String) -> String {
+    let original = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    var s = original
+    func lower() -> String { s.lowercased().replacingOccurrences(of: "\u{2019}", with: "'") }
+    for g in nameGreetings {
+        guard lower().hasPrefix(g) else { continue }
+        // The greeting must end at punctuation-or-space ("hi," yes, "hilary" no).
+        var i = s.index(s.startIndex, offsetBy: g.count)
+        if i < s.endIndex, ",.!".contains(s[i]) { i = s.index(after: i) }
+        if i < s.endIndex, s[i] == " " {
+            s = String(s[s.index(after: i)...]).trimmingCharacters(in: .whitespaces)
+        }
+        break
+    }
+    let l = lower()
+    for p in namePreambles where l.hasPrefix(p + " ") {
+        s = String(s.dropFirst(p.count + 1)).trimmingCharacters(in: .whitespaces)
+        break
+    }
+    while let last = s.last, ".!,;:".contains(last) { s.removeLast() }
+    s = s.trimmingCharacters(in: .whitespaces)
+    return s.isEmpty ? original : s
+}
+
 // MARK: - the io surface
 
 /// One tappable chip on a bubble. `spentLabel` is its past-tense form once
@@ -448,6 +490,9 @@ public final class FlowEngine {
                 go {
                     Task { @MainActor in
                         var text = answer.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                        // Clean BEFORE the cap so a chatty preamble can't eat
+                        // into it ("my name is " + 25 chars keeps the name).
+                        if input["clean"].stringValue == "name" { text = cleanNameAnswer(text) }
                         if case .number(let maxLen) = input["maxLen"] { text = String(text.prefix(Int(maxLen))) }
                         self.env.vars["answer"] = .string(text)
                         if input["required"].truthy && text.isEmpty {

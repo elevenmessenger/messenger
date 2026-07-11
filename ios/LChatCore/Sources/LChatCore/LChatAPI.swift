@@ -33,6 +33,26 @@ public struct LChatAPI {
         return (try? await getJSON("/api/threads", Resp.self))?.threads ?? []
     }
 
+    /// The community directory: every open group, joined or not, each with its
+    /// instance-key-encrypted open_key (mirrors the web's showDiscover fetch).
+    public func openThreads() async -> [OpenThreadRow] {
+        struct Resp: Codable { let threads: [OpenThreadRow]? }
+        return (try? await getJSON("/api/threads/open", Resp.self))?.threads ?? []
+    }
+
+    /// Self-serve join an open group. True only on a real 200 — a 403 (the
+    /// group closed while the sheet was up) must not read as joined.
+    public func joinThread(_ thread: String) async -> Bool {
+        guard let url = URL(string: "api/threads/\(thread)/join", relativeTo: baseURL),
+              let data = try? JSONSerialization.data(withJSONObject: ["token": token]) else { return false }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = data
+        guard let (_, resp) = try? await session.data(for: req) else { return false }
+        return (resp as? HTTPURLResponse)?.statusCode == 200
+    }
+
     /// The caller's wrapped instance key (for member avatars), or nil if not granted.
     public func instanceKeyWrapped() async -> String? {
         struct Resp: Codable { let wrapped: String? }
@@ -93,9 +113,16 @@ public struct LChatAPI {
 
     /// Creates a thread (self/dm/group) with the per-member wrapped keys. Returns the
     /// new (or, for a deduped DM, existing) thread id. `members` is [{user_id, wrapped}].
-    public func createThread(kind: String, nameBlob: String, members: [[String: String]]) async -> String? {
+    public func createThread(kind: String, nameBlob: String, members: [[String: String]],
+                             openKey: String = "") async -> String? {
         struct Resp: Codable { let thread_id: String? }
-        let body: [String: Any] = ["token": token, "kind": kind, "name_blob": nameBlob, "members": members]
+        var body: [String: Any] = ["token": token, "kind": kind, "name_blob": nameBlob, "members": members]
+        if !openKey.isEmpty {
+            // An open community group: the thread key encrypted under the
+            // instance key, so any member can discover + self-join later.
+            body["visibility"] = "open"
+            body["open_key"] = openKey
+        }
         guard let url = URL(string: "/api/threads", relativeTo: baseURL),
               let data = try? JSONSerialization.data(withJSONObject: body) else { return nil }
         var req = URLRequest(url: url)

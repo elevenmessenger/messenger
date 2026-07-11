@@ -14,6 +14,7 @@ struct NewChatPopover: View {
     @State private var selected: Set<String> = []
     @State private var selectedApps: Set<String> = []
     @State private var groupName = ""
+    @State private var openGroup = false
     @State private var busy = false
     @State private var error: String?
     // Invite-someone mode (the iOS InviteSomeoneView, popover-sized): type a
@@ -65,6 +66,19 @@ struct NewChatPopover: View {
                 TextField("Group name (optional)", text: $groupName)
                     .textFieldStyle(.roundedBorder)
                     .font(.system(size: 13))
+                // Open community group — offered only once the instance key
+                // is here (it carries the group key to future joiners).
+                if store.instanceKey() != nil {
+                    Toggle(isOn: $openGroup) {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("Open group").font(.system(size: 13))
+                            Text("Anyone in this space can find it under Discover and join.")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .toggleStyle(.checkbox)
+                }
             }
             Divider()
             ScrollView {
@@ -118,7 +132,9 @@ struct NewChatPopover: View {
                     }
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(selected.isEmpty || busy)
+                // An open group may start with just its creator — others find
+                // it in Discover; a closed group still needs people picked.
+                .disabled((selected.isEmpty && !openGroup) || busy)
             }
         }
         .padding(12)
@@ -352,7 +368,8 @@ struct NewChatPopover: View {
         let apps = groupMode ? Array(selectedApps).sorted() : []
         Task {
             let threadID = await store.createChat(memberIDs: memberIDs, groupName: name,
-                                                  group: groupMode, apps: apps)
+                                                  group: groupMode, apps: apps,
+                                                  openGroup: groupMode && openGroup)
             busy = false
             if let threadID {
                 onCreated(threadID)

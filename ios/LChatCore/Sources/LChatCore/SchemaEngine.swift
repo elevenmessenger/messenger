@@ -232,7 +232,7 @@ public enum SchemaEngine {
     /// Interpolates "{path}" / "{path|filter}" against the scope; "{{" escapes.
     public static func template(_ tpl: String, _ scope: Scope) -> String {
         var out = ""
-        var chars = Array(tpl)
+        let chars = Array(tpl)
         var i = 0
         while i < chars.count {
             if chars[i] == "{" {

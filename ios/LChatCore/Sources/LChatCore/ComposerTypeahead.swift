@@ -96,8 +96,13 @@ public func typeaheadItems(_ token: ComposerToken, roster: [RosterEntry],
         // theming and /me (SlashCommands.swift) while /help falls through to a
         // bot — the web's mirror image — so each side ungates exactly what it
         // can answer itself.
-        let floor = botCommands.filter { hasBot || clientAnswered.contains($0.name) }
-            + WebPanelCommands.catalog + [meCommand]
+        // Ordered like the web's commandCatalog: app verbs lead (appCommands,
+        // below), then the panel commands, then /me, then the bot floor — so
+        // the 8-item cap can only ever hide the TAIL of the bot list (the
+        // web's cap victim is /profile too), never /me, which the previous
+        // append-last ordering silently dropped in every botful thread.
+        let floor = WebPanelCommands.catalog + [meCommand]
+            + botCommands.filter { hasBot || clientAnswered.contains($0.name) }
         // Deduplicate by name (case-insensitive) to avoid showing the same command twice
         var seen = Set<String>()
         return (appCommands + floor)

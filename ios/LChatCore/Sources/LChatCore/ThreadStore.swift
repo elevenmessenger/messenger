@@ -94,6 +94,10 @@ public final class ThreadStore: ObservableObject {
         instanceKeyB64 = folded.instanceKeyB64
         roster = folded.people
         rosterLabels = folded.rosterLabels
+        // Hand the fresh names to the native feed models (live and parked) —
+        // bubble headers resolve senders by uid against the current roster.
+        NativeFeedModelCache.shared.updateSenderNames(instance: instance.id,
+                                                      labels: folded.rosterLabels)
         // Park every member's decrypted profile photo (downscaled) in the
         // shared cache — the way the fold parks thread keys in
         // SharedThreadKeys — so the notification extension can show a sender's
@@ -180,11 +184,23 @@ public final class ThreadStore: ObservableObject {
         var rows: [ChatThread] = []
         var readMarks: [String: Int64] = [:]
         for t in serverThreads {
-            // No usable key → can't decrypt anything about this thread; skip it.
-            guard let wrapped = t.wrapped, !wrapped.isEmpty,
-                  let raw = try? ECIES.unwrap(wrappedB64: wrapped,
-                                              privPkcs8B64: instance.userPriv)
-            else { continue }
+            // Two key sources: the normal per-member ECIES wrap, or — for an
+            // open community group joined self-serve, which has no per-member
+            // copy — open_key, the thread key encrypted under the instance key
+            // (mirrors loadThreads in web/static/shell.js). No usable key →
+            // can't decrypt anything about this thread; skip it.
+            var rawKey: Data?
+            if let wrapped = t.wrapped, !wrapped.isEmpty {
+                rawKey = try? ECIES.unwrap(wrappedB64: wrapped,
+                                           privPkcs8B64: instance.userPriv)
+            }
+            // A true fallback, not an else: a bad wrapped blob must not hide
+            // an open group the instance key can decrypt.
+            if rawKey == nil, let openKey = t.open_key, !openKey.isEmpty, let ik = instanceGroupKey,
+               let payload = try? ik.decryptJSON(OpenKeyPayload.self, blob: openKey) {
+                rawKey = Data(base64urlEncoded: payload.k)
+            }
+            guard let raw = rawKey else { continue }
             let key = try? GroupKey(rawKey: raw)
             let members = t.members ?? []
             let other = members.first { $0 != myUserId } ?? ""
@@ -429,6 +445,47 @@ public final class ThreadStore: ObservableObject {
 
     // Start a chat with the given other members (empty = a "Notes" self thread, one =
     // DM, more = group). Generates a fresh thread key, wraps it to every member
+    // MARK: Open groups (community)
+
+    /// The community directory, decrypted: every open group with its name and
+    /// whether we're already in it. nil means the instance key hasn't reached
+    /// this device yet (the same key-pending state the web's Discover shows);
+    /// rows whose open_key won't decrypt are dropped — they'd be unjoinable.
+    /// Mirrors showDiscover in web/static/shell.js.
+    public func discoverGroups() async -> [DiscoverGroup]? {
+        guard let api else { return [] }
+        let rows = await api.openThreads()
+        if rows.isEmpty { return [] }
+        guard let ikB64 = instanceKeyB64, let ik = try? GroupKey(base64url: ikB64) else { return nil }
+        var out: [DiscoverGroup] = []
+        for row in rows {
+            guard let payload = try? ik.decryptJSON(OpenKeyPayload.self, blob: row.open_key),
+                  let raw = Data(base64urlEncoded: payload.k),
+                  let key = try? GroupKey(rawKey: raw) else { continue }
+            var title = "Open group"
+            if let nb = row.name_blob, !nb.isEmpty,
+               let n = (try? key.decryptJSON(GroupNamePayload.self, blob: nb))?.name, !n.isEmpty {
+                title = n
+            }
+            out.append(DiscoverGroup(id: row.id, title: title,
+                                     memberCount: row.member_count ?? 0,
+                                     joined: row.joined ?? false,
+                                     defaultJoin: row.default_join ?? false))
+        }
+        return out
+    }
+
+    /// Self-serve join an open group, then refresh so the thread appears in
+    /// the list (its key rides open_key — the fold unwraps it via the instance
+    /// key; no key material moves at join time). False on refusal, e.g. the
+    /// group was closed while the sheet was up.
+    public func joinOpenGroup(_ id: String) async -> Bool {
+        guard let api else { return false }
+        guard await api.joinThread(id) else { return false }
+        await refresh()
+        return true
+    }
+
     // (including us) via ECIES, encrypts the group name, and creates the thread; the
     // server dedupes DMs. Returns the thread id (refreshing the list), or nil on error.
     // `group` = the caller's explicit intent (the group flow was used) — the
@@ -437,10 +494,18 @@ public final class ThreadStore: ObservableObject {
     // `apps` (groups only) seeds the new group's shared apps: one encrypted
     // groupapps.add event each, posted into the fresh log exactly as the web's
     // ⋮ → Add apps emits them — so every member (web included) folds the same list.
+    // `openGroup` makes a community group: the thread key is additionally
+    // encrypted under the instance key (open_key) so any member can discover
+    // and self-join — requires the instance key to have reached this device.
     public func createChat(memberIDs others: [String], groupName: String?,
-                           group: Bool = false, apps: [String] = []) async -> String? {
+                           group: Bool = false, apps: [String] = [],
+                           openGroup: Bool = false) async -> String? {
         guard let api, !myUserId.isEmpty else {
             loadError = "Couldn't determine your identity yet — try again in a moment."
+            return nil
+        }
+        if openGroup && instanceKeyB64 == nil {
+            loadError = "Your key hasn't arrived yet — try again in a moment."
             return nil
         }
         var ids = Set(others)
@@ -461,10 +526,11 @@ public final class ThreadStore: ObservableObject {
         let seedApps = kind == "group" ? apps : []
         let screenName = instance.screenName
         let uid = myUserId
+        let openIKB64 = (openGroup && kind == "group") ? instanceKeyB64 : nil
         // Key generation, the name encrypt, one ECDH wrap PER MEMBER and the
         // seed-app event encrypts — a big group is many milliseconds; all of
         // it happens off main.
-        let built: (nameBlob: String, members: [[String: String]], appBlobs: [String])? =
+        let built: (nameBlob: String, members: [[String: String]], appBlobs: [String], openKey: String)? =
             await Task.detached(priority: .userInitiated) {
                 let raw = ECIES.randomAESKey()
                 let key = try? GroupKey(rawKey: raw)
@@ -472,6 +538,13 @@ public final class ThreadStore: ObservableObject {
                 if kind == "group", let n = name, !n.isEmpty, let key {
                     nameBlob = (try? key.encryptJSON(["name": n])) ?? ""
                 }
+                // The open_key blob: {k: <thread key>} under the instance key —
+                // the same shape the web's createThread writes.
+                var openKey = ""
+                if let ikB64 = openIKB64, let ik = try? GroupKey(base64url: ikB64) {
+                    openKey = (try? ik.encryptJSON(["k": raw.base64urlEncodedString()])) ?? ""
+                }
+                if openIKB64 != nil && openKey.isEmpty { return nil }
                 var members: [[String: String]] = []
                 for id in memberIDs {
                     guard let pub = memberPubs[id],
@@ -495,7 +568,7 @@ public final class ThreadStore: ObservableObject {
                         }
                     }
                 }
-                return (nameBlob, members, appBlobs)
+                return (nameBlob, members, appBlobs, openKey)
             }.value
         guard let built else {
             loadError = "Couldn't wrap the chat key."
@@ -503,7 +576,7 @@ public final class ThreadStore: ObservableObject {
         }
 
         guard let tid = await api.createThread(kind: kind, nameBlob: built.nameBlob,
-                                               members: built.members) else {
+                                               members: built.members, openKey: built.openKey) else {
             loadError = "Couldn't start the chat. Try again."
             return nil
         }

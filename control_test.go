@@ -1,9 +1,11 @@
 package main
 
 import (
+	"database/sql"
 	"flag"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -113,5 +115,157 @@ func TestRegistryGet(t *testing.T) {
 	}
 	if got, err := reg.get("chat.example.com"); err != nil || got != nil {
 		t.Fatalf("after delete, get = %v, %v; want nil, nil", got, err)
+	}
+}
+
+// The register/materialize seam must be pure refactor: running the two named
+// steps by hand ends in exactly the state `lchat add-instance` produces.
+func TestRegisterThenMaterializeMatchesAddInstance(t *testing.T) {
+	reg := controlTestEnv(t)
+
+	composed, err := addInstance(reg, addInstanceOpts{Host: "composed.example.com"})
+	if err != nil {
+		t.Fatalf("addInstance: %v", err)
+	}
+
+	route, token, err := registerInstance(reg, addInstanceOpts{Host: "split.example.com"})
+	if err != nil {
+		t.Fatalf("register: %v", err)
+	}
+	// After register alone the space exists but nothing runs: a "creating" row,
+	// no env file (the token's only persistent home is written by materialize).
+	if rt, err := reg.get("split.example.com"); err != nil || rt == nil || rt.Status != "creating" {
+		t.Fatalf("after register, route = %+v, err %v; want status creating", rt, err)
+	}
+	if _, err := os.Stat(filepath.Join(instanceDataDir, "split.example.com.env")); !os.IsNotExist(err) {
+		t.Error("register wrote the env file — that's materialize's job")
+	}
+	split, err := materializeInstance(reg, route, token, addInstanceOpts{Host: "split.example.com"})
+	if err != nil {
+		t.Fatalf("materialize: %v", err)
+	}
+
+	// Both paths yield a ready route with the same host-independent shape…
+	for _, host := range []string{"composed.example.com", "split.example.com"} {
+		res := composed
+		if host == "split.example.com" {
+			res = split
+		}
+		rt, err := reg.get(host)
+		if err != nil || rt == nil {
+			t.Fatalf("get(%s): %+v, %v", host, rt, err)
+		}
+		if rt.Status != "ready" || rt.Kind != "instance" || rt.Version == "" {
+			t.Errorf("%s: route = %+v, want ready instance with a version", host, *rt)
+		}
+		// …an env file holding the admin token the result reports…
+		env, err := readEnvFile(filepath.Join(instanceDataDir, host+".env"))
+		if err != nil {
+			t.Fatalf("read env %s: %v", host, err)
+		}
+		if env["LCHAT_ADMIN_TOKEN"] != res.AdminToken {
+			t.Errorf("%s: env token != result token", host)
+		}
+		// …and a setup link minted against the started instance.
+		if !strings.HasPrefix(res.SetupLink, "https://"+host+"/join/setup#") {
+			t.Errorf("%s: setup link = %q", host, res.SetupLink)
+		}
+	}
+
+	// Field-for-field, the two routes differ only in what derives from the host
+	// (paths, sockets) and the create timestamp.
+	a, _ := reg.get("composed.example.com")
+	b, _ := reg.get("split.example.com")
+	for _, rt := range []*Route{a, b} {
+		rt.Host, rt.Socket, rt.DBPath, rt.CreatedAt = "", "", "", 0
+	}
+	if !reflect.DeepEqual(*a, *b) {
+		t.Errorf("routes diverge:\n composed %+v\n split    %+v", *a, *b)
+	}
+}
+
+// register() carries the geo/co-op placement seams onto the row, and
+// materialize preserves them through its ready upsert. Nothing else may key on
+// them yet — this test pins only the plumbing.
+func TestRegisterAcceptsRegionProvider(t *testing.T) {
+	reg := controlTestEnv(t)
+
+	opts := addInstanceOpts{Host: "geo.example.com", HomeRegion: "eu-central-1", Provider: "hetzner"}
+	route, token, err := registerInstance(reg, opts)
+	if err != nil {
+		t.Fatalf("register: %v", err)
+	}
+	if rt, _ := reg.get("geo.example.com"); rt == nil || rt.HomeRegion != "eu-central-1" || rt.Provider != "hetzner" {
+		t.Fatalf("after register, route = %+v, want home_region/provider recorded", rt)
+	}
+	if _, err := materializeInstance(reg, route, token, opts); err != nil {
+		t.Fatalf("materialize: %v", err)
+	}
+	rt, _ := reg.get("geo.example.com")
+	if rt == nil || rt.Status != "ready" || rt.HomeRegion != "eu-central-1" || rt.Provider != "hetzner" {
+		t.Errorf("after materialize, route = %+v, want placement preserved on the ready row", rt)
+	}
+}
+
+// A registry created before the geo/co-op columns existed must gain them on
+// open, with existing rows reading as the implicit ""/"" placement — live boxes
+// carry such DBs, so the migration has to be safe over real data.
+func TestRegistryMigratesGeoProviderColumns(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "reg.db")
+
+	// Build the pre-seam schema by hand and seed a row, as a live box would have.
+	old, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := old.Exec(`
+CREATE TABLE routes (
+  host             TEXT PRIMARY KEY,
+  kind             TEXT NOT NULL,
+  socket           TEXT NOT NULL,
+  status           TEXT NOT NULL DEFAULT 'ready',
+  last_error       TEXT NOT NULL DEFAULT '',
+  db_path          TEXT NOT NULL DEFAULT '',
+  version          TEXT NOT NULL DEFAULT '',
+  prev_version     TEXT NOT NULL DEFAULT '',
+  app_store_url    TEXT NOT NULL DEFAULT '',
+  home_origin      TEXT NOT NULL DEFAULT '',
+  push_relay_url   TEXT NOT NULL DEFAULT '',
+  push_relay_token TEXT NOT NULL DEFAULT '',
+  created_at       INTEGER NOT NULL
+);
+INSERT INTO routes (host, kind, socket, created_at) VALUES ('old.example.com', 'instance', '/run/lchat/old.sock', 1700000000);
+`); err != nil {
+		t.Fatal(err)
+	}
+	if err := old.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	reg, err := openRegistry(path)
+	if err != nil {
+		t.Fatalf("open over pre-seam registry: %v", err)
+	}
+	rt, err := reg.get("old.example.com")
+	if err != nil || rt == nil {
+		t.Fatalf("get pre-existing row: %+v, %v", rt, err)
+	}
+	if rt.HomeRegion != "" || rt.Provider != "" {
+		t.Errorf("pre-existing row: home_region=%q provider=%q, want the implicit \"\"/\"\"", rt.HomeRegion, rt.Provider)
+	}
+
+	// New values round-trip through the migrated table.
+	rt.HomeRegion, rt.Provider = "us-east-1", "aws"
+	if err := reg.upsert(*rt); err != nil {
+		t.Fatalf("upsert with placement: %v", err)
+	}
+	got, err := reg.get("old.example.com")
+	if err != nil || got == nil || got.HomeRegion != "us-east-1" || got.Provider != "aws" {
+		t.Errorf("round-trip = %+v, %v", got, err)
+	}
+
+	// migrate is idempotent — reopening must not trip on the added columns.
+	if _, err := openRegistry(path); err != nil {
+		t.Errorf("reopen after migration: %v", err)
 	}
 }
