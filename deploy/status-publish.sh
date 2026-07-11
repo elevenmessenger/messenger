@@ -27,6 +27,11 @@
 #     pairs hashed from the machine id ("ada-stargazing") — stable per box,
 #     never peer URLs, IPs, hostnames, or the machine id itself.
 #
+#     A box's `region` is COARSE BY DESIGN: an operator-set continent + country
+#     pair ("EU · Germany", via STATUS_BOX_REGION) — never a city, datacenter,
+#     IP, or hostname. Unset → the field is omitted entirely (the page shows
+#     nothing); a region is never guessed from the box.
+#
 #   books.json — AGGREGATED INCOME ONLY. Active-subscription count (by tier —
 #     tier names are the public price book), MRR total in EUR, gross collected
 #     this month. NEVER customer ids, emails, subscription ids, per-payer
@@ -74,6 +79,11 @@ CONTROL_ENV=${STATUS_CONTROL_ENV:-/data/control.env}
 # uses fixture twins instead and never reads live box state).
 MEMINFO=${STATUS_MEMINFO:-/proc/meminfo}
 DATA_DIR=${STATUS_DATA_DIR:-/data}
+# Coarse public region of this box — continent + country ONLY ("EU · Germany");
+# see PRIVACY above. Optional: unset omits the field from fleet.json. Per-box
+# regions will come from mesh heartbeats when multi-box lands; this env is the
+# single-box seam until then.
+BOX_REGION=${STATUS_BOX_REGION:-}
 STATUS_ENV=${STATUS_ENV_FILE:-/data/status.env}
 PAGES_DIR=${STATUS_PAGES_DIR:-/opt/lchat/status-pages}
 STRIPE_API=${STATUS_STRIPE_API:-https://api.stripe.com}
@@ -316,14 +326,20 @@ build_fleet() {
   # from a HASH of the machine id ("ada-stargazing") — stable per box, and
   # never peer URLs, IPs, hostnames, or the machine id itself. Per-box
   # awake/asleep are the fleet-wide counts (one box = the whole fleet),
-  # already public above.
-  local boxes
+  # already public above. The optional region is the operator-set coarse
+  # continent + country word pair (see PRIVACY) — absent env, absent key,
+  # never guessed; escaped like the version strings so a quote can't break
+  # out of the SQL literal.
+  local boxes region_kv=""
+  if [ -n "$BOX_REGION" ]; then
+    region_kv=", 'region', '$(printf '%s' "$BOX_REGION" | sed "s/'/''/g")'"
+  fi
   boxes=$(sqj "SELECT json_array(json_object(
     'label', '$(box_label)',
     'always_on', $systemd_n,
     'awake', json('$awake_json'),
     'asleep', json('$asleep_json'),
-    'load', json('$load_json')))")
+    'load', json('$load_json')$region_kv))")
 
   # Assembled by sqlite json_object: the only interpolated values are
   # script-controlled numerals/booleans/band-words and the sqlite-built arrays.
@@ -611,6 +627,9 @@ EOF
   # (a dev Mac has no /etc/machine-id; hostname fallback would vary per machine).
   echo dry-run-fixture-machine-id > "$FIXDIR/machine-id"
   export STATUS_MACHINE_ID_FILE="$FIXDIR/machine-id"
+  # Fixed region fixture: exercises the STATUS_BOX_REGION seam end-to-end (the
+  # contract test pins both the value and its coarse continent+country shape).
+  BOX_REGION="EU · Germany"
   echo 42 > "$FIXDIR/replication-lag.txt"
 
   # Capacity fixtures (control caps + disk + meminfo): one set per public band
