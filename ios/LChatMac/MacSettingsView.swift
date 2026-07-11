@@ -18,6 +18,8 @@ struct MacSettingsView: View {
     @State private var savedAway = false  // last server-confirmed value — makes onChange idempotent (load, revert)
     @State private var awayLoaded = false // gate the toggle until /api/me answers
     @State private var awayNote: String?
+    @State private var hasPaidLevels = false // this space sells (or I'm subscribed to) an access level
+    @State private var showMembership = false
 
     private var instance: SavedInstance? {
         app.instances.first { $0.id == selectedInstanceID } ?? app.instances.first
@@ -86,19 +88,49 @@ struct MacSettingsView: View {
                     Text(awayNote).font(.footnote).foregroundStyle(.secondary)
                 }
             }
+            if hasPaidLevels {
+                Section("Membership") {
+                    Button("Manage membership…") { showMembership = true }
+                    Text("Subscribe to a paid access level, or change and cancel your plan.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+            }
         }
         .formStyle(.grouped)
+        .sheet(isPresented: $showMembership) {
+            if let inst = instance {
+                NavigationStack { MembershipView(store: ThreadStore(instance: inst)) }
+                    .frame(minWidth: 460, minHeight: 460)
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Done") { showMembership = false }
+                        }
+                    }
+            }
+        }
         // No frame here — the Settings window's single fixed size lives on the
         // TabView (LChatMacApp), so every tab shares it.
         .onAppear {
             selectedInstanceID = instance?.id
             name = instance?.screenName ?? ""
             loadAway()
+            loadPaidLevels()
         }
         .onChange(of: selectedInstanceID) { _, _ in
             name = instance?.screenName ?? ""
             note = nil
             loadAway()
+            loadPaidLevels()
+        }
+    }
+
+    // Only surface Membership where paid access levels exist (or I'm already
+    // subscribed) — no dead entry on spaces that don't sell access.
+    private func loadPaidLevels() {
+        hasPaidLevels = false
+        Task {
+            let tiers = await api?.tiers() ?? []
+            hasPaidLevels = tiers.contains { $0.sellable || $0.subscribed }
         }
     }
 

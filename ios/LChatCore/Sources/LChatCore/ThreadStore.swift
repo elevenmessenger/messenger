@@ -755,6 +755,46 @@ public final class ThreadStore: ObservableObject {
         return true
     }
 
+    // MARK: Paid access levels (member side)
+
+    /// Fetch the access levels fresh (price + this member's subscription state)
+    /// for the Membership view — bypasses the cached `tiers` snapshot so the
+    /// sheet always shows current status after a change.
+    public func membershipTiers() async -> [TierRow] {
+        guard let api else { return [] }
+        return await api.tiers()
+    }
+
+    /// Start checkout for a sellable level. .url → send the member to the
+    /// hosted page; entitlement (and the level key) arrive via the webhook.
+    public func subscribeTier(_ id: String) async -> LChatAPI.BillingResult {
+        guard let api else { return .failed }
+        return await api.subscribeTier(id)
+    }
+
+    /// Switch a subscription to another level in place (prorated). Refreshes on
+    /// success so the new level's key can be picked up.
+    public func changeTier(from: String, to: String) async -> LChatAPI.BillingResult {
+        guard let api else { return .failed }
+        let r = await api.changeTier(from: from, to: to)
+        if case .ok = r { await refresh() }
+        return r
+    }
+
+    /// Cancel at period end — access stays until the paid period runs out.
+    public func cancelTierSub(_ id: String) async -> LChatAPI.BillingResult {
+        guard let api else { return .failed }
+        let r = await api.cancelTierSub(id)
+        if case .ok = r { await refresh() }
+        return r
+    }
+
+    /// Open the Stripe billing portal for this level's subscription.
+    public func tierPortal(_ id: String) async -> LChatAPI.BillingResult {
+        guard let api else { return .failed }
+        return await api.tierPortal(id)
+    }
+
     // (including us) via ECIES, encrypts the group name, and creates the thread; the
     // server dedupes DMs. Returns the thread id (refreshing the list), or nil on error.
     // `group` = the caller's explicit intent (the group flow was used) — the
