@@ -2547,6 +2547,17 @@ func (db *DB) countScheduledMessages(threadID string) int {
 	return n
 }
 
+// nextScheduledDeliverAt returns the earliest pending deliver_at (unix
+// seconds), or 0 when nothing is scheduled. Delivered schedules are deleted
+// (deliverScheduledMessage), so MIN over the whole table IS the next due time —
+// this feeds the router's due-time index so a hibernating instance is woken in
+// time to fire it (see getNextDue).
+func (db *DB) nextScheduledDeliverAt() (int64, error) {
+	var due int64
+	err := db.sql.QueryRow("SELECT COALESCE(MIN(deliver_at), 0) FROM scheduled_messages").Scan(&due)
+	return due, err
+}
+
 // dueScheduledMessages returns schedules whose time has come, oldest first.
 func (db *DB) dueScheduledMessages(now int64, limit int) ([]ScheduledMessage, error) {
 	rows, err := db.sql.Query(
