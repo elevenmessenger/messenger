@@ -139,6 +139,9 @@ func main() {
 		case "instances":
 			runInstances(os.Args[2:])
 			return
+		case "hibernate":
+			runHibernate(os.Args[2:])
+			return
 		case "admin-link":
 			runAdminLink(os.Args[2:])
 			return

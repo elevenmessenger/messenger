@@ -117,8 +117,12 @@ type addInstanceOpts struct {
 	PushRelayToken string
 	HomeRegion     string // geo seam (#550 Part 7): "" = the single implicit region
 	Provider       string // co-op seam (#550 Part 10): "" = the single implicit provider
-	UnitTmpl       string // default "lchat@"
-	RouterUnit     string // default "lchat-router"
+	// Hibernate registers the instance as activator-managed (#550 Part 4 v2):
+	// no systemd unit is created — the router wakes it on first request. Needs
+	// the router running with LCHAT_HIBERNATE_BUCKET, or the host never answers.
+	Hibernate  bool
+	UnitTmpl   string // default "lchat@"
+	RouterUnit string // default "lchat-router"
 }
 
 // addInstanceResult is what a successful creation yields. SetupLink may be empty
@@ -183,7 +187,7 @@ func registerInstance(reg *Registry, opts addInstanceOpts) (Route, string, error
 	route := Route{Host: host, Kind: "instance", Socket: socket,
 		DBPath: filepath.Join(instanceDataDir, host+".db"), Status: "creating",
 		AppStoreURL: opts.AppStoreURL, HomeOrigin: opts.HomeOrigin, PushRelayURL: opts.PushRelayURL,
-		HomeRegion: opts.HomeRegion, Provider: opts.Provider}
+		HomeRegion: opts.HomeRegion, Provider: opts.Provider, Hibernate: opts.Hibernate}
 	if err := reg.upsert(route); err != nil {
 		return Route{}, "", fmt.Errorf("register: %v", err)
 	}
@@ -239,14 +243,32 @@ func materializeInstance(reg *Registry, route Route, token string, opts addInsta
 	}
 	route.Version = ver
 
-	unit := unitTmpl + host
-	if err := systemctl("enable", "--now", unit); err != nil {
-		markInstanceFailed(reg, host, unit, "start: "+err.Error())
-		return nil, fmt.Errorf("start %s: %v", unit, err)
-	}
-	if err := waitHealthy(socket, 15*time.Second); err != nil {
-		markInstanceFailed(reg, host, unit, "health: "+err.Error())
-		return nil, err
+	// The systemd half — the ONLY part a hibernating instance skips. The split
+	// is derived from what the activator's spawn (s3Backend.start) needs at
+	// first wake: the env file above (the spawn layers /data/<host>.env over a
+	// clean env, and the admin token's plaintext lives nowhere else — without
+	// it the woken instance would mint its own token and every saved admin
+	// link would be dead); the staged binary + live symlink above (the spawn
+	// execs /opt/lchat/live/<host>, and staging here keeps the instance under
+	// normal version management instead of self-healing onto the router's own
+	// build); and the ready row + router reload below (or no request can ever
+	// reach the host to wake it). What a hibernating instance must NOT have is
+	// a unit holding the socket — the instance refuses to clobber a live
+	// listener (listen() in main.go), so a running unit would turn every wake
+	// into "socket already in use". No DB is created either: the first wake
+	// finds no replica in S3 and boots fresh. And there's no health check here
+	// because nothing runs yet — the public-readiness probe below is the first
+	// request, and the wake it triggers is the health check.
+	if !route.Hibernate {
+		unit := unitTmpl + host
+		if err := systemctl("enable", "--now", unit); err != nil {
+			markInstanceFailed(reg, host, unit, "start: "+err.Error())
+			return nil, fmt.Errorf("start %s: %v", unit, err)
+		}
+		if err := waitHealthy(socket, 15*time.Second); err != nil {
+			markInstanceFailed(reg, host, unit, "health: "+err.Error())
+			return nil, err
+		}
 	}
 
 	route.Status = "ready"
@@ -264,6 +286,13 @@ func materializeInstance(reg *Registry, route Route, token string, opts addInsta
 	// first visitor doesn't race on-demand issuance. Best-effort: on failure we
 	// still return (the instance passed its own health check); the public path is
 	// almost certainly up a beat later.
+	//
+	// For a hibernating instance this probe is also its FIRST WAKE: the request
+	// makes the router's activator spawn the child, which binds the socket the
+	// setup-invite mint below dials. If the wake never lands (e.g. the router
+	// isn't running with LCHAT_HIBERNATE_BUCKET), the mint fails and we degrade
+	// to the usual "setup link unavailable" path — the route and admin link
+	// still stand.
 	confirmPublicReady(host, routerHTTPSAddr)
 
 	// The first-user setup link: claiming it makes you the instance's admin and
@@ -290,6 +319,7 @@ func runAddInstance(args []string) {
 	homeOrigin := fs.String("home-origin", "", "per-instance LCHAT_HOME_ORIGIN")
 	pushRelayURL := fs.String("push-relay-url", "", "per-instance LCHAT_PUSH_RELAY_URL")
 	pushRelayToken := fs.String("push-relay-token", "", "per-instance LCHAT_PUSH_RELAY_TOKEN")
+	hibernate := fs.Bool("hibernate", false, "register as activator-managed (no systemd unit; the router wakes it on demand — requires the router to run with LCHAT_HIBERNATE_BUCKET)")
 	_ = fs.Parse(reorderFlagsFirst(fs, args))
 
 	reg, err := openRegistry(*registryPath)
@@ -303,6 +333,7 @@ func runAddInstance(args []string) {
 		HomeOrigin:     *homeOrigin,
 		PushRelayURL:   *pushRelayURL,
 		PushRelayToken: *pushRelayToken,
+		Hibernate:      *hibernate,
 		UnitTmpl:       *unitTmpl,
 		RouterUnit:     *routerUnit,
 	})
@@ -311,6 +342,9 @@ func runAddInstance(args []string) {
 	}
 
 	fmt.Printf("added %s\n", res.Host)
+	if *hibernate {
+		fmt.Printf("  hibernating: no systemd unit — the router wakes it per request and sleeps it when idle\n")
+	}
 	if res.SetupErr != nil {
 		fmt.Printf("  (setup link unavailable: %v — mint later: lchat setup-invite %s)\n", res.SetupErr, res.Host)
 	} else {
@@ -481,16 +515,186 @@ func runInstances(args []string) {
 		fmt.Println("(no routes)")
 		return
 	}
-	fmt.Printf("%-34s %-9s %-9s %-12s %s\n", "HOST", "KIND", "STATUS", "VERSION", "SOCKET")
+	fmt.Printf("%-34s %-9s %-9s %-12s %-9s %s\n", "HOST", "KIND", "STATUS", "VERSION", "HIBERNATE", "SOCKET")
 	for _, r := range routes {
 		ver := r.Version
 		if ver == "" {
 			ver = "-"
 		}
-		fmt.Printf("%-34s %-9s %-9s %-12s %s\n", r.Host, r.Kind, r.Status, ver, r.Socket)
+		// "-" for the common (systemd-managed) case keeps the table quiet;
+		// hibernating hosts stand out at a glance.
+		hib := "-"
+		if r.Hibernate {
+			hib = "yes"
+		}
+		fmt.Printf("%-34s %-9s %-9s %-12s %-9s %s\n", r.Host, r.Kind, r.Status, ver, hib, r.Socket)
 		if r.LastError != "" {
 			fmt.Printf("  last error: %s\n", r.LastError)
 		}
+	}
+}
+
+// runHibernate: `lchat hibernate <host> --on|--off` — flip one instance between
+// systemd-managed (always-on) and activator-managed (hibernating). Per-host by
+// design: a production canary can hibernate while the rest of the fleet stays
+// on its units. --on requires the router to be running with
+// LCHAT_HIBERNATE_BUCKET, or the host will sit unwakeable once its unit stops.
+func runHibernate(args []string) {
+	fs := flag.NewFlagSet("hibernate", flag.ExitOnError)
+	registryPath := fs.String("registry", envOr("LCHAT_REGISTRY", "/data/registry.db"), "router registry SQLite path")
+	unitTmpl := fs.String("unit", envOr("LCHAT_UNIT", "lchat@"), "systemd instance unit template prefix")
+	routerUnit := fs.String("router-unit", envOr("LCHAT_ROUTER_UNIT", "lchat-router"), "router systemd unit to reload")
+	on := fs.Bool("on", false, "hand the instance to the activator: stop+disable its unit; the router wakes it per request")
+	off := fs.Bool("off", false, "hand the instance back to systemd: the activator releases it, then its unit is enabled+started")
+	_ = fs.Parse(reorderFlagsFirst(fs, args))
+
+	if *on == *off {
+		die("hibernate: pass exactly one of --on / --off")
+	}
+	host := strings.ToLower(strings.TrimSpace(fs.Arg(0)))
+	if !validHost(host) {
+		die("hibernate: invalid host %q", host)
+	}
+	reg, err := openRegistry(*registryPath)
+	if err != nil {
+		die("hibernate: open registry: %v", err)
+	}
+	rt, err := reg.get(host)
+	if err != nil {
+		die("hibernate: %v", err)
+	}
+	if rt == nil {
+		die("hibernate: unknown host %q", host)
+	}
+	if rt.Kind != "instance" {
+		die("hibernate: %q is a %s route, not an instance", host, rt.Kind)
+	}
+	if rt.Status != "ready" {
+		die("hibernate: %s is %s, not ready — fix the instance first", host, rt.Status)
+	}
+	if *on {
+		if rt.Hibernate {
+			fmt.Printf("%s is already hibernating\n", host)
+			return
+		}
+		if err := hibernateOn(reg, rt, *unitTmpl, *routerUnit); err != nil {
+			die("hibernate %s --on: %v", host, err)
+		}
+		fmt.Printf("%s is now activator-managed: unit stopped+disabled; the router wakes it per request and sleeps it when idle\n", host)
+		fmt.Printf("  note: a bot sidecar (lchat-bot@%s) keeps a WebSocket open and would hold it awake forever — stop the sidecar if this host should actually sleep\n", host)
+		return
+	}
+	if !rt.Hibernate {
+		fmt.Printf("%s is not hibernating\n", host)
+		return
+	}
+	if err := hibernateOff(reg, rt, *unitTmpl, *routerUnit); err != nil {
+		die("hibernate %s --off: %v", host, err)
+	}
+	fmt.Printf("%s is back under systemd: unit enabled and healthy; the activator has released it\n", host)
+}
+
+// hibernateOn flips a running, systemd-managed instance to activator-managed.
+// Ordering — chosen so the host is never left unserveable:
+//
+//  1. Flag the route. A registry write alone changes nothing live (the
+//     router's map only swaps on reload), so a crash right after leaves the
+//     unit serving exactly as before.
+//  2. Stop + disable the unit — BEFORE the reload, because once the route is
+//     activator-managed the first wake's child must be able to bind the
+//     socket, and the instance refuses to clobber a live listener (listen()
+//     in main.go): a still-running unit would turn every wake into "socket
+//     already in use" 503s. This opens the one unavoidable gap — the socket
+//     is dead until the wake in step 4 — and requests in it ride the router's
+//     13s dial-retry window, the same shape as a deploy restart. Disable (not
+//     just stop) so a reboot can't resurrect the unit to fight the activator.
+//  3. Reload the router: the route becomes activator-managed.
+//  4. A warm request through the public path — best-effort, but it both
+//     closes the gap immediately (the wake binds the socket, so any retrying
+//     dials from step 2 connect) and proves the wake path works while the
+//     operator is still watching.
+//
+// Nothing is checkpointed here and no S3 is touched: the DB is already local,
+// so the first wake's restore sees it as the warm cache and skips; replication
+// under the fresh lease is what backfills S3.
+func hibernateOn(reg *Registry, rt *Route, unitTmpl, routerUnit string) error {
+	if err := reg.setHibernate(rt.Host, true); err != nil {
+		return fmt.Errorf("flag: %v", err)
+	}
+	if err := systemctl("disable", "--now", unitTmpl+rt.Host); err != nil {
+		return fmt.Errorf("stop unit: %v (flag is set but the unit still runs — the host serves as before; re-run, or undo with `lchat hibernate %s --off`)", err, rt.Host)
+	}
+	if err := systemctl("reload", routerUnit); err != nil {
+		return fmt.Errorf("reload %s: %v (unit is stopped — reload the router by hand to bring the host back)", routerUnit, err)
+	}
+	confirmPublicReady(rt.Host, routerHTTPSAddr)
+	return nil
+}
+
+// hibernateOff flips an activator-managed instance back under systemd. The
+// mirror of hibernateOn, with one extra wait:
+//
+//  1. Clear the flag (inert until reload).
+//  2. Reload the router: the map swap stops routing requests through the
+//     activator, and the reload-time reconcile (retireExcept, activator.go)
+//     makes the activator release the host — stop the child if it's awake,
+//     take the final checkpoint, give the S3 lease back.
+//  3. WAIT for the child to actually let go of the socket before starting the
+//     unit. The release is asynchronous inside the router process and the
+//     instance refuses to start over a live listener, so enabling the unit too
+//     early would just crash-loop it against the child. Dial-probing the
+//     socket is the narrowest thing observable from outside the router: quiet
+//     means the child's listener is gone (an already-asleep host has none, so
+//     this returns on the first probe). The final S3 checkpoint may still be
+//     finishing when the unit starts — that's fine: the replica goes stale by
+//     design once the flag is off, and a later flip back on wakes from the
+//     local DB (the warm cache, which is the newer truth).
+//  4. Enable + start the unit and health-check it, exactly like add-instance.
+//
+// Requests between the child's stop and the unit binding ride the router's 13s
+// dial-retry window, same as a deploy restart.
+func hibernateOff(reg *Registry, rt *Route, unitTmpl, routerUnit string) error {
+	if err := reg.setHibernate(rt.Host, false); err != nil {
+		return fmt.Errorf("flag: %v", err)
+	}
+	if err := systemctl("reload", routerUnit); err != nil {
+		return fmt.Errorf("reload %s: %v (flag is cleared; reload by hand, then re-run)", routerUnit, err)
+	}
+	if err := waitSocketQuiet(rt.Socket, hibernateReleaseTimeout); err != nil {
+		return fmt.Errorf("%v — the activator hasn't released %s yet (a long final checkpoint?); re-run once it has", err, rt.Host)
+	}
+	unit := unitTmpl + rt.Host
+	if err := systemctl("enable", "--now", unit); err != nil {
+		return fmt.Errorf("start %s: %v", unit, err)
+	}
+	if err := waitHealthy(rt.Socket, 20*time.Second); err != nil {
+		return fmt.Errorf("%v (unit started but unhealthy — check journalctl -u %s)", err, unit)
+	}
+	return nil
+}
+
+// hibernateReleaseTimeout bounds how long a flip-off waits for the activator to
+// release the child: the stop path's own budgets (next-due probe 5s + SIGTERM
+// drain 20s + final checkpoint 30s) total under a minute; leave headroom. A var
+// so tests can shrink the failure path.
+var hibernateReleaseTimeout = 90 * time.Second
+
+// waitSocketQuiet blocks until nothing accepts on the socket (or the timeout
+// elapses) — how the flip-off observes, from outside the router process, that
+// the activator's child has released the socket. A dial failure is the "quiet"
+// signal whether the socket file lingers (ECONNREFUSED) or not (ENOENT).
+func waitSocketQuiet(socket string, timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	for {
+		c, err := net.DialTimeout("unix", socket, 500*time.Millisecond)
+		if err != nil {
+			return nil
+		}
+		c.Close()
+		if time.Now().After(deadline) {
+			return fmt.Errorf("socket %s still has a listener after %s", socket, timeout)
+		}
+		time.Sleep(250 * time.Millisecond)
 	}
 }
 
@@ -574,6 +778,16 @@ func runDeploy(args []string) {
 		}
 		if rt.Kind != "instance" {
 			die("deploy %s: not an instance (kind %q) — only messenger instances are deployed", host, rt.Kind)
+		}
+		if rt.Hibernate {
+			// No unit to restart — and starting one would fight the activator's
+			// child for the socket. Skip quietly in a fleet promote; refuse
+			// loudly when the operator named this host.
+			if *all {
+				fmt.Printf("skipped %s (hibernating — flip it back to deploy: lchat hibernate %s --off)\n", host, host)
+				continue
+			}
+			die("deploy %s: instance is hibernating (activator-managed, no unit) — flip it back first: lchat hibernate %s --off", host, host)
 		}
 		unit := *unitTmpl + host
 

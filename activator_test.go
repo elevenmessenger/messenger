@@ -199,8 +199,11 @@ func testActivator(t *testing.T, idle time.Duration) (*activatorSvc, *fakeBacken
 }
 
 func testRoute(host string) Route {
+	// Hibernate is set because these routes model activator-managed hosts —
+	// the per-host gate (dueInstances, the router's upstream flag) only acts
+	// on flagged instances.
 	return Route{Host: host, Kind: "instance", Socket: "/tmp/nope.sock",
-		DBPath: filepath.Join("/tmp", host+".db")}
+		DBPath: filepath.Join("/tmp", host+".db"), Hibernate: true}
 }
 
 // (waitFor — poll until a condition holds — is shared from bot_run_test.go;
@@ -432,7 +435,7 @@ func TestActivatorLeaseContention503(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open registry: %v", err)
 	}
-	if err := reg.upsert(Route{Host: "held.example.com", Kind: "instance", Socket: "/tmp/held.sock"}); err != nil {
+	if err := reg.upsert(Route{Host: "held.example.com", Kind: "instance", Socket: "/tmp/held.sock", Hibernate: true}); err != nil {
 		t.Fatalf("upsert: %v", err)
 	}
 	rt, err := newRouter(reg, a)
@@ -457,6 +460,148 @@ func TestActivatorLeaseContention503(t *testing.T) {
 	}
 	if a.entryCount() != 0 {
 		t.Fatal("failed wake left an entry behind")
+	}
+}
+
+// Per-host gating (#550 Part 4 v2 opt-in): with the activator CONFIGURED, only
+// a hibernate-flagged instance goes through the wake path; an unflagged one is
+// proxied straight, exactly as if there were no activator at all — the
+// deploy-safety property that lets the bucket env ship fleet-wide before any
+// host is flagged.
+func TestRouterPerHostHibernateGating(t *testing.T) {
+	a, b, _, reg := testActivator(t, time.Minute)
+
+	// Two live backends playing the instances. The flagged host's listener
+	// stands in for the child a wake would have spawned (the fake backend's
+	// start() spawns nothing).
+	bind := func(name string) string {
+		sock := tmpSock(t)
+		ln, err := net.Listen("unix", sock)
+		if err != nil {
+			t.Fatalf("listen unix: %v", err)
+		}
+		srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			io.WriteString(w, name)
+		})}
+		go srv.Serve(ln)
+		t.Cleanup(func() { srv.Close() })
+		return sock
+	}
+	if err := reg.upsert(Route{Host: "hib.example.com", Kind: "instance", Socket: bind("hib"), Hibernate: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.upsert(Route{Host: "plain.example.com", Kind: "instance", Socket: bind("plain")}); err != nil {
+		t.Fatal(err)
+	}
+
+	rt, err := newRouter(reg, a)
+	if err != nil {
+		t.Fatalf("new router: %v", err)
+	}
+	front := httptest.NewServer(rt)
+	t.Cleanup(front.Close)
+
+	// The unflagged host: proxied straight, the activator never touched.
+	if body, code := proxyGet(t, front.URL, "plain.example.com"); code != 200 || body != "plain" {
+		t.Fatalf("unflagged host: got %d %q, want 200 plain", code, body)
+	}
+	if acquires, _, starts := b.counts(); acquires != 0 || starts != 0 {
+		t.Fatalf("unflagged instance touched the activator (acquires=%d starts=%d)", acquires, starts)
+	}
+
+	// The flagged host: served through a full wake — lease, restore, spawn.
+	if body, code := proxyGet(t, front.URL, "hib.example.com"); code != 200 || body != "hib" {
+		t.Fatalf("flagged host: got %d %q, want 200 hib", code, body)
+	}
+	if acquires, restores, starts := b.counts(); acquires != 1 || restores != 1 || starts != 1 {
+		t.Fatalf("flagged host skipped the wake path: acquires=%d restores=%d starts=%d (want 1 each)", acquires, restores, starts)
+	}
+}
+
+// A reload that finds an awake host no longer hibernate-flagged retires its
+// child — stopped, final-checkpointed (replication closed), entry forgotten —
+// the router-process half of `lchat hibernate --off`. And once the flag is
+// off, a recorded next_due no longer wakes it: the due index only acts on
+// hibernating hosts, so a systemd-managed instance can never be spawned
+// against its own unit.
+func TestActivatorReloadRetiresUnflaggedHost(t *testing.T) {
+	a, b, clk, reg := testActivator(t, time.Hour)
+	route := testRoute("flip.example.com")
+	if err := reg.upsert(route); err != nil {
+		t.Fatal(err)
+	}
+	rt, err := newRouter(reg, a)
+	if err != nil {
+		t.Fatalf("new router: %v", err)
+	}
+
+	release, err := a.beginRequest(context.Background(), route)
+	if err != nil {
+		t.Fatalf("beginRequest: %v", err)
+	}
+	release()
+	// The retire's sleep re-records next_due AFTER the flag is cleared; an
+	// already-past value must stay inert under the flag filter.
+	b.setDue(clk.now().Add(-5 * time.Second).Unix())
+
+	if err := reg.setHibernate("flip.example.com", false); err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.reload(); err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	waitFor(t, "retire", func() bool { return a.entryCount() == 0 })
+	if !b.lastProc().isStopped() {
+		t.Fatal("retired child was not stopped")
+	}
+	if !b.lastRep().isClosed() {
+		t.Fatal("retired child's replication was not closed (no final checkpoint/lease release)")
+	}
+
+	// The due sweeper must not resurrect a host that's back under systemd.
+	a.sweepOnce()
+	if _, _, starts := b.counts(); starts != 1 {
+		t.Fatalf("starts=%d after retire, want 1 (no due wake for a systemd-managed host)", starts)
+	}
+}
+
+// A retire that lands mid-wake can't stop the child yet — it finishes the job
+// once the wake resolves, so a flip-off during the small wake window still
+// releases cleanly.
+func TestActivatorRetireDuringWake(t *testing.T) {
+	a, b, clk, reg := testActivator(t, time.Hour)
+	route := testRoute("mid.example.com")
+	if err := reg.upsert(route); err != nil {
+		t.Fatal(err)
+	}
+	rt, err := newRouter(reg, a)
+	if err != nil {
+		t.Fatalf("new router: %v", err)
+	}
+
+	// Start a request-less (due-time) wake and hold it in the waking state.
+	b.startGate = make(chan struct{})
+	if err := reg.setNextDue("mid.example.com", clk.now().Add(-time.Second).Unix()); err != nil {
+		t.Fatal(err)
+	}
+	a.sweepOnce()
+	waitFor(t, "the wake to begin", func() bool { _, _, s := b.counts(); return s == 1 })
+
+	// Flip off mid-wake: the reload's retire must defer, not deadlock.
+	if err := reg.setHibernate("mid.example.com", false); err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.reload(); err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	close(b.startGate)
+
+	waitFor(t, "post-wake retire", func() bool { return a.entryCount() == 0 })
+	if !b.lastProc().isStopped() {
+		t.Fatal("child woken mid-retire was not stopped")
+	}
+	if !b.lastRep().isClosed() {
+		t.Fatal("child woken mid-retire left replication open (lease never released)")
 	}
 }
 
