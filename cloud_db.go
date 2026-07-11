@@ -59,6 +59,11 @@ CREATE TABLE IF NOT EXISTS spaces (
   caller_id  TEXT NOT NULL,
   requester  TEXT NOT NULL,
   created_at INTEGER NOT NULL
+);
+-- Every allocation, forever (rows here survive space deletion): the global
+-- creation budget counts THIS, so create-and-delete can't reset the throttle.
+CREATE TABLE IF NOT EXISTS creates_log (
+  created_at INTEGER NOT NULL
 );`); err != nil {
 		return err
 	}
@@ -277,17 +282,28 @@ func (db *cloudDB) allocateSpace(callerID, requester string, quota int) (id int6
 	if n >= quota {
 		return 0, true, nil
 	}
+	now := time.Now().Unix()
 	res, err := tx.Exec(
 		`INSERT INTO spaces(host, caller_id, requester, created_at) VALUES(NULL, ?, ?, ?)`,
-		callerID, requester, time.Now().Unix(),
+		callerID, requester, now,
 	)
 	if err != nil {
+		return 0, false, err
+	}
+	if _, err := tx.Exec(`INSERT INTO creates_log(created_at) VALUES(?)`, now); err != nil {
 		return 0, false, err
 	}
 	if id, err = res.LastInsertId(); err != nil {
 		return 0, false, err
 	}
 	return id, false, tx.Commit()
+}
+
+// createsSince counts allocations at/after cutoff — the global budget's meter.
+func (db *cloudDB) createsSince(cutoff int64) (int, error) {
+	var n int
+	err := db.sql.QueryRow(`SELECT COUNT(*) FROM creates_log WHERE created_at >= ?`, cutoff).Scan(&n)
+	return n, err
 }
 
 // finalizeSpace records the hostname once the instance is created.

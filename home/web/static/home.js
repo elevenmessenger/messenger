@@ -205,12 +205,16 @@ async function createPasskey() {
   const kek = await kekFromPRF(reg.prf);
   dekKey = await generateDEK();
   state.dek = await exportDEK(dekKey);
+  // Deliberately NOT persisted: no blob is written until the first space is
+  // enrolled (enroll.js starts one under this passkey). Blob-existence is the
+  // server's creation-eligibility gate — "has at least one space" — and an
+  // empty vault saved here would quietly turn every fresh passkey into an
+  // eligible account (the + stays hidden, but the API wouldn't 403).
   vault = {
     obj: { v: 1, servers: [] },
     keys: { [reg.credId]: await wrapDEK(dekKey, kek) },
     version: "0",
   };
-  await saveVault();
   btn.disabled = false;
   setStatus("Your sign-in is ready — next time it's one tap.", "ok");
   showVault();

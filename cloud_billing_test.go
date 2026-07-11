@@ -434,3 +434,41 @@ func TestQuotaExemptsPaidSpaces(t *testing.T) {
 		t.Fatalf("refilled quota: status = %d, want 409", resp.StatusCode)
 	}
 }
+
+// TestCreateBudgetCircuitBreaker pins the fleet-wide throttle: past the
+// trailing-24h budget, creation answers the capacity message — and deleting
+// spaces doesn't reset it (the log is append-only).
+func TestCreateBudgetCircuitBreaker(t *testing.T) {
+	srv, s, _ := billingTestCloud(t)
+	s.createBudget = 2
+	tok := mintCaller(t, srv, "home")
+
+	var firstHost string
+	for i := 0; i < 2; i++ {
+		resp := createSpace(t, srv, tok, "user-1")
+		if resp.StatusCode != http.StatusCreated {
+			t.Fatalf("create %d: %d", i, resp.StatusCode)
+		}
+		if i == 0 {
+			firstHost, _ = decodeBody(t, resp)["host"].(string)
+		}
+	}
+	resp := createSpace(t, srv, tok, "user-2") // a DIFFERENT account — budget is global
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("over budget: %d, want 503", resp.StatusCode)
+	}
+	if m := decodeBody(t, resp); m["error"] != "at_capacity" || m["message"] != spaceUnavailableMsg {
+		t.Errorf("over budget body = %v", m)
+	}
+
+	// Deleting a space frees its quota slot but NOT the creation budget:
+	// the log is append-only, so create-and-delete can't reset the throttle.
+	label, _, _ := strings.Cut(firstHost, ".")
+	id, _ := spaceID(label)
+	if err := s.db.deleteSpaceByID(id); err != nil {
+		t.Fatal(err)
+	}
+	if r := createSpace(t, srv, tok, "user-1"); r.StatusCode != http.StatusServiceUnavailable {
+		t.Errorf("post-delete create: %d, want 503 (budget must not reset)", r.StatusCode)
+	}
+}
