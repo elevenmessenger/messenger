@@ -170,6 +170,11 @@ func (s *Server) pushNewMessage(blob, threadID, senderToken string, id, at int64
 		set[u] = true
 	}
 	s.dropMutedRecipients(threadID, set)
+	// And members who BLOCK the sender (issue #578): a blocked member's group
+	// messages must never buzz the blocker (the client folds them away too).
+	if senderUser, ok := s.db.deviceTokenUser(senderToken); ok {
+		s.dropBlockingRecipients(senderUser, set)
+	}
 	payload, _ := json.Marshal(map[string]string{"blob": blob, "thread": threadID})
 	// skipActive=true: don't notify people currently reading on another device.
 	// recipients=set: only this thread's members, never non-members.
@@ -189,6 +194,19 @@ func (s *Server) dropMutedRecipients(threadID string, set map[string]bool) {
 		return // best-effort: on error, prefer a spurious buzz over a lost one
 	}
 	for u := range muted {
+		delete(set, u)
+	}
+}
+
+// dropBlockingRecipients removes members who have blocked the author from a
+// push recipient set — block implies never hearing from them again.
+func (s *Server) dropBlockingRecipients(authorID string, set map[string]bool) {
+	blockers, err := s.db.blockersOf(authorID)
+	if err != nil {
+		log.Println("push: blockers:", err)
+		return
+	}
+	for u := range blockers {
 		delete(set, u)
 	}
 }
