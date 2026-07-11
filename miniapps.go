@@ -308,6 +308,7 @@ func (s *Server) pushScheduled(blob, threadID string, id, at int64) {
 	for _, u := range members {
 		set[u] = true
 	}
+	s.dropMutedRecipients(threadID, set) // mute wins even over a reminder
 	payload, _ := json.Marshal(map[string]string{"blob": blob, "thread": threadID})
 	s.sendToRecipients(payload, "sched", "", true, set)
 	s.apnsFanOut(threadID, blob, id, at, "", true, set)

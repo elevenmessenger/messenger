@@ -510,6 +510,16 @@ const ICON_PIN =
   '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">' +
   '<path d="M16 9V4h1c.55 0 1-.45 1-1s-.45-1-1-1H7c-.55 0-1 .45-1 1s.45 1 1 1h1v5c0 1.66-1.34 ' +
   '3-3 3v2h5.97v7l1 1 1-1v-7H19v-2c-1.66 0-3-1.34-3-3z"></path></svg>';
+// Slashed bell marking muted chats in the thread list — outline stroke like
+// ICON_COPY so the slash reads clearly at ~12px.
+const ICON_MUTE =
+  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" ' +
+  'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+  '<path d="M13.73 21a2 2 0 0 1-3.46 0"></path>' +
+  '<path d="M18.63 13A17.9 17.9 0 0 1 18 8"></path>' +
+  '<path d="M6.26 6.26A5.86 5.86 0 0 0 6 8c0 7-3 9-3 9h14"></path>' +
+  '<path d="M18 8a6 6 0 0 0-9.33-5"></path>' +
+  '<line x1="1" y1="1" x2="23" y2="23"></line></svg>';
 // Overlapping pages, for the "Copy" action in the mobile long-press menu.
 const ICON_COPY =
   '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" ' +
@@ -630,6 +640,7 @@ const unread = {}; // thread id -> bool
 const readMarks = {};
 const hidden = {}; // thread id -> bool: closed (hidden from the list), synced from the server
 const pinned = {}; // thread id -> bool: pinned to the top of the list, synced from the server
+const muted = {}; // thread id -> bool: muted (no notifications), synced from the server
 let chatFilter = ""; // lowercased substring filtering the thread list (search box)
 // The funnel menu beside search: online-only plus category checkboxes. All
 // categories on + online off = the unfiltered default (funnel unhighlighted).
@@ -763,6 +774,12 @@ async function boot() {
     // (the thread-list check skips the repaint when it landed pre-paint).
     const nickLoad = loadNicknames().then(() => {
       if (document.getElementById("thread-list")) refreshNamesUI();
+    });
+    // Muted people ride the same sealed-blob shape; a late arrival just means
+    // a few bubbles unfold on the repaint that follows.
+    loadModPrefs().then(() => {
+      syncThreadKeysToSW();
+      renderActiveSurfaces();
     });
     await Promise.all([setupInstanceKey(), loadThreads(), Promise.race([nickLoad, new Promise((res) => setTimeout(res, 3000))])]);
     await loadTiers(); // before the re-fold: gated groups unwrap via tier keys
@@ -1297,6 +1314,93 @@ async function resolveRename(uid, keep) {
   return ok;
 }
 
+// ---- Muted people (issue #578) ----------------------------------------------
+// Who I've muted, as a private set synced across my devices via the sealed
+// prefs blob (/api/prefs) — the same seal-to-my-own-key + compare-and-swap
+// shape as nicknames. Fully client-side: a muted person's messages fold to a
+// quiet stub and never notify, but nothing changes for them and the server
+// never learns who's muted.
+let mutedPeople = new Set();
+const mutedOps = new Map(); // uid -> true (mute) | false (unmute), pending sync
+let mutedRetryTimer = 0;
+let prefsVersion = 0;
+
+async function fetchServerPrefs() {
+  if (!session.userPriv) return null;
+  try {
+    const r = await fetch(`/api/prefs?token=${encodeURIComponent(session.token)}`);
+    if (!r.ok) return null;
+    const body = await r.json();
+    prefsVersion = body.version || 0;
+    if (!body.prefs_blob) return {};
+    const obj = await openSealed(body.prefs_blob, session.userPriv);
+    return obj || {};
+  } catch {
+    return null;
+  }
+}
+
+async function loadModPrefs() {
+  const server = await fetchServerPrefs();
+  if (server) mutedPeople = new Set(server.mutedPeople || []);
+}
+
+// Read-modify-write with the same serialized chain + retry the nicknames blob
+// uses: replay only this device's pending ops over a fresh server read.
+let prefsSaveChain = Promise.resolve(true);
+function saveModPrefs() {
+  prefsSaveChain = prefsSaveChain.then(saveModPrefsNow, saveModPrefsNow);
+  return prefsSaveChain;
+}
+
+async function saveModPrefsNow() {
+  if (!session.userPriv || !session.userPub) return true;
+  if (!mutedOps.size) return true;
+  const included = [...mutedOps.entries()];
+  const base = await fetchServerPrefs();
+  if (!base) return queuePrefsRetry();
+  const baseVersion = prefsVersion;
+  const merged = new Set(base.mutedPeople || []);
+  for (const [uid, on] of included) {
+    if (on) merged.add(uid);
+    else merged.delete(uid);
+  }
+  try {
+    const blob = await sealForPub(session.userPub, { v: 1, mutedPeople: [...merged] });
+    const r = await fetch("/api/prefs", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token: session.token, prefs_blob: blob, version: baseVersion }),
+    });
+    if (!r.ok) return queuePrefsRetry();
+    prefsVersion = ((await r.json()) || {}).version || baseVersion + 1;
+    mutedPeople = merged; // adopt another device's writes too
+    for (const [uid, on] of included) if (mutedOps.get(uid) === on) mutedOps.delete(uid);
+    return true;
+  } catch {
+    return queuePrefsRetry();
+  }
+}
+
+function queuePrefsRetry() {
+  clearTimeout(mutedRetryTimer);
+  mutedRetryTimer = setTimeout(() => {
+    if (mutedOps.size) saveModPrefs();
+  }, 5000);
+  return false;
+}
+
+// Mute or unmute a person, applying locally at once (the sync is eventual).
+function setPersonMuted(uid, on) {
+  if (!uid || uid === myUserId) return;
+  if (on) mutedPeople.add(uid);
+  else mutedPeople.delete(uid);
+  mutedOps.set(uid, on);
+  saveModPrefs();
+  syncThreadKeysToSW(); // keep the SW's muted-people set current
+  renderActiveSurfaces(); // fold/unfold their bubbles in the open thread
+}
+
 function rosterLabel(userId) {
   const e = roster.find((x) => x.user_id === userId);
   return displayNameFor(nicknames[userId], e && e.label) || "Someone";
@@ -1747,6 +1851,7 @@ async function loadThreads() {
     threadName[t.id] = await displayName(t);
     hidden[t.id] = !!t.hidden; // closed chats (server-synced) are dropped from the list
     pinned[t.id] = !!t.pinned; // pinned chats (server-synced) float to the top
+    muted[t.id] = !!t.muted; // muted chats (server-synced) stay quiet
     // The server's watermark can trail a POST we just made — never regress ours.
     readMarks[t.id] = Math.max(readMarks[t.id] || 0, t.last_read_at || 0);
     if (t.last_blob && threadKeys[t.id]) {
@@ -1827,6 +1932,11 @@ function syncThreadKeysToSW() {
     if (n) byUid[e.user_id] = n;
   }
   idbSet("memberNames", { byUid, renames: nicknameRenames() }).catch(() => {});
+  // Mute state for the SW's own notification gate. The server already skips
+  // pushes for muted THREADS; muted PEOPLE are invisible to it by design, so
+  // the sender check after decryption is the only place that one can run.
+  const mutedThreads = Object.keys(muted).filter((id) => muted[id]);
+  idbSet("muted", { threads: mutedThreads, people: [...mutedPeople] }).catch(() => {});
 }
 
 // The frontend build this page loaded with (server-injected into the HTML).
@@ -2296,6 +2406,10 @@ function renderApp() {
     closeTMenu();
     togglePin();
   };
+  document.getElementById("thread-mute").onclick = () => {
+    closeTMenu();
+    toggleMute();
+  };
   document.getElementById("thread-close").onclick = () => {
     closeTMenu();
     closeChat();
@@ -2486,8 +2600,18 @@ function renderThreadList() {
       pin.innerHTML = ICON_PIN; // static in-code SVG (safe)
       meta.appendChild(pin);
     }
+    if (muted[t.id]) {
+      const mu = document.createElement("span");
+      mu.className = "thread-row-mute";
+      mu.innerHTML = ICON_MUTE; // static in-code SVG (safe)
+      mu.setAttribute("role", "img");
+      mu.setAttribute("aria-label", "Muted");
+      meta.appendChild(mu);
+    }
+    // A muted chat never escalates: no unread dot (the mute icon marks the
+    // state instead — state is never color alone).
     const dot = document.createElement("span");
-    dot.className = "unread-dot" + (unread[t.id] ? " on" : "");
+    dot.className = "unread-dot" + (unread[t.id] && !muted[t.id] ? " on" : "");
     meta.appendChild(dot);
     row.appendChild(meta);
 
@@ -2799,6 +2923,7 @@ function paintThreadHeader(id) {
     if (el) el.style.display = isGroup ? "" : "none";
   }
   document.getElementById("thread-pin").textContent = pinned[id] ? "Unpin chat" : "Pin chat";
+  document.getElementById("thread-mute").textContent = muted[id] ? "Unmute chat" : "Mute chat";
   paintViewToggle(id);
   paintHeaderAvatar(id);
 }
@@ -3851,7 +3976,7 @@ setChatAppHost({
     }
     return null;
   },
-  icons: { reply: ICON_REPLY, edit: ICON_EDIT, react: ICON_REACT, trash: ICON_TRASH, x: ICON_X, play: ICON_PLAY, copy: ICON_COPY },
+  icons: { reply: ICON_REPLY, edit: ICON_EDIT, react: ICON_REACT, trash: ICON_TRASH, x: ICON_X, play: ICON_PLAY, copy: ICON_COPY, mute: ICON_MUTE },
   // Helper-proposed one-tap action chips ("Switch to dark" …): whitelisted,
   // labelled, and run by the host — the app just mounts the returned row.
   actionChips: (actions) => {
@@ -3871,6 +3996,11 @@ setChatAppHost({
   registerNative: (handlers) => {
     chatAppNative = handlers;
   },
+  // Moderation (issue #578): the muted-people set lives here in the shell
+  // (sealed prefs blob, synced across devices); the app folds a muted member's
+  // messages into a quiet stub and offers Mute/Unmute in the message menu.
+  mutedPerson: (uid) => mutedPeople.has(uid),
+  setPersonMuted: (uid, on) => setPersonMuted(uid, on),
 });
 
 // The lab app's native-composer handlers (registered via the bridge when the
@@ -7408,6 +7538,29 @@ function viewProfile(uid) {
     row.appendChild(msg);
     card.appendChild(row);
   }
+
+  // Mute them (issue #578) — their messages in shared chats fold to a quiet
+  // stub and never notify. Private: they don't find out, and the server can't
+  // read the muted set either. Honest copy: they stop appearing to YOU.
+  if (uid !== myUserId) {
+    const modRow = document.createElement("div");
+    modRow.className = "row";
+    modRow.style.cssText = "justify-content:center;margin-top:10px";
+    const muteBtn = document.createElement("button");
+    muteBtn.className = "secondary";
+    const paintMute = () => {
+      muteBtn.textContent = mutedPeople.has(uid)
+        ? `Unmute ${displayNameFor(nicknames[uid], e.label) || "them"}`
+        : `Mute ${displayNameFor(nicknames[uid], e.label) || "them"}`;
+    };
+    paintMute();
+    muteBtn.onclick = () => {
+      setPersonMuted(uid, !mutedPeople.has(uid));
+      paintMute();
+    };
+    modRow.appendChild(muteBtn);
+    card.appendChild(modRow);
+  }
 }
 
 // A DM partner renamed themself while I hold my own name for them (#577): a
@@ -7617,6 +7770,23 @@ async function closeChat() {
   document.getElementById("thread-view").classList.add("hidden");
   document.getElementById("thread-empty").classList.remove("hidden");
   showList();
+}
+
+// Mute/unmute the open chat: no notifications and no unread dot while muted;
+// messages still arrive normally. Per-user, synced across your devices — the
+// server just skips pushing to you for this thread.
+function toggleMute() {
+  const id = activeId;
+  if (!id) return;
+  muted[id] = !muted[id];
+  fetch(`/api/threads/${encodeURIComponent(id)}/muted`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ token: session.token, muted: muted[id] }),
+  }).catch(() => {});
+  document.getElementById("thread-mute").textContent = muted[id] ? "Unmute chat" : "Mute chat";
+  renderThreadList();
+  syncThreadKeysToSW(); // the SW's own muted check (belt to the server's braces)
 }
 
 // Pin/unpin the open chat: pinned chats float to the top of the list. Per-user,

@@ -112,6 +112,12 @@ async function handlePush(event) {
     // Real message: skip if the app is open/active (you're already seeing it).
     if (await appIsActive()) return;
     try {
+      // Mute (issue #578): muted THREADS are already skipped by the server's
+      // fan-out — this local check just covers pushes already in flight when
+      // the mute landed. Muted PEOPLE are checked after decryption below (the
+      // server can't: who's muted is sealed client-side).
+      const mutedPrefs = (await idbGet("muted")) || {};
+      if (Array.isArray(mutedPrefs.threads) && data.thread && mutedPrefs.threads.includes(data.thread)) return;
       // Per-thread keys (id -> {key, name, kind}) the page syncs to IndexedDB.
       const threads = (await idbGet("threadKeys")) || {};
       // Names as this member shows them (#577): uid → display name, plus the
@@ -121,6 +127,8 @@ async function handlePush(event) {
       const t = data.thread && threads[data.thread];
       if (data.blob && t && t.key) {
         const msg = await decryptBlob(data.blob, t.key);
+        // A muted person never notifies — from any thread, for any event type.
+        if (msg.uid && Array.isArray(mutedPrefs.people) && mutedPrefs.people.includes(msg.uid)) return;
         if (msg.type === "reaction") {
           // A reaction event: only the reacted-to message's author is shown a
           // notification. The author's uid (targetUid) rides inside the

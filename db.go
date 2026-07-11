@@ -388,6 +388,15 @@ CREATE TABLE IF NOT EXISTS pinned_threads (
   thread_id TEXT NOT NULL,
   PRIMARY KEY (user_id, thread_id)
 );
+-- per-user muted chats: threads that user gets no notifications for (synced
+-- across their devices). The server consults it only to SKIP push sends — the
+-- same routing-preference class as hidden/pinned, never content. Other members
+-- never see it.
+CREATE TABLE IF NOT EXISTS muted_threads (
+  user_id   TEXT NOT NULL,
+  thread_id TEXT NOT NULL,
+  PRIMARY KEY (user_id, thread_id)
+);
 -- per-user read watermark: the time of the newest message that user has read in
 -- a thread, so "read here" clears the unread dot on their other devices too.
 -- A timestamp only — no content, and it never affects other members.
@@ -676,6 +685,11 @@ CREATE TABLE IF NOT EXISTS member_bots (
 		// so a redelivered or out-of-order webhook (Stripe is at-least-once and
 		// can reorder) is ignored rather than resurrecting a revoked membership.
 		"ALTER TABLE user_tiers ADD COLUMN ext_event_ts INTEGER NOT NULL DEFAULT 0",
+		// A member's private moderation preferences (muted people, for now),
+		// sealed to their OWN public key like nicknames_blob — the server can't
+		// read who muted whom, it just syncs the ciphertext across their devices.
+		"ALTER TABLE users ADD COLUMN prefs_blob TEXT",
+		"ALTER TABLE users ADD COLUMN prefs_version INTEGER NOT NULL DEFAULT 0",
 	} {
 		if _, err := db.sql.Exec(c); err != nil && !strings.Contains(err.Error(), "duplicate column") {
 			return err
@@ -1007,6 +1021,39 @@ func (db *DB) userNicknamesBlob(userID string) (string, int64, error) {
 	var blob string
 	var version int64
 	err := db.sql.QueryRow("SELECT COALESCE(nicknames_blob, ''), COALESCE(nicknames_version, 0) FROM users WHERE id = ?", userID).Scan(&blob, &version)
+	return blob, version, err
+}
+
+// setUserPrefsBlob stores the member's private moderation preferences (muted
+// people, for now), sealed to their OWN public key like the nicknames blob —
+// only their devices can open it ("" clears it). Same optimistic versioning:
+// a stale base writes nothing (ok=false, current version returned); < 0 skips
+// the check.
+func (db *DB) setUserPrefsBlob(userID, blob string, baseVersion int64) (int64, bool, error) {
+	q := "UPDATE users SET prefs_blob = ?, prefs_version = COALESCE(prefs_version, 0) + 1 WHERE id = ? AND COALESCE(is_agent, 0) = 0"
+	args := []any{blob, userID}
+	if baseVersion >= 0 {
+		q += " AND COALESCE(prefs_version, 0) = ?"
+		args = append(args, baseVersion)
+	}
+	res, err := db.sql.Exec(q, args...)
+	if err != nil {
+		return 0, false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, false, err
+	}
+	_, v, verr := db.userPrefsBlob(userID) // where the row (or the winner) is now
+	return v, n > 0, verr
+}
+
+// userPrefsBlob returns the member's own sealed moderation preferences (""
+// when never set) and the blob's version (0 until first write).
+func (db *DB) userPrefsBlob(userID string) (string, int64, error) {
+	var blob string
+	var version int64
+	err := db.sql.QueryRow("SELECT COALESCE(prefs_blob, ''), COALESCE(prefs_version, 0) FROM users WHERE id = ?", userID).Scan(&blob, &version)
 	return blob, version, err
 }
 
@@ -2288,6 +2335,9 @@ type Thread struct {
 	// Pinned is true when the requesting user keeps this chat at the top of
 	// their list.
 	Pinned bool `json:"pinned,omitempty"`
+	// Muted is true when the requesting user has muted this chat — no pushes,
+	// no unread-badge escalation on their devices.
+	Muted bool `json:"muted,omitempty"`
 	// Visibility is "open" for a community group any member can discover and
 	// join (see openThreads); omitted for ordinary invite-only threads.
 	Visibility string `json:"visibility,omitempty"`
@@ -2451,6 +2501,7 @@ func (db *DB) threadsForUser(userID string) ([]Thread, error) {
 		  COALESCE(t.visibility, 'invite'), COALESCE(t.open_key, ''), COALESCE(t.open_tier, ''), COALESCE(t.default_join, 0),
 		  EXISTS(SELECT 1 FROM hidden_threads h WHERE h.thread_id = t.id AND h.user_id = m.user_id),
 		  EXISTS(SELECT 1 FROM pinned_threads p WHERE p.thread_id = t.id AND p.user_id = m.user_id) AS pinned,
+		  EXISTS(SELECT 1 FROM muted_threads mu WHERE mu.thread_id = t.id AND mu.user_id = m.user_id),
 		  COALESCE((SELECT last_read_at FROM read_marks r WHERE r.thread_id = t.id AND r.user_id = m.user_id), 0)
 		FROM threads t
 		JOIN thread_members m ON m.thread_id = t.id
@@ -2469,7 +2520,7 @@ func (db *DB) threadsForUser(userID string) ([]Thread, error) {
 	out := []Thread{}
 	for rows.Next() {
 		var t Thread
-		if err := rows.Scan(&t.ID, &t.Kind, &t.NameBlob, &t.CreatedAt, &t.Wrapped, &t.LastBlob, &t.LastAt, &t.Avatar, &t.Visibility, &t.OpenKey, &t.OpenTier, &t.DefaultJoin, &t.Hidden, &t.Pinned, &t.LastReadAt); err != nil {
+		if err := rows.Scan(&t.ID, &t.Kind, &t.NameBlob, &t.CreatedAt, &t.Wrapped, &t.LastBlob, &t.LastAt, &t.Avatar, &t.Visibility, &t.OpenKey, &t.OpenTier, &t.DefaultJoin, &t.Hidden, &t.Pinned, &t.Muted, &t.LastReadAt); err != nil {
 			return nil, err
 		}
 		if t.Visibility == "invite" {
@@ -2699,6 +2750,39 @@ func (db *DB) setThreadPinned(userID, threadID string, pinned bool) error {
 	}
 	_, err := db.sql.Exec("DELETE FROM pinned_threads WHERE user_id = ? AND thread_id = ?", userID, threadID)
 	return err
+}
+
+// setThreadMuted mutes (muted=true) or unmutes (muted=false) a chat for one
+// user — a per-user marker, synced across their devices via getThreads. The
+// push fan-out consults it so a muted chat never buzzes any of their devices.
+func (db *DB) setThreadMuted(userID, threadID string, muted bool) error {
+	if muted {
+		_, err := db.sql.Exec(
+			"INSERT OR IGNORE INTO muted_threads(user_id, thread_id) VALUES(?, ?)", userID, threadID,
+		)
+		return err
+	}
+	_, err := db.sql.Exec("DELETE FROM muted_threads WHERE user_id = ? AND thread_id = ?", userID, threadID)
+	return err
+}
+
+// mutedUserIDs lists the users who have muted a thread, so push fan-out can
+// leave them out.
+func (db *DB) mutedUserIDs(threadID string) (map[string]bool, error) {
+	rows, err := db.sql.Query("SELECT user_id FROM muted_threads WHERE thread_id = ?", threadID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]bool{}
+	for rows.Next() {
+		var u string
+		if err := rows.Scan(&u); err != nil {
+			return nil, err
+		}
+		out[u] = true
+	}
+	return out, rows.Err()
 }
 
 // setThreadRead advances one user's read watermark for a thread. Forward-only:
