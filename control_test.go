@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -655,5 +656,25 @@ func TestWaitSocketQuiet(t *testing.T) {
 	defer ln.Close()
 	if err := waitSocketQuiet(sock, 400*time.Millisecond); err == nil {
 		t.Error("live listener reported quiet — the flip-off would start a unit against a live child")
+	}
+}
+
+// matchOwner hands a root-written env file to the service user (the owner of
+// /data) so the router's activator can read it at wake time — the bug the
+// production canary's first wake hit. Unprivileged test: same-owner is a
+// clean no-op and the owners really do match afterwards.
+func TestMatchOwner(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "x.env")
+	if err := os.WriteFile(path, []byte("A=b\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := matchOwner(path, dir); err != nil {
+		t.Fatalf("matchOwner: %v", err)
+	}
+	ds, _ := os.Stat(dir)
+	fs, _ := os.Stat(path)
+	if ds.Sys().(*syscall.Stat_t).Uid != fs.Sys().(*syscall.Stat_t).Uid {
+		t.Fatalf("owner mismatch after matchOwner")
 	}
 }
