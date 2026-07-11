@@ -18,6 +18,14 @@
 #     keyed by space. Hostnames are read internally (to match sockets) and
 #     must never reach the JSON.
 #
+#     Capacity + hosts (Paul's call: bucketed words, not needles): the box's
+#     room-for-new-spaces and per-box load publish as ABSTRACT BAND WORDS only
+#     (plenty / getting-full / at-capacity; comfortable / busy / critical).
+#     The caps, ratios, free GB, and percentages are read internally to pick
+#     the word and MUST NEVER reach the JSON — no remaining-slot counts, no GB,
+#     no percentages, no cap values. Host labels are anonymous ordinals
+#     ("box-1"), never peer URLs, IPs, or hostnames.
+#
 #   books.json — AGGREGATED INCOME ONLY. Active-subscription count (by tier —
 #     tier names are the public price book), MRR total in EUR, gross collected
 #     this month. NEVER customer ids, emails, subscription ids, per-payer
@@ -57,6 +65,14 @@ BUCKET=${STATUS_BUCKET:-eleven-status-427880590669}
 REGION=${STATUS_REGION:-eu-west-1}
 REGISTRY_DB=${STATUS_REGISTRY_DB:-/data/registry.db}
 CLOUD_ENV=${STATUS_CLOUD_ENV:-/data/cloud.env}
+# The control daemon's env (capacity caps: LCHAT_MAX_INSTANCES etc.). May be
+# root-owned/unreadable to the lchat user — then the code defaults below apply,
+# which are exactly what controld itself defaults to when the vars are unset.
+CONTROL_ENV=${STATUS_CONTROL_ENV:-/data/control.env}
+# Box-load + disk inputs (STATUS_ overrides exist for testability; the dry-run
+# uses fixture twins instead and never reads live box state).
+MEMINFO=${STATUS_MEMINFO:-/proc/meminfo}
+DATA_DIR=${STATUS_DATA_DIR:-/data}
 STATUS_ENV=${STATUS_ENV_FILE:-/data/status.env}
 PAGES_DIR=${STATUS_PAGES_DIR:-/opt/lchat/status-pages}
 STRIPE_API=${STATUS_STRIPE_API:-https://api.stripe.com}
@@ -123,6 +139,46 @@ replication_lag_json() {
   echo $((now - ts))
 }
 
+# ---- capacity + hosts probes (ABSTRACT BANDS ONLY — see PRIVACY above) -------
+
+# env_int <file> <var> <default> — one integer from an env file (same grep/cut
+# shape as the Stripe key read). Missing file/var or a non-numeric value falls
+# back to the default — for the capacity caps the defaults mirror controld.go's
+# code defaults (#663), so an absent/unreadable control.env yields the same
+# numbers controld itself enforces.
+env_int() {
+  local v
+  v=$(grep -E "^$2=" "$1" 2>/dev/null | head -n1 | cut -d= -f2- || true)
+  case "$v" in ''|*[!0-9]*) echo "$3" ;; *) echo "$v" ;; esac
+}
+
+# disk_free_gb — whole GB free on the data disk (`df -Pk`: POSIX, and avail
+# matches controld's Statfs Bavail). Empty on failure — an unknown contributes
+# nothing to the band, never a guess.
+disk_free_gb() {
+  if [ -n "$DRY_RUN" ]; then cat "$FIXDIR/disk-free-gb.txt"; return; fi
+  df -Pk "$DATA_DIR" 2>/dev/null | awk 'NR==2 && $4 ~ /^[0-9]+$/ { printf "%d", $4 / 1048576 }' || true
+}
+
+# meminfo_kb <Field> — one kB figure from /proc/meminfo (MemTotal /
+# MemAvailable drive the box-load band). Empty when unreadable (e.g. a
+# non-Linux dev machine) — box load then publishes null, never a guess.
+meminfo_kb() {
+  local src="$MEMINFO"
+  if [ -n "$DRY_RUN" ]; then src="$FIXDIR/meminfo.txt"; fi
+  awk -v f="$1:" '$1 == f { print $2; exit }' "$src" 2>/dev/null || true
+}
+
+# pct_band <pct> — the three public bands as an index: 0 below 70%, 1 at
+# 70–90%, 2 above 90%. These thresholds ARE the abstraction: only the band
+# word ships, the percentage dies here.
+pct_band() { if [ "$1" -lt 70 ]; then echo 0; elif [ "$1" -le 90 ]; then echo 1; else echo 2; fi; }
+
+# The two public vocabularies, one per surface: capacity (room for new spaces)
+# and per-box load. Same bands, different words.
+band_word() { case "$1" in 0) echo plenty ;; 1) echo getting-full ;; *) echo at-capacity ;; esac; }
+load_word() { case "$1" in 0) echo comfortable ;; 1) echo busy ;; *) echo critical ;; esac; }
+
 # ---- fleet.json --------------------------------------------------------------
 
 build_fleet() {
@@ -169,8 +225,76 @@ build_fleet() {
   local lag
   lag=$(replication_lag_json)
 
+  # ---- capacity: the abstract room-for-new-spaces band ------------------------
+  # Worst-of over every input controld's atCapacity() enforces (controld.go
+  # #663) plus memory pressure, each folded through pct_band's 70/90 lines.
+  # Only the resulting WORD is published; every number below dies in this
+  # block. Caps come from the control daemon's env, defaulting to controld's
+  # own code defaults: 40 instances, 5 GB disk floor, registered ceiling
+  # 0 → 10x instances.
+  local max_inst min_free max_reg hib_creates band=0 b
+  max_inst=$(env_int "$CONTROL_ENV" LCHAT_MAX_INSTANCES 40)
+  min_free=$(env_int "$CONTROL_ENV" LCHAT_MIN_FREE_GB 5)
+  max_reg=$(env_int "$CONTROL_ENV" LCHAT_MAX_REGISTERED 0)
+  hib_creates=$(env_int "$CONTROL_ENV" LCHAT_CONTROL_HIBERNATE_CREATES 0)
+  # A zero cap would be a config typo, and we must not divide by it.
+  [ "$max_inst" -gt 0 ] || max_inst=40
+
+  if [ "$hib_creates" = 1 ]; then
+    # hibernate-creates on: the instance cap guards what's MATERIALIZED
+    # (systemd-managed rows — hibernating rows hold no process); total
+    # registrations get the higher sanity ceiling. Mirrors atCapacity().
+    b=$(pct_band $((systemd_n * 100 / max_inst))); if [ "$b" -gt "$band" ]; then band=$b; fi
+    [ "$max_reg" -gt 0 ] || max_reg=$((10 * max_inst))
+    b=$(pct_band $((total * 100 / max_reg))); if [ "$b" -gt "$band" ]; then band=$b; fi
+  else
+    b=$(pct_band $((total * 100 / max_inst))); if [ "$b" -gt "$band" ]; then band=$b; fi
+  fi
+
+  # Disk: the floor is controld's hard refusal line, so at/below it is
+  # at-capacity outright. Above it, band the PROXIMITY to the floor
+  # (floor/free): free at 10x the floor reads 10% (plenty), at 1.25x it reads
+  # 80% (getting-full).
+  local free_gb
+  free_gb=$(disk_free_gb)
+  if [ -n "$free_gb" ]; then
+    if [ "$free_gb" -le "$min_free" ]; then
+      band=2
+    else
+      b=$(pct_band $((min_free * 100 / free_gb))); if [ "$b" -gt "$band" ]; then band=$b; fi
+    fi
+  fi
+
+  # Memory: utilization (MemTotal - MemAvailable)/MemTotal feeds both the
+  # capacity band and this box's load word. Unreadable meminfo → load is
+  # null and memory contributes nothing (unknowns never guess).
+  local mem_total mem_avail mem_pct load_json=null
+  mem_total=$(meminfo_kb MemTotal)
+  mem_avail=$(meminfo_kb MemAvailable)
+  if [ -n "$mem_total" ] && [ -n "$mem_avail" ] && [ "$mem_total" -gt 0 ]; then
+    mem_pct=$(((mem_total - mem_avail) * 100 / mem_total))
+    b=$(pct_band "$mem_pct"); if [ "$b" -gt "$band" ]; then band=$b; fi
+    load_json="\"$(load_word "$b")\""
+  fi
+  local capacity_level
+  capacity_level=$(band_word "$band")
+
+  # ---- hosts: v1 is the local box alone --------------------------------------
+  # Mesh membership isn't enabled on this box, and the status-publisher's S3
+  # key is scoped to the status bucket, so it couldn't list mesh heartbeats
+  # anyway — multi-box joins here when the mesh goes live (it will need a read
+  # grant on the mesh prefix). Labels are ALWAYS anonymous ordinals ("box-1",
+  # "box-2", …), never peer URLs, IPs, or hostnames. Per-box awake/asleep are
+  # the fleet-wide counts (one box = the whole fleet), already public above.
+  local boxes
+  boxes=$(sqj "SELECT json_array(json_object(
+    'label', 'box-1',
+    'awake', json('$awake_json'),
+    'asleep', json('$asleep_json'),
+    'load', json('$load_json')))")
+
   # Assembled by sqlite json_object: the only interpolated values are
-  # script-controlled numerals/booleans and the sqlite-built versions array.
+  # script-controlled numerals/booleans/band-words and the sqlite-built arrays.
   sqj "SELECT json_object(
     'generated_at', '$now',
     'instances', json_object(
@@ -179,6 +303,11 @@ build_fleet() {
       'hibernating', $hib,
       'awake', json('$awake_json'),
       'asleep', json('$asleep_json')),
+    'hosts', json_object(
+      'count', 1,
+      'boxes', json('$boxes')),
+    'capacity', json_object(
+      'level', '$capacity_level'),
     'versions', json('$(printf '%s' "$versions" | sed "s/'/''/g")'),
     'services', json_object(
       'home', json('$home_up'),
@@ -418,6 +547,7 @@ dry_run() {
   mkdir -p "$FIXDIR"
   REGISTRY_DB="$FIXDIR/registry.db"
   CLOUD_ENV="$FIXDIR/cloud.env"
+  CONTROL_ENV="$FIXDIR/control.env"
 
   # A fake registry: 6 instances (2 systemd-managed, 4 hibernating of which 2
   # are awake), 2 service rows (must not count as instances), 3 versions.
@@ -446,6 +576,36 @@ u_str LISTEN 0 4096 /run/lchat/delta.example.sock 12004 * 0
 EOF
   printf '%s\n' lchat-home lchat-push lchat-cloud lchat-litestream > "$FIXDIR/active-units.txt"  # connect down on purpose
   echo 42 > "$FIXDIR/replication-lag.txt"
+
+  # Capacity fixtures (control caps + disk + meminfo): one set per public band
+  # (default plenty; STATUS_DRY_CAPACITY=getting-full|at-capacity), so the
+  # abstract derivation is testable end-to-end at every level without touching
+  # box state. hibernate-creates is on in all sets (the live posture the bands
+  # mirror); the caps are otherwise left unset so the default set exercises
+  # controld.go's code defaults (40 / 5 GB floor / 10x registered).
+  echo "LCHAT_CONTROL_HIBERNATE_CREATES=1" > "$FIXDIR/control.env"
+  case "${STATUS_DRY_CAPACITY:-}" in
+    getting-full)
+      # Registered ratio 6/8 = 75% → getting-full, while disk (100 GB) and
+      # memory (25% used) stay roomy — capacity and box load are independent
+      # signals, so load reads comfortable here.
+      echo "LCHAT_MAX_REGISTERED=8" >> "$FIXDIR/control.env"
+      echo 100 > "$FIXDIR/disk-free-gb.txt"
+      printf 'MemTotal:        4014980 kB\nMemAvailable:    3011235 kB\n' > "$FIXDIR/meminfo.txt"
+      ;;
+    at-capacity)
+      # Disk below the 5 GB floor → at-capacity outright; memory at 95% used
+      # → load critical.
+      echo 3 > "$FIXDIR/disk-free-gb.txt"
+      printf 'MemTotal:        4014980 kB\nMemAvailable:     200749 kB\n' > "$FIXDIR/meminfo.txt"
+      ;;
+    *)
+      # Everything roomy: ratios ~5%/1.5%, floor proximity 5%, memory 25%
+      # used → plenty / comfortable.
+      echo 100 > "$FIXDIR/disk-free-gb.txt"
+      printf 'MemTotal:        4014980 kB\nMemAvailable:    3011235 kB\n' > "$FIXDIR/meminfo.txt"
+      ;;
+  esac
 
   # STATUS_DRY_BOOKS=unavailable exercises the degraded books path (no key).
   if [ "${STATUS_DRY_BOOKS:-}" = unavailable ]; then
@@ -490,9 +650,22 @@ EOF
     echo "dry-run: PRIVACY LEAK — a per-payer id or hostname reached the output" >&2
     exit 1
   fi
+  # Capacity must publish as an abstract band word — a known word, and not a
+  # single digit anywhere in the capacity subtree (no slots, GB, percentages).
+  local lvl cap
+  lvl=$(sqj "SELECT json_extract(readfile('$outdir/fleet.json'), '\$.capacity.level')")
+  case "$lvl" in plenty|getting-full|at-capacity) ;; *)
+    echo "dry-run: capacity.level '$lvl' is not one of the three band words" >&2
+    exit 1 ;;
+  esac
+  cap=$(sqj "SELECT json_extract(readfile('$outdir/fleet.json'), '\$.capacity')")
+  if printf '%s' "$cap" | grep -q '[0-9]'; then
+    echo "dry-run: PRIVACY — capacity subtree carries a number: $cap" >&2
+    exit 1
+  fi
   echo "--- fleet.json ---";  cat "$outdir/fleet.json"
   echo "--- books.json ---";  cat "$outdir/books.json"
-  echo "dry-run ok: valid JSON, no hostnames, no per-payer fields"
+  echo "dry-run ok: valid JSON, no hostnames, no per-payer fields, capacity abstract ($lvl)"
 }
 
 case "${1:-}" in
