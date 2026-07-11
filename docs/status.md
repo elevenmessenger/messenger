@@ -6,8 +6,10 @@ public *ledger* repo is still roadmap — see `docs/planet-scale.md`).
 
 - **Fleet status** (`index.html` + `fleet.json`) — how many instances exist,
   how many are always-on vs hibernating, how many of the hibernating ones are
-  awake right now, the version distribution, whether the shared services
-  (home / push / cloud / connect) are up, and fleet-backup replication health.
+  awake right now, the serving hosts and allocation capacity (as abstract
+  band words — see below), the version distribution, whether the shared
+  services (home / push / cloud / connect) are up, and fleet-backup
+  replication health.
 - **The books** (`books.html` + `books.json`) — income, in aggregate: active
   paid subscriptions (total and by tier — tier names are the public price
   book), MRR in EUR, and gross collected this month.
@@ -25,6 +27,12 @@ aggregation boundary lives in the generator and holds by construction:
   signed release feed), booleans. **Never a hostname** — member spaces
   obviously, but also `test-*` canaries; the simple rule is *no hostnames at
   all*. Never per-space member/message counts, never anything keyed by space.
+- **Capacity + hosts: abstract band words only** (Paul's call: bucketed words,
+  not needles). `capacity.level` is `plenty` / `getting-full` / `at-capacity`;
+  a box's `load` is `comfortable` / `busy` / `critical`. **Never** remaining
+  slot counts, free GB, percentages, or cap values — the caps and ratios are
+  read internally to pick the word and die in the generator. Host labels are
+  anonymous ordinals (`box-1`), never peer URLs, IPs, or hostnames.
 - **Books: aggregated income only** (decision #19 in #550: income publishes
   aggregated, never per-payer; invariant 12: no PII in our stores). Never
   customer ids, emails, subscription ids, per-payer lines, or timestamps of
@@ -42,6 +50,8 @@ aggregation boundary lives in the generator and holds by construction:
 {
   "generated_at": "2026-07-11T13:00:00Z",
   "instances": { "total": 6, "systemd": 2, "hibernating": 4, "awake": 2, "asleep": 2 },
+  "hosts": { "count": 1, "boxes": [ { "label": "box-1", "awake": 2, "asleep": 2, "load": "comfortable" } ] },
+  "capacity": { "level": "plenty" },
   "versions": [ { "version": "v100", "count": 3 } ],
   "services": { "home": true, "push": true, "cloud": true, "connect": true },
   "replication": { "healthy": true, "lag_seconds": 42 }
@@ -56,6 +66,19 @@ side-effect-free. `lag_seconds` approximates replication lag as seconds since
 the litestream replicator last logged (null when unknown). Both `awake` and
 `asleep` are null if `ss` is unavailable — unknowns publish as null, never as
 guesses.
+
+`capacity.level` is the worst of four internally-measured signals, each banded
+at the same lines (**plenty** below 70%, **getting-full** 70–90%,
+**at-capacity** above 90%): the materialized-instance ratio against
+`LCHAT_MAX_INSTANCES`, the registered-space ratio against
+`LCHAT_MAX_REGISTERED` (both mirror `controld.go`'s `atCapacity()`, including
+its hibernate-creates branch and code defaults — 40 / 5 GB floor / 10×), disk
+proximity to the `LCHAT_MIN_FREE_GB` floor (at or below the floor is
+at-capacity outright), and memory utilization (`/proc/meminfo`). The caps are
+read from `/data/control.env`. A box's `load` word bands memory utilization
+the same way (`comfortable` / `busy` / `critical`, null when unknown). Only
+the words publish — never the ratios, GB, or caps behind them. `hosts` v1 is
+the local box alone (`box-1`); multi-box joins when the mesh goes live.
 
 `books.json` (or `{"available": false, "reason": "…"}` when billing isn't
 configured / Stripe is unreachable):
@@ -109,9 +132,15 @@ origin unchanged.
 
 - `./deploy/status-publish.sh --dry-run <dir>` builds both JSONs from
   self-constructed fake registry/Stripe fixtures (exercising pagination and
-  the awake/asleep split) and fails on invalid JSON or a privacy leak. No box
-  state, no network, no upload.
+  the awake/asleep split) and fails on invalid JSON or a privacy leak —
+  including any digit inside the capacity subtree. No box state, no network,
+  no upload. `STATUS_DRY_CAPACITY=getting-full|at-capacity` swaps in the
+  capacity fixture set for that band (default: plenty), so every abstract
+  level is derivable in tests.
 - `node test/status-contract.test.mjs` (in `npm test`) pins the pages' FIELDS
   manifests against the dry-run fixtures in `test/status-fixtures/` — if the
-  generator's shape and the pages drift, it fails. Regenerate fixtures from a
-  fresh dry-run after changing the generator.
+  generator's shape and the pages drift, it fails. It also allowlists the
+  hosts/capacity schema (any extra key fails, so a precise number can't ship)
+  and pins one fleet fixture per capacity band (`fleet-getting-full.json`,
+  `fleet-at-capacity.json`). Regenerate fixtures from a fresh dry-run after
+  changing the generator (the per-band ones via `STATUS_DRY_CAPACITY`).

@@ -23,6 +23,10 @@ async function test(name, fn) {
 
 const read = (p) => readFileSync(new URL("../" + p, import.meta.url), "utf8");
 const fleet = JSON.parse(read("test/status-fixtures/fleet.json"));
+// One dry-run fixture per capacity band (STATUS_DRY_CAPACITY=… regenerates
+// them) — the abstract derivation is pinned at every level.
+const fleetGF = JSON.parse(read("test/status-fixtures/fleet-getting-full.json"));
+const fleetAC = JSON.parse(read("test/status-fixtures/fleet-at-capacity.json"));
 const books = JSON.parse(read("test/status-fixtures/books.json"));
 const booksDown = JSON.parse(read("test/status-fixtures/books-unavailable.json"));
 
@@ -90,10 +94,49 @@ await test("degraded books shape carries available:false + reason", () => {
 // belt and suspenders on what's in git): no fixture hostname, subscription,
 // customer, or transaction id may appear in published output.
 await test("fixtures contain no per-payer ids or hostnames", () => {
-  for (const j of [fleet, books, booksDown]) {
+  for (const j of [fleet, fleetGF, fleetAC, books, booksDown]) {
     const s = JSON.stringify(j);
     assert.ok(!/sub_|cus_|txn_|\.example|\.sock/.test(s), "leak in " + s.slice(0, 80));
   }
+});
+
+// Capacity + hosts publish ABSTRACT levels only (Paul's call: bucketed words,
+// never needles). The schema is an ALLOWLIST — any extra key under hosts /
+// capacity fails, so a precise number (remaining slots, GB, percentages, cap
+// values) can't ship by accident, and the level/load words themselves must be
+// digit-free vocabulary entries.
+const fleetShapes = [["fleet", fleet], ["fleet-getting-full", fleetGF], ["fleet-at-capacity", fleetAC]];
+await test("hosts + capacity carry only the allowed abstract schema", () => {
+  for (const [name, f] of fleetShapes) {
+    assert.deepEqual(Object.keys(f.capacity).sort(), ["level"], name + ": capacity keys");
+    assert.ok(["plenty", "getting-full", "at-capacity"].includes(f.capacity.level),
+      name + ": capacity.level is a band word, got " + f.capacity.level);
+    assert.deepEqual(Object.keys(f.hosts).sort(), ["boxes", "count"], name + ": hosts keys");
+    assert.equal(f.hosts.count, f.hosts.boxes.length, name + ": count matches boxes");
+    for (const b of f.hosts.boxes) {
+      assert.deepEqual(Object.keys(b).sort(), ["asleep", "awake", "label", "load"], name + ": box keys");
+      // Labels are anonymous ordinals — never a hostname, IP, or URL.
+      assert.match(b.label, /^box-\d+$/, name + ": box label must be an ordinal");
+      assert.ok([null, "comfortable", "busy", "critical"].includes(b.load),
+        name + ": box load is a band word or null, got " + b.load);
+    }
+    // No digit may ride in the capacity subtree — the band word is the entire
+    // public surface.
+    assert.ok(!/\d/.test(JSON.stringify(f.capacity)), name + ": capacity carries a number");
+  }
+});
+
+// Each committed fixture set derives its band — pins the 70/90 thresholds and
+// the disk-floor rule in the generator (see dry_run's capacity fixtures).
+await test("capacity fixtures derive plenty / getting-full / at-capacity", () => {
+  assert.equal(fleet.capacity.level, "plenty");
+  assert.equal(fleetGF.capacity.level, "getting-full");
+  assert.equal(fleetAC.capacity.level, "at-capacity");
+  assert.equal(fleet.hosts.boxes[0].load, "comfortable");
+  // getting-full is driven by the registered ratio, not memory — capacity and
+  // box load are independent signals.
+  assert.equal(fleetGF.hosts.boxes[0].load, "comfortable");
+  assert.equal(fleetAC.hosts.boxes[0].load, "critical");
 });
 
 if (failures > 0) {
