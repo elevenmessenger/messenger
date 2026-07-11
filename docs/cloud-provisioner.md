@@ -204,7 +204,21 @@ bound to the account; the client grinds SHA-256(challenge:nonce) to that many
 leading zero bits during the fader's build phase and submits it with the
 create. Verification is one hash; a consumed challenge never buys a second
 space. This prices the Sybil loop (invite yourself → fresh account → 3 more
-free spaces) in CPU. **Creation
+free spaces) in CPU.
+
+Above all of that sits the **fleet-wide creation budget**
+(`LCHAT_CLOUD_MAX_CREATES_PER_DAY`, 0/unset = uncapped): a trailing-24h
+circuit breaker counted against an append-only log, so create-and-delete
+can't reset it. Past the budget, creation answers the same member-facing
+at-capacity message. This is the pre-production insurance dial — the
+per-account gates do the fine-grained work; this bounds a bad day.
+
+On bot detection generally, the position is deliberate: **passkeys are the
+bot check**. Creating an account requires a platform-authenticator WebAuthn
+ceremony; there is no fingerprinting, UA sniffing, or behavioral scoring
+anywhere, and there won't be — the layers are cryptographic (passkeys),
+economic (hashcash, storage caps), and quantitative (quotas, rate limits,
+the budget, the reaper). **Creation
 is also gated to existing members:** `POST /api/spaces` returns `403 not_eligible`
 unless the caller already has a backup blob. A blob only exists once you've
 enrolled ≥1 space, and enrolling needs a space you were *invited* into — so this

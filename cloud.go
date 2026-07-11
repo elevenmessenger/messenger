@@ -83,6 +83,7 @@ type cloudServer struct {
 	reapMax      int              // max reclaims per sweep (blast-radius cap; 0 = unlimited)
 	billing      *stripeBilling   // optional space upgrades (billing.go); nil = not offered
 	storageCaps  map[string]int64 // tier key (+ "free") → storage cap pushed to instances; empty = no enforcement
+	createBudget int              // max creates fleet-wide per trailing 24h (0 = uncapped)
 }
 
 func (s *cloudServer) handler() http.Handler {
@@ -146,6 +147,17 @@ func (s *cloudServer) createSpaceHandler(w http.ResponseWriter, r *http.Request)
 	if req.Requester == "" || len(req.Requester) > 128 {
 		writeControlErr(w, http.StatusBadRequest, "bad_request", "requester required (opaque id, ≤128 chars)")
 		return
+	}
+
+	// The fleet-wide circuit breaker: a trailing-24h creation budget, counted
+	// against an append-only log so create-and-delete can't reset it. Insurance
+	// for the pre-production era — the per-account gates do the fine-grained work.
+	if s.createBudget > 0 {
+		if n, err := s.db.createsSince(time.Now().Add(-24 * time.Hour).Unix()); err == nil && n >= s.createBudget {
+			log.Printf("cloud: creation budget exhausted (%d/%d in 24h) — refusing create", n, s.createBudget)
+			writeControlErr(w, http.StatusServiceUnavailable, "at_capacity", spaceUnavailableMsg)
+			return
+		}
 	}
 
 	// Reserve the id (fails closed if over quota). The row is pending (NULL host)
@@ -382,6 +394,7 @@ func runCloud(args []string) {
 	reapDryRun := fs.Bool("reap-dry-run", os.Getenv("LCHAT_CLOUD_REAP_DRY_RUN") != "", "log what the reaper would reclaim without deleting anything")
 	reapMax := fs.Int("reap-max-per-sweep", envInt("LCHAT_CLOUD_REAP_MAX_PER_SWEEP", 5), "cap reclaims per reaper sweep (blast-radius bound; 0 = unlimited)")
 	meterIntervalHours := fs.Int("meter-interval-hours", envInt("LCHAT_CLOUD_METER_INTERVAL_HOURS", 6), "how often the storage meter sweeps (0 disables)")
+	createBudget := fs.Int("max-creates-per-day", envInt("LCHAT_CLOUD_MAX_CREATES_PER_DAY", 0), "fleet-wide creation circuit breaker: max spaces per trailing 24h (0 = uncapped)")
 	_ = fs.Parse(args)
 
 	if *baseDomain == "" || !validHost("x."+*baseDomain) {
@@ -425,6 +438,10 @@ func runCloud(args []string) {
 		reapMax:      *reapMax,
 		billing:      billing,
 		storageCaps:  storageCaps,
+		createBudget: *createBudget,
+	}
+	if *createBudget > 0 {
+		log.Printf("cloud: creation budget on (%d/day fleet-wide)", *createBudget)
 	}
 	if len(storageCaps) > 0 {
 		log.Printf("cloud: storage caps on (%d entries)", len(storageCaps))
