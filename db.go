@@ -967,6 +967,25 @@ func (db *DB) setUserLabelBlob(userID, blob string) error {
 	return err
 }
 
+// backfillUserLabelBlob seals a LEGACY plaintext label (docs/no-plaintext.md):
+// members whose name predates label_blob keep a readable label at rest until
+// they next load the app — which an inactive member never does. Any
+// instance-key holder may seal it for them, but strictly fill-once: people
+// only, only while the plaintext is still there, and only if no blob exists —
+// so it can never overwrite a name someone set themselves, and racing or
+// repeated calls are harmless no-ops. Returns whether this call did the fill.
+func (db *DB) backfillUserLabelBlob(userID, blob string) (bool, error) {
+	res, err := db.sql.Exec(
+		`UPDATE users SET label_blob = ?, label = ''
+		 WHERE id = ? AND COALESCE(is_agent, 0) = 0
+		   AND COALESCE(label_blob, '') = '' AND label != ''`, blob, userID)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
 // setUserDescriptionBlob stores a person's "about me" text encrypted under the
 // instance key ("" clears it). Like the label, it's set by the member themselves;
 // an agent's blurb is the plaintext bot_configs.description instead.

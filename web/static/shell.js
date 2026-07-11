@@ -1098,6 +1098,31 @@ async function decryptRosterLabels() {
       }
     }),
   );
+  backfillLegacyLabels();
+}
+
+// Seal legacy plaintext names (docs/no-plaintext.md): a person whose name
+// predates label_blob still has it readable at rest until THEY next load the
+// app — which an inactive member never does. We hold the instance key, so seal
+// it for them; the server's gate is strictly fill-once (people only, plaintext
+// still present, no existing blob), so this only re-encodes the name the
+// server already stored — it can never rename anyone. Fire-and-forget.
+const labelBackfillSent = new Set();
+function backfillLegacyLabels() {
+  if (!instanceKey) return;
+  for (const e of roster) {
+    if (e.is_agent || e.label_blob || !e.label || labelBackfillSent.has(e.user_id)) continue;
+    labelBackfillSent.add(e.user_id);
+    encrypt(instanceKey, e.label)
+      .then((blob) =>
+        fetch("/api/label/backfill", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ token: session.token, user_id: e.user_id, label_blob: blob }),
+        }),
+      )
+      .catch(() => {});
+  }
 }
 
 // Publish our own display name, encrypted under the instance key — for a fresh
