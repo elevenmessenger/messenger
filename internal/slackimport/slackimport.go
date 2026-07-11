@@ -145,6 +145,10 @@ func Run(opts Options) (*Report, error) {
 		if err != nil {
 			return nil, err
 		}
+		if tid == "" {
+			logf("#%s: empty, skipped", ch.Name)
+			continue
+		}
 		rep.Threads++
 		for _, sid := range members {
 			memberThreads[sid] = append(memberThreads[sid], tid)
@@ -345,7 +349,9 @@ func ensureThread(opts Options, ghosts map[string]*ghost, ch slackexport.Channel
 	}
 	sort.Strings(members)
 	if len(members) == 0 {
-		return "", nil, fmt.Errorf("slackimport: channel #%s has no importable members", ch.Name)
+		// An archived husk with no members and no messages — nothing to key a
+		// thread to. Skip it rather than abort an hours-long import.
+		return "", nil, nil
 	}
 
 	if tid, ok := opts.Journal.getThread(ch.ID); ok {
