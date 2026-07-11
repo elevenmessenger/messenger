@@ -1,4 +1,4 @@
-# 🤖 Public status dashboards — fleet state, the books & the carbon tally
+# 🤖 Public status dashboards — fleet, books, carbon & contributors
 
 Three world-readable pages, published every 5 minutes from the router box: the
 running half of #550 Part 11/12's transparency direction (the append-only
@@ -21,6 +21,14 @@ public *ledger* repo is still roadmap — see `docs/planet-scale.md`).
   `tools/carbon-tally.mjs` — see *Keeping the carbon tally accruing* below);
   the box timer just republishes it with the pages. Methodology + error bars:
   `docs/comparison-carbon.md`.
+- **Contributors** (`contributors.html` + `contributors.json`) — who builds
+  Eleven, humans and AI models on one metric: humans as GitHub commit authors,
+  models as `Co-Authored-By` trailers in git history. Committed data like the
+  carbon tally (`web/status/contributors.json`, refreshed by
+  `tools/contributors.mjs`); republished as-is. **Contributors own their row**:
+  bios seed from the GitHub profile, then edits to the committed JSON win —
+  customise your `bio` (or set `"hidden": true` to leave the index) by PR, and
+  the tool preserves those fields on every refresh.
 
 Pieces: generator `deploy/status-publish.sh` (box timer, mirrors
 `deploy/fleet-backup.sh`), viewer pages `web/status/`, bucket + IAM
@@ -56,6 +64,11 @@ aggregation boundary lives in the generator and holds by construction:
   entire schema, and the contract test allowlists it. A provider that can't
   be honestly resolved is omitted, never zeroed or guessed. Disbursements
   belong to the future ledger repo, not these dashboards.
+- **Contributors: public GitHub identity only, owned by its subject.** Login,
+  display name, avatar, profile link, commit count — all already public on
+  GitHub — plus a bio the contributor writes. Never emails (the contract test
+  greps), never private activity. Anyone listed can hide themselves with
+  `"hidden": true` in the committed JSON.
 - **Carbon: aggregate token counts and kg estimates only.** Never per-session
   data, never prompt or transcript content — the tally reads token *usage
   numbers* from local transcripts and publishes only their sums.
@@ -168,6 +181,17 @@ a `not_counted` honesty string. The contract test pins the arithmetic: totals
 must equal the ledger sum, each entry's kg must derive from its tokens × the
 factors, and each source's periods must be chronological and non-overlapping.
 
+## Refreshing the contributors index
+
+`node tools/contributors.mjs --write` (needs `gh` authenticated) refreshes
+commit counts, avatars (embedded as data URIs — the pages allow no external
+hosts), and profile links, preserving `bio`/`name`/`hidden`. Run it when the
+index looks stale — after a burst of merges, or when a new contributor lands —
+commit, and copy `web/status/contributors.{html,json}` to the box's
+status-pages dir. No hook nudges for this one: unlike the carbon tally there
+is no pruning window, so a stale count costs nothing and catches up on the
+next refresh.
+
 ## Keeping the carbon tally accruing
 
 The tally's raw material is the local Claude Code transcripts on **each
@@ -211,7 +235,7 @@ carries the sources and the "as of" date).
    `STATUS_ANTHROPIC_ADMIN_KEY=…` (an `sk-ant-admin…` key with read-only
    usage scope — never the sidecars' completion key). `chown lchat:lchat`,
    `chmod 0600`.
-3. **Pages on the box**: `scp web/status/{index.html,books.html,carbon.html,carbon.json,icon-192.png}
+3. **Pages on the box**: `scp web/status/{index.html,books.html,carbon.html,carbon.json,contributors.html,contributors.json,icon-192.png}
    root@<box>:/opt/lchat/status-pages/`.
 4. **Install the timer**: `scp deploy/status-publish.sh root@<box>:/opt/lchat/`
    then `ssh root@<box> /opt/lchat/status-publish.sh install`. The unit runs

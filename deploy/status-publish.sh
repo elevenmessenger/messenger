@@ -52,6 +52,10 @@
 #     staged with the pages and republished as-is. Aggregate token counts and
 #     kg estimates only — never per-session data.
 #
+#   contributors.json — also COMMITTED data (tools/contributors.mjs),
+#     republished as-is. Public GitHub identities + commit counts only;
+#     contributors own their row (bio, hidden) in the committed JSON.
+#
 # Adding a field? It must be an aggregate over the whole fleet / all payers,
 # or it doesn't ship.
 # ==============================================================================
@@ -83,7 +87,7 @@
 #                       the sidecars' completion key).
 #   /opt/lchat/status-pages/ — the viewer pages, copied from web/status/
 #                       (index.html, books.html, carbon.html, carbon.json,
-#                       icon-192.png).
+#                       contributors.html, contributors.json, icon-192.png).
 #   aws CLI + sqlite3 (apt install awscli sqlite3).
 set -euo pipefail
 
@@ -742,8 +746,11 @@ publish() {
     [ -f "$PAGES_DIR/index.html" ]   && upload "$PAGES_DIR/index.html"   index.html   "text/html; charset=utf-8" "max-age=300"
     [ -f "$PAGES_DIR/books.html" ]   && upload "$PAGES_DIR/books.html"   books.html   "text/html; charset=utf-8" "max-age=300"
     [ -f "$PAGES_DIR/carbon.html" ]  && upload "$PAGES_DIR/carbon.html"  carbon.html  "text/html; charset=utf-8" "max-age=300"
-    # The carbon tally is committed data (see header) — republished, not built.
+    # The carbon tally + contributors index are committed data (see header) —
+    # republished, not built.
     [ -f "$PAGES_DIR/carbon.json" ]  && upload "$PAGES_DIR/carbon.json"  carbon.json  "application/json" "max-age=300"
+    [ -f "$PAGES_DIR/contributors.html" ] && upload "$PAGES_DIR/contributors.html" contributors.html "text/html; charset=utf-8" "max-age=300"
+    [ -f "$PAGES_DIR/contributors.json" ] && upload "$PAGES_DIR/contributors.json" contributors.json "application/json" "max-age=300"
     [ -f "$PAGES_DIR/icon-192.png" ] && upload "$PAGES_DIR/icon-192.png" icon-192.png "image/png" "max-age=86400"
   else
     echo "warning: $PAGES_DIR missing — JSONs published, pages skipped (copy web/status/* there)" >&2
