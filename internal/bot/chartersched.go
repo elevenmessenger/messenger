@@ -9,6 +9,16 @@ package bot
 // alarms survive sidecar restarts for free — every connect (and a slow
 // background tick) reconciles charters against pending alarms. The server
 // learns only (thread, time), which it already learns for every reminder.
+//
+// Hibernation (charter-wake registration): after every schedule recompute the
+// host also reports the EARLIEST next run to the instance (reportCharterDue →
+// POST /api/charter-next-due), which the router's due-time index folds in —
+// so a hibernating instance is woken for charter work even when the queue's
+// alarm row was consumed while no host was listening. And because a due-wake's
+// co-spawned host can lose the delivery race (the instance's scheduler fires
+// the tick before this host's cursor baseline), the connect-time reconcile
+// treats a live charter with no pending alarm as owing a run NOW — armed at
+// now, delivered within a scheduler tick, run through the normal path.
 
 import (
 	"time"
@@ -91,8 +101,81 @@ func (r *Runtime) charterReconcile(atConnect bool) {
 		if armed[id] {
 			continue
 		}
-		r.armCharter(selfID, selfKey, id, c.Schedule.next(now))
+		when := c.Schedule.next(now)
+		if atConnect {
+			// A live charter with NO pending alarm at connect means its alarm
+			// fired while no host was listening (delivered into the self-thread
+			// after the last host stopped — the hibernation due-wake case: the
+			// instance's scheduler can beat this host's connect by a beat and
+			// the cursor baseline swallows the tick) — or the alarm was never
+			// armed at all. Either way the schedule owes a run NOW, not at the
+			// next occurrence (a daily bot would otherwise skip a whole day
+			// every time its wake lost that race). Arm at now: the server
+			// delivers within one scheduler tick and the run flows through the
+			// ordinary charterTick path — same crash-recovery ordering, no
+			// second execution path. (charterTick's duplicate guard covers the
+			// sliver where the original tick was in flight after all.)
+			when = now
+		}
+		r.armCharter(selfID, selfKey, id, when)
 	}
+	// Report the charter due-time so the schedule survives hibernation: the
+	// instance stores the earliest next run (a bare timestamp — the charters
+	// themselves stay ciphertext to it) and the router's due-time index wakes
+	// the sleeping instance for it. Reported on every reconcile — connect and
+	// the slow tick — so a value from a dead host heals as soon as any host
+	// connects. Zero (no live charters) is reported too: it clears a stale
+	// value that would otherwise buy one pointless wake.
+	r.reportCharterDue(earliestCharterDue(live, now))
+}
+
+// earliestCharterDue is the soonest next occurrence across live charters
+// (unix seconds; 0 = none). Pure — the clock is a parameter, like
+// ScheduleSpec.next. It recomputes next(now) rather than reading the armed
+// alarms: an armed alarm may be sooner (e.g. an interval schedule armed a
+// while ago), but the alarm is ALSO a server-side scheduled message the
+// instance already folds into its next-due answer, so the earlier truth
+// still wins — this report is the backstop for exactly the alarms the queue
+// has already consumed.
+func earliestCharterDue(live map[string]*Charter, now time.Time) int64 {
+	var due int64
+	for _, c := range live {
+		if n := c.Schedule.next(now).Unix(); due == 0 || n < due {
+			due = n
+		}
+	}
+	return due
+}
+
+// reportCharterDue posts the earliest charter run to the instance
+// (POST /api/charter-next-due, memberbots.go). Best-effort — a failed report
+// costs promptness on the next hibernated occurrence (the instance wakes for
+// a member request instead), never correctness — and it rides r.client's
+// marked transport like every sidecar request, so it stamps no activity.
+func (r *Runtime) reportCharterDue(due int64) {
+	if err := r.post("/api/charter-next-due", map[string]any{
+		"token": r.Session.Token, "due": due,
+	}, nil); err != nil {
+		r.logf("charters: report next due: %v", err)
+	}
+}
+
+// recomputeCharterDue re-derives and reports the earliest charter run — for
+// call sites that just mutated the store (build, update, remove) rather than
+// folded it (botbuild.go).
+func (r *Runtime) recomputeCharterDue(instKey []byte) {
+	entries, err := r.listCharters(instKey)
+	if err != nil {
+		r.logf("charters: recompute next due: %v", err)
+		return
+	}
+	live := map[string]*Charter{}
+	for _, e := range entries {
+		if !e.Charter.Paused {
+			live[e.ID] = e.Charter
+		}
+	}
+	r.reportCharterDue(earliestCharterDue(live, time.Now()))
 }
 
 // armCharter queues one alarm for a charter.
@@ -109,20 +192,50 @@ func (r *Runtime) armCharter(selfID string, selfKey []byte, charterID string, wh
 // armed before the run, so a task that crashes the process can't silence the
 // bot forever (a duplicate alarm from that ordering is dropped by reconcile).
 func (r *Runtime) charterTick(selfID string, selfKey []byte, tp *tickPayload) {
+	// Duplicate-tick guard: the connect-time catch-up arm (charterReconcile)
+	// re-arms a charter whose alarm looks consumed-unheard, but a delivery can
+	// land in the sliver between the connect's cursor baseline and the
+	// reconcile's pending-alarm read — then BOTH the original tick and the
+	// catch-up alarm arrive. Two ticks for one charter closer together than
+	// any expressible schedule are that race, not a run owed twice: drop the
+	// second without re-arming (the first already armed the next occurrence).
+	if last, ok := r.charterRuns[tp.Bot]; ok && time.Since(last) < minEvery()/2 {
+		r.logf("charters: tick %s: duplicate within %s — dropped", tp.Bot, minEvery()/2)
+		return
+	}
 	instKey, err := r.instanceKey()
 	if err != nil {
 		r.logf("charters: tick %s: instance key: %v", tp.Bot, err)
 		return
 	}
-	c, err := r.fetchCharter(tp.Bot, instKey)
+	// One store read serves both needs: the ticked charter, and the live set
+	// for the wake-time report below.
+	entries, err := r.listCharters(instKey)
 	if err != nil {
 		r.logf("charters: tick %s: %v", tp.Bot, err)
 		return
 	}
+	var c *Charter
+	live := map[string]*Charter{}
+	for _, e := range entries {
+		if !e.Charter.Paused {
+			live[e.ID] = e.Charter
+		}
+		if e.ID == tp.Bot {
+			c = e.Charter
+		}
+	}
 	if c == nil || c.Paused {
-		return // deleted or paused since the alarm was set — don't re-arm
+		// Deleted or paused since the alarm was set — don't re-arm, but do
+		// refresh the report: this alarm may have been the earliest.
+		r.reportCharterDue(earliestCharterDue(live, time.Now()))
+		return
 	}
 	r.armCharter(selfID, selfKey, tp.Bot, c.Schedule.next(time.Now()))
+	// Re-report after each run's re-arm, so a hibernating instance's stored
+	// wake-time always tracks the freshest schedule.
+	r.reportCharterDue(earliestCharterDue(live, time.Now()))
+	r.charterRuns[tp.Bot] = time.Now()
 
 	key, ok := r.threadKeyFor(c.Thread)
 	if !ok {

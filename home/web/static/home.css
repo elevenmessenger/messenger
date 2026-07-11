@@ -85,6 +85,18 @@ body {
 .actions { display: flex; flex-direction: column; gap: 10px; }
 .actions p { margin: 0 0 4px; font-size: 15px; }
 
+/* The two-intent divider: "Sign in" above it, the create path for people who
+   are new below — both visible up front, so nobody has to fail a ceremony to
+   discover which path was theirs. Muted rules either side of a short label;
+   --muted is the status-text colour, so contrast holds in both themes. */
+.path-divider {
+  display: flex; align-items: center; gap: 10px;
+  margin: 2px 0; color: var(--muted); font-size: 13px;
+}
+.path-divider::before, .path-divider::after {
+  content: ""; flex: 1; height: 1px; background: var(--border);
+}
+
 button {
   font: inherit;
   font-weight: 600;

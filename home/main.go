@@ -61,6 +61,10 @@ type Server struct {
 	page        []byte
 	enrollPage  []byte
 	restorePage []byte
+	// enrol remembers recently-completed enrolments by nonce (enrolstatus.go)
+	// so the page that launched one can poll for the finish. In-memory: if this
+	// server ever runs replicated, move the marks into the store.
+	enrol *enrolMarks
 }
 
 func main() {
@@ -193,6 +197,7 @@ func newServer(store vaultStore, origin string, stateSecret []byte) (*Server, er
 		limiter:     newRateLimiter(10, 10.0/60), // burst of 10, refills 10/minute
 		page:        page,
 		origin:      strings.TrimRight(origin, "/"),
+		enrol:       newEnrolMarks(),
 	}, nil
 }
 
@@ -226,6 +231,14 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("POST /api/register/finish", s.registerFinish)
 	mux.HandleFunc("POST /api/login/begin", s.rateLimited(s.loginBegin))
 	mux.HandleFunc("POST /api/login/finish", s.loginFinish)
+
+	// Enrolment completion oracle (enrolstatus.go): /enroll reports a finished
+	// ceremony; the instance page that launched it polls for the answer. The
+	// status read is CORS-open and unlimited on purpose — it's a map lookup
+	// gated by an unguessable client nonce, and the poller may not share an IP
+	// budget with anyone (the write side is rate-limited like the begins).
+	mux.HandleFunc("POST /api/enroll-done", s.rateLimited(s.enrollDoneHandler))
+	mux.HandleFunc("GET /api/enroll-status", s.enrollStatusHandler)
 
 	// The blob: read/write with a link token; delete only with a fresh ceremony.
 	mux.HandleFunc("GET /api/blob", s.getBlobHandler)

@@ -47,30 +47,31 @@ export default {
         },
         {
           if: { any: ["bridge.enrolled", "done"] },
-          recordIfNew: { label: "Saved your access securely with a passkey", value: "passkey" },
-          // Just back from the passkey ceremony: acknowledge it worked, then
+          recordIfNew: { label: "Signed in — your access is safe", value: "passkey" },
+          // Just back from the sign-in ceremony: acknowledge it worked, then
           // move on — a separate bubble, so the ack lands before the question.
-          sayIfNew: "Great — welcome back. 🔒 Now that your access is secure, let's continue.",
+          sayIfNew: "Great — welcome back. 🔒 You're signed in, so your access is safe. Let's continue.",
           goto: "name",
         },
       ],
-      // The passkey ceremony returns asynchronously (a redirect back, or tabbing
+      // The sign-in ceremony returns asynchronously (a redirect back, or tabbing
       // back from a system browser); auto-detect that return and carry on without
       // a manual "Continue" tap.
       settle: { when: "bridge.enrolled" },
       // One bubble, chips attached — context and ask together, so the opening
-      // run is two messages (intro + this), not three.
+      // run is two messages (intro + this), not three. The member-facing word
+      // is "sign in" — never the mechanism (passkeys, backups).
       bubbles: [
         {
           text:
             "Before anything else, let's make sure you can't lose your way in. 🔑\n\n" +
             "Your access to this space lives in a key that exists only in this browser — there's no username or password, and nobody can reset it for you. If this browser's data is cleared, your access goes with it.\n\n" +
-            "Shall we save it behind a passkey now? One tap — you'll be brought straight back and we'll carry on.",
+            "Sign in with Eleven and your access is safe — one tap, your face or fingerprint, and you'll be brought straight back so we can carry on.",
         },
       ],
       chips: [
         {
-          label: "Save my access (recommended)",
+          label: "Sign in (recommended)",
           advancing: false,
           effect: { verb: "savePasskey" },
           probe: { afterMs: 1500, unless: "bridge.enrolled", goto: "access-waiting" },
@@ -79,15 +80,28 @@ export default {
           label: "Not now",
           spent: "Skipped",
           effect: { verb: "deferBackupReminders" },
-          record: { label: "Skipped the access backup for now", value: "skipped" },
+          record: { label: "Skipped signing in for now", value: "skipped" },
           ack: "No problem — I'll nudge you again in a day or so.",
           goto: "name",
+        },
+        // The fast path for people in a hurry: one form with every question at
+        // once, ending in the same sign-in. Lives on this step deliberately —
+        // its settle (bridge.enrolled) is what carries the flow on after the
+        // form's fast-filled records + sign-in hand-off.
+        {
+          label: "Fill in a form instead",
+          trailing: true,
+          advancing: false,
+          effect: { verb: "openQuickForm" },
         },
       ],
     },
     {
       id: "access-waiting",
-      bubbles: [{ text: "I'll wait here while you finish saving the passkey. When you're done, tap Continue." }],
+      // The ceremony may confirm while we sit here (the completion poll flips
+      // the flag) — re-enter access so its entry records + acks, no tap needed.
+      settle: { when: "bridge.enrolled", goto: "access" },
+      bubbles: [{ text: "I'll wait here while you finish signing in. When you're done, tap Continue." }],
       chips: [
         {
           label: "Continue",
@@ -95,19 +109,19 @@ export default {
             step: "access",
             label: {
               if: "bridge.enrolled",
-              then: "Saved your access securely with a passkey",
-              else: "Saved your access with a passkey (in your browser)",
+              then: "Signed in — your access is safe",
+              else: "Signed in (in this browser)",
             },
             value: "passkey",
           },
-          ack: "Perfect — that's saved. 🔒",
+          ack: "Perfect — you're all set. 🔒",
           goto: "name",
         },
         {
           label: "It didn't work — skip for now",
           spent: "Skipped",
           effect: { verb: "deferBackupReminders" },
-          record: { step: "access", label: "Skipped the access backup for now", value: "skipped" },
+          record: { step: "access", label: "Skipped signing in for now", value: "skipped" },
           ack: "No problem — I'll nudge you again in a day or so.",
           goto: "name",
         },
@@ -120,7 +134,8 @@ export default {
         {
           text: "{ack?}First things first — what should folks here call you? Reply with your name.",
           key: "q-name",
-          hint: "Type your name",
+          label: "Your name:",
+          hint: "e.g. Finn Wolfhard",
         },
       ],
       chips: [
@@ -166,6 +181,9 @@ export default {
           spent: "Skipped",
           cancelInput: true,
           set: { "vars.skippedPhoto": true },
+          // Recorded so a resume (notably the passkey return leg) doesn't
+          // re-ask a step the person already waved away. A skip is an answer.
+          record: { label: "skipped the profile photo", value: "skipped" },
           goto: "finish",
         },
       ],
@@ -229,13 +247,28 @@ export default {
           text: [
             { if: "vars.skippedPhoto", text: "No problem — you can add one anytime from your profile.\n\n" },
             "That's it — you're all set. 🎉 Enjoy {space.name|this space}!",
-            { if: "!accessBackedUp", text: "\n\nAnd do come back to that access backup soon." },
+            // Open groups: existence only, never names — a locked level's name
+            // stays sealed by design, and the directory is one tap away.
+            {
+              if: "openGroups",
+              text: "\n\nThis space also has open groups anyone here can join — have a look around whenever you like.",
+            },
+            // The one honest parting warning for someone who chose "Not now":
+            // plain consequences, no mechanism talk, and the way out right there.
+            {
+              if: "!accessBackedUp",
+              text:
+                "\n\nOne more reminder before you go: you haven't signed in yet, so your access to this space lives only in this browser — if it's cleared or lost, there's no way back in. Sign in any time and you're safe.",
+            },
           ],
           key: "q-finish",
         },
         { text: "Where would you like to start?" },
       ],
       chips: [
+        // The parting reminder's action — finish-line chips stay live, and the
+        // completion poll picks the sign-in up even after the flow has ended.
+        { if: "!accessBackedUp", label: "Sign in", advancing: false, effect: { verb: "savePasskey" } },
         {
           if: { all: ["hasPendingThread", "inviterName"] },
           label: "Say hi to {inviterName}",
@@ -248,6 +281,7 @@ export default {
           advancing: false,
           effect: { verb: "openPendingThread" },
         },
+        { if: "openGroups", label: "Browse open groups", advancing: false, effect: { verb: "openDiscover" } },
         // The tour is the web's guided overlay — web-only for now.
         { if: "!native", label: "Take the tour", advancing: false, effect: { verb: "startTour" } },
       ],

@@ -76,6 +76,12 @@ func (s *Server) putMemberBotHandler(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusForbidden, "invalid token")
 		return
 	}
+	// The bots gate stops new charters (and edits); already-stored charters
+	// keep running in the sidecar — the admin retires those by deletion.
+	if !s.db.botsEnabled() {
+		httpError(w, http.StatusForbidden, "bots are turned off for this space")
+		return
+	}
 	if strings.TrimSpace(body.Blob) == "" || len(body.Blob) > maxMemberBotBytes {
 		httpError(w, http.StatusBadRequest, "blob missing or too large")
 		return
@@ -116,6 +122,51 @@ func (s *Server) putMemberBotHandler(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": id})
+}
+
+// postCharterNextDue receives the charter host's wake-time report: the
+// EARLIEST next run across every member-bot charter the sidecar hosts for this
+// instance ({token, due} — unix seconds; 0 = no live charters). The activator's
+// due-time index (activator.go) reads it back through GET /api/next-due, so a
+// hibernating instance is woken in time for schedules only the sidecar can see.
+//
+// Privacy: this makes one charter wake-time server-visible metadata. That is
+// the same class of leak as scheduled messages, which already carry a plaintext
+// deliver_at (miniapps.go postSchedule) — indeed the charters' armed alarms ARE
+// scheduled messages (internal/bot/chartersched.go). The charter's CONTENT
+// (name, sources, prompt, even which charter is next) stays encrypted; the
+// server learns only "wake me at T", and only the single earliest T at that.
+//
+// Auth: the sidecar is an ordinary E2EE member — it holds device tokens, never
+// the admin token — so this is member-token-gated and then narrowed to
+// bot-kind users, the declareBotKind pattern (a sidecar self-reporting a fact
+// about what it hosts). The value is deliberately low-stakes: any member can
+// already cause wakes (a request wakes; POST /api/schedule feeds the same
+// index), so a forged report buys an attacker nothing new — the agent gate is
+// narrowness, not a security boundary.
+func (s *Server) postCharterNextDue(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Token string `json:"token"`
+		Due   int64  `json:"due"`
+	}
+	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body) != nil {
+		httpError(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	uid, ok := s.db.deviceTokenUser(body.Token)
+	if !ok || !s.db.isAgent(uid) {
+		httpError(w, http.StatusForbidden, "bot token required")
+		return
+	}
+	if body.Due < 0 {
+		httpError(w, http.StatusBadRequest, "bad due time")
+		return
+	}
+	if err := s.db.setCharterNextDue(body.Due); err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 // deleteMemberBotHandler removes a charter: its author or owner retiring their

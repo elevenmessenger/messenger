@@ -54,7 +54,7 @@ func TestMeterOnceRecordsReadings(t *testing.T) {
 			w.WriteHeader(http.StatusInternalServerError) // stats down for b
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"storage_bytes": bytesByHost[h]})
+		writeJSON(w, http.StatusOK, map[string]any{"storage_bytes": bytesByHost[h], "setup_complete": true, "members": 3})
 	})
 	sock := fakeControl(t, mux.ServeHTTP)
 	s := &cloudServer{db: db, control: controlClient(sock), controlToken: "t"}
@@ -70,10 +70,10 @@ func TestMeterOnceRecordsReadings(t *testing.T) {
 	for _, sp := range spaces {
 		byHost[sp.Host] = sp
 	}
-	if got := byHost["a.11ch.at"]; got.StorageBytes != 12345 || got.MeteredAt == 0 {
-		t.Errorf("a = %+v, want 12345 bytes with a timestamp", got)
+	if got := byHost["a.11ch.at"]; got.StorageBytes != 12345 || got.MeteredAt == 0 || !got.SetupComplete || got.Members != 3 {
+		t.Errorf("a = %+v, want 12345 bytes, claimed-ness recorded, timestamp", got)
 	}
-	if got := byHost["b.11ch.at"]; got.StorageBytes != 0 || got.MeteredAt != 0 {
+	if got := byHost["b.11ch.at"]; got.StorageBytes != 0 || got.MeteredAt != 0 || got.SetupComplete {
 		t.Errorf("b = %+v, want untouched (stats error is a skip)", got)
 	}
 	_ = idA

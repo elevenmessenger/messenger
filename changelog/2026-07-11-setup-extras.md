@@ -1,0 +1,1 @@
+🤖 Setting up a space now covers the extras. Eleven asks one new question — keep AI, bots, and apps on, or choose exactly which your space gets. Everything essential works either way, and you can change your mind anytime in Admin.

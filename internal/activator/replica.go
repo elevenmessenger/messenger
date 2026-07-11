@@ -13,6 +13,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"sync"
 	"time"
 
@@ -156,6 +157,14 @@ func (h *HeldLease) Replicate(ctx context.Context, dbPath string) (*LeasedReplic
 	}
 
 	db := litestream.NewDB(dbPath)
+	// The activator's replication state lives in its OWN meta directory —
+	// litestream derives ".<db>-litestream" beside the DB by default, which any
+	// other litestream process over the same file (the box-wide backup
+	// replicator, before or after a handover) also uses. Sharing corrupts LTX
+	// state even SEQUENTIALLY: the fleet-wide flip left a dozen hosts in an
+	// error loop until their meta dirs were cleared by hand. A distinct
+	// namespace ends the class.
+	db.SetMetaPath(filepath.Join(filepath.Dir(dbPath), ".activator-"+filepath.Base(dbPath)+"-litestream"))
 	client := lss3.NewReplicaClient()
 	client.Bucket = h.leaser.Bucket
 	client.Path = h.leaser.Path

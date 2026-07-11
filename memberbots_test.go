@@ -111,6 +111,58 @@ func TestMemberBotOwnershipGates(t *testing.T) {
 	}
 }
 
+// The charter wake-time report (postCharterNextDue): the right principal is a
+// bot's own device token — a person's member token and a stranger are both
+// turned away, and the reported value round-trips through the store.
+func TestCharterNextDueReport(t *testing.T) {
+	ts, s := newTestServer(t)
+	alice := provisionNamed(t, ts.URL, "Alice", false)
+	agent := provisionNamed(t, ts.URL, "Eleven", true)
+
+	report := func(token string, due int64) int {
+		t.Helper()
+		raw, _ := json.Marshal(map[string]any{"token": token, "due": due})
+		resp, err := http.Post(ts.URL+"/api/charter-next-due", "application/json", bytes.NewReader(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+
+	// A bot's device token is accepted and the value lands.
+	if code := report(agent.Token, 1234567890); code != http.StatusOK {
+		t.Fatalf("agent report: %d", code)
+	}
+	if got := s.db.charterNextDue(); got != 1234567890 {
+		t.Fatalf("stored due = %d, want 1234567890", got)
+	}
+	// Last write wins; zero clears.
+	if code := report(agent.Token, 0); code != http.StatusOK {
+		t.Fatalf("agent clear: %d", code)
+	}
+	if got := s.db.charterNextDue(); got != 0 {
+		t.Fatalf("cleared due = %d, want 0", got)
+	}
+
+	// A person's member token is refused (bot-kind only), a stranger is
+	// refused, and neither write reaches the store.
+	if code := report(alice.Token, 42); code != http.StatusForbidden {
+		t.Fatalf("member report: want 403, got %d", code)
+	}
+	if code := report("nonsense", 42); code != http.StatusForbidden {
+		t.Fatalf("stranger report: want 403, got %d", code)
+	}
+	if got := s.db.charterNextDue(); got != 0 {
+		t.Fatalf("refused writes must not land: %d", got)
+	}
+
+	// A negative due is malformed.
+	if code := report(agent.Token, -5); code != http.StatusBadRequest {
+		t.Fatalf("negative due: want 400, got %d", code)
+	}
+}
+
 func TestMemberBotOwnerCap(t *testing.T) {
 	ts, _ := newTestServer(t)
 	alice := provisionNamed(t, ts.URL, "Alice", false)

@@ -148,6 +148,10 @@ func (s *Server) deleteSchedule(w http.ResponseWriter, r *http.Request) {
 // the clear (the schedule's (thread, time) metadata), but every data endpoint
 // carries auth, and the activator already holds the instance's admin token via
 // the env file it spawns instances with.
+//
+// The answer folds in the sidecar-reported charter due-time (memberbots.go
+// postCharterNextDue), so member-bot charters — whose schedules live in
+// blobs only the sidecar can read — wake a sleeping instance too.
 func (s *Server) getNextDue(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAdmin(w, r) {
 		return
@@ -157,7 +161,39 @@ func (s *Server) getNextDue(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusInternalServerError, "db error")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"due": due})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"due": combineNextDue(due, s.db.charterNextDue(), time.Now().Unix()),
+	})
+}
+
+// combineNextDue folds the charter host's reported due-time into the schedule
+// queue's earliest deliver_at: the sooner of the two wins, with 0 meaning
+// "nothing" on either side.
+//
+// The asymmetry is deliberate: a PAST schedule deliver_at is honored (delivery
+// consumes the row, so a past value only exists until the instance's next
+// scheduler sweep — waking for it is exactly right), but a PAST charter
+// due-time is ignored. The charter value has no consumption mechanism on the
+// server — it changes only when the sidecar re-reports — and this probe runs
+// at sleep time, after a full awake window. A value still in the past here
+// means the sidecar had that whole window to act on it and re-report, and
+// didn't (dead, keyless, or gone): honoring it would re-wake the instance
+// immediately after every sleep, forever. Ignoring it caps the damage at the
+// one wake the report legitimately bought and degrades to pre-index behavior
+// (sleep until a request) — which is also CORRECT, not just safe: charters run
+// in the sidecar, so waking an instance whose sidecar can't come up buys their
+// schedules nothing. No clearing is needed — an ignored past value is inert,
+// and any live sidecar overwrites it within one reconcile. (Same no-ping-pong
+// reasoning as the activator's due-time index: wake/sleep cycles can never be
+// spaced closer than the idle window, and a stale value never re-fires.)
+func combineNextDue(schedDue, charterDue, now int64) int64 {
+	if charterDue <= 0 || charterDue < now {
+		return schedDue
+	}
+	if schedDue == 0 || charterDue < schedDue {
+		return charterDue
+	}
+	return schedDue
 }
 
 // getThreadStateHandler returns a slot's snapshot: {blob, version}. version 0 +
