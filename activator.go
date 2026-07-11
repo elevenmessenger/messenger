@@ -15,18 +15,28 @@ package main
 // Scope (this phase): ONE box. No gossip/HRW placement, no peer proxying —
 // membership of one, hash picks self, leases uncontested except against a
 // previous incarnation of ourselves. Explicit non-goals held for follow-ups:
-//   - No due-time index yet: scheduled future-messages/reminders of a
-//     HIBERNATED instance don't fire while it sleeps (they deliver late, on
-//     the next wake). That gap is why the feature stays opt-in.
 //   - No bot sidecar co-spawn: a hibernating instance's sidecar isn't managed.
 //   - No migration of existing fleet instances: setting the env on a box whose
 //     instances run under systemd is unsupported (the units would fight the
 //     activator over sockets and DBs).
+//
+// The due-time index (a former non-goal, now in): scheduled future-messages/
+// reminders fire on time even while their instance sleeps. At sleep the stop
+// path asks the instance for its earliest pending delivery (GET /api/next-due
+// over the socket, admin-gated) and records it in the registry (routes.next_due
+// — persisted so it survives router restarts); the sweeper wakes any sleeping
+// host whose time has arrived, with no client request. Once up, the instance's
+// own scheduler (miniapps.go runScheduler, a 5s tick) delivers, and the normal
+// idle window puts it back to sleep — which re-records the NEXT due time, so
+// the cycle maintains itself. Worst-case lateness ≈ one activator sweep
+// interval (≤30s) + spawn + one scheduler tick (≤5s).
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"os"
@@ -96,6 +106,18 @@ type actBackend interface {
 	restore(ctx context.Context, host, dbPath string) error
 	// start spawns the instance process and waits until its socket accepts.
 	start(ctx context.Context, rt Route) (actProc, error)
+	// nextDue asks a running instance for its earliest pending scheduled
+	// delivery (unix seconds; 0 = nothing scheduled). Queried at sleep time,
+	// while the socket still answers, to feed the due-time index.
+	nextDue(ctx context.Context, rt Route) (int64, error)
+}
+
+// actDueStore persists the due-time index — the registry in production
+// (routes.next_due), so a sleeping host's timer survives router restarts
+// instead of dying with the process.
+type actDueStore interface {
+	setNextDue(host string, due int64) error
+	dueInstances(now int64) ([]Route, error)
 }
 
 // actLease is a held-but-not-yet-replicating lease (wake in progress).
@@ -186,6 +208,7 @@ var errWakeTimeout = errors.New("timed out waiting for instance wake")
 type activatorSvc struct {
 	cfg     hibernateConfig
 	backend actBackend
+	due     actDueStore
 	now     func() time.Time // a seam for the unit tests' clock
 
 	mu      sync.Mutex
@@ -195,10 +218,11 @@ type activatorSvc struct {
 	sweepDone chan struct{}
 }
 
-func newActivator(cfg hibernateConfig, backend actBackend) *activatorSvc {
+func newActivator(cfg hibernateConfig, backend actBackend, due actDueStore) *activatorSvc {
 	return &activatorSvc{
 		cfg:     cfg,
 		backend: backend,
+		due:     due,
 		now:     time.Now,
 		entries: make(map[string]*actEntry),
 	}
@@ -382,10 +406,33 @@ func (a *activatorSvc) beginStopLocked(e *actEntry) {
 // the entry. The local DB stays in place — it's the warm cache for the next
 // wake; S3 is the durable truth under the lease.
 func (a *activatorSvc) stop(e *actEntry) {
+	// The due-time index: ask the instance for its earliest pending scheduled
+	// delivery BEFORE stopping it — the socket dies with the process. (When the
+	// stop was triggered by a dead child, the query just fails fast.) Any
+	// failure records 0, i.e. "sleeps until a request": a missed probe must
+	// degrade to pre-index behavior, never block or crash the sleep. A due time
+	// already in the past is recorded as-is and the sweeper wakes the host on
+	// its next tick — there is deliberately no minimum-sleep guard beyond that,
+	// because thrash is already impossible: an awake instance only sleeps after
+	// a full idle window, so wake/sleep cycles can never be spaced closer than
+	// cfg.Idle.
+	dueCtx, cancelDue := context.WithTimeout(context.Background(), 5*time.Second)
+	due, err := a.backend.nextDue(dueCtx, e.route)
+	cancelDue()
+	if err != nil {
+		log.Printf("activator: next-due probe %s: %v — recording none (it sleeps until a request)", e.host, err)
+		due = 0
+	}
+	if err := a.due.setNextDue(e.host, due); err != nil {
+		log.Printf("activator: record next-due %s: %v", e.host, err)
+	} else if due > 0 {
+		log.Printf("activator: %s next scheduled delivery at %s — will wake for it", e.host, time.Unix(due, 0).UTC().Format(time.RFC3339))
+	}
+
 	// Separate budgets: a SIGTERM drain that runs long must not eat the final
 	// checkpoint's time — the S3 sync is the part that makes sleep durable.
 	procCtx, cancelProc := context.WithTimeout(context.Background(), actStopTimeout)
-	err := e.proc.stop(procCtx)
+	err = e.proc.stop(procCtx)
 	cancelProc()
 	if err != nil {
 		log.Printf("activator: stop %s: %v", e.host, err)
@@ -435,9 +482,17 @@ func (a *activatorSvc) start() {
 }
 
 // sweepOnce examines every awake instance once: idle ones hibernate; a lost
-// lease or dead child stands down immediately regardless of activity.
+// lease or dead child stands down immediately regardless of activity. It then
+// checks the due-time index and wakes any sleeping host whose scheduled
+// delivery has come due.
 func (a *activatorSvc) sweepOnce() {
 	now := a.now()
+	// The due query runs before the lock — it's a registry read, and nothing
+	// under a.mu should wait on SQLite.
+	dueRoutes, err := a.due.dueInstances(now.Unix())
+	if err != nil {
+		log.Printf("activator: due-time sweep: %v", err)
+	}
 	a.mu.Lock()
 	for _, e := range a.entries {
 		if e.state != actAwake {
@@ -457,6 +512,24 @@ func (a *activatorSvc) sweepOnce() {
 			log.Printf("activator: %s idle %s — hibernating", e.host, now.Sub(e.lastActive).Truncate(time.Second))
 			a.beginStopLocked(e)
 		}
+	}
+	// Due-time wakes: a request-less wake through the same singleflight state
+	// machine, so a client request arriving mid-wake just coalesces. Only hosts
+	// with NO live entry are woken — an awake host is already serving its
+	// schedule; a waking one is on its way; a stopping one will re-record its
+	// next_due when the stop completes and be picked up on a later tick. The
+	// registry's stale past value while the host is up is harmless for the same
+	// reason. A failed due wake (e.g. a lease still held by a crashed
+	// incarnation) removes the entry, and the index — only rewritten at the
+	// next successful sleep — naturally retries it every tick until it works.
+	for _, rt := range dueRoutes {
+		if _, live := a.entries[rt.Host]; live {
+			continue
+		}
+		log.Printf("activator: %s has a scheduled delivery due — waking it", rt.Host)
+		e := &actEntry{host: rt.Host, route: rt, state: actWaking, ready: make(chan struct{})}
+		a.entries[rt.Host] = e
+		go a.wake(e)
 	}
 	a.mu.Unlock()
 }
@@ -583,6 +656,41 @@ func (b *s3Backend) restore(ctx context.Context, host, dbPath string) error {
 		log.Printf("activator: no replica for %s in s3://%s/%s — booting fresh", host, b.cfg.Bucket, b.cfg.hibernatePrefix(host))
 	}
 	return nil
+}
+
+// nextDue asks the (still-running) instance for its earliest pending scheduled
+// delivery over its socket. The endpoint is admin-gated like every instance
+// data endpoint, so present the instance's own admin token — read from the same
+// env file the spawn path hands the child (the activator holds it either way).
+func (b *s3Backend) nextDue(ctx context.Context, rt Route) (int64, error) {
+	fileEnv, err := readEnvFile(filepath.Join(instanceDataDir, rt.Host+".env"))
+	if err != nil {
+		return 0, fmt.Errorf("read env file: %w", err)
+	}
+	token := fileEnv["LCHAT_ADMIN_TOKEN"]
+	if token == "" {
+		return 0, errors.New("no LCHAT_ADMIN_TOKEN in env file")
+	}
+	req, err := http.NewRequestWithContext(ctx, "GET", "http://lchat/api/next-due", nil)
+	if err != nil {
+		return 0, err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := socketClient(rt.Socket).Do(req)
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return 0, fmt.Errorf("GET /api/next-due: HTTP %d", resp.StatusCode)
+	}
+	var body struct {
+		Due int64 `json:"due"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<12)).Decode(&body); err != nil {
+		return 0, fmt.Errorf("decode /api/next-due: %w", err)
+	}
+	return body.Due, nil
 }
 
 // spawnHealthTimeout bounds how long a spawned instance may take to bind its

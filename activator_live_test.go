@@ -101,7 +101,7 @@ func TestActivatorLiveHibernation(t *testing.T) {
 	}
 
 	cfg := hibernateConfig{Bucket: bucket, Region: region, Prefix: prefix, Idle: 3 * time.Second}
-	act := newActivator(cfg, &s3Backend{cfg: cfg})
+	act := newActivator(cfg, &s3Backend{cfg: cfg}, reg)
 	act.start()
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
@@ -155,8 +155,27 @@ func TestActivatorLiveHibernation(t *testing.T) {
 	resp.Body.Close()
 	t.Logf("wrote group name %q through the admin API", groupName)
 
+	// The due-time probe answers on the real instance (admin-gated; nothing
+	// scheduled → 0). The sleep below re-runs the same call over the socket.
+	nreq, _ := http.NewRequest("GET", front.URL+"/api/next-due", nil)
+	nreq.Host = host
+	nreq.Header.Set("Authorization", "Bearer "+adminToken)
+	nresp, err := http.DefaultClient.Do(nreq)
+	if err != nil {
+		t.Fatalf("GET /api/next-due: %v", err)
+	}
+	nbody, _ := io.ReadAll(nresp.Body)
+	nresp.Body.Close()
+	if nresp.StatusCode != 200 || !strings.Contains(string(nbody), `"due":0`) {
+		t.Fatalf("next-due probe: %d %s, want 200 with due 0", nresp.StatusCode, nbody)
+	}
+
 	// --- Act 2: idle out. Final checkpoint to S3, lease released, process gone. ---
 	waitForLive(t, "hibernation after idle", 90*time.Second, func() bool { return act.entryCount() == 0 })
+	// The sleep recorded the (empty) due-time index in the registry.
+	if rt, err := reg.get(host); err != nil || rt == nil || rt.NextDue != 0 {
+		t.Fatalf("registry next_due after sleep = %+v, %v; want 0", rt, err)
+	}
 	if _, err := net.DialTimeout("unix", route.Socket, 300*time.Millisecond); err == nil {
 		t.Fatal("instance socket still accepting after hibernation")
 	}

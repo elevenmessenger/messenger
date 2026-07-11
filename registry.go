@@ -34,7 +34,13 @@ type Route struct {
 	// them yet; register() just records what a caller sets.
 	HomeRegion string
 	Provider   string
-	CreatedAt  int64
+	// NextDue is the due-time index (#550 Part 4 v2): the earliest pending
+	// scheduled delivery (unix seconds; 0 = none) recorded by the activator when
+	// the instance hibernates, so the sweeper can wake it in time to fire. In
+	// the registry — not activator memory — so due times survive router restarts
+	// (the registry is fleet-backed-up). Written via setNextDue only.
+	NextDue   int64
+	CreatedAt int64
 }
 
 func openRegistry(path string) (*Registry, error) {
@@ -79,6 +85,7 @@ CREATE TABLE IF NOT EXISTS routes (
   push_relay_token TEXT NOT NULL DEFAULT '',
   home_region      TEXT NOT NULL DEFAULT '',
   provider         TEXT NOT NULL DEFAULT '',
+  next_due         INTEGER NOT NULL DEFAULT 0,
   created_at       INTEGER NOT NULL
 );`); err != nil {
 		return err
@@ -90,6 +97,7 @@ CREATE TABLE IF NOT EXISTS routes (
 		`ALTER TABLE routes ADD COLUMN prev_version TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE routes ADD COLUMN home_region TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE routes ADD COLUMN provider TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE routes ADD COLUMN next_due INTEGER NOT NULL DEFAULT 0`,
 	} {
 		if _, err := r.sql.Exec(stmt); err != nil && !strings.Contains(err.Error(), "duplicate column") {
 			return err
@@ -103,7 +111,7 @@ func (r *Registry) list() ([]Route, error) {
 	rows, err := r.sql.Query(`
 SELECT host, kind, socket, status, last_error, db_path, version, prev_version,
        app_store_url, home_origin, push_relay_url, push_relay_token,
-       home_region, provider, created_at
+       home_region, provider, next_due, created_at
 FROM routes ORDER BY host`)
 	if err != nil {
 		return nil, err
@@ -114,7 +122,7 @@ FROM routes ORDER BY host`)
 		var t Route
 		if err := rows.Scan(&t.Host, &t.Kind, &t.Socket, &t.Status, &t.LastError,
 			&t.DBPath, &t.Version, &t.PrevVersion, &t.AppStoreURL, &t.HomeOrigin,
-			&t.PushRelayURL, &t.PushRelayToken, &t.HomeRegion, &t.Provider, &t.CreatedAt); err != nil {
+			&t.PushRelayURL, &t.PushRelayToken, &t.HomeRegion, &t.Provider, &t.NextDue, &t.CreatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, t)
@@ -128,10 +136,10 @@ func (r *Registry) get(host string) (*Route, error) {
 	err := r.sql.QueryRow(`
 SELECT host, kind, socket, status, last_error, db_path, version, prev_version,
        app_store_url, home_origin, push_relay_url, push_relay_token,
-       home_region, provider, created_at
+       home_region, provider, next_due, created_at
 FROM routes WHERE host = ?`, host).Scan(&t.Host, &t.Kind, &t.Socket, &t.Status,
 		&t.LastError, &t.DBPath, &t.Version, &t.PrevVersion, &t.AppStoreURL, &t.HomeOrigin,
-		&t.PushRelayURL, &t.PushRelayToken, &t.HomeRegion, &t.Provider, &t.CreatedAt)
+		&t.PushRelayURL, &t.PushRelayToken, &t.HomeRegion, &t.Provider, &t.NextDue, &t.CreatedAt)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -164,17 +172,51 @@ func (r *Registry) upsert(t Route) error {
 	_, err := r.sql.Exec(`
 INSERT INTO routes (host, kind, socket, status, last_error, db_path, version, prev_version,
                     app_store_url, home_origin, push_relay_url, push_relay_token,
-                    home_region, provider, created_at)
-VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                    home_region, provider, next_due, created_at)
+VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 ON CONFLICT(host) DO UPDATE SET
   kind=excluded.kind, socket=excluded.socket, status=excluded.status,
   last_error=excluded.last_error, db_path=excluded.db_path, version=excluded.version,
   prev_version=excluded.prev_version,
   app_store_url=excluded.app_store_url, home_origin=excluded.home_origin,
   push_relay_url=excluded.push_relay_url, push_relay_token=excluded.push_relay_token,
-  home_region=excluded.home_region, provider=excluded.provider`,
+  home_region=excluded.home_region, provider=excluded.provider,
+  next_due=excluded.next_due`,
 		t.Host, t.Kind, t.Socket, t.Status, t.LastError, t.DBPath, t.Version, t.PrevVersion,
 		t.AppStoreURL, t.HomeOrigin, t.PushRelayURL, t.PushRelayToken,
-		t.HomeRegion, t.Provider, t.CreatedAt)
+		t.HomeRegion, t.Provider, t.NextDue, t.CreatedAt)
 	return err
+}
+
+// ---- due-time index (#550 Part 4 v2 follow-up) --------------------------------
+//
+// The activator's persistence for scheduled deliveries on hibernating hosts:
+// setNextDue records at sleep time, dueInstances answers the sweeper's "who
+// needs waking". Together they implement actDueStore (activator.go).
+
+// setNextDue records host's next scheduled-delivery time (unix seconds; 0 =
+// nothing scheduled) without touching the rest of the route. A host not in the
+// registry is a quiet no-op — it can't be woken anyway.
+func (r *Registry) setNextDue(host string, due int64) error {
+	_, err := r.sql.Exec(`UPDATE routes SET next_due = ? WHERE host = ?`, due, host)
+	return err
+}
+
+// dueInstances returns the ready instance routes whose recorded next_due has
+// arrived (0 < next_due <= now) — the sweeper's due-time wake set. Reading the
+// registry (not activator memory) each sweep is what makes the index survive
+// router restarts and track route removals for free; the fleet is tens of
+// routes, so a filtered list per tick is nothing.
+func (r *Registry) dueInstances(now int64) ([]Route, error) {
+	routes, err := r.list()
+	if err != nil {
+		return nil, err
+	}
+	var due []Route
+	for _, t := range routes {
+		if t.Kind == "instance" && t.Status == "ready" && t.NextDue > 0 && t.NextDue <= now {
+			due = append(due, t)
+		}
+	}
+	return due, nil
 }

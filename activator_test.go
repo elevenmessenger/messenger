@@ -96,6 +96,8 @@ type fakeBackend struct {
 	startGate  chan struct{} // when non-nil, start() blocks until closed
 	reps       []*fakeRep
 	procs      []*fakeProc
+	dueVal     int64 // what the instance reports at the sleep-time next-due probe
+	dueErr     error // when non-nil, the probe fails (dead socket, missing token, …)
 }
 
 func (b *fakeBackend) acquire(context.Context, string) (actLease, error) {
@@ -129,6 +131,21 @@ func (b *fakeBackend) start(context.Context, Route) (actProc, error) {
 		<-gate
 	}
 	return proc, nil
+}
+
+func (b *fakeBackend) nextDue(context.Context, Route) (int64, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.dueErr != nil {
+		return 0, b.dueErr
+	}
+	return b.dueVal, nil
+}
+
+func (b *fakeBackend) setDue(v int64) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.dueVal = v
 }
 
 func (b *fakeBackend) counts() (acquires, restores, starts int) {
@@ -166,13 +183,19 @@ func (c *fakeClock) advance(d time.Duration) {
 	c.t = c.t.Add(d)
 }
 
-func testActivator(t *testing.T, idle time.Duration) (*activatorSvc, *fakeBackend, *fakeClock) {
+// testActivator wires the fakes to a REAL (temp-dir) registry as the due store,
+// so the due-time tests exercise the actual routes.next_due SQL, not a fake of it.
+func testActivator(t *testing.T, idle time.Duration) (*activatorSvc, *fakeBackend, *fakeClock, *Registry) {
 	t.Helper()
 	b := &fakeBackend{}
 	clk := &fakeClock{t: time.Unix(1_700_000_000, 0)}
-	a := newActivator(hibernateConfig{Bucket: "test-bucket", Idle: idle}, b)
+	reg, err := openRegistry(filepath.Join(t.TempDir(), "registry.db"))
+	if err != nil {
+		t.Fatalf("open registry: %v", err)
+	}
+	a := newActivator(hibernateConfig{Bucket: "test-bucket", Idle: idle}, b, reg)
 	a.now = clk.now
-	return a, b, clk
+	return a, b, clk, reg
 }
 
 func testRoute(host string) Route {
@@ -195,7 +218,7 @@ func (a *activatorSvc) entryCount() int {
 // Many concurrent requests during a wake coalesce into exactly one wake: one
 // lease claim, one restore, one spawn.
 func TestActivatorWakeCoalesces(t *testing.T) {
-	a, b, _ := testActivator(t, time.Minute)
+	a, b, _, _ := testActivator(t, time.Minute)
 	b.startGate = make(chan struct{})
 
 	const n = 12
@@ -233,7 +256,7 @@ func TestActivatorWakeCoalesces(t *testing.T) {
 // instance: process stopped, replication closed (final checkpoint + lease
 // release), entry forgotten; the next request wakes it afresh.
 func TestActivatorIdleSleep(t *testing.T) {
-	a, b, clk := testActivator(t, 10*time.Second)
+	a, b, clk, _ := testActivator(t, 10*time.Second)
 
 	release, err := a.beginRequest(context.Background(), testRoute("one.example.com"))
 	if err != nil {
@@ -272,7 +295,7 @@ func TestActivatorIdleSleep(t *testing.T) {
 // An in-flight request (an open WebSocket, in production) holds the instance
 // awake past the idle window; only after it finishes does the idle clock run.
 func TestActivatorInflightKeepsAwake(t *testing.T) {
-	a, b, clk := testActivator(t, 10*time.Second)
+	a, b, clk, _ := testActivator(t, 10*time.Second)
 
 	release, err := a.beginRequest(context.Background(), testRoute("one.example.com"))
 	if err != nil {
@@ -298,7 +321,7 @@ func TestActivatorInflightKeepsAwake(t *testing.T) {
 // A lost lease (failed renewal) stands the instance down immediately — no
 // waiting for idle: someone else may own the S3 prefix now.
 func TestActivatorLeaseLostStandsDown(t *testing.T) {
-	a, b, _ := testActivator(t, time.Hour)
+	a, b, _, _ := testActivator(t, time.Hour)
 
 	release, err := a.beginRequest(context.Background(), testRoute("one.example.com"))
 	if err != nil {
@@ -320,7 +343,7 @@ func TestActivatorLeaseLostStandsDown(t *testing.T) {
 // A dead child (crashed instance) is recycled by the next request: the stale
 // entry is stopped and a fresh wake happens in the same beginRequest call.
 func TestActivatorDeadChildRewakesOnRequest(t *testing.T) {
-	a, b, _ := testActivator(t, time.Hour)
+	a, b, _, _ := testActivator(t, time.Hour)
 
 	release, err := a.beginRequest(context.Background(), testRoute("one.example.com"))
 	if err != nil {
@@ -345,7 +368,7 @@ func TestActivatorDeadChildRewakesOnRequest(t *testing.T) {
 
 // A request that arrives mid-stop waits for the stop, then wakes fresh.
 func TestActivatorRequestDuringStopRewakes(t *testing.T) {
-	a, b, clk := testActivator(t, 10*time.Second)
+	a, b, clk, _ := testActivator(t, 10*time.Second)
 
 	release, err := a.beginRequest(context.Background(), testRoute("one.example.com"))
 	if err != nil {
@@ -384,7 +407,7 @@ func TestActivatorRequestDuringStopRewakes(t *testing.T) {
 // A wake that exceeds the bound turns queued requests away with errWakeTimeout
 // (503 at the router) rather than piling connections up behind it.
 func TestActivatorWakeTimeout(t *testing.T) {
-	a, b, _ := testActivator(t, time.Minute)
+	a, b, _, _ := testActivator(t, time.Minute)
 	old := wakeWaitBound
 	wakeWaitBound = 100 * time.Millisecond
 	t.Cleanup(func() { wakeWaitBound = old })
@@ -402,7 +425,7 @@ func TestActivatorWakeTimeout(t *testing.T) {
 // Lease contention surfaces through the router as 503 + Retry-After, and a
 // failed wake leaves no entry behind (the next request retries the claim).
 func TestActivatorLeaseContention503(t *testing.T) {
-	a, b, _ := testActivator(t, time.Minute)
+	a, b, _, _ := testActivator(t, time.Minute)
 	b.acquireErr = &errLeaseHeld{holder: "old-incarnation", retryAfter: 7 * time.Second}
 
 	reg, err := openRegistry(filepath.Join(t.TempDir(), "registry.db"))
@@ -451,7 +474,7 @@ func TestActivatorServiceRoutesBypass(t *testing.T) {
 	go backend.Serve(ln)
 	t.Cleanup(func() { backend.Close() })
 
-	a, b, _ := testActivator(t, time.Minute)
+	a, b, _, _ := testActivator(t, time.Minute)
 	reg, err := openRegistry(filepath.Join(t.TempDir(), "registry.db"))
 	if err != nil {
 		t.Fatalf("open registry: %v", err)
@@ -484,7 +507,7 @@ func TestActivatorServiceRoutesBypass(t *testing.T) {
 
 // shutdown checkpoints and stops every awake child before the router exits.
 func TestActivatorShutdownStopsChildren(t *testing.T) {
-	a, b, _ := testActivator(t, time.Hour)
+	a, b, _, _ := testActivator(t, time.Hour)
 	for _, h := range []string{"one.example.com", "two.example.com"} {
 		release, err := a.beginRequest(context.Background(), testRoute(h))
 		if err != nil {
@@ -511,6 +534,175 @@ func TestActivatorShutdownStopsChildren(t *testing.T) {
 		if !r.closed {
 			t.Fatalf("replication %d not closed on shutdown", i)
 		}
+	}
+}
+
+// --- due-time index --------------------------------------------------------------
+
+// entryAwake reports whether host has a live entry in the awake state — how the
+// due tests observe an async due-time wake resolving.
+func (a *activatorSvc) entryAwake(host string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	e := a.entries[host]
+	return e != nil && e.state == actAwake
+}
+
+// The full self-maintaining cycle: sleep records the instance's next due time
+// in the registry; the sweeper wakes the host (no request) when it arrives; the
+// following sleep re-records — and once nothing is scheduled, no more due wakes.
+func TestActivatorDueTimeWakeCycle(t *testing.T) {
+	a, b, clk, reg := testActivator(t, 10*time.Second)
+	route := testRoute("due.example.com")
+	if err := reg.upsert(route); err != nil {
+		t.Fatalf("upsert: %v", err)
+	}
+
+	// Wake by request; the instance has a delivery scheduled 30s out.
+	dueAt := clk.now().Add(30 * time.Second).Unix()
+	b.setDue(dueAt)
+	release, err := a.beginRequest(context.Background(), route)
+	if err != nil {
+		t.Fatalf("beginRequest: %v", err)
+	}
+	release()
+
+	// Idle out: the sleep probes the instance and records its due time.
+	clk.advance(11 * time.Second)
+	a.sweepOnce()
+	waitFor(t, "hibernation", func() bool { return a.entryCount() == 0 })
+	if rt, err := reg.get(route.Host); err != nil || rt == nil || rt.NextDue != dueAt {
+		t.Fatalf("registry next_due = %+v, %v; want %d", rt, err, dueAt)
+	}
+
+	// Before the due time: sweeps leave it asleep.
+	a.sweepOnce()
+	if _, _, starts := b.counts(); starts != 1 {
+		t.Fatalf("woke before its due time (starts=%d)", starts)
+	}
+
+	// At the due time: the sweeper wakes it with no client request.
+	clk.advance(20 * time.Second) // now = wake+31s ≥ due
+	a.sweepOnce()
+	waitFor(t, "due-time wake", func() bool { return a.entryAwake(route.Host) })
+	if _, _, starts := b.counts(); starts != 2 {
+		t.Fatalf("starts=%d after due wake, want 2", starts)
+	}
+
+	// The woken instance stays up for the normal idle window, then sleeps and
+	// re-records — nothing scheduled now, so the index clears and stays quiet.
+	b.setDue(0)
+	clk.advance(11 * time.Second)
+	a.sweepOnce()
+	waitFor(t, "re-hibernation", func() bool { return a.entryCount() == 0 })
+	if rt, _ := reg.get(route.Host); rt.NextDue != 0 {
+		t.Fatalf("next_due = %d after empty-schedule sleep, want 0", rt.NextDue)
+	}
+	clk.advance(time.Hour)
+	a.sweepOnce()
+	if _, _, starts := b.counts(); starts != 2 {
+		t.Fatalf("starts=%d with nothing scheduled, want 2 (no phantom due wake)", starts)
+	}
+}
+
+// A due time already in the past at sleep time (a delivery that raced the stop)
+// is recorded as-is: the sweeper wakes the host on its next tick — once — and
+// there is no ping-pong, because a woken instance can't sleep again until a
+// full idle window passes.
+func TestActivatorDuePastWakesOnceNoPingPong(t *testing.T) {
+	a, b, clk, reg := testActivator(t, 10*time.Second)
+	route := testRoute("late.example.com")
+	if err := reg.upsert(route); err != nil {
+		t.Fatalf("upsert: %v", err)
+	}
+	b.setDue(clk.now().Add(-5 * time.Second).Unix()) // overdue before it even sleeps
+
+	release, err := a.beginRequest(context.Background(), route)
+	if err != nil {
+		t.Fatalf("beginRequest: %v", err)
+	}
+	release()
+	clk.advance(11 * time.Second)
+	a.sweepOnce()
+	waitFor(t, "hibernation", func() bool { return a.entryCount() == 0 })
+
+	// Next tick: woken for the overdue delivery.
+	a.sweepOnce()
+	waitFor(t, "overdue wake", func() bool { return a.entryAwake(route.Host) })
+
+	// No thrash: with the wake fresh (clock unmoved), repeated sweeps neither
+	// re-sleep it nor double-wake it, even though next_due is still in the past.
+	for i := 0; i < 5; i++ {
+		a.sweepOnce()
+	}
+	if a.entryCount() != 1 || !a.entryAwake(route.Host) {
+		t.Fatal("due-woken instance did not stay awake through its idle window")
+	}
+	if _, _, starts := b.counts(); starts != 2 {
+		t.Fatalf("starts=%d, want 2 (request wake + one due wake)", starts)
+	}
+}
+
+// A failed next-due probe (dead socket, missing admin token, …) records 0 and
+// the sleep proceeds — the instance degrades to "sleeps until a request",
+// never a crash and never a stuck stop.
+func TestActivatorDueProbeFailureRecordsZero(t *testing.T) {
+	a, b, clk, reg := testActivator(t, 10*time.Second)
+	route := testRoute("deaf.example.com")
+	if err := reg.upsert(route); err != nil {
+		t.Fatalf("upsert: %v", err)
+	}
+	b.dueErr = errors.New("dial unix: no such file")
+
+	release, err := a.beginRequest(context.Background(), route)
+	if err != nil {
+		t.Fatalf("beginRequest: %v", err)
+	}
+	release()
+	clk.advance(11 * time.Second)
+	a.sweepOnce()
+	waitFor(t, "hibernation despite probe failure", func() bool { return a.entryCount() == 0 })
+
+	if rt, _ := reg.get(route.Host); rt.NextDue != 0 {
+		t.Fatalf("next_due = %d after failed probe, want 0", rt.NextDue)
+	}
+	clk.advance(time.Hour)
+	a.sweepOnce()
+	if _, _, starts := b.counts(); starts != 1 {
+		t.Fatalf("starts=%d, want 1 (a failed probe must not invent a wake)", starts)
+	}
+}
+
+// The index lives in the registry, so a due time recorded before a router
+// restart still fires: a brand-new activator over the same registry — no
+// in-memory state carried over — wakes the host when its time arrives.
+func TestActivatorDueSurvivesRestart(t *testing.T) {
+	a1, b1, clk, reg := testActivator(t, 10*time.Second)
+	route := testRoute("reborn.example.com")
+	if err := reg.upsert(route); err != nil {
+		t.Fatalf("upsert: %v", err)
+	}
+	b1.setDue(clk.now().Add(30 * time.Second).Unix())
+
+	release, err := a1.beginRequest(context.Background(), route)
+	if err != nil {
+		t.Fatalf("beginRequest: %v", err)
+	}
+	release()
+	clk.advance(11 * time.Second)
+	a1.sweepOnce()
+	waitFor(t, "hibernation", func() bool { return a1.entryCount() == 0 })
+
+	// "Restart": a fresh activator, same registry.
+	b2 := &fakeBackend{}
+	a2 := newActivator(hibernateConfig{Bucket: "test-bucket", Idle: 10 * time.Second}, b2, reg)
+	a2.now = clk.now
+
+	clk.advance(25 * time.Second) // past the due time
+	a2.sweepOnce()
+	waitFor(t, "post-restart due wake", func() bool { return a2.entryAwake(route.Host) })
+	if _, _, starts := b2.counts(); starts != 1 {
+		t.Fatalf("starts=%d on the new activator, want 1", starts)
 	}
 }
 

@@ -212,7 +212,10 @@ func runRouter(args []string) {
 	if hc, err := hibernateConfigFromEnv(); err != nil {
 		log.Fatalf("router: %v", err)
 	} else if hc != nil {
-		act = newActivator(*hc, &s3Backend{cfg: *hc})
+		// The registry doubles as the due-time index's store (routes.next_due),
+		// so scheduled deliveries survive router restarts and fire on time even
+		// for sleeping instances.
+		act = newActivator(*hc, &s3Backend{cfg: *hc}, reg)
 		act.start()
 		log.Printf("router: hibernation active (bucket %s, prefix %q, idle %s) — instances wake on demand",
 			hc.Bucket, hc.Prefix, hc.Idle)
