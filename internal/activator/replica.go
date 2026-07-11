@@ -1,16 +1,17 @@
-// 🤖 Package activator holds the replication primitive for instance
+// 🤖 Package activator holds the replication primitives for instance
 // hibernation (issue #550 Part 4 v2): litestream embedded as a library — pure
 // modernc.org/sqlite, no cgo — with its S3 lease (lock.json via conditional
 // writes) wrapped around replication as a single-writer lock. The lease is
 // the truth of ownership: a second claimant fails loudly with a typed
 // *litestream.LeaseExistsError (the CLI, by contrast, silently absorbs a
 // second replicator — proven on #550), and a failed renewal means leadership
-// is lost and the caller must stand down. Nothing imports this package yet;
-// the Phase 2 activator (wake/sleep) builds on it.
+// is lost and the caller must stand down. The Phase 2 activator (wake/sleep,
+// activator.go in the main package) builds on these primitives.
 package activator
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -26,32 +27,94 @@ import (
 // ~30s of its last renewal — the failover window of the whole design.
 const LeaseTTL = 30 * time.Second
 
-// LeasedReplicator couples an exclusive S3 lease with a running litestream
-// replication of one SQLite database to the same S3 prefix. The lease is
-// acquired *before* replication starts and renewed on a ticker; Close stops
-// replication and releases the lease.
-type LeasedReplicator struct {
+// renewer keeps a held lease alive on a ticker. A failed renewal is recorded
+// and renewal stops — leadership is lost and the owner must stand down;
+// retrying could fence with a new claimant who took over after expiry.
+type renewer struct {
 	leaser *lss3.Leaser
-	store  *litestream.Store
-	db     *litestream.DB
 
 	mu    sync.Mutex
 	lease *litestream.Lease
+	err   error // set if a renewal ever fails (leadership lost)
 
-	cancelRenew context.CancelFunc
-	renewDone   chan struct{}
-	renewErr    error // set if a renewal ever fails (leadership lost)
+	cancel context.CancelFunc
+	done   chan struct{}
 }
 
-// ReplicateWithLease acquires the single-writer lease at
-// s3://bucket/prefix/lock.json and, only if that succeeds, starts litestream
-// replication of dbPath to s3://bucket/prefix. If another process holds the
-// lease it fails LOUDLY with a *litestream.LeaseExistsError (check with
-// errors.As) — this is the signal the activator reacts to.
-func ReplicateWithLease(ctx context.Context, dbPath, bucket, prefix, region string) (*LeasedReplicator, error) {
+func startRenewer(leaser *lss3.Leaser, lease *litestream.Lease) *renewer {
+	ctx, cancel := context.WithCancel(context.Background())
+	rn := &renewer{leaser: leaser, lease: lease, cancel: cancel, done: make(chan struct{})}
+	go func() {
+		defer close(rn.done)
+		t := time.NewTicker(LeaseTTL / 3)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				rn.mu.Lock()
+				cur := rn.lease
+				rn.mu.Unlock()
+				renewed, err := rn.leaser.RenewLease(ctx, cur)
+				rn.mu.Lock()
+				if err != nil {
+					rn.err = err
+				} else {
+					rn.lease = renewed
+				}
+				rn.mu.Unlock()
+				if err != nil {
+					return
+				}
+			}
+		}
+	}()
+	return rn
+}
+
+// Err reports whether a renewal has failed (leadership lost).
+func (rn *renewer) Err() error {
+	rn.mu.Lock()
+	defer rn.mu.Unlock()
+	return rn.err
+}
+
+// stop halts renewal and returns the most recent lease (for release, or to
+// hand renewal duty to a successor renewer).
+func (rn *renewer) stop() *litestream.Lease {
+	rn.cancel()
+	<-rn.done
+	rn.mu.Lock()
+	defer rn.mu.Unlock()
+	return rn.lease
+}
+
+// HeldLease is an acquired single-writer lease that is not yet coupled to
+// replication. The wake path needs this split: the DB restore must happen
+// *under* the lock (restoring without it could later shadow newer S3 state
+// written by the true holder), but replication can only start once the DB
+// file exists. Renewal runs from acquisition, so a slow restore can't silently
+// outlive the TTL.
+type HeldLease struct {
+	leaser *lss3.Leaser
+	region string // the leaser's client keeps its region private; carry it for Replicate
+	rn     *renewer
+}
+
+// AcquireLease claims the single-writer lease at s3://bucket/prefix/lock.json
+// and starts renewing it. If another process holds the lease it fails LOUDLY
+// with a *litestream.LeaseExistsError (check with errors.As) — this is the
+// signal the activator reacts to. Region may be empty; the AWS default chain
+// (env/profile) resolves it.
+func AcquireLease(ctx context.Context, bucket, prefix, region string) (*HeldLease, error) {
 	// The leaser wants a ready-made S3 client (unlike the replica client,
 	// which builds its own). Default AWS credential chain.
-	cfg, err := awsconfig.LoadDefaultConfig(ctx, awsconfig.WithRegion(region))
+	var opts []func(*awsconfig.LoadOptions) error
+	if region != "" {
+		opts = append(opts, awsconfig.WithRegion(region))
+	}
+	cfg, err := awsconfig.LoadDefaultConfig(ctx, opts...)
 	if err != nil {
 		return nil, fmt.Errorf("load aws config: %w", err)
 	}
@@ -67,56 +130,75 @@ func ReplicateWithLease(ctx context.Context, dbPath, bucket, prefix, region stri
 		// Includes *litestream.LeaseExistsError when someone else holds it.
 		return nil, fmt.Errorf("acquire lease: %w", err)
 	}
+	return &HeldLease{leaser: leaser, region: region, rn: startRenewer(leaser, lease)}, nil
+}
 
-	// Lease held — start replication.
+// Err reports whether lease renewal has failed (leadership lost).
+func (h *HeldLease) Err() error { return h.rn.Err() }
+
+// Release stops renewal and releases the lease — the bail-out when a wake
+// fails between acquisition and replication.
+func (h *HeldLease) Release(ctx context.Context) error {
+	lease := h.rn.stop()
+	if lease == nil {
+		return nil
+	}
+	return h.leaser.ReleaseLease(ctx, lease)
+}
+
+// Replicate trades the held lease for running replication of dbPath to the
+// lease's S3 prefix. On success the HeldLease is spent — renewal duty moves to
+// the returned LeasedReplicator (Close it to release). On failure the lease is
+// STILL HELD; the caller decides whether to retry or Release.
+func (h *HeldLease) Replicate(ctx context.Context, dbPath string) (*LeasedReplicator, error) {
+	if err := h.rn.Err(); err != nil {
+		return nil, fmt.Errorf("lease already lost: %w", err)
+	}
+
 	db := litestream.NewDB(dbPath)
 	client := lss3.NewReplicaClient()
-	client.Bucket = bucket
-	client.Path = prefix
-	client.Region = region
+	client.Bucket = h.leaser.Bucket
+	client.Path = h.leaser.Path
+	client.Region = h.region
 	db.Replica = litestream.NewReplicaWithClient(db, client)
 
 	store := litestream.NewStore([]*litestream.DB{db}, litestream.DefaultCompactionLevels)
 	if err := store.Open(ctx); err != nil {
-		_ = leaser.ReleaseLease(ctx, lease)
 		return nil, fmt.Errorf("open litestream store: %w", err)
 	}
 
-	r := &LeasedReplicator{leaser: leaser, store: store, db: db, lease: lease}
+	// Hand renewal to the replicator. The handoff gap between stopping one
+	// renewer and starting the next is microseconds against a 30s TTL.
+	lease := h.rn.stop()
+	return &LeasedReplicator{leaser: h.leaser, store: store, db: db, rn: startRenewer(h.leaser, lease)}, nil
+}
 
-	// Renew inside the TTL; a failed renewal means we lost the lease
-	// (someone else may take over after expiry) — record it so the caller
-	// can notice and stand down.
-	renewCtx, cancel := context.WithCancel(context.Background())
-	r.cancelRenew = cancel
-	r.renewDone = make(chan struct{})
-	go func() {
-		defer close(r.renewDone)
-		t := time.NewTicker(LeaseTTL / 3)
-		defer t.Stop()
-		for {
-			select {
-			case <-renewCtx.Done():
-				return
-			case <-t.C:
-				r.mu.Lock()
-				cur := r.lease
-				r.mu.Unlock()
-				renewed, err := r.leaser.RenewLease(renewCtx, cur)
-				r.mu.Lock()
-				if err != nil {
-					r.renewErr = err
-				} else {
-					r.lease = renewed
-				}
-				r.mu.Unlock()
-				if err != nil {
-					return
-				}
-			}
-		}
-	}()
+// LeasedReplicator couples an exclusive S3 lease with a running litestream
+// replication of one SQLite database to the same S3 prefix. The lease is
+// acquired *before* replication starts and renewed on a ticker; Close stops
+// replication and releases the lease.
+type LeasedReplicator struct {
+	leaser *lss3.Leaser
+	store  *litestream.Store
+	db     *litestream.DB
+	rn     *renewer
+}
 
+// ReplicateWithLease acquires the single-writer lease at
+// s3://bucket/prefix/lock.json and, only if that succeeds, starts litestream
+// replication of dbPath to s3://bucket/prefix. If another process holds the
+// lease it fails LOUDLY with a *litestream.LeaseExistsError (check with
+// errors.As) — this is the signal the activator reacts to.
+func ReplicateWithLease(ctx context.Context, dbPath, bucket, prefix, region string) (*LeasedReplicator, error) {
+	held, err := AcquireLease(ctx, bucket, prefix, region)
+	if err != nil {
+		return nil, err
+	}
+	r, err := held.Replicate(ctx, dbPath)
+	if err != nil {
+		_ = held.Release(ctx)
+		return nil, err
+	}
 	return r, nil
 }
 
@@ -128,27 +210,45 @@ func (r *LeasedReplicator) SyncAndWait(ctx context.Context) error {
 }
 
 // Err reports whether lease renewal has failed (leadership lost).
-func (r *LeasedReplicator) Err() error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.renewErr
-}
+func (r *LeasedReplicator) Err() error { return r.rn.Err() }
 
 // Close stops replication (final sync included via litestream's DB.Close)
 // and releases the lease so the next claimant can acquire immediately.
 func (r *LeasedReplicator) Close(ctx context.Context) error {
-	r.cancelRenew()
-	<-r.renewDone
-
 	err := r.store.Close(ctx)
 
-	r.mu.Lock()
-	lease := r.lease
-	r.mu.Unlock()
+	lease := r.rn.stop()
 	if lease != nil {
 		if e := r.leaser.ReleaseLease(ctx, lease); e != nil && err == nil {
 			err = e
 		}
 	}
 	return err
+}
+
+// Restore pulls the newest replicated state of s3://bucket/prefix into
+// dbPath via litestream's restore API — the cold-wake path when the local DB
+// is missing. Returns restored=false with a nil error when the prefix holds
+// no backup at all (a brand-new instance that has never replicated boots
+// fresh instead). The caller must hold the prefix's lease: restoring outside
+// it could resurrect a stale copy that later shadows the true holder's newer
+// state.
+func Restore(ctx context.Context, dbPath, bucket, prefix, region string) (bool, error) {
+	client := lss3.NewReplicaClient()
+	client.Bucket = bucket
+	client.Path = prefix
+	client.Region = region
+
+	// A nil *DB is litestream's own pattern for URL restores (the CLI does the
+	// same): Restore only needs the replica client and the output path.
+	r := litestream.NewReplicaWithClient(nil, client)
+	opt := litestream.NewRestoreOptions()
+	opt.OutputPath = dbPath
+	if err := r.Restore(ctx, opt); err != nil {
+		if errors.Is(err, litestream.ErrTxNotAvailable) || errors.Is(err, litestream.ErrNoSnapshots) {
+			return false, nil
+		}
+		return false, err
+	}
+	return true, nil
 }

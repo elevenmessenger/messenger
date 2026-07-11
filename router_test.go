@@ -36,7 +36,7 @@ func TestRouterProxiesByHost(t *testing.T) {
 	if err := reg.upsert(Route{Host: "chat.example.com", Kind: "instance", Socket: sock}); err != nil {
 		t.Fatalf("upsert: %v", err)
 	}
-	rt, err := newRouter(reg)
+	rt, err := newRouter(reg, nil)
 	if err != nil {
 		t.Fatalf("new router: %v", err)
 	}
@@ -101,7 +101,7 @@ func TestRouterProxiesWebSocket(t *testing.T) {
 	if err := reg.upsert(Route{Host: "127.0.0.1", Kind: "instance", Socket: sock}); err != nil {
 		t.Fatalf("upsert: %v", err)
 	}
-	rt, err := newRouter(reg)
+	rt, err := newRouter(reg, nil)
 	if err != nil {
 		t.Fatalf("new router: %v", err)
 	}
@@ -149,7 +149,7 @@ func TestRouterRetriesAcrossRestart(t *testing.T) {
 	if err := reg.upsert(Route{Host: "chat.example.com", Kind: "instance", Socket: sock}); err != nil {
 		t.Fatal(err)
 	}
-	rt, err := newRouter(reg)
+	rt, err := newRouter(reg, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -211,7 +211,7 @@ func TestReloadOnlyServesReady(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	rt, err := newRouter(reg)
+	rt, err := newRouter(reg, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -279,7 +279,7 @@ func TestRouterUnknownHostFallback(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open registry: %v", err)
 	}
-	rt, err := newRouter(reg)
+	rt, err := newRouter(reg, nil)
 	if err != nil {
 		t.Fatalf("new router: %v", err)
 	}
