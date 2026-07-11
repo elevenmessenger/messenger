@@ -7,8 +7,13 @@
 # and then expects to find ios/LChat.xcodeproj, so we regenerate it here, right
 # after the clone and before dependency resolution + the build.
 #
-# Xcode Cloud runs this script from the ci_scripts/ directory and exports
-# CI_PRIMARY_REPOSITORY_PATH pointing at the cloned checkout. Homebrew is
+# LOCATION MATTERS: Xcode Cloud only runs ci_scripts/ when it sits next to the
+# Xcode project/workspace. The project lives in ios/, so this folder must be
+# ios/ci_scripts/ — NOT the repo root. (A repo-root ci_scripts is silently
+# ignored for a subdirectory project, which looks like "the hook never ran".)
+#
+# Xcode Cloud runs this from the ci_scripts/ directory and exports
+# CI_PRIMARY_REPOSITORY_PATH pointing at the cloned checkout root. Homebrew is
 # preinstalled on the runners, so we install XcodeGen with it.
 #
 # Scope: iOS only for now (scheme "LChat"). The Mac scheme (LChatMac) pulls in
@@ -23,26 +28,26 @@ echo "pwd                        = $(pwd)"
 echo "script                     = $0"
 echo "CI_PRIMARY_REPOSITORY_PATH = ${CI_PRIMARY_REPOSITORY_PATH:-<unset>}"
 echo "CI_WORKSPACE               = ${CI_WORKSPACE:-<unset>}"
-echo "CI_WORKSPACE_PATH          = ${CI_WORKSPACE_PATH:-<unset>}"
-echo "CI_DERIVED_DATA_PATH       = ${CI_DERIVED_DATA_PATH:-<unset>}"
-echo "CI_XCODE_PROJECT           = ${CI_XCODE_PROJECT:-<unset>}"
-echo "CI_XCODE_SCHEME            = ${CI_XCODE_SCHEME:-<unset>}"
 echo "CI_BUILD_NUMBER            = ${CI_BUILD_NUMBER:-<unset>}"
 
 # Don't let brew spend minutes auto-updating itself/formulae on every build.
 export HOMEBREW_NO_AUTO_UPDATE=1
 export HOMEBREW_NO_INSTALL_CLEANUP=1
 
-# Locate the repo root. Prefer the documented env var; fall back to walking up
-# from this script's own directory (the working dir is ci_scripts/).
-REPO="${CI_PRIMARY_REPOSITORY_PATH:-}"
-if [ -z "$REPO" ]; then
-  REPO="$(cd "$(dirname "$0")/.." && pwd)"
-  echo "▸ CI_PRIMARY_REPOSITORY_PATH unset — derived REPO from script dir"
+# The ios/ directory holds project.yml. Prefer the documented repo-root env var;
+# fall back to the parent of this script's dir (this script lives in ios/ci_scripts).
+if [ -n "${CI_PRIMARY_REPOSITORY_PATH:-}" ]; then
+  IOS_DIR="$CI_PRIMARY_REPOSITORY_PATH/ios"
+else
+  IOS_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+  echo "▸ CI_PRIMARY_REPOSITORY_PATH unset — derived IOS_DIR from script dir"
 fi
-echo "REPO = $REPO"
-echo "──────── repo root listing ────────"
-ls -la "$REPO" || true
+echo "IOS_DIR = $IOS_DIR"
+
+if [ ! -f "$IOS_DIR/project.yml" ]; then
+  echo "✗ ERROR: $IOS_DIR/project.yml not found — repo layout is not what we expect" >&2
+  exit 1
+fi
 
 if ! command -v xcodegen >/dev/null 2>&1; then
   echo "▸ installing xcodegen via Homebrew"
@@ -50,12 +55,7 @@ if ! command -v xcodegen >/dev/null 2>&1; then
 fi
 echo "xcodegen at $(command -v xcodegen) — $(xcodegen --version)"
 
-if [ ! -f "$REPO/ios/project.yml" ]; then
-  echo "✗ ERROR: $REPO/ios/project.yml not found — repo layout is not what we expect" >&2
-  exit 1
-fi
-
-cd "$REPO/ios"
+cd "$IOS_DIR"
 echo "──────── ios/ before generate ────────"
 ls -la
 
@@ -74,11 +74,11 @@ xcodegen generate
 echo "──────── ios/ after generate ────────"
 ls -la
 
-if [ ! -d "$REPO/ios/LChat.xcodeproj" ]; then
-  echo "✗ ERROR: xcodegen ran but $REPO/ios/LChat.xcodeproj does not exist" >&2
+if [ ! -d "$IOS_DIR/LChat.xcodeproj" ]; then
+  echo "✗ ERROR: xcodegen ran but $IOS_DIR/LChat.xcodeproj does not exist" >&2
   exit 1
 fi
 echo "──────── generated schemes ────────"
-ls -la "$REPO/ios/LChat.xcodeproj/xcshareddata/xcschemes/" || true
-echo "✓ project present: $REPO/ios/LChat.xcodeproj"
+ls -la "$IOS_DIR/LChat.xcodeproj/xcshareddata/xcschemes/" || true
+echo "✓ project present: $IOS_DIR/LChat.xcodeproj"
 echo "════════════ ci_post_clone: done ════════════"
