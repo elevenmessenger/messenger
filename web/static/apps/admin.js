@@ -387,6 +387,34 @@ export const app = defineApp({
     levelsNote.textContent =
       "To make a group limited to a level, you need to be a member of that level yourself.";
     levelsSec.appendChild(levelsNote);
+    // Payments: whether members can be charged for a level here. When the
+    // platform supports it but this space hasn't linked a Stripe account, offer
+    // to link one; when it's linked, levels get a "Set a price" control (below).
+    // billingReady gates the per-level price UI in buildLevelBox.
+    let billingReady = false;
+    const paySec = document.createElement("div");
+    paySec.style.cssText = "margin:0 0 12px";
+    levelsSec.appendChild(paySec);
+    const refreshPay = async () => {
+      const st = await bridge.billingStatus();
+      billingReady = !!(st && st.available);
+      paySec.textContent = "";
+      if (!st || !st.platform) return; // payments not offered on this box — say nothing
+      const row = document.createElement("div");
+      row.style.cssText = "display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:13px;color:var(--muted)";
+      const txt = document.createElement("span");
+      txt.textContent = billingReady
+        ? "Paid access levels are on — members pay your Stripe account (we take 10%)."
+        : "Charge for access levels: link your Stripe account to start.";
+      row.appendChild(txt);
+      const link = document.createElement("button");
+      link.className = "linkish";
+      link.textContent = billingReady ? "Change Stripe account" : "Link Stripe account";
+      link.onclick = () => editStripeAccount(refreshPay);
+      row.appendChild(link);
+      paySec.appendChild(row);
+    };
+
     const levelsList = document.createElement("div");
     levelsSec.appendChild(levelsList);
     const levelAddRow = document.createElement("div");
@@ -486,6 +514,42 @@ export const app = defineApp({
       visRow.append(visLabel, visSel);
       box.appendChild(visRow);
 
+      // Price: make a level sellable so members can subscribe. Only shown once
+      // payments are set up for the space (billingReady); otherwise a level is
+      // admin/invite-assigned only. Members pay the admin's Stripe account; the
+      // platform takes a 10% fee.
+      if (billingReady) {
+        const priceRow = document.createElement("div");
+        priceRow.style.cssText = "display:flex;align-items:center;gap:8px;margin-top:6px;flex-wrap:wrap";
+        const priceLabel = document.createElement("span");
+        priceLabel.style.cssText = "font-size:12px;color:var(--muted)";
+        priceLabel.textContent = "Members can subscribe:";
+        const cur = level.price_cents
+          ? `${(level.price_cents / 100).toFixed(level.price_cents % 100 ? 2 : 0)} ${(level.currency || "").toUpperCase()} / ${level.interval || "month"}`
+          : "Not for sale";
+        const priceVal = document.createElement("strong");
+        priceVal.style.fontSize = "13px";
+        priceVal.textContent = cur;
+        const setBtn = document.createElement("button");
+        setBtn.className = "linkish";
+        setBtn.textContent = level.price_cents ? "Change" : "Set a price";
+        setBtn.onclick = () => editLevelPrice(level, () => paintLevels());
+        priceRow.append(priceLabel, priceVal, setBtn);
+        if (level.price_cents) {
+          const clr = document.createElement("button");
+          clr.className = "linkish danger";
+          clr.textContent = "Stop selling";
+          clr.onclick = async () => {
+            clr.disabled = true;
+            const ok = await bridge.setTierPrice(level.id, { cents: 0 });
+            flash(levelsStatus, ok ? "No longer for sale." : "Couldn't update — try again.");
+            await paintLevels();
+          };
+          priceRow.appendChild(clr);
+        }
+        box.appendChild(priceRow);
+      }
+
       if (level.key_lost) {
         // Minted once, every holder gone — unrecoverable by design (keys
         // never re-mint under groups wrapped to the old one). Say so.
@@ -582,7 +646,117 @@ export const app = defineApp({
       return box;
     };
 
+    // A minimal admin modal (its own backdrop, like showInviteModal) for the
+    // two billing config flows. onSave(value) returns truthy to close.
+    const configModal = (title, fields, onSave) => {
+      const backdrop = document.createElement("div");
+      backdrop.style.cssText =
+        "position:fixed;inset:0;background:rgba(0,0,0,0.5);display:flex;align-items:center;justify-content:center;z-index:9999;padding:20px";
+      const cardEl = document.createElement("div");
+      cardEl.style.cssText = "background:var(--panel);border-radius:14px;padding:22px;max-width:340px;width:100%;box-shadow:0 10px 40px rgba(0,0,0,0.3)";
+      const hh = document.createElement("h3");
+      hh.textContent = title;
+      hh.style.cssText = "margin:0 0 14px;font-size:17px;font-weight:700";
+      cardEl.appendChild(hh);
+      const inputs = {};
+      for (const f of fields) {
+        const lab = document.createElement("label");
+        lab.className = "field-label";
+        lab.textContent = f.label;
+        cardEl.appendChild(lab);
+        let el;
+        if (f.options) {
+          el = document.createElement("select");
+          for (const o of f.options) {
+            const opt = document.createElement("option");
+            opt.value = o.value;
+            opt.textContent = o.label;
+            el.appendChild(opt);
+          }
+        } else {
+          el = document.createElement("input");
+          el.type = f.type || "text";
+          if (f.placeholder) el.placeholder = f.placeholder;
+        }
+        if (f.value != null) el.value = f.value;
+        el.style.cssText = "width:100%;margin-bottom:10px";
+        cardEl.appendChild(el);
+        inputs[f.key] = el;
+      }
+      const st = statusLine(cardEl);
+      const foot = document.createElement("div");
+      foot.style.cssText = "display:flex;gap:8px;justify-content:flex-end;margin-top:8px";
+      const cancel = document.createElement("button");
+      cancel.className = "secondary";
+      cancel.textContent = "Cancel";
+      cancel.onclick = () => backdrop.remove();
+      const save = document.createElement("button");
+      save.textContent = "Save";
+      save.onclick = async () => {
+        save.disabled = true;
+        const vals = {};
+        for (const k of Object.keys(inputs)) vals[k] = inputs[k].value.trim();
+        const ok = await onSave(vals);
+        if (ok) backdrop.remove();
+        else {
+          save.disabled = false;
+          flash(st, "Couldn't save — check the values and try again.");
+        }
+      };
+      foot.append(cancel, save);
+      cardEl.appendChild(foot);
+      backdrop.appendChild(cardEl);
+      backdrop.addEventListener("click", (e) => e.target === backdrop && backdrop.remove());
+      document.body.appendChild(backdrop);
+      const first = cardEl.querySelector("input,select");
+      if (first) first.focus();
+    };
+
+    const editStripeAccount = (done) =>
+      configModal(
+        "Link your Stripe account",
+        [{ key: "account", label: "Stripe account id (acct_…)", placeholder: "acct_…", value: "" }],
+        async (v) => {
+          const ok = await bridge.setBillingAccount(v.account);
+          if (ok) await done();
+          return ok;
+        },
+      );
+
+    const editLevelPrice = (level, done) =>
+      configModal(
+        `Price for ${level.name}`,
+        [
+          { key: "amount", label: "Amount", type: "number", value: level.price_cents ? level.price_cents / 100 : "" },
+          {
+            key: "currency",
+            label: "Currency",
+            options: [
+              { value: "eur", label: "EUR (€)" },
+              { value: "usd", label: "USD ($)" },
+              { value: "gbp", label: "GBP (£)" },
+            ],
+          },
+          {
+            key: "interval",
+            label: "Billed",
+            options: [
+              { value: "month", label: "Monthly" },
+              { value: "year", label: "Yearly" },
+            ],
+          },
+        ],
+        async (v) => {
+          const cents = Math.round(parseFloat(v.amount) * 100);
+          if (!(cents > 0)) return false;
+          const ok = await bridge.setTierPrice(level.id, { cents, currency: v.currency, interval: v.interval });
+          if (ok) await done();
+          return ok;
+        },
+      );
+
     const paintLevels = async () => {
+      await refreshPay();
       const levels = await bridge.tiers();
       people = bridge.levelMembers();
       levelsList.textContent = "";
