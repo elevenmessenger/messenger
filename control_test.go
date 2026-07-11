@@ -553,7 +553,7 @@ func TestHibernateOnOrdering(t *testing.T) {
 	confirmPublicReady = func(h, _ string) { calls = append(calls, "confirm "+h) }
 
 	rt, _ := reg.get(host)
-	if err := hibernateOn(reg, rt, "lchat@", "lchat-router"); err != nil {
+	if err := hibernateOn(reg, rt, "lchat@", "lchat-bot@", "lchat-router"); err != nil {
 		t.Fatalf("hibernateOn: %v", err)
 	}
 
@@ -628,7 +628,7 @@ func TestHibernateOffOrdering(t *testing.T) {
 	}
 
 	rt, _ := reg.get(host)
-	if err := hibernateOff(reg, rt, "lchat@", "lchat-router"); err != nil {
+	if err := hibernateOff(reg, rt, "lchat@", "lchat-bot@", "lchat-router"); err != nil {
 		t.Fatalf("hibernateOff: %v", err)
 	}
 	want := []string{"reload lchat-router", "enable --now lchat@" + host}
@@ -637,6 +637,69 @@ func TestHibernateOffOrdering(t *testing.T) {
 	}
 	if got, _ := reg.get(host); got == nil || got.Hibernate {
 		t.Error("flag still set after flip-off")
+	}
+}
+
+// A host with a bot sidecar staged (its -bot.env exists) hands the sidecar
+// over at the hibernate flips: --on disables the always-on unit BEFORE the
+// router reload (the activator co-spawns from then on; a systemd sidecar and
+// a co-spawned one would double every bot reply), and --off re-enables it
+// LAST — only after the instance unit is healthy, add-bot's "instance first"
+// bootstrap order. A host without one (the two ordering tests above) never
+// touches the bot unit.
+func TestHibernateFlipHandsSidecarUnitOver(t *testing.T) {
+	reg := controlTestEnv(t)
+	const host = "flip-bots.example.com"
+	sock := filepath.Join(instanceSocketDir, host+".sock")
+	if err := reg.upsert(Route{Host: host, Kind: "instance", Socket: sock, Status: "ready"}); err != nil {
+		t.Fatal(err)
+	}
+	// The instance env (hibernateOn chowns it) and the sidecar staging —
+	// exactly what add-instance + add-bot leave on disk.
+	if err := os.WriteFile(filepath.Join(instanceDataDir, host+".env"), []byte("LCHAT_ADMIN_TOKEN=t\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(botEnvPath(host), []byte("LCHAT_BASE=https://"+host+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(botSessionDir(host), 0o750); err != nil {
+		t.Fatal(err)
+	}
+
+	var calls []string
+	systemctl = func(args ...string) error {
+		call := strings.Join(args, " ")
+		calls = append(calls, call)
+		if call == "enable --now lchat@"+host {
+			// Bind like a started unit so hibernateOff's health check passes.
+			ln, err := net.Listen("unix", sock)
+			if err != nil {
+				return err
+			}
+			srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(200) })}
+			go srv.Serve(ln)
+			t.Cleanup(func() { srv.Close() })
+		}
+		return nil
+	}
+
+	rt, _ := reg.get(host)
+	if err := hibernateOn(reg, rt, "lchat@", "lchat-bot@", "lchat-router"); err != nil {
+		t.Fatalf("hibernateOn: %v", err)
+	}
+	wantOn := []string{"disable --now lchat@" + host, "disable --now lchat-bot@" + host, "reload lchat-router"}
+	if !reflect.DeepEqual(calls, wantOn) {
+		t.Errorf("flip-on sequence = %v, want %v", calls, wantOn)
+	}
+
+	calls = nil
+	rt, _ = reg.get(host)
+	if err := hibernateOff(reg, rt, "lchat@", "lchat-bot@", "lchat-router"); err != nil {
+		t.Fatalf("hibernateOff: %v", err)
+	}
+	wantOff := []string{"reload lchat-router", "enable --now lchat@" + host, "enable --now lchat-bot@" + host}
+	if !reflect.DeepEqual(calls, wantOff) {
+		t.Errorf("flip-off sequence = %v, want %v", calls, wantOff)
 	}
 }
 

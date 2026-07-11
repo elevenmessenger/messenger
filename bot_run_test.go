@@ -9,6 +9,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -488,5 +489,47 @@ func TestBotEngineChangelogBadge(t *testing.T) {
 	s.db.sql.QueryRow("SELECT COALESCE(kind, '') FROM bot_configs WHERE user_id = ?", uid).Scan(&kind)
 	if kind != "bot" {
 		t.Fatalf("announcer with a key present should badge bot, got %q", kind)
+	}
+}
+
+// The live sidecar marks EVERY request it makes to its instance — the
+// WebSocket dial and all REST calls — with bot.SidecarHeader, so a hibernating
+// instance's router can exclude bot traffic from its idle clock and refuse to
+// be woken by a sidecar reconnect loop (activator.go). Pinned at the wire: a
+// recording front door in the engine's path fails the test on any unmarked
+// request. (Provisioning happens against the unwrapped server on purpose —
+// claiming an invite is an operator action and stays unmarked.)
+func TestBotRuntimeMarksAllRequests(t *testing.T) {
+	ts, s := newTestServer(t)
+	handler := s.handler()
+	var seen atomic.Int32
+	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen.Add(1)
+		if r.Header.Get(bot.SidecarHeader) == "" {
+			t.Errorf("unmarked sidecar request: %s %s", r.Method, r.URL.Path)
+		}
+		handler.ServeHTTP(w, r)
+	}))
+	t.Cleanup(front.Close)
+
+	eleven := provisionNamed(t, ts.URL, "Eleven", true)
+	sessionPath := t.TempDir() + "/eleven.session.json"
+	if err := eleven.Save(sessionPath); err != nil {
+		t.Fatal(err)
+	}
+
+	ready := make(chan struct{})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	eng := &bot.Engine{Base: front.URL, Session: eleven, SessionPath: sessionPath,
+		Recipe: bot.DefaultRecipe(), Ready: func() { close(ready) }, Logf: t.Logf}
+	go eng.Run(ctx)
+	awaitReady(t, ready)
+
+	// Ready fires after the connect sequence — config, roster, threads,
+	// declare-kind, catch-up, and the WS upgrade itself — all through the
+	// front door; make sure it actually saw them.
+	if seen.Load() < 5 {
+		t.Fatalf("front door saw only %d engine requests", seen.Load())
 	}
 }
