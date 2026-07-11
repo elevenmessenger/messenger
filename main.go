@@ -375,6 +375,8 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("POST /api/tiers/{id}/remove", s.postTierRemove)
 	mux.HandleFunc("POST /api/tiers/{id}/keys", s.postTierKeys)
 	mux.HandleFunc("POST /api/tiers/{id}/nudge", s.nudgeTierKey)
+	mux.HandleFunc("POST /api/tiers/{id}/policy", s.postTierPolicy)
+	mux.HandleFunc("POST /api/tiers/{id}/show", s.postTierShow)
 	mux.HandleFunc("POST /api/label", s.postLabel)
 	mux.HandleFunc("POST /api/presence", s.postPresence)
 	mux.HandleFunc("POST /api/avatar", s.postAvatar)
@@ -1472,7 +1474,7 @@ func (s *Server) adminTiers(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAdmin(w, r) {
 		return
 	}
-	ts, err := s.db.listTiers("")
+	ts, err := s.db.listTiers("", true)
 	if err != nil {
 		httpError(w, http.StatusInternalServerError, "db error")
 		return
@@ -1515,7 +1517,7 @@ func (s *Server) getTiers(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"tiers": []Tier{}})
 		return
 	}
-	ts, err := s.db.listTiers(uid)
+	ts, err := s.db.listTiers(uid, s.db.userRole(uid) == "admin")
 	if err != nil {
 		httpError(w, http.StatusInternalServerError, "db error")
 		return
@@ -1729,6 +1731,67 @@ func (s *Server) nudgeTierKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.prodTierHolders(tierID, uid)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// postTierPolicy sets a level's visibility policy — admin-gated (it's space
+// policy, like management). 'shown' | 'hidden' | 'user'.
+func (s *Server) postTierPolicy(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Token  string `json:"token"`
+		Policy string `json:"policy"`
+	}
+	if json.NewDecoder(r.Body).Decode(&body) != nil {
+		httpError(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	if _, ok := s.tierAdmin(w, body.Token); !ok {
+		return
+	}
+	if body.Policy != "shown" && body.Policy != "hidden" && body.Policy != "user" {
+		httpError(w, http.StatusBadRequest, "bad policy")
+		return
+	}
+	if !s.db.tierExists(r.PathValue("id")) {
+		httpError(w, http.StatusBadRequest, "no such level")
+		return
+	}
+	if err := s.db.setTierVisibility(r.PathValue("id"), body.Policy); err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// postTierShow is a member's own show/hide choice for a level they're in —
+// honoured only while the level's policy is 'user' (else the admin policy
+// decides). Members choose whether THEIR membership shows to non-members.
+func (s *Server) postTierShow(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Token string `json:"token"`
+		Show  bool   `json:"show"`
+	}
+	if json.NewDecoder(r.Body).Decode(&body) != nil {
+		httpError(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	if !s.tokenOK(body.Token) {
+		httpError(w, http.StatusForbidden, "not a member")
+		return
+	}
+	uid, ok := s.db.deviceTokenUser(body.Token)
+	if !ok {
+		httpError(w, http.StatusForbidden, "no user for token")
+		return
+	}
+	if !s.db.tierMember(r.PathValue("id"), uid) {
+		httpError(w, http.StatusForbidden, "not in this level")
+		return
+	}
+	if err := s.db.setUserTierVisible(r.PathValue("id"), uid, body.Show); err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 

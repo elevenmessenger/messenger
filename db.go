@@ -586,6 +586,16 @@ CREATE TABLE IF NOT EXISTS member_bots (
 		// access level — its claimer is assigned the level on first-device
 		// claim ('invite' source). Admin-set only.
 		"ALTER TABLE key_invites ADD COLUMN tier_id TEXT",
+		// Level visibility policy (admin-set, per level): 'shown' (on everyone's
+		// profile — the default, = today's behaviour), 'hidden' (only the
+		// level's own members see who's in it — non-members never do), or
+		// 'user' (each member chooses via user_tiers.visible). NB: "hidden"
+		// can only mean hidden-from-NON-members — a level's members share its
+		// key, so they inherently know each other (E2E, not a choice).
+		"ALTER TABLE tiers ADD COLUMN visibility TEXT NOT NULL DEFAULT 'shown'",
+		// Per-member show/hide, consulted only when the level's policy is
+		// 'user'. Default 1 = shown.
+		"ALTER TABLE user_tiers ADD COLUMN visible INTEGER NOT NULL DEFAULT 1",
 		// One-way mint marker: set (transactionally, with the first grants)
 		// when a level's key is first created. "Zero key rows" must NOT mean
 		// "never minted" — holders can all be removed later, and silently
@@ -1700,6 +1710,11 @@ type Tier struct {
 	// KeyLost: the key was minted but every holder is gone — unrecoverable
 	// (grants are refused with 410); the level should be deleted and remade.
 	KeyLost bool `json:"key_lost,omitempty"`
+	// Visibility policy: 'shown' | 'hidden' | 'user' (see the schema comment).
+	Visibility string `json:"visibility,omitempty"`
+	// Hidden: MY membership of this level is currently hidden from non-members
+	// — meaningful only when I'm a member and Visibility=='user'.
+	Hidden bool `json:"hidden,omitempty"`
 }
 
 func (db *DB) createTier(name string) (string, error) {
@@ -1910,12 +1925,22 @@ func (db *DB) idColumn(query, arg string) ([]string, error) {
 // listTiers returns every tier (names are plaintext space policy, visible to
 // all members like the roster), personalised with the caller's membership,
 // their wrapped key copy, and who already holds one.
-func (db *DB) listTiers(userID string) ([]Tier, error) {
+// listTiers returns every level, personalised to userID. isAdmin callers (and
+// the level's own members) get the FULL member/holder lists — an admin manages
+// them, and a member must be able to wrap the key to every co-member. To an
+// OUTSIDER (not a member, not admin) each level's members are filtered by its
+// visibility policy: 'shown' → all, 'hidden' → none, 'user' → only members who
+// opted visible. So a hidden level never leaks its roster to non-members, while
+// the crypto's own truth — members know each other — is preserved.
+func (db *DB) listTiers(userID string, isAdmin bool) ([]Tier, error) {
 	rows, err := db.sql.Query(`
 		SELECT t.id, t.name, t.created_at, COALESCE(k.wrapped, ''), COALESCE(t.key_minted, 0),
-		  EXISTS(SELECT 1 FROM user_tiers m WHERE m.tier_id = t.id AND m.user_id = ?)
+		  COALESCE(t.visibility, 'shown'),
+		  CASE WHEN m.user_id IS NULL THEN 0 ELSE 1 END,
+		  COALESCE(m.visible, 1)
 		FROM tiers t
 		LEFT JOIN tier_keys k ON k.tier_id = t.id AND k.user_id = ?
+		LEFT JOIN user_tiers m ON m.tier_id = t.id AND m.user_id = ?
 		ORDER BY t.created_at, t.id`, userID, userID)
 	if err != nil {
 		return nil, err
@@ -1923,28 +1948,69 @@ func (db *DB) listTiers(userID string) ([]Tier, error) {
 	defer rows.Close()
 	out := []Tier{}
 	minted := []bool{}
+	myVisible := []bool{}
 	for rows.Next() {
 		var t Tier
-		var m int
-		if err := rows.Scan(&t.ID, &t.Name, &t.CreatedAt, &t.Wrapped, &m, &t.Mine); err != nil {
+		var m, mine, vis int
+		if err := rows.Scan(&t.ID, &t.Name, &t.CreatedAt, &t.Wrapped, &m, &t.Visibility, &mine, &vis); err != nil {
 			return nil, err
 		}
+		t.Mine = mine == 1
 		minted = append(minted, m == 1)
+		myVisible = append(myVisible, vis == 1)
 		out = append(out, t)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
 	for i := range out {
-		if out[i].Members, err = db.tierMemberIDs(out[i].ID); err != nil {
+		insider := isAdmin || out[i].Mine
+		if insider {
+			if out[i].Members, err = db.tierMemberIDs(out[i].ID); err != nil {
+				return nil, err
+			}
+			if out[i].Have, err = db.tierHolderIDs(out[i].ID); err != nil {
+				return nil, err
+			}
+			out[i].KeyLost = minted[i] && len(out[i].Have) == 0
+		} else if out[i].Members, err = db.publicTierMemberIDs(out[i].ID, out[i].Visibility); err != nil {
 			return nil, err
 		}
-		if out[i].Have, err = db.tierHolderIDs(out[i].ID); err != nil {
-			return nil, err
-		}
-		out[i].KeyLost = minted[i] && len(out[i].Have) == 0
+		// My own show/hide state — only a control when I'm a member of a
+		// 'user'-policy level; otherwise the policy decides, no personal say.
+		out[i].Hidden = out[i].Mine && out[i].Visibility == "user" && !myVisible[i]
 	}
 	return out, nil
+}
+
+// publicTierMemberIDs is the member list an OUTSIDER may see: all for 'shown',
+// none for 'hidden', the opted-in subset for 'user'.
+func (db *DB) publicTierMemberIDs(tierID, visibility string) ([]string, error) {
+	switch visibility {
+	case "hidden":
+		return []string{}, nil
+	case "user":
+		return db.idColumn("SELECT user_id FROM user_tiers WHERE tier_id = ? AND COALESCE(visible, 1) = 1", tierID)
+	default: // shown
+		return db.tierMemberIDs(tierID)
+	}
+}
+
+// setTierVisibility sets a level's admin policy ('shown'|'hidden'|'user').
+func (db *DB) setTierVisibility(tierID, visibility string) error {
+	_, err := db.sql.Exec("UPDATE tiers SET visibility = ? WHERE id = ?", visibility, tierID)
+	return err
+}
+
+// setUserTierVisible sets one member's show/hide for a level (their own choice,
+// honoured only while the level's policy is 'user').
+func (db *DB) setUserTierVisible(tierID, userID string, visible bool) error {
+	v := 0
+	if visible {
+		v = 1
+	}
+	_, err := db.sql.Exec("UPDATE user_tiers SET visible = ? WHERE tier_id = ? AND user_id = ?", v, tierID, userID)
+	return err
 }
 
 type Thread struct {

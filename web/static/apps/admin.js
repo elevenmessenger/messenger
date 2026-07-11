@@ -438,6 +438,45 @@ export const app = defineApp({
       head.append(name, count, spacer, editBtn, delBtn);
       box.appendChild(head);
 
+      // Who can see who's in this level. "Members choose" hands each member
+      // the toggle in their own profile. All three hide the roster only from
+      // NON-members — a level's members share its key, so they always know
+      // each other.
+      const visRow = document.createElement("div");
+      visRow.style.cssText = "display:flex;align-items:center;gap:8px;margin-top:6px";
+      const visLabel = document.createElement("span");
+      visLabel.style.cssText = "font-size:12px;color:var(--muted)";
+      visLabel.textContent = "Shown on profiles:";
+      const visSel = document.createElement("select");
+      visSel.setAttribute("aria-label", `Who sees who's in ${level.name}`);
+      for (const [val, text] of [
+        ["shown", "Everyone"],
+        ["hidden", "Only its members"],
+        ["user", "Members choose"],
+      ]) {
+        const o = document.createElement("option");
+        o.value = val;
+        o.textContent = text;
+        visSel.appendChild(o);
+      }
+      visSel.value = level.visibility || "shown";
+      visSel.onchange = async () => {
+        const prev = level.visibility || "shown";
+        const want = visSel.value;
+        visSel.disabled = true;
+        const ok = await bridge.setTierPolicy(level.id, want);
+        visSel.disabled = false;
+        if (ok) {
+          level.visibility = want;
+          flash(levelsStatus, "Saved.");
+        } else {
+          visSel.value = prev;
+          flash(levelsStatus, "Couldn't save — try again.");
+        }
+      };
+      visRow.append(visLabel, visSel);
+      box.appendChild(visRow);
+
       if (level.key_lost) {
         // Minted once, every holder gone — unrecoverable by design (keys
         // never re-mint under groups wrapped to the old one). Say so.

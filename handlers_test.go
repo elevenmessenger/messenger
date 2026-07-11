@@ -2292,7 +2292,9 @@ func TestTiers(t *testing.T) {
 		t.Fatalf("remove: code=%d", code)
 	}
 	got = tiersFor(tokC)
-	if got[0].Mine || got[0].Wrapped != "" || len(got[0].Members) != 1 || len(got[0].Have) != 1 {
+	// Cal is now an outsider: on this default 'shown' level they still see the
+	// member list (Bea), but the holder list is insiders/admins only.
+	if got[0].Mine || got[0].Wrapped != "" || len(got[0].Members) != 1 || len(got[0].Have) != 0 {
 		t.Fatalf("after remove: %+v", got[0])
 	}
 
@@ -2533,7 +2535,7 @@ func TestTierKeyLifecycle(t *testing.T) {
 	if code := do("POST", "/api/tiers/"+tid+"/keys", `{"token":"`+tokAdmin+`","grants":[{"user_id":"`+uidB+`","wrapped":"w2"}]}`); code != 410 {
 		t.Fatalf("grant on lost key: code=%d, want 410 (never a silent re-mint)", code)
 	}
-	tiers, err := srv.db.listTiers(uidAdmin)
+	tiers, err := srv.db.listTiers(uidAdmin, true)
 	if err != nil || len(tiers) != 1 || !tiers[0].KeyLost {
 		t.Fatalf("key_lost not reported: %+v err=%v", tiers, err)
 	}
@@ -2736,5 +2738,116 @@ func TestCohortInviteFromChat(t *testing.T) {
 	}
 	if !srv.db.tierMember(tid, ki.UserID) {
 		t.Fatalf("chat-invite claimer not in the level")
+	}
+}
+
+// TestTierVisibility: admin policy (shown/hidden/user) and the per-member
+// choice govern what an OUTSIDER sees in a level's member list; insiders and
+// admins always see the full roster (they hold the shared key).
+func TestTierVisibility(t *testing.T) {
+	ts, srv := newTestServer(t)
+
+	mkUser := func(label string) (tok, uid string) {
+		u, err := srv.db.createUser(label)
+		if err != nil {
+			t.Fatalf("createUser: %v", err)
+		}
+		if err := srv.db.createKeyInvite("inv-"+label, u, "wrap", testClaimHash, 0); err != nil {
+			t.Fatalf("createKeyInvite: %v", err)
+		}
+		tk, ok, err := srv.db.claimKeyInvite("inv-"+label, label, "", testClaimSecret)
+		if err != nil || !ok {
+			t.Fatalf("claim: ok=%v err=%v", ok, err)
+		}
+		if err := srv.db.setUserPublicKey(u, "pub-"+label); err != nil {
+			t.Fatalf("setUserPublicKey: %v", err)
+		}
+		return tk, u
+	}
+	do := func(method, path, body string) int {
+		req, _ := http.NewRequest(method, ts.URL+path, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("%s %s: %v", method, path, err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	tierRow := func(tok, id string) Tier {
+		resp, err := http.Get(ts.URL + "/api/tiers?token=" + tok)
+		if err != nil {
+			t.Fatalf("get tiers: %v", err)
+		}
+		defer resp.Body.Close()
+		var out struct {
+			Tiers []Tier `json:"tiers"`
+		}
+		json.NewDecoder(resp.Body).Decode(&out)
+		for _, tr := range out.Tiers {
+			if tr.ID == id {
+				return tr
+			}
+		}
+		t.Fatalf("tier %s not in %s's view", id, tok)
+		return Tier{}
+	}
+
+	tokAdmin, uidAdmin := mkUser("Root")
+	if err := srv.db.setUserRole(uidAdmin, "admin"); err != nil {
+		t.Fatalf("setUserRole: %v", err)
+	}
+	_, uidB := mkUser("Bea")
+	tokOut, _ := mkUser("Outsider")
+
+	tid, _ := srv.db.createTier("VIP")
+	if err := srv.db.assignTier(tid, uidB, "admin"); err != nil {
+		t.Fatalf("assign: %v", err)
+	}
+
+	// Default 'shown': the outsider sees Bea.
+	if m := tierRow(tokOut, tid).Members; len(m) != 1 || m[0] != uidB {
+		t.Fatalf("shown → outsider sees members: %v", m)
+	}
+
+	// Only admins set policy.
+	if code := do("POST", "/api/tiers/"+tid+"/policy", `{"token":"`+tokOut+`","policy":"hidden"}`); code != 403 {
+		t.Fatalf("non-admin policy: code=%d, want 403", code)
+	}
+	if code := do("POST", "/api/tiers/"+tid+"/policy", `{"token":"`+tokAdmin+`","policy":"nope"}`); code != 400 {
+		t.Fatalf("bad policy value: code=%d, want 400", code)
+	}
+
+	// 'hidden': the outsider sees an empty roster; the admin still sees Bea.
+	if code := do("POST", "/api/tiers/"+tid+"/policy", `{"token":"`+tokAdmin+`","policy":"hidden"}`); code != 200 {
+		t.Fatalf("set hidden: code=%d", code)
+	}
+	if m := tierRow(tokOut, tid).Members; len(m) != 0 {
+		t.Fatalf("hidden → outsider sees nobody: %v", m)
+	}
+	if m := tierRow(tokAdmin, tid).Members; len(m) != 1 {
+		t.Fatalf("hidden → admin still sees members: %v", m)
+	}
+
+	// 'user': Bea shows by default; when she hides, the outsider loses her.
+	if code := do("POST", "/api/tiers/"+tid+"/policy", `{"token":"`+tokAdmin+`","policy":"user"}`); code != 200 {
+		t.Fatalf("set user: code=%d", code)
+	}
+	if m := tierRow(tokOut, tid).Members; len(m) != 1 {
+		t.Fatalf("user default → outsider sees Bea: %v", m)
+	}
+	// Only a member sets their own show/hide — an outsider can't touch it.
+	if code := do("POST", "/api/tiers/"+tid+"/show", `{"token":"`+tokOut+`","show":false}`); code != 403 {
+		t.Fatalf("outsider sets show: code=%d, want 403", code)
+	}
+	// Bea hides herself → the outsider loses her, the admin still sees her.
+	if err := srv.db.setUserTierVisible(tid, uidB, false); err != nil {
+		t.Fatalf("hide: %v", err)
+	}
+	if m := tierRow(tokOut, tid).Members; len(m) != 0 {
+		t.Fatalf("user + Bea hidden → outsider sees nobody: %v", m)
+	}
+	if m := tierRow(tokAdmin, tid).Members; len(m) != 1 {
+		t.Fatalf("user + Bea hidden → admin still sees Bea: %v", m)
 	}
 }

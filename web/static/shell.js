@@ -1474,6 +1474,21 @@ window.addEventListener("focus", () => {
   loadTiers();
 });
 
+// A member's own show/hide for a level (honoured only under the "user"
+// policy). Used by the self-view in Edit profile; returns true on success.
+async function setTierShown(id, show) {
+  try {
+    const r = await fetch(`/api/tiers/${encodeURIComponent(id)}/show`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token: session.token, show }),
+    });
+    return r.ok;
+  } catch {
+    return false;
+  }
+}
+
 // Make sure every member of a level holds its key, as far as THIS client can:
 // wrap with our copy if we hold one, or mint if nobody holds one yet (the mint
 // moment — the server allows it for admins only). A minting admin who isn't a
@@ -4146,6 +4161,32 @@ setSetupBridge({
   // Set a level's membership to exactly memberIds: assign the missing, remove
   // the dropped, then get keys to whoever this client can reach (minting on
   // first use — see ensureTierKeys for the no-copy-for-curators rule).
+  // Admin sets a level's visibility policy: "shown" | "hidden" | "user".
+  setTierPolicy: async (id, policy) => {
+    try {
+      const r = await fetch(`/api/tiers/${encodeURIComponent(id)}/policy`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token: session.token, policy }),
+      });
+      return r.ok;
+    } catch {
+      return false;
+    }
+  },
+  // A member's own show/hide for a level (honoured only under the "user" policy).
+  setTierShown: async (id, show) => {
+    try {
+      const r = await fetch(`/api/tiers/${encodeURIComponent(id)}/show`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token: session.token, show }),
+      });
+      return r.ok;
+    } catch {
+      return false;
+    }
+  },
   setTierMembers: async (id, memberIds) => {
     try {
       await loadTiers();
@@ -8217,6 +8258,8 @@ function editProfile() {
   levelChips.style.justifyContent = "flex-start"; // left-aligned under the label
   card.appendChild(levelLabel);
   card.appendChild(levelChips);
+  const levelNotes = document.createElement("div");
+  card.appendChild(levelNotes);
   loadTiers().then(() => {
     const mine = tiers.filter((tt) => (tt.members || []).includes(myUserId));
     if (!mine.length) return;
@@ -8226,6 +8269,37 @@ function editProfile() {
       chip.className = "level-chip";
       chip.textContent = tt.name;
       levelChips.appendChild(chip);
+    }
+    // Per-level visibility in the member's own words:
+    //  - "user"  → a live toggle they control.
+    //  - "hidden" → a muted note (members-only; no control).
+    //  - "shown"  → nothing (the default; a note per level would be clutter).
+    for (const tt of mine) {
+      if (tt.visibility === "user") {
+        const row = document.createElement("label");
+        row.style.cssText =
+          "display:flex;align-items:center;gap:8px;font-size:13px;color:var(--muted);margin-top:8px;cursor:pointer";
+        const cb = document.createElement("input");
+        cb.type = "checkbox";
+        cb.checked = !tt.hidden; // hidden=true → currently NOT shown to others
+        cb.onchange = async () => {
+          cb.disabled = true;
+          const ok = await setTierShown(tt.id, cb.checked);
+          cb.disabled = false;
+          if (ok) tt.hidden = !cb.checked;
+          else cb.checked = !cb.checked; // revert on failure
+        };
+        const txt = document.createElement("span");
+        txt.textContent = `Show “${tt.name}” on my profile`;
+        row.append(cb, txt);
+        levelNotes.appendChild(row);
+      } else if (tt.visibility === "hidden") {
+        const note = document.createElement("p");
+        note.className = "sub";
+        note.style.margin = "6px 0 0";
+        note.textContent = `“${tt.name}” shows only to its members.`;
+        levelNotes.appendChild(note);
+      }
     }
   });
 
