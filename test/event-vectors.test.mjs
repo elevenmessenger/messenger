@@ -21,6 +21,7 @@ function testChatMsgFold(state, event, meta) {
   if (event.replyTo) raw.replyTo = { ...event.replyTo };
   if (Array.isArray(event.actions) && event.actions.length) raw.actions = event.actions;
   if (event.action) raw.action = true;
+  if (event.warn) raw.warn = true;
   const msgs = [
     ...state.msgs,
     {
@@ -34,6 +35,7 @@ function testChatMsgFold(state, event, meta) {
       reply: event.replyTo ? { id: event.replyTo.id || 0, name: event.replyTo.name || "", snippet: event.replyTo.snippet || "" } : null,
       actions: raw.actions || [],
       action: !!event.action,
+      warn: !!event.warn,
       reactions: [],
       edited: false,
       raw,
@@ -193,6 +195,7 @@ allVectors.chat.forEach((vector) => {
       assert.strictEqual(msg.uid, vector.expected_fold_event.uid || "", "uid should match");
       assert.strictEqual(msg.ts, vector.expected_fold_event.ts, "ts should match (ms)");
       assert.strictEqual(msg.action, vector.expected_fold_event.action || false, "action flag should match");
+      assert.strictEqual(msg.warn, vector.expected_fold_event.warn || false, "warn flag should match");
 
       // Attachments
       if (vector.expected_fold_event.attachments) {

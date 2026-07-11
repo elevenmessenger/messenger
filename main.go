@@ -419,6 +419,11 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("GET /api/prefs", s.getPrefs)
 	mux.HandleFunc("POST /api/prefs", s.postPrefs)
 	mux.HandleFunc("POST /api/dm-privacy", s.postDMPrivacy)
+	mux.HandleFunc("POST /api/reports", s.postReport)
+	mux.HandleFunc("GET /api/admin/reports", s.adminReports)
+	mux.HandleFunc("POST /api/admin/reports/{id}/resolve", s.resolveReportHandler)
+	mux.HandleFunc("POST /api/admin/warn", s.adminWarn)
+	mux.HandleFunc("GET /api/admin/audit", s.adminAudit)
 	mux.HandleFunc("POST /api/group-description", s.postGroupDescription)
 	mux.HandleFunc("GET /api/threads", s.getThreads)
 	mux.HandleFunc("POST /api/threads", s.postThread)
@@ -1682,13 +1687,17 @@ func (s *Server) postTierRemove(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusBadRequest, "bad request")
 		return
 	}
-	if _, ok := s.tierAdmin(w, body.Token); !ok {
+	uid, ok := s.tierAdmin(w, body.Token)
+	if !ok {
 		return
 	}
 	if err := s.db.unassignTier(r.PathValue("id"), body.UserID); err != nil {
 		httpError(w, http.StatusInternalServerError, "db error")
 		return
 	}
+	// Taking an access level away is a moderation-grade action (the "demote"
+	// rung on the ladder, issue #578) — record it.
+	s.db.addAudit(uid, "level.removed", body.UserID, "", "", r.PathValue("id"))
 	s.prodTiersChanged(body.UserID)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
@@ -2529,6 +2538,12 @@ func (s *Server) postThreadRemove(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusInternalServerError, "db error")
 		return
 	}
+	// Any member can remove in a flat group; only an ADMIN doing it is a
+	// moderation action worth the audit log (issue #578) — ordinary member
+	// removals would drown the log in group housekeeping.
+	if s.db.userRole(uid) == "admin" {
+		s.db.addAudit(uid, "thread.removed", body.UserID, threadID, "", "")
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
@@ -3061,7 +3076,184 @@ func (s *Server) removeUser(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusInternalServerError, "db error")
 		return
 	}
+	// Removal is a moderation action — it lands in the audit log (issue #578).
+	s.db.addAudit(s.adminActor(r), "member.removed", r.PathValue("id"), "", "", "")
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// adminActor resolves who performed an admin action for the audit log: the
+// admin member's uid when the bearer is a device token, else "console" (the
+// break-glass admin token has no member identity).
+func (s *Server) adminActor(r *http.Request) string {
+	const p = "Bearer "
+	h := r.Header.Get("Authorization")
+	if strings.HasPrefix(h, p) {
+		if uid, ok := s.db.deviceTokenUser(strings.TrimSpace(strings.TrimPrefix(h, p))); ok {
+			return uid
+		}
+	}
+	return "console"
+}
+
+// postReport files a report (issue #578): queue metadata for the server, the
+// report's words sealed to each admin's public key by the reporter's client.
+// Reports are testimony — the server can't verify them, and the UI says so.
+func (s *Server) postReport(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Token      string `json:"token"`
+		ReportedID string `json:"reported_id"`
+		ThreadID   string `json:"thread_id"`
+		Blobs      []struct {
+			AdminID string `json:"admin_id"`
+			Blob    string `json:"blob"`
+		} `json:"blobs"`
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+	if json.NewDecoder(r.Body).Decode(&body) != nil {
+		httpError(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	if !s.tokenOK(body.Token) {
+		httpError(w, http.StatusForbidden, "not a member")
+		return
+	}
+	uid, ok := s.db.deviceTokenUser(body.Token)
+	if !ok {
+		httpError(w, http.StatusForbidden, "no user for token")
+		return
+	}
+	if body.ReportedID == "" || body.ReportedID == uid || !s.db.userExists(body.ReportedID) {
+		httpError(w, http.StatusBadRequest, "bad reported_id")
+		return
+	}
+	if body.ThreadID != "" && !s.db.threadMember(body.ThreadID, uid) {
+		httpError(w, http.StatusForbidden, "not a thread member")
+		return
+	}
+	// The report-abuse brake (content-blind): filing is cheap for a person,
+	// expensive as a flood. Repeat-filer counts also surface in the queue.
+	if s.db.reportsSince(uid, time.Now().Add(-time.Hour).Unix()) >= 5 {
+		httpError(w, http.StatusTooManyRequests, "too many reports — try again later")
+		return
+	}
+	// Every blob must be addressed to a current admin, and there must be at
+	// least one — a report nobody can read helps no one.
+	if len(body.Blobs) == 0 || len(body.Blobs) > 32 {
+		httpError(w, http.StatusBadRequest, "bad blobs")
+		return
+	}
+	blobs := map[string]string{}
+	for _, b := range body.Blobs {
+		if b.Blob == "" || len(b.Blob) > 64*1024 || s.db.userRole(b.AdminID) != "admin" {
+			httpError(w, http.StatusBadRequest, "bad blobs")
+			return
+		}
+		blobs[b.AdminID] = b.Blob
+	}
+	id, err := s.db.createReport(uid, body.ReportedID, body.ThreadID, blobs)
+	if err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	// Nudge admins' live clients so the queue badge updates without a reload.
+	admins, _ := s.db.adminUserIDs()
+	if len(admins) > 0 {
+		set := map[string]bool{}
+		for _, a := range admins {
+			set[a] = true
+		}
+		out, _ := json.Marshal(map[string]any{"type": "report_filed", "report_id": id})
+		s.hub.broadcast <- outbound{members: set, data: out}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": id})
+}
+
+// adminReports lists the moderation queue. The metadata is admin-auth like the
+// rest of /api/admin; the content blob in each row is the CALLER's sealed copy
+// (only an admin member's client holds the key to open it — the break-glass
+// console token sees metadata only, by construction).
+func (s *Server) adminReports(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAdmin(w, r) {
+		return
+	}
+	actor := s.adminActor(r)
+	reports, err := s.db.listReports(actor)
+	if err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"reports": reports})
+}
+
+// resolveReportHandler records a report's outcome (the action itself — remove,
+// warn, demote — runs through its own endpoint first; this closes the loop).
+func (s *Server) resolveReportHandler(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAdmin(w, r) {
+		return
+	}
+	var body struct {
+		Action string `json:"action"`
+	}
+	if json.NewDecoder(r.Body).Decode(&body) != nil {
+		httpError(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	switch body.Action {
+	case "dismissed", "warned", "removed_thread", "removed_space", "demoted", "banned":
+	default:
+		httpError(w, http.StatusBadRequest, "bad action")
+		return
+	}
+	id := r.PathValue("id")
+	ok, err := s.db.resolveReport(id, body.Action, s.adminActor(r))
+	if err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	if !ok {
+		httpError(w, http.StatusConflict, "already resolved")
+		return
+	}
+	s.db.addAudit(s.adminActor(r), "report.resolved", "", "", id, body.Action)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// adminWarn records that a warning was issued (issue #578). The warning's
+// words travel as an ordinary E2EE DM from the admin's client with a `warn`
+// flag inside the ciphertext — the server records only that the rung was used.
+func (s *Server) adminWarn(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAdmin(w, r) {
+		return
+	}
+	var body struct {
+		UserID   string `json:"user_id"`
+		ReportID string `json:"report_id"`
+	}
+	if json.NewDecoder(r.Body).Decode(&body) != nil || body.UserID == "" {
+		httpError(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	if !s.db.userExists(body.UserID) {
+		httpError(w, http.StatusBadRequest, "no such user")
+		return
+	}
+	s.db.addAudit(s.adminActor(r), "member.warned", body.UserID, "", body.ReportID, "")
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// adminAudit pages the moderation audit log, newest first.
+func (s *Server) adminAudit(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAdmin(w, r) {
+		return
+	}
+	before, _ := strconv.ParseInt(r.URL.Query().Get("before"), 10, 64)
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	entries, err := s.db.listAudit(before, limit)
+	if err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"entries": entries})
 }
 
 // createDeviceInvite lets a member mint a fresh invite for their OWN account (to

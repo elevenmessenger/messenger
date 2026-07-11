@@ -520,6 +520,12 @@ const ICON_MUTE =
   '<path d="M6.26 6.26A5.86 5.86 0 0 0 6 8c0 7-3 9-3 9h14"></path>' +
   '<path d="M18 8a6 6 0 0 0-9.33-5"></path>' +
   '<line x1="1" y1="1" x2="23" y2="23"></line></svg>';
+// A flag, for reporting a message or a person to the space's admins.
+const ICON_REPORT =
+  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" ' +
+  'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+  '<path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"></path>' +
+  '<line x1="4" y1="22" x2="4" y2="15"></line></svg>';
 // Overlapping pages, for the "Copy" action in the mobile long-press menu.
 const ICON_COPY =
   '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" ' +
@@ -1400,6 +1406,150 @@ function setPersonMuted(uid, on) {
   saveModPrefs();
   syncThreadKeysToSW(); // keep the SW's muted-people set current
   renderActiveSurfaces(); // fold/unfold their bubbles in the open thread
+}
+
+// ---- Report to admins (issue #578) ------------------------------------------
+// The report sheet: category + optional words + the quoted message, sealed by
+// THIS client to each admin's public key and posted as opaque blobs. The
+// server keeps only queue metadata (who reported whom, where) — it cannot
+// read a report, and the sheet says plainly that admins will.
+function openReportSheet({ uid, threadId, message }) {
+  const e = roster.find((x) => x.user_id === uid);
+  if (!e) return;
+  const who = displayNameFor(nicknames[uid], e.label) || "this member";
+  const backdrop = modal();
+  const card = backdrop.querySelector(".sheet");
+  const h = document.createElement("h2");
+  h.textContent = `Report ${who}`;
+  card.appendChild(h);
+
+  // Category — the familiar triad, as radio chips.
+  const catWrap = document.createElement("div");
+  catWrap.className = "report-cats";
+  catWrap.setAttribute("role", "radiogroup");
+  catWrap.setAttribute("aria-label", "Reason");
+  let category = "";
+  const cats = [
+    ["spam", "Spam"],
+    ["harassment", "Harassment"],
+    ["other", "Something else"],
+  ];
+  for (const [val, label] of cats) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "report-cat";
+    b.textContent = label;
+    b.setAttribute("role", "radio");
+    b.setAttribute("aria-checked", "false");
+    b.onclick = () => {
+      category = val;
+      for (const x of catWrap.children) {
+        x.classList.toggle("on", x === b);
+        x.setAttribute("aria-checked", x === b ? "true" : "false");
+      }
+      send.disabled = false;
+    };
+    catWrap.appendChild(b);
+  }
+  card.appendChild(catWrap);
+
+  // The quoted evidence — shown so the reporter knows exactly what travels.
+  if (message && (message.text || (message.attachments || []).length)) {
+    const q = document.createElement("blockquote");
+    q.className = "report-quote";
+    const qwho = document.createElement("strong");
+    qwho.textContent = who + ": ";
+    q.appendChild(qwho);
+    q.appendChild(
+      document.createTextNode(message.text || (message.attachments || []).map((a) => a.name || "attachment").join(", ")),
+    );
+    card.appendChild(q);
+  }
+
+  const ta = document.createElement("textarea");
+  ta.rows = 3;
+  ta.maxLength = 1000;
+  ta.placeholder = "Anything the admins should know (optional)";
+  card.appendChild(ta);
+
+  // Honest copy — testimony, not proof; admins see what you send.
+  const note = document.createElement("div");
+  note.className = "field-note";
+  note.textContent =
+    "Your report goes to this space's admins, including the message above and what you write. Reports can't be verified automatically — admins read them and use their judgment.";
+  card.appendChild(note);
+
+  // One tap to also stop seeing them.
+  const muteRow = document.createElement("label");
+  muteRow.className = "report-mute-row";
+  const muteCb = document.createElement("input");
+  muteCb.type = "checkbox";
+  muteRow.appendChild(muteCb);
+  muteRow.appendChild(document.createTextNode(` Also mute ${who}`));
+  if (!mutedPeople.has(uid)) card.appendChild(muteRow);
+
+  const foot = document.createElement("div");
+  foot.className = "row";
+  foot.style.cssText = "justify-content:flex-end;gap:8px;margin-top:14px";
+  const cancel = document.createElement("button");
+  cancel.className = "secondary";
+  cancel.textContent = "Cancel";
+  cancel.onclick = () => backdrop.remove();
+  const send = document.createElement("button");
+  send.textContent = "Send report";
+  send.disabled = true; // until a category is picked
+  send.onclick = async () => {
+    send.disabled = true;
+    send.textContent = "Sending…";
+    try {
+      const admins = roster.filter((x) => x.role === "admin" && x.public_key && !x.is_agent);
+      if (!admins.length) throw new Error("no admins");
+      const content = {
+        v: 1,
+        category,
+        text: ta.value.trim(),
+        reported: { uid, name: e.label || "" },
+        threadName: threadId ? threadName[threadId] || "" : "",
+      };
+      if (message) {
+        content.evidence = [
+          {
+            sid: message.sid || 0,
+            uid: message.uid || "",
+            name: message.name || "",
+            ts: message.ts || 0,
+            text: message.text || "",
+            attachments: (message.attachments || []).map((a) => a.name || a.type || "attachment"),
+          },
+        ];
+      }
+      const blobs = [];
+      for (const a of admins) {
+        blobs.push({ admin_id: a.user_id, blob: await sealForPub(a.public_key, content) });
+      }
+      const r = await fetch("/api/reports", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token: session.token, reported_id: uid, thread_id: threadId || "", blobs }),
+      });
+      if (r.status === 429) {
+        send.textContent = "Too many reports just now — try later";
+        return;
+      }
+      if (!r.ok) throw new Error("server");
+      if (muteCb.checked) setPersonMuted(uid, true);
+      // Swap the sheet's actions for the confirmation — no floating toast.
+      foot.remove();
+      note.textContent = "Sent. The admins will take it from here.";
+      setTimeout(() => backdrop.remove(), 1500);
+    } catch {
+      send.disabled = false;
+      send.textContent = "Couldn't send — try again";
+    }
+  };
+  foot.appendChild(cancel);
+  foot.appendChild(send);
+  card.appendChild(foot);
 }
 
 function rosterLabel(userId) {
@@ -3985,7 +4135,7 @@ setChatAppHost({
     }
     return null;
   },
-  icons: { reply: ICON_REPLY, edit: ICON_EDIT, react: ICON_REACT, trash: ICON_TRASH, x: ICON_X, play: ICON_PLAY, copy: ICON_COPY, mute: ICON_MUTE },
+  icons: { reply: ICON_REPLY, edit: ICON_EDIT, react: ICON_REACT, trash: ICON_TRASH, x: ICON_X, play: ICON_PLAY, copy: ICON_COPY, mute: ICON_MUTE, report: ICON_REPORT },
   // Helper-proposed one-tap action chips ("Switch to dark" …): whitelisted,
   // labelled, and run by the host — the app just mounts the returned row.
   actionChips: (actions) => {
@@ -4010,6 +4160,9 @@ setChatAppHost({
   // messages into a quiet stub and offers Mute/Unmute in the message menu.
   mutedPerson: (uid) => mutedPeople.has(uid),
   setPersonMuted: (uid, on) => setPersonMuted(uid, on),
+  // Report a message (issue #578): the sheet lives in the shell — it holds
+  // the roster and the keys that seal the report to each admin.
+  reportMessage: (threadId, m) => openReportSheet({ uid: m.uid, threadId, message: m }),
   // Closed DMs (issue #578): the app swaps its composer for the closed banner
   // and offers Reopen; the server owns the state, the shell mirrors it.
   dmClosed: (threadId) => !!dmClosed[threadId],
@@ -4338,6 +4491,129 @@ setSetupBridge({
     const me = document.getElementById("me-avatar");
     if (me) paintAvatar(me, session.name, () => avatarFor(myUserId));
     await publishMyLabel();
+  },
+  // ---- Moderation (issue #578): report queue + audit log ----
+  // The Admin app is pure UI; everything key- or name-shaped happens here.
+  // Each queue row's content blob is sealed to THIS admin's key — openSealed
+  // with our private key is the only place it ever becomes words.
+  reports: async () => {
+    try {
+      const r = await fetch("/api/admin/reports", { headers: adminAuth() });
+      if (!r.ok) return null;
+      const { reports } = await r.json();
+      for (const rep of reports) {
+        rep.reporter_name = rosterLabel(rep.reporter_id) || "A former member";
+        rep.reported_name = rosterLabel(rep.reported_id) || "A former member";
+        rep.resolved_name = rep.resolved_by ? rosterLabel(rep.resolved_by) || "an admin" : "";
+        rep.thread_name = rep.thread_id ? threadName[rep.thread_id] || "" : "";
+        rep.reported_gone = !roster.some((x) => x.user_id === rep.reported_id);
+        if (rep.blob && session.userPriv) {
+          try {
+            rep.content = await openSealed(rep.blob, session.userPriv);
+          } catch {
+            rep.content = null; // filed before I was admin — not sealed to me
+          }
+        }
+        delete rep.blob;
+      }
+      return reports;
+    } catch {
+      return null;
+    }
+  },
+  resolveReport: async (id, action) => {
+    try {
+      const r = await fetch(`/api/admin/reports/${encodeURIComponent(id)}/resolve`, {
+        method: "POST",
+        headers: adminAuth(),
+        body: JSON.stringify({ action }),
+      });
+      return r.ok;
+    } catch {
+      return false;
+    }
+  },
+  audit: async (before) => {
+    try {
+      const r = await fetch(`/api/admin/audit${before ? `?before=${encodeURIComponent(before)}` : ""}`, {
+        headers: adminAuth(),
+      });
+      if (!r.ok) return null;
+      const { entries } = await r.json();
+      for (const e of entries) {
+        e.actor_name = e.actor_id === "console" ? "Admin console" : rosterLabel(e.actor_id) || "A former admin";
+        e.subject_name = e.subject_id ? rosterLabel(e.subject_id) || "a former member" : "";
+      }
+      return entries;
+    } catch {
+      return null;
+    }
+  },
+  // Warn: the words travel as an ordinary E2EE DM from THIS admin with a
+  // `warn` flag inside the ciphertext; the server records only that the rung
+  // was used (the audit entry) — never what was said.
+  warnUser: async (uid, text, reportId) => {
+    try {
+      const dm = existingDM(uid);
+      const tid = dm ? dm.id : await createThread([uid], { group: false });
+      if (!threadKeys[tid]) await loadThreads();
+      const key = threadKeys[tid];
+      if (!key || !ws || ws.readyState !== WebSocket.OPEN) return false;
+      const payload = { name: session.name || "", uid: myUserId, ts: Date.now(), text, warn: true };
+      const blob = await encrypt(key, payload);
+      ws.send(JSON.stringify({ type: "msg", thread_id: tid, blob }));
+      const r = await fetch("/api/admin/warn", {
+        method: "POST",
+        headers: adminAuth(),
+        body: JSON.stringify({ user_id: uid, report_id: reportId || "" }),
+      });
+      return r.ok;
+    } catch {
+      return false;
+    }
+  },
+  removeFromSpace: async (uid) => {
+    try {
+      const r = await fetch(`/api/admin/users/${encodeURIComponent(uid)}/remove`, {
+        method: "POST",
+        headers: adminAuth(),
+      });
+      if (r.ok) await loadRoster();
+      return r.ok;
+    } catch {
+      return false;
+    }
+  },
+  removeFromThread: async (threadId, uid) => {
+    try {
+      const r = await fetch(`/api/threads/${encodeURIComponent(threadId)}/remove`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token: session.token, user_id: uid }),
+      });
+      return r.ok;
+    } catch {
+      return false;
+    }
+  },
+  // The demote rung (the access-levels tie-in): which levels the member
+  // holds, and taking one away. Level names are policy every member already
+  // sees via /api/tiers — no new disclosure.
+  memberLevels: async (uid) => {
+    await loadTiers();
+    return tiers.filter((tt) => (tt.members || []).includes(uid)).map((tt) => ({ id: tt.id, name: tt.name }));
+  },
+  removeFromLevel: async (tierId, uid) => {
+    try {
+      const r = await fetch(`/api/tiers/${encodeURIComponent(tierId)}/remove`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token: session.token, user_id: uid }),
+      });
+      return r.ok;
+    } catch {
+      return false;
+    }
   },
   setGroupName: (name) => saveGroupSettings({ name }),
   setContactEmail: (email) => saveGroupSettings({ admin_email: email }),
@@ -7611,6 +7887,18 @@ function viewProfile(uid) {
       paintMute();
     };
     modRow.appendChild(muteBtn);
+    // Report them (issue #578) — the same sheet a message long-press opens,
+    // minus the quoted message.
+    if (!e.is_agent) {
+      const reportBtn = document.createElement("button");
+      reportBtn.className = "secondary";
+      reportBtn.textContent = `Report ${displayNameFor(nicknames[uid], e.label) || "them"}`;
+      reportBtn.onclick = () => {
+        backdrop.remove();
+        openReportSheet({ uid });
+      };
+      modRow.appendChild(reportBtn);
+    }
     card.appendChild(modRow);
   }
 }

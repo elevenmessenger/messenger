@@ -2134,6 +2134,48 @@ input.filter-check:focus-visible { outline: 2px solid var(--accent); outline-off
 }
 /* Small helper line under a settings field (e.g. the DM-privacy select). */
 .field-note { margin-top: 6px; font-size: 12px; color: var(--muted); }
+/* Destructive button — the moderation ladder's remove/ban rungs. */
+button.danger { background: transparent; border: 1px solid var(--danger); color: var(--danger); }
+/* Report sheet (issue #578): category chips + quoted evidence. */
+.report-cats { display: flex; gap: 8px; margin: 10px 0; flex-wrap: wrap; }
+.report-cat {
+  background: transparent;
+  border: 1px solid var(--border);
+  color: var(--ink);
+  border-radius: 999px;
+  padding: 6px 14px;
+  font-size: 13px;
+}
+.report-cat.on { border-color: var(--accent); color: var(--accent); font-weight: 600; }
+.report-quote {
+  margin: 10px 0;
+  padding: 8px 12px;
+  border-left: 3px solid var(--border);
+  font-size: 13px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.report-mute-row { display: flex; align-items: center; gap: 6px; font-size: 13px; margin-top: 10px; }
+/* An admin warning's framing on the bubble (issue #578). */
+.warn-tag { font-size: 12px; font-weight: 700; color: var(--danger); margin-bottom: 4px; }
+/* Admin app: report queue + audit log (issue #578). */
+.admin-report { border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px; margin: 10px 0; }
+.admin-report.resolved { opacity: 0.65; }
+.admin-report-head { display: flex; justify-content: space-between; gap: 10px; align-items: baseline; }
+.admin-report-when { font-size: 11px; color: var(--muted); white-space: nowrap; }
+.admin-report-byline { font-size: 12px; color: var(--muted); margin-top: 2px; }
+.admin-report-words { font-size: 13px; margin: 8px 0 0; overflow-wrap: anywhere; }
+.admin-report-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+.admin-report-detail { margin-top: 8px; display: flex; flex-direction: column; gap: 8px; }
+.admin-audit-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 13px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--border);
+}
+.admin-audit-row:last-child { border-bottom: none; }
 .unread-dot { width: 8px; height: 8px; border-radius: 50%; background: transparent; flex: none; }
 .unread-dot.on { background: var(--accent); }
 /* Mobile list treatment (à la Messages/WhatsApp): rows run edge-to-edge, the active
