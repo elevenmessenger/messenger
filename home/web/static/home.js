@@ -1130,9 +1130,9 @@ function updateSternHold() {
     const noUndo = Object.assign(document.createElement("b"), { textContent: "This cannot be undone." });
     note.replaceChildren(
       "This is the only admin key for ", host, " — deleting just your access would ",
-      "leave the space running with no admin, forever. You created it, so you can ",
-      "destroy the space for everyone instead: every message, photo, and member ",
-      "in it. ", noUndo,
+      "leave the space running with no admin, forever, and still counting toward ",
+      "your space limit. You created it, so you can destroy the space for everyone ",
+      "instead, which frees that slot: every message, photo, and member in it. ", noUndo,
     );
   } else {
     note.textContent =
