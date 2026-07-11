@@ -1585,6 +1585,16 @@ function syncThreadKeysToSW() {
   // The SW also needs to know who "me" is: reaction pushes are shown only to
   // the reacted-to message's author (see sw.js), decided after decryption.
   if (myUserId) idbSet("myUid", myUserId).catch(() => {});
+  // Names for the SW's notification text (#577): a sender resolves by uid to
+  // the name I show for them, and @mentions in the body rewrite to my names.
+  // Pre-resolved here (the SW holds no keys for the nicknames blob) — kept
+  // fresh by refreshNamesUI, which calls this on every name change.
+  const byUid = {};
+  for (const e of roster) {
+    const n = displayNameFor(nicknames[e.user_id], e.label);
+    if (n) byUid[e.user_id] = n;
+  }
+  idbSet("memberNames", { byUid, renames: nicknameRenames() }).catch(() => {});
 }
 
 // The frontend build this page loaded with (server-injected into the HTML).
