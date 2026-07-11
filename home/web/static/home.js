@@ -935,6 +935,12 @@ let archiving = null;
 // (provisioner ownership confirmed) picks which way the note points instead.
 let sternSoleAdmin = false;
 let sternDestroyable = false;
+// sternShell: the provisioner's ledger says this owned space was never set up
+// and holds only its pre-seeded admin — an unusable shell nobody can enter.
+// Deleting access to one strands a quota slot forever, so destroy is promoted
+// to the only action. Server truth (the meter sweep records claimed-ness), so
+// it works exactly where checkSoleAdmin can't: entries with no credentials.
+let sternShell = false;
 
 // openArchive shows the archive screen (the archived-spaces list).
 function openArchive() {
@@ -1038,6 +1044,7 @@ async function openArchiveDelete(s) {
   archiving = s;
   sternSoleAdmin = false;
   sternDestroyable = false;
+  sternShell = false;
   const host = hostOf(s.url);
   $("stern-name").textContent = labelOf(s);
   $("stern-host").textContent = host;
@@ -1073,9 +1080,16 @@ function checkOwnership(s, host) {
   if (!spacesEnabled) return Promise.resolve();
   return apiJSON("/api/spaces", { headers: { Authorization: "Bearer " + state.token } })
     .then((r) => {
-      const mine = (r.spaces || []).some((sp) => sp.host === host);
-      if (mine && archiving === s) {
+      const row = (r.spaces || []).find((sp) => sp.host === host);
+      if (row && archiving === s) {
         sternDestroyable = true;
+        // An owned space the ledger has SEEN (a sweep ran) but that was never
+        // set up and never joined is an unusable shell — and when the entry
+        // carries no credentials (never enrolled), no live check could ever
+        // say otherwise. Promote destroy; deleting access would only strand
+        // the quota slot.
+        const token = s.credentials && s.credentials.token;
+        sternShell = !token && !row.setup_complete && (row.members || 1) <= 1 && !!row.metered_at;
         prefetchLogin(); // the destroy ceremony needs fresh options (Safari gesture rule)
         updateSternHold();
       }
@@ -1113,7 +1127,7 @@ function checkSoleAdmin(s) {
 // title, copy, and the destroy button promoted to the primary slot. Rendering
 // is declarative from the two flags, so straggling checks re-render cleanly.
 function updateSternHold() {
-  const destroyOnly = sternSoleAdmin && sternDestroyable;
+  const destroyOnly = (sternSoleAdmin || sternShell) && sternDestroyable;
   $("stern-title").textContent = destroyOnly ? "Destroy this space?" : "Delete your access?";
   $("stern-intro").classList.toggle("hidden", destroyOnly);
   $("delete-access").classList.toggle("hidden", destroyOnly);
@@ -1124,8 +1138,15 @@ function updateSternHold() {
   destroy.className = destroyOnly ? "btn-danger" : "linkish danger-link";
   destroy.textContent = destroyOnly ? "Destroy the space for everyone" : "Destroy the space for everyone…";
   const note = $("sole-admin-note");
-  if (!sternSoleAdmin) { note.classList.add("hidden"); return; }
-  if (destroyOnly) {
+  if (!sternSoleAdmin && !sternShell) { note.classList.add("hidden"); return; }
+  if (sternShell) {
+    const host = Object.assign(document.createElement("b"), { textContent: $("stern-host").textContent });
+    const noUndo = Object.assign(document.createElement("b"), { textContent: "This cannot be undone." });
+    note.replaceChildren(
+      host, " was never set up — it has no members and no way in, but it still ",
+      "counts toward your space limit. Destroying it frees that slot. ", noUndo,
+    );
+  } else if (destroyOnly) {
     const host = Object.assign(document.createElement("b"), { textContent: $("stern-host").textContent });
     const noUndo = Object.assign(document.createElement("b"), { textContent: "This cannot be undone." });
     note.replaceChildren(
