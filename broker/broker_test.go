@@ -40,6 +40,14 @@ func newTestBroker(t *testing.T, tokenURL string) *httptest.Server {
 				authorizeURL: "https://github.com/login/oauth/authorize",
 				tokenURL:     tokenURL,
 			},
+			"stripe": {
+				service:      "stripe",
+				clientID:     "ca_cid",
+				clientSecret: "sk_sec",
+				redirectURI:  "https://broker.example/oauth/stripe/callback",
+				authorizeURL: "https://connect.stripe.com/oauth/authorize",
+				tokenURL:     tokenURL,
+			},
 		},
 		http:        &http.Client{Timeout: 5 * time.Second},
 		perInstance: newRateLimiter(60, 10),
@@ -209,6 +217,37 @@ func TestMultiServiceExchangeAndConfig(t *testing.T) {
 // /api/refresh rotates an expiring pair: grant_type=refresh_token with the
 // service's client pair, and the WHOLE new pair (access + rotated refresh +
 // expiry) comes back for the sidecar to reseal. Unauthenticated → 401.
+// A manifest that declares OAuth scope lists (stripe: read_only vs
+// read_write) gets them on /config — public data the client uses to put the
+// cap-matched scope set on the authorize URL. Scope-less services (dnsimple)
+// stay scope-less.
+func TestConfigCarriesManifestScopes(t *testing.T) {
+	ts := newTestBroker(t, "https://unused.example")
+	resp, err := http.Get(ts.URL + "/config?service=stripe")
+	if err != nil {
+		t.Fatalf("config: %v", err)
+	}
+	defer resp.Body.Close()
+	var c map[string]any
+	json.NewDecoder(resp.Body).Decode(&c)
+	scopes, _ := c["scopes"].([]any)
+	scopesWrite, _ := c["scopes_write"].([]any)
+	if len(scopes) != 1 || scopes[0] != "read_only" || len(scopesWrite) != 1 || scopesWrite[0] != "read_write" {
+		t.Fatalf("stripe scopes: %v / %v", c["scopes"], c["scopes_write"])
+	}
+
+	respD, err := http.Get(ts.URL + "/config?service=dnsimple")
+	if err != nil {
+		t.Fatalf("config: %v", err)
+	}
+	defer respD.Body.Close()
+	var d map[string]any
+	json.NewDecoder(respD.Body).Decode(&d)
+	if _, has := d["scopes"]; has {
+		t.Fatalf("dnsimple config grew scopes it never declared: %v", d)
+	}
+}
+
 func TestRefresh(t *testing.T) {
 	var gotGrant, gotRefresh string
 	gh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

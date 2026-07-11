@@ -45,6 +45,7 @@ import {
   displayNameFor,
   renameNotice,
   translateMentions,
+  capAllows,
 } from "/static/ui.js";
 import { richTokens, blockTokens, firstLink, typingSummary, replySnippet, formatBytes, autoGroupTitle, nameList, membershipLine, emojiOnlyCount, youtubeId } from "/static/format.js";
 import { emojify, emojiMatches } from "/static/emoji.js";
@@ -71,6 +72,7 @@ import {
   setSetupBridge,
   setupBridge,
   runCommand,
+  parseCommand,
   commandCatalog,
   buildLocalNotice,
   isAppType,
@@ -86,6 +88,7 @@ import {
   renderSurfaces,
   renderApp as renderMiniApp,
   appByName,
+  appIsQuiet,
   appForType,
   appWantsChatView,
   appDefaultView,
@@ -111,6 +114,8 @@ import "/static/apps/vault.js";
 import "/static/apps/board.js";
 import "/static/apps/connect.js";
 import "/static/apps/dnsimple.js";
+import "/static/apps/stripe.js";
+import "/static/apps/hubspot.js";
 import "/static/apps/github.js";
 import "/static/apps/emoji.js"; // /emoji — the command-panel reference app
 import "/static/apps/gif.js"; // /gif — Giphy search in a command panel (bring-your-own key; posts via ctx.host.gif)
@@ -256,6 +261,29 @@ const CHIP_RUNNERS = {
     );
     return a.access === "write" ? "Confirmed ✓" : "Requested ✓";
   },
+  // Run a slash command on THIS device — the tap is the permission ("add that
+  // reminder"), and the command runs exactly where the member's apps live, so
+  // /remind's time phrases parse in THEIR timezone. APP commands only: a bot
+  // command or unknown verb is refused at the tap (parseCommand must resolve
+  // to an owning app), and the app's own private reply ("I'll remind you…")
+  // is the confirmation, rendered where the chip was tapped.
+  run_command: (a) => {
+    const threadId = activeId;
+    const cmd = parseCommand(a.command, threadId);
+    if (!cmd || !cmd.app) return "Not available here";
+    runCommand(a.command, threadId, (r) => appendNotice(threadId, r));
+    return "Done ✓";
+  },
+  // Research session: the tap consents to a short READ-ONLY look across the
+  // named connected services; the bot's answer arrives as a normal reply in
+  // this thread, so success needs no notice — only a failure to start does.
+  service_research: (a) => {
+    const threadId = activeId;
+    requestResearch(a.services, a.goal).then((res) => {
+      if (!res.ok) appendNotice(threadId, { text: "That didn't work.", quote: res.error });
+    });
+    return "Looking ✓";
+  },
 };
 
 // A small, safe line for a completed service op. res.data can be a large JSON
@@ -283,6 +311,10 @@ const chipLabel = (a) =>
     open_tutorial: "Take the tour",
     open_thread: "Open the chat",
     service_op: `Run ${a.op} on ${a.service}`,
+    service_research: `Look at ${(a.services || []).join(" & ")} (read-only)`,
+    // The command IS the label (ui.js strips any free label) — a run_command
+    // chip can never claim one thing and run another.
+    run_command: a.command,
   }[a.type];
 
 function buildActionChips(actions) {
@@ -3153,16 +3185,26 @@ async function loadOAuthCfg(service) {
 // broker relays the code back here, plus a nonce for CSRF matching; we stash the
 // pending {service,state} in sessionStorage because module state is lost across
 // the full-tab round-trip. The browser never holds a secret.
-function openAuthorize(service, cfg) {
+function openAuthorize(service, cfg, cap) {
   if (!session.userPriv) return { ok: false, error: "connecting services isn't supported in the native app yet" };
   if (!cfg || !cfg.client_id || !cfg.authorize_url || !cfg.redirect_uri)
     return { ok: false, error: `${service} isn't set up for OAuth on this server yet` };
   const nonce = bytesToB64url(crypto.getRandomValues(new Uint8Array(16)));
   const state = bytesToB64url(new TextEncoder().encode(location.origin)) + "." + nonce;
-  sessionStorage.setItem("lchat_oauth", JSON.stringify({ service, state }));
-  const url =
+  // The access cap the member chose rides the round-trip so the completion can
+  // seal it into the stored credential — least privilege is picked BEFORE the
+  // provider is ever visited.
+  sessionStorage.setItem("lchat_oauth", JSON.stringify({ service, state, cap: cap || "read" }));
+  let url =
     `${cfg.authorize_url}?response_type=code&client_id=${encodeURIComponent(cfg.client_id)}` +
     `&redirect_uri=${encodeURIComponent(cfg.redirect_uri)}&state=${encodeURIComponent(state)}`;
+  // Providers whose manifests declare OAuth scopes get them on the authorize
+  // URL, matched to the chosen cap (scopes_write only when the member asked
+  // for read & write) — the provider-side token is then no broader than the
+  // cap it will live under. Scope-less manifests (DNSimple, GitHub Apps —
+  // which scope at install time) send no scope param, exactly as before.
+  const scopes = cap === "write" && Array.isArray(cfg.scopes_write) && cfg.scopes_write.length ? cfg.scopes_write : cfg.scopes;
+  if (Array.isArray(scopes) && scopes.length) url += `&scope=${encodeURIComponent(scopes.join(" "))}`;
   location.assign(url);
   return { ok: true };
 }
@@ -3217,15 +3259,19 @@ async function completeOAuth(pend, code) {
   const opened = await openSealed(sealed, session.userPriv);
   // Expiring-token providers hand back {secret, refresh, expires_at}; store
   // the whole pair (absent fields drop out of the JSON) so ops can rotate it.
-  await storeCredential(pend.service, opened);
+  // The access cap chosen before the consent trip rides into the credential.
+  await storeCredential(pend.service, { ...opened, cap: pend.cap });
 }
 
 // Seal a credential object to the member's OWN key and store the opaque blob —
 // the storage half of connecting, shared by the OAuth completion and the
-// renewed-pair path (a bot rotating an expired token mid-op).
+// renewed-pair path (a bot rotating an expired token mid-op). `cap` is the
+// member's connect-time access choice ("read" | "write"); it lives inside the
+// sealed blob, so the server never learns it and only this member's devices
+// can read or change it.
 async function storeCredential(service, cred) {
   const me = roster.find((e) => e.user_id === myUserId);
-  const blob = await sealForPub(me.public_key, { secret: cred.secret, refresh: cred.refresh, expires_at: cred.expires_at });
+  const blob = await sealForPub(me.public_key, { secret: cred.secret, refresh: cred.refresh, expires_at: cred.expires_at, cap: cred.cap });
   const r = await fetch(`/api/connected/${encodeURIComponent(service)}`, {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
@@ -3265,6 +3311,13 @@ async function openOpChannel(service) {
 async function requestOp(service, op, args, access, ttlMs = 120000, src = "") {
   const ch = await openOpChannel(service);
   if (ch.error) return { ok: false, error: ch.error };
+  // The connection's cap is the ceiling the member set when they connected:
+  // a read-only connection never mints a write grant, whatever asked for it —
+  // the refusal happens HERE, before any grant exists, so a tampered chip or
+  // an over-eager proposal has nothing to escalate.
+  if (!capAllows(ch.opened.cap, access)) {
+    return { ok: false, error: `you connected ${service} read-only — change its access in Integrations to allow writes` };
+  }
   const rid = bytesToB64url(crypto.getRandomValues(new Uint8Array(12)));
   const grant = await sealForPub(ch.target.bot.public_key, {
     service,
@@ -3292,25 +3345,102 @@ async function requestOp(service, op, args, access, ttlMs = 120000, src = "") {
   // device (the one that triggered the rotation) is the one that persists it.
   if (res.renewed) {
     try {
-      await storeCredential(service, await openSealed(res.renewed, session.userPriv));
+      // The rotated pair inherits the connection's cap — rotation refreshes
+      // the token, never the member's access choice.
+      await storeCredential(service, { ...(await openSealed(res.renewed, session.userPriv)), cap: ch.opened.cap });
     } catch {}
   }
   return { ok: true, ...res };
 }
 
+// Start a read-only research session (the service_research chip): seal a
+// short-lived READ grant per service to the bot — reads are within every cap,
+// so a read-only connection joins a research session freely — send ONE
+// connect.research with the goal, and wait for the quick ack (the answer
+// itself arrives as a normal bot reply in the thread). Renewed token pairs
+// (a provider rotation mid-research) come back on `<rid>.renew`; a background
+// poll re-stores them so the connection outlives the rotation.
+async function requestResearch(services, goal) {
+  const ttlMs = 10 * 60 * 1000;
+  const grants = {};
+  const caps = {};
+  let target = null;
+  let key = null;
+  for (const service of services) {
+    const ch = await openOpChannel(service);
+    if (ch.error) return { ok: false, error: ch.error };
+    target = ch.target;
+    key = ch.key;
+    caps[service] = ch.opened.cap;
+    grants[service] = await sealForPub(ch.target.bot.public_key, {
+      service,
+      token: ch.opened.secret,
+      exp: Date.now() + ttlMs,
+      access: "read",
+      refresh: ch.opened.refresh,
+      token_expires_at: ch.opened.expires_at,
+    });
+  }
+  const rid = bytesToB64url(crypto.getRandomValues(new Uint8Array(12)));
+  const payload = { type: "connect.research", goal, grants, rid, name: session.name, ts: Date.now() };
+  if (myUserId) payload.uid = myUserId;
+  ws.send(JSON.stringify({ type: "msg", thread_id: target.thread.id, blob: await encrypt(key, payload) }));
+  const ack = await awaitConnectResult(target.thread.id, key, rid);
+  if (!ack) return { ok: false, error: "the bot didn't respond — is it running?" };
+  if (ack.error) return { ok: false, error: ack.error };
+  pollResearchRenewals(target.thread.id, key, rid, caps);
+  return { ok: true, bot: target.bot.label || "the bot" };
+}
+
+// After a research session, quietly watch (~2 min) for a `<rid>.renew` result
+// carrying rotated token pairs, and re-store each under its connection's cap.
+// Best-effort: the session already answered; this only keeps expiring-token
+// connections (GitHub Apps) alive past the rotation their research consumed.
+async function pollResearchRenewals(threadId, key, rid, caps) {
+  for (let i = 0; i < 40; i++) {
+    await new Promise((r) => setTimeout(r, 3000));
+    const res = await awaitConnectResult(threadId, key, rid + ".renew", 1);
+    if (!res || !res.renewed) continue;
+    for (const [service, sealed] of Object.entries(res.renewed)) {
+      try {
+        await storeCredential(service, { ...(await openSealed(sealed, session.userPriv)), cap: caps[service] });
+      } catch {}
+    }
+    return;
+  }
+}
+
 setHostBridge({
   connected: {
-    async store(service, secret) {
+    // cap is the member's access choice for this connection ("read" |
+    // "write"); it's sealed into the credential blob alongside the token.
+    async store(service, secret, cap) {
       if (!session.userPriv) return { ok: false, error: "connecting services isn't supported in the native app yet" };
       const me = roster.find((e) => e.user_id === myUserId);
       if (!me || !me.public_key) return { ok: false, error: "your encryption key isn't ready yet" };
-      const blob = await sealForPub(me.public_key, { secret });
+      const blob = await sealForPub(me.public_key, { secret, cap: cap || "read" });
       const r = await fetch(`/api/connected/${encodeURIComponent(service)}`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ token: session.token, blob }),
       });
       return r.ok ? { ok: true } : { ok: false, error: `couldn't save (${r.status})` };
+    },
+    // Re-seal the stored credential under a different access cap — the member
+    // changing their mind in Integrations without re-pasting or re-consenting
+    // at the provider. Requires their presence (userPriv) like every open.
+    async setCap(service, cap) {
+      if (!session.userPriv) return { ok: false, error: "connecting services isn't supported in the native app yet" };
+      try {
+        const r = await fetch(`/api/connected/${encodeURIComponent(service)}?token=${encodeURIComponent(session.token)}`);
+        const got = r.ok ? await r.json() : {};
+        if (!got.connected || !got.blob) return { ok: false, error: `you haven't connected ${service} yet` };
+        const opened = await openSealed(got.blob, session.userPriv);
+        await storeCredential(service, { ...opened, cap: cap === "write" ? "write" : "read" });
+        return { ok: true };
+      } catch (e) {
+        return { ok: false, error: (e && e.message) || "couldn't update the connection" };
+      }
     },
     // The connected service names, so the surface can show what's linked.
     async list() {
@@ -3349,10 +3479,10 @@ setHostBridge({
     // it), open synchronously so the click's user-gesture is kept and the popup
     // navigates DIRECTLY to the URL. Uncached (a very fast click) falls back to a
     // fetch-then-open, which the browser may block — rare, given the prefetch.
-    startOAuth(service) {
+    startOAuth(service, cap) {
       const cached = oauthCfgCache[service];
-      if (cached) return Promise.resolve(openAuthorize(service, cached));
-      return loadOAuthCfg(service).then((cfg) => openAuthorize(service, cfg));
+      if (cached) return Promise.resolve(openAuthorize(service, cached, cap));
+      return loadOAuthCfg(service).then((cfg) => openAuthorize(service, cfg, cap));
     },
     request(service, op, arg, ttlMs = 120000) {
       return (async () => {
@@ -3404,13 +3534,20 @@ setHostBridge({
         return null;
       }
     },
-    // Whether one service has a stored credential (the {connected} bit only —
-    // never the blob).
+    // Whether one service has a stored credential, plus its access cap when a
+    // key is present to open the blob locally ("read" | "write"; undefined =
+    // a legacy, cap-less connection). The blob itself never leaves this module.
     async status(service) {
       try {
         const r = await fetch(`/api/connected/${encodeURIComponent(service)}?token=${encodeURIComponent(session.token)}`);
         const got = r.ok ? await r.json() : {};
-        return { connected: !!got.connected };
+        const out = { connected: !!got.connected };
+        if (out.connected && got.blob && session.userPriv) {
+          try {
+            out.cap = (await openSealed(got.blob, session.userPriv)).cap;
+          } catch {}
+        }
+        return out;
       } catch {
         return { connected: false };
       }
@@ -5052,6 +5189,17 @@ async function createAppThread(appName) {
   threadApp[r.thread_id] = appName;
   const a = appByName(appName);
   threadName[r.thread_id] = a ? a.title || a.name : appName;
+  // A quiet app's thread exists (so its events have somewhere to land) but must
+  // not force its own way into view on first use — hide it server-side before
+  // loadThreads() ever has a chance to render it visible (issue #227).
+  if (appIsQuiet(appName)) {
+    hidden[r.thread_id] = true;
+    await fetch(`/api/threads/${encodeURIComponent(r.thread_id)}/hidden`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token: session.token, hidden: true }),
+    }).catch(() => {});
+  }
   await loadThreads();
   renderThreadList();
   return r.thread_id;
@@ -6478,8 +6626,22 @@ function connectWS() {
       } catch {}
       return;
     }
-    // New activity reopens a closed chat (the server clears its hidden flag too).
-    hidden[tid] = false;
+    // New activity normally reopens a closed chat — the server clears its hidden
+    // flag on every message insert (db.go's insertMessage), unconditionally,
+    // because it never learns which app owns a thread (see CLAUDE.md) and so
+    // can't tell a quiet app's activity from anything else. A quiet app's
+    // thread must stay exactly as the user left it, so when activity lands in
+    // one we're keeping hidden, reassert the hide the server just cleared
+    // (issue #227) — otherwise the very next reload would show it again.
+    if (hidden[tid] && appIsQuiet(threadApp[tid])) {
+      fetch(`/api/threads/${encodeURIComponent(tid)}/hidden`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token: session.token, hidden: true }),
+      }).catch(() => {});
+    } else {
+      hidden[tid] = false;
+    }
     // Decrypt once up front: the payload feeds the list preview, and the sender
     // identity inside it decides the unread dot — your own message (sent from
     // another device or tab) must not light the chat up, and replying elsewhere

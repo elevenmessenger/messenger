@@ -1,6 +1,6 @@
-# 🤖 Public status dashboards — fleet state & the books
+# 🤖 Public status dashboards — fleet, books, carbon & contributors
 
-Two world-readable pages, published every 5 minutes from the router box: the
+Three world-readable pages, published every 5 minutes from the router box: the
 running half of #550 Part 11/12's transparency direction (the append-only
 public *ledger* repo is still roadmap — see `docs/planet-scale.md`).
 
@@ -12,7 +12,23 @@ public *ledger* repo is still roadmap — see `docs/planet-scale.md`).
   replication health.
 - **The books** (`books.html` + `books.json`) — income, in aggregate: active
   paid subscriptions (total and by tier — tier names are the public price
-  book), MRR in EUR, and gross collected this month.
+  book), MRR in EUR, and gross collected this month — plus infrastructure
+  spend, itemized per provider (AWS, Hetzner, Anthropic API, claude.ai).
+- **The carbon tally** (`carbon.html` + `carbon.json`) — the running estimate
+  of the CO₂e cost of the LLM tokens spent *building* Eleven, as a cumulative
+  chart + ledger with everyday equivalents. Unlike the other two feeds, the
+  JSON is **committed data** (`web/status/carbon.json`, accrued by
+  `tools/carbon-tally.mjs` — see *Keeping the carbon tally accruing* below);
+  the box timer just republishes it with the pages. Methodology + error bars:
+  `docs/comparison-carbon.md`.
+- **Contributors** (`contributors.html` + `contributors.json`) — who builds
+  Eleven, humans and AI models on one metric: humans as GitHub commit authors,
+  models as `Co-Authored-By` trailers in git history. Committed data like the
+  carbon tally (`web/status/contributors.json`, refreshed by
+  `tools/contributors.mjs`); republished as-is. **Contributors own their row**:
+  bios seed from the GitHub profile, then edits to the committed JSON win —
+  customise your `bio` (or set `"hidden": true` to leave the index) by PR, and
+  the tool preserves those fields on every refresh.
 
 Pieces: generator `deploy/status-publish.sh` (box timer, mirrors
 `deploy/fleet-backup.sh`), viewer pages `web/status/`, bucket + IAM
@@ -33,11 +49,29 @@ aggregation boundary lives in the generator and holds by construction:
   slot counts, free GB, percentages, or cap values — the caps and ratios are
   read internally to pick the word and die in the generator. Host labels are
   whimsical name-action pairs hashed from the machine id (`ada-stargazing`) — stable per box; never peer URLs, IPs, hostnames, or the machine id itself.
+  A box's optional `region` is coarse by design: an operator-set continent +
+  country pair (`STATUS_BOX_REGION`, e.g. `EU · Germany`) — never a city,
+  datacenter, IP, or hostname; unset, the field is omitted (never guessed).
 - **Books: aggregated income only** (decision #19 in #550: income publishes
   aggregated, never per-payer; invariant 12: no PII in our stores). Never
   customer ids, emails, subscription ids, per-payer lines, or timestamps of
-  individual payments. Expenses/disbursements publish *itemized* — but those
+  individual payments.
+- **Expenses: itemized by design** — decision #19's other half: our spend is
+  ours to disclose, so it publishes one line per provider with the real
+  amount, in that provider's *own billing currency* (never FX-converted — no
+  exchange rate to misstate). Still never account ids, invoice ids, workspace
+  ids, or resource-level lines — provider word + amount + currency is the
+  entire schema, and the contract test allowlists it. A provider that can't
+  be honestly resolved is omitted, never zeroed or guessed. Disbursements
   belong to the future ledger repo, not these dashboards.
+- **Contributors: public GitHub identity only, owned by its subject.** Login,
+  display name, avatar, profile link, commit count — all already public on
+  GitHub — plus a bio the contributor writes. Never emails (the contract test
+  greps), never private activity. Anyone listed can hide themselves with
+  `"hidden": true` in the committed JSON.
+- **Carbon: aggregate token counts and kg estimates only.** Never per-session
+  data, never prompt or transcript content — the tally reads token *usage
+  numbers* from local transcripts and publishes only their sums.
 - Adding a field? It must be an aggregate over the whole fleet / all payers,
   or it doesn't ship. The `--dry-run` self-check and the contract test both
   fail if a fixture hostname or per-payer id reaches the output.
@@ -50,7 +84,7 @@ aggregation boundary lives in the generator and holds by construction:
 {
   "generated_at": "2026-07-11T13:00:00Z",
   "instances": { "total": 6, "systemd": 2, "hibernating": 4, "awake": 2, "asleep": 2 },
-  "hosts": { "count": 1, "boxes": [ { "label": "ada-stargazing", "awake": 2, "asleep": 2, "load": "comfortable" } ] },
+  "hosts": { "count": 1, "boxes": [ { "label": "ada-stargazing", "region": "EU · Germany", "always_on": 2, "awake": 2, "asleep": 2, "load": "comfortable" } ] },
   "capacity": { "level": "plenty" },
   "versions": [ { "version": "v100", "count": 3 } ],
   "services": { "home": true, "push": true, "cloud": true, "connect": true },
@@ -78,7 +112,9 @@ at-capacity outright), and memory utilization (`/proc/meminfo`). The caps are
 read from `/data/control.env`. A box's `load` word bands memory utilization
 the same way (`comfortable` / `busy` / `critical`, null when unknown). Only
 the words publish — never the ratios, GB, or caps behind them. `hosts` v1 is
-the local box alone; multi-box joins when the mesh goes live.
+the local box alone; multi-box joins when the mesh goes live — per-box
+`region` will then ride the mesh heartbeats, with `STATUS_BOX_REGION` as the
+single-box seam until it does.
 
 `books.json` (or `{"available": false, "reason": "…"}` when billing isn't
 configured / Stripe is unreachable):
@@ -91,7 +127,13 @@ configured / Stripe is unreachable):
   "month": "2026-07",
   "subscriptions": { "active": 3, "by_tier": [ { "tier": "friends", "count": 2 } ] },
   "mrr_cents": 1600,
-  "collected_month_cents": 1200
+  "collected_month_cents": 1200,
+  "expenses": { "month": "2026-07", "providers": [
+    { "provider": "aws", "month_to_date_cents": 1234, "currency": "usd" },
+    { "provider": "hetzner", "monthly_cents": 1400, "currency": "eur" },
+    { "provider": "anthropic", "month_to_date_cents": 250, "currency": "usd" },
+    { "provider": "claude.ai", "monthly_cents": 2000, "currency": "usd" }
+  ] }
 }
 ```
 
@@ -100,6 +142,86 @@ to a month (yearly ÷ 12, etc.), EUR items only. Collected-this-month is the
 gross of positive `charge`/`payment` balance transactions since the month
 started (refunds and payouts excluded — it's gross income, not net cash).
 
+`expenses` is infrastructure spend, itemized per provider — the deliberate
+mirror image of income's aggregation (see the privacy rules above). Two
+provider shapes exist: metered providers carry `month_to_date_cents`, flat
+subscriptions carry `monthly_cents`; each in its own billing currency.
+
+- **aws** — month-to-date UnblendedCost from Cost Explorer (a us-east-1
+  global endpoint, regardless of where the bucket lives). CE bills ~$0.01
+  per request and the publisher runs every 5 minutes, so the result is
+  cached in `$DATA_DIR/status-costs-cache.json` (per-provider entries with
+  `fetched_at`) and refetched only when older than
+  `STATUS_COSTS_MAX_AGE_HOURS` (default 6) or from a previous month. A
+  failed refetch serves the same-month stale cache; failure with no cache
+  omits the entry.
+- **hetzner** — Hetzner has no billing API, so the flat-rate box publishes
+  the honest operator-set constant `STATUS_HETZNER_MONTHLY_CENTS` (EUR);
+  unset omits it. Revisit if Hetzner ships a billing API.
+- **anthropic** — the bot sidecars' API spend: month-to-date from the Admin
+  API cost report (`GET /v1/organizations/cost_report`, daily buckets summed;
+  amounts arrive as decimal cents, USD). Authenticated with
+  `STATUS_ANTHROPIC_ADMIN_KEY` — an *Admin* key with read-only usage scope,
+  not the sidecars' completion key. Same cache treatment as AWS.
+- **claude.ai** — the claude.ai subscription: fixed monthly with no API for
+  it, so the operator-set constant `STATUS_CLAUDE_MONTHLY_CENTS` (USD).
+
+No providers → the whole `expenses` object is omitted. Expenses ride the
+degraded income-unavailable shape too — a Stripe outage doesn't hide spend
+the generator can still honestly state.
+
+`carbon.json` (committed at `web/status/carbon.json`, republished as-is): an
+`entries[]` ledger of measurement periods — `period_start`/`period_end`,
+`source` (which contributor machine, as an anonymous name-pair label — same
+no-hostnames rule as the fleet's box labels), `basis`
+(`measured` | `extrapolated`), `sessions`, `output_tokens`,
+`fresh_input_tokens`, `cache_read_tokens`, `kg_low`/`kg_central`/`kg_high` —
+plus the conversion `factors_mg_co2e_per_output_token`, a `totals` block, and
+a `not_counted` honesty string. The contract test pins the arithmetic: totals
+must equal the ledger sum, each entry's kg must derive from its tokens × the
+factors, and each source's periods must be chronological and non-overlapping.
+
+## Refreshing the contributors index
+
+`node tools/contributors.mjs --write` (needs `gh` authenticated) refreshes
+commit counts, avatars (embedded as data URIs — the pages allow no external
+hosts), and profile links, preserving `bio`/`name`/`hidden`. Run it when the
+index looks stale — after a burst of merges, or when a new contributor lands —
+commit, and copy `web/status/contributors.{html,json}` to the box's
+status-pages dir. No hook nudges for this one: unlike the carbon tally there
+is no pruning window, so a stale count costs nothing and catches up on the
+next refresh.
+
+## Keeping the carbon tally accruing
+
+The tally's raw material is the local Claude Code transcripts on **each
+contributor's machine**, and those are **pruned after roughly a week** — a
+missed week is lost to the ledger and has to be extrapolated by hand (like
+the tally's first entry). Every contributor machine accrues its own entries
+under a stable anonymous `source` label (hashed from user@host; the tool
+prints yours; override with `LCHAT_CARBON_SOURCE`).
+
+**The nudge is automatic.** A `SessionStart` hook in `.claude/settings.json`
+runs `node tools/carbon-tally.mjs check` (fast — no transcript sweep): when
+this machine's newest entry is older than 5 days (`LCHAT_CARBON_STALE_DAYS`),
+the session is told to accrue. The accrual itself:
+
+1. `node tools/carbon-tally.mjs --write` (from the repo root) — sweeps this
+   machine's transcripts and appends a `measured` entry. Cutoffs are
+   **per-source** and consult both the working tree and `origin/main`, so
+   repeated runs and parallel machines never double-count.
+2. Commit the updated `web/status/carbon.json` — prefer a tiny standalone PR,
+   merged promptly: two long-lived branches accruing the same window is the
+   one race the cutoffs can't see, and the contract test fails main on the
+   overlap (fix: drop the younger duplicate entry, re-run `--write`).
+3. Copy `web/status/carbon.json` to the box's `/opt/lchat/status-pages/` (with
+   `carbon.html` if the page changed); the next 5-minute publish uploads it.
+
+The conversion factors live in the JSON so a recalibration (better public
+data) is one committed change; if the factors change, recompute the whole
+ledger's kg columns rather than mixing eras (`docs/comparison-carbon.md`
+carries the sources and the "as of" date).
+
 ## Install (router box)
 
 1. **Apply the infra** (deliberate, named — not yet applied):
@@ -107,9 +229,13 @@ started (refunds and payouts excluded — it's gross income, not net cash).
    `aws iam create-access-key --user-name status-publisher` (keys never land
    in tofu state).
 2. **Creds on the box**: write `/data/status.env` with
-   `AWS_ACCESS_KEY_ID=…` / `AWS_SECRET_ACCESS_KEY=…`; `chown lchat:lchat`,
+   `AWS_ACCESS_KEY_ID=…` / `AWS_SECRET_ACCESS_KEY=…` (the status-publisher
+   key also covers the Cost Explorer read), plus the optional expense vars:
+   `STATUS_HETZNER_MONTHLY_CENTS=…`, `STATUS_CLAUDE_MONTHLY_CENTS=…`, and
+   `STATUS_ANTHROPIC_ADMIN_KEY=…` (an `sk-ant-admin…` key with read-only
+   usage scope — never the sidecars' completion key). `chown lchat:lchat`,
    `chmod 0600`.
-3. **Pages on the box**: `scp web/status/{index.html,books.html,icon-192.png}
+3. **Pages on the box**: `scp web/status/{index.html,books.html,carbon.html,carbon.json,contributors.html,contributors.json,icon-192.png}
    root@<box>:/opt/lchat/status-pages/`.
 4. **Install the timer**: `scp deploy/status-publish.sh root@<box>:/opt/lchat/`
    then `ssh root@<box> /opt/lchat/status-publish.sh install`. The unit runs
@@ -131,16 +257,22 @@ origin unchanged.
 ## Testing
 
 - `./deploy/status-publish.sh --dry-run <dir>` builds both JSONs from
-  self-constructed fake registry/Stripe fixtures (exercising pagination and
-  the awake/asleep split) and fails on invalid JSON or a privacy leak —
-  including any digit inside the capacity subtree. No box state, no network,
-  no upload. `STATUS_DRY_CAPACITY=getting-full|at-capacity` swaps in the
-  capacity fixture set for that band (default: plenty), so every abstract
-  level is derivable in tests.
+  self-constructed fake registry/Stripe/provider-billing fixtures (exercising
+  pagination and the awake/asleep split) and fails on invalid JSON or a
+  privacy leak — including any digit inside the capacity subtree, or a
+  fixture workspace/request id surviving into the expenses. No box state, no
+  network, no upload. `STATUS_DRY_CAPACITY=getting-full|at-capacity` swaps in
+  the capacity fixture set for that band (default: plenty).
+  `STATUS_DRY_EXPENSES=omit` removes every expense source (asserts the whole
+  object is omitted); `STATUS_DRY_EXPENSES=stale-cache` fails both metered
+  fetches against a seeded, past-max-age same-month cache (asserts the stale
+  figures serve) — so the cache seams are testable end-to-end.
 - `node test/status-contract.test.mjs` (in `npm test`) pins the pages' FIELDS
   manifests against the dry-run fixtures in `test/status-fixtures/` — if the
   generator's shape and the pages drift, it fails. It also allowlists the
-  hosts/capacity schema (any extra key fails, so a precise number can't ship)
-  and pins one fleet fixture per capacity band (`fleet-getting-full.json`,
-  `fleet-at-capacity.json`). Regenerate fixtures from a fresh dry-run after
-  changing the generator (the per-band ones via `STATUS_DRY_CAPACITY`).
+  hosts/capacity schema **and** the expenses schema (any extra key fails, so
+  a precise number or an account id can't ship), pins one fleet fixture per
+  capacity band (`fleet-getting-full.json`, `fleet-at-capacity.json`), and
+  pins expense omission (`books-no-expenses.json`). Regenerate fixtures from
+  a fresh dry-run after changing the generator (the per-band ones via
+  `STATUS_DRY_CAPACITY`, the no-expenses one via `STATUS_DRY_EXPENSES=omit`).

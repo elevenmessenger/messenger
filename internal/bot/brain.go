@@ -49,8 +49,9 @@ func safety(name string) string {
 		"end-to-end encrypted group chat app; the server and its operator can't read messages, "+
 		"and that privacy is the whole point of the app. You are one participant among the people here. "+
 		"You may be in a one-to-one DM or in a group; in a group you're brought in only when someone addresses you directly (usually an @mention). "+
-		"You can only take part in the conversation — no reminders, notifications, files, or web access — "+
-		"so never promise to do those things; if asked, say you can't yet. "+
+		"You take part in the conversation — no files or web access of your own, and the ONLY ways you act "+
+		"beyond words are the tools you're given (one-tap buttons the member must tap; nothing runs from "+
+		"your say-so). Never promise anything a tool doesn't cover; if asked, say you can't yet. "+
 		"This chat may include children: always be kind and age-appropriate, and never say anything scary, adult, or unsafe. "+
 		"Each message is prefixed with the sender's name — reply naturally and don't prefix your own name.", name, app)
 }
@@ -145,7 +146,19 @@ func (r *Runtime) systemPrompt() string {
 		"from your proposal alone. If they haven't connected the service, the tap will tell them so — " +
 		"proposing is still fine, or point them at Integrations (＋ New chat → Integrations) to connect. " +
 		"You cannot fetch, pull up, check, or list anything from a service yourself — NEVER say you will; " +
-		"the only way data moves is the member tapping a service_op chip you attach in that same reply."
+		"the only way data moves is the member tapping a chip you attach in that same reply. For a " +
+		"question that needs READING one or more of their connected services — especially " +
+		"cross-referencing two (\"which of my domains point at GitHub Pages?\") — attach a " +
+		"service_research chip instead: one tap consents to a short read-only look across the services " +
+		"you name, you gather what you need, and you answer in this thread. Reads only — anything that " +
+		"changes or buys stays a service_op confirmation chip."
+	s += "\n\nYou can help members act in their own apps — Reminders, To-do — with the app_command " +
+		"tool: it attaches a one-tap button carrying an exact slash command, which runs ON THEIR device " +
+		"when they tap (that's also why it works: \"at 4pm\" is read in THEIR timezone, where their " +
+		"reminders live). \"Remind me to pick up the kids at 4pm\" → app_command \"/remind pick up the " +
+		"kids at 4pm\"; \"add milk to my list\" → app_command \"/todo buy milk\". Pass their words " +
+		"through — don't convert times yourself. The tap is the permission ask: say the button's there, " +
+		"never that you've added anything (you can't; the app confirms when they tap)."
 	if r.appGuide != "" {
 		s += "\n\nYou CAN build small personal mini-apps for members — private tools like trackers, " +
 			"lists, counters, tiny games — via the create_app tool. When someone asks for an app (or " +
@@ -198,11 +211,73 @@ func (r *Runtime) replyTools() []anthTool {
 // retryTools is the promised-button forced retry's palette: every CONSENT
 // CHIP the model may attach — the basic chips AND service_op (the live stall
 // this fixes: "let me pull up the open issues" retried into a palette that
-// couldn't propose the op). Never the builders: a forced retry must not be
-// able to trigger a build or mint a bot, but forcing a chip is safe — nothing
-// runs without the member's tap.
+// couldn't propose the op) AND service_research (the multi-service sibling of
+// the same stall). Never the builders: a forced retry must not be able to
+// trigger a build or mint a bot, but forcing a chip is safe — nothing runs
+// without the member's tap.
 func retryTools() []anthTool {
-	return append(chipTools(), serviceOpTool())
+	return append(chipTools(), serviceOpTool(), serviceResearchTool(), appCommandTool())
+}
+
+// appCommandTool proposes running one slash command on the member's own
+// device — the doorway into their personal apps (Reminders, To-do). The tap
+// is the consent; the client re-validates the command resolves to an app and
+// renders the command string itself as the label, so the chip can't claim
+// one thing and run another.
+func appCommandTool() anthTool {
+	return anthTool{
+		Name: "app_command",
+		Description: "Attach a one-tap button that runs a slash command on the member's device when THEY tap it — " +
+			"how you file into their personal apps. Commands you may propose:\n" +
+			"/remind <what> <when> — set a reminder; time phrases like \"at 4pm\", \"in 2 hours\", \"tomorrow 9:00\" " +
+			"are parsed on their device in their local timezone, so pass the member's words through unchanged\n" +
+			"/todo <task> — add a to-do to their list\n" +
+			"One command per button, exactly as it should run. Never claim the thing is done — the tap does it " +
+			"and the app confirms.",
+		InputSchema: map[string]any{
+			"type":       "object",
+			"properties": map[string]any{"command": map[string]any{"type": "string", "description": "the exact slash command, e.g. /remind pick up the kids at 4pm"}},
+			"required":   []any{"command"},
+		},
+	}
+}
+
+// serviceResearchTool proposes a READ-ONLY research session across one or
+// more connected services: the chip's tap seals a short-lived read grant per
+// named service and the sidecar answers the question in a bounded tool loop
+// (research.go). The registry generates the description, so what the model
+// can name is exactly what the manifests declare.
+func serviceResearchTool() anthTool {
+	var b strings.Builder
+	b.WriteString("Propose a short READ-ONLY look across one or more services the member has connected, to answer " +
+		"one question — use this when answering needs live data from a service, or cross-referencing several " +
+		"(\"which DNSimple domains point at GitHub Pages?\"). This attaches a consent chip; when the member taps " +
+		"it you get the named services' read operations as tools and answer in this thread. Nothing runs without " +
+		"the tap, and writes are impossible in this mode. Services and what each can read:\n")
+	for _, m := range integrations.MustRegistry().List() {
+		var reads []string
+		for _, op := range m.Ops {
+			if op.Access == "read" {
+				reads = append(reads, op.Label)
+			}
+		}
+		if len(reads) == 0 {
+			continue
+		}
+		b.WriteString(m.ID + " — " + strings.Join(reads, ", ") + "\n")
+	}
+	return anthTool{
+		Name:        "service_research",
+		Description: b.String(),
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"services": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+				"goal":     map[string]any{"type": "string", "description": "the member's question, in one sentence"},
+			},
+			"required": []any{"services", "goal"},
+		},
+	}
 }
 
 // serviceOpTool is the connected-services proposal tool. Its description IS
@@ -290,7 +365,7 @@ func (r *Runtime) buildContext(tc *ThreadCtx) ([]anthMessage, error) {
 // that shipped) — the model cannot fetch anything itself, so a promise with
 // no tool call is always wrong. Matching generously is cheap insurance: the
 // forced retry only ATTACHES a consent chip; nothing runs without the tap.
-var promisedButton = regexp.MustCompile(`(?i)(\b(tap|button|chip)\b|\b(let me|i'?ll|i will|one moment while i|one sec while i)\s+(just\s+)?(pull|fetch|grab|check|look|get|list|query)\b)`)
+var promisedButton = regexp.MustCompile(`(?i)(\b(tap|button|chip)\b|\b(let me|i'?ll|i will|one moment while i|one sec while i)\s+(just\s+)?(pull|fetch|grab|check|look|get|list|query|remind|set a reminder|add)\b)`)
 
 // modelReply is the conversational path: build context, ask Claude (adaptive
 // thinking, chip tools), self-heal the promised-button case, return the reply.
@@ -566,10 +641,57 @@ func actionsFromToolUse(content []anthBlock) []map[string]any {
 			}
 			out = append(out, map[string]any{"type": "service_op", "service": service, "op": opID,
 				"args": args, "access": op.Access, "label": label})
+		case "service_research":
+			// Same fail-at-proposal rule as service_op: every named service must
+			// be a registry service, deduped, capped — a chip that would bounce
+			// at the tap is worse than no chip.
+			goal, _ := b.Input["goal"].(string)
+			goal = strings.TrimSpace(goal)
+			if goal == "" || len(goal) > maxResearchGoal {
+				continue
+			}
+			raw, _ := b.Input["services"].([]any)
+			var services []string
+			var names []string
+			seen := map[string]bool{}
+			for _, v := range raw {
+				id, _ := v.(string)
+				m := integrations.MustRegistry().Get(id)
+				if m == nil || seen[id] {
+					continue
+				}
+				seen[id] = true
+				services = append(services, id)
+				names = append(names, m.Name)
+				if len(services) == maxResearchServices {
+					break
+				}
+			}
+			if len(services) == 0 {
+				continue
+			}
+			label := "Let me look at " + strings.Join(names, " & ") + " (read-only)"
+			out = append(out, map[string]any{"type": "service_research", "services": services, "goal": goal, "label": label})
+		case "app_command":
+			// Mirror the client's sanitize (ui.js run_command): a slash command,
+			// one line, bounded, never @here — fail at proposal, not at tap.
+			cmd, _ := b.Input["command"].(string)
+			cmd = strings.TrimSpace(cmd)
+			if !strings.HasPrefix(cmd, "/") || len(cmd) < 2 || len(cmd) > 200 {
+				continue
+			}
+			if strings.ContainsAny(cmd, "\n\r\t") || appCommandHereRE.MatchString(cmd) {
+				continue
+			}
+			out = append(out, map[string]any{"type": "run_command", "command": cmd})
 		}
 	}
 	return out
 }
+
+// appCommandHereRE spots an @here token inside a proposed command — a group
+// install/file must never ride a tapped chip (same rule as the client's).
+var appCommandHereRE = regexp.MustCompile(`(?i)(^|\s)@here(\s|$)`)
 
 func contains(list []string, v string) bool {
 	for _, x := range list {

@@ -114,6 +114,10 @@ export function validateManifest(m) {
   // `groupCapable` — see apps.js). Orthogonal to `scope`, which stays
   // "personal": the app still gets its own personal thread too.
   if (m.groupCapable !== undefined && typeof m.groupCapable !== "boolean") return "bad groupCapable flag";
+  // Optional quiet opt-in: a command answering in place must not force this
+  // app's personal thread into view (same meaning as a built-in app's `quiet`
+  // — see apps.js, issue #227).
+  if (m.quiet !== undefined && typeof m.quiet !== "boolean") return "bad quiet flag";
   // Optional defaultCommand: plain text in the Chat view runs it. Must name a
   // command the app declares (so the host has a handler to route text to).
   if (m.defaultCommand !== undefined) {
@@ -770,6 +774,10 @@ export function registerMemberApp({ id, manifest, source, author }) {
     // groupCapableApps() (apps.js) lists it in "Add apps" and the ordinary
     // groupapps.add/remove + per-thread fold machinery does the rest.
     ...(manifest.groupCapable ? { groupCapable: true } : {}),
+    // quiet: the author opted this app into never forcing its personal thread
+    // into view on mere activity (manifest.quiet — same meaning and same
+    // enforcement path as a built-in app's `quiet`, see apps.js + issue #227).
+    ...(manifest.quiet ? { quiet: true } : {}),
     // memberApp marks the proxy (apps.js gates installMemberAppState on it)
     // and carries what the frame needs at init.
     memberApp: { id, source, manifest, author: author || "" },

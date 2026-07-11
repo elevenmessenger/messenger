@@ -78,6 +78,21 @@ func TestParseValidManifest(t *testing.T) {
 	}
 }
 
+func TestParseOAuthScopeLists(t *testing.T) {
+	// scopes / scopes_write are optional public data the broker hands the
+	// client for the authorize URL; parsing must carry both through.
+	raw := strings.Replace(validManifest, `"kind": "pat"`,
+		`"kind": "both", "oauth": { "authorize_url": "https://svc.example/oauth", "token_url": "https://api.svc.example/token", "scopes": ["read"], "scopes_write": ["read", "write"] }`, 1)
+	m, err := Parse([]byte(raw))
+	if err != nil {
+		t.Fatalf("oauth manifest rejected: %v", err)
+	}
+	o := m.Auth.OAuth
+	if o == nil || len(o.Scopes) != 1 || len(o.ScopesWrite) != 2 || o.ScopesWrite[1] != "write" {
+		t.Fatalf("oauth scopes: %+v", o)
+	}
+}
+
 func TestParseRejectsInvalidManifests(t *testing.T) {
 	// Each case is the valid manifest with one rule broken; every one must be
 	// rejected outright (fail closed — no partial load).

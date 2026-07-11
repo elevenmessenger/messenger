@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # 🤖 Public status publish (issue #550 Parts 11/12): every 5 minutes, build two
 # small world-readable JSONs — fleet.json (fleet state) and books.json (the
-# books: Stripe aggregates) — and upload them plus the static viewer pages to
-# the public status bucket (infra/prod/status.tf). docs/status.md is the
-# operator guide.
+# books: Stripe income aggregates + itemized infrastructure expenses) — and
+# upload them plus the static viewer pages to the public status bucket
+# (infra/prod/status.tf). docs/status.md is the operator guide.
 #
 # ============================ PRIVACY — NON-NEGOTIABLE ========================
 # Everything this script uploads is PUBLIC. The rules (decision #19 in #550:
@@ -27,11 +27,34 @@
 #     pairs hashed from the machine id ("ada-stargazing") — stable per box,
 #     never peer URLs, IPs, hostnames, or the machine id itself.
 #
+#     A box's `region` is COARSE BY DESIGN: a continent + country pair
+#     ("EU · Finland") — never a city, datacenter, IP, or hostname. Resolved
+#     from the box's own cloud metadata (see box_region below); the
+#     STATUS_BOX_REGION env overrides; unknown → the field is omitted
+#     entirely. Detected, mapped, or absent — never guessed.
+#
 #   books.json — AGGREGATED INCOME ONLY. Active-subscription count (by tier —
 #     tier names are the public price book), MRR total in EUR, gross collected
 #     this month. NEVER customer ids, emails, subscription ids, per-payer
 #     lines, or timestamps of individual payments. The Stripe key is read for
 #     the API calls and must never be echoed, logged, or uploaded.
+#
+#   books.json expenses — the deliberate mirror image (decision #19's other
+#     half: income aggregates, EXPENSES PUBLISH ITEMIZED — the amounts are
+#     public on purpose). One line per provider: provider word + amount + its
+#     own billing currency (never FX-converted — no rate, no misstatement).
+#     NEVER account ids, invoice ids, workspace ids, resource-level lines, or
+#     usage breakdowns. The AWS creds and the Anthropic Admin key are read for
+#     the API calls and must never be echoed, logged, or uploaded.
+#
+#   carbon.json — NOT generated here: it's COMMITTED data (the AI-build carbon
+#     tally, web/status/carbon.json, accrued by tools/carbon-tally.mjs),
+#     staged with the pages and republished as-is. Aggregate token counts and
+#     kg estimates only — never per-session data.
+#
+#   contributors.json — also COMMITTED data (tools/contributors.mjs),
+#     republished as-is. Public GitHub identities + commit counts only;
+#     contributors own their row (bio, hidden) in the committed JSON.
 #
 # Adding a field? It must be an aggregate over the whole fleet / all payers,
 # or it doesn't ship.
@@ -56,9 +79,15 @@
 # Prerequisites on the box:
 #   /data/status.env  — AWS creds for the status-publisher IAM user
 #                       (infra/prod/status.tf; Put/Get/List on the status
-#                       bucket only, no Delete). chown lchat, chmod 0600.
+#                       bucket, no Delete, plus ce:GetCostAndUsage for the
+#                       expenses section). chown lchat, chmod 0600. Optional
+#                       expense vars ride here too: STATUS_HETZNER_MONTHLY_CENTS,
+#                       STATUS_CLAUDE_MONTHLY_CENTS, STATUS_ANTHROPIC_ADMIN_KEY
+#                       (an sk-ant-admin… key with read-only usage scope — NOT
+#                       the sidecars' completion key).
 #   /opt/lchat/status-pages/ — the viewer pages, copied from web/status/
-#                       (index.html, books.html, icon-192.png).
+#                       (index.html, books.html, carbon.html, carbon.json,
+#                       contributors.html, contributors.json, icon-192.png).
 #   aws CLI + sqlite3 (apt install awscli sqlite3).
 set -euo pipefail
 
@@ -74,6 +103,44 @@ CONTROL_ENV=${STATUS_CONTROL_ENV:-/data/control.env}
 # uses fixture twins instead and never reads live box state).
 MEMINFO=${STATUS_MEMINFO:-/proc/meminfo}
 DATA_DIR=${STATUS_DATA_DIR:-/data}
+# Metered-expense cache (see cached_cost_cents): AWS Cost Explorer and the
+# Anthropic cost report both bill/limit per request while this script runs
+# every 5 minutes, so their results persist here between runs (one JSON object
+# per provider: {fetched_at, month, month_to_date_cents}). Lives in /data so
+# it survives reboots; the dry-run repoints it into its fixture dir.
+COSTS_CACHE=${STATUS_COSTS_CACHE:-$DATA_DIR/status-costs-cache.json}
+# Coarse public region of this box — continent + country ONLY ("EU · Germany");
+# see PRIVACY above. Optional: unset omits the field from fleet.json. Per-box
+# regions will come from mesh heartbeats when multi-box lands. Resolution:
+# STATUS_BOX_REGION env (explicit override wins) → the box's own cloud
+# metadata service (Hetzner, then AWS IMDSv2), mapped zone→coarse region →
+# omitted entirely when nothing answers. Hand-set values drift (the box was
+# labelled Germany for a day; it lives in Helsinki) — asking the machine
+# where it is can't. The map stays coarse by design: continent + country.
+box_region() {
+  if [ -n "${STATUS_BOX_REGION:-}" ]; then printf '%s' "$STATUS_BOX_REGION"; return; fi
+  [ -n "$DRY_RUN" ] && return # dry-run never probes live box state
+  local zone
+  zone=$(curl -sm2 http://169.254.169.254/hetzner/v1/metadata/availability-zone 2>/dev/null || true)
+  case "$zone" in
+    hel*) printf 'EU · Finland'; return ;;
+    fsn*|nbg*) printf 'EU · Germany'; return ;;
+    ash*|hil*) printf 'NA · USA'; return ;;
+    sin*) printf 'AS · Singapore'; return ;;
+  esac
+  # AWS: IMDSv2 (token required; both calls fail closed in ~2s off-cloud)
+  local tok az
+  tok=$(curl -sm2 -X PUT http://169.254.169.254/latest/api/token -H "X-aws-ec2-metadata-token-ttl-seconds: 60" 2>/dev/null || true)
+  [ -n "$tok" ] && az=$(curl -sm2 -H "X-aws-ec2-metadata-token: $tok" http://169.254.169.254/latest/meta-data/placement/region 2>/dev/null || true)
+  case "$az" in
+    eu-west-1) printf 'EU · Ireland' ;;
+    eu-west-2) printf 'EU · UK' ;;
+    eu-central-1) printf 'EU · Germany' ;;
+    eu-north-1) printf 'EU · Sweden' ;;
+    us-east-*|us-west-*) printf 'NA · USA' ;;
+    *) : ;; # unknown zone: omit, never guess
+  esac
+}
 STATUS_ENV=${STATUS_ENV_FILE:-/data/status.env}
 PAGES_DIR=${STATUS_PAGES_DIR:-/opt/lchat/status-pages}
 STRIPE_API=${STATUS_STRIPE_API:-https://api.stripe.com}
@@ -316,14 +383,24 @@ build_fleet() {
   # from a HASH of the machine id ("ada-stargazing") — stable per box, and
   # never peer URLs, IPs, hostnames, or the machine id itself. Per-box
   # awake/asleep are the fleet-wide counts (one box = the whole fleet),
-  # already public above.
-  local boxes
+  # already public above. The optional region is the operator-set coarse
+  # continent + country word pair (see PRIVACY) — absent env, absent key,
+  # never guessed; escaped like the version strings so a quote can't break
+  # out of the SQL literal.
+  local boxes region_kv=""
+  # Resolved here, not at file top: DRY_RUN/argv must be parsed first so the
+  # dry-run's no-live-probes guard actually guards (and the dry-run fixture's
+  # direct BOX_REGION= assignment still wins over a re-resolve).
+  [ -z "${BOX_REGION:-}" ] && BOX_REGION=$(box_region)
+  if [ -n "$BOX_REGION" ]; then
+    region_kv=", 'region', '$(printf '%s' "$BOX_REGION" | sed "s/'/''/g")'"
+  fi
   boxes=$(sqj "SELECT json_array(json_object(
     'label', '$(box_label)',
     'always_on', $systemd_n,
     'awake', json('$awake_json'),
     'asleep', json('$asleep_json'),
-    'load', json('$load_json')))")
+    'load', json('$load_json')$region_kv))")
 
   # Assembled by sqlite json_object: the only interpolated values are
   # script-controlled numerals/booleans/band-words and the sqlite-built arrays.
@@ -392,20 +469,183 @@ fetch_pages() {
   STRIPE_FIXTURE_N=0
 }
 
-books_unavailable() { # $1=out $2=reason (a fixed, script-controlled string)
-  sqj "SELECT json_object('generated_at', '$(now_iso)', 'available', json('false'), 'reason', '$2')" > "$1"
+books_unavailable() { # $1=out $2=reason (fixed, script-controlled) $3=expenses json ("" = omit)
+  local exp_kv=""
+  [ -n "${3:-}" ] && exp_kv=", 'expenses', json('$3')"
+  sqj "SELECT json_object('generated_at', '$(now_iso)', 'available', json('false'), 'reason', '$2'$exp_kv)" > "$1"
+}
+
+# ---- expenses (infrastructure spend) -----------------------------------------
+# Decision #19's other half: income aggregates, EXPENSES PUBLISH ITEMIZED —
+# one line per provider, real amount, that provider's own billing currency
+# (never FX-converted: publishing USD as USD and EUR as EUR means there is no
+# exchange rate to misstate). A provider that can't be honestly resolved is
+# OMITTED — never zero, never a guess — and with no providers at all the whole
+# expenses object is omitted, matching books_unavailable's degrade discipline.
+
+# env_cents <value> — validate an operator-set integer-cents constant; echoes
+# nothing for anything that isn't a plain non-negative integer.
+env_cents() { case "${1:-}" in ''|*[!0-9]*) ;; *) printf '%s' "$1" ;; esac; }
+
+# fetch_aws_cents <month> — one live Cost Explorer query: month start →
+# tomorrow (so today's partial day is included), MONTHLY granularity,
+# UnblendedCost. Cost Explorer is a GLOBAL endpoint homed in us-east-1 — the
+# --region below is the CE API's home, unrelated to STATUS_REGION (the status
+# bucket's region). Integrity before publishing: the Amount must be a plain
+# decimal and the Unit USD, or the fetch counts as failed — a garbled or
+# negative figure (credits) is omitted, never misstated. Dry-run twin reads a
+# fixture instead of calling AWS.
+fetch_aws_cents() {
+  local month=$1 f="$TMP/aws-ce.json" end amount unit
+  if [ -n "$DRY_RUN" ]; then
+    [ -f "$FIXDIR/aws-ce.json" ] || return 1
+    cp "$FIXDIR/aws-ce.json" "$f"
+  else
+    command -v aws >/dev/null 2>&1 || return 1
+    end=$(sqj "SELECT date('now','+1 day')")
+    aws ce get-cost-and-usage --region us-east-1 \
+      --time-period "Start=$month-01,End=$end" \
+      --granularity MONTHLY --metrics UnblendedCost \
+      --cli-connect-timeout 10 --cli-read-timeout 30 \
+      --output json > "$f" 2>/dev/null || return 1
+  fi
+  [ "$(sqj "SELECT json_valid(readfile('$f'))")" = "1" ] || return 1
+  amount=$(sqj "SELECT json_extract(readfile('$f'), '\$.ResultsByTime[0].Total.UnblendedCost.Amount')")
+  unit=$(sqj "SELECT json_extract(readfile('$f'), '\$.ResultsByTime[0].Total.UnblendedCost.Unit')")
+  [ "$unit" = "USD" ] || return 1
+  case "$amount" in ''|.|*[!0-9.]*|*.*.*) return 1 ;; esac
+  sqj "SELECT CAST(ROUND($amount * 100) AS INTEGER)"
+}
+
+# fetch_anthropic_cents <month> — one live Admin API cost-report call:
+# GET /v1/organizations/cost_report, daily buckets from the month start
+# (limit=31 covers a full month in one page; no ending_at → runs to now, so
+# today's partial day is included). Amounts come back as decimal strings of
+# CENTS ("123.45" = $1.23), currency documented as always USD — a non-USD row
+# or a has_more page we didn't fetch counts as failure (never publish a
+# partial or unverified figure). STATUS_ANTHROPIC_ADMIN_KEY is an ADMIN key
+# (sk-ant-admin…) with read-only usage scope — NOT the sidecars' completion
+# key: it can read org cost/usage metadata and nothing else. It rides only in
+# the x-api-key header (-sS keeps curl from printing it) and must never be
+# echoed or logged. Dry-run twin reads a fixture instead.
+fetch_anthropic_cents() {
+  local month=$1 f="$TMP/anthropic-cost.json"
+  if [ -n "$DRY_RUN" ]; then
+    [ -f "$FIXDIR/anthropic-cost.json" ] || return 1
+    cp "$FIXDIR/anthropic-cost.json" "$f"
+  else
+    [ -n "${STATUS_ANTHROPIC_ADMIN_KEY:-}" ] || return 1
+    curl -sS --fail --max-time 30 \
+      -H "x-api-key: $STATUS_ANTHROPIC_ADMIN_KEY" \
+      -H "anthropic-version: 2023-06-01" \
+      "https://api.anthropic.com/v1/organizations/cost_report?starting_at=${month}-01T00:00:00Z&bucket_width=1d&limit=31" \
+      > "$f" || return 1
+  fi
+  [ "$(sqj "SELECT json_valid(readfile('$f')) AND json_type(readfile('$f'), '\$.data')='array'")" = "1" ] || return 1
+  [ "$(sqj "SELECT COALESCE(json_extract(readfile('$f'), '\$.has_more'), 0)")" != "1" ] || return 1
+  [ "$(sqj "SELECT COUNT(*) FROM json_each(readfile('$f'), '\$.data') d, json_each(d.value, '\$.results') r
+            WHERE json_extract(r.value, '\$.currency') <> 'USD'")" = "0" ] || return 1
+  sqj "SELECT CAST(ROUND(COALESCE(SUM(json_extract(r.value, '\$.amount')), 0)) AS INTEGER)
+       FROM json_each(readfile('$f'), '\$.data') d, json_each(d.value, '\$.results') r"
+}
+
+# cached_cost_cents <provider> <month> — the shared fetch-through-cache for
+# the metered providers (aws, anthropic — both fetch_<provider>_cents above).
+# Both APIs charge or rate-limit per request (Cost Explorer bills ~$0.01 per
+# query) and this script runs every 5 minutes — an uncached publisher would
+# spend real money asking how much it spends. So each provider's result is
+# cached in $COSTS_CACHE and refetched only when its entry is older than
+# STATUS_COSTS_MAX_AGE_HOURS (default 6) or from a previous month (last
+# month's total is not this month's spend — a cross-month entry never
+# publishes). A failed refetch falls back to the valid-but-stale same-month
+# entry (stale beats absent for a month-to-date figure); no usable entry +
+# failure → echoes nothing and the provider is omitted.
+cached_cost_cents() {
+  local provider=$1 month=$2 now have_cache="" cache_ts=0 cache_month="" cache_cents="" max_age_h cents
+  now=$(date -u +%s)
+  max_age_h=${STATUS_COSTS_MAX_AGE_HOURS:-6}
+  case "$max_age_h" in ''|*[!0-9]*) max_age_h=6 ;; esac
+
+  if [ -f "$COSTS_CACHE" ] && [ "$(sqj "SELECT json_valid(readfile('$COSTS_CACHE'))" 2>/dev/null)" = "1" ]; then
+    have_cache=1
+    cache_ts=$(sqj "SELECT COALESCE(json_extract(readfile('$COSTS_CACHE'), '\$.$provider.fetched_at'), 0)")
+    cache_month=$(sqj "SELECT COALESCE(json_extract(readfile('$COSTS_CACHE'), '\$.$provider.month'), '')")
+    cache_cents=$(sqj "SELECT COALESCE(json_extract(readfile('$COSTS_CACHE'), '\$.$provider.month_to_date_cents'), '')")
+  fi
+  case "$cache_ts" in ''|*[!0-9]*) cache_ts=0 ;; esac
+  case "$cache_cents" in ''|*[!0-9]*) cache_cents="" ;; esac
+  [ "$cache_month" = "$month" ] || cache_cents="" # cross-month cache never publishes
+
+  if [ -n "$cache_cents" ] && [ $((now - cache_ts)) -lt $((max_age_h * 3600)) ]; then
+    echo "$cache_cents"
+    return 0
+  fi
+
+  cents=$("fetch_${provider}_cents" "$month") || cents=""
+  case "$cents" in ''|*[!0-9]*) cents="" ;; esac
+  if [ -n "$cents" ]; then
+    # Merge this provider's entry into the cache (other providers' entries survive).
+    local base="'{}'"
+    [ -n "$have_cache" ] && base="readfile('$COSTS_CACHE')"
+    sqj "SELECT json_set($base, '\$.$provider',
+           json_object('fetched_at', $now, 'month', '$month', 'month_to_date_cents', $cents))" \
+      > "$COSTS_CACHE.tmp" && mv "$COSTS_CACHE.tmp" "$COSTS_CACHE"
+    echo "$cents"
+    return 0
+  fi
+  [ -n "$cache_cents" ] && echo "$cache_cents"
+  return 0
+}
+
+# expenses_object — the expenses JSON object, or nothing when no provider
+# resolves. Providers, in publish order:
+#   aws       — Cost Explorer month-to-date (metered; cached above), USD.
+#   hetzner   — no billing API exists: the box is a flat-rate Hetzner Cloud
+#               server, so the figure is the honest operator-set constant
+#               STATUS_HETZNER_MONTHLY_CENTS (EUR — Hetzner bills in EUR).
+#               Revisit if Hetzner ever ships a billing API.
+#   anthropic — Admin API cost report month-to-date (metered; cached), USD —
+#               the bot sidecars' API spend.
+#   claude.ai — the claude.ai subscription: fixed monthly, no API for it, so
+#               the operator-set constant STATUS_CLAUDE_MONTHLY_CENTS (USD).
+expenses_object() {
+  local month providers="" cents
+  month=$(sqj "SELECT strftime('%Y-%m','now')")
+
+  cents=$(cached_cost_cents aws "$month")
+  [ -n "$cents" ] && providers=$(sqj "SELECT json_object('provider','aws','month_to_date_cents',$cents,'currency','usd')")
+
+  cents=$(env_cents "${STATUS_HETZNER_MONTHLY_CENTS:-}")
+  [ -n "$cents" ] && providers="${providers:+$providers,}$(sqj "SELECT json_object('provider','hetzner','monthly_cents',$cents,'currency','eur')")"
+
+  cents=$(cached_cost_cents anthropic "$month")
+  [ -n "$cents" ] && providers="${providers:+$providers,}$(sqj "SELECT json_object('provider','anthropic','month_to_date_cents',$cents,'currency','usd')")"
+
+  cents=$(env_cents "${STATUS_CLAUDE_MONTHLY_CENTS:-}")
+  [ -n "$cents" ] && providers="${providers:+$providers,}$(sqj "SELECT json_object('provider','claude.ai','monthly_cents',$cents,'currency','usd')")"
+
+  [ -n "$providers" ] || return 0
+  sqj "SELECT json_object('month', '$month', 'providers', json('[$providers]'))"
 }
 
 build_books() {
-  local out=$1 now month month_start
+  local out=$1 now month month_start expenses_json expenses_kv=""
   now=$(now_iso)
+
+  # Expenses resolve independently of Stripe — income being unavailable must
+  # not hide infrastructure spend we can honestly state, so the expenses
+  # object rides the degraded shape too (and is simply absent when no
+  # provider resolves).
+  expenses_json=$(expenses_object)
+  [ -n "$expenses_json" ] && expenses_kv=",
+  'expenses', json('$expenses_json')"
 
   # The Stripe key comes from the cloud provisioner's env (billing.go reads the
   # same var). Absent → billing isn't configured here; publish an honest
   # "unavailable" rather than zeros that would read as "no income".
   STRIPE_KEY=$(grep -E '^LCHAT_STRIPE_SECRET_KEY=' "$CLOUD_ENV" 2>/dev/null | head -n1 | cut -d= -f2- || true)
   if [ -z "${STRIPE_KEY:-}" ]; then
-    books_unavailable "$out" "billing not configured"
+    books_unavailable "$out" "billing not configured" "$expenses_json"
     return
   fi
 
@@ -424,7 +664,7 @@ build_books() {
   # publish half-numbers.
   if ! fetch_pages /v1/subscriptions "status=active" subs ||
      ! fetch_pages /v1/balance_transactions "created[gte]=$month_start" bal; then
-    books_unavailable "$out" "stripe unreachable"
+    books_unavailable "$out" "stripe unreachable" "$expenses_json"
     return
   fi
 
@@ -472,7 +712,7 @@ SELECT json_object(
     SELECT SUM(json_extract(b.j,'\$.amount')) FROM bal b
     WHERE json_extract(b.j,'\$.type') IN ('charge','payment')
       AND json_extract(b.j,'\$.currency')='eur'
-      AND json_extract(b.j,'\$.amount') > 0), 0) AS INTEGER));
+      AND json_extract(b.j,'\$.amount') > 0), 0) AS INTEGER)$expenses_kv);
 SQL
   } | sqlite3 :memory: > "$out"
 }
@@ -505,11 +745,17 @@ publish() {
   if [ -d "$PAGES_DIR" ]; then
     [ -f "$PAGES_DIR/index.html" ]   && upload "$PAGES_DIR/index.html"   index.html   "text/html; charset=utf-8" "max-age=300"
     [ -f "$PAGES_DIR/books.html" ]   && upload "$PAGES_DIR/books.html"   books.html   "text/html; charset=utf-8" "max-age=300"
+    [ -f "$PAGES_DIR/carbon.html" ]  && upload "$PAGES_DIR/carbon.html"  carbon.html  "text/html; charset=utf-8" "max-age=300"
+    # The carbon tally + contributors index are committed data (see header) —
+    # republished, not built.
+    [ -f "$PAGES_DIR/carbon.json" ]  && upload "$PAGES_DIR/carbon.json"  carbon.json  "application/json" "max-age=300"
+    [ -f "$PAGES_DIR/contributors.html" ] && upload "$PAGES_DIR/contributors.html" contributors.html "text/html; charset=utf-8" "max-age=300"
+    [ -f "$PAGES_DIR/contributors.json" ] && upload "$PAGES_DIR/contributors.json" contributors.json "application/json" "max-age=300"
     [ -f "$PAGES_DIR/icon-192.png" ] && upload "$PAGES_DIR/icon-192.png" icon-192.png "image/png" "max-age=86400"
   else
     echo "warning: $PAGES_DIR missing — JSONs published, pages skipped (copy web/status/* there)" >&2
   fi
-  echo "published to s3://$BUCKET (fleet + books, $(now_iso))"
+  echo "published to s3://$BUCKET (fleet + books + pages, $(now_iso))"
 }
 
 # ---- install (root) ----------------------------------------------------------
@@ -611,6 +857,9 @@ EOF
   # (a dev Mac has no /etc/machine-id; hostname fallback would vary per machine).
   echo dry-run-fixture-machine-id > "$FIXDIR/machine-id"
   export STATUS_MACHINE_ID_FILE="$FIXDIR/machine-id"
+  # Fixed region fixture: exercises the STATUS_BOX_REGION seam end-to-end (the
+  # contract test pins both the value and its coarse continent+country shape).
+  BOX_REGION="EU · Germany"
   echo 42 > "$FIXDIR/replication-lag.txt"
 
   # Capacity fixtures (control caps + disk + meminfo): one set per public band
@@ -650,6 +899,51 @@ EOF
     echo "LCHAT_STRIPE_SECRET_KEY=sk_test_dryrun_not_a_real_key" > "$FIXDIR/cloud.env"
   fi
 
+  # Expense fixtures (STATUS_DRY_EXPENSES=omit|stale-cache; default = all four
+  # providers resolve). The cost cache is repointed into FIXDIR — the dry run
+  # never touches $DATA_DIR. Both metered fixtures carry fixture-only ids
+  # (request id, workspace id): only the parsed integers may survive into
+  # books.json — the leak grep below is the proof.
+  COSTS_CACHE="$FIXDIR/costs-cache.json"
+  case "${STATUS_DRY_EXPENSES:-}" in
+    omit)
+      # No metered fixtures, no cache, no operator constants → every provider,
+      # and then the whole expenses object, is omitted.
+      STATUS_HETZNER_MONTHLY_CENTS=""
+      STATUS_CLAUDE_MONTHLY_CENTS=""
+      ;;
+    stale-cache)
+      # No metered fixtures (both "fetches" fail) but valid same-month cache
+      # entries well past the max age → the stale figures serve rather than
+      # vanishing (stale beats absent for month-to-date).
+      STATUS_HETZNER_MONTHLY_CENTS=""
+      STATUS_CLAUDE_MONTHLY_CENTS=""
+      sqj "SELECT json_object(
+        'aws',       json_object('fetched_at', strftime('%s','now') - 999999, 'month', strftime('%Y-%m','now'), 'month_to_date_cents', 999),
+        'anthropic', json_object('fetched_at', strftime('%s','now') - 999999, 'month', strftime('%Y-%m','now'), 'month_to_date_cents', 888))" \
+        > "$COSTS_CACHE"
+      ;;
+    *)
+      STATUS_HETZNER_MONTHLY_CENTS=1400
+      STATUS_CLAUDE_MONTHLY_CENTS=2000
+      # Cost Explorer shape; Amount 12.3399999 USD exercises the cents rounding (→ 1234).
+      cat > "$FIXDIR/aws-ce.json" <<'EOF'
+{"ce_fixture_request_id":"req_fixture_1","ResultsByTime":[{"TimePeriod":{"Start":"2026-07-01","End":"2026-07-12"},"Total":{"UnblendedCost":{"Amount":"12.3399999","Unit":"USD"}},"Groups":[],"Estimated":true}]}
+EOF
+      # Anthropic cost-report shape: two daily buckets, amounts are decimal
+      # strings of CENTS (150.25 + 99.5 → rounds to 250). The workspace id is
+      # a fixture marker that must not survive aggregation.
+      cat > "$FIXDIR/anthropic-cost.json" <<'EOF'
+{"data":[
+ {"starting_at":"2026-07-01T00:00:00Z","ending_at":"2026-07-02T00:00:00Z",
+  "results":[{"amount":"150.25","currency":"USD","workspace_id":"wrkspc_fixture_1"}]},
+ {"starting_at":"2026-07-02T00:00:00Z","ending_at":"2026-07-03T00:00:00Z",
+  "results":[{"amount":"99.5","currency":"USD","workspace_id":"wrkspc_fixture_1"}]}
+],"has_more":false,"next_page":null}
+EOF
+      ;;
+  esac
+
   # Two subscription pages (exercises pagination) + one balance page. Shapes
   # follow Stripe's list envelope; per-payer fields present in the fixture
   # (ids, customer) must NOT survive into books.json — that's the test.
@@ -682,8 +976,8 @@ EOF
   # Self-checks: valid JSON, and no per-payer fixture value leaked through.
   sqj "SELECT CASE WHEN json_valid(readfile('$outdir/fleet.json')) AND json_valid(readfile('$outdir/books.json')) THEN 'ok' ELSE 'INVALID' END" \
     | grep -qx ok || { echo "dry-run: output is not valid JSON" >&2; exit 1; }
-  if grep -qE 'sub_fixture|cus_fixture|txn_fixture|\.example' "$outdir/fleet.json" "$outdir/books.json"; then
-    echo "dry-run: PRIVACY LEAK — a per-payer id or hostname reached the output" >&2
+  if grep -qE 'sub_fixture|cus_fixture|txn_fixture|req_fixture|ce_fixture|wrkspc_fixture|\.example' "$outdir/fleet.json" "$outdir/books.json"; then
+    echo "dry-run: PRIVACY LEAK — a per-payer/provider-account id or hostname reached the output" >&2
     exit 1
   fi
   # Capacity must publish as an abstract band word — a known word, and not a
@@ -699,9 +993,40 @@ EOF
     echo "dry-run: PRIVACY — capacity subtree carries a number: $cap" >&2
     exit 1
   fi
+  # Expenses: itemized by design, but the shape is still pinned — and the
+  # cache seams must behave (cached_cost_cents). Default: all four providers
+  # from fixtures/env, with the metered results freshly cached; omit: no
+  # expenses key at all; stale-cache: both metered fetches failed and the
+  # seeded same-month cache served (aws 999 / anthropic 888).
+  local aws_c an_c
+  aws_c=$(sqj "SELECT json_extract(readfile('$outdir/books.json'), '\$.expenses.providers[0].month_to_date_cents')")
+  case "${STATUS_DRY_EXPENSES:-}" in
+    omit)
+      [ "$(sqj "SELECT json_type(readfile('$outdir/books.json'), '\$.expenses') IS NULL")" = "1" ] ||
+        { echo "dry-run: expenses must be omitted entirely when no provider resolves" >&2; exit 1; }
+      ;;
+    stale-cache)
+      an_c=$(sqj "SELECT json_extract(readfile('$outdir/books.json'), '\$.expenses.providers[1].month_to_date_cents')")
+      [ "$aws_c" = "999" ] && [ "$an_c" = "888" ] ||
+        { echo "dry-run: stale same-month cache must serve on fetch failure (got aws='$aws_c' anthropic='$an_c')" >&2; exit 1; }
+      ;;
+    *)
+      an_c=$(sqj "SELECT json_extract(readfile('$outdir/books.json'), '\$.expenses.providers[2].month_to_date_cents')")
+      [ "$aws_c" = "1234" ] || { echo "dry-run: CE fixture must yield 1234 cents (got '$aws_c')" >&2; exit 1; }
+      [ "$an_c" = "250" ]   || { echo "dry-run: anthropic fixture must yield 250 cents (got '$an_c')" >&2; exit 1; }
+      [ "$(sqj "SELECT json_extract(readfile('$outdir/books.json'), '\$.expenses.providers[1].monthly_cents')")" = "1400" ] ||
+        { echo "dry-run: hetzner constant must yield 1400 cents" >&2; exit 1; }
+      [ "$(sqj "SELECT json_extract(readfile('$outdir/books.json'), '\$.expenses.providers[3].monthly_cents')")" = "2000" ] ||
+        { echo "dry-run: claude.ai constant must yield 2000 cents" >&2; exit 1; }
+      [ -f "$COSTS_CACHE" ] &&
+      [ "$(sqj "SELECT json_extract(readfile('$COSTS_CACHE'), '\$.aws.month_to_date_cents')")" = "1234" ] &&
+      [ "$(sqj "SELECT json_extract(readfile('$COSTS_CACHE'), '\$.anthropic.month_to_date_cents')")" = "250" ] ||
+        { echo "dry-run: metered results must be cached per provider" >&2; exit 1; }
+      ;;
+  esac
   echo "--- fleet.json ---";  cat "$outdir/fleet.json"
   echo "--- books.json ---";  cat "$outdir/books.json"
-  echo "dry-run ok: valid JSON, no hostnames, no per-payer fields, capacity abstract ($lvl)"
+  echo "dry-run ok: valid JSON, no hostnames, no per-payer fields, capacity abstract ($lvl), expenses ${STATUS_DRY_EXPENSES:-itemized}"
 }
 
 case "${1:-}" in

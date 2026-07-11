@@ -317,7 +317,56 @@ export const CHIP_TYPES = {
       return true;
     },
   },
+  // Run a slash command on THIS device — how a bot files into your personal
+  // apps ("remind me at 4pm" → a chip running `/remind pick up the kids at
+  // 4pm`; the tap is the permission, and times parse in YOUR timezone because
+  // the command runs where you are). Held to the harmless-and-reversible bar
+  // three ways: the runner only accepts APP commands (never bot/floor
+  // commands), "@here" is refused (no group side effects from a tap), and the
+  // label is ALWAYS the command itself (noLabel) — a chip can never claim to
+  // do one thing and run another.
+  run_command: {
+    longLabel: true,
+    noLabel: true, // the command IS the label; a free label could lie about it
+    sanitize: (a, chip) => {
+      if (typeof a.command !== "string") return false;
+      const cmd = a.command.trim();
+      if (!cmd.startsWith("/") || cmd.length < 2 || cmd.length > 200) return false;
+      if (/[\x00-\x1f\x7f]/.test(cmd)) return false; // one line, no control chars
+      if (/(^|\s)@here(\s|$)/i.test(cmd)) return false; // never a group install/file from a tap
+      chip.command = cmd;
+      return true;
+    },
+  },
+  // A read-only research session across connected services (docs/
+  // integrations.md § research sessions): the tap seals a short-lived READ
+  // grant per named service to the bot, which answers the goal in-thread.
+  // Reads only by construction — the runner mints nothing but read grants and
+  // the sidecar's loop exposes nothing but read ops — so a tampered chip can
+  // at worst read what the member already allowed that bot to read.
+  service_research: {
+    longLabel: true,
+    sanitize: (a, chip) => {
+      if (!Array.isArray(a.services) || a.services.length < 1 || a.services.length > 4) return false;
+      if (a.services.some((s) => typeof s !== "string" || s.length > 64 || !/^[a-z0-9-]+$/.test(s))) return false;
+      if (typeof a.goal !== "string" || !a.goal.trim() || a.goal.length > 300) return false;
+      chip.services = [...new Set(a.services)];
+      chip.goal = a.goal.trim();
+      return true;
+    },
+  },
 };
+
+// capAllows: does a connection's access cap permit an op of this access level?
+// The cap is chosen by the member when they connect a service ("read" = read
+// only, "write" = read & write) and rides inside their sealed credential; the
+// client refuses to mint a grant beyond it. An absent cap is a legacy
+// connection (stored before caps existed) and keeps its old behaviour — both
+// levels allowed. Pure, so the rule is one testable place.
+export function capAllows(cap, access) {
+  if (access !== "write") return true; // reads are always within any cap
+  return cap !== "read"; // writes need a read+write (or legacy, cap-less) connection
+}
 
 // sanitizeActions coerces an untrusted payload `actions` array to renderable
 // chips: whitelist the type, validate the param (plus the type's own sanitize
@@ -337,7 +386,9 @@ export function sanitizeActions(actions) {
       chip[spec.param] = v;
     }
     if (spec.sanitize && !spec.sanitize(a, chip)) continue;
-    if (typeof a.label === "string" && a.label.trim()) chip.label = a.label.trim().slice(0, spec.longLabel ? 160 : 40);
+    // noLabel types render from their own params (run_command shows the
+    // command itself) — a free label there could lie about what the tap does.
+    if (!spec.noLabel && typeof a.label === "string" && a.label.trim()) chip.label = a.label.trim().slice(0, spec.longLabel ? 160 : 40);
     out.push(chip);
   }
   return out;

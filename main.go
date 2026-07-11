@@ -178,6 +178,12 @@ func main() {
 		case "cloud":
 			runCloud(os.Args[2:])
 			return
+		case "try":
+			runTryCmd(os.Args[2:])
+			return
+		case "tunnel":
+			runTunnelCmd(os.Args[2:])
+			return
 		}
 	}
 
