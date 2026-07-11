@@ -109,6 +109,14 @@ func (c *hibernateConfig) hibernatePrefix(host string) string {
 	return path.Join(c.Prefix, host)
 }
 
+// meshPrefix is where the mesh's membership heartbeats live, beside the
+// per-instance prefixes — the bucket is the mesh's only shared substrate.
+// It can't collide with hibernatePrefix: instance prefixes are public FQDNs
+// (they contain a dot), and the bare label "mesh" never is one.
+func (c *hibernateConfig) meshPrefix() string {
+	return path.Join(c.Prefix, "mesh/members")
+}
+
 // --- backend seam ------------------------------------------------------------
 //
 // The state machine's side effects (S3 lease, restore, process spawn) sit
@@ -260,6 +268,13 @@ type activatorSvc struct {
 	backend actBackend
 	due     actDueStore
 	now     func() time.Time // a seam for the unit tests' clock
+
+	// mesh, when non-nil, is the multi-box placement layer (mesh.go): requests
+	// for hosts whose HRW owner is another live box are proxied there, and the
+	// due-time sweeper only wakes hosts this box owns. Nil (LCHAT_MESH_SELF
+	// unset) is a single box — hashing would pick self everywhere, so no mesh
+	// codepath is touched at all.
+	mesh *meshSvc
 
 	mu      sync.Mutex
 	entries map[string]*actEntry
@@ -419,6 +434,17 @@ func (a *activatorSvc) beginSidecarRequest(ctx context.Context, rt Route) error 
 			return errSidecarAsleep
 		}
 	}
+}
+
+// hasLiveEntry reports whether host has an entry in any state — the mesh's
+// "already living here" check (waking and stopping both count: a waking host
+// is committed to this box, and a stopping one still holds the lease, so
+// proxying it away would only trade a short wait for a loud lease race).
+func (a *activatorSvc) hasLiveEntry(host string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	_, ok := a.entries[host]
+	return ok
 }
 
 func (a *activatorSvc) releaseFunc(e *actEntry) func() {
@@ -721,6 +747,19 @@ func (a *activatorSvc) sweepOnce() {
 		if _, live := a.entries[rt.Host]; live {
 			continue
 		}
+		// Mesh: only the HRW owner due-wakes a host — otherwise every box
+		// sweeping a due entry would race a wake per tick (the lease would let
+		// exactly one win, but loudly, forever). If the owner box is dead its
+		// heartbeat goes stale and the next tick's membership makes someone
+		// else the owner — eventual, bounded by staleAfter, and a scheduled
+		// delivery is late by at most that. (Today each box records next_due
+		// in its own registry, so the recorder and the owner are usually the
+		// same box; a host whose ownership moved while asleep waits for the
+		// registry-sync work — or a member request — to fire. Known gap,
+		// deliberately deferred with the shared-registry question.)
+		if a.mesh != nil && !a.mesh.owns(rt.Host) {
+			continue
+		}
 		log.Printf("activator: %s has a scheduled delivery due — waking it", rt.Host)
 		e := &actEntry{host: rt.Host, route: rt, state: actWaking, ready: make(chan struct{})}
 		a.entries[rt.Host] = e
@@ -781,6 +820,14 @@ func (a *activatorSvc) retireExcept(keep map[string]bool) {
 // the leases until TTL expiry and leave the sockets bound against the next
 // incarnation's spawns). Blocks until all stops complete or ctx expires.
 func (a *activatorSvc) shutdown(ctx context.Context) {
+	// Drain step 1, order-pinned: leave the mesh membership FIRST — the
+	// heartbeat is deleted before any checkpoint or lease release below, so
+	// peers stop proxying here immediately and their wakes succeed the moment
+	// each lease releases. Deploys, box failure drills, and scale-down all
+	// ride this same path.
+	if a.mesh != nil {
+		a.mesh.stop(ctx)
+	}
 	if a.sweepStop != nil {
 		close(a.sweepStop)
 		<-a.sweepDone
@@ -837,6 +884,26 @@ func (a *activatorSvc) serveHTTP(w http.ResponseWriter, r *http.Request, rt Rout
 		}
 		proxy.ServeHTTP(w, r)
 		return
+	}
+
+	// Mesh placement (mesh.go): a member request for a host with no live local
+	// entry and an HRW owner on another live box is proxied there instead of
+	// woken here. A forwarded request is never re-proxied (one hop max — see
+	// meshForwardedHeader). A host with ANY live local entry stays local: an
+	// awake instance finishes its natural life where it is, and placement
+	// converges at the next sleep boundary — its state is already in S3, so
+	// "migrating" is just waking on the new owner. The check-then-proxy is
+	// deliberately not atomic with the entry map: a race sends one request the
+	// long way, or wakes a not-the-hint box, and the lease arbitrates exactly
+	// as it would for real membership disagreement. (Sidecar-marked traffic
+	// above never routes through the mesh — a co-spawned sidecar's instance is
+	// by construction local, and a stray marked request for a host living
+	// elsewhere is exactly the reconnect-racing-a-stop case the 503 exists for.)
+	if a.mesh != nil && r.Header.Get(meshForwardedHeader) == "" && !a.hasLiveEntry(rt.Host) {
+		if peer, remote := a.mesh.remoteOwner(rt.Host); remote {
+			a.mesh.proxyTo(w, r, peer)
+			return
+		}
 	}
 
 	release, err := a.beginRequest(r.Context(), rt)

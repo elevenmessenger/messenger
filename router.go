@@ -162,8 +162,11 @@ func unixProxy(socketPath string) *httputil.ReverseProxy {
 			pr.Out.Host = pr.In.Host  // backend sees the real hostname
 			// The sidecar marker is a router-edge signal only (activity
 			// exclusion, activator.go); strip it so nothing downstream can
-			// ever grow a meaning an outsider could spoof.
+			// ever grow a meaning an outsider could spoof. The mesh's
+			// forwarded marker (one-hop loop guard, mesh.go) gets the same
+			// treatment for the same reason.
 			pr.Out.Header.Del(bot.SidecarHeader)
+			pr.Out.Header.Del(meshForwardedHeader)
 		},
 		Transport: &http.Transport{
 			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
@@ -231,13 +234,31 @@ func runRouter(args []string) {
 	// Unset keeps the classic shape — instances under systemd, router as a
 	// pure proxy — so self-hosters and the current fleet are untouched.
 	var act *activatorSvc
-	if hc, err := hibernateConfigFromEnv(); err != nil {
+	hc, err := hibernateConfigFromEnv()
+	if err != nil {
 		log.Fatalf("router: %v", err)
-	} else if hc != nil {
+	}
+	// The activator mesh (mesh.go): opt-in via LCHAT_MESH_SELF, rides on the
+	// hibernation bucket (meshFromEnv errors if it's set without one). Unset =
+	// single box, no mesh codepaths.
+	mesh, err := meshFromEnv(hc)
+	if err != nil {
+		log.Fatalf("router: %v", err)
+	}
+	if hc != nil {
 		// The registry doubles as the due-time index's store (routes.next_due),
 		// so scheduled deliveries survive router restarts and fire on time even
 		// for sleeping instances.
 		act = newActivator(*hc, &s3Backend{cfg: *hc}, reg)
+		if mesh != nil {
+			// Wired and beating before act.start(): the sweeper consults the
+			// mesh from its first tick, and the first request deserves a
+			// membership view.
+			act.mesh = mesh
+			mesh.start()
+			log.Printf("router: activator mesh on — this box is %s (heartbeats s3://%s/%s every %s, peers stale after %s)",
+				mesh.self, hc.Bucket, hc.meshPrefix(), mesh.interval, mesh.staleAfter)
+		}
 		act.start()
 		log.Printf("router: hibernation active (bucket %s, prefix %q, idle %s) — flagged instances wake on demand",
 			hc.Bucket, hc.Prefix, hc.Idle)
