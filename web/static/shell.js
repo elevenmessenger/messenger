@@ -3627,6 +3627,17 @@ setChatAppHost({
       const name = other && rosterLabel(other);
       if (name) return `This is the start of your chat with ${name}.`;
     }
+    // An open community group opens with a start marker that invites the first
+    // hello — a stranger arriving from Discover lands in a room that greets
+    // them rather than a blank feed. Persists as the history's first row (it
+    // scrolls up as the conversation grows); the count stays current as people
+    // join (the intro re-renders when its text changes — see chat.js).
+    if (t && t.kind === "group" && t.visibility === "open") {
+      const name = threadName[threadId] || "this group";
+      const n = (t.members || []).length;
+      const who = n === 1 ? "There's 1 person here." : `There are ${n} people here.`;
+      return `This is the start of the conversation in ${name}. ${who} Say hi!`;
+    }
     return null;
   },
   icons: { reply: ICON_REPLY, edit: ICON_EDIT, react: ICON_REACT, trash: ICON_TRASH, x: ICON_X, play: ICON_PLAY, copy: ICON_COPY },

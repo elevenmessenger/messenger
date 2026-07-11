@@ -694,7 +694,9 @@ export const app = defineApp({
     // its action lines grow, marking the beginning, rather than a vanishing
     // empty-state. host.chatIntro is null for a normal chat (no intro row).
     const introText = host && host.chatIntro && host.chatIntro(ctx.threadId);
-    if (introText) items.unshift({ id: "chatapp-intro", intro: true, text: introText, vrev: "intro" });
+    // vrev tracks the text so a dynamic intro (an open group's live "N people
+    // here") re-renders when it changes; static intros keep a stable rev.
+    if (introText) items.unshift({ id: "chatapp-intro", intro: true, text: introText, vrev: "intro|" + introText });
     keyedList(feed, items, {
       key: (m) => m.id,
       rev: (m) => m.vrev,
