@@ -374,10 +374,19 @@ export const app = defineApp({
     // its members (the shell does all crypto — this section is pure UI).
     const levelsSec = section("Access levels");
     const levelsDesc = document.createElement("p");
-    levelsDesc.style.cssText = "font-size:13px;color:var(--muted);margin:0 0 12px";
+    levelsDesc.style.cssText = "font-size:13px;color:var(--muted);margin:0 0 8px";
     levelsDesc.textContent =
-      "Named sets of members — Coaches, Family, Founders. Soon a group can be limited to an access level: only its members can find and join it.";
+      "Named sets of members — Coaches, Family, Founders. A group can be limited to an access level: only its members can find and join it.";
     levelsSec.appendChild(levelsDesc);
+    // The one constraint worth stating: gating a group means wrapping its key
+    // under the level's key, which only that level's members hold — so you
+    // must be in a level to make a group limited to it (an admin who curates
+    // a level without joining it can't read what it gates, by design).
+    const levelsNote = document.createElement("p");
+    levelsNote.style.cssText = "font-size:13px;color:var(--muted);margin:0 0 12px";
+    levelsNote.textContent =
+      "To make a group limited to a level, you need to be a member of that level yourself.";
+    levelsSec.appendChild(levelsNote);
     const levelsList = document.createElement("div");
     levelsSec.appendChild(levelsList);
     const levelAddRow = document.createElement("div");
