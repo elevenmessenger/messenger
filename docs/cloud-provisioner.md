@@ -396,7 +396,15 @@ UI shows nothing. The Stripe-side webhook endpoint must subscribe to
 
 **Managing a subscription** is Stripe's hosted **Billing Portal**: Manage on a
 paid space's row → home → cloud mints a portal session for that space's own
-Stripe customer (same ownership gate as checkout). Portals are per-space by
+Stripe customer (same ownership gate as checkout). The portal also offers
+**plan switching** (upgrade/downgrade, monthly↔annual, prorated by Stripe);
+the webhook derives the tier from the subscription's current PRICE (metadata
+only seeds the first value), so the badge and the pushed storage cap follow a
+switch automatically. **Cancelling** is at-period-end: the space keeps its
+tier until the paid time runs out, then the deletion event drops it to free —
+the space survives, its storage cap returns to the free allowance (existing
+content is never deleted; only new uploads pause if over), and it counts
+toward the creation quota again. Portals are per-space by
 construction — every space is a separate Stripe customer, deliberately (no
 cross-space identity exists to merge). `LCHAT_STRIPE_PORTAL_CONFIG` optionally
 pins a portal configuration id; unset uses the account's default (which must

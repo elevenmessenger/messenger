@@ -261,6 +261,15 @@ func TestWebhookEntitlementLifecycle(t *testing.T) {
 		t.Fatalf("fallback routing: paid_until = %d, want 1900000099", got.PaidUntil)
 	}
 
+	// A Billing Portal plan switch arrives as an update with a NEW price and
+	// the ORIGINAL metadata — the price wins: tier follows it.
+	deliver(`{"type":"customer.subscription.updated","data":{"object":{
+		"id":"sub_9","status":"active","metadata":{"space_id":"1","tier":"family"},
+		"items":{"data":[{"current_period_end":1900000200,"price":{"id":"price_business_m"}}]}}}}`)
+	if got := entitlement(); got.Tier != "business" || got.PaidUntil != 1900000200 {
+		t.Fatalf("after plan switch: %+v, want tier business", got)
+	}
+
 	// Dunning keeps the space paid; a dead subscription drops it to free.
 	deliver(`{"type":"customer.subscription.updated","data":{"object":{
 		"id":"sub_9","status":"past_due","metadata":{"space_id":"1"},"current_period_end":1900000099}}}`)

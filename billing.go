@@ -71,6 +71,18 @@ func (b *stripeBilling) tier(key string) (billingTier, bool) {
 	return billingTier{}, false
 }
 
+// tierByPrice maps a Stripe price id back to its tier — how a Billing Portal
+// plan switch reaches the ledger (the subscription's PRICE is the truth; its
+// metadata still carries the tier bought at the original checkout).
+func (b *stripeBilling) tierByPrice(priceID string) (billingTier, bool) {
+	for _, t := range b.tiers {
+		if t.Price == priceID {
+			return t, true
+		}
+	}
+	return billingTier{}, false
+}
+
 // publicTiers is what listings expose: everything a picker needs. (Price ids
 // aren't secret, but clients have no use for them — keys route instead.)
 func (b *stripeBilling) publicTiers() []map[string]string {
@@ -419,6 +431,9 @@ func (s *cloudServer) handleSubscriptionEvent(evType string, raw json.RawMessage
 		Items            struct {
 			Data []struct {
 				CurrentPeriodEnd int64 `json:"current_period_end"`
+				Price            struct {
+					ID string `json:"id"`
+				} `json:"price"`
 			} `json:"data"`
 		} `json:"items"`
 	}
@@ -447,16 +462,23 @@ func (s *cloudServer) handleSubscriptionEvent(evType string, raw json.RawMessage
 		}
 	}
 	paidUntil := obj.CurrentPeriodEnd
+	// The subscription's current PRICE names the tier — a Billing Portal plan
+	// switch changes the price but never the checkout-time metadata, so the
+	// price is the truth and metadata only ever seeded the first value.
+	tier := ""
 	for _, item := range obj.Items.Data {
 		if item.CurrentPeriodEnd > paidUntil {
 			paidUntil = item.CurrentPeriodEnd
 		}
+		if t, ok := s.billing.tierByPrice(item.Price.ID); ok {
+			tier = t.Key
+		}
 	}
 
-	switch err := s.db.setEntitlement(id, ent, paidUntil); err {
+	switch err := s.db.setEntitlementTier(id, ent, tier, paidUntil); err {
 	case nil:
-		log.Printf("cloud: space id %d entitlement → %s (subscription %s)", id, ent, obj.Status)
-		s.pushQuotaByID(id) // entitlement moved — re-apply the matching storage cap
+		log.Printf("cloud: space id %d entitlement → %s (tier %s, subscription %s)", id, ent, tier, obj.Status)
+		s.pushQuotaByID(id) // entitlement/tier moved — re-apply the matching cap
 		return nil
 	case sql.ErrNoRows:
 		log.Printf("cloud: webhook %s for unknown space id %d — ignoring", evType, id)
