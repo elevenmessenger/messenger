@@ -69,6 +69,9 @@ const booksHtml = read("web/status/books.html");
 // dry-run output — the real file is its own fixture.
 const carbon = JSON.parse(read("web/status/carbon.json"));
 const carbonHtml = read("web/status/carbon.html");
+// The contributors index is COMMITTED data too (tools/contributors.mjs).
+const contributors = JSON.parse(read("web/status/contributors.json"));
+const contributorsHtml = read("web/status/contributors.html");
 
 await test("fleet page fields all exist in the generator's fleet.json", () => {
   for (const f of fields(indexHtml)) {
@@ -89,10 +92,37 @@ await test("carbon page fields all exist in the committed carbon.json", () => {
   }
 });
 
+await test("contributors page fields all exist in the committed contributors.json", () => {
+  for (const f of fields(contributorsHtml)) {
+    assert.notEqual(resolve(contributors, f), undefined, "contributors.json is missing " + f);
+  }
+});
+
+// Contributor entries stay well-formed as the tool regenerates them: known
+// kinds, positive commit counts, sorted by the metric, humans carry a profile
+// link + self-contained data-URI avatar (the pages allow no external hosts),
+// and no email address ever reaches the published JSON.
+await test("contributors entries are well-formed, sorted, and email-free", () => {
+  let prev = Infinity;
+  for (const c of contributors.contributors) {
+    assert.ok(["human", "ai"].includes(c.kind), "kind: " + c.kind);
+    assert.ok(Number.isInteger(c.commits) && c.commits > 0, c.id + ": commits");
+    assert.ok(c.commits <= prev, "not sorted by commits at " + c.id);
+    prev = c.commits;
+    assert.ok(c.name && c.id, "name + id present");
+    if (c.kind === "human") {
+      assert.match(c.url, /^https:\/\/github\.com\//, c.id + ": profile url");
+      assert.match(c.avatar, /^data:image\//, c.id + ": avatar must be a data URI");
+    }
+  }
+  assert.ok(!/[\w.+-]+@[\w-]+\.[\w.]+/.test(JSON.stringify(contributors).replace(/data:image\/[^"]+/g, "")),
+    "an email address leaked into contributors.json");
+});
+
 // A manifest entry nobody reads is drift too: each leaf property must appear
 // in the page's render code, not just the manifest.
 await test("every declared field is actually read by its page", () => {
-  for (const [html, fs] of [[indexHtml, fields(indexHtml)], [booksHtml, fields(booksHtml)], [carbonHtml, fields(carbonHtml)]]) {
+  for (const [html, fs] of [[indexHtml, fields(indexHtml)], [booksHtml, fields(booksHtml)], [carbonHtml, fields(carbonHtml)], [contributorsHtml, fields(contributorsHtml)]]) {
     const body = html.slice(html.indexOf("];") + 2);
     for (const f of fs) {
       const leaf = f.split(".").pop().replace("[]", "");
@@ -113,7 +143,7 @@ await test("degraded books shape carries available:false + reason", () => {
 // customer, transaction, or provider-account/workspace id may appear in
 // published output.
 await test("fixtures contain no per-payer ids or hostnames", () => {
-  for (const j of [fleet, fleetGF, fleetAC, books, booksDown, booksNoExp, carbon]) {
+  for (const j of [fleet, fleetGF, fleetAC, books, booksDown, booksNoExp, carbon, contributors]) {
     const s = JSON.stringify(j);
     assert.ok(!/sub_|cus_|txn_|wrkspc_|req_fixture|ce_fixture|\.example|\.sock/.test(s), "leak in " + s.slice(0, 80));
   }
