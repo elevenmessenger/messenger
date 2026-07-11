@@ -1,0 +1,122 @@
+# 🤖 The public status bucket (issue #550 Parts 11/12): world-readable
+# dashboards — fleet.json + books.json (published every 5 minutes by
+# deploy/status-publish.sh on the router box) and the two static viewer pages
+# (web/status/). Everything in it is AGGREGATE BY DESIGN: fleet counts and
+# version distribution with no hostnames, and Stripe income as totals only —
+# decision #19 (income publishes aggregated, never per-payer) and invariant 12
+# (no PII in our stores) are enforced upstream in the generator; this bucket
+# only ever receives what passed that gate. docs/status.md is the guide.
+#
+# NOT YET APPLIED — needs a deliberate, named
+# `AWS_PROFILE=… tofu apply` in infra/prod; plan only until then.
+
+resource "aws_s3_bucket" "status" {
+  bucket = "eleven-status-${local.account_id}"
+}
+
+resource "aws_s3_bucket_versioning" "status" {
+  bucket = aws_s3_bucket.status.id
+
+  versioning_configuration {
+    status = "Enabled"
+  }
+}
+
+# The JSONs are clobbered every 5 minutes (≈576 noncurrent versions/day), so
+# versions are pure rollback/forensic noise past a short window — 7 days is
+# plenty to reconstruct "what did the page say when".
+resource "aws_s3_bucket_lifecycle_configuration" "status" {
+  bucket = aws_s3_bucket.status.id
+
+  rule {
+    id     = "expire-noncurrent-7d"
+    status = "Enabled"
+
+    filter {}
+
+    noncurrent_version_expiration {
+      noncurrent_days = 7
+    }
+  }
+}
+
+# Deliberately PUBLIC-READ, like the releases bucket (releases.tf) and against
+# the everything-else-blocked posture (backup.tf, hibernate.tf): a public
+# status page is the point — the content is aggregates that were reviewed for
+# publication before the generator ever wrote them (no hostnames, no per-payer
+# data, no PII exists upstream to leak). ACLs stay fully blocked; only the
+# bucket *policy* door is opened, and the GET-only policy below is the entire
+# public surface (no anonymous List — object names are known, enumeration
+# isn't offered).
+resource "aws_s3_bucket_public_access_block" "status" {
+  bucket = aws_s3_bucket.status.id
+
+  block_public_acls       = true
+  ignore_public_acls      = true
+  block_public_policy     = false
+  restrict_public_buckets = false
+}
+
+data "aws_iam_policy_document" "status_public_read" {
+  statement {
+    sid       = "PublicReadStatusObjects"
+    actions   = ["s3:GetObject"]
+    resources = ["${aws_s3_bucket.status.arn}/*"]
+
+    principals {
+      type        = "*"
+      identifiers = ["*"]
+    }
+  }
+}
+
+resource "aws_s3_bucket_policy" "status" {
+  bucket = aws_s3_bucket.status.id
+  policy = data.aws_iam_policy_document.status_public_read.json
+
+  # The policy grants public access, so the access block must relax
+  # block_public_policy before it can be attached.
+  depends_on = [aws_s3_bucket_public_access_block.status]
+}
+
+# The publisher's credentials: object put/get + list on this bucket, nothing
+# else in the account — and no DeleteObject, so a leaked publisher key can
+# overwrite the current dashboards (noncurrent versions survive; versioning is
+# the rollback) but never destroy history. Mint the access key by hand
+# (aws iam create-access-key --user-name status-publisher) — keys never land
+# in tofu state; they go in /data/status.env on the router box.
+resource "aws_iam_user" "status_publisher" {
+  name = "status-publisher"
+}
+
+data "aws_iam_policy_document" "status_publisher" {
+  statement {
+    sid       = "ListStatusBucket"
+    actions   = ["s3:ListBucket"]
+    resources = [aws_s3_bucket.status.arn]
+  }
+
+  statement {
+    sid = "WriteStatusObjects"
+    actions = [
+      "s3:GetObject",
+      "s3:PutObject",
+    ]
+    resources = ["${aws_s3_bucket.status.arn}/*"]
+  }
+}
+
+resource "aws_iam_user_policy" "status_publisher" {
+  name   = "status-publisher-bucket"
+  user   = aws_iam_user.status_publisher.name
+  policy = data.aws_iam_policy_document.status_publisher.json
+}
+
+output "status_bucket" {
+  value = aws_s3_bucket.status.bucket
+}
+
+# Where the dashboards live once published.
+output "status_url" {
+  value = "https://${aws_s3_bucket.status.bucket_regional_domain_name}/index.html"
+}

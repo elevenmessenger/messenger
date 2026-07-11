@@ -167,6 +167,9 @@ POST /api/instances/{host}/checkout    bearer: caller token
                              {requester, tier, success_url, cancel_url}
   200 {url}                            the hosted Stripe Checkout page
   400 unknown tier | 404 not yours | 409 already_upgraded | 501 billing off
+POST /api/instances/{host}/portal      bearer: caller token   {requester, return_url}
+  200 {url}                            the hosted Billing Portal (cancel/card/invoices)
+  404 not yours | 409 not_subscribed | 501 billing off
 POST /api/stripe/webhook               signature-gated (Stripe calls it; see Billing)
 POST /api/admin/tokens       bearer: admin token    {label} → {id, token}   (shown once)
 GET  /api/admin/tokens                               list (never the token values)
@@ -194,6 +197,8 @@ DELETE /api/spaces/{host}     X-Ceremony-Proof: fresh passkey ceremony ONLY
   → relays cloud's 200 / 404
 POST /api/spaces/{host}/checkout   bearer: device link token   {tier}
   → relays cloud's 200 {url} / 400 / 404 / 409 / 501; return URLs point back at home
+POST /api/spaces/{host}/portal     bearer: device link token
+  → relays cloud's 200 {url} / 404 / 409 / 501 (Manage on a paid space's row)
 ```
 
 Creation and listing are link-token-authed (additive/reads) and creation is
@@ -204,7 +209,21 @@ bound to the account; the client grinds SHA-256(challenge:nonce) to that many
 leading zero bits during the fader's build phase and submits it with the
 create. Verification is one hash; a consumed challenge never buys a second
 space. This prices the Sybil loop (invite yourself → fresh account → 3 more
-free spaces) in CPU. **Creation
+free spaces) in CPU.
+
+Above all of that sits the **fleet-wide creation budget**
+(`LCHAT_CLOUD_MAX_CREATES_PER_DAY`, 0/unset = uncapped): a trailing-24h
+circuit breaker counted against an append-only log, so create-and-delete
+can't reset it. Past the budget, creation answers the same member-facing
+at-capacity message. This is the pre-production insurance dial — the
+per-account gates do the fine-grained work; this bounds a bad day.
+
+On bot detection generally, the position is deliberate: **passkeys are the
+bot check**. Creating an account requires a platform-authenticator WebAuthn
+ceremony; there is no fingerprinting, UA sniffing, or behavioral scoring
+anywhere, and there won't be — the layers are cryptographic (passkeys),
+economic (hashcash, storage caps), and quantitative (quotas, rate limits,
+the budget, the reaper). **Creation
 is also gated to existing members:** `POST /api/spaces` returns `403 not_eligible`
 unless the caller already has a backup blob. A blob only exists once you've
 enrolled ≥1 space, and enrolling needs a space you were *invited* into — so this
@@ -374,6 +393,15 @@ Unset = billing off: checkout answers 501, listings say `billing: false`, the
 UI shows nothing. The Stripe-side webhook endpoint must subscribe to
 `checkout.session.completed` and `customer.subscription.*`, pointed at
 `https://<cloud host>/api/stripe/webhook`.
+
+**Managing a subscription** is Stripe's hosted **Billing Portal**: Manage on a
+paid space's row → home → cloud mints a portal session for that space's own
+Stripe customer (same ownership gate as checkout). Portals are per-space by
+construction — every space is a separate Stripe customer, deliberately (no
+cross-space identity exists to merge). `LCHAT_STRIPE_PORTAL_CONFIG` optionally
+pins a portal configuration id; unset uses the account's default (which must
+exist — save the portal settings once in the Stripe dashboard, or create a
+configuration via the API).
 
 ## Enabling it on a box
 

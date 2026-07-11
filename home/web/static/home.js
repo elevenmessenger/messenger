@@ -205,12 +205,16 @@ async function createPasskey() {
   const kek = await kekFromPRF(reg.prf);
   dekKey = await generateDEK();
   state.dek = await exportDEK(dekKey);
+  // Deliberately NOT persisted: no blob is written until the first space is
+  // enrolled (enroll.js starts one under this passkey). Blob-existence is the
+  // server's creation-eligibility gate — "has at least one space" — and an
+  // empty vault saved here would quietly turn every fresh passkey into an
+  // eligible account (the + stays hidden, but the API wouldn't 403).
   vault = {
     obj: { v: 1, servers: [] },
     keys: { [reg.credId]: await wrapDEK(dekKey, kek) },
     version: "0",
   };
-  await saveVault();
   btn.disabled = false;
   setStatus("Your sign-in is ready — next time it's one tap.", "ok");
   showVault();
@@ -488,6 +492,17 @@ function serverRow(s, sortable) {
     up.setAttribute("aria-label", "Upgrade " + labelOf(s));
     up.addEventListener("click", () => openUpgrade(s));
     li.append(up);
+  } else if (ledger && ledger.entitlement === "paid") {
+    // Manage the subscription behind this space — Stripe's hosted Billing
+    // Portal (cancel, change card, invoices). Per-space by design: each
+    // space is its own Stripe customer, so there's no cross-space portal.
+    const manage = document.createElement("button");
+    manage.type = "button";
+    manage.className = "row-upgrade";
+    manage.textContent = "Manage";
+    manage.setAttribute("aria-label", "Manage the subscription for " + labelOf(s));
+    manage.addEventListener("click", () => openPortal(hostOf(s.url), manage));
+    li.append(manage);
   }
 
   // Archive: a quiet box glyph that reveals on hover (like the grip). One tap
@@ -709,6 +724,27 @@ async function startUpgrade(host, tier, box) {
   } catch (e) {
     upgradeStatus(e.message || "Couldn't start the upgrade.", "error");
     for (const b of box.querySelectorAll("button")) b.disabled = false;
+  }
+}
+
+// openPortal hands off to Stripe's Billing Portal for one space — cancel,
+// change card, invoices. Same-tab round trip; the portal's Return link comes
+// back here.
+async function openPortal(host, btn) {
+  btn.disabled = true;
+  vaultStatus("Opening your billing page…", "busy");
+  try {
+    const res = await fetch("/api/spaces/" + encodeURIComponent(host) + "/portal", {
+      method: "POST",
+      headers: { Authorization: "Bearer " + state.token },
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(body.message || body.error || `Couldn't open the billing page (HTTP ${res.status}).`);
+    if (!body.url) throw new Error("The billing link didn't come back — try again.");
+    location.href = body.url;
+  } catch (e) {
+    vaultStatus(e.message || "Couldn't open the billing page.", "error");
+    btn.disabled = false;
   }
 }
 

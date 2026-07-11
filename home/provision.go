@@ -257,6 +257,44 @@ func (s *Server) checkoutSpaceHandler(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// portalSpaceHandler: POST /api/spaces/{host}/portal — a Billing Portal link
+// for a space this user created and pays for. Link-token auth (reading and
+// managing your own subscription is not destructive of the SPACE; the portal
+// itself is Stripe-hosted and Stripe-authenticated beyond this handoff).
+func (s *Server) portalSpaceHandler(w http.ResponseWriter, r *http.Request) {
+	uid, ok := s.linkUser(r)
+	if !ok {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	if s.cloud == nil {
+		writeJSON(w, http.StatusNotImplemented, map[string]any{
+			"error": "unavailable", "message": "this home server does not offer upgrades",
+		})
+		return
+	}
+	host := r.PathValue("host")
+	payload, _ := json.Marshal(map[string]string{
+		"requester":  uid,
+		"return_url": s.origin + "/",
+	})
+	status, body, err := s.cloud.do("POST", "/api/instances/"+url.PathEscape(host)+"/portal", payload)
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{
+			"error": "portal_failed", "message": "could not reach the space provisioner",
+		})
+		return
+	}
+	switch status {
+	case http.StatusOK, http.StatusNotFound, http.StatusConflict, http.StatusNotImplemented:
+		writeJSON(w, status, body)
+	default:
+		writeJSON(w, http.StatusBadGateway, map[string]any{
+			"error": "portal_failed", "message": "couldn't open the billing page",
+		})
+	}
+}
+
 // createSpace forwards one provisioning request; the user id is the quota key
 // (opaque to the provisioner — random, no email or name anywhere).
 func (c *cloudProvisioner) createSpace(requester string) (int, map[string]any, error) {

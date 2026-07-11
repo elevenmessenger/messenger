@@ -212,14 +212,43 @@ func (r *LeasedReplicator) SyncAndWait(ctx context.Context) error {
 // Err reports whether lease renewal has failed (leadership lost).
 func (r *LeasedReplicator) Err() error { return r.rn.Err() }
 
+// Abandon stops lease renewal and replication WITHOUT the final sync or the
+// lease release — the wreckage a crashed box leaves behind: lock.json simply
+// expires on its TTL, and the replica holds whatever was last synced. It
+// exists so tests can simulate hard box death in-process; production code has
+// no reason to call it (a real crash needs no help).
+func (r *LeasedReplicator) Abandon(ctx context.Context) {
+	r.rn.stop() // deliberately no ReleaseLease — the TTL is the point
+	// litestream's only teardown is Close, which includes a sync a real crash
+	// would skip; it ships nothing as long as the caller killed the writer
+	// first, and reclaims the replication goroutines either way.
+	_ = r.store.Close(ctx)
+}
+
 // Close stops replication (final sync included via litestream's DB.Close)
 // and releases the lease so the next claimant can acquire immediately.
 func (r *LeasedReplicator) Close(ctx context.Context) error {
+	// Force one full sync before teardown. litestream's DB.Close only
+	// final-syncs an *initialized* DB, and initialization happens on the
+	// monitor's first pass — so a checkpoint within ~a second of Replicate
+	// could silently ship nothing (a drain right after a wake, caught by the
+	// mesh live test: the replica held no restorable snapshot). SyncAndWait
+	// forces init + a replica sync; its error is deliberately dropped — with
+	// the DB now initialized, store.Close's own final sync is the one that
+	// counts, and its error is returned.
+	_ = r.db.SyncAndWait(ctx)
 	err := r.store.Close(ctx)
 
 	lease := r.rn.stop()
 	if lease != nil {
-		if e := r.leaser.ReleaseLease(ctx, lease); e != nil && err == nil {
+		// The release gets its OWN budget, never the caller's: a wedged final
+		// sync exhausts ctx, and releasing under a dead context leaves the
+		// lease held until TTL — the next wake then 503s for up to 30s over
+		// nothing (hit live on the first real instance flip). The release is
+		// one small S3 DELETE; five seconds is generous.
+		relCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if e := r.leaser.ReleaseLease(relCtx, lease); e != nil && err == nil {
 			err = e
 		}
 	}

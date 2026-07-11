@@ -372,7 +372,10 @@ a seam). Build triggers are events, not dates.
 - **Observability gauges** — wake latency, lease conflicts, replication lag
   are loud log lines today, not metrics; Part 9's E2EE-safe metrics discipline
   is still owed.
-- **The public ledger** — Part 11's append-only books repo + static viewer.
+- **The public ledger** — Part 11's append-only books repo. Partially
+  shipped: the public *status dashboards* exist (fleet state + aggregated
+  Stripe income, published from the box every 5 minutes — `docs/status.md`);
+  the itemized expense/disbursement ledger repo is still to come.
 
 ## The historical record
 
