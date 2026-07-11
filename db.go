@@ -218,6 +218,10 @@ type DB struct {
 	// (<db>-blobs/), but nothing outside blobstore.go may assume that — the
 	// blobs *table* keeps the metadata (size, thread tag) either way.
 	blobs blobStore
+	// vapidPath is the sidecar keyfile (<db>.vapid) holding the Web Push VAPID
+	// pair — outside the DB so hibernation's S3 replica never carries a private
+	// key (see ensureVAPID in push.go).
+	vapidPath string
 }
 
 func openDB(path string) (*DB, error) {
@@ -241,7 +245,8 @@ func openDB(path string) (*DB, error) {
 	if err != nil {
 		return nil, err
 	}
-	db := &DB{sql: d, blobs: blobs}
+	db := &DB{sql: d, blobs: blobs,
+		vapidPath: strings.TrimSuffix(path, filepath.Ext(path)) + ".vapid"}
 	if err := db.migrate(); err != nil {
 		return nil, err
 	}
