@@ -66,8 +66,10 @@ import {
   setThreadOpener,
   setHostBridge,
   setSpaceInfo,
+  spaceInfo,
   setElevenTour,
   setSetupBridge,
+  setupBridge,
   runCommand,
   commandCatalog,
   buildLocalNotice,
@@ -115,6 +117,7 @@ import "/static/apps/gif.js"; // /gif — Giphy search in a command panel (bring
 import { startTour } from "/static/apps/tutorial.js"; // also registers the /tutorial floor command
 import { startSetup } from "/static/apps/setup.js"; // the first-run setup conversation (also registers its app)
 import { startWelcome } from "/static/apps/welcome.js"; // the joiner welcome conversation (also registers its app)
+import { planQuickForm } from "/static/apps/quickform.js"; // "Fill in a form instead" — values → verbs+records
 import "/static/apps/admin.js"; // the admin panel (admin-only; opened via /admin or setup's chip)
 import "/static/apps/appstudio.js"; // make + manage your own member apps (docs/member-apps.md)
 import { setHost as setChatAppHost, setConnected as setChatAppConnected, appendNotice, setNoticeTyping, feedGlideToBottom } from "/static/apps/chat.js";
@@ -4388,6 +4391,7 @@ async function maybeStartSetup(mePromise) {
     startSetup({
       threadId: id,
       live,
+      openQuickForm: () => openSetupQuickForm(id),
       typing: (on) => {
         setNoticeTyping(id, "Eleven", on);
         if (on) pinFeed();
@@ -4546,6 +4550,7 @@ async function maybeStartWelcome() {
       openPendingThread,
       openGroups,
       openDiscover: () => showDiscover(),
+      openQuickForm: () => openWelcomeQuickForm(id, (pending.suggested || "").slice(0, 32)),
       typing: (on) => {
         setNoticeTyping(id, "Eleven", on);
         if (on) pinFeed();
@@ -4553,6 +4558,269 @@ async function maybeStartWelcome() {
       respond: (spec) => appendNotice(id, spec),
     });
   } catch {}
+}
+
+// ---- the quick forms ("Fill in a form instead") ------------------------------
+// The onboarding conversations' fast path: one modal form with every question
+// at once, ending in the same Sign in. Submitting FAST-FILLS the flow's own
+// records — the same bridge verbs and the same step records (labels verbatim —
+// planQuickForm) the conversational path would produce — so the flow's resume
+// machinery does the rest: after the sign-in ceremony the run re-enters, skips
+// the answered steps, and settles through the access/keys step like any other
+// return leg. Escape/Cancel closes without touching the conversation.
+
+// One labelled text field (the shared .eleven-input surface).
+function quickFormField(parent, { id, label, value = "", hint = "", maxLength, type = "text" }) {
+  const lab = document.createElement("label");
+  lab.className = "qf-label";
+  lab.htmlFor = id;
+  lab.textContent = label;
+  const input = document.createElement("input");
+  input.id = id;
+  input.type = type;
+  input.className = "eleven-input sheet-input";
+  input.value = value;
+  if (hint) input.placeholder = hint;
+  if (maxLength) input.maxLength = maxLength;
+  parent.append(lab, input);
+  return input;
+}
+
+// One toggle row (the shared .opt-row recipe: the what, then the so-what).
+function quickFormToggle(parent, { id, label, desc = "", checked = true }) {
+  const row = document.createElement("label");
+  row.className = "opt-row";
+  const cb = document.createElement("input");
+  cb.type = "checkbox";
+  cb.id = id;
+  cb.checked = checked;
+  const txt = document.createElement("span");
+  txt.textContent = label;
+  if (desc) {
+    const d = document.createElement("span");
+    d.className = "opt-desc";
+    d.textContent = desc;
+    txt.appendChild(d);
+  }
+  row.append(cb, txt);
+  parent.appendChild(row);
+  return cb;
+}
+
+// The shared sheet skeleton: title, caller-filled body, an inline error line
+// (inline, occupying layout — never a floating toast), then Sign in / Cancel.
+function quickFormSheet(title) {
+  const backdrop = modal();
+  const card = backdrop.querySelector(".sheet");
+  const head = document.createElement("div");
+  head.className = "sheet-head";
+  const h = document.createElement("h2");
+  h.textContent = title;
+  head.appendChild(h);
+  card.appendChild(head);
+  const error = document.createElement("p");
+  error.className = "qf-error";
+  error.setAttribute("role", "alert"); // announced when the text lands
+  error.hidden = true;
+  const row = document.createElement("div");
+  row.className = "row";
+  const submit = document.createElement("button");
+  submit.textContent = "Sign in";
+  const cancel = document.createElement("button");
+  cancel.className = "secondary";
+  cancel.textContent = "Cancel";
+  cancel.onclick = () => backdrop.remove(); // the conversation stays untouched
+  row.append(submit, cancel);
+  return {
+    backdrop,
+    card,
+    submit,
+    // Appended by the caller once its fields are in, keeping field → error →
+    // buttons in reading (and tab) order.
+    finish: () => card.append(error, row),
+    setError: (msg) => {
+      error.textContent = msg;
+      error.hidden = !msg;
+    },
+  };
+}
+
+// Run the plan: verbs through the SAME setup bridge the conversation uses
+// (only the flow's own `on`-branched verbs — group name, email — can push
+// back), then the step records, then the sign-in hand-off. Returns null on
+// success or the inline error message to show.
+async function submitQuickForm(kind, threadId, values, backdrop) {
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const plan = planQuickForm(kind, values);
+  const bridge = setupBridge();
+  for (const v of plan.verbs) {
+    let r;
+    try {
+      r = await bridge[v.verb](...v.args);
+    } catch {
+      r = "error";
+    }
+    // The two verbs the conversation branches on push back here the same way
+    // (setup.flow.js `on.invalid`); the rest are fire-and-forget, as in the flow.
+    if (v.verb === "setGroupName" && r !== "ok") {
+      return r === "invalid"
+        ? "That space name didn't stick — it needs to be 1–60 characters."
+        : "Something went wrong saving the space name — try again in a moment.";
+    }
+    if (v.verb === "setContactEmail" && r !== "ok") {
+      return r === "invalid"
+        ? "That doesn't look like an email address — fix it, or leave it empty."
+        : "Something went wrong saving the email — try again in a moment.";
+    }
+  }
+  // The records, through the same emit path as io.record — skipping steps the
+  // conversation already recorded (the flow never re-records a done step).
+  const type = kind + ".step";
+  const stepDone = (step) => {
+    const st = appStateFor(threadId, kind);
+    return !!(st && st.steps && st.steps[step] && st.steps[step].done);
+  };
+  const records = plan.records.filter((r) => !stepDone(r.step));
+  for (const r of records) {
+    // Same send-retry discipline as makeSay: the socket may still be connecting.
+    let sent = false;
+    for (let i = 0; i < 12 && !sent; i++) {
+      sent = await emitAppEvent(threadId, { type, step: r.step, label: r.label, value: r.value });
+      if (!sent) await sleep(150);
+    }
+    if (!sent) return "Couldn't save that — check your connection and try again.";
+  }
+  // Records travel over the WebSocket: wait for the echoes to fold into the
+  // app state BEFORE the sign-in navigation, or a same-tab redirect can outrun
+  // them and lose the fast-fill (capped — a lost echo mustn't wedge the form).
+  for (let i = 0; i < 20 && !records.every((r) => stepDone(r.step)); i++) await sleep(100);
+  backdrop.remove();
+  // Stay-put contexts (the native wrapper, an installed PWA) run the ceremony
+  // elsewhere and keep this page alive — reload it shortly after: the live
+  // flow engine is parked mid-step (its armed ask and settle belong to the
+  // step the form just answered), so a resume over the fast-filled records is
+  // the one honest re-entry. The reloaded flow skips the answered steps and
+  // sits on the sign-in step, whose settle poll (plus the enrolment completion
+  // poller) finishes the job when the ceremony completes. Same-tab contexts
+  // navigate away inside savePasskey — the pagehide guard keeps this timer
+  // from firing under them.
+  let left = false;
+  addEventListener("pagehide", () => (left = true), { once: true });
+  setTimeout(() => {
+    if (!left && document.visibilityState === "visible") location.reload();
+  }, 1200);
+  bridge.savePasskey();
+  return null;
+}
+
+// The joiner's quick form: just the name, then Sign in.
+function openWelcomeQuickForm(threadId, suggested) {
+  const sheet = quickFormSheet("Introduce yourself");
+  const name = quickFormField(sheet.card, {
+    id: "qf-name",
+    label: "Your name",
+    value: suggested || "",
+    hint: "e.g. Finn Wolfhard",
+    maxLength: 32,
+  });
+  const note = document.createElement("p");
+  note.className = "sub qf-note";
+  note.textContent = "You'll be brought straight back here.";
+  sheet.card.appendChild(note);
+  sheet.finish();
+  sheet.submit.onclick = async () => {
+    if (!name.value.trim()) {
+      sheet.setError("Add your name to continue.");
+      name.focus();
+      return;
+    }
+    sheet.submit.disabled = true;
+    const err = await submitQuickForm("welcome", threadId, { name: name.value }, sheet.backdrop);
+    if (err) {
+      sheet.setError(err);
+      sheet.submit.disabled = false;
+    }
+  };
+}
+
+// The admin's quick form: the whole setup at once, then Sign in.
+async function openSetupQuickForm(threadId) {
+  // The current space name first (the flow's "Keep" affordance becomes a prefill).
+  const space = await spaceInfo();
+  const sheet = quickFormSheet("Set up your space");
+  const name = quickFormField(sheet.card, {
+    id: "qf-name",
+    label: "Your name",
+    value: session.name || "",
+    hint: "e.g. Finn Wolfhard",
+    maxLength: 32,
+  });
+  const spaceName = quickFormField(sheet.card, {
+    id: "qf-space",
+    label: "Space name",
+    value: space && space.nameSet ? space.name || "" : "",
+    hint: "e.g. The Book Club",
+    maxLength: 60,
+  });
+  const email = quickFormField(sheet.card, {
+    id: "qf-email",
+    label: "Contact email (optional)",
+    hint: "e.g. finn@example.com",
+    type: "email",
+  });
+  const invites = quickFormToggle(sheet.card, {
+    id: "qf-invites",
+    label: "Members can invite people",
+    desc: "Otherwise, new faces only arrive through you.",
+  });
+  const extras = document.createElement("div");
+  extras.setAttribute("role", "group");
+  extras.setAttribute("aria-labelledby", "qf-extras-label");
+  const gh = document.createElement("p");
+  gh.id = "qf-extras-label";
+  gh.className = "qf-label";
+  gh.textContent = "Extras";
+  extras.appendChild(gh);
+  const ai = quickFormToggle(extras, {
+    id: "qf-ai",
+    label: "AI",
+    desc: "Everything essential works with any of these off — change your mind anytime in Admin.",
+  });
+  const bots = quickFormToggle(extras, { id: "qf-bots", label: "Bots" });
+  const apps = quickFormToggle(extras, { id: "qf-apps", label: "Apps" });
+  sheet.card.appendChild(extras);
+  sheet.finish();
+  sheet.submit.onclick = async () => {
+    if (!name.value.trim()) {
+      sheet.setError("Add your name to continue.");
+      name.focus();
+      return;
+    }
+    if (!spaceName.value.trim()) {
+      sheet.setError("Give your space a name to continue.");
+      spaceName.focus();
+      return;
+    }
+    sheet.submit.disabled = true;
+    const err = await submitQuickForm(
+      "setup",
+      threadId,
+      {
+        name: name.value,
+        spaceName: spaceName.value,
+        email: email.value,
+        invites: invites.checked,
+        ai: ai.checked,
+        bots: bots.checked,
+        apps: apps.checked,
+      },
+      sheet.backdrop,
+    );
+    if (err) {
+      sheet.setError(err);
+      sheet.submit.disabled = false;
+    }
+  };
 }
 
 // Send a normal chat message (name + text) into a thread, as if typed. Same

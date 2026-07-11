@@ -1527,13 +1527,23 @@ function fillFullNotice(row, spec = {}, opts = {}) {
       // a.stale() is the script's step guard) renders spent: disabled, and the
       // one that was actually tapped shows its past-tense label ("Skipped").
       const stale = !!(act.stale && act.stale());
-      btn.className = "action-chip" + (stale ? " action-chip--spent" : "");
+      btn.className =
+        "action-chip" +
+        (stale ? " action-chip--spent" : "") +
+        // The FIRST trailing chip carries the auto margin that pushes the
+        // trailing run to the row's end; the rest just follow it.
+        (act.trailingFirst ? " action-chip--trailing" : "");
       btn.textContent = stale && act.tapped ? act.done || act.label : act.label;
       btn.disabled = stale;
     };
     const buttons = [];
+    let trailingSeen = false;
     for (const a of actions) {
       if (!a || !a.label) continue;
+      if (a.trailing && !trailingSeen) {
+        trailingSeen = true;
+        a.trailingFirst = true;
+      }
       const b = document.createElement("button");
       b.type = "button";
       paint(b, a);

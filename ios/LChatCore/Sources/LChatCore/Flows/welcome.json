@@ -109,6 +109,14 @@
           },
           "ack": "No problem — I'll nudge you again in a day or so.",
           "goto": "name"
+        },
+        {
+          "label": "Fill in a form instead",
+          "trailing": true,
+          "advancing": false,
+          "effect": {
+            "verb": "openQuickForm"
+          }
         }
       ]
     },

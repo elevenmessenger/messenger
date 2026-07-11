@@ -34,6 +34,17 @@ export default {
       bubbles: [
         { text: "First — what should everyone here call you? Reply with your name.", label: "Your name:", hint: "e.g. Finn Wolfhard" },
       ],
+      // The fast path for admins in a hurry: one form with the whole setup at
+      // once, ending in the same sign-in (the keys step's settle picks the
+      // ceremony's return up from the fast-filled records).
+      chips: [
+        {
+          label: "Fill in a form instead",
+          trailing: true,
+          advancing: false,
+          effect: { verb: "openQuickForm" },
+        },
+      ],
       input: { kind: "text", required: true, maxLen: 32, clean: "name" },
       effect: { verb: "setMyName", args: ["$answer"] },
       on: {

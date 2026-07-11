@@ -46,6 +46,16 @@
           "hint": "e.g. Finn Wolfhard"
         }
       ],
+      "chips": [
+        {
+          "label": "Fill in a form instead",
+          "trailing": true,
+          "advancing": false,
+          "effect": {
+            "verb": "openQuickForm"
+          }
+        }
+      ],
       "input": {
         "kind": "text",
         "required": true,
