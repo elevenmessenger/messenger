@@ -19,6 +19,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -51,6 +52,9 @@ type Server struct {
 	// cloud is the optional space provisioner client (see provision.go); nil
 	// means this home server doesn't offer space creation.
 	cloud *cloudProvisioner
+	// pow gates space creation behind hashcash when LCHAT_POW_BITS > 0
+	// (pow.go); nil = no gate.
+	pow *powGate
 	// origin is this server's public origin (also the WebAuthn RP origin) —
 	// used to build the checkout return URLs.
 	origin      string
@@ -90,6 +94,10 @@ func main() {
 	}
 	if s.cloud = newCloudProvisioner(*cloudURL, *cloudToken); s.cloud != nil {
 		log.Printf("space provisioning via %s", s.cloud.url)
+	}
+	if bits, _ := strconv.Atoi(envOr("LCHAT_POW_BITS", "0")); bits > 0 {
+		s.pow = newPowGate(bits, s.keys)
+		log.Printf("space creation gated by proof of work (%d bits)", bits)
 	}
 	log.Printf("home listening on %s (store: %s, origin: %s)", *addr, storeDesc, *origin)
 	if err := serve(*addr, s.handler()); err != nil {
@@ -230,6 +238,9 @@ func (s *Server) handler() http.Handler {
 	// server doesn't offer it (public — it reveals only whether the feature is on).
 	mux.HandleFunc("GET /api/features", s.featuresHandler)
 	mux.HandleFunc("POST /api/spaces", s.rateLimited(s.createSpaceHandler))
+	// The proof-of-work challenge behind creation (cheap to mint; rate-limited
+	// with the same budget as the creates it gates).
+	mux.HandleFunc("POST /api/spaces/challenge", s.rateLimited(s.challengeHandler))
 	// Which spaces this user provisioned (read; drives the delete affordance)…
 	mux.HandleFunc("GET /api/spaces", s.listSpacesHandler)
 	// …and permanent deletion of one — ceremony-gated like every destructive op.

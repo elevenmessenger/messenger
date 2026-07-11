@@ -721,9 +721,14 @@ async function startUpgrade(host, tier, box) {
 // finds the way back. Throws a member-facing Error for the fader's error path.
 async function requestSpace() {
   if (!vault) throw new Error("Sign in first — your new space is saved into your account.");
+  // The proof-of-work gate, when this home server runs one: fetch a challenge
+  // and grind it out right here, during the fader's build phase — the CPU
+  // burn IS the "Hold on…" moment. bits 0 = no gate, nothing to solve.
+  const proof = await solveCreateChallenge();
   const res = await fetch("/api/spaces", {
     method: "POST",
-    headers: { Authorization: "Bearer " + state.token },
+    headers: { Authorization: "Bearer " + state.token, "Content-Type": "application/json" },
+    body: JSON.stringify(proof || {}),
   });
   const body = await res.json().catch(() => ({}));
   if (!res.ok) {
@@ -742,6 +747,36 @@ async function requestSpace() {
     // entry lands on the next successful save.
   }
   return { host, setupLink: body.setup_link };
+}
+
+// solveCreateChallenge grinds the home server's hashcash challenge: find a
+// nonce where SHA-256(challenge + ":" + nonce) clears the difficulty. Async
+// digests yield to the event loop, so the fader's build animation keeps
+// breathing while we work. null when the server runs no gate.
+async function solveCreateChallenge() {
+  const res = await fetch("/api/spaces/challenge", {
+    method: "POST",
+    headers: { Authorization: "Bearer " + state.token },
+  });
+  const c = await res.json().catch(() => ({}));
+  if (!res.ok || !c.bits) return null;
+  const enc = new TextEncoder();
+  for (let n = 0; ; n++) {
+    const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", enc.encode(c.challenge + ":" + n)));
+    if (leadingZeroBits(digest) >= c.bits) return { challenge: c.challenge, nonce: String(n) };
+  }
+}
+
+function leadingZeroBits(bytes) {
+  let bits = 0;
+  for (const b of bytes) {
+    if (b === 0) { bits += 8; continue; }
+    for (let mask = 128; mask; mask >>= 1) {
+      if (b & mask) return bits;
+      bits++;
+    }
+  }
+  return bits;
 }
 
 // A checkmark for the single-serve confirmation (static, in-code SVG).
