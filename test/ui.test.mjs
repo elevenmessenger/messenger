@@ -17,6 +17,9 @@ import {
   onlineFilterKeeps,
   chatCategory,
   presenceLabel,
+  displayNameFor,
+  renameNotice,
+  translateMentions,
   DEFAULT_THEME,
   DEFAULT_APPEARANCE,
   sanitizeActions,
@@ -343,6 +346,39 @@ await test("presenceLabel: all three states read out; unknown reads blank", () =
   assert.equal(presenceLabel("offline"), "Offline");
   assert.equal(presenceLabel(""), "");
   assert.equal(presenceLabel(undefined), "");
+});
+
+await test("displayNameFor: my name for someone wins over their published one", () => {
+  assert.equal(displayNameFor({ name: "Dermo", seen: "Dermo" }, "Dermot"), "Dermo");
+  assert.equal(displayNameFor(null, "Dermot"), "Dermot");
+  assert.equal(displayNameFor(undefined, ""), "");
+  assert.equal(displayNameFor({ name: "", seen: "" }, "Dermot"), "Dermot"); // empty nickname = no nickname
+});
+
+await test("renameNotice: fires once per unacknowledged rename, never without a nickname", () => {
+  // The scenario from #577: invited as Dermo, renames to Dermot → I get the choice.
+  assert.deepEqual(renameNotice({ name: "Dermo", seen: "Dermo" }, "Dermot"), { from: "Dermo", to: "Dermot" });
+  // Acknowledged (kept my name): seen catches up, no more prompting.
+  assert.equal(renameNotice({ name: "Dermo", seen: "Dermot" }, "Dermot"), null);
+  // …until they rename AGAIN.
+  assert.deepEqual(renameNotice({ name: "Dermo", seen: "Dermot" }, "Diarmuid"), { from: "Dermo", to: "Diarmuid" });
+  // They renamed to exactly what I call them — nothing to ask.
+  assert.equal(renameNotice({ name: "Dermo", seen: "x" }, "Dermo"), null);
+  // No nickname / no published name yet → never a notice.
+  assert.equal(renameNotice(null, "Dermot"), null);
+  assert.equal(renameNotice({ name: "Dermo", seen: "Dermo" }, ""), null);
+});
+
+await test("translateMentions: rewrites published @names to the viewer's, same boundaries as the renderer", () => {
+  const renames = { Robert: "Bobby", "Anna Lee": "Mum" };
+  assert.equal(translateMentions("@Robert good to see you", renames), "@Bobby good to see you");
+  assert.equal(translateMentions("ping @Anna Lee now", renames), "ping @Mum now"); // multi-word label
+  assert.equal(translateMentions("@Roberta is someone else", renames), "@Roberta is someone else"); // no trailing word char
+  assert.equal(translateMentions("mail me@Robert.com", renames), "mail me@Robert.com"); // email stays
+  assert.equal(translateMentions("hi @Robert and @Robert", renames), "hi @Bobby and @Bobby"); // every occurrence
+  assert.equal(translateMentions("no mentions here", renames), "no mentions here");
+  assert.equal(translateMentions("@Robert", {}), "@Robert"); // no renames → untouched
+  assert.equal(translateMentions("", renames), "");
 });
 
 console.log(failures === 0 ? "\nALL PASSED" : `\n${failures} FAILED`);

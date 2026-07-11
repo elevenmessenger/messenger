@@ -1809,6 +1809,53 @@ input.switch:disabled { opacity: 0.5; cursor: default; }
 .pending-card .row { justify-content: center; gap: 10px; flex-wrap: wrap; }
 .linkish.danger { color: var(--danger); }
 
+/* Per-viewer names (#577): a DM partner renamed themself while you hold your
+   own name for them. A slim inline row between header and feed — it occupies
+   layout space (never floats over content) and clears once you choose. The
+   choices wear the action-chip idiom (the app's one-tap-decision shape, same
+   as a helper's chips), so "the app is asking you something" reads instantly;
+   the two NAMES carry the emphasis, the frame stays quiet. */
+.rename-banner {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 8px 12px;
+  font-size: 14px;
+  color: var(--ink);
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+}
+.rename-banner .rename-msg { margin-right: 2px; }
+.rename-name { font-weight: 600; }
+.rename-banner .action-chip:focus-visible,
+.rename-note .action-chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+/* The same choice on a profile card (the group-chat path to it) — identical
+   chips, so both surfaces of the one decision look like the one decision. */
+.rename-note {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 2px 0 8px;
+  font-size: 14px;
+  color: var(--ink);
+}
+/* The profile card's "what I call them" block: the Goes-by fact, the rename
+   entry point, and the inline editor. */
+.nick-area { text-align: center; margin: 2px 0 4px; }
+.nick-area .nick-input {
+  padding: 8px 12px;
+  width: 240px;
+  max-width: 100%;
+  text-align: center;
+  font-size: 15px;
+}
+.nick-area .row { display: flex; justify-content: center; gap: 10px; margin-top: 8px; }
+
 /* ---- multi-thread layout (docs/threads-and-dms.md) ---- */
 .tt { display: flex; height: 100%; width: 100%; background: var(--panel); }
 /* floating connection-status pill (only shown during a sustained outage) */
