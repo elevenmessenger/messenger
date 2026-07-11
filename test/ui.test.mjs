@@ -399,7 +399,6 @@ await test("sanitizeActions: service_research validates services and goal", () =
   assert.equal(bad.length, 0);
 });
 
-<<<<<<< HEAD
 await test("sanitizeActions: run_command takes one clean app command, label is the command", () => {
   const ok = sanitizeActions([{ type: "run_command", command: " /remind pick up the kids at 4pm ", label: "Open theme picker" }]);
   assert.equal(ok.length, 1);
@@ -415,9 +414,6 @@ await test("sanitizeActions: run_command takes one clean app command, label is t
   ]);
   assert.equal(bad.length, 0);
 });
-
-=======
->>>>>>> origin/main
 await test("capAllows: a connection's cap is the grant ceiling", () => {
   // Reads pass under every cap (and under no cap at all).
   assert.equal(capAllows("read", "read"), true);
