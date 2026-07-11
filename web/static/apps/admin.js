@@ -369,6 +369,49 @@ export const app = defineApp({
       }
     };
 
+    // ---- Features --------------------------------------------------------------
+    // The per-instance gates (default on). Each switch is one partial write;
+    // the server enforces the gate — these entry points just follow suit on
+    // members' next load.
+    const featSec = section("Features");
+    const featDesc = document.createElement("p");
+    featDesc.style.cssText = "font-size:13px;color:var(--muted);margin:0 0 8px";
+    featDesc.textContent =
+      "Switch off the parts of the app your space doesn't want. Existing chats keep working either way — turning something off just stops new use.";
+    featSec.appendChild(featDesc);
+    const featRow = (label, key, onMsg, offMsg) => {
+      const check = switchRow(featSec, label);
+      check.onchange = async () => {
+        const want = check.checked;
+        if (await bridge.setFeatures({ [key]: want })) {
+          flash(featStatus, want ? onMsg : offMsg);
+        } else {
+          check.checked = !want; // revert — the server didn't take it
+          flash(featStatus, "Couldn't save — try again.");
+        }
+      };
+      return check;
+    };
+    const aiCheck = featRow(
+      "Enable AI",
+      "ai_enabled",
+      "AI replies are on.",
+      "AI replies are off — helpers answer commands only.",
+    );
+    const botsCheck = featRow(
+      "Enable bots",
+      "bots_enabled",
+      "Members can create bots again.",
+      "Bot creation is off — existing bots keep running.",
+    );
+    const appsCheck = featRow(
+      "Enable apps",
+      "apps_enabled",
+      "Apps are back in the New-chat menu.",
+      "Apps are off — existing app chats keep working.",
+    );
+    const featStatus = statusLine(featSec);
+
     // ---- Access levels ---------------------------------------------------------
     // Tiers server-side: named member sets, each with its own key held only by
     // its members (the shell does all crypto — this section is pure UI).
@@ -770,6 +813,9 @@ export const app = defineApp({
       paintPreviewDesc();
       emailInput.value = info.email || "";
       invCheck.checked = !!info.userInvites;
+      aiCheck.checked = info.aiEnabled !== false;
+      botsCheck.checked = info.botsEnabled !== false;
+      appsCheck.checked = info.appsEnabled !== false;
       autoCheck.checked = !!info.updateAuto;
       dlCheck.checked = !!info.updateDownload;
       updState.channel = info.updateChannel || "stable";
