@@ -31,8 +31,12 @@ struct NewChatPopover: View {
     @Environment(\.colorScheme) private var scheme
     private var accent: Color { ChatTheme.classic.accent.resolved(scheme) }
 
+    // Bots off drops agents from the picker (matching the web sheet) — existing
+    // bot DMs stay in the sidebar; only starting new ones hides.
     private var others: [RosterEntry] {
-        store.roster.filter { $0.user_id != store.myUserId && !$0.label.isEmpty }
+        store.roster.filter {
+            $0.user_id != store.myUserId && !$0.label.isEmpty && (store.botsEnabled || !$0.isAgent)
+        }
     }
 
     var body: some View {
@@ -95,26 +99,31 @@ struct NewChatPopover: View {
                     // click to open (created on first use). Not group members,
                     // so in group mode this becomes SHARED APPS instead —
                     // tick the apps the new group should start with (each one
-                    // lands as a groupapps.add in the fresh log).
-                    if !groupMode {
+                    // lands as a groupapps.add in the fresh log). Both vanish
+                    // when the admin turned apps off — except the Admin row,
+                    // which is how an admin would switch apps back on.
+                    if !groupMode && (store.appsEnabled || store.isAdmin) {
                         Text("APPS")
                             .font(.system(size: 10, weight: .semibold))
                             .kerning(0.5)
                             .foregroundStyle(.tertiary)
                             .padding(EdgeInsets(top: 10, leading: 8, bottom: 2, trailing: 0))
-                        ForEach(ThreadStore.personalApps, id: \.id) { appEntry in
-                            appRow(appEntry)
+                        if store.appsEnabled {
+                            ForEach(ThreadStore.personalApps, id: \.id) { appEntry in
+                                appRow(appEntry)
+                            }
                         }
                         // The Admin app is system-scope (never in personalApps);
                         // admins get its row here all the same — the discoverable
                         // way in beyond /admin. Same open action, popover closes
                         // into the thread via onCreated like every app row.
+                        // Deliberately exempt from the apps gate.
                         if store.isAdmin {
                             appRow(("admin", "Admin", "🛠️"))
                                 .accessibilityLabel("Admin")
                                 .accessibilityHint("Opens this space's admin panel")
                         }
-                    } else {
+                    } else if groupMode && store.appsEnabled {
                         Text("SHARED APPS")
                             .font(.system(size: 10, weight: .semibold))
                             .kerning(0.5)
