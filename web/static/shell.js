@@ -5887,17 +5887,42 @@ async function editGroup() {
   // once; the server never overwrites a stored open_key — so the choice is
   // only offered when this device holds both keys it needs to mint the blob.
   let openCb = null;
+  let defaultCb = null;
   if (instanceKey && threadKeyB64[id]) {
-    const row = document.createElement("label");
-    row.className = "list-row";
-    openCb = document.createElement("input");
-    openCb.type = "checkbox";
+    const optRow = (label, descText) => {
+      const row = document.createElement("label");
+      row.className = "opt-row";
+      const cb = document.createElement("input");
+      cb.type = "checkbox";
+      const txt = document.createElement("span");
+      txt.textContent = label;
+      const desc = document.createElement("span");
+      desc.className = "opt-desc";
+      desc.textContent = descText;
+      txt.appendChild(desc);
+      row.appendChild(cb);
+      row.appendChild(txt);
+      card.appendChild(row);
+      return cb;
+    };
+    openCb = optRow("Open group", "Anyone in this space can find it under Discover and join.");
     openCb.checked = t.visibility === "open";
-    const txt = document.createElement("span");
-    txt.textContent = "Open group — anyone in this space can find and join it";
-    row.appendChild(openCb);
-    row.appendChild(txt);
-    card.appendChild(row);
+    // Default groups are space policy (who lands where on arrival), so the
+    // choice is admin-only — and only meaningful while the group is open.
+    const meEntry = roster.find((e) => e.user_id === myUserId);
+    if (meEntry && meEntry.role === "admin") {
+      defaultCb = optRow(
+        "New members join automatically",
+        "Everyone who joins the space starts in this group. Nobody already here is added.",
+      );
+      defaultCb.checked = !!t.default_join;
+      const syncDefault = () => {
+        defaultCb.disabled = !openCb.checked;
+        if (!openCb.checked) defaultCb.checked = false;
+      };
+      syncDefault();
+      openCb.addEventListener("change", syncDefault);
+    }
   }
 
   const foot = document.createElement("div");
@@ -5911,7 +5936,8 @@ async function editGroup() {
   save.onclick = async () => {
     const next = input.value.trim();
     const flipOpen = openCb && openCb.checked !== (t.visibility === "open");
-    if (next !== stored || flipOpen) {
+    const flipDefault = defaultCb && defaultCb.checked !== !!t.default_join;
+    if (next !== stored || flipOpen || flipDefault) {
       save.disabled = true;
       try {
         if (next !== stored) {
@@ -5938,6 +5964,18 @@ async function editGroup() {
           });
           if (!r.ok) throw new Error("server");
           t.visibility = openCb.checked ? "open" : "";
+        }
+        if (flipDefault) {
+          // After the visibility flip on purpose: making a group open AND
+          // default in one save must open it first (the server refuses a
+          // default flag on a closed group).
+          const r = await fetch(`/api/threads/${encodeURIComponent(id)}/default`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ token: session.token, default: defaultCb.checked }),
+          });
+          if (!r.ok) throw new Error("server");
+          t.default_join = defaultCb.checked;
         }
         renderThreadList();
       } catch {
@@ -6622,11 +6660,16 @@ const disc = document.createElement("button");
       // matching how photos wait for the same key.
       if (instanceKey) {
         const row = document.createElement("label");
-        row.className = "list-row";
+        row.className = "opt-row";
         openCb = document.createElement("input");
         openCb.type = "checkbox";
+        if (startMode === "open-group") openCb.checked = true;
         const txt = document.createElement("span");
-        txt.textContent = "Open group — anyone in this space can find and join it";
+        txt.textContent = "Open group";
+        const desc = document.createElement("span");
+        desc.className = "opt-desc";
+        desc.textContent = "Anyone in this space can find it under Discover and join.";
+        txt.appendChild(desc);
         row.appendChild(openCb);
         row.appendChild(txt);
         card.appendChild(row);
@@ -6726,7 +6769,7 @@ const disc = document.createElement("button");
       cancel.textContent = "Cancel";
       cancel.onclick = () => render("people");
       create.textContent = "Create group";
-      create.disabled = true;
+      updateCreate(); // pre-ticked Open (Discover's empty state) starts enabled
       create.onclick = () =>
         go(
           createThread([...selected], {
@@ -6744,6 +6787,9 @@ const disc = document.createElement("button");
   // Honour a requested start view only when it's usable, else fall back.
   let start = "people";
   if (startMode === "group" && others.length) start = "group";
+  // "open-group" (Discover's empty state) works even with nobody else joined
+  // yet — an open group may start with just its creator.
+  if (startMode === "open-group") start = "group";
   if (startMode === "invite" && inviteAllowed()) start = "invite";
   render(start);
 }
@@ -6764,7 +6810,7 @@ async function showDiscover() {
   const note = document.createElement("p");
   note.className = "sub";
   note.style.padding = "0 4px 6px";
-  note.textContent = "Loading…";
+  note.textContent = "Groups anyone in this space can join — no invite needed.";
   card.appendChild(note);
 
   let rows = [];
@@ -6777,8 +6823,16 @@ async function showDiscover() {
     return;
   }
   if (!rows.length) {
-    note.textContent =
-      "No open groups yet. Tick “Open group” when you create one and it shows up here for everyone.";
+    // An empty directory is an invitation: hand over the one action that
+    // fills it (the button lands in the new-group sheet with Open pre-ticked).
+    note.textContent = "No open groups here yet. Start one and it shows up for everyone in this space.";
+    const start = document.createElement("button");
+    start.textContent = "Start an open group";
+    start.onclick = () => {
+      backdrop.remove();
+      showNewChat("open-group");
+    };
+    card.appendChild(start);
     return;
   }
   if (!instanceKey) {
@@ -6787,7 +6841,6 @@ async function showDiscover() {
     note.textContent = "Waiting for your key to arrive — try again in a moment.";
     return;
   }
-  note.remove();
 
   const list = document.createElement("div");
   list.className = "pick-list";
@@ -6803,19 +6856,23 @@ async function showDiscover() {
     }
     const item = document.createElement("div");
     item.className = "list-row static";
+    item.appendChild(avatarEl(name));
     const info = document.createElement("div");
-    info.style.flex = "1";
+    info.className = "discover-main";
     const title = document.createElement("div");
     title.textContent = name;
-    const sub = document.createElement("div");
-    sub.className = "sub";
-    sub.textContent = row.member_count === 1 ? "1 member" : `${row.member_count} members`;
+    const sub = document.createElement("span");
+    sub.className = "helper-desc";
+    const count = row.member_count === 1 ? "1 member" : `${row.member_count} members`;
+    sub.textContent = row.default_join ? `${count} · everyone starts here` : count;
     info.appendChild(title);
     info.appendChild(sub);
     item.appendChild(info);
     const btn = document.createElement("button");
-    btn.className = "secondary";
+    btn.className = "pill-btn";
     if (row.joined) {
+      // Already yours — the quiet variant keeps Join the sheet's one loud act.
+      btn.classList.add("quiet");
       btn.textContent = "Open";
       btn.onclick = () => {
         backdrop.remove();

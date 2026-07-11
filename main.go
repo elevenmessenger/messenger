@@ -379,6 +379,7 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("GET /api/threads/open", s.getOpenThreads)
 	mux.HandleFunc("POST /api/threads/{id}/join", s.postThreadJoin)
 	mux.HandleFunc("POST /api/threads/{id}/visibility", s.postThreadVisibility)
+	mux.HandleFunc("POST /api/threads/{id}/default", s.postThreadDefault)
 	mux.HandleFunc("POST /api/threads/{id}/members", s.postThreadMember)
 	mux.HandleFunc("POST /api/threads/{id}/name", s.postThreadName)
 	mux.HandleFunc("POST /api/threads/{id}/avatar", s.postThreadAvatar)
@@ -1189,6 +1190,45 @@ func (s *Server) postThreadVisibility(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.db.setThreadVisibility(threadID, body.Visibility, body.OpenKey); err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// postThreadDefault flags an open group as joined-by-default for new members
+// (Slack's #general). Space policy rather than group housekeeping, so unlike
+// rename/visibility it's admin-role-gated, not any-member. Only open groups
+// can default (a default group must be self-joinable); unflagging is always
+// allowed. Existing members are never force-joined.
+func (s *Server) postThreadDefault(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Token   string `json:"token"`
+		Default bool   `json:"default"`
+	}
+	if json.NewDecoder(r.Body).Decode(&body) != nil {
+		httpError(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	if !s.tokenOK(body.Token) {
+		httpError(w, http.StatusForbidden, "not a member")
+		return
+	}
+	uid, ok := s.db.deviceTokenUser(body.Token)
+	if !ok || s.db.userRole(uid) != "admin" {
+		httpError(w, http.StatusForbidden, "admins only")
+		return
+	}
+	threadID := r.PathValue("id")
+	if !s.db.threadMember(threadID, uid) {
+		httpError(w, http.StatusForbidden, "not a thread member")
+		return
+	}
+	if body.Default && !s.db.threadIsOpen(threadID) {
+		httpError(w, http.StatusBadRequest, "only open groups can be default")
+		return
+	}
+	if err := s.db.setThreadDefault(threadID, body.Default); err != nil {
 		httpError(w, http.StatusInternalServerError, "db error")
 		return
 	}

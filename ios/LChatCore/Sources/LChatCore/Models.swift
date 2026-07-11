@@ -207,6 +207,37 @@ public struct AppThreadPayload: Codable { public var app: String?; public var ti
 // thread key, base64url>} — written by createThread in web/static/shell.js.
 public struct OpenKeyPayload: Codable { public var k: String }
 
+// A community-directory row (GET /api/threads/open): enough to render and
+// self-join an open group. name_blob decrypts with the thread key carried
+// inside open_key; the server can open neither blob.
+public struct OpenThreadRow: Codable {
+    public let id: String
+    public var name_blob: String?
+    public var created_at: Int64?
+    public var avatar: String?
+    public var open_key: String
+    public var member_count: Int?
+    public var joined: Bool?
+    public var default_join: Bool?
+}
+
+// A decrypted directory row, ready for the Discover list on either platform.
+public struct DiscoverGroup: Identifiable, Equatable {
+    public let id: String
+    public let title: String
+    public let memberCount: Int
+    public let joined: Bool
+    public let defaultJoin: Bool
+
+    public init(id: String, title: String, memberCount: Int, joined: Bool, defaultJoin: Bool) {
+        self.id = id
+        self.title = title
+        self.memberCount = memberCount
+        self.joined = joined
+        self.defaultJoin = defaultJoin
+    }
+}
+
 // An unfurled OpenGraph card for a posted URL (GET /api/unfurl — the one
 // deliberate E2E exception: the server sees the URL, never message text).
 public struct LinkPreview: Equatable {
