@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -182,6 +183,26 @@ func (db *DB) updatePin() string {
 	return v
 }
 func (db *DB) setUpdatePin(v string) error { return db.setConfig("update_pin", v) }
+
+// charterNextDue is the sidecar-reported earliest next run across this space's
+// member-bot charters (unix seconds; 0 or absent = none). Charters themselves
+// are instance-key-encrypted blobs the server can't read (memberbots.go), so
+// the charter host reports this one timestamp so a hibernating instance can be
+// woken in time to run them (see getNextDue / postCharterNextDue). A config
+// key, not a table: it's a single space-wide value with last-write-wins
+// semantics, exactly the update_pin idiom — and no schema change at all.
+func (db *DB) charterNextDue() int64 {
+	v, _, _ := db.getConfig("charter_next_due")
+	n, _ := strconv.ParseInt(v, 10, 64)
+	if n < 0 {
+		return 0
+	}
+	return n
+}
+
+func (db *DB) setCharterNextDue(due int64) error {
+	return db.setConfig("charter_next_due", strconv.FormatInt(due, 10))
+}
 
 // DB wraps the SQLite connection. Note: the server never stores message
 // plaintext or any encryption key. Messages live here only as opaque

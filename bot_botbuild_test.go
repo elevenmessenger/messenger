@@ -147,6 +147,12 @@ func TestBotBuildsMemberBot(t *testing.T) {
 		t.Fatalf("unexpected bot id %q", bots[0].ID)
 	}
 
+	// The build reported the charter wake-time (recomputeCharterDue), so a
+	// hibernating instance would wake for the new bot's first occurrence.
+	waitFor(t, "charter due reported after build", func() bool {
+		return s.db.charterNextDue() > time.Now().Unix()
+	})
+
 	// The blob decrypts (instance key) to the charter: persona, schedule, the
 	// DISCOVERED feed on the allowlist (the member only ever named the site),
 	// the dedicated thread.
@@ -357,8 +363,14 @@ func TestCharterTickRunsTask(t *testing.T) {
 	go eng.Run(ctx)
 	awaitReady(t, ready)
 
-	// Connect reconciled: one pending alarm. The sweep delivers it; the task
-	// posts into the charter's thread under the persona name.
+	// Connect reconciled — and reported the charter wake-time, so a hibernating
+	// instance would be woken for this schedule (charter-wake registration).
+	waitFor(t, "charter due reported", func() bool {
+		return s.db.charterNextDue() > 0
+	})
+
+	// One pending alarm. The sweep delivers it; the task posts into the
+	// charter's thread under the persona name.
 	waitFor(t, "task result posted", func() bool {
 		s.sweepDueScheduled()
 		msgs, _ := s.db.messagesAfter(threadID, 0, 10)
@@ -386,5 +398,86 @@ func TestCharterTickRunsTask(t *testing.T) {
 	}
 	waitFor(t, "re-armed alarm", func() bool {
 		return s.db.countScheduledMessages(selfID) >= 1
+	})
+}
+
+// TestCharterMissedAlarmRunsAtConnect pins the due-wake boot path of
+// charter-wake registration: a live charter whose alarm was consumed while no
+// host was listening (the hibernation wake race — the instance's scheduler
+// fires the tick before the co-spawned sidecar's cursor baseline) must run
+// promptly at connect, not silently skip to its next occurrence. The seeded
+// charter's daily slot is ~12 hours away, so a run inside the test window can
+// only be the connect-time catch-up arm.
+func TestCharterMissedAlarmRunsAtConnect(t *testing.T) {
+	fakeAI := scriptedAnthropic(t,
+		[]map[string]any{{"type": "text", "text": "Here is the edition you were owed."}},
+	)
+	t.Setenv("ANTHROPIC_BASE_URL", fakeAI.URL)
+
+	ts, s := newTestServer(t)
+	owner := provisionNamed(t, ts.URL, "Owner", false)
+	eleven := provisionNamed(t, ts.URL, "Eleven", true)
+	ownerUID, _ := s.db.deviceTokenUser(owner.Token)
+	instKey := grantInstanceKey(t, ts.URL, owner, eleven, s)
+	threadID, threadKey := createThreadKind(t, ts.URL, s, "group", owner, eleven)
+
+	// A charter with NO pending alarm — exactly the state after a tick was
+	// delivered into a host-less self-thread. Its daily slot is far away.
+	farSlot := time.Now().UTC().Add(12 * time.Hour).Format("15:04")
+	charter := map[string]any{
+		"v": 1, "name": "owed-note", "title": "Owed Note", "glyph": "📬",
+		"schedule": map[string]any{"at": farSlot},
+		"task":     map[string]any{"prompt": "Say what was missed."},
+		"thread":   threadID, "owner": ownerUID,
+	}
+	blob, err := e2ee.EncryptJSON(instKey, charter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := json.Marshal(map[string]string{"token": eleven.Token, "blob": blob, "owner_id": ownerUID})
+	req, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/member-bots/bot-owed01", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	if resp, err := http.DefaultClient.Do(req); err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("seed charter: %v %d", err, resp.StatusCode)
+	}
+
+	dir := t.TempDir()
+	sessionPath := dir + "/eleven.session.json"
+	if err := eleven.Save(sessionPath); err != nil {
+		t.Fatal(err)
+	}
+	ready := make(chan struct{})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	eng := &bot.Engine{Base: ts.URL, Session: eleven, SessionPath: sessionPath,
+		Recipe: bot.DefaultRecipe(), AIKey: "test-key", Charters: true,
+		Ready: func() { close(ready) }, Logf: t.Logf}
+	go eng.Run(ctx)
+	awaitReady(t, ready)
+
+	// The connect-time reconcile arms the owed run at NOW; the sweep delivers
+	// it and the task posts — hours before the schedule's next slot.
+	waitFor(t, "owed run posted at connect", func() bool {
+		s.sweepDueScheduled()
+		msgs, _ := s.db.messagesAfter(threadID, 0, 10)
+		return len(msgs) > 0
+	})
+	msgs, _ := s.db.messagesAfter(threadID, 0, 10)
+	var out struct {
+		Name string `json:"name"`
+		Text string `json:"text"`
+	}
+	if err := e2ee.DecryptJSON(threadKey, msgs[0].Blob, &out); err != nil {
+		t.Fatalf("decrypt: %v", err)
+	}
+	if out.Name != "Owed Note" || !strings.Contains(out.Text, "owed") {
+		t.Fatalf("bad catch-up post: %+v", out)
+	}
+
+	// The run's re-arm reported the wake-time: the next occurrence (the far
+	// slot), so a hibernating instance would sleep until then, not loop.
+	waitFor(t, "wake-time reported", func() bool {
+		due := s.db.charterNextDue()
+		return due > time.Now().Add(time.Hour).Unix()
 	})
 }
