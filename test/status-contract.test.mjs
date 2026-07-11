@@ -57,6 +57,10 @@ function resolve(obj, path) {
 
 const indexHtml = read("web/status/index.html");
 const booksHtml = read("web/status/books.html");
+// The carbon tally is COMMITTED data (accrued by tools/carbon-tally.mjs), not
+// dry-run output — the real file is its own fixture.
+const carbon = JSON.parse(read("web/status/carbon.json"));
+const carbonHtml = read("web/status/carbon.html");
 
 await test("fleet page fields all exist in the generator's fleet.json", () => {
   for (const f of fields(indexHtml)) {
@@ -71,10 +75,16 @@ await test("books page fields all exist in one of the two books shapes", () => {
   }
 });
 
+await test("carbon page fields all exist in the committed carbon.json", () => {
+  for (const f of fields(carbonHtml)) {
+    assert.notEqual(resolve(carbon, f), undefined, "carbon.json is missing " + f);
+  }
+});
+
 // A manifest entry nobody reads is drift too: each leaf property must appear
 // in the page's render code, not just the manifest.
 await test("every declared field is actually read by its page", () => {
-  for (const [html, fs] of [[indexHtml, fields(indexHtml)], [booksHtml, fields(booksHtml)]]) {
+  for (const [html, fs] of [[indexHtml, fields(indexHtml)], [booksHtml, fields(booksHtml)], [carbonHtml, fields(carbonHtml)]]) {
     const body = html.slice(html.indexOf("];") + 2);
     for (const f of fs) {
       const leaf = f.split(".").pop().replace("[]", "");
@@ -94,10 +104,42 @@ await test("degraded books shape carries available:false + reason", () => {
 // belt and suspenders on what's in git): no fixture hostname, subscription,
 // customer, or transaction id may appear in published output.
 await test("fixtures contain no per-payer ids or hostnames", () => {
-  for (const j of [fleet, fleetGF, fleetAC, books, booksDown]) {
+  for (const j of [fleet, fleetGF, fleetAC, books, booksDown, carbon]) {
     const s = JSON.stringify(j);
     assert.ok(!/sub_|cus_|txn_|\.example|\.sock/.test(s), "leak in " + s.slice(0, 80));
   }
+});
+
+// The carbon tally must stay internally consistent as entries accrue — the
+// totals are the sum of the ledger, each entry's kg derives from its output
+// tokens × the published factors, and periods are chronological and
+// non-overlapping (tools/carbon-tally.mjs appends strictly after the last
+// period_end, so an overlap means a hand-edit double-counted).
+await test("carbon tally arithmetic + chronology hold", () => {
+  const f = carbon.factors_mg_co2e_per_output_token;
+  assert.ok(f.low < f.central && f.central < f.high, "factors ordered");
+  let out = 0, kg = { low: 0, central: 0, high: 0 };
+  let prevEnd = -Infinity;
+  for (const e of carbon.entries) {
+    assert.ok(["measured", "extrapolated"].includes(e.basis), "basis word: " + e.basis);
+    assert.ok(Date.parse(e.period_start) < Date.parse(e.period_end), "period runs forward");
+    assert.ok(Date.parse(e.period_start) >= prevEnd, "periods overlap at " + e.period_start);
+    prevEnd = Date.parse(e.period_end);
+    for (const band of ["low", "central", "high"]) {
+      const want = (e.output_tokens * f[band]) / 1e6; // mg → kg
+      assert.ok(Math.abs(e["kg_" + band] - want) <= 0.06,
+        "entry kg_" + band + " ≠ tokens × factor (" + e["kg_" + band] + " vs " + want.toFixed(2) + ")");
+      kg[band] += e["kg_" + band];
+    }
+    out += e.output_tokens;
+  }
+  assert.equal(carbon.totals.output_tokens, out, "totals.output_tokens is the ledger sum");
+  for (const band of ["low", "central", "high"]) {
+    assert.ok(Math.abs(carbon.totals["kg_" + band] - kg[band]) <= 0.05,
+      "totals.kg_" + band + " is the ledger sum");
+  }
+  assert.equal(carbon.updated_at, carbon.entries[carbon.entries.length - 1].period_end,
+    "updated_at is the last period_end");
 });
 
 // Capacity + hosts publish ABSTRACT levels only (Paul's call: bucketed words,

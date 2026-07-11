@@ -1,6 +1,6 @@
-# 🤖 Public status dashboards — fleet state & the books
+# 🤖 Public status dashboards — fleet state, the books & the carbon tally
 
-Two world-readable pages, published every 5 minutes from the router box: the
+Three world-readable pages, published every 5 minutes from the router box: the
 running half of #550 Part 11/12's transparency direction (the append-only
 public *ledger* repo is still roadmap — see `docs/planet-scale.md`).
 
@@ -13,6 +13,13 @@ public *ledger* repo is still roadmap — see `docs/planet-scale.md`).
 - **The books** (`books.html` + `books.json`) — income, in aggregate: active
   paid subscriptions (total and by tier — tier names are the public price
   book), MRR in EUR, and gross collected this month.
+- **The carbon tally** (`carbon.html` + `carbon.json`) — the running estimate
+  of the CO₂e cost of the LLM tokens spent *building* Eleven, as a cumulative
+  chart + ledger with everyday equivalents. Unlike the other two feeds, the
+  JSON is **committed data** (`web/status/carbon.json`, accrued by
+  `tools/carbon-tally.mjs` — see *Keeping the carbon tally accruing* below);
+  the box timer just republishes it with the pages. Methodology + error bars:
+  `docs/comparison-carbon.md`.
 
 Pieces: generator `deploy/status-publish.sh` (box timer, mirrors
 `deploy/fleet-backup.sh`), viewer pages `web/status/`, bucket + IAM
@@ -38,6 +45,9 @@ aggregation boundary lives in the generator and holds by construction:
   customer ids, emails, subscription ids, per-payer lines, or timestamps of
   individual payments. Expenses/disbursements publish *itemized* — but those
   belong to the future ledger repo, not these dashboards.
+- **Carbon: aggregate token counts and kg estimates only.** Never per-session
+  data, never prompt or transcript content — the tally reads token *usage
+  numbers* from local transcripts and publishes only their sums.
 - Adding a field? It must be an aggregate over the whole fleet / all payers,
   or it doesn't ship. The `--dry-run` self-check and the contract test both
   fail if a fixture hostname or per-payer id reaches the output.
@@ -100,6 +110,36 @@ to a month (yearly ÷ 12, etc.), EUR items only. Collected-this-month is the
 gross of positive `charge`/`payment` balance transactions since the month
 started (refunds and payouts excluded — it's gross income, not net cash).
 
+`carbon.json` (committed at `web/status/carbon.json`, republished as-is): an
+`entries[]` ledger of measurement periods — `period_start`/`period_end`,
+`basis` (`measured` | `extrapolated`), `sessions`, `output_tokens`,
+`fresh_input_tokens`, `cache_read_tokens`, `kg_low`/`kg_central`/`kg_high` —
+plus the conversion `factors_mg_co2e_per_output_token`, a `totals` block, and
+a `not_counted` honesty string. The contract test pins the arithmetic: totals
+must equal the ledger sum, each entry's kg must derive from its tokens × the
+factors, and periods must be chronological and non-overlapping.
+
+## Keeping the carbon tally accruing
+
+The tally's raw material is the local Claude Code transcripts on the dev
+machine, and those are **pruned after roughly a week** — a missed week is
+lost to the ledger and has to be extrapolated by hand (like the tally's first
+entry). So, at least weekly:
+
+1. `node tools/carbon-tally.mjs --write` (from the repo root) — sweeps the
+   transcripts, counts only usage newer than the last entry's `period_end`
+   (repeated runs never double-count), appends a `measured` entry, and
+   recomputes the totals.
+2. Commit the updated `web/status/carbon.json` (PR as usual — the contract
+   test re-checks the arithmetic).
+3. Copy `web/status/carbon.json` to the box's `/opt/lchat/status-pages/` (with
+   `carbon.html` if the page changed); the next 5-minute publish uploads it.
+
+The conversion factors live in the JSON so a recalibration (better public
+data) is one committed change; if the factors change, recompute the whole
+ledger's kg columns rather than mixing eras (`docs/comparison-carbon.md`
+carries the sources and the "as of" date).
+
 ## Install (router box)
 
 1. **Apply the infra** (deliberate, named — not yet applied):
@@ -109,7 +149,7 @@ started (refunds and payouts excluded — it's gross income, not net cash).
 2. **Creds on the box**: write `/data/status.env` with
    `AWS_ACCESS_KEY_ID=…` / `AWS_SECRET_ACCESS_KEY=…`; `chown lchat:lchat`,
    `chmod 0600`.
-3. **Pages on the box**: `scp web/status/{index.html,books.html,icon-192.png}
+3. **Pages on the box**: `scp web/status/{index.html,books.html,carbon.html,carbon.json,icon-192.png}
    root@<box>:/opt/lchat/status-pages/`.
 4. **Install the timer**: `scp deploy/status-publish.sh root@<box>:/opt/lchat/`
    then `ssh root@<box> /opt/lchat/status-publish.sh install`. The unit runs

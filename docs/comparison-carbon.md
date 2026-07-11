@@ -136,9 +136,12 @@ Honesty section, in the spirit of the siblings:
   market-based-zero renewable contract versus this stack on a coal grid
   inverts the operational numbers. Embodied carbon — ~10 servers versus
   ~500 — favors the small fleet regardless of who signs which PPA.
-- **AI inference isn't counted.** Heavy LLM use by the bot sidecars would
-  dwarf either infrastructure's footprint — and applies to both models
-  equally, so it cancels out of the ratio and dominates the absolutes.
+- **Runtime AI inference isn't counted.** Heavy LLM use by the bot sidecars
+  would dwarf either infrastructure's footprint — and applies to both models
+  equally, so it cancels out of the ratio and dominates the absolutes. (It is
+  at least *measurable* exactly: the sidecars run on an API key, so the
+  provider console has precise token counts.) The AI cost of *building* the
+  app, though, is now estimated — see the next section.
 - **Client-side work moves joules, it doesn't create many.** Crypto and
   image downscaling run on members' devices; the marginal energy per
   message on a phone is micro-joules against a battery already being
@@ -147,6 +150,54 @@ Honesty section, in the spirit of the siblings:
   search, analytics, growth infrastructure, and data pipelines would widen
   the gap further; this comparison deliberately gives Rails the benefit of
   doing only what Eleven does.
+
+## What the AI that built it cost
+
+The estimates above stop at the servers. But this codebase is AI-written,
+and the honest ledger has to include the tokens it took to write it — which
+turn out to dwarf, by orders of magnitude, the infrastructure they produced
+(at today's scale; at the 1M-space scale above, the fleet takes over).
+
+**The tokens are measurable.** Claude Code keeps per-session transcripts
+with exact token counts. Summed over every session against this repo on the
+primary dev machine (the first measurement, 2026-07-03 → 2026-07-11, 162
+sessions — transcripts from the repo's first week, 2026-06-27 → 07-02, had
+already been auto-pruned, so that week is extrapolated from the measured
+window's per-commit rate):
+
+| | tokens |
+|---|---|
+| Output (generated text + code) | **~25M measured + ~9M extrapolated ≈ 34M** |
+| Fresh input (prompt prefill) | ~145M measured |
+| Cache reads | ~7.9B measured |
+
+**The conversion is the soft part.** No frontier lab publishes per-token
+energy or carbon. The best public calibration points disagree by ~30×:
+Google's production study of Gemini serving works out to roughly 0.1 mg
+CO₂e per output token, while Mistral's lifecycle study for Large 2 implies
+~2.9 mg. We band with **0.1–3 mg CO₂e per output token, central 0.55 mg**
+(the geometric mean), priced on output tokens only — decode dominates
+serving energy, and nobody publishes a price for cached prefill, which is
+~97% of tokens processed here. That un-priced cache-read pile, plus
+cloud-side agent runs and sessions on other machines, make this a floor.
+
+**Result so far: ~3–100 kg CO₂e, central ~19 kg** — like driving a petrol
+car ~110 km, or ~8 litres of petrol. Set against the fleet's ~2 g per member
+per year, the central estimate equals roughly **9,000 member-years of
+actually running the service**. E2EE keeps the *servers* from burning watts
+on members' content; the watts moved upstream, into the model that wrote
+the code.
+
+**This number accrues, so it's kept as a running tally**: the ledger lives
+in [`web/status/carbon.json`](../web/status/carbon.json) and publishes with
+the public dashboards at
+[status.elevenmessenger.com/carbon.html](https://status.elevenmessenger.com/carbon.html)
+(cumulative chart + per-period ledger; `docs/status.md`). **Keep it up to
+date** — the transcripts it measures from are pruned after about a week, so
+`node tools/carbon-tally.mjs --write` must run at least weekly (it appends
+only what's newer than the last entry; recipe in `docs/status.md § Keeping
+the carbon tally accruing`). A gap that slips past the pruning window gets
+an explicitly-flagged `extrapolated` entry, like the first week did.
 
 ## The one-sentence version
 
@@ -162,9 +213,15 @@ provisioning forever.**
 - [Datadog Container Report — utilization findings](https://www.datadoghq.com/container-report/)
 - [AWS sustainability — fleet PUE](https://sustainability.aboutamazon.com/products-services/aws-cloud)
 - [IEA — global electricity carbon intensity](https://www.iea.org/energy-system/electricity)
+- [Google Cloud — measuring the environmental impact of AI inference](https://cloud.google.com/blog/products/infrastructure/measuring-the-environmental-impact-of-ai-inference)
+- [Mistral AI — lifecycle analysis of Large 2](https://mistral.ai/news/our-contribution-to-a-global-environmental-standard-for-ai)
+- [Epoch AI — how much energy does ChatGPT use?](https://epoch.ai/gradient-updates/how-much-energy-does-chatgpt-use)
+- [EcoLogits — provider-side LLM impact methodology](https://ecologits.ai/)
 - Live fleet measurements: production router box, 2026-07-11 (per-unit
   RSS via systemd; 15 warm instances + 4 services + 5 sidecars ≈ 550 MB,
   load 0.21 on 2 ARM vCPUs)
+- Build-token measurements: local Claude Code transcripts, swept by
+  `tools/carbon-tally.mjs` into `web/status/carbon.json` (the running tally)
 - The plan: [#550 — planet-scale over S3](https://github.com/elevenmessenger/messenger/issues/550)
 
 *Snapshot as of July 2026 — coefficients and grids move; re-measure before

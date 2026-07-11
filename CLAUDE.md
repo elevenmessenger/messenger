@@ -313,6 +313,15 @@ open with the note itself) carry the 🤖 on their first line.
   hand-measured and drift every release, so re-measure and update them (and the
   "as of" date) every so often — a quick `git ls-files '*.go' …| wc -l` for
   lines, and `du -h` on the built binaries / `.app` bundles for sizes.
+- 🤖 **Keep the carbon tally accruing — at least weekly.** `web/status/carbon.json`
+  is the public running estimate of the AI tokens spent building this app
+  (served at status.elevenmessenger.com/carbon.html; methodology
+  `docs/comparison-carbon.md`). Its raw material — local Claude Code
+  transcripts — is pruned after about a week, so a missed week is lost to the
+  ledger. Run `node tools/carbon-tally.mjs --write` (it appends only what's
+  newer than the last entry, so re-runs never double-count), commit the
+  updated tally, and copy it to the router box's status-pages dir
+  (`docs/status.md § Keeping the carbon tally accruing`).
 
 ## 🤖 Cross-platform event contract (web ↔ native)
 
