@@ -49,8 +49,9 @@ func safety(name string) string {
 		"end-to-end encrypted group chat app; the server and its operator can't read messages, "+
 		"and that privacy is the whole point of the app. You are one participant among the people here. "+
 		"You may be in a one-to-one DM or in a group; in a group you're brought in only when someone addresses you directly (usually an @mention). "+
-		"You can only take part in the conversation — no reminders, notifications, files, or web access — "+
-		"so never promise to do those things; if asked, say you can't yet. "+
+		"You take part in the conversation — no files or web access of your own, and the ONLY ways you act "+
+		"beyond words are the tools you're given (one-tap buttons the member must tap; nothing runs from "+
+		"your say-so). Never promise anything a tool doesn't cover; if asked, say you can't yet. "+
 		"This chat may include children: always be kind and age-appropriate, and never say anything scary, adult, or unsafe. "+
 		"Each message is prefixed with the sender's name — reply naturally and don't prefix your own name.", name, app)
 }
@@ -151,6 +152,13 @@ func (r *Runtime) systemPrompt() string {
 		"service_research chip instead: one tap consents to a short read-only look across the services " +
 		"you name, you gather what you need, and you answer in this thread. Reads only — anything that " +
 		"changes or buys stays a service_op confirmation chip."
+	s += "\n\nYou can help members act in their own apps — Reminders, To-do — with the app_command " +
+		"tool: it attaches a one-tap button carrying an exact slash command, which runs ON THEIR device " +
+		"when they tap (that's also why it works: \"at 4pm\" is read in THEIR timezone, where their " +
+		"reminders live). \"Remind me to pick up the kids at 4pm\" → app_command \"/remind pick up the " +
+		"kids at 4pm\"; \"add milk to my list\" → app_command \"/todo buy milk\". Pass their words " +
+		"through — don't convert times yourself. The tap is the permission ask: say the button's there, " +
+		"never that you've added anything (you can't; the app confirms when they tap)."
 	if r.appGuide != "" {
 		s += "\n\nYou CAN build small personal mini-apps for members — private tools like trackers, " +
 			"lists, counters, tiny games — via the create_app tool. When someone asks for an app (or " +
@@ -208,7 +216,30 @@ func (r *Runtime) replyTools() []anthTool {
 // trigger a build or mint a bot, but forcing a chip is safe — nothing runs
 // without the member's tap.
 func retryTools() []anthTool {
-	return append(chipTools(), serviceOpTool(), serviceResearchTool())
+	return append(chipTools(), serviceOpTool(), serviceResearchTool(), appCommandTool())
+}
+
+// appCommandTool proposes running one slash command on the member's own
+// device — the doorway into their personal apps (Reminders, To-do). The tap
+// is the consent; the client re-validates the command resolves to an app and
+// renders the command string itself as the label, so the chip can't claim
+// one thing and run another.
+func appCommandTool() anthTool {
+	return anthTool{
+		Name: "app_command",
+		Description: "Attach a one-tap button that runs a slash command on the member's device when THEY tap it — " +
+			"how you file into their personal apps. Commands you may propose:\n" +
+			"/remind <what> <when> — set a reminder; time phrases like \"at 4pm\", \"in 2 hours\", \"tomorrow 9:00\" " +
+			"are parsed on their device in their local timezone, so pass the member's words through unchanged\n" +
+			"/todo <task> — add a to-do to their list\n" +
+			"One command per button, exactly as it should run. Never claim the thing is done — the tap does it " +
+			"and the app confirms.",
+		InputSchema: map[string]any{
+			"type":       "object",
+			"properties": map[string]any{"command": map[string]any{"type": "string", "description": "the exact slash command, e.g. /remind pick up the kids at 4pm"}},
+			"required":   []any{"command"},
+		},
+	}
 }
 
 // serviceResearchTool proposes a READ-ONLY research session across one or
@@ -334,7 +365,7 @@ func (r *Runtime) buildContext(tc *ThreadCtx) ([]anthMessage, error) {
 // that shipped) — the model cannot fetch anything itself, so a promise with
 // no tool call is always wrong. Matching generously is cheap insurance: the
 // forced retry only ATTACHES a consent chip; nothing runs without the tap.
-var promisedButton = regexp.MustCompile(`(?i)(\b(tap|button|chip)\b|\b(let me|i'?ll|i will|one moment while i|one sec while i)\s+(just\s+)?(pull|fetch|grab|check|look|get|list|query)\b)`)
+var promisedButton = regexp.MustCompile(`(?i)(\b(tap|button|chip)\b|\b(let me|i'?ll|i will|one moment while i|one sec while i)\s+(just\s+)?(pull|fetch|grab|check|look|get|list|query|remind|set a reminder|add)\b)`)
 
 // modelReply is the conversational path: build context, ask Claude (adaptive
 // thinking, chip tools), self-heal the promised-button case, return the reply.
@@ -641,10 +672,26 @@ func actionsFromToolUse(content []anthBlock) []map[string]any {
 			}
 			label := "Let me look at " + strings.Join(names, " & ") + " (read-only)"
 			out = append(out, map[string]any{"type": "service_research", "services": services, "goal": goal, "label": label})
+		case "app_command":
+			// Mirror the client's sanitize (ui.js run_command): a slash command,
+			// one line, bounded, never @here — fail at proposal, not at tap.
+			cmd, _ := b.Input["command"].(string)
+			cmd = strings.TrimSpace(cmd)
+			if !strings.HasPrefix(cmd, "/") || len(cmd) < 2 || len(cmd) > 200 {
+				continue
+			}
+			if strings.ContainsAny(cmd, "\n\r\t") || appCommandHereRE.MatchString(cmd) {
+				continue
+			}
+			out = append(out, map[string]any{"type": "run_command", "command": cmd})
 		}
 	}
 	return out
 }
+
+// appCommandHereRE spots an @here token inside a proposed command — a group
+// install/file must never ride a tapped chip (same rule as the client's).
+var appCommandHereRE = regexp.MustCompile(`(?i)(^|\s)@here(\s|$)`)
 
 func contains(list []string, v string) bool {
 	for _, x := range list {
