@@ -83,7 +83,7 @@ resource "aws_iam_role" "dev_box" {
 data "aws_iam_policy_document" "dev_box" {
   statement {
     sid       = "ListInstancesBucket"
-    actions   = ["s3:ListBucket"]
+    actions   = ["s3:ListBucket", "s3:ListBucketVersions"]
     resources = [aws_s3_bucket.state["instances"].arn]
   }
 
@@ -93,6 +93,7 @@ data "aws_iam_policy_document" "dev_box" {
       "s3:GetObject",
       "s3:PutObject",
       "s3:DeleteObject",
+      "s3:DeleteObjectVersion",
     ]
     resources = ["${aws_s3_bucket.state["instances"].arn}/*"]
   }
