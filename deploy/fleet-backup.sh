@@ -46,11 +46,27 @@ fi
 # 2. The config, regenerated from what's actually in /data. One replica prefix
 # per database file; trash and sidecar session dirs are not databases.
 shopt -s nullglob
+# Hibernating instances are excluded: the activator's embedded Litestream
+# owns their replication (to the prod-instances bucket, under the lease) —
+# a second replicator on the same WAL would fight it for checkpointing.
+hibernating=""
+if [ -f /data/registry.db ] && command -v sqlite3 >/dev/null; then
+  hibernating=$(sqlite3 /data/registry.db \
+    "SELECT host FROM routes WHERE hibernate = 1" 2>/dev/null || true)
+fi
+skip_hibernating() {
+  local base; base=$(basename "$1" .db)
+  for h in $hibernating; do [ "$h" = "$base" ] && return 0; done
+  return 1
+}
 dbs=()
 if [ $# -gt 0 ]; then
   for name in "$@"; do dbs+=("/data/$name"); done
 else
-  for f in /data/*.db; do dbs+=("$f"); done
+  for f in /data/*.db; do
+    skip_hibernating "$f" && { echo "skipping $f (hibernating — activator owns its replication)"; continue; }
+    dbs+=("$f")
+  done
 fi
 [ ${#dbs[@]} -gt 0 ] || { echo "no databases matched" >&2; exit 1; }
 
