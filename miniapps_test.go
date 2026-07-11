@@ -142,6 +142,66 @@ func TestScheduleDelivery(t *testing.T) {
 	}
 }
 
+// The activator's due-time probe: /api/next-due is admin-gated and reports the
+// earliest pending deliver_at (0 when nothing is scheduled) so the router can
+// wake a hibernating instance in time to fire it.
+func TestNextDue(t *testing.T) {
+	ts, srv := newTestServer(t)
+	tok, _, tid := joinedMember(t, srv, "Sam")
+
+	getDue := func(bearer string) (int, int64) {
+		t.Helper()
+		req, _ := http.NewRequest("GET", ts.URL+"/api/next-due", nil)
+		if bearer != "" {
+			req.Header.Set("Authorization", "Bearer "+bearer)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("GET /api/next-due: %v", err)
+		}
+		if resp.StatusCode != http.StatusOK {
+			resp.Body.Close()
+			return resp.StatusCode, 0
+		}
+		var body struct {
+			Due int64 `json:"due"`
+		}
+		decodeJSON(t, resp, &body)
+		return resp.StatusCode, body.Due
+	}
+
+	// No auth → 401; a plain member's device token isn't admin either.
+	if code, _ := getDue(""); code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated: want 401, got %d", code)
+	}
+	if code, _ := getDue(tok); code != http.StatusUnauthorized {
+		t.Fatalf("member token: want 401, got %d", code)
+	}
+
+	// Nothing scheduled → 0.
+	if code, due := getDue("admintok"); code != 200 || due != 0 {
+		t.Fatalf("empty schedule: want 200/0, got %d/%d", code, due)
+	}
+
+	// The earliest of several pending schedules wins, regardless of post order.
+	now := time.Now().Unix()
+	later, sooner := now+7200, now+3600
+	postJSON(t, ts.URL+"/api/schedule", fmt.Sprintf(`{"token":"%s","thread_id":"%s","deliver_at":%d,"blob":"later"}`, tok, tid, later))
+	postJSON(t, ts.URL+"/api/schedule", fmt.Sprintf(`{"token":"%s","thread_id":"%s","deliver_at":%d,"blob":"sooner"}`, tok, tid, sooner))
+	if _, due := getDue("admintok"); due != sooner {
+		t.Fatalf("due = %d, want the earlier %d", due, sooner)
+	}
+
+	// Delivery consumes the row, so the next due time advances.
+	pending, _ := srv.db.listScheduledMessages(tid)
+	if err := srv.db.deleteScheduledMessage(pending[0].ID); err != nil { // pending is deliver_at-ordered: [0] = sooner
+		t.Fatalf("delete: %v", err)
+	}
+	if _, due := getDue("admintok"); due != later {
+		t.Fatalf("after consuming the sooner schedule: due = %d, want %d", due, later)
+	}
+}
+
 // Cancellation is member-gated; cancelling an already-fired/unknown id is quiet.
 func TestScheduleCancel(t *testing.T) {
 	ts, srv := newTestServer(t)

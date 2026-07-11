@@ -253,6 +253,10 @@ INSERT INTO routes (host, kind, socket, created_at) VALUES ('old.example.com', '
 	if rt.HomeRegion != "" || rt.Provider != "" {
 		t.Errorf("pre-existing row: home_region=%q provider=%q, want the implicit \"\"/\"\"", rt.HomeRegion, rt.Provider)
 	}
+	// The pre-seam schema predates next_due too — the same open must add it.
+	if rt.NextDue != 0 {
+		t.Errorf("pre-existing row: next_due=%d, want 0", rt.NextDue)
+	}
 
 	// New values round-trip through the migrated table.
 	rt.HomeRegion, rt.Provider = "us-east-1", "aws"
@@ -267,5 +271,71 @@ INSERT INTO routes (host, kind, socket, created_at) VALUES ('old.example.com', '
 	// migrate is idempotent — reopening must not trip on the added columns.
 	if _, err := openRegistry(path); err != nil {
 		t.Errorf("reopen after migration: %v", err)
+	}
+}
+
+// The due-time index's registry half (activator.go's actDueStore): setNextDue
+// is a narrow write, dueInstances returns exactly the ready instances whose
+// time has arrived, and a route rewrite (deploy's read-modify-write upsert)
+// must not clobber a sleeping host's due time.
+func TestRegistryDueTimeIndex(t *testing.T) {
+	reg, err := openRegistry(filepath.Join(t.TempDir(), "reg.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	seed := []Route{
+		{Host: "sleepy.example.com", Kind: "instance", Socket: "/run/a.sock"},
+		{Host: "quiet.example.com", Kind: "instance", Socket: "/run/b.sock"},
+		{Host: "svc.example.com", Kind: "service", Socket: "/run/c.sock"},
+		{Host: "broken.example.com", Kind: "instance", Socket: "/run/d.sock", Status: "failed"},
+	}
+	for _, rt := range seed {
+		if err := reg.upsert(rt); err != nil {
+			t.Fatalf("upsert %s: %v", rt.Host, err)
+		}
+	}
+	const now = int64(1_700_000_000)
+	for host, due := range map[string]int64{
+		"sleepy.example.com": now - 5, // due
+		"svc.example.com":    now - 5, // due but a service — never woken
+		"broken.example.com": now - 5, // due but not ready — never woken
+		// quiet: next_due stays 0 — nothing scheduled, never due-woken
+	} {
+		if err := reg.setNextDue(host, due); err != nil {
+			t.Fatalf("setNextDue %s: %v", host, err)
+		}
+	}
+
+	due, err := reg.dueInstances(now)
+	if err != nil {
+		t.Fatalf("dueInstances: %v", err)
+	}
+	if len(due) != 1 || due[0].Host != "sleepy.example.com" {
+		t.Fatalf("dueInstances = %+v, want just sleepy.example.com", due)
+	}
+	// Not yet due: a future timestamp stays out of the set.
+	if err := reg.setNextDue("sleepy.example.com", now+60); err != nil {
+		t.Fatal(err)
+	}
+	if due, _ := reg.dueInstances(now); len(due) != 0 {
+		t.Fatalf("future due time returned early: %+v", due)
+	}
+
+	// Read-modify-write (how deploy/rollback update a route) carries next_due.
+	rt, err := reg.get("sleepy.example.com")
+	if err != nil || rt == nil {
+		t.Fatalf("get: %+v, %v", rt, err)
+	}
+	rt.Version = "v2"
+	if err := reg.upsert(*rt); err != nil {
+		t.Fatalf("upsert rewrite: %v", err)
+	}
+	if got, _ := reg.get("sleepy.example.com"); got.NextDue != now+60 {
+		t.Fatalf("route rewrite clobbered next_due: %d, want %d", got.NextDue, now+60)
+	}
+
+	// An unknown host is a quiet no-op — it can't be woken anyway.
+	if err := reg.setNextDue("ghost.example.com", now); err != nil {
+		t.Fatalf("setNextDue unknown host: %v", err)
 	}
 }

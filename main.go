@@ -367,6 +367,14 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("GET /api/instance-key", s.getInstanceKey)
 	mux.HandleFunc("POST /api/instance-key", s.postInstanceKey)
 	mux.HandleFunc("POST /api/instance-key/nudge", s.nudgeInstanceKey)
+	// Tiers: admin-curated member sets with their own keys (docs/community-and-tiers.md).
+	mux.HandleFunc("GET /api/tiers", s.getTiers)
+	mux.HandleFunc("POST /api/tiers", s.postTier)
+	mux.HandleFunc("DELETE /api/tiers/{id}", s.deleteTierHandler)
+	mux.HandleFunc("POST /api/tiers/{id}/members", s.postTierMember)
+	mux.HandleFunc("POST /api/tiers/{id}/remove", s.postTierRemove)
+	mux.HandleFunc("POST /api/tiers/{id}/keys", s.postTierKeys)
+	mux.HandleFunc("POST /api/tiers/{id}/nudge", s.nudgeTierKey)
 	mux.HandleFunc("POST /api/label", s.postLabel)
 	mux.HandleFunc("POST /api/presence", s.postPresence)
 	mux.HandleFunc("POST /api/avatar", s.postAvatar)
@@ -395,6 +403,9 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("POST /api/schedule", s.postSchedule)
 	mux.HandleFunc("GET /api/schedule", s.getSchedules)
 	mux.HandleFunc("DELETE /api/schedule/{id}", s.deleteSchedule)
+	// The activator's due-time probe (admin-gated; queried over the instance
+	// socket at sleep time so hibernated schedules still fire on time).
+	mux.HandleFunc("GET /api/next-due", s.getNextDue)
 	mux.HandleFunc("GET /api/threads/{id}/state", s.getThreadStateHandler)
 	mux.HandleFunc("PUT /api/threads/{id}/state", s.putThreadStateHandler)
 
@@ -999,6 +1010,7 @@ func (s *Server) postThread(w http.ResponseWriter, r *http.Request) {
 		Members    []ThreadMemberKey `json:"members"`
 		Visibility string            `json:"visibility"`
 		OpenKey    string            `json:"open_key"`
+		OpenTier   string            `json:"open_tier"`
 	}
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
 		httpError(w, http.StatusBadRequest, "bad request")
@@ -1039,6 +1051,13 @@ func (s *Server) postThread(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusBadRequest, "bad open key")
 		return
 	}
+	// A level gate rides only on open groups, and only a member of that level
+	// can set it — they wrapped open_key under the level's key, which only
+	// members hold (the server can verify membership, not the wrap itself).
+	if body.OpenTier != "" && (!open || !s.db.tierExists(body.OpenTier) || !s.db.tierMember(body.OpenTier, uid)) {
+		httpError(w, http.StatusBadRequest, "bad access level")
+		return
+	}
 	inSet := false
 	for _, m := range body.Members {
 		// An open group's members may omit their per-member wrap — the key
@@ -1066,7 +1085,7 @@ func (s *Server) postThread(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	id, err := s.db.createThreadVis(body.Kind, body.NameBlob, body.Members, body.Visibility, body.OpenKey)
+	id, err := s.db.createThreadVis(body.Kind, body.NameBlob, body.Members, body.Visibility, body.OpenKey, body.OpenTier)
 	if err != nil {
 		httpError(w, http.StatusInternalServerError, "db error")
 		return
@@ -1157,6 +1176,7 @@ func (s *Server) postThreadVisibility(w http.ResponseWriter, r *http.Request) {
 		Token      string `json:"token"`
 		Visibility string `json:"visibility"`
 		OpenKey    string `json:"open_key"`
+		OpenTier   string `json:"open_tier"`
 	}
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
 		httpError(w, http.StatusBadRequest, "bad request")
@@ -1185,11 +1205,31 @@ func (s *Server) postThreadVisibility(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusBadRequest, "bad visibility")
 		return
 	}
-	if (open && (body.OpenKey == "" || len(body.OpenKey) > 4096)) || (!open && body.OpenKey != "") {
+	hasKey, curTier := s.db.threadOpenInfo(threadID)
+	// First open requires the key blob; a REOPEN must not (the stored
+	// open_key survives closing and is never overwritten) — otherwise only
+	// wrap-key holders could reopen, while any member could close.
+	if (open && !hasKey && (body.OpenKey == "" || len(body.OpenKey) > 4096)) ||
+		len(body.OpenKey) > 4096 || (!open && body.OpenKey != "") {
 		httpError(w, http.StatusBadRequest, "bad open key")
 		return
 	}
-	if err := s.db.setThreadVisibility(threadID, body.Visibility, body.OpenKey); err != nil {
+	// A NEW gate needs its setter to be in the level (they wrapped open_key
+	// under the level's key, which only members hold). Re-naming the stored
+	// gate on reopen moves no key material, so it needs no such check.
+	if body.OpenTier != "" && body.OpenTier != curTier &&
+		(!open || !s.db.tierExists(body.OpenTier) || !s.db.tierMember(body.OpenTier, uid)) {
+		httpError(w, http.StatusBadRequest, "bad access level")
+		return
+	}
+	// The gate is fixed once an open_key exists (changing it would need the
+	// rekey the never-overwrite rule forbids) — refuse loudly rather than
+	// letting a caller believe the gate moved.
+	if open && hasKey && body.OpenTier != curTier {
+		httpError(w, http.StatusBadRequest, "access level is fixed once a group has opened")
+		return
+	}
+	if err := s.db.setThreadVisibility(threadID, body.Visibility, body.OpenKey, body.OpenTier); err != nil {
 		httpError(w, http.StatusInternalServerError, "db error")
 		return
 	}
@@ -1226,6 +1266,12 @@ func (s *Server) postThreadDefault(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.Default && !s.db.threadIsOpen(threadID) {
 		httpError(w, http.StatusBadRequest, "only open groups can be default")
+		return
+	}
+	// The default sweep deliberately skips level-gated groups (a newcomer
+	// holds no level yet) — refuse the flag rather than save-and-ignore it.
+	if _, gate := s.db.threadOpenInfo(threadID); body.Default && gate != "" {
+		httpError(w, http.StatusBadRequest, "limited groups can't be default")
 		return
 	}
 	if err := s.db.setThreadDefault(threadID, body.Default); err != nil {
@@ -1410,6 +1456,291 @@ func (s *Server) nudgeInstanceKey(w http.ResponseWriter, r *http.Request) {
 	out, _ := json.Marshal(msg)
 	s.hub.broadcast <- outbound{data: out} // members:nil → everyone
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// ---- tiers ----------------------------------------------------------------
+// Admin-curated member sets that carry key material (docs/community-and-tiers.md).
+// The key machinery is the instance key's, per tier: clients mint and wrap the
+// key, the server stores blobs it can't open, grants never overwrite, and WS
+// prods are keyless hints. Management (create/assign/remove/delete) is
+// admin-ROLE-gated — tiers are space policy, like default groups.
+
+// tierAdmin resolves the caller and requires the admin role. Returns ("",
+// false) after writing the error when the gate fails.
+func (s *Server) tierAdmin(w http.ResponseWriter, token string) (string, bool) {
+	if !s.tokenOK(token) {
+		httpError(w, http.StatusForbidden, "not a member")
+		return "", false
+	}
+	uid, ok := s.db.deviceTokenUser(token)
+	if !ok || s.db.userRole(uid) != "admin" {
+		httpError(w, http.StatusForbidden, "admins only")
+		return "", false
+	}
+	return uid, true
+}
+
+// getTiers lists every tier for any member (names are plaintext space policy,
+// like the roster), personalised with the caller's membership + key state.
+func (s *Server) getTiers(w http.ResponseWriter, r *http.Request) {
+	token := r.URL.Query().Get("token")
+	if !s.tokenOK(token) {
+		httpError(w, http.StatusForbidden, "not a member")
+		return
+	}
+	uid, ok := s.db.deviceTokenUser(token)
+	if !ok {
+		writeJSON(w, http.StatusOK, map[string]any{"tiers": []Tier{}})
+		return
+	}
+	ts, err := s.db.listTiers(uid)
+	if err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"tiers": ts})
+}
+
+func (s *Server) postTier(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Token string `json:"token"`
+		Name  string `json:"name"`
+	}
+	if json.NewDecoder(r.Body).Decode(&body) != nil {
+		httpError(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	if _, ok := s.tierAdmin(w, body.Token); !ok {
+		return
+	}
+	name := strings.TrimSpace(body.Name)
+	if name == "" || utf8.RuneCountInString(name) > 60 {
+		httpError(w, http.StatusBadRequest, "bad name")
+		return
+	}
+	id, err := s.db.createTier(name)
+	if err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"id": id})
+}
+
+func (s *Server) deleteTierHandler(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Token string `json:"token"`
+	}
+	if json.NewDecoder(r.Body).Decode(&body) != nil {
+		httpError(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	if _, ok := s.tierAdmin(w, body.Token); !ok {
+		return
+	}
+	id := r.PathValue("id")
+	// A level that still gates groups can't be deleted: those groups' keys
+	// are wrapped under it forever, and for self-serve joiners that wrap is
+	// their only key source (see deleteTier's comment).
+	if n := s.db.tierGatesThreads(id); n > 0 {
+		httpError(w, http.StatusConflict, "this level still limits groups")
+		return
+	}
+	if err := s.db.deleteTier(id); err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// postTierMember assigns a member to a tier ('admin' source). The prod fans
+// out two keyless hints: holders learn someone needs the key wrapped to them
+// (so an online holder acts immediately, no reload), and the assignee's own
+// tabs learn their tiers changed.
+func (s *Server) postTierMember(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Token  string `json:"token"`
+		UserID string `json:"user_id"`
+	}
+	if json.NewDecoder(r.Body).Decode(&body) != nil {
+		httpError(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	if _, ok := s.tierAdmin(w, body.Token); !ok {
+		return
+	}
+	tierID := r.PathValue("id")
+	if !s.db.tierExists(tierID) || !s.db.userExists(body.UserID) {
+		httpError(w, http.StatusBadRequest, "bad tier or member")
+		return
+	}
+	if err := s.db.assignTier(tierID, body.UserID, "admin"); err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	s.prodTierHolders(tierID, body.UserID)
+	s.prodTiersChanged(body.UserID)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) postTierRemove(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Token  string `json:"token"`
+		UserID string `json:"user_id"`
+	}
+	if json.NewDecoder(r.Body).Decode(&body) != nil {
+		httpError(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	if _, ok := s.tierAdmin(w, body.Token); !ok {
+		return
+	}
+	if err := s.db.unassignTier(r.PathValue("id"), body.UserID); err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	s.prodTiersChanged(body.UserID)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// postTierKeys stores wrapped tier-key copies. Two callers are legitimate:
+// the MINT moment (no copies exist yet — admin-only, their client just
+// generated the key and wrapped it to the initial members), and a HOLDER
+// wrapping to members who joined since. Grants only land on tier members,
+// and never overwrite (grantTierKey).
+func (s *Server) postTierKeys(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Token  string            `json:"token"`
+		Grants []ThreadMemberKey `json:"grants"`
+	}
+	if json.NewDecoder(r.Body).Decode(&body) != nil {
+		httpError(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	if !s.tokenOK(body.Token) {
+		httpError(w, http.StatusForbidden, "not a member")
+		return
+	}
+	uid, ok := s.db.deviceTokenUser(body.Token)
+	if !ok {
+		httpError(w, http.StatusForbidden, "no user for token")
+		return
+	}
+	tierID := r.PathValue("id")
+	if !s.db.tierExists(tierID) {
+		httpError(w, http.StatusBadRequest, "no such tier")
+		return
+	}
+	valid := []ThreadMemberKey{}
+	granted := map[string]bool{}
+	for _, g := range body.Grants {
+		if g.UserID == "" || g.Wrapped == "" || len(g.Wrapped) > 4096 || !s.db.tierMember(tierID, g.UserID) {
+			continue
+		}
+		valid = append(valid, g)
+		granted[g.UserID] = true
+	}
+	if !s.db.tierKeyMinted(tierID) {
+		// The mint moment — admin-only, one-way, transactional: concurrent
+		// minters serialize on key_minted, exactly one key ever enters a
+		// level. The loser gets 409 and must reload (never install its key).
+		if s.db.userRole(uid) != "admin" {
+			httpError(w, http.StatusForbidden, "admins only")
+			return
+		}
+		if err := s.db.mintTierKeys(tierID, valid); err != nil {
+			if errors.Is(err, errAlreadyMinted) {
+				httpError(w, http.StatusConflict, "already minted")
+				return
+			}
+			httpError(w, http.StatusInternalServerError, "db error")
+			return
+		}
+	} else if s.db.tierKeyCount(tierID) == 0 {
+		// Minted once, but every holder is gone — the key is unrecoverable.
+		// Refuse loudly instead of silently minting a second key that would
+		// seal every group gated under the first: the honest path is to
+		// delete this level and create a fresh one.
+		httpError(w, http.StatusGone, "this level's key is lost — delete the level and create a new one")
+		return
+	} else {
+		if !s.db.tierHolder(tierID, uid) {
+			httpError(w, http.StatusForbidden, "not a key holder")
+			return
+		}
+		for _, g := range valid {
+			if err := s.db.grantTierKey(tierID, g.UserID, g.Wrapped); err != nil {
+				httpError(w, http.StatusInternalServerError, "db error")
+				return
+			}
+		}
+	}
+	if len(granted) > 0 {
+		out, _ := json.Marshal(map[string]any{"type": "tier_key_granted", "tier_id": tierID})
+		s.hub.broadcast <- outbound{members: granted, data: out}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// nudgeTierKey: a tier member with no key copy asks for one. Unlike the
+// instance-key nudge (everyone), this prods exactly the members who can help —
+// current holders. Keyless, like every prod.
+func (s *Server) nudgeTierKey(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Token string `json:"token"`
+	}
+	if json.NewDecoder(r.Body).Decode(&body) != nil {
+		httpError(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	if !s.tokenOK(body.Token) {
+		httpError(w, http.StatusForbidden, "not a member")
+		return
+	}
+	uid, ok := s.db.deviceTokenUser(body.Token)
+	if !ok {
+		httpError(w, http.StatusForbidden, "no user for token")
+		return
+	}
+	tierID := r.PathValue("id")
+	if !s.db.tierMember(tierID, uid) {
+		httpError(w, http.StatusForbidden, "not in this tier")
+		return
+	}
+	s.prodTierHolders(tierID, uid)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// prodTierHolders tells current key holders that userID needs the tier key
+// wrapped to them — carrying the target's pubkey, since a holder's roster
+// view may not include a fresh joiner (the instance-key nudge's reasoning).
+func (s *Server) prodTierHolders(tierID, userID string) {
+	holders, err := s.db.tierHolderIDs(tierID)
+	if err != nil || len(holders) == 0 {
+		return
+	}
+	pub := s.db.userPublicKey(userID)
+	if pub == "" {
+		return
+	}
+	set := map[string]bool{}
+	for _, h := range holders {
+		if h != userID {
+			set[h] = true
+		}
+	}
+	if len(set) == 0 {
+		return
+	}
+	out, _ := json.Marshal(map[string]any{
+		"type": "tier_key_nudge", "tier_id": tierID, "user_id": userID, "public_key": pub,
+	})
+	s.hub.broadcast <- outbound{members: set, data: out}
+}
+
+// prodTiersChanged tells one member's own tabs their tier set changed.
+func (s *Server) prodTiersChanged(userID string) {
+	out, _ := json.Marshal(map[string]any{"type": "tiers_changed"})
+	s.hub.broadcast <- outbound{members: map[string]bool{userID: true}, data: out}
 }
 
 // postLabel sets the caller's own display name, encrypted under the instance key

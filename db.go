@@ -299,6 +299,36 @@ CREATE TABLE IF NOT EXISTS instance_keys (
   user_id TEXT PRIMARY KEY,
   wrapped TEXT NOT NULL
 );
+-- Tiers (docs/community-and-tiers.md): admin-curated member sets that CARRY
+-- KEY MATERIAL — the opposite of users.role, which by invariant carries none.
+-- A member holds a set of tiers; each tier has its own AES key (tier_keys),
+-- and tier-gated open groups wrap their thread key under it. The name is
+-- plaintext BY DESIGN, like branding: admin-set space policy, never member
+-- content, and it must render where no key exists yet (invite claim screens,
+-- later checkout).
+CREATE TABLE IF NOT EXISTS tiers (
+  id         TEXT PRIMARY KEY,
+  name       TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+-- who's in a tier, and which assigner put them there ('admin' today;
+-- 'invite' when cohorts land, billing sources later — the assignment axis of
+-- the design doc; the machinery below this line never cares which).
+CREATE TABLE IF NOT EXISTS user_tiers (
+  tier_id    TEXT NOT NULL,
+  user_id    TEXT NOT NULL,
+  source     TEXT NOT NULL DEFAULT 'admin',
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (tier_id, user_id)
+);
+-- each tier's key wrapped to each member's pubkey — instance_keys, per tier.
+-- Client-side wraps only; the server stores blobs it cannot open.
+CREATE TABLE IF NOT EXISTS tier_keys (
+  tier_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  wrapped TEXT NOT NULL,
+  PRIMARY KEY (tier_id, user_id)
+);
 -- per-user "closed" chats: a thread hidden from that user's list (synced across
 -- their devices). Just a marker — no content. Cleared for everyone on new
 -- activity (see insertMessage) so a closed chat returns when it's messaged.
@@ -552,6 +582,17 @@ CREATE TABLE IF NOT EXISTS member_bots (
 		// never force-joined). Admin-set, meaningful only while visibility is
 		// 'open' — joining still needs no key material beyond open_key.
 		"ALTER TABLE threads ADD COLUMN default_join INTEGER NOT NULL DEFAULT 0",
+		// One-way mint marker: set (transactionally, with the first grants)
+		// when a level's key is first created. "Zero key rows" must NOT mean
+		// "never minted" — holders can all be removed later, and silently
+		// minting a SECOND key would seal every group gated under the first.
+		"ALTER TABLE tiers ADD COLUMN key_minted INTEGER NOT NULL DEFAULT 0",
+		// Level-gated open groups: the tier whose members may discover/join
+		// this open group ('' / NULL = every member; the open_key is then
+		// wrapped under that TIER's key instead of the instance key). Fixed
+		// once open_key exists — changing the gate would need a rekey the
+		// never-overwrite rule forbids (close the group and make a new one).
+		"ALTER TABLE threads ADD COLUMN open_tier TEXT",
 	} {
 		if _, err := db.sql.Exec(c); err != nil && !strings.Contains(err.Error(), "duplicate column") {
 			return err
@@ -1349,6 +1390,12 @@ func (db *DB) removeUser(id string) error {
 		{"DELETE FROM device_tokens WHERE user_id = ?", []any{id}},
 		{"DELETE FROM key_invites WHERE user_id = ?", []any{id}},
 		{"DELETE FROM instance_keys WHERE user_id = ?", []any{id}},
+		// Access levels: their memberships and key copies go too — a removed
+		// member must not linger as a ghost holder (which would block the
+		// "key lost" detection) or a ghost member (wrong counts, a forever
+		// "keys on their way" line in the Admin app).
+		{"DELETE FROM user_tiers WHERE user_id = ?", []any{id}},
+		{"DELETE FROM tier_keys WHERE user_id = ?", []any{id}},
 		{"DELETE FROM dm_pairs WHERE user_a = ? OR user_b = ?", []any{id, id}},
 		{"DELETE FROM reactions WHERE token = ?", []any{id}},
 		{"DELETE FROM messages WHERE author_hash = ?", []any{id}},
@@ -1624,6 +1671,232 @@ func (db *DB) grantInstanceKey(userID, wrapped string) error {
 	return err
 }
 
+// Tier is one admin-curated member set with key material (see the schema
+// comment). Members/Mine/Wrapped/Have are filled per requesting user by
+// listTiers, so one fetch renders the whole management + key-grant picture.
+type Tier struct {
+	ID        string   `json:"id"`
+	Name      string   `json:"name"`
+	CreatedAt int64    `json:"created_at"`
+	Members   []string `json:"members,omitempty"`
+	// Mine: the requesting user belongs to this tier. Wrapped: their copy of
+	// the tier key (unwrap client-side). Have: who already holds a wrapped
+	// copy, so a holder only wraps to those missing (the grantInstanceKeyTo
+	// rule, per tier).
+	Mine    bool     `json:"mine,omitempty"`
+	Wrapped string   `json:"wrapped,omitempty"`
+	Have    []string `json:"have,omitempty"`
+	// KeyLost: the key was minted but every holder is gone — unrecoverable
+	// (grants are refused with 410); the level should be deleted and remade.
+	KeyLost bool `json:"key_lost,omitempty"`
+}
+
+func (db *DB) createTier(name string) (string, error) {
+	id, err := randToken()
+	if err != nil {
+		return "", err
+	}
+	_, err = db.sql.Exec("INSERT INTO tiers(id, name, created_at) VALUES(?, ?, ?)",
+		id, name, time.Now().Unix())
+	return id, err
+}
+
+// deleteTier removes the tier, its memberships and its key rows. Callers must
+// refuse deletion while any thread is gated on this level (tierGatesThreads):
+// a gated group's open_key is wrapped under this key, and for self-serve
+// joiners that wrap is their ONLY key source — deleting it would seal the
+// group's name and history on their devices for good.
+func (db *DB) deleteTier(id string) error {
+	tx, err := db.sql.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, q := range []string{
+		"DELETE FROM tier_keys WHERE tier_id = ?",
+		"DELETE FROM user_tiers WHERE tier_id = ?",
+		"DELETE FROM tiers WHERE id = ?",
+	} {
+		if _, err := tx.Exec(q, id); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func (db *DB) tierExists(id string) bool {
+	var x int
+	return db.sql.QueryRow("SELECT 1 FROM tiers WHERE id = ?", id).Scan(&x) == nil
+}
+
+func (db *DB) tierMember(tierID, userID string) bool {
+	var x int
+	return db.sql.QueryRow("SELECT 1 FROM user_tiers WHERE tier_id = ? AND user_id = ?", tierID, userID).Scan(&x) == nil
+}
+
+// tierHolder reports whether a member holds a wrapped copy of the tier key —
+// the gate for granting to others once the key exists (see postTierKeys).
+func (db *DB) tierHolder(tierID, userID string) bool {
+	var x int
+	return db.sql.QueryRow("SELECT 1 FROM tier_keys WHERE tier_id = ? AND user_id = ?", tierID, userID).Scan(&x) == nil
+}
+
+func (db *DB) tierKeyCount(tierID string) int {
+	var n int
+	db.sql.QueryRow("SELECT COUNT(*) FROM tier_keys WHERE tier_id = ?", tierID).Scan(&n)
+	return n
+}
+
+func (db *DB) assignTier(tierID, userID, source string) error {
+	_, err := db.sql.Exec(
+		"INSERT OR IGNORE INTO user_tiers(tier_id, user_id, source, created_at) VALUES(?, ?, ?, ?)",
+		tierID, userID, source, time.Now().Unix())
+	return err
+}
+
+// unassignTier drops a member from a tier: membership + their key row. Like
+// removeThreadMember, this is service-level revocation — the tier key isn't
+// rotated, so it stops the server serving them tier-gated content, but a
+// device that already holds the key keeps what it has (rekey is deferred;
+// docs/community-and-tiers.md § revocation).
+func (db *DB) unassignTier(tierID, userID string) error {
+	tx, err := db.sql.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec("DELETE FROM user_tiers WHERE tier_id = ? AND user_id = ?", tierID, userID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec("DELETE FROM tier_keys WHERE tier_id = ? AND user_id = ?", tierID, userID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// grantTierKey stores one member's wrapped copy of a tier key. DO NOTHING,
+// never overwrite — the grantInstanceKey anti-brick rule, per tier.
+func (db *DB) grantTierKey(tierID, userID, wrapped string) error {
+	_, err := db.sql.Exec(
+		"INSERT INTO tier_keys(tier_id, user_id, wrapped) VALUES(?, ?, ?) ON CONFLICT(tier_id, user_id) DO NOTHING",
+		tierID, userID, wrapped)
+	return err
+}
+
+var errAlreadyMinted = errors.New("tier key already minted")
+
+// mintTierKeys is the ONE-TIME key creation for a level: it flips key_minted
+// and stores the initial grants in a single transaction. The guarded UPDATE
+// makes concurrent minters serialize — exactly one wins; the loser's key
+// never enters the tier (it reloads and proceeds as a nudger/holder instead).
+func (db *DB) mintTierKeys(tierID string, grants []ThreadMemberKey) error {
+	tx, err := db.sql.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	res, err := tx.Exec("UPDATE tiers SET key_minted = 1 WHERE id = ? AND key_minted = 0", tierID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return errAlreadyMinted
+	}
+	for _, g := range grants {
+		if _, err := tx.Exec(
+			"INSERT INTO tier_keys(tier_id, user_id, wrapped) VALUES(?, ?, ?) ON CONFLICT(tier_id, user_id) DO NOTHING",
+			tierID, g.UserID, g.Wrapped); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func (db *DB) tierKeyMinted(tierID string) bool {
+	var x int
+	if db.sql.QueryRow("SELECT COALESCE(key_minted, 0) FROM tiers WHERE id = ?", tierID).Scan(&x) != nil {
+		return false
+	}
+	return x == 1
+}
+
+// tierGatesThreads counts threads (any visibility) whose gate is this level —
+// the deletion guard: those groups' open_keys are wrapped under this level's
+// key forever, so deleting the level would seal them for self-serve joiners.
+func (db *DB) tierGatesThreads(tierID string) int {
+	var n int
+	db.sql.QueryRow("SELECT COUNT(*) FROM threads WHERE open_tier = ?", tierID).Scan(&n)
+	return n
+}
+
+// tierMemberIDs / tierHolderIDs feed the targeted WS prods: a key nudge goes
+// only to members who can actually help (holders), a grant prod only to the
+// members who just received a copy.
+func (db *DB) tierMemberIDs(tierID string) ([]string, error) {
+	return db.idColumn("SELECT user_id FROM user_tiers WHERE tier_id = ?", tierID)
+}
+
+func (db *DB) tierHolderIDs(tierID string) ([]string, error) {
+	return db.idColumn("SELECT user_id FROM tier_keys WHERE tier_id = ?", tierID)
+}
+
+func (db *DB) idColumn(query, arg string) ([]string, error) {
+	rows, err := db.sql.Query(query, arg)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []string{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
+// listTiers returns every tier (names are plaintext space policy, visible to
+// all members like the roster), personalised with the caller's membership,
+// their wrapped key copy, and who already holds one.
+func (db *DB) listTiers(userID string) ([]Tier, error) {
+	rows, err := db.sql.Query(`
+		SELECT t.id, t.name, t.created_at, COALESCE(k.wrapped, ''), COALESCE(t.key_minted, 0),
+		  EXISTS(SELECT 1 FROM user_tiers m WHERE m.tier_id = t.id AND m.user_id = ?)
+		FROM tiers t
+		LEFT JOIN tier_keys k ON k.tier_id = t.id AND k.user_id = ?
+		ORDER BY t.created_at, t.id`, userID, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Tier{}
+	minted := []bool{}
+	for rows.Next() {
+		var t Tier
+		var m int
+		if err := rows.Scan(&t.ID, &t.Name, &t.CreatedAt, &t.Wrapped, &m, &t.Mine); err != nil {
+			return nil, err
+		}
+		minted = append(minted, m == 1)
+		out = append(out, t)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for i := range out {
+		if out[i].Members, err = db.tierMemberIDs(out[i].ID); err != nil {
+			return nil, err
+		}
+		if out[i].Have, err = db.tierHolderIDs(out[i].ID); err != nil {
+			return nil, err
+		}
+		out[i].KeyLost = minted[i] && len(out[i].Have) == 0
+	}
+	return out, nil
+}
+
 type Thread struct {
 	ID        string `json:"id"`
 	Kind      string `json:"kind"` // self | dm | group
@@ -1653,10 +1926,12 @@ type Thread struct {
 	// Visibility is "open" for a community group any member can discover and
 	// join (see openThreads); omitted for ordinary invite-only threads.
 	Visibility string `json:"visibility,omitempty"`
-	// OpenKey is the thread key encrypted under the instance key (open groups
-	// only) — the key source for members who joined self-serve and so have no
-	// per-member wrapped copy in thread_keys.
+	// OpenKey is the thread key encrypted under the instance key — or, when
+	// OpenTier is set, under that tier's key (open groups only). It's the key
+	// source for members who joined self-serve with no per-member wrapped copy.
 	OpenKey string `json:"open_key,omitempty"`
+	// OpenTier gates an open group to one access level ("" = every member).
+	OpenTier string `json:"open_tier,omitempty"`
 	// DefaultJoin marks an open group new members are auto-joined to.
 	DefaultJoin bool `json:"default_join,omitempty"`
 }
@@ -1670,14 +1945,14 @@ type ThreadMemberKey struct {
 // createThread creates a thread with its members and their wrapped key blobs in
 // one transaction. nameBlob is the client-encrypted group name ("" for dm/self).
 func (db *DB) createThread(kind, nameBlob string, members []ThreadMemberKey) (string, error) {
-	return db.createThreadVis(kind, nameBlob, members, "", "")
+	return db.createThreadVis(kind, nameBlob, members, "", "", "")
 }
 
 // createThreadVis also stamps visibility + open_key for open community groups
 // (see openThreads). "" visibility means the default 'invite'. Members with an
 // empty Wrapped get no thread_keys row — an open group's key reaches them via
 // open_key instead.
-func (db *DB) createThreadVis(kind, nameBlob string, members []ThreadMemberKey, visibility, openKey string) (string, error) {
+func (db *DB) createThreadVis(kind, nameBlob string, members []ThreadMemberKey, visibility, openKey, openTier string) (string, error) {
 	id, err := randToken()
 	if err != nil {
 		return "", err
@@ -1695,11 +1970,14 @@ func (db *DB) createThreadVis(kind, nameBlob string, members []ThreadMemberKey, 
 	if visibility == "" {
 		visibility = "invite"
 	}
-	var ok any
+	var ok, ot any
 	if openKey != "" {
 		ok = openKey
 	}
-	if _, err := tx.Exec("INSERT INTO threads(id, kind, name_blob, created_at, visibility, open_key) VALUES(?, ?, ?, ?, ?, ?)", id, kind, nb, now, visibility, ok); err != nil {
+	if openTier != "" {
+		ot = openTier
+	}
+	if _, err := tx.Exec("INSERT INTO threads(id, kind, name_blob, created_at, visibility, open_key, open_tier) VALUES(?, ?, ?, ?, ?, ?, ?)", id, kind, nb, now, visibility, ok, ot); err != nil {
 		return "", err
 	}
 	for _, m := range members {
@@ -1805,7 +2083,7 @@ func (db *DB) threadsForUser(userID string) ([]Thread, error) {
 		  COALESCE((SELECT blob FROM messages WHERE thread_id = t.id ORDER BY id DESC LIMIT 1), ''),
 		  COALESCE((SELECT created_at FROM messages WHERE thread_id = t.id ORDER BY id DESC LIMIT 1), 0),
 		  COALESCE(t.avatar_blob, ''),
-		  COALESCE(t.visibility, 'invite'), COALESCE(t.open_key, ''), COALESCE(t.default_join, 0),
+		  COALESCE(t.visibility, 'invite'), COALESCE(t.open_key, ''), COALESCE(t.open_tier, ''), COALESCE(t.default_join, 0),
 		  EXISTS(SELECT 1 FROM hidden_threads h WHERE h.thread_id = t.id AND h.user_id = m.user_id),
 		  EXISTS(SELECT 1 FROM pinned_threads p WHERE p.thread_id = t.id AND p.user_id = m.user_id) AS pinned,
 		  COALESCE((SELECT last_read_at FROM read_marks r WHERE r.thread_id = t.id AND r.user_id = m.user_id), 0)
@@ -1826,7 +2104,7 @@ func (db *DB) threadsForUser(userID string) ([]Thread, error) {
 	out := []Thread{}
 	for rows.Next() {
 		var t Thread
-		if err := rows.Scan(&t.ID, &t.Kind, &t.NameBlob, &t.CreatedAt, &t.Wrapped, &t.LastBlob, &t.LastAt, &t.Avatar, &t.Visibility, &t.OpenKey, &t.DefaultJoin, &t.Hidden, &t.Pinned, &t.LastReadAt); err != nil {
+		if err := rows.Scan(&t.ID, &t.Kind, &t.NameBlob, &t.CreatedAt, &t.Wrapped, &t.LastBlob, &t.LastAt, &t.Avatar, &t.Visibility, &t.OpenKey, &t.OpenTier, &t.DefaultJoin, &t.Hidden, &t.Pinned, &t.LastReadAt); err != nil {
 			return nil, err
 		}
 		if t.Visibility == "invite" {
@@ -1858,6 +2136,12 @@ type OpenThread struct {
 	MemberCount int    `json:"member_count"`
 	Joined      bool   `json:"joined"`
 	DefaultJoin bool   `json:"default_join,omitempty"`
+	// Level gate: the tier that may join ("" = everyone), its plaintext name
+	// (so ineligible members see an honest "For Coaches" lock, not a blank),
+	// and whether the requesting user is eligible.
+	OpenTier string `json:"open_tier,omitempty"`
+	TierName string `json:"tier_name,omitempty"`
+	Eligible bool   `json:"eligible"`
 }
 
 // openThreads lists every open group (joined or not) for the community
@@ -1867,10 +2151,14 @@ func (db *DB) openThreads(userID string) ([]OpenThread, error) {
 		SELECT t.id, COALESCE(t.name_blob, ''), t.created_at, COALESCE(t.avatar_blob, ''), COALESCE(t.open_key, ''),
 		  (SELECT COUNT(*) FROM thread_members m WHERE m.thread_id = t.id) AS n,
 		  EXISTS(SELECT 1 FROM thread_members m WHERE m.thread_id = t.id AND m.user_id = ?),
-		  COALESCE(t.default_join, 0)
+		  COALESCE(t.default_join, 0),
+		  COALESCE(t.open_tier, ''), COALESCE(tr.name, ''),
+		  (COALESCE(t.open_tier, '') = '' OR EXISTS(
+		     SELECT 1 FROM user_tiers ut WHERE ut.tier_id = t.open_tier AND ut.user_id = ?))
 		FROM threads t
+		LEFT JOIN tiers tr ON tr.id = t.open_tier
 		WHERE t.visibility = 'open'
-		ORDER BY n DESC, t.created_at DESC`, userID)
+		ORDER BY n DESC, t.created_at DESC`, userID, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -1878,7 +2166,7 @@ func (db *DB) openThreads(userID string) ([]OpenThread, error) {
 	out := []OpenThread{}
 	for rows.Next() {
 		var t OpenThread
-		if err := rows.Scan(&t.ID, &t.NameBlob, &t.CreatedAt, &t.Avatar, &t.OpenKey, &t.MemberCount, &t.Joined, &t.DefaultJoin); err != nil {
+		if err := rows.Scan(&t.ID, &t.NameBlob, &t.CreatedAt, &t.Avatar, &t.OpenKey, &t.MemberCount, &t.Joined, &t.DefaultJoin, &t.OpenTier, &t.TierName, &t.Eligible); err != nil {
 			return nil, err
 		}
 		out = append(out, t)
@@ -1893,6 +2181,26 @@ func (db *DB) threadIsOpen(threadID string) bool {
 		return false
 	}
 	return v == "open"
+}
+
+// threadOpenInfo reports whether a thread already has an open_key stored and
+// which access level (if any) gates it — the immutability check for
+// postThreadVisibility.
+func (db *DB) threadOpenInfo(threadID string) (hasKey bool, tier string) {
+	var k sql.NullString
+	var t sql.NullString
+	if db.sql.QueryRow("SELECT open_key, open_tier FROM threads WHERE id = ?", threadID).Scan(&k, &t) != nil {
+		return false, ""
+	}
+	return k.Valid && k.String != "", t.String
+}
+
+// nullable maps "" to SQL NULL, for optional TEXT columns.
+func nullable(s string) any {
+	if s == "" {
+		return nil
+	}
+	return s
 }
 
 // setThreadDefault flags (or unflags) an open group as joined-by-default for
@@ -1917,6 +2225,7 @@ func (db *DB) joinDefaultThreads(userID string) error {
 		SELECT t.id, ?, ?
 		FROM threads t
 		WHERE t.visibility = 'open' AND COALESCE(t.default_join, 0) = 1
+		  AND COALESCE(t.open_tier, '') = ''
 		  AND (SELECT COALESCE(is_agent, 0) FROM users WHERE id = ?) = 0`,
 		userID, time.Now().Unix(), userID)
 	return err
@@ -1934,8 +2243,8 @@ func (db *DB) joinOpenThread(threadID, userID string) error {
 		return err
 	}
 	defer tx.Rollback()
-	var v string
-	if err := tx.QueryRow("SELECT COALESCE(visibility, 'invite') FROM threads WHERE id = ?", threadID).Scan(&v); err != nil {
+	var v, gate string
+	if err := tx.QueryRow("SELECT COALESCE(visibility, 'invite'), COALESCE(open_tier, '') FROM threads WHERE id = ?", threadID).Scan(&v, &gate); err != nil {
 		if err == sql.ErrNoRows {
 			return errNotOpen
 		}
@@ -1943,6 +2252,18 @@ func (db *DB) joinOpenThread(threadID, userID string) error {
 	}
 	if v != "open" {
 		return errNotOpen
+	}
+	// A level-gated group is open only to that access level — the same
+	// errNotOpen to outsiders, so the refusal leaks nothing they can't
+	// already see in the directory's honest lock.
+	if gate != "" {
+		var x int
+		if err := tx.QueryRow("SELECT 1 FROM user_tiers WHERE tier_id = ? AND user_id = ?", gate, userID).Scan(&x); err != nil {
+			if err == sql.ErrNoRows {
+				return errNotOpen
+			}
+			return err
+		}
 	}
 	if _, err := tx.Exec("INSERT OR IGNORE INTO thread_members(thread_id, user_id, created_at) VALUES(?, ?, ?)", threadID, userID, time.Now().Unix()); err != nil {
 		return err
@@ -1956,9 +2277,15 @@ func (db *DB) joinOpenThread(threadID, userID string) error {
 // good key blob with junk and cut off every self-serve joiner). Closing keeps
 // open_key — members who joined self-serve still decrypt through it; 'invite'
 // only stops discovery and new joins.
-func (db *DB) setThreadVisibility(threadID, visibility, openKey string) error {
+func (db *DB) setThreadVisibility(threadID, visibility, openKey, openTier string) error {
 	if visibility == "open" {
-		_, err := db.sql.Exec("UPDATE threads SET visibility = 'open', open_key = COALESCE(open_key, ?) WHERE id = ?", openKey, threadID)
+		// open_tier is stamped in the same breath as open_key and only then —
+		// SET expressions read the pre-update row, so both CASEs test the OLD
+		// open_key. A later gate change would need a rekey the never-overwrite
+		// rule forbids.
+		_, err := db.sql.Exec(`UPDATE threads SET visibility = 'open',
+			open_tier = CASE WHEN open_key IS NULL THEN ? ELSE open_tier END,
+			open_key = COALESCE(open_key, ?) WHERE id = ?`, nullable(openTier), openKey, threadID)
 		return err
 	}
 	_, err := db.sql.Exec("UPDATE threads SET visibility = ? WHERE id = ?", visibility, threadID)
@@ -2568,6 +2895,17 @@ func (db *DB) countScheduledMessages(threadID string) int {
 	var n int
 	db.sql.QueryRow("SELECT COUNT(*) FROM scheduled_messages WHERE thread_id = ?", threadID).Scan(&n)
 	return n
+}
+
+// nextScheduledDeliverAt returns the earliest pending deliver_at (unix
+// seconds), or 0 when nothing is scheduled. Delivered schedules are deleted
+// (deliverScheduledMessage), so MIN over the whole table IS the next due time —
+// this feeds the router's due-time index so a hibernating instance is woken in
+// time to fire it (see getNextDue).
+func (db *DB) nextScheduledDeliverAt() (int64, error) {
+	var due int64
+	err := db.sql.QueryRow("SELECT COALESCE(MIN(deliver_at), 0) FROM scheduled_messages").Scan(&due)
+	return due, err
 }
 
 // dueScheduledMessages returns schedules whose time has come, oldest first.

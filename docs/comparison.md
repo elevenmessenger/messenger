@@ -3,7 +3,10 @@
 Where Eleven sits among the private messengers, honestly. Every pillar of
 the Eleven model — no identifiers, end-to-end encryption, easy self-hosting,
 a mainstream-grade app — already exists *somewhere* in this landscape.
-Eleven's bet is the **combination**.
+Eleven's bet is the **combination**. (This page compares the *product*;
+[comparison-infrastructure.md](comparison-infrastructure.md) compares the
+*infrastructure* — Durable Objects, Sandstorm, Orleans, Fly — where the
+same bet-on-the-combination story holds.)
 
 ## At a glance
 

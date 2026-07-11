@@ -18,6 +18,8 @@ public final class ThreadStore: ObservableObject {
     public let instance: SavedInstance
     public private(set) var myUserId: String
     private var instanceKeyB64: String?      // for member avatars (optional)
+    private var tierKeysB64: [String: String] = [:] // level id -> our unwrapped key
+    private var tiers: [TierRow] = []               // /api/tiers rows, personalised
     private var rosterLabels: [String: String] = [:]
 
     // Per-viewer names (#577): what *I* call people, opened from the sealed
@@ -94,6 +96,7 @@ public final class ThreadStore: ObservableObject {
         let wrappedInstanceKey = await api.instanceKeyWrapped()
         instanceName = await api.groupName()
         let serverThreads = await api.threads()
+        let tierRows = await api.tiers()
         // nil = fetch failed (keep what we hold); "" = genuinely never set.
         let nickFetch = await nickFetchAsync
 
@@ -114,9 +117,18 @@ public final class ThreadStore: ObservableObject {
             Self.fold(instance: inst, myUserId: uid, peopleIn: people,
                       wrappedInstanceKey: wrappedInstanceKey, serverThreads: serverThreads,
                       nicknamesBlob: nickBlob, heldNicknames: heldNicknames,
-                      pendingOps: pendingOps)
+                      pendingOps: pendingOps, tierRows: tierRows)
         }.value
         instanceKeyB64 = folded.instanceKeyB64
+        tierKeysB64 = folded.tierKeysB64
+        tiers = tierRows
+        // A level we belong to whose key hasn't reached this device: prod the
+        // holders (keyless), mirroring the web's loadTiers auto-nudge.
+        for row in tierRows where (row.mine ?? false)
+            && (row.wrapped ?? "").isEmpty && !(row.have ?? []).isEmpty {
+            let id = row.id
+            Task { await api.nudgeTier(id) }
+        }
         roster = folded.people
         rosterLabels = folded.rosterLabels
         nicknames = folded.nicknames
@@ -163,6 +175,7 @@ public final class ThreadStore: ObservableObject {
     // Everything refresh() publishes, computed off the main actor.
     private struct Folded {
         var instanceKeyB64: String?
+        var tierKeysB64: [String: String]  // level id -> unwrapped key (ours)
         var people: [RosterEntry]
         var rosterLabels: [String: String]
         // Per-viewer names: the opened map, and labels with my names resolved
@@ -181,7 +194,8 @@ public final class ThreadStore: ObservableObject {
                                          serverThreads: [ServerThread],
                                          nicknamesBlob: String?,
                                          heldNicknames: [String: NicknameEntry],
-                                         pendingOps: [String: NicknameEntry?]) -> Folded {
+                                         pendingOps: [String: NicknameEntry?],
+                                         tierRows: [TierRow] = []) -> Folded {
         var people = peopleIn
         var instanceKeyB64: String?
         var instanceGroupKey: GroupKey?
@@ -189,6 +203,17 @@ public final class ThreadStore: ObservableObject {
            let raw = try? ECIES.unwrap(wrappedB64: wrapped, privPkcs8B64: instance.userPriv) {
             instanceKeyB64 = raw.base64urlEncodedString()
             instanceGroupKey = try? GroupKey(rawKey: raw)
+        }
+        // Our access-level keys: the same ECIES wrap as the instance key, one
+        // per level we hold — they unwrap gated groups' open_keys below.
+        var tierKeysB64: [String: String] = [:]
+        var tierGroupKeys: [String: GroupKey] = [:]
+        for row in tierRows {
+            guard let w = row.wrapped, !w.isEmpty,
+                  let raw = try? ECIES.unwrap(wrappedB64: w, privPkcs8B64: instance.userPriv)
+            else { continue }
+            tierKeysB64[row.id] = raw.base64urlEncodedString()
+            tierGroupKeys[row.id] = try? GroupKey(rawKey: raw)
         }
 
         // Screen names arrive encrypted under the instance key (label_blob); the
@@ -254,9 +279,14 @@ public final class ThreadStore: ObservableObject {
             }
             // A true fallback, not an else: a bad wrapped blob must not hide
             // an open group the instance key can decrypt.
-            if rawKey == nil, let openKey = t.open_key, !openKey.isEmpty, let ik = instanceGroupKey,
-               let payload = try? ik.decryptJSON(OpenKeyPayload.self, blob: openKey) {
-                rawKey = Data(base64urlEncoded: payload.k)
+            if rawKey == nil, let openKey = t.open_key, !openKey.isEmpty {
+                // The wrapping key follows the gate: a level-gated group's
+                // open_key rides under that tier's key, an ungated one under
+                // the instance key (mirrors loadThreads in shell.js).
+                let src = (t.open_tier?.isEmpty == false) ? tierGroupKeys[t.open_tier!] : instanceGroupKey
+                if let src, let payload = try? src.decryptJSON(OpenKeyPayload.self, blob: openKey) {
+                    rawKey = Data(base64urlEncoded: payload.k)
+                }
             }
             guard let raw = rawKey else { continue }
             let key = try? GroupKey(rawKey: raw)
@@ -411,7 +441,7 @@ public final class ThreadStore: ObservableObject {
         // Closed (hidden) chats stay in the array — ThreadListView drops them from
         // the default view but reveals them in search, so they can be reopened.
         rows.sort(by: order)
-        return Folded(instanceKeyB64: instanceKeyB64, people: people,
+        return Folded(instanceKeyB64: instanceKeyB64, tierKeysB64: tierKeysB64, people: people,
                       rosterLabels: rosterLabels, nicknames: nicknames,
                       displayLabels: displayLabels, rows: rows, readMarks: readMarks)
     }
@@ -662,9 +692,44 @@ public final class ThreadStore: ObservableObject {
         guard let ikB64 = instanceKeyB64, let ik = try? GroupKey(base64url: ikB64) else { return nil }
         var out: [DiscoverGroup] = []
         for row in rows {
-            guard let payload = try? ik.decryptJSON(OpenKeyPayload.self, blob: row.open_key),
+            // Three states, mirroring the web's showDiscover: joinable (we can
+            // decrypt), locked to another access level (the name STAYS sealed —
+            // that's the feature, an honest lock), or ours with the level key
+            // still on its way to this device.
+            let gate = row.open_tier ?? ""
+            let tierName = row.tier_name ?? ""
+            let joined = row.joined ?? false
+            // Joined always wins: membership IS access, so a member of a
+            // gated group they've since left the level of still gets Open.
+            if !joined && !gate.isEmpty && !(row.eligible ?? false) {
+                out.append(DiscoverGroup(id: row.id,
+                                         title: tierName.isEmpty ? "A limited group" : "A group for \(tierName)",
+                                         memberCount: row.member_count ?? 0,
+                                         joined: false, defaultJoin: false,
+                                         locked: true, tierName: tierName))
+                continue
+            }
+            let srcB64 = gate.isEmpty ? ikB64 : tierKeysB64[gate]
+            guard let srcB64, let src = try? GroupKey(base64url: srcB64) else {
+                out.append(DiscoverGroup(id: row.id,
+                                         title: tierName.isEmpty ? "Open group" : "A \(tierName) group",
+                                         memberCount: row.member_count ?? 0,
+                                         joined: joined, defaultJoin: false,
+                                         keyPending: !joined, tierName: tierName))
+                continue
+            }
+            guard let payload = try? src.decryptJSON(OpenKeyPayload.self, blob: row.open_key),
                   let raw = Data(base64urlEncoded: payload.k),
-                  let key = try? GroupKey(rawKey: raw) else { continue }
+                  let key = try? GroupKey(rawKey: raw) else {
+                if joined {
+                    // Undecryptable but ours: keep the row navigable.
+                    out.append(DiscoverGroup(id: row.id,
+                                             title: tierName.isEmpty ? "Open group" : "A group for \(tierName)",
+                                             memberCount: row.member_count ?? 0,
+                                             joined: true, defaultJoin: false, tierName: tierName))
+                }
+                continue
+            }
             var title = "Open group"
             if let nb = row.name_blob, !nb.isEmpty,
                let n = (try? key.decryptJSON(GroupNamePayload.self, blob: nb))?.name, !n.isEmpty {
@@ -673,7 +738,8 @@ public final class ThreadStore: ObservableObject {
             out.append(DiscoverGroup(id: row.id, title: title,
                                      memberCount: row.member_count ?? 0,
                                      joined: row.joined ?? false,
-                                     defaultJoin: row.default_join ?? false))
+                                     defaultJoin: row.default_join ?? false,
+                                     tierName: tierName))
         }
         return out
     }
