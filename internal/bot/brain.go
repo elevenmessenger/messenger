@@ -131,7 +131,12 @@ func (r *Runtime) systemPrompt() string {
 		"from your proposal alone. If they haven't connected the service, the tap will tell them so — " +
 		"proposing is still fine, or point them at Integrations (＋ New chat → Integrations) to connect. " +
 		"You cannot fetch, pull up, check, or list anything from a service yourself — NEVER say you will; " +
-		"the only way data moves is the member tapping a service_op chip you attach in that same reply."
+		"the only way data moves is the member tapping a chip you attach in that same reply. For a " +
+		"question that needs READING one or more of their connected services — especially " +
+		"cross-referencing two (\"which of my domains point at GitHub Pages?\") — attach a " +
+		"service_research chip instead: one tap consents to a short read-only look across the services " +
+		"you name, you gather what you need, and you answer in this thread. Reads only — anything that " +
+		"changes or buys stays a service_op confirmation chip."
 	if r.appGuide != "" {
 		s += "\n\nYou CAN build small personal mini-apps for members — private tools like trackers, " +
 			"lists, counters, tiny games — via the create_app tool. When someone asks for an app (or " +
@@ -184,11 +189,50 @@ func (r *Runtime) replyTools() []anthTool {
 // retryTools is the promised-button forced retry's palette: every CONSENT
 // CHIP the model may attach — the basic chips AND service_op (the live stall
 // this fixes: "let me pull up the open issues" retried into a palette that
-// couldn't propose the op). Never the builders: a forced retry must not be
-// able to trigger a build or mint a bot, but forcing a chip is safe — nothing
-// runs without the member's tap.
+// couldn't propose the op) AND service_research (the multi-service sibling of
+// the same stall). Never the builders: a forced retry must not be able to
+// trigger a build or mint a bot, but forcing a chip is safe — nothing runs
+// without the member's tap.
 func retryTools() []anthTool {
-	return append(chipTools(), serviceOpTool())
+	return append(chipTools(), serviceOpTool(), serviceResearchTool())
+}
+
+// serviceResearchTool proposes a READ-ONLY research session across one or
+// more connected services: the chip's tap seals a short-lived read grant per
+// named service and the sidecar answers the question in a bounded tool loop
+// (research.go). The registry generates the description, so what the model
+// can name is exactly what the manifests declare.
+func serviceResearchTool() anthTool {
+	var b strings.Builder
+	b.WriteString("Propose a short READ-ONLY look across one or more services the member has connected, to answer " +
+		"one question — use this when answering needs live data from a service, or cross-referencing several " +
+		"(\"which DNSimple domains point at GitHub Pages?\"). This attaches a consent chip; when the member taps " +
+		"it you get the named services' read operations as tools and answer in this thread. Nothing runs without " +
+		"the tap, and writes are impossible in this mode. Services and what each can read:\n")
+	for _, m := range integrations.MustRegistry().List() {
+		var reads []string
+		for _, op := range m.Ops {
+			if op.Access == "read" {
+				reads = append(reads, op.Label)
+			}
+		}
+		if len(reads) == 0 {
+			continue
+		}
+		b.WriteString(m.ID + " — " + strings.Join(reads, ", ") + "\n")
+	}
+	return anthTool{
+		Name:        "service_research",
+		Description: b.String(),
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"services": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+				"goal":     map[string]any{"type": "string", "description": "the member's question, in one sentence"},
+			},
+			"required": []any{"services", "goal"},
+		},
+	}
 }
 
 // serviceOpTool is the connected-services proposal tool. Its description IS
@@ -552,6 +596,37 @@ func actionsFromToolUse(content []anthBlock) []map[string]any {
 			}
 			out = append(out, map[string]any{"type": "service_op", "service": service, "op": opID,
 				"args": args, "access": op.Access, "label": label})
+		case "service_research":
+			// Same fail-at-proposal rule as service_op: every named service must
+			// be a registry service, deduped, capped — a chip that would bounce
+			// at the tap is worse than no chip.
+			goal, _ := b.Input["goal"].(string)
+			goal = strings.TrimSpace(goal)
+			if goal == "" || len(goal) > maxResearchGoal {
+				continue
+			}
+			raw, _ := b.Input["services"].([]any)
+			var services []string
+			var names []string
+			seen := map[string]bool{}
+			for _, v := range raw {
+				id, _ := v.(string)
+				m := integrations.MustRegistry().Get(id)
+				if m == nil || seen[id] {
+					continue
+				}
+				seen[id] = true
+				services = append(services, id)
+				names = append(names, m.Name)
+				if len(services) == maxResearchServices {
+					break
+				}
+			}
+			if len(services) == 0 {
+				continue
+			}
+			label := "Let me look at " + strings.Join(names, " & ") + " (read-only)"
+			out = append(out, map[string]any{"type": "service_research", "services": services, "goal": goal, "label": label})
 		}
 	}
 	return out

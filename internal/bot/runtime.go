@@ -434,6 +434,15 @@ func (r *Runtime) handleTyped(threadID string, entry threadEntry, typ, blob stri
 			return
 		}
 		r.charterTick(threadID, entry.key, &tp)
+	case "connect.research":
+		// A tapped research chip: sealed read grants + one question
+		// (research.go). Validation + ack run here; the loop takes its own
+		// goroutine so a minute of research never blocks this pump.
+		var rp researchPayload
+		if e2ee.DecryptJSON(entry.key, blob, &rp) != nil {
+			return
+		}
+		r.handleResearch(threadID, entry.key, &rp)
 	case "connect.op", "connect.oauth":
 		// A direct capability invocation (a sealed connected-services grant) —
 		// handled whether or not the bot has a recipe/brain (connect.go).

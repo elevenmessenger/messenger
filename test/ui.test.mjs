@@ -382,6 +382,23 @@ await test("translateMentions: rewrites published @names to the viewer's, same b
   assert.equal(translateMentions("", renames), "");
 });
 
+await test("sanitizeActions: service_research validates services and goal", () => {
+  const ok = sanitizeActions([
+    { type: "service_research", services: ["github", "dnsimple", "github"], goal: " which domains point at Pages? ", label: "Look" },
+  ]);
+  assert.equal(ok.length, 1);
+  assert.deepEqual(ok[0].services, ["github", "dnsimple"]); // deduped
+  assert.equal(ok[0].goal, "which domains point at Pages?"); // trimmed
+  const bad = sanitizeActions([
+    { type: "service_research", services: [], goal: "x" }, // no services
+    { type: "service_research", services: ["github"], goal: "  " }, // blank goal
+    { type: "service_research", services: ["GH!"], goal: "x" }, // bad id
+    { type: "service_research", services: ["a", "b", "c", "d", "e"], goal: "x" }, // too many
+    { type: "service_research", services: ["github"], goal: "x".repeat(301) }, // goal too long
+  ]);
+  assert.equal(bad.length, 0);
+});
+
 await test("capAllows: a connection's cap is the grant ceiling", () => {
   // Reads pass under every cap (and under no cap at all).
   assert.equal(capAllows("read", "read"), true);
