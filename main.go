@@ -1007,6 +1007,7 @@ func (s *Server) postThread(w http.ResponseWriter, r *http.Request) {
 		Members    []ThreadMemberKey `json:"members"`
 		Visibility string            `json:"visibility"`
 		OpenKey    string            `json:"open_key"`
+		OpenTier   string            `json:"open_tier"`
 	}
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
 		httpError(w, http.StatusBadRequest, "bad request")
@@ -1047,6 +1048,13 @@ func (s *Server) postThread(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusBadRequest, "bad open key")
 		return
 	}
+	// A level gate rides only on open groups, and only a member of that level
+	// can set it — they wrapped open_key under the level's key, which only
+	// members hold (the server can verify membership, not the wrap itself).
+	if body.OpenTier != "" && (!open || !s.db.tierExists(body.OpenTier) || !s.db.tierMember(body.OpenTier, uid)) {
+		httpError(w, http.StatusBadRequest, "bad access level")
+		return
+	}
 	inSet := false
 	for _, m := range body.Members {
 		// An open group's members may omit their per-member wrap — the key
@@ -1074,7 +1082,7 @@ func (s *Server) postThread(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	id, err := s.db.createThreadVis(body.Kind, body.NameBlob, body.Members, body.Visibility, body.OpenKey)
+	id, err := s.db.createThreadVis(body.Kind, body.NameBlob, body.Members, body.Visibility, body.OpenKey, body.OpenTier)
 	if err != nil {
 		httpError(w, http.StatusInternalServerError, "db error")
 		return
@@ -1165,6 +1173,7 @@ func (s *Server) postThreadVisibility(w http.ResponseWriter, r *http.Request) {
 		Token      string `json:"token"`
 		Visibility string `json:"visibility"`
 		OpenKey    string `json:"open_key"`
+		OpenTier   string `json:"open_tier"`
 	}
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
 		httpError(w, http.StatusBadRequest, "bad request")
@@ -1197,7 +1206,21 @@ func (s *Server) postThreadVisibility(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusBadRequest, "bad open key")
 		return
 	}
-	if err := s.db.setThreadVisibility(threadID, body.Visibility, body.OpenKey); err != nil {
+	// A level gate rides only on open groups, and only a member of that level
+	// can set it — they wrapped open_key under the level's key, which only
+	// members hold (the server can verify membership, not the wrap itself).
+	if body.OpenTier != "" && (!open || !s.db.tierExists(body.OpenTier) || !s.db.tierMember(body.OpenTier, uid)) {
+		httpError(w, http.StatusBadRequest, "bad access level")
+		return
+	}
+	// The gate is fixed once an open_key exists (changing it would need the
+	// rekey the never-overwrite rule forbids) — refuse loudly rather than
+	// letting a caller believe the gate moved.
+	if hasKey, cur := s.db.threadOpenInfo(threadID); open && hasKey && body.OpenTier != cur {
+		httpError(w, http.StatusBadRequest, "access level is fixed once a group has opened")
+		return
+	}
+	if err := s.db.setThreadVisibility(threadID, body.Visibility, body.OpenKey, body.OpenTier); err != nil {
 		httpError(w, http.StatusInternalServerError, "db error")
 		return
 	}
