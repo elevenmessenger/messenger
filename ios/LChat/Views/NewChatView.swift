@@ -11,7 +11,7 @@ struct NewChatView: View {
     @Environment(\.dismiss) private var dismiss
     let onCreated: (String) -> Void
 
-    @State private var busyWith: String? // user id of the DM being created
+    @State private var busyWith: String? // user id of the DM being created ("admin" = the Admin row)
     @State private var error: String?
 
     private var others: [RosterEntry] { store.roster.filter { $0.user_id != store.myUserId } }
@@ -54,6 +54,28 @@ struct NewChatView: View {
                             Image(systemName: "safari")
                                 .foregroundStyle(Color.accentColor)
                         }
+                    }
+                    // The Admin app, admins only (the roster carries our role; the
+                    // server re-checks it) — same open-the-app-thread action as the
+                    // web picker's Apps row, so /admin isn't the only way in.
+                    if store.isAdmin {
+                        Button { openAdmin() } label: {
+                            HStack {
+                                Label {
+                                    Text("Admin").font(.body.weight(.medium))
+                                } icon: {
+                                    Image(systemName: "gearshape")
+                                        .foregroundStyle(Color.accentColor)
+                                }
+                                Spacer()
+                                if busyWith == "admin" { ProgressView() }
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(busyWith != nil)
+                        .accessibilityLabel("Admin")
+                        .accessibilityHint("Opens this space's admin panel")
                     }
                 }
 
@@ -109,6 +131,18 @@ struct NewChatView: View {
             let id = await store.createChat(memberIDs: [person.user_id], groupName: nil)
             busyWith = nil
             if let id { finish(id) } else { error = store.loadError ?? "Couldn't start the chat." }
+        }
+    }
+
+    // Open (creating on first use) the Admin app-thread, then dismiss into it —
+    // the same land-in-the-thread shape as picking a person.
+    private func openAdmin() {
+        busyWith = "admin" // an app id can't collide with a user id here
+        error = nil
+        Task {
+            let id = await store.openOrCreateAppThread(app: "admin", title: "Admin")
+            busyWith = nil
+            if let id { finish(id) } else { error = store.loadError ?? "Couldn't open Admin." }
         }
     }
 

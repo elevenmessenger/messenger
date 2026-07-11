@@ -99,6 +99,10 @@ public struct RosterEntry: Codable, Equatable {
     // "online" | "away" | "offline" — the effective state the server stamps on
     // the roster (presence.go); kept live between refreshes by "presence" frames.
     public var presence: String? = nil
+    // "admin" | "moderator" | "member" — who runs the space (db.go RosterEntry).
+    // Optional so payloads from older servers still decode; gates UI only (the
+    // server re-checks the role on every admin API call).
+    public var role: String? = nil
 
     public var isAgent: Bool { is_agent ?? false }
     public var isAI: Bool { kind == "ai" }

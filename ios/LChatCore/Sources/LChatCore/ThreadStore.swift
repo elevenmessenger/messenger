@@ -47,6 +47,14 @@ public final class ThreadStore: ObservableObject {
     /// member profile photos. nil until loaded / if we haven't been granted it.
     public func instanceKey() -> String? { instanceKeyB64 }
 
+    /// Whether this member holds the admin role — my own roster entry carries it.
+    /// Gates admin-only UI (the Admin app's picker rows) as a nicety only: the
+    /// server re-checks the role on every admin API call. False until the roster
+    /// loads, so the rows simply appear with it.
+    public var isAdmin: Bool {
+        roster.first { $0.user_id == myUserId }?.role == "admin"
+    }
+
     /// The photo source for a roster member — their profile photo (instance-key
     /// encrypted), or nil if they have none / we lack the key or address. For the
     /// new-chat picker. Mirrors avatarFor in web/static/chat.js.
