@@ -71,6 +71,14 @@ function archiveStatus(msg, kind) {
 function hostOf(url) { try { return new URL(url).host; } catch { return url || ""; } }
 function labelOf(s) { return s.name || hostOf(s.url); }
 
+// fmtBytes renders a storage reading for members: decimal units (matching how
+// storage is priced), one decimal for GB, whole numbers below.
+function fmtBytes(n) {
+  if (n >= 1e9) return (n / 1e9).toFixed(1).replace(/\.0$/, "") + " GB";
+  if (n >= 1e6) return Math.round(n / 1e6) + " MB";
+  return "<1 MB";
+}
+
 // Whether this home server offers self-serve space creation (set from
 // /api/features). The create-a-space controls only appear when it's both
 // enabled here and you're signed in.
@@ -456,6 +464,16 @@ function serverRow(s, sortable) {
     badge.className = "supporter-badge";
     badge.textContent = tierName(ledger.tier);
     main.append(badge);
+  }
+
+  // The storage meter's reading (spaces this account created; 0 = not yet
+  // metered). Transparency first — quotas come later (#561).
+  const metered = provisioned ? provisioned[hostOf(s.url)] : null;
+  if (metered && metered.storage_bytes > 0) {
+    const usage = document.createElement("span");
+    usage.className = "srv-usage";
+    usage.textContent = fmtBytes(metered.storage_bytes) + " stored";
+    main.append(usage);
   }
 
   li.append(star, main);

@@ -148,31 +148,35 @@ func runTrashPurge(keep time.Duration) {
 
 // ---- the reaper (cloud-side) ---------------------------------------------------
 
-// controlStatus asks the control daemon whether a space was ever set up, plus
-// the member count and whether it has any content — the reaper's guards.
-func (s *cloudServer) controlStatus(host string) (members int, setupComplete, hasContent bool, err error) {
+// instanceStats is what the control daemon reports about one space: the
+// reaper's guards plus the storage meter's byte count (meter.go).
+type instanceStats struct {
+	Members       int   `json:"members"`
+	SetupComplete bool  `json:"setup_complete"`
+	HasContent    bool  `json:"has_content"`
+	StorageBytes  int64 `json:"storage_bytes"`
+}
+
+// controlStats asks the control daemon for a space's stats.
+func (s *cloudServer) controlStats(host string) (instanceStats, error) {
+	var st instanceStats
 	req, err := http.NewRequest("GET", "http://control/instances/"+host+"/stats", nil)
 	if err != nil {
-		return 0, false, false, err
+		return st, err
 	}
 	req.Header.Set("Authorization", "Bearer "+s.controlToken)
 	resp, err := s.control.Do(req)
 	if err != nil {
-		return 0, false, false, err
+		return st, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return 0, false, false, fmt.Errorf("control stats %s: HTTP %d", host, resp.StatusCode)
+		return st, fmt.Errorf("control stats %s: HTTP %d", host, resp.StatusCode)
 	}
-	var body struct {
-		Members       int  `json:"members"`
-		SetupComplete bool `json:"setup_complete"`
-		HasContent    bool `json:"has_content"`
+	if err := json.NewDecoder(resp.Body).Decode(&st); err != nil {
+		return st, err
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
-		return 0, false, false, err
-	}
-	return body.Members, body.SetupComplete, body.HasContent, nil
+	return st, nil
 }
 
 // reapLoop sweeps every interval; enabled only when reapAfter>0.
@@ -207,12 +211,12 @@ func (s *cloudServer) reapOnce(now time.Time) (reaped, kept int) {
 		return 0, 0
 	}
 	for _, c := range cands {
-		members, setupComplete, hasContent, err := s.controlStatus(c.Host)
+		st, err := s.controlStats(c.Host)
 		if err != nil {
 			log.Printf("cloud: reaper: skip %s (stats unavailable): %v", c.Host, err)
 			continue
 		}
-		if setupComplete || members > 1 || hasContent {
+		if st.SetupComplete || st.Members > 1 || st.HasContent {
 			kept++
 			continue // set up, someone else joined, or has content — never reap
 		}

@@ -379,6 +379,7 @@ func runCloud(args []string) {
 	reapIntervalHours := fs.Int("reap-interval-hours", envInt("LCHAT_CLOUD_REAP_INTERVAL_HOURS", 6), "how often the reaper sweeps")
 	reapDryRun := fs.Bool("reap-dry-run", os.Getenv("LCHAT_CLOUD_REAP_DRY_RUN") != "", "log what the reaper would reclaim without deleting anything")
 	reapMax := fs.Int("reap-max-per-sweep", envInt("LCHAT_CLOUD_REAP_MAX_PER_SWEEP", 5), "cap reclaims per reaper sweep (blast-radius bound; 0 = unlimited)")
+	meterIntervalHours := fs.Int("meter-interval-hours", envInt("LCHAT_CLOUD_METER_INTERVAL_HOURS", 6), "how often the storage meter sweeps (0 disables)")
 	_ = fs.Parse(args)
 
 	if *baseDomain == "" || !validHost("x."+*baseDomain) {
@@ -422,6 +423,7 @@ func runCloud(args []string) {
 		log.Printf("cloud: billing on (%d tiers)", len(billing.tiers))
 	}
 	go s.reapLoop(time.Duration(*reapIntervalHours) * time.Hour)
+	go s.meterLoop(time.Duration(*meterIntervalHours) * time.Hour)
 	ln, where, err := listen(*addr, *socketPath)
 	if err != nil {
 		die("cloud: listen: %v", err)
