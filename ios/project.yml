@@ -157,6 +157,10 @@ targets:
           mkdir -p "$HELPERS"
           TMPD="$(mktemp -d)"; trap 'rm -rf "$TMPD"' EXIT
           cd "$SRCROOT/.."
+          # go.mod may require a newer Go than the machine's (1.25 since the
+          # litestream bump); auto lets Go fetch the right toolchain instead
+          # of failing under a machine-pinned GOTOOLCHAIN=local.
+          export GOTOOLCHAIN=auto
           CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 "$GO" build -trimpath -o "$TMPD/eleven-arm64" ./eleven
           CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 "$GO" build -trimpath -o "$TMPD/eleven-amd64" ./eleven
           lipo -create -output "$HELPERS/eleven" "$TMPD/eleven-arm64" "$TMPD/eleven-amd64"
