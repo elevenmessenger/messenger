@@ -8203,6 +8203,32 @@ function editProfile() {
   card.appendChild(aboutLabel);
   card.appendChild(about);
 
+  // Your access levels — read-only here (an admin, or another member of the
+  // level, grants them; docs/community-and-tiers.md). The self-facing mirror
+  // of the chips on someone else's profile card; fetched fresh, hidden when
+  // you're in none so members of spaces without levels see nothing.
+  const levelLabel = document.createElement("label");
+  levelLabel.className = "field-label";
+  levelLabel.style.marginTop = "14px";
+  levelLabel.textContent = "Your access levels";
+  levelLabel.style.display = "none";
+  const levelChips = document.createElement("div");
+  levelChips.className = "level-chips";
+  levelChips.style.justifyContent = "flex-start"; // left-aligned under the label
+  card.appendChild(levelLabel);
+  card.appendChild(levelChips);
+  loadTiers().then(() => {
+    const mine = tiers.filter((tt) => (tt.members || []).includes(myUserId));
+    if (!mine.length) return;
+    levelLabel.style.display = "";
+    for (const tt of mine) {
+      const chip = document.createElement("span");
+      chip.className = "level-chip";
+      chip.textContent = tt.name;
+      levelChips.appendChild(chip);
+    }
+  });
+
   // Away: pins your presence dot to away, so activity doesn't flip it back to
   // online. Applies immediately (server-stored, follows you across devices) —
   // Save is only for the name.
