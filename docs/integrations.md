@@ -198,12 +198,23 @@ can do, growable by PR without touching this codebase. The pipeline:
 
 Out of scope, called out honestly: standing charter grants (above),
 registering the OAuth apps themselves (a human act per provider — the Stripe
+<<<<<<< HEAD
+and HubSpot manifests are OAuth-ready, scopes mapped to the connection cap
+[Stripe `read_only`/`read_write`; HubSpot CRM read scopes, contacts.write
+only on a read & write connection]; the broker offers each Connect button
+the moment `LCHAT_OAUTH_<ID>_CLIENT_ID`/`_CLIENT_SECRET` land in its env,
+and until then the catalog offers paste-a-token alone. NB Stripe's OAuth
+`client_secret` is the platform's own secret key — treat its env value with
+that weight. HubSpot's 30-minute access tokens ride the expiring-pair
+rotation above unchanged),
+=======
 manifest is OAuth-ready with `read_only`/`read_write` scopes mapped to the
 connection cap; the broker offers its Connect button the moment
 `LCHAT_OAUTH_STRIPE_CLIENT_ID`/`_CLIENT_SECRET` land in its env, and until
 then the catalog offers paste-a-restricted-key alone. NB Stripe's OAuth
 `client_secret` is the platform's own secret key — treat its env value with
 that weight),
+>>>>>>> origin/main
 Disconnect-revokes-provider-side, native catalog UI (connected services
 remain web-only), and the Node reference sidecar (`agent/`) neither executes
 registry ops nor proposes `service_op` — the Go sidecar is the production
