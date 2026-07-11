@@ -106,18 +106,25 @@ timing; monitors hold member credentials anyway (see distribution, below).
 
 ### The signing key is not the security
 
-The per-instance Ed25519 seed lives in a `0600` file **next to the DB, outside
-it** (`<db>.ckpt-key`, overridable via `LCHAT_CHECKPOINT_KEY_FILE`), generated
-on first use. Keeping it out of the DB means the escrow replica — which is the
-DB — never contains it, so the escrow holder cannot re-sign a doctored
-history. But no key location survives "the host is malicious": the host runs
-the process and holds the seed. **The security property is chain continuity
-plus external witnessing of heads** — a host can forge a fresh chain, but it
-cannot make one that both (a) extends the head a client or the escrow already
-observed and (b) omits what that head committed to. The signature's job is
-modest: it makes a checkpoint attributable and non-repudiable *given* a
-witnessed head, and it stops anyone who is not the host from fabricating
-checkpoints in the host's name.
+The per-instance Ed25519 seed lives **in the DB config by default**, minted on
+first use. That placement is deliberate and operational: every path that moves
+instance state — hibernation wake, `VACUUM INTO` migration, escrow restore —
+carries *only* the DB, and a key that silently changes on routine ops would
+make every legitimate restore read as forgery, poisoning the system with false
+alarms. The trade is that anyone holding a DB copy (including the escrow) can
+sign as the instance; we accept it, because no key location survives "the host
+is malicious" anyway — the host runs the process and holds the seed. **The
+security property is chain continuity plus external witnessing of heads** — a
+host (or a DB-copy holder) can forge a fresh chain, but it cannot make one
+that both (a) extends the head a client or the escrow already observed and
+(b) omits what that head committed to. The signature's job is modest: it makes
+a checkpoint attributable *given* a witnessed head, and stops anyone without
+the seed from fabricating checkpoints in the instance's name. Two supporting
+choices: every checkpoint payload **embeds its own public key**, so a key
+change is an explicit, investigable event rather than old checkpoints suddenly
+failing verification; and `LCHAT_CHECKPOINT_KEY_FILE` lets an operator keep
+the seed in a file outside the DB instead, owning the carry-it-across-restores
+burden themselves.
 
 ### What this slice deliberately does not do
 
@@ -126,7 +133,11 @@ events in the journal yet (that's key transparency's job, below), and no
 UI. It is the evidence *substrate*: from the moment it deploys, every instance
 is accumulating a committed history that later verifiers can hold it to.
 Deploying this early matters — evidence only covers events after the journal
-starts.
+starts. Messages that predate the journal are **baselined** at migration (one
+`msg` row each, committing to the ciphertext as it stood at upgrade): the
+baseline can't retroactively prove the past, but without it, editing or
+unsending an old message would journal an event for a message the journal
+never saw — a built-in false alarm.
 
 ---
 
