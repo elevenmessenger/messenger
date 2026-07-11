@@ -317,6 +317,27 @@ export const CHIP_TYPES = {
       return true;
     },
   },
+  // Run a slash command on THIS device — how a bot files into your personal
+  // apps ("remind me at 4pm" → a chip running `/remind pick up the kids at
+  // 4pm`; the tap is the permission, and times parse in YOUR timezone because
+  // the command runs where you are). Held to the harmless-and-reversible bar
+  // three ways: the runner only accepts APP commands (never bot/floor
+  // commands), "@here" is refused (no group side effects from a tap), and the
+  // label is ALWAYS the command itself (noLabel) — a chip can never claim to
+  // do one thing and run another.
+  run_command: {
+    longLabel: true,
+    noLabel: true, // the command IS the label; a free label could lie about it
+    sanitize: (a, chip) => {
+      if (typeof a.command !== "string") return false;
+      const cmd = a.command.trim();
+      if (!cmd.startsWith("/") || cmd.length < 2 || cmd.length > 200) return false;
+      if (/[\x00-\x1f\x7f]/.test(cmd)) return false; // one line, no control chars
+      if (/(^|\s)@here(\s|$)/i.test(cmd)) return false; // never a group install/file from a tap
+      chip.command = cmd;
+      return true;
+    },
+  },
   // A read-only research session across connected services (docs/
   // integrations.md § research sessions): the tap seals a short-lived READ
   // grant per named service to the bot, which answers the goal in-thread.
@@ -365,7 +386,9 @@ export function sanitizeActions(actions) {
       chip[spec.param] = v;
     }
     if (spec.sanitize && !spec.sanitize(a, chip)) continue;
-    if (typeof a.label === "string" && a.label.trim()) chip.label = a.label.trim().slice(0, spec.longLabel ? 160 : 40);
+    // noLabel types render from their own params (run_command shows the
+    // command itself) — a free label there could lie about what the tap does.
+    if (!spec.noLabel && typeof a.label === "string" && a.label.trim()) chip.label = a.label.trim().slice(0, spec.longLabel ? 160 : 40);
     out.push(chip);
   }
   return out;

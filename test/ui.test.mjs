@@ -399,6 +399,22 @@ await test("sanitizeActions: service_research validates services and goal", () =
   assert.equal(bad.length, 0);
 });
 
+await test("sanitizeActions: run_command takes one clean app command, label is the command", () => {
+  const ok = sanitizeActions([{ type: "run_command", command: " /remind pick up the kids at 4pm ", label: "Open theme picker" }]);
+  assert.equal(ok.length, 1);
+  assert.equal(ok[0].command, "/remind pick up the kids at 4pm"); // trimmed
+  assert.equal(ok[0].label, undefined); // a free label could lie about the tap — always render the command
+  const bad = sanitizeActions([
+    { type: "run_command", command: "remind me at 4" }, // no slash
+    { type: "run_command", command: "/" }, // empty verb
+    { type: "run_command", command: "/todo @here buy milk" }, // group side effect from a tap
+    { type: "run_command", command: "/todo a\nb" }, // multi-line
+    { type: "run_command", command: "/" + "x".repeat(300) }, // too long
+    { type: "run_command", command: "/todo a\x07b" }, // control chars
+  ]);
+  assert.equal(bad.length, 0);
+});
+
 await test("capAllows: a connection's cap is the grant ceiling", () => {
   // Reads pass under every cap (and under no cap at all).
   assert.equal(capAllows("read", "read"), true);

@@ -70,6 +70,7 @@ import {
   setElevenTour,
   setSetupBridge,
   runCommand,
+  parseCommand,
   commandCatalog,
   buildLocalNotice,
   isAppType,
@@ -256,6 +257,19 @@ const CHIP_RUNNERS = {
     );
     return a.access === "write" ? "Confirmed ✓" : "Requested ✓";
   },
+  // Run a slash command on THIS device — the tap is the permission ("add that
+  // reminder"), and the command runs exactly where the member's apps live, so
+  // /remind's time phrases parse in THEIR timezone. APP commands only: a bot
+  // command or unknown verb is refused at the tap (parseCommand must resolve
+  // to an owning app), and the app's own private reply ("I'll remind you…")
+  // is the confirmation, rendered where the chip was tapped.
+  run_command: (a) => {
+    const threadId = activeId;
+    const cmd = parseCommand(a.command, threadId);
+    if (!cmd || !cmd.app) return "Not available here";
+    runCommand(a.command, threadId, (r) => appendNotice(threadId, r));
+    return "Done ✓";
+  },
   // Research session: the tap consents to a short READ-ONLY look across the
   // named connected services; the bot's answer arrives as a normal reply in
   // this thread, so success needs no notice — only a failure to start does.
@@ -294,6 +308,9 @@ const chipLabel = (a) =>
     open_thread: "Open the chat",
     service_op: `Run ${a.op} on ${a.service}`,
     service_research: `Look at ${(a.services || []).join(" & ")} (read-only)`,
+    // The command IS the label (ui.js strips any free label) — a run_command
+    // chip can never claim one thing and run another.
+    run_command: a.command,
   }[a.type];
 
 function buildActionChips(actions) {

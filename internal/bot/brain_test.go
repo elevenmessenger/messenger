@@ -3,6 +3,7 @@ package bot
 import (
 	"os"
 	"regexp"
+	"strings"
 	"testing"
 )
 
@@ -74,6 +75,8 @@ func TestPromisedButtonCatchesFetchPromises(t *testing.T) {
 		"Sure — let me check the domains on your account.",
 		"One moment while I query the repository.",
 		"I will list them for you.",
+		"I'll remind you at 4pm.",
+		"Let me add that to your list.",
 	}
 	for _, s := range matches {
 		if !promisedButton.MatchString(s) {
@@ -101,12 +104,34 @@ func TestRetryToolsIncludeServiceOp(t *testing.T) {
 	for _, tool := range retryTools() {
 		names[tool.Name] = true
 	}
-	if !names["service_op"] {
-		t.Fatal("forced retry cannot propose service_op — the promised op stays unfulfillable")
+	for _, want := range []string{"service_op", "service_research", "app_command"} {
+		if !names[want] {
+			t.Fatalf("forced retry cannot propose %s — the promised action stays unfulfillable", want)
+		}
 	}
 	for _, banned := range []string{"create_app", "create_bot", "remove_bot"} {
 		if names[banned] {
 			t.Fatalf("forced retry must never offer %s", banned)
 		}
+	}
+}
+
+// The app_command mapping: an exact slash command becomes a run_command chip;
+// anything that isn't one clean app command never becomes a chip at all.
+func TestActionsFromToolUseAppCommand(t *testing.T) {
+	got := actionsFromToolUse([]anthBlock{
+		{Type: "tool_use", Name: "app_command", Input: map[string]any{"command": " /remind pick up the kids at 4pm "}},
+	})
+	if len(got) != 1 || got[0]["type"] != "run_command" || got[0]["command"] != "/remind pick up the kids at 4pm" {
+		t.Fatalf("chip: %+v", got)
+	}
+	bad := actionsFromToolUse([]anthBlock{
+		{Type: "tool_use", Name: "app_command", Input: map[string]any{"command": "remind me at 4"}},              // no slash
+		{Type: "tool_use", Name: "app_command", Input: map[string]any{"command": "/todo @here buy milk"}},        // group side effect
+		{Type: "tool_use", Name: "app_command", Input: map[string]any{"command": "/todo a\nb"}},                  // multi-line
+		{Type: "tool_use", Name: "app_command", Input: map[string]any{"command": "/" + strings.Repeat("x", 300)}}, // too long
+	})
+	if len(bad) != 0 {
+		t.Fatalf("bad proposals became chips: %+v", bad)
 	}
 }
