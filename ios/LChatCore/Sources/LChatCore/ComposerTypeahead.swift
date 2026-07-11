@@ -85,7 +85,8 @@ public enum TypeaheadItem: Equatable, Identifiable {
 /// layer.
 public func typeaheadItems(_ token: ComposerToken, roster: [RosterEntry],
                            myUserId: String, hasBot: Bool,
-                           appCommands: [(name: String, desc: String)] = []) -> [TypeaheadItem] {
+                           appCommands: [(name: String, desc: String)] = [],
+                           displayNames: [String: String] = [:]) -> [TypeaheadItem] {
     switch token.kind {
     case .command:
         let q = token.query.lowercased()
@@ -122,9 +123,12 @@ public func typeaheadItems(_ token: ComposerToken, roster: [RosterEntry],
         let q = token.query.lowercased()
         return roster
             // NB: JS `includes("")` is true but Swift `contains("")` is false —
-            // an empty query must list everyone, like the web.
+            // an empty query must list everyone, like the web. Typing the name
+            // YOU call someone finds them too (#577, the web's rosterMatches);
+            // what inserts stays the published @name every member can resolve.
             .filter { $0.user_id != myUserId && !$0.label.isEmpty
-                && (q.isEmpty || $0.label.lowercased().contains(q)) }
+                && (q.isEmpty || $0.label.lowercased().contains(q)
+                    || (displayNames[$0.user_id]?.lowercased().contains(q) ?? false)) }
             .prefix(8)
             .map { .mention(name: $0.label, userId: $0.user_id) }
     }

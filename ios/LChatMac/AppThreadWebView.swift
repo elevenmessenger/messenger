@@ -44,6 +44,9 @@ struct AppThreadWebView: NSViewRepresentable {
             "threadKey": thread.threadKeyB64,
         ]
         if let ik = instanceKeyB64 { seed["instanceKey"] = ik }
+        // Per-viewer names (#577): names only — never key material.
+        let names = NativeFeedModelCache.shared.names(instance: instance.id)
+        if !names.isEmpty { seed["names"] = names }
         // The native split renders chat itself — this page is purely the
         // app's INTERFACE (app threads otherwise default to their chat view).
         seed["view"] = "interface"

@@ -22,6 +22,17 @@ public final class ThreadStore: ObservableObject {
     private var tiers: [TierRow] = []               // /api/tiers rows, personalised
     private var rosterLabels: [String: String] = [:]
 
+    // Per-viewer names (#577): what *I* call people, opened from the sealed
+    // blob only this member's devices can read. displayLabels is the resolved
+    // view (my name for them → their published name) display surfaces read.
+    @Published public private(set) var nicknames: [String: NicknameEntry] = [:]
+    private var displayLabels: [String: String] = [:]
+    private var nicknamesVersion: Int64 = 0
+    // Ops this device has made that the server copy may not have yet
+    // (uid → entry, nil = cleared): saves re-read the server blob and replay
+    // these on top — the web client's journal (shell.js), mirrored.
+    private var nicknameOps: [String: NicknameEntry?] = [:]
+
     private var api: LChatAPI? {
         guard let base = instance.baseURL else { return nil }
         return LChatAPI(baseURL: base, token: instance.deviceToken)
@@ -74,6 +85,10 @@ public final class ThreadStore: ObservableObject {
 
         await api.ensurePubkey(instance.userPub)
 
+        // Independent of the fetches below — runs concurrently, off the hot
+        // path (refresh refires on every socket frame).
+        async let nickFetchAsync = api.nicknames()
+
         let people = await api.roster()
         if myUserId.isEmpty, let me = people.first(where: { $0.public_key == instance.userPub }) {
             myUserId = me.user_id
@@ -82,6 +97,8 @@ public final class ThreadStore: ObservableObject {
         instanceName = await api.groupName()
         let serverThreads = await api.threads()
         let tierRows = await api.tiers()
+        // nil = fetch failed (keep what we hold); "" = genuinely never set.
+        let nickFetch = await nickFetchAsync
 
         // ALL crypto in one detached pass — the instance-key unwrap, roster
         // labels, per-thread ECDH unwraps, previews, titles, app ids. refresh()
@@ -90,10 +107,17 @@ public final class ThreadStore: ObservableObject {
         // milliseconds-scale P-256 agreement; each preview/title an AES open).
         let inst = instance
         let uid = myUserId
+        // Only adopt a server nicknames copy at least as new as what we hold —
+        // a slow refresh that read BEFORE our save landed must not stomp it.
+        let nickBlob = (nickFetch != nil && nickFetch!.version >= nicknamesVersion)
+            ? nickFetch?.blob : nil
+        let heldNicknames = nicknames
+        let pendingOps = nicknameOps
         let folded = await Task.detached(priority: .userInitiated) {
             Self.fold(instance: inst, myUserId: uid, peopleIn: people,
                       wrappedInstanceKey: wrappedInstanceKey, serverThreads: serverThreads,
-                      tierRows: tierRows)
+                      nicknamesBlob: nickBlob, heldNicknames: heldNicknames,
+                      pendingOps: pendingOps, tierRows: tierRows)
         }.value
         instanceKeyB64 = folded.instanceKeyB64
         tierKeysB64 = folded.tierKeysB64
@@ -107,10 +131,16 @@ public final class ThreadStore: ObservableObject {
         }
         roster = folded.people
         rosterLabels = folded.rosterLabels
+        nicknames = folded.nicknames
+        if let nf = nickFetch, nf.version >= nicknamesVersion { nicknamesVersion = nf.version }
+        displayLabels = folded.displayLabels
+        // A save that failed earlier left ops queued — retry off this refresh
+        // (the web twin's queueNickRetry; without it a rename could be lost).
+        if !nicknameOps.isEmpty { queueNickRetry(delay: 0) }
         // Hand the fresh names to the native feed models (live and parked) —
-        // bubble headers resolve senders by uid against the current roster.
+        // bubble headers resolve senders by uid, my name for them winning.
         NativeFeedModelCache.shared.updateSenderNames(instance: instance.id,
-                                                      labels: folded.rosterLabels)
+                                                      labels: folded.displayLabels)
         // Park every member's decrypted profile photo (downscaled) in the
         // shared cache — the way the fold parks thread keys in
         // SharedThreadKeys — so the notification extension can show a sender's
@@ -148,6 +178,10 @@ public final class ThreadStore: ObservableObject {
         var tierKeysB64: [String: String]  // level id -> unwrapped key (ours)
         var people: [RosterEntry]
         var rosterLabels: [String: String]
+        // Per-viewer names: the opened map, and labels with my names resolved
+        // in (what titles, sender headers, and member lists display).
+        var nicknames: [String: NicknameEntry]
+        var displayLabels: [String: String]
         var rows: [ChatThread]
         // Raw server read watermarks by thread — merged into serverReadMarks
         // on the main actor (the fold runs detached and can't touch it).
@@ -158,6 +192,9 @@ public final class ThreadStore: ObservableObject {
                                          peopleIn: [RosterEntry],
                                          wrappedInstanceKey: String?,
                                          serverThreads: [ServerThread],
+                                         nicknamesBlob: String?,
+                                         heldNicknames: [String: NicknameEntry],
+                                         pendingOps: [String: NicknameEntry?],
                                          tierRows: [TierRow] = []) -> Folded {
         var people = peopleIn
         var instanceKeyB64: String?
@@ -193,6 +230,26 @@ public final class ThreadStore: ObservableObject {
         }
         let rosterLabels = Dictionary(people.map { ($0.user_id, $0.label) },
                                       uniquingKeysWith: { a, _ in a })
+        // Per-viewer names (#577): open my sealed overrides (a fetch failure
+        // keeps what this store already held — never "forget" names on a
+        // blip), then resolve every label through them for display surfaces.
+        var nicknames = heldNicknames
+        if let blob = nicknamesBlob {
+            if blob.isEmpty {
+                nicknames = [:]
+            } else if let opened = try? Nicknames.open(blobB64: blob, privPkcs8B64: instance.userPriv) {
+                nicknames = opened
+            }
+        }
+        // Replay this device's not-yet-landed ops on top of the server copy —
+        // a rename whose save failed must not visibly revert (it stays applied
+        // here and the queued save retries until it lands).
+        for (uid, entry) in pendingOps {
+            if let entry { nicknames[uid] = entry } else { nicknames.removeValue(forKey: uid) }
+        }
+        let displayLabels = rosterLabels.reduce(into: [String: String]()) { out, kv in
+            out[kv.key] = Nicknames.displayName(nicknames[kv.key], label: kv.value)
+        }
         // Member profile-photo blob ids, for DM/self avatars (decrypted under the
         // instance key, like the labels above). Groups use their own thread key.
         let rosterAvatars = Dictionary(
@@ -261,7 +318,8 @@ public final class ThreadStore: ObservableObject {
                 if let app { title = appTitles[app] ?? appPayload?.title ?? app.capitalized }
                 else { title = "Notes" }
             case "dm":
-                title = rosterLabels[other] ?? "Someone"
+                // displayLabels: the DM titles by MY name for the person (#577).
+                title = (displayLabels[other]?.isEmpty == false) ? displayLabels[other]! : "Someone"
             default:
                 if let n = groupName, !n.isEmpty {
                     title = n
@@ -269,7 +327,7 @@ public final class ThreadStore: ObservableObject {
                     // Unnamed group: title from the other members' names — mirrors
                     // autoGroupTitle in web/static/format.js exactly.
                     let names = members.filter { $0 != myUserId }
-                        .compactMap { rosterLabels[$0] }.filter { !$0.isEmpty }
+                        .compactMap { displayLabels[$0] }.filter { !$0.isEmpty }
                     title = autoGroupTitle(names)
                 }
             }
@@ -340,10 +398,17 @@ public final class ThreadStore: ObservableObject {
                 ReadState.setLastSeen(instance: instance.id, thread: t.id, at: sm)
             }
             // Park the key + decrypted title for the notification extension: a
-            // push's ciphertext is decrypted on-device against this store.
+            // push's ciphertext is decrypted on-device against this store —
+            // plus the NICKNAMED members' names, so banners speak MY names for
+            // people (#577). Only overridden names park: for everyone else the
+            // payload's own snapshot is fresher than a fold-time roster label.
+            let memberNames = Dictionary(uniqueKeysWithValues:
+                members.compactMap { m in
+                    nicknames[m] != nil ? displayLabels[m].map { (m, $0) } : nil
+                })
             SharedThreadKeys.save(threadID: t.id, entry: .init(
                 key: raw, title: title, origin: instance.origin, group: t.kind == "group",
-                myUid: myUserId))
+                myUid: myUserId, names: memberNames.isEmpty ? nil : memberNames))
             rows.append(ChatThread(
                 id: t.id,
                 kind: t.kind,
@@ -377,7 +442,144 @@ public final class ThreadStore: ObservableObject {
         // the default view but reveals them in search, so they can be reopened.
         rows.sort(by: order)
         return Folded(instanceKeyB64: instanceKeyB64, tierKeysB64: tierKeysB64, people: people,
-                      rosterLabels: rosterLabels, rows: rows, readMarks: readMarks)
+                      rosterLabels: rosterLabels, nicknames: nicknames,
+                      displayLabels: displayLabels, rows: rows, readMarks: readMarks)
+    }
+
+    // MARK: - Per-viewer names (#577)
+
+    /// The resolved uid → display-name map (my names winning), for the
+    /// webview embed bridge: the page holds no key that could open the
+    /// nicknames blob, so the shell hands it names, never key material.
+    public func displayLabelMap() -> [String: String] { displayLabels }
+
+    /// The name to show for a member — my name for them, their published
+    /// name, then the caller's fallback. The LIVE maps resolve first: between
+    /// a setNickname and its refresh the fold-derived cache is one name stale.
+    public func displayName(for uid: String) -> String {
+        let live = Nicknames.displayName(nicknames[uid], label: rosterLabels[uid])
+        if !live.isEmpty { return live }
+        return displayLabels[uid] ?? ""
+    }
+
+    public func displayName(for entry: RosterEntry) -> String {
+        let name = Nicknames.displayName(nicknames[entry.user_id], label: entry.label)
+        return name.isEmpty ? entry.label : name
+    }
+
+    /// The unacknowledged rename for a member, if any (see Nicknames.renameNotice).
+    public func renameNotice(for uid: String) -> (from: String, to: String)? {
+        Nicknames.renameNotice(nicknames[uid], label: rosterLabels[uid])
+    }
+
+    /// Set (or with "" clear) my name for someone, stamping `seen` with their
+    /// current published label so a later rename of theirs prompts me exactly
+    /// once. Returns whether the save landed (false = applied locally, op
+    /// queued, retried by queueNickRetry / the next refresh — never lost
+    /// silently). Mirrors setNickname in web/static/shell.js.
+    @discardableResult
+    public func setNickname(uid: String, name: String) async -> Bool {
+        let entry = name.isEmpty ? nil : NicknameEntry(name: name, seen: rosterLabels[uid] ?? "")
+        if let entry { nicknames[uid] = entry } else { nicknames.removeValue(forKey: uid) }
+        nicknameOps[uid] = entry
+        let ok = await saveNicknames()
+        await refresh() // titles/senders/previews re-fold with the new name
+        return ok
+    }
+
+    /// Acknowledge a rename: keep my name but stop prompting (keep=true), or
+    /// drop my name and follow theirs from now on (keep=false).
+    @discardableResult
+    public func resolveRename(uid: String, keep: Bool) async -> Bool {
+        guard let nick = nicknames[uid] else { return true }
+        let entry = keep ? NicknameEntry(name: nick.name, seen: rosterLabels[uid] ?? nick.seen) : nil
+        if let entry { nicknames[uid] = entry } else { nicknames.removeValue(forKey: uid) }
+        nicknameOps[uid] = entry
+        let ok = await saveNicknames()
+        await refresh()
+        return ok
+    }
+
+    // Saves are serialized on a task chain — two quick renames must not
+    // interleave their read/POST pairs (the web's nickSaveChain, mirrored).
+    private var nickSaveChain: Task<Bool, Never>?
+
+    private func saveNicknames() async -> Bool {
+        let prev = nickSaveChain
+        let task = Task { [weak self] () -> Bool in
+            _ = await prev?.value
+            guard let self else { return false }
+            return await self.saveNicknamesNow()
+        }
+        nickSaveChain = task
+        return await task.value
+    }
+
+    /// Read-modify-write with compare-and-swap: re-read the server blob,
+    /// replay this device's pending ops on top, seal, store. A version
+    /// conflict (another device wrote in between) re-reads and retries; on
+    /// failure the ops stay queued and queueNickRetry keeps trying (and every
+    /// refresh re-drives it), so a rename is never lost silently. Mirrors
+    /// saveNicknamesNow in web/static/shell.js.
+    private func saveNicknamesNow() async -> Bool {
+        guard let api, !nicknameOps.isEmpty else { return nicknameOps.isEmpty }
+        let priv = instance.userPriv
+        let pub = instance.userPub
+        for _ in 0..<3 {
+            guard let (blob, version) = await api.nicknames() else { break }
+            let included = nicknameOps
+            // The ECIES open + seal are milliseconds-scale P-256 work — off
+            // the main actor, like the fold's crypto.
+            let sealed = await Task.detached(priority: .userInitiated) { () -> String? in
+                var merged: [String: NicknameEntry] = [:]
+                if !blob.isEmpty {
+                    guard let opened = try? Nicknames.open(blobB64: blob, privPkcs8B64: priv) else {
+                        return nil // never overwrite a blob we can't read
+                    }
+                    merged = opened
+                }
+                for (uid, entry) in included {
+                    if let entry { merged[uid] = entry } else { merged.removeValue(forKey: uid) }
+                }
+                return try? Nicknames.seal(merged, recipientPubB64: pub)
+            }.value
+            guard let sealed else { break }
+            switch await api.postNicknames(blob: sealed, version: version) {
+            case .ok(let v):
+                nicknamesVersion = v
+                for (uid, entry) in included {
+                    if let entry { nicknames[uid] = entry } else { nicknames.removeValue(forKey: uid) }
+                }
+                // Clear only what this save wrote — an op re-set mid-save stays.
+                for (uid, entry) in included where nicknameOps[uid] == entry {
+                    nicknameOps.removeValue(forKey: uid)
+                }
+                return true
+            case .conflict:
+                continue // fresh read next loop; the replay converges
+            case .failed:
+                break
+            }
+            break
+        }
+        queueNickRetry()
+        return false
+    }
+
+    // A failed save must not be a silent loss: keep trying while ops are
+    // queued (the web's queueNickRetry). One retry in flight at a time.
+    private var nickRetryScheduled = false
+    private func queueNickRetry(delay: UInt64 = 5) {
+        guard !nickRetryScheduled, !nicknameOps.isEmpty else { return }
+        nickRetryScheduled = true
+        Task { [weak self] in
+            try? await Task.sleep(nanoseconds: delay * 1_000_000_000)
+            guard let self else { return }
+            self.nickRetryScheduled = false
+            if !self.nicknameOps.isEmpty, await self.saveNicknames() {
+                await self.refresh()
+            }
+        }
     }
 
     // Pinned chats first, then most-recent activity — mirrors the web list.

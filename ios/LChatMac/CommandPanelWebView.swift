@@ -49,6 +49,9 @@ final class CommandHost: NSObject, WKScriptMessageHandler {
             "mode": "command",
         ]
         if let ik = instanceKeyB64 { seed["instanceKey"] = ik }
+        // Per-viewer names (#577): names only — never key material.
+        let names = NativeFeedModelCache.shared.names(instance: instance.id)
+        if !names.isEmpty { seed["names"] = names }
         let cfg = WKWebViewConfiguration()
         cfg.websiteDataStore = .default()
         if let data = try? JSONSerialization.data(withJSONObject: seed),

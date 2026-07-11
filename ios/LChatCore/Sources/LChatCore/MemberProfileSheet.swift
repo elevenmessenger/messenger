@@ -1,0 +1,123 @@
+import SwiftUI
+
+// A member's profile card — the native twin of the web's viewProfile
+// (shell.js): photo, the name I show for them, their published name when I
+// call them something else, the keep/adopt choice after they rename, and
+// "Call them something else" (#577). Shared by iOS and Mac; each app presents
+// it as a sheet/popover from a member row or a DM header.
+public struct MemberProfileSheet<AvatarView: View>: View {
+    @ObservedObject var store: ThreadStore
+    let uid: String
+    // The avatar slot: each app supplies its own avatar view (they live at the
+    // app layer, not in LChatCore).
+    private let avatar: (RosterEntry) -> AvatarView
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var editing = false
+    @State private var draft = ""
+    @State private var syncing = false
+    @FocusState private var draftFocused: Bool
+
+    public init(store: ThreadStore, uid: String,
+                @ViewBuilder avatar: @escaping (RosterEntry) -> AvatarView) {
+        self.store = store
+        self.uid = uid
+        self.avatar = avatar
+    }
+
+    private var entry: RosterEntry? { store.roster.first { $0.user_id == uid } }
+    private var shownName: String { store.displayName(for: uid) }
+    private var publishedName: String { entry?.label ?? "" }
+    private var isPerson: Bool { !(entry?.isAgent ?? false) && uid != store.myUserId }
+
+    public var body: some View {
+        VStack(spacing: 10) {
+            if let entry {
+                avatar(entry)
+            }
+            HStack(spacing: 6) {
+                Text(shownName.isEmpty ? "Someone" : shownName)
+                    .font(.title2.weight(.semibold))
+                if let entry, entry.isAgent { AgentBadge(entry.isAI ? "AI" : "BOT") }
+            }
+
+            if isPerson {
+                if editing {
+                    editor
+                } else {
+                    nickArea
+                }
+            }
+        }
+        .padding(24)
+        .frame(minWidth: 280)
+    }
+
+    // The per-viewer names block: the pending keep/adopt choice, the
+    // "Goes by" line, and the rename entry point.
+    @ViewBuilder private var nickArea: some View {
+        if let notice = store.renameNotice(for: uid) {
+            VStack(spacing: 8) {
+                (Text(notice.from).bold() + Text(" now goes by ") + Text(notice.to).bold())
+                    .font(.subheadline)
+                HStack(spacing: 10) {
+                    Button("Use \(notice.to)") { resolve(keep: false) }
+                    Button("Keep \(notice.from)") { resolve(keep: true) }
+                }
+                .buttonStyle(.bordered)
+            }
+        } else if let nick = store.nicknames[uid], !nick.name.isEmpty,
+                  !publishedName.isEmpty, publishedName != nick.name {
+            Text("Goes by \(publishedName)")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+        }
+
+        Button(store.nicknames[uid]?.name.isEmpty == false
+               ? "Change what you call them" : "Call them something else") {
+            draft = shownName
+            editing = true
+            draftFocused = true
+        }
+        .buttonStyle(.borderless)
+
+        if syncing {
+            Text("Couldn't reach the server just now — saved here, still syncing.")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder private var editor: some View {
+        TextField(publishedName, text: $draft)
+            .textFieldStyle(.roundedBorder)
+            .multilineTextAlignment(.center)
+            .frame(maxWidth: 240)
+            .focused($draftFocused)
+            .accessibilityLabel("Your name for them")
+            .onSubmit { save() }
+        HStack(spacing: 10) {
+            Button("Save") { save() }
+                .buttonStyle(.borderedProminent)
+            Button("Cancel") { editing = false }
+                .buttonStyle(.bordered)
+        }
+    }
+
+    private func save() {
+        let v = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        editing = false
+        Task {
+            // Typing their published name back = no override to keep.
+            let ok = await store.setNickname(uid: uid, name: v == publishedName ? "" : v)
+            syncing = !ok
+        }
+    }
+
+    private func resolve(keep: Bool) {
+        Task {
+            let ok = await store.resolveRename(uid: uid, keep: keep)
+            syncing = !ok
+        }
+    }
+}
