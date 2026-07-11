@@ -1,0 +1,117 @@
+# 🤖 Public status dashboards — fleet state & the books
+
+Two world-readable pages, published every 5 minutes from the router box: the
+running half of #550 Part 11/12's transparency direction (the append-only
+public *ledger* repo is still roadmap — see `docs/planet-scale.md`).
+
+- **Fleet status** (`index.html` + `fleet.json`) — how many instances exist,
+  how many are always-on vs hibernating, how many of the hibernating ones are
+  awake right now, the version distribution, whether the shared services
+  (home / push / cloud / connect) are up, and fleet-backup replication health.
+- **The books** (`books.html` + `books.json`) — income, in aggregate: active
+  paid subscriptions (total and by tier — tier names are the public price
+  book), MRR in EUR, and gross collected this month.
+
+Pieces: generator `deploy/status-publish.sh` (box timer, mirrors
+`deploy/fleet-backup.sh`), viewer pages `web/status/`, bucket + IAM
+`infra/prod/status.tf`, contract test `test/status-contract.test.mjs`.
+
+## The privacy rules (non-negotiable)
+
+Everything published is public, forever (the bucket is versioned). The
+aggregation boundary lives in the generator and holds by construction:
+
+- **Fleet: aggregates only.** Counts, version strings (already public via the
+  signed release feed), booleans. **Never a hostname** — member spaces
+  obviously, but also `test-*` canaries; the simple rule is *no hostnames at
+  all*. Never per-space member/message counts, never anything keyed by space.
+- **Books: aggregated income only** (decision #19 in #550: income publishes
+  aggregated, never per-payer; invariant 12: no PII in our stores). Never
+  customer ids, emails, subscription ids, per-payer lines, or timestamps of
+  individual payments. Expenses/disbursements publish *itemized* — but those
+  belong to the future ledger repo, not these dashboards.
+- Adding a field? It must be an aggregate over the whole fleet / all payers,
+  or it doesn't ship. The `--dry-run` self-check and the contract test both
+  fail if a fixture hostname or per-payer id reaches the output.
+
+## What's in the JSONs
+
+`fleet.json`:
+
+```json
+{
+  "generated_at": "2026-07-11T13:00:00Z",
+  "instances": { "total": 6, "systemd": 2, "hibernating": 4, "awake": 2, "asleep": 2 },
+  "versions": [ { "version": "v100", "count": 3 } ],
+  "services": { "home": true, "push": true, "cloud": true, "connect": true },
+  "replication": { "healthy": true, "lag_seconds": 42 }
+}
+```
+
+`awake`/`asleep` split the hibernating set by whether each host's unix socket
+is currently *bound and listening* (`ss -xlH`) — socket-file existence is not
+sound (instances never unlink on exit, so slept hosts leave stale files) and
+dialing the socket would touch the instance; the kernel socket table is
+side-effect-free. `lag_seconds` approximates replication lag as seconds since
+the litestream replicator last logged (null when unknown). Both `awake` and
+`asleep` are null if `ss` is unavailable — unknowns publish as null, never as
+guesses.
+
+`books.json` (or `{"available": false, "reason": "…"}` when billing isn't
+configured / Stripe is unreachable):
+
+```json
+{
+  "generated_at": "2026-07-11T13:00:00Z",
+  "available": true,
+  "currency": "eur",
+  "month": "2026-07",
+  "subscriptions": { "active": 3, "by_tier": [ { "tier": "friends", "count": 2 } ] },
+  "mrr_cents": 1600,
+  "collected_month_cents": 1200
+}
+```
+
+MRR sums each active subscription item's `unit_amount × quantity` normalized
+to a month (yearly ÷ 12, etc.), EUR items only. Collected-this-month is the
+gross of positive `charge`/`payment` balance transactions since the month
+started (refunds and payouts excluded — it's gross income, not net cash).
+
+## Install (router box)
+
+1. **Apply the infra** (deliberate, named — not yet applied):
+   `AWS_PROFILE=… tofu -chdir=infra/prod apply`, then mint the publisher key:
+   `aws iam create-access-key --user-name status-publisher` (keys never land
+   in tofu state).
+2. **Creds on the box**: write `/data/status.env` with
+   `AWS_ACCESS_KEY_ID=…` / `AWS_SECRET_ACCESS_KEY=…`; `chown lchat:lchat`,
+   `chmod 0600`.
+3. **Pages on the box**: `scp web/status/{index.html,books.html,icon-192.png}
+   root@<box>:/opt/lchat/status-pages/`.
+4. **Install the timer**: `scp deploy/status-publish.sh root@<box>:/opt/lchat/`
+   then `ssh root@<box> /opt/lchat/status-publish.sh install`. The unit runs
+   as the `lchat` user (least privilege: registry + cloud env are lchat-owned;
+   `systemctl is-active` / `ss` are unprivileged; the journal read rides
+   `SupplementaryGroups=systemd-journal`).
+5. **Verify**: `systemctl list-timers lchat-status.timer`,
+   `journalctl -u lchat-status -n 20`, then load the page.
+
+The dashboards live at
+`https://eleven-status-<account-id>.s3.<region>.amazonaws.com/index.html`
+(the `status_url` tofu output; account `427880590669`, region `eu-west-1` →
+`https://eleven-status-427880590669.s3.eu-west-1.amazonaws.com/index.html`,
+books at `…/books.html`). A friendlier hostname (e.g.
+`status.elevenmessenger.com` via CloudFront or a CNAME-compatible front) is
+deliberately later work — the pages use relative URLs so they work at any
+origin unchanged.
+
+## Testing
+
+- `./deploy/status-publish.sh --dry-run <dir>` builds both JSONs from
+  self-constructed fake registry/Stripe fixtures (exercising pagination and
+  the awake/asleep split) and fails on invalid JSON or a privacy leak. No box
+  state, no network, no upload.
+- `node test/status-contract.test.mjs` (in `npm test`) pins the pages' FIELDS
+  manifests against the dry-run fixtures in `test/status-fixtures/` — if the
+  generator's shape and the pages drift, it fails. Regenerate fixtures from a
+  fresh dry-run after changing the generator.

@@ -1,0 +1,215 @@
+<!-- 🤖 Public "books" page (issue #550 Parts 11/12, decision #19: income
+     publishes AGGREGATED, never per-payer). Fully self-contained: inline
+     CSS/JS, no external requests except ./books.json (relative). Published by
+     deploy/status-publish.sh from Stripe aggregates — totals only. -->
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="color-scheme" content="light dark" />
+<title>Eleven — the books</title>
+<link rel="icon" type="image/png" href="./icon-192.png" />
+<style>
+  /* Same validated palette roles as index.html (dataviz six-checks, light +
+     dark); violet series hue, secondary ink for all small text (>=4.5:1). */
+  :root {
+    --plane: #f9f9f7; --surface: #fcfcfb;
+    --ink: #0b0b0b; --ink-2: #52514e;
+    --grid: #e1e0d9; --border: rgba(11,11,11,0.10);
+    --series: #4a3aa7;
+    --bad: #b23030; --bad-mark: #d03b3b;
+    --link: #4a3aa7;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --plane: #0d0d0d; --surface: #1a1a19;
+      --ink: #ffffff; --ink-2: #c3c2b7;
+      --grid: #2c2c2a; --border: rgba(255,255,255,0.10);
+      --series: #9085e9;
+      --bad: #e66767; --bad-mark: #e66767;
+      --link: #9085e9;
+    }
+  }
+  * { box-sizing: border-box; margin: 0; }
+  body {
+    background: var(--plane); color: var(--ink);
+    font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+    padding: 24px 16px 48px;
+  }
+  .wrap { max-width: 760px; margin: 0 auto; }
+  a { color: var(--link); }
+  a:focus-visible { outline: 2px solid var(--series); outline-offset: 2px; border-radius: 4px; }
+
+  header { display: flex; align-items: center; gap: 14px; margin-bottom: 6px; }
+  header img { width: 44px; height: 44px; border-radius: 10px; }
+  header h1 { font-size: 22px; font-weight: 650; }
+  header .brand { color: var(--ink-2); font-size: 14px; }
+  .lede { color: var(--ink-2); margin: 6px 0 2px; }
+  .asof { font-weight: 600; margin: 10px 0 24px; }
+  .asof .stale { color: var(--bad); font-weight: 600; }
+
+  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; margin-bottom: 28px; }
+  .tile { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; }
+  .tile .label { font-size: 13px; color: var(--ink-2); }
+  .tile .value { font-size: 30px; font-weight: 600; margin-top: 2px; }
+
+  section h2 { font-size: 15px; font-weight: 650; margin: 0 0 10px; }
+  section { margin-bottom: 28px; }
+
+  /* Per-tier subscriptions: single-series horizontal bar list; rows are real
+     text (their own table view), bars aria-hidden. Thin mark, 4px rounded
+     data-end, square baseline. */
+  .bars { list-style: none; padding: 0; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; }
+  .bars li { display: grid; grid-template-columns: minmax(90px, 160px) 1fr 3.5em; align-items: center; gap: 12px; padding: 10px 16px; }
+  .bars li + li { border-top: 1px solid var(--grid); }
+  .bars .tier { font-size: 14px; font-weight: 600; text-transform: capitalize; overflow-wrap: anywhere; }
+  .bars .track { height: 12px; }
+  .bars .bar { height: 12px; min-width: 2px; background: var(--series); border-radius: 0 4px 4px 0; }
+  .bars .count { font-size: 14px; color: var(--ink-2); text-align: right; font-variant-numeric: tabular-nums; }
+  .bars .empty { display: block; color: var(--ink-2); }
+
+  #unavailable, #error { display: none; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; margin-bottom: 24px; }
+  #error { border-color: var(--bad-mark); }
+  #unavailable.show, #error.show { display: block; }
+
+  footer { margin-top: 36px; color: var(--ink-2); font-size: 14px; }
+  footer p { margin-top: 6px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <img src="./icon-192.png" alt="" />
+    <div>
+      <p class="brand">Eleven Messenger</p>
+      <h1>The books</h1>
+    </div>
+  </header>
+  <p class="lede">Eleven’s income, published as it stands — part of running the
+  service in the open. <strong>Aggregated by design:</strong> our billing records hold no
+  customer identities (Stripe does), and what appears here is totals only —
+  never a per-payer line, never an individual payment.</p>
+  <p class="asof">As of <time id="asof" datetime="">—</time><span id="staleness"></span></p>
+
+  <p id="error" role="alert">Couldn’t load the books feed. It may be mid-publish — this page retries every minute.</p>
+  <p id="unavailable" role="status">The books are unavailable right now: <span id="reason"></span>.</p>
+
+  <div id="books">
+    <section aria-labelledby="h-income">
+      <h2 id="h-income">Income</h2>
+      <div class="tiles">
+        <div class="tile"><div class="label">Active subscriptions</div><div class="value" id="t-active">—</div></div>
+        <div class="tile"><div class="label">Monthly recurring revenue</div><div class="value" id="t-mrr">—</div></div>
+        <div class="tile"><div class="label" id="l-collected">Collected this month</div><div class="value" id="t-collected">—</div></div>
+      </div>
+    </section>
+
+    <section aria-labelledby="h-tiers">
+      <h2 id="h-tiers">Subscriptions by tier</h2>
+      <ul class="bars" id="tiers"><li><span class="empty">Loading…</span></li></ul>
+    </section>
+  </div>
+
+  <footer>
+    <p><a href="./index.html">Fleet status</a></p>
+    <p>Published every 5 minutes from Stripe aggregates. Tier names are the
+    public price book; amounts are EUR. Expenses and disbursements will join
+    these pages as the public ledger lands (see the roadmap in
+    docs/planet-scale.md).</p>
+  </footer>
+</div>
+
+<script>
+// contract: the fields this page reads from ./books.json — kept in sync with
+// deploy/status-publish.sh and checked by test/status-contract.test.mjs.
+// (available/reason come from the degraded shape; the rest from the full one.)
+const FIELDS = [
+  "generated_at", "available", "reason",
+  "month", "currency",
+  "subscriptions.active", "subscriptions.by_tier[].tier", "subscriptions.by_tier[].count",
+  "mrr_cents", "collected_month_cents",
+];
+
+const $ = (id) => document.getElementById(id);
+const eur = new Intl.NumberFormat("en-IE", { style: "currency", currency: "EUR" });
+
+// All rendering is textContent / createElement — never innerHTML of fetched
+// data, even though the feed is our own.
+function render(d) {
+  const t = new Date(d.generated_at);
+  $("asof").dateTime = d.generated_at;
+  $("asof").textContent = t.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+  const staleEl = $("staleness");
+  staleEl.textContent = "";
+  staleEl.className = "";
+  if (Date.now() - t.getTime() > 20 * 60 * 1000) {
+    staleEl.className = "stale";
+    staleEl.textContent = " — this feed looks stale";
+  }
+
+  if (!d.available) {
+    $("reason").textContent = d.reason || "not configured";
+    $("unavailable").classList.add("show");
+    $("books").style.display = "none";
+    return;
+  }
+  $("unavailable").classList.remove("show");
+  $("books").style.display = "";
+
+  $("t-active").textContent = String(d.subscriptions.active);
+  $("t-mrr").textContent = eur.format(d.mrr_cents / 100);
+  $("t-collected").textContent = eur.format(d.collected_month_cents / 100);
+  $("l-collected").textContent = "Collected in " + d.month;
+  void d.currency; // fixed "eur" today; the formatter would key on it if that changes
+
+  const list = $("tiers");
+  list.replaceChildren();
+  const tiers = d.subscriptions.by_tier || [];
+  const max = Math.max(1, ...tiers.map((x) => x.count));
+  for (const x of tiers) {
+    const li = document.createElement("li");
+    const name = document.createElement("span");
+    name.className = "tier";
+    name.textContent = x.tier;
+    const track = document.createElement("span");
+    track.className = "track";
+    track.setAttribute("aria-hidden", "true");
+    const bar = document.createElement("span");
+    bar.className = "bar";
+    bar.style.width = (100 * x.count / max) + "%";
+    bar.style.display = "block";
+    track.append(bar);
+    const count = document.createElement("span");
+    count.className = "count";
+    count.textContent = String(x.count);
+    li.append(name, track, count);
+    list.append(li);
+  }
+  if (!tiers.length) {
+    const li = document.createElement("li");
+    const s = document.createElement("span");
+    s.className = "empty";
+    s.textContent = "No active subscriptions yet.";
+    li.append(s);
+    list.append(li);
+  }
+}
+
+async function refresh() {
+  try {
+    const res = await fetch("./books.json", { cache: "no-cache" });
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    render(await res.json());
+    $("error").classList.remove("show");
+  } catch (e) {
+    // Keep the previous render (no skeleton flash); surface the failure inline.
+    $("error").classList.add("show");
+  }
+}
+refresh();
+setInterval(refresh, 60 * 1000);
+void FIELDS;
+</script>
+</body>
+</html>
