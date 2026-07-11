@@ -12,6 +12,10 @@ terraform {
       source  = "hashicorp/aws"
       version = "~> 6.0"
     }
+    dnsimple = {
+      source  = "dnsimple/dnsimple"
+      version = "~> 1.0"
+    }
   }
 
   backend "s3" {
