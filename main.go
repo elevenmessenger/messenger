@@ -411,6 +411,7 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("GET /api/admin/billing", s.getBillingStatus)
 	mux.HandleFunc("POST /api/billing/webhook", s.stripeConnectWebhook)
 	mux.HandleFunc("POST /api/label", s.postLabel)
+	mux.HandleFunc("POST /api/label/backfill", s.postLabelBackfill)
 	mux.HandleFunc("POST /api/presence", s.postPresence)
 	mux.HandleFunc("POST /api/avatar", s.postAvatar)
 	mux.HandleFunc("POST /api/description", s.postDescription)
@@ -1903,6 +1904,48 @@ func (s *Server) postLabel(w http.ResponseWriter, r *http.Request) {
 	out, _ := json.Marshal(map[string]any{"type": "label", "user_id": uid, "label_blob": body.LabelBlob})
 	s.hub.broadcast <- outbound{data: out}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// postLabelBackfill seals another member's LEGACY plaintext label under the
+// instance key (docs/no-plaintext.md): any member's client that holds the key
+// may do this on roster load, so one visit from anyone scrubs names members
+// left at rest before label_blob existed. The DB gate is strictly fill-once
+// (people only, plaintext still present, no existing blob), so an HONEST
+// client only re-encodes the name the server already stored. The server
+// cannot verify the blob's content (it has no key), so a malicious MEMBER
+// could seal a different name here — a deliberate, narrow trade: it needs a
+// roster member holding the instance key, it works once per legacy row only,
+// it touches nothing but a display name, and the victim re-setting their name
+// overrides it. The alternative (leaving inactive members' real names in
+// plaintext at rest, forever) loses to that.
+func (s *Server) postLabelBackfill(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Token     string `json:"token"`
+		UserID    string `json:"user_id"`
+		LabelBlob string `json:"label_blob"`
+	}
+	if json.NewDecoder(r.Body).Decode(&body) != nil {
+		httpError(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	if !s.tokenOK(body.Token) {
+		httpError(w, http.StatusForbidden, "not a member")
+		return
+	}
+	if body.UserID == "" || body.LabelBlob == "" || len(body.LabelBlob) > 4096 {
+		httpError(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	filled, err := s.db.backfillUserLabelBlob(body.UserID, body.LabelBlob)
+	if err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	if filled {
+		out, _ := json.Marshal(map[string]any{"type": "label", "user_id": body.UserID, "label_blob": body.LabelBlob})
+		s.hub.broadcast <- outbound{data: out}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "filled": filled})
 }
 
 // postAvatar sets the caller's profile photo (an encrypted blob id, or "" to clear).
