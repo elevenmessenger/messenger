@@ -85,8 +85,7 @@ public struct MemberProfileSheet<AvatarView: View>: View {
                 .foregroundStyle(.secondary)
         }
 
-        Button(store.nicknames[uid]?.name.isEmpty == false
-               ? "Change what you call them" : "Call them something else") {
+        Button("Change the name you see") {
             draft = shownName
             editing = true
             draftFocused = true

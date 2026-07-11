@@ -1421,7 +1421,9 @@ struct NativeChatScreen: View {
         switch item {
         case .command(let name, _): return name
         case .emoji(let glyph, let code): return "\(glyph) :\(code):"
-        case .mention(let name, _): return "@" + name
+        // The chip shows the name I use for them (#577); the pick still
+        // inserts the published @name (item.insert).
+        case .mention(_, _, let display): return "@" + display
         }
     }
 

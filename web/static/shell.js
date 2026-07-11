@@ -6612,7 +6612,7 @@ function viewProfile(uid) {
 
   // Per-viewer names (#577), people only: when I call them something of my
   // own, their published name shows beneath; a fresh rename of theirs offers
-  // the keep/adopt choice; and "Call them something else" edits my name for
+  // the keep/adopt choice; and "Change the name you see" edits my name for
   // them (clearing it follows their published name again).
   if (!e.is_agent && uid !== myUserId && e.public_key) {
     const nickArea = document.createElement("div");
@@ -6644,7 +6644,7 @@ function viewProfile(uid) {
       }
       const edit = document.createElement("button");
       edit.className = "linkish";
-      edit.textContent = nick && nick.name ? "Change what you call them" : "Call them something else";
+      edit.textContent = "Change the name you see";
       edit.onclick = () => {
         nickArea.textContent = "";
         const input = document.createElement("input");
@@ -8580,7 +8580,13 @@ function typeaheadItems(tok) {
       // rosterMatches: typing the name YOU call someone finds them too — but
       // what inserts is always the published @name every member can resolve.
       .filter((e) => e.user_id !== myUserId && e.label && rosterMatches(e, q))
-      .map((e) => ({ name: e.label, userId: e.user_id, insert: "@" + e.label + " " })),
+      .map((e) => {
+        // Rows show the name I use for them (#577); the insert stays the
+        // published @name every member can resolve — goesBy says so when
+        // the two differ.
+        const shown = displayNameFor(nicknames[e.user_id], e.label);
+        return { name: shown, goesBy: shown === e.label ? "" : e.label, userId: e.user_id, insert: "@" + e.label + " " };
+      }),
     ...appMatches,
   ].slice(0, 8);
 }
@@ -8621,6 +8627,13 @@ function renderTypeahead() {
       n.className = "ta-name";
       n.textContent = it.name;
       row.appendChild(n);
+      // I call them something else — say whose @name will insert.
+      if (it.goesBy) {
+        const d = document.createElement("span");
+        d.className = "ta-desc";
+        d.textContent = "@" + it.goesBy;
+        row.appendChild(d);
+      }
     }
     // pointerdown fires before the textarea blurs, so the tap isn't lost.
     row.addEventListener("pointerdown", (e) => {
