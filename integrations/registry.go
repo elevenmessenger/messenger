@@ -51,6 +51,11 @@ type OAuthInfo struct {
 	AuthorizeURL string   `json:"authorize_url"`
 	TokenURL     string   `json:"token_url"` // the code→token exchange endpoint (broker-only)
 	Scopes       []string `json:"scopes"`
+	// ScopesWrite replaces Scopes on the authorize URL when the member chose a
+	// read & write connection at connect time — a read-only connection's
+	// provider token is then minted under read-only provider scopes, not merely
+	// capped client-side. Absent = Scopes serves both caps.
+	ScopesWrite []string `json:"scopes_write"`
 }
 
 // Op is one declared operation. Everything a call can vary is a named string

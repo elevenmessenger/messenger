@@ -23,6 +23,7 @@ import {
   DEFAULT_THEME,
   DEFAULT_APPEARANCE,
   sanitizeActions,
+  capAllows,
   normalizeTextSize,
   TEXT_SIZES,
   DEFAULT_TEXT_SIZE,
@@ -379,6 +380,20 @@ await test("translateMentions: rewrites published @names to the viewer's, same b
   assert.equal(translateMentions("no mentions here", renames), "no mentions here");
   assert.equal(translateMentions("@Robert", {}), "@Robert"); // no renames → untouched
   assert.equal(translateMentions("", renames), "");
+});
+
+await test("capAllows: a connection's cap is the grant ceiling", () => {
+  // Reads pass under every cap (and under no cap at all).
+  assert.equal(capAllows("read", "read"), true);
+  assert.equal(capAllows("write", "read"), true);
+  assert.equal(capAllows(undefined, "read"), true);
+  assert.equal(capAllows("read", undefined), true); // access defaults to read
+  // Writes need a read+write connection…
+  assert.equal(capAllows("write", "write"), true);
+  assert.equal(capAllows("read", "write"), false);
+  // …except legacy cap-less connections, which keep their old behaviour.
+  assert.equal(capAllows(undefined, "write"), true);
+  assert.equal(capAllows(null, "write"), true);
 });
 
 console.log(failures === 0 ? "\nALL PASSED" : `\n${failures} FAILED`);
