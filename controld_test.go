@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -105,6 +106,53 @@ func decodeBody(t *testing.T, resp *http.Response) map[string]any {
 		t.Fatalf("decode body: %v", err)
 	}
 	return m
+}
+
+// wakeOnProbe replaces confirmPublicReady with a fake first wake: it binds the
+// host's socket and answers like a freshly spawned child (health check + the
+// setup-invite mint) — which is exactly what the router's activator does when
+// the create-path readiness probe hits a hibernating host. controlTestEnv's
+// cleanup restores the real confirmPublicReady.
+func wakeOnProbe(t *testing.T) {
+	t.Helper()
+	confirmPublicReady = func(h, _ string) {
+		ln, err := net.Listen("unix", filepath.Join(instanceSocketDir, h+".sock"))
+		if err != nil {
+			t.Errorf("bind woken socket: %v", err)
+			return
+		}
+		mux := http.NewServeMux()
+		mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(200) })
+		mux.HandleFunc("POST /api/admin/key-invites", func(w http.ResponseWriter, r *http.Request) {
+			writeJSON(w, 200, map[string]any{"ok": true})
+		})
+		srv := &http.Server{Handler: mux}
+		go srv.Serve(ln)
+		t.Cleanup(func() { srv.Close() })
+	}
+}
+
+// socketTripwire binds a host's instance socket and counts connections — proof
+// that a code path stayed a pure metadata read (dialed no socket, woke nothing).
+func socketTripwire(t *testing.T, host string) *atomic.Int32 {
+	t.Helper()
+	var dials atomic.Int32
+	ln, err := net.Listen("unix", filepath.Join(instanceSocketDir, host+".sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			dials.Add(1)
+			c.Close()
+		}
+	}()
+	return &dials
 }
 
 func TestControldRequiresToken(t *testing.T) {
@@ -286,5 +334,245 @@ func TestControldDeleteInstance(t *testing.T) {
 	matches, err := filepath.Glob(filepath.Join(instanceDataDir, "trash", "gone.example.com-*", "gone.example.com.env"))
 	if err != nil || len(matches) != 1 {
 		t.Errorf("archived env not found in trash (matches=%v err=%v)", matches, err)
+	}
+}
+
+// ---- hibernate-by-default creates (#550) ---------------------------------------
+
+// With LCHAT_CONTROL_HIBERNATE_CREATES on, a provisioner create is born
+// hibernating: routed + env + staged binary, setup link minted through the
+// probe-triggered first wake — but no systemd unit and no DB (the wake boots
+// fresh).
+func TestControldHibernateCreates(t *testing.T) {
+	reg := controlTestEnv(t)
+	// Pure recorder: the hibernating path must never enable a unit, so nothing
+	// here binds the socket for it — only the fake wake below does.
+	var calls []string
+	systemctl = func(args ...string) error {
+		calls = append(calls, strings.Join(args, " "))
+		return nil
+	}
+	wakeOnProbe(t)
+
+	token := "test-control-token"
+	c := &controld{reg: reg, tokenHash: hashToken(token), maxInstances: 40, minFreeGB: 5, hibernateCreates: true}
+	srv := httptest.NewServer(c.handler())
+	t.Cleanup(srv.Close)
+
+	resp := controlCreate(t, srv, token, "hib.11ch.at")
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("status = %d, want 201", resp.StatusCode)
+	}
+	m := decodeBody(t, resp)
+	if setup, _ := m["setup_link"].(string); !strings.HasPrefix(setup, "https://hib.11ch.at/join/setup#") {
+		t.Errorf("setup_link = %q — the probe-woken instance should have minted it", setup)
+	}
+
+	rt, err := reg.get("hib.11ch.at")
+	if err != nil || rt == nil || rt.Status != "ready" || !rt.Hibernate {
+		t.Fatalf("route = %+v, err %v; want a ready hibernating instance", rt, err)
+	}
+	for _, call := range calls {
+		if strings.HasPrefix(call, "enable ") {
+			t.Errorf("a systemd unit was touched: %q", call)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(instanceDataDir, "hib.11ch.at.db")); !os.IsNotExist(err) {
+		t.Error("a DB was created — the first wake should boot fresh")
+	}
+	// The env file IS written — the future wake's spawn layers it (admin token).
+	if _, err := os.Stat(filepath.Join(instanceDataDir, "hib.11ch.at.env")); err != nil {
+		t.Errorf("env file: %v", err)
+	}
+}
+
+// The flag defaults OFF: without it, provisioner creates stay systemd-managed —
+// the flip is a config decision, never a side effect of deploying this code.
+func TestControldHibernateCreatesDefaultOff(t *testing.T) {
+	reg := controlTestEnv(t)
+	srv, token := newTestControld(t, reg, 40)
+
+	if resp := controlCreate(t, srv, token, "plain.11ch.at"); resp.StatusCode != http.StatusCreated {
+		t.Fatalf("status = %d, want 201", resp.StatusCode)
+	}
+	rt, _ := reg.get("plain.11ch.at")
+	if rt == nil || rt.Hibernate {
+		t.Fatalf("route = %+v; the default create must stay systemd-managed", rt)
+	}
+}
+
+// A hibernating space that has never woken has no local DB — its stats are
+// definitional (nothing to count, nothing set up, no content), answered from
+// the registry row alone. The tripwire proves no socket was dialed and the
+// recorder proves no unit was touched: a reaper sweep over dormant spaces must
+// never wake them.
+func TestControldStatsNeverWokenHibernating(t *testing.T) {
+	reg := controlTestEnv(t)
+	var calls []string
+	systemctl = func(args ...string) error {
+		calls = append(calls, strings.Join(args, " "))
+		return nil
+	}
+
+	const host = "dormant.11ch.at"
+	sock := filepath.Join(instanceSocketDir, host+".sock")
+	if err := reg.upsert(Route{Host: host, Kind: "instance", Socket: sock, Status: "ready", Hibernate: true}); err != nil {
+		t.Fatal(err)
+	}
+	dials := socketTripwire(t, host)
+	srv, token := newTestControld(t, reg, 40)
+
+	req, _ := http.NewRequest("GET", srv.URL+"/instances/"+host+"/stats", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("stats = HTTP %d, want 200 (definitional, not unknown_host)", resp.StatusCode)
+	}
+	var body struct {
+		Members       int  `json:"members"`
+		SetupComplete bool `json:"setup_complete"`
+		HasContent    bool `json:"has_content"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		t.Fatal(err)
+	}
+	if body.Members != 0 || body.SetupComplete || body.HasContent {
+		t.Errorf("stats = %+v, want the definitional 0/false/false", body)
+	}
+	if n := dials.Load(); n != 0 {
+		t.Errorf("stats dialed the instance socket %d time(s) — it must stay a pure metadata read", n)
+	}
+	if len(calls) != 0 {
+		t.Errorf("stats touched systemd: %v", calls)
+	}
+}
+
+// An asleep hibernating space (woken before, now stopped) answers from its
+// local DB — the warm cache the activator left at the last sleep — read-only,
+// again with zero socket touches.
+func TestControldStatsAsleepHibernatingAnswersFromFile(t *testing.T) {
+	reg := controlTestEnv(t)
+	const host = "napping.11ch.at"
+
+	// The warm-cache DB: the pre-seeded admin, never set up, no content.
+	db, err := openDB(filepath.Join(instanceDataDir, host+".db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.sql.Exec(`INSERT INTO users(id, created_at) VALUES('admin',1)`); err != nil {
+		t.Fatal(err)
+	}
+	db.sql.Close()
+
+	sock := filepath.Join(instanceSocketDir, host+".sock")
+	if err := reg.upsert(Route{Host: host, Kind: "instance", Socket: sock, Status: "ready", Hibernate: true}); err != nil {
+		t.Fatal(err)
+	}
+	dials := socketTripwire(t, host)
+	srv, token := newTestControld(t, reg, 40)
+
+	req, _ := http.NewRequest("GET", srv.URL+"/instances/"+host+"/stats", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("stats = HTTP %d, want 200", resp.StatusCode)
+	}
+	var body struct {
+		Members       int  `json:"members"`
+		SetupComplete bool `json:"setup_complete"`
+		HasContent    bool `json:"has_content"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		t.Fatal(err)
+	}
+	if body.Members != 1 || body.SetupComplete || body.HasContent {
+		t.Errorf("stats = %+v, want 1/false/false (from the warm-cache DB)", body)
+	}
+	if n := dials.Load(); n != 0 {
+		t.Errorf("stats dialed the instance socket %d time(s) — the DB file is the source", n)
+	}
+}
+
+// The definitional answer is ONLY for hibernating rows: a host with no route at
+// all, and a registered systemd-managed instance whose DB is missing (a failed
+// create), both stay 404 — the reaper keeps skipping those, as before.
+func TestControldStatsMissingStays404(t *testing.T) {
+	reg := controlTestEnv(t)
+	srv, token := newTestControld(t, reg, 40)
+
+	stat := func(host string) int {
+		req, _ := http.NewRequest("GET", srv.URL+"/instances/"+host+"/stats", nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+
+	if code := stat("never-was.11ch.at"); code != http.StatusNotFound {
+		t.Errorf("unregistered host: %d, want 404", code)
+	}
+	if err := reg.upsert(Route{Host: "broken.11ch.at", Kind: "instance", Socket: "/x.sock", Status: "failed"}); err != nil {
+		t.Fatal(err)
+	}
+	if code := stat("broken.11ch.at"); code != http.StatusNotFound {
+		t.Errorf("non-hibernating row without a DB: %d, want 404", code)
+	}
+}
+
+// Under hibernate-creates the capacity cap counts MATERIALIZED (systemd-managed)
+// instances only — hibernating rows cost no process, so they don't consume the
+// box's RAM budget; a separate, much higher ceiling bounds total registrations.
+func TestControldCapCountsMaterializedOnlyWhenHibernateCreates(t *testing.T) {
+	reg := controlTestEnv(t)
+
+	// Three hibernating rows against maxInstances=1: with the flag on they
+	// don't count, so a (hibernating) create still succeeds…
+	for _, h := range []string{"h1.11ch.at", "h2.11ch.at", "h3.11ch.at"} {
+		if err := reg.upsert(Route{Host: h, Kind: "instance", Socket: "/run/" + h + ".sock", Status: "ready", Hibernate: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	token := "test-control-token"
+	c := &controld{reg: reg, tokenHash: hashToken(token), maxInstances: 1, maxRegistered: 10, minFreeGB: 5, hibernateCreates: true}
+	srv := httptest.NewServer(c.handler())
+	t.Cleanup(srv.Close)
+	if resp := controlCreate(t, srv, token, "new1.11ch.at"); resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create with 3 hibernating rows: %d, want 201 (they must not count)", resp.StatusCode)
+	}
+
+	// …a materialized row DOES hold the maxInstances cap…
+	if err := reg.upsert(Route{Host: "always-on.11ch.at", Kind: "instance", Socket: "/run/a.sock", Status: "ready"}); err != nil {
+		t.Fatal(err)
+	}
+	resp := controlCreate(t, srv, token, "new2.11ch.at")
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("create at the materialized cap: %d, want 503", resp.StatusCode)
+	}
+	if m := decodeBody(t, resp); m["error"] != "at_capacity" {
+		t.Errorf("error = %v, want at_capacity", m["error"])
+	}
+
+	// …and the registration ceiling bounds total rows, hibernating included
+	// (5 instance rows now: h1-h3 + new1 hibernating, always-on materialized).
+	c2 := &controld{reg: reg, tokenHash: hashToken(token), maxInstances: 40, maxRegistered: 5, minFreeGB: 5, hibernateCreates: true}
+	srv2 := httptest.NewServer(c2.handler())
+	t.Cleanup(srv2.Close)
+	resp2 := controlCreate(t, srv2, token, "new3.11ch.at")
+	if resp2.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("create at the registration ceiling: %d, want 503", resp2.StatusCode)
+	}
+	if m := decodeBody(t, resp2); m["error"] != "at_capacity" {
+		t.Errorf("error = %v, want at_capacity", m["error"])
 	}
 }

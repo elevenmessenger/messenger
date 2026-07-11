@@ -33,14 +33,25 @@ import (
 // ---- "never claimed" signal (controld-side, root) -----------------------------
 
 // instanceStatus reads a space's claimed-ness from its DB, READ-ONLY (safe
-// against the live instance — no migrations, no writes).
+// against the live instance — no migrations, no writes). For a hibernating
+// space this is also wake-free by construction: an asleep instance's local DB
+// is the warm cache the activator left at its last sleep (on one box it is the
+// newest truth — S3 only ever holds what was checkpointed FROM it), so the
+// answer comes straight off the file with no socket touched. A hibernating
+// space that has NEVER woken has no DB at all — os.Stat propagates not-exist
+// and the stats handler (controld.go) answers definitionally from the registry
+// instead: members 0, never set up, no content.
 //
 // "Never claimed" is NOT "zero members": add-instance pre-seeds the admin user
 // so the setup invite has an identity to ship, and claiming BECOMES that same
 // user — so a space has exactly one member whether or not anyone ever set it up.
-// The real signal is `setup_complete`: absent until the admin finishes the setup
-// conversation (markSetupComplete), then "1". members is returned too, as a
-// belt-and-suspenders guard (don't reap if anyone beyond the seeded admin joined).
+// (The pre-seed happens at setup-invite mint time, i.e. against a RUNNING
+// instance: for a hibernating create that's the create-path's readiness probe —
+// its first wake — so a woken-at-create space has the one admin; a never-woken
+// one has none.) The real signal is `setup_complete`: absent until the admin
+// finishes the setup conversation (markSetupComplete), then "1". members is
+// returned too, as a belt-and-suspenders guard (don't reap if anyone beyond the
+// seeded admin joined).
 func instanceStatus(host string) (members int, setupComplete, hasContent bool, err error) {
 	path := filepath.Join(instanceDataDir, host+".db")
 	if _, err := os.Stat(path); err != nil {

@@ -17,6 +17,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/benbjohnson/litestream"
 )
 
 // The control subcommands automate what an operator would otherwise do by hand to
@@ -407,6 +409,15 @@ var errUnknownHost = fmt.Errorf("unknown host")
 // /data/trash/<host>-<unix>/ rather than being destroyed, so an operator can
 // still recover a space deleted in error until the trash is purged. The cert and
 // live symlink are removed (both are re-creatable).
+//
+// A hibernating space's S3 replica (s3://<bucket>/<prefix>/<host>/) is
+// deliberately NOT deleted here: controld holds no bucket credentials (only the
+// router process does, and widening the root daemon's reach for this buys
+// nothing), the prefix is opaque ciphertext of a DB whose authoritative copy
+// just moved to trash, and the production bucket is versioned with a
+// noncurrent-version expiry, so an orphaned prefix ages rather than grows.
+// Reclaiming orphaned prefixes is deferred to the S3 lifecycle work — an
+// offline sweep comparing bucket prefixes against the registry.
 func deleteInstance(reg *Registry, host string) error {
 	host = strings.ToLower(strings.TrimSpace(host))
 	if !validHost(host) {
@@ -423,7 +434,14 @@ func deleteInstance(reg *Registry, host string) error {
 		return fmt.Errorf("%q is a %s route, not an instance", host, rt.Kind)
 	}
 	_ = systemctl("disable", "--now", "lchat-bot@"+host) // best-effort: a sidecar may not exist
-	if err := systemctl("disable", "--now", "lchat@"+host); err != nil {
+	if rt.Hibernate {
+		// Activator-managed: there is no lchat@ unit — stopping one is
+		// best-effort only, covering a half-flipped host. If the child is
+		// awake it's the ROUTER that puts it down: the route delete + reload
+		// below make the reload-time reconcile (retireExcept, activator.go)
+		// stop the child, take the final checkpoint, and release the S3 lease.
+		_ = systemctl("disable", "--now", "lchat@"+host)
+	} else if err := systemctl("disable", "--now", "lchat@"+host); err != nil {
 		return fmt.Errorf("stop unit: %v", err)
 	}
 	if err := reg.delete(host); err != nil {
@@ -432,12 +450,24 @@ func deleteInstance(reg *Registry, host string) error {
 	if err := systemctl("reload", "lchat-router"); err != nil {
 		return fmt.Errorf("reload router: %v", err)
 	}
+	if rt.Hibernate {
+		// The retire is asynchronous inside the router process; wait (bounded)
+		// for the child to release the socket so the archive renames below
+		// don't race its final checkpoint. Instant in the common case — the
+		// reaper's targets are asleep or never woken, so nothing listens.
+		// Best-effort on timeout: open fds follow the renamed inode, so a
+		// straggling checkpoint lands harmlessly inside the archive.
+		_ = waitSocketQuiet(rt.Socket, deleteReleaseTimeout)
+	}
 	// Archive the data (never destroy it here — the trash dir is the safety net).
+	// The litestream meta dir rides along: it describes the archived DB, and a
+	// leftover would only confuse a future re-create of the same host (the wake
+	// path clears a stale one, but don't rely on it).
 	trash := filepath.Join(instanceDataDir, "trash", fmt.Sprintf("%s-%d", host, time.Now().Unix()))
 	if err := os.MkdirAll(trash, 0o700); err != nil {
 		return fmt.Errorf("trash dir: %v", err)
 	}
-	for _, name := range []string{host + ".db", host + ".db-wal", host + ".db-shm", host + ".env"} {
+	for _, name := range []string{host + ".db", host + ".db-wal", host + ".db-shm", host + ".db" + litestream.MetaDirSuffix, host + ".env"} {
 		src := filepath.Join(instanceDataDir, name)
 		if _, err := os.Stat(src); err == nil {
 			if err := os.Rename(src, filepath.Join(trash, name)); err != nil {
@@ -449,6 +479,11 @@ func deleteInstance(reg *Registry, host string) error {
 	_ = os.Remove(liveLink(host))
 	return nil
 }
+
+// deleteReleaseTimeout bounds how long deleteInstance waits for the activator
+// to release a hibernating instance's socket before archiving. A var so tests
+// can shrink the (rare) still-listening path.
+var deleteReleaseTimeout = 30 * time.Second
 
 // runRemove: `lchat remove <host>` — stop routing a host. Data-safe by default:
 // it deletes the route and reloads the router but leaves the instance running and
