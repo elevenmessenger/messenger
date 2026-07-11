@@ -576,6 +576,9 @@ const appThreadView = {}; // thread id -> "chat" | "interface"
 // Interface pane shows. Sticks per thread for the session, like appThreadView.
 const groupAppView = {}; // thread id -> app name
 const threadPreview = {}; // thread id -> last-message snippet
+// The decrypted payload each snippet came from, so previews can re-derive when
+// names arrive/change (boot computes them before labels + nicknames decrypt).
+const previewPayload = {};
 // Pending-invite links, keyed by the (pending DM) thread id. Only known in the
 // session that minted them — the secret never reaches the server, so it can't be
 // recovered after a reload (the pending chat offers "re-send" to mint a fresh one).
@@ -1510,6 +1513,7 @@ async function loadThreads() {
         } else if (payload.type !== "reaction") {
           // A trailing reaction event stays silent (like the live path) —
           // previewText would render it as "Name: " with nothing after.
+          previewPayload[t.id] = payload;
           threadPreview[t.id] = previewText(t, payload);
         }
         // Seed the unread dot from the synced watermark, applying the same
@@ -1820,13 +1824,16 @@ async function displayName(t) {
 // them from the current roster labels.
 async function recomputeThreadNames() {
   await Promise.all(threads.map(async (t) => (threadName[t.id] = await displayName(t))));
+  // Snippets bake names in too (sender prefix, @mentions) — re-derive them
+  // from their retained payloads with the labels/nicknames now in hand.
+  for (const t of threads) if (previewPayload[t.id]) threadPreview[t.id] = previewText(t, previewPayload[t.id]);
 }
 
 // Recompute titles and repaint everywhere a name shows — the chat list, the open
 // thread header, and the service worker's notification titles. For use after the
 // app shell exists (post-boot: the key arriving, or a live label event).
 async function refreshNamesUI() {
-  await recomputeThreadNames();
+  await recomputeThreadNames(); // also re-derives the baked-name snippets
   renderThreadList();
   if (activeId) {
     const el = document.getElementById("thread-title");
@@ -5749,6 +5756,7 @@ function connectWS() {
     if (t) {
       t.last_at = msg.created_at || Math.floor(Date.now() / 1000);
       if (payload) {
+        previewPayload[tid] = payload;
         const preview = previewText(t, payload);
         threadPreview[tid] = preview;
         maybeNativeNotify(tid, payload, preview);
