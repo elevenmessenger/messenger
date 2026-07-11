@@ -23,8 +23,9 @@
 #     (plenty / getting-full / at-capacity; comfortable / busy / critical).
 #     The caps, ratios, free GB, and percentages are read internally to pick
 #     the word and MUST NEVER reach the JSON — no remaining-slot counts, no GB,
-#     no percentages, no cap values. Host labels are anonymous ordinals
-#     ("box-1"), never peer URLs, IPs, or hostnames.
+#     no percentages, no cap values. Host labels are whimsical name-action
+#     pairs hashed from the machine id ("ada-stargazing") — stable per box,
+#     never peer URLs, IPs, hostnames, or the machine id itself.
 #
 #   books.json — AGGREGATED INCOME ONLY. Active-subscription count (by tier —
 #     tier names are the public price book), MRR total in EUR, gross collected
@@ -181,6 +182,34 @@ load_word() { case "$1" in 0) echo comfortable ;; 1) echo busy ;; *) echo critic
 
 # ---- fleet.json --------------------------------------------------------------
 
+# box_label derives a stable, whimsical, anonymous name for this box —
+# "ada-stargazing" — from a hash of the machine id. Notable names, real and
+# fictional (history, literature, myth, science, pop culture), paired with an
+# action. The hash direction only (id -> label) is published, so the label
+# leaks nothing; the action list deliberately avoids the dashboard's own
+# status vocabulary (no sleeping/waking/resting — a box is not an instance).
+box_label() {
+  local names=(ada alan grace marie nikola leonardo cleopatra homer sappho
+    darwin einstein curie turing hopper tesla gandalf frodo sherlock watson
+    ahab ishmael gatsby scout atticus hermione matilda mowgli merlin arthur
+    morgana beowulf odysseus penelope achilles athena apollo freya thor loki
+    amelia boudicca cyrano quixote sancho ophelia viola rosalind puck oberon
+    titania darcy pip scrooge nemo phileas zorro heidi galileo kepler newton
+    archimedes hypatia confucius rumi frida vincent wolfgang ludwig clara)
+  local actions=(stargazing juggling whistling painting sailing gardening
+    baking skating humming doodling fishing knitting strolling yodeling
+    beekeeping fencing waltzing sketching brewing climbing cartwheeling
+    birdwatching pondering inventing exploring composing conducting
+    spelunking kayaking orienteering puppeteering tinkering)
+  local idfile=${STATUS_MACHINE_ID_FILE:-/etc/machine-id}
+  local seed
+  seed=$( { cat "$idfile" 2>/dev/null || hostname; } | sha256sum | cut -c1-16)
+  # two independent hex slices -> indices; bash arithmetic handles hex via 16#
+  local n=$(( 16#${seed:0:8} % ${#names[@]} ))
+  local a=$(( 16#${seed:8:8} % ${#actions[@]} ))
+  printf '%s-%s' "${names[$n]}" "${actions[$a]}"
+}
+
 build_fleet() {
   local out=$1 now total systemd_n hib awake_json asleep_json versions
   now=$(now_iso)
@@ -283,12 +312,14 @@ build_fleet() {
   # Mesh membership isn't enabled on this box, and the status-publisher's S3
   # key is scoped to the status bucket, so it couldn't list mesh heartbeats
   # anyway — multi-box joins here when the mesh goes live (it will need a read
-  # grant on the mesh prefix). Labels are ALWAYS anonymous ordinals ("box-1",
-  # "box-2", …), never peer URLs, IPs, or hostnames. Per-box awake/asleep are
-  # the fleet-wide counts (one box = the whole fleet), already public above.
+  # grant on the mesh prefix). Labels are whimsical name-action pairs derived
+  # from a HASH of the machine id ("ada-stargazing") — stable per box, and
+  # never peer URLs, IPs, hostnames, or the machine id itself. Per-box
+  # awake/asleep are the fleet-wide counts (one box = the whole fleet),
+  # already public above.
   local boxes
   boxes=$(sqj "SELECT json_array(json_object(
-    'label', 'box-1',
+    'label', '$(box_label)',
     'awake', json('$awake_json'),
     'asleep', json('$asleep_json'),
     'load', json('$load_json')))")
@@ -575,6 +606,10 @@ u_str LISTEN 0 4096 /run/lchat/charlie.example.sock 12003 * 0
 u_str LISTEN 0 4096 /run/lchat/delta.example.sock 12004 * 0
 EOF
   printf '%s\n' lchat-home lchat-push lchat-cloud lchat-litestream > "$FIXDIR/active-units.txt"  # connect down on purpose
+  # Fixed machine-id fixture so the dry-run label is deterministic everywhere
+  # (a dev Mac has no /etc/machine-id; hostname fallback would vary per machine).
+  echo dry-run-fixture-machine-id > "$FIXDIR/machine-id"
+  export STATUS_MACHINE_ID_FILE="$FIXDIR/machine-id"
   echo 42 > "$FIXDIR/replication-lag.txt"
 
   # Capacity fixtures (control caps + disk + meminfo): one set per public band

@@ -32,7 +32,7 @@ aggregation boundary lives in the generator and holds by construction:
   a box's `load` is `comfortable` / `busy` / `critical`. **Never** remaining
   slot counts, free GB, percentages, or cap values — the caps and ratios are
   read internally to pick the word and die in the generator. Host labels are
-  anonymous ordinals (`box-1`), never peer URLs, IPs, or hostnames.
+  whimsical name-action pairs hashed from the machine id (`ada-stargazing`) — stable per box; never peer URLs, IPs, hostnames, or the machine id itself.
 - **Books: aggregated income only** (decision #19 in #550: income publishes
   aggregated, never per-payer; invariant 12: no PII in our stores). Never
   customer ids, emails, subscription ids, per-payer lines, or timestamps of
@@ -50,7 +50,7 @@ aggregation boundary lives in the generator and holds by construction:
 {
   "generated_at": "2026-07-11T13:00:00Z",
   "instances": { "total": 6, "systemd": 2, "hibernating": 4, "awake": 2, "asleep": 2 },
-  "hosts": { "count": 1, "boxes": [ { "label": "box-1", "awake": 2, "asleep": 2, "load": "comfortable" } ] },
+  "hosts": { "count": 1, "boxes": [ { "label": "ada-stargazing", "awake": 2, "asleep": 2, "load": "comfortable" } ] },
   "capacity": { "level": "plenty" },
   "versions": [ { "version": "v100", "count": 3 } ],
   "services": { "home": true, "push": true, "cloud": true, "connect": true },
@@ -78,7 +78,7 @@ at-capacity outright), and memory utilization (`/proc/meminfo`). The caps are
 read from `/data/control.env`. A box's `load` word bands memory utilization
 the same way (`comfortable` / `busy` / `critical`, null when unknown). Only
 the words publish — never the ratios, GB, or caps behind them. `hosts` v1 is
-the local box alone (`box-1`); multi-box joins when the mesh goes live.
+the local box alone; multi-box joins when the mesh goes live.
 
 `books.json` (or `{"available": false, "reason": "…"}` when billing isn't
 configured / Stripe is unreachable):
