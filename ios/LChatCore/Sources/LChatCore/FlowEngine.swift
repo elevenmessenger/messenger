@@ -201,6 +201,8 @@ public struct FlowSayExtra: Sendable {
     public var key: String?
     public var hint: String?
     public var attachHint: String?
+    /// The composer's inset field label ("Your name:") — the "To:" pattern.
+    public var label: String?
     public var local = false
     public var imgToken: String?
     public var imgAlt = ""
@@ -581,6 +583,7 @@ public final class FlowEngine {
             if let key = b["key"].stringValue { extra.key = template(key) }
             extra.hint = b["hint"].stringValue
             extra.attachHint = b["attachHint"].stringValue
+            extra.label = b["label"].stringValue
             extra.local = b["local"].truthy
             if let img = b["img"].stringValue {
                 extra.imgToken = img
@@ -625,6 +628,7 @@ public final class FlowEngine {
         if let src = step["bubbles"].arrayValue.last {
             extra.hint = src["hint"].stringValue
             extra.attachHint = src["attachHint"].stringValue
+            extra.label = src["label"].stringValue
         }
         await io.say(text, chips: buildChips(stepId: stepId, go: go), extra: extra)
         armInput(stepId: stepId)

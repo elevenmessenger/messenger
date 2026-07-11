@@ -34,6 +34,9 @@ public final class ElevenConversationModel: ObservableObject {
     @Published public private(set) var rows: [Row] = []
     @Published public private(set) var typing = false
     @Published public var composerHint: String?
+    /// The composer's inset field label ("Your name:") — rides say extras like
+    /// the hint and follows the same reset rules.
+    @Published public var composerLabel: String?
     @Published public private(set) var ready = false
 
     public let instance: SavedInstance
@@ -204,6 +207,7 @@ public final class ElevenConversationModel: ObservableObject {
         if let handler = answerHandler {
             answerHandler = nil
             composerHint = nil
+            composerLabel = nil
             handler(FlowAnswer(text: trimmed))
         }
     }
@@ -275,6 +279,12 @@ extension ElevenConversationModel: FlowIO {
         } else if !extra.local {
             composerHint = nil
         }
+        // The inset field label follows the same lifecycle as the hint.
+        if extra.label != nil {
+            composerLabel = extra.label
+        } else if !extra.local {
+            composerLabel = nil
+        }
     }
 
     private func attachChips(_ chips: [FlowChip]) {
@@ -291,6 +301,7 @@ extension ElevenConversationModel: FlowIO {
     public func cancelAnswer() {
         answerHandler = nil
         composerHint = nil
+        composerLabel = nil
     }
 
     public func record(step: String, label: String, value: String) async {

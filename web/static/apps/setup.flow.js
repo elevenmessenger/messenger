@@ -32,7 +32,7 @@ export default {
       id: "name",
       skipIf: ["done", "bridge.myName"],
       bubbles: [
-        { text: "First — what should everyone here call you? Reply with your name.", hint: "Type your name" },
+        { text: "First — what should everyone here call you? Reply with your name.", label: "Your name:", hint: "e.g. Finn Wolfhard" },
       ],
       input: { kind: "text", required: true, maxLen: 32, clean: "name" },
       effect: { verb: "setMyName", args: ["$answer"] },
@@ -58,7 +58,8 @@ export default {
             then: "It's currently “{space.name}” — keep that, or reply with a new name.",
             else: "What should we call it? Reply with a name.",
           },
-          hint: "Type a name for this space",
+          label: "Space name:",
+          hint: "e.g. The Book Club",
         },
       ],
       chips: [{ if: "space.nameSet", label: "Keep “{space.name}”", spent: "Kept", goto: "email" }],
@@ -86,7 +87,8 @@ export default {
         },
         {
           text: "How can people here reach you outside the chat? Reply with an email address, or skip it.",
-          hint: "Type a contact email",
+          label: "Contact email:",
+          hint: "e.g. finn@example.com",
         },
       ],
       // The skip RECORDS the step: an unrecorded skip replays on every resume —
