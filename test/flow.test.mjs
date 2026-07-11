@@ -446,6 +446,21 @@ await test("welcome: skip everything — nudge acks, photo skip disarms, nag on 
   assert.match(fin.text, /^No problem — you can add one anytime from your profile\./);
   assert.match(fin.text, /One more reminder before you go/);
   assert.deepEqual(h.lastChips.map((c) => c.label), ["Sign in", "Take the tour"], "the parting sign-in chip rides the finish");
+  // No open groups in this env — the mention and its chip stay hidden.
+  assert.equal(/open groups/.test(fin.text), false);
+});
+
+await test("welcome: open groups get a finish mention + a Browse chip", async () => {
+  const h = harness({ enrolled: true, envExtra: welcomeEnv({ openGroups: true }) });
+  h.env.accessBackedUp = () => true;
+  runFlow(WELCOME_FLOW, h.env, h.io);
+  await tick();
+  await h.answer("Paul");
+  await h.tap("Skip for now"); // photo
+  const fin = h.transcript.find((t) => t.extra.key === "q-finish");
+  assert.match(fin.text, /This space also has open groups anyone here can join/);
+  await h.tap("Browse open groups");
+  assert.ok(h.verbLog.find((v) => v[0] === "openDiscover"), "the chip hands over to the directory");
 });
 
 await test("welcome: native embed — passkey step skipped, access secured by the sign-in, finish records completion", async () => {

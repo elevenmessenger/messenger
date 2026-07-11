@@ -4517,6 +4517,15 @@ async function maybeStartWelcome() {
       };
     }
     const adminEntry = roster.find((e) => !e.is_agent && e.role === "admin");
+    // Open groups: Eleven's finish mentions the directory when there's
+    // something this member could actually join — existence only, never names
+    // (a locked level's name stays sealed by design). Joined rows don't count:
+    // default-join groups are already in the sidebar.
+    let openGroups = false;
+    try {
+      const r = await (await fetch(`/api/threads/open?token=${encodeURIComponent(session.token)}`)).json();
+      openGroups = (r.threads || []).some((t) => !t.joined && (!t.open_tier || t.eligible));
+    } catch {}
     startWelcome({
       threadId: id,
       live,
@@ -4524,6 +4533,8 @@ async function maybeStartWelcome() {
       inviterName,
       adminName: (adminEntry && adminEntry.label) || "",
       openPendingThread,
+      openGroups,
+      openDiscover: () => showDiscover(),
       typing: (on) => {
         setNoticeTyping(id, "Eleven", on);
         if (on) pinFeed();

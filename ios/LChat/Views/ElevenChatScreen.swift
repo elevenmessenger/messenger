@@ -11,6 +11,7 @@ struct ElevenChatScreen: View {
     @ObservedObject var store: ThreadStore
     @Binding var path: [Route]
     @State private var model: ElevenConversationModel?
+    @State private var showDiscover = false
     @ScaledMetric(relativeTo: .body) private var chatFontSize: CGFloat = 17
     @AppStorage("nativeTheme") private var themeName = "classic"
 
@@ -25,6 +26,16 @@ struct ElevenChatScreen: View {
         }
         .navigationTitle(thread.title)
         .navigationBarTitleDisplayMode(.inline)
+        .sheet(isPresented: $showDiscover) {
+            // The community directory (shared view; web: showDiscover) — the
+            // welcome finish's "Browse open groups" chip lands here.
+            NavigationStack {
+                DiscoverGroupsView(store: store) { id in
+                    showDiscover = false
+                    path.append(.thread(id))
+                }
+            }
+        }
         .onAppear {
             guard model == nil else { return }
             let m = ElevenConversationCache.shared.model(for: instance, thread: thread,
@@ -37,6 +48,7 @@ struct ElevenChatScreen: View {
                     }
                 }
             }
+            m?.openDiscover = { showDiscover = true }
             // Outgoing payloads stamp the SavedInstance's name — persist a
             // flow rename, the way ServerSettingsSheet persists a manual one.
             m?.onNameSet = { name in

@@ -11,6 +11,7 @@ struct ElevenConversationPane: View {
     @Binding var selectedID: String?
     @EnvironmentObject private var app: MacAppState
     @State private var model: ElevenConversationModel?
+    @State private var showDiscover = false
     @AppStorage(ChatTextSize.key) private var chatTextSize = ChatTextSize.defaultSize
     @AppStorage("nativeTheme") private var themeName = "classic"
 
@@ -22,6 +23,25 @@ struct ElevenConversationPane: View {
             } else {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             }
+        }
+        .sheet(isPresented: $showDiscover) {
+            // The community directory (shared view; web: showDiscover) — the
+            // welcome finish's "Browse open groups" chip lands here. Mirrors
+            // NativeChatView's Discover sheet.
+            VStack(spacing: 0) {
+                DiscoverGroupsView(store: store) { threadID in
+                    showDiscover = false
+                    selectedID = threadID
+                }
+                Divider()
+                HStack {
+                    Spacer()
+                    Button("Done") { showDiscover = false }
+                        .keyboardShortcut(.cancelAction)
+                }
+                .padding(12)
+            }
+            .frame(minWidth: 420, minHeight: 420)
         }
         .onAppear {
             guard model == nil else { return }
@@ -35,6 +55,7 @@ struct ElevenConversationPane: View {
                     }
                 }
             }
+            m?.openDiscover = { showDiscover = true }
             // Outgoing payloads stamp the SavedInstance's name — persist a
             // flow rename, the way MacSettingsView persists a manual one.
             m?.onNameSet = { name in

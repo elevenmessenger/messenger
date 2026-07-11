@@ -55,6 +55,9 @@ public final class ElevenConversationModel: ObservableObject {
     /// The finish chip's Admin hop: open (creating if needed) the Admin app
     /// thread — the host owns thread creation and navigation.
     public var openAdmin: (() -> Void)?
+    /// The welcome finish's "Browse open groups" chip — the host presents the
+    /// Discover surface (the twin of the web's showDiscover).
+    public var openDiscover: (() -> Void)?
     /// The welcome flow's name step just published a label — the host must
     /// also persist the name into the saved instance (outgoing payloads stamp
     /// SavedInstance.screenName; without this a flow rename fixes the roster
@@ -114,6 +117,15 @@ public final class ElevenConversationModel: ObservableObject {
         }
         env.flags["inviterName"] = .string(inviter)
         env.flags["hasPendingThread"] = .bool(pendingThreadId != nil)
+        // Open groups (welcome only): existence, never names — a locked
+        // level's name stays sealed by design. Joined rows don't count:
+        // default-join groups already sit in the sidebar.
+        if appId == "welcome" {
+            let open = await api.openThreads()
+            env.flags["openGroups"] = .bool(open.contains { row in
+                !(row.joined ?? false) && ((row.open_tier ?? "").isEmpty || (row.eligible ?? false))
+            })
+        }
         let name = await api.groupName()
         env.space = ["name": .string(name), "nameSet": .bool(!name.isEmpty)]
         env.live["bridge.myName"] = { [instance] in .string(instance.screenName) }
@@ -330,6 +342,9 @@ extension ElevenConversationModel: FlowIO {
             return .null
         case "openAdmin":
             openAdmin?()
+            return .null
+        case "openDiscover":
+            openDiscover?()
             return .null
         default:
             return .null // unknown/web-only verbs are quiet no-ops natively
