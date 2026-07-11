@@ -15,6 +15,11 @@ public final class ThreadStore: ObservableObject {
 
     @Published public var roster: [RosterEntry] = []  // joined members (for the new-chat picker)
 
+    // Per-instance feature gates (admin-set, default on) — the pickers hide
+    // their bot/app entry points when off; the server enforces regardless.
+    @Published public private(set) var botsEnabled = true
+    @Published public private(set) var appsEnabled = true
+
     public let instance: SavedInstance
     public private(set) var myUserId: String
     private var instanceKeyB64: String?      // for member avatars (optional)
@@ -46,6 +51,14 @@ public final class ThreadStore: ObservableObject {
     /// The unwrapped instance key (base64url), handed to the webview so it can show
     /// member profile photos. nil until loaded / if we haven't been granted it.
     public func instanceKey() -> String? { instanceKeyB64 }
+
+    /// Whether this member holds the admin role — my own roster entry carries it.
+    /// Gates admin-only UI (the Admin app's picker rows) as a nicety only: the
+    /// server re-checks the role on every admin API call. False until the roster
+    /// loads, so the rows simply appear with it.
+    public var isAdmin: Bool {
+        roster.first { $0.user_id == myUserId }?.role == "admin"
+    }
 
     /// The photo source for a roster member — their profile photo (instance-key
     /// encrypted), or nil if they have none / we lack the key or address. For the
@@ -88,6 +101,7 @@ public final class ThreadStore: ObservableObject {
         // Independent of the fetches below — runs concurrently, off the hot
         // path (refresh refires on every socket frame).
         async let nickFetchAsync = api.nicknames()
+        async let gatesAsync = api.featureGates()
 
         let people = await api.roster()
         if myUserId.isEmpty, let me = people.first(where: { $0.public_key == instance.userPub }) {
@@ -99,6 +113,9 @@ public final class ThreadStore: ObservableObject {
         let tierRows = await api.tiers()
         // nil = fetch failed (keep what we hold); "" = genuinely never set.
         let nickFetch = await nickFetchAsync
+        let gates = await gatesAsync
+        botsEnabled = gates.botsEnabled
+        appsEnabled = gates.appsEnabled
 
         // ALL crypto in one detached pass — the instance-key unwrap, roster
         // labels, per-thread ECDH unwraps, previews, titles, app ids. refresh()
@@ -753,6 +770,54 @@ public final class ThreadStore: ObservableObject {
         guard await api.joinThread(id) else { return false }
         await refresh()
         return true
+    }
+
+    // MARK: Paid access levels (member side)
+
+    /// Fetch the access levels fresh (price + this member's subscription state)
+    /// for the Membership view — bypasses the cached `tiers` snapshot so the
+    /// sheet always shows current status after a change.
+    public func membershipTiers() async -> [TierRow] {
+        guard let api else { return [] }
+        return await api.tiers()
+    }
+
+    /// Start checkout for a sellable level. .url → send the member to the
+    /// hosted page; entitlement (and the level key) arrive via the webhook.
+    public func subscribeTier(_ id: String) async -> LChatAPI.BillingResult {
+        guard let api else { return .failed }
+        return await api.subscribeTier(id)
+    }
+
+    /// Switch a subscription to another level in place (prorated). Refreshes on
+    /// success so the new level's key can be picked up.
+    public func changeTier(from: String, to: String) async -> LChatAPI.BillingResult {
+        guard let api else { return .failed }
+        let r = await api.changeTier(from: from, to: to)
+        if case .ok = r { await refresh() }
+        return r
+    }
+
+    /// Cancel at period end — access stays until the paid period runs out.
+    public func cancelTierSub(_ id: String) async -> LChatAPI.BillingResult {
+        guard let api else { return .failed }
+        let r = await api.cancelTierSub(id)
+        if case .ok = r { await refresh() }
+        return r
+    }
+
+    /// Resume an ending subscription (un-cancel the same sub, no new charge).
+    public func resumeTier(_ id: String) async -> LChatAPI.BillingResult {
+        guard let api else { return .failed }
+        let r = await api.resumeTier(id)
+        if case .ok = r { await refresh() }
+        return r
+    }
+
+    /// Open the Stripe billing portal for this level's subscription.
+    public func tierPortal(_ id: String) async -> LChatAPI.BillingResult {
+        guard let api else { return .failed }
+        return await api.tierPortal(id)
     }
 
     // (including us) via ECIES, encrypts the group name, and creates the thread; the

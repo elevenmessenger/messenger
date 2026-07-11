@@ -1,11 +1,12 @@
 // 🤖 Contract test for the public status dashboards: the fields each page in
 // web/status/ declares it reads (its FIELDS manifest) must exist in the JSON
 // deploy/status-publish.sh generates. The fixtures in test/status-fixtures/
-// are the script's own --dry-run output (fleet.json, books.json; regenerate
-// with `./deploy/status-publish.sh --dry-run <dir>` after changing the
-// generator) plus the hand-pinned degraded shape (books-unavailable.json,
-// matching books_unavailable()). If this fails, page and generator have
-// drifted — fix whichever side changed, then the fixtures.
+// are the script's own --dry-run output (fleet.json, books.json,
+// books-no-expenses.json; regenerate with `./deploy/status-publish.sh
+// --dry-run <dir>` after changing the generator — the no-expenses variant via
+// STATUS_DRY_EXPENSES=omit) plus the hand-pinned degraded shape
+// (books-unavailable.json, matching books_unavailable()). If this fails, page
+// and generator have drifted — fix whichever side changed, then the fixtures.
 // node test/status-contract.test.mjs
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -29,6 +30,7 @@ const fleetGF = JSON.parse(read("test/status-fixtures/fleet-getting-full.json"))
 const fleetAC = JSON.parse(read("test/status-fixtures/fleet-at-capacity.json"));
 const books = JSON.parse(read("test/status-fixtures/books.json"));
 const booksDown = JSON.parse(read("test/status-fixtures/books-unavailable.json"));
+const booksNoExp = JSON.parse(read("test/status-fixtures/books-no-expenses.json"));
 
 // Pull the FIELDS manifest out of a page's inline script.
 function fields(html) {
@@ -37,26 +39,36 @@ function fields(html) {
   return [...m[1].matchAll(/"([^"]+)"/g)].map((x) => x[1]);
 }
 
-// Resolve a dotted path against an object; "seg[]" descends into the first
-// element of a non-empty array (the fixture must exercise the array).
+// Resolve a dotted path against an object; "seg[]" descends into a non-empty
+// array — ANY element carrying the rest of the path satisfies it (the
+// expenses providers are heterogeneous by design: month-to-date providers
+// carry month_to_date_cents, flat-rate ones monthly_cents).
 function resolve(obj, path) {
-  let cur = obj;
-  for (const seg of path.split(".")) {
+  const segs = path.split(".");
+  function walk(cur, i) {
+    if (i === segs.length) return cur;
     if (cur === null || typeof cur !== "object") return undefined;
+    const seg = segs[i];
     if (seg.endsWith("[]")) {
-      cur = cur[seg.slice(0, -2)];
-      if (!Array.isArray(cur) || cur.length === 0) return undefined;
-      cur = cur[0];
-    } else {
-      cur = cur[seg];
+      const arr = cur[seg.slice(0, -2)];
+      if (!Array.isArray(arr) || arr.length === 0) return undefined;
+      for (const el of arr) {
+        const v = walk(el, i + 1);
+        if (v !== undefined) return v;
+      }
+      return undefined;
     }
-    if (cur === undefined) return undefined;
+    return walk(cur[seg], i + 1);
   }
-  return cur;
+  return walk(obj, 0);
 }
 
 const indexHtml = read("web/status/index.html");
 const booksHtml = read("web/status/books.html");
+// The carbon tally is COMMITTED data (accrued by tools/carbon-tally.mjs), not
+// dry-run output — the real file is its own fixture.
+const carbon = JSON.parse(read("web/status/carbon.json"));
+const carbonHtml = read("web/status/carbon.html");
 
 await test("fleet page fields all exist in the generator's fleet.json", () => {
   for (const f of fields(indexHtml)) {
@@ -71,10 +83,16 @@ await test("books page fields all exist in one of the two books shapes", () => {
   }
 });
 
+await test("carbon page fields all exist in the committed carbon.json", () => {
+  for (const f of fields(carbonHtml)) {
+    assert.notEqual(resolve(carbon, f), undefined, "carbon.json is missing " + f);
+  }
+});
+
 // A manifest entry nobody reads is drift too: each leaf property must appear
 // in the page's render code, not just the manifest.
 await test("every declared field is actually read by its page", () => {
-  for (const [html, fs] of [[indexHtml, fields(indexHtml)], [booksHtml, fields(booksHtml)]]) {
+  for (const [html, fs] of [[indexHtml, fields(indexHtml)], [booksHtml, fields(booksHtml)], [carbonHtml, fields(carbonHtml)]]) {
     const body = html.slice(html.indexOf("];") + 2);
     for (const f of fs) {
       const leaf = f.split(".").pop().replace("[]", "");
@@ -92,12 +110,86 @@ await test("degraded books shape carries available:false + reason", () => {
 
 // Privacy re-check on the committed fixtures (the dry-run asserts this too —
 // belt and suspenders on what's in git): no fixture hostname, subscription,
-// customer, or transaction id may appear in published output.
+// customer, transaction, or provider-account/workspace id may appear in
+// published output.
 await test("fixtures contain no per-payer ids or hostnames", () => {
-  for (const j of [fleet, fleetGF, fleetAC, books, booksDown]) {
+  for (const j of [fleet, fleetGF, fleetAC, books, booksDown, booksNoExp, carbon]) {
     const s = JSON.stringify(j);
-    assert.ok(!/sub_|cus_|txn_|\.example|\.sock/.test(s), "leak in " + s.slice(0, 80));
+    assert.ok(!/sub_|cus_|txn_|wrkspc_|req_fixture|ce_fixture|\.example|\.sock/.test(s), "leak in " + s.slice(0, 80));
   }
+});
+
+// Expenses publish ITEMIZED by design — decision #19's other half (income
+// aggregates, expenses itemize; the amounts are public on purpose). The
+// schema is still an ALLOWLIST: provider word + one amount + its own billing
+// currency, nothing else — so an account id, invoice id, or resource-level
+// line can't ship by accident. Currencies stay per-provider, never
+// FX-converted, and only usd/eur exist today.
+await test("expenses carry only the allowed itemized schema", () => {
+  const exp = books.expenses;
+  assert.ok(exp, "books fixture carries expenses");
+  assert.deepEqual(Object.keys(exp).sort(), ["month", "providers"], "expenses keys");
+  assert.match(exp.month, /^\d{4}-\d{2}$/, "expenses.month is YYYY-MM");
+  const allowed = {
+    "aws":       ["currency", "month_to_date_cents", "provider"],
+    "hetzner":   ["currency", "monthly_cents", "provider"],
+    "anthropic": ["currency", "month_to_date_cents", "provider"],
+    "claude.ai": ["currency", "monthly_cents", "provider"],
+  };
+  // The dry-run's fixed fixture exercises every provider, in publish order.
+  assert.deepEqual(exp.providers.map((p) => p.provider),
+    ["aws", "hetzner", "anthropic", "claude.ai"], "fixture exercises all providers");
+  for (const p of exp.providers) {
+    assert.ok(p.provider in allowed, "unknown provider " + p.provider);
+    assert.deepEqual(Object.keys(p).sort(), allowed[p.provider], p.provider + " keys");
+    assert.ok(["usd", "eur"].includes(p.currency), p.provider + " currency ∈ {usd,eur}, got " + p.currency);
+    const cents = p.month_to_date_cents ?? p.monthly_cents;
+    assert.ok(Number.isInteger(cents) && cents >= 0, p.provider + " amount is integer cents ≥ 0");
+  }
+});
+
+// No providers resolve → the whole expenses object is omitted (degrade, never
+// zero, never guess). The degraded income shape needn't carry it either.
+await test("expenses omit entirely when no provider resolves", () => {
+  assert.ok(!("expenses" in booksNoExp), "no-expenses fixture must omit the key");
+  assert.equal(booksNoExp.available, true, "omission is independent of income availability");
+});
+
+// The carbon tally must stay internally consistent as entries accrue — the
+// totals are the sum of the ledger, each entry's kg derives from its output
+// tokens × the published factors, and each SOURCE's periods are chronological
+// and non-overlapping (tools/carbon-tally.mjs appends strictly after that
+// source's last period_end; an overlap means two branches double-counted the
+// same window — drop the younger entry and re-run --write). Sources are
+// anonymous name-pair labels, same rule as the fleet's box labels: the tally
+// is public, so never a hostname or username.
+await test("carbon tally arithmetic + per-source chronology hold", () => {
+  const f = carbon.factors_mg_co2e_per_output_token;
+  assert.ok(f.low < f.central && f.central < f.high, "factors ordered");
+  let out = 0, kg = { low: 0, central: 0, high: 0 };
+  const prevEnd = new Map();
+  for (const e of carbon.entries) {
+    assert.match(e.source, /^[a-z]+-[a-z]+$/, "source must be a name-pair label, got " + e.source);
+    assert.ok(["measured", "extrapolated"].includes(e.basis), "basis word: " + e.basis);
+    assert.ok(Date.parse(e.period_start) < Date.parse(e.period_end), "period runs forward");
+    assert.ok(Date.parse(e.period_start) >= (prevEnd.get(e.source) ?? -Infinity),
+      e.source + " periods overlap at " + e.period_start);
+    prevEnd.set(e.source, Date.parse(e.period_end));
+    for (const band of ["low", "central", "high"]) {
+      const want = (e.output_tokens * f[band]) / 1e6; // mg → kg
+      assert.ok(Math.abs(e["kg_" + band] - want) <= 0.06,
+        "entry kg_" + band + " ≠ tokens × factor (" + e["kg_" + band] + " vs " + want.toFixed(2) + ")");
+      kg[band] += e["kg_" + band];
+    }
+    out += e.output_tokens;
+  }
+  assert.equal(carbon.totals.output_tokens, out, "totals.output_tokens is the ledger sum");
+  for (const band of ["low", "central", "high"]) {
+    assert.ok(Math.abs(carbon.totals["kg_" + band] - kg[band]) <= 0.05,
+      "totals.kg_" + band + " is the ledger sum");
+  }
+  assert.equal(Date.parse(carbon.updated_at), Math.max(...carbon.entries.map((e) => Date.parse(e.period_end))),
+    "updated_at is the newest period_end");
 });
 
 // Capacity + hosts publish ABSTRACT levels only (Paul's call: bucketed words,
@@ -114,7 +206,18 @@ await test("hosts + capacity carry only the allowed abstract schema", () => {
     assert.deepEqual(Object.keys(f.hosts).sort(), ["boxes", "count"], name + ": hosts keys");
     assert.equal(f.hosts.count, f.hosts.boxes.length, name + ": count matches boxes");
     for (const b of f.hosts.boxes) {
-      assert.deepEqual(Object.keys(b).sort(), ["asleep", "awake", "label", "load"], name + ": box keys");
+      // region is optional (omitted when the operator sets none). When present
+      // it must be a coarse public area — continent + country — and must never
+      // read like an IP or hostname (no dots-and-digits / label.tld shapes).
+      const base = ["always_on", "asleep", "awake", "label", "load"];
+      if ("region" in b) {
+        assert.deepEqual(Object.keys(b).sort(), base.concat("region"), name + ": box keys");
+        assert.equal(typeof b.region, "string", name + ": region is a string");
+        assert.ok(!/\d+\.\d+|[a-z0-9-]+\.[a-z]{2,}/i.test(b.region),
+          name + ": region reads like an IP/hostname: " + b.region);
+      } else {
+        assert.deepEqual(Object.keys(b).sort(), base, name + ": box keys");
+      }
       // Labels are anonymous ordinals — never a hostname, IP, or URL.
       assert.match(b.label, /^[a-z]+-[a-z]+$/, name + ": box label must be a name-action pair");
       assert.ok([null, "comfortable", "busy", "critical"].includes(b.load),
@@ -137,6 +240,9 @@ await test("capacity fixtures derive plenty / getting-full / at-capacity", () =>
   // box load are independent signals.
   assert.equal(fleetGF.hosts.boxes[0].load, "comfortable");
   assert.equal(fleetAC.hosts.boxes[0].load, "critical");
+  // The STATUS_BOX_REGION seam: the dry-run's fixed coarse region rides
+  // through to the box row verbatim.
+  assert.equal(fleet.hosts.boxes[0].region, "EU · Germany");
 });
 
 if (failures > 0) {

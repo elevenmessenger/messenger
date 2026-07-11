@@ -1,0 +1,434 @@
+<!-- 🤖 Public AI-build carbon tally (the honesty leg of docs/comparison-carbon.md).
+     Fully self-contained: inline CSS/JS, no external requests except
+     ./carbon.json (relative). Unlike fleet/books, the JSON is COMMITTED data
+     (web/status/carbon.json, accrued by tools/carbon-tally.mjs), republished
+     as-is by deploy/status-publish.sh — aggregate token counts and kg only.
+     The JSON stays metric (canonical); the metric/imperial toggle is purely
+     presentational (?units=imperial|metric, remembered per browser). -->
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="color-scheme" content="light dark" />
+<title>Eleven — the carbon tally</title>
+<link rel="icon" type="image/png" href="./icon-192.png" />
+<style>
+  /* Same validated palette roles as index.html (dataviz six-checks, light +
+     dark); violet series hue, secondary ink for all small text (>=4.5:1). */
+  :root {
+    --plane: #f9f9f7; --surface: #fcfcfb;
+    --ink: #0b0b0b; --ink-2: #52514e;
+    --grid: #e1e0d9; --border: rgba(11,11,11,0.10);
+    --series: #4a3aa7;
+    --bad: #b23030; --bad-mark: #d03b3b;
+    --link: #4a3aa7;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --plane: #0d0d0d; --surface: #1a1a19;
+      --ink: #ffffff; --ink-2: #c3c2b7;
+      --grid: #2c2c2a; --border: rgba(255,255,255,0.10);
+      --series: #9085e9;
+      --bad: #e66767; --bad-mark: #e66767;
+      --link: #9085e9;
+    }
+  }
+  * { box-sizing: border-box; margin: 0; }
+  body {
+    background: var(--plane); color: var(--ink);
+    font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+    padding: 24px 16px 48px;
+  }
+  .wrap { max-width: 760px; margin: 0 auto; }
+  a { color: var(--link); }
+  a:focus-visible { outline: 2px solid var(--series); outline-offset: 2px; border-radius: 4px; }
+
+  header { display: flex; align-items: center; gap: 14px; margin-bottom: 6px; }
+  header img { width: 44px; height: 44px; border-radius: 10px; }
+  header h1 { font-size: 22px; font-weight: 650; }
+  header .brand { color: var(--ink-2); font-size: 14px; }
+  .lede { color: var(--ink-2); margin: 6px 0 2px; }
+  .asof { font-weight: 600; margin: 10px 0 24px; }
+
+  .row { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin: 0 0 10px; }
+  .row h2 { margin: 0; }
+  /* Metric/imperial: a labelled two-button group; the selected unit reads by
+     weight + an underline mark, never color alone. */
+  .units { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+  .units button {
+    font: inherit; font-size: 13px; padding: 4px 12px; border: 0; cursor: pointer;
+    background: var(--surface); color: var(--ink-2);
+  }
+  .units button + button { border-left: 1px solid var(--border); }
+  .units button[aria-pressed="true"] {
+    color: var(--ink); font-weight: 650;
+    box-shadow: inset 0 -2px 0 var(--series);
+  }
+  .units button:focus-visible { outline: 2px solid var(--series); outline-offset: -2px; }
+
+  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; margin-bottom: 12px; }
+  .tile { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; }
+  .tile .label { font-size: 13px; color: var(--ink-2); }
+  .tile .value { font-size: 30px; font-weight: 600; margin-top: 2px; }
+  .equiv { color: var(--ink-2); margin: 0 0 28px; }
+
+  section h2 { font-size: 15px; font-weight: 650; margin: 0 0 10px; }
+  section { margin-bottom: 28px; }
+
+  /* Cumulative chart: single series (no legend box — the title names it),
+     2px line, 10%-wash uncertainty band, hairline gridlines, crosshair +
+     one tooltip. The ledger list below is the chart's table view. */
+  figure { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 14px 8px 6px; position: relative; }
+  figure svg { display: block; width: 100%; height: auto; }
+  figcaption { color: var(--ink-2); font-size: 13px; padding: 4px 8px 8px; }
+  #tip {
+    display: none; position: absolute; z-index: 1; pointer-events: none;
+    background: var(--surface); border: 1px solid var(--border); border-radius: 8px;
+    padding: 8px 10px; font-size: 13px; max-width: 240px; box-shadow: 0 2px 8px rgba(0,0,0,0.12);
+  }
+  #tip .big { font-size: 15px; font-weight: 650; }
+  #tip .sub { color: var(--ink-2); }
+  .pt:focus-visible { outline: 2px solid var(--series); outline-offset: 2px; border-radius: 50%; }
+
+  /* Measurement ledger: single-series horizontal bars (central estimate);
+     rows are real text, bars aria-hidden — same mark spec as books.html. */
+  .bars { list-style: none; padding: 0; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; }
+  .bars li { display: grid; grid-template-columns: minmax(120px, 200px) 1fr 5.5em; align-items: center; gap: 12px; padding: 10px 16px; }
+  .bars li + li { border-top: 1px solid var(--grid); }
+  .bars .period { font-size: 14px; font-weight: 600; }
+  .bars .basis { display: block; font-size: 12px; font-weight: 400; color: var(--ink-2); }
+  .bars .track { height: 12px; }
+  .bars .bar { height: 12px; min-width: 2px; background: var(--series); border-radius: 0 4px 4px 0; }
+  .bars .kg { font-size: 14px; color: var(--ink-2); text-align: right; font-variant-numeric: tabular-nums; }
+
+  #error { display: none; background: var(--surface); border: 1px solid var(--bad-mark); border-radius: 12px; padding: 14px 16px; margin-bottom: 24px; }
+  #error.show { display: block; }
+
+  footer { margin-top: 36px; color: var(--ink-2); font-size: 14px; }
+  footer p { margin-top: 6px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <img src="./icon-192.png" alt="" />
+    <div>
+      <p class="brand">Eleven Messenger</p>
+      <h1>The carbon tally</h1>
+    </div>
+  </header>
+  <p class="lede">Eleven is AI-written, and the honest carbon ledger includes
+  the AI: this is a running estimate of the CO₂e cost of the LLM tokens spent
+  <em>building</em> the app. Token counts are exact; the carbon conversion is
+  an estimate with wide error bars, because no model provider publishes
+  per-token figures — <span id="factors">—</span>. Full methodology and
+  honesty notes:
+  <a href="https://github.com/elevenmessenger/messenger/blob/main/docs/comparison-carbon.md">the
+  carbon comparison</a>.</p>
+  <p class="asof">Last measured <time id="asof" datetime="">—</time></p>
+
+  <p id="error" role="alert">Couldn’t load the carbon tally. It may be mid-publish — this page retries every minute.</p>
+
+  <div id="tally">
+    <section aria-labelledby="h-total">
+      <div class="row">
+        <h2 id="h-total">Estimated so far</h2>
+        <div class="units" role="group" aria-label="Measurement units">
+          <button type="button" id="u-metric" aria-pressed="false">Metric</button>
+          <button type="button" id="u-imperial" aria-pressed="false">Imperial</button>
+        </div>
+      </div>
+      <div class="tiles">
+        <div class="tile"><div class="label">Central estimate</div><div class="value" id="t-central">—</div></div>
+        <div class="tile"><div class="label">Honest range</div><div class="value" id="t-range">—</div></div>
+        <div class="tile"><div class="label">Output tokens</div><div class="value" id="t-tokens">—</div></div>
+      </div>
+      <p class="equiv" id="equiv"></p>
+    </section>
+
+    <section aria-labelledby="h-chart">
+      <h2 id="h-chart">Accrual over time</h2>
+      <figure>
+        <svg id="chart" viewBox="0 0 720 240" role="img" aria-label=""></svg>
+        <div id="tip"></div>
+        <figcaption id="chart-cap">Cumulative CO₂e — the line is the central
+        estimate, the wash is the low–high band. Exact figures are in the
+        ledger below.</figcaption>
+      </figure>
+    </section>
+
+    <section aria-labelledby="h-entries">
+      <h2 id="h-entries">The ledger (central estimate per period)</h2>
+      <ul class="bars" id="entries"><li><span class="period">Loading…</span></li></ul>
+      <p class="equiv" id="notcounted"></p>
+    </section>
+  </div>
+
+  <footer>
+    <p><a href="./index.html">Fleet status</a> · <a href="./books.html">The books</a></p>
+    <p>Accrues when we re-measure (at least weekly — the tally is committed to
+    the repo and republished with these dashboards). The running fleet’s own
+    footprint is tiny by comparison: see the carbon comparison linked above.</p>
+  </footer>
+</div>
+
+<script>
+// contract: the fields this page reads from ./carbon.json — kept in sync with
+// web/status/carbon.json (committed) and checked by test/status-contract.test.mjs.
+const FIELDS = [
+  "updated_at",
+  "factors_mg_co2e_per_output_token.low",
+  "factors_mg_co2e_per_output_token.central",
+  "factors_mg_co2e_per_output_token.high",
+  "not_counted",
+  "entries[].period_start", "entries[].period_end", "entries[].source",
+  "entries[].basis", "entries[].output_tokens", "entries[].kg_low",
+  "entries[].kg_central", "entries[].kg_high", "entries[].note",
+  "totals.output_tokens", "totals.kg_low", "totals.kg_central", "totals.kg_high",
+];
+
+const $ = (id) => document.getElementById(id);
+const day = (iso) => new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+const compact = new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 });
+const NS = "http://www.w3.org/2000/svg";
+
+// Everyday equivalents (docs/comparison-carbon.md): a typical petrol car emits
+// ~170 g CO₂e/km, burning 1 L of petrol ≈ 2.3 kg, and the fleet estimate is
+// ~2 g CO₂e per member per year.
+const CAR_G_PER_KM = 170, PETROL_KG_PER_L = 2.3, FLEET_G_PER_MEMBER_YEAR = 2;
+
+// The JSON is canonical metric; imperial is a display conversion only.
+const UNITS = {
+  metric: { mass: "kg", massF: 1, dist: "km", distF: 1, vol: "litres", volF: 1 },
+  imperial: { mass: "lb", massF: 2.20462, dist: "miles", distF: 0.621371, vol: "US gallons", volF: 0.264172 },
+};
+// Resolution: ?units= wins (and is remembered), then the saved choice, then
+// the reader's locale (US customary regions default imperial).
+function initialUnits() {
+  const q = new URLSearchParams(location.search).get("units");
+  if (q === "metric" || q === "imperial") { try { localStorage.setItem("carbonUnits", q); } catch {} return q; }
+  try {
+    const saved = localStorage.getItem("carbonUnits");
+    if (saved === "metric" || saved === "imperial") return saved;
+  } catch {}
+  const region = (new Intl.Locale(navigator.language || "en").region || "").toUpperCase();
+  return ["US", "LR", "MM"].includes(region) ? "imperial" : "metric";
+}
+let units = initialUnits();
+const U = () => UNITS[units];
+// Whole numbers once they're big enough to not need the decimal.
+const nice = (v) => (Math.abs(v) >= 20 ? Math.round(v) : Math.round(v * 10) / 10);
+const mass = (kg) => nice(kg * U().massF);
+
+let lastData = null;
+
+// All rendering is textContent / createElement — never innerHTML of fetched
+// data, even though the feed is our own.
+function render(d) {
+  lastData = d;
+  $("u-metric").setAttribute("aria-pressed", String(units === "metric"));
+  $("u-imperial").setAttribute("aria-pressed", String(units === "imperial"));
+
+  $("asof").dateTime = d.updated_at;
+  $("asof").textContent = new Date(d.updated_at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+
+  const f = d.factors_mg_co2e_per_output_token;
+  $("factors").textContent = "we band public calibration points at " + f.low + "–" + f.high +
+    " mg CO₂e per output token, central " + f.central + " mg";
+
+  $("t-central").textContent = "~" + mass(d.totals.kg_central) + " " + U().mass + " CO₂e";
+  $("t-range").textContent = mass(d.totals.kg_low) + "–" + mass(d.totals.kg_high) + " " + U().mass;
+  $("t-tokens").textContent = compact.format(d.totals.output_tokens);
+
+  const dist = nice(d.totals.kg_central * 1000 / CAR_G_PER_KM * U().distF);
+  const vol = nice(d.totals.kg_central / PETROL_KG_PER_L * U().volF);
+  const memberYears = Math.round(d.totals.kg_central * 1000 / FLEET_G_PER_MEMBER_YEAR);
+  $("equiv").textContent = "Centrally, that’s like driving a petrol car about " + dist + " " + U().dist +
+    " (burning ~" + vol + " " + U().vol + " of petrol) — or roughly " +
+    memberYears.toLocaleString() + " member-years of actually running the service.";
+
+  $("chart-cap").textContent = "Cumulative " + U().mass + " CO₂e — the line is the central estimate, " +
+    "the wash is the low–high band. Exact figures are in the ledger below.";
+  chart(d);
+
+  const list = $("entries");
+  list.replaceChildren();
+  // Ledger order = time order, even when contributor machines interleave.
+  const entries = (d.entries || []).slice().sort((a, b) => Date.parse(a.period_end) - Date.parse(b.period_end));
+  const max = Math.max(1, ...entries.map((e) => e.kg_central));
+  for (const e of entries) {
+    const li = document.createElement("li");
+    const period = document.createElement("span");
+    period.className = "period";
+    period.textContent = day(e.period_start) + " – " + day(e.period_end);
+    const basis = document.createElement("span");
+    basis.className = "basis";
+    basis.textContent = e.source + " · " + e.basis + " · " + compact.format(e.output_tokens) + " output tokens";
+    basis.title = e.note || "";
+    period.append(basis);
+    const track = document.createElement("span");
+    track.className = "track";
+    track.setAttribute("aria-hidden", "true");
+    const bar = document.createElement("span");
+    bar.className = "bar";
+    bar.style.width = (100 * e.kg_central / max) + "%";
+    bar.style.display = "block";
+    track.append(bar);
+    const kg = document.createElement("span");
+    kg.className = "kg";
+    kg.textContent = mass(e.kg_central) + " " + U().mass;
+    li.append(period, track, kg);
+    list.append(li);
+  }
+
+  $("notcounted").textContent = "Known undercounts, on purpose: " + d.not_counted + ".";
+}
+
+// Cumulative line over time: central line + low–high wash. Crosshair snaps to
+// the nearest measurement; points are keyboard-focusable with the same tooltip.
+// Values are cumulated in canonical kg, converted to the display unit at the
+// last moment so labels, ticks, and tooltip always agree.
+function chart(d) {
+  const svg = $("chart");
+  svg.replaceChildren();
+  const round1 = (v) => Math.round(v * 10) / 10;
+  const disp = (kg) => nice(kg * U().massF);
+  // Cumulate in period_end order across ALL sources; the curve starts at the
+  // earliest period_start any source measured from.
+  const ordered = d.entries.slice().sort((a, b) => Date.parse(a.period_end) - Date.parse(b.period_end));
+  const t0 = Math.min(...d.entries.map((e) => Date.parse(e.period_start)));
+  const pts = [{ t: t0, c: 0, lo: 0, hi: 0 }];
+  let c = 0, lo = 0, hi = 0;
+  for (const e of ordered) {
+    c = round1(c + e.kg_central); lo = round1(lo + e.kg_low); hi = round1(hi + e.kg_high);
+    pts.push({ t: Date.parse(e.period_end), c, lo, hi, e });
+  }
+  const W = 720, H = 240, m = { l: 48, r: 86, t: 14, b: 26 };
+  const span = Math.max(1, pts[pts.length - 1].t - pts[0].t);
+  const x = (t) => m.l + (W - m.l - m.r) * (t - pts[0].t) / span;
+  // Scale + ticks live in DISPLAY units so they stay clean after conversion.
+  const hiDisp = hi * U().massF;
+  let step = 1;
+  for (const s of [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000]) { if (hiDisp / s <= 4) { step = s; break; } }
+  const yMax = Math.max(step, Math.ceil(hiDisp / step) * step);
+  const y = (kg) => H - m.b - (H - m.b - m.t) * (kg * U().massF) / yMax;
+  const yD = (v) => H - m.b - (H - m.b - m.t) * v / yMax;
+  const el = (name, attrs, text) => {
+    const n = document.createElementNS(NS, name);
+    for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v);
+    if (text !== undefined) n.textContent = text;
+    svg.append(n);
+    return n;
+  };
+
+  svg.setAttribute("aria-label", "Cumulative carbon estimate from " + day(pts[0].t) +
+    " to " + day(pts[pts.length - 1].t) + ": central " + disp(c) + " " + U().mass +
+    " CO₂e, range " + disp(lo) + " to " + disp(hi) + " " + U().mass + ".");
+
+  for (let v = 0; v <= yMax; v += step) {
+    el("line", { x1: m.l, x2: W - m.r, y1: yD(v), y2: yD(v), stroke: "var(--grid)", "stroke-width": 1 });
+    el("text", { x: m.l - 8, y: yD(v) + 4, "text-anchor": "end", "font-size": 12,
+      fill: "var(--ink-2)", style: "font-variant-numeric: tabular-nums" }, String(v));
+  }
+  for (const p of pts) {
+    el("text", { x: x(p.t), y: H - 8, "text-anchor": "middle", "font-size": 12, fill: "var(--ink-2)" }, day(p.t));
+  }
+
+  const path = (pick) => pts.map((p, i) => (i ? "L" : "M") + x(p.t) + " " + y(pick(p))).join(" ");
+  el("path", { d: path((p) => p.hi) + " " + pts.slice().reverse().map((p) => "L" + x(p.t) + " " + y(p.lo)).join(" ") + " Z",
+    fill: "var(--series)", opacity: 0.1, stroke: "none" });
+  el("path", { d: path((p) => p.c), fill: "none", stroke: "var(--series)",
+    "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round" });
+
+  // Selective direct labels at the right edge; ticks + tooltip carry the rest.
+  const end = pts[pts.length - 1];
+  el("text", { x: x(end.t) + 10, y: y(end.hi) + 4, "font-size": 12, fill: "var(--ink-2)" }, "high " + disp(end.hi));
+  el("text", { x: x(end.t) + 10, y: y(end.c) + 4, "font-size": 12, "font-weight": 650, fill: "var(--ink)" }, "~" + disp(end.c) + " " + U().mass);
+  el("text", { x: x(end.t) + 10, y: y(end.lo) + 12, "font-size": 12, fill: "var(--ink-2)" }, "low " + disp(end.lo));
+
+  const hair = el("line", { y1: m.t, y2: H - m.b, stroke: "var(--grid)", "stroke-width": 1, visibility: "hidden" });
+  const dots = pts.map((p) => el("circle", { cx: x(p.t), cy: y(p.c), r: 4.5, fill: "var(--series)",
+    stroke: "var(--surface)", "stroke-width": 2 }));
+
+  const tip = $("tip");
+  const show = (p, dot) => {
+    hair.setAttribute("x1", x(p.t)); hair.setAttribute("x2", x(p.t));
+    hair.setAttribute("visibility", "visible");
+    dots.forEach((d2, i) => d2.setAttribute("r", pts[i] === p ? 6 : 4.5));
+    tip.replaceChildren();
+    const big = document.createElement("div");
+    big.className = "big";
+    big.textContent = "~" + disp(p.c) + " " + U().mass + " CO₂e";
+    const when = document.createElement("div");
+    when.className = "sub";
+    when.textContent = "by " + day(p.t) + " · range " + disp(p.lo) + "–" + disp(p.hi) + " " + U().mass;
+    tip.append(big, when);
+    if (p.e) {
+      const delta = document.createElement("div");
+      delta.className = "sub";
+      delta.textContent = "+" + disp(p.e.kg_central) + " " + U().mass + " (" + p.e.source + ", " + p.e.basis + ", " +
+        compact.format(p.e.output_tokens) + " output tokens)";
+      tip.append(delta);
+    }
+    tip.style.display = "block";
+    const box = svg.getBoundingClientRect();
+    const px = (x(p.t) / W) * box.width;
+    tip.style.left = Math.min(Math.max(0, px - 60), box.width - tip.offsetWidth - 4) + "px";
+    tip.style.top = Math.max(0, (y(p.c) / H) * box.height - tip.offsetHeight - 14) + "px";
+    void dot;
+  };
+  const hide = () => {
+    hair.setAttribute("visibility", "hidden");
+    dots.forEach((d2) => d2.setAttribute("r", 4.5));
+    tip.style.display = "none";
+  };
+
+  // The crosshair finds the X: the whole plot is the hit area, snapping to the
+  // nearest measurement — nobody has to land on a 2px line.
+  svg.addEventListener("pointermove", (ev) => {
+    const box = svg.getBoundingClientRect();
+    const mx = ((ev.clientX - box.left) / box.width) * W;
+    let best = pts[0];
+    for (const p of pts) if (Math.abs(x(p.t) - mx) < Math.abs(x(best.t) - mx)) best = p;
+    show(best);
+  });
+  svg.addEventListener("pointerleave", hide);
+  pts.forEach((p, i) => {
+    const dot = dots[i];
+    dot.classList.add("pt");
+    dot.setAttribute("tabindex", "0");
+    dot.setAttribute("role", "img");
+    dot.setAttribute("aria-label", "By " + day(p.t) + ": about " + disp(p.c) + " " + U().mass +
+      " CO₂e, range " + disp(p.lo) + " to " + disp(p.hi));
+    dot.addEventListener("focus", () => show(p, dot));
+    dot.addEventListener("blur", hide);
+  });
+}
+
+function setUnits(next) {
+  if (next === units) return;
+  units = next;
+  try { localStorage.setItem("carbonUnits", units); } catch {}
+  if (lastData) render(lastData);
+}
+$("u-metric").addEventListener("click", () => setUnits("metric"));
+$("u-imperial").addEventListener("click", () => setUnits("imperial"));
+
+async function refresh() {
+  try {
+    const res = await fetch("./carbon.json", { cache: "no-cache" });
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    render(await res.json());
+    $("error").classList.remove("show");
+  } catch (e) {
+    // Keep the previous render (no skeleton flash); surface the failure inline.
+    $("error").classList.add("show");
+  }
+}
+refresh();
+setInterval(refresh, 60 * 1000);
+void FIELDS;
+</script>
+</body>
+</html>

@@ -15,6 +15,7 @@ import {
   b64urlToBytes, bytesToB64url, kekFromPRF, unwrapDEK, exportDEK, unpackBlob, openBlob, wrapToPublicKey,
 } from "/static/crypto.js";
 import { beginLogin, runLogin, fetchBlob } from "/static/backup-core.js";
+import { formatCeremonyError } from "/static/ceremony-errors.js";
 import { validRestorePayload, cliReturnURL } from "/static/restore-payload.js";
 
 const $ = (id) => document.getElementById(id);
@@ -179,11 +180,9 @@ async function restore() {
 }
 
 const onError = (err) => {
-  if (err && err.name === "NotAllowedError") {
-    setStatus("Sign-in was cancelled or blocked. If you didn't cancel, try again.", "error");
-  } else {
-    setStatus((err && err.message) || String(err), "error");
-  }
+  // Friendly, specific failure copy (ceremony-errors.js) with the technical
+  // crumb parenthesised — kept on purpose for debugging member reports.
+  setStatus(formatCeremonyError(err, "signin"), "error");
   // Reveal the retry button — the auto-run keeps it hidden until it's needed
   // (a cancelled sheet, or a browser that refuses a no-gesture ceremony).
   $("actions").classList.remove("hidden");

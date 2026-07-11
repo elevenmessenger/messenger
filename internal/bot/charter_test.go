@@ -90,6 +90,38 @@ func TestScheduleNext(t *testing.T) {
 	}
 }
 
+// earliestCharterDue: the wake-time the host reports to the instance — the
+// soonest next occurrence across live charters, 0 with none.
+func TestEarliestCharterDue(t *testing.T) {
+	mk := func(spec ScheduleSpec) *Charter {
+		if err := spec.validate(); err != nil {
+			t.Fatal(err)
+		}
+		return &Charter{Schedule: spec}
+	}
+	now := time.Date(2026, 7, 9, 10, 0, 0, 0, time.UTC)
+
+	if got := earliestCharterDue(map[string]*Charter{}, now); got != 0 {
+		t.Fatalf("no charters: got %d, want 0", got)
+	}
+
+	live := map[string]*Charter{
+		"bot-a": mk(ScheduleSpec{Every: "6h"}),   // 16:00
+		"bot-b": mk(ScheduleSpec{At: "12:30"}),   // 12:30 UTC today — the soonest
+		"bot-c": mk(ScheduleSpec{Every: "180m"}), // 13:00
+	}
+	want := time.Date(2026, 7, 9, 12, 30, 0, 0, time.UTC).Unix()
+	if got := earliestCharterDue(live, now); got != want {
+		t.Fatalf("earliest = %d, want %d (12:30 UTC)", got, want)
+	}
+
+	// The result is always strictly in the future (Schedule.next's contract) —
+	// the report can never be born stale.
+	if got := earliestCharterDue(live, now); got <= now.Unix() {
+		t.Fatalf("earliest %d not after now %d", got, now.Unix())
+	}
+}
+
 func TestValidateCharter(t *testing.T) {
 	good := func() *Charter {
 		return &Charter{

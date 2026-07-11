@@ -39,6 +39,7 @@ async function init() {
   wireGroupName();
   wireServerAvatar();
   wireUserInvites();
+  wireFeatures();
   wireUpdates();
   wireCustomApps();
   wireTestPush();
@@ -64,6 +65,39 @@ async function wireUserInvites() {
     }
     toast(box.checked ? "Members can now invite people" : "Only you can invite now");
   };
+}
+
+// ---- feature gates (AI / bots / apps) ------------------------------------
+
+// Each toggle is one partial settings write (like userInvites); the server
+// enforces the gates — the console just flips them. Bots off also hides the
+// "Add an agent" section: minting an agent invite would 403 anyway.
+async function wireFeatures() {
+  const rows = [
+    ["aiEnabled", "ai_enabled", "AI replies are on", "AI replies are off — helpers answer commands only"],
+    ["botsEnabled", "bots_enabled", "Members can create bots again", "Bot creation is off — existing bots keep running"],
+    ["appsEnabled", "apps_enabled", "Apps are back in the New-chat menu", "Apps are off — existing app chats keep working"],
+  ];
+  const agentSection = document.getElementById("agentSection");
+  const syncAgentSection = (botsOn) => agentSection.classList.toggle("hidden", !botsOn);
+  let settings = {};
+  try {
+    settings = await (await api("GET", "/api/admin/settings")).json();
+  } catch {}
+  for (const [domId, key, onMsg, offMsg] of rows) {
+    const box = document.getElementById(domId);
+    box.checked = settings[key] !== false; // default on (older servers omit it)
+    if (key === "bots_enabled") syncAgentSection(box.checked);
+    box.onchange = async () => {
+      const res = await api("POST", "/api/admin/settings", { [key]: box.checked });
+      if (!res.ok) {
+        box.checked = !box.checked; // revert on failure
+        return toast("Couldn't save that");
+      }
+      if (key === "bots_enabled") syncAgentSection(box.checked);
+      toast(box.checked ? onMsg : offMsg);
+    };
+  }
 }
 
 // ---- updates (auto-update settings + what the channel offers) -----------

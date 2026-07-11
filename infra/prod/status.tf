@@ -3,7 +3,8 @@
 # deploy/status-publish.sh on the router box) and the two static viewer pages
 # (web/status/). Everything in it is AGGREGATE BY DESIGN: fleet counts and
 # version distribution with no hostnames, and Stripe income as totals only —
-# decision #19 (income publishes aggregated, never per-payer) and invariant 12
+# decision #19 (income publishes aggregated, never per-payer; expenses are the
+# deliberate mirror image and publish itemized per provider) and invariant 12
 # (no PII in our stores) are enforced upstream in the generator; this bucket
 # only ever receives what passed that gate. docs/status.md is the guide.
 #
@@ -79,10 +80,11 @@ resource "aws_s3_bucket_policy" "status" {
   depends_on = [aws_s3_bucket_public_access_block.status]
 }
 
-# The publisher's credentials: object put/get + list on this bucket, nothing
-# else in the account — and no DeleteObject, so a leaked publisher key can
-# overwrite the current dashboards (noncurrent versions survive; versioning is
-# the rollback) but never destroy history. Mint the access key by hand
+# The publisher's credentials: object put/get + list on this bucket plus
+# read-only Cost Explorer, nothing else in the account — and no DeleteObject,
+# so a leaked publisher key can overwrite the current dashboards (noncurrent
+# versions survive; versioning is the rollback) but never destroy history.
+# Mint the access key by hand
 # (aws iam create-access-key --user-name status-publisher) — keys never land
 # in tofu state; they go in /data/status.env on the router box.
 resource "aws_iam_user" "status_publisher" {
@@ -103,6 +105,18 @@ data "aws_iam_policy_document" "status_publisher" {
       "s3:PutObject",
     ]
     resources = ["${aws_s3_bucket.status.arn}/*"]
+  }
+
+  # The books page's expenses section: the publisher asks Cost Explorer for
+  # the account's month-to-date spend (deploy/status-publish.sh, cached — CE
+  # bills per request). ce:GetCostAndUsage has no resource-level scoping, so
+  # "*" is the narrowest possible grant; it exposes only read-only cost
+  # metadata, which is exactly what we deliberately publish anyway (decision
+  # #19: expenses itemize).
+  statement {
+    sid       = "ReadCostAndUsage"
+    actions   = ["ce:GetCostAndUsage"]
+    resources = ["*"]
   }
 }
 

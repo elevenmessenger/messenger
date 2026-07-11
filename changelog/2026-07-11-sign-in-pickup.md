@@ -1,0 +1,1 @@
+🤖 Saving your access no longer gets stuck. When you finish signing in, Eleven now notices right away and carries the conversation on — including on iPhone home-screen apps and in the Mac app, where the sign-in finishes in a separate browser window. No more tapping "Continue" or being asked to skip something you already did.
