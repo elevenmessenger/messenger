@@ -578,6 +578,11 @@ CREATE TABLE IF NOT EXISTS member_bots (
 		// never force-joined). Admin-set, meaningful only while visibility is
 		// 'open' — joining still needs no key material beyond open_key.
 		"ALTER TABLE threads ADD COLUMN default_join INTEGER NOT NULL DEFAULT 0",
+		// One-way mint marker: set (transactionally, with the first grants)
+		// when a level's key is first created. "Zero key rows" must NOT mean
+		// "never minted" — holders can all be removed later, and silently
+		// minting a SECOND key would seal every group gated under the first.
+		"ALTER TABLE tiers ADD COLUMN key_minted INTEGER NOT NULL DEFAULT 0",
 		// Level-gated open groups: the tier whose members may discover/join
 		// this open group ('' / NULL = every member; the open_key is then
 		// wrapped under that TIER's key instead of the instance key). Fixed
@@ -1362,6 +1367,12 @@ func (db *DB) removeUser(id string) error {
 		{"DELETE FROM device_tokens WHERE user_id = ?", []any{id}},
 		{"DELETE FROM key_invites WHERE user_id = ?", []any{id}},
 		{"DELETE FROM instance_keys WHERE user_id = ?", []any{id}},
+		// Access levels: their memberships and key copies go too — a removed
+		// member must not linger as a ghost holder (which would block the
+		// "key lost" detection) or a ghost member (wrong counts, a forever
+		// "keys on their way" line in the Admin app).
+		{"DELETE FROM user_tiers WHERE user_id = ?", []any{id}},
+		{"DELETE FROM tier_keys WHERE user_id = ?", []any{id}},
 		{"DELETE FROM dm_pairs WHERE user_a = ? OR user_b = ?", []any{id, id}},
 		{"DELETE FROM reactions WHERE token = ?", []any{id}},
 		{"DELETE FROM messages WHERE author_hash = ?", []any{id}},
@@ -1652,6 +1663,9 @@ type Tier struct {
 	Mine    bool     `json:"mine,omitempty"`
 	Wrapped string   `json:"wrapped,omitempty"`
 	Have    []string `json:"have,omitempty"`
+	// KeyLost: the key was minted but every holder is gone — unrecoverable
+	// (grants are refused with 410); the level should be deleted and remade.
+	KeyLost bool `json:"key_lost,omitempty"`
 }
 
 func (db *DB) createTier(name string) (string, error) {
@@ -1664,9 +1678,11 @@ func (db *DB) createTier(name string) (string, error) {
 	return id, err
 }
 
-// deleteTier removes the tier, its memberships and its key rows. Groups whose
-// open_key is wrapped under this tier's key (a later layer) keep their blobs —
-// existing holders keep decrypting, exactly like closing an open group.
+// deleteTier removes the tier, its memberships and its key rows. Callers must
+// refuse deletion while any thread is gated on this level (tierGatesThreads):
+// a gated group's open_key is wrapped under this key, and for self-serve
+// joiners that wrap is their ONLY key source — deleting it would seal the
+// group's name and history on their devices for good.
 func (db *DB) deleteTier(id string) error {
 	tx, err := db.sql.Begin()
 	if err != nil {
@@ -1744,6 +1760,52 @@ func (db *DB) grantTierKey(tierID, userID, wrapped string) error {
 	return err
 }
 
+var errAlreadyMinted = errors.New("tier key already minted")
+
+// mintTierKeys is the ONE-TIME key creation for a level: it flips key_minted
+// and stores the initial grants in a single transaction. The guarded UPDATE
+// makes concurrent minters serialize — exactly one wins; the loser's key
+// never enters the tier (it reloads and proceeds as a nudger/holder instead).
+func (db *DB) mintTierKeys(tierID string, grants []ThreadMemberKey) error {
+	tx, err := db.sql.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	res, err := tx.Exec("UPDATE tiers SET key_minted = 1 WHERE id = ? AND key_minted = 0", tierID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return errAlreadyMinted
+	}
+	for _, g := range grants {
+		if _, err := tx.Exec(
+			"INSERT INTO tier_keys(tier_id, user_id, wrapped) VALUES(?, ?, ?) ON CONFLICT(tier_id, user_id) DO NOTHING",
+			tierID, g.UserID, g.Wrapped); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func (db *DB) tierKeyMinted(tierID string) bool {
+	var x int
+	if db.sql.QueryRow("SELECT COALESCE(key_minted, 0) FROM tiers WHERE id = ?", tierID).Scan(&x) != nil {
+		return false
+	}
+	return x == 1
+}
+
+// tierGatesThreads counts threads (any visibility) whose gate is this level —
+// the deletion guard: those groups' open_keys are wrapped under this level's
+// key forever, so deleting the level would seal them for self-serve joiners.
+func (db *DB) tierGatesThreads(tierID string) int {
+	var n int
+	db.sql.QueryRow("SELECT COUNT(*) FROM threads WHERE open_tier = ?", tierID).Scan(&n)
+	return n
+}
+
 // tierMemberIDs / tierHolderIDs feed the targeted WS prods: a key nudge goes
 // only to members who can actually help (holders), a grant prod only to the
 // members who just received a copy.
@@ -1777,7 +1839,7 @@ func (db *DB) idColumn(query, arg string) ([]string, error) {
 // their wrapped key copy, and who already holds one.
 func (db *DB) listTiers(userID string) ([]Tier, error) {
 	rows, err := db.sql.Query(`
-		SELECT t.id, t.name, t.created_at, COALESCE(k.wrapped, ''),
+		SELECT t.id, t.name, t.created_at, COALESCE(k.wrapped, ''), COALESCE(t.key_minted, 0),
 		  EXISTS(SELECT 1 FROM user_tiers m WHERE m.tier_id = t.id AND m.user_id = ?)
 		FROM tiers t
 		LEFT JOIN tier_keys k ON k.tier_id = t.id AND k.user_id = ?
@@ -1787,11 +1849,14 @@ func (db *DB) listTiers(userID string) ([]Tier, error) {
 	}
 	defer rows.Close()
 	out := []Tier{}
+	minted := []bool{}
 	for rows.Next() {
 		var t Tier
-		if err := rows.Scan(&t.ID, &t.Name, &t.CreatedAt, &t.Wrapped, &t.Mine); err != nil {
+		var m int
+		if err := rows.Scan(&t.ID, &t.Name, &t.CreatedAt, &t.Wrapped, &m, &t.Mine); err != nil {
 			return nil, err
 		}
+		minted = append(minted, m == 1)
 		out = append(out, t)
 	}
 	if err := rows.Err(); err != nil {
@@ -1804,6 +1869,7 @@ func (db *DB) listTiers(userID string) ([]Tier, error) {
 		if out[i].Have, err = db.tierHolderIDs(out[i].ID); err != nil {
 			return nil, err
 		}
+		out[i].KeyLost = minted[i] && len(out[i].Have) == 0
 	}
 	return out, nil
 }

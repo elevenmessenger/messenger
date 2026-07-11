@@ -61,18 +61,18 @@ public struct DiscoverGroupsView: View {
                     .foregroundStyle(failedJoin == g.id ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
             }
             Spacer(minLength: 8)
-            if g.locked || g.keyPending {
+            if g.joined {
+                Button("Open") { onOpen(g.id) }
+                    .buttonStyle(.bordered)
+                    .buttonBorderShape(.capsule)
+                    .accessibilityLabel("Open \(g.title)")
+            } else if g.locked || g.keyPending {
                 // No dead Join buttons: a lock is information, not an error,
                 // and the state is carried by the row text too (never a
                 // glyph alone).
                 Image(systemName: g.locked ? "lock" : "hourglass")
                     .foregroundStyle(.secondary)
                     .accessibilityLabel(g.locked ? "Locked" : "Waiting for your key")
-            } else if g.joined {
-                Button("Open") { onOpen(g.id) }
-                    .buttonStyle(.bordered)
-                    .buttonBorderShape(.capsule)
-                    .accessibilityLabel("Open \(g.title)")
             } else {
                 Button { join(g) } label: {
                     if joining == g.id { ProgressView().controlSize(.small) } else { Text("Join") }

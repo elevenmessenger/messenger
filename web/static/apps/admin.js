@@ -431,10 +431,19 @@ export const app = defineApp({
         head.append(name, count, spacer, editBtn, delBtn);
         box.appendChild(head);
 
+        if (level.key_lost) {
+          // Minted once, every holder gone — unrecoverable by design (keys
+          // never re-mint under groups wrapped to the old one). Say so.
+          const lost = document.createElement("div");
+          lost.style.cssText = "font-size:12px;color:var(--danger);margin-top:4px";
+          lost.textContent =
+            "This level's key was lost when its last member left. Delete it and create a new one.";
+          box.appendChild(lost);
+        }
         // Members whose key copy hasn't landed yet: honest inline status, the
         // same "on its way" register as photo syncing (never a toast).
         const missing = (level.members || []).filter((uid) => !(level.have || []).includes(uid));
-        if (missing.length) {
+        if (!level.key_lost && missing.length) {
           const wait = document.createElement("div");
           wait.style.cssText = "font-size:12px;color:var(--muted);margin-top:4px";
           wait.textContent =
@@ -492,10 +501,17 @@ export const app = defineApp({
           box.appendChild(editor);
         };
         delBtn.onclick = async () => {
-          if (!confirm(`Delete the "${level.name}" access level? Members keep their chats; only the level goes away.`)) return;
+          if (!confirm(`Delete the "${level.name}" access level?`)) return;
           delBtn.disabled = true;
-          const ok = await bridge.deleteTier(level.id);
-          flash(levelsStatus, ok ? "Deleted." : "Couldn't delete — try again.");
+          const status = await bridge.deleteTier(level.id);
+          flash(
+            levelsStatus,
+            status === 200
+              ? "Deleted."
+              : status === 409
+                ? "Can't delete — groups are still limited to this level."
+                : "Couldn't delete — try again.",
+          );
           await paintLevels();
         };
         levelsList.appendChild(box);

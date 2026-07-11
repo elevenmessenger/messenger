@@ -2352,6 +2352,14 @@ func TestLevelGatedGroups(t *testing.T) {
 	if code, _ := post("/api/threads/"+gid+"/visibility", `{"token":"`+tokB+`","visibility":"open","open_key":"gk2","open_tier":"`+tid+`"}`); code != 200 {
 		t.Fatalf("reopen with the same gate: code=%d", code)
 	}
+	// Reopening needs NO key blob at all — the stored open_key survives, so
+	// any member can reopen (symmetric with closing).
+	if code, _ := post("/api/threads/"+gid+"/visibility", `{"token":"`+tokB+`","visibility":"invite"}`); code != 200 {
+		t.Fatalf("re-close: code=%d", code)
+	}
+	if code, _ := post("/api/threads/"+gid+"/visibility", `{"token":"`+tokB+`","visibility":"open","open_tier":"`+tid+`"}`); code != 200 {
+		t.Fatalf("keyless reopen: code=%d", code)
+	}
 	resp2, _ := http.Get(ts.URL + "/api/threads/open?token=" + tokB)
 	defer resp2.Body.Close()
 	var dir2 struct {
@@ -2360,6 +2368,15 @@ func TestLevelGatedGroups(t *testing.T) {
 	_ = json.NewDecoder(resp2.Body).Decode(&dir2)
 	if len(dir2.Threads) != 1 || dir2.Threads[0].OpenKey != "gk" || !dir2.Threads[0].Eligible {
 		t.Fatalf("after reopen: %+v", dir2.Threads)
+	}
+
+	// default_join is refused on gated groups (the sweep skips them — a saved
+	// flag would be a silent lie).
+	if err := srv.db.setUserRole(uidB, "admin"); err != nil {
+		t.Fatalf("setUserRole: %v", err)
+	}
+	if code, _ := post("/api/threads/"+gid+"/default", `{"token":"`+tokB+`","default":true}`); code != 400 {
+		t.Fatalf("default on gated group: code=%d, want 400", code)
 	}
 }
 
@@ -2371,4 +2388,116 @@ func mustUID(t *testing.T, srv *Server, token string) string {
 		t.Fatalf("no uid for token")
 	}
 	return uid
+}
+
+
+// TestTierKeyLifecycle pins the one-way mint and the honest dead ends: a
+// minted level whose holders are all gone is LOST (410, never re-minted), a
+// level still gating groups can't be deleted, and removing a user cascades
+// their tier rows.
+func TestTierKeyLifecycle(t *testing.T) {
+	ts, srv := newTestServer(t)
+
+	mkUser := func(label string) (tok, uid string) {
+		u, err := srv.db.createUser(label)
+		if err != nil {
+			t.Fatalf("createUser %s: %v", label, err)
+		}
+		if err := srv.db.createKeyInvite("inv-"+label, u, "wrap", testClaimHash, 0); err != nil {
+			t.Fatalf("createKeyInvite %s: %v", label, err)
+		}
+		tk, ok, err := srv.db.claimKeyInvite("inv-"+label, label, "", testClaimSecret)
+		if err != nil || !ok {
+			t.Fatalf("claimKeyInvite %s: ok=%v err=%v", label, ok, err)
+		}
+		if err := srv.db.setUserPublicKey(u, "pub-"+label); err != nil {
+			t.Fatalf("setUserPublicKey %s: %v", label, err)
+		}
+		return tk, u
+	}
+	do := func(method, path, body string) int {
+		req, _ := http.NewRequest(method, ts.URL+path, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("%s %s: %v", method, path, err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+
+	tokAdmin, uidAdmin := mkUser("Root")
+	if err := srv.db.setUserRole(uidAdmin, "admin"); err != nil {
+		t.Fatalf("setUserRole: %v", err)
+	}
+	tokB, uidB := mkUser("Bea")
+
+	tid, err := srv.db.createTier("Coaches")
+	if err != nil {
+		t.Fatalf("createTier: %v", err)
+	}
+	if code := do("POST", "/api/tiers/"+tid+"/members", `{"token":"`+tokAdmin+`","user_id":"`+uidB+`"}`); code != 200 {
+		t.Fatalf("assign: code=%d", code)
+	}
+	if code := do("POST", "/api/tiers/"+tid+"/keys", `{"token":"`+tokAdmin+`","grants":[{"user_id":"`+uidB+`","wrapped":"wb"}]}`); code != 200 {
+		t.Fatalf("mint: code=%d", code)
+	}
+
+	// Mint is one-way: a second mint can never happen (db-level serialization).
+	if err := srv.db.mintTierKeys(tid, nil); err != errAlreadyMinted {
+		t.Fatalf("second mint: err=%v, want errAlreadyMinted", err)
+	}
+
+	// Bea gates a group on the level, then loses her level membership: the
+	// level is minted with ZERO holders → the key is lost, loudly.
+	code := 0
+	{
+		resp, err := http.Post(ts.URL+"/api/threads", "application/json",
+			strings.NewReader(`{"token":"`+tokB+`","kind":"group","visibility":"open","open_key":"gk","open_tier":"`+tid+`","members":[{"user_id":"`+uidB+`","wrapped":""}]}`))
+		if err != nil {
+			t.Fatalf("create gated: %v", err)
+		}
+		code = resp.StatusCode
+		resp.Body.Close()
+	}
+	if code != 200 {
+		t.Fatalf("create gated group: code=%d", code)
+	}
+	if code := do("POST", "/api/tiers/"+tid+"/remove", `{"token":"`+tokAdmin+`","user_id":"`+uidB+`"}`); code != 200 {
+		t.Fatalf("unassign holder: code=%d", code)
+	}
+	if code := do("POST", "/api/tiers/"+tid+"/keys", `{"token":"`+tokAdmin+`","grants":[{"user_id":"`+uidB+`","wrapped":"w2"}]}`); code != 410 {
+		t.Fatalf("grant on lost key: code=%d, want 410 (never a silent re-mint)", code)
+	}
+	tiers, err := srv.db.listTiers(uidAdmin)
+	if err != nil || len(tiers) != 1 || !tiers[0].KeyLost {
+		t.Fatalf("key_lost not reported: %+v err=%v", tiers, err)
+	}
+
+	// The level still gates a group → deletion refused with the reason.
+	if code := do("DELETE", "/api/tiers/"+tid, `{"token":"`+tokAdmin+`"}`); code != 409 {
+		t.Fatalf("delete while gating: code=%d, want 409", code)
+	}
+
+	// removeUser cascades tier rows: re-assign Bea, grant via a fresh level,
+	// then remove her — no ghost membership or holdership may remain.
+	tid2, err := srv.db.createTier("Founders")
+	if err != nil {
+		t.Fatalf("createTier 2: %v", err)
+	}
+	if err := srv.db.assignTier(tid2, uidB, "admin"); err != nil {
+		t.Fatalf("assignTier: %v", err)
+	}
+	if err := srv.db.mintTierKeys(tid2, []ThreadMemberKey{{UserID: uidB, Wrapped: "wb2"}}); err != nil {
+		t.Fatalf("mint 2: %v", err)
+	}
+	if err := srv.db.removeUser(uidB); err != nil {
+		t.Fatalf("removeUser: %v", err)
+	}
+	if ms, _ := srv.db.tierMemberIDs(tid2); len(ms) != 0 {
+		t.Fatalf("ghost tier membership after removeUser: %v", ms)
+	}
+	if hs, _ := srv.db.tierHolderIDs(tid2); len(hs) != 0 {
+		t.Fatalf("ghost key holder after removeUser: %v", hs)
+	}
 }

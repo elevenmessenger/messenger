@@ -496,7 +496,10 @@ public final class ThreadStore: ObservableObject {
             // still on its way to this device.
             let gate = row.open_tier ?? ""
             let tierName = row.tier_name ?? ""
-            if !gate.isEmpty && !(row.eligible ?? false) {
+            let joined = row.joined ?? false
+            // Joined always wins: membership IS access, so a member of a
+            // gated group they've since left the level of still gets Open.
+            if !joined && !gate.isEmpty && !(row.eligible ?? false) {
                 out.append(DiscoverGroup(id: row.id,
                                          title: tierName.isEmpty ? "A limited group" : "A group for \(tierName)",
                                          memberCount: row.member_count ?? 0,
@@ -509,13 +512,22 @@ public final class ThreadStore: ObservableObject {
                 out.append(DiscoverGroup(id: row.id,
                                          title: tierName.isEmpty ? "Open group" : "A \(tierName) group",
                                          memberCount: row.member_count ?? 0,
-                                         joined: row.joined ?? false, defaultJoin: false,
-                                         keyPending: true, tierName: tierName))
+                                         joined: joined, defaultJoin: false,
+                                         keyPending: !joined, tierName: tierName))
                 continue
             }
             guard let payload = try? src.decryptJSON(OpenKeyPayload.self, blob: row.open_key),
                   let raw = Data(base64urlEncoded: payload.k),
-                  let key = try? GroupKey(rawKey: raw) else { continue }
+                  let key = try? GroupKey(rawKey: raw) else {
+                if joined {
+                    // Undecryptable but ours: keep the row navigable.
+                    out.append(DiscoverGroup(id: row.id,
+                                             title: tierName.isEmpty ? "Open group" : "A group for \(tierName)",
+                                             memberCount: row.member_count ?? 0,
+                                             joined: true, defaultJoin: false, tierName: tierName))
+                }
+                continue
+            }
             var title = "Open group"
             if let nb = row.name_blob, !nb.isEmpty,
                let n = (try? key.decryptJSON(GroupNamePayload.self, blob: nb))?.name, !n.isEmpty {

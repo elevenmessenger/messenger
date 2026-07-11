@@ -1288,8 +1288,36 @@ async function loadTiers() {
         body: JSON.stringify({ token: session.token }),
       }).catch(() => {});
     }
+    // Holder-side self-healing (grantInstanceKeyTo's rule, per level): wrap
+    // our copy to any member still missing theirs — no nudge needed, so key
+    // delivery survives the one-shot prod being missed.
+    if (tierKeyB64[t.id]) {
+      const have = new Set(t.have || []);
+      const grants = [];
+      for (const uid of (t.members || []).filter((u) => !have.has(u))) {
+        const e = roster.find((x) => x.user_id === uid && x.public_key);
+        if (e) grants.push({ user_id: uid, wrapped: await wrapThreadKey(tierKeyB64[t.id], e.public_key) });
+      }
+      if (grants.length) {
+        fetch(`/api/tiers/${encodeURIComponent(t.id)}/keys`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ token: session.token, grants }),
+        }).catch(() => {});
+      }
+    }
   }
 }
+
+// Access levels re-sync on focus (throttled): the instance key polls on a
+// timer; levels get the cheaper version — returning to the tab retries key
+// delivery both ways (our nudge, our holder backfill).
+let tiersFocusSyncAt = 0;
+window.addEventListener("focus", () => {
+  if (!session || Date.now() - tiersFocusSyncAt < 60000) return;
+  tiersFocusSyncAt = Date.now();
+  loadTiers();
+});
 
 // Make sure every member of a level holds its key, as far as THIS client can:
 // wrap with our copy if we hold one, or mint if nobody holds one yet (the mint
@@ -1315,12 +1343,19 @@ async function ensureTierKeys(id) {
     const e = roster.find((x) => x.user_id === uid && x.public_key);
     if (e) grants.push({ user_id: uid, wrapped: await wrapThreadKey(b64, e.public_key) });
   }
-  if (grants.length) {
-    await fetch(`/api/tiers/${encodeURIComponent(id)}/keys`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ token: session.token, grants }),
-    });
+  if (!grants.length) return; // a key that reached nobody must not be installed
+  const r = await fetch(`/api/tiers/${encodeURIComponent(id)}/keys`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ token: session.token, grants }),
+  });
+  if (!r.ok) {
+    // Lost a mint race (409), the level's key is gone (410), or auth/server
+    // trouble — NEVER install a key the server rejected: a locally-kept
+    // loser key would gate groups nobody else can open. Reload and let the
+    // holder/nudge machinery take over from the server's truth.
+    await loadTiers();
+    return;
   }
   if (minting && (level.members || []).includes(myUserId)) {
     tierKeyB64[id] = b64;
@@ -3883,6 +3918,8 @@ setSetupBridge({
       return null;
     }
   },
+  // Returns the HTTP status (200 ok, 409 = still gating groups) so the Admin
+  // app can say WHY a delete was refused instead of a generic failure.
   deleteTier: async (id) => {
     try {
       const r = await fetch(`/api/tiers/${encodeURIComponent(id)}`, {
@@ -3890,9 +3927,9 @@ setSetupBridge({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ token: session.token }),
       });
-      return r.ok;
+      return r.status;
     } catch {
-      return false;
+      return 0;
     }
   },
   // Set a level's membership to exactly memberIds: assign the missing, remove
@@ -6070,7 +6107,10 @@ async function editGroup() {
   let openCb = null;
   let defaultCb = null;
   let gateSel = null;
-  if (instanceKey && threadKeyB64[id]) {
+  // First open needs wrap keys on this device; a reopen needs none (the
+  // server kept the blob) — so an already-opened group offers the toggle to
+  // any member.
+  if ((instanceKey && threadKeyB64[id]) || t.open_key) {
     const optRow = (label, descText) => {
       const row = document.createElement("label");
       row.className = "opt-row";
@@ -6127,7 +6167,7 @@ async function editGroup() {
     // Default groups are space policy (who lands where on arrival), so the
     // choice is admin-only — and only meaningful while the group is open.
     const meEntry = roster.find((e) => e.user_id === myUserId);
-    if (meEntry && meEntry.role === "admin") {
+    if (meEntry && meEntry.role === "admin" && !t.open_tier) {
       defaultCb = optRow(
         "New members join automatically",
         "Everyone who joins the space starts in this group. Nobody already here is added.",
@@ -6175,12 +6215,16 @@ async function editGroup() {
           const body = { token: session.token, visibility: openCb.checked ? "open" : "invite" };
           if (openCb.checked) {
             // First open: wrap under the picked gate's key (or the instance
-            // key for everyone). Reopen: the server keeps the original
-            // open_key and requires the original gate named again.
+            // key for everyone). Reopen: send NO key — the server kept the
+            // original open_key (never overwritten), it only wants the
+            // original gate named again. That keeps close/reopen symmetric:
+            // any member can do either, wrap keys not required.
             const gate = t.open_key ? t.open_tier || "" : (gateSel && gateSel.value) || "";
-            const src = gate ? tierKeys[gate] : instanceKey;
-            if (!src) throw new Error("no wrapping key");
-            body.open_key = await encrypt(src, { k: threadKeyB64[id] });
+            if (!t.open_key) {
+              const src = gate ? tierKeys[gate] : instanceKey;
+              if (!src) throw new Error("no wrapping key");
+              body.open_key = await encrypt(src, { k: threadKeyB64[id] });
+            }
             if (gate) body.open_tier = gate;
           }
           const r = await fetch(`/api/threads/${encodeURIComponent(id)}/visibility`, {
@@ -7099,24 +7143,24 @@ async function showDiscover() {
   card.appendChild(list);
   await loadTiers(); // gate keys + level names for the rows below
   for (const row of rows) {
-    // Three states: joinable (we can decrypt), locked to another level (an
-    // honest lock — the name STAYS sealed, that's the feature), or ours but
-    // the level key hasn't reached this device yet.
-    const locked = row.open_tier && !row.eligible;
-    const keyPending = row.open_tier && row.eligible && !tierKeys[row.open_tier];
-    let name = "Open group";
-    if (locked) {
-      name = row.tier_name ? `A group for ${row.tier_name}` : "A limited group";
-    } else if (keyPending) {
-      name = row.tier_name ? `A ${row.tier_name} group` : "Open group";
-    } else {
-      try {
-        const src = row.open_tier ? tierKeys[row.open_tier] : instanceKey;
-        const key = await importKey((await decrypt(src, row.open_key)).k);
-        if (row.name_blob) name = (await decrypt(key, row.name_blob)).name || name;
-      } catch (e) {
-        console.error("discover row", row.id, e);
-        continue; // an undecryptable row is unjoinable — don't offer it
+    // Row states: joined always wins (membership IS access — Open must work
+    // even if we've since left the gate level); then locked to another level
+    // (an honest lock — the name STAYS sealed, that's the feature); then
+    // ours-but-the-key-hasn't-arrived.
+    const joined = !!row.joined;
+    const locked = !joined && row.open_tier && !row.eligible;
+    const keyPending = !joined && !locked && row.open_tier && !tierKeys[row.open_tier];
+    let name = row.tier_name ? `A group for ${row.tier_name}` : "Open group";
+    if (!locked && !keyPending) {
+      const src = row.open_tier ? tierKeys[row.open_tier] : instanceKey;
+      if (src) {
+        try {
+          const key = await importKey((await decrypt(src, row.open_key)).k);
+          if (row.name_blob) name = (await decrypt(key, row.name_blob)).name || name;
+        } catch (e) {
+          console.error("discover row", row.id, e);
+          if (!joined) continue; // undecryptable AND unjoinable — don't offer it
+        }
       }
     }
     const item = document.createElement("div");
@@ -7129,7 +7173,9 @@ async function showDiscover() {
     const sub = document.createElement("span");
     sub.className = "helper-desc";
     const count = row.member_count === 1 ? "1 member" : `${row.member_count} members`;
-    if (locked) {
+    if (joined && row.open_tier && !row.eligible) {
+      sub.textContent = `${count} · you're in, but no longer in ${row.tier_name || "its level"}`;
+    } else if (locked) {
       sub.textContent = row.tier_name ? `${count} · for ${row.tier_name} only` : `${count} · limited access`;
     } else if (keyPending) {
       sub.textContent = `${count} · your key is on its way`;
@@ -7141,7 +7187,7 @@ async function showDiscover() {
     item.appendChild(info);
     const btn = document.createElement("button");
     btn.className = "pill-btn";
-    if (locked || keyPending) {
+    if (!joined && (locked || keyPending)) {
       // No dead Join buttons: the state is the row's text (never color
       // alone); a lock is information, not an error.
       btn.classList.add("quiet");
