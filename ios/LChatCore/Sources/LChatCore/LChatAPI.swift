@@ -40,6 +40,17 @@ public struct LChatAPI {
         return (try? await getJSON("/api/threads/open", Resp.self))?.threads ?? []
     }
 
+    /// The access levels, personalised (our wrapped key copies ride along).
+    public func tiers() async -> [TierRow] {
+        struct Resp: Codable { let tiers: [TierRow]? }
+        return (try? await getJSON("/api/tiers", Resp.self))?.tiers ?? []
+    }
+
+    /// Ask current holders to wrap an access level's key to us (keyless prod).
+    public func nudgeTier(_ tier: String) async {
+        _ = await postJSON("/api/tiers/\(tier)/nudge", ["token": token])
+    }
+
     /// Self-serve join an open group. True only on a real 200 — a 403 (the
     /// group closed while the sheet was up) must not read as joined.
     public func joinThread(_ thread: String) async -> Bool {

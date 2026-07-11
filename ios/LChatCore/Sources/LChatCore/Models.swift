@@ -85,6 +85,7 @@ public struct ServerThread: Codable {
     public var last_read_at: Int64?  // this user's read watermark (per-user, server-synced)
     public var visibility: String?   // "open" for a community group anyone can join
     public var open_key: String?     // the thread key, encrypted under the instance key
+    public var open_tier: String?    // access level gating the group ("" / nil = everyone)
 }
 
 public struct RosterEntry: Codable, Equatable {
@@ -219,22 +220,46 @@ public struct OpenThreadRow: Codable {
     public var member_count: Int?
     public var joined: Bool?
     public var default_join: Bool?
+    public var open_tier: String?    // level gate ("" = everyone)
+    public var tier_name: String?    // the gate's plaintext name, for honest locks
+    public var eligible: Bool?       // whether WE may join (server-checked too)
+}
+
+// One access level from GET /api/tiers, personalised to this user (mirrors
+// the web's Tier rows; names are plaintext space policy, like branding).
+public struct TierRow: Codable {
+    public let id: String
+    public var name: String?
+    public var wrapped: String?      // our copy of the level key (ECIES), if granted
+    public var mine: Bool?
+    public var members: [String]?
+    public var have: [String]?
 }
 
 // A decrypted directory row, ready for the Discover list on either platform.
+// A level-gated group we're not in stays SEALED: locked=true, the title is the
+// honest placeholder ("A group for Coaches"), and there is nothing to join.
+// keyPending: it's ours but the level key hasn't reached this device yet.
 public struct DiscoverGroup: Identifiable, Equatable {
     public let id: String
     public let title: String
     public let memberCount: Int
     public let joined: Bool
     public let defaultJoin: Bool
+    public let locked: Bool
+    public let keyPending: Bool
+    public let tierName: String
 
-    public init(id: String, title: String, memberCount: Int, joined: Bool, defaultJoin: Bool) {
+    public init(id: String, title: String, memberCount: Int, joined: Bool, defaultJoin: Bool,
+                locked: Bool = false, keyPending: Bool = false, tierName: String = "") {
         self.id = id
         self.title = title
         self.memberCount = memberCount
         self.joined = joined
         self.defaultJoin = defaultJoin
+        self.locked = locked
+        self.keyPending = keyPending
+        self.tierName = tierName
     }
 }
 
