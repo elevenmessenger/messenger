@@ -3251,24 +3251,28 @@ func (s *Server) getGroup(w http.ResponseWriter, r *http.Request) {
 		alt, _, _ := s.db.getConfig("server_avatar_alt")
 		out["avatar_alt"] = alt
 	}
-	// Sealed branding (docs/no-plaintext.md): serve the ciphertext + salt on
-	// the public read — only link-holders (who carry B) can open it, so a bare
-	// visitor learns nothing, not even the name. `name` above already fell back
-	// to the compiled-in default (seal clears group_name).
+	// Sealed branding (docs/no-plaintext.md): the flag is public (join cards
+	// need it to skip rendering ciphertext), but the blob + salt are NOT —
+	// members get them below, and invitees get them via their unguessable
+	// invite id (getKeyInvite). Serving ciphertext to bare visitors would only
+	// widen the old plaintext gating: anyone could start the offline
+	// brute-force, and any past link-holder could open the admin
+	// name/email — a tier the plaintext era kept members-only. `name` above
+	// already fell back to the compiled-in default (seal clears group_name).
 	if s.db.brandingSealed() {
 		out["sealed"] = true
-		blob, _, _ := s.db.getConfig("branding_blob")
-		salt, _, _ := s.db.getConfig("branding_salt")
-		out["branding_blob"] = blob
-		out["branding_salt"] = salt
 	}
 	// The administrator identity is member-only, not public branding: this
 	// endpoint is also the unauthenticated onboarding read, so only add the
 	// admin's name + contact email when a valid member token is presented.
 	if s.tokenOK(r.URL.Query().Get("token")) {
-		// Members bootstrap the branding key from a copy sealed under the
-		// instance key, so nobody has to re-visit an invite link.
+		// Members get the sealed branding set plus the branding key wrapped
+		// under the instance key, so nobody has to re-visit an invite link.
 		if s.db.brandingSealed() {
+			blob, _, _ := s.db.getConfig("branding_blob")
+			salt, _, _ := s.db.getConfig("branding_salt")
+			out["branding_blob"] = blob
+			out["branding_salt"] = salt
 			ks, _, _ := s.db.getConfig("branding_key_sealed")
 			out["branding_key_sealed"] = ks
 		}
@@ -3572,6 +3576,12 @@ func (s *Server) setSettings(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if body.AvatarAlt != nil {
+		// The one branding field in this settings grab-bag — while sealed it
+		// must 409 like every other plaintext branding setter (alt text rides
+		// inside the sealed blob instead).
+		if !s.requireUnsealed(w) {
+			return
+		}
 		if err := s.db.setConfig("server_avatar_alt", trimAltText(*body.AvatarAlt)); err != nil {
 			httpError(w, http.StatusInternalServerError, "db error")
 			return

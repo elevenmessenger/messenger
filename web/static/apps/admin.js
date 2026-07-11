@@ -284,7 +284,15 @@ export const app = defineApp({
       previewGlyph.style.display = hasPhoto ? "none" : "";
       previewPhoto.style.display = hasPhoto ? "" : "none";
       if (hasPhoto) {
-        previewPhoto.src = "/api/server-avatar?t=" + Date.now();
+        // Via the bridge: while sealed the raw endpoint serves ciphertext,
+        // and the shell hands back a decrypted object URL instead.
+        bridge.serverAvatarURL().then((url) => {
+          if (url) previewPhoto.src = url;
+          else {
+            previewGlyph.style.display = "";
+            previewPhoto.style.display = "none";
+          }
+        });
         previewPhoto.alt = alt || "";
       }
     };
@@ -379,7 +387,8 @@ export const app = defineApp({
     sealDesc.textContent =
       "Normally the space's name, photo, and description sit on the server so invite pages can show them. " +
       "Sealing locks them in a box only your invite links can open — the people who run the server are never sent a key. " +
-      "Messages and photos people share are always locked, either way.";
+      "Messages and photos people share are always locked, either way. " +
+      "For now the iPhone and Mac apps can't open the box yet, so they show a generic name and no photo while sealed.";
     sealSec.appendChild(sealDesc);
     const sealCheck = switchRow(sealSec, "Seal the space's name and photo");
     const sealStatus = statusLine(sealSec);
@@ -1012,7 +1021,11 @@ export const app = defineApp({
       photoImg.style.display = has ? "" : "none";
       photoRemove.style.display = has ? "" : "none";
       altRow.style.display = has ? "" : "none"; // alt text only means something with a photo
-      if (has) photoImg.src = "/api/server-avatar?t=" + Date.now();
+      if (has)
+        bridge.serverAvatarURL().then((url) => {
+          if (url) photoImg.src = url;
+          else photoImg.style.display = "none"; // sealed, no key to open it
+        });
       photoPick.textContent = has ? "Change" : "Upload";
       paintPreview(nameInput.value.trim(), has, photoState.alt);
     };

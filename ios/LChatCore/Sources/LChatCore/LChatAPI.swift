@@ -358,8 +358,12 @@ public struct LChatAPI {
     /// even literally "lchat" — always shows); the literal check is only the
     /// degraded path for older servers that don't send the flag.
     public func groupName() async -> String {
-        struct Resp: Codable { let name: String?; let name_set: Bool? }
+        struct Resp: Codable { let name: String?; let name_set: Bool?; let sealed: Bool? }
         guard let r = try? await getJSON("/api/group", Resp.self, authed: false) else { return "" }
+        // Sealed branding (docs/no-plaintext.md): the readable name lives in a
+        // blob this build can't open yet — degrade to "" so callers use their
+        // host fallback rather than parroting the server's compiled-in default.
+        if r.sealed == true { return "" }
         return Self.chosenName(r.name, nameSet: r.name_set)
     }
 
@@ -367,8 +371,11 @@ public struct LChatAPI {
     /// see groupName) plus whether a server photo is set. Both are public
     /// (shown during add-a-chat, before any key exists).
     public func serverInfo() async -> (name: String, hasAvatar: Bool) {
-        struct Resp: Codable { let name: String?; let name_set: Bool?; let avatar: Bool? }
+        struct Resp: Codable { let name: String?; let name_set: Bool?; let avatar: Bool?; let sealed: Bool? }
         let r = try? await getJSON("/api/group", Resp.self, authed: false)
+        // Sealed: no readable name, and the photo endpoint serves ciphertext —
+        // render as unnamed and photoless until sealed-branding display lands.
+        if r?.sealed == true { return ("", false) }
         return (Self.chosenName(r?.name, nameSet: r?.name_set), r?.avatar ?? false)
     }
 
@@ -403,7 +410,10 @@ public struct LChatAPI {
         guard let url = URL(string: "/api/server-avatar", relativeTo: baseURL),
               let (data, resp) = try? await session.data(from: url),
               let http = resp as? HTTPURLResponse, http.statusCode == 200,
-              !data.isEmpty
+              !data.isEmpty,
+              // Sealed-branding ciphertext, not an image — callers would just
+              // fail the decode; skip it explicitly.
+              http.value(forHTTPHeaderField: "Content-Type") != "application/vnd.lchat.sealed"
         else { return nil }
         return data
     }

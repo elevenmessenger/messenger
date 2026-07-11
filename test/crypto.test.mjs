@@ -170,5 +170,19 @@ await test("branding key: mint shape + derive round-trips + wrong key fails", as
   assert.equal(leaked, false);
 });
 
+// PINNED cross-platform vector — not a snapshot. This blob was produced by
+// THIS code (PBKDF2-SHA256, 600k iterations, AES-GCM-256, iv||ct b64url); a
+// sealed instance's blobs live on servers indefinitely, so any KDF/param
+// change silently bricks them. If this test fails, you changed the derivation
+// — don't re-pin; add a versioned migration instead. The Swift CommonCrypto
+// implementation must decrypt this same vector when native rendering lands.
+await test("branding key: pinned KDF vector decrypts", async () => {
+  const b = "k3m7p2qx4f";
+  const salt = "AAECAwQFBgcICQoLDA0ODw"; // bytes 0x00..0x0f
+  const blob = "uu9h74mrboFkgWSzYhnd67QKxlD7k9t6nJ79flw9UKkdkTMIZRTtxOcBW-ivDIckbudRf9uB64AXiGB4qcPfOA";
+  const opened = await decrypt(await deriveBrandingKey(b, salt), blob);
+  assert.deepEqual(opened, { name: "Vector Pin", emoji: "🔏" });
+});
+
 console.log(failures === 0 ? "\nALL PASSED" : `\n${failures} FAILED`);
 process.exit(failures === 0 ? 0 : 1);

@@ -54,27 +54,31 @@ func TestBrandingSeal(t *testing.T) {
 		}
 	}
 
-	// Public read: sealed marker + ciphertext, name fell back to the default,
-	// name_set stays true (the space IS named — just not readably).
+	// Public read: only the sealed marker — no ciphertext for bare visitors
+	// (serving it would let anyone start the offline brute-force, and any past
+	// link-holder open the members-only admin identity). Name fell back to the
+	// default; name_set stays true (the space IS named — just not readably).
 	r, _ := http.Get(ts.URL + "/api/group")
 	var pub map[string]any
 	json.NewDecoder(r.Body).Decode(&pub)
-	if pub["sealed"] != true || pub["branding_blob"] != "SEALED(branding)" || pub["branding_salt"] != "salt123" {
+	if pub["sealed"] != true {
 		t.Fatalf("public group read = %v", pub)
 	}
 	if pub["name"] == "Family Chat" || pub["name_set"] != true {
 		t.Fatalf("sealed name leak / name_set: %v", pub)
 	}
-	if _, leak := pub["branding_key_sealed"]; leak {
-		t.Fatal("instance-key-sealed B served on the public read")
+	for _, k := range []string{"branding_blob", "branding_salt", "branding_key_sealed"} {
+		if _, leak := pub[k]; leak {
+			t.Fatalf("%s served on the public read", k)
+		}
 	}
 
-	// Member read: adds the sealed B for bootstrap.
+	// Member read: the blob + salt, plus the sealed B for bootstrap.
 	tok := mintDeviceToken(t, srv.db, "m")
 	r, _ = http.Get(ts.URL + "/api/group?token=" + tok)
 	var mem map[string]any
 	json.NewDecoder(r.Body).Decode(&mem)
-	if mem["branding_key_sealed"] != "WRAPPED(B)" {
+	if mem["branding_blob"] != "SEALED(branding)" || mem["branding_salt"] != "salt123" || mem["branding_key_sealed"] != "WRAPPED(B)" {
 		t.Fatalf("member group read = %v", mem)
 	}
 
@@ -102,6 +106,55 @@ func TestBrandingSealGuardsPlaintextSetters(t *testing.T) {
 	}
 	if r := adminReq(t, "POST", ts.URL+"/api/admin/server-avatar", "image/png", []byte("png-bytes")); r.StatusCode != http.StatusConflict {
 		t.Fatalf("avatar while sealed: want 409, got %d", r.StatusCode)
+	}
+	// avatar_alt hides in the settings grab-bag — it must 409 like the rest.
+	alt, _ := json.Marshal(map[string]string{"avatar_alt": "readable alt"})
+	if r := adminReq(t, "POST", ts.URL+"/api/admin/settings", "application/json", alt); r.StatusCode != http.StatusConflict {
+		t.Fatalf("avatar_alt while sealed: want 409, got %d", r.StatusCode)
+	}
+	// Non-branding settings still work while sealed.
+	gate, _ := json.Marshal(map[string]bool{"apps_enabled": true})
+	if r := adminReq(t, "POST", ts.URL+"/api/admin/settings", "application/json", gate); r.StatusCode != http.StatusOK {
+		t.Fatalf("non-branding settings while sealed: want 200, got %d", r.StatusCode)
+	}
+}
+
+// Sealing with no sealed replacement photo must not leave an existing
+// PLAINTEXT photo publicly served behind the sealed flag (the client omits
+// avatar_sealed when it has no photo — or when its avatar fetch failed
+// mid-seal). A re-seal that omits it keeps an already-sealed photo.
+func TestBrandingSealClearsPlaintextAvatar(t *testing.T) {
+	ts, srv := newTestServer(t)
+	if err := srv.db.setInstanceAvatar([]byte("real-jpeg-bytes"), "image/jpeg", 1); err != nil {
+		t.Fatalf("seed avatar: %v", err)
+	}
+
+	body, _ := json.Marshal(map[string]string{
+		"branding_blob": "SEALED(branding)", "branding_salt": "salt123", "branding_key_sealed": "WRAPPED(B)",
+	})
+	if r := adminReq(t, "POST", ts.URL+"/api/admin/branding/seal", "application/json", body); r.StatusCode != http.StatusOK {
+		t.Fatalf("seal: %d", r.StatusCode)
+	}
+	if _, _, _, ok := srv.db.getInstanceAvatar(); ok {
+		t.Fatal("plaintext photo still served on a sealed instance")
+	}
+
+	// Re-seal with a sealed photo, then a text-only re-seal: the photo stays.
+	body, _ = json.Marshal(map[string]string{
+		"branding_blob": "SEALED(branding2)", "branding_salt": "salt123", "branding_key_sealed": "WRAPPED(B)",
+		"avatar_sealed": "SEALED(avatar-bytes)",
+	})
+	if r := adminReq(t, "POST", ts.URL+"/api/admin/branding/seal", "application/json", body); r.StatusCode != http.StatusOK {
+		t.Fatalf("re-seal with photo: %d", r.StatusCode)
+	}
+	body, _ = json.Marshal(map[string]string{
+		"branding_blob": "SEALED(branding3)", "branding_salt": "salt123", "branding_key_sealed": "WRAPPED(B)",
+	})
+	if r := adminReq(t, "POST", ts.URL+"/api/admin/branding/seal", "application/json", body); r.StatusCode != http.StatusOK {
+		t.Fatalf("text-only re-seal: %d", r.StatusCode)
+	}
+	if _, mime, _, ok := srv.db.getInstanceAvatar(); !ok || mime != sealedAvatarMime {
+		t.Fatalf("sealed photo lost on a text-only re-seal (ok=%v mime=%q)", ok, mime)
 	}
 }
 

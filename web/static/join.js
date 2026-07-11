@@ -125,17 +125,29 @@ async function start() {
     try {
       const bKey = await deriveBrandingKey(fragB, info.branding_salt);
       const branding = await decrypt(bKey, info.branding_blob);
-      if (branding.name) document.title = branding.name;
+      if (branding.name) {
+        document.title = branding.name;
+        // The h1 was server-baked with the generic fallback (the server can't
+        // read the sealed name); the standard join card never re-sets it, so
+        // fill it here. The device/adopt/admin kinds overwrite it later.
+        const h1 = document.querySelector("#welcome-title");
+        if (h1) h1.textContent = `You're invited to ${branding.name}`;
+      }
       if (branding.description) spaceDesc = branding.description;
       serverAvatarAlt = branding.avatar_alt || serverAvatarAlt;
-      if (serverHasAvatar && groupInfo.sealed) {
-        const sealedBytes = await (await fetch("/api/server-avatar")).text();
-        const photo = await decryptBytes(bKey, b64urlToBytes(sealedBytes));
-        serverPhotoURL = URL.createObjectURL(new Blob([photo], { type: branding.avatar_mime || "image/jpeg" }));
-      }
       // Post-claim, the app bootstraps the branding key from here (it also
-      // has the instance-key-sealed copy as a fallback).
+      // has the instance-key-sealed copy as a fallback). Stash it before the
+      // photo work below: a failed photo decrypt must not cost the handoff.
       try { localStorage.setItem("lchat_branding_b", fragB); } catch {}
+      if (serverHasAvatar && groupInfo.sealed) {
+        try {
+          const sealedBytes = await (await fetch("/api/server-avatar")).text();
+          const photo = await decryptBytes(bKey, b64urlToBytes(sealedBytes));
+          serverPhotoURL = URL.createObjectURL(new Blob([photo], { type: branding.avatar_mime || "image/jpeg" }));
+        } catch {
+          serverHasAvatar = false; // ciphertext isn't an image — show the placeholder
+        }
+      }
     } catch { /* stay generic */ }
   } else if (groupInfo.sealed && serverHasAvatar) {
     // Sealed photo but no key in this link: the ciphertext isn't an image.

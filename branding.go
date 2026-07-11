@@ -66,27 +66,41 @@ func (s *Server) sealBranding(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusBadRequest, "bad request")
 		return
 	}
-	for k, v := range map[string]string{
-		"branding_blob":       body.BrandingBlob,
-		"branding_salt":       body.BrandingSalt,
-		"branding_key_sealed": body.BrandingKeySealed,
-		"branding_sealed":     "1",
-		// Clear the plaintext the blob replaces. group_name intentionally
-		// falls back to the compiled-in default for keyless surfaces;
-		// groupNameSet() reports true while sealed (see db.go).
-		"group_name":        "",
-		"group_description": "",
-		"server_avatar_alt": "",
-		"admin_name":        "",
-		"admin_email":       "",
-	} {
-		if err := s.db.setConfig(k, v); err != nil {
+	// The avatar first: a sealed instance must never keep serving plaintext
+	// photo bytes. If the client sends no sealed replacement (it had none, or
+	// its avatar fetch failed mid-seal), an existing PLAINTEXT photo is
+	// cleared rather than left readable behind a "sealed" flag — the admin
+	// re-seals with the photo to bring it back. An already-sealed avatar is
+	// kept (re-seals that only change text omit it).
+	if body.AvatarSealed != "" {
+		if err := s.db.setInstanceAvatar([]byte(body.AvatarSealed), sealedAvatarMime, time.Now().Unix()); err != nil {
+			httpError(w, http.StatusInternalServerError, "db error")
+			return
+		}
+	} else if _, mime, _, ok := s.db.getInstanceAvatar(); ok && mime != sealedAvatarMime {
+		if err := s.db.clearInstanceAvatar(); err != nil {
 			httpError(w, http.StatusInternalServerError, "db error")
 			return
 		}
 	}
-	if body.AvatarSealed != "" {
-		if err := s.db.setInstanceAvatar([]byte(body.AvatarSealed), sealedAvatarMime, time.Now().Unix()); err != nil {
+	// Ordered, sealed flag LAST: these writes aren't one transaction, so a
+	// mid-loop failure must never leave branding_sealed=1 beside readable
+	// plaintext — flipping the flag is the final act.
+	for _, kv := range [][2]string{
+		{"branding_blob", body.BrandingBlob},
+		{"branding_salt", body.BrandingSalt},
+		{"branding_key_sealed", body.BrandingKeySealed},
+		// Clear the plaintext the blob replaces. group_name intentionally
+		// falls back to the compiled-in default for keyless surfaces;
+		// groupNameSet() reports true while sealed (see db.go).
+		{"group_name", ""},
+		{"group_description", ""},
+		{"server_avatar_alt", ""},
+		{"admin_name", ""},
+		{"admin_email", ""},
+		{"branding_sealed", "1"},
+	} {
+		if err := s.db.setConfig(kv[0], kv[1]); err != nil {
 			httpError(w, http.StatusInternalServerError, "db error")
 			return
 		}
@@ -121,18 +135,21 @@ func (s *Server) unsealBranding(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusBadRequest, "name must be 1–60 characters")
 		return
 	}
-	for k, v := range map[string]string{
-		"branding_sealed":     "",
-		"branding_blob":       "",
-		"branding_salt":       "",
-		"branding_key_sealed": "",
-		"group_name":          body.Name,
-		"group_description":   body.Description,
-		"server_avatar_alt":   body.AvatarAlt,
-		"admin_name":          body.AdminName,
-		"admin_email":         body.AdminEmail,
+	// Ordered, sealed flag LAST (mirror of sealBranding): restore the
+	// plaintext, drop the blobs, and only then leave sealed mode — a mid-loop
+	// failure keeps the instance sealed and the unseal retryable.
+	for _, kv := range [][2]string{
+		{"group_name", body.Name},
+		{"group_description", body.Description},
+		{"server_avatar_alt", body.AvatarAlt},
+		{"admin_name", body.AdminName},
+		{"admin_email", body.AdminEmail},
+		{"branding_blob", ""},
+		{"branding_salt", ""},
+		{"branding_key_sealed", ""},
+		{"branding_sealed", ""},
 	} {
-		if err := s.db.setConfig(k, v); err != nil {
+		if err := s.db.setConfig(kv[0], kv[1]); err != nil {
 			httpError(w, http.StatusInternalServerError, "db error")
 			return
 		}

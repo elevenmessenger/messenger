@@ -490,10 +490,29 @@ async function bootstrapBranding() {
   try {
     const bKey = await deriveBrandingKey(brandingB, brandingSalt);
     sealedBranding = await decrypt(bKey, g.branding_blob);
-    if (sealedBranding.name) document.title = sealedBranding.name;
   } catch {
-    sealedBranding = null; // stale B (rotated?) — surfaces stay generic
+    // Stale cached B — an unseal→re-seal mints a fresh key, and a device
+    // still holding the old one would otherwise render generic forever (and
+    // an admin device couldn't edit or unseal). The instance-key copy always
+    // holds the CURRENT B: fall back to it and repair the cache.
+    sealedBranding = null;
+    if (g.branding_key_sealed && instanceKey) {
+      try {
+        const opened = await decrypt(instanceKey, g.branding_key_sealed);
+        if (opened && opened.b && opened.b !== brandingB) {
+          brandingB = opened.b;
+          try {
+            localStorage.setItem("lchat_branding_b", brandingB);
+          } catch {}
+          const bKey = await deriveBrandingKey(brandingB, brandingSalt);
+          sealedBranding = await decrypt(bKey, g.branding_blob);
+        }
+      } catch {
+        sealedBranding = null; // still undecryptable — surfaces stay generic
+      }
+    }
   }
+  if (sealedBranding && sealedBranding.name) document.title = sealedBranding.name;
 }
 
 // resealBranding: the sealed counterpart of saveGroupSettings — merge the
@@ -501,6 +520,9 @@ async function bootstrapBranding() {
 // 409 while sealed, so every edit routes through here.
 async function resealBranding(patch) {
   if (!serverBrandingSealed || !sealedBranding || !brandingB || !instanceKey) return "error";
+  // Mirror the plaintext setter's 1–60 rule — the server can't see inside the
+  // blob to enforce it, so the sealed path validates here.
+  if (patch.name !== undefined && (!patch.name.trim() || patch.name.length > 60)) return "invalid";
   const next = { ...sealedBranding, ...patch };
   try {
     const bKey = await deriveBrandingKey(brandingB, brandingSalt);
@@ -521,6 +543,49 @@ async function resealBranding(patch) {
     return r.ok ? "ok" : r.status === 400 ? "invalid" : "error";
   } catch {
     return "error";
+  }
+}
+
+// sealServerPhoto: change the space photo while sealed — the plaintext upload
+// endpoint 409s (deliberately), so the new bytes are encrypted under the
+// branding key and ride a re-seal (which also carries the new mime + alt
+// inside the blob). The sealed counterpart of pickServerPhoto's POST.
+async function sealServerPhoto(bytes, mime, alt) {
+  if (!serverBrandingSealed || !sealedBranding || !brandingB || !instanceKey) return false;
+  try {
+    const bKey = await deriveBrandingKey(brandingB, brandingSalt);
+    const next = { ...sealedBranding, avatar_mime: mime || "image/jpeg" };
+    if (alt !== undefined) next.avatar_alt = alt || "";
+    const r = await fetch("/api/admin/branding/seal", {
+      method: "POST",
+      headers: { Authorization: "Bearer " + session.token, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        branding_blob: await encrypt(bKey, next),
+        branding_salt: brandingSalt,
+        branding_key_sealed: await encrypt(instanceKey, { b: brandingB }),
+        avatar_sealed: bytesToB64url(await encryptBytes(bKey, bytes)),
+      }),
+    });
+    if (r.ok) sealedBranding = next;
+    return r.ok;
+  } catch {
+    return false;
+  }
+}
+
+// sealedServerAvatarURL: a displayable URL for the space photo when sealed —
+// /api/server-avatar serves ciphertext, so fetch + decrypt to an object URL.
+// Returns null when there's no photo or no key to open it.
+async function sealedServerAvatarURL() {
+  if (!serverBrandingSealed || !sealedBranding || !brandingB) return null;
+  try {
+    const resp = await fetch("/api/server-avatar");
+    if (!resp.ok) return null;
+    const bKey = await deriveBrandingKey(brandingB, brandingSalt);
+    const photo = await decryptBytes(bKey, b64urlToBytes(await resp.text()));
+    return URL.createObjectURL(new Blob([photo], { type: sealedBranding.avatar_mime || "image/jpeg" }));
+  } catch {
+    return null;
   }
 }
 
@@ -549,12 +614,15 @@ async function sealBrandingNow() {
       branding_key_sealed: await encrypt(instanceKey, { b }),
     };
     if (g.avatar) {
+      // The photo must ride the seal: the server clears a plaintext photo it
+      // gets no sealed replacement for (it must never serve readable bytes
+      // behind the sealed flag). So a failed fetch aborts — nothing has been
+      // written yet, and the admin just retries.
       const resp = await fetch("/api/server-avatar");
-      if (resp.ok) {
-        branding.avatar_mime = resp.headers.get("Content-Type") || "image/jpeg";
-        const bytes = new Uint8Array(await resp.arrayBuffer());
-        body.avatar_sealed = bytesToB64url(await encryptBytes(bKey, bytes));
-      }
+      if (!resp.ok) return "error";
+      branding.avatar_mime = resp.headers.get("Content-Type") || "image/jpeg";
+      const bytes = new Uint8Array(await resp.arrayBuffer());
+      body.avatar_sealed = bytesToB64url(await encryptBytes(bKey, bytes));
     }
     body.branding_blob = await encrypt(bKey, branding);
     const r = await fetch("/api/admin/branding/seal", {
@@ -4414,6 +4482,8 @@ setSetupBridge({
       const plain = await loadBlobBytes(att.id, threadId);
       if (!plain) return false;
       const { bytes } = await processImage(new Blob([plain], { type: att.type || "image/jpeg" }), 400);
+      // Sealed: the plaintext endpoint 409s — the photo rides a re-seal instead.
+      if (serverBrandingSealed) return sealServerPhoto(bytes, "image/jpeg", alt);
       const r = await fetch("/api/admin/server-avatar?alt=" + encodeURIComponent(alt || ""), {
         method: "POST",
         headers: { Authorization: "Bearer " + session.token },
@@ -4438,6 +4508,8 @@ setSetupBridge({
         if (!f) return resolve(false);
         try {
           const { bytes } = await processImage(f, 400);
+          // Sealed: the plaintext endpoint 409s — the photo rides a re-seal instead.
+          if (serverBrandingSealed) return resolve(await sealServerPhoto(bytes, "image/jpeg", alt));
           const r = await fetch("/api/admin/server-avatar?alt=" + encodeURIComponent(alt || ""), {
             method: "POST",
             headers: { Authorization: "Bearer " + session.token },
@@ -4522,6 +4594,11 @@ setSetupBridge({
   },
   brandingSeal: () => sealBrandingNow(),
   brandingUnseal: () => unsealBrandingNow(),
+  // A displayable space-photo URL: the plaintext endpoint normally, a
+  // decrypted object URL while sealed (raw /api/server-avatar would be
+  // ciphertext — a broken <img>). Null when sealed with no openable photo.
+  serverAvatarURL: async () =>
+    serverBrandingSealed ? sealedServerAvatarURL() : "/api/server-avatar?t=" + Date.now(),
   isAdmin: async () => {
     try {
       const me = await (await fetch(`/api/me?token=${encodeURIComponent(session.token)}`)).json();
@@ -4557,6 +4634,7 @@ setSetupBridge({
         g.name_set = true;
         g.admin_email = sealedBranding.admin_email || "";
         g.description = sealedBranding.description || "";
+        g.avatar_alt = sealedBranding.avatar_alt || "";
       }
       return {
         name: g.name || "",
