@@ -34,7 +34,13 @@ func runTryCmd(args []string) {
 	fs := flag.NewFlagSet("try", flag.ExitOnError)
 	gateway := fs.String("gateway", envOr("LCHAT_TUNNEL_GATEWAY", defaultTunnelGateway), "tunnel gateway origin")
 	dbPath := fs.String("db", "lchat-try.db", "where the trial space's data lives (kept across runs)")
+	local := fs.String("local", "", "tunnel an ALREADY-RUNNING local instance at this addr (e.g. 127.0.0.1:1747) instead of starting one")
 	_ = fs.Parse(reorderFlagsFirst(fs, args))
+
+	if *local != "" {
+		runTryLocal(*gateway, *local)
+		return
+	}
 
 	// A local port for the instance subprocess.
 	l, err := net.Listen("tcp", "127.0.0.1:0")
@@ -135,6 +141,43 @@ func runTryCmd(args []string) {
 		}
 	case <-ctx.Done():
 		fmt.Println("  Stopping — thanks for trying Eleven.")
+	}
+}
+
+// runTryLocal is `lchat try --local <addr>`: lend a public trial address to an
+// instance you're already running (a dev server, a home-lab box) — no
+// subprocess, no setup link; the instance's own links keep working because it
+// sees the public hostname in every proxied request's Host header.
+func runTryLocal(gateway, localAddr string) {
+	if err := tunnel.WaitReachable("http://"+localAddr+"/api/version", 5*time.Second); err != nil {
+		die("try --local: nothing answering at %s (%v)", localAddr, err)
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	cl := &tunnel.Client{Gateway: gateway, LocalAddr: localAddr, Version: buildVersion}
+	errCh := make(chan error, 1)
+	hostCh := make(chan string, 1)
+	go func() { errCh <- cl.Run(ctx, func(h string) { hostCh <- h }) }()
+	var host string
+	select {
+	case host = <-hostCh:
+	case err := <-errCh:
+		die("try --local: %v", err)
+	case <-time.After(45 * time.Second):
+		die("try --local: the tunnel gateway didn't answer")
+	}
+	origin := "https://" + host
+	if err := tunnel.WaitReachable(origin+"/api/version", 30*time.Second); err != nil {
+		die("try --local: %s %v", origin, err)
+	}
+	fmt.Printf("\n  ✔ %s → %s\n  The address retires when you stop this (Ctrl-C) or after 24 hours.\n\n", localAddr, origin)
+	select {
+	case err := <-errCh:
+		if err != nil {
+			die("try --local: %v", err)
+		}
+	case <-ctx.Done():
+		fmt.Println("  Stopped.")
 	}
 }
 
