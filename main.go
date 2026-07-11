@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
@@ -106,6 +107,12 @@ type Server struct {
 	// pay is the payment provider for paid access levels (subscriptions.go).
 	// noPay unless Stripe Connect is configured — the feature is dormant then.
 	pay PayProvider
+	// Tamper evidence (checkpoint.go): the per-instance checkpoint signing key,
+	// loaded lazily from ckptKeyPath (empty path = ephemeral, tests only).
+	ckptKeyPath string
+	ckptOnce    sync.Once
+	ckptKey     ed25519.PrivateKey
+	ckptKeyErr  error
 }
 
 func main() {
@@ -242,6 +249,13 @@ func main() {
 		blobQuota: envBytes("LCHAT_BLOB_QUOTA_BYTES", defaultBlobQuotaBytes),
 		appsDir:   strings.TrimSpace(os.Getenv("LCHAT_APPS_DIR"))}
 
+	// Tamper evidence (checkpoint.go): the signing key lives NEXT TO the db,
+	// not in it, so the escrow replica (which is the db) never holds it.
+	s.ckptKeyPath = strings.TrimSpace(os.Getenv("LCHAT_CHECKPOINT_KEY_FILE"))
+	if s.ckptKeyPath == "" {
+		s.ckptKeyPath = *dbPath + ".ckpt-key"
+	}
+
 	// Web Push: self-generated VAPID keypair (no third-party account).
 	if pub, priv, err := db.ensureVAPID(); err != nil {
 		log.Fatalf("vapid: %v", err)
@@ -262,6 +276,9 @@ func main() {
 	go s.runUpdateChecker()
 	// Presence idle sweep (presence.go). Tests call sweepPresence directly.
 	go s.runPresenceSweeper()
+	// Tamper evidence: fold new journal rows into signed checkpoints
+	// (checkpoint.go). Tests call sweepCheckpoint directly.
+	go s.runCheckpointer()
 	// Push release notes new in THIS binary to the admins (announce.go). Tests
 	// call announceChangelog directly.
 	go s.announceChangelog()
@@ -371,6 +388,9 @@ func (s *Server) handler() http.Handler {
 
 	// Chat API (transport auth via invite token; never sees plaintext)
 	mux.HandleFunc("GET /api/messages", s.getMessages)
+	// Tamper evidence: the signed checkpoint chain over the event journal
+	// (checkpoint.go; docs/tamper-evidence.md). Member-gated like messages.
+	mux.HandleFunc("GET /api/checkpoints", s.getCheckpoints)
 	mux.HandleFunc("POST /api/messages", s.postMessage)
 	mux.HandleFunc("GET /ws", s.handleWS)
 

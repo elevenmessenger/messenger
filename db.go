@@ -510,6 +510,34 @@ CREATE TABLE IF NOT EXISTS member_bots (
   owner_id   TEXT,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
+);
+-- Tamper evidence (docs/tamper-evidence.md, #573): the append-only event
+-- journal. The messages table mutates on purpose (edits UPDATE, unsend hard-
+-- DELETEs), so checkpoints commit to this journal instead: every message
+-- insert/edit/delete appends one row IN THE SAME TRANSACTION. blob_hash is
+-- sha256 hex of the ciphertext — never the ciphertext itself, so unsend still
+-- destroys the blob; the journal retains only that an event happened. Rows are
+-- never updated or deleted. Adding a plaintext column here would break the one
+-- rule — don't.
+CREATE TABLE IF NOT EXISTS event_journal (
+  seq        INTEGER PRIMARY KEY AUTOINCREMENT,
+  ts         INTEGER NOT NULL,
+  kind       TEXT NOT NULL,     -- 'msg' | 'edit' | 'delete'
+  msg_id     INTEGER NOT NULL,
+  thread_id  TEXT NOT NULL,
+  blob_hash  TEXT NOT NULL      -- '' for delete
+);
+-- Signed checkpoint chain over the journal (checkpoint.go). "signed" is the
+-- full signed wrapper clients verify; the bare columns exist so the server
+-- can chain and page without re-parsing it.
+CREATE TABLE IF NOT EXISTS checkpoints (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  seq_from   INTEGER NOT NULL,
+  seq_to     INTEGER NOT NULL,
+  root       TEXT NOT NULL,
+  chain      TEXT NOT NULL,
+  ts         INTEGER NOT NULL,
+  signed     TEXT NOT NULL
 );`)
 	if err != nil {
 		return err
@@ -1423,6 +1451,11 @@ func (db *DB) removeUser(id string) error {
 	}
 
 	teardown := func(tid string) error {
+		// Journal the messages this teardown removes (tamper evidence) before
+		// they're gone — same transaction, so the trail can't drift.
+		if err := journalMessageDeletesTx(tx, "thread_id = ?", tid); err != nil {
+			return err
+		}
 		for _, q := range []string{
 			"DELETE FROM key_invites WHERE thread_id = ?",
 			"DELETE FROM thread_keys WHERE thread_id = ?",
@@ -1467,7 +1500,11 @@ func (db *DB) removeUser(id string) error {
 		}
 	}
 
-	// The user's own rows.
+	// The user's own rows. Their messages get journaled first (tamper
+	// evidence) — removal deletes them below, and the trail must say so.
+	if err := journalMessageDeletesTx(tx, "author_hash = ?", id); err != nil {
+		return err
+	}
 	for _, s := range []struct {
 		q   string
 		arg []any
@@ -2946,7 +2983,15 @@ type Message struct {
 
 func (db *DB) insertMessage(threadID, blob, authorHash string) (Message, error) {
 	now := time.Now().Unix()
-	res, err := db.sql.Exec(
+	// A transaction so the journal row (tamper evidence, checkpoint.go) can
+	// never be missing for a message that exists — a gap would read as
+	// tampering to a verifier.
+	tx, err := db.sql.Begin()
+	if err != nil {
+		return Message{}, err
+	}
+	defer tx.Rollback()
+	res, err := tx.Exec(
 		"INSERT INTO messages(created_at, blob, author_hash, thread_id) VALUES(?, ?, ?, ?)", now, blob, authorHash, threadID,
 	)
 	if err != nil {
@@ -2954,6 +2999,12 @@ func (db *DB) insertMessage(threadID, blob, authorHash string) (Message, error) 
 	}
 	id, err := res.LastInsertId()
 	if err != nil {
+		return Message{}, err
+	}
+	if err := appendJournalTx(tx, now, "msg", id, threadID, ciphertextHash(blob)); err != nil {
+		return Message{}, err
+	}
+	if err := tx.Commit(); err != nil {
 		return Message{}, err
 	}
 	// New activity reopens the thread for anyone who'd closed it (best-effort).
@@ -2969,7 +3020,12 @@ func (db *DB) insertMessage(threadID, blob, authorHash string) (Message, error) 
 func (db *DB) editMessage(id int64, blob, authorHash string, window time.Duration) (Message, bool, error) {
 	now := time.Now()
 	cutoff := now.Add(-window).Unix()
-	res, err := db.sql.Exec(
+	tx, err := db.sql.Begin()
+	if err != nil {
+		return Message{}, false, err
+	}
+	defer tx.Rollback()
+	res, err := tx.Exec(
 		"UPDATE messages SET blob = ?, edited_at = ? WHERE id = ? AND author_hash = ? AND created_at >= ?",
 		blob, now.Unix(), id, authorHash, cutoff,
 	)
@@ -2981,7 +3037,19 @@ func (db *DB) editMessage(id int64, blob, authorHash string, window time.Duratio
 		return Message{}, false, err
 	}
 	if n == 0 {
-		return Message{}, false, nil
+		return Message{}, false, tx.Commit()
+	}
+	// Journal the edit (tamper evidence): the new ciphertext's hash — the
+	// pre-edit hash is already the message's previous journal row.
+	var threadID string
+	if err := tx.QueryRow("SELECT COALESCE(thread_id, '') FROM messages WHERE id = ?", id).Scan(&threadID); err != nil {
+		return Message{}, false, err
+	}
+	if err := appendJournalTx(tx, now.Unix(), "edit", id, threadID, ciphertextHash(blob)); err != nil {
+		return Message{}, false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return Message{}, false, err
 	}
 	return Message{ID: id, Blob: blob, EditedAt: now.Unix()}, true, nil
 }
@@ -2995,6 +3063,11 @@ func (db *DB) deleteMessage(id int64, authorHash string) (bool, error) {
 		return false, err
 	}
 	defer tx.Rollback()
+	// Journal before the row is gone (tamper evidence) — the SELECT + DELETE
+	// stay atomic inside this transaction.
+	if err := journalMessageDeletesTx(tx, "id = ? AND author_hash = ?", id, authorHash); err != nil {
+		return false, err
+	}
 	res, err := tx.Exec("DELETE FROM messages WHERE id = ? AND author_hash = ?", id, authorHash)
 	if err != nil {
 		return false, err
@@ -3322,6 +3395,11 @@ func (db *DB) deliverScheduledMessage(sm ScheduledMessage) (Message, bool, error
 	}
 	id, err := ins.LastInsertId()
 	if err != nil {
+		return Message{}, false, err
+	}
+	// A delivered schedule is an ordinary message insert to the journal
+	// (tamper evidence) — verifiers don't care how a message arrived.
+	if err := appendJournalTx(tx, now, "msg", id, sm.ThreadID, ciphertextHash(sm.Blob)); err != nil {
 		return Message{}, false, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -3839,3 +3917,150 @@ func (db *DB) deleteMemberBot(id string) (bool, error) {
 // the server can count and de-duplicate them; message content stays encrypted.
 // The token identifies the reactor for toggling, never their screen name.
 
+// ---- event journal + checkpoints (tamper evidence, checkpoint.go) --------
+//
+// The journal is append-only: rows are written inside the same transaction as
+// the message write they describe, and nothing ever updates or deletes them.
+// It stores ciphertext HASHES, never ciphertext — unsend still destroys the
+// blob; what survives is evidence that an event happened, which is the whole
+// point (docs/tamper-evidence.md).
+
+// JournalRow is one appended event. Field order and encoding are pinned by
+// journalLeafHash (checkpoint.go) — they are wire format.
+type JournalRow struct {
+	Seq      int64  `json:"seq"`
+	TS       int64  `json:"ts"`
+	Kind     string `json:"kind"`
+	MsgID    int64  `json:"msg_id"`
+	ThreadID string `json:"thread_id"`
+	BlobHash string `json:"blob_hash"`
+}
+
+// ciphertextHash is the journal's commitment to a message blob: sha256 hex of
+// the stored ciphertext text. Hashing the base64url string as stored (rather
+// than decoded bytes) keeps verification a straight string comparison against
+// what /api/messages serves.
+func ciphertextHash(blob string) string {
+	sum := sha256.Sum256([]byte(blob))
+	return hex.EncodeToString(sum[:])
+}
+
+func appendJournalTx(tx *sql.Tx, ts int64, kind string, msgID int64, threadID, blobHash string) error {
+	_, err := tx.Exec(
+		"INSERT INTO event_journal(ts, kind, msg_id, thread_id, blob_hash) VALUES(?, ?, ?, ?, ?)",
+		ts, kind, msgID, threadID, blobHash,
+	)
+	return err
+}
+
+// journalMessageDeletesTx appends a 'delete' row for every message matching
+// where — called immediately before the DELETE with the same predicate, in the
+// same transaction, so the journal and the table can't disagree about what was
+// removed. Bulk removals (thread teardown, member removal) journal one row per
+// message on purpose: every vanished message row has exactly one explaining
+// journal row, so a verifier never has to guess.
+func journalMessageDeletesTx(tx *sql.Tx, where string, args ...any) error {
+	rows, err := tx.Query("SELECT id, COALESCE(thread_id, '') FROM messages WHERE "+where, args...)
+	if err != nil {
+		return err
+	}
+	type doomed struct {
+		id     int64
+		thread string
+	}
+	var ds []doomed
+	for rows.Next() {
+		var d doomed
+		if err := rows.Scan(&d.id, &d.thread); err != nil {
+			rows.Close()
+			return err
+		}
+		ds = append(ds, d)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	now := time.Now().Unix()
+	for _, d := range ds {
+		if err := appendJournalTx(tx, now, "delete", d.id, d.thread, ""); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// journalAfter returns up to limit rows with seq > after, in order — the
+// checkpoint sweep's read, and a verifier's replay feed.
+func (db *DB) journalAfter(after int64, limit int) ([]JournalRow, error) {
+	rows, err := db.sql.Query(
+		"SELECT seq, ts, kind, msg_id, thread_id, blob_hash FROM event_journal WHERE seq > ? ORDER BY seq LIMIT ?",
+		after, limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []JournalRow
+	for rows.Next() {
+		var r JournalRow
+		if err := rows.Scan(&r.Seq, &r.TS, &r.Kind, &r.MsgID, &r.ThreadID, &r.BlobHash); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// Checkpoint is one signed link of the chain as served to verifiers.
+type Checkpoint struct {
+	ID      int64  `json:"id"`
+	SeqFrom int64  `json:"seq_from"`
+	SeqTo   int64  `json:"seq_to"`
+	Root    string `json:"root"`
+	Chain   string `json:"chain"`
+	TS      int64  `json:"ts"`
+	Signed  string `json:"signed"`
+}
+
+func (db *DB) insertCheckpoint(p ckptPayload, signed string) error {
+	_, err := db.sql.Exec(
+		"INSERT INTO checkpoints(seq_from, seq_to, root, chain, ts, signed) VALUES(?, ?, ?, ?, ?, ?)",
+		p.SeqFrom, p.SeqTo, p.Root, p.Chain, p.TS, signed,
+	)
+	return err
+}
+
+func (db *DB) latestCheckpoint() (Checkpoint, bool, error) {
+	var c Checkpoint
+	err := db.sql.QueryRow(
+		"SELECT id, seq_from, seq_to, root, chain, ts, signed FROM checkpoints ORDER BY id DESC LIMIT 1",
+	).Scan(&c.ID, &c.SeqFrom, &c.SeqTo, &c.Root, &c.Chain, &c.TS, &c.Signed)
+	if err == sql.ErrNoRows {
+		return Checkpoint{}, false, nil
+	}
+	if err != nil {
+		return Checkpoint{}, false, err
+	}
+	return c, true, nil
+}
+
+func (db *DB) checkpointsAfter(after int64, limit int) ([]Checkpoint, error) {
+	rows, err := db.sql.Query(
+		"SELECT id, seq_from, seq_to, root, chain, ts, signed FROM checkpoints WHERE id > ? ORDER BY id LIMIT ?",
+		after, limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Checkpoint{}
+	for rows.Next() {
+		var c Checkpoint
+		if err := rows.Scan(&c.ID, &c.SeqFrom, &c.SeqTo, &c.Root, &c.Chain, &c.TS, &c.Signed); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
