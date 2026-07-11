@@ -44,6 +44,13 @@ var unitControl string
 //go:embed deploy/systemd/lchat-cloud.service
 var unitCloud string
 
+// The trial-tunnel gateway (`lchat try` — see docs/tunnel-try.md). Installs
+// everywhere, stays inert until enabled; it only matters on a box that fronts
+// a wildcard domain.
+//
+//go:embed deploy/systemd/lchat-tunnel.service
+var unitTunnel string
+
 // The auto-updater (updater.go): a root oneshot fired hourly by its timer.
 // Enabled by bootstrap — a pass with no reachable release feed is a no-op, so
 // it's safe everywhere, and a box provisioned tomorrow auto-updates without a
@@ -153,6 +160,7 @@ func runBootstrap(args []string) {
 	write(filepath.Join(*unitDir, "lchat-home.service"), unitHome)
 	write(filepath.Join(*unitDir, "lchat-control.service"), unitControl)
 	write(filepath.Join(*unitDir, "lchat-cloud.service"), unitCloud)
+	write(filepath.Join(*unitDir, "lchat-tunnel.service"), unitTunnel)
 	write(filepath.Join(*unitDir, "lchat-update.service"), unitUpdate)
 	write(filepath.Join(*unitDir, "lchat-update.timer"), unitUpdateTimer)
 	write("/etc/tmpfiles.d/lchat.conf", tmpfilesConf)
