@@ -81,6 +81,30 @@ Past either limit the API answers `503 {error: "at_capacity"}` and the cloud
 layer relays the member-facing message: *"We can't create a new Eleven space
 right now — please try again later."* Clients show it verbatim and stay calm.
 
+### Hibernate-by-default creates (`LCHAT_CONTROL_HIBERNATE_CREATES=1`)
+
+With this env set on `lchat-control` (off by default — the flip is a per-box
+config decision, not a code deploy), every provisioner-created space is born
+**hibernating** (#550): the create registers the route, writes the env file,
+stages the binary — but starts **no systemd unit and no process**. The
+create-path readiness probe is the space's one *first wake* (it mints the setup
+link and warms the cert through the router's activator); after the idle window
+the activator puts it to sleep, and a never-claimed space costs **zero RAM**
+from then on. It requires the **router** to be running with
+`LCHAT_HIBERNATE_BUCKET`, or created spaces never answer. Direct
+`lchat add-instance` keeps its explicit `--hibernate` flag either way.
+
+Under the flag the capacity policy changes shape:
+
+- **`LCHAT_MAX_INSTANCES` counts *materialized* instances only** — the
+  systemd-managed, always-on ones that actually hold RAM. Hibernating rows
+  don't consume it, so the cap stops being the constraint on self-serve
+  creation.
+- **`LCHAT_MAX_REGISTERED`** (default **10× `LCHAT_MAX_INSTANCES`**) is a
+  sanity ceiling on *total* instance rows, hibernating included — registry
+  rows, env files, and staged symlinks aren't free forever.
+- The **disk floor** applies unchanged; disk stays the real long-run bound.
+
 ## Addresses
 
 Spaces get generated friendly slugs — `amber-fox-42.<base-domain>` — from small
@@ -242,10 +266,37 @@ would otherwise sit there forever: empty, but holding a slot and a disk. The
 Because the reaper only ever considers hosts **in the cloud ledger**, operator-run
 instances (family.…, home, push, …) are never candidates.
 
+**Hibernating spaces never wake for the reaper.** Stats always come from local
+state, not from the instance: an *asleep* space is read from its on-disk DB (the
+warm cache the activator left at its last sleep — on one box, the newest truth),
+and a space that **never woke** has no DB at all, so its stats are definitional —
+`members 0, setup_complete false, has_content false`, answered from the registry
+row alone. A sweep over thousands of dormant spaces stays a pure metadata read.
+Reaping a hibernating space follows the same delete path (unit-stop becomes
+best-effort — there is no unit; the route delete + router reload retires any
+awake child via the activator's reconcile) and archives to `/data/trash` as
+usual. The space's **S3 replica prefix is deliberately not deleted**: controld
+holds no bucket credentials, the prefix is opaque ciphertext of a DB whose
+authoritative copy just moved to trash, and the versioned bucket's
+noncurrent-version expiry means it ages rather than grows — orphan-prefix
+cleanup is deferred to the S3 lifecycle work.
+
 A companion **trash purge** in `controld` reclaims the archive after a longer
 window: `LCHAT_TRASH_KEEP_DAYS` (opt-in — 0/unset keeps trash forever) removes
 `/data/trash/<host>-<unix>` entries older than that, swept daily. Keep it well
 above the reap threshold so a mistaken reap stays recoverable for a while.
+
+## The storage meter (#668 slice 1)
+
+Every sweep interval (`LCHAT_CLOUD_METER_INTERVAL_HOURS`, default 6, 0
+disables), the cloud service asks controld for each ledger space's on-disk
+footprint — the SQLite files plus the attachment blob dir, **pure filesystem
+metadata: nothing is read, and a hibernating space is never woken**. The
+reading lands on the ledger row (`storage_bytes`, `metered_at`), rides the
+space listing, and home shows it to the member ("2.1 GB stored"). Transparency
+only — quota enforcement is #561, and its numbers should come from this data.
+Bytes of ciphertext are exactly the kind of thing this ledger is allowed to
+know (#562: price only what ciphertext exposes).
 
 ## Billing (Stripe) — tiers, quota exemption, no metering
 

@@ -6,8 +6,8 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
-	"net/url"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -112,7 +112,6 @@ func TestMessagesThreadScoping(t *testing.T) {
 		t.Fatalf("messages foreign thread: want 403, got %d", resp.StatusCode)
 	}
 }
-
 
 func TestKeyInviteFlow(t *testing.T) {
 	ts, _ := newTestServer(t)
@@ -2456,7 +2455,6 @@ func mustUID(t *testing.T, srv *Server, token string) string {
 	}
 	return uid
 }
-
 
 // TestTierKeyLifecycle pins the one-way mint and the honest dead ends: a
 // minted level whose holders are all gone is LOST (410, never re-minted), a

@@ -33,14 +33,25 @@ import (
 // ---- "never claimed" signal (controld-side, root) -----------------------------
 
 // instanceStatus reads a space's claimed-ness from its DB, READ-ONLY (safe
-// against the live instance — no migrations, no writes).
+// against the live instance — no migrations, no writes). For a hibernating
+// space this is also wake-free by construction: an asleep instance's local DB
+// is the warm cache the activator left at its last sleep (on one box it is the
+// newest truth — S3 only ever holds what was checkpointed FROM it), so the
+// answer comes straight off the file with no socket touched. A hibernating
+// space that has NEVER woken has no DB at all — os.Stat propagates not-exist
+// and the stats handler (controld.go) answers definitionally from the registry
+// instead: members 0, never set up, no content.
 //
 // "Never claimed" is NOT "zero members": add-instance pre-seeds the admin user
 // so the setup invite has an identity to ship, and claiming BECOMES that same
 // user — so a space has exactly one member whether or not anyone ever set it up.
-// The real signal is `setup_complete`: absent until the admin finishes the setup
-// conversation (markSetupComplete), then "1". members is returned too, as a
-// belt-and-suspenders guard (don't reap if anyone beyond the seeded admin joined).
+// (The pre-seed happens at setup-invite mint time, i.e. against a RUNNING
+// instance: for a hibernating create that's the create-path's readiness probe —
+// its first wake — so a woken-at-create space has the one admin; a never-woken
+// one has none.) The real signal is `setup_complete`: absent until the admin
+// finishes the setup conversation (markSetupComplete), then "1". members is
+// returned too, as a belt-and-suspenders guard (don't reap if anyone beyond the
+// seeded admin joined).
 func instanceStatus(host string) (members int, setupComplete, hasContent bool, err error) {
 	path := filepath.Join(instanceDataDir, host+".db")
 	if _, err := os.Stat(path); err != nil {
@@ -137,31 +148,35 @@ func runTrashPurge(keep time.Duration) {
 
 // ---- the reaper (cloud-side) ---------------------------------------------------
 
-// controlStatus asks the control daemon whether a space was ever set up, plus
-// the member count and whether it has any content — the reaper's guards.
-func (s *cloudServer) controlStatus(host string) (members int, setupComplete, hasContent bool, err error) {
+// instanceStats is what the control daemon reports about one space: the
+// reaper's guards plus the storage meter's byte count (meter.go).
+type instanceStats struct {
+	Members       int   `json:"members"`
+	SetupComplete bool  `json:"setup_complete"`
+	HasContent    bool  `json:"has_content"`
+	StorageBytes  int64 `json:"storage_bytes"`
+}
+
+// controlStats asks the control daemon for a space's stats.
+func (s *cloudServer) controlStats(host string) (instanceStats, error) {
+	var st instanceStats
 	req, err := http.NewRequest("GET", "http://control/instances/"+host+"/stats", nil)
 	if err != nil {
-		return 0, false, false, err
+		return st, err
 	}
 	req.Header.Set("Authorization", "Bearer "+s.controlToken)
 	resp, err := s.control.Do(req)
 	if err != nil {
-		return 0, false, false, err
+		return st, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return 0, false, false, fmt.Errorf("control stats %s: HTTP %d", host, resp.StatusCode)
+		return st, fmt.Errorf("control stats %s: HTTP %d", host, resp.StatusCode)
 	}
-	var body struct {
-		Members       int  `json:"members"`
-		SetupComplete bool `json:"setup_complete"`
-		HasContent    bool `json:"has_content"`
+	if err := json.NewDecoder(resp.Body).Decode(&st); err != nil {
+		return st, err
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
-		return 0, false, false, err
-	}
-	return body.Members, body.SetupComplete, body.HasContent, nil
+	return st, nil
 }
 
 // reapLoop sweeps every interval; enabled only when reapAfter>0.
@@ -196,12 +211,12 @@ func (s *cloudServer) reapOnce(now time.Time) (reaped, kept int) {
 		return 0, 0
 	}
 	for _, c := range cands {
-		members, setupComplete, hasContent, err := s.controlStatus(c.Host)
+		st, err := s.controlStats(c.Host)
 		if err != nil {
 			log.Printf("cloud: reaper: skip %s (stats unavailable): %v", c.Host, err)
 			continue
 		}
-		if setupComplete || members > 1 || hasContent {
+		if st.SetupComplete || st.Members > 1 || st.HasContent {
 			kept++
 			continue // set up, someone else joined, or has content — never reap
 		}

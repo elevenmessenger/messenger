@@ -249,9 +249,17 @@ func runRouter(args []string) {
 	}
 	rt.fallbackURL = *fallbackURL
 
+	// One cert cache (certcache.go) backs every issuance artifact — autocert's
+	// per-host certs here AND the wildcard manager's PEMs/account key below —
+	// so swapping the backend (LCHAT_CERT_CACHE) moves all of it at once.
+	certCache, err := newCertCache(*acmeCache)
+	if err != nil {
+		log.Fatalf("router: %v", err)
+	}
+
 	m := &autocert.Manager{
 		Prompt: autocert.AcceptTOS,
-		Cache:  autocert.DirCache(*acmeCache),
+		Cache:  certCache,
 		HostPolicy: func(_ context.Context, host string) error {
 			if rt.allowed(host) {
 				return nil
@@ -271,7 +279,7 @@ func runRouter(args []string) {
 		if token := os.Getenv("LCHAT_DNSIMPLE_TOKEN"); token == "" {
 			log.Printf("router: LCHAT_WILDCARD_DOMAINS set but LCHAT_DNSIMPLE_TOKEN missing — wildcard certs stay off (per-host issuance continues)")
 		} else {
-			wc := newWildcardManager(doms, *acmeCache, token)
+			wc := newWildcardManager(doms, certCache, token)
 			go wc.run()
 			inner := tlsCfg.GetCertificate
 			tlsCfg.GetCertificate = func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
