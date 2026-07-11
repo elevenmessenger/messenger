@@ -17,6 +17,8 @@ import (
 	"time"
 
 	"golang.org/x/crypto/acme/autocert"
+
+	"lchat/internal/bot"
 )
 
 // router is the multi-instance front door: it terminates TLS (autocert) and
@@ -158,6 +160,10 @@ func unixProxy(socketPath string) *httputil.ReverseProxy {
 			pr.Out.URL.Scheme = "http"
 			pr.Out.URL.Host = "lchat" // placeholder; the unix dialer ignores it
 			pr.Out.Host = pr.In.Host  // backend sees the real hostname
+			// The sidecar marker is a router-edge signal only (activity
+			// exclusion, activator.go); strip it so nothing downstream can
+			// ever grow a meaning an outsider could spoof.
+			pr.Out.Header.Del(bot.SidecarHeader)
 		},
 		Transport: &http.Transport{
 			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {

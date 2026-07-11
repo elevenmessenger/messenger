@@ -197,7 +197,10 @@ type threadEntry struct {
 // Run connects and serves until ctx is cancelled, reconnecting with backoff on
 // any drop — the same loop shape as the Node runtime's ws.on("close").
 func (r *Runtime) Run(ctx context.Context) error {
-	r.client = &http.Client{Timeout: 30 * time.Second}
+	// markTransport stamps every REST call with SidecarHeader (sidecarmark.go)
+	// so a hibernating instance's router can exclude bot traffic from its idle
+	// clock; a non-hibernating instance ignores it.
+	r.client = &http.Client{Timeout: 30 * time.Second, Transport: markTransport{}}
 	r.keys = map[string]threadEntry{}
 	r.cursors = map[string]int64{}
 	r.agents = map[string]bool{}
@@ -248,7 +251,11 @@ func (r *Runtime) Run(ctx context.Context) error {
 
 func (r *Runtime) connectOnce(ctx context.Context) error {
 	wsBase := strings.Replace(r.Base, "http", "ws", 1)
-	conn, _, err := websocket.Dial(ctx, wsBase+"/ws?token="+url.QueryEscape(r.Session.Token), nil)
+	// The WebSocket carries the sidecar marker too — it's the long-lived
+	// connection the activity exclusion exists for (sidecarmark.go).
+	conn, _, err := websocket.Dial(ctx, wsBase+"/ws?token="+url.QueryEscape(r.Session.Token), &websocket.DialOptions{
+		HTTPHeader: http.Header{SidecarHeader: []string{"1"}},
+	})
 	if err != nil {
 		return err
 	}

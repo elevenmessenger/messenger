@@ -588,6 +588,7 @@ func runHibernate(args []string) {
 	fs := flag.NewFlagSet("hibernate", flag.ExitOnError)
 	registryPath := fs.String("registry", envOr("LCHAT_REGISTRY", "/data/registry.db"), "router registry SQLite path")
 	unitTmpl := fs.String("unit", envOr("LCHAT_UNIT", "lchat@"), "systemd instance unit template prefix")
+	botUnit := fs.String("bot-unit", envOr("LCHAT_BOT_UNIT", "lchat-bot@"), "systemd bot unit template prefix")
 	routerUnit := fs.String("router-unit", envOr("LCHAT_ROUTER_UNIT", "lchat-router"), "router systemd unit to reload")
 	on := fs.Bool("on", false, "hand the instance to the activator: stop+disable its unit; the router wakes it per request")
 	off := fs.Bool("off", false, "hand the instance back to systemd: the activator releases it, then its unit is enabled+started")
@@ -622,18 +623,20 @@ func runHibernate(args []string) {
 			fmt.Printf("%s is already hibernating\n", host)
 			return
 		}
-		if err := hibernateOn(reg, rt, *unitTmpl, *routerUnit); err != nil {
+		if err := hibernateOn(reg, rt, *unitTmpl, *botUnit, *routerUnit); err != nil {
 			die("hibernate %s --on: %v", host, err)
 		}
 		fmt.Printf("%s is now activator-managed: unit stopped+disabled; the router wakes it per request and sleeps it when idle\n", host)
-		fmt.Printf("  note: a bot sidecar (lchat-bot@%s) keeps a WebSocket open and would hold it awake forever — stop the sidecar if this host should actually sleep\n", host)
+		if _, err := os.Stat(botEnvPath(host)); err == nil {
+			fmt.Printf("  bot sidecar: co-managed by the activator — spawned on each wake, stopped at each sleep (%s%s disabled; --off hands it back to systemd)\n", *botUnit, host)
+		}
 		return
 	}
 	if !rt.Hibernate {
 		fmt.Printf("%s is not hibernating\n", host)
 		return
 	}
-	if err := hibernateOff(reg, rt, *unitTmpl, *routerUnit); err != nil {
+	if err := hibernateOff(reg, rt, *unitTmpl, *botUnit, *routerUnit); err != nil {
 		die("hibernate %s --off: %v", host, err)
 	}
 	fmt.Printf("%s is back under systemd: unit enabled and healthy; the activator has released it\n", host)
@@ -653,6 +656,8 @@ func runHibernate(args []string) {
 //     is dead until the wake in step 4 — and requests in it ride the router's
 //     13s dial-retry window, the same shape as a deploy restart. Disable (not
 //     just stop) so a reboot can't resurrect the unit to fight the activator.
+//     The bot sidecar unit (if the host has one staged) goes down here too —
+//     the activator co-spawns the sidecar with each wake from now on.
 //  3. Reload the router: the route becomes activator-managed.
 //  4. A warm request through the public path — best-effort, but it both
 //     closes the gap immediately (the wake binds the socket, so any retrying
@@ -662,7 +667,7 @@ func runHibernate(args []string) {
 // Nothing is checkpointed here and no S3 is touched: the DB is already local,
 // so the first wake's restore sees it as the warm cache and skips; replication
 // under the fresh lease is what backfills S3.
-func hibernateOn(reg *Registry, rt *Route, unitTmpl, routerUnit string) error {
+func hibernateOn(reg *Registry, rt *Route, unitTmpl, botUnit, routerUnit string) error {
 	// Existing instances' env files were written for the systemd path (root
 	// reads them); the router's activator reads them as the service user, so
 	// hand the file over first — a flip that can't wake is worse than no flip.
@@ -674,6 +679,22 @@ func hibernateOn(reg *Registry, rt *Route, unitTmpl, routerUnit string) error {
 	}
 	if err := systemctl("disable", "--now", unitTmpl+rt.Host); err != nil {
 		return fmt.Errorf("stop unit: %v (flag is set but the unit still runs — the host serves as before; re-run, or undo with `lchat hibernate %s --off`)", err, rt.Host)
+	}
+	if _, err := os.Stat(botEnvPath(rt.Host)); err == nil {
+		// The bot sidecar hands over too: from here the activator co-spawns it
+		// with each wake and stops it at each sleep, so the always-on unit
+		// must go — two sidecars would double every bot reply. Before the
+		// reload, like the instance unit, so a systemd sidecar and a
+		// co-spawned one never overlap. Best-effort: a sidecar that won't
+		// stop cleanly must not strand the flip (members > bots).
+		_ = systemctl("disable", "--now", botUnit+rt.Host)
+		// Same ownership handover as the instance env above, for the pieces
+		// the co-spawned sidecar (a router child, running as the service
+		// user) reads and writes. Non-recursive on purpose: the session files
+		// inside were already written by the unit's service user, and add-bot
+		// chowns fresh ones at creation.
+		_ = matchOwner(botEnvPath(rt.Host), instanceDataDir)
+		_ = matchOwner(botSessionDir(rt.Host), instanceDataDir)
 	}
 	if err := systemctl("reload", routerUnit); err != nil {
 		return fmt.Errorf("reload %s: %v (unit is stopped — reload the router by hand to bring the host back)", routerUnit, err)
@@ -701,10 +722,12 @@ func hibernateOn(reg *Registry, rt *Route, unitTmpl, routerUnit string) error {
 //     design once the flag is off, and a later flip back on wakes from the
 //     local DB (the warm cache, which is the newer truth).
 //  4. Enable + start the unit and health-check it, exactly like add-instance.
+//     A staged bot sidecar then goes back on its always-on unit (instance
+//     first, then sidecar — the same bootstrap order add-bot documents).
 //
 // Requests between the child's stop and the unit binding ride the router's 13s
 // dial-retry window, same as a deploy restart.
-func hibernateOff(reg *Registry, rt *Route, unitTmpl, routerUnit string) error {
+func hibernateOff(reg *Registry, rt *Route, unitTmpl, botUnit, routerUnit string) error {
 	if err := reg.setHibernate(rt.Host, false); err != nil {
 		return fmt.Errorf("flag: %v", err)
 	}
@@ -720,6 +743,16 @@ func hibernateOff(reg *Registry, rt *Route, unitTmpl, routerUnit string) error {
 	}
 	if err := waitHealthy(rt.Socket, 20*time.Second); err != nil {
 		return fmt.Errorf("%v (unit started but unhealthy — check journalctl -u %s)", err, unit)
+	}
+	// Hand the sidecar back too: the co-spawned one died with the activator's
+	// child (the retire's stop takes the sidecar down first), so a host with
+	// one staged returns to its always-on unit — after the instance is
+	// healthy, matching add-bot's "instance first" bootstrap order. A failure
+	// here doesn't fail the flip (the instance is fine); tell the operator.
+	if _, err := os.Stat(botEnvPath(rt.Host)); err == nil {
+		if err := systemctl("enable", "--now", botUnit+rt.Host); err != nil {
+			fmt.Printf("  warning: sidecar unit %s%s failed to start: %v — start it by hand\n", botUnit, rt.Host, err)
+		}
 	}
 	return nil
 }
