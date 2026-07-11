@@ -119,6 +119,29 @@ func (db *DB) setUsersCanInvite(on bool) error {
 	return db.setConfig("user_invites_enabled", v)
 }
 
+// Per-instance feature gates: whether this space offers AI replies, bot
+// creation, and (member/mini) apps. All default ON — an absent key reads
+// true — so existing spaces keep today's behavior and turning one off is an
+// explicit admin opt-out. The server enforces each gate at its endpoints;
+// clients only hide the entry points.
+func (db *DB) aiEnabled() bool {
+	v, ok, _ := db.getConfig("ai_enabled")
+	return !ok || v == "1"
+}
+func (db *DB) setAIEnabled(on bool) error { return db.setConfig("ai_enabled", boolStr(on)) }
+
+func (db *DB) botsEnabled() bool {
+	v, ok, _ := db.getConfig("bots_enabled")
+	return !ok || v == "1"
+}
+func (db *DB) setBotsEnabled(on bool) error { return db.setConfig("bots_enabled", boolStr(on)) }
+
+func (db *DB) appsEnabled() bool {
+	v, ok, _ := db.getConfig("apps_enabled")
+	return !ok || v == "1"
+}
+func (db *DB) setAppsEnabled(on bool) error { return db.setConfig("apps_enabled", boolStr(on)) }
+
 // Update settings: whether this instance follows its release channel (see
 // docs/server-releases.md). Unlike usersCanInvite, the booleans default ON —
 // an absent key reads true — so a fresh instance keeps itself current unless
@@ -1494,6 +1517,9 @@ type BotConfig struct {
 	Docs         string `json:"docs"`
 	Listen       string `json:"listen"`  // ''/'mention' = @mention only, 'name' = also bare name
 	Welcome      string `json:"welcome"` // admin-tweakable welcome DM (the guide uses it); "" = shipped default
+	// The instance-wide AI gate, not a bot_configs column — getBotConfig fills
+	// it from config so the sidecar learns a flip on its next (re)connect.
+	AIEnabled bool `json:"ai_enabled"`
 }
 
 // setBotKind records an agent's kind ("ai" | "bot"), self-declared by the sidecar

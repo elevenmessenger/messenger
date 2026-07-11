@@ -62,6 +62,9 @@ type botConfig struct {
 	Model        string `json:"model"`
 	Docs         string `json:"docs"`
 	Listen       string `json:"listen"`
+	// The instance's AI gate. A pointer so a server that predates the field
+	// (or a failed fetch) reads as enabled — the key alone decides then.
+	AIEnabled *bool `json:"ai_enabled"`
 }
 
 func (r *Runtime) loadConfig() {
@@ -77,6 +80,17 @@ func (r *Runtime) loadConfig() {
 	r.model = firstOf(c.Model, os.Getenv("LCHAT_MODEL"), defaultModel)
 	r.docs = firstOf(c.Docs, builtinDocs(name))
 	r.listen = firstOf(c.Listen, os.Getenv("LCHAT_LISTEN"), "mention")
+	// The admin's AI gate: construct or drop the model client here, so a flip
+	// lands on the next (re)connect with no sidecar restart. With r.ai nil the
+	// deterministic command floor keeps answering, every model path stays
+	// silent, and declareKind (which runs right after this) re-badges honestly.
+	if r.AIKey != "" && (c.AIEnabled == nil || *c.AIEnabled) {
+		if r.ai == nil {
+			r.ai = newAnthropicClient(r.AIKey)
+		}
+	} else {
+		r.ai = nil
+	}
 	// The app-builder needs the model brain AND the instance's authoring
 	// guide; a fetch failure just disables the tool for this connection.
 	r.appGuide = ""

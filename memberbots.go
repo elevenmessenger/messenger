@@ -76,6 +76,12 @@ func (s *Server) putMemberBotHandler(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusForbidden, "invalid token")
 		return
 	}
+	// The bots gate stops new charters (and edits); already-stored charters
+	// keep running in the sidecar — the admin retires those by deletion.
+	if !s.db.botsEnabled() {
+		httpError(w, http.StatusForbidden, "bots are turned off for this space")
+		return
+	}
 	if strings.TrimSpace(body.Blob) == "" || len(body.Blob) > maxMemberBotBytes {
 		httpError(w, http.StatusBadRequest, "blob missing or too large")
 		return
