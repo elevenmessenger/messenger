@@ -38,8 +38,9 @@ export function ask(env, go, onText) {
 // the reply's length (with jitter, first message quickest). Each line is
 // persisted via a `sayType` event keyed by its text; the app's reducer records
 // the key in state.said and its chatMessage projects the text as a bubble.
-// extra: { hint, attachHint } ride the chips notice (composer placeholder);
-// { local: true } keeps a line client-only (e.g. an image preview).
+// extra: { hint, attachHint, label } ride the chips notice (composer
+// placeholder + the inset field label); { local: true } keeps a line
+// client-only (e.g. an image preview).
 export function makeSay(appName, sayType) {
   let queue = Promise.resolve();
   let first = true;
@@ -96,8 +97,8 @@ export function makeSay(appName, sayType) {
           return;
         }
       }
-      if ((actions && actions.length) || opts.hint || opts.attachHint) {
-        env.respond({ actions, hint: opts.hint, attachHint: opts.attachHint });
+      if ((actions && actions.length) || opts.hint || opts.attachHint || opts.label) {
+        env.respond({ actions, hint: opts.hint, attachHint: opts.attachHint, label: opts.label });
       }
     });
     return queue;
@@ -149,8 +150,8 @@ export function makeLiveSay(live) {
           return;
         }
       }
-      if ((actions && actions.length) || opts.hint || opts.attachHint) {
-        env.respond({ actions, hint: opts.hint, attachHint: opts.attachHint });
+      if ((actions && actions.length) || opts.hint || opts.attachHint || opts.label) {
+        env.respond({ actions, hint: opts.hint, attachHint: opts.attachHint, label: opts.label });
       }
     });
     return queue;

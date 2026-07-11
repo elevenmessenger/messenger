@@ -311,6 +311,7 @@ export function runFlow(flow, env, io) {
       if (b.key) extra.key = template(env, b.key);
       if (b.hint) extra.hint = b.hint;
       if (b.attachHint) extra.attachHint = b.attachHint;
+      if (b.label) extra.label = b.label; // the composer's inset field label
       if (b.local) extra.local = true;
       if (b.img) {
         // imgSource may be async (welcome's profile photo decrypts to an
@@ -362,6 +363,7 @@ export function runFlow(flow, env, io) {
     const src = stepCtx.step.bubbles && stepCtx.step.bubbles[stepCtx.step.bubbles.length - 1];
     if (src && src.hint) extra.hint = src.hint;
     if (src && src.attachHint) extra.attachHint = src.attachHint;
+    if (src && src.label) extra.label = src.label;
     io.say(env, text, orNull(buildChips(stepCtx, stepCtx.go)), extra);
     armInput(stepCtx);
   }

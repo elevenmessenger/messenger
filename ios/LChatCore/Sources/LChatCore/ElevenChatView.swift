@@ -98,28 +98,12 @@ public struct ElevenChatView: View {
 
     // The Mac feed composer's pill recipe (NativeFeedView.composerRow), shared
     // here by both platforms: a plain field in a bordered pill on the panel
-    // background, with the same send disc.
+    // background, with the same send disc. A scripted question's inset field
+    // label ("Your name:") sits INSIDE the pill before the text — the twin of
+    // the web composer's .composer-label.
     private var composer: some View {
         HStack(alignment: .bottom, spacing: 8) {
-            TextField(model.composerHint ?? "Message Eleven", text: $input, axis: .vertical)
-                .textFieldStyle(.plain)
-                .font(.system(size: fontSize))
-                .lineLimit(1...9)
-                .focused($focused)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 9)
-                .background(RoundedRectangle(cornerRadius: 19, style: .continuous)
-                    .fill(.background))
-                .overlay(RoundedRectangle(cornerRadius: 19, style: .continuous)
-                    .strokeBorder(.quaternary, lineWidth: 1))
-                .onSubmit(send)
-                // A prompt change under an ACTIVE field editor wedges the
-                // AppKit-backed field (caret blinks, keys ignored). Recreate
-                // the field on each hint and hand focus straight back.
-                .id("composer-" + (model.composerHint ?? ""))
-                .onChange(of: model.composerHint) {
-                    DispatchQueue.main.async { focused = true }
-                }
+            fieldPill
             Button(action: send) {
                 Image(systemName: "arrow.up.circle.fill")
                     .font(.system(size: 28))
@@ -135,6 +119,59 @@ public struct ElevenChatView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
+    }
+
+    // The bordered pill: optional inset label + the field (split out — one
+    // expression here sends the type-checker into the weeds).
+    private var fieldPill: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            if let label = model.composerLabel {
+                insetLabel(label)
+            }
+            composerField
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
+        .background(RoundedRectangle(cornerRadius: 19, style: .continuous)
+            .fill(.background))
+        .overlay(RoundedRectangle(cornerRadius: 19, style: .continuous)
+            .strokeBorder(.quaternary, lineWidth: 1))
+    }
+
+    private func insetLabel(_ label: String) -> some View {
+        Text(label)
+            .font(.system(size: 12, weight: .semibold))
+            .lineLimit(1)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 2)
+            .background(Capsule().fill(theme.accent.resolved(scheme)))
+            .foregroundStyle(.white)
+            .accessibilityHidden(true) // the field's label carries the words
+    }
+
+    private var fieldAccessibilityLabel: String {
+        guard let label = model.composerLabel else { return "Message" }
+        return label.trimmingCharacters(in: CharacterSet(charactersIn: ":： "))
+    }
+
+    private var composerField: some View {
+        TextField(model.composerHint ?? "Message Eleven", text: $input, axis: .vertical)
+            .textFieldStyle(.plain)
+            .font(.system(size: fontSize))
+            .lineLimit(1...9)
+            .focused($focused)
+            .onSubmit(send)
+            // A prompt change under an ACTIVE field editor wedges the
+            // AppKit-backed field (caret blinks, keys ignored). Recreate
+            // the field on each hint/label and hand focus straight back.
+            .id("composer-" + (model.composerHint ?? "") + "|" + (model.composerLabel ?? ""))
+            .onChange(of: model.composerHint) {
+                DispatchQueue.main.async { focused = true }
+            }
+            .onChange(of: model.composerLabel) {
+                DispatchQueue.main.async { focused = true }
+            }
+            .accessibilityLabel(fieldAccessibilityLabel)
     }
 
     private func send() {

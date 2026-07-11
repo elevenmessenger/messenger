@@ -124,7 +124,8 @@ export default {
         {
           text: "{ack?}First things first — what should folks here call you? Reply with your name.",
           key: "q-name",
-          hint: "Type your name",
+          label: "Your name:",
+          hint: "e.g. Finn Wolfhard",
         },
       ],
       chips: [

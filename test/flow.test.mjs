@@ -146,7 +146,8 @@ await test("setup: the full first-run transcript, happy path with detours", asyn
 
   // Greeting + name question (fresh run: not resumed, no "Welcome back").
   assert.match(h.transcript[0].text, /^Hi — I'm Eleven! 👋/);
-  assert.equal(h.transcript[1].extra.hint, "Type your name");
+  assert.equal(h.transcript[1].extra.label, "Your name:");
+  assert.equal(h.transcript[1].extra.hint, "e.g. Finn Wolfhard");
   assert.equal(h.transcript.some((t) => /Welcome back/.test(t.text)), false);
 
   // Name: 40 chars caps to 32 (the profile-rename cap).
@@ -473,7 +474,11 @@ await test("welcome: native embed — passkey step skipped, access secured by th
   // and the conversation goes straight from the greeting to the name.
   assert.equal(h.transcript.some((t) => /Sign in with Eleven and your access is safe/.test(t.text)), false);
   assert.deepEqual(h.records[0], { step: "access", label: "Your access is already secured by your Eleven sign-in", value: "native" });
-  assert.ok(h.transcript.find((t) => t.extra.key === "q-name"));
+  const nameQ = h.transcript.find((t) => t.extra.key === "q-name");
+  assert.ok(nameQ);
+  // The question carries the composer's inset field label + an example hint.
+  assert.equal(nameQ.extra.label, "Your name:");
+  assert.equal(nameQ.extra.hint, "e.g. Finn Wolfhard");
 
   // Run it to the end: finish persists its completion marker (what the native
   // embed gates on — no localStorage marker there) and never nags about the

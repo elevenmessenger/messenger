@@ -1516,6 +1516,36 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
   flex: 1;
   display: flex;
 }
+/* The inset field label ("Your name:") — the Mail/Messages "To:" pattern: a
+   quiet accent pill pinned INSIDE the input on its first line; chat.js indents
+   the textarea's text past it. Absolute (over the textarea, which owns the box
+   visuals) and inert to the pointer; top 9px centres it in the 40px rest
+   height and keeps it on line one as the box grows. */
+.composer-label {
+  position: absolute;
+  left: 12px;
+  top: 9px;
+  padding: 1px 9px;
+  border-radius: 999px;
+  /* The theme's designed on-accent pairing — the one combination every theme
+     guarantees AA contrast for (a tinted-text pill fails on amber). */
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 20px;
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 1;
+  transition: opacity 120ms ease;
+}
+.composer-label[hidden] {
+  display: block; /* keep it measurable/animatable; hidden = faded out */
+  opacity: 0;
+}
+@media (prefers-reduced-motion: reduce) {
+  .composer-label { transition: none; }
+}
 .composer textarea {
   flex: 1;
   resize: none;
