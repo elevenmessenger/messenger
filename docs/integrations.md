@@ -197,8 +197,13 @@ can do, growable by PR without touching this codebase. The pipeline:
    idle) errors with "reconnect it in Integrations".
 
 Out of scope, called out honestly: standing charter grants (above),
-registering the OAuth apps themselves (a human act per provider; Stripe and
-HubSpot manifests stay `pat` until theirs exist),
+registering the OAuth apps themselves (a human act per provider — the Stripe
+manifest is OAuth-ready with `read_only`/`read_write` scopes mapped to the
+connection cap; the broker offers its Connect button the moment
+`LCHAT_OAUTH_STRIPE_CLIENT_ID`/`_CLIENT_SECRET` land in its env, and until
+then the catalog offers paste-a-restricted-key alone. NB Stripe's OAuth
+`client_secret` is the platform's own secret key — treat its env value with
+that weight),
 Disconnect-revokes-provider-side, native catalog UI (connected services
 remain web-only), and the Node reference sidecar (`agent/`) neither executes
 registry ops nor proposes `service_op` — the Go sidecar is the production
