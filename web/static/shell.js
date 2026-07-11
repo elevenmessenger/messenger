@@ -9361,6 +9361,21 @@ function parseLink(text) {
 }
 
 function showNoInvite() {
+  // A bare browser visit with no session belongs on the home server's sign-in
+  // page — members recover their spaces there, new people learn what Eleven
+  // is, and the instance's landing reveals nothing (which sealed branding
+  // makes literal). The card below survives for the one surface that NEEDS
+  // it: the installed Home-Screen app consumes invite links by paste — it has
+  // no other way in — and ?stay=1 keeps it reachable everywhere (debugging,
+  // and a deliberate "no, this instance's page" bookmark). Native webviews
+  // never get here (route() hands embed to bootEmbed first). The origin check
+  // also skips a dev page served without __HOME_ORIGIN__ substitution.
+  const standalone =
+    matchMedia("(display-mode: standalone)").matches || window.navigator.standalone === true;
+  const home = window.__homeOrigin || "";
+  if (!standalone && home.startsWith("http") && !new URLSearchParams(location.search).has("stay")) {
+    return location.replace(home);
+  }
   hideLoading();
   app.appendChild(tpl("noinvite-tpl"));
   // Public branding: reveal the server photo once /api/group confirms one is
