@@ -7441,7 +7441,7 @@ const disc = document.createElement("button");
       return;
     }
 
-    let nameInput, openCb, tierSel;
+    let nameInput, openCb, tierSel, defaultCb;
     if (mode === "group") {
       nameInput = document.createElement("input");
       nameInput.placeholder = "Group name (optional)";
@@ -7489,6 +7489,35 @@ const disc = document.createElement("button");
             tierSel.style.display = openCb.checked ? "" : "none";
           });
           card.appendChild(tierSel);
+        }
+        // Admins can make an open group one that new members auto-join
+        // (a #general). Admin-only, and only while open + ungated (a gated
+        // group can't be default — the server refuses; a newcomer holds no
+        // level yet). Mirrors the Edit-group toggle.
+        const meEntry = roster.find((e) => e.user_id === myUserId);
+        if (meEntry && meEntry.role === "admin") {
+          const drow = document.createElement("label");
+          drow.className = "opt-row";
+          defaultCb = document.createElement("input");
+          defaultCb.type = "checkbox";
+          const dtxt = document.createElement("span");
+          dtxt.textContent = "New members join automatically";
+          const ddesc = document.createElement("span");
+          ddesc.className = "opt-desc";
+          ddesc.textContent = "Everyone who joins the space starts in this group.";
+          dtxt.appendChild(ddesc);
+          drow.appendChild(defaultCb);
+          drow.appendChild(dtxt);
+          card.appendChild(drow);
+          const syncDefault = () => {
+            const gated = tierSel && tierSel.value;
+            const on = openCb.checked && !gated;
+            drow.style.display = on ? "" : "none";
+            if (!on) defaultCb.checked = false;
+          };
+          syncDefault();
+          openCb.addEventListener("change", syncDefault);
+          if (tierSel) tierSel.addEventListener("change", syncDefault);
         }
       }
     }
@@ -7594,6 +7623,7 @@ const disc = document.createElement("button");
             name: nameInput.value.trim(),
             open: !!(openCb && openCb.checked),
             openTier: (openCb && openCb.checked && tierSel && tierSel.value) || "",
+            default: !!(defaultCb && defaultCb.checked),
           }),
           create,
         );
@@ -7865,6 +7895,16 @@ async function createThread(otherIds, opts = {}) {
   if (!r.existing) {
     threadKeys[r.thread_id] = key;
     threadKeyB64[r.thread_id] = b64;
+  }
+  // An open, ungated group can be marked default (new members auto-join) at
+  // creation — a separate admin-gated call after the thread exists. Ungated
+  // only: the server refuses default on a level-gated group.
+  if (opts.default && opts.open && !opts.openTier && !r.existing) {
+    await fetch(`/api/threads/${encodeURIComponent(r.thread_id)}/default`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token: session.token, default: true }),
+    }).catch(() => {});
   }
   return r.thread_id;
 }
