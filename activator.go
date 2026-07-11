@@ -25,10 +25,13 @@ package main
 // sidecar marks them (bot.SidecarHeader) and the activator excludes them from
 // the idle clock — otherwise the pair could never sleep, and an orphaned
 // sidecar's reconnect loop would wake the instance right back (see serveHTTP).
-// One honest gap: member-bot charters run IN the sidecar (docs/member-bots.md),
-// so a sleeping instance's charter schedules don't fire until something else
-// wakes it — the due-time index below covers server-side schedules only. The
-// hardened dedicated-sidecar tier (bot keys off-box) stays a non-goal here.
+// Member-bot charters (docs/member-bots.md) run IN the sidecar, and their
+// schedules live in blobs the server can't read — the former honest gap. It's
+// closed by charter-wake registration: the sidecar reports its earliest
+// charter run to the instance (POST /api/charter-next-due), the instance folds
+// it into GET /api/next-due (combineNextDue, miniapps.go), and the due-time
+// index below wakes for it like any scheduled delivery — no activator changes.
+// The hardened dedicated-sidecar tier (bot keys off-box) stays a non-goal here.
 //
 // Opt-in is PER HOST (routes.hibernate, registry.go): with the bucket env set,
 // only flagged instances are activator-managed; the rest stay on their systemd

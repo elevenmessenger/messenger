@@ -72,6 +72,14 @@ function makeVerb(env) {
         return bridge.markWelcomeDone && bridge.markWelcomeDone();
       case "openPendingThread":
         return env.openPendingThread && env.openPendingThread();
+      case "openDiscover":
+        // "Browse open groups" on the finish step — the host supplies the
+        // directory surface (web: showDiscover; native: the Discover sheet).
+        return env.openDiscover && env.openDiscover();
+      case "openQuickForm":
+        // The access step's fast path — the host owns the form sheet (web:
+        // openWelcomeQuickForm in shell.js; native: the quick-form sheet).
+        return env.openQuickForm && env.openQuickForm();
       case "startTour":
         // Reached by "Take the tour" at the end of the welcome — the user has
         // just been talking to Eleven, so skip the tour's own "fancy a tour?"

@@ -192,10 +192,23 @@ ALTER TABLE spaces ADD COLUMN metered_at INTEGER NOT NULL DEFAULT 0;`); err != n
 	}
 	// quota_bytes landed one change later (enforcement): what the cloud last
 	// pushed into the instance's LCHAT_BLOB_QUOTA_BYTES. 0 = never pushed.
-	if has, err := db.spacesHasColumn("quota_bytes"); err != nil || has {
+	if has, err := db.spacesHasColumn("quota_bytes"); err != nil {
+		return err
+	} else if !has {
+		if _, err := db.sql.Exec(`ALTER TABLE spaces ADD COLUMN quota_bytes INTEGER NOT NULL DEFAULT 0`); err != nil {
+			return err
+		}
+	}
+	// The sweep also records each space's claimed-ness (setup_complete /
+	// members), so clients can tell an unusable shell from a live space with
+	// server truth instead of client-held credentials. Defaults match a fresh
+	// create exactly: never set up, one pre-seeded admin.
+	if has, err := db.spacesHasColumn("setup_complete"); err != nil || has {
 		return err
 	}
-	_, err := db.sql.Exec(`ALTER TABLE spaces ADD COLUMN quota_bytes INTEGER NOT NULL DEFAULT 0`)
+	_, err := db.sql.Exec(`
+ALTER TABLE spaces ADD COLUMN setup_complete INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE spaces ADD COLUMN members INTEGER NOT NULL DEFAULT 1;`)
 	return err
 }
 
@@ -395,13 +408,18 @@ type Space struct {
 	StorageBytes int64 `json:"storage_bytes,omitempty"`
 	MeteredAt    int64 `json:"metered_at,omitempty"`
 	StorageCap   int64 `json:"storage_cap,omitempty"`
+	// Claimed-ness, as of the last sweep: whether the admin ever finished
+	// setup, and the member count (1 = just the pre-seeded admin). Lets the
+	// owner's UI recognize an unusable shell with server truth.
+	SetupComplete bool `json:"setup_complete"`
+	Members       int  `json:"members,omitempty"`
 }
 
 // listSpaces returns a requester's finalized spaces (a NULL host is a create
 // still in flight or one that failed before rollback — not shown).
 func (db *cloudDB) listSpaces(callerID, requester string) ([]Space, error) {
 	rows, err := db.sql.Query(
-		`SELECT host, created_at, entitlement, tier, paid_until, cancel_at_period_end, storage_bytes, metered_at, quota_bytes FROM spaces
+		`SELECT host, created_at, entitlement, tier, paid_until, cancel_at_period_end, storage_bytes, metered_at, quota_bytes, setup_complete, members FROM spaces
 		 WHERE caller_id = ? AND requester = ? AND host IS NOT NULL ORDER BY id`,
 		callerID, requester,
 	)
@@ -412,7 +430,7 @@ func (db *cloudDB) listSpaces(callerID, requester string) ([]Space, error) {
 	out := []Space{}
 	for rows.Next() {
 		var s Space
-		if err := rows.Scan(&s.Host, &s.CreatedAt, &s.Entitlement, &s.Tier, &s.PaidUntil, &s.CancelAtPeriodEnd, &s.StorageBytes, &s.MeteredAt, &s.StorageCap); err != nil {
+		if err := rows.Scan(&s.Host, &s.CreatedAt, &s.Entitlement, &s.Tier, &s.PaidUntil, &s.CancelAtPeriodEnd, &s.StorageBytes, &s.MeteredAt, &s.StorageCap, &s.SetupComplete, &s.Members); err != nil {
 			return nil, err
 		}
 		s.URL = "https://" + s.Host
@@ -531,9 +549,11 @@ func (db *cloudDB) setQuotaBytes(id, quota int64) error {
 	return err
 }
 
-// setStorageBytes records one meter reading.
-func (db *cloudDB) setStorageBytes(id, bytes, at int64) error {
-	_, err := db.sql.Exec(`UPDATE spaces SET storage_bytes = ?, metered_at = ? WHERE id = ?`, bytes, at, id)
+// setStorageBytes records one meter reading plus the space's claimed-ness.
+func (db *cloudDB) setStorageBytes(id, bytes int64, setupComplete bool, members int, at int64) error {
+	_, err := db.sql.Exec(
+		`UPDATE spaces SET storage_bytes = ?, setup_complete = ?, members = ?, metered_at = ? WHERE id = ?`,
+		bytes, setupComplete, members, at, id)
 	return err
 }
 

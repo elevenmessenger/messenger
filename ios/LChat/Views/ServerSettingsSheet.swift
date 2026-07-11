@@ -17,6 +17,7 @@ struct ServerSettingsSheet: View {
     @State private var savedAway = false  // last server-confirmed value — makes onChange idempotent (initial load, failure revert)
     @State private var awayLoaded = false // gate the toggle until /api/me answers
     @State private var awayNote: String?
+    @State private var hasPaidLevels = false // this space sells (or I'm subscribed to) an access level
 
     var body: some View {
         NavigationStack {
@@ -37,6 +38,17 @@ struct ServerSettingsSheet: View {
                     Text("Presence")
                 } footer: {
                     Text("Your dot stays yellow until you switch this off — being active won't flip you back to online.")
+                }
+                if hasPaidLevels {
+                    Section {
+                        NavigationLink {
+                            MembershipView(store: store)
+                        } label: {
+                            Label("Membership", systemImage: "creditcard")
+                        }
+                    } footer: {
+                        Text("Subscribe to a paid access level, or change and cancel your plan.")
+                    }
                 }
                 Section("Theme") {
                     Picker("Theme", selection: $themeName) {
@@ -77,6 +89,12 @@ struct ServerSettingsSheet: View {
             } else {
                 awayNote = "Couldn't load your status."
             }
+        }
+        .task {
+            // Only surface Membership where paid access levels exist (or the
+            // member already has a subscription) — no dead entry otherwise.
+            let tiers = await store.membershipTiers()
+            hasPaidLevels = tiers.contains { $0.sellable || $0.subscribed }
         }
     }
 

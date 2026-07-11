@@ -398,6 +398,10 @@ func (r *Runtime) runBotBuild(tc *ThreadCtx, req botBuildReq, requester, request
 		}
 	}
 	r.armCharter(selfID, selfKey, id, charter.Schedule.next(time.Now()))
+	// The store changed shape — refresh the instance's charter wake-time so a
+	// hibernating instance is woken for the new/updated schedule
+	// (chartersched.go reportCharterDue).
+	r.recomputeCharterDue(instKey)
 
 	// Deliver the dry run as the first edition — proof, not promise. The key
 	// comes back from createCharterThread only on the create path; on updates
@@ -464,6 +468,10 @@ func (r *Runtime) runBotRemove(tc *ThreadCtx, botID, requesterUID string) Reply 
 			}
 		}
 	}
+	// The retired charter may have been the earliest — refresh the instance's
+	// charter wake-time so it doesn't wake a hibernating space for a bot that
+	// no longer exists.
+	r.recomputeCharterDue(instKey)
 	return Reply{Text: fmt.Sprintf("Done — %s %s is retired and won't run again. Its chat and everything it posted stay yours; hide the chat if you like.", c.Title, c.Glyph)}
 }
 

@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -119,6 +120,29 @@ func (db *DB) setUsersCanInvite(on bool) error {
 	return db.setConfig("user_invites_enabled", v)
 }
 
+// Per-instance feature gates: whether this space offers AI replies, bot
+// creation, and (member/mini) apps. All default ON — an absent key reads
+// true — so existing spaces keep today's behavior and turning one off is an
+// explicit admin opt-out. The server enforces each gate at its endpoints;
+// clients only hide the entry points.
+func (db *DB) aiEnabled() bool {
+	v, ok, _ := db.getConfig("ai_enabled")
+	return !ok || v == "1"
+}
+func (db *DB) setAIEnabled(on bool) error { return db.setConfig("ai_enabled", boolStr(on)) }
+
+func (db *DB) botsEnabled() bool {
+	v, ok, _ := db.getConfig("bots_enabled")
+	return !ok || v == "1"
+}
+func (db *DB) setBotsEnabled(on bool) error { return db.setConfig("bots_enabled", boolStr(on)) }
+
+func (db *DB) appsEnabled() bool {
+	v, ok, _ := db.getConfig("apps_enabled")
+	return !ok || v == "1"
+}
+func (db *DB) setAppsEnabled(on bool) error { return db.setConfig("apps_enabled", boolStr(on)) }
+
 // Update settings: whether this instance follows its release channel (see
 // docs/server-releases.md). Unlike usersCanInvite, the booleans default ON —
 // an absent key reads true — so a fresh instance keeps itself current unless
@@ -159,6 +183,26 @@ func (db *DB) updatePin() string {
 	return v
 }
 func (db *DB) setUpdatePin(v string) error { return db.setConfig("update_pin", v) }
+
+// charterNextDue is the sidecar-reported earliest next run across this space's
+// member-bot charters (unix seconds; 0 or absent = none). Charters themselves
+// are instance-key-encrypted blobs the server can't read (memberbots.go), so
+// the charter host reports this one timestamp so a hibernating instance can be
+// woken in time to run them (see getNextDue / postCharterNextDue). A config
+// key, not a table: it's a single space-wide value with last-write-wins
+// semantics, exactly the update_pin idiom — and no schema change at all.
+func (db *DB) charterNextDue() int64 {
+	v, _, _ := db.getConfig("charter_next_due")
+	n, _ := strconv.ParseInt(v, 10, 64)
+	if n < 0 {
+		return 0
+	}
+	return n
+}
+
+func (db *DB) setCharterNextDue(due int64) error {
+	return db.setConfig("charter_next_due", strconv.FormatInt(due, 10))
+}
 
 // DB wraps the SQLite connection. Note: the server never stores message
 // plaintext or any encryption key. Messages live here only as opaque
@@ -607,6 +651,31 @@ CREATE TABLE IF NOT EXISTS member_bots (
 		// once open_key exists — changing the gate would need a rekey the
 		// never-overwrite rule forbids (close the group and make a new one).
 		"ALTER TABLE threads ADD COLUMN open_tier TEXT",
+		// Paid access levels (docs/community-and-tiers.md layer 3): an access
+		// level can be sellable — members subscribe to it. Price is plaintext
+		// commerce config (admin-set, like branding), in minor units (cents).
+		// provider_ref is the payment provider's price id (Stripe price). All
+		// unset → the level is admin/invite-assigned only (no subscribe path).
+		"ALTER TABLE tiers ADD COLUMN price_cents INTEGER NOT NULL DEFAULT 0",
+		"ALTER TABLE tiers ADD COLUMN currency TEXT NOT NULL DEFAULT ''",
+		"ALTER TABLE tiers ADD COLUMN interval TEXT NOT NULL DEFAULT ''", // 'month' | 'year'
+		"ALTER TABLE tiers ADD COLUMN provider_ref TEXT",
+		// Subscription entitlement on a membership (source='stripe'): its
+		// lifecycle. status '' for admin/invite assignments; 'active' |
+		// 'past_due' | 'canceled' for paid ones. paid_until is the paid-through
+		// time (the current period end). grace_deadline is when access is
+		// finally revoked after lapse/cancel (paid_until + the grace window);
+		// 0 = not lapsing. ext_sub/ext_customer are the provider's ids, so a
+		// webhook can find the membership again.
+		"ALTER TABLE user_tiers ADD COLUMN status TEXT NOT NULL DEFAULT ''",
+		"ALTER TABLE user_tiers ADD COLUMN paid_until INTEGER NOT NULL DEFAULT 0",
+		"ALTER TABLE user_tiers ADD COLUMN grace_deadline INTEGER NOT NULL DEFAULT 0",
+		"ALTER TABLE user_tiers ADD COLUMN ext_sub TEXT",
+		"ALTER TABLE user_tiers ADD COLUMN ext_customer TEXT",
+		// The provider event `created` time last folded for this subscription —
+		// so a redelivered or out-of-order webhook (Stripe is at-least-once and
+		// can reorder) is ignored rather than resurrecting a revoked membership.
+		"ALTER TABLE user_tiers ADD COLUMN ext_event_ts INTEGER NOT NULL DEFAULT 0",
 	} {
 		if _, err := db.sql.Exec(c); err != nil && !strings.Contains(err.Error(), "duplicate column") {
 			return err
@@ -1494,6 +1563,9 @@ type BotConfig struct {
 	Docs         string `json:"docs"`
 	Listen       string `json:"listen"`  // ''/'mention' = @mention only, 'name' = also bare name
 	Welcome      string `json:"welcome"` // admin-tweakable welcome DM (the guide uses it); "" = shipped default
+	// The instance-wide AI gate, not a bot_configs column — getBotConfig fills
+	// it from config so the sidecar learns a flip on its next (re)connect.
+	AIEnabled bool `json:"ai_enabled"`
 }
 
 // setBotKind records an agent's kind ("ai" | "bot"), self-declared by the sidecar
@@ -1715,6 +1787,18 @@ type Tier struct {
 	// Hidden: MY membership of this level is currently hidden from non-members
 	// — meaningful only when I'm a member and Visibility=='user'.
 	Hidden bool `json:"hidden,omitempty"`
+	// Paid access (layer 3): when PriceCents>0 the level is sellable — members
+	// can subscribe. Plaintext commerce config, like branding.
+	PriceCents  int    `json:"price_cents,omitempty"`
+	Currency    string `json:"currency,omitempty"`
+	Interval    string `json:"interval,omitempty"` // 'month' | 'year'
+	ProviderRef string `json:"-"`                  // provider price id; never sent to clients
+	// The requesting user's subscription on this level (source='stripe'),
+	// filled by listTiers for the member's own view: status + when access
+	// runs out.
+	Status        string `json:"status,omitempty"`
+	PaidUntil     int64  `json:"paid_until,omitempty"`
+	GraceDeadline int64  `json:"grace_deadline,omitempty"`
 }
 
 func (db *DB) createTier(name string) (string, error) {
@@ -1798,6 +1882,168 @@ func (db *DB) unassignTier(tierID, userID string) error {
 		return err
 	}
 	return tx.Commit()
+}
+
+// setTierPrice makes a level sellable (or, with cents=0, not). Plaintext
+// commerce config; provider_ref is the payment provider's price id.
+func (db *DB) setTierPrice(tierID string, cents int, currency, interval, providerRef string) error {
+	_, err := db.sql.Exec(
+		"UPDATE tiers SET price_cents = ?, currency = ?, interval = ?, provider_ref = ? WHERE id = ?",
+		cents, currency, interval, nullable(providerRef), tierID)
+	return err
+}
+
+// tierPrice returns a level's price config (for building a checkout).
+func (db *DB) tierPrice(tierID string) (cents int, currency, interval, providerRef string, ok bool) {
+	var pr sql.NullString
+	err := db.sql.QueryRow(
+		"SELECT COALESCE(price_cents,0), COALESCE(currency,''), COALESCE(interval,''), provider_ref FROM tiers WHERE id = ?",
+		tierID).Scan(&cents, &currency, &interval, &pr)
+	if err != nil {
+		return 0, "", "", "", false
+	}
+	return cents, currency, interval, pr.String, cents > 0
+}
+
+// Entitlement is a member's paid membership of a level (source='stripe').
+type Entitlement struct {
+	TierID        string
+	UserID        string
+	Status        string // active | past_due | canceled
+	PaidUntil     int64
+	GraceDeadline int64
+	ExtSub        string
+	ExtCustomer   string
+	EventTS       int64  // provider event `created` last folded, for ordering
+	Source        string // how the membership was assigned: admin | invite | stripe
+}
+
+// setEntitlement upserts a member's paid membership. It ensures the user_tiers
+// row exists, then stamps the subscription lifecycle — so a webhook can
+// create-or-update in one call. It NEVER changes an existing row's source: a
+// paid subscription tracks its lifecycle in the ext_* columns, but an
+// admin/invite grant underneath stays sticky (so a lapse can't strip an
+// admin's permanent comp — the revoke path checks source). Assigning the level
+// to the member (key delivery) is the caller's job on activation, via
+// assignTier + a tier-key prod, exactly like an admin assignment.
+func (db *DB) setEntitlement(e Entitlement) error {
+	tx, err := db.sql.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(
+		"INSERT INTO user_tiers(tier_id, user_id, source, created_at) VALUES(?, ?, 'stripe', ?) ON CONFLICT(tier_id, user_id) DO NOTHING",
+		e.TierID, e.UserID, time.Now().Unix()); err != nil {
+		return err
+	}
+	// No source= here: preserve an existing admin/invite grant (see doc above).
+	if _, err := tx.Exec(
+		"UPDATE user_tiers SET status=?, paid_until=?, grace_deadline=?, ext_sub=?, ext_customer=?, ext_event_ts=? WHERE tier_id=? AND user_id=?",
+		e.Status, e.PaidUntil, e.GraceDeadline, nullable(e.ExtSub), nullable(e.ExtCustomer), e.EventTS, e.TierID, e.UserID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// clearEntitlement drops only the subscription tracking (status + provider ids)
+// from a membership, KEEPING the row, its source, and the tier key. Used when a
+// stripe subscription lapses on a membership whose sticky source is admin/invite
+// — the paid lifecycle ends, but the admin-granted access must not.
+func (db *DB) clearEntitlement(tierID, userID string) error {
+	_, err := db.sql.Exec(
+		"UPDATE user_tiers SET status='', paid_until=0, grace_deadline=0, ext_sub=NULL, ext_customer=NULL, ext_event_ts=0 WHERE tier_id=? AND user_id=?",
+		tierID, userID)
+	return err
+}
+
+// revokeEntitlement ends a lapsed/cancelled subscription. If the membership
+// exists ONLY because of the subscription (source='stripe'), it fully unassigns
+// the tier (key + membership); if an admin/invite grant sits underneath, it
+// keeps that access and just clears the subscription tracking. removed reports
+// whether access was actually taken away.
+func (db *DB) revokeEntitlement(tierID, userID string) (removed bool, err error) {
+	src, _ := db.tierSource(tierID, userID)
+	if src == "stripe" {
+		return true, db.unassignTier(tierID, userID)
+	}
+	return false, db.clearEntitlement(tierID, userID)
+}
+
+// tierSource reads how a membership was assigned (admin | invite | stripe).
+func (db *DB) tierSource(tierID, userID string) (string, bool) {
+	var src sql.NullString
+	err := db.sql.QueryRow(
+		"SELECT source FROM user_tiers WHERE tier_id=? AND user_id=?", tierID, userID).Scan(&src)
+	if err != nil {
+		return "", false
+	}
+	return src.String, true
+}
+
+// entitlementBySub finds the paid membership a provider subscription id maps to
+// — how a webhook (which knows only the subscription) locates the member.
+func (db *DB) entitlementBySub(extSub string) (Entitlement, bool) {
+	var e Entitlement
+	var status sql.NullString
+	err := db.sql.QueryRow(
+		"SELECT tier_id, user_id, COALESCE(status,''), COALESCE(paid_until,0), COALESCE(grace_deadline,0), COALESCE(ext_event_ts,0) FROM user_tiers WHERE ext_sub = ?",
+		extSub).Scan(&e.TierID, &e.UserID, &status, &e.PaidUntil, &e.GraceDeadline, &e.EventTS)
+	if err != nil {
+		return Entitlement{}, false
+	}
+	e.ExtSub = extSub
+	e.Status = status.String
+	return e, true
+}
+
+// memberEntitlement returns a member's subscription on one level (for the
+// subscription-management UI). Identified by holding a provider subscription id
+// (any source — an admin-granted member can still self-subscribe), or ok=false.
+func (db *DB) memberEntitlement(tierID, userID string) (Entitlement, bool) {
+	var e Entitlement
+	var status, sub, cust sql.NullString
+	err := db.sql.QueryRow(
+		"SELECT COALESCE(status,''), COALESCE(paid_until,0), COALESCE(grace_deadline,0), ext_sub, ext_customer, COALESCE(ext_event_ts,0) FROM user_tiers WHERE tier_id=? AND user_id=? AND ext_sub IS NOT NULL AND ext_sub != ''",
+		tierID, userID).Scan(&status, &e.PaidUntil, &e.GraceDeadline, &sub, &cust, &e.EventTS)
+	if err != nil {
+		return Entitlement{}, false
+	}
+	e.TierID, e.UserID = tierID, userID
+	e.Status, e.ExtSub, e.ExtCustomer = status.String, sub.String, cust.String
+	return e, true
+}
+
+// entitlementsDueForRevoke lists subscriptions to revoke: those whose explicit
+// grace deadline has elapsed, AND — the true backstop — active/past-due subs
+// whose paid period ran out more than the grace window ago with no renewal
+// webhook ever arriving (endpoint down, instance hibernated). source rides along
+// so the sweep can tell a pure-stripe membership (fully unassign) from one with
+// an admin/invite grant underneath (keep access, just drop the sub).
+func (db *DB) entitlementsDueForRevoke(now int64) ([]Entitlement, error) {
+	graceSecs := int64(billingGrace.Seconds())
+	rows, err := db.sql.Query(
+		`SELECT tier_id, user_id, source FROM user_tiers
+		 WHERE ext_sub IS NOT NULL AND ext_sub != '' AND (
+		   (grace_deadline > 0 AND grace_deadline <= ?)
+		   OR (paid_until > 0 AND paid_until + ? <= ?)
+		 )`,
+		now, graceSecs, now)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Entitlement{}
+	for rows.Next() {
+		var e Entitlement
+		var src sql.NullString
+		if err := rows.Scan(&e.TierID, &e.UserID, &src); err != nil {
+			return nil, err
+		}
+		e.Source = src.String
+		out = append(out, e)
+	}
+	return out, rows.Err()
 }
 
 // grantTierKey stores one member's wrapped copy of a tier key. DO NOTHING,
@@ -1937,7 +2183,9 @@ func (db *DB) listTiers(userID string, isAdmin bool) ([]Tier, error) {
 		SELECT t.id, t.name, t.created_at, COALESCE(k.wrapped, ''), COALESCE(t.key_minted, 0),
 		  COALESCE(t.visibility, 'shown'),
 		  CASE WHEN m.user_id IS NULL THEN 0 ELSE 1 END,
-		  COALESCE(m.visible, 1)
+		  COALESCE(m.visible, 1),
+		  COALESCE(t.price_cents, 0), COALESCE(t.currency, ''), COALESCE(t.interval, ''),
+		  COALESCE(m.status, ''), COALESCE(m.paid_until, 0), COALESCE(m.grace_deadline, 0)
 		FROM tiers t
 		LEFT JOIN tier_keys k ON k.tier_id = t.id AND k.user_id = ?
 		LEFT JOIN user_tiers m ON m.tier_id = t.id AND m.user_id = ?
@@ -1952,7 +2200,8 @@ func (db *DB) listTiers(userID string, isAdmin bool) ([]Tier, error) {
 	for rows.Next() {
 		var t Tier
 		var m, mine, vis int
-		if err := rows.Scan(&t.ID, &t.Name, &t.CreatedAt, &t.Wrapped, &m, &t.Visibility, &mine, &vis); err != nil {
+		if err := rows.Scan(&t.ID, &t.Name, &t.CreatedAt, &t.Wrapped, &m, &t.Visibility, &mine, &vis,
+			&t.PriceCents, &t.Currency, &t.Interval, &t.Status, &t.PaidUntil, &t.GraceDeadline); err != nil {
 			return nil, err
 		}
 		t.Mine = mine == 1

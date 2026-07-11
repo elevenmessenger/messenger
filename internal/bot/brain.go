@@ -63,6 +63,9 @@ type botConfig struct {
 	Model        string `json:"model"`
 	Docs         string `json:"docs"`
 	Listen       string `json:"listen"`
+	// The instance's AI gate. A pointer so a server that predates the field
+	// (or a failed fetch) reads as enabled — the key alone decides then.
+	AIEnabled *bool `json:"ai_enabled"`
 }
 
 func (r *Runtime) loadConfig() {
@@ -78,6 +81,17 @@ func (r *Runtime) loadConfig() {
 	r.model = firstOf(c.Model, os.Getenv("LCHAT_MODEL"), defaultModel)
 	r.docs = firstOf(c.Docs, builtinDocs(name))
 	r.listen = firstOf(c.Listen, os.Getenv("LCHAT_LISTEN"), "mention")
+	// The admin's AI gate: construct or drop the model client here, so a flip
+	// lands on the next (re)connect with no sidecar restart. With r.ai nil the
+	// deterministic command floor keeps answering, every model path stays
+	// silent, and declareKind (which runs right after this) re-badges honestly.
+	if r.AIKey != "" && (c.AIEnabled == nil || *c.AIEnabled) {
+		if r.ai == nil {
+			r.ai = newAnthropicClient(r.AIKey)
+		}
+	} else {
+		r.ai = nil
+	}
 	// The app-builder needs the model brain AND the instance's authoring
 	// guide; a fetch failure just disables the tool for this connection.
 	r.appGuide = ""
@@ -138,6 +152,7 @@ func (r *Runtime) systemPrompt() string {
 		"service_research chip instead: one tap consents to a short read-only look across the services " +
 		"you name, you gather what you need, and you answer in this thread. Reads only — anything that " +
 		"changes or buys stays a service_op confirmation chip."
+<<<<<<< HEAD
 	s += "\n\nYou can help members act in their own apps — Reminders, To-do — with the app_command " +
 		"tool: it attaches a one-tap button carrying an exact slash command, which runs ON THEIR device " +
 		"when they tap (that's also why it works: \"at 4pm\" is read in THEIR timezone, where their " +
@@ -146,6 +161,8 @@ func (r *Runtime) systemPrompt() string {
 		"through — don't convert times yourself. The tap is the permission ask: say the button's there, " +
 		"never that you've added anything (you can't; the app confirms when they tap)."
 
+=======
+>>>>>>> origin/main
 	if r.appGuide != "" {
 		s += "\n\nYou CAN build small personal mini-apps for members — private tools like trackers, " +
 			"lists, counters, tiny games — via the create_app tool. When someone asks for an app (or " +
@@ -203,6 +220,7 @@ func (r *Runtime) replyTools() []anthTool {
 // trigger a build or mint a bot, but forcing a chip is safe — nothing runs
 // without the member's tap.
 func retryTools() []anthTool {
+<<<<<<< HEAD
 	return append(chipTools(), serviceOpTool(), serviceResearchTool(), appCommandTool())
 }
 
@@ -227,6 +245,9 @@ func appCommandTool() anthTool {
 			"required":   []any{"command"},
 		},
 	}
+=======
+	return append(chipTools(), serviceOpTool(), serviceResearchTool())
+>>>>>>> origin/main
 }
 
 // serviceResearchTool proposes a READ-ONLY research session across one or
@@ -659,6 +680,7 @@ func actionsFromToolUse(content []anthBlock) []map[string]any {
 			}
 			label := "Let me look at " + strings.Join(names, " & ") + " (read-only)"
 			out = append(out, map[string]any{"type": "service_research", "services": services, "goal": goal, "label": label})
+<<<<<<< HEAD
 		case "app_command":
 			// Mirror the client's sanitize (ui.js run_command): a slash command,
 			// one line, bounded, never @here — fail at proposal, not at tap.
@@ -671,6 +693,8 @@ func actionsFromToolUse(content []anthBlock) []map[string]any {
 				continue
 			}
 			out = append(out, map[string]any{"type": "run_command", "command": cmd})
+=======
+>>>>>>> origin/main
 		}
 	}
 	return out

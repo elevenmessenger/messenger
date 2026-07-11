@@ -796,3 +796,31 @@ func TestHibernateOnRefusesWhileBoxLitestreamTracks(t *testing.T) {
 		t.Fatalf("re-run flip sequence = %v", calls)
 	}
 }
+
+// The litestream guard's two-step leaves flag-set-but-unit-running behind; the
+// promised re-run must FINISH the handover, not early-exit on the flag (hit
+// live on the first bulk flip: "already hibernating" with the unit still up).
+func TestHibernateOnRerunFinishesHandover(t *testing.T) {
+	reg := controlTestEnv(t)
+	const host = "flip-rerun.example.com"
+	if _, err := addInstance(reg, addInstanceOpts{Host: host}); err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.setHibernate(host, true); err != nil { // the guard's leftover state
+		t.Fatal(err)
+	}
+	oldQ := systemctlQuery
+	systemctlQuery = func(args ...string) error { return nil } // unit reads active
+	defer func() { systemctlQuery = oldQ }()
+	var calls []string
+	systemctl = func(args ...string) error { calls = append(calls, strings.Join(args, " ")); return nil }
+	confirmPublicReady = func(string, string) { calls = append(calls, "confirm") }
+
+	rt, _ := reg.get(host)
+	if err := hibernateOn(reg, rt, "lchat@", "lchat-bot@", "lchat-router"); err != nil {
+		t.Fatalf("re-run: %v", err)
+	}
+	if len(calls) == 0 || calls[0] != "disable --now lchat@"+host {
+		t.Fatalf("re-run must stop the unit first, got %v", calls)
+	}
+}

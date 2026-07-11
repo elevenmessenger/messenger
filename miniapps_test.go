@@ -202,6 +202,89 @@ func TestNextDue(t *testing.T) {
 	}
 }
 
+// combineNextDue: the MIN composition behind /api/next-due, and the staleness
+// rule that keeps a dead sidecar's report from wake-looping a hibernating
+// instance.
+func TestCombineNextDue(t *testing.T) {
+	const now = int64(1_000_000)
+	cases := []struct {
+		name                 string
+		sched, charter, want int64
+	}{
+		{"neither", 0, 0, 0},
+		{"only messages", now + 100, 0, now + 100},
+		{"only charter", 0, now + 200, now + 200},
+		{"both, schedule sooner", now + 100, now + 200, now + 100},
+		{"both, charter sooner", now + 300, now + 200, now + 200},
+		// Staleness: a past charter report is ignored — it changes only when
+		// the sidecar re-reports, so honoring it would re-wake the instance
+		// after every sleep, forever (at-most-one wasted wake, never a loop).
+		{"past charter ignored", 0, now - 10, 0},
+		{"past charter never shadows the queue", now + 100, now - 10, now + 100},
+		{"charter due exactly now still fires", 0, now, now},
+		// The asymmetry: a past SCHEDULE deliver_at is honored — delivery
+		// consumes the row, so waking for it is right and self-limiting.
+		{"past schedule honored", now - 10, 0, now - 10},
+	}
+	for _, c := range cases {
+		if got := combineNextDue(c.sched, c.charter, now); got != c.want {
+			t.Errorf("%s: combineNextDue(%d, %d) = %d, want %d", c.name, c.sched, c.charter, got, c.want)
+		}
+	}
+}
+
+// /api/next-due folds the sidecar-reported charter due-time in with the
+// schedule queue — the endpoint-level view of combineNextDue.
+func TestNextDueFoldsCharterDue(t *testing.T) {
+	ts, srv := newTestServer(t)
+	tok, _, tid := joinedMember(t, srv, "Sam")
+
+	getDue := func() int64 {
+		t.Helper()
+		req, _ := http.NewRequest("GET", ts.URL+"/api/next-due", nil)
+		req.Header.Set("Authorization", "Bearer admintok")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil || resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET /api/next-due: %v %d", err, resp.StatusCode)
+		}
+		var body struct {
+			Due int64 `json:"due"`
+		}
+		decodeJSON(t, resp, &body)
+		return body.Due
+	}
+
+	now := time.Now().Unix()
+
+	// Only a charter report → it is the answer.
+	if err := srv.db.setCharterNextDue(now + 600); err != nil {
+		t.Fatal(err)
+	}
+	if due := getDue(); due != now+600 {
+		t.Fatalf("charter only: due = %d, want %d", due, now+600)
+	}
+
+	// A sooner scheduled message wins; a later one doesn't.
+	postJSON(t, ts.URL+"/api/schedule", fmt.Sprintf(`{"token":"%s","thread_id":"%s","deliver_at":%d,"blob":"x"}`, tok, tid, now+300))
+	if due := getDue(); due != now+300 {
+		t.Fatalf("sooner schedule: due = %d, want %d", due, now+300)
+	}
+	if err := srv.db.setCharterNextDue(now + 60); err != nil {
+		t.Fatal(err)
+	}
+	if due := getDue(); due != now+60 {
+		t.Fatalf("sooner charter: due = %d, want %d", due, now+60)
+	}
+
+	// A stale (past) charter report is ignored — the queue's answer stands.
+	if err := srv.db.setCharterNextDue(now - 60); err != nil {
+		t.Fatal(err)
+	}
+	if due := getDue(); due != now+300 {
+		t.Fatalf("stale charter: due = %d, want %d", due, now+300)
+	}
+}
+
 // Cancellation is member-gated; cancelling an already-fired/unknown id is quiet.
 func TestScheduleCancel(t *testing.T) {
 	ts, srv := newTestServer(t)

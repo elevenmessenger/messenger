@@ -69,10 +69,10 @@
             ]
           },
           "recordIfNew": {
-            "label": "Saved your access securely with a passkey",
+            "label": "Signed in — your access is safe",
             "value": "passkey"
           },
-          "sayIfNew": "Great — welcome back. 🔒 Now that your access is secure, let's continue.",
+          "sayIfNew": "Great — welcome back. 🔒 You're signed in, so your access is safe. Let's continue.",
           "goto": "name"
         }
       ],
@@ -81,12 +81,12 @@
       },
       "bubbles": [
         {
-          "text": "Before anything else, let's make sure you can't lose your way in. 🔑\n\nYour access to this space lives in a key that exists only in this browser — there's no username or password, and nobody can reset it for you. If this browser's data is cleared, your access goes with it.\n\nShall we save it behind a passkey now? One tap — you'll be brought straight back and we'll carry on."
+          "text": "Before anything else, let's make sure you can't lose your way in. 🔑\n\nYour access to this space lives in a key that exists only in this browser — there's no username or password, and nobody can reset it for you. If this browser's data is cleared, your access goes with it.\n\nSign in with Eleven and your access is safe — one tap, your face or fingerprint, and you'll be brought straight back so we can carry on."
         }
       ],
       "chips": [
         {
-          "label": "Save my access (recommended)",
+          "label": "Sign in (recommended)",
           "advancing": false,
           "effect": {
             "verb": "savePasskey"
@@ -104,19 +104,31 @@
             "verb": "deferBackupReminders"
           },
           "record": {
-            "label": "Skipped the access backup for now",
+            "label": "Skipped signing in for now",
             "value": "skipped"
           },
           "ack": "No problem — I'll nudge you again in a day or so.",
           "goto": "name"
+        },
+        {
+          "label": "Fill in a form instead",
+          "trailing": true,
+          "advancing": false,
+          "effect": {
+            "verb": "openQuickForm"
+          }
         }
       ]
     },
     {
       "id": "access-waiting",
+      "settle": {
+        "when": "bridge.enrolled",
+        "goto": "access"
+      },
       "bubbles": [
         {
-          "text": "I'll wait here while you finish saving the passkey. When you're done, tap Continue."
+          "text": "I'll wait here while you finish signing in. When you're done, tap Continue."
         }
       ],
       "chips": [
@@ -126,12 +138,12 @@
             "step": "access",
             "label": {
               "if": "bridge.enrolled",
-              "then": "Saved your access securely with a passkey",
-              "else": "Saved your access with a passkey (in your browser)"
+              "then": "Signed in — your access is safe",
+              "else": "Signed in (in this browser)"
             },
             "value": "passkey"
           },
-          "ack": "Perfect — that's saved. 🔒",
+          "ack": "Perfect — you're all set. 🔒",
           "goto": "name"
         },
         {
@@ -142,7 +154,7 @@
           },
           "record": {
             "step": "access",
-            "label": "Skipped the access backup for now",
+            "label": "Skipped signing in for now",
             "value": "skipped"
           },
           "ack": "No problem — I'll nudge you again in a day or so.",
@@ -160,7 +172,8 @@
         {
           "text": "{ack?}First things first — what should folks here call you? Reply with your name.",
           "key": "q-name",
-          "hint": "Type your name"
+          "label": "Your name:",
+          "hint": "e.g. Finn Wolfhard"
         }
       ],
       "chips": [
@@ -231,6 +244,10 @@
           "cancelInput": true,
           "set": {
             "vars.skippedPhoto": true
+          },
+          "record": {
+            "label": "skipped the profile photo",
+            "value": "skipped"
           },
           "goto": "finish"
         }
@@ -311,8 +328,12 @@
             },
             "That's it — you're all set. 🎉 Enjoy {space.name|this space}!",
             {
+              "if": "openGroups",
+              "text": "\n\nThis space also has open groups anyone here can join — have a look around whenever you like."
+            },
+            {
               "if": "!accessBackedUp",
-              "text": "\n\nAnd do come back to that access backup soon."
+              "text": "\n\nOne more reminder before you go: you haven't signed in yet, so your access to this space lives only in this browser — if it's cleared or lost, there's no way back in. Sign in any time and you're safe."
             }
           ],
           "key": "q-finish"
@@ -322,6 +343,14 @@
         }
       ],
       "chips": [
+        {
+          "if": "!accessBackedUp",
+          "label": "Sign in",
+          "advancing": false,
+          "effect": {
+            "verb": "savePasskey"
+          }
+        },
         {
           "if": {
             "all": [
@@ -346,6 +375,14 @@
           "advancing": false,
           "effect": {
             "verb": "openPendingThread"
+          }
+        },
+        {
+          "if": "openGroups",
+          "label": "Browse open groups",
+          "advancing": false,
+          "effect": {
+            "verb": "openDiscover"
           }
         },
         {

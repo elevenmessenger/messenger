@@ -67,8 +67,10 @@ import {
   setThreadOpener,
   setHostBridge,
   setSpaceInfo,
+  spaceInfo,
   setElevenTour,
   setSetupBridge,
+  setupBridge,
   runCommand,
   parseCommand,
   commandCatalog,
@@ -86,6 +88,7 @@ import {
   renderSurfaces,
   renderApp as renderMiniApp,
   appByName,
+  appIsQuiet,
   appForType,
   appWantsChatView,
   appDefaultView,
@@ -119,6 +122,7 @@ import "/static/apps/gif.js"; // /gif — Giphy search in a command panel (bring
 import { startTour } from "/static/apps/tutorial.js"; // also registers the /tutorial floor command
 import { startSetup } from "/static/apps/setup.js"; // the first-run setup conversation (also registers its app)
 import { startWelcome } from "/static/apps/welcome.js"; // the joiner welcome conversation (also registers its app)
+import { planQuickForm } from "/static/apps/quickform.js"; // "Fill in a form instead" — values → verbs+records
 import "/static/apps/admin.js"; // the admin panel (admin-only; opened via /admin or setup's chip)
 import "/static/apps/appstudio.js"; // make + manage your own member apps (docs/member-apps.md)
 import { setHost as setChatAppHost, setConnected as setChatAppConnected, appendNotice, setNoticeTyping, feedGlideToBottom } from "/static/apps/chat.js";
@@ -1534,6 +1538,49 @@ async function setTierShown(id, show) {
   }
 }
 
+// ---- paid access levels: member billing calls (subscriptions.go) ----------
+// Each returns {url} for a redirect, true for a plain ok, or null on failure.
+async function billingPost(path, body) {
+  try {
+    const r = await fetch(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token: session.token, ...body }),
+    });
+    if (!r.ok) return null;
+    return await r.json().catch(() => ({}));
+  } catch {
+    return null;
+  }
+}
+const subscribeToLevel = (id) => billingPost(`/api/tiers/${encodeURIComponent(id)}/subscribe`, {});
+const cancelLevelSub = (id) => billingPost(`/api/tiers/${encodeURIComponent(id)}/cancel-subscription`, {});
+// Resume un-cancels the EXISTING subscription (clears cancel-at-period-end) —
+// never a fresh checkout, which would open a second, double-charging sub.
+const resumeLevelSub = (id) => billingPost(`/api/tiers/${encodeURIComponent(id)}/resume`, {});
+const changeLevelSub = (fromId, toId) => billingPost(`/api/tiers/${encodeURIComponent(fromId)}/change`, { to_tier: toId });
+const levelPortal = (id) => billingPost(`/api/tiers/${encodeURIComponent(id)}/portal`, {});
+
+// A calm, dated day like "5 February 2026" from unix seconds.
+function billingDate(unixSecs) {
+  if (!unixSecs) return "";
+  try {
+    return new Date(unixSecs * 1000).toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" });
+  } catch {
+    return "";
+  }
+}
+
+// A level's price as "€5 / month" (symbol-lite: uses the currency code when we
+// don't know the symbol — clearer than guessing).
+function levelPrice(t) {
+  if (!t.price_cents) return "";
+  const amount = (t.price_cents / 100).toFixed(t.price_cents % 100 ? 2 : 0);
+  const sym = { usd: "$", eur: "€", gbp: "£" }[(t.currency || "").toLowerCase()] || (t.currency || "").toUpperCase() + " ";
+  const per = t.interval === "year" ? "year" : "month";
+  return { text: `${sym}${amount}`, per };
+}
+
 // Make sure every member of a level holds its key, as far as THIS client can:
 // wrap with our copy if we hold one, or mint if nobody holds one yet (the mint
 // moment — the server allows it for admins only). A minting admin who isn't a
@@ -1789,6 +1836,16 @@ const APP_VERSION = (document.querySelector('meta[name="app-version"]') || {}).c
 // the invite UI only; the server enforces it regardless.
 const USER_INVITES = ((document.querySelector('meta[name="user-invites"]') || {}).content || "") === "1";
 
+// Per-instance feature gates (server-injected admin settings). Default ON — a
+// missing meta (an older server) reads as enabled — and, like USER_INVITES,
+// they only hide entry points; the server enforces each gate. ENABLE_AI has no
+// web entry point to hide (the sidecar enforces it), but rides along so copy
+// can consult it.
+const gateMeta = (name) => ((document.querySelector(`meta[name="${name}"]`) || {}).content || "") !== "0";
+const ENABLE_AI = gateMeta("enable-ai");
+const ENABLE_BOTS = gateMeta("enable-bots");
+const ENABLE_APPS = gateMeta("enable-apps");
+
 // Whether THIS member may invite: the toggle governs ordinary members, but an
 // admin always can — otherwise the person who just set the space up couldn't
 // bring anyone in without a trip to the admin console (a path we're
@@ -1796,6 +1853,14 @@ const USER_INVITES = ((document.querySelector('meta[name="user-invites"]') || {}
 // role) has loaded.
 function inviteAllowed() {
   if (USER_INVITES) return true;
+  const me = roster.find((e) => e.user_id === myUserId);
+  return !!(me && me.role === "admin");
+}
+
+// Whether THIS member holds the admin role — gates the Admin app's entry
+// points in the pickers. A UI nicety, not security: the Admin app re-checks
+// the role through its host bridge (/api/me) before doing anything.
+function isAdmin() {
   const me = roster.find((e) => e.user_id === myUserId);
   return !!(me && me.role === "admin");
 }
@@ -1935,8 +2000,13 @@ window.lchatPaletteItems = () => {
   const actions = [{ id: "new-chat", label: "New chat" }];
   if (others) actions.push({ id: "new-group", label: "New group" });
 actions.push({ id: "discover", label: "Discover groups" });
+  // Membership: only when the space sells any level, or you already subscribe.
+  if (tiers.some((t) => t.price_cents > 0 || t.status)) actions.push({ id: "membership", label: "Membership" });
   if (inviteAllowed()) actions.push({ id: "invite", label: "Invite someone" });
-  if (personalApps().length) actions.push({ id: "apps", label: "Open apps" });
+  if (ENABLE_APPS && personalApps().length) actions.push({ id: "apps", label: "Open apps" });
+  // Deliberately outside the apps gate: Admin is how an admin would switch
+  // apps back on, so it must stay reachable when they're off.
+  if (isAdmin()) actions.push({ id: "admin", label: "Open admin" });
   actions.push(
     { id: "add-device", label: "Add a device" },
     { id: "theme", label: "Theme" },
@@ -1951,8 +2021,13 @@ window.lchatPaletteRun = (kind, id) => {
     "new-chat": () => showNewChat(),
     "new-group": () => showNewChat("group"),
     discover: showDiscover,
+    membership: showMembership,
     invite: () => showNewChat("invite"),
     apps: showApps,
+    admin: async () => {
+      const id = await resolveAppThread("admin");
+      if (id) openThread(id);
+    },
     "add-device": addDevice,
     theme: showThemePicker,
     "edit-profile": editProfile,
@@ -4177,6 +4252,17 @@ setSetupBridge({
       return false;
     }
   },
+  // The setup extras steps write the feature gates ("ai" | "bots" | "apps" →
+  // ai_enabled etc., #712). The whitelist keeps the flow data from naming an
+  // arbitrary settings key.
+  setFeature: async (key, on) => {
+    if (!["ai", "bots", "apps"].includes(key)) return false;
+    try {
+      return (await fetch("/api/admin/settings", { method: "POST", headers: adminAuth(), body: JSON.stringify({ [`${key}_enabled`]: !!on }) })).ok;
+    } catch {
+      return false;
+    }
+  },
   markSetupComplete: async () => {
     try {
       return (await fetch("/api/admin/settings", { method: "POST", headers: adminAuth(), body: JSON.stringify({ setup_complete: true }) })).ok;
@@ -4255,6 +4341,10 @@ setSetupBridge({
         avatar: !!g.avatar,
         avatarAlt: g.avatar_alt || "",
         userInvites: !!s.user_invites,
+        // Feature gates (default on — a missing field is an older server).
+        aiEnabled: s.ai_enabled !== false,
+        botsEnabled: s.bots_enabled !== false,
+        appsEnabled: s.apps_enabled !== false,
         updateAuto: !!s.update_auto,
         updateDownload: !!s.update_download,
         updateChannel: s.update_channel || "stable",
@@ -4263,6 +4353,16 @@ setSetupBridge({
       };
     } catch {
       return null;
+    }
+  },
+  // Feature gates — a partial update; pass only the flipped flag
+  // (ai_enabled / bots_enabled / apps_enabled). Same settings path as
+  // setUserInvites; the picker/palette gates read it on the next page load.
+  setFeatures: async (patch) => {
+    try {
+      return (await fetch("/api/admin/settings", { method: "POST", headers: adminAuth(), body: JSON.stringify(patch) })).ok;
+    } catch {
+      return false;
     }
   },
   // Auto-update prefs — a partial update; pass only the changed field
@@ -4350,6 +4450,41 @@ setSetupBridge({
         body: JSON.stringify({ token: session.token, policy }),
       });
       return r.ok;
+    } catch {
+      return false;
+    }
+  },
+  // Paid access levels (admin): whether payments are set up for this space,
+  // set/clear a level's price, and link the Stripe account.
+  billingStatus: async () => {
+    try {
+      return await (await fetch(`/api/admin/billing?token=${encodeURIComponent(session.token)}`)).json();
+    } catch {
+      return { platform: false, available: false, account: false };
+    }
+  },
+  setTierPrice: async (id, price) => {
+    try {
+      return (
+        await fetch(`/api/tiers/${encodeURIComponent(id)}/price`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ token: session.token, ...price }),
+        })
+      ).ok;
+    } catch {
+      return false;
+    }
+  },
+  setBillingAccount: async (account) => {
+    try {
+      return (
+        await fetch("/api/admin/billing/account", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ token: session.token, account }),
+        })
+      ).ok;
     } catch {
       return false;
     }
@@ -4474,6 +4609,7 @@ async function maybeStartSetup(mePromise) {
     startSetup({
       threadId: id,
       live,
+      openQuickForm: () => openSetupQuickForm(id),
       typing: (on) => {
         setNoticeTyping(id, "Eleven", on);
         if (on) pinFeed();
@@ -4614,6 +4750,15 @@ async function maybeStartWelcome() {
       };
     }
     const adminEntry = roster.find((e) => !e.is_agent && e.role === "admin");
+    // Open groups: Eleven's finish mentions the directory when there's
+    // something this member could actually join — existence only, never names
+    // (a locked level's name stays sealed by design). Joined rows don't count:
+    // default-join groups are already in the sidebar.
+    let openGroups = false;
+    try {
+      const r = await (await fetch(`/api/threads/open?token=${encodeURIComponent(session.token)}`)).json();
+      openGroups = (r.threads || []).some((t) => !t.joined && (!t.open_tier || t.eligible));
+    } catch {}
     startWelcome({
       threadId: id,
       live,
@@ -4621,6 +4766,9 @@ async function maybeStartWelcome() {
       inviterName,
       adminName: (adminEntry && adminEntry.label) || "",
       openPendingThread,
+      openGroups,
+      openDiscover: () => showDiscover(),
+      openQuickForm: () => openWelcomeQuickForm(id, (pending.suggested || "").slice(0, 32)),
       typing: (on) => {
         setNoticeTyping(id, "Eleven", on);
         if (on) pinFeed();
@@ -4628,6 +4776,269 @@ async function maybeStartWelcome() {
       respond: (spec) => appendNotice(id, spec),
     });
   } catch {}
+}
+
+// ---- the quick forms ("Fill in a form instead") ------------------------------
+// The onboarding conversations' fast path: one modal form with every question
+// at once, ending in the same Sign in. Submitting FAST-FILLS the flow's own
+// records — the same bridge verbs and the same step records (labels verbatim —
+// planQuickForm) the conversational path would produce — so the flow's resume
+// machinery does the rest: after the sign-in ceremony the run re-enters, skips
+// the answered steps, and settles through the access/keys step like any other
+// return leg. Escape/Cancel closes without touching the conversation.
+
+// One labelled text field (the shared .eleven-input surface).
+function quickFormField(parent, { id, label, value = "", hint = "", maxLength, type = "text" }) {
+  const lab = document.createElement("label");
+  lab.className = "qf-label";
+  lab.htmlFor = id;
+  lab.textContent = label;
+  const input = document.createElement("input");
+  input.id = id;
+  input.type = type;
+  input.className = "eleven-input sheet-input";
+  input.value = value;
+  if (hint) input.placeholder = hint;
+  if (maxLength) input.maxLength = maxLength;
+  parent.append(lab, input);
+  return input;
+}
+
+// One toggle row (the shared .opt-row recipe: the what, then the so-what).
+function quickFormToggle(parent, { id, label, desc = "", checked = true }) {
+  const row = document.createElement("label");
+  row.className = "opt-row";
+  const cb = document.createElement("input");
+  cb.type = "checkbox";
+  cb.id = id;
+  cb.checked = checked;
+  const txt = document.createElement("span");
+  txt.textContent = label;
+  if (desc) {
+    const d = document.createElement("span");
+    d.className = "opt-desc";
+    d.textContent = desc;
+    txt.appendChild(d);
+  }
+  row.append(cb, txt);
+  parent.appendChild(row);
+  return cb;
+}
+
+// The shared sheet skeleton: title, caller-filled body, an inline error line
+// (inline, occupying layout — never a floating toast), then Sign in / Cancel.
+function quickFormSheet(title) {
+  const backdrop = modal();
+  const card = backdrop.querySelector(".sheet");
+  const head = document.createElement("div");
+  head.className = "sheet-head";
+  const h = document.createElement("h2");
+  h.textContent = title;
+  head.appendChild(h);
+  card.appendChild(head);
+  const error = document.createElement("p");
+  error.className = "qf-error";
+  error.setAttribute("role", "alert"); // announced when the text lands
+  error.hidden = true;
+  const row = document.createElement("div");
+  row.className = "row";
+  const submit = document.createElement("button");
+  submit.textContent = "Sign in";
+  const cancel = document.createElement("button");
+  cancel.className = "secondary";
+  cancel.textContent = "Cancel";
+  cancel.onclick = () => backdrop.remove(); // the conversation stays untouched
+  row.append(submit, cancel);
+  return {
+    backdrop,
+    card,
+    submit,
+    // Appended by the caller once its fields are in, keeping field → error →
+    // buttons in reading (and tab) order.
+    finish: () => card.append(error, row),
+    setError: (msg) => {
+      error.textContent = msg;
+      error.hidden = !msg;
+    },
+  };
+}
+
+// Run the plan: verbs through the SAME setup bridge the conversation uses
+// (only the flow's own `on`-branched verbs — group name, email — can push
+// back), then the step records, then the sign-in hand-off. Returns null on
+// success or the inline error message to show.
+async function submitQuickForm(kind, threadId, values, backdrop) {
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const plan = planQuickForm(kind, values);
+  const bridge = setupBridge();
+  for (const v of plan.verbs) {
+    let r;
+    try {
+      r = await bridge[v.verb](...v.args);
+    } catch {
+      r = "error";
+    }
+    // The two verbs the conversation branches on push back here the same way
+    // (setup.flow.js `on.invalid`); the rest are fire-and-forget, as in the flow.
+    if (v.verb === "setGroupName" && r !== "ok") {
+      return r === "invalid"
+        ? "That space name didn't stick — it needs to be 1–60 characters."
+        : "Something went wrong saving the space name — try again in a moment.";
+    }
+    if (v.verb === "setContactEmail" && r !== "ok") {
+      return r === "invalid"
+        ? "That doesn't look like an email address — fix it, or leave it empty."
+        : "Something went wrong saving the email — try again in a moment.";
+    }
+  }
+  // The records, through the same emit path as io.record — skipping steps the
+  // conversation already recorded (the flow never re-records a done step).
+  const type = kind + ".step";
+  const stepDone = (step) => {
+    const st = appStateFor(threadId, kind);
+    return !!(st && st.steps && st.steps[step] && st.steps[step].done);
+  };
+  const records = plan.records.filter((r) => !stepDone(r.step));
+  for (const r of records) {
+    // Same send-retry discipline as makeSay: the socket may still be connecting.
+    let sent = false;
+    for (let i = 0; i < 12 && !sent; i++) {
+      sent = await emitAppEvent(threadId, { type, step: r.step, label: r.label, value: r.value });
+      if (!sent) await sleep(150);
+    }
+    if (!sent) return "Couldn't save that — check your connection and try again.";
+  }
+  // Records travel over the WebSocket: wait for the echoes to fold into the
+  // app state BEFORE the sign-in navigation, or a same-tab redirect can outrun
+  // them and lose the fast-fill (capped — a lost echo mustn't wedge the form).
+  for (let i = 0; i < 20 && !records.every((r) => stepDone(r.step)); i++) await sleep(100);
+  backdrop.remove();
+  // Stay-put contexts (the native wrapper, an installed PWA) run the ceremony
+  // elsewhere and keep this page alive — reload it shortly after: the live
+  // flow engine is parked mid-step (its armed ask and settle belong to the
+  // step the form just answered), so a resume over the fast-filled records is
+  // the one honest re-entry. The reloaded flow skips the answered steps and
+  // sits on the sign-in step, whose settle poll (plus the enrolment completion
+  // poller) finishes the job when the ceremony completes. Same-tab contexts
+  // navigate away inside savePasskey — the pagehide guard keeps this timer
+  // from firing under them.
+  let left = false;
+  addEventListener("pagehide", () => (left = true), { once: true });
+  setTimeout(() => {
+    if (!left && document.visibilityState === "visible") location.reload();
+  }, 1200);
+  bridge.savePasskey();
+  return null;
+}
+
+// The joiner's quick form: just the name, then Sign in.
+function openWelcomeQuickForm(threadId, suggested) {
+  const sheet = quickFormSheet("Introduce yourself");
+  const name = quickFormField(sheet.card, {
+    id: "qf-name",
+    label: "Your name",
+    value: suggested || "",
+    hint: "e.g. Finn Wolfhard",
+    maxLength: 32,
+  });
+  const note = document.createElement("p");
+  note.className = "sub qf-note";
+  note.textContent = "You'll be brought straight back here.";
+  sheet.card.appendChild(note);
+  sheet.finish();
+  sheet.submit.onclick = async () => {
+    if (!name.value.trim()) {
+      sheet.setError("Add your name to continue.");
+      name.focus();
+      return;
+    }
+    sheet.submit.disabled = true;
+    const err = await submitQuickForm("welcome", threadId, { name: name.value }, sheet.backdrop);
+    if (err) {
+      sheet.setError(err);
+      sheet.submit.disabled = false;
+    }
+  };
+}
+
+// The admin's quick form: the whole setup at once, then Sign in.
+async function openSetupQuickForm(threadId) {
+  // The current space name first (the flow's "Keep" affordance becomes a prefill).
+  const space = await spaceInfo();
+  const sheet = quickFormSheet("Set up your space");
+  const name = quickFormField(sheet.card, {
+    id: "qf-name",
+    label: "Your name",
+    value: session.name || "",
+    hint: "e.g. Finn Wolfhard",
+    maxLength: 32,
+  });
+  const spaceName = quickFormField(sheet.card, {
+    id: "qf-space",
+    label: "Space name",
+    value: space && space.nameSet ? space.name || "" : "",
+    hint: "e.g. The Book Club",
+    maxLength: 60,
+  });
+  const email = quickFormField(sheet.card, {
+    id: "qf-email",
+    label: "Contact email (optional)",
+    hint: "e.g. finn@example.com",
+    type: "email",
+  });
+  const invites = quickFormToggle(sheet.card, {
+    id: "qf-invites",
+    label: "Members can invite people",
+    desc: "Otherwise, new faces only arrive through you.",
+  });
+  const extras = document.createElement("div");
+  extras.setAttribute("role", "group");
+  extras.setAttribute("aria-labelledby", "qf-extras-label");
+  const gh = document.createElement("p");
+  gh.id = "qf-extras-label";
+  gh.className = "qf-label";
+  gh.textContent = "Extras";
+  extras.appendChild(gh);
+  const ai = quickFormToggle(extras, {
+    id: "qf-ai",
+    label: "AI",
+    desc: "Everything essential works with any of these off — change your mind anytime in Admin.",
+  });
+  const bots = quickFormToggle(extras, { id: "qf-bots", label: "Bots" });
+  const apps = quickFormToggle(extras, { id: "qf-apps", label: "Apps" });
+  sheet.card.appendChild(extras);
+  sheet.finish();
+  sheet.submit.onclick = async () => {
+    if (!name.value.trim()) {
+      sheet.setError("Add your name to continue.");
+      name.focus();
+      return;
+    }
+    if (!spaceName.value.trim()) {
+      sheet.setError("Give your space a name to continue.");
+      spaceName.focus();
+      return;
+    }
+    sheet.submit.disabled = true;
+    const err = await submitQuickForm(
+      "setup",
+      threadId,
+      {
+        name: name.value,
+        spaceName: spaceName.value,
+        email: email.value,
+        invites: invites.checked,
+        ai: ai.checked,
+        bots: bots.checked,
+        apps: apps.checked,
+      },
+      sheet.backdrop,
+    );
+    if (err) {
+      sheet.setError(err);
+      sheet.submit.disabled = false;
+    }
+  };
 }
 
 // Send a normal chat message (name + text) into a thread, as if typed. Same
@@ -4778,6 +5189,17 @@ async function createAppThread(appName) {
   threadApp[r.thread_id] = appName;
   const a = appByName(appName);
   threadName[r.thread_id] = a ? a.title || a.name : appName;
+  // A quiet app's thread exists (so its events have somewhere to land) but must
+  // not force its own way into view on first use — hide it server-side before
+  // loadThreads() ever has a chance to render it visible (issue #227).
+  if (appIsQuiet(appName)) {
+    hidden[r.thread_id] = true;
+    await fetch(`/api/threads/${encodeURIComponent(r.thread_id)}/hidden`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token: session.token, hidden: true }),
+    }).catch(() => {});
+  }
   await loadThreads();
   renderThreadList();
   return r.thread_id;
@@ -6204,8 +6626,22 @@ function connectWS() {
       } catch {}
       return;
     }
-    // New activity reopens a closed chat (the server clears its hidden flag too).
-    hidden[tid] = false;
+    // New activity normally reopens a closed chat — the server clears its hidden
+    // flag on every message insert (db.go's insertMessage), unconditionally,
+    // because it never learns which app owns a thread (see CLAUDE.md) and so
+    // can't tell a quiet app's activity from anything else. A quiet app's
+    // thread must stay exactly as the user left it, so when activity lands in
+    // one we're keeping hidden, reassert the hide the server just cleared
+    // (issue #227) — otherwise the very next reload would show it again.
+    if (hidden[tid] && appIsQuiet(threadApp[tid])) {
+      fetch(`/api/threads/${encodeURIComponent(tid)}/hidden`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token: session.token, hidden: true }),
+      }).catch(() => {});
+    } else {
+      hidden[tid] = false;
+    }
     // Decrypt once up front: the payload feeds the list preview, and the sender
     // identity inside it decides the unread dot — your own message (sent from
     // another device or tab) must not light the chat up, and replying elsewhere
@@ -7249,8 +7685,9 @@ function addPeople() {
     };
     // Same People/Helpers split as the new-chat picker: adding a bot to a group
     // is a distinct, visible act — never something buried among the people.
+    // And the same bots gate: off hides the helpers here too.
     const people = matches.filter((e) => !e.is_agent);
-    const helpers = matches.filter((e) => e.is_agent);
+    const helpers = ENABLE_BOTS ? matches.filter((e) => e.is_agent) : [];
     if (people.length && helpers.length) list.appendChild(pickerSection("People"));
     for (const e of people) addRow(e);
     if (helpers.length) list.appendChild(pickerSection("Helpers"));
@@ -7473,12 +7910,23 @@ function showNewChat(startMode) {
       render(currentMode);
     })
     .catch(() => (connectedServices = new Set()));
+  // The apps gate empties this (both the picker's Apps section and the
+  // no-connections fallback list go through here); existing app THREADS still
+  // open from the sidebar — only the entry point for new ones hides.
   const matchingApps = (q) =>
-    personalApps().filter(
-      (a) =>
-        (a.title || a.name).toLowerCase().includes(q) &&
-        (!a.requiresService || (connectedServices && connectedServices.has(a.requiresService))),
-    );
+    !ENABLE_APPS
+      ? []
+      : personalApps().filter(
+          (a) =>
+            (a.title || a.name).toLowerCase().includes(q) &&
+            (!a.requiresService || (connectedServices && connectedServices.has(a.requiresService))),
+        );
+  // The Admin app is system-scope (deliberately absent from personalApps), but
+  // admins get its row in the Apps section all the same — the discoverable way
+  // in, beyond the /admin command. Null for everyone else. Deliberately exempt
+  // from the apps gate: Admin is how an admin switches apps back on.
+  const adminApp = isAdmin() ? { name: "admin", title: "Admin", glyph: "🛠️" } : null;
+  const adminMatches = (q) => !!adminApp && adminApp.title.toLowerCase().includes(q);
   const addAppRow = (listEl, app) => {
     const b = document.createElement("button");
     b.className = "list-row";
@@ -7612,11 +8060,12 @@ const disc = document.createElement("button");
         card.appendChild(p);
       }
       const apps = matchingApps("");
-      if (apps.length) {
+      if (apps.length || adminApp) {
         const list = document.createElement("div");
         list.className = "pick-list";
         list.appendChild(pickerSection("Apps"));
         for (const app of apps) addAppRow(list, app);
+        if (adminApp) addAppRow(list, adminApp);
         card.appendChild(list);
       }
       return;
@@ -7760,9 +8209,12 @@ const disc = document.createElement("button");
       // group sits alongside them (a lone people list needs no label); helpers and
       // apps always get theirs, since each is deliberately "not a person".
       const people = others.filter((e) => !e.is_agent && rosterMatches(e, q));
-      const helpers = others.filter((e) => e.is_agent && rosterMatches(e, q));
+      // Bots off empties the Helpers section — existing bot DMs stay in the
+      // sidebar; only starting new ones hides.
+      const helpers = ENABLE_BOTS ? others.filter((e) => e.is_agent && rosterMatches(e, q)) : [];
       const apps = mode === "people" ? matchingApps(q) : [];
-      if (!people.length && !helpers.length && !apps.length) {
+      const showAdmin = mode === "people" && adminMatches(q);
+      if (!people.length && !helpers.length && !apps.length && !showAdmin) {
         const p = document.createElement("p");
         p.className = "sub";
         p.style.padding = "12px 28px";
@@ -7770,12 +8222,13 @@ const disc = document.createElement("button");
         list.appendChild(p);
         return;
       }
-      if (people.length && (helpers.length || apps.length)) list.appendChild(pickerSection("People"));
+      if (people.length && (helpers.length || apps.length || showAdmin)) list.appendChild(pickerSection("People"));
       for (const e of people) addRow(e);
       if (helpers.length) list.appendChild(pickerSection("Helpers"));
       for (const e of helpers) addRow(e);
-      if (apps.length) list.appendChild(pickerSection("Apps"));
+      if (apps.length || showAdmin) list.appendChild(pickerSection("Apps"));
       for (const app of apps) addAppRow(list, app);
+      if (showAdmin) addAppRow(list, adminApp);
     };
     filter.addEventListener("input", renderList);
     renderList();
@@ -7827,6 +8280,268 @@ const disc = document.createElement("button");
 // directory of open groups — join any of them on the spot. Each row's name
 // decrypts via its open_key + the instance key, so the whole directory is
 // readable by any member and by nobody else (the server sees only blobs).
+// Membership: the member's paid-access-levels surface. Their current
+// subscription (with the dated "renews / ends on" line — the reassuring
+// heart), plus any levels they can subscribe to. Reachable from Edit profile
+// and ⌘K when the space sells any level or the member already subscribes.
+// Anti-dark-pattern: cancel is a plain, equal-weight action and always states
+// the exact keep-until date; price + interval are shown before any commitment.
+async function showMembership() {
+  const backdrop = modal();
+  const card = backdrop.querySelector(".sheet");
+  const head = document.createElement("div");
+  head.className = "sheet-head";
+  const h = document.createElement("h2");
+  h.textContent = "Membership";
+  head.appendChild(h);
+  card.appendChild(head);
+
+  const status = statusLineEl();
+  card.appendChild(status);
+
+  const paint = async () => {
+    await loadTiers();
+    // Clear everything below the header + status line.
+    while (status.nextSibling) status.nextSibling.remove();
+
+    const sellable = tiers.filter((t) => t.price_cents > 0);
+    const subscribed = tiers.filter((t) => t.status); // active | past_due | canceled
+    if (!sellable.length && !subscribed.length) {
+      const p = document.createElement("p");
+      p.className = "membership-note";
+      p.textContent = "This space doesn't offer paid access levels.";
+      card.appendChild(p);
+      return;
+    }
+
+    const note = document.createElement("p");
+    note.className = "membership-note";
+    note.textContent = "Subscriptions are handled securely by Stripe. You can change or cancel anytime.";
+    card.appendChild(note);
+
+    const busy = (btn, fn) => async () => {
+      btn.disabled = true;
+      const prev = btn.textContent;
+      btn.textContent = "…";
+      const res = await fn();
+      if (res && res.url) {
+        location.href = res.url; // hosted checkout / billing portal
+        return;
+      }
+      btn.disabled = false;
+      btn.textContent = prev;
+      if (res) {
+        flash(status, "Done.");
+        await paint();
+      } else {
+        flash(status, "Something went wrong — try again.");
+      }
+    };
+
+    // ---- Your subscription (current state) --------------------------------
+    for (const t of subscribed) {
+      const box = document.createElement("div");
+      box.className = "plan-card current";
+      const hd = document.createElement("div");
+      hd.className = "plan-head";
+      const nm = document.createElement("span");
+      nm.className = "plan-name";
+      nm.textContent = t.name;
+      hd.appendChild(nm);
+      const pr = levelPrice(t);
+      if (pr) {
+        const price = document.createElement("span");
+        price.className = "plan-price";
+        price.textContent = pr.text;
+        const per = document.createElement("span");
+        per.className = "per";
+        per.textContent = " / " + pr.per;
+        price.appendChild(per);
+        hd.appendChild(price);
+      }
+      box.appendChild(hd);
+
+      // The dated status line — icon (shape) + words, never colour alone.
+      const st = document.createElement("div");
+      st.className = "plan-state";
+      const dot = document.createElement("span");
+      dot.className = "dot";
+      st.appendChild(dot);
+      const txt = document.createElement("span");
+      if (t.status === "active") {
+        txt.textContent = t.paid_until ? `Renews on ${billingDate(t.paid_until)}` : "Active";
+      } else if (t.status === "past_due") {
+        st.classList.add("warn");
+        dot.textContent = "";
+        const warn = document.createElement("span");
+        warn.setAttribute("aria-hidden", "true");
+        warn.textContent = "⚠ ";
+        st.replaceChild(warn, dot);
+        txt.textContent = `Payment didn't go through — access ends ${billingDate(t.grace_deadline)} unless it's fixed.`;
+      } else {
+        // canceled / ending
+        txt.textContent = `Your access ends on ${billingDate(t.grace_deadline || t.paid_until)}.`;
+      }
+      st.appendChild(txt);
+      box.appendChild(st);
+
+      const acts = document.createElement("div");
+      acts.className = "plan-actions";
+      if (t.status === "active") {
+        // Change level (to another sellable level), Cancel, Manage billing.
+        const others = sellable.filter((x) => x.id !== t.id);
+        if (others.length) {
+          const chg = pillBtn("Change level", true);
+          chg.onclick = () => showChangeLevel(t, others, paint, status);
+          acts.appendChild(chg);
+        }
+        const cancel = pillBtn("Cancel", true);
+        cancel.onclick = () => confirmCancel(t, paint, status);
+        acts.appendChild(cancel);
+      } else if (t.status === "past_due") {
+        const fix = pillBtn("Update payment", false);
+        fix.onclick = busy(fix, () => levelPortal(t.id));
+        acts.appendChild(fix);
+      } else {
+        // ending — offer to resume (un-cancels the same subscription, no new charge).
+        const resume = pillBtn("Resume", false);
+        resume.onclick = busy(resume, () => resumeLevelSub(t.id));
+        acts.appendChild(resume);
+      }
+      const manage = pillBtn("Manage billing", true);
+      manage.onclick = busy(manage, () => levelPortal(t.id));
+      acts.appendChild(manage);
+      box.appendChild(acts);
+      card.appendChild(box);
+    }
+
+    // ---- Levels you can subscribe to --------------------------------------
+    const canSubscribe = sellable.filter((t) => !t.status);
+    if (canSubscribe.length) {
+      if (subscribed.length) {
+        const sec = document.createElement("div");
+        sec.className = "membership-sec";
+        sec.textContent = "Other access levels";
+        card.appendChild(sec);
+      }
+      for (const t of canSubscribe) {
+        const box = document.createElement("div");
+        box.className = "plan-card";
+        const hd = document.createElement("div");
+        hd.className = "plan-head";
+        const nm = document.createElement("span");
+        nm.className = "plan-name";
+        nm.textContent = t.name;
+        hd.appendChild(nm);
+        const pr = levelPrice(t);
+        const price = document.createElement("span");
+        price.className = "plan-price";
+        price.textContent = pr.text;
+        const per = document.createElement("span");
+        per.className = "per";
+        per.textContent = " / " + pr.per;
+        price.appendChild(per);
+        hd.appendChild(price);
+        box.appendChild(hd);
+        const acts = document.createElement("div");
+        acts.className = "plan-actions";
+        const sub = pillBtn("Subscribe", false);
+        sub.onclick = busy(sub, () => subscribeToLevel(t.id));
+        acts.appendChild(sub);
+        box.appendChild(acts);
+        card.appendChild(box);
+      }
+    }
+  };
+  await paint();
+}
+
+// A quiet pill button; loud=accent (the one prominent action), else the quiet
+// variant. Reuses the .pill-btn vocabulary from Discover.
+function pillBtn(label, quiet) {
+  const b = document.createElement("button");
+  b.className = "pill-btn" + (quiet ? " quiet" : "");
+  b.textContent = label;
+  return b;
+}
+
+// A small inline status line (reused across the membership flows).
+function statusLineEl() {
+  const p = document.createElement("div");
+  p.className = "admin-status";
+  p.setAttribute("role", "status");
+  p.style.cssText = "min-height:18px;font-size:13px;color:var(--muted)";
+  return p;
+}
+
+// Show a transient message in an inline status element (never a floating toast).
+function flash(el, msg) {
+  if (!el) return;
+  el.textContent = msg;
+  setTimeout(() => {
+    if (el.textContent === msg) el.textContent = "";
+  }, 2500);
+}
+
+// Cancel confirmation as a DATED PROMISE, not a threat: it names the exact day
+// access continues to, so cancelling never feels like losing everything now.
+function confirmCancel(t, repaint, status) {
+  const until = billingDate(t.paid_until);
+  const msg = until
+    ? `You'll keep ${t.name} until ${until}. Cancel your subscription?`
+    : `Cancel your ${t.name} subscription?`;
+  if (!confirm(msg)) return;
+  flash(status, "Cancelling…");
+  cancelLevelSub(t.id).then((ok) => {
+    flash(status, ok ? "Cancelled — you keep access until it ends." : "Couldn't cancel — try again.");
+    repaint();
+  });
+}
+
+// Change level: pick another sellable level; switches the subscription in place
+// (Stripe prorates the difference).
+function showChangeLevel(from, others, repaint, status) {
+  const backdrop = modal();
+  const card = backdrop.querySelector(".sheet");
+  const h = document.createElement("h2");
+  h.textContent = "Change level";
+  card.appendChild(h);
+  const note = document.createElement("p");
+  note.className = "membership-note";
+  note.textContent = `You're on ${from.name}. Switching adjusts your next bill for the difference.`;
+  card.appendChild(note);
+  for (const t of others) {
+    const row = document.createElement("button");
+    row.className = "list-row";
+    const nm = document.createElement("span");
+    nm.style.flex = "1";
+    nm.textContent = t.name;
+    const pr = levelPrice(t);
+    const price = document.createElement("span");
+    price.className = "plan-price";
+    price.textContent = `${pr.text} / ${pr.per}`;
+    row.append(nm, price);
+    row.onclick = () => {
+      if (!confirm(`Switch to ${t.name} (${pr.text} / ${pr.per})?`)) return;
+      backdrop.remove();
+      flash(status, "Switching…");
+      changeLevelSub(from.id, t.id).then((ok) => {
+        flash(status, ok ? "Switched." : "Couldn't switch — try again.");
+        repaint();
+      });
+    };
+    card.appendChild(row);
+  }
+  const foot = document.createElement("div");
+  foot.className = "sheet-foot";
+  const cancel = document.createElement("button");
+  cancel.className = "secondary";
+  cancel.textContent = "Back";
+  cancel.onclick = () => backdrop.remove();
+  foot.appendChild(cancel);
+  card.appendChild(foot);
+}
+
 async function showDiscover() {
   const backdrop = modal();
   const card = backdrop.querySelector(".sheet");
@@ -8519,6 +9234,21 @@ function editProfile() {
   const levelNotes = document.createElement("div");
   card.appendChild(levelNotes);
   loadTiers().then(() => {
+    // A membership link when the space sells any level, or you already
+    // subscribe — the way in to subscribe/change/cancel.
+    if (tiers.some((tt) => tt.price_cents > 0 || tt.status)) {
+      const mrow = document.createElement("div");
+      mrow.style.cssText = "margin-top:12px";
+      const mbtn = document.createElement("button");
+      mbtn.className = "linkish";
+      mbtn.textContent = "Manage membership";
+      mbtn.onclick = () => {
+        backdrop.remove();
+        showMembership();
+      };
+      mrow.appendChild(mbtn);
+      card.appendChild(mrow);
+    }
     const mine = tiers.filter((tt) => (tt.members || []).includes(myUserId));
     if (!mine.length) return;
     levelLabel.style.display = "";

@@ -18,6 +18,7 @@ import {
   sealBlob, unpackBlob, openBlob,
 } from "/static/crypto.js";
 import { beginRegister, beginLogin, runRegister, runLogin, fetchBlob, putBlob } from "/static/backup-core.js";
+import { formatCeremonyError } from "/static/ceremony-errors.js";
 import { clearTombstone } from "/static/serverlist.js";
 
 const $ = (id) => document.getElementById(id);
@@ -74,7 +75,7 @@ const returnOrigin = payload ? new URL(payload.ret || payload.entry.url).origin 
 function goBack(withNonce) {
   if (payload && payload.native) {
     setStatus(withNonce
-      ? "Backup complete. You can close this tab and return to Eleven."
+      ? "All saved. You can close this tab and return to Eleven."
       : "You can close this tab and return to Eleven.", withNonce ? "ok" : "");
     return;
   }
@@ -114,20 +115,21 @@ function prefetch() {
   beginLogin().then((v) => { loginBegin = v; }).catch(() => { loginBegin = null; });
 }
 
-// saveSecurely is the one button. Sign in to an existing backup FIRST and add
-// this chat to it; only if no backup is found do we offer to create one. This
-// removes the up-front "create vs. sign in" choice — and, crucially, a returning
-// user always adds to their one backup instead of accidentally starting a second.
+// saveSecurely is the primary path: sign in to the account you already have and
+// add this chat to it. Sign-in stays first so a returning user always adds to
+// their one account instead of accidentally starting a second — but someone who
+// KNOWS they're new never has to fail a ceremony to find their path: the
+// up-front "I'm new" button (createAndAdd) runs the register path directly.
 async function saveSecurely() {
   disable();
-  setStatus("Checking for your saved backup…", "busy");
+  setStatus("Looking for your sign-in…", "busy");
   let login;
   try {
     login = await runLogin(loginBegin);
   } catch (e) {
-    // NotAllowedError here means no backup on an authenticator (or the sign-in
-    // prompt was dismissed). Offer to create one — with a way back to sign-in so
-    // a returning user who dismissed doesn't accidentally start a second backup.
+    // NotAllowedError here means no sign-in on an authenticator (or the prompt
+    // was dismissed). Offer to create one — with a way back to sign-in so a
+    // returning user who dismissed doesn't accidentally start a second account.
     if (e && e.name === "NotAllowedError") { offerCreate(); return; }
     throw e;
   }
@@ -147,20 +149,20 @@ async function createBlobFor({ token, credId, prf }) {
   };
   const sealed = await sealBlob(vault.obj, dek, vault.keys);
   const v = await putBlob(token, sealed, vault.version);
-  if (v === null) throw new Error("a backup already exists for this passkey — sign in instead");
+  if (v === null) throw new Error("That's already set up — sign in instead.");
   succeed();
 }
 
-// createAndAdd: register a brand-new passkey, then start a backup under it.
+// createAndAdd: register a brand-new sign-in, then save this chat under it.
 async function createAndAdd() {
   disable();
-  setStatus("Waiting for your passkey…", "busy");
+  setStatus("Creating your sign-in…", "busy");
   let reg;
   try {
     reg = await runRegister(regBegin);
   } catch (e) {
     if (e.message === "no-prf") {
-      setStatus("This passkey manager can't protect a backup (no PRF support). You can still use add-device links to move between devices.", "error");
+      setStatus("This device can't protect your sign-in here (no PRF support). You can still use add-device links to move between devices.", "error");
       enable();
       return;
     }
@@ -172,7 +174,7 @@ async function createAndAdd() {
 // addWithLogin adds this chat to the backup behind an already-signed-in passkey.
 async function addWithLogin({ token, credId, prf }) {
   if (!prf) {
-    setStatus("Signed in, but this browser didn't return a PRF result, so the backup can't be unlocked here.", "error");
+    setStatus("Signed in, but this browser couldn't unlock your saved spaces here (no PRF result).", "error");
     enable();
     return;
   }
@@ -187,7 +189,7 @@ async function addWithLogin({ token, credId, prf }) {
   const { keys } = unpackBlob(got.bytes);
   const wrapped = keys[credId];
   if (!wrapped) {
-    setStatus("This passkey isn't one of the backup's keys.", "error");
+    setStatus("That sign-in can't unlock these spaces.", "error");
     enable();
     return;
   }
@@ -210,7 +212,7 @@ async function addWithLogin({ token, credId, prf }) {
       // The replace prompt replaced the action buttons, so this is terminal:
       // leave a clear message; the user goes back / closes the window.
       $("actions").classList.add("hidden");
-      setStatus("Kept your existing backup for this chat — nothing changed.", "ok");
+      setStatus("Kept your existing access to this chat — nothing changed.", "ok");
       return;
     }
   }
@@ -242,22 +244,24 @@ function setBusy(busy) {
 function disable() { setBusy(true); }
 function enable() { setBusy(false); }
 
-// offerCreate: shown only after sign-in found no backup. Creating is the
-// secondary path here (it starts a NEW backup), with a prominent way back to
-// sign-in so a returning user who dismissed the prompt can't fragment.
+// offerCreate: the fallback after a sign-in that found nothing (the up-front
+// "I'm new" button skips straight to createAndAdd). Creating leads here — the
+// sign-in just came back empty — with a way back to sign-in so a returning
+// user who dismissed the prompt can't fragment into a second account.
 function offerCreate() {
   const actions = $("actions");
   actions.textContent = "";
-  setStatus("No saved backup found on this device.");
+  setStatus("No sign-in was found on this device — or the prompt was cancelled.");
 
   const create = document.createElement("button");
-  create.textContent = "Create a new secure backup";
-  create.addEventListener("click", () => createAndAdd().catch(onError));
+  create.id = "create-fallback";
+  create.textContent = "Create my sign-in";
+  create.addEventListener("click", () => createAndAdd().catch((e) => onError(e, "create")));
 
   const retry = document.createElement("button");
   retry.className = "secondary";
-  retry.textContent = "I already have a backup — sign in";
-  retry.addEventListener("click", () => saveSecurely().catch(onError));
+  retry.textContent = "I already have a sign-in — try again";
+  retry.addEventListener("click", () => saveSecurely().catch((e) => onError(e, "signin")));
 
   const back = document.createElement("button");
   back.className = "secondary";
@@ -283,7 +287,7 @@ function confirmReplace(existing) {
       `Replace it with "${payload.entry.name || host}"? Your current saved access for this chat will be overwritten.`;
 
     const replace = document.createElement("button");
-    replace.textContent = "Replace saved backup";
+    replace.textContent = "Replace my saved access";
 
     const cancel = document.createElement("button");
     cancel.className = "secondary";
@@ -304,23 +308,31 @@ function succeed() {
   // Seal the tile's key badge (→ green check) and hold a short beat before
   // leaving, so success is legible instead of a flash before the redirect.
   $("badge").classList.add("sealed");
+  // Report completion to the oracle (enrolstatus.go): the page that launched
+  // this enrolment may never receive the redirect (iOS home-screen apps open
+  // cross-origin links in an in-app overlay; the native wrapper hands off to
+  // the system browser) — it polls /api/enroll-status with this same nonce
+  // instead. Fire-and-forget, keepalive so it survives the redirect below.
+  if (payload.nonce) {
+    try {
+      fetch("/api/enroll-done", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ nonce: String(payload.nonce) }),
+        keepalive: true,
+      }).catch(() => {});
+    } catch {}
+  }
   setStatus("Saved. Taking you back to your chat…", "ok");
   setTimeout(() => goBack(true), 700); // returns with the one-time nonce so the instance trusts it
 }
 
-const onError = (err) => {
+// onError renders a friendly, specific sentence for whichever ceremony the
+// user was in (ceremony-errors.js), keeping the name+phase crumb parenthesised
+// — that detail is deliberate; a bland "dismissed" hid the real signal.
+const onError = (err, ceremony) => {
   try { console.error("[enrol] error", err && err.phase, err); } catch {}
-  const phase = err && err.phase ? ` [${err.phase}]` : "";
-  if (err && err.name === "NotAllowedError") {
-    // NotAllowedError is WebAuthn's catch-all — a real user cancel, or the
-    // browser aborting the ceremony. Surface the phase so we can tell which; a
-    // bland "dismissed" hid the real signal.
-    setStatus(`Passkey step blocked or cancelled${phase} (NotAllowedError). If you didn't cancel, try again.`, "error");
-    enable();
-    prefetch(); // refresh options so the retry has a live challenge
-    return;
-  }
-  setStatus(`${(err && err.name) || "Error"}${phase}: ${(err && err.message) || String(err)}`, "error");
+  setStatus(formatCeremonyError(err, ceremony), "error");
   enable();
   prefetch(); // a used/failed ceremony's options are spent — refresh for a retry
 };
@@ -328,7 +340,7 @@ const onError = (err) => {
 // ---- boot ---------------------------------------------------------------------
 
 if (!payload) {
-  setStatus("This page was opened without a valid request. Go back to your chat and use the “Back up” button.", "error");
+  setStatus("This page was opened without a valid request. Go back to your chat and try again.", "error");
   $("actions").classList.add("hidden");
   $("entry").classList.add("hidden"); // no entry to show — a placeholder tile would mislead
 } else {
@@ -345,13 +357,15 @@ if (!payload) {
   }
 }
 if (payload && !window.PublicKeyCredential) {
-  setStatus("This browser doesn't support passkeys.", "error");
+  setStatus("This browser can't sign you in — try another browser.", "error");
   $("actions").classList.add("hidden");
 } else if (payload) {
-  // Pre-fetch ceremony options now, while the user reads the card — so the click
-  // reaches the authenticator inside the gesture (Safari activation, see prefetch).
+  // Pre-fetch ceremony options now, while the user reads the card — so either
+  // button's click reaches the authenticator inside the gesture (Safari
+  // activation, see prefetch): regBegin covers "I'm new", loginBegin the sign-in.
   prefetch();
-  $("save").addEventListener("click", () => saveSecurely().catch(onError));
+  $("save").addEventListener("click", () => saveSecurely().catch((e) => onError(e, "signin")));
+  $("create-new").addEventListener("click", () => createAndAdd().catch((e) => onError(e, "create")));
 
   // A way back without saving (same-tab navigation replaced the chat).
   const back = document.createElement("button");

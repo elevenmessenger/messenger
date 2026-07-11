@@ -108,13 +108,17 @@ export function setNoticeTyping(threadId, name, on) {
 // it appears immediately. Anchored just above the current newest message so it
 // sits where you typed it and never jumps around as the conversation continues.
 // The composer placeholder follows the conversation: a scripted question can
-// carry a `hint` ("Type your name") that replaces "Message" the moment the
+// carry a `hint` ("e.g. Finn Wolfhard") that replaces "Message" the moment the
 // question renders, or an `attachHint` ("Optional: describe your photo") that
 // applies only while attachments are staged — a photo question shouldn't
-// relabel the box before there's a photo. Sending resets to "Message"
-// immediately; the next question sets its own. Keyed like refreshFeed.
+// relabel the box before there's a photo. A `label` ("Your name:") renders as
+// an inset field label INSIDE the input — the Mail/Messages "To:" pattern —
+// so the ask survives even when the placeholder is hidden by typed text.
+// Sending resets everything to "Message"; the next question sets its own.
+// Keyed like refreshFeed.
 const composerHints = new Map();
 const composerAttachHints = new Map();
+const composerLabels = new Map();
 const refreshComposerHint = new Map();
 function applyComposerHint(threadId) {
   const fn = refreshComposerHint.get(threadId);
@@ -123,6 +127,7 @@ function applyComposerHint(threadId) {
 function clearComposerHint(threadId) {
   composerHints.set(threadId, "");
   composerAttachHints.set(threadId, "");
+  composerLabels.set(threadId, "");
   applyComposerHint(threadId);
 }
 
@@ -179,6 +184,7 @@ export function feedGlideToBottom(feed, jump) {
 function addLocalNotice(ctx, spec) {
   composerHints.set(ctx.threadId, spec.hint || "");
   composerAttachHints.set(ctx.threadId, spec.attachHint || "");
+  composerLabels.set(ctx.threadId, spec.label || "");
   applyComposerHint(ctx.threadId);
   // Hint-only (a persisted question with no chips): the placeholder was the
   // whole point — don't add an empty row to the feed.
@@ -2539,6 +2545,13 @@ function buildSkeleton(el, ctx) {
   fileInput.hidden = true;
   const field = document.createElement("div");
   field.className = "composer-field";
+  // The inset field label ("Your name:") — sits inside the input's box, pinned
+  // to the first line, with the text indented past it. Decorative to a screen
+  // reader (the textarea's aria-label carries the same words).
+  const fieldLabel = document.createElement("span");
+  fieldLabel.className = "composer-label";
+  fieldLabel.setAttribute("aria-hidden", "true");
+  fieldLabel.hidden = true;
   const input = document.createElement("textarea");
   // When plain text runs the app's default command (typing into To-do adds a
   // to-do — see defaultCommandFor), the placeholder must SAY so: the implicit
@@ -2548,10 +2561,25 @@ function buildSkeleton(el, ctx) {
     const dc = defaultCmd();
     return (dc && dc.app.composerPlaceholder) || "Message";
   };
+  const applyFieldLabel = () => {
+    const label = composerLabels.get(ctx.threadId) || "";
+    fieldLabel.textContent = label;
+    fieldLabel.hidden = !label;
+    input.setAttribute("aria-label", label ? label.replace(/[:：]\s*$/, "") : "Message");
+    if (!label) {
+      input.style.paddingLeft = "";
+      return;
+    }
+    // Indent the text past the pill — measured after layout so the width is real.
+    requestAnimationFrame(() => {
+      if (!fieldLabel.hidden) input.style.paddingLeft = `${fieldLabel.offsetWidth + 12 + 8}px`;
+    });
+  };
   input.placeholder = composerHints.get(ctx.threadId) || basePlaceholder();
   refreshComposerHint.set(ctx.threadId, () => {
     const attach = pending.length ? composerAttachHints.get(ctx.threadId) : "";
     input.placeholder = attach || composerHints.get(ctx.threadId) || basePlaceholder();
+    applyFieldLabel();
   });
   input.rows = 1;
   input.autocomplete = "off";
@@ -2562,7 +2590,7 @@ function buildSkeleton(el, ctx) {
   send.hidden = true;
   send.innerHTML =
     '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="19" x2="12" y2="5"></line><polyline points="6 11 12 5 18 11"></polyline></svg>';
-  field.append(input, send);
+  field.append(fieldLabel, input, send);
   compose.append(attach, fileInput, field);
   // A default-command thread takes text only — with no one to read a file, an
   // attachment is a dead end, so the affordance goes (stageFiles gates paste and
@@ -2614,6 +2642,9 @@ function buildSkeleton(el, ctx) {
   let pending = []; // staged attachments: { att | null (uploading), name, isImage }
   let sendQueued = false; // Enter landed mid-upload — auto-send once the uploads finish
   let staging = 0; // stageFiles batches in flight — a queued send waits for the whole batch
+  // A remount mid-conversation must restore the inset label; it needs layout
+  // (the width measure) and `pending` above, so it runs here, post-append.
+  applyComposerHint(ctx.threadId);
 
   const refreshBanners = () => {
     replyBanner.textContent = "";

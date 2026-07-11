@@ -115,6 +115,17 @@ injectStyles(
 //          `personal`: an app can be personal-only, both, or (later) group-only.
 //   listed: false — NOT user-instantiable; host-mounted only (the chat feed, the
 //          setup/welcome conversations, the groupapps registry). Defaults to true.
+//   quiet: true — a command answering in place (ctx.reply/ctx.panel, or an event
+//          it emits) must never itself force the app's PERSONAL thread into view.
+//          The thread still exists and still receives every event — it's the
+//          only place the interaction is durably recorded — this only affects
+//          whether it's SHOWN: brand new → created but left hidden; already
+//          visible → unaffected; was visible then closed → activity doesn't
+//          reopen it (the user's own tap, e.g. an action-chip ctx.open(), still
+//          does). See shell.js's createAppThread + the "msg" WS handler, and
+//          issue #227. Irrelevant to a groupCapable app's shared instance — that
+//          thread is the chat the user is already looking at, never created by
+//          the command.
 //   scope — DEPRECATED, kept during the #405 migration. `defineApp` derives the
 //          flags above from it (and vice-versa) so old and new declarations agree:
 //          "personal" → { personal:true, listed:true }; "system" → { listed:false };
@@ -359,6 +370,15 @@ export function appByName(name) {
 }
 export function personalApps() {
   return apps.filter((a) => a.personal);
+}
+
+// appIsQuiet: does this app opt out of forcing its thread into view on mere
+// activity (see `quiet` in defineApp's doc comment, and issue #227)? Pure
+// lookup by app name so both the create-time and the reopen-on-activity call
+// sites in shell.js share one answer.
+export function appIsQuiet(name) {
+  const app = name && appByName(name);
+  return !!(app && app.quiet);
 }
 
 // appWantsChatView decides how a personal app-thread presents. An app that
@@ -1527,13 +1547,23 @@ function fillFullNotice(row, spec = {}, opts = {}) {
       // a.stale() is the script's step guard) renders spent: disabled, and the
       // one that was actually tapped shows its past-tense label ("Skipped").
       const stale = !!(act.stale && act.stale());
-      btn.className = "action-chip" + (stale ? " action-chip--spent" : "");
+      btn.className =
+        "action-chip" +
+        (stale ? " action-chip--spent" : "") +
+        // The FIRST trailing chip carries the auto margin that pushes the
+        // trailing run to the row's end; the rest just follow it.
+        (act.trailingFirst ? " action-chip--trailing" : "");
       btn.textContent = stale && act.tapped ? act.done || act.label : act.label;
       btn.disabled = stale;
     };
     const buttons = [];
+    let trailingSeen = false;
     for (const a of actions) {
       if (!a || !a.label) continue;
+      if (a.trailing && !trailingSeen) {
+        trailingSeen = true;
+        a.trailingFirst = true;
+      }
       const b = document.createElement("button");
       b.type = "button";
       paint(b, a);
