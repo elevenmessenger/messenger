@@ -413,3 +413,49 @@ func TestThreadsAndRoster(t *testing.T) {
 		t.Fatalf("group members: want 3, got %d", len(m))
 	}
 }
+
+// The reactions table is vestigial (reactions became encrypted message events)
+// and legacy rows held raw session tokens — migrate must drop it from old DBs,
+// and a fresh DB must never create it.
+func TestReactionsTableDropped(t *testing.T) {
+	dir := t.TempDir()
+
+	// Fresh DB: the table must not exist at all.
+	fresh := newTestDB(t)
+	var n int
+	if err := fresh.sql.QueryRow(
+		"SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'reactions'").Scan(&n); err != nil {
+		t.Fatalf("sqlite_master: %v", err)
+	}
+	if n != 0 {
+		t.Fatal("fresh DB created a reactions table")
+	}
+
+	// Old DB: seed a legacy reactions table (with a raw-token row, as the old
+	// schema stored), then reopen — migrate must drop it.
+	path := dir + "/old.db"
+	old, err := openDB(path)
+	if err != nil {
+		t.Fatalf("openDB: %v", err)
+	}
+	if _, err := old.sql.Exec(`CREATE TABLE reactions (
+	  message_id INTEGER NOT NULL, token TEXT NOT NULL, emoji TEXT NOT NULL,
+	  created_at INTEGER NOT NULL, PRIMARY KEY (message_id, token, emoji));
+	  INSERT INTO reactions VALUES (1, 'raw-session-token', '👍', 0)`); err != nil {
+		t.Fatalf("seed legacy table: %v", err)
+	}
+	old.sql.Close()
+
+	reopened, err := openDB(path)
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	defer reopened.sql.Close()
+	if err := reopened.sql.QueryRow(
+		"SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'reactions'").Scan(&n); err != nil {
+		t.Fatalf("sqlite_master after migrate: %v", err)
+	}
+	if n != 0 {
+		t.Fatal("migrate left the legacy reactions table (and its raw tokens) in place")
+	}
+}

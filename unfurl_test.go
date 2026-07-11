@@ -5,7 +5,9 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestIsPublicIP(t *testing.T) {
@@ -93,5 +95,100 @@ func TestUnfurlEndpoint(t *testing.T) {
 	// It should now be in the cache.
 	if _, ok, _ := srv.db.getLinkPreview(page.URL); !ok {
 		t.Fatal("preview was not cached")
+	}
+}
+
+// The cache must hold no plaintext at rest: rows are found by a salted hash of
+// the URL and opened only with a key derived from the URL itself.
+func TestLinkPreviewSealedAtRest(t *testing.T) {
+	db := newTestDB(t)
+	pv := LinkPreview{
+		URL: "https://example.com/a-private-doc", Title: "Quarterly Numbers",
+		Description: "Do not share", Image: "https://example.com/chart.png",
+		OK: true, FetchedAt: time.Now().Unix(),
+	}
+	if err := db.putLinkPreview(pv); err != nil {
+		t.Fatalf("putLinkPreview: %v", err)
+	}
+
+	// Round-trip.
+	got, ok, err := db.getLinkPreview(pv.URL)
+	if err != nil || !ok {
+		t.Fatalf("getLinkPreview: ok=%v err=%v", ok, err)
+	}
+	if got.Title != pv.Title || got.Description != pv.Description || got.Image != pv.Image || !got.OK {
+		t.Fatalf("round-trip = %+v", got)
+	}
+
+	// At rest: neither the URL nor any card field appears in the stored row.
+	var urlHash, blob string
+	if err := db.sql.QueryRow("SELECT url_hash, blob FROM link_previews_sealed").Scan(&urlHash, &blob); err != nil {
+		t.Fatalf("raw row: %v", err)
+	}
+	stored := urlHash + blob
+	for _, secret := range []string{pv.URL, "example.com", "Quarterly", "Do not share", "chart.png"} {
+		if strings.Contains(stored, secret) {
+			t.Fatalf("plaintext %q found in the stored row", secret)
+		}
+	}
+
+	// A different URL neither finds nor opens the row.
+	if _, ok, _ := db.getLinkPreview("https://example.com/other"); ok {
+		t.Fatal("wrong URL matched a cached row")
+	}
+	salt, _ := db.previewSalt()
+	if _, ok := openPreview(salt, "https://example.com/other", blob); ok {
+		t.Fatal("wrong URL decrypted the blob")
+	}
+}
+
+// Old rows age out on the put-time sweep, and the legacy plaintext table is
+// dropped by migration.
+func TestLinkPreviewEvictionAndLegacyDrop(t *testing.T) {
+	dir := t.TempDir()
+	path := dir + "/old.db"
+	old, err := openDB(path)
+	if err != nil {
+		t.Fatalf("openDB: %v", err)
+	}
+	// Seed a legacy plaintext table as an old binary would have left it.
+	if _, err := old.sql.Exec(`CREATE TABLE IF NOT EXISTS link_previews (
+	  url TEXT PRIMARY KEY, title TEXT NOT NULL DEFAULT '', description TEXT NOT NULL DEFAULT '',
+	  image TEXT NOT NULL DEFAULT '', ok INTEGER NOT NULL DEFAULT 0, fetched_at INTEGER NOT NULL);
+	  INSERT INTO link_previews VALUES ('https://example.com/x', 'Plain Title', 'plain', '', 1, 0)`); err != nil {
+		t.Fatalf("seed legacy: %v", err)
+	}
+	old.sql.Close()
+
+	db, err := openDB(path)
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	defer db.sql.Close()
+	var n int
+	if err := db.sql.QueryRow(
+		"SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='link_previews'").Scan(&n); err != nil {
+		t.Fatalf("sqlite_master: %v", err)
+	}
+	if n != 0 {
+		t.Fatal("legacy plaintext link_previews table survived migration")
+	}
+
+	// Eviction: an ancient row disappears when the next put sweeps.
+	stale := LinkPreview{URL: "https://example.com/stale", Title: "old", OK: true,
+		FetchedAt: time.Now().Unix() - previewMaxAge - 60}
+	if err := db.putLinkPreview(stale); err != nil {
+		t.Fatalf("put stale: %v", err)
+	}
+	fresh := LinkPreview{URL: "https://example.com/fresh", Title: "new", OK: true,
+		FetchedAt: time.Now().Unix()}
+	if err := db.putLinkPreview(fresh); err != nil {
+		t.Fatalf("put fresh: %v", err)
+	}
+	if _, ok, _ := db.getLinkPreview(stale.URL); ok {
+		t.Fatal("stale row survived the put-time sweep")
+	}
+	if _, ok, _ := db.getLinkPreview(fresh.URL); !ok {
+		t.Fatal("fresh row missing")
 	}
 }
