@@ -210,10 +210,14 @@ the hub; a self-hosted instance simply doesn't offer it.
 > like `billing.go`), member subscribe/change/cancel/portal + the Membership
 > UI, admin price + account linking, the webhook, and the 30-day grace→revoke
 > sweep. **Dormant** until `LCHAT_STRIPE_CONNECT_KEY` + `_WEBHOOK_SECRET` are
-> set and a space links a connected account. Deferred: moving the Stripe
-> platform secret onto the *broker* (the hub is instance-env for now — a
-> provider swap), the Stripe-hosted Connect *onboarding link* (the admin pastes
-> their `acct_…` today), and (6) app-store IAP.
+> set and a space links a connected account. The **member** Membership surface
+> ships on all three clients — web (`showMembership` in shell.js) and native
+> (`MembershipView` in `LChatCore`, wired into iOS Settings + the Mac Settings
+> window). Deferred: moving the Stripe platform secret onto the *broker* (the
+> hub is instance-env for now — a provider swap), the Stripe-hosted Connect
+> *onboarding link* (the admin pastes their `acct_…` today), **native admin
+> level management** (create/price/link — web-only for now; the native app
+> tracks no admin role), and (6) app-store IAP.
 
 1. **This doc** — pin the decisions.
 2. **Open groups** — `visibility` flag, instance-key-wrapped thread key,
