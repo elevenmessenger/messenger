@@ -1761,6 +1761,70 @@ func TestNicknamesRoundTrip(t *testing.T) {
 	}
 }
 
+// TestNicknamesVersioning covers the compare-and-swap on the nicknames blob:
+// a stale writer 409s (told the current version so it can re-read and retry),
+// a fresh writer advances the version, and a version-less write (a
+// pre-versioning client) stays unconditional.
+func TestNicknamesVersioning(t *testing.T) {
+	ts, srv := newTestServer(t)
+	tok, _, _ := joinedMember(t, srv, "viewer")
+
+	get := func() (string, int64) {
+		r, err := http.Get(ts.URL + "/api/nicknames?token=" + tok)
+		if err != nil {
+			t.Fatalf("get: %v", err)
+		}
+		var body struct {
+			Blob    string `json:"nicknames_blob"`
+			Version int64  `json:"version"`
+		}
+		json.NewDecoder(r.Body).Decode(&body)
+		return body.Blob, body.Version
+	}
+	post := func(payload string) (*http.Response, int64) {
+		r, err := http.Post(ts.URL+"/api/nicknames", "application/json", strings.NewReader(payload))
+		if err != nil {
+			t.Fatalf("post: %v", err)
+		}
+		var body struct {
+			Version int64 `json:"version"`
+		}
+		json.NewDecoder(r.Body).Decode(&body)
+		return r, body.Version
+	}
+
+	// Fresh row reads version 0; a CAS write from that base lands at 1.
+	if _, v := get(); v != 0 {
+		t.Fatalf("fresh version: want 0, got %d", v)
+	}
+	if r, v := post(`{"token":"` + tok + `","nicknames_blob":"one","version":0}`); r.StatusCode != http.StatusOK || v != 1 {
+		t.Fatalf("first cas write: want 200/v1, got %d/v%d", r.StatusCode, v)
+	}
+
+	// A second writer still holding base 0 (device B's stale read) conflicts —
+	// and is told where the row is now.
+	if r, v := post(`{"token":"` + tok + `","nicknames_blob":"stale","version":0}`); r.StatusCode != http.StatusConflict || v != 1 {
+		t.Fatalf("stale cas write: want 409/v1, got %d/v%d", r.StatusCode, v)
+	}
+	if blob, _ := get(); blob != "one" {
+		t.Fatalf("stale write clobbered the blob: %q", blob)
+	}
+
+	// Retrying from the fresh read succeeds.
+	if r, v := post(`{"token":"` + tok + `","nicknames_blob":"two","version":1}`); r.StatusCode != http.StatusOK || v != 2 {
+		t.Fatalf("retry cas write: want 200/v2, got %d/v%d", r.StatusCode, v)
+	}
+
+	// A pre-versioning client (no version field) writes unconditionally and
+	// still advances the counter, so CAS writers see its write as fresh state.
+	if r, v := post(`{"token":"` + tok + `","nicknames_blob":"legacy"}`); r.StatusCode != http.StatusOK || v != 3 {
+		t.Fatalf("legacy write: want 200/v3, got %d/v%d", r.StatusCode, v)
+	}
+	if blob, v := get(); blob != "legacy" || v != 3 {
+		t.Fatalf("after legacy write: got %q/v%d", blob, v)
+	}
+}
+
 // TestOpenGroups covers the community directory: creating an open group,
 // discovering it, self-serve joining, and flipping visibility — including the
 // open_key overwrite guard.

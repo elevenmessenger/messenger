@@ -1520,18 +1520,22 @@ func (s *Server) getNicknames(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusForbidden, "not a member")
 		return
 	}
-	blob, err := s.db.userNicknamesBlob(uid)
+	blob, version, err := s.db.userNicknamesBlob(uid)
 	if err != nil {
 		httpError(w, http.StatusInternalServerError, "db error")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"nicknames_blob": blob})
+	writeJSON(w, http.StatusOK, map[string]any{"nicknames_blob": blob, "version": version})
 }
 
 func (s *Server) postNicknames(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Token         string `json:"token"`
 		NicknamesBlob string `json:"nicknames_blob"`
+		// The version the writer last read (compare-and-swap). A pointer so
+		// absent is distinguishable from 0: a pre-versioning client omits it
+		// and keeps its unconditional write.
+		Version *int64 `json:"version"`
 	}
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
 		httpError(w, http.StatusBadRequest, "bad request")
@@ -1549,11 +1553,22 @@ func (s *Server) postNicknames(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusBadRequest, "bad request")
 		return
 	}
-	if err := s.db.setUserNicknamesBlob(uid, body.NicknamesBlob); err != nil {
+	base := int64(-1)
+	if body.Version != nil && *body.Version >= 0 {
+		base = *body.Version
+	}
+	version, wrote, err := s.db.setUserNicknamesBlob(uid, body.NicknamesBlob, base)
+	if err != nil {
 		httpError(w, http.StatusInternalServerError, "db error")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	if !wrote {
+		// Another device wrote since the caller's read — 409 with where the
+		// row is now, so it can re-read, replay its queued ops, and retry.
+		writeJSON(w, http.StatusConflict, map[string]any{"error": "version conflict", "version": version})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "version": version})
 }
 
 // postGroupDescription sets the space's description (admin only — the space's

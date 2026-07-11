@@ -1134,6 +1134,9 @@ let nicknames = {};
 // a wipe of everything stored. Ops stay queued (and retry) until a save lands.
 const nicknameOps = new Map();
 let nickRetryTimer = 0;
+// The server blob's version at our last read — sent back with each save so a
+// stale write 409s (compare-and-swap) instead of racing another device.
+let nicknamesVersion = 0;
 
 // The server's current map, or null when it can't be known right now (fetch
 // failed, blob won't open, no key). null means "don't write" — never guess.
@@ -1143,6 +1146,7 @@ async function fetchServerNicknames() {
     const r = await fetch(`/api/nicknames?token=${encodeURIComponent(session.token)}`);
     if (!r.ok) return null;
     const body = await r.json();
+    nicknamesVersion = body.version || 0;
     if (!body.nicknames_blob) return {};
     const obj = await openSealed(body.nicknames_blob, session.userPriv);
     return (obj && obj.names) || {};
@@ -1173,6 +1177,7 @@ async function saveNicknamesNow() {
   const included = [...nicknameOps.entries()];
   const base = await fetchServerNicknames();
   if (!base) return queueNickRetry();
+  const baseVersion = nicknamesVersion; // pin the version this merge is built on
   const merged = { ...base };
   for (const [uid, entry] of included) {
     if (entry) merged[uid] = entry;
@@ -1183,9 +1188,12 @@ async function saveNicknamesNow() {
     const r = await fetch("/api/nicknames", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ token: session.token, nicknames_blob: blob }),
+      body: JSON.stringify({ token: session.token, nicknames_blob: blob, version: baseVersion }),
     });
+    // A 409 means another device wrote between our read and this write — the
+    // queued ops retry over a fresh read (read-modify-write converges).
     if (!r.ok) return queueNickRetry();
+    nicknamesVersion = ((await r.json()) || {}).version || baseVersion + 1;
     nicknames = merged; // adopt anything another device stored meanwhile too
     // Clear only what this save wrote — an op re-set mid-save stays queued.
     for (const [uid, entry] of included) if (nicknameOps.get(uid) === entry) nicknameOps.delete(uid);
