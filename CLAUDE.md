@@ -124,6 +124,10 @@ in, so deploy is one file (no cgo).
   forwards a signed-in user's request to it. `reaper.go` reclaims never-claimed
   (zero-member) spaces so abandoned creates don't eat the cap, archiving to
   `/data/trash` (recoverable) + a trash purge. See `docs/cloud-provisioner.md`.
+- `activator.go` + `internal/activator/` — instance **hibernation** (opt-in,
+  per-host): state parks in S3 (embedded Litestream + a single-writer lease)
+  and the router wakes/sleeps instance processes on demand. The running half
+  of the planet-scale design: `docs/planet-scale.md`.
 - `web/pages/*.html` — served with `__GROUP_NAME__` substituted (HTML-escaped).
 - `web/static/*` — vanilla ES modules, **no build step**, served via `go:embed`
   with `Cache-Control: no-cache`.
