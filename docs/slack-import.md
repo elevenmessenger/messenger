@@ -6,14 +6,40 @@ become group chats, and each person gets a one-time sign-in link that hands
 them their account — messages, reactions, files and all.
 
 ```sh
+# straight from Slack's API — just a token:
+eleven import slack \
+  --url https://yourspace.11ch.at \
+  --admin-token <token> \
+  --slack-token xoxp-…
+
+# or from an admin-downloaded export ZIP:
 eleven import slack export.zip \
   --url https://yourspace.11ch.at \
   --admin-token <token> \
-  --slack-token xoxp-…        # optional: needed to fetch file bytes
+  --slack-token xoxp-…        # optional here: only needed to fetch file bytes
 ```
 
-Run `--dry-run` first: it parses the export and prints the plan (people,
-channels, message counts, what won't be imported) without touching anything.
+Run `--dry-run` first: it fetches/parses and prints the plan (people,
+channels, message counts, what won't be imported) without importing anything.
+
+## API mode
+
+With no ZIP argument, the importer mirrors the workspace through Slack's Web
+API into `--snapshot` (default `./slack-snapshot`) — users, public channels
+(archived included), full history, thread replies — in the exact layout of an
+admin export, then imports from that. The snapshot is the fetch's resume
+state: Slack rate-limits history reads hard on big workspaces, so an
+interrupted fetch re-runs only unfinished channels, and the finished snapshot
+is a plain-JSON artifact you can inspect (or re-import) offline.
+
+The token needs the user scopes `users:read`, `channels:read`,
+`channels:history` — plus `files:read` to bring file bytes across. The fast
+way to get one: `eleven import slack --manifest` prints an app manifest —
+paste it at api.slack.com/apps → "From a manifest", install to the workspace,
+copy the `xoxp-…` User OAuth Token. The app it creates is read-only-shaped:
+those four scopes, no bot, no events, nothing it can post with. API mode reads **public
+channels only**, same policy as exports: the token could read your DMs and
+private channels; the importer never asks for them.
 
 ## How it works: ghost members
 

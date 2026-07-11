@@ -82,9 +82,11 @@ commands:
   chat [name]                 open a chat and talk; newest chat when no name.
                               Type to send, Ctrl-C or Ctrl-D to leave
   send <name> [text]          send one message and exit (reads stdin without text)
-  import slack <export.zip>   migrate a Slack export into a fresh space: every
-                              person becomes a real member with their history,
-                              and gets a one-time sign-in link (docs/slack-import.md)
+  import slack [export.zip]   migrate a Slack workspace into a fresh space:
+                              every person becomes a real member with their
+                              history, and gets a one-time sign-in link. Give
+                              it an export ZIP, or just --slack-token to fetch
+                              straight from Slack's API (docs/slack-import.md)
 
 Chat names match by substring; prefix with a space to disambiguate
 ("family/kitchen"). Identities live in ~/.eleven — those files hold your

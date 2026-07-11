@@ -10,39 +10,71 @@ import (
 	"net/http"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
+	"lchat/internal/slackapi"
 	"lchat/internal/slackexport"
 	"lchat/internal/slackimport"
 )
 
+const importUsage = `usage: eleven import slack [export.zip] --url <space> --admin-token <token>
+
+With an export.zip, that archive is the source. Without one, --slack-token is
+required and the whole workspace is fetched from Slack's API into --snapshot
+(public channels only; resumable), then imported from there.`
+
 func runImport(args []string) {
 	if len(args) < 1 || args[0] != "slack" {
-		die("usage: eleven import slack <export.zip> --url <space> --admin-token <token>")
+		die(importUsage)
 	}
 	fs := flag.NewFlagSet("import slack", flag.ExitOnError)
 	baseURL := fs.String("url", "", "the space to import into (https://…)")
 	adminToken := fs.String("admin-token", os.Getenv("ELEVEN_ADMIN_TOKEN"), "the space's admin token (env: ELEVEN_ADMIN_TOKEN)")
-	slackToken := fs.String("slack-token", os.Getenv("SLACK_TOKEN"), "Slack token for downloading files (env: SLACK_TOKEN); omit to skip file bytes")
+	slackToken := fs.String("slack-token", os.Getenv("SLACK_TOKEN"), "Slack token: fetches the workspace in API mode, downloads file bytes in both modes (env: SLACK_TOKEN)")
+	snapshotDir := fs.String("snapshot", "slack-snapshot", "API mode: directory the workspace is mirrored into (resumable)")
 	expireDays := fs.Int("expire-days", 14, "days before unclaimed sign-in links die")
-	journalPath := fs.String("journal", "", "resume-state file (default: <export>.eleven-import.db)")
-	dryRun := fs.Bool("dry-run", false, "parse and print the plan; import nothing")
+	journalPath := fs.String("journal", "", "resume-state file (default: <source>.eleven-import.db)")
+	dryRun := fs.Bool("dry-run", false, "fetch/parse and print the plan; import nothing")
 	force := fs.Bool("force", false, "skip the fresh-space check")
+	manifest := fs.Bool("manifest", false, "print the Eleven Importer Slack-app manifest + setup steps, then exit")
 	// Go's flag package stops at the first positional arg — parse, take the
-	// export path, then parse the remainder so flags work on either side.
+	// optional export path, then parse the remainder so flags work on either side.
 	_ = fs.Parse(args[1:])
 	rest := fs.Args()
-	if len(rest) < 1 {
-		die("usage: eleven import slack <export.zip> --url <space> --admin-token <token>")
-	}
-	exportPath := rest[0]
-	_ = fs.Parse(rest[1:])
-	if len(fs.Args()) != 0 {
-		die("usage: eleven import slack <export.zip> --url <space> --admin-token <token>")
+	exportPath := ""
+	if len(rest) > 0 {
+		exportPath = rest[0]
+		_ = fs.Parse(rest[1:])
+		if len(fs.Args()) != 0 {
+			die(importUsage)
+		}
 	}
 
-	fmt.Fprintf(os.Stderr, "reading %s…\n", exportPath)
-	ex, err := slackexport.ReadZip(exportPath)
+	if *manifest {
+		printManifest()
+		return
+	}
+
+	var ex *slackexport.Export
+	var err error
+	source := exportPath
+	if exportPath != "" {
+		fmt.Fprintf(os.Stderr, "reading %s…\n", exportPath)
+		ex, err = slackexport.ReadZip(exportPath)
+	} else {
+		if *slackToken == "" {
+			die(importUsage)
+		}
+		sc := &slackapi.Client{Token: *slackToken, Logf: func(format string, a ...any) {
+			fmt.Fprintf(os.Stderr, format+"\n", a...)
+		}}
+		if _, err := sc.Fetch(*snapshotDir); err != nil {
+			die("%v\n\nThe fetch is resumable: run the same command again (snapshot: %s)", err, *snapshotDir)
+		}
+		source = *snapshotDir
+		ex, err = slackexport.Parse(os.DirFS(*snapshotDir))
+	}
 	if err != nil {
 		die("%v", err)
 	}
@@ -56,7 +88,7 @@ func runImport(args []string) {
 
 	jp := *journalPath
 	if jp == "" {
-		jp = exportPath + ".eleven-import.db"
+		jp = strings.TrimRight(source, "/") + ".eleven-import.db"
 	}
 	journal, err := slackimport.OpenJournal(jp, *adminToken)
 	if err != nil {
@@ -137,6 +169,22 @@ whoever misses the window can join fresh with a normal invite.
 	for _, cl := range rep.ClaimLinks {
 		fmt.Printf("%-30s %s\n", cl.Name, cl.Link)
 	}
+}
+
+func printManifest() {
+	fmt.Printf(`To connect the importer to your Slack, create the "Eleven Importer" app
+from this manifest — it takes about a minute and asks for exactly the four
+read scopes the import needs (no bot, no events, nothing it can post with):
+
+ 1. Open https://api.slack.com/apps → Create New App → "From a manifest"
+ 2. Pick your workspace, paste the JSON below, and create the app
+ 3. OAuth & Permissions → Install to Workspace → allow
+ 4. Copy the "User OAuth Token" (xoxp-…), then:
+
+    eleven import slack --slack-token xoxp-… --url <space> --admin-token <token>
+
+%s
+`, slackapi.AppManifest)
 }
 
 // slackFetcher downloads url_private file bytes with the Slack token,
