@@ -478,6 +478,14 @@ function serverRow(s, sortable) {
     manage.setAttribute("aria-label", "Manage the subscription for " + labelOf(s));
     manage.addEventListener("click", () => openPortal(hostOf(s.url), manage));
     row.append(badge, manage);
+    // A cancelled subscription runs out at paid_until — say so, quietly.
+    if (ledger.cancel_at_period_end && ledger.paid_until) {
+      const ends = document.createElement("span");
+      ends.className = "sub-ends";
+      ends.textContent = "ends " + new Date(ledger.paid_until * 1000)
+        .toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
+      row.append(ends);
+    }
     main.append(row);
   }
 

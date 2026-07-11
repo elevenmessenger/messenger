@@ -422,9 +422,10 @@ func (s *cloudServer) handleCheckoutCompleted(raw json.RawMessage) error {
 // (backup-link mail via Stripe) is later work, by design.
 func (s *cloudServer) handleSubscriptionEvent(evType string, raw json.RawMessage) error {
 	var obj struct {
-		ID       string            `json:"id"`
-		Status   string            `json:"status"`
-		Metadata map[string]string `json:"metadata"`
+		ID                string            `json:"id"`
+		Status            string            `json:"status"`
+		CancelAtPeriodEnd bool              `json:"cancel_at_period_end"`
+		Metadata          map[string]string `json:"metadata"`
 		// Stripe API versions ≥2025-03-31 moved current_period_end from the
 		// subscription to its items; accept either shape.
 		CurrentPeriodEnd int64 `json:"current_period_end"`
@@ -475,9 +476,9 @@ func (s *cloudServer) handleSubscriptionEvent(evType string, raw json.RawMessage
 		}
 	}
 
-	switch err := s.db.setEntitlementTier(id, ent, tier, paidUntil); err {
+	switch err := s.db.setEntitlementTier(id, ent, tier, paidUntil, obj.CancelAtPeriodEnd); err {
 	case nil:
-		log.Printf("cloud: space id %d entitlement → %s (tier %s, subscription %s)", id, ent, tier, obj.Status)
+		log.Printf("cloud: space id %d entitlement → %s (tier %s, subscription %s, cancelling=%v)", id, ent, tier, obj.Status, obj.CancelAtPeriodEnd)
 		s.pushQuotaByID(id) // entitlement/tier moved — re-apply the matching cap
 		return nil
 	case sql.ErrNoRows:
