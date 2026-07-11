@@ -181,6 +181,9 @@ func main() {
 		case "try":
 			runTryCmd(os.Args[2:])
 			return
+		case "relay":
+			runRelayCmd(os.Args[2:])
+			return
 		case "tunnel":
 			runTunnelCmd(os.Args[2:])
 			return

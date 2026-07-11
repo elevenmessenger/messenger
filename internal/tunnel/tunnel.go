@@ -36,6 +36,15 @@ type ControlMsg struct {
 	Host    string `json:"host,omitempty"`
 	ID      string `json:"id,omitempty"`
 	Error   string `json:"error,omitempty"`
+	// Relay mode (docs/relay-mode.md): a client claiming a stable hostname
+	// sends hello with Mode "relay"; the gateway answers with a "challenge"
+	// carrying Nonce, and the client proves its keypair with a "claim"
+	// carrying PubKey + Sig over the nonce. Absent Mode means a trial —
+	// exactly the original flow, so older clients are unaffected.
+	Mode   string `json:"mode,omitempty"`
+	Nonce  string `json:"nonce,omitempty"`
+	PubKey string `json:"pubkey,omitempty"`
+	Sig    string `json:"sig,omitempty"`
 }
 
 // slugAlphabet is lowercase and unambiguous (no 0/o, 1/l/i) — these end up in
