@@ -127,6 +127,35 @@ func startFeed(t *testing.T, binaries map[string]string) (*httptest.Server, func
 	return ts, setChannels
 }
 
+// signManifestAt builds a signed wrapper with a caller-controlled
+// generated_at — signReleaseManifest always stamps now, but the mirror tests
+// need feeds whose relative ages are exact.
+func signManifestAt(t *testing.T, priv ed25519.PrivateKey, m *releaseManifest, at time.Time) []byte {
+	t.Helper()
+	m.Schema = 1
+	m.GeneratedAt = at.UTC().Truncate(time.Second)
+	payload, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b64 := base64.StdEncoding.EncodeToString(payload)
+	sig := ed25519.Sign(priv, []byte(b64))
+	w, err := json.Marshal(signedManifest{Payload: b64, Sig: base64.StdEncoding.EncodeToString(sig)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return w
+}
+
+// swapFeedGlobals points the trust root, primary URL, and mirror base at test
+// servers, restoring them after.
+func swapFeedGlobals(t *testing.T, pubB64, primaryURL, mirrorBase string) {
+	t.Helper()
+	oldKey, oldURL, oldMirror := releasePubKeyB64, releaseManifestURL, releaseMirrorURL
+	releasePubKeyB64, releaseManifestURL, releaseMirrorURL = pubB64, primaryURL, mirrorBase
+	t.Cleanup(func() { releasePubKeyB64, releaseManifestURL, releaseMirrorURL = oldKey, oldURL, oldMirror })
+}
+
 // stubSystemctl records unit restarts and leaves the "restart" to the fake
 // instance's symlink-following /api/version.
 func stubSystemctl(t *testing.T) *[]string {
@@ -536,6 +565,253 @@ func TestPinHostWritesViaAdminAPI(t *testing.T) {
 	}
 	if gotPin != "" {
 		t.Fatalf("unpin sent %q", gotPin)
+	}
+}
+
+// entryFor is a syntactically valid manifest entry (validateManifest passes)
+// whose binary URL nothing in the manifest tests ever downloads.
+func entryFor(ver string) releaseEntry {
+	return releaseEntry{
+		Version: ver,
+		URL:     "https://example.com/server-" + ver + "/lchat-linux-amd64",
+		SHA256:  strings.Repeat("ab", 32),
+	}
+}
+
+func TestFetchManifestFallsBackToMirrorOnFailure(t *testing.T) {
+	withTempOpt(t) // the staleness check reads the stamp from optDir
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	good := signManifestAt(t, priv,
+		&releaseManifest{Channels: map[string]releaseEntry{"stable": entryFor("new1234")}}, time.Now())
+
+	primary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "gone", http.StatusNotFound) // GitHub's brand-new-asset 404 window
+	}))
+	defer primary.Close()
+	mirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// The mirror keeps the feed at <base>/manifest.json.
+		if r.URL.Path != "/releases/manifest.json" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Write(good)
+	}))
+	defer mirror.Close()
+	swapFeedGlobals(t, base64.StdEncoding.EncodeToString(pub),
+		primary.URL+"/manifest.json", mirror.URL+"/releases")
+
+	m, err := fetchReleaseManifest(releaseManifestURL)
+	if err != nil {
+		t.Fatalf("mirror fallback failed: %v", err)
+	}
+	if m.Channels["stable"].Version != "new1234" {
+		t.Fatalf("mirror manifest channels = %+v", m.Channels)
+	}
+}
+
+func TestFetchManifestRejectsBadMirrorSignature(t *testing.T) {
+	withTempOpt(t)
+	pub, _, err := ed25519.GenerateKey(rand.Reader) // the trusted root...
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, evilPriv, err := ed25519.GenerateKey(rand.Reader) // ...and an untrusted signer
+	if err != nil {
+		t.Fatal(err)
+	}
+	forged := signManifestAt(t, evilPriv,
+		&releaseManifest{Channels: map[string]releaseEntry{"stable": entryFor("evil999")}}, time.Now())
+
+	primary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "down", http.StatusServiceUnavailable)
+	}))
+	defer primary.Close()
+	mirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write(forged)
+	}))
+	defer mirror.Close()
+	swapFeedGlobals(t, base64.StdEncoding.EncodeToString(pub),
+		primary.URL+"/manifest.json", mirror.URL+"/releases")
+
+	if _, err := fetchReleaseManifest(releaseManifestURL); err == nil {
+		t.Fatal("a mirror manifest signed by the wrong key was accepted")
+	}
+}
+
+func TestFetchManifestPrefersFresherMirrorWhenPrimaryStale(t *testing.T) {
+	withTempOpt(t)
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	staleFeed := signManifestAt(t, priv,
+		&releaseManifest{Channels: map[string]releaseEntry{"stable": entryFor("old1111")}}, now.Add(-2*time.Hour))
+	freshFeed := signManifestAt(t, priv,
+		&releaseManifest{Channels: map[string]releaseEntry{"stable": entryFor("new1234")}}, now)
+	// The box last accepted a feed newer than what the primary now serves —
+	// exactly what GitHub's stale CDN looks like right after a publish.
+	if err := writeManifestStamp(now.Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+
+	primary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write(staleFeed)
+	}))
+	defer primary.Close()
+	mirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write(freshFeed)
+	}))
+	defer mirror.Close()
+	swapFeedGlobals(t, base64.StdEncoding.EncodeToString(pub),
+		primary.URL+"/manifest.json", mirror.URL+"/releases")
+
+	m, err := fetchReleaseManifest(releaseManifestURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := m.Channels["stable"].Version; got != "new1234" {
+		t.Fatalf("stale primary won over a fresher mirror: stable = %q", got)
+	}
+}
+
+func TestFetchManifestKeepsStalePrimaryWhenMirrorNoFresher(t *testing.T) {
+	withTempOpt(t)
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	staleFeed := signManifestAt(t, priv,
+		&releaseManifest{Channels: map[string]releaseEntry{"stable": entryFor("old1111")}}, now.Add(-2*time.Hour))
+	if err := writeManifestStamp(now); err != nil {
+		t.Fatal(err)
+	}
+
+	serveStale := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write(staleFeed) })
+	primary := httptest.NewServer(serveStale)
+	defer primary.Close()
+	mirror := httptest.NewServer(serveStale)
+	defer mirror.Close()
+	swapFeedGlobals(t, base64.StdEncoding.EncodeToString(pub),
+		primary.URL+"/manifest.json", mirror.URL+"/releases")
+
+	// Both stale: the primary result stands, and updatePass's replay check is
+	// what refuses it — the mirror must never mask a genuinely replayed feed.
+	m, err := fetchReleaseManifest(releaseManifestURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !m.GeneratedAt.Before(readManifestStamp()) {
+		t.Fatal("expected the stale primary manifest back (for the replay check to refuse)")
+	}
+	reg, err := openRegistry(filepath.Join(t.TempDir(), "reg.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := updatePass(reg, "lchat@", false); err == nil || !strings.Contains(err.Error(), "replayed") {
+		t.Fatalf("want replay refusal, got %v", err)
+	}
+}
+
+// mirrorBinaryFeed wires a primary feed whose manifest is fine but whose
+// binary URL 404s, plus a mirror holding mirrorContent under the derived
+// server-<ver>/<name> key — the GitHub new-asset-404 shape.
+func mirrorBinaryFeed(t *testing.T, binaryContent, mirrorContent string) {
+	t.Helper()
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256([]byte(binaryContent))
+
+	primaryMux := http.NewServeMux() // serves only the manifest; the binary path 404s
+	primary := httptest.NewServer(primaryMux)
+	t.Cleanup(primary.Close)
+	entry := releaseEntry{
+		Version: "new1234",
+		URL:     primary.URL + "/server-new1234/lchat-linux-amd64",
+		SHA256:  hex.EncodeToString(sum[:]),
+	}
+	wrapper := signManifestAt(t, priv,
+		&releaseManifest{Channels: map[string]releaseEntry{"stable": entry}}, time.Now())
+	primaryMux.HandleFunc("/manifest.json", func(w http.ResponseWriter, r *http.Request) { w.Write(wrapper) })
+
+	mirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// The mirror stores binaries under the primary URL's last two segments.
+		if r.URL.Path != "/releases/server-new1234/lchat-linux-amd64" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Write([]byte(mirrorContent))
+	}))
+	t.Cleanup(mirror.Close)
+	swapFeedGlobals(t, base64.StdEncoding.EncodeToString(pub),
+		primary.URL+"/manifest.json", mirror.URL+"/releases")
+
+	prevArch := updaterArch
+	updaterArch = "amd64"
+	t.Cleanup(func() { updaterArch = prevArch })
+}
+
+func TestUpdatePassFallsBackToMirrorBinary(t *testing.T) {
+	withTempOpt(t)
+	stubSystemctl(t)
+	shrink := deployHealthTimeout
+	deployHealthTimeout = 2 * time.Second
+	t.Cleanup(func() { deployHealthTimeout = shrink })
+
+	content := "mirrored-binary-content"
+	mirrorBinaryFeed(t, content, content)
+
+	reg, err := openRegistry(filepath.Join(t.TempDir(), "reg.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s1 := startFakeInstance(t, "h1.example.com", http.StatusNotFound, updatePrefs{}, "")
+	seedInstance(t, reg, "h1.example.com", s1, "old1111")
+
+	if err := updatePass(reg, "lchat@", false); err != nil {
+		t.Fatal(err)
+	}
+	if v, _ := liveVersion("h1.example.com"); v != "new1234" {
+		t.Fatalf("mirror binary fallback didn't land: live = %q", v)
+	}
+	staged, err := os.ReadFile(versionBinPath("new1234"))
+	if err != nil || string(staged) != content {
+		t.Fatalf("staged binary = %q, %v — must be the mirror's bytes", staged, err)
+	}
+}
+
+func TestUpdatePassRejectsBadMirrorBinary(t *testing.T) {
+	withTempOpt(t)
+	calls := stubSystemctl(t)
+
+	// The mirror serves bytes that don't hash to the signed sha256 — a
+	// tampered (or stale) mirror must cause a refusal, never an install.
+	mirrorBinaryFeed(t, "the-real-binary", "tampered-bytes")
+
+	reg, err := openRegistry(filepath.Join(t.TempDir(), "reg.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s1 := startFakeInstance(t, "h1.example.com", http.StatusNotFound, updatePrefs{}, "")
+	seedInstance(t, reg, "h1.example.com", s1, "old1111")
+
+	if err := updatePass(reg, "lchat@", false); err != nil {
+		t.Fatal(err)
+	}
+	if v, _ := liveVersion("h1.example.com"); v != "old1111" {
+		t.Fatalf("tampered mirror binary was installed: live = %q", v)
+	}
+	if _, err := os.Stat(versionBinPath("new1234")); !os.IsNotExist(err) {
+		t.Fatal("tampered mirror binary was staged")
+	}
+	if len(*calls) != 0 {
+		t.Fatalf("restarts despite a refused download: %v", *calls)
 	}
 }
 
