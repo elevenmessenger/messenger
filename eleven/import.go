@@ -37,6 +37,7 @@ func runImport(args []string) {
 	journalPath := fs.String("journal", "", "resume-state file (default: <source>.eleven-import.db)")
 	dryRun := fs.Bool("dry-run", false, "fetch/parse and print the plan; import nothing")
 	force := fs.Bool("force", false, "skip the fresh-space check")
+	manifest := fs.Bool("manifest", false, "print the Eleven Importer Slack-app manifest + setup steps, then exit")
 	// Go's flag package stops at the first positional arg — parse, take the
 	// optional export path, then parse the remainder so flags work on either side.
 	_ = fs.Parse(args[1:])
@@ -48,6 +49,11 @@ func runImport(args []string) {
 		if len(fs.Args()) != 0 {
 			die(importUsage)
 		}
+	}
+
+	if *manifest {
+		printManifest()
+		return
 	}
 
 	var ex *slackexport.Export
@@ -163,6 +169,22 @@ whoever misses the window can join fresh with a normal invite.
 	for _, cl := range rep.ClaimLinks {
 		fmt.Printf("%-30s %s\n", cl.Name, cl.Link)
 	}
+}
+
+func printManifest() {
+	fmt.Printf(`To connect the importer to your Slack, create the "Eleven Importer" app
+from this manifest — it takes about a minute and asks for exactly the four
+read scopes the import needs (no bot, no events, nothing it can post with):
+
+ 1. Open https://api.slack.com/apps → Create New App → "From a manifest"
+ 2. Pick your workspace, paste the JSON below, and create the app
+ 3. OAuth & Permissions → Install to Workspace → allow
+ 4. Copy the "User OAuth Token" (xoxp-…), then:
+
+    eleven import slack --slack-token xoxp-… --url <space> --admin-token <token>
+
+%s
+`, slackapi.AppManifest)
 }
 
 // slackFetcher downloads url_private file bytes with the Slack token,

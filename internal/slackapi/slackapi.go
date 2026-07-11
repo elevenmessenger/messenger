@@ -28,6 +28,30 @@ import (
 	"time"
 )
 
+// AppManifest is a Slack app manifest for the "Eleven Importer" app: paste it
+// at api.slack.com/apps → Create New App → "From a manifest" and the app
+// exists with exactly the scopes the importer needs — no checkbox hunting.
+// It requests USER token scopes (the importer reads as the installing admin;
+// a bot token would have to join every channel) and nothing else: no bot, no
+// events, no webhooks — it can only read what the import needs.
+const AppManifest = `{
+  "display_information": {
+    "name": "Eleven Importer",
+    "description": "Reads this workspace's public channels so they can move to Eleven, the end-to-end encrypted messenger.",
+    "background_color": "#6a3de8"
+  },
+  "oauth_config": {
+    "scopes": {
+      "user": ["users:read", "channels:read", "channels:history", "files:read"]
+    }
+  },
+  "settings": {
+    "org_deploy_enabled": false,
+    "socket_mode_enabled": false,
+    "token_rotation_enabled": false
+  }
+}`
+
 // Client fetches one workspace with one token.
 type Client struct {
 	Token string

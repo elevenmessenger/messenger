@@ -33,9 +33,11 @@ interrupted fetch re-runs only unfinished channels, and the finished snapshot
 is a plain-JSON artifact you can inspect (or re-import) offline.
 
 The token needs the user scopes `users:read`, `channels:read`,
-`channels:history` — plus `files:read` to bring file bytes across. Make one at
-api.slack.com/apps → Create App → OAuth & Permissions → User Token Scopes →
-install to the workspace → copy the `xoxp-…` token. API mode reads **public
+`channels:history` — plus `files:read` to bring file bytes across. The fast
+way to get one: `eleven import slack --manifest` prints an app manifest —
+paste it at api.slack.com/apps → "From a manifest", install to the workspace,
+copy the `xoxp-…` User OAuth Token. The app it creates is read-only-shaped:
+those four scopes, no bot, no events, nothing it can post with. API mode reads **public
 channels only**, same policy as exports: the token could read your DMs and
 private channels; the importer never asks for them.
 
