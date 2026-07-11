@@ -87,8 +87,10 @@ in, so deploy is one file (no cgo).
 - `db.go` — SQLite (WAL, `modernc.org/sqlite`), all tables + queries. Migrations
   are additive `CREATE TABLE IF NOT EXISTS`, so deploying over existing data is
   safe.
-- `hub.go` — WebSocket fan-out (`coder/websocket`). Handles `msg` / `react` /
-  `unreact`; ignores unknown types (e.g. the client keepalive `ping`).
+- `hub.go` — WebSocket fan-out (`coder/websocket`). Handles `msg` (incl.
+  relay-only ephemeral frames) / `edit` / `delete` / `typing`; ignores unknown
+  types (e.g. the client keepalive `ping`). Reactions are not a frame type —
+  they ride inside encrypted message events, folded client-side.
 - `miniapps.go` — the mini-app server surface: scheduled "future messages"
   (encrypted blobs delivered into a thread at a set time by a sweep goroutine)
   and per-thread encrypted state snapshots with optimistic versioning.
