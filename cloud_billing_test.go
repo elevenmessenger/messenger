@@ -270,6 +270,21 @@ func TestWebhookEntitlementLifecycle(t *testing.T) {
 		t.Fatalf("after plan switch: %+v, want tier business", got)
 	}
 
+	// The payer cancels (portal, at period end): still paid, but the listing
+	// says the subscription runs out — and resuming clears it.
+	deliver(`{"type":"customer.subscription.updated","data":{"object":{
+		"id":"sub_9","status":"active","cancel_at_period_end":true,"metadata":{"space_id":"1"},
+		"current_period_end":1900000300}}}`)
+	if got := entitlement(); got.Entitlement != entPaid || !got.CancelAtPeriodEnd || got.PaidUntil != 1900000300 {
+		t.Fatalf("after cancel: %+v, want paid + cancelling at 1900000300", got)
+	}
+	deliver(`{"type":"customer.subscription.updated","data":{"object":{
+		"id":"sub_9","status":"active","cancel_at_period_end":false,"metadata":{"space_id":"1"},
+		"current_period_end":1900000300}}}`)
+	if got := entitlement(); got.CancelAtPeriodEnd {
+		t.Fatalf("after resume: %+v, want cancelling cleared", got)
+	}
+
 	// Dunning keeps the space paid; a dead subscription drops it to free.
 	deliver(`{"type":"customer.subscription.updated","data":{"object":{
 		"id":"sub_9","status":"past_due","metadata":{"space_id":"1"},"current_period_end":1900000099}}}`)

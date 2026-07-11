@@ -255,6 +255,8 @@
     position: relative;
   }
   .row-manage::before { content: ""; position: absolute; inset: -6px; border-radius: 999px; }
+  /* "ends 11 Jul 2027" beside a cancelled subscription's badge. */
+  .sub-ends { color: var(--muted); font-size: .72rem; }
   .row-manage:hover { color: var(--accent); border-color: var(--accent); }
   .row-manage:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
   .row-manage:disabled { opacity: .4; cursor: default; }

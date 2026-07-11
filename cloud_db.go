@@ -165,6 +165,15 @@ ALTER TABLE spaces ADD COLUMN paid_until INTEGER NOT NULL DEFAULT 0;`); err != n
 			return err
 		}
 	}
+	// cancel_at_period_end: the payer has cancelled and the subscription runs
+	// out at paid_until — home shows "ends <date>" on the row.
+	if has, err := db.spacesHasColumn("cancel_at_period_end"); err != nil {
+		return err
+	} else if !has {
+		if _, err := db.sql.Exec(`ALTER TABLE spaces ADD COLUMN cancel_at_period_end INTEGER NOT NULL DEFAULT 0`); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -378,6 +387,8 @@ type Space struct {
 	Entitlement string `json:"entitlement"`
 	Tier        string `json:"tier,omitempty"`
 	PaidUntil   int64  `json:"paid_until,omitempty"`
+	// The payer cancelled; the subscription (and tier) runs out at PaidUntil.
+	CancelAtPeriodEnd bool `json:"cancel_at_period_end,omitempty"`
 	// The storage meter's last reading (bytes of ciphertext; 0 = not yet
 	// metered), when it was taken, and the cap last pushed to the instance
 	// (0 = none — the instance's compiled default applies).
@@ -390,7 +401,7 @@ type Space struct {
 // still in flight or one that failed before rollback — not shown).
 func (db *cloudDB) listSpaces(callerID, requester string) ([]Space, error) {
 	rows, err := db.sql.Query(
-		`SELECT host, created_at, entitlement, tier, paid_until, storage_bytes, metered_at, quota_bytes FROM spaces
+		`SELECT host, created_at, entitlement, tier, paid_until, cancel_at_period_end, storage_bytes, metered_at, quota_bytes FROM spaces
 		 WHERE caller_id = ? AND requester = ? AND host IS NOT NULL ORDER BY id`,
 		callerID, requester,
 	)
@@ -401,7 +412,7 @@ func (db *cloudDB) listSpaces(callerID, requester string) ([]Space, error) {
 	out := []Space{}
 	for rows.Next() {
 		var s Space
-		if err := rows.Scan(&s.Host, &s.CreatedAt, &s.Entitlement, &s.Tier, &s.PaidUntil, &s.StorageBytes, &s.MeteredAt, &s.StorageCap); err != nil {
+		if err := rows.Scan(&s.Host, &s.CreatedAt, &s.Entitlement, &s.Tier, &s.PaidUntil, &s.CancelAtPeriodEnd, &s.StorageBytes, &s.MeteredAt, &s.StorageCap); err != nil {
 			return nil, err
 		}
 		s.URL = "https://" + s.Host
@@ -425,11 +436,12 @@ func (db *cloudDB) spaceEntitlement(id int64) (string, error) {
 }
 
 // markSpacePaid records a completed checkout: the opaque Stripe ids, the tier
-// bought, plus the paid flag. paid_until is left alone — the subscription event
-// that follows the checkout carries the period end (see handleSubscriptionEvent).
+// bought, plus the paid flag (and a fresh subscription is by definition not
+// cancelling). paid_until is left alone — the subscription event that follows
+// the checkout carries the period end (see handleSubscriptionEvent).
 func (db *cloudDB) markSpacePaid(id int64, customerID, subscriptionID, tier string) error {
 	res, err := db.sql.Exec(
-		`UPDATE spaces SET stripe_customer_id = ?, stripe_subscription_id = ?, tier = ?, entitlement = ? WHERE id = ?`,
+		`UPDATE spaces SET stripe_customer_id = ?, stripe_subscription_id = ?, tier = ?, entitlement = ?, cancel_at_period_end = 0 WHERE id = ?`,
 		customerID, subscriptionID, tier, entPaid, id,
 	)
 	if err != nil {
@@ -443,15 +455,16 @@ func (db *cloudDB) markSpacePaid(id int64, customerID, subscriptionID, tier stri
 
 // setEntitlement flips a space's entitlement + subscription period end.
 func (db *cloudDB) setEntitlement(id int64, ent string, paidUntil int64) error {
-	return db.setEntitlementTier(id, ent, "", paidUntil)
+	return db.setEntitlementTier(id, ent, "", paidUntil, false)
 }
 
 // setEntitlementTier additionally moves the tier when one is known ("" keeps
-// the recorded tier — e.g. an event without price data).
-func (db *cloudDB) setEntitlementTier(id int64, ent, tier string, paidUntil int64) error {
+// the recorded tier — e.g. an event without price data) and records whether
+// the subscription is set to run out at paid_until.
+func (db *cloudDB) setEntitlementTier(id int64, ent, tier string, paidUntil int64, cancelAtEnd bool) error {
 	res, err := db.sql.Exec(
-		`UPDATE spaces SET entitlement = ?, paid_until = ?, tier = COALESCE(NULLIF(?, ''), tier) WHERE id = ?`,
-		ent, paidUntil, tier, id,
+		`UPDATE spaces SET entitlement = ?, paid_until = ?, tier = COALESCE(NULLIF(?, ''), tier), cancel_at_period_end = ? WHERE id = ?`,
+		ent, paidUntil, tier, cancelAtEnd, id,
 	)
 	if err != nil {
 		return err
