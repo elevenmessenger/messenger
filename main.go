@@ -363,6 +363,7 @@ func (s *Server) handler() http.Handler {
 	// Chat API (transport auth via invite token; never sees plaintext)
 	mux.HandleFunc("GET /api/messages", s.getMessages)
 	mux.HandleFunc("POST /api/messages", s.postMessage)
+	mux.HandleFunc("POST /api/import/messages", s.importMessage)
 	mux.HandleFunc("GET /ws", s.handleWS)
 
 	// Threads & roster (see docs/threads-and-dms.md). The roster is the open
@@ -859,6 +860,64 @@ func (s *Server) postMessage(w http.ResponseWriter, r *http.Request) {
 	s.broadcastToThread(body.ThreadID, out)
 	// Notify the thread's other members (not the poster), best-effort, async.
 	go s.pushNewMessage(m.Blob, body.ThreadID, token, m.ID, m.CreatedAt)
+	writeJSON(w, http.StatusOK, m)
+}
+
+// importMessage is postMessage's backfill twin, for history importers (e.g.
+// `eleven import slack`): it stores an already-encrypted blob with a
+// caller-supplied created_at, so migrated history keeps its original dates in
+// thread ordering and native rendering (both read created_at, not the payload).
+//
+// It differs from postMessage in exactly three ways, all deliberate:
+//   - Doubly gated: the author's device token (the ghost being imported, which
+//     must be a thread member — authorship stays real) AND the admin bearer
+//     token, so only the space's operator can write backdated rows.
+//   - created_at is caller-supplied but must be in the past — this is delivery
+//     metadata, never content; the blob is as opaque as ever.
+//   - No WebSocket broadcast and no push: backfill is not new activity. Live
+//     clients see imported history on next load, and nobody's phone lights up.
+//
+// Fetch order is by id, so importers must post in chronological order.
+func (s *Server) importMessage(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAdmin(w, r) {
+		return
+	}
+	token := r.URL.Query().Get("token")
+	if !s.tokenOK(token) {
+		httpError(w, http.StatusForbidden, "invalid invite")
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxBlobBytes+1024)
+	var body struct {
+		ThreadID  string `json:"thread_id"`
+		Blob      string `json:"blob"`
+		CreatedAt int64  `json:"created_at"` // epoch seconds, matching messages.created_at
+	}
+	if json.NewDecoder(r.Body).Decode(&body) != nil {
+		httpError(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	if body.Blob == "" || len(body.Blob) > maxBlobBytes {
+		httpError(w, http.StatusBadRequest, "missing or oversized blob")
+		return
+	}
+	// Backfill only: reject unset or future timestamps (a minute of skew allowed)
+	// so this can never be used to plant messages "from the future".
+	if body.CreatedAt <= 0 || body.CreatedAt > time.Now().Unix()+60 {
+		httpError(w, http.StatusBadRequest, "created_at must be a past epoch-seconds timestamp")
+		return
+	}
+	userID, _ := s.db.deviceTokenUser(token)
+	if body.ThreadID == "" || !s.db.threadMember(body.ThreadID, userID) {
+		httpError(w, http.StatusForbidden, "not a member of that thread")
+		return
+	}
+	m, err := s.db.insertMessageAt(body.ThreadID, body.Blob, userID, body.CreatedAt)
+	if err != nil {
+		log.Println("import message:", err)
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
 	writeJSON(w, http.StatusOK, m)
 }
 
@@ -2802,6 +2861,11 @@ func (s *Server) createDeviceInvite(w http.ResponseWriter, r *http.Request) {
 		ID        string `json:"id"`
 		Wrapped   string `json:"wrapped"`
 		ClaimHash string `json:"claim_hash"`
+		// Optional lifetime in seconds; 0/absent = never expires (the historical
+		// behavior, right for a member adding their own device). Importers minting
+		// claim links for others set this: an add-device link is the whole account,
+		// and an unclaimed one shouldn't stay a live credential forever.
+		ExpiresIn int64 `json:"expires_in"`
 	}
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
 		httpError(w, http.StatusBadRequest, "bad request")
@@ -2816,6 +2880,14 @@ func (s *Server) createDeviceInvite(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusBadRequest, "missing id/wrapped")
 		return
 	}
+	if body.ExpiresIn < 0 {
+		httpError(w, http.StatusBadRequest, "bad expires_in")
+		return
+	}
+	var expiresAt int64
+	if body.ExpiresIn > 0 {
+		expiresAt = time.Now().Unix() + body.ExpiresIn
+	}
 	userID, ok := s.db.deviceTokenUser(body.Token)
 	if !ok {
 		// Legacy member (joined via an old #k= link) — give them a user now. No
@@ -2827,7 +2899,7 @@ func (s *Server) createDeviceInvite(w http.ResponseWriter, r *http.Request) {
 		}
 		userID = id
 	}
-	if err := s.db.createKeyInvite(body.ID, userID, body.Wrapped, body.ClaimHash, 0); err != nil {
+	if err := s.db.createKeyInvite(body.ID, userID, body.Wrapped, body.ClaimHash, expiresAt); err != nil {
 		httpError(w, http.StatusInternalServerError, "db error")
 		return
 	}
