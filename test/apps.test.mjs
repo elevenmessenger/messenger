@@ -54,6 +54,7 @@ import {
   setCommandPanelHost,
   openCommandPanel,
   closeCommandPanel,
+  appIsQuiet,
 } from "../web/static/apps.js";
 import { app as todoApp } from "../web/static/apps/todo.js"; // registers the /todo app
 import { app as pollApp, pollSummary } from "../web/static/apps/poll.js";
@@ -68,6 +69,7 @@ import { app as chatApp, viewItems, threadItems } from "../web/static/apps/chat.
 import { app as vaultApp } from "../web/static/apps/vault.js"; // the Vault app (registers /vault)
 import { app as emojiApp, searchEmoji } from "../web/static/apps/emoji.js"; // registers /emoji (the command-panel reference app)
 import { app as gifApp, pickRendition, renditionCandidates, gifItems, GIF_MAX_BYTES } from "../web/static/apps/gif.js"; // registers /gif
+import { app as diceApp, parseSides } from "../web/static/disabled-apps/dice.js"; // DISABLED quiet-app POC (issue #227) — not wired into shell.js
 
 // Each app's fold is synthesised from its `events` map by defineApp — the same
 // (state, event) → state reducer the framework folds with. Test it directly.
@@ -176,6 +178,38 @@ await test("an empty /todo emits nothing", async () => {
   assert.equal(runCommand("/todo   ", "chatX"), true); // handled (consumed), but no event
   await tick();
   assert.equal(sent.length, 0);
+});
+
+// AUDIT (quiet apps, issue #227): runCommand resolves — and so creates — a
+// personal app's own thread BEFORE the handler runs, no matter what the
+// handler ends up doing. A reply-only turn (no ctx.emit at all) still pays
+// for a thread. That's BY DESIGN (the thread is where any future ctx.emit
+// from this app would land, so it has to exist) — `quiet` never changes this
+// resolution. What `quiet` changes is entirely about the thread's VISIBILITY
+// afterward (see shell.js's createAppThread + the "msg" WS handler, and
+// apps/README.md § Quiet apps) — this test just pins the resolution itself so
+// that distinction stays deliberate, not accidental.
+await test("a reply-only personal command still resolves (creates) the app-thread — quiet only hides it", async () => {
+  let resolves = 0;
+  setAppThreadResolver(async () => {
+    resolves++;
+    return "remindThread";
+  });
+  const sent = [];
+  setEmitTransport((threadId, event) => (sent.push(event), Promise.resolve(true)));
+  const replies = [];
+  // Unparseable time → remind.js only ctx.reply()s a clarifying question; it
+  // never calls addReminder/ctx.emit. Typed from an unrelated chat.
+  assert.equal(runCommand("/remind call mum", "chatX", (r) => replies.push(r)), true);
+  await tick();
+  setAppThreadResolver(async () => "todoThread"); // restore for later tests
+  assert.equal(sent.length, 0, "the handler never emitted anything");
+  assert.equal(replies.length, 1, "it only answered in place");
+  // resolveAppThread ran regardless — the thread exists whether or not this
+  // particular turn emitted anything. Whether it's SHOWN is a separate
+  // decision, made in shell.js (createAppThread hides it on creation for a
+  // quiet app; the WS handler keeps it hidden through later activity too).
+  assert.equal(resolves, 1);
 });
 
 await test("/help is answered privately (client-side); other bot commands pass through", () => {
@@ -1850,6 +1884,104 @@ await test("a no-match /emoji answers with a reply, and the app stays command-on
   assert.equal(emojiApp.personal, false);
   assert.equal(emojiApp.listed, false);
   setCommandPanelHost(null);
+});
+
+// ---- quiet apps (issue #227) ---------------------------------------------
+
+await test("appIsQuiet reads the flag off the app registry", () => {
+  assert.equal(appIsQuiet("dice"), true);
+  assert.equal(appIsQuiet("todo"), false, "an ordinary personal app is not quiet");
+  assert.equal(appIsQuiet("nope-not-a-real-app"), false);
+  assert.equal(appIsQuiet(undefined), false, "no app name (e.g. a non-app thread) → not quiet");
+});
+
+// quiet and groupCapable are orthogonal (like personal/groupCapable already
+// are) — quiet only ever governs a PERSONAL thread's visibility. Prove both
+// halves of that claim against a single app that's both.
+defineApp({
+  name: "questpin",
+  title: "Quest Pin",
+  glyph: "📌",
+  personal: true,
+  groupCapable: true,
+  quiet: true,
+  initialState: () => ({}),
+  events: { "questpin.set": (s) => s },
+  commands: { "/questpin": (args, ctx) => ctx.emit({ type: "questpin.set", id: ctx.id() }) },
+  render() {}, // groupAppsFor requires a render to count as addable to a group
+});
+
+await test("quiet + groupCapable: PERSONAL routing (not added here) still resolves the app-thread", async () => {
+  let resolves = 0;
+  setAppThreadResolver(async () => {
+    resolves++;
+    return "questpinThread";
+  });
+  const sent = [];
+  setEmitTransport((threadId, event) => (sent.push({ threadId, event }), Promise.resolve(true)));
+  assert.equal(runCommand("/questpin", "chatX"), true);
+  await tick();
+  setAppThreadResolver(async () => "todoThread"); // restore for later tests
+  assert.equal(resolves, 1, "quiet doesn't change WHETHER the personal thread resolves, only its visibility");
+  assert.equal(sent[0].threadId, "questpinThread");
+});
+
+await test("quiet + groupCapable: ADDED to a group targets the group thread — quiet's create/hide path never runs", async () => {
+  resetThread("questpinGrp");
+  foldEvent("questpinGrp", { type: "groupapps.add", app: "questpin", name: "Ana" }, { id: 1 });
+  // Resolver poisoned: the group's shared instance is the nearer scope, so
+  // resolveAppThread (and therefore createAppThread's hide-on-create logic)
+  // must never even be consulted — quiet has nothing to do here.
+  setAppThreadResolver(async () => {
+    throw new Error("group-scoped commands never route to the personal thread");
+  });
+  const sent = [];
+  setEmitTransport((threadId, event) => (sent.push({ threadId, event }), Promise.resolve(true)));
+  assert.equal(runCommand("/questpin", "questpinGrp"), true);
+  await tick();
+  setAppThreadResolver(async () => "todoThread"); // restore for later tests
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].threadId, "questpinGrp", "targets the GROUP thread, not a personal one");
+});
+
+await test("parseSides reads a die size, defaults to d6, rejects out-of-range/garbage", () => {
+  assert.equal(parseSides(""), 6);
+  assert.equal(parseSides("   "), 6);
+  assert.equal(parseSides("20"), 20);
+  assert.equal(parseSides("d20"), 20);
+  assert.equal(parseSides("D20"), 20);
+  assert.equal(parseSides("1"), null, "below the 2-side floor");
+  assert.equal(parseSides("5000"), null, "above the 1000-side ceiling");
+  assert.equal(parseSides("banana"), null);
+});
+
+await test("dice.js's reducer folds a roll and ignores malformed events", () => {
+  const reduce = diceApp.reduce;
+  let s = reduce(undefined, { type: "dice.roll", id: "r1", sides: 20, result: 17, name: "Ana" });
+  assert.deepEqual(s.rolls, [{ id: "r1", sides: 20, result: 17, by: "Ana" }]);
+  // A second, well-formed roll appends; a malformed one (missing result) no-ops.
+  s = reduce(s, { type: "dice.roll", id: "r2", sides: 6, result: 3 });
+  s = reduce(s, { type: "dice.roll", id: "r3", sides: 6 });
+  assert.equal(s.rolls.length, 2);
+  assert.equal(s.rolls[1].result, 3);
+});
+
+await test("/roll emits a dice.roll event and replies in place with an Open action", async () => {
+  setAppThreadResolver(async () => "diceThread");
+  const sent = [];
+  setEmitTransport((threadId, event) => (sent.push({ threadId, event }), Promise.resolve(true)));
+  const replies = [];
+  assert.equal(runCommand("/roll d20", "chatX", (r) => replies.push(r)), true);
+  await tick();
+  setAppThreadResolver(async () => "todoThread"); // restore for later tests
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].threadId, "diceThread");
+  assert.equal(sent[0].event.type, "dice.roll");
+  assert.equal(sent[0].event.sides, 20);
+  assert.ok(Number.isInteger(sent[0].event.result) && sent[0].event.result >= 1 && sent[0].event.result <= 20);
+  assert.equal(replies.length, 1);
+  assert.match(replies[0].text, /Rolled a \d+ on a d20/);
+  assert.equal(replies[0].actions[0].label, "Roll history");
 });
 
 console.log(failures === 0 ? "\nALL PASSED" : `\n${failures} FAILED`);

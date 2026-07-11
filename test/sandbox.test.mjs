@@ -20,6 +20,7 @@ import {
   isAppType,
   appByName,
   groupCapableApps,
+  appIsQuiet,
 } from "../web/static/apps.js";
 import {
   addItem,
@@ -253,6 +254,20 @@ test("manifestOf derives a valid manifest from an evaluated spec", () => {
     "gx",
   );
   assert.equal(manifestOf(grouped).groupCapable, true);
+
+  // quiet is read verbatim too (issue #227), same as groupCapable — a trust/
+  // behavior decision the author declares, not derivable from code shape.
+  const quiet = evalMemberApp(
+    `import { defineApp } from "../apps.js";
+     const app = defineApp({
+       name: "qx", title: "QX", glyph: "Q", quiet: true,
+       initialState: () => ({}), events: { "qx.a": (s) => s }, render() {},
+     });`,
+    "qx",
+  );
+  assert.equal(manifestOf(quiet).quiet, true);
+  assert.equal(manifestOf(grouped).quiet, false); // not declared → false, not just absent
+  assert.equal(validateManifest(manifestOf(quiet)), null);
 });
 
 test("normalizeCommands accepts a bare function or a {run} object", () => {
@@ -437,6 +452,40 @@ test("a groupCapable member app registers as group-capable; a personal one doesn
   assert.equal(res2.ok, true, res2.reason);
   assert.equal(appByName("gplain").groupCapable, undefined);
   assert.ok(!groupCapableApps().some((a) => a.name === "gplain"));
+});
+
+// A member app opts into `quiet` (issue #227) exactly like groupCapable — a
+// boolean the author declares, read straight off the manifest, no different
+// from a built-in app's `quiet`. Same mechanism (appIsQuiet), same enforcement
+// (shell.js), for both origins.
+test("a member app can declare quiet:true; validateManifest rejects a non-boolean", () => {
+  const quiet = { v: 1, name: "qmember", title: "Quiet", glyph: "Q", types: ["qmember.set"], quiet: true };
+  const res = registerMemberApp({ id: "app-quiet1", manifest: quiet, source: NOTES_APP.replace(/notes/g, "qmember"), author: "Ana" });
+  assert.equal(res.ok, true, res.reason);
+  assert.equal(appByName("qmember").quiet, true);
+  assert.equal(appIsQuiet("qmember"), true);
+
+  const notQuiet = { v: 1, name: "notqmember", title: "Loud", glyph: "L", types: ["notqmember.set"] };
+  const res2 = registerMemberApp({ id: "app-quiet2", manifest: notQuiet, source: NOTES_APP.replace(/notes/g, "notqmember") });
+  assert.equal(res2.ok, true, res2.reason);
+  assert.equal(appByName("notqmember").quiet, undefined);
+  assert.equal(appIsQuiet("notqmember"), false);
+
+  assert.equal(validateManifest({ ...quiet, quiet: "yes" }), "bad quiet flag");
+});
+
+// quiet and groupCapable are orthogonal, same as for built-in apps: a member
+// app can declare both, and quiet only ever governs the PERSONAL thread's
+// visibility — it carries no meaning for the shared group instance.
+test("a member app can be both groupCapable and quiet at once", () => {
+  const both = { v: 1, name: "qgroup", title: "QG", glyph: "Q", types: ["qgroup.set"], groupCapable: true, quiet: true };
+  const res = registerMemberApp({ id: "app-quiet3", manifest: both, source: NOTES_APP.replace(/notes/g, "qgroup") });
+  assert.equal(res.ok, true, res.reason);
+  const app = appByName("qgroup");
+  assert.equal(app.groupCapable, true);
+  assert.equal(app.quiet, true);
+  assert.equal(app.scope, "personal");
+  assert.ok(groupCapableApps().some((a) => a.name === "qgroup"));
 });
 
 test("installMemberAppState preserves the `lost` overflow flag", () => {
