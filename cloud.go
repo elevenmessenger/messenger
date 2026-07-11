@@ -75,13 +75,14 @@ type cloudServer struct {
 	db           *cloudDB
 	adminHash    string // sha256 of LCHAT_ADMIN_TOKEN; gates token mint/list/revoke
 	controlToken string
-	control      *http.Client   // dials the control daemon's unix socket
-	baseDomain   string         // spaces land at <slug>.<baseDomain>
-	quota        int            // max spaces per (caller, requester)
-	reapAfter    time.Duration  // reclaim never-claimed spaces older than this (0 = reaper off)
-	reapDryRun   bool           // log what the reaper would reclaim, delete nothing
-	reapMax      int            // max reclaims per sweep (blast-radius cap; 0 = unlimited)
-	billing      *stripeBilling // optional space upgrades (billing.go); nil = not offered
+	control      *http.Client     // dials the control daemon's unix socket
+	baseDomain   string           // spaces land at <slug>.<baseDomain>
+	quota        int              // max spaces per (caller, requester)
+	reapAfter    time.Duration    // reclaim never-claimed spaces older than this (0 = reaper off)
+	reapDryRun   bool             // log what the reaper would reclaim, delete nothing
+	reapMax      int              // max reclaims per sweep (blast-radius cap; 0 = unlimited)
+	billing      *stripeBilling   // optional space upgrades (billing.go); nil = not offered
+	storageCaps  map[string]int64 // tier key (+ "free") → storage cap pushed to instances; empty = no enforcement
 }
 
 func (s *cloudServer) handler() http.Handler {
@@ -184,6 +185,7 @@ func (s *cloudServer) createSpaceHandler(w http.ResponseWriter, r *http.Request)
 			log.Printf("cloud: ledger finalize for %s (id %d) failed: %v", host, id, err)
 		}
 		log.Printf("cloud: created %s (id %d, caller %.8s…)", host, id, callerID)
+		s.pushQuota(id, host, entFree, "") // insurance cap for a fresh free space (no-op unless caps configured)
 		writeJSON(w, http.StatusCreated, map[string]any{
 			"host":       host,
 			"url":        body["url"],
@@ -397,6 +399,10 @@ func runCloud(args []string) {
 	if err != nil {
 		die("cloud: open db: %v", err)
 	}
+	storageCaps, err := parseStorageCaps(os.Getenv("LCHAT_CLOUD_STORAGE_CAPS"))
+	if err != nil {
+		die("cloud: LCHAT_CLOUD_STORAGE_CAPS: %v", err)
+	}
 	billing, err := newStripeBilling(
 		os.Getenv("LCHAT_STRIPE_SECRET_KEY"),
 		os.Getenv("LCHAT_STRIPE_WEBHOOK_SECRET"),
@@ -418,6 +424,10 @@ func runCloud(args []string) {
 		reapDryRun:   *reapDryRun,
 		reapMax:      *reapMax,
 		billing:      billing,
+		storageCaps:  storageCaps,
+	}
+	if len(storageCaps) > 0 {
+		log.Printf("cloud: storage caps on (%d entries)", len(storageCaps))
 	}
 	if billing != nil {
 		log.Printf("cloud: billing on (%d tiers)", len(billing.tiers))

@@ -293,10 +293,23 @@ disables), the cloud service asks controld for each ledger space's on-disk
 footprint — the SQLite files plus the attachment blob dir, **pure filesystem
 metadata: nothing is read, and a hibernating space is never woken**. The
 reading lands on the ledger row (`storage_bytes`, `metered_at`), rides the
-space listing, and home shows it to the member ("2.1 GB stored"). Transparency
-only — quota enforcement is #561, and its numbers should come from this data.
-Bytes of ciphertext are exactly the kind of thing this ledger is allowed to
-know (#562: price only what ciphertext exposes).
+space listing, and home shows it to the member ("2.1 GB stored"). Bytes of
+ciphertext are exactly the kind of thing this ledger is allowed to know
+(#562: price only what ciphertext exposes).
+
+**Storage caps (#561, insurance-grade).** With `LCHAT_CLOUD_STORAGE_CAPS` set
+("free=2GB,family=5GB,…" — tier keys from the price book plus `free`), the
+cloud pushes each ledger space's cap into its instance env
+(`LCHAT_BLOB_QUOTA_BYTES`, via controld `POST /instances/{host}/quota`), where
+the instance's own upload guard enforces it: uploads past the cap answer 507,
+nothing is ever deleted, and text messaging is never gated. Pushes happen on
+tier changes (checkout/subscription webhooks), at creation, and the meter
+sweep reconciles drift — self-healing, best-effort at every step. A
+unit-managed instance is bounced (`try-restart`, seconds) so the cap applies
+now; a hibernating one picks it up at next wake — never wake a space to limit
+it. Unset = no enforcement, and operator-run instances (not in this ledger)
+are never touched. Caps are sized to the box today (see
+`tier-economics.md`); they rise when attachments move off-box (#550).
 
 ## Billing (Stripe) — tiers, quota exemption, no metering
 
