@@ -7269,16 +7269,24 @@ const disc = document.createElement("button");
       who.maxLength = 60;
       who.className = "sheet-input";
       card.appendChild(who);
-      // Cohort invites, right where an admin actually invites: pick a level
-      // and the joiner lands in it on arrival. Members never see this —
-      // level assignment is an admin power (the server enforces it too).
-      let inviteTierSel = null;
-      const meEntry = roster.find((e) => e.user_id === myUserId);
-      const usableLevels = tiers.filter((t) => !t.key_lost);
-      if (meEntry && meEntry.role === "admin" && usableLevels.length) {
-        inviteTierSel = document.createElement("select");
-        inviteTierSel.className = "sheet-input";
-        inviteTierSel.setAttribute("aria-label", "Access level for this invite");
+      // Cohort invites, right where people actually invite. The select lives
+      // in the DOM from the start (keeping its place between the name field
+      // and the buttons) but populates from a FRESH fetch — the module `tiers`
+      // cache can lag a level just created in the Admin app, or another
+      // member's change this session. Hidden until it has an option.
+      const inviteTierSel = document.createElement("select");
+      inviteTierSel.className = "sheet-input";
+      inviteTierSel.setAttribute("aria-label", "Access level for this invite");
+      inviteTierSel.style.display = "none";
+      card.appendChild(inviteTierSel);
+      loadTiers().then(() => {
+        const meEntry = roster.find((e) => e.user_id === myUserId);
+        const isAdmin = !!(meEntry && meEntry.role === "admin");
+        // The flat-group rule applied to levels: you can bring someone into a
+        // level you're IN (you hold its key already); admins mint for any
+        // level. The server enforces the same line.
+        const usableLevels = tiers.filter((t) => !t.key_lost && (isAdmin || t.mine));
+        if (!usableLevels.length) return;
         const none = document.createElement("option");
         none.value = "";
         none.textContent = "No access level";
@@ -7289,8 +7297,8 @@ const disc = document.createElement("button");
           o.textContent = `Add them to ${t.name}`;
           inviteTierSel.appendChild(o);
         }
-        card.appendChild(inviteTierSel);
-      }
+        inviteTierSel.style.display = "";
+      });
       const foot = document.createElement("div");
       foot.className = "sheet-foot";
       const cancel = document.createElement("button");

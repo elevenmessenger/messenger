@@ -2805,8 +2805,16 @@ func (s *Server) postUserInvite(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusBadRequest, "bad request")
 		return
 	}
-	if body.TierID != "" && (s.db.userRole(uid) != "admin" || !s.db.tierExists(body.TierID)) {
+	// The flat-group rule applied to levels: membership is the power to
+	// extend membership. Anyone may cohort-invite into a level THEY belong to
+	// (they hold its key already — the server can't pretend otherwise);
+	// admins may mint for any level. Nobody mints access they don't hold.
+	if body.TierID != "" && !s.db.tierExists(body.TierID) {
 		httpError(w, http.StatusBadRequest, "bad access level")
+		return
+	}
+	if body.TierID != "" && s.db.userRole(uid) != "admin" && !s.db.tierMember(body.TierID, uid) {
+		httpError(w, http.StatusForbidden, "not in that level")
 		return
 	}
 	threadID, inviteeID, err := s.db.createUserInvite(uid, body.ID, body.LabelBlob, body.Wrapped, body.SelfWrapped, body.ClaimHash, 0)

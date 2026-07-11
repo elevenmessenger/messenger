@@ -2708,14 +2708,24 @@ func TestCohortInviteFromChat(t *testing.T) {
 		return resp.StatusCode
 	}
 
-	if code := mint(tokB, "chat-coh-1", tid); code != 400 {
-		t.Fatalf("member cohort invite: code=%d, want 400", code)
+	// A member NOT in the level can't mint access to it (they don't hold the
+	// key — they couldn't wrap it anyway).
+	if code := mint(tokB, "chat-coh-1", tid); code != 403 {
+		t.Fatalf("outsider cohort invite: code=%d, want 403", code)
 	}
 	if code := mint(tokAdmin, "chat-coh-2", "nope"); code != 400 {
 		t.Fatalf("unknown level: code=%d, want 400", code)
 	}
+	// Admins mint for any level; a member IN the level can too (the flat-group
+	// rule — membership is the power to extend membership).
 	if code := mint(tokAdmin, "chat-coh-3", tid); code != 200 {
 		t.Fatalf("admin cohort invite: code=%d", code)
+	}
+	if err := srv.db.assignTier(tid, mustUID(t, srv, tokB), "admin"); err != nil {
+		t.Fatalf("assignTier: %v", err)
+	}
+	if code := mint(tokB, "chat-coh-4", tid); code != 200 {
+		t.Fatalf("in-level member cohort invite: code=%d, want 200", code)
 	}
 	ki, found, _ := srv.db.getKeyInvite("chat-coh-3")
 	if !found || ki.TierID != tid {
