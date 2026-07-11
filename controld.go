@@ -205,6 +205,9 @@ func (c *controld) createHandler(w http.ResponseWriter, r *http.Request) {
 		HomeOrigin:     req.HomeOrigin,
 		PushRelayURL:   req.PushRelayURL,
 		PushRelayToken: req.PushRelayToken,
+		// Provisioner-created spaces stay systemd-managed (Hibernate=false) for
+		// now; hibernate-by-default cloud spaces are a later, deliberate flip.
+		Hibernate: false,
 	})
 	switch {
 	case errors.Is(err, errInvalidHost):

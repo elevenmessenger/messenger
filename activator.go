@@ -15,10 +15,15 @@ package main
 // Scope (this phase): ONE box. No gossip/HRW placement, no peer proxying —
 // membership of one, hash picks self, leases uncontested except against a
 // previous incarnation of ourselves. Explicit non-goals held for follow-ups:
-//   - No bot sidecar co-spawn: a hibernating instance's sidecar isn't managed.
-//   - No migration of existing fleet instances: setting the env on a box whose
-//     instances run under systemd is unsupported (the units would fight the
-//     activator over sockets and DBs).
+//   - No bot sidecar co-spawn: a hibernating instance's sidecar isn't managed
+//     (a running sidecar's WebSocket also holds the instance awake forever).
+//
+// Opt-in is PER HOST (routes.hibernate, registry.go): with the bucket env set,
+// only flagged instances are activator-managed; the rest stay on their systemd
+// units and are proxied straight. That's what makes a production canary safe —
+// the env ships fleet-wide as a no-op, then `lchat hibernate <host> --on`
+// (control.go) migrates exactly one instance: its unit stops, the flag flips,
+// and the first request wakes it here.
 //
 // The due-time index (a former non-goal, now in): scheduled future-messages/
 // reminders fire on time even while their instance sleeps. At sleep the stop
@@ -532,6 +537,53 @@ func (a *activatorSvc) sweepOnce() {
 		go a.wake(e)
 	}
 	a.mu.Unlock()
+}
+
+// retireExcept stops (final checkpoint + lease release) every live entry whose
+// host is not in keep — the reload-time reconcile behind `lchat hibernate
+// <host> --off` (and, as a bonus, route removal while awake). The flip clears
+// the route's flag and SIGHUPs the router; the map swap stops routing requests
+// through the activator, and this puts the child down and gives the S3 lease
+// back so the host's systemd unit can bind the socket. It reuses the ordinary
+// stop path — the narrowest hook that exists — so the release still records
+// next_due and checkpoints to S3 like any sleep (the flip-off's caller waits
+// for the socket to go quiet, not for the checkpoint; see hibernateOff).
+// In-flight requests on a retired child are cut off as a deploy restart would
+// cut them — the flip is a deliberate operator action.
+func (a *activatorSvc) retireExcept(keep map[string]bool) {
+	a.mu.Lock()
+	var waking []*actEntry
+	for _, e := range a.entries {
+		if keep[e.host] {
+			continue
+		}
+		switch e.state {
+		case actAwake:
+			log.Printf("activator: %s is no longer hibernate-managed — releasing", e.host)
+			a.beginStopLocked(e)
+		case actWaking:
+			// A wake can't be stopped mid-flight; finish the retire once it
+			// resolves (below, off-lock).
+			waking = append(waking, e)
+		case actStopping:
+			// Already on its way out.
+		}
+	}
+	a.mu.Unlock()
+	for _, e := range waking {
+		go func(e *actEntry) {
+			<-e.ready
+			a.mu.Lock()
+			defer a.mu.Unlock()
+			// Only if THIS entry is still the live one and its wake succeeded —
+			// a failed wake already removed itself, and a fresh entry for the
+			// same host means the route was re-flagged in the meantime.
+			if a.entries[e.host] == e && e.state == actAwake {
+				log.Printf("activator: %s is no longer hibernate-managed — releasing (wake finished first)", e.host)
+				a.beginStopLocked(e)
+			}
+		}(e)
+	}
 }
 
 // shutdown checkpoints and stops every child — the router going down takes its

@@ -26,10 +26,11 @@ import (
 type router struct {
 	reg       *Registry
 	upstreams atomic.Pointer[map[string]upstream]
-	// act, when non-nil, is the hibernation activator (activator.go): instance
-	// routes stop being always-on systemd backends and become on-demand child
-	// processes woken per request. Nil (LCHAT_HIBERNATE_BUCKET unset) keeps
-	// today's proxy-only behavior.
+	// act, when non-nil, is the hibernation activator (activator.go):
+	// hibernate-flagged instance routes stop being always-on systemd backends
+	// and become on-demand child processes woken per request. Nil
+	// (LCHAT_HIBERNATE_BUCKET unset) keeps today's proxy-only behavior; with it
+	// set, unflagged routes are still proxied straight (the flag is per host).
 	act *activatorSvc
 	// fallbackURL, when set, is where requests for unknown hosts are redirected
 	// (e.g. the apex marketing site) instead of a bare 404 — a wildcard DNS
@@ -68,21 +69,36 @@ func (rt *router) reload() error {
 		return err
 	}
 	m := make(map[string]upstream, len(routes))
+	// The hosts the activator should manage after this reload — feeds both the
+	// per-upstream gate and the retire pass below.
+	managed := make(map[string]bool)
 	for _, t := range routes {
 		// Only serve ready routes: a 'creating'/'failed' entry has no working
 		// backend, so proxying it (and minting a cert for it) would just stall → 502.
 		if t.Socket == "" || t.Status != "ready" {
 			continue
 		}
-		// With hibernation on, every instance is activator-managed; sibling
-		// services (home, push) are externally run and stay proxy-only.
-		m[t.Host] = upstream{
-			proxy:       unixProxy(t.Socket),
-			route:       t,
-			hibernating: rt.act != nil && t.Kind == "instance",
+		// Hibernation is per-host: only an instance whose route carries the
+		// hibernate flag is activator-managed; unflagged instances and sibling
+		// services (home, push) are proxied straight. With the bucket env set
+		// but no route flagged, the router therefore behaves exactly as it does
+		// without the activator — so the binary + env can ship fleet-wide
+		// first, and the flag flips one instance at a time.
+		hib := rt.act != nil && t.Kind == "instance" && t.Hibernate
+		if hib {
+			managed[t.Host] = true
 		}
+		m[t.Host] = upstream{proxy: unixProxy(t.Socket), route: t, hibernating: hib}
 	}
 	rt.upstreams.Store(&m)
+	// Reconcile the activator with the new route set: a host un-flagged (or
+	// removed) since the last reload may still have a live child holding its
+	// socket and S3 lease — retire it so a systemd unit can take over cleanly.
+	// After the map swap above, so no new request re-enters the activator for a
+	// host being retired.
+	if rt.act != nil {
+		rt.act.retireExcept(managed)
+	}
 	return nil
 }
 
@@ -217,7 +233,7 @@ func runRouter(args []string) {
 		// for sleeping instances.
 		act = newActivator(*hc, &s3Backend{cfg: *hc}, reg)
 		act.start()
-		log.Printf("router: hibernation active (bucket %s, prefix %q, idle %s) — instances wake on demand",
+		log.Printf("router: hibernation active (bucket %s, prefix %q, idle %s) — flagged instances wake on demand",
 			hc.Bucket, hc.Prefix, hc.Idle)
 	}
 

@@ -213,6 +213,14 @@ func updatePass(reg *Registry, unitTmpl string, dryRun bool) error {
 			fmt.Printf("  %s: skipped (status %s)\n", rt.Host, rt.Status)
 			continue
 		}
+		if rt.Hibernate {
+			// An activator-managed host has no unit for deployHostVersion to
+			// restart — starting one would fight the router's child for the
+			// socket (and an asleep host can't answer the prefs fetch anyway).
+			// Its updates ride the flip-off flow for now.
+			fmt.Printf("  %s: hibernating — left alone (no unit; flip off to update: lchat hibernate %s --off)\n", rt.Host, rt.Host)
+			continue
+		}
 		prefs, err := fetchUpdatePrefs(rt.Socket)
 		if err != nil {
 			fmt.Printf("  %s: unreachable (%v) — skipped\n", rt.Host, err)

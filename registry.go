@@ -34,6 +34,14 @@ type Route struct {
 	// them yet; register() just records what a caller sets.
 	HomeRegion string
 	Provider   string
+	// Hibernate is the per-host opt-in to activator management (#550 Part 4
+	// v2): with the router's LCHAT_HIBERNATE_BUCKET set, a flagged instance
+	// runs as an on-demand child — woken per request, slept when idle — instead
+	// of an always-on systemd unit. Off (the default) keeps the classic systemd
+	// shape even when the router has the env set, so one production canary can
+	// hibernate while the rest of the box is untouched. Flipped by
+	// `lchat hibernate <host> --on/--off` via setHibernate.
+	Hibernate bool
 	// NextDue is the due-time index (#550 Part 4 v2): the earliest pending
 	// scheduled delivery (unix seconds; 0 = none) recorded by the activator when
 	// the instance hibernates, so the sweeper can wake it in time to fire. In
@@ -85,6 +93,7 @@ CREATE TABLE IF NOT EXISTS routes (
   push_relay_token TEXT NOT NULL DEFAULT '',
   home_region      TEXT NOT NULL DEFAULT '',
   provider         TEXT NOT NULL DEFAULT '',
+  hibernate        INTEGER NOT NULL DEFAULT 0,
   next_due         INTEGER NOT NULL DEFAULT 0,
   created_at       INTEGER NOT NULL
 );`); err != nil {
@@ -98,6 +107,7 @@ CREATE TABLE IF NOT EXISTS routes (
 		`ALTER TABLE routes ADD COLUMN home_region TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE routes ADD COLUMN provider TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE routes ADD COLUMN next_due INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE routes ADD COLUMN hibernate INTEGER NOT NULL DEFAULT 0`,
 	} {
 		if _, err := r.sql.Exec(stmt); err != nil && !strings.Contains(err.Error(), "duplicate column") {
 			return err
@@ -111,7 +121,7 @@ func (r *Registry) list() ([]Route, error) {
 	rows, err := r.sql.Query(`
 SELECT host, kind, socket, status, last_error, db_path, version, prev_version,
        app_store_url, home_origin, push_relay_url, push_relay_token,
-       home_region, provider, next_due, created_at
+       home_region, provider, hibernate, next_due, created_at
 FROM routes ORDER BY host`)
 	if err != nil {
 		return nil, err
@@ -122,7 +132,7 @@ FROM routes ORDER BY host`)
 		var t Route
 		if err := rows.Scan(&t.Host, &t.Kind, &t.Socket, &t.Status, &t.LastError,
 			&t.DBPath, &t.Version, &t.PrevVersion, &t.AppStoreURL, &t.HomeOrigin,
-			&t.PushRelayURL, &t.PushRelayToken, &t.HomeRegion, &t.Provider, &t.NextDue, &t.CreatedAt); err != nil {
+			&t.PushRelayURL, &t.PushRelayToken, &t.HomeRegion, &t.Provider, &t.Hibernate, &t.NextDue, &t.CreatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, t)
@@ -136,10 +146,10 @@ func (r *Registry) get(host string) (*Route, error) {
 	err := r.sql.QueryRow(`
 SELECT host, kind, socket, status, last_error, db_path, version, prev_version,
        app_store_url, home_origin, push_relay_url, push_relay_token,
-       home_region, provider, next_due, created_at
+       home_region, provider, hibernate, next_due, created_at
 FROM routes WHERE host = ?`, host).Scan(&t.Host, &t.Kind, &t.Socket, &t.Status,
 		&t.LastError, &t.DBPath, &t.Version, &t.PrevVersion, &t.AppStoreURL, &t.HomeOrigin,
-		&t.PushRelayURL, &t.PushRelayToken, &t.HomeRegion, &t.Provider, &t.NextDue, &t.CreatedAt)
+		&t.PushRelayURL, &t.PushRelayToken, &t.HomeRegion, &t.Provider, &t.Hibernate, &t.NextDue, &t.CreatedAt)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -172,8 +182,8 @@ func (r *Registry) upsert(t Route) error {
 	_, err := r.sql.Exec(`
 INSERT INTO routes (host, kind, socket, status, last_error, db_path, version, prev_version,
                     app_store_url, home_origin, push_relay_url, push_relay_token,
-                    home_region, provider, next_due, created_at)
-VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                    home_region, provider, hibernate, next_due, created_at)
+VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 ON CONFLICT(host) DO UPDATE SET
   kind=excluded.kind, socket=excluded.socket, status=excluded.status,
   last_error=excluded.last_error, db_path=excluded.db_path, version=excluded.version,
@@ -181,10 +191,19 @@ ON CONFLICT(host) DO UPDATE SET
   app_store_url=excluded.app_store_url, home_origin=excluded.home_origin,
   push_relay_url=excluded.push_relay_url, push_relay_token=excluded.push_relay_token,
   home_region=excluded.home_region, provider=excluded.provider,
-  next_due=excluded.next_due`,
+  hibernate=excluded.hibernate, next_due=excluded.next_due`,
 		t.Host, t.Kind, t.Socket, t.Status, t.LastError, t.DBPath, t.Version, t.PrevVersion,
 		t.AppStoreURL, t.HomeOrigin, t.PushRelayURL, t.PushRelayToken,
-		t.HomeRegion, t.Provider, t.NextDue, t.CreatedAt)
+		t.HomeRegion, t.Provider, t.Hibernate, t.NextDue, t.CreatedAt)
+	return err
+}
+
+// setHibernate flips host's activator-managed flag without touching the rest of
+// the route — a narrow UPDATE (like setNextDue) so the flip can never clobber a
+// concurrent next_due write or a deploy's read-modify-write, and vice versa. An
+// unknown host is a quiet no-op, matching setNextDue.
+func (r *Registry) setHibernate(host string, on bool) error {
+	_, err := r.sql.Exec(`UPDATE routes SET hibernate = ? WHERE host = ?`, on, host)
 	return err
 }
 
@@ -214,7 +233,12 @@ func (r *Registry) dueInstances(now int64) ([]Route, error) {
 	}
 	var due []Route
 	for _, t := range routes {
-		if t.Kind == "instance" && t.Status == "ready" && t.NextDue > 0 && t.NextDue <= now {
+		// Only hibernating hosts: the index exists to wake sleeping instances,
+		// and a systemd-managed host is always on — spawning a child for it
+		// would fight its unit over the socket. This also makes a leftover
+		// next_due inert on a host flipped back to systemd (the flip-off's
+		// release re-records one after the flag is already clear).
+		if t.Kind == "instance" && t.Status == "ready" && t.Hibernate && t.NextDue > 0 && t.NextDue <= now {
 			due = append(due, t)
 		}
 	}

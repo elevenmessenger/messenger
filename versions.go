@@ -309,6 +309,15 @@ func runRollback(args []string) {
 		if rt.Kind != "instance" {
 			die("rollback %s: not an instance (kind %q)", host, rt.Kind)
 		}
+		if rt.Hibernate {
+			// Same guard as deploy: no unit to restart, and starting one would
+			// fight the activator's child for the socket.
+			if *all {
+				fmt.Printf("skipped %s (hibernating — flip it back to roll back: lchat hibernate %s --off)\n", host, host)
+				continue
+			}
+			die("rollback %s: instance is hibernating (activator-managed, no unit) — flip it back first: lchat hibernate %s --off", host, host)
+		}
 		prev := strings.TrimSpace(rt.PrevVersion)
 		if prev == "" {
 			if *all {

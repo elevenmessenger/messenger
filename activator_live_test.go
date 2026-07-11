@@ -95,7 +95,9 @@ func TestActivatorLiveHibernation(t *testing.T) {
 	}
 	route := Route{Host: host, Kind: "instance",
 		Socket: filepath.Join(sockDir, host+".sock"),
-		DBPath: filepath.Join(dataDir, host+".db")}
+		DBPath: filepath.Join(dataDir, host+".db"),
+		// Per-host opt-in: only hibernate-flagged routes are activator-managed.
+		Hibernate: true}
 	if err := reg.upsert(route); err != nil {
 		t.Fatalf("upsert: %v", err)
 	}
