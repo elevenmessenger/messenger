@@ -20,6 +20,9 @@ import (
 func TestTunnelEndToEnd(t *testing.T) {
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
+		case "/api/version":
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, `{"build":"test","version":"test-1"}`)
 		case "/ws":
 			c, err := websocket.Accept(w, r, nil)
 			if err != nil {
@@ -144,6 +147,47 @@ func TestTunnelRateLimit(t *testing.T) {
 	}
 	if err := gw.admit("203.0.113.10"); err != nil {
 		t.Fatalf("other address blocked: %v", err)
+	}
+}
+
+// A backend that is not an Eleven instance is refused before its hostname is
+// ever published.
+func TestTunnelRejectsNonEleven(t *testing.T) {
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, "just a web server")
+	}))
+	defer backend.Close()
+
+	gw := &Gateway{Domain: "test.local", DialTimeout: 5 * time.Second}
+	registered := false
+	gw.OnRegister = func(string) error { registered = true; return nil }
+	gwSrv := httptest.NewServer(gw)
+	defer gwSrv.Close()
+	u, _ := url.Parse(gwSrv.URL)
+	gw.ControlHost = u.Hostname()
+
+	cl := &Client{Gateway: gwSrv.URL, LocalAddr: strings.TrimPrefix(backend.URL, "http://")}
+	err := cl.Run(context.Background(), func(string) {})
+	if err == nil || !strings.Contains(err.Error(), "only Eleven instances") {
+		t.Fatalf("expected probe refusal, got %v", err)
+	}
+	if registered {
+		t.Fatal("route was published for a non-Eleven backend")
+	}
+}
+
+// The per-tunnel connection cap refuses dial-backs once live + in-flight
+// connections hit the limit.
+func TestTunnelConnCap(t *testing.T) {
+	g := &Gateway{MaxConns: 2}
+	tun := &liveTunnel{closed: make(chan struct{})}
+	tun.conns.Store(2)
+	if _, err := g.dialBack(context.Background(), tun); err == nil ||
+		!strings.Contains(err.Error(), "connection cap") {
+		t.Fatalf("expected cap refusal, got %v", err)
+	}
+	if got := tun.conns.Load(); got != 2 {
+		t.Fatalf("refused dial leaked a slot: %d", got)
 	}
 }
 

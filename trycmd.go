@@ -182,8 +182,12 @@ func runTryLocal(gateway, localAddr string) {
 }
 
 func runTunnelCmd(args []string) {
+	if len(args) >= 1 && args[0] == "kill" {
+		runTunnelKill(args[1:])
+		return
+	}
 	if len(args) < 1 || args[0] != "serve" {
-		die("usage: lchat tunnel serve [--socket P] [--registry P] [--host H] [--domain D]")
+		die("usage: lchat tunnel serve [--socket P] [--registry P] [--host H] [--domain D]\n       lchat tunnel kill <try-…host> [--registry P]")
 	}
 	fs := flag.NewFlagSet("tunnel serve", flag.ExitOnError)
 	socket := fs.String("socket", envOr("LCHAT_TUNNEL_SOCKET", "/run/lchat/tunnel.sock"), "unix socket to serve on (the router fronts it)")
@@ -235,6 +239,28 @@ func runTunnelCmd(args []string) {
 	if err := srv.Serve(ln); err != nil {
 		die("tunnel serve: %v", err)
 	}
+}
+
+// runTunnelKill is the operator kill-switch for one trial host: removing its
+// registry row makes the router stop serving it within a couple of seconds.
+// (Restarting lchat-tunnel additionally drops every live tunnel connection.)
+func runTunnelKill(args []string) {
+	fs := flag.NewFlagSet("tunnel kill", flag.ExitOnError)
+	registry := fs.String("registry", envOr("LCHAT_REGISTRY", "/data/registry.db"), "router registry")
+	_ = fs.Parse(reorderFlagsFirst(fs, args))
+	host := strings.ToLower(strings.TrimSpace(fs.Arg(0)))
+	if !strings.HasPrefix(host, "try-") {
+		die("tunnel kill: %q isn't a trial host (try-…)", host)
+	}
+	reg, err := openRegistry(*registry)
+	if err != nil {
+		die("tunnel kill: %v", err)
+	}
+	if err := reg.delete(host); err != nil {
+		die("tunnel kill: %v", err)
+	}
+	fmt.Printf("removed %s — the router drops it within a couple of seconds.\n", host)
+	fmt.Println("(to also cut the live tunnel connection: systemctl restart lchat-tunnel)")
 }
 
 // --- small helpers -----------------------------------------------------

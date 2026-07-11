@@ -13,6 +13,7 @@ import (
 	"net/http/httputil"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -34,6 +35,7 @@ type Gateway struct {
 	OnClose    func(host string)
 
 	MaxTunnels  int           // concurrent tunnels (0 = default 50)
+	MaxConns    int           // concurrent data connections per tunnel (0 = default 32)
 	MaxPerIP    int           // new tunnels per IP per hour (0 = default 5)
 	MaxAge      time.Duration // tunnel lifetime (0 = default 24h)
 	DialTimeout time.Duration // client dial-back wait (0 = default 15s)
@@ -51,9 +53,13 @@ type liveTunnel struct {
 	created time.Time
 	closed  chan struct{}
 	once    sync.Once
+	// conns counts live + in-flight data connections, bounding how much of the
+	// trial machine's uplink one hostile visitor can claim.
+	conns atomic.Int32
 }
 
 func (g *Gateway) maxTunnels() int { return orInt(g.MaxTunnels, 50) }
+func (g *Gateway) maxConns() int   { return orInt(g.MaxConns, 32) }
 func (g *Gateway) maxPerIP() int   { return orInt(g.MaxPerIP, 5) }
 func (g *Gateway) maxAge() time.Duration {
 	if g.MaxAge > 0 {
@@ -139,6 +145,19 @@ func (g *Gateway) handleRegister(w http.ResponseWriter, r *http.Request) {
 	g.byIP[ip] = append(g.byIP[ip], time.Now())
 	g.mu.Unlock()
 
+	// The hostname goes public only after the backend proves it's an Eleven
+	// instance (the client serves dial-backs from the moment it says hello).
+	if err := g.probeBackend(ctx, t); err != nil {
+		msg := "only Eleven instances can be tunnelled: " + err.Error()
+		writeJSON(ctx, c, ControlMsg{Type: "error", Error: msg})
+		// Graceful close so the error frame is delivered before the socket
+		// dies (CloseNow would race it and the client would just see EOF).
+		c.Close(websocket.StatusPolicyViolation, "refused")
+		g.drop(t)
+		log.Printf("tunnel: %s refused (probe): %v", host, err)
+		return
+	}
+
 	if g.OnRegister != nil {
 		if err := g.OnRegister(host); err != nil {
 			g.drop(t)
@@ -157,6 +176,12 @@ func (g *Gateway) handleRegister(w http.ResponseWriter, r *http.Request) {
 	// read loop keeps ping/pong serviced; clients never send data messages.
 	ageOut := time.NewTimer(g.maxAge())
 	defer ageOut.Stop()
+	// Keep re-checking that the backend is still an Eleven instance; two
+	// consecutive failures drop the tunnel (a client can't swap in a
+	// different local server after passing the door check).
+	reprobe := time.NewTicker(10 * time.Minute)
+	defer reprobe.Stop()
+	probeFails := 0
 	readErr := make(chan error, 1)
 	go func() {
 		for {
@@ -166,12 +191,29 @@ func (g *Gateway) handleRegister(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}()
-	select {
-	case <-readErr:
-	case <-ageOut.C:
-		writeJSON(ctx, c, ControlMsg{Type: "error", Error: "trial tunnel expired (24h) — run lchat try again for a fresh address"})
-	case <-t.closed:
-	case <-ctx.Done():
+	for done := false; !done; {
+		select {
+		case <-readErr:
+			done = true
+		case <-reprobe.C:
+			if err := g.probeBackend(ctx, t); err != nil {
+				probeFails++
+				log.Printf("tunnel: %s re-probe failed (%d): %v", host, probeFails, err)
+				if probeFails >= 2 {
+					writeJSON(ctx, c, ControlMsg{Type: "error", Error: "the tunnelled backend stopped looking like an Eleven instance"})
+					done = true
+				}
+			} else {
+				probeFails = 0
+			}
+		case <-ageOut.C:
+			writeJSON(ctx, c, ControlMsg{Type: "error", Error: "trial tunnel expired (24h) — run lchat try again for a fresh address"})
+			done = true
+		case <-t.closed:
+			done = true
+		case <-ctx.Done():
+			done = true
+		}
 	}
 	g.drop(t)
 	log.Printf("tunnel: %s closed", host)
@@ -234,8 +276,14 @@ func (g *Gateway) proxyFor(t *liveTunnel) *httputil.ReverseProxy {
 }
 
 func (g *Gateway) dialBack(ctx context.Context, t *liveTunnel) (net.Conn, error) {
+	if int(t.conns.Add(1)) > g.maxConns() {
+		t.conns.Add(-1)
+		return nil, fmt.Errorf("tunnel connection cap reached")
+	}
+	release := func() { t.conns.Add(-1) }
 	id, err := randToken(18)
 	if err != nil {
+		release()
 		return nil, err
 	}
 	ch := make(chan net.Conn, 1)
@@ -249,6 +297,7 @@ func (g *Gateway) dialBack(ctx context.Context, t *liveTunnel) (net.Conn, error)
 	}
 	if err := writeJSON(ctx, t.control, ControlMsg{Type: "dial", ID: id}); err != nil {
 		cleanup()
+		release()
 		g.drop(t) // control channel is dead — the tunnel is gone
 		return nil, fmt.Errorf("tunnel control write: %w", err)
 	}
@@ -256,16 +305,67 @@ func (g *Gateway) dialBack(ctx context.Context, t *liveTunnel) (net.Conn, error)
 	case conn, ok := <-ch:
 		if !ok || conn == nil {
 			cleanup()
+			release()
 			return nil, fmt.Errorf("tunnel dial-back failed")
 		}
-		return conn, nil
+		return &countedConn{Conn: conn, release: release}, nil
 	case <-time.After(g.dialTimeout()):
 		cleanup()
+		release()
 		return nil, fmt.Errorf("tunnel dial-back timed out")
 	case <-ctx.Done():
 		cleanup()
+		release()
 		return nil, ctx.Err()
 	}
+}
+
+// countedConn releases its tunnel's connection slot exactly once on close.
+type countedConn struct {
+	net.Conn
+	release func()
+	once    sync.Once
+}
+
+func (c *countedConn) Close() error {
+	c.once.Do(c.release)
+	return c.Conn.Close()
+}
+
+// probeBackend asks the tunnelled backend to prove it's an lchat instance
+// before (and periodically after) its hostname goes public: GET /api/version
+// through the tunnel must return 200 and a version. This keeps the trial
+// domain lending its name — and its TLS — only to actual Eleven instances,
+// not to whatever a modified client points --local at.
+func (g *Gateway) probeBackend(ctx context.Context, t *liveTunnel) error {
+	client := &http.Client{
+		Timeout: 10 * time.Second,
+		Transport: &http.Transport{
+			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				return g.dialBack(ctx, t)
+			},
+		},
+	}
+	req, err := http.NewRequestWithContext(ctx, "GET", "http://tunnel-local/api/version", nil)
+	if err != nil {
+		return err
+	}
+	req.Host = t.host
+	resp, err := client.Do(req)
+	if err != nil {
+		return fmt.Errorf("backend didn't answer: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("backend /api/version: HTTP %d", resp.StatusCode)
+	}
+	var v struct {
+		Version string `json:"version"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&v); err != nil || v.Version == "" {
+		return fmt.Errorf("backend isn't an Eleven instance")
+	}
+	return nil
 }
 
 // drop removes the tunnel everywhere, once.

@@ -59,9 +59,17 @@ own wildcard cert and DNS; the prefix gets the same effect for free.
 - **Config** (`/data/tunnel.env`, optional): `LCHAT_TUNNEL_HOST`,
   `LCHAT_TUNNEL_DOMAIN`, `LCHAT_TUNNEL_SOCKET`, plus `--max` (default 50
   concurrent tunnels).
-- **Guardrails:** 5 new tunnels per IP per hour, 50 concurrent, 24-hour
-  lifetime per tunnel, dial-back timeout 15s. This is a trial surface, not
-  free hosting — the limits say so politely.
+- **Guardrails:** 5 new tunnels per IP per hour, 50 concurrent tunnels, 32
+  concurrent connections per tunnel, 24-hour lifetime, dial-back timeout 15s.
+  And the door check: before a hostname goes public — and every 10 minutes
+  after — the gateway probes the tunnelled backend through the tunnel
+  (`GET /api/version`) and refuses anything that isn't an Eleven instance,
+  so the trial domain never lends its name (or its TLS) to arbitrary
+  content. This is a trial surface, not free hosting — the limits say so
+  politely.
+- **Kill switch:** `lchat tunnel kill try-<slug>.11ch.at` removes the route
+  (the router stops serving it within seconds); `systemctl restart
+  lchat-tunnel` additionally drops every live tunnel connection.
 - **Cleanup is automatic:** a tunnel's route is removed when its client
   disconnects; on gateway restart, leftover `try-%` rows pointing at its
   socket are swept. `lchat instances` will show live trials as `service`

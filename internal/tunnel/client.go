@@ -37,18 +37,6 @@ func (cl *Client) Run(ctx context.Context, ready func(host string)) error {
 	if err := writeJSON(ctx, c, ControlMsg{Type: "hello", Version: cl.Version}); err != nil {
 		return err
 	}
-	var msg ControlMsg
-	if err := readJSON(ctx, c, &msg); err != nil {
-		return err
-	}
-	switch msg.Type {
-	case "ready":
-		ready(msg.Host)
-	case "error":
-		return fmt.Errorf("%s", msg.Error)
-	default:
-		return fmt.Errorf("unexpected gateway reply %q", msg.Type)
-	}
 
 	// Keepalive: a ping every 30s keeps NATs and the router's idle timers
 	// friendly, and notices a dead gateway.
@@ -67,6 +55,10 @@ func (cl *Client) Run(ctx context.Context, ready func(host string)) error {
 		}
 	}()
 
+	// One loop for the whole conversation. "dial" can arrive BEFORE "ready" —
+	// the gateway probes the backend through the tunnel before it publishes
+	// the hostname — so dials are served from the first message on.
+	gotReady := false
 	for {
 		var m ControlMsg
 		if err := readJSON(ctx, c, &m); err != nil {
@@ -78,6 +70,11 @@ func (cl *Client) Run(ctx context.Context, ready func(host string)) error {
 		switch m.Type {
 		case "dial":
 			go cl.serveDial(ctx, m.ID)
+		case "ready":
+			if !gotReady {
+				gotReady = true
+				ready(m.Host)
+			}
 		case "error":
 			return fmt.Errorf("%s", m.Error)
 		}
