@@ -2424,7 +2424,10 @@ func TestLevelGatedGroups(t *testing.T) {
 	if code, _ := post("/api/threads/"+gid+"/visibility", `{"token":"`+tokB+`","visibility":"open","open_tier":"`+tid+`"}`); code != 200 {
 		t.Fatalf("keyless reopen: code=%d", code)
 	}
-	resp2, _ := http.Get(ts.URL + "/api/threads/open?token=" + tokB)
+	resp2, err := http.Get(ts.URL + "/api/threads/open?token=" + tokB)
+	if err != nil {
+		t.Fatalf("open directory: %v", err)
+	}
 	defer resp2.Body.Close()
 	var dir2 struct {
 		Threads []OpenThread `json:"threads"`

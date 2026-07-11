@@ -232,6 +232,16 @@ func materializeInstance(reg *Registry, route Route, token string, opts addInsta
 	if err := writeEnvFile(envPath, env); err != nil {
 		return nil, fmt.Errorf("write env file: %v", err)
 	}
+	if route.Hibernate {
+		// Systemd-managed instances never care who owns the env file — systemd
+		// reads EnvironmentFile as root before dropping privileges. A hibernating
+		// instance's env is read by the ROUTER at wake time, and the router runs
+		// as the service user, so root-run add-instance must hand the file over
+		// (found live: the canary's first wake died on permission denied).
+		if err := matchOwner(envPath, instanceDataDir); err != nil {
+			return nil, fmt.Errorf("env file ownership: %v", err)
+		}
+	}
 
 	// The instance's unit execs /opt/lchat/live/<host>; stage the running control
 	// binary and point that symlink at it, so ExecStart resolves on first start.
@@ -653,6 +663,12 @@ func runHibernate(args []string) {
 // so the first wake's restore sees it as the warm cache and skips; replication
 // under the fresh lease is what backfills S3.
 func hibernateOn(reg *Registry, rt *Route, unitTmpl, routerUnit string) error {
+	// Existing instances' env files were written for the systemd path (root
+	// reads them); the router's activator reads them as the service user, so
+	// hand the file over first — a flip that can't wake is worse than no flip.
+	if err := matchOwner(filepath.Join(instanceDataDir, rt.Host+".env"), instanceDataDir); err != nil {
+		return fmt.Errorf("env file ownership: %v", err)
+	}
 	if err := reg.setHibernate(rt.Host, true); err != nil {
 		return fmt.Errorf("flag: %v", err)
 	}
@@ -1055,6 +1071,22 @@ var systemctl = func(args ...string) error {
 		return fmt.Errorf("systemctl %s: %v: %s", strings.Join(args, " "), err, strings.TrimSpace(string(out)))
 	}
 	return nil
+}
+
+// matchOwner chowns path to whatever owns dir — the service user owns /data
+// (the box hardening), so this is "give the file to whoever runs the router"
+// without parsing systemd units for a user name. A no-op when both are
+// already the same (the single-user dev case).
+func matchOwner(path, dir string) error {
+	st, err := os.Stat(dir)
+	if err != nil {
+		return err
+	}
+	sys, ok := st.Sys().(*syscall.Stat_t)
+	if !ok {
+		return nil // non-unix stat: nothing to match, nothing to fix
+	}
+	return os.Chown(path, int(sys.Uid), int(sys.Gid))
 }
 
 // writeEnvFile writes KEY=value lines (sorted for a stable file) at 0600 — it
