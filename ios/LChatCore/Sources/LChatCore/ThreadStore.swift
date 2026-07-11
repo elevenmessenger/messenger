@@ -109,6 +109,14 @@ public final class ThreadStore: ObservableObject {
         }
         let wrappedInstanceKey = await api.instanceKeyWrapped()
         instanceName = await api.groupName()
+        // Sealed branding: groupName() deliberately degrades to "" on a sealed
+        // instance — we're a member, so open the blob via the instance-key
+        // copy of B (SealedBranding.swift). Fails soft to the generic fallback.
+        if instanceName.isEmpty, let host = instance.baseURL?.host,
+           let opened = await SealedBrandingResolver.open(api: api, host: host, userPrivPkcs8B64: instance.userPriv),
+           let sealedName = opened.branding.name, !sealedName.isEmpty {
+            instanceName = sealedName
+        }
         let serverThreads = await api.threads()
         let tierRows = await api.tiers()
         // nil = fetch failed (keep what we hold); "" = genuinely never set.

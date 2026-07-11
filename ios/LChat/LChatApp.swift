@@ -58,6 +58,16 @@ final class AppState: ObservableObject {
                    let image = UIImage(data: data) {
                     serverAvatars[inst.id] = image
                 }
+            } else if info.sealed {
+                // Sealed branding: the photo (if any) is ciphertext — we're a
+                // member with keys, so decrypt it (SealedBranding.swift). The
+                // cache guard keeps the PBKDF2 off repeat visits.
+                if serverAvatars[inst.id] == nil, let host = base.host,
+                   let opened = await SealedBrandingResolver.open(api: api, host: host, userPrivPkcs8B64: inst.userPriv),
+                   let data = await api.serverAvatarSealed(key: opened.key),
+                   let image = UIImage(data: data) {
+                    serverAvatars[inst.id] = image
+                }
             } else if serverAvatars[inst.id] != nil {
                 serverAvatars[inst.id] = nil // photo removed on the server — drop back to initials
             }
