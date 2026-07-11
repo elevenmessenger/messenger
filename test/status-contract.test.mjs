@@ -112,19 +112,24 @@ await test("fixtures contain no per-payer ids or hostnames", () => {
 
 // The carbon tally must stay internally consistent as entries accrue — the
 // totals are the sum of the ledger, each entry's kg derives from its output
-// tokens × the published factors, and periods are chronological and
-// non-overlapping (tools/carbon-tally.mjs appends strictly after the last
-// period_end, so an overlap means a hand-edit double-counted).
-await test("carbon tally arithmetic + chronology hold", () => {
+// tokens × the published factors, and each SOURCE's periods are chronological
+// and non-overlapping (tools/carbon-tally.mjs appends strictly after that
+// source's last period_end; an overlap means two branches double-counted the
+// same window — drop the younger entry and re-run --write). Sources are
+// anonymous name-pair labels, same rule as the fleet's box labels: the tally
+// is public, so never a hostname or username.
+await test("carbon tally arithmetic + per-source chronology hold", () => {
   const f = carbon.factors_mg_co2e_per_output_token;
   assert.ok(f.low < f.central && f.central < f.high, "factors ordered");
   let out = 0, kg = { low: 0, central: 0, high: 0 };
-  let prevEnd = -Infinity;
+  const prevEnd = new Map();
   for (const e of carbon.entries) {
+    assert.match(e.source, /^[a-z]+-[a-z]+$/, "source must be a name-pair label, got " + e.source);
     assert.ok(["measured", "extrapolated"].includes(e.basis), "basis word: " + e.basis);
     assert.ok(Date.parse(e.period_start) < Date.parse(e.period_end), "period runs forward");
-    assert.ok(Date.parse(e.period_start) >= prevEnd, "periods overlap at " + e.period_start);
-    prevEnd = Date.parse(e.period_end);
+    assert.ok(Date.parse(e.period_start) >= (prevEnd.get(e.source) ?? -Infinity),
+      e.source + " periods overlap at " + e.period_start);
+    prevEnd.set(e.source, Date.parse(e.period_end));
     for (const band of ["low", "central", "high"]) {
       const want = (e.output_tokens * f[band]) / 1e6; // mg → kg
       assert.ok(Math.abs(e["kg_" + band] - want) <= 0.06,
@@ -138,8 +143,8 @@ await test("carbon tally arithmetic + chronology hold", () => {
     assert.ok(Math.abs(carbon.totals["kg_" + band] - kg[band]) <= 0.05,
       "totals.kg_" + band + " is the ledger sum");
   }
-  assert.equal(carbon.updated_at, carbon.entries[carbon.entries.length - 1].period_end,
-    "updated_at is the last period_end");
+  assert.equal(Date.parse(carbon.updated_at), Math.max(...carbon.entries.map((e) => Date.parse(e.period_end))),
+    "updated_at is the newest period_end");
 });
 
 // Capacity + hosts publish ABSTRACT levels only (Paul's call: bucketed words,

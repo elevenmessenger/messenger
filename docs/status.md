@@ -112,26 +112,37 @@ started (refunds and payouts excluded — it's gross income, not net cash).
 
 `carbon.json` (committed at `web/status/carbon.json`, republished as-is): an
 `entries[]` ledger of measurement periods — `period_start`/`period_end`,
-`basis` (`measured` | `extrapolated`), `sessions`, `output_tokens`,
+`source` (which contributor machine, as an anonymous name-pair label — same
+no-hostnames rule as the fleet's box labels), `basis`
+(`measured` | `extrapolated`), `sessions`, `output_tokens`,
 `fresh_input_tokens`, `cache_read_tokens`, `kg_low`/`kg_central`/`kg_high` —
 plus the conversion `factors_mg_co2e_per_output_token`, a `totals` block, and
 a `not_counted` honesty string. The contract test pins the arithmetic: totals
 must equal the ledger sum, each entry's kg must derive from its tokens × the
-factors, and periods must be chronological and non-overlapping.
+factors, and each source's periods must be chronological and non-overlapping.
 
 ## Keeping the carbon tally accruing
 
-The tally's raw material is the local Claude Code transcripts on the dev
-machine, and those are **pruned after roughly a week** — a missed week is
-lost to the ledger and has to be extrapolated by hand (like the tally's first
-entry). So, at least weekly:
+The tally's raw material is the local Claude Code transcripts on **each
+contributor's machine**, and those are **pruned after roughly a week** — a
+missed week is lost to the ledger and has to be extrapolated by hand (like
+the tally's first entry). Every contributor machine accrues its own entries
+under a stable anonymous `source` label (hashed from user@host; the tool
+prints yours; override with `LCHAT_CARBON_SOURCE`).
 
-1. `node tools/carbon-tally.mjs --write` (from the repo root) — sweeps the
-   transcripts, counts only usage newer than the last entry's `period_end`
-   (repeated runs never double-count), appends a `measured` entry, and
-   recomputes the totals.
-2. Commit the updated `web/status/carbon.json` (PR as usual — the contract
-   test re-checks the arithmetic).
+**The nudge is automatic.** A `SessionStart` hook in `.claude/settings.json`
+runs `node tools/carbon-tally.mjs check` (fast — no transcript sweep): when
+this machine's newest entry is older than 5 days (`LCHAT_CARBON_STALE_DAYS`),
+the session is told to accrue. The accrual itself:
+
+1. `node tools/carbon-tally.mjs --write` (from the repo root) — sweeps this
+   machine's transcripts and appends a `measured` entry. Cutoffs are
+   **per-source** and consult both the working tree and `origin/main`, so
+   repeated runs and parallel machines never double-count.
+2. Commit the updated `web/status/carbon.json` — prefer a tiny standalone PR,
+   merged promptly: two long-lived branches accruing the same window is the
+   one race the cutoffs can't see, and the contract test fails main on the
+   overlap (fix: drop the younger duplicate entry, re-run `--write`).
 3. Copy `web/status/carbon.json` to the box's `/opt/lchat/status-pages/` (with
    `carbon.html` if the page changed); the next 5-minute publish uploads it.
 

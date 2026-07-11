@@ -1,51 +1,97 @@
 #!/usr/bin/env node
 // 🤖 Accrue the public AI-build carbon tally (web/status/carbon.json) from
-// local Claude Code transcripts.
+// local Claude Code transcripts — multi-contributor.
 //
 // The tally is the running estimate of the CO₂e cost of the LLM tokens spent
 // building this app (methodology + error bars: docs/comparison-carbon.md).
 // Claude Code writes per-session JSONL transcripts with exact token usage
 // under ~/.claude/projects/<sanitized-checkout-path>/; those transcripts are
-// PRUNED after roughly a week, so this must run at least weekly or the tokens
-// are lost to the ledger (an unmeasured gap has to be extrapolated by hand).
+// PRUNED after roughly a week, so this must run at least weekly on EVERY
+// contributor machine or its tokens are lost to the ledger (an unmeasured gap
+// has to be extrapolated by hand). A SessionStart hook in .claude/settings.json
+// runs `check` so agent sessions get nudged automatically when stale.
 //
 //   node tools/carbon-tally.mjs            # print the would-be entry (dry run)
 //   node tools/carbon-tally.mjs --write    # append it + recompute totals
+//   node tools/carbon-tally.mjs check      # fast staleness nudge (the hook);
+//                                          # prints only when stale, always exit 0
 //
-// It counts only usage newer than the last entry's period_end, so repeated
-// runs never double-count. After --write: commit the tally, then copy
-// web/status/carbon.{html,json} to the router box's status-pages dir (see
-// docs/status.md § install) so the dashboards pick it up.
+// Each machine contributes entries under a stable anonymous `source` label (a
+// name-pair hashed from user@host, same style as the fleet's box labels — the
+// tally is PUBLIC, and the dashboards' rule is no hostnames, ever; override
+// with LCHAT_CARBON_SOURCE). Cutoffs are per-source: a run counts only usage
+// newer than this source's last entry, consulting BOTH the working tree and
+// origin/main's copy, so re-runs and parallel branches never double-count.
+// Residual race: two unmerged branches accruing the same window — the contract
+// test's per-source overlap check catches it at merge; keep tally commits in
+// tiny, promptly-merged PRs.
 import { readFileSync, writeFileSync, readdirSync, existsSync } from "node:fs";
 import { execSync } from "node:child_process";
 import { join } from "node:path";
 import os from "node:os";
 
-const write = process.argv.includes("--write");
+const mode = process.argv.includes("check") ? "check" : process.argv.includes("--write") ? "write" : "dry";
+const STALE_DAYS = Number(process.env.LCHAT_CARBON_STALE_DAYS || 5);
+
+const git = (args) => execSync("git " + args, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+
+// Stable, public-safe source label for this machine: never a hostname (the
+// dashboards' privacy rule) — a name-pair hashed from user@host, recognisable
+// to the contributor (run the tool: it prints yours) and meaningless outside.
+const NAMES = ["ada", "grace", "alan", "edsger", "radia", "hedy", "katherine", "margaret",
+  "linus", "barbara", "donald", "hypatia", "annie", "vint", "niklaus", "frances"];
+const DOINGS = ["stargazing", "whistling", "humming", "sketching", "wandering", "gardening",
+  "juggling", "sailing", "painting", "daydreaming", "tinkering", "strolling", "fiddling",
+  "doodling", "pottering", "moseying"];
+function sourceLabel() {
+  if (process.env.LCHAT_CARBON_SOURCE) return process.env.LCHAT_CARBON_SOURCE;
+  const seed = os.userInfo().username + "@" + os.hostname().split(".")[0];
+  let h = 2166136261; // FNV-1a
+  for (const c of seed) { h ^= c.codePointAt(0); h = Math.imul(h, 16777619) >>> 0; }
+  return NAMES[h % NAMES.length] + "-" + DOINGS[(h >>> 4) % DOINGS.length];
+}
+const source = sourceLabel();
 
 // The main checkout's path names the transcript dir — resolve it even when
 // run from a worktree, and prefix-match so worktree sessions count too.
-const gitCommon = execSync("git rev-parse --path-format=absolute --git-common-dir", { encoding: "utf8" }).trim();
-const repoRoot = join(gitCommon, "..");
+const repoRoot = join(git("rev-parse --path-format=absolute --git-common-dir").trim(), "..");
 const sanitized = repoRoot.replace(/[^a-zA-Z0-9]/g, "-");
+
+// The tally in the checkout this script runs from is the one appended to; the
+// per-source cutoff also consults origin/main's copy, so a fresh branch can't
+// re-count a window another branch already merged.
+const tallyPath = join(process.cwd(), "web/status/carbon.json");
+if (!existsSync(tallyPath)) {
+  console.error("missing " + tallyPath + " — run from the repo root");
+  process.exit(mode === "check" ? 0 : 1);
+}
+const tally = JSON.parse(readFileSync(tallyPath, "utf8"));
+let mainEntries = [];
+try { mainEntries = JSON.parse(git("show origin/main:web/status/carbon.json")).entries; } catch {}
+const known = [...tally.entries, ...mainEntries];
+const cutoff = Math.max(0, ...known.filter((e) => e.source === source).map((e) => Date.parse(e.period_end)));
+
+if (mode === "check") {
+  // Fast path for the SessionStart hook: no transcript sweep, print only when
+  // stale (stdout lands in the agent's context), never fail the session.
+  const days = cutoff ? (Date.now() - cutoff) / 86400e3 : Infinity;
+  if (days > STALE_DAYS) {
+    const age = cutoff ? "last entry from this machine (" + source + ") is " + Math.floor(days) + " days old"
+      : "no entries yet from this machine (" + source + ")";
+    console.log("Carbon tally is stale: " + age + ". Local transcripts prune after ~a week, so, " +
+      "when convenient this session, accrue it: run `node tools/carbon-tally.mjs --write`, commit " +
+      "web/status/carbon.json (a tiny standalone PR, merged promptly), and copy it to the router box's " +
+      "status-pages dir (docs/status.md § Keeping the carbon tally accruing).");
+  }
+  process.exit(0);
+}
+
 const projectsDir = join(os.homedir(), ".claude", "projects");
 const dirs = readdirSync(projectsDir).filter((d) => d.startsWith(sanitized)).map((d) => join(projectsDir, d));
 if (!dirs.length) {
   console.error("no transcript dirs under " + projectsDir + " match " + sanitized);
   process.exit(1);
 }
-
-// The tally in the checkout this script runs from is the one appended to.
-const tallyPath = join(process.cwd(), "web/status/carbon.json");
-if (!existsSync(tallyPath)) {
-  console.error("missing " + tallyPath + " — run from the repo root");
-  process.exit(1);
-}
-const tally = JSON.parse(readFileSync(tallyPath, "utf8"));
-const factors = tally.factors_mg_co2e_per_output_token;
-const cutoff = tally.entries.length
-  ? Math.max(...tally.entries.map((e) => Date.parse(e.period_end)))
-  : 0;
 
 const seen = new Set();
 const byModel = new Map();
@@ -81,15 +127,17 @@ for (const dir of dirs) {
 }
 
 if (out === 0) {
-  console.error("nothing newer than " + new Date(cutoff).toISOString() + " — tally already up to date");
+  console.error("nothing newer than " + new Date(cutoff).toISOString() + " for " + source + " — tally already up to date");
   process.exit(0);
 }
 if (noTs) console.error("note: skipped " + noTs + " usage lines without timestamps");
 
+const factors = tally.factors_mg_co2e_per_output_token;
 const kg = (f) => Math.round((out * f) / 1e6 * 10) / 10; // mg → kg, 1 decimal
 const entry = {
   period_start: new Date(tsMin).toISOString(),
   period_end: new Date(tsMax).toISOString(),
+  source,
   basis: "measured",
   sessions: contributing.size,
   output_tokens: out,
@@ -101,13 +149,13 @@ const entry = {
   note: "local Claude Code transcripts, one dev machine",
 };
 
-console.error("output tokens by model:");
+console.error("source: " + source + "  ·  output tokens by model:");
 for (const [model, n] of [...byModel].sort((a, b) => b[1] - a[1])) {
   console.error("  " + model + ": " + n.toLocaleString());
 }
 console.log(JSON.stringify(entry, null, 2));
 
-if (write) {
+if (mode === "write") {
   tally.entries.push(entry);
   const sum = (pick) => Math.round(tally.entries.reduce((a, e) => a + pick(e), 0) * 10) / 10;
   tally.totals = {
@@ -116,7 +164,7 @@ if (write) {
     kg_central: sum((e) => e.kg_central),
     kg_high: sum((e) => e.kg_high),
   };
-  tally.updated_at = entry.period_end;
+  tally.updated_at = new Date(Math.max(...tally.entries.map((e) => Date.parse(e.period_end)))).toISOString();
   writeFileSync(tallyPath, JSON.stringify(tally, null, 2) + "\n");
   console.error("appended to " + tallyPath + " — totals now " + tally.totals.kg_central + " kg central (" +
     tally.totals.kg_low + "–" + tally.totals.kg_high + ")");

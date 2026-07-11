@@ -7,11 +7,12 @@
     "central": 0.55,
     "high": 3
   },
-  "not_counted": "cache reads (no public per-token figure exists), cloud-side agent runs, sessions on other contributors' machines",
+  "not_counted": "cache reads (no public per-token figure exists), cloud-side agent runs, and contributor machines that haven't accrued their entries yet",
   "entries": [
     {
       "period_start": "2026-06-27T00:00:00.000Z",
       "period_end": "2026-07-03T00:00:00.000Z",
+      "source": "radia-doodling",
       "basis": "extrapolated",
       "sessions": null,
       "output_tokens": 9098065,
@@ -25,6 +26,7 @@
     {
       "period_start": "2026-07-03T08:19:42.191Z",
       "period_end": "2026-07-11T19:26:21.699Z",
+      "source": "radia-doodling",
       "basis": "measured",
       "sessions": 162,
       "output_tokens": 24889647,

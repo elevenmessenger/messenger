@@ -179,7 +179,8 @@ CO₂e per output token, while Mistral's lifecycle study for Large 2 implies
 (the geometric mean), priced on output tokens only — decode dominates
 serving energy, and nobody publishes a price for cached prefill, which is
 ~97% of tokens processed here. That un-priced cache-read pile, plus
-cloud-side agent runs and sessions on other machines, make this a floor.
+cloud-side agent runs and any contributor machine that hasn't accrued its
+entries yet, make this a floor.
 
 **Result so far: ~3–100 kg CO₂e, central ~19 kg** — like driving a petrol
 car ~110 km, or ~8 litres of petrol. Set against the fleet's ~2 g per member
@@ -192,12 +193,15 @@ the code.
 in [`web/status/carbon.json`](../web/status/carbon.json) and publishes with
 the public dashboards at
 [status.elevenmessenger.com/carbon.html](https://status.elevenmessenger.com/carbon.html)
-(cumulative chart + per-period ledger; `docs/status.md`). **Keep it up to
-date** — the transcripts it measures from are pruned after about a week, so
-`node tools/carbon-tally.mjs --write` must run at least weekly (it appends
-only what's newer than the last entry; recipe in `docs/status.md § Keeping
-the carbon tally accruing`). A gap that slips past the pruning window gets
-an explicitly-flagged `extrapolated` entry, like the first week did.
+(cumulative chart + per-period ledger; `docs/status.md`). It covers **every
+contributor machine**, each accruing entries under an anonymous stable
+`source` label, and **keeping it up to date is automated**: a `SessionStart`
+hook nudges any Claude session in this repo when its machine's entries go
+stale (the transcripts it measures from are pruned after about a week), and
+`node tools/carbon-tally.mjs --write` appends only what's newer than that
+machine's last entry — recipe in `docs/status.md § Keeping the carbon tally
+accruing`. A gap that slips past the pruning window gets an
+explicitly-flagged `extrapolated` entry, like the first week did.
 
 ## The one-sentence version
 
