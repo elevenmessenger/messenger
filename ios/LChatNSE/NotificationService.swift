@@ -47,6 +47,17 @@ final class NotificationService: UNNotificationServiceExtension {
             return
         }
 
+        // Muted (#578): a muted THREAD (flag parked with the key — belt and
+        // braces, the server already skips these pushes) or a muted PERSON
+        // (the shared muted-people set; their uid rides inside the ciphertext,
+        // so only this post-decrypt point can know) never buzzes. Without the
+        // filtering entitlement the extension must ship *something*, so muted
+        // pushes take the same passive, silent shape the non-author reaction
+        // path uses — no sound, no banner, no lit screen.
+        let mutedPeople = SharedMutedPeople.lookup(origin: entry.origin)
+        let quiet = (entry.muted ?? false)
+            || (payload.uid.map { mutedPeople.contains($0) } ?? false)
+
         // Reaction events notify only the reacted-to message's author. The
         // author's uid (targetUid) rides inside the ciphertext — stamped by the
         // reacting client, invisible to the server — so the decision can only
@@ -70,7 +81,7 @@ final class NotificationService: UNNotificationServiceExtension {
             content.title = entry.title
             content.threadIdentifier = thread
             let toMine = payload.on == true && payload.targetUid != nil && payload.targetUid == entry.myUid
-            if toMine {
+            if toMine && !quiet {
                 // In a DM the title already names the reactor; groups prefix them.
                 content.body = entry.group
                     ? "\(sender) reacted \(emoji) to your message"
@@ -96,15 +107,23 @@ final class NotificationService: UNNotificationServiceExtension {
         // In a DM the title already names the sender; groups prefix them.
         content.body = entry.group ? "\(sender): \(text)" : text
         content.threadIdentifier = thread
+        if quiet {
+            // Muted thread or muted sender: full content (it's the member's
+            // own device — nothing to hide), but silent and passive; it only
+            // lands in the notification list.
+            content.sound = nil
+            content.interruptionLevel = .passive
+        }
 
         // Restyle as a communication notification — the sender's photo (parked
         // in SharedAvatarCache by the app) as the banner icon, the app icon
         // badged on its corner. Only a real person-to-person message (named
         // sender) qualifies; app/system events keep the plain banner, as does
         // anything the restyle can't handle (no entitlement, no cached photo →
-        // monogram is still applied by the system).
+        // monogram is still applied by the system). Muted pushes skip the
+        // dress-up — a passive list entry doesn't want a contact banner.
         var deliver: UNNotificationContent = content
-        if let name = senderName(payload.uid, payload.name), !name.isEmpty,
+        if !quiet, let name = senderName(payload.uid, payload.name), !name.isEmpty,
            let styled = CommunicationNotification.decorate(
                content, senderName: name, senderUID: payload.uid,
                origin: entry.origin, conversationID: thread,

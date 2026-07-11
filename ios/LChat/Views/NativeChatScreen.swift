@@ -205,6 +205,9 @@ struct NativeChatScreen: View {
     private var isUnread: Bool {
         store.threads.first { $0.id == thread.id }?.unread ?? false
     }
+    private var isMuted: Bool {
+        store.threads.first { $0.id == thread.id }?.isMuted ?? thread.isMuted
+    }
 
     // The DM partner's uid — the header opens their profile card (rename them
     // for yourself there, #577), like tapping the web header title.
@@ -362,6 +365,12 @@ struct NativeChatScreen: View {
                         } label: {
                             Label(isPinned ? "Unpin chat" : "Pin chat",
                                   systemImage: isPinned ? "pin.slash" : "pin")
+                        }
+                        Button {
+                            store.setMuted(thread, !isMuted)
+                        } label: {
+                            Label(isMuted ? "Unmute chat" : "Mute chat",
+                                  systemImage: isMuted ? "bell" : "bell.slash")
                         }
                         Button {
                             isUnread ? store.markRead(thread) : store.markUnread(thread)
@@ -779,6 +788,15 @@ struct NativeChatScreen: View {
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 3)
                     .padding(.horizontal, 14)
+            } else if model.foldsAsMuted(m) {
+                // A muted member's message (#578): the quiet stub, revealed
+                // per-message for the session. Always a "them" row.
+                HStack(spacing: 0) {
+                    MutedMessageStub { model.revealMuted(m.id) }
+                    Spacer(minLength: 40)
+                }
+                .padding(EdgeInsets(top: startsRun ? 10 : 3, leading: 12,
+                                    bottom: 3, trailing: 12))
             } else {
                 HStack(spacing: 0) {
                     if m.mine { Spacer(minLength: 40) }
@@ -798,13 +816,7 @@ struct NativeChatScreen: View {
                                   onFileTap: { openFile($0) },
                                   onVideoTap: { att, frame in playVideo(att, from: frame) },
                                   downloading: blobDownload,
-                                  actions: MessageActions(
-                                      canEdit: model.canEdit(m),
-                                      onReply: { startReply(m) },
-                                      onEdit: { startEdit(m) },
-                                      onDelete: { model.deleteMessage(m.id) },
-                                      onCopy: { UIPasteboard.general.string = m.text },
-                                      onReact: { model.toggleReaction(m.id, emoji: $0) }),
+                                  actions: messageActions(m),
                                   unfurl: { url in
                                       let card = await model.unfurl(url)
                                       // The link card loads AFTER the send pin ran
@@ -897,7 +909,17 @@ struct NativeChatScreen: View {
                         row: { m, showSender in threadBubble(m, showSender: showSender) })
     }
 
+    @ViewBuilder
     private func threadBubble(_ m: ChatFeedModel.Message, showSender: Bool) -> some View {
+        // The muted fold holds inside the thread view too (#578).
+        if model.foldsAsMuted(m) {
+            MutedMessageStub { model.revealMuted(m.id) }
+        } else {
+            threadMessageBubble(m, showSender: showSender)
+        }
+    }
+
+    private func threadMessageBubble(_ m: ChatFeedModel.Message, showSender: Bool) -> some View {
         MessageBubble(message: m, showSender: showSender,
                       senderName: model.senderName(m),
                       theme: .named(themeName),
@@ -912,15 +934,31 @@ struct NativeChatScreen: View {
                       onFileTap: { openFile($0) },
                       onVideoTap: { att, frame in playVideo(att, from: frame) },
                       downloading: blobDownload,
-                      actions: MessageActions(
-                          canEdit: model.canEdit(m),
-                          onReply: { startReply(m) },
-                          onEdit: { startEdit(m) },
-                          onDelete: { model.deleteMessage(m.id) },
-                          onCopy: { UIPasteboard.general.string = m.text },
-                          onReact: { model.toggleReaction(m.id, emoji: $0) }),
+                      actions: messageActions(m),
                       unfurl: { await model.unfurl($0) })
             .environment(\.chatFontSize, chatFontSize)
+    }
+
+    // One catalog for the feed and the thread view — reply/edit/delete/copy/
+    // react, plus Mute/Unmute-sender (#578) on others' uid-carrying messages
+    // (uid-less legacy messages have nothing to key a mute on).
+    private func messageActions(_ m: ChatFeedModel.Message) -> MessageActions {
+        var actions = MessageActions(
+            canEdit: model.canEdit(m),
+            onReply: { startReply(m) },
+            onEdit: { startEdit(m) },
+            onDelete: { model.deleteMessage(m.id) },
+            onCopy: { UIPasteboard.general.string = m.text },
+            onReact: { model.toggleReaction(m.id, emoji: $0) })
+        if !m.mine, let uid = m.raw.uid, !uid.isEmpty {
+            let muted = model.mutedPeople.contains(uid)
+            actions.senderMuted = muted
+            actions.senderLabel = model.senderName(m)
+            actions.onMutePerson = {
+                Task { await store.setPersonMuted(uid: uid, muted: !muted) }
+            }
+        }
+        return actions
     }
 
     private func openThread(_ rootID: Int64) {

@@ -38,7 +38,15 @@ struct ThreadRow: View {
                         .font(.subheadline).foregroundStyle(.secondary)
                         .lineLimit(2, reservesSpace: true)
                     Spacer()
-                    if thread.unread {
+                    // A muted chat never escalates: the slashed bell replaces
+                    // the unread dot — the state stays visible (never absence
+                    // alone), it just doesn't shout. Web-list parity.
+                    if thread.isMuted {
+                        Image(systemName: "bell.slash.fill")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .accessibilityLabel("Muted")
+                    } else if thread.unread {
                         Circle().fill(Color.accentColor).frame(width: 9, height: 9)
                     }
                 }

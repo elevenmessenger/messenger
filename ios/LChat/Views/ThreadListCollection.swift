@@ -19,6 +19,7 @@ struct ThreadListCollection: UIViewControllerRepresentable {
     var onClose: (ChatThread) -> Void
     var onPin: (ChatThread) -> Void
     var onToggleUnread: (ChatThread) -> Void
+    var onMute: (ChatThread) -> Void
 
     func makeUIViewController(context: Context) -> ThreadListController { ThreadListController() }
 
@@ -27,6 +28,7 @@ struct ThreadListCollection: UIViewControllerRepresentable {
         vc.onClose = onClose
         vc.onPin = onPin
         vc.onToggleUnread = onToggleUnread
+        vc.onMute = onMute
         vc.apply(threads)
     }
 }
@@ -38,6 +40,7 @@ final class ThreadListController: UICollectionViewController {
     var onClose: ((ChatThread) -> Void)?
     var onPin: ((ChatThread) -> Void)?
     var onToggleUnread: ((ChatThread) -> Void)?
+    var onMute: ((ChatThread) -> Void)?
 
     private var threadsByID: [String: ChatThread] = [:]
     private var latestThreads: [ChatThread] = []
@@ -62,7 +65,9 @@ final class ThreadListController: UICollectionViewController {
         collectionView.backgroundColor = .systemBackground
 
         var config = UICollectionLayoutListConfiguration(appearance: .plain)
-        // Native swipe-to-close — the list mirror of the in-chat "Close chat".
+        // Native swipe-to-close — the list mirror of the in-chat "Close chat" —
+        // plus mute, Mail's trailing-cluster idiom (Close stays outermost, so
+        // a full swipe still closes).
         config.trailingSwipeActionsConfigurationProvider = { [weak self] indexPath in
             guard let self,
                   let id = self.dataSource.itemIdentifier(for: indexPath),
@@ -72,7 +77,14 @@ final class ThreadListController: UICollectionViewController {
                 done(true)
             }
             close.image = UIImage(systemName: "xmark.circle")
-            return UISwipeActionsConfiguration(actions: [close])
+            let mute = UIContextualAction(style: .normal,
+                                          title: thread.isMuted ? "Unmute" : "Mute") { _, _, done in
+                self.onMute?(thread)
+                done(true)
+            }
+            mute.image = UIImage(systemName: thread.isMuted ? "bell" : "bell.slash")
+            mute.backgroundColor = .systemIndigo
+            return UISwipeActionsConfiguration(actions: [close, mute])
         }
         // Swipe right: toggle read/unread — Mail's idiom.
         config.leadingSwipeActionsConfigurationProvider = { [weak self] indexPath in
@@ -181,6 +193,10 @@ final class ThreadListController: UICollectionViewController {
                 UIAction(title: thread.pinned ? "Unpin" : "Pin",
                          image: UIImage(systemName: thread.pinned ? "pin.slash" : "pin")) { [weak self] _ in
                     self?.onPin?(thread)
+                },
+                UIAction(title: thread.isMuted ? "Unmute chat" : "Mute chat",
+                         image: UIImage(systemName: thread.isMuted ? "bell" : "bell.slash")) { [weak self] _ in
+                    self?.onMute?(thread)
                 },
                 UIAction(title: thread.unread ? "Mark as Read" : "Mark as Unread",
                          image: UIImage(systemName: thread.unread ? "envelope.open" : "envelope.badge")) { [weak self] _ in

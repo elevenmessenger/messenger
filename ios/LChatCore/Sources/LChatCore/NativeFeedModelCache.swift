@@ -49,6 +49,19 @@ public final class NativeFeedModelCache {
         onNamesUpdate?(instanceID, labels)
     }
 
+    // The muted-people set per instance (#578) — the senderNames treatment:
+    // seeded into models handed out later, pushed into live/parked ones now,
+    // so a mute folds the person's bubbles in every open feed at once.
+    private var mutedPeople: [String: Set<String>] = [:]
+
+    /// A fresh prefs load's (or local toggle's) muted set — from ThreadStore.
+    public func updateMutedPeople(instance instanceID: String, muted: Set<String>) {
+        mutedPeople[instanceID] = muted
+        for (key, entry) in entries where key.hasPrefix(instanceID + "|") {
+            if entry.model.mutedPeople != muted { entry.model.mutedPeople = muted }
+        }
+    }
+
     /// The live model for a thread — reused (and re-marked recent) when parked,
     /// created and started when not.
     public func model(for instance: SavedInstance, thread: ChatThread, myUserId: String) -> ChatFeedModel {
@@ -66,6 +79,7 @@ public final class NativeFeedModelCache {
         entries.removeValue(forKey: key)?.model.stop()
         let model = ChatFeedModel(instance: instance, thread: thread, myUserId: myUserId)
         model.senderNames = senderNames[instance.id] ?? [:]
+        model.mutedPeople = mutedPeople[instance.id] ?? []
         model.start()
         entries[key] = Entry(model: model, seedKey: thread.threadKeyB64)
         evictIfNeeded()

@@ -76,7 +76,8 @@ struct ThreadListView: View {
                     },
                     onClose: { store.setHidden($0, true) },
                     onPin: { store.setPinned($0, !$0.pinned) },
-                    onToggleUnread: { $0.unread ? store.markRead($0) : store.markUnread($0) }
+                    onToggleUnread: { $0.unread ? store.markRead($0) : store.markUnread($0) },
+                    onMute: { store.setMuted($0, !$0.isMuted) }
                 )
                 // Extend under the nav bar (and home indicator) so the list scrolls
                 // *behind* the frosted bar; the collection view's automatic content

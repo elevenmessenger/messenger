@@ -38,6 +38,16 @@ public final class ThreadStore: ObservableObject {
     // these on top — the web client's journal (shell.js), mirrored.
     private var nicknameOps: [String: NicknameEntry?] = [:]
 
+    // Muted people (#578): who I've muted, opened from the sealed prefs blob
+    // (/api/prefs) — the same seal-to-my-own-key + CAS shape as nicknames.
+    // Their messages fold to a quiet stub and never notify; nothing changes
+    // for them, and the server never learns who's muted.
+    @Published public private(set) var mutedPeople: Set<String> = []
+    private var prefsVersion: Int64 = 0
+    // uid → true (mute) / false (unmute), pending sync — the nicknames journal
+    // shape, replayed over a fresh server read on every save.
+    private var mutedOps: [String: Bool] = [:]
+
     private var api: LChatAPI? {
         guard let base = instance.baseURL else { return nil }
         return LChatAPI(baseURL: base, token: instance.deviceToken)
@@ -101,6 +111,7 @@ public final class ThreadStore: ObservableObject {
         // Independent of the fetches below — runs concurrently, off the hot
         // path (refresh refires on every socket frame).
         async let nickFetchAsync = api.nicknames()
+        async let prefsFetchAsync = api.prefs()
         async let gatesAsync = api.featureGates()
 
         let people = await api.roster()
@@ -113,6 +124,7 @@ public final class ThreadStore: ObservableObject {
         let tierRows = await api.tiers()
         // nil = fetch failed (keep what we hold); "" = genuinely never set.
         let nickFetch = await nickFetchAsync
+        let prefsFetch = await prefsFetchAsync
         let gates = await gatesAsync
         botsEnabled = gates.botsEnabled
         appsEnabled = gates.appsEnabled
@@ -130,11 +142,19 @@ public final class ThreadStore: ObservableObject {
             ? nickFetch?.blob : nil
         let heldNicknames = nicknames
         let pendingOps = nicknameOps
+        // The prefs blob (muted people) rides the same rules: adopt only a
+        // copy at least as new as ours; nil (failed fetch) keeps what we hold.
+        let prefsBlob = (prefsFetch != nil && prefsFetch!.version >= prefsVersion)
+            ? prefsFetch?.blob : nil
+        let heldMuted = mutedPeople
+        let pendingMutedOps = mutedOps
         let folded = await Task.detached(priority: .userInitiated) {
             Self.fold(instance: inst, myUserId: uid, peopleIn: people,
                       wrappedInstanceKey: wrappedInstanceKey, serverThreads: serverThreads,
                       nicknamesBlob: nickBlob, heldNicknames: heldNicknames,
-                      pendingOps: pendingOps, tierRows: tierRows)
+                      pendingOps: pendingOps, prefsBlob: prefsBlob,
+                      heldMuted: heldMuted, pendingMutedOps: pendingMutedOps,
+                      tierRows: tierRows)
         }.value
         instanceKeyB64 = folded.instanceKeyB64
         tierKeysB64 = folded.tierKeysB64
@@ -151,9 +171,13 @@ public final class ThreadStore: ObservableObject {
         nicknames = folded.nicknames
         if let nf = nickFetch, nf.version >= nicknamesVersion { nicknamesVersion = nf.version }
         displayLabels = folded.displayLabels
+        mutedPeople = folded.mutedPeople
+        if let pf = prefsFetch, pf.version >= prefsVersion { prefsVersion = pf.version }
+        pushMutedPeople()
         // A save that failed earlier left ops queued — retry off this refresh
         // (the web twin's queueNickRetry; without it a rename could be lost).
         if !nicknameOps.isEmpty { queueNickRetry(delay: 0) }
+        if !mutedOps.isEmpty { queuePrefsRetry(delay: 0) }
         // Hand the fresh names to the native feed models (live and parked) —
         // bubble headers resolve senders by uid, my name for them winning.
         NativeFeedModelCache.shared.updateSenderNames(instance: instance.id,
@@ -199,6 +223,9 @@ public final class ThreadStore: ObservableObject {
         // in (what titles, sender headers, and member lists display).
         var nicknames: [String: NicknameEntry]
         var displayLabels: [String: String]
+        // Muted people (#578), opened from the sealed prefs blob with the
+        // pending ops replayed — the nicknames treatment, mirrored.
+        var mutedPeople: Set<String>
         var rows: [ChatThread]
         // Raw server read watermarks by thread — merged into serverReadMarks
         // on the main actor (the fold runs detached and can't touch it).
@@ -212,6 +239,9 @@ public final class ThreadStore: ObservableObject {
                                          nicknamesBlob: String?,
                                          heldNicknames: [String: NicknameEntry],
                                          pendingOps: [String: NicknameEntry?],
+                                         prefsBlob: String? = nil,
+                                         heldMuted: Set<String> = [],
+                                         pendingMutedOps: [String: Bool] = [:],
                                          tierRows: [TierRow] = []) -> Folded {
         var people = peopleIn
         var instanceKeyB64: String?
@@ -266,6 +296,20 @@ public final class ThreadStore: ObservableObject {
         }
         let displayLabels = rosterLabels.reduce(into: [String: String]()) { out, kv in
             out[kv.key] = Nicknames.displayName(nicknames[kv.key], label: kv.value)
+        }
+        // Muted people (#578): the same adopt-or-hold + replay dance as the
+        // nicknames above — a blip never reads as "nobody muted", and a mute
+        // whose save hasn't landed yet must not visibly unmute on refresh.
+        var mutedPeople = heldMuted
+        if let blob = prefsBlob {
+            if blob.isEmpty {
+                mutedPeople = []
+            } else if let opened = try? ModPrefs.open(blobB64: blob, privPkcs8B64: instance.userPriv) {
+                mutedPeople = opened
+            }
+        }
+        for (uid, on) in pendingMutedOps {
+            if on { mutedPeople.insert(uid) } else { mutedPeople.remove(uid) }
         }
         // Member profile-photo blob ids, for DM/self avatars (decrypted under the
         // instance key, like the labels above). Groups use their own thread key.
@@ -425,7 +469,8 @@ public final class ThreadStore: ObservableObject {
                 })
             SharedThreadKeys.save(threadID: t.id, entry: .init(
                 key: raw, title: title, origin: instance.origin, group: t.kind == "group",
-                myUid: myUserId, names: memberNames.isEmpty ? nil : memberNames))
+                myUid: myUserId, names: memberNames.isEmpty ? nil : memberNames,
+                muted: t.muted ?? false))
             rows.append(ChatThread(
                 id: t.id,
                 kind: t.kind,
@@ -437,6 +482,7 @@ public final class ThreadStore: ObservableObject {
                                       manualUnreadAt: ReadState.manualUnreadAt(instance: instance.id, thread: t.id)),
                 pinned: t.pinned ?? false,
                 hidden: t.hidden ?? false,
+                muted: t.muted,
                 members: members,
                 threadKeyB64: raw.base64urlEncodedString(),
                 avatar: avatar,
@@ -460,7 +506,8 @@ public final class ThreadStore: ObservableObject {
         rows.sort(by: order)
         return Folded(instanceKeyB64: instanceKeyB64, tierKeysB64: tierKeysB64, people: people,
                       rosterLabels: rosterLabels, nicknames: nicknames,
-                      displayLabels: displayLabels, rows: rows, readMarks: readMarks)
+                      displayLabels: displayLabels, mutedPeople: mutedPeople,
+                      rows: rows, readMarks: readMarks)
     }
 
     // MARK: - Per-viewer names (#577)
@@ -599,6 +646,116 @@ public final class ThreadStore: ObservableObject {
         }
     }
 
+    // MARK: - Muted people (#578)
+
+    /// Mute or unmute a person, applying locally at once (the sync is
+    /// eventual, like the web's setPersonMuted). Their messages in shared
+    /// chats fold to a quiet stub and their pushes go passive; they never
+    /// find out, and the server can't read the muted set either. Returns
+    /// whether the save landed (false = applied locally, op queued, retried —
+    /// never lost silently).
+    @discardableResult
+    public func setPersonMuted(uid: String, muted on: Bool) async -> Bool {
+        guard !uid.isEmpty, uid != myUserId else { return false }
+        if on { mutedPeople.insert(uid) } else { mutedPeople.remove(uid) }
+        mutedOps[uid] = on
+        pushMutedPeople()
+        return await savePrefs()
+    }
+
+    // The live muted set, fanned out to every consumer that can't observe
+    // this store: the parked/live feed models (their stubs re-fold off the
+    // published set) and the NSE's shared park. Called whenever the set
+    // changes — a local toggle, a save's merge, or a refresh's server copy.
+    private func pushMutedPeople() {
+        NativeFeedModelCache.shared.updateMutedPeople(instance: instance.id, muted: mutedPeople)
+        let origin = instance.origin
+        let set = mutedPeople
+        Task.detached(priority: .utility) {
+            SharedMutedPeople.save(origin: origin, uids: set)
+        }
+    }
+
+    // Saves are serialized like the nicknames chain — two quick mutes must
+    // not interleave their read/POST pairs.
+    private var prefsSaveChain: Task<Bool, Never>?
+
+    private func savePrefs() async -> Bool {
+        let prev = prefsSaveChain
+        let task = Task { [weak self] () -> Bool in
+            _ = await prev?.value
+            guard let self else { return false }
+            return await self.savePrefsNow()
+        }
+        prefsSaveChain = task
+        return await task.value
+    }
+
+    /// Read-modify-write with compare-and-swap — saveNicknamesNow's exact
+    /// shape over the prefs blob: re-read, replay this device's pending ops,
+    /// seal to my own key, POST with the version read. A conflict re-reads
+    /// and retries; a failure leaves the ops queued for queuePrefsRetry.
+    /// Mirrors saveModPrefsNow in web/static/shell.js.
+    private func savePrefsNow() async -> Bool {
+        guard let api, !mutedOps.isEmpty else { return mutedOps.isEmpty }
+        let priv = instance.userPriv
+        let pub = instance.userPub
+        for _ in 0..<3 {
+            guard let (blob, version) = await api.prefs() else { break }
+            let included = mutedOps
+            // ECIES open + seal off the main actor, like the nicknames save.
+            let built = await Task.detached(priority: .userInitiated) { () -> (sealed: String, merged: Set<String>)? in
+                var merged: Set<String> = []
+                if !blob.isEmpty {
+                    guard let opened = try? ModPrefs.open(blobB64: blob, privPkcs8B64: priv) else {
+                        return nil // never overwrite a blob we can't read
+                    }
+                    merged = opened
+                }
+                for (uid, on) in included {
+                    if on { merged.insert(uid) } else { merged.remove(uid) }
+                }
+                guard let sealed = try? ModPrefs.seal(merged, recipientPubB64: pub) else { return nil }
+                return (sealed, merged)
+            }.value
+            guard let built else { break }
+            switch await api.postPrefs(blob: built.sealed, version: version) {
+            case .ok(let v):
+                prefsVersion = v
+                mutedPeople = built.merged // adopt another device's writes too
+                // Clear only what this save wrote — an op re-set mid-save stays.
+                for (uid, on) in included where mutedOps[uid] == on {
+                    mutedOps.removeValue(forKey: uid)
+                }
+                pushMutedPeople()
+                return true
+            case .conflict:
+                continue // fresh read next loop; the replay converges
+            case .failed:
+                break
+            }
+            break
+        }
+        queuePrefsRetry()
+        return false
+    }
+
+    // The nicknames retry, mirrored: a failed prefs save keeps trying while
+    // ops are queued (and every refresh re-drives it). One retry at a time.
+    private var prefsRetryScheduled = false
+    private func queuePrefsRetry(delay: UInt64 = 5) {
+        guard !prefsRetryScheduled, !mutedOps.isEmpty else { return }
+        prefsRetryScheduled = true
+        Task { [weak self] in
+            try? await Task.sleep(nanoseconds: delay * 1_000_000_000)
+            guard let self else { return }
+            self.prefsRetryScheduled = false
+            if !self.mutedOps.isEmpty {
+                _ = await self.savePrefs()
+            }
+        }
+    }
+
     // Pinned chats first, then most-recent activity — mirrors the web list.
     nonisolated public static func order(_ a: ChatThread, _ b: ChatThread) -> Bool {
         (a.pinned != b.pinned) ? a.pinned : a.lastAt > b.lastAt
@@ -675,6 +832,22 @@ public final class ThreadStore: ObservableObject {
         threads[i].pinned = pinned
         threads.sort(by: Self.order)
         Task { await api?.setPinned(thread: thread.id, pinned: pinned) }
+    }
+
+    /// Mute or unmute a chat: no unread dot, no notifications — the server
+    /// skips its pushes while muted, and the flag syncs to the user's other
+    /// devices. Optimistic local flip (ordering deliberately unchanged — a
+    /// muted chat keeps its place, it just stays quiet), then POST; the
+    /// follow-up refresh re-parks the SharedThreadKeys entry so the NSE's
+    /// belt-and-braces gate sees the new state without waiting for activity.
+    public func setMuted(_ thread: ChatThread, _ muted: Bool) {
+        guard let i = threads.firstIndex(where: { $0.id == thread.id }) else { return }
+        threads[i].muted = muted
+        let id = thread.id
+        Task {
+            await api?.setMuted(thread: id, muted: muted)
+            await refresh()
+        }
     }
 
     /// Close (hidden=true) or reopen (hidden=false) a chat. ThreadListView hides
