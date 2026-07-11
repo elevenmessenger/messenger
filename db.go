@@ -536,6 +536,10 @@ CREATE TABLE IF NOT EXISTS member_bots (
 		// blobs above, not even other members can open it; the server holds
 		// ciphertext either way.
 		"ALTER TABLE users ADD COLUMN nicknames_blob TEXT",
+		// Compare-and-swap counter for the blob above (same optimistic
+		// versioning as the mini-app state slots): a save from a stale read
+		// 409s instead of clobbering another device's write.
+		"ALTER TABLE users ADD COLUMN nicknames_version INTEGER NOT NULL DEFAULT 0",
 		// Open "community" groups (docs/community-and-tiers.md): a group any
 		// member can discover and self-join. visibility is 'invite' (default)
 		// or 'open'; open_key is the thread's AES key encrypted under the
@@ -849,18 +853,37 @@ func (db *DB) setUserDescriptionBlob(userID, blob string) error {
 
 // setUserNicknamesBlob stores the member's per-viewer name overrides (issue
 // #577), sealed to their OWN public key — readable only by their devices,
-// which share the keypair ("" clears it).
-func (db *DB) setUserNicknamesBlob(userID, blob string) error {
-	_, err := db.sql.Exec("UPDATE users SET nicknames_blob = ? WHERE id = ? AND COALESCE(is_agent, 0) = 0", blob, userID)
-	return err
+// which share the keypair ("" clears it). Optimistic versioning like the
+// mini-app state slots: baseVersion is what the writer last read; a stale base
+// writes nothing (ok=false, current version returned) so the caller re-reads,
+// replays its journaled ops, and retries. baseVersion < 0 skips the check —
+// the pre-versioning client's unconditional write, kept working on purpose.
+func (db *DB) setUserNicknamesBlob(userID, blob string, baseVersion int64) (int64, bool, error) {
+	q := "UPDATE users SET nicknames_blob = ?, nicknames_version = COALESCE(nicknames_version, 0) + 1 WHERE id = ? AND COALESCE(is_agent, 0) = 0"
+	args := []any{blob, userID}
+	if baseVersion >= 0 {
+		q += " AND COALESCE(nicknames_version, 0) = ?"
+		args = append(args, baseVersion)
+	}
+	res, err := db.sql.Exec(q, args...)
+	if err != nil {
+		return 0, false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, false, err
+	}
+	_, v, verr := db.userNicknamesBlob(userID) // where the row (or the winner) is now
+	return v, n > 0, verr
 }
 
 // userNicknamesBlob returns the member's own sealed nickname overrides ("" when
-// never set).
-func (db *DB) userNicknamesBlob(userID string) (string, error) {
+// never set) and the blob's version (0 until first write).
+func (db *DB) userNicknamesBlob(userID string) (string, int64, error) {
 	var blob string
-	err := db.sql.QueryRow("SELECT COALESCE(nicknames_blob, '') FROM users WHERE id = ?", userID).Scan(&blob)
-	return blob, err
+	var version int64
+	err := db.sql.QueryRow("SELECT COALESCE(nicknames_blob, ''), COALESCE(nicknames_version, 0) FROM users WHERE id = ?", userID).Scan(&blob, &version)
+	return blob, version, err
 }
 
 func (db *DB) userExists(id string) bool {
