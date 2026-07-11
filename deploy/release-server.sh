@@ -22,10 +22,20 @@
 # Needs: gh (authed, write access to $LCHAT_RELEASES_REPO), jq, go, and the
 # signing key at $LCHAT_RELEASE_KEY_FILE (1Password: "Eleven Messenger server
 # release signing key").
+#
+# Optional S3 mirror: set LCHAT_RELEASE_MIRROR_BUCKET (needs the aws CLI) and
+# every feed artifact is also copied to s3://<bucket>/releases/… — GitHub's
+# asset CDN serves freshly-clobbered manifests stale (and new binaries 404)
+# for minutes after a publish, and it's the fleet's only update path, so the
+# mirror is a second boring home for the same signed bytes. Updaters fall back
+# to it via LCHAT_RELEASE_MIRROR_URL (docs/server-releases.md § The S3 mirror);
+# the feed's Ed25519 signature + sha256s make the mirror availability-only,
+# never trusted. Unset, this script is unchanged.
 set -eu
 
 REPO="${LCHAT_RELEASES_REPO:-elevenmessenger/releases}"
 KEY="${LCHAT_RELEASE_KEY_FILE:-}"
+MIRROR_BUCKET="${LCHAT_RELEASE_MIRROR_BUCKET:-}"
 BIN=lchat-linux-amd64
 BIN_ARM=lchat-linux-arm64
 
@@ -37,6 +47,8 @@ case "${1:-}" in publish|promote)
     echo "release-server: set LCHAT_RELEASE_KEY_FILE to the signing key file" >&2; exit 1; }
   command -v jq >/dev/null || { echo "release-server: jq is required" >&2; exit 1; }
   command -v gh >/dev/null || { echo "release-server: gh is required" >&2; exit 1; }
+  [ -z "$MIRROR_BUCKET" ] || command -v aws >/dev/null || {
+    echo "release-server: LCHAT_RELEASE_MIRROR_BUCKET is set but the aws CLI is missing" >&2; exit 1; }
   ;;
 esac
 
@@ -58,6 +70,20 @@ fetch_payload() {
   fi
 }
 
+# mirror_upload <file> <key>: copy an artifact into the S3 mirror (no-op when
+# LCHAT_RELEASE_MIRROR_BUCKET is unset). Best-effort by design: by the time
+# this runs the GitHub half has already landed, so a failed mirror write warns
+# instead of aborting a half-done publish — a lagging mirror is harmless
+# (updaters use whichever verified feed is fresher).
+mirror_upload() {
+  [ -n "$MIRROR_BUCKET" ] || return 0
+  if aws s3 cp "$1" "s3://$MIRROR_BUCKET/releases/$2" >/dev/null; then
+    echo "mirrored $2 -> s3://$MIRROR_BUCKET/releases/$2"
+  else
+    echo "release-server: WARNING: mirror upload of $2 failed — the S3 mirror lags until the next publish/promote" >&2
+  fi
+}
+
 # sign_and_upload: sign $1 (payload json) and clobber the rolling feed asset.
 sign_and_upload() {
   "$TOOL" release sign --key "$KEY" --in "$1" --out "$TMP/manifest.json"
@@ -66,6 +92,9 @@ sign_and_upload() {
       --notes "Rolling release: manifest.json is the channel feed instances update from. See the messenger repo's docs/server-releases.md."
   gh release upload server "$TMP/manifest.json" -R "$REPO" --clobber
   "$TOOL" release verify --in "$TMP/manifest.json"
+  # Both publish and promote come through here, so the mirror's feed tracks
+  # every channel move, not just new builds.
+  mirror_upload "$TMP/manifest.json" manifest.json
 }
 
 cmd="${1:-}"; shift || true
@@ -90,6 +119,13 @@ publish)
   fi
   gh release create "server-$VER" -R "$REPO" --title "Server $VER" --notes "$NOTES" \
     "$TMP/$BIN" "$TMP/$BIN.sha256" "$TMP/$BIN_ARM" "$TMP/$BIN_ARM.sha256"
+  # Binaries mirror before the manifest that points at them, so the mirror
+  # never serves a feed whose mirror-side binaries don't exist yet. Keys copy
+  # the GitHub layout (server-<ver>/<asset>) — that's what the updater's
+  # mirror fallback derives from a primary binary URL.
+  for A in "$BIN" "$BIN.sha256" "$BIN_ARM" "$BIN_ARM.sha256"; do
+    mirror_upload "$TMP/$A" "server-$VER/$A"
+  done
 
   fetch_payload | jq \
     --arg ver "$VER" --arg sha "$SHA" --argjson size "$SIZE" --arg notes "$NOTES" \

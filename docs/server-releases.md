@@ -103,6 +103,35 @@ The updater downloads and *executes* native code, so the chain matters:
   validly signed) manifest can't downgrade a fleet. An intentional pull-back is
   a *re-signed* manifest with a newer timestamp, which still applies.
 
+## The S3 mirror
+
+GitHub's asset CDN is the feed's single point of failure — and it has served
+freshly-clobbered manifests stale (and brand-new binaries 404) for minutes
+after a publish (the gotcha above). The feed therefore also mirrors to S3
+(bucket: `infra/prod/releases.tf` — public-read GETs so boxes fetch
+anonymously, IAM-only writes, versioned for manifest rollback):
+
+- **Publish side:** set `LCHAT_RELEASE_MIRROR_BUCKET` and
+  `deploy/release-server.sh` copies everything it uploads to GitHub into
+  `s3://<bucket>/releases/…` too — `manifest.json` at the top (refreshed on
+  publish *and* promote), binaries under `server-<ver>/`. Unset, the script
+  is unchanged. Mirror writes are best-effort: a failure warns rather than
+  aborting a publish whose GitHub half already landed — a lagging mirror is
+  harmless because updaters use whichever verified feed is fresher.
+- **Fetch side:** set `LCHAT_RELEASE_MIRROR_URL` (a plain HTTPS base, e.g.
+  `https://<bucket>.s3.<region>.amazonaws.com/releases`) and the updater
+  falls back to the mirror when the primary fetch fails — or when it verifies
+  but is *stale*: generated_at older than the newest feed the box ever
+  accepted (the anti-replay stamp), which is exactly what the post-publish
+  CDN window looks like; a fresher mirror then wins. Binary downloads fall
+  back the same way. Every fallback logs loudly; a feed merely *equal* to the
+  stamp is indistinguishable from "no new release", so steady-state passes
+  never touch the mirror.
+
+The mirror adds availability, never trust: both paths run the identical
+Ed25519 manifest verification and sha256 binary check, so a compromised
+mirror can only cause a refusal, not an install.
+
 ## Publishing
 
 ```sh
