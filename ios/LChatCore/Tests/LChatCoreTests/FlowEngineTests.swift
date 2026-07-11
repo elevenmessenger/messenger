@@ -144,7 +144,7 @@ final class FlowEngineTests: XCTestCase {
         XCTAssertEqual(io.records.last?.value, "done")
         XCTAssertTrue(io.verbLog.contains { $0.0 == "markSetupComplete" })
         XCTAssertFalse(io.verbLog.contains { $0.0 == "deferBackupReminders" })
-        XCTAssertFalse(io.transcript.contains { $0.text.contains("come back to that key backup") })
+        XCTAssertFalse(io.transcript.contains { $0.text.contains("One more reminder") })
         // The tour stays web-only; Admin hops natively now.
         let allChips = io.transcript.flatMap { $0.chips ?? [] }.map(\.label)
         XCTAssertFalse(allChips.contains("Take the tour"))
@@ -189,7 +189,7 @@ final class FlowEngineTests: XCTestCase {
         // Greeting names the inviter; the passkey ask never renders; access
         // records the native reason; the name question is armed.
         XCTAssertTrue(io.transcript.first?.text.contains("Ciara invited you to Test Space") ?? false)
-        XCTAssertFalse(io.transcript.contains { $0.text.contains("Shall we save it behind a passkey") })
+        XCTAssertFalse(io.transcript.contains { $0.text.contains("Sign in with Eleven and your access is safe") })
         let access = io.records.first
         XCTAssertEqual(access?.step, "access")
         XCTAssertEqual(access?.value, "native")
@@ -204,7 +204,7 @@ final class FlowEngineTests: XCTestCase {
         // Finish: no backup nag (access is the sign-in), completion recorded.
         let fin = io.transcript.first { $0.extra.key == "q-finish" }
         XCTAssertNotNil(fin)
-        XCTAssertFalse(fin?.text.contains("access backup") ?? true)
+        XCTAssertFalse(fin?.text.contains("One more reminder") ?? true)
         XCTAssertEqual(io.records.last?.step, "finish")
         XCTAssertEqual(io.records.last?.value, "done")
         XCTAssertTrue(io.ended == false) // onEnd fires on env, not io — checked below

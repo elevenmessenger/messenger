@@ -206,18 +206,20 @@ export default {
         {
           if: "bridge.enrolled",
           set: { "vars.backedUp": true },
-          recordIfNew: { label: "Saved your credentials securely with a passkey", value: "passkey" },
-          sayIfNew: "Your key is safely backed up behind your passkey. ✅",
+          recordIfNew: { label: "Signed in — your space's key is safe", value: "passkey" },
+          sayIfNew: "You're signed in — your space's key is safe. ✅",
           goto: "finish",
         },
         // Someone who created this space from their Eleven sign-in page already
-        // holds a passkey — don't pitch passkeys from scratch, offer to add
-        // this space's key to theirs (keys-home).
+        // holds an account — don't pitch signing in from scratch, offer to add
+        // this space's key to it (keys-home).
         { if: "bridge.fromHome", goto: "keys-home" },
       ],
-      // The passkey ceremony returns asynchronously (a redirect back from the
+      // The sign-in ceremony returns asynchronously (a redirect back from the
       // home server); auto-detect that return and advance without a manual tap.
       settle: { when: "bridge.enrolled" },
+      // Member-facing language is "sign in" — never the mechanism (passkeys,
+      // backups). The lock-and-key framing carries the stakes instead.
       bubbles: [
         {
           text:
@@ -225,7 +227,7 @@ export default {
             "Everything here is locked with a key that exists only on your devices. There's no password reset and no support desk — not even whoever runs the server can read your messages or recover that key. That's not a flaw; it's the whole point.\n\n" +
             "But it means: right now, this browser holds the only key to your space. If it's lost — cleared, broken, stolen — your space is gone with it, and nobody can get it back.",
         },
-        { text: "Sign in with Eleven and your key stays safe with your passkey — one tap, and you'll be brought straight back." },
+        { text: "Sign in with Eleven and your key stays safe — one tap, your face or fingerprint, and you'll be brought straight back." },
       ],
       chips: [
         {
@@ -240,19 +242,19 @@ export default {
     {
       // The from-home variant of "keys": they signed in with Eleven to create
       // this space, so the ask is one addition, not a new concept. Mechanics
-      // are identical (the enrol popup signs into their existing passkey and
+      // are identical (the enrol popup signs into their existing account and
       // merges this space's key + name over the address-only stub).
       id: "keys-home",
       entries: [
         {
           if: "bridge.enrolled",
           set: { "vars.backedUp": true },
-          recordIfNew: { label: "Saved your credentials securely with a passkey", value: "passkey" },
-          sayIfNew: "Your key is safely backed up behind your passkey. ✅",
+          recordIfNew: { label: "Signed in — your space's key is safe", value: "passkey" },
+          sayIfNew: "You're signed in — your space's key is safe. ✅",
           goto: "finish",
         },
       ],
-      // Auto-detect the return from the home server's passkey ceremony (same as
+      // Auto-detect the return from the home server's sign-in ceremony (same as
       // the keys step above) so the user is carried on without tapping Continue.
       settle: { when: "bridge.enrolled" },
       bubbles: [
@@ -261,7 +263,7 @@ export default {
             "Last thing — the key. 🔑\n\n" +
             "This space is locked with a key that was just created here, in this browser. Your Eleven sign-in doesn't hold it yet — so if this browser is lost, the space goes with it.",
         },
-        { text: "Sign in and it's added to your passkey — one tap, and you'll be brought straight back." },
+        { text: "Sign in and it's added to your account — one tap, and you'll be brought straight back." },
       ],
       chips: [
         {
@@ -286,8 +288,8 @@ export default {
             step: "keys",
             label: {
               if: "bridge.enrolled",
-              then: "Saved your credentials securely with a passkey",
-              else: "Saved your credentials with a passkey (in your browser)",
+              then: "Signed in — your space's key is safe",
+              else: "Signed in (in this browser)",
             },
             value: "passkey",
           },
@@ -297,7 +299,7 @@ export default {
         {
           label: "It didn't work — skip for now",
           spent: "Skipped",
-          record: { step: "keys", label: "Skipped the credentials backup for now", value: "skipped" },
+          record: { step: "keys", label: "Skipped signing in for now", value: "skipped" },
           set: { "vars.backedUp": false },
           goto: "finish",
         },
@@ -310,12 +312,12 @@ export default {
       settle: { when: "bridge.enrolled", goto: "keys" },
       bubbles: [
         {
-          text: "I have to be straight with you: without a backup, one lost or cleared browser means this space and everything in it is gone — permanently, for everyone, and no one can help. I'll remind you again in a day or so.",
+          text: "I have to be straight with you: if you don't sign in, one lost or cleared browser means this space and everything in it is gone — permanently, for everyone, and no one can help. I'll remind you again in a day or so.",
         },
       ],
       chips: [
         {
-          label: "Go back and save it",
+          label: "Go back and sign in",
           advancing: false,
           effect: { verb: "savePasskey" },
           probe: { afterMs: 1500, unless: "bridge.enrolled", goto: "keys-waiting" },
@@ -323,7 +325,7 @@ export default {
         {
           label: "I understand the risk",
           spent: "Understood",
-          record: { step: "keys", label: "Skipped the credentials backup for now", value: "skipped" },
+          record: { step: "keys", label: "Skipped signing in for now", value: "skipped" },
           set: { "vars.backedUp": false },
           goto: "finish",
         },
@@ -342,12 +344,21 @@ export default {
           text: [
             "That's it — {space.name|your space} is ready! 🎉\n\n",
             "Everything we just set up lives in your Admin panel — invite links, the space's name and photo, who can invite. Type `/admin` anywhere to open it; it's yours alone as this space's admin.",
-            { if: "!vars.backedUp", text: "\n\nAnd do come back to that key backup soon." },
+            // The one honest parting warning for an admin who chose "Not now":
+            // plain consequences, no mechanism talk, and the way out right there.
+            {
+              if: "!vars.backedUp",
+              text:
+                "\n\nOne more reminder before you go: you haven't signed in, so this browser holds the only key to this space. If it's lost or cleared, the space is gone with it — for everyone. Sign in any time and it's safe.",
+            },
           ],
         },
         { text: "Where would you like to start?" },
       ],
       chips: [
+        // The parting reminder's action — finish-line chips stay live, and the
+        // completion poll picks the sign-in up even after the flow has ended.
+        { if: "!vars.backedUp", label: "Sign in", advancing: false, effect: { verb: "savePasskey" } },
         // Native hops threads too (the conversation model's openAdmin verb).
         { label: "Open admin", advancing: false, effect: { verb: "openAdmin" } },
         // The tour is the web's guided overlay — web-only for now.
