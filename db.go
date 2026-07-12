@@ -426,6 +426,18 @@ CREATE TABLE IF NOT EXISTS blocks (
   created_at INTEGER NOT NULL,
   PRIMARY KEY (blocker_id, blocked_id)
 );
+-- bans (issue #578): removal that stays removed. Bans key on the member's
+-- PUBLIC KEY — the one durable handle in an E2EE roster — so the same key
+-- can't re-register through any invite (admin, member, or cohort). Honest
+-- limit, documented in docs/moderation.md: a determined person with a fresh
+-- invite and a fresh keypair is a new stranger; a ban stops re-entry, not
+-- reincarnation — pair it with pausing member invites during trouble.
+CREATE TABLE IF NOT EXISTS bans (
+  public_key TEXT PRIMARY KEY,
+  user_id    TEXT NOT NULL,
+  banned_by  TEXT NOT NULL,
+  banned_at  INTEGER NOT NULL
+);
 -- reports (issue #578): the moderation queue's METADATA — who reported whom,
 -- where, and what became of it. The report's CONTENT (category, words, quoted
 -- evidence) never lands here: it travels in report_blobs, sealed to each
@@ -814,6 +826,11 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_checkpoints_seq_from ON checkpoints(seq_fr
 		// welcome DM). Enforced server-side at DM creation, where a client-only
 		// check would be bypassable. A routing preference, never content.
 		"ALTER TABLE users ADD COLUMN dm_privacy TEXT NOT NULL DEFAULT ''",
+		// Invite lineage (issue #578): which member's invite brought this
+		// person in ('' for admin/setup invites and everyone pre-dating the
+		// column). Written at claim time; the report queue shows it so a
+		// problem member's way in is visible.
+		"ALTER TABLE users ADD COLUMN invited_by TEXT NOT NULL DEFAULT ''",
 	} {
 		if _, err := db.sql.Exec(c); err != nil && !strings.Contains(err.Error(), "duplicate column") {
 			return err
@@ -1247,6 +1264,14 @@ func (db *DB) userPrefsBlob(userID string) (string, int64, error) {
 	return blob, version, err
 }
 
+// userCreatedAt returns when a member joined (0 when unknown) — the
+// moderation brakes use it for new-member probation.
+func (db *DB) userCreatedAt(id string) int64 {
+	var t int64
+	db.sql.QueryRow("SELECT COALESCE(created_at, 0) FROM users WHERE id = ?", id).Scan(&t)
+	return t
+}
+
 func (db *DB) userExists(id string) bool {
 	var x int
 	return db.sql.QueryRow("SELECT 1 FROM users WHERE id = ?", id).Scan(&x) == nil
@@ -1469,6 +1494,11 @@ func (db *DB) claimKeyInvite(id, deviceLabel, wrappedSelf, claimSecret string) (
 		// records the key wrapped to the fresh keypair they just generated.
 		if err := db.addThreadMember(ki.ThreadID, ki.UserID, wrappedSelf); err != nil {
 			return "", false, err
+		}
+		// Invite lineage (issue #578): the pending DM's other member is who
+		// invited them — recorded so moderation can see a member's way in.
+		if inviter, ok := db.otherThreadMember(ki.ThreadID, ki.UserID); ok {
+			_, _ = db.sql.Exec("UPDATE users SET invited_by = ? WHERE id = ? AND COALESCE(invited_by, '') = ''", inviter, ki.UserID)
 		}
 	}
 	if ki.GrantsAdmin {
@@ -1804,6 +1834,7 @@ func (db *DB) removeUser(id string) error {
 		{"DELETE FROM tier_keys WHERE user_id = ?", []any{id}},
 		{"DELETE FROM dm_pairs WHERE user_a = ? OR user_b = ?", []any{id, id}},
 		{"DELETE FROM messages WHERE author_hash = ?", []any{id}},
+		{"DELETE FROM scheduled_messages WHERE author_id = ?", []any{id}},
 		{"DELETE FROM push_subscriptions WHERE user_id = ?", []any{id}},
 		{"DELETE FROM users WHERE id = ?", []any{id}},
 	} {
@@ -3142,6 +3173,9 @@ type Report struct {
 	Blob          string `json:"blob,omitempty"`
 	ReporterCount int    `json:"reporter_count"`
 	ReportedCount int    `json:"reported_count"`
+	// InvitedBy is who brought the reported member in ('' when unknown) —
+	// invite hygiene for the queue (issue #578).
+	InvitedBy string `json:"invited_by,omitempty"`
 }
 
 // createReport stores the queue row + the per-admin sealed content blobs in
@@ -3189,7 +3223,8 @@ func (db *DB) listReports(forAdminID string) ([]Report, error) {
 		  r.status, r.action, r.resolved_by, r.resolved_at,
 		  COALESCE((SELECT blob FROM report_blobs b WHERE b.report_id = r.id AND b.admin_id = ?), ''),
 		  (SELECT COUNT(*) FROM reports x WHERE x.reporter_id = r.reporter_id),
-		  (SELECT COUNT(*) FROM reports x WHERE x.reported_id = r.reported_id)
+		  (SELECT COUNT(*) FROM reports x WHERE x.reported_id = r.reported_id),
+		  COALESCE((SELECT invited_by FROM users u WHERE u.id = r.reported_id), '')
 		FROM reports r
 		ORDER BY (r.status = 'open') DESC, r.created_at DESC
 		LIMIT 500`, forAdminID)
@@ -3202,7 +3237,7 @@ func (db *DB) listReports(forAdminID string) ([]Report, error) {
 		var r Report
 		if err := rows.Scan(&r.ID, &r.CreatedAt, &r.ReporterID, &r.ReportedID, &r.ThreadID,
 			&r.Status, &r.Action, &r.ResolvedBy, &r.ResolvedAt, &r.Blob,
-			&r.ReporterCount, &r.ReportedCount); err != nil {
+			&r.ReporterCount, &r.ReportedCount, &r.InvitedBy); err != nil {
 			return nil, err
 		}
 		out = append(out, r)
@@ -3344,6 +3379,23 @@ func (db *DB) blockersOf(userID string) (map[string]bool, error) {
 		out[u] = true
 	}
 	return out, rows.Err()
+}
+
+// addBan records a banned public key. Idempotent.
+func (db *DB) addBan(publicKey, userID, bannedBy string) error {
+	_, err := db.sql.Exec(
+		"INSERT OR IGNORE INTO bans(public_key, user_id, banned_by, banned_at) VALUES(?, ?, ?, ?)",
+		publicKey, userID, bannedBy, time.Now().Unix(),
+	)
+	return err
+}
+
+// keyBanned reports whether a public key is banned — checked wherever a key
+// registers (setPubkey covers every invite path, since a member exists only
+// once their key does).
+func (db *DB) keyBanned(publicKey string) bool {
+	var x int
+	return db.sql.QueryRow("SELECT 1 FROM bans WHERE public_key = ?", publicKey).Scan(&x) == nil
 }
 
 // setThreadMuted mutes (muted=true) or unmutes (muted=false) a chat for one

@@ -928,8 +928,10 @@ export const app = defineApp({
       const repeat =
         (rep.reported_count > 1 ? ` · named in ${rep.reported_count} reports` : "") +
         (rep.reporter_count > 1 ? ` · reporter has filed ${rep.reporter_count}` : "");
+      // Invite hygiene (issue #578): how the reported member got in.
+      const lineage = rep.invited_by_name ? ` · invited by ${rep.invited_by_name}` : "";
       byline.textContent =
-        `Reported by ${rep.reporter_name}` + (rep.thread_name ? ` in ${rep.thread_name}` : "") + repeat;
+        `Reported by ${rep.reporter_name}` + (rep.thread_name ? ` in ${rep.thread_name}` : "") + repeat + lineage;
       box.appendChild(byline);
 
       if (rep.content) {
@@ -1073,6 +1075,19 @@ export const app = defineApp({
             return "keep";
           if (!(await bridge.removeFromSpace(rep.reported_id))) return false;
           return bridge.resolveReport(rep.id, "removed_space");
+        });
+        // The top rung: removal that stays removed — their key can't come
+        // back through any invite (a fresh identity still could; pausing
+        // member invites is the companion move during a spam wave).
+        actBtn("Remove & ban", true, async () => {
+          if (
+            !confirm(
+              `Ban ${rep.reported_name}? They're removed from the space and can't rejoin with any invite. This can't be undone.`,
+            )
+          )
+            return "keep";
+          if (!(await bridge.banFromSpace(rep.reported_id))) return false;
+          return bridge.resolveReport(rep.id, "banned");
         });
       }
       box.appendChild(acts);
