@@ -10,10 +10,13 @@ public *ledger* repo is still roadmap — see `docs/planet-scale.md`).
   band words — see below), the version distribution, whether the shared
   services (home / push / cloud / connect) are up, and fleet-backup
   replication health.
-- **The books** (`books.html` + `books.json`) — income, in aggregate: active
-  paid subscriptions (total and by tier — tier names are the public price
-  book), MRR in EUR, and gross collected this month — plus infrastructure
-  spend, itemized per provider (AWS, Hetzner, Anthropic API, claude.ai).
+- **The books** (`books.html` + `books.json`) — two clearly-headed halves.
+  **Income**, in aggregate: active paid subscriptions (total and by tier —
+  tier names are the public price book), MRR in EUR, and gross collected this
+  month. **Expenditure**, itemized per provider (AWS, Hetzner, Anthropic API,
+  claude.ai, DNSimple, Apple Developer). Each section renders independently:
+  a degraded income feed shows its notice inside the Income section and never
+  hides Expenditure.
 - **The carbon tally** (`carbon.html` + `carbon.json`) — the running estimate
   of the CO₂e cost of the LLM tokens spent *building* Eleven, as a cumulative
   chart + ledger with everyday equivalents. Unlike the other two feeds, the
@@ -132,7 +135,9 @@ configured / Stripe is unreachable):
     { "provider": "aws", "month_to_date_cents": 1234, "currency": "usd" },
     { "provider": "hetzner", "monthly_cents": 1400, "currency": "eur" },
     { "provider": "anthropic", "month_to_date_cents": 250, "currency": "usd" },
-    { "provider": "claude.ai", "monthly_cents": 2000, "currency": "usd" }
+    { "provider": "claude.ai", "monthly_cents": 2000, "currency": "usd" },
+    { "provider": "dnsimple", "month_to_date_cents": 2450, "currency": "usd" },
+    { "provider": "apple", "yearly_cents": 9900, "currency": "eur" }
   ] }
 }
 ```
@@ -143,9 +148,11 @@ gross of positive `charge`/`payment` balance transactions since the month
 started (refunds and payouts excluded — it's gross income, not net cash).
 
 `expenses` is infrastructure spend, itemized per provider — the deliberate
-mirror image of income's aggregation (see the privacy rules above). Two
-provider shapes exist: metered providers carry `month_to_date_cents`, flat
-subscriptions carry `monthly_cents`; each in its own billing currency.
+mirror image of income's aggregation (see the privacy rules above). Three
+provider shapes exist, exactly one amount key each: metered providers carry
+`month_to_date_cents`, flat monthly subscriptions `monthly_cents`, flat
+yearly ones `yearly_cents` — each as billed, in its own billing currency (a
+yearly fee is published yearly, never divided into a fake monthly).
 
 - **aws** — month-to-date UnblendedCost from Cost Explorer (a us-east-1
   global endpoint, regardless of where the bucket lives). CE bills ~$0.01
@@ -165,6 +172,20 @@ subscriptions carry `monthly_cents`; each in its own billing currency.
   not the sidecars' completion key. Same cache treatment as AWS.
 - **claude.ai** — the claude.ai subscription: fixed monthly with no API for
   it, so the operator-set constant `STATUS_CLAUDE_MONTHLY_CENTS` (USD).
+- **dnsimple** — the product domains (elevenmessenger.com, 11ch.at,
+  11factor.org): month-to-date from the billing-charges API
+  (`GET https://api.dnsimple.com/v2/{account}/billing/charges` with
+  `start_date`/`end_date`; `collected` charges summed — refunds are not
+  spend). Amounts arrive as decimal dollar strings with **no currency field**,
+  so the published `usd` is the documented constant (DNSimple's price book is
+  USD), not parsed. Authenticated with `STATUS_DNSIMPLE_TOKEN` +
+  `STATUS_DNSIMPLE_ACCOUNT` — an account API token, read-only use here, never
+  echoed. Same cache treatment as AWS; more than one page of charges in a
+  month counts as failure (a partial sum never publishes).
+- **apple** — the Apple Developer Program membership: fixed yearly with no
+  billing API, so the operator-set constant `STATUS_APPLE_YEARLY_CENTS`
+  (EUR), published as billed (`yearly_cents`) — never divided into a fake
+  monthly.
 
 No providers → the whole `expenses` object is omitted. Expenses ride the
 degraded income-unavailable shape too — a Stripe outage doesn't hide spend
@@ -231,10 +252,12 @@ carries the sources and the "as of" date).
 2. **Creds on the box**: write `/data/status.env` with
    `AWS_ACCESS_KEY_ID=…` / `AWS_SECRET_ACCESS_KEY=…` (the status-publisher
    key also covers the Cost Explorer read), plus the optional expense vars:
-   `STATUS_HETZNER_MONTHLY_CENTS=…`, `STATUS_CLAUDE_MONTHLY_CENTS=…`, and
-   `STATUS_ANTHROPIC_ADMIN_KEY=…` (an `sk-ant-admin…` key with read-only
-   usage scope — never the sidecars' completion key). `chown lchat:lchat`,
-   `chmod 0600`.
+   `STATUS_HETZNER_MONTHLY_CENTS=…`, `STATUS_CLAUDE_MONTHLY_CENTS=…`,
+   `STATUS_APPLE_YEARLY_CENTS=…`, `STATUS_ANTHROPIC_ADMIN_KEY=…` (an
+   `sk-ant-admin…` key with read-only usage scope — never the sidecars'
+   completion key), and `STATUS_DNSIMPLE_TOKEN=…` + `STATUS_DNSIMPLE_ACCOUNT=…`
+   (a DNSimple account API token — read-only use here, never echoed — plus
+   the numeric account id). `chown lchat:lchat`, `chmod 0600`.
 3. **Pages on the box**: `scp web/status/{index.html,books.html,carbon.html,carbon.json,contributors.html,contributors.json,icon-192.png}
    root@<box>:/opt/lchat/status-pages/`.
 4. **Install the timer**: `scp deploy/status-publish.sh root@<box>:/opt/lchat/`

@@ -82,9 +82,12 @@
 #                       bucket, no Delete, plus ce:GetCostAndUsage for the
 #                       expenses section). chown lchat, chmod 0600. Optional
 #                       expense vars ride here too: STATUS_HETZNER_MONTHLY_CENTS,
-#                       STATUS_CLAUDE_MONTHLY_CENTS, STATUS_ANTHROPIC_ADMIN_KEY
-#                       (an sk-ant-admin… key with read-only usage scope — NOT
-#                       the sidecars' completion key).
+#                       STATUS_CLAUDE_MONTHLY_CENTS, STATUS_APPLE_YEARLY_CENTS,
+#                       STATUS_ANTHROPIC_ADMIN_KEY (an sk-ant-admin… key with
+#                       read-only usage scope — NOT the sidecars' completion
+#                       key), and STATUS_DNSIMPLE_TOKEN + STATUS_DNSIMPLE_ACCOUNT
+#                       (an account API token — read-only use here, never
+#                       echoed — plus the numeric account id).
 #   /opt/lchat/status-pages/ — the viewer pages, copied from web/status/
 #                       (index.html, books.html, carbon.html, carbon.json,
 #                       contributors.html, contributors.json, icon-192.png).
@@ -549,9 +552,47 @@ fetch_anthropic_cents() {
        FROM json_each(readfile('$f'), '\$.data') d, json_each(d.value, '\$.results') r"
 }
 
+# fetch_dnsimple_cents <month> — one billing-charges page from DNSimple's API
+# (the product domains live there): GET /v2/{account}/billing/charges with
+# start_date=<month>-01 / end_date=<tomorrow> (ISO dates; tomorrow so today's
+# charges are included), per_page=100. A month of domain charges is a handful —
+# pagination.total_pages > 1 counts as failure (a partial sum must never
+# publish). Amounts are decimal strings of DOLLARS ("14.50"); the response
+# carries NO currency field, so the published currency is the documented
+# constant (DNSimple's price book is USD), not parsed. Only `collected`
+# charges sum — a refunded charge is not spend — and every summed amount must
+# be a plain decimal or the fetch counts as failed. STATUS_DNSIMPLE_TOKEN is
+# an account API token, read-only use here: it rides only in the
+# Authorization header (-sS keeps curl from printing it) and must never be
+# echoed or logged. Dry-run twin reads a fixture instead.
+fetch_dnsimple_cents() {
+  local month=$1 f="$TMP/dnsimple-charges.json" end amt
+  if [ -n "$DRY_RUN" ]; then
+    [ -f "$FIXDIR/dnsimple-charges.json" ] || return 1
+    cp "$FIXDIR/dnsimple-charges.json" "$f"
+  else
+    [ -n "${STATUS_DNSIMPLE_TOKEN:-}" ] && [ -n "${STATUS_DNSIMPLE_ACCOUNT:-}" ] || return 1
+    end=$(sqj "SELECT date('now','+1 day')")
+    curl -sS --fail --max-time 30 \
+      -H "Authorization: Bearer $STATUS_DNSIMPLE_TOKEN" \
+      "https://api.dnsimple.com/v2/$STATUS_DNSIMPLE_ACCOUNT/billing/charges?start_date=${month}-01&end_date=$end&per_page=100" \
+      > "$f" || return 1
+  fi
+  [ "$(sqj "SELECT json_valid(readfile('$f')) AND json_type(readfile('$f'), '\$.data')='array'")" = "1" ] || return 1
+  [ "$(sqj "SELECT COALESCE(json_extract(readfile('$f'), '\$.pagination.total_pages'), 1) <= 1")" = "1" ] || return 1
+  while IFS= read -r amt; do
+    case "$amt" in ''|.|*[!0-9.]*|*.*.*) return 1 ;; esac
+  done < <(sqj "SELECT json_extract(c.value, '\$.total_amount')
+                FROM json_each(readfile('$f'), '\$.data') c
+                WHERE json_extract(c.value, '\$.state')='collected'")
+  sqj "SELECT CAST(ROUND(COALESCE(SUM(json_extract(c.value, '\$.total_amount')), 0) * 100) AS INTEGER)
+       FROM json_each(readfile('$f'), '\$.data') c
+       WHERE json_extract(c.value, '\$.state')='collected'"
+}
+
 # cached_cost_cents <provider> <month> — the shared fetch-through-cache for
-# the metered providers (aws, anthropic — both fetch_<provider>_cents above).
-# Both APIs charge or rate-limit per request (Cost Explorer bills ~$0.01 per
+# the metered providers (aws, anthropic, dnsimple — fetch_<provider>_cents above).
+# These APIs charge or rate-limit per request (Cost Explorer bills ~$0.01 per
 # query) and this script runs every 5 minutes — an uncached publisher would
 # spend real money asking how much it spends. So each provider's result is
 # cached in $COSTS_CACHE and refetched only when its entry is older than
@@ -608,6 +649,13 @@ cached_cost_cents() {
 #               the bot sidecars' API spend.
 #   claude.ai — the claude.ai subscription: fixed monthly, no API for it, so
 #               the operator-set constant STATUS_CLAUDE_MONTHLY_CENTS (USD).
+#   dnsimple  — the product domains (elevenmessenger.com, 11ch.at,
+#               11factor.org): billing-charges month-to-date (metered;
+#               cached), USD.
+#   apple     — the Apple Developer Program membership: fixed YEARLY, no
+#               billing API, so the operator-set constant
+#               STATUS_APPLE_YEARLY_CENTS (EUR). Published as billed —
+#               yearly_cents, never divided into a fake monthly.
 expenses_object() {
   local month providers="" cents
   month=$(sqj "SELECT strftime('%Y-%m','now')")
@@ -623,6 +671,12 @@ expenses_object() {
 
   cents=$(env_cents "${STATUS_CLAUDE_MONTHLY_CENTS:-}")
   [ -n "$cents" ] && providers="${providers:+$providers,}$(sqj "SELECT json_object('provider','claude.ai','monthly_cents',$cents,'currency','usd')")"
+
+  cents=$(cached_cost_cents dnsimple "$month")
+  [ -n "$cents" ] && providers="${providers:+$providers,}$(sqj "SELECT json_object('provider','dnsimple','month_to_date_cents',$cents,'currency','usd')")"
+
+  cents=$(env_cents "${STATUS_APPLE_YEARLY_CENTS:-}")
+  [ -n "$cents" ] && providers="${providers:+$providers,}$(sqj "SELECT json_object('provider','apple','yearly_cents',$cents,'currency','eur')")"
 
   [ -n "$providers" ] || return 0
   sqj "SELECT json_object('month', '$month', 'providers', json('[$providers]'))"
@@ -899,11 +953,11 @@ EOF
     echo "LCHAT_STRIPE_SECRET_KEY=sk_test_dryrun_not_a_real_key" > "$FIXDIR/cloud.env"
   fi
 
-  # Expense fixtures (STATUS_DRY_EXPENSES=omit|stale-cache; default = all four
+  # Expense fixtures (STATUS_DRY_EXPENSES=omit|stale-cache; default = all six
   # providers resolve). The cost cache is repointed into FIXDIR — the dry run
-  # never touches $DATA_DIR. Both metered fixtures carry fixture-only ids
-  # (request id, workspace id): only the parsed integers may survive into
-  # books.json — the leak grep below is the proof.
+  # never touches $DATA_DIR. The metered fixtures carry fixture-only ids
+  # (request id, workspace id, charge references/domains): only the parsed
+  # integers may survive into books.json — the leak grep below is the proof.
   COSTS_CACHE="$FIXDIR/costs-cache.json"
   case "${STATUS_DRY_EXPENSES:-}" in
     omit)
@@ -911,21 +965,25 @@ EOF
       # and then the whole expenses object, is omitted.
       STATUS_HETZNER_MONTHLY_CENTS=""
       STATUS_CLAUDE_MONTHLY_CENTS=""
+      STATUS_APPLE_YEARLY_CENTS=""
       ;;
     stale-cache)
-      # No metered fixtures (both "fetches" fail) but valid same-month cache
-      # entries well past the max age → the stale figures serve rather than
-      # vanishing (stale beats absent for month-to-date).
+      # No metered fixtures (all three "fetches" fail) but valid same-month
+      # cache entries well past the max age → the stale figures serve rather
+      # than vanishing (stale beats absent for month-to-date).
       STATUS_HETZNER_MONTHLY_CENTS=""
       STATUS_CLAUDE_MONTHLY_CENTS=""
+      STATUS_APPLE_YEARLY_CENTS=""
       sqj "SELECT json_object(
         'aws',       json_object('fetched_at', strftime('%s','now') - 999999, 'month', strftime('%Y-%m','now'), 'month_to_date_cents', 999),
-        'anthropic', json_object('fetched_at', strftime('%s','now') - 999999, 'month', strftime('%Y-%m','now'), 'month_to_date_cents', 888))" \
+        'anthropic', json_object('fetched_at', strftime('%s','now') - 999999, 'month', strftime('%Y-%m','now'), 'month_to_date_cents', 888),
+        'dnsimple',  json_object('fetched_at', strftime('%s','now') - 999999, 'month', strftime('%Y-%m','now'), 'month_to_date_cents', 777))" \
         > "$COSTS_CACHE"
       ;;
     *)
       STATUS_HETZNER_MONTHLY_CENTS=1400
       STATUS_CLAUDE_MONTHLY_CENTS=2000
+      STATUS_APPLE_YEARLY_CENTS=9900
       # Cost Explorer shape; Amount 12.3399999 USD exercises the cents rounding (→ 1234).
       cat > "$FIXDIR/aws-ce.json" <<'EOF'
 {"ce_fixture_request_id":"req_fixture_1","ResultsByTime":[{"TimePeriod":{"Start":"2026-07-01","End":"2026-07-12"},"Total":{"UnblendedCost":{"Amount":"12.3399999","Unit":"USD"}},"Groups":[],"Estimated":true}]}
@@ -940,6 +998,21 @@ EOF
  {"starting_at":"2026-07-02T00:00:00Z","ending_at":"2026-07-03T00:00:00Z",
   "results":[{"amount":"99.5","currency":"USD","workspace_id":"wrkspc_fixture_1"}]}
 ],"has_more":false,"next_page":null}
+EOF
+      # DNSimple billing-charges shape (amounts = decimal DOLLAR strings, no
+      # currency field, pagination envelope): two collected charges
+      # (14.50 + 10.00 → 2450 cents) plus a refunded one that must NOT count —
+      # the state filter is part of the contract. References and domains are
+      # fixture markers that must not survive aggregation.
+      cat > "$FIXDIR/dnsimple-charges.json" <<'EOF'
+{"data":[
+ {"invoiced_at":"2026-07-02T09:00:00Z","total_amount":"14.50","balance_amount":"0.00","reference":"dnsfix-1001","state":"collected",
+  "items":[{"description":"Renewal dnsfix-one.example","amount":"14.50","product_id":11,"product_type":"domain-renewal","product_reference":"dnsfix-one.example"}]},
+ {"invoiced_at":"2026-07-03T09:00:00Z","total_amount":"10.00","balance_amount":"0.00","reference":"dnsfix-1002","state":"collected",
+  "items":[{"description":"Renewal dnsfix-two.example","amount":"10.00","product_id":12,"product_type":"domain-renewal","product_reference":"dnsfix-two.example"}]},
+ {"invoiced_at":"2026-07-04T09:00:00Z","total_amount":"14.50","balance_amount":"0.00","reference":"dnsfix-1003","state":"refunded",
+  "items":[{"description":"Register dnsfix-three.example","amount":"14.50","product_id":13,"product_type":"domain-registration","product_reference":"dnsfix-three.example"}]}
+],"pagination":{"current_page":1,"per_page":100,"total_entries":3,"total_pages":1}}
 EOF
       ;;
   esac
@@ -976,7 +1049,7 @@ EOF
   # Self-checks: valid JSON, and no per-payer fixture value leaked through.
   sqj "SELECT CASE WHEN json_valid(readfile('$outdir/fleet.json')) AND json_valid(readfile('$outdir/books.json')) THEN 'ok' ELSE 'INVALID' END" \
     | grep -qx ok || { echo "dry-run: output is not valid JSON" >&2; exit 1; }
-  if grep -qE 'sub_fixture|cus_fixture|txn_fixture|req_fixture|ce_fixture|wrkspc_fixture|\.example' "$outdir/fleet.json" "$outdir/books.json"; then
+  if grep -qE 'sub_fixture|cus_fixture|txn_fixture|req_fixture|ce_fixture|wrkspc_fixture|dnsfix|\.example' "$outdir/fleet.json" "$outdir/books.json"; then
     echo "dry-run: PRIVACY LEAK — a per-payer/provider-account id or hostname reached the output" >&2
     exit 1
   fi
@@ -994,11 +1067,11 @@ EOF
     exit 1
   fi
   # Expenses: itemized by design, but the shape is still pinned — and the
-  # cache seams must behave (cached_cost_cents). Default: all four providers
+  # cache seams must behave (cached_cost_cents). Default: all six providers
   # from fixtures/env, with the metered results freshly cached; omit: no
-  # expenses key at all; stale-cache: both metered fetches failed and the
-  # seeded same-month cache served (aws 999 / anthropic 888).
-  local aws_c an_c
+  # expenses key at all; stale-cache: all three metered fetches failed and the
+  # seeded same-month cache served (aws 999 / anthropic 888 / dnsimple 777).
+  local aws_c an_c dn_c
   aws_c=$(sqj "SELECT json_extract(readfile('$outdir/books.json'), '\$.expenses.providers[0].month_to_date_cents')")
   case "${STATUS_DRY_EXPENSES:-}" in
     omit)
@@ -1007,20 +1080,26 @@ EOF
       ;;
     stale-cache)
       an_c=$(sqj "SELECT json_extract(readfile('$outdir/books.json'), '\$.expenses.providers[1].month_to_date_cents')")
-      [ "$aws_c" = "999" ] && [ "$an_c" = "888" ] ||
-        { echo "dry-run: stale same-month cache must serve on fetch failure (got aws='$aws_c' anthropic='$an_c')" >&2; exit 1; }
+      dn_c=$(sqj "SELECT json_extract(readfile('$outdir/books.json'), '\$.expenses.providers[2].month_to_date_cents')")
+      [ "$aws_c" = "999" ] && [ "$an_c" = "888" ] && [ "$dn_c" = "777" ] ||
+        { echo "dry-run: stale same-month cache must serve on fetch failure (got aws='$aws_c' anthropic='$an_c' dnsimple='$dn_c')" >&2; exit 1; }
       ;;
     *)
       an_c=$(sqj "SELECT json_extract(readfile('$outdir/books.json'), '\$.expenses.providers[2].month_to_date_cents')")
+      dn_c=$(sqj "SELECT json_extract(readfile('$outdir/books.json'), '\$.expenses.providers[4].month_to_date_cents')")
       [ "$aws_c" = "1234" ] || { echo "dry-run: CE fixture must yield 1234 cents (got '$aws_c')" >&2; exit 1; }
       [ "$an_c" = "250" ]   || { echo "dry-run: anthropic fixture must yield 250 cents (got '$an_c')" >&2; exit 1; }
+      [ "$dn_c" = "2450" ]  || { echo "dry-run: dnsimple fixture must yield 2450 cents — collected only (got '$dn_c')" >&2; exit 1; }
       [ "$(sqj "SELECT json_extract(readfile('$outdir/books.json'), '\$.expenses.providers[1].monthly_cents')")" = "1400" ] ||
         { echo "dry-run: hetzner constant must yield 1400 cents" >&2; exit 1; }
       [ "$(sqj "SELECT json_extract(readfile('$outdir/books.json'), '\$.expenses.providers[3].monthly_cents')")" = "2000" ] ||
         { echo "dry-run: claude.ai constant must yield 2000 cents" >&2; exit 1; }
+      [ "$(sqj "SELECT json_extract(readfile('$outdir/books.json'), '\$.expenses.providers[5].yearly_cents')")" = "9900" ] ||
+        { echo "dry-run: apple constant must yield 9900 cents, as billed (yearly)" >&2; exit 1; }
       [ -f "$COSTS_CACHE" ] &&
       [ "$(sqj "SELECT json_extract(readfile('$COSTS_CACHE'), '\$.aws.month_to_date_cents')")" = "1234" ] &&
-      [ "$(sqj "SELECT json_extract(readfile('$COSTS_CACHE'), '\$.anthropic.month_to_date_cents')")" = "250" ] ||
+      [ "$(sqj "SELECT json_extract(readfile('$COSTS_CACHE'), '\$.anthropic.month_to_date_cents')")" = "250" ] &&
+      [ "$(sqj "SELECT json_extract(readfile('$COSTS_CACHE'), '\$.dnsimple.month_to_date_cents')")" = "2450" ] ||
         { echo "dry-run: metered results must be cached per provider" >&2; exit 1; }
       ;;
   esac
