@@ -3101,14 +3101,27 @@ func (db *DB) deleteMessage(id int64, authorHash string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if _, err := tx.Exec("DELETE FROM messages WHERE id = ?", id); err != nil {
+	// The DELETE re-checks author_hash and gates on RowsAffected, preserving the
+	// old single-statement invariant: true means THIS call removed the row. A
+	// raced duplicate (double-tap, retried frame) loses here and mints no
+	// second tombstone.
+	res, err := tx.Exec("DELETE FROM messages WHERE id = ? AND author_hash = ?", id, authorHash)
+	if err != nil {
 		return false, err
 	}
-	if _, err := tx.Exec(
-		"INSERT INTO messages(created_at, blob, thread_id, tombstone_of) VALUES(?, '', ?, ?)",
-		time.Now().Unix(), threadID, id,
-	); err != nil {
+	if n, err := res.RowsAffected(); err != nil || n == 0 {
 		return false, err
+	}
+	// A legacy pre-thread_id row (NULL) is unreachable by thread reads, so no
+	// client ever rendered it — skip the tombstone rather than insert one no
+	// catch-up query could deliver.
+	if threadID.Valid {
+		if _, err := tx.Exec(
+			"INSERT INTO messages(created_at, blob, thread_id, tombstone_of) VALUES(?, '', ?, ?)",
+			time.Now().Unix(), threadID.String, id,
+		); err != nil {
+			return false, err
+		}
 	}
 	return true, tx.Commit()
 }
