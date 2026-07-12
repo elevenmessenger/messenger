@@ -5556,6 +5556,14 @@ function chatAppFor(id) {
 // edited flag). Shared by history open, scroll-back pages, and reconnect
 // catch-up; foldEvent's per-message-id dedupe makes repeats no-ops.
 async function chatAppFoldMessage(threadId, m) {
+  // A delete tombstone (#583): the server hard-deleted this row's target and
+  // left an empty marker so history/catch-up reads convey the delete. Fold it
+  // through the exact event the live "delete" frame produces — same code path,
+  // no parallel delete logic. (Nothing to decrypt; a tombstone's blob is empty.)
+  if (m.tombstone_of) {
+    foldHostEvent(threadId, "chat", { type: "chat.delete", msgId: m.tombstone_of });
+    return;
+  }
   try {
     const data = await decrypt(threadKeys[threadId], m.blob);
     if (data.type === "reaction") {
@@ -5674,6 +5682,12 @@ function foldGroupAppEventBubble(threadId, app, event, meta) {
 // app's state (App view) and a bot bubble (Chat view). A plain untyped note you
 // typed in the chat view folds as an ordinary chat message.
 async function foldAppThreadMessage(threadId, ownerApp, m) {
+  // Delete tombstones fold in app-threads too — a note unsent in the Chat view
+  // must drop from a device that missed the live frame (#583).
+  if (m.tombstone_of) {
+    foldHostEvent(threadId, "chat", { type: "chat.delete", msgId: m.tombstone_of });
+    return;
+  }
   try {
     const data = await decrypt(threadKeys[threadId], m.blob);
     if (isAppType(data.type)) {
