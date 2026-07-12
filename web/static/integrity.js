@@ -169,7 +169,7 @@ export function gossipVerdict(head, hist, gossip) {
 // newer pending recorded mid-flight. head/hist are last-writer-wins on
 // purpose: every writer verified them against the same server, so they
 // converge.
-export function createIntegrity({ store, fetchPage, now = () => Date.now(), key = "lchat_ckpt" }) {
+export function createIntegrity({ store, fetchPage, now = () => Date.now(), key = "lchat_ckpt", onAlert }) {
   const blank = () => ({ v: 1, head: null, hist: [], alerts: [], stats: {} });
   const load = () => {
     try {
@@ -185,12 +185,17 @@ export function createIntegrity({ store, fetchPage, now = () => Date.now(), key 
   // the caller's working copy.
   const addAlert = (st, a) => {
     const fresh = load();
+    let added = false;
     if (!fresh.alerts.some((x) => sameAlert(x, a))) {
       fresh.alerts = fresh.alerts.slice(-(ALERTS_KEEP - 1)).concat([{ ...a, at: now() }]);
       save(fresh);
       console.warn("integrity:", a.kind, a);
+      added = true;
     }
     st.alerts = fresh.alerts;
+    // Fire the host hook (renders the failure banner) only for a genuinely new
+    // alert, so a persistent condition re-detected every poll doesn't re-nag.
+    if (added && onAlert) { try { onAlert(a); } catch {} }
   };
 
   return {
@@ -307,5 +312,27 @@ export function createIntegrity({ store, fetchPage, now = () => Date.now(), key 
     state() {
       return load();
     },
+
+    // unresolvedAlerts returns alerts the member hasn't dismissed yet — what
+    // the failure banner shows. Acknowledged alerts stay in the record (for
+    // /integrity and this device's evidence) but don't re-raise the banner.
+    unresolvedAlerts() {
+      const st = load();
+      const acked = st.acked || [];
+      return st.alerts.filter((a) => !acked.some((k) => k === alertKey(a)));
+    },
+
+    // acknowledge dismisses every current alert from the banner. A LATER,
+    // different alert (new kind or new seq) is not covered, so it re-raises.
+    acknowledge() {
+      const st = load();
+      st.acked = [...new Set((st.acked || []).concat(st.alerts.map(alertKey)))].slice(-ALERTS_KEEP * 2);
+      save(st);
+    },
   };
+}
+
+// alertKey identifies an alert for de-dup + acknowledgement (kind + location).
+function alertKey(a) {
+  return `${a.kind}:${a.seqTo ?? a.id ?? ""}`;
 }

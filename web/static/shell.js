@@ -3336,8 +3336,84 @@ const integrity = createIntegrity({
   store: localStorage,
   fetchPage: (after) =>
     fetch(`/api/checkpoints?token=${encodeURIComponent(session.token)}&after=${after}`).then((r) => (r.ok ? r.json() : null)),
+  // A new integrity FAILURE raises the banner (a pulled self-check via
+  // /integrity is enough for "all clear"; a failure has to come find you).
+  onAlert: () => renderIntegrityBanner(),
 });
 let integrityTimer = null; // slow poll while the socket is open
+
+// Plain-language line per alert kind — members, not developers. Every kind
+// here is a server misbehaviour the E2E rule is meant to make impossible to
+// hide; the wording says what it means and what to do, without jargon.
+function integrityAlertMessage(kind) {
+  switch (kind) {
+    case "gossip-fork":
+      return "Your record of this space's history disagrees with another member's. A trustworthy server shows everyone the same history — this one may not have.";
+    case "rollback":
+      return "This space's server served an older version of its history than your device had already verified.";
+    case "withheld":
+      return "Another member has verified activity in this space that this space's server won't show you.";
+    case "bad-signature":
+    case "malformed":
+      return "This space's activity record failed its cryptographic check — it may have been altered.";
+    case "broken-link":
+    case "bad-chain-hash":
+    case "gap":
+    case "row-drift":
+      return "This space's activity record doesn't hold together as it should — a sign it may have been altered.";
+    default:
+      return "This space failed an integrity check.";
+  }
+}
+
+// renderIntegrityBanner shows/updates the top failure band from the monitor's
+// unresolved alerts. Called on every new alert and once on boot (a failure
+// recorded in a past session must greet you). Never shown for "all clear".
+function renderIntegrityBanner() {
+  const el = document.getElementById("integrity-banner");
+  if (!el) return;
+  const alerts = integrity.unresolvedAlerts();
+  if (!alerts.length) {
+    el.classList.add("hidden");
+    el.replaceChildren();
+    return;
+  }
+  const latest = alerts[alerts.length - 1];
+  el.replaceChildren();
+  const icon = document.createElement("span");
+  icon.className = "ib-icon";
+  icon.textContent = "⚠️";
+  icon.setAttribute("aria-hidden", "true");
+  const text = document.createElement("div");
+  text.className = "ib-text";
+  const title = document.createElement("div");
+  title.className = "ib-title";
+  title.textContent = alerts.length > 1 ? `Integrity check failed (${alerts.length} alerts)` : "Integrity check failed";
+  const body = document.createElement("div");
+  body.textContent = `${integrityAlertMessage(latest.kind)} Keep this device — its records are the evidence — and contact your space's admin.`;
+  text.append(title, body);
+  const actions = document.createElement("div");
+  actions.className = "ib-actions";
+  const details = document.createElement("button");
+  details.type = "button";
+  details.className = "ib-primary";
+  details.textContent = "What's this?";
+  details.addEventListener("click", () => {
+    // Answer in place: run /integrity so the full read-out lands in the open
+    // feed as a private notice (same sink the composer uses for commands).
+    if (activeId) runCommand("/integrity", activeId, (r) => appendNotice(activeId, r));
+  });
+  const dismiss = document.createElement("button");
+  dismiss.type = "button";
+  dismiss.textContent = "Dismiss";
+  dismiss.addEventListener("click", () => {
+    integrity.acknowledge();
+    renderIntegrityBanner();
+  });
+  actions.append(details, dismiss);
+  el.append(icon, text, actions);
+  el.classList.remove("hidden");
+}
 
 // takeGossip inspects and strips a decrypted payload's `_ckpt` before anything
 // downstream (folds, previews, app snapshots, the sandbox) sees it. Applied at
@@ -6743,8 +6819,10 @@ function connectWS() {
       if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "ping" }));
     }, 25000);
     // Tamper evidence: verify any new checkpoints now, then on a slow tick —
-    // the sweep server-side runs every 5 minutes, so match its cadence.
+    // the sweep server-side runs every 5 minutes, so match its cadence. Show
+    // the failure banner up front if a past session left an unresolved alert.
     if (integrityTimer) clearInterval(integrityTimer);
+    renderIntegrityBanner();
     integrity.poll();
     integrityTimer = setInterval(() => integrity.poll(), 5 * 60 * 1000);
     // A reconnect (not the first connect) means we were offline — pull anything

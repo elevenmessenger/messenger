@@ -89,6 +89,11 @@
 <template id="app-tpl">
   <div class="tt" id="tt">
     <div class="conn-status hidden" id="conn-status" role="status" aria-live="polite">Reconnecting…</div>
+    <!-- Tamper-evidence failure banner (docs/tamper-evidence.md): a full-width
+         top band shown ONLY when this space fails an integrity check. Inline
+         (occupies layout, never overlays); contents built in shell.js. -->
+    <div class="integrity-banner hidden" id="integrity-banner" role="alert"></div>
+    <div class="tt-body">
     <aside class="sidebar">
       <header class="side-head">
         <button class="avatar-btn" id="me-btn" aria-label="Edit profile" title="Edit profile">
@@ -210,6 +215,7 @@
         </form>
       </div>
     </section>
+    </div>
   </div>
 </template>
 

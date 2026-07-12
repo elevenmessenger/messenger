@@ -187,6 +187,37 @@ await test("ahead gossip: resolves on catch-up, forks on a missing boundary, wit
   assert.equal(mon.state().alerts.at(-1).kind, "withheld");
 });
 
+await test("onAlert fires once per new alert; unresolved/acknowledge drive the banner", async () => {
+  const c1 = await mkCheckpoint({ id: 1, seqFrom: 1, seqTo: 3, prevChain: "" });
+  const c2 = await mkCheckpoint({ id: 2, seqFrom: 4, seqTo: 9, prevChain: c1._chain });
+  const fired = [];
+  let serve = [c1];
+  const mon = createIntegrity({
+    store: fakeStore(),
+    fetchPage: async (after) => ({ checkpoints: serve.filter((c) => c.id > after), public_key: pubA }),
+    onAlert: (a) => fired.push(a.kind),
+  });
+  await mon.poll();
+  // First forged gossip at our head → one alert, one onAlert, one unresolved.
+  mon.gossipIn([3, "wrong-a"]);
+  assert.deepEqual(fired, ["gossip-fork"]);
+  assert.equal(mon.unresolvedAlerts().length, 1);
+  // Re-seeing the SAME alert (same seq) must not re-fire or re-raise.
+  mon.gossipIn([3, "wrong-b"]);
+  assert.equal(fired.length, 1);
+  // Acknowledge clears the banner but keeps the record for /integrity.
+  mon.acknowledge();
+  assert.equal(mon.unresolvedAlerts().length, 0);
+  assert.equal(mon.state().alerts.length, 1);
+  // A fork at a NEW head (grow the chain, then fork there) re-raises past the
+  // acknowledgement — a fresh event, not the dismissed one.
+  serve = [c1, c2];
+  await mon.poll();
+  mon.gossipIn([9, "wrong-c"]);
+  assert.equal(mon.unresolvedAlerts().length, 1);
+  assert.equal(fired.length, 2);
+});
+
 await test("fork gossip alerts immediately and survives a concurrent poll's save", async () => {
   const c1 = await mkCheckpoint({ id: 1, seqFrom: 1, seqTo: 3, prevChain: "" });
   const store = fakeStore();
