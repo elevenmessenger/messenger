@@ -85,14 +85,21 @@ machine load the one shared copy instead of drifting private ones.
 
 ## Where it lives
 
-Not on GitHub, and not on any third-party forge. Git is distributed — the
-vault needs no host at all: the remote is a bare repository on
-operator-controlled infrastructure, reached over SSH, and **every clone is a
-complete backup**. The working copies on operator machines plus a periodic
-`git bundle` parked in off-site object storage are the redundancy; the forge
-features a host would add (issues, PRs, CI) are exactly the features a secrets
-repo must never use. Which box, which path, where the bundles land:
-`CLAUDE.local.md`.
+**Only on operator machines.** Not on GitHub, not on any third-party forge,
+and not on the production box either — the machine most exposed to attack
+holds no copy. Git is distributed, so the vault needs no host at all: the
+remote of record is a bare repository on the primary operator's machine, and
+**every clone is a complete backup**. Co-operators pull and push through an
+authenticated tunnel served off that machine (the product's own relay
+fronting git smart-HTTP behind a token — the tunnel hostname is public,
+since transcripts are public; the token, exchanged only over the messenger,
+is the entire access control). Redundancy that leaves operator machines is
+**ciphertext only**: a daily job bundles the repo, seals the bundle to the
+operator recipients with age, and parks it in versioned object storage — so
+even the plaintext runbook resident never leaves an operator's disk
+readable. The forge features a host would add (issues, PRs, CI) are exactly
+the features a secrets repo must never use. Which machine, which paths,
+where the bundles land: the runbook itself.
 
 Disaster recovery reduces to two things from different places: the age private
 key (password manager) and any clone or bundle of the vault. Together they
@@ -153,8 +160,8 @@ engine-agnostic.
 ## Bootstrapping
 
 ```sh
-age-keygen -o vault.agekey            # store the key per CLAUDE.local.md, then shred the file
-git init --bare <remote-path>         # on the operator box, over SSH
+age-keygen -o vault.agekey            # store the key per the runbook, then shred the file
+git init --bare ~/path/vault.git      # on the primary operator's machine — not a server
 # in a fresh clone:
 cat > .sops.yaml <<EOF
 creation_rules:
