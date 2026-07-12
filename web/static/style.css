@@ -2171,6 +2171,8 @@ button.danger { background: transparent; border: 1px solid var(--danger); color:
   overflow-wrap: anywhere;
 }
 .report-mute-row { display: flex; align-items: center; gap: 6px; font-size: 13px; margin-top: 10px; cursor: pointer; }
+/* The sent confirmation that replaces the report form. */
+.report-done { text-align: center; padding: 30px 10px; font-size: 15px; }
 /* Escape the app-wide `input { width:100% }` rule (the #761 fix's pattern) —
    a full-width checkbox becomes the whole flex row and shoves its label text
    clean out of the sheet. */
