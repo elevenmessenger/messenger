@@ -412,6 +412,7 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("GET /api/instance-key", s.getInstanceKey)
 	mux.HandleFunc("POST /api/instance-key", s.postInstanceKey)
 	mux.HandleFunc("POST /api/instance-key/nudge", s.nudgeInstanceKey)
+	mux.HandleFunc("POST /api/admin/instance-key/reset", s.resetInstanceKeyHandler)
 	// Tiers: admin-curated member sets with their own keys (docs/community-and-tiers.md).
 	mux.HandleFunc("GET /api/tiers", s.getTiers)
 	mux.HandleFunc("POST /api/tiers", s.postTier)
@@ -1496,7 +1497,45 @@ func (s *Server) getInstanceKey(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusInternalServerError, "db error")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"wrapped": wrapped, "have": have})
+	out := map[string]any{"wrapped": wrapped, "have": have}
+	// A keyless member waiting on holders gets liveness alongside (#785):
+	// whether any holder is connected right now, and the newest read
+	// watermark among them — enough for the client to say "the members who
+	// hold this space's key haven't been online since May" instead of an
+	// eternal "still setting up". Metadata the server already holds (it owns
+	// the sockets and the read marks); no key material rides on it.
+	if wrapped == "" && len(have) > 0 {
+		online := false
+		for _, h := range have {
+			if s.presence.connected(h) {
+				online = true
+				break
+			}
+		}
+		lastActive, err := s.db.lastReadActivity(have)
+		if err != nil {
+			httpError(w, http.StatusInternalServerError, "db error")
+			return
+		}
+		out["holders_online"] = online
+		out["holders_last_active"] = lastActive
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// resetInstanceKeyHandler is the break-glass for an orphaned instance key
+// (#785): admin-gated, destructive by design (the old key's sealed blobs are
+// gone for good — the web admin console spells that out before calling). The
+// next member to load the app bootstraps a fresh key.
+func (s *Server) resetInstanceKeyHandler(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAdmin(w, r) {
+		return
+	}
+	if err := s.db.resetInstanceKey(); err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 // postInstanceKey stores the (server-blind) instance key wrapped to one or more

@@ -156,6 +156,23 @@ manifest — and each pass restarts updated instances' bot sidecars in
 lock-step. Pinned instances (canaries) are reported and left alone. With the
 whole fleet riding `edge`, `publish … && ship` is a complete manual deploy.
 
+**Hibernating hosts** (docs/planet-scale.md) have no unit to restart and are
+never woken just to update. The pass instead reads their prefs from the
+parked DB (read-only, fail-closed — a host whose prefs can't be read is
+skipped, never moved) and **repoints the live symlink** — the next wake
+execs the new binary. They're processed *after* every unit-managed host, so
+a boot-broken build that fails a health check on an awake instance poisons
+the version before any sleeper is moved. Two stated trades vs the unit
+path: there is no per-host health check (a bad build surfaces at wake —
+recover with `lchat rollback <host>`, which repoints back without waking;
+`lchat deploy <host> --version <ver>` likewise repoints), and a
+currently-awake child keeps its old binary until it next sleeps. A
+sidecar-bearing space that never sleeps therefore still needs the flip-off
+flow (`lchat hibernate <host> --off`, update, `--on`). `lchat update status`
+reads a sleeping host's prefs the same parked-DB way, so its CHANNEL/AUTO
+columns (including a pin) show real values instead of `?` — an invisible pin
+is how a fleet operation stomps a canary.
+
 Same rule as deploys and TestFlight: **publish from landed `main`**, never a
 feature branch (the script refuses a dirty tree). Publishing is manual for now;
 a CI job cutting `edge` on every push to `main` is the natural next step.

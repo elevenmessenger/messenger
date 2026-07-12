@@ -36,7 +36,7 @@ type Manifest struct {
 type Auth struct {
 	Kind          string            `json:"kind"` // "pat" | "oauth" | "both"
 	Base          string            `json:"base"`
-	Authorization string            `json:"authorization"` // header scheme; default Bearer
+	Authorization string            `json:"authorization"` // header scheme; default Bearer; "none" = bare token
 	Headers       map[string]string `json:"headers"`
 	PATHelp       string            `json:"pat_help"`
 	OAuth         *OAuthInfo        `json:"oauth"`

@@ -843,9 +843,10 @@ func runDeploy(args []string) {
 	fs := flag.NewFlagSet("deploy", flag.ExitOnError)
 	registryPath := fs.String("registry", envOr("LCHAT_REGISTRY", "/data/registry.db"), "router registry SQLite path")
 	unitTmpl := fs.String("unit", envOr("LCHAT_UNIT", "lchat@"), "systemd instance unit template prefix")
-	all := fs.Bool("all", false, "deploy every instance, one at a time")
+	all := fs.Bool("all", false, "deploy every instance, one at a time (skips pinned canaries — see --include-pinned)")
 	verFlag := fs.String("version", "", "point the instance(s) at this staged version before restarting (see `lchat stage`)")
 	pinFlag := fs.Bool("pin", false, "also pin the instance(s) to --version, so the auto-updater leaves them alone (the canary flow)")
+	includePinned := fs.Bool("include-pinned", false, "let --all move pinned instances too (a pinned host is someone's live canary — override deliberately)")
 	_ = fs.Parse(reorderFlagsFirst(fs, args))
 
 	ver := strings.TrimSpace(*verFlag)
@@ -859,6 +860,9 @@ func runDeploy(args []string) {
 	}
 	if *pinFlag && ver == "" {
 		die("deploy: --pin requires --version (a pin names one exact build)")
+	}
+	if *pinFlag && *all {
+		die("deploy: --pin with --all would pin the whole fleet — pin one canary at a time")
 	}
 
 	unlock, err := acquireDeployLock()
@@ -887,15 +891,56 @@ func runDeploy(args []string) {
 		if rt.Kind != "instance" {
 			die("deploy %s: not an instance (kind %q) — only messenger instances are deployed", host, rt.Kind)
 		}
+		// A fleet sweep leaves pinned instances alone: a pin is someone's live
+		// canary (CLAUDE.md § per-session canaries), and until now only the
+		// AUTO-updater honoured it — `deploy --all` was the loophole that
+		// stomped a pinned canary onto the channel build while its pin sat
+		// intact. Naming a host explicitly still deploys it (that's intent);
+		// --include-pinned overrides the sweep on purpose.
+		if *all && ver != "" && !*includePinned {
+			if skip, why := sweepSkipsPinned(rt, ver); skip {
+				fmt.Printf("skipped %s (%s — move it with `lchat deploy %s --version %s --pin`, or rerun with --include-pinned)\n", host, why, host, ver)
+				continue
+			} else if why != "" {
+				fmt.Printf("note: %s: %s\n", host, why)
+			}
+		}
 		if rt.Hibernate {
 			// No unit to restart — and starting one would fight the activator's
-			// child for the socket. Skip quietly in a fleet promote; refuse
-			// loudly when the operator named this host.
-			if *all {
-				fmt.Printf("skipped %s (hibernating — flip it back to deploy: lchat hibernate %s --off)\n", host, host)
+			// child for the socket. A --version deploy is still meaningful as a
+			// pure repoint (the next wake execs it — same dance as the
+			// auto-updater's hibernating phase, and the rescue path for a bad
+			// repointed build). A plain restart-deploy has nothing to restart.
+			if ver == "" {
+				if *all {
+					fmt.Printf("skipped %s (hibernating — nothing to restart; use --version to repoint)\n", host)
+					continue
+				}
+				die("deploy %s: instance is hibernating (no unit to restart) — use --version to repoint it for its next wake", host)
+			}
+			cur, _ := liveVersion(host)
+			if cur == ver {
+				fmt.Printf("deployed %s (already on %s)\n", host, ver)
 				continue
 			}
-			die("deploy %s: instance is hibernating (activator-managed, no unit) — flip it back first: lchat hibernate %s --off", host, host)
+			if err := pointLive(host, ver); err != nil {
+				die("deploy %s: %v", host, err)
+			}
+			if err := reg.setVersions(host, ver, cur); err != nil {
+				die("deploy %s: repointed but recording the version failed: %v", host, err)
+			}
+			fmt.Printf("deployed %s @ %s (hibernating — no health check; runs it on next wake)\n", host, ver)
+			if *pinFlag {
+				// The pin lives in the instance's DB, written over its socket —
+				// which wakes it, onto the build just repointed. Deliberate: a
+				// pinned deploy is a canary, and its operator is about to poke
+				// it anyway.
+				if err := pinHost(rt, ver); err != nil {
+					die("deploy %s: deployed @ %s but PINNING FAILED (%v) — the next update pass may move it; retry with `lchat update pin %s %s`", host, ver, err, host, ver)
+				}
+				fmt.Printf("pinned %s to %s (auto-updates paused; the pin write woke it)\n", host, ver)
+			}
+			continue
 		}
 		unit := *unitTmpl + host
 
@@ -936,6 +981,31 @@ func runDeploy(args []string) {
 	}
 }
 
+// sweepSkipsPinned decides whether a fleet sweep (`deploy --all --version`)
+// leaves this host alone, returning the reason to print either way. Split
+// failure policies, both deliberate:
+//   - a RUNNING host whose prefs can't be fetched is probably crashed — the
+//     sweep is how it gets rescued, so deploy anyway (with a note);
+//   - a HIBERNATING host whose parked DB can't be read fails CLOSED (skip),
+//     matching the auto-updater: its pin may live only in the unreadable
+//     copy, and "the one host that must not move, moves" is the failure
+//     that matters. It converges once a wake leaves a warm local DB.
+func sweepSkipsPinned(rt *Route, ver string) (skip bool, why string) {
+	var prefs updatePrefs
+	var err error
+	if rt.Hibernate {
+		if prefs, err = hibernatingPrefs(rt.Host); err != nil {
+			return true, fmt.Sprintf("hibernating and its parked prefs are unreadable (%v) — pin unknown, left alone", err)
+		}
+	} else if prefs, err = fetchUpdatePrefs(rt.Socket); err != nil {
+		return false, fmt.Sprintf("couldn't read update prefs (%v) — deploying anyway", err)
+	}
+	if prefs.Pin != "" && prefs.Pin != ver {
+		return true, "pinned to " + prefs.Pin + " — a canary"
+	}
+	return false, ""
+}
+
 // deployHostVersion is the one per-host apply dance, shared by `deploy
 // --version` and the auto-updater (updater.go): repoint the live symlink at a
 // staged version, restart, verify the instance actually reports that build,
@@ -963,7 +1033,10 @@ func deployHostVersion(reg *Registry, rt *Route, unit, ver string) (changed bool
 		return false, fmt.Errorf("failed health check (%v), rolled back to %q", err, prev)
 	}
 	rt.PrevVersion, rt.Version = prev, ver
-	if err := reg.upsert(*rt); err != nil {
+	// Narrow UPDATE, not a full upsert: rt was read before a possibly-long
+	// download, and writing every column back would clobber whatever the
+	// activator or an operator changed meanwhile (next_due, hibernate).
+	if err := reg.setVersions(host, ver, prev); err != nil {
 		return true, fmt.Errorf("record version: %v", err)
 	}
 	restartBotSidecar(host)

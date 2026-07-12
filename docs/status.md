@@ -1,6 +1,6 @@
-# 🤖 Public status dashboards — fleet, books, carbon & contributors
+# 🤖 Public status dashboards — fleet, books, security, carbon, contributors & prompts
 
-Three world-readable pages, published every 5 minutes from the router box: the
+World-readable pages, published every 5 minutes from the router box: the
 running half of #550 Part 11/12's transparency direction (the append-only
 public *ledger* repo is still roadmap — see `docs/planet-scale.md`).
 
@@ -32,10 +32,35 @@ public *ledger* repo is still roadmap — see `docs/planet-scale.md`).
   bios seed from the GitHub profile, then edits to the committed JSON win —
   customise your `bio` (or set `"hidden": true` to leave the index) by PR, and
   the tool preserves those fields on every refresh.
+- **The security ledger** (`security.html` + `security.json`) — posture, never
+  a live exploit map. Four sections: the E2EE commitment (the #550 Part 12
+  invariants in member language), dependency hygiene (govulncheck against the
+  exact shipped binary — **status + count only**, see the disclosure rule
+  below), box/service hardening as a checklist of facts, and the deliberate
+  architectural edges (link previews, GIF search, plaintext branding,
+  bots-as-members, the content-blind-store trade), honestly named. The JSON is
+  **committed data** written at *build* time by `deploy/security-scan.sh`
+  (govulncheck needs the Go toolchain, which the box deliberately lacks); the
+  box republishes it as-is, and an absent `security.json` renders as "scan
+  pending" — never a fake clean. Vulnerability reports:
+  team@elevenmessenger.com (swap to a dedicated security@ mailbox when one exists).
+- **The prompt registry** (`prompts.html` + the `prompts/` corpus in the
+  bucket) — the provenance record of AI-assisted work: whole Claude Code
+  session transcripts, credentials redacted and every redaction annotated in
+  place. Accrued data like the carbon tally, but far too large to commit: a
+  contributor runs `tools/prompt-registry.mjs` and uploads the corpus straight
+  to the bucket (see *The prompt registry* below). The page is a committed
+  viewer, republished with the others.
 
 Pieces: generator `deploy/status-publish.sh` (box timer, mirrors
 `deploy/fleet-backup.sh`), viewer pages `web/status/`, bucket + IAM
-`infra/prod/status.tf`, contract test `test/status-contract.test.mjs`.
+`infra/prod/status.tf`, contract test `test/status-contract.test.mjs`. All six
+pages share one stylesheet, `web/status/status.css` — the design tokens, the
+brand masthead, the six-item nav that steps through every dashboard, and the
+common components (tiles, bar lists, notes, footer). Each page keeps only a
+small inline `<style>` for its own bits. It's same-origin in the status bucket
+(no third-party request — the privacy line holds), and the publish script
+uploads it *before* the pages so a page is never served ahead of its styles.
 
 ## The privacy rules (non-negotiable)
 
@@ -73,11 +98,71 @@ aggregation boundary lives in the generator and holds by construction:
   greps), never private activity. Anyone listed can hide themselves with
   `"hidden": true` in the committed JSON.
 - **Carbon: aggregate token counts and kg estimates only.** Never per-session
-  data, never prompt or transcript content — the tally reads token *usage
-  numbers* from local transcripts and publishes only their sums.
+  data, never prompt or transcript content in *this feed* — the tally reads
+  token *usage numbers* from local transcripts and publishes only their sums.
+  (Transcript *content* publishes only through the prompt registry, below,
+  under its own explicitly different bar.)
+- **The prompt registry publishes transcripts on purpose — its bar is
+  credentials-only** (Paul's decision, 2026-07-12; it supersedes the
+  no-hostnames rule for this feed alone). Transcripts are a contributor's own
+  working record, published *whole* as provenance: hostnames and ops narrative
+  stay (instance hostnames are already public record via Certificate
+  Transparency logs), while every secret, token, key, and the gitignored
+  CLAUDE.local.md runbook are redacted with an in-place annotation saying why.
+  The build is fail-closed: `tools/prompt-registry.mjs` re-scans its own
+  output with the same detectors and refuses to emit the corpus on any hit.
+  Publishing a machine's registry is **that contributor's choice** — the tool
+  only reads the machine it runs on, and nothing here auto-collects anyone's
+  transcripts. Each contributor also keeps a **small personal redaction
+  budget** (`--personal <file>`: literal strings or `/regex/`, one per line):
+  things removed for personal reasons, no justification owed. They publish as
+  `⟦redacted: personal⟧` and are **counted per session like every other
+  category** — the public count is the budget's honesty mechanism; a row with
+  three personal redactions reads very differently from one with three
+  hundred.
+- **Sessions are opt-in by default, with two session-level escape hatches**
+  (`--sessions <file>`): `withhold <id> <reason>` publishes a **tombstone**
+  (date, prompt count, reason — no content), `omit <id>` leaves only the
+  aggregate omitted count. Reasons vocabulary: `personal-safety` (sharing
+  would cause or attract harm to a person), `security` (would reveal secrets
+  whose exposure could cause harm, incl. national security), `third-party`
+  (the session centres on an identifiable person who didn't opt into the
+  ledger — the blanket email redaction hides addresses, but a session *about*
+  someone withholds whole), `beyond-intent` (consequences beyond revealing
+  the human's intent — the thing transparency is for). **One case is mandatory: centralised-service security.** A session
+  whose content could compromise the push relay, home, cloud/billing,
+  connect, the tunnel gateway, or the router box is withheld *whole* —
+  credential redaction is not enough when the narrative itself maps the
+  defences (where key material lives, how backups restore, what the sandbox
+  permits). Sweep before every accrual and review the hits:
+
+  ```sh
+  find ~/.claude/projects -maxdepth 2 -name '*.jsonl' -path '*<repo>*' -print0 |
+    while IFS= read -r -d '' f; do
+      n=$(grep -c -E 'AGE-SECRET-KEY|secrets-vault|sops -d |vault-bundle|/data/push\.env|LCHAT_APNS_KEY|control\.token|litestream\.env|sk_live_|whsec_|LCHAT_STRIPE_SECRET|/data/acme|LCHAT_DNSIMPLE_TOKEN|LoadCredential' "$f")
+      [ "${n:-0}" -ge 3 ] && echo "withhold $(basename "$f" .jsonl) security"
+    done >> <your --sessions file>
+  ```
+
+  The ≥3 threshold is deliberately conservative — over-withholding is
+  recoverable (drop the line, rebuild), publication to a versioned public
+  bucket is not.
+- **Security: status + count, never a name — the disclosure line.** The
+  ledger publishes posture: dependency findings ship as `clean` or "N
+  advisories under remediation" — **never** the CVE/GHSA/OSV ids, affected
+  packages, versions, or code locations of anything *unpatched* (naming an
+  open hole is a responsible-disclosure violation and an attacker roadmap;
+  once patched it's history and may be named, e.g. in a changelog). No secret
+  inventory, no internal component versions beyond the build sha the signed
+  release feed already publishes, and nothing that locates a box — hardening
+  publishes as facts ("firewall default-deny", "SSH key-only"), never
+  addresses. The full govulncheck report stays on the operator's terminal;
+  the summarizer refuses to write an output containing an id-shaped string,
+  and the contract test greps for every id grammar.
 - Adding a field? It must be an aggregate over the whole fleet / all payers,
-  or it doesn't ship. The `--dry-run` self-check and the contract test both
-  fail if a fixture hostname or per-payer id reaches the output.
+  or it doesn't ship (the prompt registry, a whole-transcript feed by design,
+  is the one standing exception). The `--dry-run` self-check and the contract
+  test both fail if a fixture hostname or per-payer id reaches the output.
 
 ## What's in the JSONs
 
@@ -263,6 +348,80 @@ data) is one committed change; if the factors change, recompute the whole
 ledger's kg columns rather than mixing eras (`docs/comparison-carbon.md`
 carries the sources and the "as of" date).
 
+## The prompt registry
+
+The provenance record of AI-assisted work: whole Claude Code session
+transcripts, published at `prompts.html` with credentials redacted and every
+redaction annotated in place (the redaction bar and its rationale: *The
+privacy rules* above). Like the carbon tally, the raw material is the local
+transcripts that **prune after roughly a week** — accrue before they age out
+or the sessions are lost to the registry.
+
+Where it stands today: **Paul's sessions, published by his own choice.** The
+direction is that every contribution built with AI includes its prompt
+transcript, but that becomes a *requirement* on other contributors only once
+agreed with them — don't encode it as a rule anywhere until that conversation
+has happened.
+
+**Bucket layout is per-contributor** — corpora can never clobber each other:
+
+```
+prompts/contributors.json        ← the manifest: [{ slug, name }] the page merges
+prompts/<slug>/index.json        ← one prefix per contributor (slug = kebab-cased
+prompts/<slug>/prompts.json        --contributor name); everything the tool
+prompts/<slug>/issues.json         builds lands under the contributor's own slug
+prompts/<slug>/<session>.jsonl
+prompts/<slug>/<session>.sum.json
+```
+
+The tool merges this machine's entry into the *live* manifest (a public read —
+no creds needed) before writing contributors.json, so uploading it never drops
+other contributors. If it prints the OFFLINE warning, don't upload the
+manifest from that build — re-run online.
+
+**How another contributor joins** (their choice, per the policy above): run
+the tool on their machine with `--contributor "Their Name"` (plus their own
+`--personal` / `--sessions` files and the security sweep — same rules for
+everyone), then publish their prefix one of two ways:
+
+- **With bucket creds** (mint a scoped IAM key allowing PutObject on
+  `prompts/<their-slug>/*` + `prompts/contributors.json` only): run the two
+  `aws s3` commands the tool prints — `sync` of their own prefix, `cp` of the
+  manifest.
+- **Without creds**: `tar czf corpus.tgz -C <out>/prompts <slug>
+  contributors.json` and hand the tarball to an operator, who extracts and
+  runs the same two commands from the router box (`set -a; . /data/status.env;
+  set +a` for the creds). The operator never edits the corpus — the
+  contributor's build is what publishes, fail-closed scan and all.
+
+Accruing a machine's sessions:
+
+1. `node tools/prompt-registry.mjs --out <dir>` (from the repo root) — sweeps
+   this machine's transcripts for this repo (worktree sessions included),
+   redacts, and writes `<dir>/prompts/` (the redacted JSONL corpus +
+   `index.json`). The build is **fail-closed**: outputs are re-scanned with
+   the same detectors and the corpus is not emitted on any hit. Publishing is
+   whole-corpus-per-machine for now; per-session accrual can come later if
+   two machines ever need to merge into one index.
+2. Upload the corpus straight to the status bucket (it's far too large to
+   commit — a quarter GB and growing). The tool prints the exact commands:
+   `aws s3 sync <dir>/prompts/<slug> s3://eleven-status-<account>/prompts/<slug>
+   --delete --cache-control max-age=300`, then `aws s3 cp` the manifest (run
+   on the box with the status-publisher creds — `set -a; . /data/status.env;
+   set +a` — or anywhere with equivalent PutObject rights). Sync **only your
+   own prefix**; the manifest upload is a `cp`, never a sync with `--delete`
+   at the `prompts/` root, which would erase other contributors.
+3. Commit the hash ledger entry (the tool prints the exact command): the
+   corpus's `manifest.sha256.json` goes to the **public**
+   `elevenmessenger/releases` repo at `prompt-registry/<slug>.json` via
+   `gh api -X PUT`. Its git history is the registry's tamper-evidence — a
+   few KB per accrual, and any after-the-fact change to a published
+   transcript shows as a dated hash change. (The manifest also uploads with
+   the corpus, so the bucket is self-describing.)
+4. `prompts.html` itself is a committed viewer page: copy it to the box's
+   `/opt/lchat/status-pages/` like the other pages; the 5-minute publish
+   re-uploads it.
+
 ## Install (router box)
 
 1. **Apply the infra** (deliberate, named — not yet applied):
@@ -284,8 +443,9 @@ carries the sources and the "as of" date).
    completion key), and `STATUS_DNSIMPLE_TOKEN=…` + `STATUS_DNSIMPLE_ACCOUNT=…`
    (a DNSimple account API token — read-only use here, never echoed — plus
    the numeric account id). `chown lchat:lchat`, `chmod 0600`.
-3. **Pages on the box**: `scp web/status/{index.html,books.html,carbon.html,carbon.json,contributors.html,contributors.json,icon-192.png}
-   root@<box>:/opt/lchat/status-pages/`.
+3. **Pages on the box**: `scp web/status/{status.css,index.html,books.html,carbon.html,carbon.json,contributors.html,contributors.json,security.html,security.json,prompts.html,icon-192.png}
+   root@<box>:/opt/lchat/status-pages/`. `status.css` is the shared stylesheet
+   every page links (uploaded before the pages by the publish script).
 4. **Install the timer**: `scp deploy/status-publish.sh root@<box>:/opt/lchat/`
    then `ssh root@<box> /opt/lchat/status-publish.sh install`. The unit runs
    as the `lchat` user (least privilege: registry + cloud env are lchat-owned;
@@ -321,6 +481,15 @@ origin unchanged.
   `STATUS_DRY_EXPENSES=hetzner-constant` sets the operator constant with the
   fixture still resolvable (asserts the constant wins and the API is never
   called).
+- `./deploy/security-scan.sh` (run at build time, alongside
+  `deploy/build-linux.sh`) builds and scans the shipped linux binary with
+  govulncheck (`-mode=binary`; installed on the fly if absent) and writes the
+  **redacted** `web/status/security.json` — commit it with the release. Full
+  findings print to the terminal only. `--dry-run <dir>` folds a
+  self-constructed govulncheck fixture (fake GO-/CVE-/GHSA- ids, a
+  module-level informational that must not count) into `<dir>/security.json`
+  and fails on any id or package path surviving — regenerate the committed
+  test fixture with `./deploy/security-scan.sh --dry-run test/status-fixtures`.
 - `node test/status-contract.test.mjs` (in `npm test`) pins the pages' FIELDS
   manifests against the dry-run fixtures in `test/status-fixtures/` — if the
   generator's shape and the pages drift, it fails. It also allowlists the
@@ -332,4 +501,9 @@ origin unchanged.
   `books-hetzner-constant.json`). Regenerate fixtures from a fresh dry-run
   after changing the generator (the per-band ones via `STATUS_DRY_CAPACITY`,
   the no-expenses one via `STATUS_DRY_EXPENSES=omit`, the hetzner-constant
-  one via `STATUS_DRY_EXPENSES=hetzner-constant`).
+  one via `STATUS_DRY_EXPENSES=hetzner-constant`). For the security ledger it
+  allowlists the hygiene schema (status word + integer counts + ISO timestamp
+  + build sha, nothing else), requires status and count to agree, and greps
+  both the dry-run fixture and the committed `web/status/security.json` for
+  advisory ids in every grammar (`GO-`, `CVE-`, `GHSA-`) — the redaction
+  guard.
