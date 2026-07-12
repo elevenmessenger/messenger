@@ -55,7 +55,9 @@ import { emojify, emojiMatches } from "/static/emoji.js";
 import { startBootScene, finishBootScene } from "/static/bootscene.js";
 import { encodeBlurhash } from "/static/blurhash.js";
 import { MESSAGE_TYPE_TYPING } from "/static/message.js";
+import { createIntegrity } from "/static/integrity.js";
 import {
+  registerFloorCommand,
   setEmitTransport,
   setScheduleTransport,
   setEphemeralTransport,
@@ -3324,6 +3326,42 @@ function offerAppReload() {
   b.append(msg, row);
 }
 
+// ---- tamper evidence (docs/tamper-evidence.md, integrity.js) -------------
+// The client verifies the instance's signed checkpoint chain and gossips its
+// verified head inside encrypted payloads — the server can't read the gossip,
+// so it can't selectively strip it, and two members shown different histories
+// betray the fork to each other. Detection only: alerts surface via the
+// /integrity command, never a banner (that UX needs its own pass).
+const integrity = createIntegrity({
+  store: localStorage,
+  fetchPage: (after) =>
+    fetch(`/api/checkpoints?token=${encodeURIComponent(session.token)}&after=${after}`).then((r) => (r.ok ? r.json() : null)),
+});
+let integrityTimer = null; // slow poll while the socket is open
+
+registerFloorCommand("/integrity", {
+  desc: "Check this space's tamper-evidence chain (only visible to you)",
+  run: (_args, _threadId, reply) => {
+    const st = integrity.state();
+    const lines = [];
+    if (!st.head) {
+      lines.push("No verified checkpoints yet — the chain starts with this space's first activity.");
+    } else {
+      lines.push(`Verified head: entry ${st.head.seqTo}, chain ${st.head.chain.slice(0, 12)}…`);
+      if (st.stats.lastPollAt) lines.push(`Last checked: ${new Date(st.stats.lastPollAt).toLocaleString()}`);
+      lines.push(st.sigOk ? "Signatures: verified (Ed25519)" : "Signatures: not checked (this browser lacks WebCrypto Ed25519); hash chain still verified");
+      const seen = st.stats.gossipSeen || 0;
+      if (seen) lines.push(`Peer heads compared: ${seen} (${st.stats.gossipMatch || 0} matched)`);
+    }
+    if (st.alerts && st.alerts.length) {
+      lines.push(`⚠️ ${st.alerts.length} integrity alert(s) — latest: ${st.alerts.at(-1).kind}. Keep this device's records and contact your admin.`);
+    } else {
+      lines.push("No integrity alerts.");
+    }
+    reply({ text: lines.join("\n"), short: "integrity status" });
+  },
+});
+
 // ---- mini-apps ----------------------------------------------------------
 // Mini-app events ride the exact same encrypted-message path as chat: the app
 // only produces a typed payload, and the transport wraps it with the same
@@ -3333,6 +3371,10 @@ setEmitTransport((threadId, event) => {
   if (!key || !ws || ws.readyState !== WebSocket.OPEN) return Promise.resolve(false);
   const payload = { ...event, name: session.name, ts: Date.now() };
   if (myUserId) payload.uid = myUserId;
+  // Tuck our verified chain head into the encrypted payload (tamper-evidence
+  // gossip) — peers compare it against their own view; apps never see it.
+  const head = integrity.gossipOut();
+  if (head) payload._ckpt = head;
   return encrypt(key, payload).then((blob) => {
     ws.send(JSON.stringify({ type: "msg", thread_id: threadId, blob }));
     return true;
@@ -6683,6 +6725,11 @@ function connectWS() {
     pingTimer = setInterval(() => {
       if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "ping" }));
     }, 25000);
+    // Tamper evidence: verify any new checkpoints now, then on a slow tick —
+    // the sweep server-side runs every 5 minutes, so match its cadence.
+    if (integrityTimer) clearInterval(integrityTimer);
+    integrity.poll();
+    integrityTimer = setInterval(() => integrity.poll(), 5 * 60 * 1000);
     // A reconnect (not the first connect) means we were offline — pull anything
     // the socket missed while it was down. The initial connect follows boot()'s
     // fresh load, so there's nothing to catch up on then. Presence transitions
@@ -6967,6 +7014,12 @@ function connectWS() {
     try {
       payload = await decrypt(threadKeys[tid], msg.blob);
     } catch {}
+    // Tamper-evidence gossip: compare the sender's chain head against ours and
+    // strip it before anything downstream (folds, previews) sees the payload.
+    if (payload && payload._ckpt) {
+      integrity.gossipIn(payload._ckpt);
+      delete payload._ckpt;
+    }
     // A reaction event: fold it so the target bubble's chips update live, then
     // stop — reactions stay silent in the thread list (no preview, no unread
     // dot, no native notify), like the plaintext reaction frames they replace.
@@ -7067,6 +7120,10 @@ function connectWS() {
     if (pingTimer) {
       clearInterval(pingTimer);
       pingTimer = null;
+    }
+    if (integrityTimer) {
+      clearInterval(integrityTimer);
+      integrityTimer = null;
     }
     // Only flash "Reconnecting…" if the outage persists past a brief blip.
     if (!reconnectStatusTimer) {
