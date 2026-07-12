@@ -26,6 +26,20 @@
 //                           budget of these for personal reasons; the count
 //                           publishes per session like every other category,
 //                           so the budget is kept honest in the open.
+//     --sessions <file>     session-level controls. Sessions are in the
+//                           ledger by default (opting in is what contributing
+//                           means), but per line a contributor may:
+//                             withhold <session-id> <reason> — publish a
+//                               tombstone (date, prompt count, reason) with
+//                               the content withheld
+//                             omit <session-id> — no per-session trace; only
+//                               the aggregate omitted count publishes
+//                           Reason vocabulary (docs/status.md): personal-safety
+//                           (sharing would cause or attract harm to a person),
+//                           security (would reveal secrets whose exposure
+//                           could cause harm, incl. national security),
+//                           beyond-intent (consequences beyond revealing the
+//                           human's intent — the thing transparency is for).
 //
 // With ANTHROPIC_API_KEY set, each session gets a one-line Haiku summary for
 // the index, and each substantial assistant reply gets a one-line gist
@@ -90,6 +104,23 @@ function sourceLabel() {
 const source = sourceLabel();
 const contributor = argAll("--contributor")[0] || source;
 
+// Session-level controls: withhold (tombstone) / omit (aggregate count only).
+const sessionCtl = new Map();
+for (const f of argAll("--sessions")) {
+  for (const line of readFileSync(f, "utf8").split("\n")) {
+    const t = line.trim();
+    if (!t || t.startsWith("#")) continue;
+    const [mode, sid, ...rest] = t.split(/\s+/);
+    if ((mode === "withhold" || mode === "omit") && sid) {
+      sessionCtl.set(sid, { mode, reason: rest.join(" ") || "unspecified" });
+    } else {
+      console.error("bad --sessions line (want 'withhold <id> <reason>' or 'omit <id>'): " + t);
+      process.exit(1);
+    }
+  }
+}
+let omittedCount = 0;
+
 // ---- redaction rules ---------------------------------------------------------
 // Each category carries the "why" that the annotation and the registry page
 // show. Order matters: structural blocks first (so one marker replaces a whole
@@ -107,6 +138,7 @@ const WHY = {
   "kv-secret": "password/token field in structured output",
   "high-entropy": "long high-entropy string — could be a credential, redacted fail-closed",
   "personal": "removed at the contributor's request — the policy allows each contributor a small personal redaction budget, and the count is published",
+  "session-withheld": "a whole session withheld by its contributor, on the record as a tombstone — allowed where sharing would cause or attract harm to a person (personal-safety), reveal secrets whose exposure could cause harm (security), or carry consequences beyond revealing the human's intent (beyond-intent)",
 };
 const mark = (cat) => "⟦redacted: " + cat + "⟧";
 
@@ -181,7 +213,9 @@ function walk(v, tally) {
   if (Array.isArray(v)) return v.map((x) => walk(x, tally));
   if (v && typeof v === "object") {
     const o = {};
-    for (const [k, val] of Object.entries(v)) o[k] = walk(val, tally);
+    // Keys are content too (tool results serialize hostname→stats maps and
+    // the like) — redact them the same as values.
+    for (const [k, val] of Object.entries(v)) o[redactString(k, tally)] = walk(val, tally);
     return o;
   }
   return v;
@@ -202,7 +236,12 @@ function detectStrings(v, hits, path) {
     }
     for (const sn of LOCAL_MD_SENTINELS) if (s.includes(sn)) hits.push("sentinel:" + sn + " @" + path);
   } else if (Array.isArray(v)) v.forEach((x, i) => detectStrings(x, hits, path + "." + i));
-  else if (v && typeof v === "object") for (const [k, val] of Object.entries(v)) detectStrings(val, hits, path + "." + k);
+  else if (v && typeof v === "object") {
+    for (const [k, val] of Object.entries(v)) {
+      detectStrings(k, hits, path + ".(key)"); // keys are content too
+      detectStrings(val, hits, path + "." + k);
+    }
+  }
 }
 function detect(text, whole) {
   const hits = [];
@@ -254,6 +293,9 @@ const sessionReplies = new Map(); // id → [{k: "line:block", t}] assistant tex
 let grandTally = {};
 for (const file of files) {
   const id = basename(file, ".jsonl");
+  const ctl = sessionCtl.get(id);
+  if (ctl?.mode === "omit") { omittedCount++; continue; }
+  const withheld = ctl?.mode === "withhold" ? ctl.reason : null;
   const tally = {};
   const outLines = [];
   const models = new Set(); // every model that spoke in the session (incl. subagents)
@@ -271,12 +313,12 @@ for (const file of files) {
         prompts++;
         snippet = snippet || t.slice(0, 240);
         lastSnippet = t.slice(0, 240);
-        allPrompts.push({ c: contributor, s: id, ts: red.timestamp || null, n: prompts, t: t.slice(0, 1200) });
+        if (!withheld) allPrompts.push({ c: contributor, s: id, ts: red.timestamp || null, n: prompts, t: t.slice(0, 1200) });
       }
     }
     // Collect substantial replies for gisting, keyed "parsedLine:block" — the
     // viewer counts parsed lines the same way, so keys anchor across both.
-    if (red.type === "assistant" && Array.isArray(red.message?.content)) {
+    if (!withheld && red.type === "assistant" && Array.isArray(red.message?.content)) {
       red.message.content.forEach((b, bi) => {
         if (b.type === "text" && b.text && b.text.length > 200) {
           if (!sessionReplies.has(id)) sessionReplies.set(id, []);
@@ -287,6 +329,13 @@ for (const file of files) {
     outLines.push(JSON.stringify(red));
   }
   if (outLines.length === 0) continue;
+  if (withheld) {
+    // Tombstone: the session is on the record — when, how much, and why it's
+    // withheld — but no content, no snippets, no transcript file.
+    sessions.push({ id, source, contributor, models: [...models].sort(),
+      started_at: first, ended_at: last, prompts, withheld });
+    continue;
+  }
   const body = outLines.join("\n") + "\n";
   if (!checkOnly) writeFileSync(join(tmp, "prompts", id + ".jsonl"), body);
   const redactions = Object.values(tally).reduce((a, b) => a + b, 0);
@@ -349,7 +398,7 @@ async function gistBatch(batch) {
 
 if (apiKey && !checkOnly) {
   let done = 0, fresh = 0, failed = 0;
-  const queue = [...sessions];
+  const queue = sessions.filter((s) => !s.withheld); // tombstones get no summary
   await Promise.all(Array.from({ length: 4 }, async () => {
     for (let s; (s = queue.shift()); ) {
       const cached = prevSummaries.get(s.id + ":" + s.lines);
@@ -405,7 +454,9 @@ const index = {
   source,
   note: "Every Claude Code session transcript behind this codebase from this machine, credentials redacted and annotated in place. Local transcripts prune after roughly a week, so the registry accrues per run; sessions predating the tool's first run are lost to pruning.",
   why: WHY,
-  totals: { sessions: sessions.length, prompts: sessions.reduce((a, s) => a + s.prompts, 0), redactions: sessions.reduce((a, s) => a + s.redactions, 0) },
+  totals: { sessions: sessions.length, prompts: sessions.reduce((a, s) => a + s.prompts, 0),
+    redactions: sessions.reduce((a, s) => a + (s.redactions || 0), 0),
+    withheld: sessions.filter((s) => s.withheld).length, omitted: omittedCount },
   sessions,
 };
 if (!checkOnly) {
@@ -434,5 +485,5 @@ if (!checkOnly) {
 const mb = (n) => (n / 1048576).toFixed(1) + " MB";
 console.log("sessions: " + sessions.length + ", prompts: " + index.totals.prompts +
   ", redactions: " + index.totals.redactions + " " + JSON.stringify(grandTally));
-console.log("corpus: " + mb(sessions.reduce((a, s) => a + s.bytes, 0)) +
+console.log("corpus: " + mb(sessions.reduce((a, s) => a + (s.bytes || 0), 0)) +
   (checkOnly ? " (check-only, nothing written)" : " → " + join(outRoot, "prompts")));

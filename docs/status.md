@@ -114,6 +114,31 @@ aggregation boundary lives in the generator and holds by construction:
   category** — the public count is the budget's honesty mechanism; a row with
   three personal redactions reads very differently from one with three
   hundred.
+- **Sessions are opt-in by default, with two session-level escape hatches**
+  (`--sessions <file>`): `withhold <id> <reason>` publishes a **tombstone**
+  (date, prompt count, reason — no content), `omit <id>` leaves only the
+  aggregate omitted count. Reasons vocabulary: `personal-safety` (sharing
+  would cause or attract harm to a person), `security` (would reveal secrets
+  whose exposure could cause harm, incl. national security), `beyond-intent`
+  (consequences beyond revealing the human's intent — the thing transparency
+  is for). **One case is mandatory: centralised-service security.** A session
+  whose content could compromise the push relay, home, cloud/billing,
+  connect, the tunnel gateway, or the router box is withheld *whole* —
+  credential redaction is not enough when the narrative itself maps the
+  defences (where key material lives, how backups restore, what the sandbox
+  permits). Sweep before every accrual and review the hits:
+
+  ```sh
+  find ~/.claude/projects -maxdepth 2 -name '*.jsonl' -path '*<repo>*' -print0 |
+    while IFS= read -r -d '' f; do
+      n=$(grep -c -E 'AGE-SECRET-KEY|secrets-vault|sops -d |vault-bundle|/data/push\.env|LCHAT_APNS_KEY|control\.token|litestream\.env|sk_live_|whsec_|LCHAT_STRIPE_SECRET|/data/acme|LCHAT_DNSIMPLE_TOKEN|LoadCredential' "$f")
+      [ "${n:-0}" -ge 3 ] && echo "withhold $(basename "$f" .jsonl) security"
+    done >> <your --sessions file>
+  ```
+
+  The ≥3 threshold is deliberately conservative — over-withholding is
+  recoverable (drop the line, rebuild), publication to a versioned public
+  bucket is not.
 - **Security: status + count, never a name — the disclosure line.** The
   ledger publishes posture: dependency findings ship as `clean` or "N
   advisories under remediation" — **never** the CVE/GHSA/OSV ids, affected

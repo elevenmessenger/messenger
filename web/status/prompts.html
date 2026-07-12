@@ -143,6 +143,17 @@
       justification owed. Those show as <mark class="redaction">redacted: personal</mark>
       and are counted in the open like every other redaction — the published count is
       what keeps the budget honest.</p>
+      <p style="margin-top:8px">Sessions are in the ledger by default — opting in is what
+      contributing means here — but a whole session can be <em>withheld</em> (it stays on
+      the record below: date, prompt count, and a reason, with the content withheld) or,
+      in the rarest cases, omitted with only the aggregate count published. Withholding
+      is for what redaction can't fix: where sharing would cause or attract harm to a
+      person, would reveal secrets whose exposure could cause harm (including national
+      security), or would carry consequences beyond revealing the human's intent — the
+      thing transparency is for. One case is mandatory, not optional: any session whose
+      content could compromise the security of the centralised services (the push relay,
+      home, cloud and billing, connect, the router) is withheld whole, because a
+      credential can be redacted but a narrative that maps the defences cannot.</p>
     </div>
 
     <div class="card totals" id="totals" aria-live="polite"></div>
@@ -255,10 +266,14 @@
     $("legend").append(dt, dd);
   }
 
-  // totals
-  for (const [label, val] of [["sessions", fmtInt(index.totals.sessions)],
+  // totals — withheld/omitted appear only when non-zero, so the common case
+  // stays a clean four tiles.
+  const tiles = [["sessions", fmtInt(index.totals.sessions)],
     ["prompts", fmtInt(index.totals.prompts)], ["redactions", fmtInt(index.totals.redactions)],
-    ["contributors", contributors.length ? fmtInt(contributors.length) : index.source]]) {
+    ["contributors", contributors.length ? fmtInt(contributors.length) : index.source]];
+  if (index.totals.withheld) tiles.push(["withheld", fmtInt(index.totals.withheld)]);
+  if (index.totals.omitted) tiles.push(["omitted", fmtInt(index.totals.omitted)]);
+  for (const [label, val] of tiles) {
     const div = document.createElement("div");
     const b = document.createElement("b"); b.textContent = String(val);
     div.appendChild(b); div.appendChild(document.createTextNode(label));
@@ -336,10 +351,14 @@
     for (const s of index.sessions.slice((sessionPage - 1) * PAGE, sessionPage * PAGE)) {
       const tr = document.createElement("tr");
       const tdDate = document.createElement("td");
-      const a = document.createElement("a");
-      a.href = "#s=" + s.id;
-      a.textContent = fmtDate(s.started_at);
-      tdDate.appendChild(a);
+      if (s.withheld) {
+        tdDate.textContent = fmtDate(s.started_at); // tombstone: nothing to open
+      } else {
+        const a = document.createElement("a");
+        a.href = "#s=" + s.id;
+        a.textContent = fmtDate(s.started_at);
+        tdDate.appendChild(a);
+      }
       tr.appendChild(tdDate);
       const tdWho = document.createElement("td");
       tdWho.textContent = s.contributor || s.source || "—";
@@ -348,6 +367,18 @@
       tdModel.className = "meta";
       tdModel.textContent = (s.models || []).join(", ") || "—";
       tr.appendChild(tdModel);
+      if (s.withheld) {
+        const tdW = document.createElement("td");
+        const mk = document.createElement("mark");
+        mk.className = "redaction";
+        mk.textContent = "session withheld — " + s.withheld;
+        mk.title = WHY["session-withheld"] || "";
+        tdW.appendChild(mk);
+        tdW.appendChild(document.createTextNode(" " + fmtInt(s.prompts) + " prompts, content not published"));
+        tr.appendChild(tdW);
+        body.appendChild(tr);
+        continue;
+      }
       // Haiku one-liner as the headline (first prompt is the AI-free
       // fallback), with the session's latest prompt as a muted second line.
       const tdSum = document.createElement("td");
@@ -373,7 +404,7 @@
 
   async function showSession(id, anchorN) {
     const s = byId.get(id);
-    if (!s) { location.hash = ""; return; }
+    if (!s || s.withheld) { location.hash = ""; return; }
     $("home").hidden = true; $("viewer").hidden = false;
     $("viewer-title").textContent = "Session " + id.slice(0, 8);
     $("viewer-meta").textContent = fmtDate(s.started_at) + " → " + fmtDate(s.ended_at) +
