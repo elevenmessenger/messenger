@@ -1600,6 +1600,20 @@ func (db *DB) removeUser(id string) error {
 	if err := journalMessageDeletesTx(tx, "author_hash = ?", id); err != nil {
 		return err
 	}
+	// Tombstone each doomed message (#765, same mechanism as deleteMessage's
+	// #581): members' devices that already hold these messages learn to drop
+	// them from ordinary forward catch-up — a purge is exactly when that
+	// propagation matters most. Skipped for legacy NULL-thread rows
+	// (unreachable by thread reads); the fresh tombstones have a NULL
+	// author_hash, so the cascade's DELETE below can't touch them. Threads
+	// torn down whole (above) need none — the thread's disappearance already
+	// clears every client's copy.
+	if _, err := tx.Exec(
+		"INSERT INTO messages(created_at, blob, thread_id, tombstone_of) SELECT ?, '', thread_id, id FROM messages WHERE author_hash = ? AND thread_id IS NOT NULL",
+		time.Now().Unix(), id,
+	); err != nil {
+		return err
+	}
 	for _, s := range []struct {
 		q   string
 		arg []any
