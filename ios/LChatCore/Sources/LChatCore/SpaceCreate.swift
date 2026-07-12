@@ -194,11 +194,36 @@ public enum SpaceClaim {
 
     /// The "~<encoded name>" tail some links carry (invite.js: the inviter's
     /// suggestion / an add-device link's owner) — never sent to any server.
+    /// Sealed instances append a third "~<branding key>" slot
+    /// (docs/no-plaintext.md); it is not part of the name.
     static func suggestedName(fromFragment fragment: String) -> String? {
-        guard let tilde = fragment.firstIndex(of: "~") else { return nil }
-        let raw = String(fragment[fragment.index(after: tilde)...])
+        var slots = fragmentSlots(fragment)
+        guard slots.count >= 2 else { return nil }
+        if slots.count >= 3, isBrandingKey(slots[slots.count - 1]) { slots.removeLast() }
+        let raw = slots[1...].joined(separator: "~") // legacy links may carry a raw "~" in the name
         let name = raw.removingPercentEncoding ?? raw
         return name.isEmpty ? nil : name
+    }
+
+    /// The branding key from a sealed instance's link (the third fragment
+    /// slot) — held for the sealed-branding rendering path; never sent to any
+    /// server. Nil when the link predates sealing or the tail isn't key-shaped.
+    static func brandingKey(fromFragment fragment: String) -> String? {
+        let slots = fragmentSlots(fragment)
+        guard slots.count >= 3, isBrandingKey(slots[slots.count - 1]) else { return nil }
+        return slots[slots.count - 1]
+    }
+
+    private static func fragmentSlots(_ fragment: String) -> [String] {
+        var f = fragment
+        if f.hasPrefix("e1.") { f = String(f.dropFirst(3)) }
+        return f.split(separator: "~", omittingEmptySubsequences: false).map(String.init)
+    }
+
+    /// invite.js BRANDING_KEY_RE: lowercase base32, 8–32 chars.
+    private static func isBrandingKey(_ s: String) -> Bool {
+        guard s.count >= 8, s.count <= 32 else { return false }
+        return s.allSatisfy { ("a"..."z").contains($0) || ("2"..."7").contains($0) }
     }
 
     private static func getJSON<T: Decodable>(_ url: URL) async throws -> T {

@@ -2155,7 +2155,11 @@ button.danger { background: transparent; border: 1px solid var(--danger); color:
   color: var(--muted);
   overflow-wrap: anywhere;
 }
-.report-mute-row { display: flex; align-items: center; gap: 6px; font-size: 13px; margin-top: 10px; }
+.report-mute-row { display: flex; align-items: center; gap: 6px; font-size: 13px; margin-top: 10px; cursor: pointer; }
+/* Escape the app-wide `input { width:100% }` rule (the #761 fix's pattern) —
+   a full-width checkbox becomes the whole flex row and shoves its label text
+   clean out of the sheet. */
+.report-mute-row input { width: 18px; height: 18px; flex: none; margin: 0; }
 /* An admin warning's framing on the bubble (issue #578). */
 .warn-tag { font-size: 12px; font-weight: 700; color: var(--danger); margin-bottom: 4px; }
 /* Admin app: report queue + audit log (issue #578). */

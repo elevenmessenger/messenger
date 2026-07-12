@@ -41,6 +41,12 @@ see Trade-offs.)
   copy carried inside each message), and the server necessarily knows who shares
   a thread with whom in order to route messages. So a server compromise reveals
   the social graph and names — just not what anyone said.
+- **Unsending leaves a dated marker.** Deleting a message really deletes the
+  ciphertext, but the server keeps a small tombstone row — which thread, which
+  message id, when — so members' devices that were offline at the time still
+  learn to drop their local copy. The tombstone holds no content and no key
+  material, but it is a durable record *that* a deletion happened (the server
+  transiently knew that anyway — it performed the delete).
 - **Key distribution trusts the server.** Public keys are handed out by the
   server's roster and aren't yet verified out of band (no safety-number check).
   A *passive* compromise — a stolen database — can't use that (the content

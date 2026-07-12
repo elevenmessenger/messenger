@@ -77,6 +77,10 @@ func instanceStatus(host string) (members int, setupComplete, hasContent bool, e
 	// hasContent guards against a false positive: any message or thread means the
 	// space was actually used, so it's never reaped no matter what setup_complete
 	// says. EXISTS short-circuits, so this stays O(1) even on a large DB.
+	// NB: delete tombstones (#581) count as "content" here. That's deliberate:
+	// this runs against OTHER instances' DB files, which may predate the
+	// tombstone_of column (filtering on it would error), and a tombstone means
+	// someone really used the space — erring protective is the guard's job.
 	var hasMsg, hasThread int
 	if err := conn.QueryRowContext(ctx,
 		"SELECT EXISTS(SELECT 1 FROM messages), EXISTS(SELECT 1 FROM threads)").Scan(&hasMsg, &hasThread); err != nil {
