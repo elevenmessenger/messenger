@@ -90,6 +90,58 @@ func TestDeleteMessage(t *testing.T) {
 	}
 }
 
+// Removing a member tombstones every message the purge deletes (#765): a
+// device that was offline for the removal must still learn to drop its local
+// copies — the exact propagation #581 built for single unsends, at the moment
+// it matters most. Threads torn down whole need (and keep) no tombstones.
+func TestRemoveUserTombstonesMessages(t *testing.T) {
+	db := newTestDB(t)
+	uidA, _ := db.createUser("Alice")
+	uidB, _ := db.createUser("Bea")
+	db.setUserPublicKey(uidA, "pub-a")
+	db.setUserPublicKey(uidB, "pub-b")
+	shared, err := db.createThread("group", "n", []ThreadMemberKey{
+		{UserID: uidA, Wrapped: "wa"}, {UserID: uidB, Wrapped: "wb"},
+	})
+	if err != nil {
+		t.Fatalf("createThread: %v", err)
+	}
+	// author_hash stores the author's USER id (what hub.go passes) — the
+	// purge matches on it, despite the column's historical name.
+	m1, _ := db.insertMessage(shared, "bea-1", uidB)
+	db.insertMessage(shared, "alice-1", uidA)
+	m3, _ := db.insertMessage(shared, "bea-2", uidB)
+	// A thread only Bea was in — torn down whole on removal, no tombstones.
+	solo, err := db.createThread("self", "", []ThreadMemberKey{{UserID: uidB, Wrapped: "ws"}})
+	if err != nil {
+		t.Fatalf("createThread solo: %v", err)
+	}
+	db.insertMessage(solo, "solo-note", uidB)
+
+	if err := db.removeUser(uidB); err != nil {
+		t.Fatalf("removeUser: %v", err)
+	}
+	rows, _ := db.messagesAfter(shared, 0, 100)
+	var tombs []int64
+	for _, m := range rows {
+		if m.TombstoneOf != 0 {
+			tombs = append(tombs, m.TombstoneOf)
+			if m.Blob != "" {
+				t.Fatalf("tombstone %d carries a blob", m.ID)
+			}
+		} else if m.Blob != "alice-1" {
+			t.Fatalf("Bea's ciphertext survived the purge: %+v", m)
+		}
+	}
+	if len(tombs) != 2 || tombs[0] != m1.ID || tombs[1] != m3.ID {
+		t.Fatalf("tombstones %v, want [%d %d]", tombs, m1.ID, m3.ID)
+	}
+	// The solo thread went entirely — including any would-be tombstones.
+	if left, _ := db.messagesAfter(solo, 0, 100); len(left) != 0 {
+		t.Fatalf("solo thread rows survived teardown: %+v", left)
+	}
+}
+
 // A delete must not read as fresh activity: the thread list's preview and
 // recency ordering skip tombstone rows (#581) — deleting an old message
 // neither blanks the preview nor bumps the thread above others.
