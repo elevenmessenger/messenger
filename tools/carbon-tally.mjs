@@ -66,9 +66,26 @@ if (!existsSync(tallyPath)) {
   process.exit(mode === "check" ? 0 : 1);
 }
 const tally = JSON.parse(readFileSync(tallyPath, "utf8"));
+// The published carbon.json is { updated_at, methodology, built:{…}, run:{…} }:
+// `built` is this ledger (accrued here), `run` is a live operational block the
+// status publisher injects at upload (never written by this tool). We only ever
+// touch `built`. A pre-nesting flat tally is migrated in place so old checkouts
+// still accrue cleanly.
+if (!tally.built) {
+  tally.built = {
+    unit: tally.unit,
+    factors_mg_co2e_per_output_token: tally.factors_mg_co2e_per_output_token,
+    not_counted: tally.not_counted,
+    entries: tally.entries || [],
+    totals: tally.totals,
+  };
+  for (const k of ["unit", "factors_mg_co2e_per_output_token", "not_counted", "entries", "totals"]) delete tally[k];
+}
+const built = tally.built;
 let mainEntries = [];
-try { mainEntries = JSON.parse(git("show origin/main:web/status/carbon.json")).entries; } catch {}
-const known = [...tally.entries, ...mainEntries];
+// origin/main may still be flat (pre-nesting) or already nested — handle both.
+try { const m = JSON.parse(git("show origin/main:web/status/carbon.json")); mainEntries = (m.built ? m.built.entries : m.entries) || []; } catch {}
+const known = [...built.entries, ...mainEntries];
 const cutoff = Math.max(0, ...known.filter((e) => e.source === source).map((e) => Date.parse(e.period_end)));
 
 if (mode === "check") {
@@ -132,7 +149,7 @@ if (out === 0) {
 }
 if (noTs) console.error("note: skipped " + noTs + " usage lines without timestamps");
 
-const factors = tally.factors_mg_co2e_per_output_token;
+const factors = built.factors_mg_co2e_per_output_token;
 const kg = (f) => Math.round((out * f) / 1e6 * 10) / 10; // mg → kg, 1 decimal
 const entry = {
   period_start: new Date(tsMin).toISOString(),
@@ -156,18 +173,18 @@ for (const [model, n] of [...byModel].sort((a, b) => b[1] - a[1])) {
 console.log(JSON.stringify(entry, null, 2));
 
 if (mode === "write") {
-  tally.entries.push(entry);
-  const sum = (pick) => Math.round(tally.entries.reduce((a, e) => a + pick(e), 0) * 10) / 10;
-  tally.totals = {
-    output_tokens: tally.entries.reduce((a, e) => a + e.output_tokens, 0),
+  built.entries.push(entry);
+  const sum = (pick) => Math.round(built.entries.reduce((a, e) => a + pick(e), 0) * 10) / 10;
+  built.totals = {
+    output_tokens: built.entries.reduce((a, e) => a + e.output_tokens, 0),
     kg_low: sum((e) => e.kg_low),
     kg_central: sum((e) => e.kg_central),
     kg_high: sum((e) => e.kg_high),
   };
-  tally.updated_at = new Date(Math.max(...tally.entries.map((e) => Date.parse(e.period_end)))).toISOString();
+  tally.updated_at = new Date(Math.max(...built.entries.map((e) => Date.parse(e.period_end)))).toISOString();
   writeFileSync(tallyPath, JSON.stringify(tally, null, 2) + "\n");
-  console.error("appended to " + tallyPath + " — totals now " + tally.totals.kg_central + " kg central (" +
-    tally.totals.kg_low + "–" + tally.totals.kg_high + ")");
+  console.error("appended to " + tallyPath + " — built totals now " + built.totals.kg_central + " kg central (" +
+    built.totals.kg_low + "–" + built.totals.kg_high + ")");
 } else {
   console.error("dry run — pass --write to append");
 }

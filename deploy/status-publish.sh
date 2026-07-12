@@ -47,10 +47,14 @@
 #     usage breakdowns. The AWS creds and the Anthropic Admin key are read for
 #     the API calls and must never be echoed, logged, or uploaded.
 #
-#   carbon.json — NOT generated here: it's COMMITTED data (the AI-build carbon
-#     tally, web/status/carbon.json, accrued by tools/carbon-tally.mjs),
-#     staged with the pages and republished as-is. Aggregate token counts and
-#     kg estimates only — never per-session data.
+#   carbon.json — two halves. `built` is COMMITTED data (the AI-build carbon
+#     tally, web/status/carbon.json, accrued by tools/carbon-tally.mjs), staged
+#     with the pages and republished as-is — aggregate token counts + kg only,
+#     never per-session data. `run` is a LIVE operational estimate this script
+#     INJECTS at upload (build_carbon): AGGREGATES ONLY — total vCPUs, watts,
+#     grid intensity, banded kg, and the public instance count as the per-space
+#     denominator (NEVER per-member, never a hostname/IP). Absent inputs → run
+#     stays absent and the page shows "pending", never a fake zero.
 #
 #   contributors.json — also COMMITTED data (tools/contributors.mjs),
 #     republished as-is. Public GitHub identities + commit counts only;
@@ -162,6 +166,30 @@ box_region() {
 STATUS_ENV=${STATUS_ENV_FILE:-/data/status.env}
 PAGES_DIR=${STATUS_PAGES_DIR:-/opt/lchat/status-pages}
 STRIPE_API=${STATUS_STRIPE_API:-https://api.stripe.com}
+
+# Carbon "run" block coefficients (see build_carbon + docs/comparison-carbon.md
+# § The run methodology; snapshot July 2026, all BANDED low/central/high). The
+# fleet hibernates and runs at a fraction of the box, so the attributable draw
+# is a low-single-digit-to-~15W slice of a lightly loaded server — modelled here
+# as per-vCPU average watts (marginal → whole-box-idle-inclusive):
+CARBON_W_LO=${STATUS_CARBON_W_LO:-1.5}      # W/vCPU, marginal (load-proportional)
+CARBON_W_CE=${STATUS_CARBON_W_CE:-3.5}      # W/vCPU, central
+CARBON_W_HI=${STATUS_CARBON_W_HI:-7.5}      # W/vCPU, whole-box idle-inclusive share
+CARBON_PUE=${STATUS_CARBON_PUE:-1.15}       # AWS-published fleet-PUE ballpark
+# AWS storage+requests: near-zero but NOT zero — a small explicit banded term
+# (~a gram a day: ~0.1 TB of our ciphertext × ~1 Wh/TB-h × 24h × a grid).
+CARBON_AWS_LO=${STATUS_CARBON_AWS_LO:-0.0002}
+CARBON_AWS_CE=${STATUS_CARBON_AWS_CE:-0.001}
+CARBON_AWS_HI=${STATUS_CARBON_AWS_HI:-0.003}
+# Bot inference (the sidecars' ongoing Anthropic API use): small today, bounded
+# wide — the high end allows for busy days. Precise token counts exist in the
+# provider console; we publish a bounded estimate rather than couple to it.
+CARBON_INF_LO=${STATUS_CARBON_INF_LO:-0.0005}
+CARBON_INF_CE=${STATUS_CARBON_INF_CE:-0.005}
+CARBON_INF_HI=${STATUS_CARBON_INF_HI:-0.05}
+# The fleet's start-of-life (drives the cumulative-to-date figure). The dry-run
+# pins STATUS_CARBON_DAYS instead so its cumulative is deterministic.
+CARBON_SINCE=${STATUS_CARBON_SINCE:-2026-07-05}
 SELF=/opt/lchat/status-publish.sh
 UNIT=/etc/systemd/system/lchat-status.service
 TIMER=/etc/systemd/system/lchat-status.timer
@@ -863,6 +891,121 @@ SQL
   } | sqlite3 :memory: > "$out"
 }
 
+# ---- carbon.json: republish the committed built ledger + inject a live run block
+
+# grid_band — the box region's grid carbon intensity as "<low> <central> <high>"
+# g CO₂e/kWh. low is always ~0 (a market-based renewable contract — Hetzner's
+# EU sites run on renewable electricity); central+high are the LOCATION grid,
+# banded. Region resolves from box_region() (coarse continent+country; the prod
+# box is Helsinki → Finland's low-carbon grid). Operator overrides:
+# STATUS_CARBON_GRID_CENTRAL / _HIGH. Cited in docs/comparison-carbon.md.
+grid_band() {
+  local gce ghi region
+  region=${BOX_REGION:-$(box_region)}
+  case "$region" in
+    "EU · Finland") gce=100; ghi=130 ;;   # Finnish grid ~80–130 (Fingrid/ElectricityMaps 2026)
+    "EU · Sweden")  gce=40;  ghi=60  ;;
+    "EU · Germany") gce=350; ghi=400 ;;
+    "EU · Ireland") gce=300; ghi=380 ;;
+    "EU · UK")      gce=210; ghi=280 ;;
+    "NA · USA")     gce=370; ghi=480 ;;
+    *)              gce=350; ghi=480 ;;    # unknown: IEA-ish global band
+  esac
+  [ -n "${STATUS_CARBON_GRID_CENTRAL:-}" ] && gce=$STATUS_CARBON_GRID_CENTRAL
+  [ -n "${STATUS_CARBON_GRID_HIGH:-}" ]    && ghi=$STATUS_CARBON_GRID_HIGH
+  printf '0 %s %s' "$gce" "$ghi"
+}
+
+# hetzner_vcpus — total vCPUs across every server in the Hetzner account (the
+# hardware the whole fleet runs on; sums so it scales as boxes are added). Same
+# paginated servers-API read as fetch_hetzner_cents (dry-run twin included);
+# each server_type.cores must be an integer or we can't honestly total. Prints
+# the sum, or returns 1 (no token / bad page) so the run block stays absent.
+hetzner_vcpus() {
+  local page=1 n=0 f next load="CREATE TABLE srv(j TEXT);"
+  while :; do
+    n=$((n + 1))
+    f="$TMP/hetzner-vcpus-$n.json"
+    hetzner_get_page "$page" "$f" || return 1
+    [ "$(sqj "SELECT json_valid(readfile('$f')) AND json_type(readfile('$f'), '\$.servers')='array'
+              AND json_type(readfile('$f'), '\$.meta.pagination')='object'")" = "1" ] || return 1
+    load="$load INSERT INTO srv SELECT value FROM json_each(readfile('$f'), '\$.servers');"
+    next=$(sqj "SELECT COALESCE(json_extract(readfile('$f'), '\$.meta.pagination.next_page'), '')")
+    [ -n "$next" ] || break
+    case "$next" in *[!0-9]*) return 1 ;; esac
+    [ "$n" -lt 10 ] || return 1
+    page=$next
+  done
+  [ "$(sqj "$load SELECT COUNT(*) FROM srv WHERE json_type(j, '\$.server_type.cores') <> 'integer'")" = "0" ] || return 1
+  sqj "$load SELECT COALESCE(SUM(json_extract(j, '\$.server_type.cores')), 0) FROM srv"
+}
+
+# carbon_run_object — the live operational estimate as a JSON object, or nothing
+# printed when the router term can't be resolved (no Hetzner token / fetch fail)
+# so the published `run` stays absent and the page shows "pending", never a fake
+# zero. Math (all BANDED): daily kg = vCPUs × W/vCPU × 24h × grid(g/kWh) × PUE
+# / 1e6, plus small explicit AWS-storage + bot-inference terms. Reported as a
+# daily rate, a cumulative-to-date (× days since CARBON_SINCE, or a pinned
+# STATUS_CARBON_DAYS), and normalised per active space (denominator = the public
+# instance count from the registry — NEVER per-member). Aggregates only: vCPU
+# total, watts, grid, kg, space count — no hostnames/IPs/per-space needles.
+carbon_run_object() {
+  local vcpus glo gce ghi spaces days since now
+  vcpus=$(hetzner_vcpus) || vcpus=""
+  case "$vcpus" in ''|*[!0-9]*|0) return 0 ;; esac   # no router term → run absent
+  set -- $(grid_band); glo=$1 gce=$2 ghi=$3
+  spaces=$(sq "SELECT COUNT(*) FROM routes WHERE kind='instance'" 2>/dev/null || echo "")
+  case "$spaces" in ''|*[!0-9]*|0) spaces=1 ;; esac
+  since=$CARBON_SINCE
+  days=${STATUS_CARBON_DAYS:-}
+  [ -n "$days" ] || days=$(sqj "SELECT MAX(1, CAST(julianday('now') - julianday('$since') AS INTEGER))")
+  case "$days" in ''|*[!0-9]*) days=1 ;; esac
+  now=$(now_iso)
+  # Daily bands live in the CTE d(lo,ce,hi); cumulative/per-space derive from the
+  # UNROUNDED daily so rounding never compounds. Watts round to whole; kg to 6dp.
+  sqj "WITH d(lo, ce, hi) AS (VALUES(
+      $vcpus*$CARBON_W_LO*24*$glo*$CARBON_PUE/1e6 + $CARBON_AWS_LO + $CARBON_INF_LO,
+      $vcpus*$CARBON_W_CE*24*$gce*$CARBON_PUE/1e6 + $CARBON_AWS_CE + $CARBON_INF_CE,
+      $vcpus*$CARBON_W_HI*24*$ghi*$CARBON_PUE/1e6 + $CARBON_AWS_HI + $CARBON_INF_HI))
+    SELECT json_object(
+      'generated_at', '$now',
+      'since', '$since',
+      'spaces', $spaces,
+      'pue', $CARBON_PUE,
+      'vcpus', $vcpus,
+      'watts', json_object('low', CAST(ROUND($vcpus*$CARBON_W_LO) AS INTEGER),
+                           'central', CAST(ROUND($vcpus*$CARBON_W_CE) AS INTEGER),
+                           'high', CAST(ROUND($vcpus*$CARBON_W_HI) AS INTEGER)),
+      'grid_g_per_kwh', json_object('low', $glo, 'central', $gce, 'high', $ghi),
+      'daily_kg', json_object('low', ROUND(lo,6), 'central', ROUND(ce,6), 'high', ROUND(hi,6)),
+      'cumulative_kg', json_object('low', ROUND(lo*$days,6), 'central', ROUND(ce*$days,6), 'high', ROUND(hi*$days,6)),
+      'per_space_daily_kg', json_object('low', ROUND(lo/$spaces,6), 'central', ROUND(ce/$spaces,6), 'high', ROUND(hi/$spaces,6)),
+      'services', json_array(
+        json_object('name', 'router + instances', 'daily_kg_central', ROUND($vcpus*$CARBON_W_CE*24*$gce*$CARBON_PUE/1e6, 6)),
+        json_object('name', 'object storage (AWS)', 'daily_kg_central', $CARBON_AWS_CE),
+        json_object('name', 'bot inference', 'daily_kg_central', $CARBON_INF_CE)))
+    FROM d"
+}
+
+# build_carbon <out> <src> — republish the committed carbon.json (the built
+# ledger, tools/carbon-tally.mjs) and inject a live `run` block. We nest HERE
+# rather than in the tool: the committed file stays exactly the built ledger
+# ({ built:{…} }), and the only transform is this one merge — so "carbon is
+# committed data" holds and the run block never touches git. A malformed source
+# or no live inputs → republished verbatim (run stays absent → page = pending).
+build_carbon() {
+  local out=$1 src=$2
+  if [ "$(sqj "SELECT json_valid(readfile('$src')) AND json_type(readfile('$src'), '\$.built')='object'")" != "1" ]; then
+    cp "$src" "$out"; return
+  fi
+  carbon_run_object > "$TMP/carbon-run.json" || true
+  if [ -s "$TMP/carbon-run.json" ]; then
+    sqj "SELECT json_set(readfile('$src'), '\$.run', json(readfile('$TMP/carbon-run.json')))" > "$out"
+  else
+    cp "$src" "$out"
+  fi
+}
+
 # ---- upload ------------------------------------------------------------------
 
 upload() { # file key content-type cache-control
@@ -897,9 +1040,13 @@ publish() {
     [ -f "$PAGES_DIR/index.html" ]   && upload "$PAGES_DIR/index.html"   index.html   "text/html; charset=utf-8" "max-age=300"
     [ -f "$PAGES_DIR/books.html" ]   && upload "$PAGES_DIR/books.html"   books.html   "text/html; charset=utf-8" "max-age=300"
     [ -f "$PAGES_DIR/carbon.html" ]  && upload "$PAGES_DIR/carbon.html"  carbon.html  "text/html; charset=utf-8" "max-age=300"
-    # The carbon tally + contributors index are committed data (see header) —
-    # republished, not built.
-    [ -f "$PAGES_DIR/carbon.json" ]  && upload "$PAGES_DIR/carbon.json"  carbon.json  "application/json" "max-age=300"
+    # The carbon tally is committed data (the built ledger) — republished as-is
+    # EXCEPT for a live `run` block injected here (build_carbon). Built untouched,
+    # run recomputed each publish; absent inputs → run stays absent (page pending).
+    if [ -f "$PAGES_DIR/carbon.json" ]; then
+      build_carbon "$TMP/carbon.json" "$PAGES_DIR/carbon.json"
+      upload "$TMP/carbon.json" carbon.json "application/json" "max-age=300"
+    fi
     [ -f "$PAGES_DIR/contributors.html" ] && upload "$PAGES_DIR/contributors.html" contributors.html "text/html; charset=utf-8" "max-age=300"
     [ -f "$PAGES_DIR/contributors.json" ] && upload "$PAGES_DIR/contributors.json" contributors.json "application/json" "max-age=300"
     # The security ledger: page + committed, build-time-scanned, REDACTED JSON
@@ -1260,9 +1407,69 @@ EOF
         { echo "dry-run: metered results must be cached per provider" >&2; exit 1; }
       ;;
   esac
+
+  # ---- carbon.json: the committed BUILT ledger (a fixed fixture here, so the
+  # run fixture stays stable across real accruals) + a live-computed RUN block.
+  # The run block folds from the Hetzner servers fixture (cpx31=4 + cx22=2 → 6
+  # vCPUs), the box region grid (Germany → 0/350/400 g/kWh), PUE 1.15, a pinned
+  # 10-day span and the fixture registry's 6 instances. Only the expense modes
+  # that stage the Hetzner servers fixture (default + hetzner-constant) give the
+  # run its vCPU input; omit/stale-cache legitimately leave run absent (pending).
+  cat > "$FIXDIR/carbon-built.json" <<'EOF'
+{
+  "updated_at": "2026-07-11T00:00:00.000Z",
+  "methodology": "https://github.com/elevenmessenger/messenger/blob/main/docs/comparison-carbon.md",
+  "built": {
+    "unit": "kg CO2e",
+    "factors_mg_co2e_per_output_token": { "low": 0.1, "central": 0.55, "high": 3 },
+    "not_counted": "cache reads, cloud-side agent runs, and contributor machines not yet accrued",
+    "entries": [
+      { "period_start": "2026-07-01T00:00:00.000Z", "period_end": "2026-07-11T00:00:00.000Z",
+        "source": "ada-sketching", "basis": "measured", "sessions": 10, "output_tokens": 1000000,
+        "fresh_input_tokens": 5000000, "cache_read_tokens": 90000000,
+        "kg_low": 0.1, "kg_central": 0.6, "kg_high": 3, "note": "dry-run fixture" }
+    ],
+    "totals": { "output_tokens": 1000000, "kg_low": 0.1, "kg_central": 0.6, "kg_high": 3 }
+  }
+}
+EOF
+  local cvc cwt cgr cda ccu cps
+  CARBON_SINCE=2026-07-02
+  STATUS_CARBON_DAYS=10
+  build_carbon "$outdir/carbon.json" "$FIXDIR/carbon-built.json"
+  [ "$(sqj "SELECT json_valid(readfile('$outdir/carbon.json'))")" = "1" ] ||
+    { echo "dry-run: carbon.json is not valid JSON" >&2; exit 1; }
+  [ "$(sqj "SELECT json_type(readfile('$outdir/carbon.json'), '\$.built')='object'")" = "1" ] ||
+    { echo "dry-run: carbon built ledger missing (built must be republished verbatim)" >&2; exit 1; }
+  case "${STATUS_DRY_EXPENSES:-}" in
+    omit|stale-cache)
+      [ "$(sqj "SELECT json_type(readfile('$outdir/carbon.json'), '\$.run') IS NULL")" = "1" ] ||
+        { echo "dry-run: carbon run must be absent when no server inputs resolve (pending, never a fake zero)" >&2; exit 1; }
+      ;;
+    *)
+      cvc=$(sqj "SELECT json_extract(readfile('$outdir/carbon.json'), '\$.run.vcpus')")
+      cwt=$(sqj "SELECT json_extract(readfile('$outdir/carbon.json'), '\$.run.watts.central')")
+      cgr=$(sqj "SELECT json_extract(readfile('$outdir/carbon.json'), '\$.run.grid_g_per_kwh.central')")
+      cda=$(sqj "SELECT json_extract(readfile('$outdir/carbon.json'), '\$.run.daily_kg.central')")
+      ccu=$(sqj "SELECT json_extract(readfile('$outdir/carbon.json'), '\$.run.cumulative_kg.central')")
+      cps=$(sqj "SELECT json_extract(readfile('$outdir/carbon.json'), '\$.run.per_space_daily_kg.central')")
+      # daily central = 6 × 3.5 W × 24h × 350 g/kWh × 1.15 / 1e6 + 0.001 + 0.005
+      #               = 0.20886 kg; cumulative = ×10 days = 2.0886; per space = ÷6.
+      [ "$cvc" = "6" ] && [ "$cwt" = "21" ] && [ "$cgr" = "350" ] &&
+      [ "$cda" = "0.20886" ] && [ "$ccu" = "2.0886" ] && [ "$cps" = "0.03481" ] ||
+        { echo "dry-run: carbon run math (got vcpus=$cvc watts=$cwt grid=$cgr daily=$cda cumulative=$ccu per_space=$cps)" >&2; exit 1; }
+      ;;
+  esac
+  # Privacy: no fixture marker, hostname, socket path, or IP may reach carbon.json.
+  if grep -qE 'hzfix|ada-sketching@|\.example|\.sock|[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+' "$outdir/carbon.json"; then
+    echo "dry-run: PRIVACY LEAK — a hostname/IP reached carbon.json" >&2
+    exit 1
+  fi
+
   echo "--- fleet.json ---";  cat "$outdir/fleet.json"
   echo "--- books.json ---";  cat "$outdir/books.json"
-  echo "dry-run ok: valid JSON, no hostnames, no per-payer fields, capacity abstract ($lvl), expenses ${STATUS_DRY_EXPENSES:-itemized}"
+  echo "--- carbon.json ---"; cat "$outdir/carbon.json"
+  echo "dry-run ok: valid JSON, no hostnames, no per-payer fields, capacity abstract ($lvl), expenses ${STATUS_DRY_EXPENSES:-itemized}, carbon run ${cda:-absent}"
 }
 
 case "${1:-}" in
