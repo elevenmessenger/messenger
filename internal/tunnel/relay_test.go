@@ -204,3 +204,62 @@ func TestVerifyClaimSig(t *testing.T) {
 		t.Fatal("garbage key accepted")
 	}
 }
+
+func TestSweepIdleFreesOnlyAbandonedClaims(t *testing.T) {
+	claims, err := OpenClaims(filepath.Join(t.TempDir(), "claims.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, h := range []string{"r-old.relay.local", "r-live.relay.local", "r-fresh.relay.local"} {
+		if err := claims.Claim(h, "pk-"+h); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Backdate two claims past the idle cutoff; r-live stays connected.
+	old := time.Now().Add(-72 * time.Hour).Unix()
+	for _, h := range []string{"r-old.relay.local", "r-live.relay.local"} {
+		if _, err := claims.sql.Exec(`UPDATE relay_claims SET last_seen = ? WHERE host = ?`, old, h); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	freed, err := claims.SweepIdle(24*time.Hour, map[string]bool{"r-live.relay.local": true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(freed) != 1 || freed[0] != "r-old.relay.local" {
+		t.Fatalf("expected only r-old freed, got %v", freed)
+	}
+	if h, _ := claims.HostFor("pk-r-live.relay.local"); h != "r-live.relay.local" {
+		t.Fatal("connected claim was swept despite being in keep")
+	}
+	if h, _ := claims.HostFor("pk-r-fresh.relay.local"); h != "r-fresh.relay.local" {
+		t.Fatal("fresh claim was swept")
+	}
+	if h, _ := claims.HostFor("pk-r-old.relay.local"); h != "" {
+		t.Fatal("idle claim survived the sweep")
+	}
+}
+
+func TestDeleteByHostReturnsHostnameToPool(t *testing.T) {
+	claims, err := OpenClaims(filepath.Join(t.TempDir(), "claims.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := claims.Claim("r-gone.relay.local", "pk-1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := claims.DeleteByHost("r-gone.relay.local"); err != nil {
+		t.Fatal(err)
+	}
+	if h, _ := claims.HostFor("pk-1"); h != "" {
+		t.Fatal("deleted claim still resolves for its old keypair")
+	}
+	// The hostname and the keypair are both free again — either can re-claim.
+	if err := claims.Claim("r-gone.relay.local", "pk-2"); err != nil {
+		t.Fatalf("freed hostname couldn't be re-claimed: %v", err)
+	}
+	if err := claims.Claim("r-new.relay.local", "pk-1"); err != nil {
+		t.Fatalf("freed keypair couldn't claim a new hostname: %v", err)
+	}
+}

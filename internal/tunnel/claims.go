@@ -82,6 +82,43 @@ func (c *Claims) Touch(pubkey string) {
 	_, _ = c.sql.Exec(`UPDATE relay_claims SET last_seen = ? WHERE pubkey = ?`, time.Now().Unix(), pubkey)
 }
 
+// DeleteByHost frees a claim: the hostname returns to the pool and whoever
+// held it can no longer reclaim it.
+func (c *Claims) DeleteByHost(host string) error {
+	_, err := c.sql.Exec(`DELETE FROM relay_claims WHERE host = ?`, host)
+	return err
+}
+
+// SweepIdle frees claims not seen for longer than idle, skipping any host in
+// keep (the currently-connected tunnels — a relay that has been online for
+// months without reconnecting is the opposite of abandoned). Returns the
+// freed hostnames.
+func (c *Claims) SweepIdle(idle time.Duration, keep map[string]bool) ([]string, error) {
+	cutoff := time.Now().Add(-idle).Unix()
+	rows, err := c.sql.Query(`SELECT host FROM relay_claims WHERE last_seen < ?`, cutoff)
+	if err != nil {
+		return nil, err
+	}
+	var stale []string
+	for rows.Next() {
+		var h string
+		if err := rows.Scan(&h); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		if !keep[h] {
+			stale = append(stale, h)
+		}
+	}
+	rows.Close()
+	for _, h := range stale {
+		if err := c.DeleteByHost(h); err != nil {
+			return stale, err
+		}
+	}
+	return stale, nil
+}
+
 // VerifyClaimSig checks that sig (base64url) signs nonce with pubkey
 // (base64url raw ed25519).
 func VerifyClaimSig(pubkey, nonce, sig string) error {
