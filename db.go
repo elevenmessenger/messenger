@@ -1600,7 +1600,7 @@ func (db *DB) userPublicKey(id string) string {
 	return pk.String
 }
 
-// setUserPresence pins ('away') or unpins ('') a user's presence.
+// setUserPresence pins ('away') or unpins (”) a user's presence.
 func (db *DB) setUserPresence(userID, presence string) error {
 	_, err := db.sql.Exec("UPDATE users SET presence = ? WHERE id = ?", presence, userID)
 	return err
@@ -4679,6 +4679,70 @@ func (db *DB) checkpointsAfter(after int64, limit int) ([]Checkpoint, error) {
 			return nil, err
 		}
 		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+// checkpointCovering returns the checkpoint whose range includes journal seq
+// (seq_from <= seq <= seq_to) — the one an inclusion proof for that seq builds
+// against. ok=false when seq is beyond the last checkpoint (not yet committed,
+// which the client reads as "too recent", not tampering).
+func (db *DB) checkpointCovering(seq int64) (Checkpoint, bool, error) {
+	var c Checkpoint
+	err := db.sql.QueryRow(
+		"SELECT id, seq_from, seq_to, root, chain, ts, signed FROM checkpoints WHERE seq_from <= ? AND seq_to >= ? LIMIT 1",
+		seq, seq,
+	).Scan(&c.ID, &c.SeqFrom, &c.SeqTo, &c.Root, &c.Chain, &c.TS, &c.Signed)
+	if err == sql.ErrNoRows {
+		return Checkpoint{}, false, nil
+	}
+	if err != nil {
+		return Checkpoint{}, false, err
+	}
+	return c, true, nil
+}
+
+// journalRange returns the journal rows with seq in [from, to] in order — the
+// leaves of a checkpoint's Merkle tree, for building an audit path.
+func (db *DB) journalRange(from, to int64) ([]JournalRow, error) {
+	rows, err := db.sql.Query(
+		"SELECT seq, ts, kind, msg_id, thread_id, blob_hash FROM event_journal WHERE seq >= ? AND seq <= ? ORDER BY seq",
+		from, to,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []JournalRow
+	for rows.Next() {
+		var r JournalRow
+		if err := rows.Scan(&r.Seq, &r.TS, &r.Kind, &r.MsgID, &r.ThreadID, &r.BlobHash); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// journalRowsForMsg returns every journal row for a message id (its insert,
+// any edits, a delete) in order — a client sampling that message asks for its
+// proofs and matches the one whose blob_hash equals its held ciphertext.
+func (db *DB) journalRowsForMsg(msgID int64) ([]JournalRow, error) {
+	rows, err := db.sql.Query(
+		"SELECT seq, ts, kind, msg_id, thread_id, blob_hash FROM event_journal WHERE msg_id = ? ORDER BY seq",
+		msgID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []JournalRow
+	for rows.Next() {
+		var r JournalRow
+		if err := rows.Scan(&r.Seq, &r.TS, &r.Kind, &r.MsgID, &r.ThreadID, &r.BlobHash); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
 	}
 	return out, rows.Err()
 }
