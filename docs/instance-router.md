@@ -653,7 +653,11 @@ touching anything real.
 - `lchat deploy <host> [--version <ver>]` — zero-downtime restart; with `--version`,
   repoint the host at that staged version and health-check the `build` (auto-rollback
   on mismatch).
-- `lchat deploy --all [--version <ver>]` — roll the fleet, one instance at a time.
+- `lchat deploy --all [--version <ver>]` — roll the fleet, one instance at a
+  time. A `--version` sweep **skips pinned instances** (a pin is someone's live
+  canary; the pin used to gate only the auto-updater, and a manual promote
+  could stomp it) — `--include-pinned` overrides deliberately, and naming a
+  host explicitly always deploys it.
 - `lchat rollback <host> [--all]` — step back to the recorded previous version.
 - `lchat init-versions` — one-time adoption: seed the store + create `live` links
   for existing instances.
