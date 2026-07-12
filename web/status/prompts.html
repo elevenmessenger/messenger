@@ -173,7 +173,7 @@
     <p class="meta" id="session-count" aria-live="polite"></p>
     <div class="table-scroll">
     <table id="sessions-table">
-      <thead><tr><th>started</th><th>who</th><th>model</th><th>summary</th></tr></thead>
+      <thead><tr><th>Who</th><th>Model</th><th>Summary</th></tr></thead>
       <tbody id="sessions"></tbody>
     </table>
     </div>
@@ -206,7 +206,18 @@
   const plural = (n, one, many) => PLURAL.select(n) === "one" ? one : (many || one + "s");
   const nOf = (n, one, many) => fmtInt(n) + " " + plural(n, one, many);
   const fmtBytes = (n) => n > 1048576 ? (n / 1048576).toLocaleString(undefined, { maximumFractionDigits: 1 }) + " MB" : fmtInt(Math.round(n / 1024)) + " KB";
-  const fmtDate = (iso) => iso ? new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) : "—";
+  // "12 Jul 2026 09:32" — composed from date + time parts, no "at".
+  const fmtDate = (iso) => {
+    if (!iso) return "—";
+    const d = new Date(iso);
+    return d.toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }) +
+      " " + d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+  };
+  // Friendly model family for display; the exact model id rides in title.
+  const modelName = (id) => {
+    const m = /claude-([a-z]+)/.exec(id);
+    return m ? m[1][0].toUpperCase() + m[1].slice(1) : id;
+  };
 
   // Append text into el with ⟦redacted:…⟧ markers rendered as annotated marks.
   // DOM nodes only — transcript content must never reach innerHTML.
@@ -345,22 +356,28 @@
     body.textContent = "";
     for (const s of hits.slice((sessionPage - 1) * PAGE, sessionPage * PAGE)) {
       const tr = document.createElement("tr");
-      const tdDate = document.createElement("td");
+      // Who: name with the date beneath, de-emphasised; the date is the link
+      // into the session (tombstones get plain text — nothing to open).
+      const tdWho = document.createElement("td");
+      const who = document.createElement("div");
+      who.textContent = s.contributor || s.source || "—";
+      tdWho.appendChild(who);
+      const when = document.createElement("div");
+      when.className = "snippet";
       if (s.withheld) {
-        tdDate.textContent = fmtDate(s.started_at); // tombstone: nothing to open
+        when.textContent = fmtDate(s.started_at);
       } else {
         const a = document.createElement("a");
         a.href = "#s=" + s.id;
         a.textContent = fmtDate(s.started_at);
-        tdDate.appendChild(a);
+        when.appendChild(a);
       }
-      tr.appendChild(tdDate);
-      const tdWho = document.createElement("td");
-      tdWho.textContent = s.contributor || s.source || "—";
+      tdWho.appendChild(when);
       tr.appendChild(tdWho);
       const tdModel = document.createElement("td");
       tdModel.className = "meta";
-      tdModel.textContent = (s.models || []).join(", ") || "—";
+      tdModel.textContent = (s.models || []).map(modelName).join(", ") || "—";
+      tdModel.title = (s.models || []).join(", "); // exact ids on hover
       tr.appendChild(tdModel);
       if (s.withheld) {
         const tdW = document.createElement("td");
