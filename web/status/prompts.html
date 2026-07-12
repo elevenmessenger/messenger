@@ -239,7 +239,7 @@
   let ISSUES = {};
   function ghLink(url) {
     const a = document.createElement("a");
-    a.href = url; a.target = "_blank"; a.rel = "noopener"; a.className = "gh"; a.title = url;
+    a.href = url; a.target = "_blank"; a.rel = "noopener"; a.className = "gh";
     const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
     svg.setAttribute("viewBox", "0 0 16 16");
     svg.setAttribute("width", "14"); svg.setAttribute("height", "14");
@@ -249,10 +249,13 @@
     path.setAttribute("d", ICON_GH);
     svg.appendChild(path);
     a.appendChild(svg);
+    // Compact link text — #457 (or lchat#1 cross-repo); the issue title
+    // appears on hover via title="".
     const info = ISSUES[url];
     const m = /github\.com\/[\w.-]+\/([\w.-]+)\/(?:issues|pull)\/(\d+)/.exec(url);
-    a.appendChild(document.createTextNode(info ? "#" + info.n + " " + info.title
-      : m ? m[1] + "#" + m[2] : url));
+    const home = info ? info.repo === "elevenmessenger/messenger" : m && m[1] === "messenger";
+    a.appendChild(document.createTextNode(m ? (home ? "" : m[1]) + "#" + m[2] : url));
+    a.title = info ? info.title : url;
     return a;
   }
   function appendPlain(el, text) {
