@@ -1,9 +1,9 @@
 {
-  "generated_at": "2026-07-12T08:30:40Z",
-  "scanned_sha": "c2236e8",
+  "generated_at": "2026-07-12T08:38:31Z",
+  "scanned_sha": "b11771c",
   "go_modules": 192,
   "dependencies": {
-    "status": "attention",
-    "advisories_under_remediation": 24
+    "status": "clean",
+    "advisories_under_remediation": 0
   }
 }
