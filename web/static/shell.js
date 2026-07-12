@@ -1755,8 +1755,24 @@ function openReportSheet({ uid, threadId, message }) {
   send.textContent = "Send report";
   send.disabled = true; // until a category is picked
   send.onclick = async () => {
-    send.disabled = true;
-    send.textContent = "Sending…";
+    // Sealing to every admin key + the POST takes a beat — freeze the whole
+    // form and spin on the button so the pause reads as work, not a hang.
+    const controls = [send, cancel, ta, muteCb, ...catWrap.querySelectorAll("button")];
+    const freeze = (on) => {
+      for (const c of controls) c.disabled = on;
+    };
+    freeze(true);
+    send.textContent = "";
+    const spin = document.createElement("span");
+    spin.className = "btn-spinner";
+    spin.setAttribute("aria-hidden", "true");
+    send.append(spin, document.createTextNode(" Sending…"));
+    send.setAttribute("aria-busy", "true");
+    const unfreeze = (label) => {
+      freeze(false);
+      send.removeAttribute("aria-busy");
+      send.textContent = label;
+    };
     try {
       const admins = roster.filter((x) => x.role === "admin" && x.public_key && !x.is_agent);
       if (!admins.length) throw new Error("no admins");
@@ -1789,7 +1805,8 @@ function openReportSheet({ uid, threadId, message }) {
         body: JSON.stringify({ token: session.token, reported_id: uid, thread_id: threadId || "", blobs }),
       });
       if (r.status === 429) {
-        send.textContent = "Too many reports just now — try later";
+        unfreeze("Too many reports just now — try later");
+        send.disabled = true; // the brake decides when, not another click
         return;
       }
       if (!r.ok) throw new Error("server");
@@ -1799,8 +1816,7 @@ function openReportSheet({ uid, threadId, message }) {
       note.textContent = "Sent. The admins will take it from here.";
       setTimeout(() => backdrop.remove(), 1500);
     } catch {
-      send.disabled = false;
-      send.textContent = "Couldn't send — try again";
+      unfreeze("Couldn't send — try again");
     }
   };
   foot.appendChild(cancel);
