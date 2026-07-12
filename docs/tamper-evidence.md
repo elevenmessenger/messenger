@@ -271,6 +271,27 @@ substrate has soaked in production. It is deliberately not specified further
 here: the failure mode of KT designs is specifying the whole cathedral before
 the foundation has carried load.
 
+**Part 3a — roster/key journal events (built).** The first, safe increment:
+membership changes are journaled like message events, so they're committed to
+the signed checkpoint chain and a monitor catches a server rewriting the
+roster. A member's first key publish appends a `join` event; removal appends a
+`remove`. They reuse the journal's generic columns as the kind's detail record
+(`thread_id` = the member's user id, `blob_hash` = sha256 of the public key for
+`join` / empty for `remove`, `msg_id` unused) — the leaf encoding already
+covers these fields, so no wire-format change. Re-registering the same key
+(add-device) is not a new join. This touches no crypto and no join-path
+decision; it just makes the roster tamper-evident on the instance chain.
+
+**Part 3b — the bind MAC + verify-before-wrap (next, review-gated).** The
+security-critical increment that closes the key-substitution attack (Q2):
+`bind_key = HKDF(T, "lchat-invite-bind")`; the joiner publishes
+`bind_mac = HMAC(bind_key, joiner_pubkey)` at claim; the inviter's client
+verifies it against the published roster key before wrapping any thread key,
+and clients enforce verify-before-wrap generally. Because it changes the
+join/key-distribution path — the crown jewel of the one rule — it ships as its
+own PR with an adversarial review pass and a canary before it reaches any real
+space.
+
 ## Part 4 — client sampling verification (design sketch)
 
 Because clients hold plaintext truth, whole-DB verification needs no
