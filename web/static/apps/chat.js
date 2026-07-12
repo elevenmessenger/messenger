@@ -716,7 +716,7 @@ export const app = defineApp({
     if (introText) items.unshift({ id: "chatapp-intro", intro: true, text: introText, vrev: "intro|" + introText });
     keyedList(feed, items, {
       key: (m) => m.id,
-      rev: (m) => m.vrev,
+      rev: (m) => m.vrev + mutedRev(m, ctx),
       srev: (m) => m.srev,
       render: (m) => renderItem(m, ctx),
       update: (node, m) => patchBubble(node, m, ctx),
@@ -800,6 +800,14 @@ export const app = defineApp({
 // Muted-message stubs the user tapped open this session (by sid). Deliberately
 // not persisted: reopening the app re-folds — a mute means muted.
 const revealedMuted = new Set();
+
+// Muted-person folding is render-level state, not folded state — mix it into
+// the keyed-list rev so muting, unmuting, or revealing rebuilds exactly the
+// rows it changes and nothing else (m0 = folded stub, m1 = revealed).
+function mutedRev(m, ctx) {
+  if (!m.uid || !ctx || m.uid === ctx.me || !host || !host.mutedPerson || !host.mutedPerson(m.uid)) return "";
+  return revealedMuted.has(m.sid) ? "|m1" : "|m0";
+}
 
 // Swap the composer for the closed-conversation banner while the host says
 // this DM is closed (issue #578). The banner occupies the composer's layout
@@ -3715,7 +3723,7 @@ function buildSkeleton(el, ctx) {
   const threadKeyed = (container, items) =>
     keyedList(container, items, {
       key: (m) => m.id,
-      rev: (m) => m.vrev,
+      rev: (m) => m.vrev + mutedRev(m, ctx),
       srev: (m) => m.srev,
       render: (m) => renderItem(m, ctx),
       update: (node, m) => patchBubble(node, m, ctx),
