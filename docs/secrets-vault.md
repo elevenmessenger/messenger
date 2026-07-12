@@ -70,6 +70,19 @@ client secrets, provisioner tokens, the DNS-01 token, sidecar Anthropic keys.
   in a password manager and its SSH agent, which keep private keys off disk;
   a file vault would be a downgrade for them.
 
+## Plaintext residents: the operator runbook
+
+Not everything in the vault is sealed. `RUNBOOK.md` — the shared operator
+runbook (hosting, instances, DNS, deploys, releases) — lives in the repo as
+plaintext, because it changes constantly, every operator edits it, and sealed
+markdown would make diffs opaque and merges unresolvable. What makes this
+safe is one absolute rule: **a plaintext resident holds locations and
+procedures only, never a secret value** — the same contract the runbook kept
+in its previous life as an operator's gitignored CLAUDE.local.md. Each
+operator's CLAUDE.local.md imports the runbook at session start
+(`@~/elevenmessenger/secrets-vault/RUNBOOK.md`), so agents on every operator
+machine load the one shared copy instead of drifting private ones.
+
 ## Where it lives
 
 Not on GitHub, and not on any third-party forge. Git is distributed — the
@@ -112,6 +125,30 @@ visibility flip). It stays private anyway, deliberately:
   deploy tooling. The product's openness story lives in the product's repos;
   an ops vault gains no users, contributors, or auditors from being public —
   there is no benefit on the other side of the scale.
+
+## Membership policy: operators, not contributors
+
+Vault membership tracks exactly one thing: **who operates production**. A
+recipient reads every value, so the grant is equivalent to root on the fleet
+— extend it only to someone you would hand root. Contributors are a
+different circle: they get the code repo, the docs, and disposable
+`test-*.11ch.at` canaries — never the vault. The two circles may coincide at
+any given moment; the policy exists so vault access never rides along with
+contributor onboarding by default. Every addition is deliberate, and every
+exit costs a full rotation (membership is a ratchet, above).
+
+## The OpenBao trigger
+
+Sealed-files-in-git has one honest gap: git records write history but no
+*read* audit, and grants are standing rather than short-lived leases.
+Acceptable at two operators; wrong at ten. **Stated intent: when the
+operator circle grows past a handful, this vault migrates to OpenBao** (the
+MPL-2.0, Linux Foundation fork of Vault — still a single Go binary), which
+buys read audit logs, leases, and per-path policy at the price of an
+always-on service with an unseal ceremony. The current design was chosen
+knowing this and doesn't resist the move: recipients map to policies, files
+map to secret paths, and the rotation recipes in `docs/secrets.md` are
+engine-agnostic.
 
 ## Bootstrapping
 
