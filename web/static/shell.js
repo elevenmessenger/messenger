@@ -1800,6 +1800,11 @@ function pickerSection(title) {
 // pubkey (server-blind, reusing the thread-key wrap). On boot: adopt our copy if
 // granted; bootstrap it if nobody has it yet; and grant it to any member missing
 // it (so it propagates as people join). Never used for messages.
+// Holder liveness from the last keyless /api/instance-key read (#785): are
+// any key holders online, and when was one last around. Feeds the honest
+// invite copy below; null until a keyless read reports it.
+let keyHolderState = null;
+
 async function setupInstanceKey() {
   let r;
   try {
@@ -1807,6 +1812,7 @@ async function setupInstanceKey() {
   } catch {
     return;
   }
+  if ("holders_online" in r) keyHolderState = { online: !!r.holders_online, lastActive: r.holders_last_active || 0 };
   if (r.wrapped) {
     bootRaw.instance = { wrapped: r.wrapped };
     scheduleStoreSnapshot();
@@ -1856,6 +1862,7 @@ async function pollForInstanceKey(tries = 24) {
     } catch {
       continue;
     }
+    if ("holders_online" in r) keyHolderState = { online: !!r.holders_online, lastActive: r.holders_last_active || 0 };
     if (r.wrapped) {
       try {
         instanceKeyB64 = await unwrapThreadKey(r.wrapped, session.userPriv);
@@ -9737,9 +9744,20 @@ function friendlyError(message) {
 }
 
 // Why an invite can't mint yet: the invitee's name seals under the shared
-// instance key, which hasn't reached this device. Honest on its own; #785
-// upgrades it with holder liveness ("…haven't been online since May").
+// instance key, which hasn't reached this device. When the server reported
+// holder liveness (#785), say the honest thing — including the way out when
+// the holders look gone for good (the admin console's key reset).
 function keylessInviteReason() {
+  const h = keyHolderState;
+  if (h && !h.online) {
+    const since = h.lastActive
+      ? ` since ${new Date(h.lastActive * 1000).toLocaleDateString([], { month: "long", year: "numeric" })}`
+      : "";
+    return (
+      `The members who hold this space's shared key haven't been online${since}. ` +
+      `Invites need that key. If those members are gone for good, an admin can reset the shared key from the admin console.`
+    );
+  }
   return "This space's shared key hasn't reached your device yet — it arrives automatically when another member who holds it comes online. Until then, invites can't be created.";
 }
 

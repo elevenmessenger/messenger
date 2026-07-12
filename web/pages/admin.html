@@ -190,6 +190,14 @@
     </section>
 
     <section>
+      <h2>Shared key</h2>
+      <p class="sub" style="margin:0 0 8px">Every member's name and photo is locked with one shared key, passed member to member. If everyone who held it is gone for good, newer members stay locked out — invites included. Resetting mints a fresh key the next time anyone opens the app.</p>
+      <p class="sub" style="margin:0 0 8px"><strong>Resetting is permanent:</strong> profile photos, "about me" notes and member-built apps locked with the old key can't be recovered — people re-add them. Names come back on their own the next time each member opens the app. Open groups close to invite-only (reopen them afterwards). Messages are untouched — chats have their own keys.</p>
+      <div class="row"><button class="secondary" id="resetInstanceKey">Reset the shared key…</button></div>
+      <p id="resetKeyStatus" class="sub" style="margin:8px 0 0" aria-live="polite"></p>
+    </section>
+
+    <section>
       <h2>Delegate admin role</h2>
       <p class="sub" style="margin:0 0 10px">Create an invite that makes the claimer an admin. They can then access this console with their device token (no need to share your admin link). Use this to share admin duties or to recover access if you lose your token.</p>
       <form id="createAdminForm" class="inline-form" autocomplete="off">

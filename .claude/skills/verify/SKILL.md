@@ -47,3 +47,13 @@ await ctx.addInitScript(([sess, tid]) => {
 
 Worked example (provision + 14-assertion drive): the scripts from the
 send-waits-for-upload verification — re-create from this recipe.
+
+## ⚠️ Fixtures must never be a fresh space's first boot
+
+The FIRST member to boot a fresh instance mints its shared instance key
+(#785). A throwaway harness member doing that — then vanishing — orphans the
+key: real members who join later stay keyless forever (invites break, names
+don't decrypt). So when a canary will be handed to a person afterwards, let
+THEM claim first; or reset the instance DB before handover; or check
+`GET /api/instance-key` shows your fixture isn't the sole holder you're about
+to destroy.
