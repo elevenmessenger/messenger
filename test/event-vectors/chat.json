@@ -352,7 +352,8 @@
         "type": "chat.edit",
         "msgId": 12350,
         "text": "no typo here"
-      }
+      },
+      "note": "History/catch-up folds of an edited row (edited_at set) emit this SAME event, text included (#457): over a pre-seeded local store the chat.msg fold dedupes against the cached text, so this event is what carries an edit made while the device was away."
     },
     {
       "name": "delete",
