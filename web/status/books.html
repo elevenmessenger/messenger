@@ -148,7 +148,7 @@ const FIELDS = [
   "mrr_cents", "collected_month_cents",
   "expenses.month", "expenses.providers[].provider", "expenses.providers[].currency",
   "expenses.providers[].month_to_date_cents", "expenses.providers[].monthly_cents",
-  "expenses.providers[].yearly_cents",
+  "expenses.providers[].yearly_cents", "expenses.providers[].to_date_cents",
 ];
 
 const $ = (id) => document.getElementById(id);
@@ -231,7 +231,7 @@ const EXPENSE_LABELS = {
   "aws": "AWS · month to date",
   "hetzner": "Hetzner · monthly flat",
   "anthropic": "Anthropic API · month to date",
-  "claude.ai": "claude.ai · monthly",
+  "claude.ai": "claude.ai · to date (approx.)",
   "dnsimple": "DNSimple · month to date",
   "apple": "Apple Developer · yearly",
 };
@@ -243,9 +243,10 @@ function renderExpenses(exp) {
   tiles.replaceChildren();
   for (const p of providers) {
     // Exactly one amount key per provider: metered month-to-date, flat
-    // monthly, or flat yearly — each shown as billed (a yearly fee is never
-    // divided into a fake monthly).
-    const cents = [p.month_to_date_cents, p.monthly_cents, p.yearly_cents].find((v) => typeof v === "number");
+    // monthly, flat yearly, or cumulative to-date — each shown as billed
+    // (a yearly fee is never divided into a fake monthly; a lifetime figure
+    // is labelled to date, not smeared across months).
+    const cents = [p.month_to_date_cents, p.monthly_cents, p.yearly_cents, p.to_date_cents].find((v) => typeof v === "number");
     if (typeof cents !== "number") continue;
     const tile = document.createElement("div");
     tile.className = "tile";
