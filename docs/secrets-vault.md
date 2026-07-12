@@ -32,10 +32,26 @@ Why this shape and not a secrets-manager service (Vault/OpenBao/cloud KMS):
   recovery path — the drift where a shipped secret never made it into the
   backup story is what this design exists to end.
 
-Key material: one age keypair. The **public** (recipient) key is not a secret
-and is committed in the vault's `.sops.yaml`. The **private** key is the root
-of trust: it never enters the vault, lives in the operator's password manager
-plus operator machines, and is the one thing the vault's security reduces to.
+Key material: one age keypair **per operator**, and every file encrypts to
+all operator recipients — co-operators are peers with full access, which is
+the bus-factor point: either operator can recover and run the fleet from
+their own key alone. The **public** (recipient) keys are not secrets and are
+committed in the vault's `.sops.yaml` (comma-separated on the rule); each
+**private** key is that operator's root of trust — it never enters the vault
+and lives in their password manager plus their machines. Private keys are
+never shared, not even between operators: a new operator mints their own
+pair and sends only the public half, over an authenticated channel.
+
+Membership is a ratchet. Adding an operator is one commit (`.sops.yaml` +
+`sops updatekeys` over every file). Removing one is **not** the reverse:
+re-wrapping only stops future reads, so a departure or key compromise means
+rotating the underlying secrets themselves, per their `docs/secrets.md`
+entries. Grant accordingly.
+
+A co-operator's vault access is necessary but not sufficient for full
+continuity: the things deliberately kept *out* of the vault — the release and
+Sparkle signing keys, provider-account sign-ins — need their own succession
+path (password-manager sharing or emergency access), arranged operator-side.
 
 ## What belongs in it — and what never does
 
