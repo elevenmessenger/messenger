@@ -65,6 +65,9 @@ public struct MessageActions {
     public var senderMuted = false
     public var senderLabel = ""
     public var onMutePerson: (() -> Void)?
+    /// Report the sender to the space's admins (#578) — same gate as the
+    /// mute: others' uid-carrying messages only. Opens the report sheet.
+    public var onReport: (() -> Void)?
 
     public init(canEdit: Bool = false,
                 onReply: (() -> Void)? = nil, onEdit: (() -> Void)? = nil,
@@ -72,7 +75,8 @@ public struct MessageActions {
                 onReact: ((String) -> Void)? = nil,
                 timesShown: Bool = false, onToggleTimes: (() -> Void)? = nil,
                 senderMuted: Bool = false, senderLabel: String = "",
-                onMutePerson: (() -> Void)? = nil) {
+                onMutePerson: (() -> Void)? = nil,
+                onReport: (() -> Void)? = nil) {
         self.canEdit = canEdit
         self.onReply = onReply
         self.onEdit = onEdit
@@ -84,6 +88,7 @@ public struct MessageActions {
         self.senderMuted = senderMuted
         self.senderLabel = senderLabel
         self.onMutePerson = onMutePerson
+        self.onReport = onReport
     }
 
     /// "Mute Alice" / "Unmute Alice" — one builder so the SwiftUI menu and the
@@ -186,6 +191,18 @@ public struct MessageBubble: View {
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 6)
             }
+            // An admin warning (#578) keeps the ordinary bubble but announces
+            // itself — a formal notice should never read like small talk
+            // (web: .warn-tag in buildMessageEl). Spoken as part of the bubble
+            // (the tag itself is hidden from VoiceOver; the bubble's label
+            // carries the notice) so the framing survives accessibility too.
+            if message.raw.warn == true {
+                Text("⚠️ A notice from an admin")
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(.red) // the native danger tone (web --danger)
+                    .padding(.horizontal, 6)
+                    .accessibilityHidden(true)
+            }
             if !inReplyThread, let reply = message.reply, reply.name != nil || reply.snippet != nil {
                 replyQuote(reply)
             }
@@ -216,7 +233,13 @@ public struct MessageBubble: View {
                 CardView(card: card)
             } else {
                 if !message.text.isEmpty {
-                    bubble
+                    if message.raw.warn == true {
+                        // The warn tag above is a11y-hidden; the bubble speaks
+                        // the notice so the framing is never lost to VoiceOver.
+                        bubble.accessibilityLabel("A notice from an admin. \(message.text)")
+                    } else {
+                        bubble
+                    }
                 }
                 // The web's precedence (chat.js): a YouTube link gets the
                 // click-to-play card; any other link gets the unfurl preview.
@@ -289,6 +312,9 @@ public struct MessageBubble: View {
         }
         if let mute = actions.onMutePerson {
             Button(actions.mutePersonTitle, action: mute)
+        }
+        if let report = actions.onReport {
+            Button("Report", action: report) // matches the web's plain label
         }
         if message.mine, let delete = actions.onDelete {
             Divider() // the native idiom for a destructive action set apart

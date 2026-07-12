@@ -153,6 +153,11 @@ public struct MessagePayload: Codable, Equatable, Sendable {
     // and validated at render time, so an unknown future card never fails the
     // payload decode — `text` stays its mandatory plain fallback.
     public var card: JSONValue?
+    // An admin warning (issue #578): an ordinary DM message whose payload
+    // carries warn:true — clients render the same bubble with a "notice from
+    // an admin" framing. Inside the ciphertext, so the server can't tell a
+    // warning from a hello. Vector: admin_warning_message in chat.json.
+    public var warn: Bool?
     // Reaction event fields (type == "reaction"):
     public var targetSid: Int64?  // message id being reacted to
     public var targetUid: String? // the reacted-to message's AUTHOR — stamped by the

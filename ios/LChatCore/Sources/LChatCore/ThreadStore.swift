@@ -647,6 +647,23 @@ public final class ThreadStore: ObservableObject {
         }
     }
 
+    // MARK: - Reports (#578)
+
+    /// Who a report can be sealed to: roster members holding the admin role,
+    /// with a public key to seal to, people only (the web's exact filter in
+    /// openReportSheet). Bots never adjudicate reports.
+    public var reportableAdmins: [RosterEntry] {
+        roster.filter { $0.role == "admin" && !$0.public_key.isEmpty && !$0.isAgent }
+    }
+
+    /// POST the sealed report blobs (ReportSheet builds + seals them; the
+    /// store just owns the API handle). `blobs` is [{admin_id, blob}].
+    public func fileReport(reportedID: String, threadID: String,
+                           blobs: [[String: String]]) async -> LChatAPI.ReportResult {
+        guard let api else { return .failed }
+        return await api.fileReport(reportedID: reportedID, threadID: threadID, blobs: blobs)
+    }
+
     // MARK: - Muted people (#578)
 
     /// Mute or unmute a person, applying locally at once (the sync is

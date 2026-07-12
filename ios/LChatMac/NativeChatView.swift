@@ -204,6 +204,12 @@ struct NativeChatView: View {
                              source: store.avatarSource(for: e), size: 72)
             }
         }
+        // Report a message to the admins (#578) — the shared sheet, with the
+        // message as evidence and the thread's client-side name.
+        .sheet(item: $reportTarget) { target in
+            ReportSheet(store: store, uid: target.uid, threadID: target.thread.id,
+                        threadName: target.thread.title, evidence: target.evidence)
+        }
         .sheet(item: $renameSheetThread) { t in
             RenameGroupSheet(store: store, thread: t)
         }
@@ -549,6 +555,15 @@ struct NativeChatView: View {
                               // the store's sealed-prefs save.
                               onMutePerson: { [weak store] uid, on in
                                   Task { await store?.setPersonMuted(uid: uid, muted: on) }
+                              },
+                              // Report a sender (#578) — this view owns the
+                              // sheet (it holds the store that seals to the
+                              // admins' keys).
+                              onReport: { m in
+                                  guard let uid = m.raw.uid, !uid.isEmpty else { return }
+                                  reportTarget = ReportTarget(
+                                      thread: thread, uid: uid,
+                                      evidence: ReportEvidence(message: m))
                               })
             .id(thread.id + "|" + thread.threadKeyB64 + "|"
                 + String(UInt(bitPattern: ObjectIdentifier(model).hashValue)))
@@ -633,6 +648,15 @@ struct NativeChatView: View {
     // A DM header's profile card (rename them for yourself there — #577).
     @State private var headerProfile: HeaderProfileTarget?
     struct HeaderProfileTarget: Identifiable { let id: String }
+    // A message's Report action (#578): reported sender + the message as
+    // evidence + the thread it happened in, feeding the shared ReportSheet.
+    @State private var reportTarget: ReportTarget?
+    struct ReportTarget: Identifiable {
+        let thread: ChatThread
+        let uid: String
+        let evidence: ReportEvidence
+        var id: Int64 { evidence.sid }
+    }
 
     // One menu for every surface a thread shows on: rows, the rail, the header.
     @ViewBuilder private func threadMenu(_ t: ChatThread) -> some View {

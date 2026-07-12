@@ -336,6 +336,37 @@ final class EventVectorTests: XCTestCase {
     XCTAssertFalse(reaction.isMine)
   }
 
+  // The admin_warning_message vector (test/event-vectors/chat.json, #578):
+  // an ordinary DM message whose payload carries warn:true. Same bubble,
+  // distinct "notice from an admin" framing; the flag rides inside the
+  // ciphertext, so the server never knows a warning from a hello.
+  func testAdminWarningMessage() throws {
+    let json = """
+    {
+      "name": "Root",
+      "text": "A report was filed about your behaviour here. Please keep this space welcoming.",
+      "ts": 1700000300000,
+      "uid": "user-admin-1",
+      "warn": true
+    }
+    """
+
+    let data = json.data(using: .utf8)!
+    let payload = try JSONDecoder().decode(MessagePayload.self, from: data)
+
+    XCTAssertEqual(payload.name, "Root")
+    XCTAssertEqual(payload.text,
+                   "A report was filed about your behaviour here. Please keep this space welcoming.")
+    XCTAssertEqual(payload.uid, "user-admin-1")
+    XCTAssertTrue(payload.warn ?? false, "warn flag should decode true")
+    XCTAssertTrue(payload.isRenderableChat, "a warning renders as an ordinary chat message")
+
+    // An ordinary message decodes warn as nil — absent means not a warning.
+    let plain = try JSONDecoder().decode(
+      MessagePayload.self, from: #"{"name":"Alice","text":"hello"}"#.data(using: .utf8)!)
+    XCTAssertNil(plain.warn, "absent warn should be nil, never false-positive")
+  }
+
   func testDecodingWithMissingOptionalFields() throws {
     // The server may omit optional fields; decoder should handle gracefully.
     let json = """
