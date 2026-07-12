@@ -106,12 +106,26 @@ export const app = defineApp({
     // First-run baseline: mark everything current as seen, posting nothing.
     "admin.baseline": (s, e) =>
       Array.isArray(e.ids) ? { seen: [...new Set([...(s.seen || []), ...e.ids.filter((x) => typeof x === "string" && x)])] } : s,
+    // A report-arrival line (issue #578): the bubble in the Chat view IS the
+    // record — shell.js posts one per server-throttled burst; no state folds.
+    "admin.report": (s) => s,
   },
+
+  // The Admin thread's dot lights for report lines even though your own
+  // client wrote them (the shell's live path skips own messages; the
+  // load-time path consults this hook, so the dot survives a reload too).
+  unread: (e) => e.type === "admin.report",
 
   // A posted note reads as a message from Admin; the baseline is silent
   // housekeeping. This hook is also the companion-view opt-in (see apps.js).
   chatMessage(e) {
     if (e.type === "admin.note" && e.text) return e.text;
+    if (e.type === "admin.report") {
+      const n = Number(e.n) || 1;
+      return n > 1
+        ? `⚠️ A report came in — ${n} are waiting in Reports.`
+        : "⚠️ A report came in — it's waiting in Reports.";
+    }
     return null;
   },
 
@@ -872,6 +886,279 @@ export const app = defineApp({
       syncEmptyNote();
     };
     paintLevels();
+
+    // ---- Reports (issue #578) --------------------------------------------------
+    // The moderation inbox. Reports are testimony: the row shows who says what
+    // about whom (decrypted from the blob sealed to THIS admin) plus the
+    // repeat signals; the actions are the ladder — dismiss, warn, remove from
+    // the group, remove an access level, remove from the space.
+    const repSec = section("Reports");
+    const repDesc = document.createElement("p");
+    repDesc.style.cssText = "font-size:13px;color:var(--muted);margin:0 0 8px";
+    repDesc.textContent =
+      "What members flag lands here. Reports can't be verified automatically — they're one side of a story, so weigh the patterns: how often the reporter files, how often the person is named. You only see conversations you're in; members surface the rest.";
+    repSec.appendChild(repDesc);
+    const repList = document.createElement("div");
+    repSec.appendChild(repList);
+    const repStatus = statusLine(repSec);
+
+    const fmtWhen = (ts) => new Date(ts * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
+
+    // Queue actions append audit entries, so resolving a report repaints the
+    // Audit section too (bound once that section exists below).
+    let repaintAudit = () => {};
+
+    const buildReportBox = (rep, refresh) => {
+      const box = document.createElement("div");
+      box.className = "admin-report" + (rep.status === "open" ? "" : " resolved");
+      const head = document.createElement("div");
+      head.className = "admin-report-head";
+      const title = document.createElement("strong");
+      const cat = rep.content && rep.content.category ? rep.content.category : "report";
+      title.textContent = `${rep.reported_name} — ${cat}`;
+      head.appendChild(title);
+      const when = document.createElement("span");
+      when.className = "admin-report-when";
+      when.textContent = fmtWhen(rep.created_at);
+      head.appendChild(when);
+      box.appendChild(head);
+
+      const byline = document.createElement("div");
+      byline.className = "admin-report-byline";
+      const repeat =
+        (rep.reported_count > 1 ? ` · named in ${rep.reported_count} reports` : "") +
+        (rep.reporter_count > 1 ? ` · reporter has filed ${rep.reporter_count}` : "");
+      byline.textContent =
+        `Reported by ${rep.reporter_name}` + (rep.thread_name ? ` in ${rep.thread_name}` : "") + repeat;
+      box.appendChild(byline);
+
+      if (rep.content) {
+        if (rep.content.text) {
+          const words = document.createElement("p");
+          words.className = "admin-report-words";
+          words.textContent = rep.content.text;
+          box.appendChild(words);
+        }
+        for (const ev of rep.content.evidence || []) {
+          const q = document.createElement("blockquote");
+          q.className = "report-quote";
+          const qwho = document.createElement("strong");
+          qwho.textContent = (ev.name || rep.reported_name) + ": ";
+          q.appendChild(qwho);
+          q.appendChild(document.createTextNode(ev.text || (ev.attachments || []).join(", ")));
+          box.appendChild(q);
+        }
+      } else if (rep.status === "open") {
+        const na = document.createElement("p");
+        na.className = "admin-report-words";
+        na.style.fontStyle = "italic";
+        na.textContent = "Filed before you became an admin — its contents are sealed to the admins of that moment.";
+        box.appendChild(na);
+      }
+
+      if (rep.status !== "open") {
+        const done = document.createElement("div");
+        done.className = "admin-report-byline";
+        done.textContent = `Resolved (${rep.action || "handled"})${rep.resolved_name ? ` by ${rep.resolved_name}` : ""}`;
+        box.appendChild(done);
+        return box;
+      }
+
+      // The action ladder. Each performs its act, then closes the report with
+      // the matching outcome so the queue and audit log tell one story.
+      const acts = document.createElement("div");
+      acts.className = "admin-report-actions";
+      // run() resolves to: true — the deed is done, repaint the queue;
+      // "keep" — nothing resolved (a cancelled confirm, or an expander now
+      // waiting for input), leave the row exactly as it is; false — failure.
+      const actBtn = (label, danger, run) => {
+        const b = document.createElement("button");
+        b.className = danger ? "danger" : "secondary";
+        b.textContent = label;
+        b.onclick = async () => {
+          for (const x of acts.querySelectorAll("button")) x.disabled = true;
+          const ok = await run();
+          if (ok === "keep") {
+            for (const x of acts.querySelectorAll("button")) x.disabled = false;
+            return;
+          }
+          if (!ok) {
+            for (const x of acts.querySelectorAll("button")) x.disabled = false;
+            flash(repStatus, "Couldn't do that — try again.");
+            return;
+          }
+          refresh();
+        };
+        acts.appendChild(b);
+        return b;
+      };
+      // Inline expander under the buttons — details render in place (never a
+      // floating dialog over content someone's reading).
+      const detail = document.createElement("div");
+      detail.className = "admin-report-detail";
+      const openDetail = (build) => {
+        detail.textContent = "";
+        build(detail);
+      };
+      actBtn("Dismiss", false, () => bridge.resolveReport(rep.id, "dismissed"));
+      actBtn("Warn…", false, async () => {
+        openDetail((d) => {
+          const ta = document.createElement("textarea");
+          ta.rows = 3;
+          ta.value =
+            "A report was filed about your behaviour here. Please keep this space welcoming — continued reports can mean removal.";
+          ta.setAttribute("aria-label", `Warning to ${rep.reported_name}`);
+          const send = document.createElement("button");
+          send.textContent = `Send warning to ${rep.reported_name}`;
+          send.onclick = async () => {
+            send.disabled = true;
+            if (!(await bridge.warnUser(rep.reported_id, ta.value.trim(), rep.id)) ||
+                !(await bridge.resolveReport(rep.id, "warned"))) {
+              send.disabled = false;
+              flash(repStatus, "Couldn't send the warning — try again.");
+              return;
+            }
+            refresh();
+          };
+          d.append(ta, send);
+          ta.focus();
+        });
+        return "keep"; // the expander takes it from here; report stays open
+      });
+      if (rep.thread_id && !rep.reported_gone) {
+        actBtn("Remove from group", true, async () => {
+          if (!confirm(`Remove ${rep.reported_name} from ${rep.thread_name || "that group"}?`)) return "keep";
+          if (!(await bridge.removeFromThread(rep.thread_id, rep.reported_id))) return false;
+          return bridge.resolveReport(rep.id, "removed_thread");
+        });
+      }
+      if (!rep.reported_gone) {
+        // The demote rung, only when they hold a level to lose (tiers tie-in).
+        bridge.memberLevels(rep.reported_id).then((levels) => {
+          if (!levels || !levels.length) return;
+          actBtn(`Remove access level…`, true, async () => {
+            openDetail((d) => {
+              const sel = document.createElement("select");
+              sel.setAttribute("aria-label", "Access level to remove");
+              for (const l of levels) {
+                const o = document.createElement("option");
+                o.value = l.id;
+                o.textContent = l.name;
+                sel.appendChild(o);
+              }
+              const go = document.createElement("button");
+              go.className = "danger";
+              go.textContent = `Remove level from ${rep.reported_name}`;
+              go.onclick = async () => {
+                go.disabled = true;
+                if (!(await bridge.removeFromLevel(sel.value, rep.reported_id)) ||
+                    !(await bridge.resolveReport(rep.id, "demoted"))) {
+                  go.disabled = false;
+                  flash(repStatus, "Couldn't remove the level — try again.");
+                  return;
+                }
+                refresh();
+              };
+              d.append(sel, go);
+            });
+            return "keep"; // expander flow
+          });
+        });
+        actBtn("Remove from space", true, async () => {
+          if (
+            !confirm(
+              `Remove ${rep.reported_name} from this space? Their messages and access are deleted. This can't be undone.`,
+            )
+          )
+            return "keep";
+          if (!(await bridge.removeFromSpace(rep.reported_id))) return false;
+          return bridge.resolveReport(rep.id, "removed_space");
+        });
+      }
+      box.appendChild(acts);
+      box.appendChild(detail);
+      return box;
+    };
+
+    const paintReports = async () => {
+      const reports = await bridge.reports();
+      repList.textContent = "";
+      if (reports === null) {
+        flash(repStatus, "Couldn't load reports.");
+        return;
+      }
+      if (!reports.length) {
+        const empty = document.createElement("p");
+        empty.style.cssText = "font-size:13px;color:var(--muted);margin:0";
+        empty.textContent = "No reports. Quiet is good.";
+        repList.appendChild(empty);
+        return;
+      }
+      for (const rep of reports)
+        repList.appendChild(
+          buildReportBox(rep, () => {
+            paintReports();
+            repaintAudit();
+          }),
+        );
+    };
+    paintReports();
+
+    // ---- Audit log (issue #578) -------------------------------------------------
+    // Every moderation action, append-only: who did what to whom, when, off
+    // which report. Actions only — any quoted words stay sealed to admin keys.
+    const audSec = section("Audit log");
+    const audList = document.createElement("div");
+    audSec.appendChild(audList);
+    const audMoreRow = document.createElement("div");
+    audSec.appendChild(audMoreRow);
+    const AUD_VERBS = {
+      "member.removed": "removed __S__ from the space",
+      "member.warned": "warned __S__",
+      "thread.removed": "removed __S__ from a group",
+      "level.removed": "removed an access level from __S__",
+      "report.resolved": "resolved a report",
+      "member.banned": "banned __S__",
+      "invites.paused": "paused member invites",
+      "invites.resumed": "resumed member invites",
+    };
+    let audBefore = 0;
+    const paintAudit = async (append) => {
+      const entries = await bridge.audit(append ? audBefore : 0);
+      if (!append) audList.textContent = "";
+      if (entries === null) return;
+      if (!entries.length && !append) {
+        const empty = document.createElement("p");
+        empty.style.cssText = "font-size:13px;color:var(--muted);margin:0";
+        empty.textContent = "Nothing yet — moderation actions will be recorded here.";
+        audList.appendChild(empty);
+        audMoreRow.textContent = "";
+        return;
+      }
+      for (const en of entries) {
+        const row = document.createElement("div");
+        row.className = "admin-audit-row";
+        const what = (AUD_VERBS[en.action] || en.action).replace("__S__", en.subject_name || "a member");
+        const line = document.createElement("span");
+        line.textContent = `${en.actor_name} ${what}` + (en.detail && en.action === "report.resolved" ? ` (${en.detail})` : "");
+        const when = document.createElement("span");
+        when.className = "admin-report-when";
+        when.textContent = fmtWhen(en.ts);
+        row.append(line, when);
+        audList.appendChild(row);
+        audBefore = en.id;
+      }
+      audMoreRow.textContent = "";
+      if (entries.length >= 100) {
+        const more = document.createElement("button");
+        more.className = "secondary";
+        more.textContent = "Show older";
+        more.onclick = () => paintAudit(true);
+        audMoreRow.appendChild(more);
+      }
+    };
+    paintAudit(false);
+    repaintAudit = () => paintAudit(false);
 
     // ---- Updates ---------------------------------------------------------------
     const updSec = section("Updates");

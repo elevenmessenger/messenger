@@ -106,7 +106,8 @@ struct NativeFeedView: View {
          instance: SavedInstance? = nil, instanceKeyB64: String? = nil,
          mentionAvatar: @escaping (String) -> AvatarSource?,
          onReopenDM: (() async -> LChatAPI.ReopenDM)? = nil,
-         onMutePerson: ((String, Bool) -> Void)? = nil) {
+         onMutePerson: ((String, Bool) -> Void)? = nil,
+         onReport: ((ChatFeedModel.Message) -> Void)? = nil) {
         // The model arrives PARKED (NativeFeedModelCache) — folded messages and
         // a live socket survive leaving the chat, so re-opening never flashes.
         _model = StateObject(wrappedValue: model)
@@ -139,6 +140,7 @@ struct NativeFeedView: View {
         self.instanceKeyB64 = instanceKeyB64
         self.onReopenDM = onReopenDM
         self.onMutePerson = onMutePerson
+        self.onReport = onReport
     }
 
     private let defaultCommand: AppDefaultCommand.Spec?
@@ -155,6 +157,10 @@ struct NativeFeedView: View {
     // Mute/unmute a message's sender (#578) — the container (NativeChatView)
     // routes it to ThreadStore.setPersonMuted; nil hides the menu item.
     private let onMutePerson: ((String, Bool) -> Void)?
+    // Report a message's sender to the admins (#578) — the container owns the
+    // sheet (it holds the ThreadStore with the roster + keys to seal to);
+    // nil hides the menu item.
+    private let onReport: ((ChatFeedModel.Message) -> Void)?
 
     // The companion app's start-of-history intro (chatIntro on the web),
     // shown above the earliest message once all history is loaded.
@@ -1430,6 +1436,12 @@ struct NativeFeedView: View {
             actions.senderMuted = muted
             actions.senderLabel = model.senderName(m)
             actions.onMutePerson = { onMutePerson(uid, !muted) }
+        }
+        // Report to the space's admins (#578) — same gate as the mute: never
+        // your own messages, and a uid to report (legacy uid-less messages
+        // name no one).
+        if let onReport, !m.mine, let uid = m.raw.uid, !uid.isEmpty {
+            actions.onReport = { onReport(m) }
         }
         return actions
     }

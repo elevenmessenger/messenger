@@ -565,6 +565,33 @@ public struct LChatAPI {
         return .failed
     }
 
+    /// fileReport's outcome: .tooMany is the server's 5-reports-an-hour brake
+    /// (429) — the one refusal with its own inline copy.
+    public enum ReportResult { case ok, tooMany, failed }
+
+    /// Report a member to the space's admins (POST /api/reports, issue #578).
+    /// Each blob is the report content ECIES-sealed by THIS client to one
+    /// admin's public key — the server keeps only queue metadata (who
+    /// reported whom, where); it cannot read a report. `blobs` is
+    /// [{admin_id, blob}]; the server requires at least one and checks every
+    /// target holds the admin role.
+    public func fileReport(reportedID: String, threadID: String,
+                           blobs: [[String: String]]) async -> ReportResult {
+        guard let url = URL(string: "api/reports", relativeTo: baseURL),
+              let data = try? JSONSerialization.data(withJSONObject: [
+                  "token": token, "reported_id": reportedID,
+                  "thread_id": threadID, "blobs": blobs,
+              ]) else { return .failed }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = data
+        guard let (_, resp) = try? await session.data(for: req),
+              let code = (resp as? HTTPURLResponse)?.statusCode else { return .failed }
+        if code == 200 { return .ok }
+        return code == 429 ? .tooMany : .failed
+    }
+
     /// The caller's pinned Away flag (GET /api/me) — what the settings toggle
     /// shows. nil when the fetch failed.
     public func away() async -> Bool? {

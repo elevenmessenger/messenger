@@ -16,6 +16,7 @@ public struct MemberProfileSheet<AvatarView: View>: View {
     @State private var editing = false
     @State private var draft = ""
     @State private var syncing = false
+    @State private var showReport = false
     @FocusState private var draftFocused: Bool
 
     public init(store: ThreadStore, uid: String,
@@ -62,6 +63,19 @@ public struct MemberProfileSheet<AvatarView: View>: View {
                 }
                 .buttonStyle(.borderless)
             }
+
+            // Report them (#578) — the same sheet a message's Report action
+            // opens, minus the quoted message. People only (the web's
+            // !e.is_agent gate); a bot has no behaviour to adjudicate.
+            if isPerson {
+                Button("Report \(shownName.isEmpty ? "them" : shownName)") {
+                    showReport = true
+                }
+                .buttonStyle(.borderless)
+            }
+        }
+        .sheet(isPresented: $showReport) {
+            ReportSheet(store: store, uid: uid)
         }
         .padding(24)
         .padding(.top, 8) // room for the Done control above the avatar

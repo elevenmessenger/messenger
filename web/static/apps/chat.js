@@ -451,6 +451,7 @@ export const app = defineApp({
       if (e.card && typeof e.card === "object") raw.card = e.card; // bot-authored card — validated at render (cards.js)
       if (typeof e.key === "string" && e.key) raw.key = e.key; // scripted-line dedup key (one-Eleven welcome, shell.js)
       if (e.action) raw.action = true; // keeps a /me line rendering as an action line if you edit it
+      if (e.warn) raw.warn = true; // an admin warning keeps its framing through edits too
       const msgs = [
         ...s.msgs,
         {
@@ -465,6 +466,10 @@ export const app = defineApp({
           actions: raw.actions || [],
           card: raw.card || null,
           action: !!e.action, // an app-thread /me-style action line, not a bubble
+          // An admin warning (issue #578): same bubble, distinct system framing.
+          // It rides inside the ciphertext — the server can't tell a warning
+          // from a "hello"; it only audits that one was issued.
+          warn: !!e.warn,
           reactions: [],
           edited: false,
           raw,
@@ -955,6 +960,16 @@ function renderItem(m, ctx) {
   const content = document.createElement("div");
   content.className = "content";
 
+  // An admin warning (issue #578) keeps the ordinary bubble but announces
+  // itself — a formal notice should never read like small talk.
+  if (m.warn) {
+    wrap.classList.add("warn");
+    const w = document.createElement("div");
+    w.className = "warn-tag";
+    w.textContent = "⚠️ A notice from an admin";
+    content.appendChild(w);
+  }
+
   if (m.reply && (m.reply.name || m.reply.snippet)) {
     const q = document.createElement("button");
     q.type = "button";
@@ -1326,6 +1341,11 @@ function openMessagePicker(m, ctx, anchor) {
       host.setPersonMuted(m.uid, !isMuted);
     });
   }
+  // Report to the space's admins (issue #578) — the host owns the sheet (it
+  // holds the roster + keys to seal the report to admin keys).
+  if (!mine && m.uid && host && host.reportMessage) {
+    action(icon("report"), "Report", () => host.reportMessage(ctx.threadId, m));
+  }
   for (const act of messageActionsFor({ text: m.text, from: m.name })) {
     const b = document.createElement("button");
     b.className = "picker-action";
@@ -1436,6 +1456,14 @@ function sheetActions(m, ctx) {
       label: isMuted ? `Unmute ${who}` : `Mute ${who}`,
       icon: icon("mute"),
       run: () => host.setPersonMuted(m.uid, !isMuted),
+    });
+  }
+  // Report to the space's admins (issue #578) — same gate as the picker.
+  if (!mine && m.uid && host && host.reportMessage) {
+    acts.push({
+      label: "Report",
+      icon: icon("report"),
+      run: () => host.reportMessage(ctx.threadId, m),
     });
   }
   return acts;

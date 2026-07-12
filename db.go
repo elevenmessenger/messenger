@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
+	"log"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -412,6 +413,43 @@ CREATE TABLE IF NOT EXISTS closed_dms (
   thread_id  TEXT PRIMARY KEY,
   closed_by  TEXT NOT NULL,
   created_at INTEGER NOT NULL
+);
+-- reports (issue #578): the moderation queue's METADATA — who reported whom,
+-- where, and what became of it. The report's CONTENT (category, words, quoted
+-- evidence) never lands here: it travels in report_blobs, sealed to each
+-- admin's public key, unreadable by the server. Reports are testimony, not
+-- proof — the queue UI says so out loud — and the row here is the same
+-- connection-level class as thread membership.
+CREATE TABLE IF NOT EXISTS reports (
+  id          TEXT PRIMARY KEY,
+  created_at  INTEGER NOT NULL,
+  reporter_id TEXT NOT NULL,
+  reported_id TEXT NOT NULL,
+  thread_id   TEXT NOT NULL DEFAULT '',
+  status      TEXT NOT NULL DEFAULT 'open',
+  action      TEXT NOT NULL DEFAULT '',
+  resolved_by TEXT NOT NULL DEFAULT '',
+  resolved_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS report_blobs (
+  report_id TEXT NOT NULL,
+  admin_id  TEXT NOT NULL,
+  blob      TEXT NOT NULL,
+  PRIMARY KEY (report_id, admin_id)
+);
+-- audit_log (issue #578): every moderation action — who did what to whom,
+-- when, off which report. Append-only action metadata (the roster's class),
+-- served to admins only; any quoted content stays sealed in report_blobs,
+-- never here.
+CREATE TABLE IF NOT EXISTS audit_log (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  ts         INTEGER NOT NULL,
+  actor_id   TEXT NOT NULL,
+  action     TEXT NOT NULL,
+  subject_id TEXT NOT NULL DEFAULT '',
+  thread_id  TEXT NOT NULL DEFAULT '',
+  report_id  TEXT NOT NULL DEFAULT '',
+  detail     TEXT NOT NULL DEFAULT ''
 );
 -- per-user read watermark: the time of the newest message that user has read in
 -- a thread, so "read here" clears the unread dot on their other devices too.
@@ -3030,6 +3068,168 @@ func (db *DB) dmClosed(threadID string) (bool, string) {
 	var by string
 	err := db.sql.QueryRow("SELECT closed_by FROM closed_dms WHERE thread_id = ?", threadID).Scan(&by)
 	return err == nil, by
+}
+
+// ---- reports + audit log (issue #578) ---------------------------------------
+
+// Report is a queue row: metadata + (when the caller is an admin member) the
+// content blob sealed to THAT admin's key. ReporterCount/ReportedCount are the
+// repeat signals the queue shows — how often the reporter files, how often the
+// reported member is named — because testimony is judged on patterns.
+type Report struct {
+	ID            string `json:"id"`
+	CreatedAt     int64  `json:"created_at"`
+	ReporterID    string `json:"reporter_id"`
+	ReportedID    string `json:"reported_id"`
+	ThreadID      string `json:"thread_id,omitempty"`
+	Status        string `json:"status"`
+	Action        string `json:"action,omitempty"`
+	ResolvedBy    string `json:"resolved_by,omitempty"`
+	ResolvedAt    int64  `json:"resolved_at,omitempty"`
+	Blob          string `json:"blob,omitempty"`
+	ReporterCount int    `json:"reporter_count"`
+	ReportedCount int    `json:"reported_count"`
+}
+
+// createReport stores the queue row + the per-admin sealed content blobs in
+// one transaction.
+func (db *DB) createReport(reporterID, reportedID, threadID string, blobs map[string]string) (string, error) {
+	id, err := randToken()
+	if err != nil {
+		return "", err
+	}
+	tx, err := db.sql.Begin()
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(
+		"INSERT INTO reports(id, created_at, reporter_id, reported_id, thread_id) VALUES(?, ?, ?, ?, ?)",
+		id, time.Now().Unix(), reporterID, reportedID, threadID,
+	); err != nil {
+		return "", err
+	}
+	for adminID, blob := range blobs {
+		if _, err := tx.Exec(
+			"INSERT INTO report_blobs(report_id, admin_id, blob) VALUES(?, ?, ?)",
+			id, adminID, blob,
+		); err != nil {
+			return "", err
+		}
+	}
+	return id, tx.Commit()
+}
+
+// reportsSince counts a reporter's filings in a window — the content-blind
+// brake on harassment-by-reporting.
+func (db *DB) reportsSince(reporterID string, since int64) int {
+	var n int
+	db.sql.QueryRow("SELECT COUNT(*) FROM reports WHERE reporter_id = ? AND created_at >= ?", reporterID, since).Scan(&n)
+	return n
+}
+
+// listReports returns the queue (open first, newest first), each row carrying
+// the caller-admin's own sealed blob and the repeat-signal counts.
+func (db *DB) listReports(forAdminID string) ([]Report, error) {
+	rows, err := db.sql.Query(`
+		SELECT r.id, r.created_at, r.reporter_id, r.reported_id, r.thread_id,
+		  r.status, r.action, r.resolved_by, r.resolved_at,
+		  COALESCE((SELECT blob FROM report_blobs b WHERE b.report_id = r.id AND b.admin_id = ?), ''),
+		  (SELECT COUNT(*) FROM reports x WHERE x.reporter_id = r.reporter_id),
+		  (SELECT COUNT(*) FROM reports x WHERE x.reported_id = r.reported_id)
+		FROM reports r
+		ORDER BY (r.status = 'open') DESC, r.created_at DESC
+		LIMIT 500`, forAdminID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Report{}
+	for rows.Next() {
+		var r Report
+		if err := rows.Scan(&r.ID, &r.CreatedAt, &r.ReporterID, &r.ReportedID, &r.ThreadID,
+			&r.Status, &r.Action, &r.ResolvedBy, &r.ResolvedAt, &r.Blob,
+			&r.ReporterCount, &r.ReportedCount); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// openReportCount is what the report notification says — "N waiting" is
+// queue metadata the server already holds, never content.
+func (db *DB) openReportCount() int {
+	var n int
+	db.sql.QueryRow("SELECT COUNT(*) FROM reports WHERE status = 'open'").Scan(&n)
+	return n
+}
+
+// resolveReport records the outcome. Reports whether the row was still open
+// (a second resolver loses, keeping one outcome per report).
+func (db *DB) resolveReport(id, action, resolvedBy string) (bool, error) {
+	res, err := db.sql.Exec(
+		"UPDATE reports SET status = 'resolved', action = ?, resolved_by = ?, resolved_at = ? WHERE id = ? AND status = 'open'",
+		action, resolvedBy, time.Now().Unix(), id,
+	)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
+// AuditEntry is one appended moderation action.
+type AuditEntry struct {
+	ID        int64  `json:"id"`
+	Ts        int64  `json:"ts"`
+	ActorID   string `json:"actor_id"`
+	Action    string `json:"action"`
+	SubjectID string `json:"subject_id,omitempty"`
+	ThreadID  string `json:"thread_id,omitempty"`
+	ReportID  string `json:"report_id,omitempty"`
+	Detail    string `json:"detail,omitempty"`
+}
+
+// addAudit appends one moderation action. Best-effort at call sites (an audit
+// write must never fail the action it records), so it returns no error.
+func (db *DB) addAudit(actorID, action, subjectID, threadID, reportID, detail string) {
+	_, err := db.sql.Exec(
+		"INSERT INTO audit_log(ts, actor_id, action, subject_id, thread_id, report_id, detail) VALUES(?, ?, ?, ?, ?, ?, ?)",
+		time.Now().Unix(), actorID, action, subjectID, threadID, reportID, detail,
+	)
+	if err != nil {
+		log.Println("audit:", err)
+	}
+}
+
+// listAudit pages the log newest-first; before=0 starts at the top.
+func (db *DB) listAudit(before int64, limit int) ([]AuditEntry, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 100
+	}
+	q := "SELECT id, ts, actor_id, action, subject_id, thread_id, report_id, detail FROM audit_log"
+	args := []any{}
+	if before > 0 {
+		q += " WHERE id < ?"
+		args = append(args, before)
+	}
+	q += " ORDER BY id DESC LIMIT ?"
+	args = append(args, limit)
+	rows, err := db.sql.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []AuditEntry{}
+	for rows.Next() {
+		var e AuditEntry
+		if err := rows.Scan(&e.ID, &e.Ts, &e.ActorID, &e.Action, &e.SubjectID, &e.ThreadID, &e.ReportID, &e.Detail); err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
 }
 
 // setThreadMuted mutes (muted=true) or unmutes (muted=false) a chat for one

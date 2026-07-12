@@ -161,6 +161,14 @@ struct NativeChatScreen: View {
     // The DM partner's profile card (rename them for yourself there — #577).
     @State private var headerProfile: HeaderProfileTarget?
     struct HeaderProfileTarget: Identifiable { let id: String }
+    // A message's Report action (#578): the reported sender + the message as
+    // evidence, feeding the shared ReportSheet.
+    @State private var reportTarget: ReportTarget?
+    struct ReportTarget: Identifiable {
+        let uid: String
+        let evidence: ReportEvidence
+        var id: Int64 { evidence.sid }
+    }
     // Whether the bottom sentinel is on screen — gates the scroll pins.
     @State private var bottomVisible = false
     // The composer inset's measured height — its growth re-pins the feed (see
@@ -311,6 +319,13 @@ struct NativeChatScreen: View {
                            source: store.avatarSource(for: e))
                 }
                 .presentationDetents([.medium])
+            }
+            // Report a message to the admins (#578) — the shared sheet, with
+            // the message as evidence and this thread's client-side name.
+            .sheet(item: $reportTarget) { target in
+                ReportSheet(store: store, uid: target.uid, threadID: thread.id,
+                            threadName: thread.title, evidence: target.evidence)
+                    .presentationDetents([.medium, .large])
             }
             .safeAreaInset(edge: .bottom) {
                 // An app surface owns the whole pane, inputs included — the
@@ -999,6 +1014,10 @@ struct NativeChatScreen: View {
             actions.senderLabel = model.senderName(m)
             actions.onMutePerson = {
                 Task { await store.setPersonMuted(uid: uid, muted: !muted) }
+            }
+            // Report to the space's admins (#578) — same gate as the mute.
+            actions.onReport = {
+                reportTarget = ReportTarget(uid: uid, evidence: ReportEvidence(message: m))
             }
         }
         return actions
