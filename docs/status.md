@@ -43,7 +43,7 @@ public *ledger* repo is still roadmap — see `docs/planet-scale.md`).
   (govulncheck needs the Go toolchain, which the box deliberately lacks); the
   box republishes it as-is, and an absent `security.json` renders as "scan
   pending" — never a fake clean. Vulnerability reports:
-  security@elevenmessenger.com (that mailbox is part of the page's contract).
+  team@elevenmessenger.com (swap to a dedicated security@ mailbox when one exists).
 
 Pieces: generator `deploy/status-publish.sh` (box timer, mirrors
 `deploy/fleet-backup.sh`), viewer pages `web/status/`, bucket + IAM
