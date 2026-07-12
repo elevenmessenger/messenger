@@ -236,7 +236,7 @@ for (const file of files) {
   const tally = {};
   const outLines = [];
   const models = new Set(); // every model that spoke in the session (incl. subagents)
-  let first = null, last = null, prompts = 0, snippet = null;
+  let first = null, last = null, prompts = 0, snippet = null, lastSnippet = null;
   for (const line of readFileSync(file, "utf8").split("\n")) {
     if (!line.trim()) continue;
     let obj;
@@ -249,6 +249,7 @@ for (const file of files) {
       for (const t of promptTexts(red)) {
         prompts++;
         snippet = snippet || t.slice(0, 240);
+        lastSnippet = t.slice(0, 240);
         allPrompts.push({ c: contributor, s: id, ts: red.timestamp || null, n: prompts, t: t.slice(0, 1200) });
       }
     }
@@ -262,7 +263,7 @@ for (const file of files) {
   sessions.push({ id, source, contributor, models: [...models].sort(),
     started_at: first, ended_at: last, prompts,
     lines: outLines.length, bytes: Buffer.byteLength(body), redactions,
-    redacted: tally, first_prompt: snippet });
+    redacted: tally, first_prompt: snippet, last_prompt: lastSnippet });
 }
 sessions.sort((a, b) => (b.started_at || "").localeCompare(a.started_at || ""));
 allPrompts.sort((a, b) => (b.ts || "").localeCompare(a.ts || ""));

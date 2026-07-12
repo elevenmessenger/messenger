@@ -343,10 +343,17 @@
       tdModel.className = "meta";
       tdModel.textContent = (s.models || []).join(", ") || "—";
       tr.appendChild(tdModel);
-      // Haiku one-liner when the corpus has one; the session's first prompt
-      // is the AI-free fallback.
-      const tdSum = document.createElement("td"); tdSum.className = "snippet";
-      appendRedactable(tdSum, s.summary || s.first_prompt || "(no text prompt — resumed or tool-driven session)");
+      // Haiku one-liner as the headline (first prompt is the AI-free
+      // fallback), with the session's latest prompt as a muted second line.
+      const tdSum = document.createElement("td");
+      const head = document.createElement("div");
+      appendRedactable(head, s.summary || s.first_prompt || "(no text prompt — resumed or tool-driven session)");
+      tdSum.appendChild(head);
+      if (s.last_prompt && (s.summary || s.prompts > 1)) {
+        const tail = document.createElement("div"); tail.className = "snippet";
+        appendRedactable(tail, "latest: " + s.last_prompt);
+        tdSum.appendChild(tail);
+      }
       tr.appendChild(tdSum);
       body.appendChild(tr);
     }
