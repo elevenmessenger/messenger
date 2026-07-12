@@ -236,7 +236,8 @@ for (const file of files) {
     try { obj = JSON.parse(line); } catch { continue; } // torn tail line of a live session
     const red = walk(obj, tally);
     if (red.timestamp) { last = red.timestamp; first = first || red.timestamp; }
-    if (red.type === "assistant" && red.message && red.message.model) models.add(red.message.model);
+    // "<synthetic>" marks harness-synthesized stubs (errors etc.), not a model
+    if (red.type === "assistant" && red.message && red.message.model && red.message.model !== "<synthetic>") models.add(red.message.model);
     if (red.type === "user" && !red.isMeta) {
       for (const t of promptTexts(red)) {
         prompts++;
