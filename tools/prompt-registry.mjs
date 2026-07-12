@@ -20,13 +20,23 @@
 //     --contributor <name>  the human name sessions publish under (defaults
 //                           to the anonymous machine label) — publishing under
 //                           your name is the same choice as publishing at all
+//     --personal <file>     contributor's personal redaction list: one literal
+//                           string (or /regex/) per line, removed as
+//                           ⟦redacted: personal⟧. The policy allows a SMALL
+//                           budget of these for personal reasons; the count
+//                           publishes per session like every other category,
+//                           so the budget is kept honest in the open.
 //
 // With ANTHROPIC_API_KEY set, each session gets a one-line Haiku summary for
-// the index — generated from the session's REDACTED prompts (nothing
-// unredacted leaves this machine), cached per session across runs, and passed
+// the index, and each substantial assistant reply gets a one-line gist
+// (<session>.sum.json) so the viewer's collapsed "Claude replied" rows tell
+// you what's inside before you open them. Both are generated from REDACTED
+// text only (nothing unredacted leaves this machine), cached across runs
+// (transcripts are append-only, so cached keys never go stale), and passed
 // through the same fail-closed verifier as everything else. Without a key the
-// index falls back to each session's first prompt: the tool never *requires*
-// AI (CLAUDE.md: built to outlive it).
+// index falls back to each session's first prompt and the viewer to each
+// reply's first line: the tool never *requires* AI (CLAUDE.md: built to
+// outlive it).
 //
 // Output layout (uploaded to the status bucket under prompts/):
 //   <dir>/prompts/index.json      — session index + redaction tallies
@@ -96,6 +106,7 @@ const WHY = {
   "env-secret": "secret-valued environment assignment (…TOKEN / KEY / SECRET / PASSWORD = …)",
   "kv-secret": "password/token field in structured output",
   "high-entropy": "long high-entropy string — could be a credential, redacted fail-closed",
+  "personal": "removed at the contributor's request — the policy allows each contributor a small personal redaction budget, and the count is published",
 };
 const mark = (cat) => "⟦redacted: " + cat + "⟧";
 
@@ -108,7 +119,16 @@ const LOCAL_MD_BLOCK = /Contents of [^\n]*CLAUDE\.local\.md[^\n]*\n[\s\S]*?(?=\n
 // string, annotated, rather than ship it.
 const LOCAL_MD_SENTINELS = ["sync-claude-local.sh", "CLAUDE.local.md (deploy runbook)"];
 
+// Personal redactions run FIRST so a personal phrase wins over (and isn't
+// split by) the mechanical rules.
+const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const personalRules = argAll("--personal").flatMap((f) =>
+  readFileSync(f, "utf8").split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#"))
+    .map((l) => ["personal", l.length > 2 && l.startsWith("/") && l.endsWith("/")
+      ? new RegExp(l.slice(1, -1), "gi") : new RegExp(escapeRe(l), "gi")]));
+
 const RULES = [
+  ...personalRules,
   ["claude-local-md", LOCAL_MD_BLOCK],
   ["private-key", /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g],
   ["private-key", /\bAGE-SECRET-KEY-1[A-Z0-9]{8,}/g],
@@ -230,6 +250,7 @@ const promptTexts = (msg) => {
 
 const sessions = [];
 const allPrompts = [];
+const sessionReplies = new Map(); // id → [{k: "line:block", t}] assistant texts worth a gist
 let grandTally = {};
 for (const file of files) {
   const id = basename(file, ".jsonl");
@@ -252,6 +273,16 @@ for (const file of files) {
         lastSnippet = t.slice(0, 240);
         allPrompts.push({ c: contributor, s: id, ts: red.timestamp || null, n: prompts, t: t.slice(0, 1200) });
       }
+    }
+    // Collect substantial replies for gisting, keyed "parsedLine:block" — the
+    // viewer counts parsed lines the same way, so keys anchor across both.
+    if (red.type === "assistant" && Array.isArray(red.message?.content)) {
+      red.message.content.forEach((b, bi) => {
+        if (b.type === "text" && b.text && b.text.length > 200) {
+          if (!sessionReplies.has(id)) sessionReplies.set(id, []);
+          sessionReplies.get(id).push({ k: outLines.length + ":" + bi, t: b.text.slice(0, 1500) });
+        }
+      });
     }
     outLines.push(JSON.stringify(red));
   }
@@ -280,25 +311,40 @@ try {
   }
 } catch {} // first run, or no prior corpus — nothing cached
 
-async function summarize(sess) {
-  const texts = allPrompts.filter((p) => p.s === sess.id).map((p) => p.t.slice(0, 300)).reverse();
-  if (!texts.length) return null;
-  const body = {
-    model: HAIKU,
-    max_tokens: 60,
-    messages: [{ role: "user", content:
-      "One line, at most 90 characters, plain text, no quotes or trailing period: " +
-      "what was this coding session about? Base it only on the user's prompts below.\n\n" +
-      texts.join("\n---\n").slice(0, 8000) }],
-  };
+async function haiku(content, maxTokens) {
   const res = await fetch("https://api.anthropic.com/v1/messages", {
     method: "POST",
     headers: { "x-api-key": apiKey, "anthropic-version": "2023-06-01", "content-type": "application/json" },
-    body: JSON.stringify(body),
+    body: JSON.stringify({ model: HAIKU, max_tokens: maxTokens, messages: [{ role: "user", content }] }),
   });
   if (!res.ok) throw new Error("api " + res.status);
-  const out = (await res.json()).content?.find((b) => b.type === "text")?.text?.trim();
+  return (await res.json()).content?.find((b) => b.type === "text")?.text?.trim() || null;
+}
+
+async function summarize(sess) {
+  const texts = allPrompts.filter((p) => p.s === sess.id).map((p) => p.t.slice(0, 300)).reverse();
+  if (!texts.length) return null;
+  const out = await haiku(
+    "One line, at most 90 characters, plain text, no quotes or trailing period: " +
+    "what was this coding session about? Base it only on the user's prompts below.\n\n" +
+    texts.join("\n---\n").slice(0, 8000), 60);
   return out ? out.split("\n")[0].slice(0, 120) : null;
+}
+
+// One-line gists of substantial assistant replies, batched 12-per-call.
+// Returns k→gist for the batch, or null when the reply didn't parse.
+async function gistBatch(batch) {
+  const out = await haiku(
+    "Each numbered block below is one assistant reply from a coding session. " +
+    "For each, write one line (at most 80 characters, plain text) saying what the reply does or concludes. " +
+    "Return ONLY a JSON array of strings, one per block, same order.\n\n" +
+    batch.map((r, i) => (i + 1) + ".\n" + r.t).join("\n\n"), 800);
+  const m = out && out.match(/\[[\s\S]*\]/);
+  const arr = m ? JSON.parse(m[0]) : null;
+  if (!Array.isArray(arr) || arr.length !== batch.length) throw new Error("bad batch shape");
+  const map = {};
+  batch.forEach((r, i) => { if (typeof arr[i] === "string" && arr[i]) map[r.k] = redactString(arr[i].slice(0, 120), {}); });
+  return map;
 }
 
 if (apiKey && !checkOnly) {
@@ -319,6 +365,39 @@ if (apiKey && !checkOnly) {
 } else if (!checkOnly) {
   console.log("summaries: skipped (no ANTHROPIC_API_KEY) — index falls back to first prompts");
   for (const s of sessions) { const c = prevSummaries.get(s.id + ":" + s.lines); if (c) s.summary = c; }
+}
+
+// ---- per-reply gists (<session>.sum.json) -----------------------------------
+// Cached per reply key; a keyless run still carries prior gists forward so a
+// rebuild never loses them. Transcripts are append-only, so keys never drift.
+if (!checkOnly) {
+  const loadPrior = (id) => {
+    try { return JSON.parse(readFileSync(join(outRoot, "prompts", id + ".sum.json"), "utf8")).gists || {}; }
+    catch { return {}; }
+  };
+  let calls = 0, failed = 0, total = 0, cachedN = 0;
+  const queue = [...sessionReplies.entries()];
+  await Promise.all(Array.from({ length: 4 }, async () => {
+    for (let e; (e = queue.shift()); ) {
+      const [id, list] = e;
+      const gists = loadPrior(id);
+      total += list.length;
+      cachedN += list.filter((r) => gists[r.k]).length;
+      if (apiKey) {
+        const missing = list.filter((r) => !gists[r.k]);
+        for (let i = 0; i < missing.length; i += 12) {
+          try { Object.assign(gists, await gistBatch(missing.slice(i, i + 12))); calls++; }
+          catch { failed++; } // viewer falls back to the reply's first line
+        }
+      }
+      const keep = {};
+      for (const r of list) if (gists[r.k]) keep[r.k] = gists[r.k];
+      if (Object.keys(keep).length) writeFileSync(join(tmp, "prompts", id + ".sum.json"), JSON.stringify({ gists: keep }));
+    }
+  }));
+  console.log(apiKey
+    ? "reply gists: " + total + " replies (" + cachedN + " cached), " + calls + " batch calls, " + failed + " failed"
+    : "reply gists: skipped (no ANTHROPIC_API_KEY) — " + cachedN + "/" + total + " carried from cache");
 }
 
 const index = {

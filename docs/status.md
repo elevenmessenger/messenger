@@ -107,7 +107,13 @@ aggregation boundary lives in the generator and holds by construction:
   output with the same detectors and refuses to emit the corpus on any hit.
   Publishing a machine's registry is **that contributor's choice** — the tool
   only reads the machine it runs on, and nothing here auto-collects anyone's
-  transcripts.
+  transcripts. Each contributor also keeps a **small personal redaction
+  budget** (`--personal <file>`: literal strings or `/regex/`, one per line):
+  things removed for personal reasons, no justification owed. They publish as
+  `⟦redacted: personal⟧` and are **counted per session like every other
+  category** — the public count is the budget's honesty mechanism; a row with
+  three personal redactions reads very differently from one with three
+  hundred.
 - **Security: status + count, never a name — the disclosure line.** The
   ledger publishes posture: dependency findings ship as `clean` or "N
   advisories under remediation" — **never** the CVE/GHSA/OSV ids, affected

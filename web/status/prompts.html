@@ -138,6 +138,11 @@
       choice. The intent is that <em>every contribution built with AI includes its prompt
       transcript</em> — that becomes a requirement for all contributors only once agreed
       with them, not by surprise.</p>
+      <p style="margin-top:8px">Contributors also keep a <em>small personal redaction
+      budget</em>: a handful of things anyone may remove for personal reasons, no
+      justification owed. Those show as <mark class="redaction">redacted: personal</mark>
+      and are counted in the open like every other redaction — the published count is
+      what keeps the budget honest.</p>
     </div>
 
     <div class="card totals" id="totals" aria-live="polite"></div>
@@ -378,18 +383,23 @@
     box.textContent = "";
     $("viewer-status").hidden = false;
     $("viewer-status").textContent = "Loading transcript (" + fmtBytes(s.bytes) + ")…";
-    let raw;
+    let raw, gists = {};
     try {
       raw = await (await fetch("./prompts/" + encodeURIComponent(id) + ".jsonl")).text();
     } catch {
       $("viewer-status").textContent = "Couldn’t load the transcript.";
       return;
     }
+    try {
+      const r = await fetch("./prompts/" + encodeURIComponent(id) + ".sum.json");
+      if (r.ok) gists = (await r.json()).gists || {};
+    } catch {} // no gists — labels fall back to each reply's first line
     $("viewer-status").hidden = true;
-    let anchored = null, promptN = 0;
+    let anchored = null, promptN = 0, li = -1; // li counts parsed lines, matching the builder's keys
     for (const line of raw.split("\n")) {
       if (!line.trim()) continue;
       let o; try { o = JSON.parse(line); } catch { continue; }
+      li++;
       if (o.type === "user" && !o.isMeta) {
         for (const b of textBlocks(o.message && o.message.content)) {
           if (b.type === "text" && b.text) {
@@ -410,8 +420,16 @@
           }
         }
       } else if (o.type === "assistant") {
-        for (const b of textBlocks(o.message && o.message.content)) {
-          if (b.type === "text" && b.text) box.appendChild(collapsible("Claude replied", b.text));
+        const blocks = textBlocks(o.message && o.message.content);
+        for (let bi = 0; bi < blocks.length; bi++) {
+          const b = blocks[bi];
+          if (b.type === "text" && b.text) {
+            // Haiku gist when the corpus has one; the reply's own first line
+            // is the AI-free fallback — either way the collapsed row says
+            // what's inside before you open it.
+            const gist = gists[li + ":" + bi] || b.text.split("\n").find((l) => l.trim())?.slice(0, 80) || "";
+            box.appendChild(collapsible("Claude replied — " + gist, b.text));
+          }
           else if (b.type === "thinking" && b.thinking) box.appendChild(collapsible("thinking", b.thinking));
           else if (b.type === "tool_use") box.appendChild(collapsible("⚙ " + (b.name || "tool"), JSON.stringify(b.input, null, 2)));
         }
