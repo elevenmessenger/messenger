@@ -38,8 +38,11 @@
 //                           (sharing would cause or attract harm to a person),
 //                           security (would reveal secrets whose exposure
 //                           could cause harm, incl. national security),
-//                           beyond-intent (consequences beyond revealing the
-//                           human's intent — the thing transparency is for).
+//                           third-party (the session centres on an
+//                           identifiable person who didn't opt into the
+//                           ledger), beyond-intent (consequences beyond
+//                           revealing the human's intent — the thing
+//                           transparency is for).
 //
 // With ANTHROPIC_API_KEY set, each session gets a one-line Haiku summary for
 // the index, and each substantial assistant reply gets a one-line gist
@@ -137,6 +140,7 @@ const WHY = {
   "env-secret": "secret-valued environment assignment (…TOKEN / KEY / SECRET / PASSWORD = …)",
   "kv-secret": "password/token field in structured output",
   "high-entropy": "long high-entropy string — could be a credential, redacted fail-closed",
+  "email": "an email address — people's addresses stay out of the public ledger",
   "personal": "removed at the contributor's request — the policy allows each contributor a small personal redaction budget, and the count is published",
   "session-withheld": "a whole session withheld by its contributor, on the record as a tombstone — allowed where sharing would cause or attract harm to a person (personal-safety), reveal secrets whose exposure could cause harm (security), or carry consequences beyond revealing the human's intent (beyond-intent)",
 };
@@ -174,6 +178,7 @@ const RULES = [
   ["api-key", /\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/g],
   ["jwt", /\beyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\b/g],
   ["url-token", /([#?&](?:token|secret|key|auth|access_token|invite)=)[A-Za-z0-9._~%-]{6,}/gi],
+  ["email", /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g],
   ["auth-header", /((?:Authorization|X-Api-Key|X-Auth-Token)["']?\s*[:=]\s*["']?(?:Bearer\s+|Basic\s+|token\s+)?)(?!(?:Bearer|Basic|token)\b)[A-Za-z0-9._~+/=-]{6,}/gi],
   ["env-secret", /\b([A-Z][A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIALS?|APIKEY|API_KEY|PRIVATE_KEY|KEY))=(["']?)[^\s"']{6,}\2/g],
   ["kv-secret", /("(?:password|token|secret|credential|api_key|admin_token)"\s*:\s*")([^"⟦]{6,})(")/gi],
@@ -370,14 +375,22 @@ async function haiku(content, maxTokens) {
   return (await res.json()).content?.find((b) => b.type === "text")?.text?.trim() || null;
 }
 
+// THE SUMMARY RULE (applies to any summary generator, API or subagent): if
+// the session's prompts reference a GitHub issue/PR URL, the summary ends
+// with the single most relevant one verbatim — the page renders it as a
+// titled link, so the summary carries its provenance. The URL doesn't count
+// toward the length limit (hence the wider slice below).
 async function summarize(sess) {
-  const texts = allPrompts.filter((p) => p.s === sess.id).map((p) => p.t.slice(0, 300)).reverse();
+  const texts = allPrompts.filter((p) => p.s === sess.id).map((p) => p.t.slice(0, 400)).reverse();
   if (!texts.length) return null;
   const out = await haiku(
     "One line, at most 90 characters, plain text, no quotes or trailing period: " +
-    "what was this coding session about? Base it only on the user's prompts below.\n\n" +
-    texts.join("\n---\n").slice(0, 8000), 60);
-  return out ? out.split("\n")[0].slice(0, 120) : null;
+    "what was this coding session about? Base it only on the user's prompts below. " +
+    "If the prompts reference a GitHub issue or pull-request URL, append the single " +
+    "most relevant one verbatim (full https://github.com/… URL) to the end of the " +
+    "line — it does not count toward the length limit.\n\n" +
+    texts.join("\n---\n").slice(0, 8000), 120);
+  return out ? out.split("\n")[0].slice(0, 220) : null;
 }
 
 // One-line gists of substantial assistant replies, batched 12-per-call.
@@ -401,8 +414,10 @@ if (apiKey && !checkOnly) {
   const queue = sessions.filter((s) => !s.withheld); // tombstones get no summary
   await Promise.all(Array.from({ length: 4 }, async () => {
     for (let s; (s = queue.shift()); ) {
+      // Carried cache values re-pass through TODAY'S rules — a redaction
+      // category added later must reach summaries cached before it existed.
       const cached = prevSummaries.get(s.id + ":" + s.lines);
-      if (cached) s.summary = cached;
+      if (cached) s.summary = redactString(cached, {}) || undefined;
       else {
         try { s.summary = redactString((await summarize(s)) || "", {}) || undefined; fresh++; }
         catch { failed++; } // no summary — the page falls back to first_prompt
@@ -413,7 +428,11 @@ if (apiKey && !checkOnly) {
   console.log("summaries: " + sessions.length + " sessions (" + fresh + " new, " + failed + " failed)");
 } else if (!checkOnly) {
   console.log("summaries: skipped (no ANTHROPIC_API_KEY) — index falls back to first prompts");
-  for (const s of sessions) { const c = prevSummaries.get(s.id + ":" + s.lines); if (c) s.summary = c; }
+  for (const s of sessions) {
+    if (s.withheld) continue;
+    const c = prevSummaries.get(s.id + ":" + s.lines);
+    if (c) s.summary = redactString(c, {}) || undefined; // re-pass today's rules
+  }
 }
 
 // ---- per-reply gists (<session>.sum.json) -----------------------------------
@@ -440,7 +459,10 @@ if (!checkOnly) {
         }
       }
       const keep = {};
-      for (const r of list) if (gists[r.k]) keep[r.k] = gists[r.k];
+      for (const r of list) if (gists[r.k]) {
+        const g = redactString(gists[r.k], {}); // re-pass today's rules
+        if (g) keep[r.k] = g;
+      }
       if (Object.keys(keep).length) writeFileSync(join(tmp, "prompts", id + ".sum.json"), JSON.stringify({ gists: keep }));
     }
   }));

@@ -119,9 +119,11 @@ aggregation boundary lives in the generator and holds by construction:
   (date, prompt count, reason — no content), `omit <id>` leaves only the
   aggregate omitted count. Reasons vocabulary: `personal-safety` (sharing
   would cause or attract harm to a person), `security` (would reveal secrets
-  whose exposure could cause harm, incl. national security), `beyond-intent`
-  (consequences beyond revealing the human's intent — the thing transparency
-  is for). **One case is mandatory: centralised-service security.** A session
+  whose exposure could cause harm, incl. national security), `third-party`
+  (the session centres on an identifiable person who didn't opt into the
+  ledger — the blanket email redaction hides addresses, but a session *about*
+  someone withholds whole), `beyond-intent` (consequences beyond revealing
+  the human's intent — the thing transparency is for). **One case is mandatory: centralised-service security.** A session
   whose content could compromise the push relay, home, cloud/billing,
   connect, the tunnel gateway, or the router box is withheld *whole* —
   credential redaction is not enough when the narrative itself maps the

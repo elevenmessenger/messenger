@@ -87,11 +87,14 @@
   .table-scroll { overflow-x: auto; } /* wide table scrolls itself, never the page */
   table { width: 100%; border-collapse: collapse; font-size: 0.92rem; }
   #sessions-table th:first-child, #sessions-table td:first-child { white-space: nowrap; }
+  #sessions-table tbody tr.clickable { cursor: pointer; }
+  #sessions-table tbody tr.clickable:hover { background: rgba(127, 127, 127, 0.08); }
   th, td { text-align: left; padding: 8px 10px 8px 0; border-bottom: 1px solid var(--grid); vertical-align: top; }
   th { color: var(--ink-2); font-weight: 600; }
   td.num, th.num { text-align: right; padding-right: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
   .snippet { color: var(--ink-2); overflow-wrap: anywhere; }
   .lbl { color: var(--ink-2); font-size: 0.85em; text-transform: uppercase; letter-spacing: 0.04em; margin-right: 6px; }
+  .subline { font-size: 0.82rem; }
   .when-sub { font-size: 0.78rem; color: var(--ink-2); }
   .when-sub a { color: inherit; }
   mark.redaction {
@@ -391,6 +394,15 @@
   let hits = [], shown = 0;
   function buildRow(s) {
       const tr = document.createElement("tr");
+      if (!s.withheld) {
+        // Whole row opens the session; the date link inside stays the
+        // keyboard path. Real links (GitHub etc.) keep their own click.
+        tr.className = "clickable";
+        tr.addEventListener("click", (e) => {
+          if (e.target.closest("a")) return;
+          location.hash = "#s=" + s.id;
+        });
+      }
       // Who: name with the date beneath, de-emphasised; the date is the link
       // into the session (tombstones get plain text — nothing to open).
       const tdWho = document.createElement("td");
@@ -431,7 +443,7 @@
       const tdSum = document.createElement("td");
       const line = (label, text, muted) => {
         const div = document.createElement("div");
-        if (muted) div.className = "snippet";
+        if (muted) div.className = "snippet subline";
         const l = document.createElement("span"); l.className = "lbl"; l.textContent = label;
         div.appendChild(l);
         appendRedactable(div, text);
