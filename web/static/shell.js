@@ -3889,6 +3889,53 @@ const integrity = createIntegrity({
 });
 let integrityTimer = null; // slow poll while the socket is open
 
+// sampleIntegrity proves a few messages this device holds are committed to the
+// verified chain (docs/tamper-evidence.md client sampling). Picks random
+// cached messages, hashes their stored ciphertext the way the server did
+// (ciphertextHash = sha256 hex of the blob string), and asks integrity.js to
+// check the inclusion proofs against roots it trusts. Cheap + best-effort;
+// runs after each poll (so roots exist to check against).
+async function sampleIntegrity() {
+  try {
+    const ids = storeCachedThreadIds();
+    if (!ids.length) return;
+    const samples = [];
+    // A couple of threads, a few messages each — enough that, across many
+    // members over time, the whole DB is covered probabilistically.
+    for (const tid of shuffleTake(ids, 2)) {
+      for (const row of shuffleTake(storeRecentMessages(tid, 60), 3)) {
+        if (row && row.id && row.blob) {
+          samples.push({ msgId: row.id, blobHash: await sha256Hex(row.blob) });
+        }
+      }
+    }
+    if (!samples.length) return;
+    await integrity.sampleAndVerify(samples, (msgId) =>
+      fetch(`/api/checkpoint-proof?token=${encodeURIComponent(session.token)}&msg=${msgId}`).then((r) => (r.ok ? r.json() : null)),
+    );
+    renderIntegrityBanner(); // a bad-proof would have raised an alert
+  } catch {
+    /* best-effort: a failed sample never disrupts the app */
+  }
+}
+
+// sha256Hex of a string's UTF-8 bytes — matches the server's ciphertextHash
+// (sha256 hex of the stored blob string).
+async function sha256Hex(str) {
+  const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(str));
+  return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+// shuffleTake returns up to n random elements (Fisher–Yates on a copy).
+function shuffleTake(arr, n) {
+  const a = arr.slice();
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [a[i], a[j]] = [a[j], a[i]];
+  }
+  return a.slice(0, n);
+}
+
 // Plain-language line per alert kind — members, not developers. Every kind
 // here is a server misbehaviour the E2E rule is meant to make impossible to
 // hide; the wording says what it means and what to do, without jargon.
@@ -3908,6 +3955,8 @@ function integrityAlertMessage(kind) {
     case "gap":
     case "row-drift":
       return "This space's activity record doesn't hold together as it should — a sign it may have been altered.";
+    case "bad-proof":
+      return "The server couldn't prove one of your messages is in this space's activity record — a sign the record may have been altered.";
     default:
       return "This space failed an integrity check.";
   }
@@ -3992,6 +4041,8 @@ registerFloorCommand("/integrity", {
       lines.push(st.sigOk ? "Signatures: verified (Ed25519)" : "Signatures: not checked (this browser lacks WebCrypto Ed25519); hash chain still verified");
       const seen = st.stats.gossipSeen || 0;
       if (seen) lines.push(`Peer heads compared: ${seen} (${st.stats.gossipMatch || 0} matched)`);
+      const verified = st.stats.sampleVerified || 0;
+      if (verified) lines.push(`Your messages proven in the record: ${verified.toLocaleString()}`);
     }
     if (st.alerts && st.alerts.length) {
       lines.push(`⚠️ ${st.alerts.length} integrity alert(s) — latest: ${st.alerts.at(-1).kind}. Keep this device's records and contact your admin.`);
@@ -7775,8 +7826,8 @@ function connectWS() {
     // the failure banner up front if a past session left an unresolved alert.
     if (integrityTimer) clearInterval(integrityTimer);
     renderIntegrityBanner();
-    integrity.poll();
-    integrityTimer = setInterval(() => integrity.poll(), 5 * 60 * 1000);
+    integrity.poll().then(sampleIntegrity);
+    integrityTimer = setInterval(() => integrity.poll().then(sampleIntegrity), 5 * 60 * 1000);
     // A reconnect (not the first connect) means we were offline — pull anything
     // the socket missed while it was down. The initial connect follows boot()'s
     // fresh load, so there's nothing to catch up on then. Presence transitions
