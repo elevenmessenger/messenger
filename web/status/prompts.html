@@ -57,7 +57,9 @@
   .policy { border-left: 4px solid var(--series); }
   .totals { display: flex; gap: 24px; flex-wrap: wrap; }
   .totals div b { font-size: 1.3rem; display: block; }
+  .table-scroll { overflow-x: auto; } /* wide table scrolls itself, never the page */
   table { width: 100%; border-collapse: collapse; font-size: 0.92rem; }
+  #sessions-table th:first-child, #sessions-table td:first-child { white-space: nowrap; }
   th, td { text-align: left; padding: 8px 10px 8px 0; border-bottom: 1px solid var(--grid); vertical-align: top; }
   th { color: var(--ink-2); font-weight: 600; }
   td.num, th.num { text-align: right; padding-right: 12px; white-space: nowrap; }
@@ -117,10 +119,12 @@
     <p class="meta">Local transcripts prune after roughly a week, so the registry accrues
     from each run of <code>tools/prompt-registry.mjs</code> forward; sessions that pruned
     before the first run are lost. Newest first.</p>
+    <div class="table-scroll">
     <table id="sessions-table">
       <thead><tr><th>started</th><th class="num">prompts</th><th class="num">redactions</th><th class="num">size</th><th>first prompt</th></tr></thead>
       <tbody id="sessions"></tbody>
     </table>
+    </div>
 
     <h2>What gets redacted, and why</h2>
     <div class="card"><dl class="legend" id="legend"></dl></div>
