@@ -208,6 +208,18 @@ await ok("todo summary cases", () => {
   assert.strictEqual(listModel(todoSchema, s, NOW).summary, "all done 🎉");
 });
 
+await ok("undefined state reads as the empty state (virgin thread)", () => {
+  // Regression: the host only seeds state on the first fold, so a never-used
+  // app thread hands the renderer `undefined` — the engine's entry points must
+  // treat that as empty, not throw ("undefined is not an object" on the
+  // Interface view of a fresh To-do/Reminders thread).
+  for (const schema of [todoSchema, remindSchema]) {
+    assert.deepStrictEqual(listModel(schema, undefined, NOW), listModel(schema, initialState(schema), NOW));
+    assert.deepStrictEqual(partitionState(schema, undefined, NOW), { active: [], grace: [], archived: [] });
+    assert.deepStrictEqual(tickerRules(schema, undefined, NOW, new Set()), []);
+  }
+});
+
 await ok("search filters rows across sections", () => {
   let s = initialState(todoSchema);
   s = foldSchemaEvent(todoSchema, s, { type: "todo.add", id: "a", text: "buy milk" });
