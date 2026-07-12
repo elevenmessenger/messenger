@@ -7,7 +7,7 @@ import Foundation
 public struct LChatAPI {
     public let baseURL: URL
     public let token: String
-    private let session = URLSession(configuration: .default)
+    let session = URLSession(configuration: .default)  // internal: SealedBranding.swift shares it
 
     public init(baseURL: URL, token: String) {
         self.baseURL = baseURL
@@ -369,14 +369,16 @@ public struct LChatAPI {
 
     /// Public per-instance branding: the display name ("" when never named —
     /// see groupName) plus whether a server photo is set. Both are public
-    /// (shown during add-a-chat, before any key exists).
-    public func serverInfo() async -> (name: String, hasAvatar: Bool) {
+    /// (shown during add-a-chat, before any key exists). `sealed` tells a
+    /// key-holding caller to take the decrypting path instead
+    /// (SealedBranding.swift); keyless callers just render the fallbacks.
+    public func serverInfo() async -> (name: String, hasAvatar: Bool, sealed: Bool) {
         struct Resp: Codable { let name: String?; let name_set: Bool?; let avatar: Bool?; let sealed: Bool? }
         let r = try? await getJSON("/api/group", Resp.self, authed: false)
         // Sealed: no readable name, and the photo endpoint serves ciphertext —
-        // render as unnamed and photoless until sealed-branding display lands.
-        if r?.sealed == true { return ("", false) }
-        return (Self.chosenName(r?.name, nameSet: r?.name_set), r?.avatar ?? false)
+        // report unnamed + photoless so keyless surfaces degrade gracefully.
+        if r?.sealed == true { return ("", false, true) }
+        return (Self.chosenName(r?.name, nameSet: r?.name_set), r?.avatar ?? false, false)
     }
 
     static func chosenName(_ name: String?, nameSet: Bool?) -> String {
@@ -420,7 +422,7 @@ public struct LChatAPI {
 
     // MARK: Plumbing
 
-    private func getJSON<T: Decodable>(
+    func getJSON<T: Decodable>(
         _ path: String, _ type: T.Type, query: [URLQueryItem]? = nil, authed: Bool = true
     ) async throws -> T {
         var comps = URLComponents(url: baseURL.appending(path: path), resolvingAgainstBaseURL: false)!
