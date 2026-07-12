@@ -7358,6 +7358,12 @@ function connectWS() {
       refreshAvatars();
       return;
     }
+    if (msg.type === "report_filed") {
+      // A report just landed (admins' connections only get this frame). If
+      // the Admin app is on screen its queue repaints; push covers the rest.
+      if (isAdmin()) renderActiveSurfaces();
+      return;
+    }
     if (msg.type === "dm_closed" || msg.type === "dm_reopened") {
       // Either party ended (or revived) this DM. An open pane swaps between
       // composer and closed banner live; the list updates its hidden state.

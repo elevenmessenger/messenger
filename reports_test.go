@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 )
 
 func modAdminGet(t *testing.T, url, bearer string) (int, map[string]any) {
@@ -169,5 +170,23 @@ func TestModerationAuditHooks(t *testing.T) {
 	}
 	if len(entries) != 1 || entries[0].Action != "member.removed" || entries[0].SubjectID != uidM || entries[0].ActorID != uidAdm {
 		t.Fatalf("want exactly the admin removal audited, got %v", entries)
+	}
+}
+
+// The report-notification throttle: the first report of a burst notifies, the
+// rest inside the quiet window don't, and the window reopening notifies again.
+func TestReportPushThrottle(t *testing.T) {
+	_, srv := newTestServer(t)
+	if !srv.pushReportNotice() {
+		t.Fatal("the first report of a burst should notify")
+	}
+	if srv.pushReportNotice() {
+		t.Fatal("a report inside the quiet window must stay silent")
+	}
+	srv.reportPushMu.Lock()
+	srv.lastReportPush = time.Now().Add(-reportPushCooldown - time.Minute)
+	srv.reportPushMu.Unlock()
+	if !srv.pushReportNotice() {
+		t.Fatal("after the window, the next report notifies again")
 	}
 }

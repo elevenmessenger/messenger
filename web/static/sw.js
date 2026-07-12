@@ -108,6 +108,20 @@ async function handlePush(event) {
       data: {},
     });
     return;
+  } else if (data.report) {
+    // A report notification for an admin (issue #578): server-composed
+    // metadata ("N waiting"), never report content — the changelog banner's
+    // class, so like it, shown even while the app is open. Its own tag +
+    // renotify: a fresh burst replaces the old banner instead of stacking.
+    await self.registration.showNotification(String(data.title || "New report"), {
+      body: String(data.body || "Open the Admin panel to review."),
+      icon: "/static/icon-192.png",
+      badge: "/static/icon-192.png",
+      tag: "lchat-report",
+      renotify: true,
+      data: {},
+    });
+    return;
   } else {
     // Real message: skip if the app is open/active (you're already seeing it).
     if (await appIsActive()) return;
