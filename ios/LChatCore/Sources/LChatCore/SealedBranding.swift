@@ -64,8 +64,17 @@ public enum SealedBrandingResolver {
     private struct WrappedB: Codable { let b: String }
     private struct CachedB: Codable { let b: String }
 
-    private static func cacheAccount(forHost host: String) -> String {
-        "branding-b:" + host
+    /// Keyed by full origin, not bare host — two dev instances on
+    /// localhost:8081/8082 must not ping-pong each other's cache.
+    private static func cacheAccount(forOrigin origin: String) -> String {
+        "branding-b:" + origin
+    }
+
+    /// Drop the cached B for an instance — call when the user removes the
+    /// space from this device (B opens the publicly-served avatar ciphertext,
+    /// so it must not outlive membership on this device).
+    public static func clearCache(origin: String) {
+        Keychain.clear(account: cacheAccount(forOrigin: origin))
     }
 
     /// Opens a sealed instance's branding for a signed-in member: fetches the
@@ -75,13 +84,16 @@ public enum SealedBrandingResolver {
     /// falls back to the instance-key copy and repairs the cache, mirroring
     /// the web's bootstrapBranding. Returns nil when the instance isn't
     /// sealed or nothing decrypts — callers keep their generic fallback.
-    public static func open(api: LChatAPI, host: String, userPrivPkcs8B64: String) async -> (branding: SealedBranding, key: GroupKey)? {
+    ///
+    /// COSTLY: an authed GET plus a 600k-iteration PBKDF2 (~0.1–0.5 s CPU).
+    /// Callers must latch the result — never call this per socket frame.
+    public static func open(api: LChatAPI, userPrivPkcs8B64: String) async -> (branding: SealedBranding, key: GroupKey)? {
         guard let read = await api.sealedBrandingRead(),
               read.sealed == true,
               let blob = read.branding_blob, !blob.isEmpty,
               let salt = read.branding_salt, !salt.isEmpty else { return nil }
 
-        let account = cacheAccount(forHost: host)
+        let account = cacheAccount(forOrigin: api.baseURL.absoluteString)
         if let cached = Keychain.load(CachedB.self, account: account),
            let opened = decrypt(blob: blob, b: cached.b, salt: salt) {
             return opened

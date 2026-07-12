@@ -32,6 +32,9 @@ final class AppState: ObservableObject {
     // branding served in the clear at /api/server-avatar (not an E2E blob), so it's
     // fetched directly here rather than through BlobImageLoader.
     @Published var serverAvatars: [String: UIImage] = [:]
+    // Sealed-avatar latch: instance ids whose sealed photo we already tried to
+    // resolve this launch (the resolver is a 600k-iteration PBKDF2 — once).
+    private var sealedAvatarAttempted: Set<String> = []
 
     init() { instances = InstancesStore.load() }
 
@@ -41,6 +44,7 @@ final class AppState: ObservableObject {
     func eraseAll() {
         instances = []
         serverAvatars = [:]
+        sealedAvatarAttempted = []
     }
 
     /// Fetch each server's photo for the switcher. /api/group is public and reports
@@ -60,13 +64,17 @@ final class AppState: ObservableObject {
                 }
             } else if info.sealed {
                 // Sealed branding: the photo (if any) is ciphertext — we're a
-                // member with keys, so decrypt it (SealedBranding.swift). The
-                // cache guard keeps the PBKDF2 off repeat visits.
-                if serverAvatars[inst.id] == nil, let host = base.host,
-                   let opened = await SealedBrandingResolver.open(api: api, host: host, userPrivPkcs8B64: inst.userPriv),
-                   let data = await api.serverAvatarSealed(key: opened.key),
-                   let image = UIImage(data: data) {
-                    serverAvatars[inst.id] = image
+                // member with keys, so decrypt it (SealedBranding.swift). One
+                // attempt per launch per instance: the resolver costs a 600k
+                // PBKDF2, and a photo-less sealed instance would otherwise
+                // re-pay it on every task refire (the image cache never fills).
+                if serverAvatars[inst.id] == nil, !sealedAvatarAttempted.contains(inst.id) {
+                    sealedAvatarAttempted.insert(inst.id)
+                    if let opened = await SealedBrandingResolver.open(api: api, userPrivPkcs8B64: inst.userPriv),
+                       let data = await api.serverAvatarSealed(key: opened.key),
+                       let image = UIImage(data: data) {
+                        serverAvatars[inst.id] = image
+                    }
                 }
             } else if serverAvatars[inst.id] != nil {
                 serverAvatars[inst.id] = nil // photo removed on the server — drop back to initials
@@ -93,6 +101,9 @@ final class AppState: ObservableObject {
         instances.removeAll { $0.id == inst.id }
         InstancesStore.save(instances)
         ThreadListSnapshot.clear(origin: inst.origin) // no keys linger for a space we left
+        // The cached branding key goes too — it opens the (publicly served)
+        // sealed avatar ciphertext, so it must not outlive membership here.
+        if let base = inst.baseURL { SealedBrandingResolver.clearCache(origin: base.absoluteString) }
         // Sync never deletes from the vault — the removed space just stops being
         // device-ordered and tails as a vault-only entry (see HomeSync).
         HomeSync.pushSoon(instances: instances)
