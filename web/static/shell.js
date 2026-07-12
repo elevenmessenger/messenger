@@ -2009,7 +2009,7 @@ async function loadThreads() {
     readMarks[t.id] = Math.max(readMarks[t.id] || 0, t.last_read_at || 0);
     if (t.last_blob && threadKeys[t.id]) {
       try {
-        const payload = await decrypt(threadKeys[t.id], t.last_blob);
+        const payload = takeGossip(await decrypt(threadKeys[t.id], t.last_blob), false);
         // A typed app event (e.g. vault.add) has no .text — previewText would
         // read it as an empty chat message and render "Name: " with nothing
         // after the colon. Route it through the OWNING APP's preview hook
@@ -3339,6 +3339,23 @@ const integrity = createIntegrity({
 });
 let integrityTimer = null; // slow poll while the socket is open
 
+// takeGossip inspects and strips a decrypted payload's `_ckpt` before anything
+// downstream (folds, previews, app snapshots, the sandbox) sees it. Applied at
+// EVERY message-decrypt site, live and history alike — the host chooses which
+// path a message arrives by, so gossip that only counted when live would let
+// it route damning messages through catch-up. countPeer guards the stats:
+// own echoes and history refolds compare (evidence is evidence) but don't
+// inflate "peer heads compared".
+function takeGossip(payload, countPeer) {
+  if (payload && payload._ckpt) {
+    try {
+      integrity.gossipIn(payload._ckpt, { countPeer: !!countPeer });
+    } catch {}
+    delete payload._ckpt;
+  }
+  return payload;
+}
+
 registerFloorCommand("/integrity", {
   desc: "Check this space's tamper-evidence chain (only visible to you)",
   run: (_args, _threadId, reply) => {
@@ -3358,7 +3375,7 @@ registerFloorCommand("/integrity", {
     } else {
       lines.push("No integrity alerts.");
     }
-    reply({ text: lines.join("\n"), short: "integrity status" });
+    reply({ text: lines.join("\n") });
   },
 });
 
@@ -4351,7 +4368,7 @@ async function seedAppState(threadId) {
     for (const m of msgs) {
       after = Math.max(after, m.id);
       try {
-        const data = await decrypt(threadKeys[threadId], m.blob);
+        const data = takeGossip(await decrypt(threadKeys[threadId], m.blob), false);
         if (isAppType(data.type)) foldEvent(threadId, data, { id: m.id, ts: data.ts });
       } catch {}
     }
@@ -5607,7 +5624,7 @@ async function chatAppFoldMessage(threadId, m) {
     return;
   }
   try {
-    const data = await decrypt(threadKeys[threadId], m.blob);
+    const data = takeGossip(await decrypt(threadKeys[threadId], m.blob), false);
     if (data.type === "reaction") {
       foldHostEvent(threadId, "chat", { type: "chat.reaction", targetSid: data.targetSid, emoji: data.emoji, uid: data.uid, on: data.on, ts: data.ts });
       return;
@@ -5731,7 +5748,7 @@ async function foldAppThreadMessage(threadId, ownerApp, m) {
     return;
   }
   try {
-    const data = await decrypt(threadKeys[threadId], m.blob);
+    const data = takeGossip(await decrypt(threadKeys[threadId], m.blob), false);
     if (isAppType(data.type)) {
       foldEvent(threadId, data, { id: m.id, ts: data.ts });
       foldAppEventBubble(threadId, ownerApp, data, { id: m.id, ts: data.ts });
@@ -5846,7 +5863,7 @@ async function openAppThreadView(id, gen, appName = threadApp[id], ownerApp = nu
       if (appName === "chat") await chatAppFoldMessage(id, m);
       else {
         try {
-          const data = await decrypt(threadKeys[id], m.blob);
+          const data = takeGossip(await decrypt(threadKeys[id], m.blob), false);
           if (isAppType(data.type)) foldEvent(id, data, { id: m.id, ts: data.ts });
         } catch {}
       }
@@ -7016,10 +7033,8 @@ function connectWS() {
     } catch {}
     // Tamper-evidence gossip: compare the sender's chain head against ours and
     // strip it before anything downstream (folds, previews) sees the payload.
-    if (payload && payload._ckpt) {
-      integrity.gossipIn(payload._ckpt);
-      delete payload._ckpt;
-    }
+    // Own echoes still compare (per-device split view) but don't count as peers.
+    takeGossip(payload, payload && payload.uid && payload.uid !== myUserId);
     // A reaction event: fold it so the target bubble's chips update live, then
     // stop — reactions stay silent in the thread list (no preview, no unread
     // dot, no native notify), like the plaintext reaction frames they replace.
