@@ -41,6 +41,7 @@ type Gateway struct {
 	ClaimsDB    *Claims       // claim persistence (gateway-owned sqlite)
 	MaxRelays   int           // claimed hostnames (0 = default 200)
 	RelayGrace  time.Duration // route lifetime after a relay disconnects (0 = default 15m)
+	ClaimIdle   time.Duration // free claims idle this long (0 = default 45 days)
 
 	MaxTunnels  int           // concurrent tunnels (0 = default 50)
 	MaxConns    int           // concurrent data connections per tunnel (0 = default 32)
