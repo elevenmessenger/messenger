@@ -105,16 +105,19 @@ function openStore() {
   return dbPromise;
 }
 
-// Run one transaction; resolves on complete. Any failure resolves `fallback`
-// (best-effort contract — see the header).
+// Run one transaction; resolves when it completes. `fn(t, done)` does the
+// requests — a read calls `done(value)` from a request's onsuccess to set what
+// the transaction resolves to; a write just issues its requests. Any failure
+// resolves `fallback` (best-effort contract — see the header).
 async function tx(storeNames, mode, fn, fallback = undefined) {
   try {
     const db = await openStore();
     return await new Promise((resolve) => {
       const t = db.transaction(storeNames, mode);
       let out = fallback;
+      const done = (v) => (out = v);
       try {
-        out = fn(t);
+        fn(t, done);
       } catch {
         try {
           t.abort();
@@ -122,7 +125,7 @@ async function tx(storeNames, mode, fn, fallback = undefined) {
         resolve(fallback);
         return;
       }
-      t.oncomplete = () => resolve(out && out.__req ? out.result : out);
+      t.oncomplete = () => resolve(out);
       t.onabort = () => resolve(fallback);
       t.onerror = () => resolve(fallback);
     });
@@ -134,11 +137,9 @@ async function tx(storeNames, mode, fn, fallback = undefined) {
 // ---- boot snapshot --------------------------------------------------------
 
 export function getSnapshot() {
-  return tx(["kv"], "readonly", (t) => {
+  return tx(["kv"], "readonly", (t, done) => {
     const req = t.objectStore("kv").get(SNAP_KEY);
-    const box = { __req: true, result: null };
-    req.onsuccess = () => (box.result = req.result || null);
-    return box;
+    req.onsuccess = () => done(req.result || null);
   }, null);
 }
 
@@ -153,8 +154,7 @@ export function putSnapshot(snap) {
 // The newest `limit` raw rows for a thread, ascending by id — the same shape
 // and order /api/messages returns, so folds can't tell cache from network.
 export function getRecentMessages(threadId, limit = 100) {
-  return tx(["msgs"], "readonly", (t) => {
-    const box = { __req: true, result: [] };
+  return tx(["msgs"], "readonly", (t, done) => {
     const rows = [];
     const range = IDBKeyRange.bound([threadId, 0], [threadId, Infinity]);
     const cur = t.objectStore("msgs").openCursor(range, "prev");
@@ -164,11 +164,9 @@ export function getRecentMessages(threadId, limit = 100) {
         rows.push(c.value);
         c.continue();
       } else {
-        rows.reverse();
-        box.result = rows;
+        done(rows.reverse());
       }
     };
-    return box;
   }, []);
 }
 
@@ -213,8 +211,7 @@ export function clearThread(threadId) {
 
 // Thread ids present in the msgs store — the prune sweep's input.
 export function cachedThreadIds() {
-  return tx(["msgs"], "readonly", (t) => {
-    const box = { __req: true, result: [] };
+  return tx(["msgs"], "readonly", (t, done) => {
     const ids = [];
     // Jump cursor: visit one key per thread, then skip past its rows.
     const cur = t.objectStore("msgs").openKeyCursor();
@@ -224,10 +221,9 @@ export function cachedThreadIds() {
         ids.push(c.key[0]);
         c.continue([c.key[0], Infinity]);
       } else {
-        box.result = ids;
+        done(ids);
       }
     };
-    return box;
   }, []);
 }
 

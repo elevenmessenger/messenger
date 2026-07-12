@@ -999,6 +999,10 @@ function scheduleStoreSnapshot() {
     storePutSnapshot({
       v: SNAP_VERSION,
       ts: Date.now(),
+      // Bind the snapshot to this session's identity: a claim flow can replace
+      // lchat_session without a sign-out (add-device, paste-to-join), and the
+      // next boot must not hydrate the previous person's cache.
+      owner: session.userPub || "",
       threads: bootRaw.threads,
       roster: bootRaw.roster,
       nick: bootRaw.nick,
@@ -1019,6 +1023,13 @@ async function hydrateFromCache() {
     snap = await storeGetSnapshot();
   } catch {}
   if (!snapshotUsable(snap)) return false;
+  // A different member's leftovers (session replaced by a claim flow, no
+  // sign-out): their ciphertext is useless to this key anyway — wipe, don't
+  // hydrate a cache that can only render undecryptable rows.
+  if (snap.owner !== (session.userPub || "")) {
+    wipeStore().catch(() => {});
+    return false;
+  }
   try {
     await applyRoster(snap.roster);
     if (snap.instance && snap.instance.wrapped) {
@@ -1105,9 +1116,11 @@ async function boot() {
     } else {
       // The shell painted from the snapshot before these loads ran — refresh
       // its surfaces with server truth (folds dedupe; renders are idempotent).
+      // No catch-up here: the cached open already reconciled the active feed
+      // (openAppThreadView fires one on its cache path, and its network path
+      // IS a fresh fetch) — a second identical fetch would be pure waste.
       renderThreadList();
       refreshNamesUI();
-      if (activeId) catchUpActiveMessages();
     }
     registerSW(session); // best-effort; subscribes if notifications already on
     startHeartbeat();
@@ -6800,7 +6813,10 @@ async function catchUpActiveMessages() {
         await fetch(`/api/messages?token=${encodeURIComponent(session.token)}&thread=${encodeURIComponent(id)}`)
       ).json();
       if (id !== activeId) return;
-      if (!embed) storePutMessages(id, r.messages || []).catch(() => {});
+      // Same gate as the open path: only chat-feed threads hydrate from the
+      // store today, so only they write through (app-thread rows would be
+      // dead weight until an app-thread hydrate exists).
+      if (!embed && chatAppFor(id)) storePutMessages(id, r.messages || []).catch(() => {});
       for (const m of r.messages || []) await chatAppFoldMessage(id, m);
       renderActiveSurfaces();
       refreshGroupAppsUI(id); // an app add/remove may have landed while offline

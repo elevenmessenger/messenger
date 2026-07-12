@@ -290,6 +290,28 @@ allVectors.chat.forEach((vector) => {
     });
   }
 
+  if (vector.name === "edit") {
+    test("chat.edit over a pre-seeded store: history fold's text overwrites stale cached text (#457)", () => {
+      // The offline-edit path over the local message store: the cache seeded
+      // state with the ORIGINAL text; the reconcile refetch folds the edited
+      // row — its chat.msg dedupes against the stale bubble (same sid), so
+      // the synthetic chat.edit MUST carry the post-edit text or the stale
+      // text survives forever. This is why shell.js's history fold includes
+      // `text` — do not drop it as redundant (see the vector's note).
+      const sid = vector.server_message.id;
+      // 1. cached paint: the pre-edit payload folds in
+      let state = testChatMsgFold({ msgs: [] }, { ...vector.original_payload }, { id: sid, ts: vector.original_payload.ts });
+      assert.strictEqual(state.msgs[0].text, vector.original_payload.text, "cache seeded the original text");
+      // 2. reconcile: the refetched (edited) row's chat.msg is a dedupe no-op…
+      state = testChatMsgFold(state, { ...vector.edited_payload }, { id: sid, ts: vector.edited_payload.ts });
+      assert.strictEqual(state.msgs[0].text, vector.original_payload.text, "chat.msg dedupes — stale text still shown");
+      // …so only the history chat.edit (WITH text) can heal the bubble.
+      state = testChatEditFold(state, { type: "chat.edit", msgId: sid, text: vector.edited_payload.text });
+      assert.strictEqual(state.msgs[0].text, vector.expected_fold_event.text, "edit fold healed the stale text");
+      assert.strictEqual(state.msgs[0].edited, true, "marked edited");
+    });
+  }
+
   if (vector.expected_fold_event?.type === "chat.delete") {
     test(`chat.delete: ${vector.name} — removes message from state`, () => {
       const msgId = vector.expected_fold_event.msgId;
