@@ -1,6 +1,6 @@
-# 🤖 Public status dashboards — fleet, books, carbon & contributors
+# 🤖 Public status dashboards — fleet, books, security, carbon & contributors
 
-Three world-readable pages, published every 5 minutes from the router box: the
+World-readable pages, published every 5 minutes from the router box: the
 running half of #550 Part 11/12's transparency direction (the append-only
 public *ledger* repo is still roadmap — see `docs/planet-scale.md`).
 
@@ -32,6 +32,18 @@ public *ledger* repo is still roadmap — see `docs/planet-scale.md`).
   bios seed from the GitHub profile, then edits to the committed JSON win —
   customise your `bio` (or set `"hidden": true` to leave the index) by PR, and
   the tool preserves those fields on every refresh.
+- **The security ledger** (`security.html` + `security.json`) — posture, never
+  a live exploit map. Four sections: the E2EE commitment (the #550 Part 12
+  invariants in member language), dependency hygiene (govulncheck against the
+  exact shipped binary — **status + count only**, see the disclosure rule
+  below), box/service hardening as a checklist of facts, and the deliberate
+  architectural edges (link previews, GIF search, plaintext branding,
+  bots-as-members, the content-blind-store trade), honestly named. The JSON is
+  **committed data** written at *build* time by `deploy/security-scan.sh`
+  (govulncheck needs the Go toolchain, which the box deliberately lacks); the
+  box republishes it as-is, and an absent `security.json` renders as "scan
+  pending" — never a fake clean. Vulnerability reports:
+  security@elevenmessenger.com (that mailbox is part of the page's contract).
 
 Pieces: generator `deploy/status-publish.sh` (box timer, mirrors
 `deploy/fleet-backup.sh`), viewer pages `web/status/`, bucket + IAM
@@ -75,6 +87,18 @@ aggregation boundary lives in the generator and holds by construction:
 - **Carbon: aggregate token counts and kg estimates only.** Never per-session
   data, never prompt or transcript content — the tally reads token *usage
   numbers* from local transcripts and publishes only their sums.
+- **Security: status + count, never a name — the disclosure line.** The
+  ledger publishes posture: dependency findings ship as `clean` or "N
+  advisories under remediation" — **never** the CVE/GHSA/OSV ids, affected
+  packages, versions, or code locations of anything *unpatched* (naming an
+  open hole is a responsible-disclosure violation and an attacker roadmap;
+  once patched it's history and may be named, e.g. in a changelog). No secret
+  inventory, no internal component versions beyond the build sha the signed
+  release feed already publishes, and nothing that locates a box — hardening
+  publishes as facts ("firewall default-deny", "SSH key-only"), never
+  addresses. The full govulncheck report stays on the operator's terminal;
+  the summarizer refuses to write an output containing an id-shaped string,
+  and the contract test greps for every id grammar.
 - Adding a field? It must be an aggregate over the whole fleet / all payers,
   or it doesn't ship. The `--dry-run` self-check and the contract test both
   fail if a fixture hostname or per-payer id reaches the output.
@@ -284,7 +308,7 @@ carries the sources and the "as of" date).
    completion key), and `STATUS_DNSIMPLE_TOKEN=…` + `STATUS_DNSIMPLE_ACCOUNT=…`
    (a DNSimple account API token — read-only use here, never echoed — plus
    the numeric account id). `chown lchat:lchat`, `chmod 0600`.
-3. **Pages on the box**: `scp web/status/{index.html,books.html,carbon.html,carbon.json,contributors.html,contributors.json,icon-192.png}
+3. **Pages on the box**: `scp web/status/{index.html,books.html,carbon.html,carbon.json,contributors.html,contributors.json,security.html,security.json,icon-192.png}
    root@<box>:/opt/lchat/status-pages/`.
 4. **Install the timer**: `scp deploy/status-publish.sh root@<box>:/opt/lchat/`
    then `ssh root@<box> /opt/lchat/status-publish.sh install`. The unit runs
@@ -321,6 +345,15 @@ origin unchanged.
   `STATUS_DRY_EXPENSES=hetzner-constant` sets the operator constant with the
   fixture still resolvable (asserts the constant wins and the API is never
   called).
+- `./deploy/security-scan.sh` (run at build time, alongside
+  `deploy/build-linux.sh`) builds and scans the shipped linux binary with
+  govulncheck (`-mode=binary`; installed on the fly if absent) and writes the
+  **redacted** `web/status/security.json` — commit it with the release. Full
+  findings print to the terminal only. `--dry-run <dir>` folds a
+  self-constructed govulncheck fixture (fake GO-/CVE-/GHSA- ids, a
+  module-level informational that must not count) into `<dir>/security.json`
+  and fails on any id or package path surviving — regenerate the committed
+  test fixture with `./deploy/security-scan.sh --dry-run test/status-fixtures`.
 - `node test/status-contract.test.mjs` (in `npm test`) pins the pages' FIELDS
   manifests against the dry-run fixtures in `test/status-fixtures/` — if the
   generator's shape and the pages drift, it fails. It also allowlists the
@@ -332,4 +365,9 @@ origin unchanged.
   `books-hetzner-constant.json`). Regenerate fixtures from a fresh dry-run
   after changing the generator (the per-band ones via `STATUS_DRY_CAPACITY`,
   the no-expenses one via `STATUS_DRY_EXPENSES=omit`, the hetzner-constant
-  one via `STATUS_DRY_EXPENSES=hetzner-constant`).
+  one via `STATUS_DRY_EXPENSES=hetzner-constant`). For the security ledger it
+  allowlists the hygiene schema (status word + integer counts + ISO timestamp
+  + build sha, nothing else), requires status and count to agree, and greps
+  both the dry-run fixture and the committed `web/status/security.json` for
+  advisory ids in every grammar (`GO-`, `CVE-`, `GHSA-`) — the redaction
+  guard.

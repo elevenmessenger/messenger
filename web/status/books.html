@@ -47,6 +47,8 @@
   header img { width: 44px; height: 44px; border-radius: 10px; }
   header h1 { font-size: 22px; font-weight: 650; }
   header .brand { color: var(--ink-2); font-size: 14px; }
+  nav.pages { font-size: 14px; color: var(--ink-2); margin: 2px 0 10px; }
+  nav.pages [aria-current] { color: var(--ink); font-weight: 650; }
   .lede { color: var(--ink-2); margin: 6px 0 2px; }
   .asof { font-weight: 600; margin: 10px 0 24px; }
   .asof .stale { color: var(--bad); font-weight: 600; }
@@ -98,6 +100,8 @@
       <h1>The books</h1>
     </div>
   </header>
+  <!-- Cross-links between the three status pages; the current one is inert. -->
+  <nav class="pages" aria-label="Status pages"><a href="./index.html">Fleet</a> · <span aria-current="page">Books</span> · <a href="./security.html">Security</a></nav>
   <p class="lede">Eleven’s income and spending, published as they stand — part
   of running the service in the open.</p>
   <p class="asof">As of <time id="asof" datetime="">—</time><span id="staleness"></span></p>
