@@ -13,43 +13,15 @@
 <meta name="color-scheme" content="light dark" />
 <title>Eleven — the carbon tally</title>
 <link rel="icon" type="image/png" href="./icon-192.png" />
+<link rel="stylesheet" href="./status.css" />
 <style>
-  /* Same validated palette roles as index.html (dataviz six-checks, light +
-     dark); violet series hue, secondary ink for all small text (>=4.5:1). */
-  :root {
-    --plane: #f9f9f7; --surface: #fcfcfb;
-    --ink: #0b0b0b; --ink-2: #52514e;
-    --grid: #e1e0d9; --border: rgba(11,11,11,0.10);
-    --series: #4a3aa7;
-    --bad: #b23030; --bad-mark: #d03b3b;
-    --link: #4a3aa7;
-  }
-  @media (prefers-color-scheme: dark) {
-    :root {
-      --plane: #0d0d0d; --surface: #1a1a19;
-      --ink: #ffffff; --ink-2: #c3c2b7;
-      --grid: #2c2c2a; --border: rgba(255,255,255,0.10);
-      --series: #9085e9;
-      --bad: #e66767; --bad-mark: #e66767;
-      --link: #9085e9;
-    }
-  }
-  * { box-sizing: border-box; margin: 0; }
-  body {
-    background: var(--plane); color: var(--ink);
-    font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
-    padding: 24px 16px 48px;
-  }
-  .wrap { max-width: 760px; margin: 0 auto; }
-  a { color: var(--link); }
-  a:focus-visible { outline: 2px solid var(--series); outline-offset: 2px; border-radius: 4px; }
-
-  header { display: flex; align-items: center; gap: 14px; margin-bottom: 6px; }
-  header img { width: 44px; height: 44px; border-radius: 10px; }
-  header h1 { font-size: 22px; font-weight: 650; }
-  header .brand { color: var(--ink-2); font-size: 14px; }
-  .lede { color: var(--ink-2); margin: 6px 0 2px; }
-  .asof { font-weight: 600; margin: 10px 0 24px; }
+  /* Carbon-only: the units toggle, the equivalents lines, the accrual chart,
+     and the ledger bars' wider columns + period/basis/kg cells. Everything
+     shared lives in status.css. */
+  .tiles { margin-bottom: 12px; }
+  .equiv { color: var(--ink-2); margin: 0 0 28px; }
+  /* The undercounts note follows the ledger list flush — give it air. */
+  #notcounted { margin-top: 18px; }
 
   .row { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin: 0 0 10px; }
   .row h2 { margin: 0; }
@@ -67,20 +39,9 @@
   }
   .units button:focus-visible { outline: 2px solid var(--series); outline-offset: -2px; }
 
-  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; margin-bottom: 12px; }
-  .tile { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; }
-  .tile .label { font-size: 13px; color: var(--ink-2); }
-  .tile .value { font-size: 30px; font-weight: 600; margin-top: 2px; }
-  .equiv { color: var(--ink-2); margin: 0 0 28px; }
-  /* The undercounts note follows the ledger list flush — give it air. */
-  #notcounted { margin-top: 18px; }
-
-  section h2 { font-size: 15px; font-weight: 650; margin: 0 0 10px; }
-  section { margin-bottom: 28px; }
-
-  /* Cumulative chart: single series (no legend box — the title names it),
-     2px line, 10%-wash uncertainty band, hairline gridlines, crosshair +
-     one tooltip. The ledger list below is the chart's table view. */
+  /* Cumulative chart: single series (the title names it), 2px line, 10%-wash
+     uncertainty band, hairline gridlines, crosshair + one tooltip. The ledger
+     list below is the chart's table view. */
   figure { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 14px 8px 6px; position: relative; }
   figure svg { display: block; width: 100%; height: auto; }
   figcaption { color: var(--ink-2); font-size: 13px; padding: 4px 8px 8px; }
@@ -93,22 +54,12 @@
   #tip .sub { color: var(--ink-2); }
   .pt:focus-visible { outline: 2px solid var(--series); outline-offset: 2px; border-radius: 50%; }
 
-  /* Measurement ledger: single-series horizontal bars (central estimate);
-     rows are real text, bars aria-hidden — same mark spec as books.html. */
-  .bars { list-style: none; padding: 0; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; }
-  .bars li { display: grid; grid-template-columns: minmax(120px, 200px) 1fr 5.5em; align-items: center; gap: 12px; padding: 10px 16px; }
-  .bars li + li { border-top: 1px solid var(--grid); }
+  /* Measurement ledger: wider first column + a kg cell; shared .bars supplies
+     the container, rows, and bar mark. */
+  .bars li { grid-template-columns: minmax(120px, 200px) 1fr 5.5em; }
   .bars .period { font-size: 14px; font-weight: 600; }
   .bars .basis { display: block; font-size: 12px; font-weight: 400; color: var(--ink-2); }
-  .bars .track { height: 12px; }
-  .bars .bar { height: 12px; min-width: 2px; background: var(--series); border-radius: 0 4px 4px 0; }
   .bars .kg { font-size: 14px; color: var(--ink-2); text-align: right; font-variant-numeric: tabular-nums; }
-
-  #error { display: none; background: var(--surface); border: 1px solid var(--bad-mark); border-radius: 12px; padding: 14px 16px; margin-bottom: 24px; }
-  #error.show { display: block; }
-
-  footer { margin-top: 36px; color: var(--ink-2); font-size: 14px; }
-  footer p { margin-top: 6px; }
 </style>
 </head>
 <body>
@@ -120,6 +71,14 @@
       <h1>The carbon tally</h1>
     </div>
   </header>
+  <nav class="status-nav" aria-label="Status">
+    <a href="./index.html">Fleet</a>
+    <a href="./books.html">Income &amp; Expenditure</a>
+    <a href="./security.html">Security</a>
+    <span aria-current="page">Carbon use</span>
+    <a href="./contributors.html">Contributors</a>
+    <a href="./prompts.html">Prompt Ledger</a>
+  </nav>
   <p class="lede">Eleven is AI-written, and the honest carbon ledger includes
   the AI: this is a running estimate of the CO₂e cost of the LLM tokens spent
   <em>building</em> the app. Token counts are exact; the carbon conversion is
@@ -168,7 +127,6 @@
   </div>
 
   <footer>
-    <p><a href="./index.html">Fleet status</a> · <a href="./books.html">The books</a> · <a href="./contributors.html">Contributors</a></p>
     <p>Accrues when we re-measure (at least weekly — the tally is committed to
     the repo and republished with these dashboards). The running fleet’s own
     footprint is tiny by comparison: see the carbon comparison linked above.</p>

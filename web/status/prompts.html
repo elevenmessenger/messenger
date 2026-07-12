@@ -15,36 +15,12 @@
 <meta name="color-scheme" content="light dark" />
 <title>Eleven — the prompt registry</title>
 <link rel="icon" type="image/png" href="./icon-192.png" />
+<link rel="stylesheet" href="./status.css" />
 <style>
-  /* Same validated palette roles as index.html / carbon.html. */
-  :root {
-    --plane: #f9f9f7; --surface: #fcfcfb;
-    --ink: #0b0b0b; --ink-2: #52514e;
-    --grid: #e1e0d9; --border: rgba(11,11,11,0.10);
-    --series: #4a3aa7;
-    --bad: #b23030;
-    --link: #4a3aa7;
-    --redact-bg: #f3e9d8; --redact-ink: #7a5b16;
-  }
-  @media (prefers-color-scheme: dark) {
-    :root {
-      --plane: #0d0d0d; --surface: #1a1a19;
-      --ink: #ffffff; --ink-2: #c3c2b7;
-      --grid: #2c2c2a; --border: rgba(255,255,255,0.10);
-      --series: #9085e9;
-      --bad: #e66767;
-      --link: #9085e9;
-      --redact-bg: #3a3220; --redact-ink: #e0c274;
-    }
-  }
-  * { box-sizing: border-box; margin: 0; }
-  body {
-    background: var(--plane); color: var(--ink);
-    font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
-    padding: 24px 16px 48px;
-  }
+  /* Prompt-ledger-only styles; the tokens, reset, masthead, and the six-item
+     nav live in status.css. This page is wider than the others and adds the
+     search controls, the sessions table, and the transcript viewer. */
   .wrap { max-width: 860px; margin: 0 auto; }
-  a { color: var(--link); }
   a:focus-visible, summary:focus-visible, button:focus-visible, input:focus-visible {
     outline: 2px solid var(--series); outline-offset: 2px; border-radius: 4px;
   }
@@ -119,21 +95,29 @@
   }
   .legend dt { font-weight: 600; margin-top: 8px; }
   .legend dd { color: var(--ink-2); margin-left: 0; }
-  nav.status-nav { margin-bottom: 4px; font-size: 0.9rem; }
   .backlink { display: inline-block; margin: 8px 0; }
   #viewer-status[hidden], #viewer[hidden], #home[hidden] { display: none; }
 </style>
 </head>
 <body>
 <div class="wrap">
-  <nav class="status-nav" aria-label="Status pages">
-    <a href="./index.html">fleet</a> · <a href="./books.html">the books</a> ·
-    <a href="./security.html">security</a> · <a href="./carbon.html">carbon</a> ·
-    <a href="./contributors.html">contributors</a> · <strong>prompts</strong>
+  <header>
+    <img src="./icon-192.png" alt="" />
+    <div>
+      <p class="brand">Eleven Messenger</p>
+      <h1>The prompt registry</h1>
+    </div>
+  </header>
+  <nav class="status-nav" aria-label="Status">
+    <a href="./index.html">Fleet</a>
+    <a href="./books.html">Income &amp; Expenditure</a>
+    <a href="./security.html">Security</a>
+    <a href="./carbon.html">Carbon use</a>
+    <a href="./contributors.html">Contributors</a>
+    <span aria-current="page">Prompt Ledger</span>
   </nav>
 
   <div id="home">
-    <h1>The prompt registry</h1>
     <!-- 👨 Paul's wording — do not rewrite -->
     <p class="sub">Every AI session transcript behind Eleven, published whole, secrets
     redacted. If an AI vendor can see it, you should be able to see it too.</p>

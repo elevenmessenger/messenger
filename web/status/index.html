@@ -10,65 +10,17 @@
 <meta name="color-scheme" content="light dark" />
 <title>Eleven — fleet status</title>
 <link rel="icon" type="image/png" href="./icon-192.png" />
+<link rel="stylesheet" href="./status.css" />
 <style>
-  /* Palette roles (validated: dataviz six-checks, light + dark). Series hue is
-     the violet slot — the Eleven brand family. Secondary ink is used for ALL
-     small text (>=4.5:1 both modes); the muted axis tone is deliberately
-     absent — it fails AA at body sizes. */
-  :root {
-    --plane: #f9f9f7; --surface: #fcfcfb;
-    --ink: #0b0b0b; --ink-2: #52514e;
-    --grid: #e1e0d9; --border: rgba(11,11,11,0.10);
-    --series: #4a3aa7;
-    --good: #006300; --good-mark: #0ca30c;
-    --warn: #7a4d00;
-    --bad: #b23030; --bad-mark: #d03b3b;
-    --link: #4a3aa7;
-  }
-  @media (prefers-color-scheme: dark) {
-    :root {
-      --plane: #0d0d0d; --surface: #1a1a19;
-      --ink: #ffffff; --ink-2: #c3c2b7;
-      --grid: #2c2c2a; --border: rgba(255,255,255,0.10);
-      --series: #9085e9;
-      --good: #0ca30c; --good-mark: #0ca30c;
-      --warn: #e0a33c;
-      --bad: #e66767; --bad-mark: #e66767;
-      --link: #9085e9;
-    }
-  }
-  * { box-sizing: border-box; margin: 0; }
-  body {
-    background: var(--plane); color: var(--ink);
-    font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
-    padding: 24px 16px 48px;
-  }
-  .wrap { max-width: 760px; margin: 0 auto; }
-  a { color: var(--link); }
-  a:focus-visible { outline: 2px solid var(--series); outline-offset: 2px; border-radius: 4px; }
+  /* Fleet-only: the capacity band, the serving-hosts + services lists, and the
+     monospace version label. Everything shared lives in status.css. */
+  .tiles { grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); }
 
-  header { display: flex; align-items: center; gap: 14px; margin-bottom: 6px; }
-  header img { width: 44px; height: 44px; border-radius: 10px; }
-  header h1 { font-size: 22px; font-weight: 650; }
-  header .brand { color: var(--ink-2); font-size: 14px; }
-  nav.pages { font-size: 14px; color: var(--ink-2); margin: 2px 0 10px; }
-  nav.pages [aria-current] { color: var(--ink); font-weight: 650; }
-  .lede { color: var(--ink-2); margin: 6px 0 2px; }
-  .asof { font-weight: 600; margin: 10px 0 24px; }
-  .asof .stale { color: var(--bad); font-weight: 600; }
+  .bars .ver { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 14px; overflow-wrap: anywhere; }
 
-  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 10px; margin-bottom: 28px; }
-  .tile { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; }
-  .tile .label { font-size: 13px; color: var(--ink-2); }
-  .tile .value { font-size: 30px; font-weight: 600; margin-top: 2px; }
-  .tile .sub { color: var(--ink-2); font-size: 14px; margin-top: 6px; }
-
-  section h2 { font-size: 15px; font-weight: 650; margin: 0 0 10px; }
-  section { margin-bottom: 28px; }
-
-  /* Capacity: the abstract room-left band — deliberately a word + glyph, no
-     numbers (the JSON carries none). Tone classes color it, but the word and
-     glyph carry the state on their own (never color alone). */
+  /* Capacity: the abstract room-left band — a word + glyph, no numbers (the
+     JSON carries none). Tone classes only color it; the word and glyph carry
+     the state on their own (never color alone). */
   .capacity { margin-bottom: 10px; }
   .capacity .value.ok   { color: var(--good); }
   .capacity .value.warn { color: var(--warn); }
@@ -89,35 +41,14 @@
   .hosts .state.bad  { color: var(--bad); }
 
   /* Services: word + glyph carry the state; color is supplementary (never
-     color alone). */
+     color alone). Replication is full-width for its lag detail. */
   .services { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; list-style: none; padding: 0; }
   .services li { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 12px 16px; display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
   .services .name { font-weight: 600; }
   .services .state { font-size: 14px; font-weight: 600; white-space: nowrap; }
-  /* Replication is the odd one out (it carries a lag detail) — a full-width
-     row gives the detail room instead of wrapping inside a narrow tile. */
   .services li:last-child { grid-column: 1 / -1; }
   .services .state.up   { color: var(--good); }
   .services .state.down { color: var(--bad); }
-
-  /* Version distribution: a single-series horizontal bar list. Every row is
-     real text (version + count) so the list is its own table view; the bar is
-     decoration for the eye and hidden from AT. Thin mark, 4px rounded
-     data-end, square at the baseline. */
-  .bars { list-style: none; padding: 0; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; }
-  .bars li { display: grid; grid-template-columns: minmax(90px, 160px) 1fr 3.5em; align-items: center; gap: 12px; padding: 10px 16px; }
-  .bars li + li { border-top: 1px solid var(--grid); }
-  .bars .ver { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 14px; overflow-wrap: anywhere; }
-  .bars .track { height: 12px; }
-  .bars .bar { height: 12px; min-width: 2px; background: var(--series); border-radius: 0 4px 4px 0; }
-  .bars .count { font-size: 14px; color: var(--ink-2); text-align: right; font-variant-numeric: tabular-nums; }
-  .bars .empty { display: block; color: var(--ink-2); }
-
-  #error { display: none; background: var(--surface); border: 1px solid var(--bad-mark); border-radius: 12px; padding: 14px 16px; margin-bottom: 24px; }
-  #error.show { display: block; }
-
-  footer { margin-top: 36px; color: var(--ink-2); font-size: 14px; }
-  footer p { margin-top: 6px; }
 </style>
 </head>
 <body>
@@ -129,8 +60,14 @@
       <h1>Fleet status</h1>
     </div>
   </header>
-  <!-- Cross-links between the three status pages; the current one is inert. -->
-  <nav class="pages" aria-label="Status pages"><span aria-current="page">Fleet</span> · <a href="./books.html">Books</a> · <a href="./security.html">Security</a></nav>
+  <nav class="status-nav" aria-label="Status">
+    <span aria-current="page">Fleet</span>
+    <a href="./books.html">Income &amp; Expenditure</a>
+    <a href="./security.html">Security</a>
+    <a href="./carbon.html">Carbon use</a>
+    <a href="./contributors.html">Contributors</a>
+    <a href="./prompts.html">Prompt Ledger</a>
+  </nav>
   <p class="lede">Live aggregate health of the Eleven fleet — how many spaces are running
   (always-on or on-demand, and of the on-demand ones how many are awake), what
   they run, and whether the shared services are up.
@@ -181,7 +118,6 @@
   </section>
 
   <footer>
-    <p><a href="./books.html">The books — income, in aggregate</a> · <a href="./carbon.html">The carbon tally — what the AI build cost</a> · <a href="./contributors.html">Contributors</a></p>
     <p>Published every 5 minutes from aggregate counters on the fleet.
     By design it contains no hostnames and nothing about any individual space.</p>
   </footer>
