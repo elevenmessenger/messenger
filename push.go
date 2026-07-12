@@ -227,7 +227,12 @@ func (s *Server) pushNewMessage(blob, threadID, senderToken string, id, at int64
 	for _, u := range members {
 		set[u] = true
 	}
-	payload, _ := json.Marshal(map[string]string{"blob": blob, "thread": threadID})
+	// id/at ride along so the service worker can file the row straight into
+	// the page's local message store (#457 phase 2) — opening from a
+	// notification then paints with the message already in place. Additive:
+	// an older SW just ignores them. Both are values the recipient could read
+	// from /api/messages anyway; nothing new is disclosed.
+	payload, _ := json.Marshal(map[string]any{"blob": blob, "thread": threadID, "id": id, "at": at})
 	// skipActive=true: don't notify people currently reading on another device.
 	// recipients=set: only this thread's members, never non-members.
 	s.sendToRecipients(payload, "msg", senderToken, true, set)
