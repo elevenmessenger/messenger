@@ -106,12 +106,26 @@ export const app = defineApp({
     // First-run baseline: mark everything current as seen, posting nothing.
     "admin.baseline": (s, e) =>
       Array.isArray(e.ids) ? { seen: [...new Set([...(s.seen || []), ...e.ids.filter((x) => typeof x === "string" && x)])] } : s,
+    // A report-arrival line (issue #578): the bubble in the Chat view IS the
+    // record — shell.js posts one per server-throttled burst; no state folds.
+    "admin.report": (s) => s,
   },
+
+  // The Admin thread's dot lights for report lines even though your own
+  // client wrote them (the shell's live path skips own messages; the
+  // load-time path consults this hook, so the dot survives a reload too).
+  unread: (e) => e.type === "admin.report",
 
   // A posted note reads as a message from Admin; the baseline is silent
   // housekeeping. This hook is also the companion-view opt-in (see apps.js).
   chatMessage(e) {
     if (e.type === "admin.note" && e.text) return e.text;
+    if (e.type === "admin.report") {
+      const n = Number(e.n) || 1;
+      return n > 1
+        ? `⚠️ A report came in — ${n} are waiting in Reports.`
+        : "⚠️ A report came in — it's waiting in Reports.";
+    }
     return null;
   },
 
