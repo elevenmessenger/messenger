@@ -168,7 +168,10 @@ recover with `lchat rollback <host>`, which repoints back without waking;
 `lchat deploy <host> --version <ver>` likewise repoints), and a
 currently-awake child keeps its old binary until it next sleeps. A
 sidecar-bearing space that never sleeps therefore still needs the flip-off
-flow (`lchat hibernate <host> --off`, update, `--on`).
+flow (`lchat hibernate <host> --off`, update, `--on`). `lchat update status`
+reads a sleeping host's prefs the same parked-DB way, so its CHANNEL/AUTO
+columns (including a pin) show real values instead of `?` — an invisible pin
+is how a fleet operation stomps a canary.
 
 Same rule as deploys and TestFlight: **publish from landed `main`**, never a
 feature branch (the script refuses a dirty tree). Publishing is manual for now;
