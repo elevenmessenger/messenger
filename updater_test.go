@@ -831,3 +831,97 @@ func TestAcquireDeployLockExcludes(t *testing.T) {
 	}
 	unlock2()
 }
+
+// Hibernating hosts (#550): no unit to restart and never woken — the pass
+// repoints their live symlink instead, so the NEXT wake execs the new binary.
+// Prefs come from the parked DB; no DB reads as the defaults; pins hold.
+func TestUpdatePassRepointsHibernating(t *testing.T) {
+	withTempOpt(t)
+	calls := stubSystemctl(t)
+
+	oldData := instanceDataDir
+	instanceDataDir = t.TempDir()
+	t.Cleanup(func() { instanceDataDir = oldData })
+
+	_, setChannels := startFeed(t, map[string]string{
+		"new1234": "new-binary-content",
+		"edge777": "edge-binary-content",
+	})
+	setChannels(map[string]string{"stable": "new1234", "edge": "edge777"})
+
+	reg, err := openRegistry(filepath.Join(t.TempDir(), "reg.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	seed := func(host string) {
+		t.Helper()
+		src := filepath.Join(t.TempDir(), "old")
+		writeFakeBinary(t, src, "old-binary")
+		if err := stageVersion(src, "old1111"); err != nil {
+			t.Fatal(err)
+		}
+		if err := pointLive(host, "old1111"); err != nil {
+			t.Fatal(err)
+		}
+		if err := reg.upsert(Route{Host: host, Kind: "instance", Status: "ready",
+			Socket: filepath.Join(t.TempDir(), "no.sock"), Hibernate: true, Version: "old1111"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seedDB := func(host string, kv map[string]string) {
+		t.Helper()
+		db, err := openDB(filepath.Join(instanceDataDir, host+".db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for k, v := range kv {
+			if err := db.setConfig(k, v); err != nil {
+				t.Fatal(err)
+			}
+		}
+		db.sql.Close()
+	}
+
+	// h1: no parked DB at all — defaults (stable/on/on) → repointed.
+	// h2: parked DB says edge → repointed to the edge head.
+	// h3: pinned in the parked DB → untouched.
+	// h4: downloads+updates off → untouched.
+	for _, h := range []string{"h1.hib", "h2.hib", "h3.hib", "h4.hib"} {
+		seed(h)
+	}
+	seedDB("h2.hib", map[string]string{"update_channel": "edge"})
+	seedDB("h3.hib", map[string]string{"update_pin": "old1111"})
+	seedDB("h4.hib", map[string]string{"update_auto": "0", "update_download": "0"})
+
+	if err := updatePass(reg, "lchat@", false); err != nil {
+		t.Fatalf("updatePass: %v", err)
+	}
+
+	assertLive := func(host, want string) {
+		t.Helper()
+		if v, _ := liveVersion(host); v != want {
+			t.Errorf("%s live version = %q, want %q", host, v, want)
+		}
+	}
+	assertLive("h1.hib", "new1234")
+	assertLive("h2.hib", "edge777")
+	assertLive("h3.hib", "old1111")
+	assertLive("h4.hib", "old1111")
+
+	// The registry records the move (and the previous version, for rollback).
+	rt, _ := reg.get("h1.hib")
+	if rt.Version != "new1234" || rt.PrevVersion != "old1111" {
+		t.Errorf("h1 registry = %q prev %q", rt.Version, rt.PrevVersion)
+	}
+
+	// The whole point: no unit was restarted, nothing was woken.
+	if len(*calls) != 0 {
+		t.Fatalf("systemctl touched for hibernating hosts: %v", *calls)
+	}
+
+	// A second pass is quiet + idempotent.
+	if err := updatePass(reg, "lchat@", false); err != nil {
+		t.Fatalf("second pass: %v", err)
+	}
+	assertLive("h1.hib", "new1234")
+}

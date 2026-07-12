@@ -2,7 +2,9 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"flag"
@@ -162,6 +164,52 @@ func fetchUpdatePrefs(socket string) (updatePrefs, error) {
 	return p, nil
 }
 
+// hibernatingPrefs reads an instance's update prefs straight from its parked
+// DB — an activator-managed host can't answer the socket fetch without being
+// woken, and waking the fleet hourly would defeat hibernation. Read-only, so
+// it can't disturb an awake child's WAL; an absent DB (never woken, or state
+// parked only in S3) or any read trouble yields the same defaults the socket
+// path uses for a pre-feature binary (on/on/stable) — matching what the
+// instance itself would report with no keys set (db.go updateAuto et al.).
+func hibernatingPrefs(host string) updatePrefs {
+	p := updatePrefs{AutoUpdate: true, AutoDownload: true, Channel: "stable"}
+	path := filepath.Join(instanceDataDir, host+".db")
+	if _, err := os.Stat(path); err != nil {
+		return p
+	}
+	conn, err := sql.Open("sqlite", "file:"+path+"?mode=ro&_pragma=busy_timeout(3000)")
+	if err != nil {
+		return p
+	}
+	defer conn.Close()
+	conn.SetMaxOpenConns(1)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	get := func(key string) (string, bool) {
+		var v string
+		if err := conn.QueryRowContext(ctx, "SELECT value FROM config WHERE key = ?", key).Scan(&v); err != nil {
+			return "", false
+		}
+		return v, true
+	}
+	// Same semantics as the instance's own readers: booleans default ON when
+	// absent, an unrecognised channel falls back to stable, a garbled pin
+	// must not freeze anything silently.
+	if v, ok := get("update_auto"); ok {
+		p.AutoUpdate = v == "1"
+	}
+	if v, ok := get("update_download"); ok {
+		p.AutoDownload = v == "1"
+	}
+	if v, ok := get("update_channel"); ok && validChannel(v) {
+		p.Channel = v
+	}
+	if v, ok := get("update_pin"); ok && validVersion(v) {
+		p.Pin = v
+	}
+	return p
+}
+
 // updaterArch is the architecture this box runs — a var so tests can exercise
 // the arm64 resolution without faking runtime.GOARCH.
 var updaterArch = runtime.GOARCH
@@ -287,11 +335,62 @@ func updatePass(reg *Registry, unitTmpl string, dryRun bool) error {
 			continue
 		}
 		if rt.Hibernate {
-			// An activator-managed host has no unit for deployHostVersion to
-			// restart — starting one would fight the router's child for the
-			// socket (and an asleep host can't answer the prefs fetch anyway).
-			// Its updates ride the flip-off flow for now.
-			fmt.Printf("  %s: hibernating — left alone (no unit; flip off to update: lchat hibernate %s --off)\n", rt.Host, rt.Host)
+			// An activator-managed host has no unit to restart and must not be
+			// woken just to update (an hourly wake would defeat hibernation).
+			// Instead: repoint its live symlink — the NEXT wake execs the new
+			// binary, since the router's spawn resolves /opt/lchat/live/<host>
+			// at exec time. Prefs come from the parked DB (read-only). Two
+			// stated trades vs the unit path: no health check (nothing runs to
+			// probe — a bad build surfaces at wake; recover by repointing
+			// back), and a currently-AWAKE child keeps its old binary until it
+			// next sleeps (a running process doesn't follow the symlink).
+			prefs := hibernatingPrefs(rt.Host)
+			if prefs.Pin != "" {
+				pinnedVers = append(pinnedVers, prefs.Pin)
+				fmt.Printf("  %s: pinned to %s — left alone\n", rt.Host, prefs.Pin)
+				continue
+			}
+			e, ok := m.Channels[prefs.Channel]
+			if !ok {
+				fmt.Printf("  %s: channel %s has no release yet\n", rt.Host, prefs.Channel)
+				continue
+			}
+			cur, _ := liveVersion(rt.Host)
+			if cur == e.Version {
+				continue // up to date — stay quiet on the hourly tick
+			}
+			if !prefs.AutoDownload && !prefs.AutoUpdate {
+				fmt.Printf("  %s: %s available on %s (downloads off — admin's call)\n", rt.Host, e.Version, prefs.Channel)
+				continue
+			}
+			if dryRun {
+				fmt.Printf("  %s: would repoint %s -> %s (%s; hibernating)\n", rt.Host, cur, e.Version, prefs.Channel)
+				continue
+			}
+			if err := ensureVersionStaged(e); err != nil {
+				fmt.Printf("  %s: %v\n", rt.Host, err)
+				continue
+			}
+			if !prefs.AutoUpdate {
+				fmt.Printf("  %s: %s downloaded and staged (auto-update off — apply with `lchat deploy %s --version %s`)\n",
+					rt.Host, e.Version, rt.Host, e.Version)
+				continue
+			}
+			if poisoned[e.Version] {
+				fmt.Printf("  %s: skipping %s (failed health check on another instance this pass)\n", rt.Host, e.Version)
+				continue
+			}
+			if err := pointLive(rt.Host, e.Version); err != nil {
+				fmt.Printf("  %s: repoint failed: %v\n", rt.Host, err)
+				continue
+			}
+			rtCopy := rt
+			rtCopy.PrevVersion, rtCopy.Version = cur, e.Version
+			if err := reg.upsert(rtCopy); err != nil {
+				fmt.Printf("  %s: repointed but recording the version failed: %v\n", rt.Host, err)
+				continue
+			}
+			fmt.Printf("  %s: repointed %s -> %s (%s; hibernating — runs it on next wake)\n", rt.Host, cur, e.Version, prefs.Channel)
 			continue
 		}
 		prefs, err := fetchUpdatePrefs(rt.Socket)
