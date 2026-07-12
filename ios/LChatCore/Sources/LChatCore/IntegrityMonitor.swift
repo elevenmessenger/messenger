@@ -1,0 +1,217 @@
+// IntegrityMonitor.swift — the stateful half of native tamper-evidence, the
+// twin of integrity.js's createIntegrity. Polls GET /api/checkpoints, verifies
+// each new checkpoint, remembers the verified head, and compares gossiped peer
+// heads to detect forks/rollback/withholding. @MainActor + single-process, so
+// (unlike the web's multi-tab localStorage) there is no cross-writer race to
+// guard — the feed and the poll timer are the same actor.
+//
+// Detection only in this slice: alerts are recorded and published; how they
+// surface (the failure banner, /integrity) is the UI layer. `onAlert` fires
+// once per genuinely-new alert so a persistent condition doesn't re-nag.
+
+import Foundation
+
+/// Where the monitor persists its state. UserDefaults-backed in the app, an
+/// in-memory fake in tests. The verified head is not secret — it's a
+/// commitment the server already published — so plain per-instance storage is
+/// fine (no Keychain needed).
+public protocol IntegrityStore: AnyObject {
+    func loadIntegrity() -> Data?
+    func saveIntegrity(_ data: Data)
+}
+
+/// UserDefaults-backed store, one key per instance host.
+public final class UserDefaultsIntegrityStore: IntegrityStore {
+    private let defaults: UserDefaults
+    private let key: String
+    public init(host: String, defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        self.key = "lchat_ckpt_" + host
+    }
+    public func loadIntegrity() -> Data? { defaults.data(forKey: key) }
+    public func saveIntegrity(_ data: Data) { defaults.set(data, forKey: key) }
+}
+
+/// Persisted monitor state (mirrors integrity.js's lchat_ckpt blob).
+struct IntegrityState: Codable {
+    var head: CkptHead?
+    var hist: [CkptGossip] = []
+    var alerts: [CkptAlert] = []
+    var acked: [String] = []
+    var pending: PendingAhead?
+    var sigOk: Bool?
+    var pub: String?
+    var lastPollAt: Int64?
+    var gossipSeen: Int = 0
+    var gossipMatch: Int = 0
+
+    struct PendingAhead: Codable { var seqTo: Int64; var chain: String; var at: Int64 }
+}
+
+@MainActor
+public final class IntegrityMonitor: ObservableObject {
+    /// How long a gossiped head may stay ahead of everything the server shows
+    /// us before we call it withholding (the sweep runs every 5 minutes).
+    public static let aheadGraceMs: Int64 = 15 * 60 * 1000
+    private static let histKeep = 64
+    private static let alertsKeep = 20
+    private static let pageSize = 100
+
+    private let store: IntegrityStore
+    private let now: () -> Int64
+    /// Fires once per genuinely-new alert (raises the failure banner).
+    public var onAlert: ((CkptAlert) -> Void)?
+
+    /// Published so SwiftUI (the banner) reacts to failures without polling.
+    @Published public private(set) var unresolved: [CkptAlert] = []
+
+    private var state: IntegrityState
+
+    public init(store: IntegrityStore, now: @escaping () -> Int64 = { Int64(Date().timeIntervalSince1970 * 1000) }) {
+        self.store = store
+        self.now = now
+        if let data = store.loadIntegrity(), let s = try? JSONDecoder().decode(IntegrityState.self, from: data) {
+            state = s
+        } else {
+            state = IntegrityState()
+        }
+        recomputeUnresolved()
+    }
+
+    // MARK: emit / receive gossip
+
+    /// The `_ckpt` value for an outgoing payload (nil before the first verified
+    /// head). Injected inside the encrypted message so the server can't strip it.
+    public func gossipOut() -> CkptGossip? { state.head?.gossip }
+
+    /// Fold a peer's `_ckpt` from a decrypted incoming payload — live AND
+    /// history (the server chooses which path a message arrives by, so both
+    /// must count). `countPeer` guards the stat: own echoes and history
+    /// refolds compare (evidence is evidence) but don't inflate the peer count.
+    @discardableResult
+    public func gossipIn(_ gossip: CkptGossip, countPeer: Bool = true) -> String {
+        let v = Checkpoint.gossipVerdict(head: state.head, hist: state.hist, gossip: gossip)
+        if countPeer && (v == "match" || v == "fork" || v == "ahead") {
+            state.gossipSeen += 1
+            if v == "match" { state.gossipMatch += 1 }
+        }
+        if v == "fork" { addAlert(CkptAlert(kind: "gossip-fork", seqTo: gossip.seqTo, id: nil, at: now())) }
+        if v == "ahead" {
+            if state.pending == nil || gossip.seqTo > state.pending!.seqTo {
+                let at = state.pending?.at ?? now()
+                state.pending = .init(seqTo: gossip.seqTo, chain: gossip.chain, at: at)
+            }
+        }
+        save()
+        return v
+    }
+
+    // MARK: poll
+
+    /// Verify everything past our head. The first page re-fetches the head row
+    /// itself (after = head.id - 1) so a served chain that lost our verified
+    /// head — a rollback — is caught, not mistaken for silence. Network
+    /// failures are silent (next poll retries); verification failures alert and
+    /// stop; malformed rows alert, never throw. `fetchPage` returns the parsed
+    /// /api/checkpoints body (nil on a network error).
+    public func poll(_ fetchPage: (Int64) async -> CheckpointsResponse?) async {
+        if state.sigOk == nil { state.sigOk = true } // CryptoKit always has Ed25519
+        var first = true
+        var caughtUp = false
+        var pages = 0
+        while pages < 50 {
+            pages += 1
+            let after: Int64 = state.head.map { $0.id - (first ? 1 : 0) } ?? 0
+            guard let resp = await fetchPage(after), let rowsAll = resp.checkpoints else {
+                save(); return // offline / bad response — nothing to conclude
+            }
+            let rawLen = rowsAll.count
+            var rows = rowsAll
+            if let head = state.head, first {
+                guard let mine = rows.first(where: { $0.id == head.id }),
+                      mine.seq_to == head.seqTo, mine.chain == head.chain else {
+                    addAlert(CkptAlert(kind: "rollback", seqTo: head.seqTo, id: head.id, at: now()))
+                    save(); return
+                }
+                rows = rows.filter { $0.id > head.id }
+            }
+            first = false
+            if let pk = resp.public_key, !pk.isEmpty {
+                if let have = state.pub, have != pk {
+                    addAlert(CkptAlert(kind: "key-change", seqTo: nil, id: 0, at: now()))
+                    save(); return
+                }
+                if state.pub == nil { state.pub = pk }
+            }
+            if !rows.isEmpty {
+                let out = Checkpoint.verifyPage(rows, prior: state.head, checkSigs: state.sigOk ?? true)
+                for a in out.alerts { addAlert(a) }
+                if let h = out.head { state.head = h }
+                state.hist = Array((state.hist + out.hist).suffix(Self.histKeep))
+                if out.fatal { save(); return }
+            }
+            if rawLen < Self.pageSize { caughtUp = true; break }
+        }
+        // Resolve a pending "ahead" gossip: once our verified head reaches its
+        // seq, matching boundary → clean, mismatched/missing → fork. Past the
+        // grace window unresolved (and caught up) → the server is withholding.
+        if let p = state.pending, let head = state.head, head.seqTo >= p.seqTo {
+            if Checkpoint.gossipVerdict(head: head, hist: state.hist, gossip: CkptGossip(seqTo: p.seqTo, chain: p.chain)) == "fork" {
+                addAlert(CkptAlert(kind: "gossip-fork", seqTo: p.seqTo, id: nil, at: now()))
+            }
+            state.pending = nil
+        } else if let p = state.pending, caughtUp, now() - p.at > Self.aheadGraceMs {
+            addAlert(CkptAlert(kind: "withheld", seqTo: p.seqTo, id: nil, at: now()))
+            state.pending = nil
+        }
+        state.lastPollAt = now()
+        save()
+    }
+
+    // MARK: banner / report accessors
+
+    /// Alerts the member hasn't dismissed — what the failure banner shows.
+    public func unresolvedAlerts() -> [CkptAlert] {
+        state.alerts.filter { a in !state.acked.contains(a.key) }
+    }
+
+    /// Dismiss every current alert from the banner. A later, DIFFERENT alert
+    /// (new kind or seq) re-raises; the record itself is kept for /integrity.
+    public func acknowledge() {
+        state.acked = Array(Set(state.acked + state.alerts.map { $0.key })).suffix(Self.alertsKeep * 2).map { $0 }
+        save()
+    }
+
+    /// Read-only snapshot for the /integrity report.
+    public struct Report: Sendable {
+        public var head: CkptHead?
+        public var lastPollAt: Int64?
+        public var sigOk: Bool
+        public var gossipSeen: Int
+        public var gossipMatch: Int
+        public var alertCount: Int
+        public var latestAlertKind: String?
+    }
+    public func report() -> Report {
+        Report(head: state.head, lastPollAt: state.lastPollAt, sigOk: state.sigOk ?? true,
+               gossipSeen: state.gossipSeen, gossipMatch: state.gossipMatch,
+               alertCount: state.alerts.count, latestAlertKind: state.alerts.last?.kind)
+    }
+
+    // MARK: internals
+
+    private func addAlert(_ a: CkptAlert) {
+        guard !state.alerts.contains(where: { $0.kind == a.kind && $0.seqTo == a.seqTo && $0.id == a.id }) else { return }
+        state.alerts = Array(state.alerts.suffix(Self.alertsKeep - 1)) + [a]
+        onAlert?(a)
+    }
+
+    private func save() {
+        recomputeUnresolved()
+        if let data = try? JSONEncoder().encode(state) { store.saveIntegrity(data) }
+    }
+
+    private func recomputeUnresolved() {
+        unresolved = state.alerts.filter { a in !state.acked.contains(a.key) }
+    }
+}
