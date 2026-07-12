@@ -4464,34 +4464,51 @@ function scheduleMessageSearch(query) {
 
 async function runMessageSearch(query) {
   const mySeq = ++searchSeq;
+  // Stream: render after each thread's ensure, so a big space's first search
+  // shows hits as they decrypt instead of a long blank box.
   for (const t of searchableThreads()) {
     await searchIdx.ensureThread(t.id, await storeAllMessages(t.id));
     if (mySeq !== searchSeq) return; // superseded while decrypting
+    renderSearchResults(query);
   }
-  if (mySeq !== searchSeq) return;
-  renderSearchResults(query);
+}
+
+// The results scaffold persists across renders: ONE aria-live status node
+// whose text mutates (a recreated live region isn't reliably announced, and
+// two would double-speak), a list rebuilt per render, and a single footer
+// slot (the deeper-search affordance / the walk's Stop control — the latter
+// outside the live region so it isn't re-announced).
+function resultsScaffold() {
+  const box = document.getElementById("msg-results");
+  if (!box) return null;
+  if (!box.firstChild) {
+    const status = document.createElement("div");
+    status.className = "msg-results-count";
+    status.setAttribute("aria-live", "polite");
+    const list = document.createElement("div");
+    const footer = document.createElement("div");
+    box.append(status, list, footer);
+  }
+  const [status, list, footer] = box.children;
+  return { box, status, list, footer };
 }
 
 function renderSearchResults(query) {
-  const box = document.getElementById("msg-results");
-  if (!box) return;
+  const s = resultsScaffold();
+  if (!s) return;
   const hits = searchIdx.query(query);
-  box.textContent = "";
-  box.classList.remove("hidden");
-  const list = document.createElement("div");
-  list.setAttribute("role", "list");
-  const count = document.createElement("div");
-  count.className = "msg-results-count";
-  count.setAttribute("aria-live", "polite");
-  count.textContent = hits.length
+  s.box.classList.remove("hidden");
+  let statusText = hits.length
     ? `${hits.length}${hits.length === 50 ? "+" : ""} message${hits.length === 1 ? "" : "s"}`
     : "No messages found";
-  box.appendChild(count);
+  // The deep walk's narration shares the single live region — one voice.
+  if (searchBackfill) statusText += ` · ${searchBackfill.progress}`;
+  if (s.status.textContent !== statusText) s.status.textContent = statusText;
+  s.list.textContent = "";
   for (const h of hits) {
     const row = document.createElement("button");
     row.type = "button";
     row.className = "msg-result";
-    row.setAttribute("role", "listitem");
     const top = document.createElement("div");
     top.className = "msg-result-top";
     const who = document.createElement("span");
@@ -4506,67 +4523,68 @@ function renderSearchResults(query) {
     snip.textContent = snippetFor(h.text, query);
     row.append(top, snip);
     row.onclick = () => jumpToMessage(h.tid, h.id);
-    list.appendChild(row);
+    s.list.appendChild(row);
   }
-  box.appendChild(list);
-  appendDeeperSearchControls(box, query);
+  renderSearchFooter(query);
 }
 
-// The "searching back to 2025…" affordance: offered while any searchable
-// thread's history hasn't fully backfilled; runs thread by thread, streaming
-// hits into the open results as pages land. Cancel keeps the watermark.
-async function appendDeeperSearchControls(box, query) {
+// The footer slot: "Search earlier messages…" while any thread's history is
+// partial, or the running walk's Stop control. Guarded by searchSeq so a slow
+// mark read can't append a stale button over a newer render's footer.
+async function renderSearchFooter(query) {
+  const s = resultsScaffold();
+  if (!s) return;
   if (searchBackfill) {
-    // A walk is running — its progress line re-renders with the results.
-    box.appendChild(searchBackfill.status);
+    s.footer.replaceChildren(searchBackfill.cancel);
     return;
   }
+  const mySeq = searchSeq;
   const incomplete = [];
   for (const t of searchableThreads()) {
     const mark = await storeBackfillMark(t.id);
     if (!mark || !mark.complete) incomplete.push(t.id);
   }
+  if (mySeq !== searchSeq || searchBackfill) return; // superseded meanwhile
+  s.footer.textContent = "";
   if (!incomplete.length) return;
   const btn = document.createElement("button");
   btn.type = "button";
   btn.className = "msg-result-deeper";
   btn.textContent = "Search earlier messages…";
   btn.onclick = () => startDeepSearch(query, incomplete);
-  box.appendChild(btn);
+  s.footer.replaceChildren(btn);
 }
 
 async function startDeepSearch(query, threadIds) {
+  if (searchBackfill) return; // one walk at a time
   const controller = new AbortController();
-  const status = document.createElement("div");
-  status.className = "msg-result-status";
-  status.setAttribute("aria-live", "polite");
-  const label = document.createElement("span");
-  label.textContent = "Searching…";
   const cancel = document.createElement("button");
   cancel.type = "button";
   cancel.className = "msg-result-cancel";
-  cancel.textContent = "Stop";
+  cancel.textContent = "Stop searching";
   cancel.onclick = () => controller.abort();
-  status.append(label, cancel);
-  searchBackfill = { controller, status };
-  renderSearchResults(query); // re-render swaps the button for the status line
+  searchBackfill = { controller, cancel, progress: "Searching…" };
+  renderSearchResults(query); // swaps the footer button for Stop
   try {
     for (const tid of threadIds) {
       if (controller.signal.aborted) break;
       await storeRunBackfill(tid, (before) => fetchMessagePage(tid, before), {
         signal: controller.signal,
-        onPage: async ({ oldestAt }) => {
-          // Narrate how deep we've dug, stream fresh hits into the results.
-          const d = oldestAt ? new Date(oldestAt * 1000) : null;
-          label.textContent = d
-            ? `Searching back to ${d.toLocaleDateString([], { month: "long", year: "numeric" })}…`
-            : "Searching…";
-          await searchIdx.ensureThread(tid, await storeAllMessages(tid));
+        onPage: async ({ oldestAt, rows }) => {
+          // Narrate how deep we've dug; index ONLY this page's rows (the
+          // seen-set dedupes) — re-reading the whole thread per page would
+          // make a long walk O(pages²).
+          if (searchBackfill) {
+            const d = oldestAt ? new Date(oldestAt * 1000) : null;
+            searchBackfill.progress = d
+              ? `Searching back to ${d.toLocaleDateString([], { month: "long", year: "numeric" })}…`
+              : "Searching…";
+          }
+          await searchIdx.ensureThread(tid, rows || []);
           const q = (document.getElementById("chat-filter") || {}).value || "";
           if (q.trim().length >= 2) renderSearchResults(q.trim());
         },
       });
-      await searchIdx.ensureThread(tid, await storeAllMessages(tid));
     }
   } finally {
     searchBackfill = null;
@@ -4599,6 +4617,16 @@ async function jumpToMessage(tid, sid) {
     if (!(await chatAppLoadOlder(tid, oldest))) break;
   }
   scrollToMessage(feed, sid);
+  // Move focus with the navigation (the result button may now be hidden —
+  // mobile swaps the sidebar for the thread — and focus must never strand on
+  // an offscreen control). The bubble itself takes it; a deleted/never-found
+  // target falls back to the composer.
+  const target = feed.querySelector(`.msg[data-id="${sid}"]`);
+  const focusEl = target || document.querySelector(".chatapp-root .composer textarea");
+  if (focusEl) {
+    if (target) target.tabIndex = -1;
+    focusEl.focus({ preventScroll: true });
+  }
 }
 
 // Ephemeral transport (ctx.emitEphemeral): same encryption as emit, but the

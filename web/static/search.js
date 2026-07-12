@@ -6,6 +6,12 @@
 // decrypts once per session, then queries are instant scans. At this
 // product's scale a substring scan is plenty — no FTS engine in the browser,
 // matching the issue's call. Decrypt is injected, so the index is Node-testable.
+//
+// Memory: the index holds each ensured thread's decrypted text for the
+// session — roughly the size of the conversation itself (tens of MB only at
+// the far tail of huge, fully-backfilled spaces). Deliberately uncapped: an
+// eviction scheme would silently narrow search coverage; the tab's lifetime
+// bounds it. Revisit if a real space ever makes this hurt.
 
 // Pure: does `text` match the query? Case-insensitive; every whitespace-
 // separated term must appear (AND) — the familiar chat-search behaviour.
