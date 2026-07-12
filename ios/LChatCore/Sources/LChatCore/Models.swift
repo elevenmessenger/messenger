@@ -82,6 +82,7 @@ public struct ServerThread: Codable {
     public var avatar: String?
     public var pinned: Bool?
     public var hidden: Bool?         // this user "closed" the chat (per-user, server-synced)
+    public var muted: Bool?          // this user muted the chat (per-user, server-synced; server skips its pushes)
     public var last_read_at: Int64?  // this user's read watermark (per-user, server-synced)
     public var visibility: String?   // "open" for a community group anyone can join
     public var open_key: String?     // the thread key, encrypted under the instance key
@@ -363,6 +364,10 @@ public struct ChatThread: Identifiable, Equatable, Codable {
     public var unread: Bool
     public var pinned: Bool          // user pinned this chat to the top (set on the web/Mac client)
     public var hidden: Bool          // user "closed" this chat: dropped from the list, still findable in search
+    // User muted this chat: no unread dot, no notifications (the server skips
+    // its pushes too). Optional so parked ThreadListSnapshot rows from before
+    // the field decode — missing reads as unmuted, via isMuted.
+    public var muted: Bool?
     public var members: [String]
     public var threadKeyB64: String  // unwrapped — handed to the webview to render the feed
     public var avatar: AvatarSource? // the person's / group's photo, if one is set + we hold the key
@@ -373,6 +378,8 @@ public struct ChatThread: Identifiable, Equatable, Codable {
     // The row's presence dot ("online" | "away"; nil = none) — set for DM/self
     // rows only, from the other member's (or your own) roster presence.
     public var presence: String? = nil
+
+    public var isMuted: Bool { muted ?? false }
 }
 
 // A one-line snippet for the sidebar: "Name: text" in groups, just text in DMs —

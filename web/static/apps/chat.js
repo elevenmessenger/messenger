@@ -705,7 +705,7 @@ export const app = defineApp({
     if (introText) items.unshift({ id: "chatapp-intro", intro: true, text: introText, vrev: "intro|" + introText });
     keyedList(feed, items, {
       key: (m) => m.id,
-      rev: (m) => m.vrev,
+      rev: (m) => m.vrev + mutedRev(m, ctx),
       srev: (m) => m.srev,
       render: (m) => renderItem(m, ctx),
       update: (node, m) => patchBubble(node, m, ctx),
@@ -786,6 +786,18 @@ export const app = defineApp({
   },
 });
 
+// Muted-message stubs the user tapped open this session (by sid). Deliberately
+// not persisted: reopening the app re-folds — a mute means muted.
+const revealedMuted = new Set();
+
+// Muted-person folding is render-level state, not folded state — mix it into
+// the keyed-list rev so muting, unmuting, or revealing rebuilds exactly the
+// rows it changes and nothing else (m0 = folded stub, m1 = revealed).
+function mutedRev(m, ctx) {
+  if (!m.uid || !ctx || m.uid === ctx.me || !host || !host.mutedPerson || !host.mutedPerson(m.uid)) return "";
+  return revealedMuted.has(m.sid) ? "|m1" : "|m0";
+}
+
 // ---- bubbles: the original feed's exact markup ------------------------------
 
 // renderItem builds one feed row inside a display:contents wrapper, so the
@@ -832,6 +844,31 @@ function renderItem(m, ctx) {
     line.className = "chatapp-action";
     line.textContent = m.text;
     item.appendChild(line);
+    return item;
+  }
+
+  // A muted member's message (issue #578) folds to a quiet stub — visible and
+  // tappable rather than silently gone, because the honest framing of a mute
+  // is "you stop seeing them", not "they stop existing". Reveal is per-message
+  // and per-session. Your own messages never fold.
+  if (m.uid && m.uid !== ctx.me && host && host.mutedPerson && host.mutedPerson(m.uid) && !revealedMuted.has(m.sid)) {
+    const stub = document.createElement("div");
+    stub.className = "muted-stub";
+    const label = document.createElement("span");
+    label.className = "muted-stub-label";
+    label.textContent = "Muted message";
+    stub.appendChild(label);
+    const show = document.createElement("button");
+    show.type = "button";
+    show.className = "muted-stub-show";
+    show.textContent = "Show";
+    show.setAttribute("aria-label", "Show muted message");
+    show.onclick = () => {
+      revealedMuted.add(m.sid);
+      item.replaceWith(renderItem(m, ctx)); // re-render this one row in place
+    };
+    stub.appendChild(show);
+    item.appendChild(stub);
     return item;
   }
 
@@ -1234,6 +1271,15 @@ function openMessagePicker(m, ctx, anchor) {
       if (confirm("Delete this message for everyone? This can't be undone.") && host) host.del(ctx.threadId, m.sid, attachmentBlobIds(m));
     });
   }
+  // Mute the sender (issue #578) — their messages fold to a quiet stub. Needs
+  // a uid to key on (legacy uid-less messages can't be muted per-person).
+  if (!mine && m.uid && host && host.mutedPerson && host.setPersonMuted) {
+    const who = (host.memberName && host.memberName(m.uid)) || m.name || "them";
+    const isMuted = host.mutedPerson(m.uid);
+    action(icon("mute"), isMuted ? `Unmute ${who}` : `Mute ${who}`, () => {
+      host.setPersonMuted(m.uid, !isMuted);
+    });
+  }
   for (const act of messageActionsFor({ text: m.text, from: m.name })) {
     const b = document.createElement("button");
     b.className = "picker-action";
@@ -1334,6 +1380,16 @@ function sheetActions(m, ctx) {
       run: () => {
         if (confirm("Delete this message for everyone? This can't be undone.") && host) host.del(ctx.threadId, m.sid, attachmentBlobIds(m));
       },
+    });
+  }
+  // Mute the sender (issue #578) — same gate as the desktop picker.
+  if (!mine && m.uid && host && host.mutedPerson && host.setPersonMuted) {
+    const who = (host.memberName && host.memberName(m.uid)) || m.name || "them";
+    const isMuted = host.mutedPerson(m.uid);
+    acts.push({
+      label: isMuted ? `Unmute ${who}` : `Mute ${who}`,
+      icon: icon("mute"),
+      run: () => host.setPersonMuted(m.uid, !isMuted),
     });
   }
   return acts;
@@ -3595,7 +3651,7 @@ function buildSkeleton(el, ctx) {
   const threadKeyed = (container, items) =>
     keyedList(container, items, {
       key: (m) => m.id,
-      rev: (m) => m.vrev,
+      rev: (m) => m.vrev + mutedRev(m, ctx),
       srev: (m) => m.srev,
       render: (m) => renderItem(m, ctx),
       update: (node, m) => patchBubble(node, m, ctx),

@@ -92,6 +92,25 @@ public final class ChatFeedModel: ObservableObject {
     /// NativeFeedModelCache from each ThreadStore fold — the bubble-header
     /// lookup (see senderName below).
     @Published public var senderNames: [String: String] = [:]
+    /// Who this member has muted (#578) — seeded and refreshed by
+    /// NativeFeedModelCache from the ThreadStore's sealed prefs blob, the same
+    /// route senderNames takes. Render-level only: the fold below is
+    /// untouched, so unmuting reveals history intact.
+    @Published public var mutedPeople: Set<String> = []
+    /// Muted stubs revealed this session, by message id. Deliberately not
+    /// persisted: reopening the app re-folds — a mute means muted (the web's
+    /// revealedMuted set, mirrored).
+    @Published public private(set) var revealedMuted: Set<Int64> = []
+
+    public func revealMuted(_ id: Int64) { revealedMuted.insert(id) }
+
+    /// Whether a message renders as the quiet "Muted message" stub: a muted
+    /// member's, not mine, not yet revealed. uid-less legacy messages never
+    /// fold — there's nothing to key the mute on (web renderItem's exact rule).
+    public func foldsAsMuted(_ m: Message) -> Bool {
+        guard !m.mine, let uid = m.raw.uid, !uid.isEmpty else { return false }
+        return mutedPeople.contains(uid) && !revealedMuted.contains(m.id)
+    }
     /// Names currently typing (insertion order), for typingSummary above the
     /// composer. Fed by ephemeral chat.typing beats; entries expire on their
     /// own clock.

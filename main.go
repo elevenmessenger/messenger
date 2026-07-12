@@ -442,6 +442,8 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("POST /api/description", s.postDescription)
 	mux.HandleFunc("GET /api/nicknames", s.getNicknames)
 	mux.HandleFunc("POST /api/nicknames", s.postNicknames)
+	mux.HandleFunc("GET /api/prefs", s.getPrefs)
+	mux.HandleFunc("POST /api/prefs", s.postPrefs)
 	mux.HandleFunc("POST /api/group-description", s.postGroupDescription)
 	mux.HandleFunc("GET /api/threads", s.getThreads)
 	mux.HandleFunc("POST /api/threads", s.postThread)
@@ -457,6 +459,7 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("POST /api/threads/{id}/remove", s.postThreadRemove)
 	mux.HandleFunc("POST /api/threads/{id}/hidden", s.postThreadHidden)
 	mux.HandleFunc("POST /api/threads/{id}/pinned", s.postThreadPinned)
+	mux.HandleFunc("POST /api/threads/{id}/muted", s.postThreadMuted)
 	mux.HandleFunc("POST /api/threads/{id}/read", s.postThreadRead)
 
 	// Mini-apps (miniapps.go): scheduled "future messages" + per-thread state
@@ -2146,6 +2149,68 @@ func (s *Server) postNicknames(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "version": version})
 }
 
+// The caller's private moderation preferences (muted people, for now): one
+// blob sealed by the client to the caller's OWN public key, exactly like the
+// nicknames blob. Who you mute is nobody else's business — not the muted
+// person's, not the server's; only the owner's devices can open it.
+func (s *Server) getPrefs(w http.ResponseWriter, r *http.Request) {
+	token := r.URL.Query().Get("token")
+	if !s.tokenOK(token) {
+		httpError(w, http.StatusForbidden, "not a member")
+		return
+	}
+	uid, ok := s.db.deviceTokenUser(token)
+	if !ok {
+		httpError(w, http.StatusForbidden, "not a member")
+		return
+	}
+	blob, version, err := s.db.userPrefsBlob(uid)
+	if err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"prefs_blob": blob, "version": version})
+}
+
+func (s *Server) postPrefs(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Token     string `json:"token"`
+		PrefsBlob string `json:"prefs_blob"`
+		// The version the writer last read (compare-and-swap); absent skips
+		// the check, like the nicknames blob.
+		Version *int64 `json:"version"`
+	}
+	if json.NewDecoder(r.Body).Decode(&body) != nil {
+		httpError(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	if !s.tokenOK(body.Token) {
+		httpError(w, http.StatusForbidden, "not a member")
+		return
+	}
+	uid, ok := s.db.deviceTokenUser(body.Token)
+	// A muted-people set is one sealed entry per person (~100 bytes each);
+	// 64 KiB is the same generous ceiling the nicknames blob uses.
+	if !ok || len(body.PrefsBlob) > 64*1024 {
+		httpError(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	base := int64(-1)
+	if body.Version != nil && *body.Version >= 0 {
+		base = *body.Version
+	}
+	version, wrote, err := s.db.setUserPrefsBlob(uid, body.PrefsBlob, base)
+	if err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	if !wrote {
+		writeJSON(w, http.StatusConflict, map[string]any{"error": "version conflict", "version": version})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "version": version})
+}
+
 // postGroupDescription sets the space's description (admin only — the space's
 // self-portrait is a branding decision, like its name). Plaintext, like the
 // admin name/email: it must be editable from the keyless admin console and
@@ -2295,6 +2360,41 @@ func (s *Server) postThreadPinned(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.db.setThreadPinned(uid, threadID, body.Pinned); err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// postThreadMuted mutes (muted=true) or unmutes (muted=false) a chat for the
+// caller — a per-user marker that syncs across their devices. While set, the
+// push fan-out skips every one of their devices for this thread; the muted
+// thread's messages still arrive normally. It never affects anyone else, and
+// nobody else can see it.
+func (s *Server) postThreadMuted(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Token string `json:"token"`
+		Muted bool   `json:"muted"`
+	}
+	if json.NewDecoder(r.Body).Decode(&body) != nil {
+		httpError(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	if !s.tokenOK(body.Token) {
+		httpError(w, http.StatusForbidden, "not a member")
+		return
+	}
+	uid, ok := s.db.deviceTokenUser(body.Token)
+	if !ok {
+		httpError(w, http.StatusForbidden, "no user for token")
+		return
+	}
+	threadID := r.PathValue("id")
+	if !s.db.threadMember(threadID, uid) {
+		httpError(w, http.StatusForbidden, "not a thread member")
+		return
+	}
+	if err := s.db.setThreadMuted(uid, threadID, body.Muted); err != nil {
 		httpError(w, http.StatusInternalServerError, "db error")
 		return
 	}

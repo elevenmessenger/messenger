@@ -51,6 +51,9 @@ struct MessageRightClick: NSViewRepresentable {
         if actions.canEdit, let edit = actions.onEdit {
             menu.addItem(ClosureMenuItem(title: "Edit…", handler: edit))
         }
+        if let mute = actions.onMutePerson {
+            menu.addItem(ClosureMenuItem(title: actions.mutePersonTitle, handler: mute))
+        }
         if mine, let delete = actions.onDelete {
             menu.addItem(.separator())
             let item = ClosureMenuItem(title: "Delete…", handler: delete)

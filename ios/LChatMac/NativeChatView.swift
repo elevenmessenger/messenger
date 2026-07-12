@@ -516,6 +516,12 @@ struct NativeChatView: View {
                                   store.flatMap { s in
                                       s.roster.first { $0.user_id == uid }.flatMap(s.avatarSource(for:))
                                   }
+                              },
+                              // Mute/unmute a sender (#578) — the feed reads
+                              // the muted set off its model; writes go through
+                              // the store's sealed-prefs save.
+                              onMutePerson: { [weak store] uid, on in
+                                  Task { await store?.setPersonMuted(uid: uid, muted: on) }
                               })
             .id(thread.id + "|" + thread.threadKeyB64 + "|"
                 + String(UInt(bitPattern: ObjectIdentifier(model).hashValue)))
@@ -610,6 +616,7 @@ struct NativeChatView: View {
             Divider()
         }
         Button(t.pinned ? "Unpin" : "Pin") { store.setPinned(t, !t.pinned) }
+        Button(t.isMuted ? "Unmute chat" : "Mute chat") { store.setMuted(t, !t.isMuted) }
         Button(t.unread ? "Mark as Read" : "Mark as Unread") {
             t.unread ? store.markRead(t) : store.markUnread(t)
         }
@@ -1242,7 +1249,14 @@ struct NativeChatView: View {
                     }
                 }
                 // Outside the text column so the dot centres on the ROW.
-                if t.unread {
+                // A muted chat never escalates: the slashed bell replaces the
+                // unread dot — state stays visible, it just doesn't shout.
+                if t.isMuted {
+                    Image(systemName: "bell.slash.fill")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                        .accessibilityLabel("Muted")
+                } else if t.unread {
                     Circle().fill(Color.accentColor).frame(width: 8, height: 8)
                 }
             }
