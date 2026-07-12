@@ -1589,8 +1589,44 @@ type RosterEntry struct {
 }
 
 func (db *DB) setUserPublicKey(userID, pub string) error {
-	_, err := db.sql.Exec("UPDATE users SET public_key = ? WHERE id = ?", pub, userID)
-	return err
+	// Transactional so the key transparency 'join' event can't be missing for a
+	// member who's now keyed — a gap would read as roster tampering to a
+	// verifier, exactly like a missing message journal row.
+	tx, err := db.sql.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var cur string
+	tx.QueryRow("SELECT COALESCE(public_key, '') FROM users WHERE id = ?", userID).Scan(&cur)
+	if _, err := tx.Exec("UPDATE users SET public_key = ? WHERE id = ?", pub, userID); err != nil {
+		return err
+	}
+	// First key for this member (empty → set) is a 'join' KT event. Re-setting
+	// the SAME key (add-device) is not a new join, so it doesn't re-journal.
+	if cur == "" && pub != "" {
+		if err := appendRosterEventTx(tx, time.Now().Unix(), "join", userID, ktPubHash(pub)); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// appendRosterEventTx journals a key-transparency roster event (docs/tamper-
+// evidence.md slice 4): membership changes are committed to the signed
+// checkpoint chain like message events, so a monitor catches a server that
+// rewrites the roster. The journal's generic columns carry the kind-scoped
+// detail: thread_id = the member's user id, blob_hash = sha256 of their public
+// key ('join') or "" ('remove'); msg_id is unused (0).
+func appendRosterEventTx(tx *sql.Tx, ts int64, kind, userID, pubHash string) error {
+	return appendJournalTx(tx, ts, kind, 0, userID, pubHash)
+}
+
+// ktPubHash commits to a public key without storing it twice — sha256 hex of
+// the key string, the same shape ciphertextHash uses for message blobs.
+func ktPubHash(pub string) string {
+	sum := sha256.Sum256([]byte(pub))
+	return hex.EncodeToString(sum[:])
 }
 
 // userPublicKey returns a user's registered ECDH public key ("" if not set yet).
@@ -1700,6 +1736,11 @@ func (db *DB) removeUser(id string) error {
 	// The user's own rows. Their messages get journaled first (tamper
 	// evidence) — removal deletes them below, and the trail must say so.
 	if err := journalMessageDeletesTx(tx, "author_hash = ?", id); err != nil {
+		return err
+	}
+	// A 'remove' key-transparency event, so the roster change is committed to
+	// the chain like the member's join was (docs/tamper-evidence.md slice 4).
+	if err := appendRosterEventTx(tx, time.Now().Unix(), "remove", id, ""); err != nil {
 		return err
 	}
 	// Tombstone each doomed message (#765, same mechanism as deleteMessage's
