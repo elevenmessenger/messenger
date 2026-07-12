@@ -800,13 +800,6 @@ export const app = defineApp({
 // Muted-message stubs the user tapped open this session (by sid). Deliberately
 // not persisted: reopening the app re-folds — a mute means muted.
 const revealedMuted = new Set();
-// Muted-person folding is render-level state, not folded state — mix it into
-// the keyed-list rev so muting, unmuting, or revealing rebuilds exactly the
-// rows it changes and nothing else (m0 = folded stub, m1 = revealed).
-function mutedRev(m, ctx) {
-  if (!m.uid || !ctx || m.uid === ctx.me || !host || !host.mutedPerson || !host.mutedPerson(m.uid)) return "";
-  return revealedMuted.has(m.sid) ? "|m1" : "|m0";
-}
 
 // Muted-person folding is render-level state, not folded state — mix it into
 // the keyed-list rev so muting, unmuting, or revealing rebuilds exactly the
