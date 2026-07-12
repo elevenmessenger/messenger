@@ -903,6 +903,9 @@ export const app = defineApp({
       // the matching outcome so the queue and audit log tell one story.
       const acts = document.createElement("div");
       acts.className = "admin-report-actions";
+      // run() resolves to: true — the deed is done, repaint the queue;
+      // "keep" — nothing resolved (a cancelled confirm, or an expander now
+      // waiting for input), leave the row exactly as it is; false — failure.
       const actBtn = (label, danger, run) => {
         const b = document.createElement("button");
         b.className = danger ? "danger" : "secondary";
@@ -910,6 +913,10 @@ export const app = defineApp({
         b.onclick = async () => {
           for (const x of acts.querySelectorAll("button")) x.disabled = true;
           const ok = await run();
+          if (ok === "keep") {
+            for (const x of acts.querySelectorAll("button")) x.disabled = false;
+            return;
+          }
           if (!ok) {
             for (const x of acts.querySelectorAll("button")) x.disabled = false;
             flash(repStatus, "Couldn't do that — try again.");
@@ -951,11 +958,11 @@ export const app = defineApp({
           d.append(ta, send);
           ta.focus();
         });
-        return true; // the expander takes it from here; report stays open
+        return "keep"; // the expander takes it from here; report stays open
       });
       if (rep.thread_id && !rep.reported_gone) {
         actBtn("Remove from group", true, async () => {
-          if (!confirm(`Remove ${rep.reported_name} from ${rep.thread_name || "that group"}?`)) return true;
+          if (!confirm(`Remove ${rep.reported_name} from ${rep.thread_name || "that group"}?`)) return "keep";
           if (!(await bridge.removeFromThread(rep.thread_id, rep.reported_id))) return false;
           return bridge.resolveReport(rep.id, "removed_thread");
         });
@@ -989,7 +996,7 @@ export const app = defineApp({
               };
               d.append(sel, go);
             });
-            return true; // expander flow
+            return "keep"; // expander flow
           });
         });
         actBtn("Remove from space", true, async () => {
@@ -998,7 +1005,7 @@ export const app = defineApp({
               `Remove ${rep.reported_name} from this space? Their messages and access are deleted. This can't be undone.`,
             )
           )
-            return true;
+            return "keep";
           if (!(await bridge.removeFromSpace(rep.reported_id))) return false;
           return bridge.resolveReport(rep.id, "removed_space");
         });
