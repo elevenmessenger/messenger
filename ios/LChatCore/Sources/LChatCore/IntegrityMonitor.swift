@@ -198,6 +198,61 @@ public final class IntegrityMonitor: ObservableObject {
                alertCount: state.alerts.count, latestAlertKind: state.alerts.last?.kind)
     }
 
+    // MARK: shared copy (identical on iOS + Mac)
+
+    /// Plain-language line for an alert kind — members, not developers. Every
+    /// kind is a server misbehaviour the E2E rule is meant to make un-hideable.
+    /// Mirrors the web's integrityAlertMessage.
+    nonisolated public static func alertMessage(_ kind: String) -> String {
+        switch kind {
+        case "gossip-fork":
+            return "Your record of this space's history disagrees with another member's. A trustworthy server shows everyone the same history — this one may not have."
+        case "rollback":
+            return "This space's server served an older version of its history than your device had already verified."
+        case "withheld":
+            return "Another member has verified activity in this space that this space's server won't show you."
+        case "bad-signature", "malformed":
+            return "This space's activity record failed its cryptographic check — it may have been altered."
+        case "broken-link", "bad-chain-hash", "gap", "row-drift", "key-change":
+            return "This space's activity record doesn't hold together as it should — a sign it may have been altered."
+        default:
+            return "This space failed an integrity check."
+        }
+    }
+
+    /// The /integrity read-out, one string per line. Pluralised + localised
+    /// counts (CLAUDE.md), matching the web command's private reply.
+    public func reportLines() -> [String] {
+        let r = report()
+        var lines: [String] = []
+        if let head = r.head {
+            lines.append("Verified up to entry \(head.seqTo.formatted()), chain \(head.chain.prefix(12))…")
+            if let ms = r.lastPollAt {
+                let when = Date(timeIntervalSince1970: Double(ms) / 1000)
+                    .formatted(date: .abbreviated, time: .shortened)
+                lines.append("Last checked: \(when)")
+            }
+            lines.append(r.sigOk
+                ? "Signatures: verified (Ed25519)"
+                : "Signatures: not checked on this device; the hash chain is still verified")
+            if r.gossipSeen > 0 {
+                let heads = r.gossipSeen == 1 ? "1 peer's record" : "\(r.gossipSeen.formatted()) peers' records"
+                lines.append("Cross-checked against \(heads) (\(r.gossipMatch.formatted()) matched)")
+            }
+        } else {
+            lines.append("No verified checkpoints yet — the chain starts with this space's first activity.")
+        }
+        let unresolved = unresolvedAlerts()
+        if unresolved.isEmpty {
+            lines.append("No integrity alerts.")
+        } else {
+            let n = unresolved.count
+            let noun = n == 1 ? "1 integrity alert" : "\(n.formatted()) integrity alerts"
+            lines.append("⚠️ \(noun) — latest: \(unresolved.last!.kind). Keep this device — its records are the evidence — and contact your space's admin.")
+        }
+        return lines
+    }
+
     // MARK: internals
 
     private func addAlert(_ a: CkptAlert) {

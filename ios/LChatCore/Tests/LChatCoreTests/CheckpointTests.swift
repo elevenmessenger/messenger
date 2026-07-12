@@ -212,6 +212,39 @@ final class CheckpointTests: XCTestCase {
     }
 
     @MainActor
+    func testReportLinesPluraliseAndReflectState() async {
+        let c1 = mkCheckpoint(id: 1, seqFrom: 1, seqTo: 3, prevChain: "")
+        let mon = IntegrityMonitor(store: MemStore())
+        // No head yet.
+        XCTAssertTrue(mon.reportLines().contains { $0.contains("No verified checkpoints yet") })
+        await mon.poll { _ in CheckpointsResponse(checkpoints: [c1.row], public_key: self.pubB64) }
+        // One peer, one alert → singular nouns.
+        _ = mon.gossipIn(CkptGossip(seqTo: 3, chain: "wrong"))
+        let one = mon.reportLines().joined(separator: "\n")
+        XCTAssertTrue(one.contains("Verified up to entry 3"))
+        XCTAssertTrue(one.contains("Signatures: verified (Ed25519)"))
+        XCTAssertTrue(one.contains("1 peer's record"))       // singular
+        XCTAssertTrue(one.contains("1 integrity alert —"))    // singular, no "s"
+        // A second, different peer + alert → plural nouns.
+        _ = mon.gossipIn(CkptGossip(seqTo: 3, chain: "wrong"), countPeer: true) // deduped alert, still counts a peer
+        _ = mon.gossipIn(CkptGossip(seqTo: 3, chain: "match-miss"))
+        // Force a distinct second alert kind for the plural check.
+        var empty = [CheckpointRow]()
+        await mon.poll { _ in CheckpointsResponse(checkpoints: empty, public_key: self.pubB64) }
+        empty = []
+        await mon.poll { _ in CheckpointsResponse(checkpoints: [], public_key: self.pubB64) }
+        let two = mon.reportLines().joined(separator: "\n")
+        XCTAssertTrue(two.contains("peers' records"))        // plural
+        XCTAssertFalse(mon.reportLines().isEmpty)
+    }
+
+    func testAlertMessagesAreMemberFacing() {
+        XCTAssertTrue(IntegrityMonitor.alertMessage("gossip-fork").contains("disagrees with another member"))
+        XCTAssertTrue(IntegrityMonitor.alertMessage("rollback").contains("older version"))
+        XCTAssertEqual(IntegrityMonitor.alertMessage("something-new"), "This space failed an integrity check.")
+    }
+
+    @MainActor
     func testStatePersistsAcrossMonitors() async {
         let c1 = mkCheckpoint(id: 1, seqFrom: 1, seqTo: 3, prevChain: "")
         let shared = MemStore()
