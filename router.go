@@ -313,25 +313,32 @@ func runRouter(args []string) {
 	}
 
 	// Watch the registry for writes from other processes (the tunnel gateway
-	// publishes trial routes this way, without needing rights to signal us).
-	// SQLite's data_version increments on any commit by another connection, so
-	// this is one cheap PRAGMA every couple of seconds — the route map itself
-	// is only rebuilt when something actually changed.
+	// publishes routes this way, without needing rights to signal us). We poll
+	// a cheap fingerprint of the routes table rather than PRAGMA data_version:
+	// the pragma proved blind to cross-process commits on the production box
+	// (a modernc/sqlite WAL-visibility quirk under the router's long-lived
+	// connections), while ordinary SELECTs on this same handle demonstrably do
+	// see fresh rows — reload()'s own queries are the proof. The fingerprint
+	// moves on any insert, delete, or status/socket change; scanning a few
+	// dozen rows every two seconds is noise.
 	go func() {
-		var last int64 = -1
+		var last string
+		first := true
 		for range time.Tick(2 * time.Second) {
-			var v int64
-			if err := reg.sql.QueryRow("PRAGMA data_version").Scan(&v); err != nil {
+			var fp string
+			err := reg.sql.QueryRow(`SELECT COUNT(*) || ':' || COALESCE(MAX(rowid),0) || ':' ||
+				COALESCE(SUM(rowid*17 + LENGTH(status)*3 + LENGTH(socket)),0) FROM routes`).Scan(&fp)
+			if err != nil {
 				continue
 			}
-			if last == -1 {
-				last = v
+			if first {
+				last, first = fp, false
 				continue
 			}
-			if v == last {
+			if fp == last {
 				continue
 			}
-			last = v
+			last = fp
 			if err := rt.reload(); err != nil {
 				log.Printf("router: registry-watch reload failed: %v", err)
 				continue
