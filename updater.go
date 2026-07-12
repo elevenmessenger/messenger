@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -167,47 +168,88 @@ func fetchUpdatePrefs(socket string) (updatePrefs, error) {
 // hibernatingPrefs reads an instance's update prefs straight from its parked
 // DB — an activator-managed host can't answer the socket fetch without being
 // woken, and waking the fleet hourly would defeat hibernation. Read-only, so
-// it can't disturb an awake child's WAL; an absent DB (never woken, or state
-// parked only in S3) or any read trouble yields the same defaults the socket
-// path uses for a pre-feature binary (on/on/stable) — matching what the
-// instance itself would report with no keys set (db.go updateAuto et al.).
-func hibernatingPrefs(host string) updatePrefs {
+// it can't disturb an awake child's WAL. FAIL-CLOSED: an absent DB (never
+// woken here; state parked only in S3) or any read trouble returns an error
+// and the caller skips the host — the admin's pin or updates-off may live
+// only in the unreadable copy, and "the one host that must not move, moves"
+// is the failure that matters. A skipped host converges on the pass after
+// its first wake leaves a warm local DB.
+func hibernatingPrefs(host string) (updatePrefs, error) {
 	p := updatePrefs{AutoUpdate: true, AutoDownload: true, Channel: "stable"}
 	path := filepath.Join(instanceDataDir, host+".db")
 	if _, err := os.Stat(path); err != nil {
-		return p
+		return p, err
 	}
+	// Even a mode=ro open CREATES <db>-wal/-shm when they're absent (a cleanly
+	// slept instance has neither) — and this runs as root, so without repair
+	// they'd be root-owned and the instance (service user) would EACCES on its
+	// next wake: space down until a manual chown. Fix ownership on the way out.
+	defer repairDBSidecarOwnership(path)
 	conn, err := sql.Open("sqlite", "file:"+path+"?mode=ro&_pragma=busy_timeout(3000)")
 	if err != nil {
-		return p
+		return p, err
 	}
 	defer conn.Close()
 	conn.SetMaxOpenConns(1)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	get := func(key string) (string, bool) {
+	get := func(key string) (string, bool, error) {
 		var v string
-		if err := conn.QueryRowContext(ctx, "SELECT value FROM config WHERE key = ?", key).Scan(&v); err != nil {
-			return "", false
+		err := conn.QueryRowContext(ctx, "SELECT value FROM config WHERE key = ?", key).Scan(&v)
+		if err == sql.ErrNoRows {
+			return "", false, nil
 		}
-		return v, true
+		if err != nil {
+			return "", false, err
+		}
+		return v, true, nil
 	}
 	// Same semantics as the instance's own readers: booleans default ON when
 	// absent, an unrecognised channel falls back to stable, a garbled pin
 	// must not freeze anything silently.
-	if v, ok := get("update_auto"); ok {
+	if v, ok, err := get("update_auto"); err != nil {
+		return p, err
+	} else if ok {
 		p.AutoUpdate = v == "1"
 	}
-	if v, ok := get("update_download"); ok {
+	if v, ok, err := get("update_download"); err != nil {
+		return p, err
+	} else if ok {
 		p.AutoDownload = v == "1"
 	}
-	if v, ok := get("update_channel"); ok && validChannel(v) {
+	if v, ok, err := get("update_channel"); err != nil {
+		return p, err
+	} else if ok && validChannel(v) {
 		p.Channel = v
 	}
-	if v, ok := get("update_pin"); ok && validVersion(v) {
+	if v, ok, err := get("update_pin"); err != nil {
+		return p, err
+	} else if ok && validVersion(v) {
 		p.Pin = v
 	}
-	return p
+	return p, nil
+}
+
+// repairDBSidecarOwnership chowns <db>-wal/-shm to the DB file's own uid/gid.
+// A root-run read-only open of a checkpointed WAL DB creates those two files
+// root-owned (mode=ro guards the DB's content, not the WAL control files),
+// and the instance — running as the service user — then can't open its own
+// DB: the add-bot root-owned-dir incident as a library. Best-effort: non-root
+// callers can't chown and can't create root-owned files either.
+func repairDBSidecarOwnership(dbPath string) {
+	st, err := os.Stat(dbPath)
+	if err != nil {
+		return
+	}
+	sys, ok := st.Sys().(*syscall.Stat_t)
+	if !ok {
+		return
+	}
+	for _, p := range []string{dbPath + "-wal", dbPath + "-shm"} {
+		if _, err := os.Stat(p); err == nil {
+			_ = os.Chown(p, int(sys.Uid), int(sys.Gid))
+		}
+	}
 }
 
 // updaterArch is the architecture this box runs — a var so tests can exercise
@@ -326,6 +368,8 @@ func updatePass(reg *Registry, unitTmpl string, dryRun bool) error {
 	// Versions instances are pinned to must survive GC even when no channel or
 	// registry row mentions them (a canary's branch build).
 	var pinnedVers []string
+	// Hibernating hosts, deferred to a second phase (see the branch below).
+	var hibernating []Route
 	for _, rt := range routes {
 		if rt.Kind != "instance" {
 			continue
@@ -335,62 +379,10 @@ func updatePass(reg *Registry, unitTmpl string, dryRun bool) error {
 			continue
 		}
 		if rt.Hibernate {
-			// An activator-managed host has no unit to restart and must not be
-			// woken just to update (an hourly wake would defeat hibernation).
-			// Instead: repoint its live symlink — the NEXT wake execs the new
-			// binary, since the router's spawn resolves /opt/lchat/live/<host>
-			// at exec time. Prefs come from the parked DB (read-only). Two
-			// stated trades vs the unit path: no health check (nothing runs to
-			// probe — a bad build surfaces at wake; recover by repointing
-			// back), and a currently-AWAKE child keeps its old binary until it
-			// next sleeps (a running process doesn't follow the symlink).
-			prefs := hibernatingPrefs(rt.Host)
-			if prefs.Pin != "" {
-				pinnedVers = append(pinnedVers, prefs.Pin)
-				fmt.Printf("  %s: pinned to %s — left alone\n", rt.Host, prefs.Pin)
-				continue
-			}
-			e, ok := m.Channels[prefs.Channel]
-			if !ok {
-				fmt.Printf("  %s: channel %s has no release yet\n", rt.Host, prefs.Channel)
-				continue
-			}
-			cur, _ := liveVersion(rt.Host)
-			if cur == e.Version {
-				continue // up to date — stay quiet on the hourly tick
-			}
-			if !prefs.AutoDownload && !prefs.AutoUpdate {
-				fmt.Printf("  %s: %s available on %s (downloads off — admin's call)\n", rt.Host, e.Version, prefs.Channel)
-				continue
-			}
-			if dryRun {
-				fmt.Printf("  %s: would repoint %s -> %s (%s; hibernating)\n", rt.Host, cur, e.Version, prefs.Channel)
-				continue
-			}
-			if err := ensureVersionStaged(e); err != nil {
-				fmt.Printf("  %s: %v\n", rt.Host, err)
-				continue
-			}
-			if !prefs.AutoUpdate {
-				fmt.Printf("  %s: %s downloaded and staged (auto-update off — apply with `lchat deploy %s --version %s`)\n",
-					rt.Host, e.Version, rt.Host, e.Version)
-				continue
-			}
-			if poisoned[e.Version] {
-				fmt.Printf("  %s: skipping %s (failed health check on another instance this pass)\n", rt.Host, e.Version)
-				continue
-			}
-			if err := pointLive(rt.Host, e.Version); err != nil {
-				fmt.Printf("  %s: repoint failed: %v\n", rt.Host, err)
-				continue
-			}
-			rtCopy := rt
-			rtCopy.PrevVersion, rtCopy.Version = cur, e.Version
-			if err := reg.upsert(rtCopy); err != nil {
-				fmt.Printf("  %s: repointed but recording the version failed: %v\n", rt.Host, err)
-				continue
-			}
-			fmt.Printf("  %s: repointed %s -> %s (%s; hibernating — runs it on next wake)\n", rt.Host, cur, e.Version, prefs.Channel)
+			// Processed in a second phase below, AFTER every unit-managed host:
+			// repoints have no health check, so let an awake host discover a
+			// boot-broken build (and poison it) before any sleeper is moved.
+			hibernating = append(hibernating, rt)
 			continue
 		}
 		prefs, err := fetchUpdatePrefs(rt.Socket)
@@ -447,6 +439,72 @@ func updatePass(reg *Registry, unitTmpl string, dryRun bool) error {
 			fmt.Printf("  %s: updated %s -> %s (%s)\n", rt.Host, cur, e.Version, prefs.Channel)
 		}
 	}
+
+	// Second phase: hibernating hosts. An activator-managed host has no unit
+	// to restart and must not be woken just to update (an hourly wake would
+	// defeat hibernation). Instead: repoint its live symlink — the NEXT wake
+	// execs the new binary, since the router's spawn resolves
+	// /opt/lchat/live/<host> at exec time. Prefs come from the parked DB
+	// (read-only, fail-closed). Two stated trades vs the unit path, both in
+	// docs/server-releases.md: no health check (nothing runs to probe — a bad
+	// build surfaces at wake; recover with `lchat rollback <host>`, which
+	// repoints back), and a currently-AWAKE child keeps its old binary until
+	// it next sleeps (a running process doesn't follow the symlink).
+	for _, rt := range hibernating {
+		prefs, err := hibernatingPrefs(rt.Host)
+		if err != nil {
+			// The admin's pin or opt-out may live only in the copy we couldn't
+			// read — never move a host whose wishes are unknown. It converges
+			// on the pass after its first wake leaves a warm local DB.
+			fmt.Printf("  %s: hibernating, parked prefs unreadable (%v) — skipped\n", rt.Host, err)
+			continue
+		}
+		if prefs.Pin != "" {
+			pinnedVers = append(pinnedVers, prefs.Pin)
+			fmt.Printf("  %s: pinned to %s — left alone\n", rt.Host, prefs.Pin)
+			continue
+		}
+		e, ok := m.Channels[prefs.Channel]
+		if !ok {
+			fmt.Printf("  %s: channel %s has no release yet\n", rt.Host, prefs.Channel)
+			continue
+		}
+		cur, _ := liveVersion(rt.Host)
+		if cur == e.Version {
+			continue // up to date — stay quiet on the hourly tick
+		}
+		if !prefs.AutoDownload && !prefs.AutoUpdate {
+			fmt.Printf("  %s: %s available on %s (downloads off — admin's call)\n", rt.Host, e.Version, prefs.Channel)
+			continue
+		}
+		if dryRun {
+			fmt.Printf("  %s: would repoint %s -> %s (%s; hibernating)\n", rt.Host, cur, e.Version, prefs.Channel)
+			continue
+		}
+		if err := ensureVersionStaged(e); err != nil {
+			fmt.Printf("  %s: %v\n", rt.Host, err)
+			continue
+		}
+		if !prefs.AutoUpdate {
+			fmt.Printf("  %s: %s downloaded and staged (auto-update off — apply with `lchat deploy %s --version %s`)\n",
+				rt.Host, e.Version, rt.Host, e.Version)
+			continue
+		}
+		if poisoned[e.Version] {
+			fmt.Printf("  %s: skipping %s (failed health check on another instance this pass)\n", rt.Host, e.Version)
+			continue
+		}
+		if err := pointLive(rt.Host, e.Version); err != nil {
+			fmt.Printf("  %s: repoint failed: %v\n", rt.Host, err)
+			continue
+		}
+		if err := reg.setVersions(rt.Host, e.Version, cur); err != nil {
+			fmt.Printf("  %s: repointed but recording the version failed: %v\n", rt.Host, err)
+			continue
+		}
+		fmt.Printf("  %s: repointed %s -> %s (%s; hibernating — runs it on next wake)\n", rt.Host, cur, e.Version, prefs.Channel)
+	}
+
 	if !dryRun {
 		gcVersions(reg, m, pinnedVers)
 	}

@@ -882,13 +882,15 @@ func TestUpdatePassRepointsHibernating(t *testing.T) {
 		db.sql.Close()
 	}
 
-	// h1: no parked DB at all — defaults (stable/on/on) → repointed.
+	// h1: parked DB with no update keys — defaults (stable/on/on) → repointed.
 	// h2: parked DB says edge → repointed to the edge head.
 	// h3: pinned in the parked DB → untouched.
 	// h4: downloads+updates off → untouched.
-	for _, h := range []string{"h1.hib", "h2.hib", "h3.hib", "h4.hib"} {
+	// h5: NO parked DB — prefs unknowable, fail-closed → untouched.
+	for _, h := range []string{"h1.hib", "h2.hib", "h3.hib", "h4.hib", "h5.hib"} {
 		seed(h)
 	}
+	seedDB("h1.hib", map[string]string{})
 	seedDB("h2.hib", map[string]string{"update_channel": "edge"})
 	seedDB("h3.hib", map[string]string{"update_pin": "old1111"})
 	seedDB("h4.hib", map[string]string{"update_auto": "0", "update_download": "0"})
@@ -907,6 +909,7 @@ func TestUpdatePassRepointsHibernating(t *testing.T) {
 	assertLive("h2.hib", "edge777")
 	assertLive("h3.hib", "old1111")
 	assertLive("h4.hib", "old1111")
+	assertLive("h5.hib", "old1111")
 
 	// The registry records the move (and the previous version, for rollback).
 	rt, _ := reg.get("h1.hib")
