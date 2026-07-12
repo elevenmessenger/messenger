@@ -808,6 +808,14 @@ function mutedRev(m, ctx) {
   return revealedMuted.has(m.sid) ? "|m1" : "|m0";
 }
 
+// Muted-person folding is render-level state, not folded state — mix it into
+// the keyed-list rev so muting, unmuting, or revealing rebuilds exactly the
+// rows it changes and nothing else (m0 = folded stub, m1 = revealed).
+function mutedRev(m, ctx) {
+  if (!m.uid || !ctx || m.uid === ctx.me || !host || !host.mutedPerson || !host.mutedPerson(m.uid)) return "";
+  return revealedMuted.has(m.sid) ? "|m1" : "|m0";
+}
+
 // Swap the composer for the closed-conversation banner while the host says
 // this DM is closed (issue #578). The banner occupies the composer's layout
 // slot — inline, never floating over the feed.
