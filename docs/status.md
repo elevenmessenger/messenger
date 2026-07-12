@@ -411,7 +411,14 @@ Accruing a machine's sessions:
    set +a` — or anywhere with equivalent PutObject rights). Sync **only your
    own prefix**; the manifest upload is a `cp`, never a sync with `--delete`
    at the `prompts/` root, which would erase other contributors.
-3. `prompts.html` itself is a committed viewer page: copy it to the box's
+3. Commit the hash ledger entry (the tool prints the exact command): the
+   corpus's `manifest.sha256.json` goes to the **public**
+   `elevenmessenger/releases` repo at `prompt-registry/<slug>.json` via
+   `gh api -X PUT`. Its git history is the registry's tamper-evidence — a
+   few KB per accrual, and any after-the-fact change to a published
+   transcript shows as a dated hash change. (The manifest also uploads with
+   the corpus, so the bucket is self-describing.)
+4. `prompts.html` itself is a committed viewer page: copy it to the box's
    `/opt/lchat/status-pages/` like the other pages; the 5-minute publish
    re-uploads it.
 
