@@ -133,9 +133,9 @@ configured / Stripe is unreachable):
   "collected_month_cents": 1200,
   "expenses": { "month": "2026-07", "providers": [
     { "provider": "aws", "month_to_date_cents": 1234, "currency": "usd" },
-    { "provider": "hetzner", "monthly_cents": 1400, "currency": "eur" },
+    { "provider": "hetzner", "monthly_cents": 2094, "currency": "eur" },
     { "provider": "anthropic", "month_to_date_cents": 250, "currency": "usd" },
-    { "provider": "claude.ai", "monthly_cents": 2000, "currency": "usd" },
+    { "provider": "claude.ai", "to_date_cents": 229000, "currency": "eur" },
     { "provider": "dnsimple", "month_to_date_cents": 2450, "currency": "usd" },
     { "provider": "apple", "yearly_cents": 9900, "currency": "eur" }
   ] }
@@ -148,11 +148,13 @@ gross of positive `charge`/`payment` balance transactions since the month
 started (refunds and payouts excluded — it's gross income, not net cash).
 
 `expenses` is infrastructure spend, itemized per provider — the deliberate
-mirror image of income's aggregation (see the privacy rules above). Three
+mirror image of income's aggregation (see the privacy rules above). Four
 provider shapes exist, exactly one amount key each: metered providers carry
 `month_to_date_cents`, flat monthly subscriptions `monthly_cents`, flat
-yearly ones `yearly_cents` — each as billed, in its own billing currency (a
-yearly fee is published yearly, never divided into a fake monthly).
+yearly ones `yearly_cents`, and a cumulative operator-attested figure
+`to_date_cents` — each as billed, in its own billing currency (a yearly fee
+is published yearly, never divided into a fake monthly; a lifetime figure is
+published to date, never smeared into months).
 
 - **aws** — month-to-date UnblendedCost from Cost Explorer (a us-east-1
   global endpoint, regardless of where the bucket lives). CE bills ~$0.01
@@ -162,16 +164,34 @@ yearly fee is published yearly, never divided into a fake monthly).
   `STATUS_COSTS_MAX_AGE_HOURS` (default 6) or from a previous month. A
   failed refetch serves the same-month stale cache; failure with no cache
   omits the entry.
-- **hetzner** — Hetzner has no billing API, so the flat-rate box publishes
-  the honest operator-set constant `STATUS_HETZNER_MONTHLY_CENTS` (EUR);
-  unset omits it. Revisit if Hetzner ships a billing API.
+- **hetzner** — the flat-rate Hetzner Cloud servers. Hetzner has no billing
+  API, but the servers API prices each server: with `STATUS_HETZNER_TOKEN`
+  (a **read-only** Cloud API token) the generator computes the account's
+  monthly server cost from `GET /v1/servers` (pagination followed via
+  `meta.pagination.next_page`) — each server's embedded
+  `server_type.prices[]` entry for its own location, `price_monthly.gross`
+  summed, rounded once at the total. The prices carry no currency field, so
+  the published `eur` is the documented constant (Hetzner bills in EUR).
+  The figure is **server compute only** — primary IPs, backups, volumes,
+  and traffic overages price via the separate `/pricing` endpoint and are
+  deliberately not included. Same cache treatment as AWS but with 24h
+  default freshness (a flat price list changes ~never;
+  `STATUS_COSTS_MAX_AGE_HOURS` still overrides). Exactly one price entry
+  must match per server and every amount must parse cleanly, or the fetch
+  fails — and a failed figure is omitted, never misstated. The operator-set
+  constant `STATUS_HETZNER_MONTHLY_CENTS` (EUR) **overrides the API** when
+  set — operator truth wins; neither set omits the provider.
 - **anthropic** — the bot sidecars' API spend: month-to-date from the Admin
   API cost report (`GET /v1/organizations/cost_report`, daily buckets summed;
   amounts arrive as decimal cents, USD). Authenticated with
   `STATUS_ANTHROPIC_ADMIN_KEY` — an *Admin* key with read-only usage scope,
   not the sidecars' completion key. Same cache treatment as AWS.
-- **claude.ai** — the claude.ai subscription: fixed monthly with no API for
-  it, so the operator-set constant `STATUS_CLAUDE_MONTHLY_CENTS` (USD).
+- **claude.ai** — the claude.ai subscriptions: no API for them, and the
+  honest figure the operator can attest is **lifetime spend**, not a
+  monthly — so the operator-set constant `STATUS_CLAUDE_TO_DATE_CENTS`
+  (EUR) publishes as `to_date_cents`, the cumulative shape. It's an
+  estimate by nature, which is why the page labels it
+  "claude.ai · to date (approx.)".
 - **dnsimple** — the product domains (elevenmessenger.com, 11ch.at,
   11factor.org): month-to-date from the billing-charges API
   (`GET https://api.dnsimple.com/v2/{account}/billing/charges` with
@@ -252,7 +272,13 @@ carries the sources and the "as of" date).
 2. **Creds on the box**: write `/data/status.env` with
    `AWS_ACCESS_KEY_ID=…` / `AWS_SECRET_ACCESS_KEY=…` (the status-publisher
    key also covers the Cost Explorer read), plus the optional expense vars:
-   `STATUS_HETZNER_MONTHLY_CENTS=…`, `STATUS_CLAUDE_MONTHLY_CENTS=…`,
+   `STATUS_HETZNER_TOKEN=…` (a Hetzner Cloud API token minted **read-only**
+   in the project's Security → API tokens — it only lists servers here, and
+   is never echoed; store it in 1Password like the other per-service
+   tokens) and/or `STATUS_HETZNER_MONTHLY_CENTS=…` (operator constant —
+   overrides the token's API-computed figure when both are set),
+   `STATUS_CLAUDE_TO_DATE_CENTS=…` (cumulative lifetime claude.ai spend —
+   an operator-attested estimate, labelled "(approx.)" on the page),
    `STATUS_APPLE_YEARLY_CENTS=…`, `STATUS_ANTHROPIC_ADMIN_KEY=…` (an
    `sk-ant-admin…` key with read-only usage scope — never the sidecars'
    completion key), and `STATUS_DNSIMPLE_TOKEN=…` + `STATUS_DNSIMPLE_ACCOUNT=…`
@@ -287,15 +313,23 @@ origin unchanged.
   network, no upload. `STATUS_DRY_CAPACITY=getting-full|at-capacity` swaps in
   the capacity fixture set for that band (default: plenty).
   `STATUS_DRY_EXPENSES=omit` removes every expense source (asserts the whole
-  object is omitted); `STATUS_DRY_EXPENSES=stale-cache` fails both metered
+  object is omitted); `STATUS_DRY_EXPENSES=stale-cache` fails all four API
   fetches against a seeded, past-max-age same-month cache (asserts the stale
-  figures serve) — so the cache seams are testable end-to-end.
+  figures serve) — so the cache seams are testable end-to-end. The default
+  run computes hetzner from a two-page servers fixture (asserts pagination,
+  the per-location price match, and the cents rounding);
+  `STATUS_DRY_EXPENSES=hetzner-constant` sets the operator constant with the
+  fixture still resolvable (asserts the constant wins and the API is never
+  called).
 - `node test/status-contract.test.mjs` (in `npm test`) pins the pages' FIELDS
   manifests against the dry-run fixtures in `test/status-fixtures/` — if the
   generator's shape and the pages drift, it fails. It also allowlists the
   hosts/capacity schema **and** the expenses schema (any extra key fails, so
   a precise number or an account id can't ship), pins one fleet fixture per
-  capacity band (`fleet-getting-full.json`, `fleet-at-capacity.json`), and
-  pins expense omission (`books-no-expenses.json`). Regenerate fixtures from
-  a fresh dry-run after changing the generator (the per-band ones via
-  `STATUS_DRY_CAPACITY`, the no-expenses one via `STATUS_DRY_EXPENSES=omit`).
+  capacity band (`fleet-getting-full.json`, `fleet-at-capacity.json`), pins
+  expense omission (`books-no-expenses.json`), and pins hetzner's
+  API-computed cents + constant override (`books.json` /
+  `books-hetzner-constant.json`). Regenerate fixtures from a fresh dry-run
+  after changing the generator (the per-band ones via `STATUS_DRY_CAPACITY`,
+  the no-expenses one via `STATUS_DRY_EXPENSES=omit`, the hetzner-constant
+  one via `STATUS_DRY_EXPENSES=hetzner-constant`).
