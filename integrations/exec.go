@@ -128,7 +128,13 @@ func Execute(m *Manifest, opID string, args map[string]string, token string) (st
 	if scheme == "" {
 		scheme = "Bearer"
 	}
-	req.Header.Set("Authorization", scheme+" "+token)
+	if scheme == "none" {
+		// Bare-token APIs: Linear rejects a Bearer prefix on personal API
+		// keys — the header value is the token alone.
+		req.Header.Set("Authorization", token)
+	} else {
+		req.Header.Set("Authorization", scheme+" "+token)
+	}
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
 	}

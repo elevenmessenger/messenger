@@ -184,6 +184,73 @@ func TestExecuteUnknownOp(t *testing.T) {
 	}
 }
 
+// graphqlManifest pins the Linear pattern: a bare-token Authorization header
+// ("none" — Linear rejects a Bearer prefix on personal API keys) and GraphQL
+// ops whose query text is full of braces that must pass through the
+// placeholder machinery untouched, member input riding only in the variables
+// map. Every brace in query text keeps a space inside (`{ nodes ` not
+// `{nodes`) so nothing can read as a `{arg}` placeholder.
+const graphqlManifest = `{
+  "schema": 1,
+  "id": "testsvc",
+  "name": "TestSvc",
+  "category": "test",
+  "auth": { "kind": "pat", "base": "https://api.testsvc.example", "authorization": "none" },
+  "ops": [
+    { "id": "issues.list", "label": "Issues", "access": "read", "method": "POST", "path": "/graphql",
+      "args": { "team": { "required": true } },
+      "body_json": {
+        "query": "query($team: String!) { issues(filter: { team: { key: { eq: $team } } }) { nodes { identifier title } } }",
+        "variables": { "team": "{team}" }
+      },
+      "pick": { "root": "data.issues.nodes", "fields": ["identifier", "title"] } }
+  ]
+}`
+
+func TestExecuteGraphQLBareTokenAndBracePassthrough(t *testing.T) {
+	m, err := Parse([]byte(graphqlManifest))
+	if err != nil {
+		t.Fatalf("graphql manifest: %v", err)
+	}
+	got := &captured{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got.auth = r.Header.Get("Authorization")
+		got.body, _ = io.ReadAll(r.Body)
+		io.WriteString(w, `{"data":{"issues":{"nodes":[{"identifier":"ENG-1","title":"Fix login","estimate":3}]}}}`)
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("LCHAT_INTEGRATIONS_BASE_TESTSVC", srv.URL)
+
+	body, err := Execute(m, "issues.list", map[string]string{"team": "ENG"}, "lin_api_tok")
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	// "none" sends the token alone — no scheme prefix.
+	if got.auth != "lin_api_tok" {
+		t.Errorf("authorization: %q", got.auth)
+	}
+	var sent struct {
+		Query     string            `json:"query"`
+		Variables map[string]string `json:"variables"`
+	}
+	if err := json.Unmarshal(got.body, &sent); err != nil {
+		t.Fatalf("body %q: %v", got.body, err)
+	}
+	// The query's GraphQL braces arrive byte-identical (none is a
+	// placeholder); the member's value rides only in variables.
+	if sent.Query != `query($team: String!) { issues(filter: { team: { key: { eq: $team } } }) { nodes { identifier title } } }` {
+		t.Errorf("query mangled: %q", sent.Query)
+	}
+	if sent.Variables["team"] != "ENG" {
+		t.Errorf("variables: %v", sent.Variables)
+	}
+	// The dot-path pick root descends the GraphQL data envelope; undeclared
+	// fields (estimate) are dropped.
+	if body != `[{"identifier":"ENG-1","title":"Fix login"}]` {
+		t.Errorf("projected body: %q", body)
+	}
+}
+
 // pickManifest declares ops with response projections: an enveloped list
 // (DNSimple's {"data": […]} shape), a bare object with a nested dot-path
 // field (GitHub's user.login shape), and a root-only descent.
