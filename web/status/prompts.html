@@ -15,36 +15,12 @@
 <meta name="color-scheme" content="light dark" />
 <title>Eleven — the prompt registry</title>
 <link rel="icon" type="image/png" href="./icon-192.png" />
+<link rel="stylesheet" href="./status.css" />
 <style>
-  /* Same validated palette roles as index.html / carbon.html. */
-  :root {
-    --plane: #f9f9f7; --surface: #fcfcfb;
-    --ink: #0b0b0b; --ink-2: #52514e;
-    --grid: #e1e0d9; --border: rgba(11,11,11,0.10);
-    --series: #4a3aa7;
-    --bad: #b23030;
-    --link: #4a3aa7;
-    --redact-bg: #f3e9d8; --redact-ink: #7a5b16;
-  }
-  @media (prefers-color-scheme: dark) {
-    :root {
-      --plane: #0d0d0d; --surface: #1a1a19;
-      --ink: #ffffff; --ink-2: #c3c2b7;
-      --grid: #2c2c2a; --border: rgba(255,255,255,0.10);
-      --series: #9085e9;
-      --bad: #e66767;
-      --link: #9085e9;
-      --redact-bg: #3a3220; --redact-ink: #e0c274;
-    }
-  }
-  * { box-sizing: border-box; margin: 0; }
-  body {
-    background: var(--plane); color: var(--ink);
-    font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
-    padding: 24px 16px 48px;
-  }
+  /* Prompt-ledger-only styles; the tokens, reset, masthead, and the six-item
+     nav live in status.css. This page is wider than the others and adds the
+     search controls, the sessions table, and the transcript viewer. */
   .wrap { max-width: 860px; margin: 0 auto; }
-  a { color: var(--link); }
   a:focus-visible, summary:focus-visible, button:focus-visible, input:focus-visible {
     outline: 2px solid var(--series); outline-offset: 2px; border-radius: 4px;
   }
@@ -119,21 +95,29 @@
   }
   .legend dt { font-weight: 600; margin-top: 8px; }
   .legend dd { color: var(--ink-2); margin-left: 0; }
-  nav.status-nav { margin-bottom: 4px; font-size: 0.9rem; }
   .backlink { display: inline-block; margin: 8px 0; }
   #viewer-status[hidden], #viewer[hidden], #home[hidden] { display: none; }
 </style>
 </head>
 <body>
 <div class="wrap">
-  <nav class="status-nav" aria-label="Status pages">
-    <a href="./index.html">fleet</a> · <a href="./books.html">the books</a> ·
-    <a href="./security.html">security</a> · <a href="./carbon.html">carbon</a> ·
-    <a href="./contributors.html">contributors</a> · <strong>prompts</strong>
+  <header>
+    <img src="./icon-192.png" alt="" />
+    <div>
+      <p class="brand">Eleven Messenger</p>
+      <h1>The prompt registry</h1>
+    </div>
+  </header>
+  <nav class="status-nav" aria-label="Status">
+    <a href="./index.html">Fleet</a>
+    <a href="./books.html">Income &amp; Expenditure</a>
+    <a href="./security.html">Security</a>
+    <a href="./carbon.html">Carbon use</a>
+    <a href="./contributors.html">Contributors</a>
+    <span aria-current="page">Prompt Ledger</span>
   </nav>
 
   <div id="home">
-    <h1>The prompt registry</h1>
     <!-- 👨 Paul's wording — do not rewrite -->
     <p class="sub">Every AI session transcript behind Eleven, published whole, secrets
     redacted. If an AI vendor can see it, you should be able to see it too.</p>
@@ -171,6 +155,13 @@
       <summary>What gets redacted, and why</summary>
       <dl class="legend" id="legend"></dl>
     </details>
+
+    <p class="meta">🤖 Verifying the record: each contributor's corpus carries a
+    <code>manifest.sha256.json</code> naming the hash of every published file, and its
+    history in the public
+    <a href="https://github.com/elevenmessenger/releases/commits/main/prompt-registry">releases
+    repo's hash ledger</a> is the tamper-evidence — if a published transcript ever
+    changed after the fact, that history shows when.</p>
 
     <div class="card totals" id="totals" aria-live="polite"></div>
 
@@ -296,18 +287,55 @@
     return d;
   }
 
+  // The corpus is per-contributor: prompts/contributors.json lists every
+  // slug, each with its own index/prompts/issues under prompts/<slug>/…, and
+  // the page merges them here. A corpus published before the manifest existed
+  // (flat prompts/index.json) still loads via the fallback.
+  const prefixById = new Map(); // session id → "slug/" for transcript fetches
+  const jf = async (p) => { const r = await fetch(p); if (!r.ok) throw 0; return r.json(); };
   let index, promptsDoc;
   try {
-    index = await (await fetch("./prompts/index.json")).json();
-    promptsDoc = await (await fetch("./prompts/prompts.json")).json();
+    let sessions = [], prompts = [], why = {}, omitted = 0, source = null;
+    try {
+      const manifest = await jf("./prompts/contributors.json");
+      const parts = (await Promise.all((manifest.contributors || []).map(async (c) => {
+        try {
+          const idx = await jf("./prompts/" + encodeURIComponent(c.slug) + "/index.json");
+          const pr = await jf("./prompts/" + encodeURIComponent(c.slug) + "/prompts.json").catch(() => ({ prompts: [] }));
+          const iss = await jf("./prompts/" + encodeURIComponent(c.slug) + "/issues.json").catch(() => ({}));
+          return { slug: c.slug, idx, pr, iss };
+        } catch { return null; } // listed but not uploaded yet
+      }))).filter(Boolean);
+      if (!parts.length) throw 0;
+      for (const p of parts) {
+        for (const s of p.idx.sessions || []) { prefixById.set(s.id, p.slug + "/"); sessions.push(s); }
+        prompts.push(...(p.pr.prompts || []));
+        Object.assign(why, p.idx.why || {});
+        Object.assign(ISSUES, p.iss || {});
+        omitted += (p.idx.totals && p.idx.totals.omitted) || 0;
+        source = source || p.idx.source;
+      }
+    } catch {
+      // pre-manifest flat layout
+      const idx = await jf("./prompts/index.json");
+      sessions = idx.sessions || []; why = idx.why || {};
+      omitted = (idx.totals && idx.totals.omitted) || 0; source = idx.source;
+      prompts = (await jf("./prompts/prompts.json").catch(() => ({ prompts: [] }))).prompts || [];
+      try { Object.assign(ISSUES, await jf("./prompts/issues.json")); } catch {}
+    }
+    sessions.sort((a, b) => (b.started_at || "").localeCompare(a.started_at || ""));
+    index = { sessions, why, source, totals: {
+      sessions: sessions.length,
+      prompts: sessions.reduce((a, s) => a + (s.prompts || 0), 0),
+      redactions: sessions.reduce((a, s) => a + (s.redactions || 0), 0),
+      withheld: sessions.filter((s) => s.withheld).length,
+      omitted,
+    } };
+    promptsDoc = { prompts };
   } catch {
     $("totals").textContent = "The registry corpus hasn’t been uploaded yet.";
     return;
   }
-  try {
-    const r = await fetch("./prompts/issues.json");
-    if (r.ok) ISSUES = await r.json();
-  } catch {} // no titles — GitHub links fall back to repo#n
   WHY = index.why || {};
   const allPrompts = promptsDoc.prompts || [];
   const contributors = [...new Set(allPrompts.map((p) => p.c).filter(Boolean))];
@@ -498,13 +526,13 @@
     $("viewer-status").textContent = "Loading transcript (" + fmtBytes(s.bytes) + ")…";
     let raw, gists = {};
     try {
-      raw = await (await fetch("./prompts/" + encodeURIComponent(id) + ".jsonl")).text();
+      raw = await (await fetch("./prompts/" + (prefixById.get(id) || "") + encodeURIComponent(id) + ".jsonl")).text();
     } catch {
       $("viewer-status").textContent = "Couldn’t load the transcript.";
       return;
     }
     try {
-      const r = await fetch("./prompts/" + encodeURIComponent(id) + ".sum.json");
+      const r = await fetch("./prompts/" + (prefixById.get(id) || "") + encodeURIComponent(id) + ".sum.json");
       if (r.ok) gists = (await r.json()).gists || {};
     } catch {} // no gists — labels fall back to each reply's first line
     $("viewer-status").hidden = true;

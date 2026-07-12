@@ -905,8 +905,41 @@ public final class ChatFeedModel: ObservableObject {
         messages = list
     }
 
+    /// The message ids a fetched page's delete tombstones evict (#582): each
+    /// tombstone row is the stored form of the live "delete" frame, for
+    /// clients that were offline when it fired. Pure (hence nonisolated) —
+    /// shared with BackgroundSync and pinned by the tombstone_delete vector.
+    nonisolated public static func tombstoneEvictions(_ rows: [ServerMessage]) -> [Int64] {
+        rows.compactMap { row in
+            guard let t = row.tombstone_of, t > 0 else { return nil }
+            return t
+        }
+    }
+
     private func foldPageDetached(_ rows: [ServerMessage]) async {
         guard let key else { return }
+        // Deletes that happened while this device was away: evict before the
+        // fold, mirroring the live "delete" frame (list, group-app events,
+        // store) — minus its implosion animation; a reconcile is silent.
+        let evict = Self.tombstoneEvictions(rows)
+        if !evict.isEmpty {
+            var pruned = messages
+            pruned.removeAll { evict.contains($0.id) }
+            if pruned.count != messages.count {
+                Self.refreshReplyCounts(&pruned)
+                messages = pruned
+            }
+            var unfolded = false
+            for id in evict where groupAppsEvents.removeValue(forKey: id) != nil { unfolded = true }
+            if unfolded { recomputeGroupApps() }
+            let instanceID = instance.id
+            let tid = threadID
+            Task.detached(priority: .utility) {
+                for id in evict {
+                    await MessageStore.shared.delete(instance: instanceID, thread: tid, id: id)
+                }
+            }
+        }
         let myUserId = self.myUserId
         let screenName = self.instance.screenName
         let wantGroupApps = threadKind == "group"
@@ -918,6 +951,7 @@ public final class ChatFeedModel: ObservableObject {
             var events: [(Int64, GroupApps.Event)] = []
             var reacts: [MessagePayload] = []
             for row in rows {
+                if (row.tombstone_of ?? 0) > 0 { continue } // evicted above; empty blob, nothing to fold
                 if wantGroupApps, let e = Self.groupAppsEvent(row.blob, key: key) {
                     events.append((row.id, e))
                 }

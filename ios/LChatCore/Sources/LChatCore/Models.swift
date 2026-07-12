@@ -110,12 +110,17 @@ public struct RosterEntry: Codable, Equatable {
 
 // GET /api/messages row. The blob is opaque to the server; it may contain an
 // encrypted reaction event (type="reaction"), which the client decrypts and folds
-// into message reactions. edited_at marks server-side edits.
+// into message reactions. edited_at marks server-side edits. A non-nil
+// tombstone_of marks a delete tombstone (#581): the server hard-deleted that
+// message id and left this empty row so forward catch-up conveys the delete —
+// fold it exactly like the live "delete" frame (the tombstone_delete vector in
+// chat.json pins this).
 public struct ServerMessage: Codable, Identifiable {
     public let id: Int64
     public let created_at: Int64
     public let blob: String
     public var edited_at: Int64?
+    public var tombstone_of: Int64?
 }
 
 // One emoji's tally on a message. Decodes both server shapes: history rows

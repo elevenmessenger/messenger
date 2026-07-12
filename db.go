@@ -1911,6 +1911,66 @@ func (db *DB) instanceKeyHolders() ([]string, error) {
 	return out, rows.Err()
 }
 
+// lastReadActivity is the newest read watermark across a set of users — the
+// durable "when were they last around" proxy (#785): read marks persist and
+// advance with any real use, unlike the in-memory presence map that resets on
+// restart. 0 when none of them ever read anything.
+func (db *DB) lastReadActivity(userIDs []string) (int64, error) {
+	if len(userIDs) == 0 {
+		return 0, nil
+	}
+	args := make([]any, len(userIDs))
+	marks := make([]string, len(userIDs))
+	for i, u := range userIDs {
+		args[i] = u
+		marks[i] = "?"
+	}
+	var at sql.NullInt64
+	err := db.sql.QueryRow(
+		"SELECT MAX(last_read_at) FROM read_marks WHERE user_id IN ("+strings.Join(marks, ",")+")",
+		args...,
+	).Scan(&at)
+	if err != nil {
+		return 0, err
+	}
+	return at.Int64, nil
+}
+
+// resetInstanceKey is the admin break-glass for an ORPHANED instance key
+// (#785): every holder gone for good, so no one can ever be granted it and
+// every newer member stays keyless. Dropping all holder rows lets the next
+// member to boot mint a fresh key (setupInstanceKey's bootstrap branch) and
+// grant it outward as people come online. The old key's sealed blobs are
+// unreadable forever, so this also clears what can regrow and demotes what
+// can't:
+//   - members' sealed name/photo/about columns → NULL (each republishes their
+//     name on next load; photos/abouts are re-entered)
+//   - open groups gated under the instance key → invite-only, open_key
+//     dropped (members keep their thread keys; an admin can re-open the
+//     group afterwards, which wraps its key under the NEW instance key)
+//   - member apps/bots stay as rows but skip as undecryptable — deleting
+//     user content outright is worse than leaving it inert
+//
+// The server never sees any key either way — this deletes wrapped blobs it
+// could never open.
+func (db *DB) resetInstanceKey() error {
+	tx, err := db.sql.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, q := range []string{
+		"DELETE FROM instance_keys",
+		"UPDATE users SET label_blob = NULL, avatar_blob = NULL, avatar_alt_blob = NULL, description_blob = NULL",
+		"UPDATE threads SET visibility = 'invite', open_key = NULL, default_join = 0 WHERE visibility = 'open' AND (open_tier IS NULL OR open_tier = '')",
+	} {
+		if _, err := tx.Exec(q); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
 // grantInstanceKey wraps the instance key to a member who doesn't yet hold it.
 // DO NOTHING (not overwrite): any member may call this for any user id, so
 // overwriting would let one member replace another's good wrapped key with junk

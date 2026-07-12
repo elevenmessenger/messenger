@@ -76,6 +76,7 @@
 // prefixes) are the real net for labelled secrets.
 import { readFileSync, writeFileSync, readdirSync, existsSync, mkdirSync, rmSync, renameSync, statSync } from "node:fs";
 import { execSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { join, basename } from "node:path";
 import os from "node:os";
 
@@ -106,6 +107,10 @@ function sourceLabel() {
 }
 const source = sourceLabel();
 const contributor = argAll("--contributor")[0] || source;
+// Multi-contributor layout: each machine publishes under its own slug prefix
+// (prompts/<slug>/…) so corpora never clobber each other; the page merges
+// every contributor listed in prompts/contributors.json.
+const slug = contributor.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || source;
 
 // Session-level controls: withhold (tombstone) / omit (aggregate count only).
 const sessionCtl = new Map();
@@ -279,7 +284,13 @@ console.log("transcript dirs: " + dirs.length + ", sessions: " + files.length + 
 
 const tmp = outRoot + ".building";
 rmSync(tmp, { recursive: true, force: true });
-mkdirSync(join(tmp, "prompts"), { recursive: true });
+mkdirSync(join(tmp, "prompts", slug), { recursive: true });
+// Cache reads prefer the slug prefix, falling back to the pre-multi flat
+// layout so an existing corpus's summaries/gists survive the migration.
+const priorPath = (f) => {
+  const p = join(outRoot, "prompts", slug, f);
+  return existsSync(p) ? p : join(outRoot, "prompts", f);
+};
 
 // Real user prompts in a user turn: plain-string content, or its text blocks —
 // skipping tool results, harness wrappers (<system-reminder>, <command-…>),
@@ -342,7 +353,7 @@ for (const file of files) {
     continue;
   }
   const body = outLines.join("\n") + "\n";
-  if (!checkOnly) writeFileSync(join(tmp, "prompts", id + ".jsonl"), body);
+  if (!checkOnly) writeFileSync(join(tmp, "prompts", slug, id + ".jsonl"), body);
   const redactions = Object.values(tally).reduce((a, b) => a + b, 0);
   for (const [k, v] of Object.entries(tally)) grandTally[k] = (grandTally[k] || 0) + v;
   sessions.push({ id, source, contributor, models: [...models].sort(),
@@ -360,7 +371,7 @@ const HAIKU = "claude-haiku-4-5-20251001";
 const apiKey = process.env.ANTHROPIC_API_KEY;
 const prevSummaries = new Map();
 try {
-  for (const s of JSON.parse(readFileSync(join(outRoot, "prompts", "index.json"), "utf8")).sessions) {
+  for (const s of JSON.parse(readFileSync(priorPath("index.json"), "utf8")).sessions) {
     if (s.summary) prevSummaries.set(s.id + ":" + s.lines, s.summary);
   }
 } catch {} // first run, or no prior corpus — nothing cached
@@ -440,7 +451,7 @@ if (apiKey && !checkOnly) {
 // rebuild never loses them. Transcripts are append-only, so keys never drift.
 if (!checkOnly) {
   const loadPrior = (id) => {
-    try { return JSON.parse(readFileSync(join(outRoot, "prompts", id + ".sum.json"), "utf8")).gists || {}; }
+    try { return JSON.parse(readFileSync(priorPath(id + ".sum.json"), "utf8")).gists || {}; }
     catch { return {}; }
   };
   let calls = 0, failed = 0, total = 0, cachedN = 0;
@@ -463,7 +474,7 @@ if (!checkOnly) {
         const g = redactString(gists[r.k], {}); // re-pass today's rules
         if (g) keep[r.k] = g;
       }
-      if (Object.keys(keep).length) writeFileSync(join(tmp, "prompts", id + ".sum.json"), JSON.stringify({ gists: keep }));
+      if (Object.keys(keep).length) writeFileSync(join(tmp, "prompts", slug, id + ".sum.json"), JSON.stringify({ gists: keep }));
     }
   }));
   console.log(apiKey
@@ -486,7 +497,7 @@ if (!checkOnly) {
     }
   }
   let issues = {};
-  try { issues = JSON.parse(readFileSync(join(outRoot, "prompts", "issues.json"), "utf8")); } catch {}
+  try { issues = JSON.parse(readFileSync(priorPath("issues.json"), "utf8")); } catch {}
   let fetched = 0, failedI = 0;
   for (const u of urls) {
     if (issues[u]) continue;
@@ -500,7 +511,7 @@ if (!checkOnly) {
   }
   const keepI = {};
   for (const u of urls) if (issues[u]) keepI[u] = issues[u];
-  writeFileSync(join(tmp, "prompts", "issues.json"), JSON.stringify(keepI));
+  writeFileSync(join(tmp, "prompts", slug, "issues.json"), JSON.stringify(keepI));
   console.log("issue titles: " + Object.keys(keepI).length + "/" + urls.size + " resolved (" + fetched + " fetched, " + failedI + " failed)");
 }
 
@@ -515,22 +526,64 @@ const index = {
   sessions,
 };
 if (!checkOnly) {
-  writeFileSync(join(tmp, "prompts", "index.json"), JSON.stringify(index, null, 1));
-  writeFileSync(join(tmp, "prompts", "prompts.json"),
+  writeFileSync(join(tmp, "prompts", slug, "index.json"), JSON.stringify(index, null, 1));
+  writeFileSync(join(tmp, "prompts", slug, "prompts.json"),
     JSON.stringify({ generated_at: index.generated_at, prompts: allPrompts }));
+}
+
+// ---- contributors manifest ----------------------------------------------------
+// Merge this machine's entry into the LIVE manifest (public read, no creds
+// needed) so uploading it never drops other contributors. If the manifest
+// can't be reached, only this machine's entry is written and the log says
+// not to upload contributors.json from that build.
+const MANIFEST_URL = process.env.LCHAT_REGISTRY_MANIFEST_URL ||
+  "https://status.elevenmessenger.com/prompts/contributors.json";
+let manifestLive = false;
+if (!checkOnly) {
+  let manifest = { contributors: [] };
+  try {
+    const r = await fetch(MANIFEST_URL);
+    if (r.ok) {
+      const j = await r.json();
+      if (Array.isArray(j.contributors)) { manifest = j; manifestLive = true; }
+    } else if (r.status === 403 || r.status === 404) {
+      manifestLive = true; // the bucket answered: no manifest yet — first publish
+    }
+  } catch {}
+  manifest.contributors = [...manifest.contributors.filter((c) => c.slug !== slug), { slug, name: contributor }]
+    .sort((a, b) => a.slug.localeCompare(b.slug));
+  writeFileSync(join(tmp, "prompts", "contributors.json"), JSON.stringify(manifest, null, 1));
 }
 
 // ---- fail-closed verification --------------------------------------------------
 let bad = 0;
 if (!checkOnly) {
-  for (const f of readdirSync(join(tmp, "prompts"))) {
-    const hits = detect(readFileSync(join(tmp, "prompts", f), "utf8"), f.endsWith(".json"));
+  const files = [
+    ...readdirSync(join(tmp, "prompts")).filter((f) => f.endsWith(".json")).map((f) => join(tmp, "prompts", f)),
+    ...readdirSync(join(tmp, "prompts", slug)).map((f) => join(tmp, "prompts", slug, f)),
+  ];
+  for (const path of files) {
+    const f = basename(path);
+    const hits = detect(readFileSync(path, "utf8"), f.endsWith(".json"));
     if (hits.length) { bad++; console.error("LEAK " + f + ": " + hits.join(", ")); }
   }
   if (bad) {
     console.error("\n" + bad + " file(s) failed post-redaction scan — corpus NOT published, left in " + tmp);
     process.exit(1);
   }
+  // The hash ledger entry: sha256 of every published file under this slug,
+  // committed to the PUBLIC elevenmessenger/releases repo (its git history is
+  // the tamper-evidence — see docs/status.md § The prompt registry). Written
+  // after verification so it hashes exactly what publishes; also uploaded
+  // with the corpus so the bucket is self-describing.
+  const hashed = {};
+  for (const f of readdirSync(join(tmp, "prompts", slug)).sort()) {
+    hashed[f] = "sha256:" + createHash("sha256").update(readFileSync(join(tmp, "prompts", slug, f))).digest("hex");
+  }
+  const ledger = { generated_at: index.generated_at, contributor, slug,
+    totals: index.totals, files: hashed };
+  writeFileSync(join(tmp, "prompts", slug, "manifest.sha256.json"), JSON.stringify(ledger, null, 1));
+
   rmSync(join(outRoot, "prompts"), { recursive: true, force: true });
   mkdirSync(outRoot, { recursive: true });
   renameSync(join(tmp, "prompts"), join(outRoot, "prompts"));
@@ -541,4 +594,16 @@ const mb = (n) => (n / 1048576).toFixed(1) + " MB";
 console.log("sessions: " + sessions.length + ", prompts: " + index.totals.prompts +
   ", redactions: " + index.totals.redactions + " " + JSON.stringify(grandTally));
 console.log("corpus: " + mb(sessions.reduce((a, s) => a + (s.bytes || 0), 0)) +
-  (checkOnly ? " (check-only, nothing written)" : " → " + join(outRoot, "prompts")));
+  (checkOnly ? " (check-only, nothing written)" : " → " + join(outRoot, "prompts", slug)));
+if (!checkOnly) {
+  console.log("\nsync (own prefix only, then the manifest):" +
+    "\n  aws s3 sync " + join(outRoot, "prompts", slug) + " s3://<status-bucket>/prompts/" + slug + " --delete --cache-control max-age=300" +
+    (manifestLive
+      ? "\n  aws s3 cp " + join(outRoot, "prompts", "contributors.json") + " s3://<status-bucket>/prompts/contributors.json --cache-control max-age=300"
+      : "\n  ⚠ manifest built OFFLINE — do NOT upload contributors.json (it would drop other contributors); re-run online first"));
+  console.log("ledger (public tamper-evidence — commit the hash manifest to elevenmessenger/releases):" +
+    "\n  gh api -X PUT repos/elevenmessenger/releases/contents/prompt-registry/" + slug + ".json" +
+    " -f message='prompt-registry: accrue " + slug + "'" +
+    " -f content=\"$(base64 -i " + join(outRoot, "prompts", slug, "manifest.sha256.json") + ")\"" +
+    " -f sha=\"$(gh api repos/elevenmessenger/releases/contents/prompt-registry/" + slug + ".json --jq .sha 2>/dev/null || true)\"");
+}
