@@ -1018,7 +1018,7 @@ export const app = defineApp({
               `Ban ${rep.reported_name}? They're removed from the space and can't rejoin with any invite. This can't be undone.`,
             )
           )
-            return true;
+            return "keep";
           if (!(await bridge.banFromSpace(rep.reported_id))) return false;
           return bridge.resolveReport(rep.id, "banned");
         });
