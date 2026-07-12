@@ -1821,10 +1821,15 @@ function openReportSheet({ uid, threadId, message }) {
       if (!r.ok) throw new Error("server");
       if (blockCb.checked) await setPersonBlocked(uid, true);
       else if (muteCb.checked) setPersonMuted(uid, true);
-      // Swap the sheet's actions for the confirmation — no floating toast.
-      foot.remove();
-      note.textContent = "Sent. The admins will take it from here.";
-      setTimeout(() => backdrop.remove(), 1500);
+      // Success replaces the WHOLE sheet — a frozen form with its buttons
+      // gone reads as broken, not done. role=status so AT announces it.
+      card.textContent = "";
+      const done = document.createElement("div");
+      done.className = "report-done";
+      done.setAttribute("role", "status");
+      done.textContent = "✓ Report sent — the admins will take it from here.";
+      card.appendChild(done);
+      setTimeout(() => backdrop.remove(), 1400);
     } catch {
       unfreeze("Couldn't send — try again");
     }
