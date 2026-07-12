@@ -59,6 +59,7 @@ public struct ReportSheet: View {
     @State private var category: String? // "spam" | "harassment" | "other"
     @State private var note = ""
     @State private var alsoMute = false
+    @State private var alsoBlock = false
     @State private var sending = false
     @State private var sent = false
     @State private var errorText: String?
@@ -147,6 +148,14 @@ public struct ReportSheet: View {
                     .toggleStyle(.switch)
             }
 
+            // …or to also cut contact entirely (hidden once already blocked).
+            // Checking it wins over Also-mute on send — block implies mute.
+            if !store.blockedPeople.contains(uid) {
+                Toggle("Also block \(who) (mutes, ends your DM, stops new contact)",
+                       isOn: $alsoBlock)
+                    .toggleStyle(.switch)
+            }
+
             // Status + actions — all inline, never an alert or a toast.
             if sent {
                 Text("Sent. The admins will take it from here.")
@@ -231,9 +240,11 @@ public struct ReportSheet: View {
             }
             switch await store.fileReport(reportedID: uid, threadID: threadID, blobs: blobs) {
             case .ok:
-                // Fire-and-forget like the web: the mute applies locally at
-                // once; its sealed-prefs save syncs on its own clock.
-                if alsoMute { Task { await store.setPersonMuted(uid: uid, muted: true) } }
+                // Fire-and-forget like the web: the mute/block applies
+                // locally as soon as it lands; block WINS over mute (it
+                // already implies one), the web's exact else-if.
+                if alsoBlock { Task { await store.setPersonBlocked(uid: uid, on: true) } }
+                else if alsoMute { Task { await store.setPersonMuted(uid: uid, muted: true) } }
                 sending = false
                 sent = true
                 try? await Task.sleep(nanoseconds: 1_500_000_000)

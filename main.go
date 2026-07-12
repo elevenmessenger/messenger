@@ -453,6 +453,9 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("GET /api/prefs", s.getPrefs)
 	mux.HandleFunc("POST /api/prefs", s.postPrefs)
 	mux.HandleFunc("POST /api/dm-privacy", s.postDMPrivacy)
+	mux.HandleFunc("GET /api/blocks", s.getBlocks)
+	mux.HandleFunc("POST /api/blocks", s.postBlock)
+	mux.HandleFunc("DELETE /api/blocks/{id}", s.deleteBlock)
 	mux.HandleFunc("POST /api/reports", s.postReport)
 	mux.HandleFunc("GET /api/admin/reports", s.adminReports)
 	mux.HandleFunc("POST /api/admin/reports/{id}/resolve", s.resolveReportHandler)
@@ -1438,6 +1441,13 @@ func (s *Server) postThreadMember(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusBadRequest, "bad member")
 		return
 	}
+	// A block cuts indirect contact too (issue #578): neither side can pull
+	// the other into a group. Same generic refusal as elsewhere — the add just
+	// doesn't work, with no hint of which mechanism said no.
+	if s.db.blockedEither(uid, body.UserID) {
+		httpError(w, http.StatusForbidden, "can't add this member")
+		return
+	}
 	// Adding an existing member is a no-op, checked here on purpose: a
 	// self-serve joiner of an open group has membership but no thread_keys
 	// row, and that empty slot must not be fillable with another member's
@@ -2405,10 +2415,18 @@ func (s *Server) postThreadPinned(w http.ResponseWriter, r *http.Request) {
 // onboarding speaks through Eleven's welcome DM — and the setting's UI copy
 // says so out loud rather than implying an absolute wall.
 func (s *Server) dmAllowed(from, to string) bool {
-	if s.db.userDMPrivacy(to) != "nobody" {
+	// Admins and bots pass both doors — the operator must stay reachable (a
+	// reported member could otherwise dodge a formal warning by blocking the
+	// admin), and onboarding speaks through Eleven's welcome DM.
+	if s.db.userRole(from) == "admin" || s.db.isAgent(from) {
 		return true
 	}
-	return s.db.userRole(from) == "admin" || s.db.isAgent(from)
+	// A block cuts contact in both directions, whoever asks (issue #578) —
+	// the blocker unblocks first if they change their mind.
+	if s.db.blockedEither(from, to) {
+		return false
+	}
+	return s.db.userDMPrivacy(to) != "nobody"
 }
 
 // postDMPrivacy sets the caller's own DM door: "" / "everyone" (anyone in the
@@ -2445,6 +2463,101 @@ func (s *Server) postDMPrivacy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "dm_privacy": v})
+}
+
+// getBlocks lists who the caller has blocked — their own list only.
+func (s *Server) getBlocks(w http.ResponseWriter, r *http.Request) {
+	token := r.URL.Query().Get("token")
+	if !s.tokenOK(token) {
+		httpError(w, http.StatusForbidden, "not a member")
+		return
+	}
+	uid, ok := s.db.deviceTokenUser(token)
+	if !ok {
+		httpError(w, http.StatusForbidden, "no user for token")
+		return
+	}
+	list, err := s.db.blocksOf(uid)
+	if err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"blocked": list})
+}
+
+// postBlock blocks a member (issue #578): records the no-new-contact rule and
+// ends any existing DM with them (the closed-DM machinery, so message/edit/
+// typing refusals and the closed banner all follow). The blocked party is
+// never told — they see the same silence and generic refusals a closed DM
+// door produces.
+func (s *Server) postBlock(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Token  string `json:"token"`
+		UserID string `json:"user_id"`
+	}
+	if json.NewDecoder(r.Body).Decode(&body) != nil {
+		httpError(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	if !s.tokenOK(body.Token) {
+		httpError(w, http.StatusForbidden, "not a member")
+		return
+	}
+	uid, ok := s.db.deviceTokenUser(body.Token)
+	if !ok {
+		httpError(w, http.StatusForbidden, "no user for token")
+		return
+	}
+	if body.UserID == "" || body.UserID == uid || !s.db.userExists(body.UserID) {
+		httpError(w, http.StatusBadRequest, "bad user_id")
+		return
+	}
+	if err := s.db.setBlocked(uid, body.UserID, true); err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	// Block implies the conversation ends now, not at the next refusal.
+	if tid, found, _ := s.db.dmThreadFor(uid, body.UserID); found {
+		if closed, _ := s.db.dmClosed(tid); !closed {
+			_ = s.db.closeDM(tid, uid)
+			members, _ := s.db.memberUserIDs(tid)
+			set := map[string]bool{}
+			for _, m := range members {
+				_ = s.db.setThreadHidden(m, tid, true)
+				set[m] = true
+			}
+			out, _ := json.Marshal(map[string]any{"type": "dm_closed", "thread_id": tid})
+			s.hub.broadcast <- outbound{members: set, data: out}
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// deleteBlock unblocks. Deliberately narrow: the DM stays closed (reopen is
+// its own step, through the other person's DM door) and any client-side mute
+// stays put — unblocking restores the possibility of contact, nothing more.
+func (s *Server) deleteBlock(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Token string `json:"token"`
+	}
+	if json.NewDecoder(r.Body).Decode(&body) != nil {
+		httpError(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	if !s.tokenOK(body.Token) {
+		httpError(w, http.StatusForbidden, "not a member")
+		return
+	}
+	uid, ok := s.db.deviceTokenUser(body.Token)
+	if !ok {
+		httpError(w, http.StatusForbidden, "no user for token")
+		return
+	}
+	if err := s.db.setBlocked(uid, r.PathValue("id"), false); err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 // postCloseDM ends a DM for both parties (issue #578): it drops off both

@@ -414,6 +414,18 @@ CREATE TABLE IF NOT EXISTS closed_dms (
   closed_by  TEXT NOT NULL,
   created_at INTEGER NOT NULL
 );
+-- blocks (issue #578): "blocker cut contact with blocked" — the server-side
+-- half of a block (the client side is a mute). Consulted at DM creation and
+-- reopen, group adds, and push fan-out; blocking also closes any existing DM.
+-- Connection metadata only (the dm_pairs class): the server learns that two
+-- members are no longer connectable, never why, and the blocked party gets
+-- the same generic refusal a closed DM door gives.
+CREATE TABLE IF NOT EXISTS blocks (
+  blocker_id TEXT NOT NULL,
+  blocked_id TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (blocker_id, blocked_id)
+);
 -- reports (issue #578): the moderation queue's METADATA — who reported whom,
 -- where, and what became of it. The report's CONTENT (category, words, quoted
 -- evidence) never lands here: it travels in report_blobs, sealed to each
@@ -3269,6 +3281,67 @@ func (db *DB) listAudit(before int64, limit int) ([]AuditEntry, error) {
 			return nil, err
 		}
 		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+// setBlocked records (or with on=false clears) blocker→blocked. Blocking is
+// one-directional in the record, mutual in effect (blockedEither).
+func (db *DB) setBlocked(blockerID, blockedID string, on bool) error {
+	if on {
+		_, err := db.sql.Exec(
+			"INSERT OR IGNORE INTO blocks(blocker_id, blocked_id, created_at) VALUES(?, ?, ?)",
+			blockerID, blockedID, time.Now().Unix(),
+		)
+		return err
+	}
+	_, err := db.sql.Exec("DELETE FROM blocks WHERE blocker_id = ? AND blocked_id = ?", blockerID, blockedID)
+	return err
+}
+
+// blockedEither reports whether either member has blocked the other — the
+// question every contact gate asks (new DM, reopen, group add).
+func (db *DB) blockedEither(a, b string) bool {
+	var x int
+	return db.sql.QueryRow(
+		"SELECT 1 FROM blocks WHERE (blocker_id = ? AND blocked_id = ?) OR (blocker_id = ? AND blocked_id = ?)",
+		a, b, b, a,
+	).Scan(&x) == nil
+}
+
+// blocksOf lists who this member has blocked (their own list; nobody else's).
+func (db *DB) blocksOf(userID string) ([]string, error) {
+	rows, err := db.sql.Query("SELECT blocked_id FROM blocks WHERE blocker_id = ? ORDER BY created_at", userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []string{}
+	for rows.Next() {
+		var u string
+		if err := rows.Scan(&u); err != nil {
+			return nil, err
+		}
+		out = append(out, u)
+	}
+	return out, rows.Err()
+}
+
+// blockersOf returns the members who block this user — the push fan-out drops
+// them so a blocked member's group messages never buzz the blocker.
+func (db *DB) blockersOf(userID string) (map[string]bool, error) {
+	rows, err := db.sql.Query("SELECT blocker_id FROM blocks WHERE blocked_id = ?", userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]bool{}
+	for rows.Next() {
+		var u string
+		if err := rows.Scan(&u); err != nil {
+			return nil, err
+		}
+		out[u] = true
 	}
 	return out, rows.Err()
 }

@@ -48,6 +48,11 @@ public final class ThreadStore: ObservableObject {
     // for them, and the server never learns who's muted.
     @Published public private(set) var mutedPeople: Set<String> = []
     private var prefsVersion: Int64 = 0
+
+    // Blocked people (#578): who I've blocked. Unlike mutes the record lives
+    // SERVER-side — it's what enforces no new contact (DMs, group adds,
+    // pushes) — so it's a plain uid list read on refresh, not a sealed pref.
+    @Published public private(set) var blockedPeople: Set<String> = []
     // uid → true (mute) / false (unmute), pending sync — the nicknames journal
     // shape, replayed over a fresh server read on every save.
     private var mutedOps: [String: Bool] = [:]
@@ -117,6 +122,7 @@ public final class ThreadStore: ObservableObject {
         async let nickFetchAsync = api.nicknames()
         async let prefsFetchAsync = api.prefs()
         async let gatesAsync = api.featureGates()
+        async let blocksAsync = api.blocks()
 
         let people = await api.roster()
         if myUserId.isEmpty, let me = people.first(where: { $0.public_key == instance.userPub }) {
@@ -150,6 +156,9 @@ public final class ThreadStore: ObservableObject {
         let gates = await gatesAsync
         botsEnabled = gates.botsEnabled
         appsEnabled = gates.appsEnabled
+        // nil = fetch failed — keep the held set rather than "unblocking"
+        // everyone over a network blip.
+        if let blocked = await blocksAsync { blockedPeople = Set(blocked) }
 
         // ALL crypto in one detached pass — the instance-key unwrap, roster
         // labels, per-thread ECDH unwraps, previews, titles, app ids. refresh()
@@ -806,6 +815,34 @@ public final class ThreadStore: ObservableObject {
                 _ = await self.savePrefs()
             }
         }
+    }
+
+    // MARK: - Blocked people (#578)
+
+    /// Block or unblock a person (the web's setPersonBlocked). The server
+    /// records no-new-contact and, on block, closes any existing DM — we
+    /// mirror both at once (its dm_closed frame will confirm). Block implies
+    /// mute, so their existing messages fold away too; unblocking leaves the
+    /// mute AND the closed DM in place — undoing each is its own choice.
+    /// Server-first, so a refusal changes nothing locally and the profile
+    /// card can say "Couldn't save" honestly.
+    @discardableResult
+    public func setPersonBlocked(uid: String, on: Bool) async -> Bool {
+        guard !uid.isEmpty, uid != myUserId, let api else { return false }
+        guard await (on ? api.block(uid: uid) : api.unblock(uid: uid)) else { return false }
+        if on {
+            blockedPeople.insert(uid)
+            // Block implies you stop seeing them — fire-and-forget like the
+            // web: the mute applies locally at once inside setPersonMuted;
+            // its sealed-prefs save syncs on its own clock.
+            Task { await setPersonMuted(uid: uid, muted: true) }
+            if let dm = threads.first(where: { $0.kind == "dm" && $0.members.contains(uid) }) {
+                setDMClosedLocally(dm.id, true) // the server just closed it; mirror at once
+            }
+        } else {
+            blockedPeople.remove(uid) // the mute stays until they unmute — a separate choice
+        }
+        return true
     }
 
     // Pinned chats first, then most-recent activity — mirrors the web list.

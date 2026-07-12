@@ -659,6 +659,52 @@ public struct LChatAPI {
         return err.contains("dms closed") ? .dmsClosed : .failed
     }
 
+    /// Who I've blocked (GET /api/blocks, issue #578) — uids. Unlike mutes
+    /// the record lives server-side (it's what ENFORCES no new contact:
+    /// DMs, group adds, pushes). nil when the fetch failed — distinct from
+    /// empty, so a network blip never reads as "blocked no one". Hand-rolled
+    /// like nicknames(): an error body decodes as an all-nil Resp otherwise.
+    public func blocks() async -> [String]? {
+        guard var comps = URLComponents(url: baseURL.appendingPathComponent("api/blocks"),
+                                        resolvingAgainstBaseURL: false) else { return nil }
+        comps.queryItems = [URLQueryItem(name: "token", value: token)]
+        struct Resp: Codable { let blocked: [String]? }
+        guard let url = comps.url,
+              let (data, resp) = try? await session.data(from: url),
+              (resp as? HTTPURLResponse)?.statusCode == 200,
+              let r = try? JSONDecoder().decode(Resp.self, from: data) else { return nil }
+        return r.blocked ?? []
+    }
+
+    /// Block a person (POST /api/blocks): the server records no-new-contact
+    /// both ways AND closes any existing DM (its dm_closed frame follows,
+    /// like a manual close). Strict about the status — the profile card's
+    /// inline "Couldn't save" hangs off a real refusal, not just a network
+    /// error.
+    public func block(uid: String) async -> Bool {
+        guard let url = URL(string: "api/blocks", relativeTo: baseURL),
+              let data = try? JSONSerialization.data(withJSONObject: ["token": token, "user_id": uid]) else { return false }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = data
+        guard let (_, resp) = try? await session.data(for: req) else { return false }
+        return (resp as? HTTPURLResponse)?.statusCode == 200
+    }
+
+    /// Unblock (DELETE /api/blocks/{uid}). The DM stays closed (reopening is
+    /// its own step through reopen-dm) and any mute stays put.
+    public func unblock(uid: String) async -> Bool {
+        guard let url = URL(string: "api/blocks/\(uid)", relativeTo: baseURL),
+              let data = try? JSONSerialization.data(withJSONObject: ["token": token]) else { return false }
+        var req = URLRequest(url: url)
+        req.httpMethod = "DELETE"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = data
+        guard let (_, resp) = try? await session.data(for: req) else { return false }
+        return (resp as? HTTPURLResponse)?.statusCode == 200
+    }
+
     /// Add a member to a thread: their copy of the thread key, wrapped to
     /// their public key (the server stores a blob it can't open).
     @discardableResult

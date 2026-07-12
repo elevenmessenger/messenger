@@ -1119,6 +1119,8 @@ async function boot() {
       syncThreadKeysToSW();
       renderActiveSurfaces();
     });
+    loadBlocks(); // the profile card's Block/Unblock state
+
     await Promise.all([setupInstanceKey(), loadThreads(), Promise.race([nickLoad, new Promise((res) => setTimeout(res, 3000))])]);
     await bootstrapBranding(); // sealed instances: open the branding blob (needs the instance key for first-time B)
     await loadTiers(); // before the re-fold: gated groups unwrap via tier keys
@@ -1888,6 +1890,13 @@ function openReportSheet({ uid, threadId, message }) {
   muteRow.appendChild(muteCb);
   muteRow.appendChild(document.createTextNode(` Also mute ${who}`));
   if (!mutedPeople.has(uid)) card.appendChild(muteRow);
+  const blockRow2 = document.createElement("label");
+  blockRow2.className = "report-mute-row";
+  const blockCb = document.createElement("input");
+  blockCb.type = "checkbox";
+  blockRow2.appendChild(blockCb);
+  blockRow2.appendChild(document.createTextNode(` Also block ${who} (mutes, ends your DM, stops new contact)`));
+  if (!blockedPeople.has(uid)) card.appendChild(blockRow2);
 
   const foot = document.createElement("div");
   foot.className = "row";
@@ -1902,7 +1911,7 @@ function openReportSheet({ uid, threadId, message }) {
   send.onclick = async () => {
     // Sealing to every admin key + the POST takes a beat — freeze the whole
     // form and spin on the button so the pause reads as work, not a hang.
-    const controls = [send, cancel, ta, muteCb, ...catWrap.querySelectorAll("button")];
+    const controls = [send, cancel, ta, muteCb, blockCb, ...catWrap.querySelectorAll("button")];
     const freeze = (on) => {
       for (const c of controls) c.disabled = on;
     };
@@ -1955,7 +1964,8 @@ function openReportSheet({ uid, threadId, message }) {
         return;
       }
       if (!r.ok) throw new Error("server");
-      if (muteCb.checked) setPersonMuted(uid, true);
+      if (blockCb.checked) await setPersonBlocked(uid, true);
+      else if (muteCb.checked) setPersonMuted(uid, true);
       // Success replaces the WHOLE sheet — a frozen form with its buttons
       // gone reads as broken, not done. role=status so AT announces it.
       card.textContent = "";
@@ -1972,6 +1982,55 @@ function openReportSheet({ uid, threadId, message }) {
   foot.appendChild(cancel);
   foot.appendChild(send);
   card.appendChild(foot);
+}
+
+// ---- Blocked people (issue #578) ---------------------------------------------
+// Who I've blocked. The record lives server-side (it's what ENFORCES no new
+// contact — DMs, group adds, pushes); blocking also mutes client-side so their
+// existing messages fold away. They're never told.
+let blockedPeople = new Set();
+
+async function loadBlocks() {
+  try {
+    const r = await fetch(`/api/blocks?token=${encodeURIComponent(session.token)}`);
+    if (!r.ok) return;
+    const body = await r.json();
+    blockedPeople = new Set(body.blocked || []);
+  } catch {}
+}
+
+async function setPersonBlocked(uid, on) {
+  if (!uid || uid === myUserId) return false;
+  try {
+    const r = on
+      ? await fetch("/api/blocks", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ token: session.token, user_id: uid }),
+        })
+      : await fetch(`/api/blocks/${encodeURIComponent(uid)}`, {
+          method: "DELETE",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ token: session.token }),
+        });
+    if (!r.ok) return false;
+  } catch {
+    return false;
+  }
+  if (on) {
+    blockedPeople.add(uid);
+    setPersonMuted(uid, true); // block implies you stop seeing them
+    const dm = existingDM(uid);
+    if (dm) {
+      dmClosed[dm.id] = true; // the server just closed it; mirror at once
+      hidden[dm.id] = true;
+    }
+  } else {
+    blockedPeople.delete(uid); // the mute stays until they unmute — a separate choice
+  }
+  renderThreadList();
+  renderActiveSurfaces();
+  return true;
 }
 
 function rosterLabel(userId) {
@@ -8868,9 +8927,10 @@ function viewProfile(uid) {
   }
 
   // Message them — the card's action when it was reached from somewhere other
-  // than their DM (the member sheet, a mention). Inside their DM it's noise.
+  // than their DM (the member sheet, a mention). Inside their DM it's noise —
+  // and on someone you've blocked it's a contradiction (Unblock is below).
   const dm = existingDM(uid);
-  if (uid !== myUserId && !(dm && dm.id === activeId)) {
+  if (uid !== myUserId && !(dm && dm.id === activeId) && !blockedPeople.has(uid)) {
     const row = document.createElement("div");
     row.className = "row";
     row.style.cssText = "justify-content:center;margin-top:14px";
@@ -8924,6 +8984,41 @@ function viewProfile(uid) {
       modRow.appendChild(reportBtn);
     }
     card.appendChild(modRow);
+
+    // Block (issue #578): mute + end the DM + server-enforced no new contact
+    // — no new DMs, no adding each other to groups. They're never told.
+    if (!e.is_agent) {
+      const blockRow = document.createElement("div");
+      blockRow.className = "row";
+      blockRow.style.cssText = "justify-content:center;margin-top:10px;flex-direction:column;align-items:center;gap:6px";
+      const blockBtn = document.createElement("button");
+      const blockNote = document.createElement("div");
+      blockNote.className = "field-note";
+      blockNote.style.textAlign = "center";
+      const paintBlock = () => {
+        const on = blockedPeople.has(uid);
+        blockBtn.className = on ? "secondary" : "danger";
+        blockBtn.textContent = on
+          ? `Unblock ${displayNameFor(nicknames[uid], e.label) || "them"}`
+          : `Block ${displayNameFor(nicknames[uid], e.label) || "them"}`;
+        blockNote.textContent = on
+          ? "Unblocking makes contact possible again — nothing reopens by itself."
+          : "Blocking mutes them, ends your direct messages, and stops new contact both ways. They won't be told.";
+      };
+      paintBlock();
+      blockBtn.onclick = async () => {
+        blockBtn.disabled = true;
+        const ok = await setPersonBlocked(uid, !blockedPeople.has(uid));
+        blockBtn.disabled = false;
+        if (!ok) {
+          blockNote.textContent = "Couldn't save — try again.";
+          return;
+        }
+        paintBlock();
+      };
+      blockRow.append(blockBtn, blockNote);
+      card.appendChild(blockRow);
+    }
   }
 }
 
