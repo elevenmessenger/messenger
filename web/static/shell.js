@@ -1766,7 +1766,7 @@ function openReportSheet({ uid, threadId, message }) {
   send.onclick = async () => {
     // Sealing to every admin key + the POST takes a beat — freeze the whole
     // form and spin on the button so the pause reads as work, not a hang.
-    const controls = [send, cancel, ta, muteCb, ...catWrap.querySelectorAll("button")];
+    const controls = [send, cancel, ta, muteCb, blockCb, ...catWrap.querySelectorAll("button")];
     const freeze = (on) => {
       for (const c of controls) c.disabled = on;
     };
