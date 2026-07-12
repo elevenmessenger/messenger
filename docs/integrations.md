@@ -199,8 +199,13 @@ can do, growable by PR without touching this codebase. The pipeline:
 Out of scope, called out honestly: standing charter grants (above),
 registering the OAuth apps themselves (a human act per provider — the Stripe
 and HubSpot manifests are OAuth-ready, scopes mapped to the connection cap
-[Stripe `read_only`/`read_write`; HubSpot CRM read scopes, contacts.write
-only on a read & write connection]; the broker offers each Connect button
+[HubSpot: CRM read scopes always, contacts.write only on a read & write
+connection. Stripe: `read_write` for BOTH caps — Stripe refuses the
+`read_only` OAuth scope unless support grants the platform read-only
+connections, so until that's requested the connection cap alone enforces
+read-only there, and the provider token is broader than the cap; ask Stripe
+support for read-only connections before go-live if that residue matters];
+the broker offers each Connect button
 the moment `LCHAT_OAUTH_<ID>_CLIENT_ID`/`_CLIENT_SECRET` land in its env,
 and until then the catalog offers paste-a-token alone. NB Stripe's OAuth
 `client_secret` is the platform's own secret key — treat its env value with

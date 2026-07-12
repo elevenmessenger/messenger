@@ -39,9 +39,11 @@ public enum InviteCrypto {
     }
 
     /// invite.js buildInviteFragment: "e1.<T>" or "e1.<T>~<encoded name>".
+    /// "~" is escaped in the name (unlike encodeURIComponent) so it can never
+    /// collide with the slot separator — the web builder does the same.
     public static func fragment(_ tB64: String, name: String) -> String {
         var allowed = CharacterSet.alphanumerics
-        allowed.insert(charactersIn: "-_.!~*'()") // encodeURIComponent's survivors
+        allowed.insert(charactersIn: "-_.!*'()") // encodeURIComponent's survivors, minus "~"
         let encoded = name.addingPercentEncoding(withAllowedCharacters: allowed) ?? ""
         return "e1." + tB64 + (encoded.isEmpty ? "" : "~" + encoded)
     }

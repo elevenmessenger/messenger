@@ -23,6 +23,10 @@ public final class ThreadStore: ObservableObject {
     public let instance: SavedInstance
     public private(set) var myUserId: String
     private var instanceKeyB64: String?      // for member avatars (optional)
+    // Sealed-branding latch: the decrypted name, resolved at most once per
+    // store lifetime (see refresh — the resolver is a 600k-iteration PBKDF2).
+    private var sealedInstanceName: String?
+    private var sealedNameAttempted = false
     private var tierKeysB64: [String: String] = [:] // level id -> our unwrapped key
     private var tiers: [TierRow] = []               // /api/tiers rows, personalised
     private var rosterLabels: [String: String] = [:]
@@ -119,7 +123,25 @@ public final class ThreadStore: ObservableObject {
             myUserId = me.user_id
         }
         let wrappedInstanceKey = await api.instanceKeyWrapped()
-        instanceName = await api.groupName()
+        // Sealed branding: groupName() deliberately degrades to "" on a sealed
+        // instance — we're a member, so open the blob via the instance-key
+        // copy of B (SealedBranding.swift). LATCHED to one resolution per
+        // store lifetime: refresh() refires on every socket frame, and the
+        // resolver costs an authed GET plus a 600k-iteration PBKDF2 — the
+        // fetched "" must never clobber a name we already resolved.
+        let fetchedName = await api.groupName()
+        if !fetchedName.isEmpty {
+            instanceName = fetchedName
+        } else if let sealed = sealedInstanceName {
+            instanceName = sealed
+        } else if !sealedNameAttempted {
+            sealedNameAttempted = true
+            if let opened = await SealedBrandingResolver.open(api: api, userPrivPkcs8B64: instance.userPriv),
+               let name = opened.branding.name, !name.isEmpty {
+                sealedInstanceName = name
+                instanceName = name
+            }
+        }
         let serverThreads = await api.threads()
         let tierRows = await api.tiers()
         // nil = fetch failed (keep what we hold); "" = genuinely never set.
