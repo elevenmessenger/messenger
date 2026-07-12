@@ -7367,6 +7367,39 @@ function connectWS() {
       if (isAdmin()) renderActiveSurfaces();
       return;
     }
+    if (msg.type === "report_notice") {
+      // The server's once-per-burst report signal (admins only, throttled
+      // server-side). The FRAME drives the dot and the hidden-tab banner —
+      // a self-posted bubble can't light your own dot — and one visible
+      // session writes the durable line into the Admin stream. Fully closed
+      // apps are covered by the plaintext push instead.
+      const adminTid = Object.keys(threadApp).find((id) => threadApp[id] === "admin");
+      if (adminTid) {
+        unread[adminTid] = true;
+        renderThreadList();
+      }
+      const n = Number(msg.n) || 1;
+      const body = n > 1 ? `${n} reports are waiting for review.` : "A report is waiting for review.";
+      if (
+        typeof Notification !== "undefined" &&
+        Notification.permission === "granted" &&
+        document.visibilityState !== "visible"
+      ) {
+        try {
+          new Notification("New report", { body, tag: "lchat-app-admin" });
+        } catch {}
+      }
+      // Two visible devices of the same admin could both write the line — a
+      // rare, benign duplicate in a personal stream; the dot logic above is
+      // per-device and immune.
+      if (adminTid && document.visibilityState === "visible" && threadKeys[adminTid] && ws && ws.readyState === WebSocket.OPEN) {
+        const payload = { type: "admin.report", n, name: session.name || "", uid: myUserId, ts: Date.now() };
+        encrypt(threadKeys[adminTid], payload)
+          .then((blob) => ws.send(JSON.stringify({ type: "msg", thread_id: adminTid, blob })))
+          .catch(() => {});
+      }
+      return;
+    }
     if (msg.type === "dm_closed" || msg.type === "dm_reopened") {
       // Either party ended (or revived) this DM. An open pane swaps between
       // composer and closed banner live; the list updates its hidden state.
