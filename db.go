@@ -1600,6 +1600,35 @@ func (db *DB) removeUser(id string) error {
 	if err := journalMessageDeletesTx(tx, "author_hash = ?", id); err != nil {
 		return err
 	}
+	// Tombstone each doomed message (#765, same mechanism as deleteMessage's
+	// #581): members' devices that already hold these messages learn to drop
+	// them from ordinary forward catch-up — a purge is exactly when that
+	// propagation matters most. Skipped for legacy NULL-thread rows
+	// (unreachable by thread reads); the fresh tombstones have a NULL
+	// author_hash, so the cascade's DELETE below can't touch them. Threads
+	// torn down whole (above) need none — the thread's disappearance already
+	// clears every client's copy.
+	purgeNow := time.Now().Unix()
+	if _, err := tx.Exec(
+		"INSERT INTO messages(created_at, blob, thread_id, tombstone_of) SELECT ?, '', thread_id, id FROM messages WHERE author_hash = ? AND thread_id IS NOT NULL",
+		purgeNow, id,
+	); err != nil {
+		return err
+	}
+	// Each tombstone is a real message row (clients replay it from catch-up),
+	// so each gets a journal row like any other insert — an unexplained row
+	// would read as tampering to a verifier. Set-based like the insert above:
+	// the fresh tombstones are exactly those pointing at a still-present row
+	// of the purged author (deleteMessage's older tombstones point at ids
+	// already gone, so the join can't double-journal them).
+	if _, err := tx.Exec(
+		"INSERT INTO event_journal(ts, kind, msg_id, thread_id, blob_hash) "+
+			"SELECT ?, 'msg', t.id, COALESCE(t.thread_id, ''), ? FROM messages t "+
+			"JOIN messages d ON d.id = t.tombstone_of AND d.author_hash = ?",
+		purgeNow, ciphertextHash(""), id,
+	); err != nil {
+		return err
+	}
 	for _, s := range []struct {
 		q   string
 		arg []any

@@ -901,6 +901,10 @@ publish() {
     # page uploads even when the JSON hasn't been staged.
     [ -f "$PAGES_DIR/security.html" ] && upload "$PAGES_DIR/security.html" security.html "text/html; charset=utf-8" "max-age=300"
     [ -f "$PAGES_DIR/security.json" ] && upload "$PAGES_DIR/security.json" security.json "application/json" "max-age=300"
+    # The prompt registry viewer. Its corpus (prompts/…) is NOT uploaded here:
+    # a contributor accrues + syncs it straight to the bucket — far too large
+    # for a 5-minute republish (docs/status.md § The prompt registry).
+    [ -f "$PAGES_DIR/prompts.html" ] && upload "$PAGES_DIR/prompts.html" prompts.html "text/html; charset=utf-8" "max-age=300"
     [ -f "$PAGES_DIR/icon-192.png" ] && upload "$PAGES_DIR/icon-192.png" icon-192.png "image/png" "max-age=86400"
   else
     echo "warning: $PAGES_DIR missing — JSONs published, pages skipped (copy web/status/* there)" >&2
