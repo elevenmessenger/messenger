@@ -4,7 +4,7 @@
 // a fetched page translate to store writes, and which cached threads must be
 // pruned against a live thread list.
 import assert from "assert";
-import { SNAP_VERSION, snapshotUsable, partitionRows, staleThreadIds } from "../web/static/store.js";
+import { SNAP_VERSION, snapshotUsable, partitionRows, staleThreadIds, backfillCursor } from "../web/static/store.js";
 
 function test(name, fn) {
   try {
@@ -71,6 +71,17 @@ test("staleThreadIds never prunes on a malformed live list (an error body must n
   assert.deepStrictEqual(staleThreadIds(["a", "b"], { error: "boom" }), []);
   // An EMPTY live list is well-formed — a member with no threads keeps no rows.
   assert.deepStrictEqual(staleThreadIds(["a"], { threads: [] }), ["a"]);
+});
+
+test("backfillCursor: resumes from the persisted watermark, not from scratch", () => {
+  assert.strictEqual(backfillCursor({ oldest: 42, complete: false }, 900), 42, "interrupted walk continues at its mark");
+  assert.strictEqual(backfillCursor(null, 900), 900, "first walk starts at the oldest stored row");
+  assert.strictEqual(backfillCursor(null, 0), 0, "empty store → seed a recent page first");
+});
+
+test("backfillCursor: a completed thread is never re-walked", () => {
+  assert.strictEqual(backfillCursor({ oldest: 1, complete: true }, 900), -1);
+  assert.strictEqual(backfillCursor({ oldest: 0, complete: true }, 0), -1, "empty-thread completion holds too");
 });
 
 console.log("\nALL PASSED");
