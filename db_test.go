@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"os"
 	"testing"
 	"time"
 )
@@ -50,22 +51,84 @@ func TestMessages(t *testing.T) {
 func TestDeleteMessage(t *testing.T) {
 	db := newTestDB(t)
 	m1, _ := db.insertMessage("t1", "blob1", "author-a")
-	db.insertMessage("t1", "blob2", "author-b")
+	m2, _ := db.insertMessage("t1", "blob2", "author-b")
 
-	// A non-author can't delete it.
+	// A non-author can't delete it (and no tombstone appears).
 	if ok, err := db.deleteMessage(m1.ID, "author-b"); err != nil || ok {
 		t.Fatalf("non-author delete: ok=%v err=%v (want ok=false)", ok, err)
 	}
 	if all, _ := db.messagesAfter("t1", 0, 100); len(all) != 2 {
 		t.Fatalf("message wrongly deleted by a non-author")
 	}
-	// The author can delete it; the other message survives.
+	// The author can delete it: the ciphertext row goes, the other message
+	// survives, and a tombstone row appears with a fresh id above everything —
+	// so a client syncing forward from any watermark learns of the delete.
 	if ok, err := db.deleteMessage(m1.ID, "author-a"); err != nil || !ok {
 		t.Fatalf("author delete: ok=%v err=%v (want ok=true)", ok, err)
 	}
 	all, _ := db.messagesAfter("t1", 0, 100)
-	if len(all) != 1 || all[0].Blob != "blob2" {
-		t.Fatalf("after delete: %+v (want only blob2)", all)
+	if len(all) != 2 || all[0].Blob != "blob2" {
+		t.Fatalf("after delete: %+v (want blob2 + tombstone)", all)
+	}
+	tomb := all[1]
+	if tomb.TombstoneOf != m1.ID || tomb.Blob != "" || tomb.ID <= m2.ID || tomb.CreatedAt == 0 {
+		t.Fatalf("tombstone: %+v (want tombstone_of=%d, empty blob, id>%d)", tomb, m1.ID, m2.ID)
+	}
+	// The tombstone reaches a client that had already caught up past m2.
+	caught, _ := db.messagesAfter("t1", m2.ID, 100)
+	if len(caught) != 1 || caught[0].TombstoneOf != m1.ID {
+		t.Fatalf("catch-up after %d: %+v (want just the tombstone)", m2.ID, caught)
+	}
+	// Tombstones themselves can't be deleted or re-tombstoned (no author).
+	if ok, err := db.deleteMessage(tomb.ID, "author-a"); err != nil || ok {
+		t.Fatalf("deleting a tombstone: ok=%v err=%v (want ok=false)", ok, err)
+	}
+	// Non-tombstone rows never carry the field on the wire (omitempty relies
+	// on 0), and ordinary reads still return it as 0.
+	if all[0].TombstoneOf != 0 {
+		t.Fatalf("live message has tombstone_of=%d", all[0].TombstoneOf)
+	}
+}
+
+// A delete must not read as fresh activity: the thread list's preview and
+// recency ordering skip tombstone rows (#581) — deleting an old message
+// neither blanks the preview nor bumps the thread above others.
+func TestTombstoneNotThreadActivity(t *testing.T) {
+	db := newTestDB(t)
+	uid, err := db.createUser("Paul")
+	if err != nil {
+		t.Fatalf("createUser: %v", err)
+	}
+	t1, err := db.createThread("group", "n1", []ThreadMemberKey{{UserID: uid, Wrapped: "w1"}})
+	if err != nil {
+		t.Fatalf("createThread: %v", err)
+	}
+	t2, err := db.createThread("group", "n2", []ThreadMemberKey{{UserID: uid, Wrapped: "w2"}})
+	if err != nil {
+		t.Fatalf("createThread: %v", err)
+	}
+	old, _ := db.insertMessage(t1, "old", "author-a")
+	db.insertMessage(t1, "latest-t1", "author-a")
+	db.insertMessage(t2, "latest-t2", "author-a")
+
+	// t2 has the newest message → sorts first.
+	ts, _ := db.threadsForUser(uid)
+	if len(ts) != 2 || ts[0].ID != t2 {
+		t.Fatalf("pre-delete order: %+v (want t2 first)", ts)
+	}
+	// Deleting t1's OLD message adds a tombstone with the newest id of all —
+	// but t2 must stay first, and t1's preview must stay its surviving message.
+	if ok, _ := db.deleteMessage(old.ID, "author-a"); !ok {
+		t.Fatal("delete failed")
+	}
+	ts, _ = db.threadsForUser(uid)
+	if ts[0].ID != t2 {
+		t.Fatalf("tombstone bumped thread order: %+v", ts)
+	}
+	for _, th := range ts {
+		if th.ID == t1 && th.LastBlob != "latest-t1" {
+			t.Fatalf("t1 preview: %q (want latest-t1)", th.LastBlob)
+		}
 	}
 }
 
@@ -229,6 +292,83 @@ func TestVAPIDPersists(t *testing.T) {
 	if pub != pub2 || priv != priv2 {
 		t.Fatal("VAPID keys should persist across calls")
 	}
+	// The pair lives in the sidecar keyfile, never the DB (the DB replicates
+	// to S3 under hibernation; the private key must not ride along).
+	if fi, err := os.Stat(db.vapidPath); err != nil {
+		t.Fatalf("vapid keyfile: %v", err)
+	} else if fi.Mode().Perm() != 0o600 {
+		t.Fatalf("vapid keyfile mode = %v, want 0600", fi.Mode().Perm())
+	}
+	if _, ok, _ := db.getConfig("vapid_private"); ok {
+		t.Fatal("vapid_private must not be stored in the config table")
+	}
+	if _, ok, _ := db.getConfig("vapid_public"); ok {
+		t.Fatal("vapid_public must not be stored in the config table")
+	}
+}
+
+// Pre-keyfile instances hold the pair in the config table; first boot must move
+// it into the file (same keys — regenerating would break every subscription)
+// and scrub the DB copy.
+func TestVAPIDMigratesLegacyConfigRows(t *testing.T) {
+	db := newTestDB(t)
+	if err := db.setConfig("vapid_public", "legacy-pub"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.setConfig("vapid_private", "legacy-priv"); err != nil {
+		t.Fatal(err)
+	}
+	pub, priv, err := db.ensureVAPID()
+	if err != nil || pub != "legacy-pub" || priv != "legacy-priv" {
+		t.Fatalf("ensureVAPID: %v pub=%q priv=%q, want the legacy pair", err, pub, priv)
+	}
+	if _, ok, _ := db.getConfig("vapid_private"); ok {
+		t.Fatal("legacy vapid_private row should be deleted after migration")
+	}
+	// A restored older DB snapshot may resurrect the rows; the file stays
+	// authoritative and the rows are scrubbed again.
+	db.setConfig("vapid_private", "resurrected")
+	pub2, priv2, err := db.ensureVAPID()
+	if err != nil || pub2 != "legacy-pub" || priv2 != "legacy-priv" {
+		t.Fatalf("keyfile should win over resurrected config rows: %v %q %q", err, pub2, priv2)
+	}
+	if _, ok, _ := db.getConfig("vapid_private"); ok {
+		t.Fatal("resurrected vapid_private row should be scrubbed")
+	}
+}
+
+func TestVAPIDMalformedKeyfileFailsLoud(t *testing.T) {
+	db := newTestDB(t)
+	if err := os.WriteFile(db.vapidPath, []byte("not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := db.ensureVAPID(); err == nil {
+		t.Fatal("a corrupt keyfile must error, not silently re-mint (that breaks push subscriptions)")
+	}
+}
+
+// A keyfile that exists but can't be READ (root-owned after an operator copy,
+// disk trouble) must error too — falling through to the mint path would rename
+// a fresh pair over the real one and silently break every subscription.
+func TestVAPIDUnreadableKeyfileFailsLoud(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root reads through file modes")
+	}
+	db := newTestDB(t)
+	if err := os.WriteFile(db.vapidPath, []byte(`{"Public":"p","Private":"k"}`), 0o000); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := db.ensureVAPID(); err == nil {
+		t.Fatal("an unreadable keyfile must error, not mint over the real pair")
+	}
+	// The file survives untouched for the operator to fix.
+	if err := os.Chmod(db.vapidPath, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pub, _, err := db.ensureVAPID()
+	if err != nil || pub != "p" {
+		t.Fatalf("keyfile should be intact after the failed boot: %v pub=%q", err, pub)
+	}
 }
 
 func findUser(t *testing.T, users []User, id string) User {
@@ -357,5 +497,51 @@ func TestThreadsAndRoster(t *testing.T) {
 	}
 	if m, _ := db.memberUserIDs(grp); len(m) != 3 {
 		t.Fatalf("group members: want 3, got %d", len(m))
+	}
+}
+
+// The reactions table is vestigial (reactions became encrypted message events)
+// and legacy rows held raw session tokens — migrate must drop it from old DBs,
+// and a fresh DB must never create it.
+func TestReactionsTableDropped(t *testing.T) {
+	dir := t.TempDir()
+
+	// Fresh DB: the table must not exist at all.
+	fresh := newTestDB(t)
+	var n int
+	if err := fresh.sql.QueryRow(
+		"SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'reactions'").Scan(&n); err != nil {
+		t.Fatalf("sqlite_master: %v", err)
+	}
+	if n != 0 {
+		t.Fatal("fresh DB created a reactions table")
+	}
+
+	// Old DB: seed a legacy reactions table (with a raw-token row, as the old
+	// schema stored), then reopen — migrate must drop it.
+	path := dir + "/old.db"
+	old, err := openDB(path)
+	if err != nil {
+		t.Fatalf("openDB: %v", err)
+	}
+	if _, err := old.sql.Exec(`CREATE TABLE reactions (
+	  message_id INTEGER NOT NULL, token TEXT NOT NULL, emoji TEXT NOT NULL,
+	  created_at INTEGER NOT NULL, PRIMARY KEY (message_id, token, emoji));
+	  INSERT INTO reactions VALUES (1, 'raw-session-token', '👍', 0)`); err != nil {
+		t.Fatalf("seed legacy table: %v", err)
+	}
+	old.sql.Close()
+
+	reopened, err := openDB(path)
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	defer reopened.sql.Close()
+	if err := reopened.sql.QueryRow(
+		"SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'reactions'").Scan(&n); err != nil {
+		t.Fatalf("sqlite_master after migrate: %v", err)
+	}
+	if n != 0 {
+		t.Fatal("migrate left the legacy reactions table (and its raw tokens) in place")
 	}
 }

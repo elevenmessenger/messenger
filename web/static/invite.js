@@ -7,21 +7,41 @@
 
 export const INVITE_PREFIX = "e1.";
 
-// parseInviteFragment("e1.<T>~<name>") -> { T, name }, name URL-decoded ("" if
-// absent or undecodable). Accepts unprefixed legacy fragments.
+// The branding key's shape (docs/no-plaintext.md): lowercase base32, minted
+// 10 chars, tolerated 8–32 so the length can be dialed without a format bump.
+// Used to disambiguate the third fragment slot from legacy names containing a
+// raw "~" (encodeURIComponent leaves "~" unescaped; new builders escape it).
+const BRANDING_KEY_RE = /^[a-z2-7]{8,32}$/;
+
+// parseInviteFragment("e1.<T>~<name>~<b>") -> { T, name, b }, name URL-decoded
+// ("" if absent or undecodable), b the branding key when the link carries one
+// (sealed instances put it in every minted link). Accepts unprefixed legacy
+// fragments and the older 1- and 2-slot forms; slot order is fixed (T first)
+// so old parsers keep claiming from new links.
 export function parseInviteFragment(frag) {
   let f = frag || "";
   if (f.startsWith(INVITE_PREFIX)) f = f.slice(INVITE_PREFIX.length);
-  const tilde = f.indexOf("~");
-  const T = tilde < 0 ? f : f.slice(0, tilde);
-  const name = tilde < 0 ? "" : safeDecode(f.slice(tilde + 1));
-  return { T, name };
+  const parts = f.split("~");
+  const T = parts[0];
+  let name = parts.slice(1).join("~");
+  let b = "";
+  const last = parts[parts.length - 1];
+  if (parts.length >= 3 && BRANDING_KEY_RE.test(last)) {
+    b = last;
+    name = parts.slice(1, -1).join("~");
+  }
+  return { T, name: safeDecode(name), b };
 }
 
-// buildInviteFragment(T, name?) -> "e1.<T>" or "e1.<T>~<encoded name>". All
-// minters use this, so every new link carries the fingerprint.
-export function buildInviteFragment(T, name = "") {
-  return INVITE_PREFIX + T + (name ? "~" + encodeURIComponent(name) : "");
+// buildInviteFragment(T, name?, b?) -> "e1.<T>", "e1.<T>~<encoded name>", or
+// "e1.<T>~<encoded name>~<b>" (name slot kept, possibly empty, whenever b is
+// present). All minters use this, so every new link carries the fingerprint —
+// and, on a sealed instance, the branding key.
+export function buildInviteFragment(T, name = "", b = "") {
+  let f = INVITE_PREFIX + T;
+  if (name || b) f += "~" + encodeURIComponent(name).replace(/~/g, "%7E");
+  if (b) f += "~" + b;
+  return f;
 }
 
 // True when the fragment carries the versioned fingerprint — the deterministic

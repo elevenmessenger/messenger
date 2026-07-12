@@ -195,6 +195,9 @@ func runTunnelCmd(args []string) {
 	host := fs.String("host", envOr("LCHAT_TUNNEL_HOST", "tunnel.11ch.at"), "the gateway's own control hostname")
 	domain := fs.String("domain", envOr("LCHAT_TUNNEL_DOMAIN", "11ch.at"), "domain trial hosts are minted under (needs the wildcard cert)")
 	maxTunnels := fs.Int("max", 50, "maximum concurrent trial tunnels")
+	relayDomain := fs.String("relay-domain", envOr("LCHAT_TUNNEL_RELAY_DOMAIN", ""), "offer stable relay hostnames under this domain (empty = relays off; docs/relay-mode.md)")
+	claimsPath := fs.String("claims", envOr("LCHAT_TUNNEL_CLAIMS", "/data/tunnel-claims.db"), "relay claim store (with --relay-domain)")
+	maxRelays := fs.Int("max-relays", 200, "maximum claimed relay hostnames")
 	_ = fs.Parse(reorderFlagsFirst(fs, args))
 
 	reg, err := openRegistry(*registry)
@@ -211,11 +214,15 @@ func runTunnelCmd(args []string) {
 		ControlHost: *host,
 		Domain:      *domain,
 		MaxTunnels:  *maxTunnels,
+		MaxRelays:   *maxRelays,
 		OnRegister: func(h string) error {
 			if existing, err := reg.get(h); err != nil {
 				return err
-			} else if existing != nil {
-				return fmt.Errorf("host %s already routed", h)
+			} else if existing != nil && existing.Socket != *socket {
+				// Never steal a hostname something else answers for. Our own
+				// rows are fine to re-assert: a relay reattaching within its
+				// grace window re-registers a route that never went away.
+				return fmt.Errorf("host %s already routed elsewhere", h)
 			}
 			// The router's registry watcher (router.go) notices the write and
 			// reloads within a couple of seconds — no signal needed from here.
@@ -226,6 +233,15 @@ func runTunnelCmd(args []string) {
 				fmt.Fprintf(os.Stderr, "tunnel serve: remove route %s: %v\n", h, err)
 			}
 		},
+	}
+
+	if *relayDomain != "" {
+		claims, err := tunnel.OpenClaims(*claimsPath)
+		if err != nil {
+			die("tunnel serve: open claims: %v", err)
+		}
+		gw.RelayDomain = *relayDomain
+		gw.ClaimsDB = claims
 	}
 
 	_ = os.Remove(*socket)
@@ -249,8 +265,8 @@ func runTunnelKill(args []string) {
 	registry := fs.String("registry", envOr("LCHAT_REGISTRY", "/data/registry.db"), "router registry")
 	_ = fs.Parse(reorderFlagsFirst(fs, args))
 	host := strings.ToLower(strings.TrimSpace(fs.Arg(0)))
-	if !strings.HasPrefix(host, "try-") {
-		die("tunnel kill: %q isn't a trial host (try-…)", host)
+	if !strings.HasPrefix(host, "try-") && !strings.HasPrefix(host, "r-") {
+		die("tunnel kill: %q isn't a tunnel host (try-… or r-…)", host)
 	}
 	reg, err := openRegistry(*registry)
 	if err != nil {
@@ -301,6 +317,7 @@ func randSlugToken() (string, error) {
 // never touched.
 func (r *Registry) deleteTunnelRoutes(socket string) error {
 	_, err := r.sql.Exec(
-		`DELETE FROM routes WHERE kind = 'service' AND socket = ? AND host LIKE 'try-%'`, socket)
+		`DELETE FROM routes WHERE kind = 'service' AND socket = ?
+		   AND (host LIKE 'try-%' OR host LIKE 'r-%')`, socket)
 	return err
 }
