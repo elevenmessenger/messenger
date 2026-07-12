@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
+	"log"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -394,6 +395,62 @@ CREATE TABLE IF NOT EXISTS pinned_threads (
   thread_id TEXT NOT NULL,
   PRIMARY KEY (user_id, thread_id)
 );
+-- per-user muted chats: threads that user gets no notifications for (synced
+-- across their devices). The server consults it only to SKIP push sends — the
+-- same routing-preference class as hidden/pinned, never content. Other members
+-- never see it.
+CREATE TABLE IF NOT EXISTS muted_threads (
+  user_id   TEXT NOT NULL,
+  thread_id TEXT NOT NULL,
+  PRIMARY KEY (user_id, thread_id)
+);
+-- a closed DM (issue #578): either party ended the conversation. The thread
+-- and its history stay (the words belong to both people), but the server
+-- refuses new messages/edits/typing into it until someone reopens it — a
+-- client-side-only close would be bypassable. Connection metadata only: who
+-- closed and when, never why.
+CREATE TABLE IF NOT EXISTS closed_dms (
+  thread_id  TEXT PRIMARY KEY,
+  closed_by  TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+-- reports (issue #578): the moderation queue's METADATA — who reported whom,
+-- where, and what became of it. The report's CONTENT (category, words, quoted
+-- evidence) never lands here: it travels in report_blobs, sealed to each
+-- admin's public key, unreadable by the server. Reports are testimony, not
+-- proof — the queue UI says so out loud — and the row here is the same
+-- connection-level class as thread membership.
+CREATE TABLE IF NOT EXISTS reports (
+  id          TEXT PRIMARY KEY,
+  created_at  INTEGER NOT NULL,
+  reporter_id TEXT NOT NULL,
+  reported_id TEXT NOT NULL,
+  thread_id   TEXT NOT NULL DEFAULT '',
+  status      TEXT NOT NULL DEFAULT 'open',
+  action      TEXT NOT NULL DEFAULT '',
+  resolved_by TEXT NOT NULL DEFAULT '',
+  resolved_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS report_blobs (
+  report_id TEXT NOT NULL,
+  admin_id  TEXT NOT NULL,
+  blob      TEXT NOT NULL,
+  PRIMARY KEY (report_id, admin_id)
+);
+-- audit_log (issue #578): every moderation action — who did what to whom,
+-- when, off which report. Append-only action metadata (the roster's class),
+-- served to admins only; any quoted content stays sealed in report_blobs,
+-- never here.
+CREATE TABLE IF NOT EXISTS audit_log (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  ts         INTEGER NOT NULL,
+  actor_id   TEXT NOT NULL,
+  action     TEXT NOT NULL,
+  subject_id TEXT NOT NULL DEFAULT '',
+  thread_id  TEXT NOT NULL DEFAULT '',
+  report_id  TEXT NOT NULL DEFAULT '',
+  detail     TEXT NOT NULL DEFAULT ''
+);
 -- per-user read watermark: the time of the newest message that user has read in
 -- a thread, so "read here" clears the unread dot on their other devices too.
 -- A timestamp only — no content, and it never affects other members.
@@ -733,6 +790,18 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_checkpoints_seq_from ON checkpoints(seq_fr
 		// the instant path. Stores only (thread, target id, deleted-at):
 		// metadata the server transiently knew when it performed the delete.
 		"ALTER TABLE messages ADD COLUMN tombstone_of INTEGER",
+		// A member's private moderation preferences (muted people, for now),
+		// sealed to their OWN public key like nicknames_blob — the server can't
+		// read who muted whom, it just syncs the ciphertext across their devices.
+		"ALTER TABLE users ADD COLUMN prefs_blob TEXT",
+		"ALTER TABLE users ADD COLUMN prefs_version INTEGER NOT NULL DEFAULT 0",
+		// DM privacy (issue #578): who may open a NEW direct message with this
+		// member. '' = everyone in the space (the default, today's behaviour);
+		// 'nobody' = no one — with a disclosed carve-out for admins and bots
+		// (the operator must stay reachable; onboarding speaks through Eleven's
+		// welcome DM). Enforced server-side at DM creation, where a client-only
+		// check would be bypassable. A routing preference, never content.
+		"ALTER TABLE users ADD COLUMN dm_privacy TEXT NOT NULL DEFAULT ''",
 	} {
 		if _, err := db.sql.Exec(c); err != nil && !strings.Contains(err.Error(), "duplicate column") {
 			return err
@@ -1130,6 +1199,39 @@ func (db *DB) userNicknamesBlob(userID string) (string, int64, error) {
 	var blob string
 	var version int64
 	err := db.sql.QueryRow("SELECT COALESCE(nicknames_blob, ''), COALESCE(nicknames_version, 0) FROM users WHERE id = ?", userID).Scan(&blob, &version)
+	return blob, version, err
+}
+
+// setUserPrefsBlob stores the member's private moderation preferences (muted
+// people, for now), sealed to their OWN public key like the nicknames blob —
+// only their devices can open it ("" clears it). Same optimistic versioning:
+// a stale base writes nothing (ok=false, current version returned); < 0 skips
+// the check.
+func (db *DB) setUserPrefsBlob(userID, blob string, baseVersion int64) (int64, bool, error) {
+	q := "UPDATE users SET prefs_blob = ?, prefs_version = COALESCE(prefs_version, 0) + 1 WHERE id = ? AND COALESCE(is_agent, 0) = 0"
+	args := []any{blob, userID}
+	if baseVersion >= 0 {
+		q += " AND COALESCE(prefs_version, 0) = ?"
+		args = append(args, baseVersion)
+	}
+	res, err := db.sql.Exec(q, args...)
+	if err != nil {
+		return 0, false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, false, err
+	}
+	_, v, verr := db.userPrefsBlob(userID) // where the row (or the winner) is now
+	return v, n > 0, verr
+}
+
+// userPrefsBlob returns the member's own sealed moderation preferences (""
+// when never set) and the blob's version (0 until first write).
+func (db *DB) userPrefsBlob(userID string) (string, int64, error) {
+	var blob string
+	var version int64
+	err := db.sql.QueryRow("SELECT COALESCE(prefs_blob, ''), COALESCE(prefs_version, 0) FROM users WHERE id = ?", userID).Scan(&blob, &version)
 	return blob, version, err
 }
 
@@ -2508,6 +2610,13 @@ type Thread struct {
 	// Pinned is true when the requesting user keeps this chat at the top of
 	// their list.
 	Pinned bool `json:"pinned,omitempty"`
+	// Muted is true when the requesting user has muted this chat — no pushes,
+	// no unread-badge escalation on their devices.
+	Muted bool `json:"muted,omitempty"`
+	// DMClosed is true when either party ended this DM (issue #578): the
+	// server refuses new messages until someone reopens it, and clients show
+	// the closed banner instead of the composer.
+	DMClosed bool `json:"dm_closed,omitempty"`
 	// Visibility is "open" for a community group any member can discover and
 	// join (see openThreads); omitted for ordinary invite-only threads.
 	Visibility string `json:"visibility,omitempty"`
@@ -2634,6 +2743,7 @@ func (db *DB) deleteThread(id string) error {
 	for _, q := range []string{
 		"DELETE FROM thread_keys WHERE thread_id = ?",
 		"DELETE FROM thread_members WHERE thread_id = ?",
+		"DELETE FROM closed_dms WHERE thread_id = ?",
 		"DELETE FROM threads WHERE id = ?",
 	} {
 		if _, err := tx.Exec(q, id); err != nil {
@@ -2673,6 +2783,8 @@ func (db *DB) threadsForUser(userID string) ([]Thread, error) {
 		  COALESCE(t.visibility, 'invite'), COALESCE(t.open_key, ''), COALESCE(t.open_tier, ''), COALESCE(t.default_join, 0),
 		  EXISTS(SELECT 1 FROM hidden_threads h WHERE h.thread_id = t.id AND h.user_id = m.user_id),
 		  EXISTS(SELECT 1 FROM pinned_threads p WHERE p.thread_id = t.id AND p.user_id = m.user_id) AS pinned,
+		  EXISTS(SELECT 1 FROM muted_threads mu WHERE mu.thread_id = t.id AND mu.user_id = m.user_id),
+		  EXISTS(SELECT 1 FROM closed_dms c WHERE c.thread_id = t.id),
 		  COALESCE((SELECT last_read_at FROM read_marks r WHERE r.thread_id = t.id AND r.user_id = m.user_id), 0)
 		FROM threads t
 		JOIN thread_members m ON m.thread_id = t.id
@@ -2691,7 +2803,7 @@ func (db *DB) threadsForUser(userID string) ([]Thread, error) {
 	out := []Thread{}
 	for rows.Next() {
 		var t Thread
-		if err := rows.Scan(&t.ID, &t.Kind, &t.NameBlob, &t.CreatedAt, &t.Wrapped, &t.LastBlob, &t.LastAt, &t.Avatar, &t.Visibility, &t.OpenKey, &t.OpenTier, &t.DefaultJoin, &t.Hidden, &t.Pinned, &t.LastReadAt); err != nil {
+		if err := rows.Scan(&t.ID, &t.Kind, &t.NameBlob, &t.CreatedAt, &t.Wrapped, &t.LastBlob, &t.LastAt, &t.Avatar, &t.Visibility, &t.OpenKey, &t.OpenTier, &t.DefaultJoin, &t.Hidden, &t.Pinned, &t.Muted, &t.DMClosed, &t.LastReadAt); err != nil {
 			return nil, err
 		}
 		if t.Visibility == "invite" {
@@ -2921,6 +3033,236 @@ func (db *DB) setThreadPinned(userID, threadID string, pinned bool) error {
 	}
 	_, err := db.sql.Exec("DELETE FROM pinned_threads WHERE user_id = ? AND thread_id = ?", userID, threadID)
 	return err
+}
+
+// userDMPrivacy returns a member's DM-privacy setting: "" (everyone, the
+// default) or "nobody".
+func (db *DB) userDMPrivacy(userID string) string {
+	var v string
+	db.sql.QueryRow("SELECT COALESCE(dm_privacy, '') FROM users WHERE id = ?", userID).Scan(&v)
+	return v
+}
+
+func (db *DB) setUserDMPrivacy(userID, v string) error {
+	_, err := db.sql.Exec("UPDATE users SET dm_privacy = ? WHERE id = ?", v, userID)
+	return err
+}
+
+// closeDM marks a DM closed: the server stops accepting new traffic into it
+// until reopenDM. Idempotent — the first closer wins the closed_by credit.
+func (db *DB) closeDM(threadID, userID string) error {
+	_, err := db.sql.Exec(
+		"INSERT OR IGNORE INTO closed_dms(thread_id, closed_by, created_at) VALUES(?, ?, ?)",
+		threadID, userID, time.Now().Unix(),
+	)
+	return err
+}
+
+func (db *DB) reopenDM(threadID string) error {
+	_, err := db.sql.Exec("DELETE FROM closed_dms WHERE thread_id = ?", threadID)
+	return err
+}
+
+// dmClosed reports whether a DM is closed, and by whom.
+func (db *DB) dmClosed(threadID string) (bool, string) {
+	var by string
+	err := db.sql.QueryRow("SELECT closed_by FROM closed_dms WHERE thread_id = ?", threadID).Scan(&by)
+	return err == nil, by
+}
+
+// ---- reports + audit log (issue #578) ---------------------------------------
+
+// Report is a queue row: metadata + (when the caller is an admin member) the
+// content blob sealed to THAT admin's key. ReporterCount/ReportedCount are the
+// repeat signals the queue shows — how often the reporter files, how often the
+// reported member is named — because testimony is judged on patterns.
+type Report struct {
+	ID            string `json:"id"`
+	CreatedAt     int64  `json:"created_at"`
+	ReporterID    string `json:"reporter_id"`
+	ReportedID    string `json:"reported_id"`
+	ThreadID      string `json:"thread_id,omitempty"`
+	Status        string `json:"status"`
+	Action        string `json:"action,omitempty"`
+	ResolvedBy    string `json:"resolved_by,omitempty"`
+	ResolvedAt    int64  `json:"resolved_at,omitempty"`
+	Blob          string `json:"blob,omitempty"`
+	ReporterCount int    `json:"reporter_count"`
+	ReportedCount int    `json:"reported_count"`
+}
+
+// createReport stores the queue row + the per-admin sealed content blobs in
+// one transaction.
+func (db *DB) createReport(reporterID, reportedID, threadID string, blobs map[string]string) (string, error) {
+	id, err := randToken()
+	if err != nil {
+		return "", err
+	}
+	tx, err := db.sql.Begin()
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(
+		"INSERT INTO reports(id, created_at, reporter_id, reported_id, thread_id) VALUES(?, ?, ?, ?, ?)",
+		id, time.Now().Unix(), reporterID, reportedID, threadID,
+	); err != nil {
+		return "", err
+	}
+	for adminID, blob := range blobs {
+		if _, err := tx.Exec(
+			"INSERT INTO report_blobs(report_id, admin_id, blob) VALUES(?, ?, ?)",
+			id, adminID, blob,
+		); err != nil {
+			return "", err
+		}
+	}
+	return id, tx.Commit()
+}
+
+// reportsSince counts a reporter's filings in a window — the content-blind
+// brake on harassment-by-reporting.
+func (db *DB) reportsSince(reporterID string, since int64) int {
+	var n int
+	db.sql.QueryRow("SELECT COUNT(*) FROM reports WHERE reporter_id = ? AND created_at >= ?", reporterID, since).Scan(&n)
+	return n
+}
+
+// listReports returns the queue (open first, newest first), each row carrying
+// the caller-admin's own sealed blob and the repeat-signal counts.
+func (db *DB) listReports(forAdminID string) ([]Report, error) {
+	rows, err := db.sql.Query(`
+		SELECT r.id, r.created_at, r.reporter_id, r.reported_id, r.thread_id,
+		  r.status, r.action, r.resolved_by, r.resolved_at,
+		  COALESCE((SELECT blob FROM report_blobs b WHERE b.report_id = r.id AND b.admin_id = ?), ''),
+		  (SELECT COUNT(*) FROM reports x WHERE x.reporter_id = r.reporter_id),
+		  (SELECT COUNT(*) FROM reports x WHERE x.reported_id = r.reported_id)
+		FROM reports r
+		ORDER BY (r.status = 'open') DESC, r.created_at DESC
+		LIMIT 500`, forAdminID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Report{}
+	for rows.Next() {
+		var r Report
+		if err := rows.Scan(&r.ID, &r.CreatedAt, &r.ReporterID, &r.ReportedID, &r.ThreadID,
+			&r.Status, &r.Action, &r.ResolvedBy, &r.ResolvedAt, &r.Blob,
+			&r.ReporterCount, &r.ReportedCount); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// openReportCount is what the report notification says — "N waiting" is
+// queue metadata the server already holds, never content.
+func (db *DB) openReportCount() int {
+	var n int
+	db.sql.QueryRow("SELECT COUNT(*) FROM reports WHERE status = 'open'").Scan(&n)
+	return n
+}
+
+// resolveReport records the outcome. Reports whether the row was still open
+// (a second resolver loses, keeping one outcome per report).
+func (db *DB) resolveReport(id, action, resolvedBy string) (bool, error) {
+	res, err := db.sql.Exec(
+		"UPDATE reports SET status = 'resolved', action = ?, resolved_by = ?, resolved_at = ? WHERE id = ? AND status = 'open'",
+		action, resolvedBy, time.Now().Unix(), id,
+	)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
+// AuditEntry is one appended moderation action.
+type AuditEntry struct {
+	ID        int64  `json:"id"`
+	Ts        int64  `json:"ts"`
+	ActorID   string `json:"actor_id"`
+	Action    string `json:"action"`
+	SubjectID string `json:"subject_id,omitempty"`
+	ThreadID  string `json:"thread_id,omitempty"`
+	ReportID  string `json:"report_id,omitempty"`
+	Detail    string `json:"detail,omitempty"`
+}
+
+// addAudit appends one moderation action. Best-effort at call sites (an audit
+// write must never fail the action it records), so it returns no error.
+func (db *DB) addAudit(actorID, action, subjectID, threadID, reportID, detail string) {
+	_, err := db.sql.Exec(
+		"INSERT INTO audit_log(ts, actor_id, action, subject_id, thread_id, report_id, detail) VALUES(?, ?, ?, ?, ?, ?, ?)",
+		time.Now().Unix(), actorID, action, subjectID, threadID, reportID, detail,
+	)
+	if err != nil {
+		log.Println("audit:", err)
+	}
+}
+
+// listAudit pages the log newest-first; before=0 starts at the top.
+func (db *DB) listAudit(before int64, limit int) ([]AuditEntry, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 100
+	}
+	q := "SELECT id, ts, actor_id, action, subject_id, thread_id, report_id, detail FROM audit_log"
+	args := []any{}
+	if before > 0 {
+		q += " WHERE id < ?"
+		args = append(args, before)
+	}
+	q += " ORDER BY id DESC LIMIT ?"
+	args = append(args, limit)
+	rows, err := db.sql.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []AuditEntry{}
+	for rows.Next() {
+		var e AuditEntry
+		if err := rows.Scan(&e.ID, &e.Ts, &e.ActorID, &e.Action, &e.SubjectID, &e.ThreadID, &e.ReportID, &e.Detail); err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+// setThreadMuted mutes (muted=true) or unmutes (muted=false) a chat for one
+// user — a per-user marker, synced across their devices via getThreads. The
+// push fan-out consults it so a muted chat never buzzes any of their devices.
+func (db *DB) setThreadMuted(userID, threadID string, muted bool) error {
+	if muted {
+		_, err := db.sql.Exec(
+			"INSERT OR IGNORE INTO muted_threads(user_id, thread_id) VALUES(?, ?)", userID, threadID,
+		)
+		return err
+	}
+	_, err := db.sql.Exec("DELETE FROM muted_threads WHERE user_id = ? AND thread_id = ?", userID, threadID)
+	return err
+}
+
+// mutedUserIDs lists the users who have muted a thread, so push fan-out can
+// leave them out.
+func (db *DB) mutedUserIDs(threadID string) (map[string]bool, error) {
+	rows, err := db.sql.Query("SELECT user_id FROM muted_threads WHERE thread_id = ?", threadID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]bool{}
+	for rows.Next() {
+		var u string
+		if err := rows.Scan(&u); err != nil {
+			return nil, err
+		}
+		out[u] = true
+	}
+	return out, rows.Err()
 }
 
 // setThreadRead advances one user's read watermark for a thread. Forward-only:

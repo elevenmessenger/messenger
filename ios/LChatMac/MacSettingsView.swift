@@ -18,6 +18,13 @@ struct MacSettingsView: View {
     @State private var savedAway = false  // last server-confirmed value — makes onChange idempotent (load, revert)
     @State private var awayLoaded = false // gate the toggle until /api/me answers
     @State private var awayNote: String?
+    // DM privacy (#578): who may START a direct message with you. Same
+    // load/save discipline as Away — gated until /api/me answers, saved on
+    // change, reverted with an inline note if the save doesn't stick.
+    @State private var dmPrivacy = "everyone"
+    @State private var savedDMPrivacy = "everyone"
+    @State private var dmPrivacyLoaded = false
+    @State private var dmPrivacyNote: String?
     @State private var hasPaidLevels = false // this space sells (or I'm subscribed to) an access level
     @State private var showMembership = false
 
@@ -87,6 +94,18 @@ struct MacSettingsView: View {
                 if let awayNote {
                     Text(awayNote).font(.footnote).foregroundStyle(.secondary)
                 }
+                // DM privacy (#578): your DM door, per server — saved on change.
+                Picker("Who can message you directly", selection: $dmPrivacy) {
+                    Text("Everyone in this space").tag("everyone")
+                    Text("No one").tag("nobody")
+                }
+                .disabled(!dmPrivacyLoaded)
+                .onChange(of: dmPrivacy) { _, next in setDMPrivacy(next) }
+                Text("Existing chats keep working. Admins and helper bots can always reach you.")
+                    .font(.footnote).foregroundStyle(.secondary)
+                if let dmPrivacyNote {
+                    Text(dmPrivacyNote).font(.footnote).foregroundStyle(.secondary)
+                }
             }
             if hasPaidLevels {
                 Section("Membership") {
@@ -114,12 +133,14 @@ struct MacSettingsView: View {
             selectedInstanceID = instance?.id
             name = instance?.screenName ?? ""
             loadAway()
+            loadDMPrivacy()
             loadPaidLevels()
         }
         .onChange(of: selectedInstanceID) { _, _ in
             name = instance?.screenName ?? ""
             note = nil
             loadAway()
+            loadDMPrivacy()
             loadPaidLevels()
         }
     }
@@ -157,6 +178,35 @@ struct MacSettingsView: View {
             } else {
                 away = savedAway // didn't stick — put the switch back, say so inline
                 awayNote = "Couldn't update — try again."
+            }
+        }
+    }
+
+    private func loadDMPrivacy() {
+        dmPrivacyLoaded = false
+        dmPrivacyNote = nil
+        Task {
+            if let current = await api?.dmPrivacy() {
+                // The server stores "everyone" as "" — normalise for the tags.
+                let v = current == "nobody" ? "nobody" : "everyone"
+                savedDMPrivacy = v
+                dmPrivacy = v
+                dmPrivacyLoaded = true
+            } else {
+                dmPrivacyNote = "Couldn't load this setting."
+            }
+        }
+    }
+
+    private func setDMPrivacy(_ next: String) {
+        guard dmPrivacyLoaded, next != savedDMPrivacy else { return } // skip programmatic sets
+        dmPrivacyNote = nil
+        Task {
+            if await api?.setDMPrivacy(next) == true {
+                savedDMPrivacy = next
+            } else {
+                dmPrivacy = savedDMPrivacy // didn't stick — put it back, say so inline
+                dmPrivacyNote = "Couldn't save — try again."
             }
         }
     }

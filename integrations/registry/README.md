@@ -27,7 +27,7 @@ the broker serving it at `GET /registry` so web clients read the same catalog.
   "auth": {
     "kind": "pat",                   // "pat" | "oauth" | "both"
     "base": "https://api.github.com",// the ONLY host ops may reach (executor-pinned)
-    "authorization": "Bearer",       // Authorization: <scheme> <token>
+    "authorization": "Bearer",       // Authorization: <scheme> <token>; "none" sends the bare token (Linear)
     "headers": { "Accept": "…" },    // extra headers on every call
     "pat_help": "…",                 // where a member mints a scoped token
     "oauth": { "authorize_url": "…", "scopes": ["…"] }  // when the broker has an app

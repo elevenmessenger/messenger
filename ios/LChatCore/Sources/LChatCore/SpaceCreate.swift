@@ -288,9 +288,12 @@ public enum SpaceSetup {
                 return (nameBlob, wrapped)
             }.value
         guard let built else { return false }
-        return await api.createThread(kind: "self", nameBlob: built.nameBlob,
-                                      members: [["user_id": inst.myUserId,
-                                                 "wrapped": built.wrapped]]) != nil
+        if case .success = await api.createThread(kind: "self", nameBlob: built.nameBlob,
+                                                  members: [["user_id": inst.myUserId,
+                                                             "wrapped": built.wrapped]]) {
+            return true
+        }
+        return false
     }
 
     /// Up to three attempts with a short breath between — the call runs right

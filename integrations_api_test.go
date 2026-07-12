@@ -40,8 +40,8 @@ func TestIntegrationsEndpoint(t *testing.T) {
 	if out.Schema != 1 {
 		t.Errorf("schema = %d, want 1", out.Schema)
 	}
-	if len(out.Services) != 4 {
-		t.Fatalf("got %d services, want 4", len(out.Services))
+	if len(out.Services) != 5 {
+		t.Fatalf("got %d services, want 5", len(out.Services))
 	}
 	// DNSimple carries a write op with its consent line — the shape the web
 	// catalog and consent chips depend on.

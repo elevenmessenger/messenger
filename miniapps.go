@@ -278,6 +278,13 @@ func (s *Server) sweepDueScheduled() int {
 	}
 	n := 0
 	for _, sm := range due {
+		// A DM closed since this was scheduled (issue #578): the conversation
+		// ended, so the queued message dies with it rather than forcing the
+		// thread back open.
+		if closed, _ := s.db.dmClosed(sm.ThreadID); closed {
+			_ = s.db.deleteScheduledMessage(sm.ID)
+			continue
+		}
 		m, ok, err := s.db.deliverScheduledMessage(sm)
 		if err != nil {
 			log.Println("schedule: deliver:", err)
@@ -308,6 +315,7 @@ func (s *Server) pushScheduled(blob, threadID string, id, at int64) {
 	for _, u := range members {
 		set[u] = true
 	}
+	s.dropMutedRecipients(threadID, set) // mute wins even over a reminder
 	payload, _ := json.Marshal(map[string]string{"blob": blob, "thread": threadID})
 	s.sendToRecipients(payload, "sched", "", true, set)
 	s.apnsFanOut(threadID, blob, id, at, "", true, set)
