@@ -449,6 +449,39 @@ if (!checkOnly) {
     : "reply gists: skipped (no ANTHROPIC_API_KEY) — " + cachedN + "/" + total + " carried from cache");
 }
 
+// ---- GitHub issue titles (optional — needs an authed gh CLI) ---------------
+// The repo is private, so viewers can't resolve titles client-side; resolve
+// them here, cache across runs, scrub, and let the verifier scan the result.
+// URLs come from prompts and summaries only (not whole transcripts).
+const ISSUE_RE = /https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/(?:issues|pull)\/\d+/g;
+if (!checkOnly) {
+  const urls = new Set();
+  for (const p of allPrompts) for (const m of p.t.matchAll(ISSUE_RE)) urls.add(m[0]);
+  for (const s of sessions) {
+    if (s.withheld) continue;
+    for (const f of [s.summary, s.first_prompt, s.last_prompt]) {
+      if (f) for (const m of f.matchAll(ISSUE_RE)) urls.add(m[0]);
+    }
+  }
+  let issues = {};
+  try { issues = JSON.parse(readFileSync(join(outRoot, "prompts", "issues.json"), "utf8")); } catch {}
+  let fetched = 0, failedI = 0;
+  for (const u of urls) {
+    if (issues[u]) continue;
+    const m = /github\.com\/([\w.-]+\/[\w.-]+)\/(?:issues|pull)\/(\d+)/.exec(u);
+    try {
+      // /issues/{n} serves PR titles too.
+      const title = execSync("gh api repos/" + m[1] + "/issues/" + m[2] + " --jq .title",
+        { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+      if (title) { issues[u] = { repo: m[1], n: Number(m[2]), title: redactString(title, {}).slice(0, 140) }; fetched++; }
+    } catch { failedI++; } // no gh / no access — the page falls back to a bare link
+  }
+  const keepI = {};
+  for (const u of urls) if (issues[u]) keepI[u] = issues[u];
+  writeFileSync(join(tmp, "prompts", "issues.json"), JSON.stringify(keepI));
+  console.log("issue titles: " + Object.keys(keepI).length + "/" + urls.size + " resolved (" + fetched + " fetched, " + failedI + " failed)");
+}
+
 const index = {
   generated_at: new Date().toISOString(),
   source,

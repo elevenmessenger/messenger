@@ -76,13 +76,14 @@
   ol.prompts li { border-bottom: 1px solid var(--grid); padding: 10px 0; }
   ol.prompts .when { white-space: nowrap; color: var(--ink-2); font-size: 0.85rem; }
   ol.prompts .text { overflow-wrap: anywhere; }
-  .pager { display: flex; gap: 12px; align-items: center; margin: 12px 0; }
-  .pager button {
-    min-height: 32px; padding: 2px 14px; cursor: pointer; font: inherit;
+  details.card > summary { font-weight: 600; }
+  details.card[open] > summary { margin-bottom: 4px; }
+  .controls input[type="date"] {
+    min-height: 36px; padding: 4px 8px; font: inherit; font-size: 0.9rem;
     background: var(--surface); color: var(--ink);
     border: 1px solid var(--grid); border-radius: 8px;
   }
-  .pager button:disabled { opacity: 0.4; cursor: default; }
+  .controls label { color: var(--ink-2); font-size: 0.9rem; }
   .table-scroll { overflow-x: auto; } /* wide table scrolls itself, never the page */
   table { width: 100%; border-collapse: collapse; font-size: 0.92rem; }
   #sessions-table th:first-child, #sessions-table td:first-child { white-space: nowrap; }
@@ -97,6 +98,7 @@
     background: var(--redact-bg); color: var(--redact-ink);
     border-radius: 4px; padding: 0 4px; font-size: 0.85em; white-space: nowrap;
   }
+  a.gh svg { vertical-align: -2px; margin-right: 3px; }
   /* viewer */
   .msg { margin: 10px 0; }
   .prompt {
@@ -133,8 +135,9 @@
     <p class="sub">Every AI session transcript behind Eleven, published whole, secrets
     redacted. If an AI vendor can see it, you should be able to see it too.</p>
 
-    <div class="card policy">
-      <p>🤖 <strong>Eleven is largely built with AI, and this is the provenance record.</strong>
+    <details class="card policy">
+      <summary>The policy — what's published, what's redacted, what can be withheld</summary>
+      <p style="margin-top:8px">🤖 <strong>Eleven is largely built with AI, and this is the provenance record.</strong>
       Each entry below is a complete Claude Code session transcript — the prompts, the
       model's replies, and the commands it ran. Credentials are the only thing removed:
       every secret, token, key, and the private ops runbook are redacted in place, and
@@ -159,7 +162,12 @@
       content could compromise the security of the centralised services (the push relay,
       home, cloud and billing, connect, the router) is withheld whole, because a
       credential can be redacted but a narrative that maps the defences cannot.</p>
-    </div>
+    </details>
+
+    <details class="card">
+      <summary>What gets redacted, and why</summary>
+      <dl class="legend" id="legend"></dl>
+    </details>
 
     <div class="card totals" id="totals" aria-live="polite"></div>
 
@@ -171,6 +179,8 @@
     <div class="controls">
       <input type="search" id="q" placeholder="Search sessions…" aria-label="Search sessions" />
       <span id="chips" role="group" aria-label="Filter by contributor"></span>
+      <label>from <input type="date" id="from" aria-label="Show sessions from date" /></label>
+      <label>to <input type="date" id="to" aria-label="Show sessions up to date" /></label>
     </div>
     <p class="meta" id="session-count" aria-live="polite"></p>
     <div class="table-scroll">
@@ -179,10 +189,7 @@
       <tbody id="sessions"></tbody>
     </table>
     </div>
-    <div class="pager" id="session-pager"></div>
-
-    <h2>What gets redacted, and why</h2>
-    <div class="card"><dl class="legend" id="legend"></dl></div>
+    <div id="more" aria-hidden="true"></div>
   </div>
 
   <div id="viewer" hidden>
@@ -221,12 +228,47 @@
     return m ? m[1][0].toUpperCase() + m[1].slice(1) : id;
   };
 
-  // Append text into el with ⟦redacted:…⟧ markers rendered as annotated marks.
-  // DOM nodes only — transcript content must never reach innerHTML.
+  // GitHub issue/PR links render as icon-prefixed titled links (titles are
+  // build-time resolved into issues.json — the repo is private, so viewers
+  // can't fetch them). ICON_GH is a static in-code string (octicon mark).
+  const GH_RE = /https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/(?:issues|pull)\/\d+/g;
+  const ICON_GH = "M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z";
+  let ISSUES = {};
+  function ghLink(url) {
+    const a = document.createElement("a");
+    a.href = url; a.target = "_blank"; a.rel = "noopener"; a.className = "gh"; a.title = url;
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("viewBox", "0 0 16 16");
+    svg.setAttribute("width", "14"); svg.setAttribute("height", "14");
+    svg.setAttribute("aria-hidden", "true");
+    const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    path.setAttribute("fill", "currentColor");
+    path.setAttribute("d", ICON_GH);
+    svg.appendChild(path);
+    a.appendChild(svg);
+    const info = ISSUES[url];
+    const m = /github\.com\/[\w.-]+\/([\w.-]+)\/(?:issues|pull)\/(\d+)/.exec(url);
+    a.appendChild(document.createTextNode(info ? "#" + info.n + " " + info.title
+      : m ? m[1] + "#" + m[2] : url));
+    return a;
+  }
+  function appendPlain(el, text) {
+    let last = 0;
+    for (const m of text.matchAll(GH_RE)) {
+      el.appendChild(document.createTextNode(text.slice(last, m.index)));
+      el.appendChild(ghLink(m[0]));
+      last = m.index + m[0].length;
+    }
+    el.appendChild(document.createTextNode(text.slice(last)));
+  }
+
+  // Append text into el with ⟦redacted:…⟧ markers rendered as annotated marks
+  // and GitHub links as titled icon links. DOM nodes only — transcript content
+  // must never reach innerHTML.
   function appendRedactable(el, text) {
     let last = 0;
     for (const m of text.matchAll(REDACT_RE)) {
-      el.appendChild(document.createTextNode(text.slice(last, m.index)));
+      appendPlain(el, text.slice(last, m.index));
       const mk = document.createElement("mark");
       mk.className = "redaction";
       mk.textContent = "redacted: " + m[1];
@@ -234,7 +276,7 @@
       el.appendChild(mk);
       last = m.index + m[0].length;
     }
-    el.appendChild(document.createTextNode(text.slice(last)));
+    appendPlain(el, text.slice(last));
   }
 
   function collapsible(label, text) {
@@ -248,22 +290,6 @@
     return d;
   }
 
-  // pager helper: prev/next + localized "page X of Y" driving a render(page)
-  function pager(el, total, page, onPage) {
-    el.textContent = "";
-    const pages = Math.max(1, Math.ceil(total / PAGE));
-    const prev = document.createElement("button");
-    prev.textContent = "← newer"; prev.disabled = page <= 1;
-    prev.addEventListener("click", () => onPage(page - 1));
-    const label = document.createElement("span");
-    label.className = "meta";
-    label.textContent = "page " + fmtInt(page) + " of " + fmtInt(pages);
-    const next = document.createElement("button");
-    next.textContent = "older →"; next.disabled = page >= pages;
-    next.addEventListener("click", () => onPage(page + 1));
-    el.append(prev, label, next);
-  }
-
   let index, promptsDoc;
   try {
     index = await (await fetch("./prompts/index.json")).json();
@@ -272,6 +298,10 @@
     $("totals").textContent = "The registry corpus hasn’t been uploaded yet.";
     return;
   }
+  try {
+    const r = await fetch("./prompts/issues.json");
+    if (r.ok) ISSUES = await r.json();
+  } catch {} // no titles — GitHub links fall back to repo#n
   WHY = index.why || {};
   const allPrompts = promptsDoc.prompts || [];
   const contributors = [...new Set(allPrompts.map((p) => p.c).filter(Boolean))];
@@ -303,8 +333,7 @@
   // ---- one sessions list: contributor chips + deep search + pagination ----
   // Search matches a session's summary/snippets AND every prompt inside it
   // (prompts.json), but the results are sessions.
-  const filter = { q: "", c: null };
-  let sessionPage = 1;
+  const filter = { q: "", c: null, from: "", to: "" };
 
   const promptTextBySession = new Map();
   for (const p of allPrompts) {
@@ -318,7 +347,6 @@
     b.setAttribute("aria-pressed", String(filter.c === value));
     b.addEventListener("click", () => {
       filter.c = value;
-      sessionPage = 1;
       for (const c of $("chips").children) c.setAttribute("aria-pressed", "false");
       b.setAttribute("aria-pressed", "true");
       renderSessions();
@@ -334,6 +362,11 @@
 
   function sessionMatches(s) {
     if (filter.c && s.contributor !== filter.c) return false;
+    // Date range compares ISO date prefixes — cheap and TZ-tolerant enough
+    // for a day-granular filter.
+    const day = (s.started_at || "").slice(0, 10);
+    if (filter.from && (!day || day < filter.from)) return false;
+    if (filter.to && (!day || day > filter.to)) return false;
     if (!filter.q) return true;
     const meta = [s.summary, s.first_prompt, s.last_prompt, s.withheld, (s.models || []).join(" ")]
       .filter(Boolean).join("\n").toLowerCase();
@@ -345,18 +378,18 @@
     clearTimeout(debounce);
     debounce = setTimeout(() => {
       filter.q = $("q").value.trim().toLowerCase();
-      sessionPage = 1;
       renderSessions();
     }, 150);
   });
+  for (const id of ["from", "to"]) {
+    $(id).addEventListener("change", () => { filter[id] = $(id).value; renderSessions(); });
+  }
 
   const byId = new Map(index.sessions.map((s) => [s.id, s]));
-  function renderSessions() {
-    const hits = index.sessions.filter(sessionMatches);
-    $("session-count").textContent = fmtInt(hits.length) + " of " + nOf(index.sessions.length, "session");
-    const body = $("sessions");
-    body.textContent = "";
-    for (const s of hits.slice((sessionPage - 1) * PAGE, sessionPage * PAGE)) {
+  // Infinite scroll: filtered rows append in PAGE-sized batches as the
+  // sentinel below the table approaches the viewport.
+  let hits = [], shown = 0;
+  function buildRow(s) {
       const tr = document.createElement("tr");
       // Who: name with the date beneath, de-emphasised; the date is the link
       // into the session (tombstones get plain text — nothing to open).
@@ -390,8 +423,7 @@
         tdW.appendChild(mk);
         tdW.appendChild(document.createTextNode(" " + nOf(s.prompts, "prompt") + ", content not published"));
         tr.appendChild(tdW);
-        body.appendChild(tr);
-        continue;
+        return tr;
       }
       // Labelled lines so a summary is never mistaken for a prompt: the Haiku
       // summary headlines when present, with the first (and latest) prompts
@@ -413,10 +445,23 @@
       }
       if (s.last_prompt && s.prompts > 1) line("latest", s.last_prompt, true);
       tr.appendChild(tdSum);
-      body.appendChild(tr);
-    }
-    pager($("session-pager"), index.sessions.length, sessionPage, (n) => { sessionPage = n; renderSessions(); });
+      return tr;
   }
+  function addMore() {
+    const body = $("sessions");
+    for (const s of hits.slice(shown, shown + PAGE)) body.appendChild(buildRow(s));
+    shown = Math.min(shown + PAGE, hits.length);
+  }
+  function renderSessions() {
+    hits = index.sessions.filter(sessionMatches);
+    $("session-count").textContent = fmtInt(hits.length) + " of " + nOf(index.sessions.length, "session");
+    $("sessions").textContent = "";
+    shown = 0;
+    addMore();
+  }
+  new IntersectionObserver((entries) => {
+    for (const e of entries) if (e.isIntersecting && shown < hits.length) addMore();
+  }, { rootMargin: "600px" }).observe($("more"));
   renderSessions();
 
   // ---- session viewer ----
