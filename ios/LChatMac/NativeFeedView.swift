@@ -104,7 +104,10 @@ struct NativeFeedView: View {
     init(model: ChatFeedModel, thread: ChatThread, myUserId: String, isGroup: Bool,
          isActive: Bool = true, roster: [RosterEntry],
          instance: SavedInstance? = nil, instanceKeyB64: String? = nil,
-         mentionAvatar: @escaping (String) -> AvatarSource?) {
+         mentionAvatar: @escaping (String) -> AvatarSource?,
+         onReopenDM: (() async -> LChatAPI.ReopenDM)? = nil,
+         onMutePerson: ((String, Bool) -> Void)? = nil,
+         onReport: ((ChatFeedModel.Message) -> Void)? = nil) {
         // The model arrives PARKED (NativeFeedModelCache) — folded messages and
         // a live socket survive leaving the chat, so re-opening never flashes.
         _model = StateObject(wrappedValue: model)
@@ -135,6 +138,9 @@ struct NativeFeedView: View {
         self.thread = thread
         self.instance = instance
         self.instanceKeyB64 = instanceKeyB64
+        self.onReopenDM = onReopenDM
+        self.onMutePerson = onMutePerson
+        self.onReport = onReport
     }
 
     private let defaultCommand: AppDefaultCommand.Spec?
@@ -144,6 +150,17 @@ struct NativeFeedView: View {
     private let thread: ChatThread
     private let instance: SavedInstance?
     private let instanceKeyB64: String?
+    // The closed banner's Reopen (#578) — routed through the mounting view's
+    // ThreadStore so the sidebar row updates with the composer. nil (a mount
+    // without a store, e.g. the Debug pane) just hides the button's action.
+    private let onReopenDM: (() async -> LChatAPI.ReopenDM)?
+    // Mute/unmute a message's sender (#578) — the container (NativeChatView)
+    // routes it to ThreadStore.setPersonMuted; nil hides the menu item.
+    private let onMutePerson: ((String, Bool) -> Void)?
+    // Report a message's sender to the admins (#578) — the container owns the
+    // sheet (it holds the ThreadStore with the roster + keys to seal to);
+    // nil hides the menu item.
+    private let onReport: ((ChatFeedModel.Message) -> Void)?
 
     // The companion app's start-of-history intro (chatIntro on the web),
     // shown above the earliest message once all history is loaded.
@@ -459,11 +476,19 @@ struct NativeFeedView: View {
             }
         }
         .safeAreaInset(edge: .bottom) {
-            // The material band lives on the input row INSIDE `composer`, never
-            // on this whole inset: staged previews/banners float transparent
-            // above it, so the band can't grow and curtain the chat (the
-            // failure that got the original full-inset .bar slab removed).
-            composer
+            // An ended DM (#578): the server refuses new messages, so the
+            // composer gives way to the closed banner — the one honest action
+            // left is Reopen.
+            if model.dmClosed {
+                dmClosedBanner
+            } else {
+                // The material band lives on the input row INSIDE `composer`,
+                // never on this whole inset: staged previews/banners float
+                // transparent above it, so the band can't grow and curtain the
+                // chat (the failure that got the original full-inset .bar slab
+                // removed).
+                composer
+            }
         }
         // Track the feed's window frame so the swipe monitor only claims
         // scroll events that happen over it.
@@ -645,9 +670,45 @@ struct NativeFeedView: View {
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: .infinity)
                 .padding(EdgeInsets(top: 3, leading: 14, bottom: 3, trailing: 14))
+        } else if model.foldsAsMuted(m) {
+            mutedRow(m, previous: previous)
         } else {
             bubbleRow(m, previous: previous, proxy: proxy)
         }
+    }
+
+    // A muted member's message (#578): the quiet stub, revealed per-message
+    // for the session. Keeps the run/separator grouping so revealing it never
+    // reshuffles the feed around it. Always a "them" row — own messages and
+    // uid-less legacy ones never fold (foldsAsMuted).
+    @ViewBuilder
+    private func mutedRow(_ m: ChatFeedModel.Message, previous: ChatFeedModel.Message?) -> some View {
+        let separator = timeSeparator(at: m.at, previous: previous?.at)
+        let startsRun = separator != nil || !ChatFeedModel.sameSender(previous, m)
+        if let separator {
+            separatorRow(separator, at: m.at)
+        }
+        HStack(spacing: 0) {
+            MutedMessageStub { model.revealMuted(m.id) }
+            Spacer(minLength: 48)
+        }
+        .padding(EdgeInsets(top: startsRun ? 8 : 2, leading: 14,
+                            bottom: 2, trailing: 10))
+    }
+
+    // The dated/time-only run separator — one builder for bubble and muted rows.
+    private func separatorRow(_ separator: TimeSeparator, at: Int64) -> some View {
+        HStack(spacing: 4) {
+            if separator == .dated {
+                Text(chatDayLabel(at)).fontWeight(.semibold)
+            }
+            Text(chatTime(at))
+        }
+        .font(.system(size: 12))
+        .foregroundStyle(.secondary)
+        .frame(maxWidth: .infinity)
+        .padding(.top, 14)
+        .padding(.bottom, 4)
     }
 
     @ViewBuilder
@@ -659,17 +720,7 @@ struct NativeFeedView: View {
         let separator = timeSeparator(at: m.at, previous: previous?.at)
         let startsRun = separator != nil || !ChatFeedModel.sameSender(previous, m)
         if let separator {
-            HStack(spacing: 4) {
-                if separator == .dated {
-                    Text(chatDayLabel(m.at)).fontWeight(.semibold)
-                }
-                Text(chatTime(m.at))
-            }
-            .font(.system(size: 12))
-            .foregroundStyle(.secondary)
-            .frame(maxWidth: .infinity)
-            .padding(.top, 14)
-            .padding(.bottom, 4)
+            separatorRow(separator, at: m.at)
         }
         HStack(spacing: 0) {
             if m.mine { Spacer(minLength: 48) }
@@ -687,22 +738,7 @@ struct NativeFeedView: View {
                           onFileTap: { att in download(att) },
                           onVideoTap: { att, frame in playVideo(att, from: frame) },
                           downloading: videoDownload,
-                          actions: MessageActions(
-                              canEdit: model.canEdit(m),
-                              onReply: { startReply(m) },
-                              onEdit: { startEdit(m) },
-                              onDelete: { model.deleteMessage(m.id) },
-                              onCopy: {
-                                  NSPasteboard.general.clearContents()
-                                  NSPasteboard.general.setString(m.text, forType: .string)
-                              },
-                              onReact: { emoji in model.toggleReaction(m.id, emoji: emoji) },
-                              timesShown: timesShown,
-                              onToggleTimes: {
-                                  withAnimation(.easeOut(duration: 0.25)) {
-                                      timesReveal = timesShown ? 0 : Self.timeGutter
-                                  }
-                              }),
+                          actions: messageActions(m, times: true),
                           dragItem: { att in
                               guard att.isImage || att.isVideo else { return nil }
                               return AttachmentDragItem(filename: att.name ?? (att.isImage ? "photo.jpg" : "video.mp4"),
@@ -763,6 +799,44 @@ struct NativeFeedView: View {
     @State private var taToken: ComposerToken?
     @State private var taItems: [TypeaheadItem] = []
     @State private var taIndex = 0
+
+    // The ended-DM banner that takes the composer's place (#578): inline in
+    // the composer's layout slot — never floating over the feed. A refused
+    // reopen swaps the line for its reason (their DM door / a blip), the
+    // web's dm-closed-bar behaviour.
+    @State private var reopenBusy = false
+    @State private var reopenNote: String?
+
+    private var dmClosedBanner: some View {
+        HStack(spacing: 10) {
+            Text(reopenNote ?? "This conversation is closed.")
+                .font(.system(size: 13))
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button("Reopen") {
+                guard let onReopenDM else { return }
+                reopenNote = nil
+                reopenBusy = true
+                Task {
+                    switch await onReopenDM() {
+                    case .ok:
+                        break // the flag flips (store + model); the composer returns
+                    case .dmsClosed:
+                        reopenNote = "They're not accepting direct messages right now."
+                    case .failed:
+                        reopenNote = "Couldn't reopen — try again."
+                    }
+                    reopenBusy = false
+                }
+            }
+            .disabled(reopenBusy || onReopenDM == nil)
+            .accessibilityHint("Reopens this conversation for both of you")
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity)
+        .background(FrostedBand())
+    }
 
     private var composer: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -1308,7 +1382,54 @@ struct NativeFeedView: View {
         }
     }
 
+    // One catalog for the feed and the thread view — reply/edit/delete/copy/
+    // react (the feed adds Show Times), plus Mute/Unmute-sender (#578) on
+    // others' uid-carrying messages (uid-less legacy ones can't be keyed).
+    private func messageActions(_ m: ChatFeedModel.Message, times: Bool) -> MessageActions {
+        var actions = MessageActions(
+            canEdit: model.canEdit(m),
+            onReply: { startReply(m) },
+            onEdit: { startEdit(m) },
+            onDelete: { model.deleteMessage(m.id) },
+            onCopy: {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(m.text, forType: .string)
+            },
+            onReact: { emoji in model.toggleReaction(m.id, emoji: emoji) })
+        if times {
+            actions.timesShown = timesShown
+            actions.onToggleTimes = {
+                withAnimation(.easeOut(duration: 0.25)) {
+                    timesReveal = timesShown ? 0 : Self.timeGutter
+                }
+            }
+        }
+        if let onMutePerson, !m.mine, let uid = m.raw.uid, !uid.isEmpty {
+            let muted = model.mutedPeople.contains(uid)
+            actions.senderMuted = muted
+            actions.senderLabel = model.senderName(m)
+            actions.onMutePerson = { onMutePerson(uid, !muted) }
+        }
+        // Report to the space's admins (#578) — same gate as the mute: never
+        // your own messages, and a uid to report (legacy uid-less messages
+        // name no one).
+        if let onReport, !m.mine, let uid = m.raw.uid, !uid.isEmpty {
+            actions.onReport = { onReport(m) }
+        }
+        return actions
+    }
+
+    @ViewBuilder
     private func threadBubble(_ m: ChatFeedModel.Message, showSender: Bool) -> some View {
+        // The muted fold holds inside the thread view too (#578).
+        if model.foldsAsMuted(m) {
+            MutedMessageStub { model.revealMuted(m.id) }
+        } else {
+            threadMessageBubble(m, showSender: showSender)
+        }
+    }
+
+    private func threadMessageBubble(_ m: ChatFeedModel.Message, showSender: Bool) -> some View {
         MessageBubble(message: m, showSender: showSender,
                       senderName: model.senderName(m),
                       theme: theme,
@@ -1321,16 +1442,7 @@ struct NativeFeedView: View {
                       onFileTap: { att in download(att) },
                       onVideoTap: { att, frame in playVideo(att, from: frame) },
                       downloading: videoDownload,
-                      actions: MessageActions(
-                          canEdit: model.canEdit(m),
-                          onReply: { startReply(m) },
-                          onEdit: { startEdit(m) },
-                          onDelete: { model.deleteMessage(m.id) },
-                          onCopy: {
-                              NSPasteboard.general.clearContents()
-                              NSPasteboard.general.setString(m.text, forType: .string)
-                          },
-                          onReact: { emoji in model.toggleReaction(m.id, emoji: emoji) }),
+                      actions: messageActions(m, times: false),
                       dragItem: { att in
                           guard att.isImage || att.isVideo else { return nil }
                           return AttachmentDragItem(filename: att.name ?? (att.isImage ? "photo.jpg" : "video.mp4"),

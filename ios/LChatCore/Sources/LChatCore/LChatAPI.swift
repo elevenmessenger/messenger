@@ -177,11 +177,17 @@ public struct LChatAPI {
         return (try? await getJSON("/api/messages", Resp.self, query: items))?.messages ?? []
     }
 
+    /// Why createThread failed: .dmsClosed = the target's DM door is shut
+    /// (403 {"error":"dms closed"}, issue #578 — admins and bots pass
+    /// server-side), so callers can answer with honest copy; anything else
+    /// stays a generic failure.
+    public enum CreateThreadError: Error { case dmsClosed, failed }
+
     /// Creates a thread (self/dm/group) with the per-member wrapped keys. Returns the
     /// new (or, for a deduped DM, existing) thread id. `members` is [{user_id, wrapped}].
     public func createThread(kind: String, nameBlob: String, members: [[String: String]],
-                             openKey: String = "") async -> String? {
-        struct Resp: Codable { let thread_id: String? }
+                             openKey: String = "") async -> Result<String, CreateThreadError> {
+        struct Resp: Codable { let thread_id: String?; let error: String? }
         var body: [String: Any] = ["token": token, "kind": kind, "name_blob": nameBlob, "members": members]
         if !openKey.isEmpty {
             // An open community group: the thread key encrypted under the
@@ -190,14 +196,15 @@ public struct LChatAPI {
             body["open_key"] = openKey
         }
         guard let url = URL(string: "/api/threads", relativeTo: baseURL),
-              let data = try? JSONSerialization.data(withJSONObject: body) else { return nil }
+              let data = try? JSONSerialization.data(withJSONObject: body) else { return .failure(.failed) }
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = data
         guard let (respData, _) = try? await session.data(for: req),
-              let r = try? JSONDecoder().decode(Resp.self, from: respData) else { return nil }
-        return r.thread_id
+              let r = try? JSONDecoder().decode(Resp.self, from: respData) else { return .failure(.failed) }
+        if let tid = r.thread_id { return .success(tid) }
+        return .failure((r.error ?? "").contains("dms closed") ? .dmsClosed : .failed)
     }
 
     /// Schedule an encrypted event for future delivery into a thread (the web's
@@ -321,6 +328,13 @@ public struct LChatAPI {
     /// marker synced across their devices; a closed chat drops off the list.
     public func setHidden(thread: String, hidden: Bool) async {
         await postJSON("/api/threads/\(thread)/hidden", ["token": token, "hidden": hidden])
+    }
+
+    /// Mute/unmute a chat for this user — a per-user marker synced across their
+    /// devices. While muted the SERVER skips every push for the thread; clients
+    /// drop the unread dot and show the slashed bell instead.
+    public func setMuted(thread: String, muted: Bool) async {
+        await postJSON("/api/threads/\(thread)/muted", ["token": token, "muted": muted])
     }
 
     /// Advance this user's read watermark for a thread — per-user, synced across
@@ -492,6 +506,67 @@ public struct LChatAPI {
         return .failed
     }
 
+    /// The caller's sealed moderation-prefs blob (muted people, #578) and its
+    /// version — the exact contract nicknames() has, including the nil-vs-empty
+    /// distinction (nil = fetch failed, never mistake it for "nothing muted").
+    public func prefs() async -> (blob: String, version: Int64)? {
+        guard var comps = URLComponents(url: baseURL.appendingPathComponent("api/prefs"),
+                                        resolvingAgainstBaseURL: false) else { return nil }
+        comps.queryItems = [URLQueryItem(name: "token", value: token)]
+        guard let url = comps.url,
+              let (data, resp) = try? await session.data(from: url),
+              (resp as? HTTPURLResponse)?.statusCode == 200 else { return nil }
+        struct Resp: Codable { let prefs_blob: String?; let version: Int64? }
+        guard let r = try? JSONDecoder().decode(Resp.self, from: data) else { return nil }
+        return (r.prefs_blob ?? "", r.version ?? 0)
+    }
+
+    /// Store the sealed prefs blob — the same compare-and-swap contract (and
+    /// result shape) as postNicknames: .conflict means re-read and replay.
+    public func postPrefs(blob: String, version: Int64) async -> NicknamesPost {
+        guard let url = URL(string: "api/prefs", relativeTo: baseURL),
+              let data = try? JSONSerialization.data(withJSONObject:
+                ["token": token, "prefs_blob": blob, "version": version]) else { return .failed }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = data
+        guard let (body, resp) = try? await session.data(for: req),
+              let code = (resp as? HTTPURLResponse)?.statusCode else { return .failed }
+        struct Resp: Codable { let version: Int64? }
+        let v = (try? JSONDecoder().decode(Resp.self, from: body))?.version
+        if code == 200 { return .ok(v ?? version + 1) }
+        if code == 409 { return .conflict }
+        return .failed
+    }
+
+    /// fileReport's outcome: .tooMany is the server's 5-reports-an-hour brake
+    /// (429) — the one refusal with its own inline copy.
+    public enum ReportResult { case ok, tooMany, failed }
+
+    /// Report a member to the space's admins (POST /api/reports, issue #578).
+    /// Each blob is the report content ECIES-sealed by THIS client to one
+    /// admin's public key — the server keeps only queue metadata (who
+    /// reported whom, where); it cannot read a report. `blobs` is
+    /// [{admin_id, blob}]; the server requires at least one and checks every
+    /// target holds the admin role.
+    public func fileReport(reportedID: String, threadID: String,
+                           blobs: [[String: String]]) async -> ReportResult {
+        guard let url = URL(string: "api/reports", relativeTo: baseURL),
+              let data = try? JSONSerialization.data(withJSONObject: [
+                  "token": token, "reported_id": reportedID,
+                  "thread_id": threadID, "blobs": blobs,
+              ]) else { return .failed }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = data
+        guard let (_, resp) = try? await session.data(for: req),
+              let code = (resp as? HTTPURLResponse)?.statusCode else { return .failed }
+        if code == 200 { return .ok }
+        return code == 429 ? .tooMany : .failed
+    }
+
     /// The caller's pinned Away flag (GET /api/me) — what the settings toggle
     /// shows. nil when the fetch failed.
     public func away() async -> Bool? {
@@ -504,6 +579,105 @@ public struct LChatAPI {
     @discardableResult
     public func setAway(_ away: Bool) async -> Bool {
         await postJSON("api/presence", ["token": token, "away": away])
+    }
+
+    /// The caller's DM door (GET /api/me): "" (or "everyone") = anyone in the
+    /// space may start a DM with them; "nobody" = only admins and helper bots
+    /// (issue #578). nil when the fetch failed or the server predates the
+    /// setting — callers keep their picker gated, like the away toggle.
+    public func dmPrivacy() async -> String? {
+        struct Resp: Codable { let dm_privacy: String? }
+        return (try? await getJSON("/api/me", Resp.self))?.dm_privacy
+    }
+
+    /// Set who may START a DM with you — "everyone" or "nobody" (POST
+    /// /api/dm-privacy). Existing chats keep working; admins and bots always
+    /// pass (the operator must stay reachable, Eleven's welcome DM is how
+    /// onboarding speaks).
+    @discardableResult
+    public func setDMPrivacy(_ value: String) async -> Bool {
+        await postJSON("api/dm-privacy", ["token": token, "dm_privacy": value])
+    }
+
+    /// End a DM for BOTH parties (POST close-dm, issue #578): the server hides
+    /// it on both sides and refuses new messages until someone reopens it.
+    /// Strict about the status — endConversation reverts its optimistic close
+    /// on anything but a real 200.
+    public func closeDM(thread: String) async -> Bool {
+        guard let url = URL(string: "api/threads/\(thread)/close-dm", relativeTo: baseURL),
+              let data = try? JSONSerialization.data(withJSONObject: ["token": token]) else { return false }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = data
+        guard let (_, resp) = try? await session.data(for: req) else { return false }
+        return (resp as? HTTPURLResponse)?.statusCode == 200
+    }
+
+    /// reopenDM's outcome: .dmsClosed = the OTHER side's DM door is shut
+    /// (403 {"error":"dms closed"}) — the one refusal with its own copy.
+    public enum ReopenDM { case ok, dmsClosed, failed }
+
+    /// Reopen an ended DM (POST reopen-dm) — for both parties, like ending it.
+    public func reopenDM(thread: String) async -> ReopenDM {
+        guard let url = URL(string: "api/threads/\(thread)/reopen-dm", relativeTo: baseURL),
+              let data = try? JSONSerialization.data(withJSONObject: ["token": token]) else { return .failed }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = data
+        guard let (body, resp) = try? await session.data(for: req),
+              let code = (resp as? HTTPURLResponse)?.statusCode else { return .failed }
+        if code == 200 { return .ok }
+        struct R: Codable { let error: String? }
+        let err = (try? JSONDecoder().decode(R.self, from: body))?.error ?? ""
+        return err.contains("dms closed") ? .dmsClosed : .failed
+    }
+
+    /// Who I've blocked (GET /api/blocks, issue #578) — uids. Unlike mutes
+    /// the record lives server-side (it's what ENFORCES no new contact:
+    /// DMs, group adds, pushes). nil when the fetch failed — distinct from
+    /// empty, so a network blip never reads as "blocked no one". Hand-rolled
+    /// like nicknames(): an error body decodes as an all-nil Resp otherwise.
+    public func blocks() async -> [String]? {
+        guard var comps = URLComponents(url: baseURL.appendingPathComponent("api/blocks"),
+                                        resolvingAgainstBaseURL: false) else { return nil }
+        comps.queryItems = [URLQueryItem(name: "token", value: token)]
+        struct Resp: Codable { let blocked: [String]? }
+        guard let url = comps.url,
+              let (data, resp) = try? await session.data(from: url),
+              (resp as? HTTPURLResponse)?.statusCode == 200,
+              let r = try? JSONDecoder().decode(Resp.self, from: data) else { return nil }
+        return r.blocked ?? []
+    }
+
+    /// Block a person (POST /api/blocks): the server records no-new-contact
+    /// both ways AND closes any existing DM (its dm_closed frame follows,
+    /// like a manual close). Strict about the status — the profile card's
+    /// inline "Couldn't save" hangs off a real refusal, not just a network
+    /// error.
+    public func block(uid: String) async -> Bool {
+        guard let url = URL(string: "api/blocks", relativeTo: baseURL),
+              let data = try? JSONSerialization.data(withJSONObject: ["token": token, "user_id": uid]) else { return false }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = data
+        guard let (_, resp) = try? await session.data(for: req) else { return false }
+        return (resp as? HTTPURLResponse)?.statusCode == 200
+    }
+
+    /// Unblock (DELETE /api/blocks/{uid}). The DM stays closed (reopening is
+    /// its own step through reopen-dm) and any mute stays put.
+    public func unblock(uid: String) async -> Bool {
+        guard let url = URL(string: "api/blocks/\(uid)", relativeTo: baseURL),
+              let data = try? JSONSerialization.data(withJSONObject: ["token": token]) else { return false }
+        var req = URLRequest(url: url)
+        req.httpMethod = "DELETE"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = data
+        guard let (_, resp) = try? await session.data(for: req) else { return false }
+        return (resp as? HTTPURLResponse)?.statusCode == 200
     }
 
     /// Add a member to a thread: their copy of the thread key, wrapped to

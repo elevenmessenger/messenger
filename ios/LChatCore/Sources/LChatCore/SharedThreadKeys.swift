@@ -28,6 +28,12 @@ public enum SharedThreadKeys {
         // instead of the payload's snapshot. Optional: older entries decode
         // and fall back to the snapshot.
         public var names: [String: String]?
+        // This user muted the chat (#578): the NSE delivers its pushes as
+        // passive, silent entries. Belt-and-braces — the server already skips
+        // pushes for muted threads; this covers entries parked before an
+        // unmute raced a stale park, and older servers. Optional so entries
+        // parked by older builds decode as unmuted.
+        public var muted: Bool?
     }
 
     private static let service = "com.lchat.client.threadkeys"
@@ -96,5 +102,76 @@ public enum SharedThreadKeys {
             }
         }
         return nil
+    }
+}
+
+// The muted-people set (#578), parked for the notification extension the way
+// SharedThreadKeys parks thread keys: the NSE decides AFTER decrypting whether
+// the sender is muted (the uid rides inside the ciphertext, so the server —
+// which never learns who's muted — can't skip these pushes for us), and goes
+// passive when they are. One entry per instance origin; plaintext uids are
+// fine here — the shared keychain is the same trust domain as the parked
+// thread keys beside them. Refreshed whenever the prefs blob loads or saves.
+public enum SharedMutedPeople {
+    private static let service = "com.lchat.client.mutedpeople"
+    private static let accessGroup = "J5NDF5PCD8.com.elevenmessenger.messenger.shared"
+
+    // Same skip-unchanged + off-main write posture as SharedThreadKeys —
+    // saves fire on every prefs load and a Keychain write costs main-thread ms.
+    private static var savedFingerprints: [String: Int] = [:]
+    private static let fingerprintLock = NSLock()
+    private static let writeQueue = DispatchQueue(label: "shared-muted-people", qos: .utility)
+
+    public static func save(origin: String, uids: Set<String>) {
+        guard let data = try? JSONEncoder().encode(uids.sorted()) else { return }
+        let fingerprint = data.hashValue
+        fingerprintLock.lock()
+        let unchanged = savedFingerprints[origin] == fingerprint
+        if !unchanged { savedFingerprints[origin] = fingerprint }
+        fingerprintLock.unlock()
+        if unchanged { return }
+        writeQueue.async { write(origin: origin, data: data) }
+    }
+
+    private static func write(origin: String, data: Data) {
+        var base: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: origin,
+            kSecUseDataProtectionKeychain as String: true,
+            kSecAttrAccessGroup as String: accessGroup,
+        ]
+        var add = base
+        add[kSecValueData as String] = data
+        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
+        SecItemDelete(base as CFDictionary)
+        if SecItemAdd(add as CFDictionary, nil) == errSecSuccess { return }
+        // No sharing entitlement (dev build): keep it app-local; the NSE then
+        // simply sees nobody muted — the banner degrades, never errors.
+        base.removeValue(forKey: kSecAttrAccessGroup as String)
+        add.removeValue(forKey: kSecAttrAccessGroup as String)
+        SecItemDelete(base as CFDictionary)
+        SecItemAdd(add as CFDictionary, nil)
+    }
+
+    public static func lookup(origin: String) -> Set<String> {
+        for withGroup in [true, false] {
+            var query: [String: Any] = [
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: service,
+                kSecAttrAccount as String: origin,
+                kSecUseDataProtectionKeychain as String: true,
+                kSecReturnData as String: true,
+                kSecMatchLimit as String: kSecMatchLimitOne,
+            ]
+            if withGroup { query[kSecAttrAccessGroup as String] = accessGroup }
+            var item: CFTypeRef?
+            if SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess,
+               let data = item as? Data,
+               let uids = try? JSONDecoder().decode([String].self, from: data) {
+                return Set(uids)
+            }
+        }
+        return []
     }
 }
