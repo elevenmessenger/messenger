@@ -158,19 +158,16 @@
 
     <div class="card totals" id="totals" aria-live="polite"></div>
 
-    <h2>Prompts</h2>
-    <div class="controls">
-      <input type="search" id="q" placeholder="Search prompts…" aria-label="Search prompts" />
-      <span id="chips" role="group" aria-label="Filter by contributor"></span>
-    </div>
-    <p class="meta" id="prompt-count" aria-live="polite"></p>
-    <ol class="prompts" id="prompt-list"></ol>
-    <div class="pager" id="prompt-pager"></div>
-
     <h2>Sessions</h2>
     <p class="meta">Local transcripts prune after roughly a week, so the registry accrues
     from each run of <code>tools/prompt-registry.mjs</code> forward; sessions that pruned
-    before the first run are lost. Newest first.</p>
+    before the first run are lost. Newest first. Search matches summaries and every
+    prompt inside each session.</p>
+    <div class="controls">
+      <input type="search" id="q" placeholder="Search sessions…" aria-label="Search sessions" />
+      <span id="chips" role="group" aria-label="Filter by contributor"></span>
+    </div>
+    <p class="meta" id="session-count" aria-live="polite"></p>
     <div class="table-scroll">
     <table id="sessions-table">
       <thead><tr><th>started</th><th>who</th><th>model</th><th>summary</th></tr></thead>
@@ -201,6 +198,10 @@
   let WHY = {};
 
   const fmtInt = (n) => Number(n).toLocaleString();
+  // "1 contributor, 2 contributors" — never a bare label beside a count.
+  const PLURAL = new Intl.PluralRules();
+  const plural = (n, one, many) => PLURAL.select(n) === "one" ? one : (many || one + "s");
+  const nOf = (n, one, many) => fmtInt(n) + " " + plural(n, one, many);
   const fmtBytes = (n) => n > 1048576 ? (n / 1048576).toLocaleString(undefined, { maximumFractionDigits: 1 }) + " MB" : fmtInt(Math.round(n / 1024)) + " KB";
   const fmtDate = (iso) => iso ? new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) : "—";
 
@@ -268,11 +269,14 @@
 
   // totals — withheld/omitted appear only when non-zero, so the common case
   // stays a clean four tiles.
-  const tiles = [["sessions", fmtInt(index.totals.sessions)],
-    ["prompts", fmtInt(index.totals.prompts)], ["redactions", fmtInt(index.totals.redactions)],
-    ["contributors", contributors.length ? fmtInt(contributors.length) : index.source]];
-  if (index.totals.withheld) tiles.push(["withheld", fmtInt(index.totals.withheld)]);
-  if (index.totals.omitted) tiles.push(["omitted", fmtInt(index.totals.omitted)]);
+  const t = index.totals;
+  const tiles = [[plural(t.sessions, "session"), fmtInt(t.sessions)],
+    [plural(t.prompts, "prompt"), fmtInt(t.prompts)],
+    [plural(t.redactions, "redaction"), fmtInt(t.redactions)],
+    contributors.length ? [plural(contributors.length, "contributor"), fmtInt(contributors.length)]
+      : ["machine", index.source]];
+  if (t.withheld) tiles.push(["withheld", fmtInt(t.withheld)]);
+  if (t.omitted) tiles.push(["omitted", fmtInt(t.omitted)]);
   for (const [label, val] of tiles) {
     const div = document.createElement("div");
     const b = document.createElement("b"); b.textContent = String(val);
@@ -280,9 +284,16 @@
     $("totals").appendChild(div);
   }
 
-  // ---- prompt browser: contributor chips + search + pagination ----
+  // ---- one sessions list: contributor chips + deep search + pagination ----
+  // Search matches a session's summary/snippets AND every prompt inside it
+  // (prompts.json), but the results are sessions.
   const filter = { q: "", c: null };
-  let promptPage = 1;
+  let sessionPage = 1;
+
+  const promptTextBySession = new Map();
+  for (const p of allPrompts) {
+    promptTextBySession.set(p.s, (promptTextBySession.get(p.s) || "") + "\n" + (p.t || "").toLowerCase());
+  }
 
   function chip(label, value) {
     const b = document.createElement("button");
@@ -291,64 +302,45 @@
     b.setAttribute("aria-pressed", String(filter.c === value));
     b.addEventListener("click", () => {
       filter.c = value;
-      promptPage = 1;
+      sessionPage = 1;
       for (const c of $("chips").children) c.setAttribute("aria-pressed", "false");
       b.setAttribute("aria-pressed", "true");
-      renderPrompts();
+      renderSessions();
     });
     return b;
   }
   $("chips").appendChild(chip("everyone", null));
   for (const c of contributors) {
-    const count = allPrompts.filter((p) => p.c === c).length;
+    const count = index.sessions.filter((s) => s.contributor === c).length;
     $("chips").appendChild(chip(c + " (" + fmtInt(count) + ")", c));
   }
   $("chips").children[0].setAttribute("aria-pressed", "true");
 
-  function matches(p) {
-    if (filter.c && p.c !== filter.c) return false;
-    if (filter.q && !(p.t || "").toLowerCase().includes(filter.q)) return false;
-    return true;
+  function sessionMatches(s) {
+    if (filter.c && s.contributor !== filter.c) return false;
+    if (!filter.q) return true;
+    const meta = [s.summary, s.first_prompt, s.last_prompt, s.withheld, (s.models || []).join(" ")]
+      .filter(Boolean).join("\n").toLowerCase();
+    return meta.includes(filter.q) || (promptTextBySession.get(s.id) || "").includes(filter.q);
   }
 
-  function renderPrompts() {
-    const hits = allPrompts.filter(matches);
-    $("prompt-count").textContent = fmtInt(hits.length) + " of " + fmtInt(allPrompts.length) + " prompts";
-    const list = $("prompt-list");
-    list.textContent = "";
-    for (const p of hits.slice((promptPage - 1) * PAGE, promptPage * PAGE)) {
-      const li = document.createElement("li");
-      const when = document.createElement("div"); when.className = "when";
-      const a = document.createElement("a");
-      a.href = "#s=" + p.s + "&p=" + p.n;
-      a.textContent = fmtDate(p.ts);
-      when.appendChild(a);
-      if (contributors.length > 1 && p.c) when.appendChild(document.createTextNode(" · " + p.c));
-      const text = document.createElement("div"); text.className = "text";
-      appendRedactable(text, p.t.length > 280 ? p.t.slice(0, 280) + "…" : p.t);
-      li.append(when, text);
-      list.appendChild(li);
-    }
-    pager($("prompt-pager"), hits.length, promptPage, (n) => { promptPage = n; renderPrompts(); });
-  }
   let debounce;
   $("q").addEventListener("input", () => {
     clearTimeout(debounce);
     debounce = setTimeout(() => {
       filter.q = $("q").value.trim().toLowerCase();
-      promptPage = 1;
-      renderPrompts();
+      sessionPage = 1;
+      renderSessions();
     }, 150);
   });
-  renderPrompts();
 
-  // ---- session table, paginated ----
   const byId = new Map(index.sessions.map((s) => [s.id, s]));
-  let sessionPage = 1;
   function renderSessions() {
+    const hits = index.sessions.filter(sessionMatches);
+    $("session-count").textContent = fmtInt(hits.length) + " of " + nOf(index.sessions.length, "session");
     const body = $("sessions");
     body.textContent = "";
-    for (const s of index.sessions.slice((sessionPage - 1) * PAGE, sessionPage * PAGE)) {
+    for (const s of hits.slice((sessionPage - 1) * PAGE, sessionPage * PAGE)) {
       const tr = document.createElement("tr");
       const tdDate = document.createElement("td");
       if (s.withheld) {
@@ -374,7 +366,7 @@
         mk.textContent = "session withheld — " + s.withheld;
         mk.title = WHY["session-withheld"] || "";
         tdW.appendChild(mk);
-        tdW.appendChild(document.createTextNode(" " + fmtInt(s.prompts) + " prompts, content not published"));
+        tdW.appendChild(document.createTextNode(" " + nOf(s.prompts, "prompt") + ", content not published"));
         tr.appendChild(tdW);
         body.appendChild(tr);
         continue;
@@ -408,7 +400,7 @@
     $("home").hidden = true; $("viewer").hidden = false;
     $("viewer-title").textContent = "Session " + id.slice(0, 8);
     $("viewer-meta").textContent = fmtDate(s.started_at) + " → " + fmtDate(s.ended_at) +
-      " · " + fmtInt(s.prompts) + " prompts · " + fmtInt(s.redactions) + " redactions · " + fmtBytes(s.bytes) +
+      " · " + nOf(s.prompts, "prompt") + " · " + nOf(s.redactions, "redaction") + " · " + fmtBytes(s.bytes) +
       ((s.models || []).length ? " · " + s.models.join(", ") : "");
     const box = $("messages");
     box.textContent = "";

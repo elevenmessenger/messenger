@@ -282,6 +282,12 @@ open with the note itself) carry the 🤖 on their first line.
   render inline, occupying layout space — nothing overlays content someone may
   be reading or about to tap. Existing floating-`#toast` uses migrate to
   inline feedback as they're touched (see `docs/onboarding-and-home-server.md`).
+- 🤖 **Every displayed number pluralises and localises.** Any count shown with
+  a label handles pluralisation ("1 contributor" / "2 contributors" — never
+  "1 contributors"), and digits render with locale delimiting
+  (`toLocaleString()` on web / `NumberFormatter`–`Text(_, format:)` on
+  native: 2,723 not 2723; prefer `font-variant-numeric: tabular-nums` where
+  columns align). Never concatenate a bare `n + " things"`.
 - 🤖 **Accessibility is a shipping requirement — WCAG 2.2 AA** (statement:
   `docs/accessibility.md`). New/changed UI is keyboard-operable with visible,
   managed focus; icon-only controls are labelled (give DOM nodes their ARIA as
