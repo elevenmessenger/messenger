@@ -110,10 +110,11 @@ func TestJournalCoversRemoveUserPurge(t *testing.T) {
 	for _, r := range journalRows(t, srv.db) {
 		kinds = append(kinds, r.Kind)
 	}
-	// Two sends, their purge deletes, then the purge's tombstones (#765) —
-	// real rows clients replay, so each carries its own 'msg' journal row
-	// (an unexplained messages row would read as tampering to a verifier).
-	want := []string{"msg", "msg", "delete", "delete", "msg", "msg"}
+	// Two sends, their purge deletes, the key-transparency 'remove' for the
+	// member, then the purge's tombstones (#765) — real rows clients replay,
+	// so each carries its own 'msg' journal row (an unexplained messages row
+	// would read as tampering to a verifier).
+	want := []string{"msg", "msg", "delete", "delete", "remove", "msg", "msg"}
 	if len(kinds) != len(want) {
 		t.Fatalf("journal kinds %v, want %v", kinds, want)
 	}
@@ -470,5 +471,67 @@ func TestMessageWritesAreJournaled(t *testing.T) {
 		if got[f] != n {
 			t.Errorf("expected %d messages-table writes in %s, found %d — update this test if sites moved", n, f, got[f])
 		}
+	}
+}
+
+// Key transparency (slice 4, part 1): membership changes are journaled and
+// checkpointed like messages, so a monitor catches a server rewriting the
+// roster. A join fires once (add-device re-registering the same key doesn't
+// re-journal); removal fires a 'remove'.
+func TestKeyTransparencyRosterEvents(t *testing.T) {
+	_, srv := newTestServer(t)
+	u, err := srv.db.createUser("Alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.db.setUserPublicKey(u, "PUBKEY-ALICE"); err != nil {
+		t.Fatal(err)
+	}
+	// Add-device: re-registering the identical key is not a new join.
+	if err := srv.db.setUserPublicKey(u, "PUBKEY-ALICE"); err != nil {
+		t.Fatal(err)
+	}
+	joins := 0
+	for _, r := range journalRows(t, srv.db) {
+		if r.Kind == "join" {
+			joins++
+			if r.ThreadID != u || r.BlobHash != ktPubHash("PUBKEY-ALICE") || r.MsgID != 0 {
+				t.Errorf("join event malformed: %+v", r)
+			}
+		}
+	}
+	if joins != 1 {
+		t.Fatalf("want exactly one join event, got %d", joins)
+	}
+
+	if err := srv.db.removeUser(u); err != nil {
+		t.Fatal(err)
+	}
+	removes := 0
+	for _, r := range journalRows(t, srv.db) {
+		if r.Kind == "remove" && r.ThreadID == u {
+			removes++
+		}
+	}
+	if removes != 1 {
+		t.Fatalf("want one remove event, got %d", removes)
+	}
+
+	// The roster events are committed to the checkpoint chain like messages —
+	// the sweep folds them in, and the head covers their seqs.
+	rows := journalRows(t, srv.db)
+	maxSeq := int64(0)
+	for _, r := range rows {
+		if r.Seq > maxSeq {
+			maxSeq = r.Seq
+		}
+	}
+	srv.sweepCheckpoint()
+	cp, ok, err := srv.db.latestCheckpoint()
+	if err != nil || !ok {
+		t.Fatalf("no checkpoint: ok=%v err=%v", ok, err)
+	}
+	if cp.SeqTo < maxSeq {
+		t.Fatalf("checkpoint head %d does not cover the roster events (max seq %d)", cp.SeqTo, maxSeq)
 	}
 }
