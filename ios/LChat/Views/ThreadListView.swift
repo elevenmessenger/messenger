@@ -239,6 +239,9 @@ struct ThreadListView: View {
     // ---- search results (conversations + message full-text) -----------------
 
     @State private var searchHits: [(thread: String, message: MessageStore.StoredMessage)] = []
+    // The #584 deep walk: fetch-and-file full history so search reaches the
+    // beginning. One runner per list; its pageTick streams hits in below.
+    @StateObject private var backfill = HistoryBackfill()
 
     private var messageMatches: [(thread: ChatThread, message: MessageStore.StoredMessage)] {
         searchHits.compactMap { hit in
@@ -293,11 +296,38 @@ struct ThreadListView: View {
                 ContentUnavailableView.search(text: search)
                     .listRowBackground(Color.clear)
             }
+            // "Search earlier messages" (#584): offered until every chat's
+            // history has fully backfilled; while running, the #228 time
+            // machine narrates and Stop cancels (the watermark persists, so
+            // stopping costs nothing — a later run resumes).
+            if !search.trimmingCharacters(in: .whitespaces).isEmpty,
+               !backfill.completed.contains(store.instance.id) {
+                Section {
+                    if backfill.running {
+                        HStack {
+                            Text(backfill.progress ?? "Searching…")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Button("Stop") { backfill.cancel() }
+                                .font(.footnote.weight(.semibold))
+                        }
+                        .accessibilityElement(children: .combine)
+                    } else {
+                        Button("Search earlier messages…") {
+                            backfill.start(instance: store.instance)
+                        }
+                        .font(.subheadline)
+                    }
+                }
+            }
         }
         .listStyle(.insetGrouped)
         // Debounced FTS against the local store — decrypted once at ingest,
         // exactly what the SQLite proposal bought us.
-        .task(id: search) {
+        // Keyed on the query AND the walk's page counter, so a running deep
+        // search streams fresh hits into the open results.
+        .task(id: "\(search)|\(backfill.pageTick)") {
             let q = search.trimmingCharacters(in: .whitespaces)
             guard !q.isEmpty else { searchHits = []; return }
             try? await Task.sleep(nanoseconds: 120_000_000)
