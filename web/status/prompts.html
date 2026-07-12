@@ -1,0 +1,566 @@
+<!-- 🤖 Public prompt registry: every Claude Code session transcript behind this
+     codebase, published whole with credentials redacted and each redaction
+     annotated in place (tools/prompt-registry.mjs builds the corpus; the
+     redaction bar and its rationale live in docs/status.md § The prompt
+     registry). Fully self-contained: inline CSS/JS, no external requests
+     except ./prompts/index.json, ./prompts/prompts.json and
+     ./prompts/<session>.jsonl (relative). Unlike fleet/books, the corpus is
+     accrued data uploaded from a contributor machine, republished as-is —
+     never generated on the box. -->
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="color-scheme" content="light dark" />
+<title>Eleven — the prompt registry</title>
+<link rel="icon" type="image/png" href="./icon-192.png" />
+<style>
+  /* Same validated palette roles as index.html / carbon.html. */
+  :root {
+    --plane: #f9f9f7; --surface: #fcfcfb;
+    --ink: #0b0b0b; --ink-2: #52514e;
+    --grid: #e1e0d9; --border: rgba(11,11,11,0.10);
+    --series: #4a3aa7;
+    --bad: #b23030;
+    --link: #4a3aa7;
+    --redact-bg: #f3e9d8; --redact-ink: #7a5b16;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --plane: #0d0d0d; --surface: #1a1a19;
+      --ink: #ffffff; --ink-2: #c3c2b7;
+      --grid: #2c2c2a; --border: rgba(255,255,255,0.10);
+      --series: #9085e9;
+      --bad: #e66767;
+      --link: #9085e9;
+      --redact-bg: #3a3220; --redact-ink: #e0c274;
+    }
+  }
+  * { box-sizing: border-box; margin: 0; }
+  body {
+    background: var(--plane); color: var(--ink);
+    font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+    padding: 24px 16px 48px;
+  }
+  .wrap { max-width: 860px; margin: 0 auto; }
+  a { color: var(--link); }
+  a:focus-visible, summary:focus-visible, button:focus-visible, input:focus-visible {
+    outline: 2px solid var(--series); outline-offset: 2px; border-radius: 4px;
+  }
+  h1 { font-size: 1.5rem; margin: 8px 0 4px; }
+  h2 { font-size: 1.1rem; margin: 28px 0 8px; }
+  .sub, .meta { color: var(--ink-2); font-size: 0.9rem; }
+  .card {
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: 10px; padding: 14px 16px; margin: 14px 0;
+  }
+  .policy { border-left: 4px solid var(--series); }
+  .totals { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px 24px; }
+  .totals div b { font-size: 1.3rem; display: block; font-variant-numeric: tabular-nums; }
+  /* search + contributor filter */
+  .controls { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin: 12px 0; }
+  .controls input[type="search"] {
+    flex: 1 1 240px; min-height: 36px; padding: 4px 12px;
+    background: var(--surface); color: var(--ink);
+    border: 1px solid var(--grid); border-radius: 8px; font: inherit;
+  }
+  button.chip {
+    min-height: 32px; padding: 2px 12px; cursor: pointer; font: inherit; font-size: 0.9rem;
+    background: var(--surface); color: var(--ink);
+    border: 1px solid var(--grid); border-radius: 999px;
+  }
+  button.chip[aria-pressed="true"] { border-color: var(--series); color: var(--series); font-weight: 600; }
+  /* prompt list */
+  ol.prompts { list-style: none; padding: 0; }
+  ol.prompts li { border-bottom: 1px solid var(--grid); padding: 10px 0; }
+  ol.prompts .when { white-space: nowrap; color: var(--ink-2); font-size: 0.85rem; }
+  ol.prompts .text { overflow-wrap: anywhere; }
+  details.card > summary { font-weight: 600; }
+  details.card[open] > summary { margin-bottom: 4px; }
+  .controls input[type="date"] {
+    min-height: 36px; padding: 4px 8px; font: inherit; font-size: 0.9rem;
+    background: var(--surface); color: var(--ink);
+    border: 1px solid var(--grid); border-radius: 8px;
+  }
+  .controls label { color: var(--ink-2); font-size: 0.9rem; }
+  .table-scroll { overflow-x: auto; } /* wide table scrolls itself, never the page */
+  table { width: 100%; border-collapse: collapse; font-size: 0.92rem; }
+  #sessions-table th:first-child, #sessions-table td:first-child { white-space: nowrap; }
+  #sessions-table tbody tr.clickable { cursor: pointer; }
+  #sessions-table tbody tr.clickable:hover { background: rgba(127, 127, 127, 0.08); }
+  th, td { text-align: left; padding: 8px 10px 8px 0; border-bottom: 1px solid var(--grid); vertical-align: top; }
+  th { color: var(--ink-2); font-weight: 600; }
+  td.num, th.num { text-align: right; padding-right: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .snippet { color: var(--ink-2); overflow-wrap: anywhere; }
+  .lbl { color: var(--ink-2); font-size: 0.85em; text-transform: uppercase; letter-spacing: 0.04em; margin-right: 6px; }
+  .subline { font-size: 0.82rem; }
+  .when-sub { font-size: 0.78rem; color: var(--ink-2); }
+  .when-sub a { color: inherit; }
+  mark.redaction {
+    background: var(--redact-bg); color: var(--redact-ink);
+    border-radius: 4px; padding: 0 4px; font-size: 0.85em; white-space: nowrap;
+  }
+  a.gh svg { vertical-align: -2px; margin-right: 3px; }
+  /* viewer */
+  .msg { margin: 10px 0; }
+  .prompt {
+    background: var(--surface); border: 1px solid var(--border);
+    border-left: 4px solid var(--series);
+    border-radius: 10px; padding: 10px 14px; white-space: pre-wrap; overflow-wrap: anywhere;
+  }
+  .prompt.anchored { outline: 2px solid var(--series); }
+  details { margin: 4px 0 4px 12px; }
+  summary { cursor: pointer; color: var(--ink-2); font-size: 0.9rem; }
+  details pre {
+    white-space: pre-wrap; overflow-wrap: anywhere; overflow-x: auto;
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: 8px; padding: 10px 12px; font-size: 0.85rem; margin-top: 6px;
+  }
+  .legend dt { font-weight: 600; margin-top: 8px; }
+  .legend dd { color: var(--ink-2); margin-left: 0; }
+  nav.status-nav { margin-bottom: 4px; font-size: 0.9rem; }
+  .backlink { display: inline-block; margin: 8px 0; }
+  #viewer-status[hidden], #viewer[hidden], #home[hidden] { display: none; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <nav class="status-nav" aria-label="Status pages">
+    <a href="./index.html">fleet</a> · <a href="./books.html">the books</a> ·
+    <a href="./security.html">security</a> · <a href="./carbon.html">carbon</a> ·
+    <a href="./contributors.html">contributors</a> · <strong>prompts</strong>
+  </nav>
+
+  <div id="home">
+    <h1>The prompt registry</h1>
+    <!-- 👨 Paul's wording — do not rewrite -->
+    <p class="sub">Every AI session transcript behind Eleven, published whole, secrets
+    redacted. If an AI vendor can see it, you should be able to see it too.</p>
+
+    <details class="card policy">
+      <summary>The policy — what's published, what's redacted, what can be withheld</summary>
+      <p style="margin-top:8px">🤖 <strong>Eleven is largely built with AI, and this is the provenance record.</strong>
+      Each entry below is a complete Claude Code session transcript — the prompts, the
+      model's replies, and the commands it ran. Credentials are the only thing removed:
+      every secret, token, key, and the private ops runbook are redacted in place, and
+      every redaction is annotated with why (legend below).</p>
+      <p style="margin-top:8px">🤖 Today this covers Paul's own sessions, published by his
+      choice. The intent is that <em>every contribution built with AI includes its prompt
+      transcript</em> — that becomes a requirement for all contributors only once agreed
+      with them, not by surprise.</p>
+      <p style="margin-top:8px">🤖 Contributors also keep a <em>small personal redaction
+      budget</em>: a handful of things anyone may remove for personal reasons, no
+      justification owed. Those show as <mark class="redaction">redacted: personal</mark>
+      and are counted in the open like every other redaction — the published count is
+      what keeps the budget honest.</p>
+      <p style="margin-top:8px">🤖 Sessions are in the ledger by default — opting in is what
+      contributing means here — but a whole session can be <em>withheld</em> (it stays on
+      the record below: date, prompt count, and a reason, with the content withheld) or,
+      in the rarest cases, omitted with only the aggregate count published. Withholding
+      is for what redaction can't fix: where sharing would cause or attract harm to a
+      person, would reveal secrets whose exposure could cause harm (including national
+      security), or would carry consequences beyond revealing the human's intent — the
+      thing transparency is for. One case is mandatory, not optional: any session whose
+      content could compromise the security of the centralised services (the push relay,
+      home, cloud and billing, connect, the router) is withheld whole, because a
+      credential can be redacted but a narrative that maps the defences cannot.</p>
+    </details>
+
+    <details class="card">
+      <summary>What gets redacted, and why</summary>
+      <dl class="legend" id="legend"></dl>
+    </details>
+
+    <div class="card totals" id="totals" aria-live="polite"></div>
+
+    <h2>Sessions</h2>
+    <p class="meta">Local transcripts prune after roughly a week, so the registry accrues
+    from each run of <code>tools/prompt-registry.mjs</code> forward; sessions that pruned
+    before the first run are lost. Newest first. Search matches summaries and every
+    prompt inside each session.</p>
+    <div class="controls">
+      <input type="search" id="q" placeholder="Search sessions…" aria-label="Search sessions" />
+      <span id="chips" role="group" aria-label="Filter by contributor"></span>
+      <label>from <input type="date" id="from" aria-label="Show sessions from date" /></label>
+      <label>to <input type="date" id="to" aria-label="Show sessions up to date" /></label>
+    </div>
+    <p class="meta" id="session-count" aria-live="polite"></p>
+    <div class="table-scroll">
+    <table id="sessions-table">
+      <thead><tr><th>Who</th><th>Model</th><th>Summary</th></tr></thead>
+      <tbody id="sessions"></tbody>
+    </table>
+    </div>
+    <div id="more" aria-hidden="true"></div>
+  </div>
+
+  <div id="viewer" hidden>
+    <a class="backlink" href="#" id="back">← all sessions</a>
+    <h1 id="viewer-title">Session</h1>
+    <p class="meta" id="viewer-meta"></p>
+    <p class="meta" id="viewer-status" aria-live="polite"></p>
+    <div id="messages"></div>
+  </div>
+</div>
+
+<script>
+(async function () {
+  "use strict";
+  const $ = (id) => document.getElementById(id);
+  const REDACT_RE = /⟦redacted: ([a-z-]+)⟧/g;
+  const PAGE = 25;
+  let WHY = {};
+
+  const fmtInt = (n) => Number(n).toLocaleString();
+  // "1 contributor, 2 contributors" — never a bare label beside a count.
+  const PLURAL = new Intl.PluralRules();
+  const plural = (n, one, many) => PLURAL.select(n) === "one" ? one : (many || one + "s");
+  const nOf = (n, one, many) => fmtInt(n) + " " + plural(n, one, many);
+  const fmtBytes = (n) => n > 1048576 ? (n / 1048576).toLocaleString(undefined, { maximumFractionDigits: 1 }) + " MB" : fmtInt(Math.round(n / 1024)) + " KB";
+  // "12 Jul 2026 09:32" — composed from date + time parts, no "at".
+  const fmtDate = (iso) => {
+    if (!iso) return "—";
+    const d = new Date(iso);
+    return d.toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }) +
+      " " + d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+  };
+  // Friendly model family for display; the exact model id rides in title.
+  const modelName = (id) => {
+    const m = /claude-([a-z]+)/.exec(id);
+    return m ? m[1][0].toUpperCase() + m[1].slice(1) : id;
+  };
+
+  // GitHub issue/PR links render as icon-prefixed titled links (titles are
+  // build-time resolved into issues.json — the repo is private, so viewers
+  // can't fetch them). ICON_GH is a static in-code string (octicon mark).
+  const GH_RE = /https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/(?:issues|pull)\/\d+/g;
+  const ICON_GH = "M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z";
+  let ISSUES = {};
+  function ghLink(url) {
+    const a = document.createElement("a");
+    a.href = url; a.target = "_blank"; a.rel = "noopener"; a.className = "gh";
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("viewBox", "0 0 16 16");
+    svg.setAttribute("width", "14"); svg.setAttribute("height", "14");
+    svg.setAttribute("aria-hidden", "true");
+    const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    path.setAttribute("fill", "currentColor");
+    path.setAttribute("d", ICON_GH);
+    svg.appendChild(path);
+    a.appendChild(svg);
+    // Compact link text — #457 (or lchat#1 cross-repo); the issue title
+    // appears on hover via title="".
+    const info = ISSUES[url];
+    const m = /github\.com\/[\w.-]+\/([\w.-]+)\/(?:issues|pull)\/(\d+)/.exec(url);
+    const home = info ? info.repo === "elevenmessenger/messenger" : m && m[1] === "messenger";
+    a.appendChild(document.createTextNode(m ? (home ? "" : m[1]) + "#" + m[2] : url));
+    a.title = info ? info.title : url;
+    return a;
+  }
+  function appendPlain(el, text) {
+    let last = 0;
+    for (const m of text.matchAll(GH_RE)) {
+      el.appendChild(document.createTextNode(text.slice(last, m.index)));
+      el.appendChild(ghLink(m[0]));
+      last = m.index + m[0].length;
+    }
+    el.appendChild(document.createTextNode(text.slice(last)));
+  }
+
+  // Append text into el with ⟦redacted:…⟧ markers rendered as annotated marks
+  // and GitHub links as titled icon links. DOM nodes only — transcript content
+  // must never reach innerHTML.
+  function appendRedactable(el, text) {
+    let last = 0;
+    for (const m of text.matchAll(REDACT_RE)) {
+      appendPlain(el, text.slice(last, m.index));
+      const mk = document.createElement("mark");
+      mk.className = "redaction";
+      mk.textContent = "redacted: " + m[1];
+      mk.title = WHY[m[1]] || "";
+      el.appendChild(mk);
+      last = m.index + m[0].length;
+    }
+    appendPlain(el, text.slice(last));
+  }
+
+  function collapsible(label, text) {
+    const d = document.createElement("details");
+    const s = document.createElement("summary");
+    s.textContent = label;
+    d.appendChild(s);
+    const pre = document.createElement("pre");
+    appendRedactable(pre, text.length > 200000 ? text.slice(0, 200000) + "\n… (truncated view — full text is in the JSONL)" : text);
+    d.appendChild(pre);
+    return d;
+  }
+
+  let index, promptsDoc;
+  try {
+    index = await (await fetch("./prompts/index.json")).json();
+    promptsDoc = await (await fetch("./prompts/prompts.json")).json();
+  } catch {
+    $("totals").textContent = "The registry corpus hasn’t been uploaded yet.";
+    return;
+  }
+  try {
+    const r = await fetch("./prompts/issues.json");
+    if (r.ok) ISSUES = await r.json();
+  } catch {} // no titles — GitHub links fall back to repo#n
+  WHY = index.why || {};
+  const allPrompts = promptsDoc.prompts || [];
+  const contributors = [...new Set(allPrompts.map((p) => p.c).filter(Boolean))];
+
+  // legend
+  for (const [cat, why] of Object.entries(WHY)) {
+    const dt = document.createElement("dt"); dt.textContent = cat;
+    const dd = document.createElement("dd"); dd.textContent = why;
+    $("legend").append(dt, dd);
+  }
+
+  // totals — withheld/omitted appear only when non-zero, so the common case
+  // stays a clean four tiles.
+  const t = index.totals;
+  const tiles = [[plural(t.sessions, "session"), fmtInt(t.sessions)],
+    [plural(t.prompts, "prompt"), fmtInt(t.prompts)],
+    [plural(t.redactions, "redaction"), fmtInt(t.redactions)],
+    contributors.length ? [plural(contributors.length, "contributor"), fmtInt(contributors.length)]
+      : ["machine", index.source]];
+  if (t.withheld) tiles.push(["withheld", fmtInt(t.withheld)]);
+  if (t.omitted) tiles.push(["omitted", fmtInt(t.omitted)]);
+  for (const [label, val] of tiles) {
+    const div = document.createElement("div");
+    const b = document.createElement("b"); b.textContent = String(val);
+    div.appendChild(b); div.appendChild(document.createTextNode(label));
+    $("totals").appendChild(div);
+  }
+
+  // ---- one sessions list: contributor chips + deep search + pagination ----
+  // Search matches a session's summary/snippets AND every prompt inside it
+  // (prompts.json), but the results are sessions.
+  const filter = { q: "", c: null, from: "", to: "" };
+
+  const promptTextBySession = new Map();
+  for (const p of allPrompts) {
+    promptTextBySession.set(p.s, (promptTextBySession.get(p.s) || "") + "\n" + (p.t || "").toLowerCase());
+  }
+
+  function chip(label, value) {
+    const b = document.createElement("button");
+    b.className = "chip"; b.type = "button";
+    b.textContent = label;
+    b.setAttribute("aria-pressed", String(filter.c === value));
+    b.addEventListener("click", () => {
+      filter.c = value;
+      for (const c of $("chips").children) c.setAttribute("aria-pressed", "false");
+      b.setAttribute("aria-pressed", "true");
+      renderSessions();
+    });
+    return b;
+  }
+  $("chips").appendChild(chip("everyone", null));
+  for (const c of contributors) {
+    const count = index.sessions.filter((s) => s.contributor === c).length;
+    $("chips").appendChild(chip(c + " (" + fmtInt(count) + ")", c));
+  }
+  $("chips").children[0].setAttribute("aria-pressed", "true");
+
+  function sessionMatches(s) {
+    if (filter.c && s.contributor !== filter.c) return false;
+    // Date range compares ISO date prefixes — cheap and TZ-tolerant enough
+    // for a day-granular filter.
+    const day = (s.started_at || "").slice(0, 10);
+    if (filter.from && (!day || day < filter.from)) return false;
+    if (filter.to && (!day || day > filter.to)) return false;
+    if (!filter.q) return true;
+    const meta = [s.summary, s.first_prompt, s.last_prompt, s.withheld, (s.models || []).join(" ")]
+      .filter(Boolean).join("\n").toLowerCase();
+    return meta.includes(filter.q) || (promptTextBySession.get(s.id) || "").includes(filter.q);
+  }
+
+  let debounce;
+  $("q").addEventListener("input", () => {
+    clearTimeout(debounce);
+    debounce = setTimeout(() => {
+      filter.q = $("q").value.trim().toLowerCase();
+      renderSessions();
+    }, 150);
+  });
+  for (const id of ["from", "to"]) {
+    $(id).addEventListener("change", () => { filter[id] = $(id).value; renderSessions(); });
+  }
+
+  const byId = new Map(index.sessions.map((s) => [s.id, s]));
+  // Infinite scroll: filtered rows append in PAGE-sized batches as the
+  // sentinel below the table approaches the viewport.
+  let hits = [], shown = 0;
+  function buildRow(s) {
+      const tr = document.createElement("tr");
+      if (!s.withheld) {
+        // Whole row opens the session; the date link inside stays the
+        // keyboard path. Real links (GitHub etc.) keep their own click.
+        tr.className = "clickable";
+        tr.addEventListener("click", (e) => {
+          if (e.target.closest("a")) return;
+          location.hash = "#s=" + s.id;
+        });
+      }
+      // Who: name with the date beneath, de-emphasised; the date is the link
+      // into the session (tombstones get plain text — nothing to open).
+      const tdWho = document.createElement("td");
+      const who = document.createElement("div");
+      who.textContent = s.contributor || s.source || "—";
+      tdWho.appendChild(who);
+      const when = document.createElement("div");
+      when.className = "when-sub";
+      if (s.withheld) {
+        when.textContent = fmtDate(s.started_at);
+      } else {
+        const a = document.createElement("a");
+        a.href = "#s=" + s.id;
+        a.textContent = fmtDate(s.started_at);
+        when.appendChild(a);
+      }
+      tdWho.appendChild(when);
+      tr.appendChild(tdWho);
+      const tdModel = document.createElement("td");
+      tdModel.className = "meta";
+      tdModel.textContent = (s.models || []).map(modelName).join(", ") || "—";
+      tdModel.title = (s.models || []).join(", "); // exact ids on hover
+      tr.appendChild(tdModel);
+      if (s.withheld) {
+        const tdW = document.createElement("td");
+        const mk = document.createElement("mark");
+        mk.className = "redaction";
+        mk.textContent = "session withheld — " + s.withheld;
+        mk.title = WHY["session-withheld"] || "";
+        tdW.appendChild(mk);
+        tdW.appendChild(document.createTextNode(" " + nOf(s.prompts, "prompt") + ", content not published"));
+        tr.appendChild(tdW);
+        return tr;
+      }
+      // Labelled lines so a summary is never mistaken for a prompt: the Haiku
+      // summary headlines when present, with the first (and latest) prompts
+      // beneath; without one, the first prompt headlines under its own label.
+      const tdSum = document.createElement("td");
+      const line = (label, text, muted) => {
+        const div = document.createElement("div");
+        if (muted) div.className = "snippet subline";
+        const l = document.createElement("span"); l.className = "lbl"; l.textContent = label;
+        div.appendChild(l);
+        appendRedactable(div, text);
+        tdSum.appendChild(div);
+      };
+      if (s.summary) {
+        line("summary", s.summary, false);
+        if (s.first_prompt) line("first", s.first_prompt, true);
+      } else {
+        line("first prompt", s.first_prompt || "(no text prompt — resumed or tool-driven session)", false);
+      }
+      if (s.last_prompt && s.prompts > 1) line("latest", s.last_prompt, true);
+      tr.appendChild(tdSum);
+      return tr;
+  }
+  function addMore() {
+    const body = $("sessions");
+    for (const s of hits.slice(shown, shown + PAGE)) body.appendChild(buildRow(s));
+    shown = Math.min(shown + PAGE, hits.length);
+  }
+  function renderSessions() {
+    hits = index.sessions.filter(sessionMatches);
+    $("session-count").textContent = fmtInt(hits.length) + " of " + nOf(index.sessions.length, "session");
+    $("sessions").textContent = "";
+    shown = 0;
+    addMore();
+  }
+  new IntersectionObserver((entries) => {
+    for (const e of entries) if (e.isIntersecting && shown < hits.length) addMore();
+  }, { rootMargin: "600px" }).observe($("more"));
+  renderSessions();
+
+  // ---- session viewer ----
+  const textBlocks = (c) => typeof c === "string" ? [{ type: "text", text: c }] : Array.isArray(c) ? c : [];
+  // Same predicate as the builder, so prompt ordinals anchor correctly.
+  const isPrompt = (t) => t && !t.startsWith("<") && !t.startsWith("Caveat:") && !t.startsWith("[Request interrupted");
+
+  async function showSession(id, anchorN) {
+    const s = byId.get(id);
+    if (!s || s.withheld) { location.hash = ""; return; }
+    $("home").hidden = true; $("viewer").hidden = false;
+    $("viewer-title").textContent = "Session " + id.slice(0, 8);
+    $("viewer-meta").textContent = fmtDate(s.started_at) + " → " + fmtDate(s.ended_at) +
+      " · " + nOf(s.prompts, "prompt") + " · " + nOf(s.redactions, "redaction") + " · " + fmtBytes(s.bytes) +
+      ((s.models || []).length ? " · " + s.models.join(", ") : "");
+    const box = $("messages");
+    box.textContent = "";
+    $("viewer-status").hidden = false;
+    $("viewer-status").textContent = "Loading transcript (" + fmtBytes(s.bytes) + ")…";
+    let raw, gists = {};
+    try {
+      raw = await (await fetch("./prompts/" + encodeURIComponent(id) + ".jsonl")).text();
+    } catch {
+      $("viewer-status").textContent = "Couldn’t load the transcript.";
+      return;
+    }
+    try {
+      const r = await fetch("./prompts/" + encodeURIComponent(id) + ".sum.json");
+      if (r.ok) gists = (await r.json()).gists || {};
+    } catch {} // no gists — labels fall back to each reply's first line
+    $("viewer-status").hidden = true;
+    let anchored = null, promptN = 0, li = -1; // li counts parsed lines, matching the builder's keys
+    for (const line of raw.split("\n")) {
+      if (!line.trim()) continue;
+      let o; try { o = JSON.parse(line); } catch { continue; }
+      li++;
+      if (o.type === "user" && !o.isMeta) {
+        for (const b of textBlocks(o.message && o.message.content)) {
+          if (b.type === "text" && b.text) {
+            const div = document.createElement("div"); div.className = "msg";
+            if (!isPrompt(b.text)) {
+              div.appendChild(collapsible("context sent with the prompt", b.text));
+            } else {
+              promptN++;
+              const p = document.createElement("div"); p.className = "prompt";
+              p.tabIndex = -1;
+              appendRedactable(p, b.text); div.appendChild(p);
+              if (promptN === anchorN) { p.classList.add("anchored"); anchored = p; }
+            }
+            box.appendChild(div);
+          } else if (b.type === "tool_result") {
+            const t = textBlocks(b.content).filter((x) => x.type === "text").map((x) => x.text).join("\n");
+            if (t) box.appendChild(collapsible("tool result", t));
+          }
+        }
+      } else if (o.type === "assistant") {
+        const blocks = textBlocks(o.message && o.message.content);
+        for (let bi = 0; bi < blocks.length; bi++) {
+          const b = blocks[bi];
+          if (b.type === "text" && b.text) {
+            // Haiku gist when the corpus has one; the reply's own first line
+            // is the AI-free fallback — either way the collapsed row says
+            // what's inside before you open it.
+            const gist = gists[li + ":" + bi] || b.text.split("\n").find((l) => l.trim())?.slice(0, 80) || "";
+            box.appendChild(collapsible("Claude replied — " + gist, b.text));
+          }
+          else if (b.type === "thinking" && b.thinking) box.appendChild(collapsible("thinking", b.thinking));
+          else if (b.type === "tool_use") box.appendChild(collapsible("⚙ " + (b.name || "tool"), JSON.stringify(b.input, null, 2)));
+        }
+      }
+    }
+    if (anchored) { anchored.scrollIntoView({ block: "center" }); anchored.focus({ preventScroll: true }); }
+    else window.scrollTo(0, 0);
+  }
+
+  function route() {
+    const m = location.hash.match(/^#s=([A-Za-z0-9-]+)(?:&p=(\d+))?$/);
+    if (m) showSession(m[1], m[2] ? Number(m[2]) : null);
+    else { $("viewer").hidden = true; $("home").hidden = false; }
+  }
+  $("back").addEventListener("click", (e) => { e.preventDefault(); location.hash = ""; });
+  addEventListener("hashchange", route);
+  route();
+})();
+</script>
+</body>
+</html>
