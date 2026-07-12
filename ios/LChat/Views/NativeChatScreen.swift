@@ -161,6 +161,14 @@ struct NativeChatScreen: View {
     // The DM partner's profile card (rename them for yourself there — #577).
     @State private var headerProfile: HeaderProfileTarget?
     struct HeaderProfileTarget: Identifiable { let id: String }
+    // A message's Report action (#578): the reported sender + the message as
+    // evidence, feeding the shared ReportSheet.
+    @State private var reportTarget: ReportTarget?
+    struct ReportTarget: Identifiable {
+        let uid: String
+        let evidence: ReportEvidence
+        var id: Int64 { evidence.sid }
+    }
     // Whether the bottom sentinel is on screen — gates the scroll pins.
     @State private var bottomVisible = false
     // The composer inset's measured height — its growth re-pins the feed (see
@@ -171,6 +179,11 @@ struct NativeChatScreen: View {
     @State private var showMembers = false
     @State private var showRename = false
     @State private var showGroupApps = false
+    // End conversation (#578): the destructive confirm, and the closed
+    // banner's in-flight / refusal state (inline copy, never an alert).
+    @State private var showEndConfirm = false
+    @State private var reopenBusy = false
+    @State private var reopenNote: String?
 
     // The group's chosen view for this session: nil = the conversation, an app
     // id = that shared app's interface (GroupAppMemory keeps it across pushes,
@@ -204,6 +217,9 @@ struct NativeChatScreen: View {
     }
     private var isUnread: Bool {
         store.threads.first { $0.id == thread.id }?.unread ?? false
+    }
+    private var isMuted: Bool {
+        store.threads.first { $0.id == thread.id }?.isMuted ?? thread.isMuted
     }
 
     // The DM partner's uid — the header opens their profile card (rename them
@@ -304,18 +320,32 @@ struct NativeChatScreen: View {
                 }
                 .presentationDetents([.medium])
             }
+            // Report a message to the admins (#578) — the shared sheet, with
+            // the message as evidence and this thread's client-side name.
+            .sheet(item: $reportTarget) { target in
+                ReportSheet(store: store, uid: target.uid, threadID: thread.id,
+                            threadName: thread.title, evidence: target.evidence)
+                    .presentationDetents([.medium, .large])
+            }
             .safeAreaInset(edge: .bottom) {
                 // An app surface owns the whole pane, inputs included — the
                 // chat composer steps aside (ChatView's interface-view rule).
                 if activeGroupAppID == nil {
-                    composerCluster
-                        .background(GeometryReader { g in
-                            // Measured for the feed's inset-growth re-pin —
-                            // a background probe, so it never shapes layout.
-                            Color.clear
-                                .onAppear { composerHeight = g.size.height }
-                                .onChange(of: g.size.height) { _, h in composerHeight = h }
-                        })
+                    // An ended DM (#578): the server refuses new messages, so
+                    // the composer gives way to the closed banner — the one
+                    // honest action left is Reopen.
+                    if model.dmClosed {
+                        dmClosedBanner
+                    } else {
+                        composerCluster
+                            .background(GeometryReader { g in
+                                // Measured for the feed's inset-growth re-pin —
+                                // a background probe, so it never shapes layout.
+                                Color.clear
+                                    .onAppear { composerHeight = g.size.height }
+                                    .onChange(of: g.size.height) { _, h in composerHeight = h }
+                            })
+                    }
                 }
             }
             .toolbar {
@@ -364,6 +394,12 @@ struct NativeChatScreen: View {
                                   systemImage: isPinned ? "pin.slash" : "pin")
                         }
                         Button {
+                            store.setMuted(thread, !isMuted)
+                        } label: {
+                            Label(isMuted ? "Unmute chat" : "Mute chat",
+                                  systemImage: isMuted ? "bell" : "bell.slash")
+                        }
+                        Button {
                             isUnread ? store.markRead(thread) : store.markUnread(thread)
                         } label: {
                             Label(isUnread ? "Mark as Read" : "Mark as Unread",
@@ -375,11 +411,33 @@ struct NativeChatScreen: View {
                         } label: {
                             Label("Close chat", systemImage: "xmark.circle")
                         }
+                        // End conversation (#578): DM-only, stronger than Close
+                        // chat — mutual and server-enforced, hence the confirm.
+                        // Once ended, the banner's Reopen is the way back.
+                        if thread.kind == "dm", !model.dmClosed {
+                            Button(role: .destructive) {
+                                showEndConfirm = true
+                            } label: {
+                                Label("End conversation", systemImage: "nosign")
+                            }
+                        }
                     } label: {
                         Image(systemName: "ellipsis.circle")
                     }
                     .accessibilityLabel("Chat options")
                 }
+            }
+            .confirmationDialog("End this conversation?",
+                                isPresented: $showEndConfirm, titleVisibility: .visible) {
+                Button("End conversation", role: .destructive) {
+                    Task {
+                        // Optimistic in the store; a refused POST reverts and
+                        // we simply stay in the chat, unchanged.
+                        if await store.endConversation(thread) { dismiss() }
+                    }
+                }
+            } message: {
+                Text("It closes for both of you, and no new messages can be sent unless someone reopens it.")
             }
             .sheet(isPresented: $showMembers) { MembersSheet(store: store, thread: thread) }
             .sheet(isPresented: $showRename) { RenameGroupSheet(store: store, thread: thread) }
@@ -788,6 +846,15 @@ struct NativeChatScreen: View {
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 3)
                     .padding(.horizontal, 14)
+            } else if model.foldsAsMuted(m) {
+                // A muted member's message (#578): the quiet stub, revealed
+                // per-message for the session. Always a "them" row.
+                HStack(spacing: 0) {
+                    MutedMessageStub { model.revealMuted(m.id) }
+                    Spacer(minLength: 40)
+                }
+                .padding(EdgeInsets(top: startsRun ? 10 : 3, leading: 12,
+                                    bottom: 3, trailing: 12))
             } else {
                 HStack(spacing: 0) {
                     if m.mine { Spacer(minLength: 40) }
@@ -807,13 +874,7 @@ struct NativeChatScreen: View {
                                   onFileTap: { openFile($0) },
                                   onVideoTap: { att, frame in playVideo(att, from: frame) },
                                   downloading: blobDownload,
-                                  actions: MessageActions(
-                                      canEdit: model.canEdit(m),
-                                      onReply: { startReply(m) },
-                                      onEdit: { startEdit(m) },
-                                      onDelete: { model.deleteMessage(m.id) },
-                                      onCopy: { UIPasteboard.general.string = m.text },
-                                      onReact: { model.toggleReaction(m.id, emoji: $0) }),
+                                  actions: messageActions(m),
                                   unfurl: { url in
                                       let card = await model.unfurl(url)
                                       // The link card loads AFTER the send pin ran
@@ -906,7 +967,17 @@ struct NativeChatScreen: View {
                         row: { m, showSender in threadBubble(m, showSender: showSender) })
     }
 
+    @ViewBuilder
     private func threadBubble(_ m: ChatFeedModel.Message, showSender: Bool) -> some View {
+        // The muted fold holds inside the thread view too (#578).
+        if model.foldsAsMuted(m) {
+            MutedMessageStub { model.revealMuted(m.id) }
+        } else {
+            threadMessageBubble(m, showSender: showSender)
+        }
+    }
+
+    private func threadMessageBubble(_ m: ChatFeedModel.Message, showSender: Bool) -> some View {
         MessageBubble(message: m, showSender: showSender,
                       senderName: model.senderName(m),
                       theme: .named(themeName),
@@ -921,15 +992,35 @@ struct NativeChatScreen: View {
                       onFileTap: { openFile($0) },
                       onVideoTap: { att, frame in playVideo(att, from: frame) },
                       downloading: blobDownload,
-                      actions: MessageActions(
-                          canEdit: model.canEdit(m),
-                          onReply: { startReply(m) },
-                          onEdit: { startEdit(m) },
-                          onDelete: { model.deleteMessage(m.id) },
-                          onCopy: { UIPasteboard.general.string = m.text },
-                          onReact: { model.toggleReaction(m.id, emoji: $0) }),
+                      actions: messageActions(m),
                       unfurl: { await model.unfurl($0) })
             .environment(\.chatFontSize, chatFontSize)
+    }
+
+    // One catalog for the feed and the thread view — reply/edit/delete/copy/
+    // react, plus Mute/Unmute-sender (#578) on others' uid-carrying messages
+    // (uid-less legacy messages have nothing to key a mute on).
+    private func messageActions(_ m: ChatFeedModel.Message) -> MessageActions {
+        var actions = MessageActions(
+            canEdit: model.canEdit(m),
+            onReply: { startReply(m) },
+            onEdit: { startEdit(m) },
+            onDelete: { model.deleteMessage(m.id) },
+            onCopy: { UIPasteboard.general.string = m.text },
+            onReact: { model.toggleReaction(m.id, emoji: $0) })
+        if !m.mine, let uid = m.raw.uid, !uid.isEmpty {
+            let muted = model.mutedPeople.contains(uid)
+            actions.senderMuted = muted
+            actions.senderLabel = model.senderName(m)
+            actions.onMutePerson = {
+                Task { await store.setPersonMuted(uid: uid, muted: !muted) }
+            }
+            // Report to the space's admins (#578) — same gate as the mute.
+            actions.onReport = {
+                reportTarget = ReportTarget(uid: uid, evidence: ReportEvidence(message: m))
+            }
+        }
+        return actions
     }
 
     private func openThread(_ rootID: Int64) {
@@ -1107,6 +1198,40 @@ struct NativeChatScreen: View {
     }
 
     // ---- composer ------------------------------------------------------------
+
+    // The ended-DM banner that takes the composer's place (#578): inline in
+    // the composer's layout slot — never floating over the feed. A refused
+    // reopen swaps the line for its reason (their DM door / a blip), the
+    // web's dm-closed-bar behaviour.
+    private var dmClosedBanner: some View {
+        HStack(spacing: 12) {
+            Text(reopenNote ?? "This conversation is closed.")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button("Reopen") {
+                reopenNote = nil
+                reopenBusy = true
+                Task {
+                    switch await store.reopenDM(thread.id) {
+                    case .ok:
+                        break // the flag flips (store + model); the composer returns
+                    case .dmsClosed:
+                        reopenNote = "They're not accepting direct messages right now."
+                    case .failed:
+                        reopenNote = "Couldn't reopen — try again."
+                    }
+                    reopenBusy = false
+                }
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(reopenBusy)
+            .accessibilityHint("Reopens this conversation for both of you")
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .background(.bar)
+    }
 
     private var composerCluster: some View {
         VStack(spacing: 6) {

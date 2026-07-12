@@ -90,6 +90,11 @@ type Server struct {
 	// Directory of sideloaded mini-app modules served at /static/apps-custom/
 	// (LCHAT_APPS_DIR); empty disables the feature. See customapps.go.
 	appsDir string
+	// The report-notification throttle (issue #578): one push per quiet
+	// window however many reports land. In-memory on purpose — a restart at
+	// worst re-notifies once, and the queue itself is the durable record.
+	reportPushMu   sync.Mutex
+	lastReportPush time.Time
 	// inflight de-duplicates concurrent unfurls of the same URL.
 	inflight sync.Map
 	// active tracks the last time each device token reported being open + focused
@@ -395,6 +400,9 @@ func (s *Server) handler() http.Handler {
 	// Tamper evidence: the signed checkpoint chain over the event journal
 	// (checkpoint.go; docs/tamper-evidence.md). Member-gated like messages.
 	mux.HandleFunc("GET /api/checkpoints", s.getCheckpoints)
+	// Merkle inclusion proof that a held message is committed to the chain
+	// (checkpoint.go; docs/tamper-evidence.md client sampling). Member-gated.
+	mux.HandleFunc("GET /api/checkpoint-proof", s.getCheckpointProof)
 	mux.HandleFunc("POST /api/messages", s.postMessage)
 	mux.HandleFunc("GET /ws", s.handleWS)
 
@@ -442,6 +450,14 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("POST /api/description", s.postDescription)
 	mux.HandleFunc("GET /api/nicknames", s.getNicknames)
 	mux.HandleFunc("POST /api/nicknames", s.postNicknames)
+	mux.HandleFunc("GET /api/prefs", s.getPrefs)
+	mux.HandleFunc("POST /api/prefs", s.postPrefs)
+	mux.HandleFunc("POST /api/dm-privacy", s.postDMPrivacy)
+	mux.HandleFunc("POST /api/reports", s.postReport)
+	mux.HandleFunc("GET /api/admin/reports", s.adminReports)
+	mux.HandleFunc("POST /api/admin/reports/{id}/resolve", s.resolveReportHandler)
+	mux.HandleFunc("POST /api/admin/warn", s.adminWarn)
+	mux.HandleFunc("GET /api/admin/audit", s.adminAudit)
 	mux.HandleFunc("POST /api/group-description", s.postGroupDescription)
 	mux.HandleFunc("GET /api/threads", s.getThreads)
 	mux.HandleFunc("POST /api/threads", s.postThread)
@@ -457,6 +473,9 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("POST /api/threads/{id}/remove", s.postThreadRemove)
 	mux.HandleFunc("POST /api/threads/{id}/hidden", s.postThreadHidden)
 	mux.HandleFunc("POST /api/threads/{id}/pinned", s.postThreadPinned)
+	mux.HandleFunc("POST /api/threads/{id}/muted", s.postThreadMuted)
+	mux.HandleFunc("POST /api/threads/{id}/close-dm", s.postCloseDM)
+	mux.HandleFunc("POST /api/threads/{id}/reopen-dm", s.postReopenDM)
 	mux.HandleFunc("POST /api/threads/{id}/read", s.postThreadRead)
 
 	// Mini-apps (miniapps.go): scheduled "future messages" + per-thread state
@@ -890,6 +909,11 @@ func (s *Server) postMessage(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusForbidden, "not a member of that thread")
 		return
 	}
+	// Same closed-DM gate as the WebSocket "msg" case (issue #578).
+	if closed, _ := s.db.dmClosed(body.ThreadID); closed {
+		httpError(w, http.StatusForbidden, "conversation closed")
+		return
+	}
 	m, err := s.db.insertMessage(body.ThreadID, body.Blob, userID)
 	if err != nil {
 		log.Println("insert message:", err)
@@ -1041,6 +1065,8 @@ func (s *Server) getMe(w http.ResponseWriter, r *http.Request) {
 	if me["role"] == "admin" {
 		me["sole_admin"] = s.db.adminCount() == 1
 	}
+	// DM privacy (issue #578): what the caller's own settings toggle reflects.
+	me["dm_privacy"] = s.db.userDMPrivacy(uid)
 	writeJSON(w, http.StatusOK, me)
 }
 
@@ -1170,6 +1196,13 @@ func (s *Server) postThread(w http.ResponseWriter, r *http.Request) {
 		}
 		if existing, found, _ := s.db.dmThreadFor(uid, other); found {
 			writeJSON(w, http.StatusOK, map[string]any{"thread_id": existing, "existing": true})
+			return
+		}
+		// DM privacy (issue #578): a NEW DM respects the other person's door.
+		// An existing conversation (above) is untouched — the setting governs
+		// opening contact, not history.
+		if !s.dmAllowed(uid, other) {
+			httpError(w, http.StatusForbidden, "dms closed")
 			return
 		}
 	}
@@ -1732,13 +1765,17 @@ func (s *Server) postTierRemove(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusBadRequest, "bad request")
 		return
 	}
-	if _, ok := s.tierAdmin(w, body.Token); !ok {
+	uid, ok := s.tierAdmin(w, body.Token)
+	if !ok {
 		return
 	}
 	if err := s.db.unassignTier(r.PathValue("id"), body.UserID); err != nil {
 		httpError(w, http.StatusInternalServerError, "db error")
 		return
 	}
+	// Taking an access level away is a moderation-grade action (the "demote"
+	// rung on the ladder, issue #578) — record it.
+	s.db.addAudit(uid, "level.removed", body.UserID, "", "", r.PathValue("id"))
 	s.prodTiersChanged(body.UserID)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
@@ -2146,6 +2183,68 @@ func (s *Server) postNicknames(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "version": version})
 }
 
+// The caller's private moderation preferences (muted people, for now): one
+// blob sealed by the client to the caller's OWN public key, exactly like the
+// nicknames blob. Who you mute is nobody else's business — not the muted
+// person's, not the server's; only the owner's devices can open it.
+func (s *Server) getPrefs(w http.ResponseWriter, r *http.Request) {
+	token := r.URL.Query().Get("token")
+	if !s.tokenOK(token) {
+		httpError(w, http.StatusForbidden, "not a member")
+		return
+	}
+	uid, ok := s.db.deviceTokenUser(token)
+	if !ok {
+		httpError(w, http.StatusForbidden, "not a member")
+		return
+	}
+	blob, version, err := s.db.userPrefsBlob(uid)
+	if err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"prefs_blob": blob, "version": version})
+}
+
+func (s *Server) postPrefs(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Token     string `json:"token"`
+		PrefsBlob string `json:"prefs_blob"`
+		// The version the writer last read (compare-and-swap); absent skips
+		// the check, like the nicknames blob.
+		Version *int64 `json:"version"`
+	}
+	if json.NewDecoder(r.Body).Decode(&body) != nil {
+		httpError(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	if !s.tokenOK(body.Token) {
+		httpError(w, http.StatusForbidden, "not a member")
+		return
+	}
+	uid, ok := s.db.deviceTokenUser(body.Token)
+	// A muted-people set is one sealed entry per person (~100 bytes each);
+	// 64 KiB is the same generous ceiling the nicknames blob uses.
+	if !ok || len(body.PrefsBlob) > 64*1024 {
+		httpError(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	base := int64(-1)
+	if body.Version != nil && *body.Version >= 0 {
+		base = *body.Version
+	}
+	version, wrote, err := s.db.setUserPrefsBlob(uid, body.PrefsBlob, base)
+	if err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	if !wrote {
+		writeJSON(w, http.StatusConflict, map[string]any{"error": "version conflict", "version": version})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "version": version})
+}
+
 // postGroupDescription sets the space's description (admin only — the space's
 // self-portrait is a branding decision, like its name). Plaintext, like the
 // admin name/email: it must be editable from the keyless admin console and
@@ -2301,6 +2400,187 @@ func (s *Server) postThreadPinned(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
+// dmAllowed says whether `from` may open a NEW DM with `to`. Admins and bots
+// pass a closed door — the space's operator must stay reachable, and
+// onboarding speaks through Eleven's welcome DM — and the setting's UI copy
+// says so out loud rather than implying an absolute wall.
+func (s *Server) dmAllowed(from, to string) bool {
+	if s.db.userDMPrivacy(to) != "nobody" {
+		return true
+	}
+	return s.db.userRole(from) == "admin" || s.db.isAgent(from)
+}
+
+// postDMPrivacy sets the caller's own DM door: "" / "everyone" (anyone in the
+// space may open a DM with them) or "nobody". Enforced at DM creation — see
+// dmAllowed.
+func (s *Server) postDMPrivacy(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Token     string `json:"token"`
+		DMPrivacy string `json:"dm_privacy"`
+	}
+	if json.NewDecoder(r.Body).Decode(&body) != nil {
+		httpError(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	if !s.tokenOK(body.Token) {
+		httpError(w, http.StatusForbidden, "not a member")
+		return
+	}
+	uid, ok := s.db.deviceTokenUser(body.Token)
+	if !ok {
+		httpError(w, http.StatusForbidden, "no user for token")
+		return
+	}
+	v := body.DMPrivacy
+	if v == "everyone" {
+		v = "" // the default, stored lean
+	}
+	if v != "" && v != "nobody" {
+		httpError(w, http.StatusBadRequest, "bad dm_privacy")
+		return
+	}
+	if err := s.db.setUserDMPrivacy(uid, v); err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "dm_privacy": v})
+}
+
+// postCloseDM ends a DM for both parties (issue #578): it drops off both
+// lists and the server refuses new traffic into it until someone reopens it.
+// Distinct from hiding (which quietly returns on activity) and from blocking
+// (which is about the person): closing is about this conversation.
+func (s *Server) postCloseDM(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Token string `json:"token"`
+	}
+	if json.NewDecoder(r.Body).Decode(&body) != nil {
+		httpError(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	if !s.tokenOK(body.Token) {
+		httpError(w, http.StatusForbidden, "not a member")
+		return
+	}
+	uid, ok := s.db.deviceTokenUser(body.Token)
+	if !ok {
+		httpError(w, http.StatusForbidden, "no user for token")
+		return
+	}
+	threadID := r.PathValue("id")
+	if !s.db.threadMember(threadID, uid) {
+		httpError(w, http.StatusForbidden, "not a thread member")
+		return
+	}
+	if s.db.threadKind(threadID) != "dm" {
+		httpError(w, http.StatusBadRequest, "not a dm")
+		return
+	}
+	if err := s.db.closeDM(threadID, uid); err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	// Drop it from both lists (per-user hidden markers), and tell both sides'
+	// live clients so open panes swap to the closed banner at once.
+	members, _ := s.db.memberUserIDs(threadID)
+	set := map[string]bool{}
+	for _, m := range members {
+		_ = s.db.setThreadHidden(m, threadID, true)
+		set[m] = true
+	}
+	out, _ := json.Marshal(map[string]any{"type": "dm_closed", "thread_id": threadID})
+	s.hub.broadcast <- outbound{members: set, data: out}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// postReopenDM reopens a closed DM. Either side may — but through the other
+// person's DM door: if they've since closed DMs, reopening follows their
+// setting (the same dmAllowed gate as opening a fresh DM).
+func (s *Server) postReopenDM(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Token string `json:"token"`
+	}
+	if json.NewDecoder(r.Body).Decode(&body) != nil {
+		httpError(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	if !s.tokenOK(body.Token) {
+		httpError(w, http.StatusForbidden, "not a member")
+		return
+	}
+	uid, ok := s.db.deviceTokenUser(body.Token)
+	if !ok {
+		httpError(w, http.StatusForbidden, "no user for token")
+		return
+	}
+	threadID := r.PathValue("id")
+	if !s.db.threadMember(threadID, uid) {
+		httpError(w, http.StatusForbidden, "not a thread member")
+		return
+	}
+	closed, _ := s.db.dmClosed(threadID)
+	if !closed {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true}) // already open
+		return
+	}
+	other, _ := s.db.otherThreadMember(threadID, uid)
+	if other != "" && !s.dmAllowed(uid, other) {
+		httpError(w, http.StatusForbidden, "dms closed")
+		return
+	}
+	if err := s.db.reopenDM(threadID); err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	// The reopener sees it again now; the other side stays hidden until the
+	// first new message unhides it (insertMessage's clearThreadHidden).
+	_ = s.db.setThreadHidden(uid, threadID, false)
+	members, _ := s.db.memberUserIDs(threadID)
+	set := map[string]bool{}
+	for _, m := range members {
+		set[m] = true
+	}
+	out, _ := json.Marshal(map[string]any{"type": "dm_reopened", "thread_id": threadID})
+	s.hub.broadcast <- outbound{members: set, data: out}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// postThreadMuted mutes (muted=true) or unmutes (muted=false) a chat for the
+// caller — a per-user marker that syncs across their devices. While set, the
+// push fan-out skips every one of their devices for this thread; the muted
+// thread's messages still arrive normally. It never affects anyone else, and
+// nobody else can see it.
+func (s *Server) postThreadMuted(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Token string `json:"token"`
+		Muted bool   `json:"muted"`
+	}
+	if json.NewDecoder(r.Body).Decode(&body) != nil {
+		httpError(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	if !s.tokenOK(body.Token) {
+		httpError(w, http.StatusForbidden, "not a member")
+		return
+	}
+	uid, ok := s.db.deviceTokenUser(body.Token)
+	if !ok {
+		httpError(w, http.StatusForbidden, "no user for token")
+		return
+	}
+	threadID := r.PathValue("id")
+	if !s.db.threadMember(threadID, uid) {
+		httpError(w, http.StatusForbidden, "not a thread member")
+		return
+	}
+	if err := s.db.setThreadMuted(uid, threadID, body.Muted); err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
 // postThreadRead advances the caller's read watermark for a thread — "read
 // here, read everywhere". last_read_at is the time of the newest message the
 // device has shown; when the mark advances, it fans out over WebSocket to the
@@ -2380,6 +2660,12 @@ func (s *Server) postThreadRemove(w http.ResponseWriter, r *http.Request) {
 	if err := s.db.removeThreadMember(threadID, body.UserID); err != nil {
 		httpError(w, http.StatusInternalServerError, "db error")
 		return
+	}
+	// Any member can remove in a flat group; only an ADMIN doing it is a
+	// moderation action worth the audit log (issue #578) — ordinary member
+	// removals would drown the log in group housekeeping.
+	if s.db.userRole(uid) == "admin" {
+		s.db.addAudit(uid, "thread.removed", body.UserID, threadID, "", "")
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
@@ -2922,7 +3208,234 @@ func (s *Server) removeUser(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusInternalServerError, "db error")
 		return
 	}
+	// Removal is a moderation action — it lands in the audit log (issue #578).
+	s.db.addAudit(s.adminActor(r), "member.removed", r.PathValue("id"), "", "", "")
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// adminActor resolves who performed an admin action for the audit log: the
+// admin member's uid when the bearer is a device token, else "console" (the
+// break-glass admin token has no member identity).
+func (s *Server) adminActor(r *http.Request) string {
+	const p = "Bearer "
+	h := r.Header.Get("Authorization")
+	if strings.HasPrefix(h, p) {
+		if uid, ok := s.db.deviceTokenUser(strings.TrimSpace(strings.TrimPrefix(h, p))); ok {
+			return uid
+		}
+	}
+	return "console"
+}
+
+// postReport files a report (issue #578): queue metadata for the server, the
+// report's words sealed to each admin's public key by the reporter's client.
+// Reports are testimony — the server can't verify them, and the UI says so.
+func (s *Server) postReport(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Token      string `json:"token"`
+		ReportedID string `json:"reported_id"`
+		ThreadID   string `json:"thread_id"`
+		Blobs      []struct {
+			AdminID string `json:"admin_id"`
+			Blob    string `json:"blob"`
+		} `json:"blobs"`
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+	if json.NewDecoder(r.Body).Decode(&body) != nil {
+		httpError(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	if !s.tokenOK(body.Token) {
+		httpError(w, http.StatusForbidden, "not a member")
+		return
+	}
+	uid, ok := s.db.deviceTokenUser(body.Token)
+	if !ok {
+		httpError(w, http.StatusForbidden, "no user for token")
+		return
+	}
+	if body.ReportedID == "" || body.ReportedID == uid || !s.db.userExists(body.ReportedID) {
+		httpError(w, http.StatusBadRequest, "bad reported_id")
+		return
+	}
+	if body.ThreadID != "" && !s.db.threadMember(body.ThreadID, uid) {
+		httpError(w, http.StatusForbidden, "not a thread member")
+		return
+	}
+	// The report-abuse brake (content-blind): filing is cheap for a person,
+	// expensive as a flood. Repeat-filer counts also surface in the queue.
+	if s.db.reportsSince(uid, time.Now().Add(-time.Hour).Unix()) >= 5 {
+		httpError(w, http.StatusTooManyRequests, "too many reports — try again later")
+		return
+	}
+	// Every blob must be addressed to a current admin, and there must be at
+	// least one — a report nobody can read helps no one.
+	if len(body.Blobs) == 0 || len(body.Blobs) > 32 {
+		httpError(w, http.StatusBadRequest, "bad blobs")
+		return
+	}
+	blobs := map[string]string{}
+	for _, b := range body.Blobs {
+		if b.Blob == "" || len(b.Blob) > 64*1024 || s.db.userRole(b.AdminID) != "admin" {
+			httpError(w, http.StatusBadRequest, "bad blobs")
+			return
+		}
+		blobs[b.AdminID] = b.Blob
+	}
+	id, err := s.db.createReport(uid, body.ReportedID, body.ThreadID, blobs)
+	if err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	// Nudge admins' live clients so the queue updates without a reload.
+	admins, _ := s.db.adminUserIDs()
+	if len(admins) > 0 {
+		set := map[string]bool{}
+		for _, a := range admins {
+			set[a] = true
+		}
+		out, _ := json.Marshal(map[string]any{"type": "report_filed", "report_id": id})
+		s.hub.broadcast <- outbound{members: set, data: out}
+	}
+	// And their away devices, throttled — one push per burst, not one per report.
+	go s.pushReportNotice()
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": id})
+}
+
+// adminReports lists the moderation queue. The metadata is admin-auth like the
+// rest of /api/admin; the content blob in each row is the CALLER's sealed copy
+// (only an admin member's client holds the key to open it — the break-glass
+// console token sees metadata only, by construction).
+func (s *Server) adminReports(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAdmin(w, r) {
+		return
+	}
+	actor := s.adminActor(r)
+	reports, err := s.db.listReports(actor)
+	if err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"reports": reports})
+}
+
+// resolveReportHandler records a report's outcome (the action itself — remove,
+// warn, demote — runs through its own endpoint first; this closes the loop).
+func (s *Server) resolveReportHandler(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAdmin(w, r) {
+		return
+	}
+	var body struct {
+		Action string `json:"action"`
+	}
+	if json.NewDecoder(r.Body).Decode(&body) != nil {
+		httpError(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	switch body.Action {
+	case "dismissed", "warned", "removed_thread", "removed_space", "demoted", "banned":
+	default:
+		httpError(w, http.StatusBadRequest, "bad action")
+		return
+	}
+	id := r.PathValue("id")
+	ok, err := s.db.resolveReport(id, body.Action, s.adminActor(r))
+	if err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	if !ok {
+		httpError(w, http.StatusConflict, "already resolved")
+		return
+	}
+	s.db.addAudit(s.adminActor(r), "report.resolved", "", "", id, body.Action)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// adminWarn records that a warning was issued (issue #578). The warning's
+// words travel as an ordinary E2EE DM from the admin's client with a `warn`
+// flag inside the ciphertext — the server records only that the rung was used.
+func (s *Server) adminWarn(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAdmin(w, r) {
+		return
+	}
+	var body struct {
+		UserID   string `json:"user_id"`
+		ReportID string `json:"report_id"`
+	}
+	if json.NewDecoder(r.Body).Decode(&body) != nil || body.UserID == "" {
+		httpError(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	if !s.db.userExists(body.UserID) {
+		httpError(w, http.StatusBadRequest, "no such user")
+		return
+	}
+	s.db.addAudit(s.adminActor(r), "member.warned", body.UserID, "", body.ReportID, "")
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// reportPushCooldown is the report notification's quiet window: the first
+// report of a burst notifies at once; everything else inside the window rides
+// silently (the notification's job is "go look", and each one carries the
+// current open count, so nothing is lost to the throttle).
+const reportPushCooldown = 15 * time.Minute
+
+// pushReportNotice tells the space's admins a report arrived — at most once
+// per quiet window. The words are server-composed metadata ("N waiting"),
+// never report content: the same plaintext-operational class as the changelog
+// announcement, delivered the same two ways (Web Push + APNs) and shown even
+// while the app is open (there's no in-app badge to lean on). Returns whether
+// this call was the one that notified, for the throttle test.
+func (s *Server) pushReportNotice() bool {
+	s.reportPushMu.Lock()
+	if time.Since(s.lastReportPush) < reportPushCooldown {
+		s.reportPushMu.Unlock()
+		return false
+	}
+	s.lastReportPush = time.Now()
+	s.reportPushMu.Unlock()
+
+	admins, err := s.db.adminUserIDs()
+	if err != nil || len(admins) == 0 {
+		return true // throttle consumed; nobody to tell
+	}
+	recipients := make(map[string]bool, len(admins))
+	for _, id := range admins {
+		recipients[id] = true
+	}
+	n := s.db.openReportCount()
+	title := "New report in " + s.db.getGroupName()
+	body := "A report is waiting for review in the Admin panel."
+	if n > 1 {
+		body = fmt.Sprintf("%d reports are waiting for review in the Admin panel.", n)
+	}
+	payload, _ := json.Marshal(map[string]any{"report": true, "title": title, "body": body})
+	sent := s.sendToRecipients(payload, "report", "", false, recipients)
+	sent += s.apnsAnnounce(title, body, recipients)
+	// The same once-per-burst signal to LIVE admin sessions: each open device
+	// lights the Admin thread's dot from this frame directly (a self-posted
+	// bubble couldn't — your own messages never light your dots), and one
+	// visible session writes the durable line into the Admin stream.
+	frame, _ := json.Marshal(map[string]any{"type": "report_notice", "n": n})
+	s.hub.broadcast <- outbound{members: recipients, data: frame}
+	log.Printf("reports: notified admins (%d subscription(s), %d open)", sent, n)
+	return true
+}
+
+// adminAudit pages the moderation audit log, newest first.
+func (s *Server) adminAudit(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAdmin(w, r) {
+		return
+	}
+	before, _ := strconv.ParseInt(r.URL.Query().Get("before"), 10, 64)
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	entries, err := s.db.listAudit(before, limit)
+	if err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"entries": entries})
 }
 
 // createDeviceInvite lets a member mint a fresh invite for their OWN account (to

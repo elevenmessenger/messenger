@@ -26,12 +26,15 @@
 // vectors pin them on both sides.
 
 const CHAIN_DOMAIN = "lchat-ckpt-chain\n";
+const LEAF_DOMAIN = "lchat-ckpt-leaf\n";
+const NODE_DOMAIN = "lchat-ckpt-node\n";
 
 // How long a gossiped head may stay ahead of everything the server shows us
 // before we call it withholding. Generous: the sweep runs every 5 minutes.
 export const AHEAD_GRACE_MS = 15 * 60 * 1000;
 
 const HIST_KEEP = 64; // (seqTo -> chain) boundary pairs kept for old gossip
+const ROOTS_KEEP = 64; // verified checkpoint roots kept (inclusion-proof trust)
 const ALERTS_KEEP = 20;
 const PAGE_SIZE = 100; // server page size (checkpointsAfter limit)
 
@@ -44,6 +47,79 @@ async function sha256hex(str) {
 // to its predecessor. prev is "" for the genesis checkpoint.
 export function chainHashHex(prev, root, seqTo) {
   return sha256hex(CHAIN_DOMAIN + prev + "\n" + root + "\n" + String(seqTo));
+}
+
+// ---- inclusion proofs (docs/tamper-evidence.md client sampling) -----------
+// Mirror of checkpoint.go's journalLeafHash / merkleNode / rootFromAuditPath,
+// so a client can prove a message it holds is committed to a checkpoint root
+// it already trusts. The Go test pins these byte-for-byte against the same
+// leaves — if either drifts, the platforms disagree about a valid proof.
+
+async function sha256bytes(bytes) {
+  return new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+}
+function hexToBytes(hex) {
+  const out = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < out.length; i++) out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  return out;
+}
+function bytesToHex(bytes) {
+  return [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+// leafHashHex mirrors journalLeafHash — the domain-separated hash of a journal
+// row, the tree's leaf. Field order is wire format (checkpoint.go).
+export async function leafHashHex(row) {
+  const enc = LEAF_DOMAIN + row.seq + "\n" + row.ts + "\n" + row.kind + "\n" +
+    row.msg_id + "\n" + row.blob_hash + "\n" + row.thread_id;
+  return bytesToHex(await sha256bytes(new TextEncoder().encode(enc)));
+}
+
+async function nodeHashBytes(l, r) {
+  const buf = new Uint8Array(NODE_DOMAIN.length + 64);
+  buf.set(new TextEncoder().encode(NODE_DOMAIN), 0);
+  buf.set(l, NODE_DOMAIN.length);
+  buf.set(r, NODE_DOMAIN.length + 32);
+  return sha256bytes(buf);
+}
+
+// rootFromAuditPath recomputes the Merkle root from a leaf (hex), its index m
+// in a tree of n leaves, and its audit path (hex sibling hashes, bottom-up) —
+// the exact mirror of checkpoint.go's rootFromAuditPath. Returns the root hex,
+// or null on a malformed proof (wrong path length, out-of-range index).
+export async function rootFromAuditPath(leafHex, m, n, pathHex) {
+  if (m < 0 || m >= n) return null;
+  const path = pathHex.map(hexToBytes);
+  async function recompute(leaf, m, n, path) {
+    if (n === 1) return path.length === 0 ? leaf : null;
+    if (path.length === 0) return null;
+    let k = 1;
+    while (k * 2 < n) k *= 2;
+    const sibling = path[path.length - 1];
+    const rest = path.slice(0, -1);
+    if (m < k) {
+      const left = await recompute(leaf, m, k, rest);
+      return left && (await nodeHashBytes(left, sibling));
+    }
+    const right = await recompute(leaf, m - k, n - k, rest);
+    return right && (await nodeHashBytes(sibling, right));
+  }
+  const root = await recompute(hexToBytes(leafHex), m, n, path);
+  return root && bytesToHex(root);
+}
+
+// verifyInclusion checks one proof: recompute the leaf from its row fields,
+// walk the audit path, and confirm it reaches the proof's stated root. Returns
+// { ok, root } — ok true only if the recomputed root matches proof.root. The
+// caller separately checks proof.root is a root it TRUSTS (verified via the
+// signed chain); this function only proves the leaf is in that root's tree.
+export async function verifyInclusion(proof) {
+  const leaf = await leafHashHex({
+    seq: proof.seq, ts: proof.ts, kind: proof.kind, msg_id: proof.msg_id,
+    blob_hash: proof.blob_hash, thread_id: proof.thread_id,
+  });
+  const root = await rootFromAuditPath(leaf, proof.leaf_index, proof.tree_size, proof.audit_path || []);
+  return { ok: root != null && root === proof.root, root };
 }
 
 function stdB64ToBytes(b64) {
@@ -91,6 +167,7 @@ async function ed25519Verify(pubB64, payloadStr, sigB64) {
 export async function verifyCheckpointPage({ checkpoints, prior, checkSigs }) {
   const alerts = [];
   const hist = [];
+  const roots = []; // verified checkpoint roots (for inclusion-proof trust)
   let head = prior || null;
   let pub = prior ? prior.pub : null;
   for (const cp of checkpoints) {
@@ -131,9 +208,10 @@ export async function verifyCheckpointPage({ checkpoints, prior, checkSigs }) {
     pub = payload.pub;
     head = { id: cp.id, seqTo: payload.seq_to, chain: payload.chain, pub };
     hist.push([payload.seq_to, payload.chain]);
+    roots.push(payload.root); // root is chain-hash-bound above, so trusting it is sound
   }
   const fatal = alerts.some((a) => !a.keep);
-  return { head, hist, alerts, fatal };
+  return { head, hist, roots, alerts, fatal };
 }
 
 // gossipVerdict compares a peer's gossiped head [seqTo, chain] against our
@@ -235,6 +313,7 @@ export function createIntegrity({ store, fetchPage, now = () => Date.now(), key 
             for (const a of out.alerts) addAlert(st, a);
             if (out.head) st.head = out.head;
             st.hist = st.hist.concat(out.hist).slice(-HIST_KEEP);
+            st.roots = (st.roots || []).concat(out.roots || []).slice(-ROOTS_KEEP);
             if (out.fatal) return;
           }
           if (rawLen < PAGE_SIZE) {
@@ -306,6 +385,48 @@ export function createIntegrity({ store, fetchPage, now = () => Date.now(), key 
       }
       save(st);
       return v;
+    },
+
+    // sampleAndVerify proves a handful of messages the client HOLDS are
+    // committed to the chain (docs/tamper-evidence.md client sampling). For
+    // each {msgId, blobHash} sample, fetch its inclusion proofs and check them
+    // against roots we verified via the signed chain. Sound + false-alarm-free:
+    //   • a proof against a trusted root whose audit path DOESN'T recompute →
+    //     the server forged it → "bad-proof" alert (unambiguous).
+    //   • a proof against a trusted root that matches our held ciphertext →
+    //     that message is provably committed (counted).
+    //   • no matching proof → NOT alarmed (could be too recent to checkpoint);
+    //     the negative "committed-but-different" case needs seq-horizon care
+    //     and is a deliberate follow-up.
+    // `fetchProof(msgId)` returns the /api/checkpoint-proof body.
+    async sampleAndVerify(samples, fetchProof) {
+      const st = load();
+      const trusted = new Set(st.roots || []);
+      if (!trusted.size) return; // nothing verified to check against yet
+      let checked = 0, verified = 0;
+      for (const { msgId, blobHash } of samples) {
+        let resp;
+        try {
+          resp = await fetchProof(msgId);
+        } catch {
+          continue; // offline — no conclusion
+        }
+        if (!resp || !Array.isArray(resp.proofs)) continue;
+        checked++;
+        for (const proof of resp.proofs) {
+          if (!trusted.has(proof.root)) continue; // a checkpoint we haven't verified; skip
+          const { ok } = await verifyInclusion(proof);
+          if (!ok) {
+            addAlert(st, { kind: "bad-proof", seqTo: proof.seq });
+            continue;
+          }
+          if (proof.blob_hash === blobHash) verified++;
+        }
+      }
+      st.stats.sampleChecked = (st.stats.sampleChecked || 0) + checked;
+      st.stats.sampleVerified = (st.stats.sampleVerified || 0) + verified;
+      save(st);
+      return { checked, verified };
     },
 
     // state powers the /integrity command's private reply.

@@ -270,6 +270,14 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 		if in.ThreadID == "" || !s.db.threadMember(in.ThreadID, userID) {
 			continue
 		}
+		// A closed DM (issue #578) accepts no new traffic — messages, edits,
+		// and typing are all communication. Deletes still pass: taking your
+		// own words back is always allowed.
+		if in.Type != "delete" {
+			if closed, _ := s.db.dmClosed(in.ThreadID); closed {
+				continue
+			}
+		}
 
 		switch in.Type {
 		case "typing":

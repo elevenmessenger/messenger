@@ -451,6 +451,7 @@ export const app = defineApp({
       if (e.card && typeof e.card === "object") raw.card = e.card; // bot-authored card — validated at render (cards.js)
       if (typeof e.key === "string" && e.key) raw.key = e.key; // scripted-line dedup key (one-Eleven welcome, shell.js)
       if (e.action) raw.action = true; // keeps a /me line rendering as an action line if you edit it
+      if (e.warn) raw.warn = true; // an admin warning keeps its framing through edits too
       const msgs = [
         ...s.msgs,
         {
@@ -465,6 +466,10 @@ export const app = defineApp({
           actions: raw.actions || [],
           card: raw.card || null,
           action: !!e.action, // an app-thread /me-style action line, not a bubble
+          // An admin warning (issue #578): same bubble, distinct system framing.
+          // It rides inside the ciphertext — the server can't tell a warning
+          // from a "hello"; it only audits that one was issued.
+          warn: !!e.warn,
           reactions: [],
           edited: false,
           raw,
@@ -621,6 +626,12 @@ export const app = defineApp({
     // renderer, so /poll shows the same card in the same place.
     renderSurfaces(ctx.threadId, root.querySelector(":scope > .app-surface"));
 
+    // A closed DM (issue #578): the server refuses new traffic, so the
+    // composer gives way to an honest banner with the one useful action —
+    // Reopen. Re-evaluated every render, so the dm_closed/dm_reopened frames
+    // flip the pane live.
+    paintClosedState(root, ctx);
+
     // Let addLocalNotice re-render this pane when a command reply comes in — the
     // reply isn't folded state, so nothing else would. Points at the live mount
     // (like the hotkeys/native re-points above), self-removed on teardown.
@@ -705,7 +716,7 @@ export const app = defineApp({
     if (introText) items.unshift({ id: "chatapp-intro", intro: true, text: introText, vrev: "intro|" + introText });
     keyedList(feed, items, {
       key: (m) => m.id,
-      rev: (m) => m.vrev,
+      rev: (m) => m.vrev + mutedRev(m, ctx),
       srev: (m) => m.srev,
       render: (m) => renderItem(m, ctx),
       update: (node, m) => patchBubble(node, m, ctx),
@@ -786,6 +797,58 @@ export const app = defineApp({
   },
 });
 
+// Muted-message stubs the user tapped open this session (by sid). Deliberately
+// not persisted: reopening the app re-folds — a mute means muted.
+const revealedMuted = new Set();
+
+// Muted-person folding is render-level state, not folded state — mix it into
+// the keyed-list rev so muting, unmuting, or revealing rebuilds exactly the
+// rows it changes and nothing else (m0 = folded stub, m1 = revealed).
+function mutedRev(m, ctx) {
+  if (!m.uid || !ctx || m.uid === ctx.me || !host || !host.mutedPerson || !host.mutedPerson(m.uid)) return "";
+  return revealedMuted.has(m.sid) ? "|m1" : "|m0";
+}
+
+// Swap the composer for the closed-conversation banner while the host says
+// this DM is closed (issue #578). The banner occupies the composer's layout
+// slot — inline, never floating over the feed.
+function paintClosedState(root, ctx) {
+  const closed = !!(host && host.dmClosed && host.dmClosed(ctx.threadId));
+  const compose = root.querySelector(".composer");
+  const float = root.querySelector(".composer-float");
+  let bar = root.querySelector(":scope > .dm-closed-bar");
+  if (!closed) {
+    if (bar) bar.remove();
+    if (compose) compose.classList.remove("hidden");
+    if (float) float.classList.remove("hidden");
+    return;
+  }
+  if (compose) compose.classList.add("hidden");
+  if (float) float.classList.add("hidden");
+  if (bar) return; // already painted; keep any inline error it shows
+  bar = document.createElement("div");
+  bar.className = "dm-closed-bar";
+  const text = document.createElement("span");
+  text.textContent = "This conversation is closed.";
+  bar.appendChild(text);
+  const reopen = document.createElement("button");
+  reopen.type = "button";
+  reopen.textContent = "Reopen";
+  reopen.onclick = async () => {
+    reopen.disabled = true;
+    const r = host && host.reopenDM ? await host.reopenDM(ctx.threadId) : { ok: false };
+    if (r && r.ok) return; // the host repaints; the banner unmounts itself
+    reopen.disabled = false;
+    // "dms closed" = their DM door (issue #578); anything else is transient.
+    text.textContent =
+      r && String(r.error).includes("dms closed")
+        ? "They're not accepting direct messages right now."
+        : "Couldn't reopen — try again.";
+  };
+  bar.appendChild(reopen);
+  root.appendChild(bar);
+}
+
 // ---- bubbles: the original feed's exact markup ------------------------------
 
 // renderItem builds one feed row inside a display:contents wrapper, so the
@@ -835,6 +898,31 @@ function renderItem(m, ctx) {
     return item;
   }
 
+  // A muted member's message (issue #578) folds to a quiet stub — visible and
+  // tappable rather than silently gone, because the honest framing of a mute
+  // is "you stop seeing them", not "they stop existing". Reveal is per-message
+  // and per-session. Your own messages never fold.
+  if (m.uid && m.uid !== ctx.me && host && host.mutedPerson && host.mutedPerson(m.uid) && !revealedMuted.has(m.sid)) {
+    const stub = document.createElement("div");
+    stub.className = "muted-stub";
+    const label = document.createElement("span");
+    label.className = "muted-stub-label";
+    label.textContent = "Muted message";
+    stub.appendChild(label);
+    const show = document.createElement("button");
+    show.type = "button";
+    show.className = "muted-stub-show";
+    show.textContent = "Show";
+    show.setAttribute("aria-label", "Show muted message");
+    show.onclick = () => {
+      revealedMuted.add(m.sid);
+      item.replaceWith(renderItem(m, ctx)); // re-render this one row in place
+    };
+    stub.appendChild(show);
+    item.appendChild(stub);
+    return item;
+  }
+
   // Mirror the original feed's attribution (ownMessage): prefer the inline uid,
   // but fall back to a screen-name match so your own legacy (uid-less) messages
   // still render as yours — right-aligned, name hidden in group runs, editable.
@@ -871,6 +959,16 @@ function renderItem(m, ctx) {
   // positioning context for the hover affordances); reactions sit below it.
   const content = document.createElement("div");
   content.className = "content";
+
+  // An admin warning (issue #578) keeps the ordinary bubble but announces
+  // itself — a formal notice should never read like small talk.
+  if (m.warn) {
+    wrap.classList.add("warn");
+    const w = document.createElement("div");
+    w.className = "warn-tag";
+    w.textContent = "⚠️ A notice from an admin";
+    content.appendChild(w);
+  }
 
   if (m.reply && (m.reply.name || m.reply.snippet)) {
     const q = document.createElement("button");
@@ -1234,6 +1332,20 @@ function openMessagePicker(m, ctx, anchor) {
       if (confirm("Delete this message for everyone? This can't be undone.") && host) host.del(ctx.threadId, m.sid, attachmentBlobIds(m));
     });
   }
+  // Mute the sender (issue #578) — their messages fold to a quiet stub. Needs
+  // a uid to key on (legacy uid-less messages can't be muted per-person).
+  if (!mine && m.uid && host && host.mutedPerson && host.setPersonMuted) {
+    const who = (host.memberName && host.memberName(m.uid)) || m.name || "them";
+    const isMuted = host.mutedPerson(m.uid);
+    action(icon("mute"), isMuted ? `Unmute ${who}` : `Mute ${who}`, () => {
+      host.setPersonMuted(m.uid, !isMuted);
+    });
+  }
+  // Report to the space's admins (issue #578) — the host owns the sheet (it
+  // holds the roster + keys to seal the report to admin keys).
+  if (!mine && m.uid && host && host.reportMessage) {
+    action(icon("report"), "Report", () => host.reportMessage(ctx.threadId, m));
+  }
   for (const act of messageActionsFor({ text: m.text, from: m.name })) {
     const b = document.createElement("button");
     b.className = "picker-action";
@@ -1334,6 +1446,24 @@ function sheetActions(m, ctx) {
       run: () => {
         if (confirm("Delete this message for everyone? This can't be undone.") && host) host.del(ctx.threadId, m.sid, attachmentBlobIds(m));
       },
+    });
+  }
+  // Mute the sender (issue #578) — same gate as the desktop picker.
+  if (!mine && m.uid && host && host.mutedPerson && host.setPersonMuted) {
+    const who = (host.memberName && host.memberName(m.uid)) || m.name || "them";
+    const isMuted = host.mutedPerson(m.uid);
+    acts.push({
+      label: isMuted ? `Unmute ${who}` : `Mute ${who}`,
+      icon: icon("mute"),
+      run: () => host.setPersonMuted(m.uid, !isMuted),
+    });
+  }
+  // Report to the space's admins (issue #578) — same gate as the picker.
+  if (!mine && m.uid && host && host.reportMessage) {
+    acts.push({
+      label: "Report",
+      icon: icon("report"),
+      run: () => host.reportMessage(ctx.threadId, m),
     });
   }
   return acts;
@@ -3595,7 +3725,7 @@ function buildSkeleton(el, ctx) {
   const threadKeyed = (container, items) =>
     keyedList(container, items, {
       key: (m) => m.id,
-      rev: (m) => m.vrev,
+      rev: (m) => m.vrev + mutedRev(m, ctx),
       srev: (m) => m.srev,
       render: (m) => renderItem(m, ctx),
       update: (node, m) => patchBubble(node, m, ctx),
