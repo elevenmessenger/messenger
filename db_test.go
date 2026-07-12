@@ -51,22 +51,84 @@ func TestMessages(t *testing.T) {
 func TestDeleteMessage(t *testing.T) {
 	db := newTestDB(t)
 	m1, _ := db.insertMessage("t1", "blob1", "author-a")
-	db.insertMessage("t1", "blob2", "author-b")
+	m2, _ := db.insertMessage("t1", "blob2", "author-b")
 
-	// A non-author can't delete it.
+	// A non-author can't delete it (and no tombstone appears).
 	if ok, err := db.deleteMessage(m1.ID, "author-b"); err != nil || ok {
 		t.Fatalf("non-author delete: ok=%v err=%v (want ok=false)", ok, err)
 	}
 	if all, _ := db.messagesAfter("t1", 0, 100); len(all) != 2 {
 		t.Fatalf("message wrongly deleted by a non-author")
 	}
-	// The author can delete it; the other message survives.
+	// The author can delete it: the ciphertext row goes, the other message
+	// survives, and a tombstone row appears with a fresh id above everything —
+	// so a client syncing forward from any watermark learns of the delete.
 	if ok, err := db.deleteMessage(m1.ID, "author-a"); err != nil || !ok {
 		t.Fatalf("author delete: ok=%v err=%v (want ok=true)", ok, err)
 	}
 	all, _ := db.messagesAfter("t1", 0, 100)
-	if len(all) != 1 || all[0].Blob != "blob2" {
-		t.Fatalf("after delete: %+v (want only blob2)", all)
+	if len(all) != 2 || all[0].Blob != "blob2" {
+		t.Fatalf("after delete: %+v (want blob2 + tombstone)", all)
+	}
+	tomb := all[1]
+	if tomb.TombstoneOf != m1.ID || tomb.Blob != "" || tomb.ID <= m2.ID || tomb.CreatedAt == 0 {
+		t.Fatalf("tombstone: %+v (want tombstone_of=%d, empty blob, id>%d)", tomb, m1.ID, m2.ID)
+	}
+	// The tombstone reaches a client that had already caught up past m2.
+	caught, _ := db.messagesAfter("t1", m2.ID, 100)
+	if len(caught) != 1 || caught[0].TombstoneOf != m1.ID {
+		t.Fatalf("catch-up after %d: %+v (want just the tombstone)", m2.ID, caught)
+	}
+	// Tombstones themselves can't be deleted or re-tombstoned (no author).
+	if ok, err := db.deleteMessage(tomb.ID, "author-a"); err != nil || ok {
+		t.Fatalf("deleting a tombstone: ok=%v err=%v (want ok=false)", ok, err)
+	}
+	// Non-tombstone rows never carry the field on the wire (omitempty relies
+	// on 0), and ordinary reads still return it as 0.
+	if all[0].TombstoneOf != 0 {
+		t.Fatalf("live message has tombstone_of=%d", all[0].TombstoneOf)
+	}
+}
+
+// A delete must not read as fresh activity: the thread list's preview and
+// recency ordering skip tombstone rows (#581) — deleting an old message
+// neither blanks the preview nor bumps the thread above others.
+func TestTombstoneNotThreadActivity(t *testing.T) {
+	db := newTestDB(t)
+	uid, err := db.createUser("Paul")
+	if err != nil {
+		t.Fatalf("createUser: %v", err)
+	}
+	t1, err := db.createThread("group", "n1", []ThreadMemberKey{{UserID: uid, Wrapped: "w1"}})
+	if err != nil {
+		t.Fatalf("createThread: %v", err)
+	}
+	t2, err := db.createThread("group", "n2", []ThreadMemberKey{{UserID: uid, Wrapped: "w2"}})
+	if err != nil {
+		t.Fatalf("createThread: %v", err)
+	}
+	old, _ := db.insertMessage(t1, "old", "author-a")
+	db.insertMessage(t1, "latest-t1", "author-a")
+	db.insertMessage(t2, "latest-t2", "author-a")
+
+	// t2 has the newest message → sorts first.
+	ts, _ := db.threadsForUser(uid)
+	if len(ts) != 2 || ts[0].ID != t2 {
+		t.Fatalf("pre-delete order: %+v (want t2 first)", ts)
+	}
+	// Deleting t1's OLD message adds a tombstone with the newest id of all —
+	// but t2 must stay first, and t1's preview must stay its surviving message.
+	if ok, _ := db.deleteMessage(old.ID, "author-a"); !ok {
+		t.Fatal("delete failed")
+	}
+	ts, _ = db.threadsForUser(uid)
+	if ts[0].ID != t2 {
+		t.Fatalf("tombstone bumped thread order: %+v", ts)
+	}
+	for _, th := range ts {
+		if th.ID == t1 && th.LastBlob != "latest-t1" {
+			t.Fatalf("t1 preview: %q (want latest-t1)", th.LastBlob)
+		}
 	}
 }
 

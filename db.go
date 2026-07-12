@@ -692,6 +692,14 @@ CREATE TABLE IF NOT EXISTS member_bots (
 		// so a redelivered or out-of-order webhook (Stripe is at-least-once and
 		// can reorder) is ignored rather than resurrecting a revoked membership.
 		"ALTER TABLE user_tiers ADD COLUMN ext_event_ts INTEGER NOT NULL DEFAULT 0",
+		// Delete tombstones (#581): unsending hard-deletes the row (the
+		// ciphertext really goes) and inserts a fresh empty row whose
+		// tombstone_of names the deleted id. The fresh autoincrement id lands
+		// above every client's forward-sync watermark, so offline clients
+		// replay the delete from ordinary catch-up — the live broadcast stays
+		// the instant path. Stores only (thread, target id, deleted-at):
+		// metadata the server transiently knew when it performed the delete.
+		"ALTER TABLE messages ADD COLUMN tombstone_of INTEGER",
 	} {
 		if _, err := db.sql.Exec(c); err != nil && !strings.Contains(err.Error(), "duplicate column") {
 			return err
@@ -2519,8 +2527,10 @@ func (db *DB) wrappedKeyFor(threadID, userID string) (string, bool, error) {
 func (db *DB) threadsForUser(userID string) ([]Thread, error) {
 	rows, err := db.sql.Query(`
 		SELECT t.id, t.kind, COALESCE(t.name_blob, ''), t.created_at, COALESCE(k.wrapped, ''),
-		  COALESCE((SELECT blob FROM messages WHERE thread_id = t.id ORDER BY id DESC LIMIT 1), ''),
-		  COALESCE((SELECT created_at FROM messages WHERE thread_id = t.id ORDER BY id DESC LIMIT 1), 0),
+		  -- tombstone rows (#581) are sync bookkeeping, not activity: they must
+		  -- not become the preview blob or bump the thread's recency below.
+		  COALESCE((SELECT blob FROM messages WHERE thread_id = t.id AND tombstone_of IS NULL ORDER BY id DESC LIMIT 1), ''),
+		  COALESCE((SELECT created_at FROM messages WHERE thread_id = t.id AND tombstone_of IS NULL ORDER BY id DESC LIMIT 1), 0),
 		  COALESCE(t.avatar_blob, ''),
 		  COALESCE(t.visibility, 'invite'), COALESCE(t.open_key, ''), COALESCE(t.open_tier, ''), COALESCE(t.default_join, 0),
 		  EXISTS(SELECT 1 FROM hidden_threads h WHERE h.thread_id = t.id AND h.user_id = m.user_id),
@@ -2531,10 +2541,10 @@ func (db *DB) threadsForUser(userID string) ([]Thread, error) {
 		LEFT JOIN thread_keys k ON k.thread_id = t.id AND k.user_id = m.user_id
 		WHERE m.user_id = ?
 		ORDER BY pinned DESC,
-		         COALESCE((SELECT MAX(created_at) FROM messages WHERE thread_id = t.id), t.created_at) DESC,
+		         COALESCE((SELECT MAX(created_at) FROM messages WHERE thread_id = t.id AND tombstone_of IS NULL), t.created_at) DESC,
 		         -- created_at is second-resolution, so threads active in the same
 		         -- second tie; message ids are monotonic, making the order stable.
-		         COALESCE((SELECT MAX(id) FROM messages WHERE thread_id = t.id), 0) DESC,
+		         COALESCE((SELECT MAX(id) FROM messages WHERE thread_id = t.id AND tombstone_of IS NULL), 0) DESC,
 		         t.created_at DESC`, userID)
 	if err != nil {
 		return nil, err
@@ -3016,6 +3026,10 @@ type Message struct {
 	CreatedAt int64  `json:"created_at"`
 	Blob      string `json:"blob"`
 	EditedAt  int64  `json:"edited_at,omitempty"`
+	// Non-zero marks this row a delete tombstone: the id of the message it
+	// unsent (#581). Tombstone rows have an empty blob; created_at is the
+	// deletion time. Old clients drop empty-blob rows, so this is additive.
+	TombstoneOf int64 `json:"tombstone_of,omitempty"`
 }
 
 func (db *DB) insertMessage(threadID, blob, authorHash string) (Message, error) {
@@ -3065,23 +3079,58 @@ func (db *DB) editMessage(id int64, blob, authorHash string, window time.Duratio
 // Returns whether a row was removed (false = not the author / unknown id).
 // Reactions live inside encrypted message events, so there is nothing else
 // to clean up here.
+//
+// In the same transaction it inserts a tombstone row (#581): fresh id, empty
+// blob, tombstone_of = the deleted id. The live "delete" broadcast reaches
+// only connected clients; the tombstone's fresh id lands above every
+// watermark, so clients that were offline replay the delete from the
+// ordinary `after:` catch-up with no new sync machinery. (Tombstones
+// themselves can't be deleted or edited: their author_hash is NULL, which
+// matches no caller.)
 func (db *DB) deleteMessage(id int64, authorHash string) (bool, error) {
-	res, err := db.sql.Exec("DELETE FROM messages WHERE id = ? AND author_hash = ?", id, authorHash)
+	tx, err := db.sql.Begin()
 	if err != nil {
 		return false, err
 	}
-	n, err := res.RowsAffected()
+	defer tx.Rollback()
+	var threadID sql.NullString
+	err = tx.QueryRow("SELECT thread_id FROM messages WHERE id = ? AND author_hash = ?", id, authorHash).Scan(&threadID)
+	if err == sql.ErrNoRows {
+		return false, nil
+	}
 	if err != nil {
 		return false, err
 	}
-	return n > 0, nil
+	// The DELETE re-checks author_hash and gates on RowsAffected, preserving the
+	// old single-statement invariant: true means THIS call removed the row. A
+	// raced duplicate (double-tap, retried frame) loses here and mints no
+	// second tombstone.
+	res, err := tx.Exec("DELETE FROM messages WHERE id = ? AND author_hash = ?", id, authorHash)
+	if err != nil {
+		return false, err
+	}
+	if n, err := res.RowsAffected(); err != nil || n == 0 {
+		return false, err
+	}
+	// A legacy pre-thread_id row (NULL) is unreachable by thread reads, so no
+	// client ever rendered it — skip the tombstone rather than insert one no
+	// catch-up query could deliver.
+	if threadID.Valid {
+		if _, err := tx.Exec(
+			"INSERT INTO messages(created_at, blob, thread_id, tombstone_of) VALUES(?, '', ?, ?)",
+			time.Now().Unix(), threadID.String, id,
+		); err != nil {
+			return false, err
+		}
+	}
+	return true, tx.Commit()
 }
 
 // messagesBefore returns the `limit` messages immediately older than `before`
 // (id < before), ascending — used to paginate history upward.
 func (db *DB) messagesBefore(threadID string, before int64, limit int) ([]Message, error) {
 	rows, err := db.sql.Query(
-		"SELECT id, created_at, blob, COALESCE(edited_at, 0) FROM (SELECT id, created_at, blob, edited_at FROM messages WHERE thread_id = ? AND id < ? ORDER BY id DESC LIMIT ?) ORDER BY id ASC",
+		"SELECT id, created_at, blob, COALESCE(edited_at, 0), COALESCE(tombstone_of, 0) FROM (SELECT id, created_at, blob, edited_at, tombstone_of FROM messages WHERE thread_id = ? AND id < ? ORDER BY id DESC LIMIT ?) ORDER BY id ASC",
 		threadID, before, limit,
 	)
 	if err != nil {
@@ -3091,7 +3140,7 @@ func (db *DB) messagesBefore(threadID string, before int64, limit int) ([]Messag
 	out := []Message{}
 	for rows.Next() {
 		var m Message
-		if err := rows.Scan(&m.ID, &m.CreatedAt, &m.Blob, &m.EditedAt); err != nil {
+		if err := rows.Scan(&m.ID, &m.CreatedAt, &m.Blob, &m.EditedAt, &m.TombstoneOf); err != nil {
 			return nil, err
 		}
 		out = append(out, m)
@@ -3106,12 +3155,12 @@ func (db *DB) messagesAfter(threadID string, after int64, limit int) ([]Message,
 	var err error
 	if after == 0 {
 		rows, err = db.sql.Query(
-			"SELECT id, created_at, blob, COALESCE(edited_at, 0) FROM (SELECT id, created_at, blob, edited_at FROM messages WHERE thread_id = ? ORDER BY id DESC LIMIT ?) ORDER BY id ASC",
+			"SELECT id, created_at, blob, COALESCE(edited_at, 0), COALESCE(tombstone_of, 0) FROM (SELECT id, created_at, blob, edited_at, tombstone_of FROM messages WHERE thread_id = ? ORDER BY id DESC LIMIT ?) ORDER BY id ASC",
 			threadID, limit,
 		)
 	} else {
 		rows, err = db.sql.Query(
-			"SELECT id, created_at, blob, COALESCE(edited_at, 0) FROM messages WHERE thread_id = ? AND id > ? ORDER BY id ASC LIMIT ?",
+			"SELECT id, created_at, blob, COALESCE(edited_at, 0), COALESCE(tombstone_of, 0) FROM messages WHERE thread_id = ? AND id > ? ORDER BY id ASC LIMIT ?",
 			threadID, after, limit,
 		)
 	}
@@ -3122,7 +3171,7 @@ func (db *DB) messagesAfter(threadID string, after int64, limit int) ([]Message,
 	out := []Message{}
 	for rows.Next() {
 		var m Message
-		if err := rows.Scan(&m.ID, &m.CreatedAt, &m.Blob, &m.EditedAt); err != nil {
+		if err := rows.Scan(&m.ID, &m.CreatedAt, &m.Blob, &m.EditedAt, &m.TombstoneOf); err != nil {
 			return nil, err
 		}
 		out = append(out, m)
