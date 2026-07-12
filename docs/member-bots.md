@@ -85,6 +85,16 @@ charter, a closed tool set, execute tool calls, post the final text.
   render and the text (the mandatory plain fallback) shows instead.
 - **Budgets**: `max_tool_calls` (default 6, cap 16), fetch bodies truncated
   for context, one card per run.
+- **Failure backoff**: a run that errors, comes back empty, or reaches *none*
+  of its sources (every fetch failed — the all-403 case, where the model
+  writes an apology that would otherwise post as a normal edition every
+  occurrence) is a **failed edition**. The first failure of an outage posts
+  the model's explanation once, with a keep-trying note; further consecutive
+  failures post nothing, and interval schedules stretch the next attempt
+  (2×, 4×, 8×… the interval, capped at a day — daily bots keep their day).
+  A successful run clears the state and editions resume by themselves. The
+  counter is in-memory (`chartersched.go`); a sidecar restart forgives,
+  costing at most one extra notice.
 - **Injection story is containment, not detection**: fetched content arrives
   fenced in tool_result blocks and is framed as data; the model can only call
   the tools the charter names; output can only go where the charter's thread
@@ -110,8 +120,9 @@ the setup on its own goroutine, reporting progress on one action line.
    (`<link rel="alternate" type="…rss/atom…">`). A site with no advertised
    feed falls back to the page itself; the dry run judges.
 3. **The dry run is the gate**: the task is executed once, immediately. If it
-   fails or comes back empty, *nothing is created* and the member sees why —
-   never a bot that fails silently at 8am.
+   fails, comes back empty, or can't read any of its sources, *nothing is
+   created* and the member sees why — never a bot that fails silently at 8am,
+   and never one born apologising.
 4. On success: charter stored (owner = requester), dedicated thread created,
    first alarm armed, and the dry run's output delivered as the bot's **first
    edition** — proof, not promise.

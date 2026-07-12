@@ -243,16 +243,110 @@ func (r *Runtime) charterTick(selfID string, selfKey []byte, tp *tickPayload) {
 		return
 	}
 	r.logf("charters: running %s (%s)", c.Name, c.Schedule.Summary())
-	text, card, err := r.execTask(c.Title, &c.Task)
-	if err != nil {
+	res, err := r.execTask(c.Title, &c.Task)
+	switch {
+	case err != nil:
 		r.logf("charters: %s: %v", c.Name, err)
-		return
-	}
-	if text == "" {
+		r.charterRunFailed(selfID, selfKey, tp.Bot, c, key, taskResult{})
+	case res.text == "":
 		r.logf("charters: %s: empty result — nothing posted", c.Name)
+		r.charterRunFailed(selfID, selfKey, tp.Bot, c, key, taskResult{})
+	case res.sourcesDown():
+		r.logf("charters: %s: reached none of its sources (%d fetches)", c.Name, res.fetches)
+		r.charterRunFailed(selfID, selfKey, tp.Bot, c, key, res)
+	default:
+		r.clearCharterFails(tp.Bot)
+		r.postTaskResult(c.Thread, key, c.Title, &c.Task, res.text, res.card)
+	}
+}
+
+// How a failing charter behaves (the RTE-down case: a source 403s for a day,
+// an hourly bot): ONE notice per outage, not one per attempt, and the retries
+// space themselves out instead of hammering a dead feed on schedule.
+const charterBackoffCap = 24 * time.Hour
+
+// The one notice a failing bot posts, appended to the model's own explanation
+// of what went wrong. Two variants: interval schedules also stretch their
+// retries (backoffDelay), daily ones keep their day.
+const (
+	failNoteStretch = "I'll keep trying quietly — a little less often while my sources are unreachable — and post again as soon as I can read them."
+	failNotePlain   = "I'll keep trying quietly on my schedule and post again as soon as I can read my sources."
+)
+
+// backoffDelay is how long after `fails` consecutive failed runs the next
+// attempt should wait: interval schedules double per failure (2×, 4×, 8×…
+// the interval) capped at a day; daily (at) schedules return 0 — their
+// cadence is already gentle, and the one-notice rule alone stops the spam.
+// Pure; the schedule must have been validated (compiled `every`).
+func backoffDelay(s *ScheduleSpec, fails int) time.Duration {
+	if s.Every == "" || fails < 1 {
+		return 0
+	}
+	d := s.every
+	for i := 0; i < fails && d < charterBackoffCap; i++ {
+		d *= 2
+	}
+	return min(d, charterBackoffCap)
+}
+
+// charterRunFailed folds one failed run into the backoff state: bump the
+// consecutive count, push the pre-armed next alarm out by the backoff, and
+// post the model's explanation — but only on the FIRST failure of an outage
+// (err/empty runs have no text and post nothing, exactly as before).
+func (r *Runtime) charterRunFailed(selfID string, selfKey []byte, botID string, c *Charter, key []byte, res taskResult) {
+	n := r.bumpCharterFails(botID)
+	if d := backoffDelay(&c.Schedule, n); d > 0 {
+		// charterTick armed the next ordinary occurrence before the run (the
+		// crash-safety ordering); replace it — a source that's down now is
+		// usually still down one interval later.
+		r.dropCharterAlarms(selfID, selfKey, botID)
+		r.armCharter(selfID, selfKey, botID, time.Now().Add(d))
+		r.logf("charters: %s: failure #%d — next attempt in %s", c.Name, n, d)
+	} else {
+		r.logf("charters: %s: failure #%d", c.Name, n)
+	}
+	if n > 1 || res.text == "" {
 		return
 	}
-	r.postTaskResult(c.Thread, key, c.Title, &c.Task, text, card)
+	note := failNotePlain
+	if c.Schedule.Every != "" {
+		note = failNoteStretch
+	}
+	// The explanation posts without any card the run half-composed — a failure
+	// notice should read as one, not dress up as an edition.
+	r.postTaskResult(c.Thread, key, c.Title, &c.Task, res.text+"\n\n"+note, nil)
+}
+
+// bumpCharterFails / clearCharterFails track consecutive failed runs per
+// charter — in memory only (a restart forgives; worst case one extra notice).
+// Own lock: ticks run on the frame goroutine, but builds and removals clear
+// from their own goroutines.
+func (r *Runtime) bumpCharterFails(botID string) int {
+	r.failMu.Lock()
+	defer r.failMu.Unlock()
+	r.charterFails[botID]++
+	return r.charterFails[botID]
+}
+
+func (r *Runtime) clearCharterFails(botID string) {
+	r.failMu.Lock()
+	defer r.failMu.Unlock()
+	delete(r.charterFails, botID)
+}
+
+// dropCharterAlarms cancels every pending alarm for one charter in the
+// self-thread — schedule edits, retirement, and backoff re-arms all need it.
+func (r *Runtime) dropCharterAlarms(selfID string, selfKey []byte, botID string) {
+	pending, err := r.listSchedules(selfID)
+	if err != nil {
+		return
+	}
+	for _, p := range pending {
+		var tp tickPayload
+		if e2ee.DecryptJSON(selfKey, p.Blob, &tp) == nil && tp.Type == "bot.tick" && tp.Bot == botID {
+			_ = r.unschedule(p.ID)
+		}
+	}
 }
 
 // threadKeyFor returns the unwrapped key for a thread the bot holds. Frame

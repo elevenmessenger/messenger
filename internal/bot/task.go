@@ -135,14 +135,30 @@ func (r *Runtime) taskTools(t *TaskSpec) []anthTool {
 	return tools
 }
 
+// taskResult is everything one run produced: the text, any composed card, and
+// the fetch tally the failure classification reads (chartersched.go). The
+// tally exists because an all-sources-down run doesn't error — the model gets
+// "fetch failed" tool_results and writes an apology, which would otherwise
+// post as a normal edition every single occurrence.
+type taskResult struct {
+	text    string
+	card    map[string]any
+	fetches int // fetch tool calls the model attempted
+	fetchOK int // ...that returned a body
+}
+
+// sourcesDown reports a run that tried its sources and reached none of them.
+func (res *taskResult) sourcesDown() bool { return res.fetches > 0 && res.fetchOK == 0 }
+
 // execTask is the bounded model loop, shared by scheduled runs (the charter
 // scheduler) and the builder's dry run (botbuild.go), which captures the
 // output as the gate + first post instead of a separate delivery.
-func (r *Runtime) execTask(persona string, t *TaskSpec) (string, map[string]any, error) {
+func (r *Runtime) execTask(persona string, t *TaskSpec) (taskResult, error) {
+	var res taskResult
 	if r.ai == nil {
 		// Fail closed but not silent: a scheduled task that can never run is a
 		// misconfiguration the owner should see once per firing, in the log.
-		return "", nil, fmt.Errorf("no model available (ANTHROPIC_API_KEY unset)")
+		return res, fmt.Errorf("no model available (ANTHROPIC_API_KEY unset)")
 	}
 	model := firstOf(t.Model, r.model, defaultModel)
 	maxCalls := t.MaxToolCalls
@@ -157,8 +173,6 @@ func (r *Runtime) execTask(persona string, t *TaskSpec) (string, map[string]any,
 	}}
 
 	calls := 0
-	var final string
-	var card map[string]any
 	for {
 		resp, err := r.ai.create(anthRequest{
 			Model:     model,
@@ -169,16 +183,16 @@ func (r *Runtime) execTask(persona string, t *TaskSpec) (string, map[string]any,
 			Messages:  messages,
 		})
 		if err != nil {
-			return "", nil, fmt.Errorf("model: %w", err)
+			return res, fmt.Errorf("model: %w", err)
 		}
 		uses := toolUses(resp.Content)
 		if len(uses) == 0 {
-			final = strings.TrimSpace(resp.text())
+			res.text = strings.TrimSpace(resp.text())
 			break
 		}
 		if calls+len(uses) > maxCalls {
 			r.logf("task: tool budget exhausted (%d calls)", maxCalls)
-			final = strings.TrimSpace(resp.text()) // whatever it had so far
+			res.text = strings.TrimSpace(resp.text()) // whatever it had so far
 			break
 		}
 		calls += len(uses)
@@ -188,24 +202,26 @@ func (r *Runtime) execTask(persona string, t *TaskSpec) (string, map[string]any,
 		messages = append(messages, anthMessage{Role: "assistant", Content: resp.Content})
 		var results []anthBlock
 		for _, u := range uses {
-			results = append(results, anthBlock{Type: "tool_result", ToolUseID: u.ID, Content: r.runTaskTool(t, u, &card)})
+			results = append(results, anthBlock{Type: "tool_result", ToolUseID: u.ID, Content: r.runTaskTool(t, u, &res)})
 		}
 		messages = append(messages, anthMessage{Role: "user", Content: results})
 	}
-	return final, card, nil
+	return res, nil
 }
 
 // runTaskTool executes one tool_use block. Errors become the result text —
 // the model should know a source failed (or a card was malformed) and fix or
 // say so, not hallucinate around it.
-func (r *Runtime) runTaskTool(t *TaskSpec, u anthBlock, card *map[string]any) string {
+func (r *Runtime) runTaskTool(t *TaskSpec, u anthBlock, res *taskResult) string {
 	switch u.Name {
 	case "fetch":
+		res.fetches++
 		rawURL, _ := u.Input["url"].(string)
 		body, err := fetchURL(rawURL, t.Fetch.Allow)
 		if err != nil {
 			return "fetch failed: " + err.Error()
 		}
+		res.fetchOK++
 		if len(body) > maxToolResultChars {
 			body = body[:maxToolResultChars] + "\n[truncated]"
 		}
@@ -218,7 +234,7 @@ func (r *Runtime) runTaskTool(t *TaskSpec, u anthBlock, card *map[string]any) st
 		if err != nil {
 			return "card invalid: " + err.Error() // the model retries with a fix
 		}
-		*card = normalized // at most one card; the latest valid one wins
+		res.card = normalized // at most one card; the latest valid one wins
 		return "card attached"
 	default:
 		return "unknown tool"
