@@ -282,7 +282,7 @@ function applyFoldOp(schema, state, op, event) {
 
 export function partitionState(schema, state, now) {
   const p = schema.partition;
-  const items = state[schema.collection] || [];
+  const items = (state || {})[schema.collection] || [];
   const active = [];
   const grace = [];
   const archived = [];
@@ -307,6 +307,9 @@ export function partitionState(schema, state, now) {
 export function listModel(schema, state, now, ui = {}) {
   const view = schema.views && schema.views.main;
   if (!view) return null;
+  // A never-used app thread has no folded state at all (the host only seeds on
+  // the first event), so `state` can arrive undefined — treat it as empty.
+  state = state || initialState(schema);
   const items = state[schema.collection] || [];
   const buckets = partitionState(schema, state, now);
   const scope = { state, items, buckets, now };
@@ -503,7 +506,7 @@ export async function runAction(schema, name, scope, io) {
 export function tickerRules(schema, state, now, fired) {
   const t = schema.ticker;
   if (!t) return [];
-  const items = state[schema.collection] || [];
+  const items = (state || {})[schema.collection] || [];
   const keyField = collectionDecl(schema, schema.collection).key || "id";
   const out = [];
   for (const rule of t.perItem || []) {

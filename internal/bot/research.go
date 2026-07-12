@@ -292,7 +292,7 @@ func (r *Runtime) runResearchOp(uid string, opened map[string]*grant, renewed ma
 		renewed[svc] = pair
 		token = pair.Access
 	}
-	data, err := integrations.Execute(m, opID, args, token)
+	data, err := integrations.ExecuteAs(m, opID, args, token, g.Kind)
 	if err != nil {
 		return svc + "." + opID + " failed: " + err.Error()
 	}

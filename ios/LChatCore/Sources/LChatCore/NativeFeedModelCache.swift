@@ -21,6 +21,34 @@ public final class NativeFeedModelCache {
     private var entries: [String: Entry] = [:] // "instanceID|threadID"
     private let maxEntries = 8
 
+    // One tamper-evidence monitor per instance (docs/tamper-evidence.md, #573),
+    // shared by every thread's model so gossip from any chat feeds one chain
+    // view. The app polls it (pollIntegrity) on connect/foreground and mounts
+    // the failure banner on it.
+    private var monitors: [String: IntegrityMonitor] = [:]
+
+    /// The instance's integrity monitor, lazily created (per-instance
+    /// UserDefaults storage). Observe its `unresolved` for the failure banner;
+    /// read `reportLines()` for /integrity.
+    public func integrityMonitor(for instance: SavedInstance) -> IntegrityMonitor {
+        if let m = monitors[instance.id] { return m }
+        let m = IntegrityMonitor(store: UserDefaultsIntegrityStore(host: instance.id))
+        monitors[instance.id] = m
+        return m
+    }
+
+    /// Verify the instance's checkpoint chain now — the app calls this on
+    /// connect + foreground (the native twin of the web's poll on ws.onopen +
+    /// slow interval). Silent on a network error; alerts surface via the
+    /// monitor's `unresolved` (the banner) and /integrity.
+    public func pollIntegrity(for instance: SavedInstance) async {
+        guard let base = instance.baseURL else { return }
+        let api = LChatAPI(baseURL: base, token: instance.deviceToken)
+        await integrityMonitor(for: instance).poll { after in
+            await api.checkpoints(after: after)
+        }
+    }
+
     // The latest decrypted roster names per instance (uid → name) — seeded
     // into every model this cache hands out and pushed into parked ones on
     // each ThreadStore fold, so bubble headers resolve against the current
@@ -73,6 +101,7 @@ public final class NativeFeedModelCache {
             // filed while the app was suspended — merge it from disk now, so
             // a notification tap lands on an already-caught-up chat.
             let model = entry.model
+            model.integrity = integrityMonitor(for: instance)
             Task { await model.catchUpFromStore() }
             // Same staleness for an ended DM (#578): the row the caller holds
             // is fresher than a park that slept through the dm_closed frame.
@@ -83,6 +112,7 @@ public final class NativeFeedModelCache {
         let model = ChatFeedModel(instance: instance, thread: thread, myUserId: myUserId)
         model.senderNames = senderNames[instance.id] ?? [:]
         model.mutedPeople = mutedPeople[instance.id] ?? []
+        model.integrity = integrityMonitor(for: instance) // tamper-evidence gossip
         model.start()
         entries[key] = Entry(model: model, seedKey: thread.threadKeyB64)
         evictIfNeeded()

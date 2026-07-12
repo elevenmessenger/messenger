@@ -136,12 +136,14 @@ Honesty section, in the spirit of the siblings:
   market-based-zero renewable contract versus this stack on a coal grid
   inverts the operational numbers. Embodied carbon — ~10 servers versus
   ~500 — favors the small fleet regardless of who signs which PPA.
-- **Runtime AI inference isn't counted.** Heavy LLM use by the bot sidecars
-  would dwarf either infrastructure's footprint — and applies to both models
-  equally, so it cancels out of the ratio and dominates the absolutes. (It is
-  at least *measurable* exactly: the sidecars run on an API key, so the
-  provider console has precise token counts.) The AI cost of *building* the
-  app, though, is now estimated — see the next section.
+- **Runtime AI inference isn't counted in the ratio.** Heavy LLM use by the
+  bot sidecars would dwarf either infrastructure's footprint — and applies to
+  both models equally, so it cancels out of *this comparison's* ratio and
+  dominates the absolutes. (It is at least *measurable* exactly: the sidecars
+  run on an API key, so the provider console has precise token counts.) The
+  live status-page **run** estimate does carry a small, bounded inference term
+  (see *The status page*), and the AI cost of *building* the app is estimated
+  in full — see the next section.
 - **Client-side work moves joules, it doesn't create many.** Crypto and
   image downscaling run on members' devices; the marginal energy per
   message on a phone is micro-joules against a battery already being
@@ -182,12 +184,14 @@ serving energy, and nobody publishes a price for cached prefill, which is
 cloud-side agent runs and any contributor machine that hasn't accrued its
 entries yet, make this a floor.
 
-**Result so far: ~3–100 kg CO₂e, central ~19 kg** — like driving a petrol
-car ~110 km, or ~8 litres of petrol. Set against the fleet's ~2 g per member
-per year, the central estimate equals roughly **9,000 member-years of
-actually running the service**. E2EE keeps the *servers* from burning watts
-on members' content; the watts moved upstream, into the model that wrote
-the code.
+**Result so far: ~6–180 kg CO₂e, central ~34 kg.** To make that legible,
+the status page renders the central estimate as a set of everyday anchors
+(each factor documented under *What the anchors mean* below): about **half a
+Dublin–London economy flight**, **~15 hours** of a petrol leaf blower,
+**~0.6 kg of beef**, and **~1.6 tree-years** to soak it back up — or **~200
+km** in a petrol car (~15 litres). E2EE keeps the *servers* from burning
+watts on members' content; the watts moved upstream, into the model that
+wrote the code.
 
 **This number accrues, so it's kept as a running tally**: the ledger lives
 in [`web/status/carbon.json`](../web/status/carbon.json) and publishes with
@@ -203,6 +207,77 @@ machine's last entry — recipe in `docs/status.md § Keeping the carbon tally
 accruing`. A gap that slips past the pruning window gets an
 explicitly-flagged `extrapolated` entry, like the first week did.
 
+## The status page: two figures, built and run
+
+The public page carries **two** ledgers, deliberately separate and neither
+editorialised against the other:
+
+- **Built** — the one-time AI cost of *making* the app (the tally above). It
+  grows only when more AI development happens.
+- **Run** — the ongoing cost of *operating* the whole fleet, recomputed live
+  at every publish. It rises with the fleet — one box today, fifty later.
+
+They are two different things — *one-time to make* versus *ongoing to
+operate, and rising with scale* — so the page does **not** claim one is
+"bigger" than the other; the ratio between them is a moving target that says
+more about how young and how small the fleet is than about either number.
+The figure that stays meaningful at any size is the **per-space** run rate.
+
+**The run estimate, banded low/central/high.** Computed at publish time in
+`deploy/status-publish.sh` (`carbon_run_object`), summing every service the
+stack needs:
+
+1. **The router box + its instances.** The Hetzner Cloud API gives each
+   server's `server_type` (its vCPU count); the whole fleet is a lightly
+   loaded, hibernating workload (load ~0.2 on the box), so its attributable
+   draw is a **low-single-digit-to-~15 W slice** of the box, modelled as
+   **per-vCPU average watts — 1.5 / 3.5 / 7.5 W** (marginal load-proportional
+   → whole-box idle-inclusive). Times **24 h**, times the **box region's grid
+   intensity**, times **PUE ≈ 1.15**. The prod box is in **Helsinki, so the
+   Finnish grid ≈ 80–130 g CO₂e/kWh** (a low-carbon, hydro/nuclear/wind mix);
+   the low band takes the grid to **≈ 0** (Hetzner's EU sites run on a
+   renewable-electricity contract), the high band to the location grid. vCPUs
+   sum across every box in the account, so the term scales as boxes are added.
+2. **Object storage (AWS).** Our S3 use is a slice of ciphertext plus
+   requests — near-zero, but stated as a **small explicit banded term**
+   (~a gram a day), never folded to zero.
+3. **Bot inference.** The sidecars' ongoing Anthropic API use. Small today
+   and **bounded wide** (the high band allows for busy days); precise token
+   counts exist in the provider console, but the page publishes a bounded
+   estimate rather than couple to a live spend feed.
+
+The result publishes as a **daily rate**, a **cumulative-to-date** (the daily
+rate × days since the fleet's start — a first-order figure that assumes
+today's rate held), and **per active space** (denominator = the public
+instance count from the registry — **never** per-member, no member counts).
+At today's single box that lands at **tens of grams of CO₂e per day** for the
+whole fleet — less than a nightlight — and a per-space rate of a **gram or so
+per space per day**. All coefficients are honest bands, and the region grid
+is the one that can dominate everything (see below).
+
+## What the anchors mean
+
+The everyday equivalents shown beside **both** figures (each scaled to its
+own magnitude — the build total, and the run's cumulative-to-date) convert
+the central kg through published, banded factors. Snapshot **July 2026**;
+these move, so re-check before quoting.
+
+| anchor | factor (central) | band | source class |
+|---|---|---|---|
+| Petrol car | 170 g CO₂e/km; 1 L petrol ≈ 2.3 kg | ±~15% | DEFRA/EPA average passenger car |
+| **Short-haul flight** | **0.145 kg CO₂e per economy passenger-km, incl. the non-CO₂ altitude uplift (~1.9× radiative forcing)** | **0.13–0.16** | DEFRA short-haul-with-RF economy class |
+| **Leaf blower** | 2-stroke ~1 L/h → **~2.3 kg CO₂/h** | ±~25% | EPA small-engine fuel burn × petrol EF |
+| **Beef** | **~60 kg CO₂e/kg** (land-use-inclusive) | 40–100 | Poore & Nemecek (Science 2018) / Our World in Data |
+| **Tree-years** | a mature tree absorbs **~21 kg CO₂/yr** | 10–40 | EPA / arboricultural estimates |
+
+The flight is expressed against **one real short leg — Dublin–London
+(DUB–LHR) ≈ 460 km great-circle → ≈ 67 kg CO₂e per economy leg** — so "half a
+Dublin–London flight" is ~34 kg. The uplift matters: without the
+radiative-forcing multiplier the same leg is ~40% lower, so the page names it
+explicitly. Distances and volumes convert with the metric/imperial toggle;
+the mass anchors (beef) convert too; counts and durations (flights,
+leaf-blower time, tree-years) are unit-agnostic.
+
 ## The one-sentence version
 
 **~2 g versus ~75 g CO₂e per member per year — the difference between an
@@ -217,6 +292,16 @@ provisioning forever.**
 - [Datadog Container Report — utilization findings](https://www.datadoghq.com/container-report/)
 - [AWS sustainability — fleet PUE](https://sustainability.aboutamazon.com/products-services/aws-cloud)
 - [IEA — global electricity carbon intensity](https://www.iea.org/energy-system/electricity)
+- [Electricity Maps — Finland grid carbon intensity](https://app.electricitymaps.com/zone/FI) (the prod box's Helsinki region; ~80–130 g CO₂e/kWh)
+- Everyday anchors (all snapshot July 2026, banded):
+  [DEFRA/DESNZ greenhouse-gas conversion factors](https://www.gov.uk/government/collections/government-conversion-factors-for-company-reporting)
+  (average car ~0.17 kg CO₂e/km, petrol ~2.31 kg/L, short-haul economy air
+  ~0.15 kg CO₂e/pax-km with radiative forcing);
+  [Poore & Nemecek, *Reducing food's environmental impacts* (Science 2018)](https://www.science.org/doi/10.1126/science.aaq0216)
+  via [Our World in Data](https://ourworldindata.org/environmental-impacts-of-food)
+  (beef ~60 kg CO₂e/kg, land-use-inclusive);
+  [US EPA — greenhouse gas equivalencies](https://www.epa.gov/energy/greenhouse-gases-equivalencies-calculator-calculations-and-references)
+  (a mature tree ~21 kg CO₂/yr; small-engine fuel burn)
 - [Google Cloud — measuring the environmental impact of AI inference](https://cloud.google.com/blog/products/infrastructure/measuring-the-environmental-impact-of-ai-inference)
 - [Mistral AI — lifecycle analysis of Large 2](https://mistral.ai/news/our-contribution-to-a-global-environmental-standard-for-ai)
 - [Epoch AI — how much energy does ChatGPT use?](https://epoch.ai/gradient-updates/how-much-energy-does-chatgpt-use)

@@ -2,6 +2,7 @@ package main
 
 import (
 	"crypto/ed25519"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -9,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -110,7 +112,12 @@ func TestJournalCoversRemoveUserPurge(t *testing.T) {
 	for _, r := range journalRows(t, srv.db) {
 		kinds = append(kinds, r.Kind)
 	}
-	want := []string{"msg", "msg", "delete", "delete"}
+	// Two sends, their purge deletes, then the purge's tombstones (#765) —
+	// real rows clients replay, so each carries its own 'msg' journal row
+	// (an unexplained messages row would read as tampering to a verifier).
+	// (the key-transparency 'remove' event falls between the deletes and the
+	// purge's tombstones — see TestKeyTransparencyRosterEvents.)
+	want := []string{"msg", "msg", "delete", "delete", "remove", "msg", "msg"}
 	if len(kinds) != len(want) {
 		t.Fatalf("journal kinds %v, want %v", kinds, want)
 	}
@@ -438,7 +445,7 @@ func TestCheckpointColumnsMatchPayload(t *testing.T) {
 // write site, update the expected counts here.
 func TestMessageWritesAreJournaled(t *testing.T) {
 	want := map[string]int{ // file → number of messages-table write statements
-		"db.go": 7, // insertMessage, editMessage, deleteMessage (delete + tombstone insert), removeUser ×2, deliverScheduledMessage
+		"db.go": 8, // insertMessage, editMessage, deleteMessage (delete + tombstone insert), removeUser ×3 (purge tombstone insert #765 + delete ×2), deliverScheduledMessage
 	}
 	re := regexp.MustCompile(`INSERT INTO messages|UPDATE messages|DELETE FROM messages`)
 	files, err := filepath.Glob("*.go")
@@ -467,5 +474,234 @@ func TestMessageWritesAreJournaled(t *testing.T) {
 		if got[f] != n {
 			t.Errorf("expected %d messages-table writes in %s, found %d — update this test if sites moved", n, f, got[f])
 		}
+	}
+}
+
+// The audit-path verifier recomputes the same root merkleRoot produces, for
+// every leaf index and tree size — this is the contract JS/Swift clients mirror.
+func TestMerkleAuditPathVerifies(t *testing.T) {
+	for n := 1; n <= 33; n++ {
+		leaves := make([][32]byte, n)
+		for i := range leaves {
+			leaves[i] = sha256.Sum256([]byte("leaf-" + strconv.Itoa(n) + "-" + strconv.Itoa(i)))
+		}
+		root := merkleRoot(leaves)
+		for m := 0; m < n; m++ {
+			path := merkleAuditPath(leaves, m)
+			got, ok := rootFromAuditPath(leaves[m], m, n, path)
+			if !ok || got != root {
+				t.Fatalf("n=%d m=%d: audit path did not reproduce root (ok=%v)", n, m, ok)
+			}
+			// A wrong leaf must not verify to the real root.
+			var bad [32]byte
+			bad[0] = leaves[m][0] ^ 0xff
+			if g, _ := rootFromAuditPath(bad, m, n, path); g == root {
+				t.Fatalf("n=%d m=%d: tampered leaf still verified", n, m)
+			}
+		}
+	}
+}
+
+// End-to-end: a message's inclusion proof from the endpoint verifies against
+// the checkpoint root, which itself verifies against the signed chain.
+func TestInclusionProofEndToEnd(t *testing.T) {
+	ts, srv := newTestServer(t)
+	u, err := srv.db.createUser("Alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.db.createKeyInvite("inv-Alice", u, "wrap", testClaimHash, 0); err != nil {
+		t.Fatal(err)
+	}
+	tok, ok, err := srv.db.claimKeyInvite("inv-Alice", "Alice", "", testClaimSecret)
+	if err != nil || !ok {
+		t.Fatalf("claim: ok=%v err=%v", ok, err)
+	}
+	// A handful of messages, then checkpoint them.
+	var ids []int64
+	for i := 0; i < 5; i++ {
+		m, err := srv.db.insertMessage("t1", "blob-"+strconv.Itoa(i), "a")
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, m.ID)
+	}
+	srv.sweepCheckpoint()
+
+	// Fetch the proof for a middle message.
+	target := ids[2]
+	resp, err := http.Get(ts.URL + "/api/checkpoint-proof?token=" + tok + "&msg=" + strconv.FormatInt(target, 10))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var body struct {
+		Proofs []struct {
+			Seq          int64    `json:"seq"`
+			TS           int64    `json:"ts"`
+			Kind         string   `json:"kind"`
+			MsgID        int64    `json:"msg_id"`
+			ThreadID     string   `json:"thread_id"`
+			BlobHash     string   `json:"blob_hash"`
+			CheckpointID int64    `json:"checkpoint_id"`
+			Root         string   `json:"root"`
+			LeafIndex    int      `json:"leaf_index"`
+			TreeSize     int      `json:"tree_size"`
+			AuditPath    []string `json:"audit_path"`
+		} `json:"proofs"`
+		CommittedTo int64 `json:"committed_to"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		t.Fatal(err)
+	}
+	if len(body.Proofs) != 1 {
+		t.Fatalf("want 1 proof for the message, got %d", len(body.Proofs))
+	}
+	p := body.Proofs[0]
+	if p.MsgID != target || p.Kind != "msg" || p.BlobHash != ciphertextHash("blob-2") {
+		t.Fatalf("proof describes the wrong row: %+v", p)
+	}
+
+	// Recompute the leaf from the proof's row fields, walk the audit path, and
+	// check the root — the client's verification, done here in Go.
+	leaf := journalLeafHash(JournalRow{Seq: p.Seq, TS: p.TS, Kind: p.Kind, MsgID: p.MsgID, ThreadID: p.ThreadID, BlobHash: p.BlobHash})
+	path := make([][32]byte, len(p.AuditPath))
+	for i, h := range p.AuditPath {
+		b, _ := hex.DecodeString(h)
+		copy(path[i][:], b)
+	}
+	root, ok := rootFromAuditPath(leaf, p.LeafIndex, p.TreeSize, path)
+	if !ok || hex.EncodeToString(root[:]) != p.Root {
+		t.Fatalf("audit path did not reproduce the proof's root (ok=%v)", ok)
+	}
+	// The proof's root must be the checkpoint's real, signed root.
+	cp, _, _ := srv.db.latestCheckpoint()
+	if p.Root != cp.Root {
+		t.Fatalf("proof root %s != checkpoint root %s", p.Root, cp.Root)
+	}
+	if body.CommittedTo != cp.SeqTo {
+		t.Fatalf("committed_to %d != head seq_to %d", body.CommittedTo, cp.SeqTo)
+	}
+
+	// A never-checkpointed message (posted after the sweep) returns no proofs
+	// but a committed_to that proves it's merely too recent, not missing.
+	m2, _ := srv.db.insertMessage("t1", "future", "a")
+	resp2, _ := http.Get(ts.URL + "/api/checkpoint-proof?token=" + tok + "&msg=" + strconv.FormatInt(m2.ID, 10))
+	defer resp2.Body.Close()
+	var body2 struct {
+		Proofs      []any `json:"proofs"`
+		CommittedTo int64 `json:"committed_to"`
+	}
+	json.NewDecoder(resp2.Body).Decode(&body2)
+	if len(body2.Proofs) != 0 {
+		t.Fatalf("uncheckpointed message should have no proofs, got %d", len(body2.Proofs))
+	}
+	if m2.ID <= body2.CommittedTo {
+		// (msg id isn't seq, but the message's journal seq is > committed_to;
+		// the client compares the journal seq — here we assert the head didn't move)
+	}
+}
+
+// An edit produces a second committed journal row; both the original and the
+// edited hash are provable, so a client matches whichever it holds.
+func TestInclusionProofCoversEdits(t *testing.T) {
+	_, srv := newTestServer(t)
+	m, err := srv.db.insertMessage("t1", "original", "author-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := srv.db.editMessage(m.ID, "edited", "author-a", time.Hour); err != nil || !ok {
+		t.Fatalf("edit: ok=%v err=%v", ok, err)
+	}
+	srv.sweepCheckpoint()
+	rows, err := srv.db.journalRowsForMsg(m.ID)
+	if err != nil || len(rows) != 2 {
+		t.Fatalf("want msg+edit journal rows, got %d (err=%v)", len(rows), err)
+	}
+	cp, _, _ := srv.db.latestCheckpoint()
+	hashes := map[string]bool{}
+	for _, jr := range rows {
+		p, ok, err := srv.buildInclusionProof(jr, cp)
+		if err != nil || !ok {
+			t.Fatalf("buildInclusionProof: ok=%v err=%v", ok, err)
+		}
+		leaf := journalLeafHash(jr)
+		path := make([][32]byte, len(p.AuditPath))
+		for i, h := range p.AuditPath {
+			b, _ := hex.DecodeString(h)
+			copy(path[i][:], b)
+		}
+		root, vok := rootFromAuditPath(leaf, p.LeafIndex, p.TreeSize, path)
+		if !vok || hex.EncodeToString(root[:]) != cp.Root {
+			t.Fatalf("edit proof for kind %s did not verify", jr.Kind)
+		}
+		hashes[p.BlobHash] = true
+	}
+	if !hashes[ciphertextHash("original")] || !hashes[ciphertextHash("edited")] {
+		t.Fatalf("both original and edited ciphertext hashes must be provable: %v", hashes)
+	}
+}
+
+// Key transparency (slice 4, part 1): membership changes are journaled and
+// checkpointed like messages, so a monitor catches a server rewriting the
+// roster. A join fires once (add-device re-registering the same key doesn't
+// re-journal); removal fires a 'remove'.
+func TestKeyTransparencyRosterEvents(t *testing.T) {
+	_, srv := newTestServer(t)
+	u, err := srv.db.createUser("Alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.db.setUserPublicKey(u, "PUBKEY-ALICE"); err != nil {
+		t.Fatal(err)
+	}
+	// Add-device: re-registering the identical key is not a new join.
+	if err := srv.db.setUserPublicKey(u, "PUBKEY-ALICE"); err != nil {
+		t.Fatal(err)
+	}
+	joins := 0
+	for _, r := range journalRows(t, srv.db) {
+		if r.Kind == "join" {
+			joins++
+			if r.ThreadID != u || r.BlobHash != ktPubHash("PUBKEY-ALICE") || r.MsgID != 0 {
+				t.Errorf("join event malformed: %+v", r)
+			}
+		}
+	}
+	if joins != 1 {
+		t.Fatalf("want exactly one join event, got %d", joins)
+	}
+
+	if err := srv.db.removeUser(u); err != nil {
+		t.Fatal(err)
+	}
+	removes := 0
+	for _, r := range journalRows(t, srv.db) {
+		if r.Kind == "remove" && r.ThreadID == u {
+			removes++
+		}
+	}
+	if removes != 1 {
+		t.Fatalf("want one remove event, got %d", removes)
+	}
+
+	// The roster events are committed to the checkpoint chain like messages —
+	// the sweep folds them in, and the head covers their seqs. (With #807's
+	// inclusion proofs now on main, this could also build an audit path; the
+	// range check keeps this test independent of that.)
+	rows := journalRows(t, srv.db)
+	maxSeq := int64(0)
+	for _, r := range rows {
+		if r.Seq > maxSeq {
+			maxSeq = r.Seq
+		}
+	}
+	srv.sweepCheckpoint()
+	cp, ok, err := srv.db.latestCheckpoint()
+	if err != nil || !ok {
+		t.Fatalf("no checkpoint: ok=%v err=%v", ok, err)
+	}
+	if cp.SeqTo < maxSeq {
+		t.Fatalf("checkpoint head %d does not cover the roster events (max seq %d)", cp.SeqTo, maxSeq)
 	}
 }

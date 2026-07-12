@@ -41,7 +41,7 @@ old clients are unaffected.
 ## Gateway operations
 
 ```sh
-lchat tunnel serve --relay-domain <domain> [--claims /data/tunnel-claims.db] [--max-relays 200]
+lchat tunnel serve --relay-domain <domain> [--claims /data/tunnel-claims.db] [--max-relays 200] [--claim-idle-days 45]
 ```
 
 - **Use a dedicated domain**, not the trial/instance domain — relayed
@@ -53,7 +53,13 @@ lchat tunnel serve --relay-domain <domain> [--claims /data/tunnel-claims.db] [--
   (within ~32s).
 - Grace window: 15 minutes by default. A sleeping relay answers 503 with an
   honest "this space's machine is offline" message.
-- `lchat tunnel kill r-….<domain>` withdraws the route; the claim stays.
+- `lchat tunnel kill r-….<domain>` withdraws the route; the claim stays, so
+  the same keypair gets the same hostname back on reconnect. Add `--forget`
+  to also delete the claim — the hostname returns to the pool and the
+  keypair starts fresh. That's the kick for a test or abusive relay.
+- Abandoned claims free themselves: an hourly janitor deletes claims whose
+  owner hasn't connected for `--claim-idle-days` (default 45).
+  Currently-connected relays are never swept, however old their claim.
 
 ## Honest limits (put these on any page that sells it)
 

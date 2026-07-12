@@ -1,0 +1,294 @@
+<!-- 🤖 Public security ledger (the third status page, beside fleet + books).
+     Fully self-contained: inline CSS/JS, no external requests except
+     ./security.json (relative, so it works at any origin). The JSON is
+     COMMITTED data written at build time by deploy/security-scan.sh; the box
+     publisher only re-uploads it.
+
+     ============== THE DISCLOSURE LINE — NON-NEGOTIABLE ======================
+     This page states security POSTURE, never a live exploit map:
+       - Dependency findings publish as a STATUS + COUNT only ("clean" or
+         "N advisories under remediation") — never the CVE/GHSA/OSV ids,
+         affected packages, or code locations of anything UNPATCHED. That
+         would be a responsible-disclosure violation and an attacker roadmap.
+         Once patched it's history and may be named elsewhere.
+       - No secret inventory, no unpatched-hole specifics, no internal
+         component versions beyond the build sha the release feed already
+         publishes.
+       - Everything else on the page is an architectural fact (true by
+         design), a hygiene status, or an honestly-named architectural edge —
+         the deliberate, disclosed tradeoffs.
+       - No scan published → the page says "scan pending", never a fake
+         "clean" (degrade, never lie).
+     ========================================================================== -->
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="color-scheme" content="light dark" />
+<title>Eleven — security</title>
+<link rel="icon" type="image/png" href="./icon-192.png" />
+<link rel="stylesheet" href="./status.css" />
+<style>
+  /* Security-only: tighter tiles + status tones on the values, the fact
+     checklists, and the scan-pending notice. Status colors always ride with a
+     glyph + word — never color alone. Everything shared lives in status.css. */
+  .tiles { margin-bottom: 12px; }
+  .tile .value { font-size: 26px; }
+  .tile .value.ok   { color: var(--good); }
+  .tile .value.warn { color: var(--warn); }
+  .tile .value.mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 22px; }
+
+  /* Fact checklists: the glyph reinforces, the words carry the meaning (never
+     color, or glyph, alone). Edges use the brand violet marker — disclosed
+     tradeoffs, not statuses. */
+  .facts { list-style: none; padding: 0; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; }
+  .facts li { display: grid; grid-template-columns: 1.4em 1fr; gap: 8px; padding: 11px 16px; }
+  .facts li + li { border-top: 1px solid var(--grid); }
+  .facts .mark { color: var(--good); font-weight: 700; }
+  .facts.edges .mark { color: var(--series); }
+  .facts b { font-weight: 650; }
+
+  #pending { display: none; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; margin-bottom: 12px; }
+  #pending.show { display: block; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <img src="./icon-192.png" alt="" />
+    <div>
+      <p class="brand">Eleven Messenger</p>
+      <h1>Security</h1>
+    </div>
+  </header>
+  <nav class="status-nav" aria-label="Status">
+    <a href="./index.html">Fleet</a>
+    <a href="./books.html">Income &amp; Expenditure</a>
+    <span aria-current="page">Security</span>
+    <a href="./carbon.html">Carbon use</a>
+    <a href="./contributors.html">Contributors</a>
+    <a href="./prompts.html">Prompt Ledger</a>
+  </nav>
+  <p class="lede">Eleven’s security posture, published as it stands. This is
+  what is true by design and how the hygiene looks today — never a map of open
+  problems: if a scan finds something, this page shows a <em>count</em> until
+  it’s fixed (responsible disclosure). Found a vulnerability? Tell us
+  privately: <a href="mailto:team@elevenmessenger.com">team@elevenmessenger.com</a>.</p>
+  <p class="asof">Dependency scan as of <time id="asof" datetime="">—</time><span id="staleness"></span></p>
+
+  <section aria-labelledby="h-commitment">
+    <h2 id="h-commitment">The commitment</h2>
+    <p class="note explain"><strong>If our servers are stolen, the thief gets
+    nothing they can read.</strong> These are the load-bearing rules every
+    change is reviewed against — architecture, not policy:</p>
+    <ul class="facts">
+      <li><span class="mark" aria-hidden="true">✓</span><span>Our servers hold
+        <b>sealed boxes and the plumbing to deliver them</b> — never a key that
+        opens anything. Messages, names, and files are locked on your device
+        before they leave it.</span></li>
+      <li><span class="mark" aria-hidden="true">✓</span><span><b>Keys live only
+        on your devices.</b> Every conversation is sealed with its own key,
+        handed only to its members; the server stores wrapped copies it cannot
+        open.</span></li>
+      <li><span class="mark" aria-hidden="true">✓</span><span><b>Every space is
+        an island</b> — its own database, its own keys, no shared pool of user
+        data, no cross-user state anywhere, and no protocol tying spaces
+        together.</span></li>
+      <li><span class="mark" aria-hidden="true">✓</span><span><b>Invite links
+        keep their secret in the URL fragment</b> — the part a browser never
+        sends to any server.</span></li>
+      <li><span class="mark" aria-hidden="true">✓</span><span><b>Credentials
+        are never keys.</b> Admin tokens manage the roster; push credentials
+        authorize delivery of sealed bytes. Neither opens a single
+        message.</span></li>
+      <li><span class="mark" aria-hidden="true">✓</span><span><b>Bot code never
+        runs inside the server.</b> Bots live on machines their operator
+        controls, as ordinary members — compromising our server yields no bot
+        keys.</span></li>
+      <li><span class="mark" aria-hidden="true">✓</span><span><b>No personal
+        data in our stores</b> — no emails, no per-user analytics. Customer
+        identity for paid spaces lives with the payment processor; we hold an
+        opaque pointer and an entitlement flag.</span></li>
+    </ul>
+  </section>
+
+  <section aria-labelledby="h-hygiene">
+    <h2 id="h-hygiene">Dependency hygiene</h2>
+    <p class="note explain"><strong>Counted, not named:</strong> the product
+    that ships is a single Go binary (the web client is plain JavaScript it
+    serves — zero runtime npm packages; npm is test tooling only). Each release
+    build is scanned with govulncheck against the exact binary the fleet runs.
+    A finding publishes here as a count until it’s patched — naming an
+    unpatched hole would hand attackers a map.</p>
+    <p id="pending" role="status"><strong>Dependency scan pending.</strong> No
+    scan has been published for the current build (or the feed didn’t load).
+    Shown honestly rather than assumed clean — the architecture and hardening
+    facts on this page hold regardless.</p>
+    <div class="tiles">
+      <div class="tile">
+        <div class="label">Known vulnerabilities</div>
+        <div class="value" id="t-dep-status">—</div>
+        <div class="sub" id="t-dep-sub"></div>
+      </div>
+      <div class="tile">
+        <div class="label">Go modules in the build</div>
+        <div class="value" id="t-modules">—</div>
+        <div class="sub">direct + indirect, a count not an inventory</div>
+      </div>
+      <div class="tile">
+        <div class="label">Scanned build</div>
+        <div class="value mono" id="t-sha">—</div>
+        <div class="sub">the same build sha the release feed publishes</div>
+      </div>
+    </div>
+  </section>
+
+  <section aria-labelledby="h-hardening">
+    <h2 id="h-hardening">Hardening</h2>
+    <p class="note explain"><strong>The posture, not the address:</strong> how
+    the serving machines are run. Facts only — nothing here locates a
+    box.</p>
+    <ul class="facts">
+      <li><span class="mark" aria-hidden="true">✓</span><span><b>Firewall is
+        default-deny.</b> Inbound is web traffic and administration (SSH)
+        only; everything else is refused.</span></li>
+      <li><span class="mark" aria-hidden="true">✓</span><span><b>SSH is
+        key-only.</b> Password login is disabled outright.</span></li>
+      <li><span class="mark" aria-hidden="true">✓</span><span><b>OS security
+        updates apply automatically</b> (unattended upgrades).</span></li>
+      <li><span class="mark" aria-hidden="true">✓</span><span><b>Services run
+        as an unprivileged user in a systemd sandbox</b> — read-only system,
+        no privilege escalation, memory-capped.</span></li>
+      <li><span class="mark" aria-hidden="true">✓</span><span><b>TLS
+        everywhere.</b> Every space is served over HTTPS with automatically
+        issued and renewed certificates.</span></li>
+      <li><span class="mark" aria-hidden="true">✓</span><span><b>Member content
+        at rest is ciphertext.</b> A stolen disk — or a stolen backup — is a
+        pile of locked boxes.</span></li>
+    </ul>
+  </section>
+
+  <section aria-labelledby="h-edges">
+    <h2 id="h-edges">Known edges, on purpose</h2>
+    <p class="note explain"><strong>What we don’t protect, and why:</strong>
+    the deliberate tradeoffs, named plainly. These are disclosed design
+    choices, not bugs.</p>
+    <ul class="facts edges">
+      <li><span class="mark" aria-hidden="true">◆</span><span><b>Link
+        previews:</b> when someone posts a link, the server fetches that URL
+        to build the preview card — so it briefly sees URLs (never message
+        text). The price of previews; gateable behind a setting later.</span></li>
+      <li><span class="mark" aria-hidden="true">◆</span><span><b>GIF
+        search:</b> your browser queries Giphy directly, so Giphy sees your
+        search terms and network address; our server sees nothing. The chosen
+        GIF is sealed to the conversation like any attachment.</span></li>
+      <li><span class="mark" aria-hidden="true">◆</span><span><b>Branding is
+        plaintext:</b> a space’s name, optional photo, and description are
+        admin-set and must render before a joiner holds any key — so they are
+        deliberately not encrypted. Everything members write still is.</span></li>
+      <li><span class="mark" aria-hidden="true">◆</span><span><b>Bots are
+        members:</b> a bot you add runs on a machine its operator controls,
+        and that machine can read exactly the conversations the bot is in —
+        never anything else. Scoped, disclosed, and removable like any
+        member.</span></li>
+      <li><span class="mark" aria-hidden="true">◆</span><span><b>A
+        content-blind store can’t scan content:</b> because we can’t read
+        anything, no server-side abuse filter is possible — a store we can’t
+        open is also a dead drop we can’t inspect. Abuse handling is
+        structural instead: invite-gated rosters, admin removal, and members’
+        own judgement. We accept that trade with open eyes.</span></li>
+    </ul>
+  </section>
+
+  <footer>
+    <p>The commitment, hardening, and known-edges sections are attested
+    content: they live in the product’s repository and change only by reviewed
+    commit. The scan block is generated at build time against the exact binary
+    the fleet runs; unpatched findings publish as a count only, and full
+    details are held until fixed. Report vulnerabilities privately to
+    <a href="mailto:team@elevenmessenger.com">team@elevenmessenger.com</a>.</p>
+  </footer>
+</div>
+
+<script>
+// contract: the fields this page reads from ./security.json — kept in sync
+// with deploy/security-scan.sh and checked by test/status-contract.test.mjs.
+const FIELDS = [
+  "generated_at", "scanned_sha", "go_modules",
+  "dependencies.status", "dependencies.advisories_under_remediation",
+];
+
+// The status vocabulary — the ONLY values the feed may hold. Word + glyph
+// carry the state; color is supplementary (never color alone). Anything
+// outside the vocabulary renders as pending rather than guessing.
+const DEP_STATES = {
+  "clean":     { text: "✓ Clean",     tone: "ok",   sub: "0 known vulnerabilities in the shipped binary" },
+  "attention": { text: "▲ Attention", tone: "warn", sub: "" }, // sub filled with the count below
+  "pending":   { text: "—",           tone: "",     sub: "scan pending" },
+};
+
+const $ = (id) => document.getElementById(id);
+let rendered = false;
+
+// All rendering is textContent / createElement — never innerHTML of fetched
+// data, even though the feed is our own.
+function render(d) {
+  rendered = true;
+  $("pending").classList.remove("show");
+
+  const t = new Date(d.generated_at);
+  $("asof").dateTime = d.generated_at;
+  $("asof").textContent = t.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+  // Honesty check: the scan rides releases, not a 5-minute timer — flag a
+  // scan older than 45 days (several missed release cycles).
+  const staleEl = $("staleness");
+  staleEl.textContent = "";
+  staleEl.className = "";
+  if (Date.now() - t.getTime() > 45 * 24 * 60 * 60 * 1000) {
+    staleEl.className = "stale";
+    staleEl.textContent = " — this scan looks stale";
+  }
+
+  const dep = d.dependencies || {};
+  const n = dep.advisories_under_remediation;
+  const state = DEP_STATES[dep.status] || DEP_STATES.pending;
+  const el = $("t-dep-status");
+  el.className = "value" + (state.tone ? " " + state.tone : "");
+  el.textContent = state.text;
+  // Count only, by design — never ids, packages, or locations (see the
+  // disclosure comment at the top of this file).
+  $("t-dep-sub").textContent = dep.status === "attention" && Number.isInteger(n)
+    ? n + " advisor" + (n === 1 ? "y" : "ies") + " under remediation — count only until patched"
+    : state.sub;
+
+  $("t-modules").textContent = Number.isInteger(d.go_modules) ? String(d.go_modules) : "—";
+  $("t-sha").textContent = typeof d.scanned_sha === "string" ? d.scanned_sha : "—";
+}
+
+function renderPending() {
+  // No scan visible: say so plainly — never a fake "clean" (degrade, never
+  // lie). A previously-rendered scan stays on screen instead.
+  if (rendered) return;
+  $("pending").classList.add("show");
+  $("asof").textContent = "— no scan published";
+  $("t-dep-status").className = "value";
+  $("t-dep-status").textContent = "—";
+  $("t-dep-sub").textContent = "scan pending";
+}
+
+async function refresh() {
+  try {
+    const res = await fetch("./security.json", { cache: "no-cache" });
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    render(await res.json());
+  } catch (e) {
+    renderPending();
+  }
+}
+refresh();
+setInterval(refresh, 60 * 1000);
+void FIELDS;
+</script>
+</body>
+</html>
