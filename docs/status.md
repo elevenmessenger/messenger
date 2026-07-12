@@ -54,7 +54,13 @@ public *ledger* repo is still roadmap — see `docs/planet-scale.md`).
 
 Pieces: generator `deploy/status-publish.sh` (box timer, mirrors
 `deploy/fleet-backup.sh`), viewer pages `web/status/`, bucket + IAM
-`infra/prod/status.tf`, contract test `test/status-contract.test.mjs`.
+`infra/prod/status.tf`, contract test `test/status-contract.test.mjs`. All six
+pages share one stylesheet, `web/status/status.css` — the design tokens, the
+brand masthead, the six-item nav that steps through every dashboard, and the
+common components (tiles, bar lists, notes, footer). Each page keeps only a
+small inline `<style>` for its own bits. It's same-origin in the status bucket
+(no third-party request — the privacy line holds), and the publish script
+uploads it *before* the pages so a page is never served ahead of its styles.
 
 ## The privacy rules (non-negotiable)
 
@@ -397,8 +403,9 @@ Accruing a machine's sessions:
    completion key), and `STATUS_DNSIMPLE_TOKEN=…` + `STATUS_DNSIMPLE_ACCOUNT=…`
    (a DNSimple account API token — read-only use here, never echoed — plus
    the numeric account id). `chown lchat:lchat`, `chmod 0600`.
-3. **Pages on the box**: `scp web/status/{index.html,books.html,carbon.html,carbon.json,contributors.html,contributors.json,security.html,security.json,icon-192.png}
-   root@<box>:/opt/lchat/status-pages/`.
+3. **Pages on the box**: `scp web/status/{status.css,index.html,books.html,carbon.html,carbon.json,contributors.html,contributors.json,security.html,security.json,prompts.html,icon-192.png}
+   root@<box>:/opt/lchat/status-pages/`. `status.css` is the shared stylesheet
+   every page links (uploaded before the pages by the publish script).
 4. **Install the timer**: `scp deploy/status-publish.sh root@<box>:/opt/lchat/`
    then `ssh root@<box> /opt/lchat/status-publish.sh install`. The unit runs
    as the `lchat` user (least privilege: registry + cloud env are lchat-owned;

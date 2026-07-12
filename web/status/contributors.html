@@ -11,52 +11,12 @@
 <meta name="color-scheme" content="light dark" />
 <title>Eleven — contributors</title>
 <link rel="icon" type="image/png" href="./icon-192.png" />
+<link rel="stylesheet" href="./status.css" />
 <style>
-  /* Same validated palette roles as index.html (dataviz six-checks, light +
-     dark); violet series hue, secondary ink for all small text (>=4.5:1). */
-  :root {
-    --plane: #f9f9f7; --surface: #fcfcfb;
-    --ink: #0b0b0b; --ink-2: #52514e;
-    --grid: #e1e0d9; --border: rgba(11,11,11,0.10);
-    --series: #4a3aa7;
-    --bad: #b23030; --bad-mark: #d03b3b;
-    --link: #4a3aa7;
-  }
-  @media (prefers-color-scheme: dark) {
-    :root {
-      --plane: #0d0d0d; --surface: #1a1a19;
-      --ink: #ffffff; --ink-2: #c3c2b7;
-      --grid: #2c2c2a; --border: rgba(255,255,255,0.10);
-      --series: #9085e9;
-      --bad: #e66767; --bad-mark: #e66767;
-      --link: #9085e9;
-    }
-  }
-  * { box-sizing: border-box; margin: 0; }
-  body {
-    background: var(--plane); color: var(--ink);
-    font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
-    padding: 24px 16px 48px;
-  }
-  .wrap { max-width: 760px; margin: 0 auto; }
-  a { color: var(--link); }
-  a:focus-visible { outline: 2px solid var(--series); outline-offset: 2px; border-radius: 4px; }
-
-  header { display: flex; align-items: center; gap: 14px; margin-bottom: 6px; }
-  header img { width: 44px; height: 44px; border-radius: 10px; }
-  header h1 { font-size: 22px; font-weight: 650; }
-  header .brand { color: var(--ink-2); font-size: 14px; }
-  .lede { color: var(--ink-2); margin: 6px 0 2px; }
-  .asof { font-weight: 600; margin: 10px 0 24px; }
-
-  section h2 { font-size: 15px; font-weight: 650; margin: 0 0 10px; }
-  section { margin-bottom: 28px; }
-
-  /* Contributor rows: identity block | commit bar | count — the .bars spec
-     from books.html grown an avatar and a bio line. Rows are real text. */
-  .bars { list-style: none; padding: 0; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; }
-  .bars li { display: grid; grid-template-columns: minmax(180px, 260px) 1fr 5em; align-items: center; gap: 12px; padding: 12px 16px; }
-  .bars li + li { border-top: 1px solid var(--grid); }
+  /* Contributors-only: the identity block (avatar / AI mark, name, kind, bio)
+     and the wider first column. Shared .bars supplies the container, rows, bar
+     mark, and count; everything else shared lives in status.css. */
+  .bars li { grid-template-columns: minmax(180px, 260px) 1fr 5em; padding: 12px 16px; }
   .who { display: flex; gap: 10px; align-items: flex-start; min-width: 0; }
   .who img, .who .ai-mark {
     width: 36px; height: 36px; border-radius: 50%; flex: none;
@@ -72,15 +32,6 @@
   .who .name a:hover { text-decoration: underline; }
   .who .kind { font-size: 12px; color: var(--ink-2); font-weight: 400; margin-left: 6px; }
   .who .bio { display: block; font-size: 12px; font-weight: 400; color: var(--ink-2); margin-top: 1px; }
-  .track { height: 12px; }
-  .bar { height: 12px; min-width: 2px; background: var(--series); border-radius: 0 4px 4px 0; display: block; }
-  .count { font-size: 14px; color: var(--ink-2); text-align: right; font-variant-numeric: tabular-nums; }
-
-  #error { display: none; background: var(--surface); border: 1px solid var(--bad-mark); border-radius: 12px; padding: 14px 16px; margin-bottom: 24px; }
-  #error.show { display: block; }
-
-  footer { margin-top: 36px; color: var(--ink-2); font-size: 14px; }
-  footer p { margin-top: 6px; }
 </style>
 </head>
 <body>
@@ -92,6 +43,14 @@
       <h1>Contributors</h1>
     </div>
   </header>
+  <nav class="status-nav" aria-label="Status">
+    <a href="./index.html">Fleet</a>
+    <a href="./books.html">Income &amp; Expenditure</a>
+    <a href="./security.html">Security</a>
+    <a href="./carbon.html">Carbon use</a>
+    <span aria-current="page">Contributors</span>
+    <a href="./prompts.html">Prompt Ledger</a>
+  </nav>
   <p class="lede">Who builds Eleven — humans and AI models on the same metric.
   This app is AI-written, so the models appear in the index exactly as the
   humans do: <span id="metric">—</span>.</p>
@@ -105,7 +64,6 @@
   </section>
 
   <footer>
-    <p><a href="./index.html">Fleet status</a> · <a href="./books.html">The books</a> · <a href="./carbon.html">The carbon tally</a></p>
     <p>Refreshed from GitHub by tools/contributors.mjs and committed to the
     repo. Contributors own their row: edit your bio (or hide yourself) in
     web/status/contributors.json by PR.</p>
