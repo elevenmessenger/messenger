@@ -172,6 +172,11 @@ Frontend module layout:
   retiring the original chat).
 - `format.js`, `ui.js` — **pure, framework-free helpers kept separate so they're
   unit-testable in Node** (`tokenizeText`, `formatBytes`, `shouldSend`).
+- `store.js` — the local message store (#457): IndexedDB cache of RAW server
+  responses (ciphertext rows + wrapped keys, never plaintext) that boot and
+  thread-opens hydrate from before reconciling over the network. Its pure
+  decision helpers are Node-tested (`test/store.test.mjs`); the DB is
+  `lchat-store`, deliberately separate from the SW's version-pinned `lchat` DB.
 - `apps.js` + `apps/*.js` — the mini-app framework and the apps themselves (one
   self-contained file each). See `web/static/apps/README.md`.
 - `push.js` / `sw.js` — push subscription + service worker.

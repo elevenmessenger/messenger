@@ -309,15 +309,6 @@ func runRollback(args []string) {
 		if rt.Kind != "instance" {
 			die("rollback %s: not an instance (kind %q)", host, rt.Kind)
 		}
-		if rt.Hibernate {
-			// Same guard as deploy: no unit to restart, and starting one would
-			// fight the activator's child for the socket.
-			if *all {
-				fmt.Printf("skipped %s (hibernating — flip it back to roll back: lchat hibernate %s --off)\n", host, host)
-				continue
-			}
-			die("rollback %s: instance is hibernating (activator-managed, no unit) — flip it back first: lchat hibernate %s --off", host, host)
-		}
 		prev := strings.TrimSpace(rt.PrevVersion)
 		if prev == "" {
 			if *all {
@@ -326,6 +317,19 @@ func runRollback(args []string) {
 			die("rollback %s: no previous version recorded", host)
 		}
 		cur, _ := liveVersion(host)
+		if rt.Hibernate {
+			// No unit to restart — a pure repoint, mirroring the auto-updater's
+			// hibernating phase. This is the rescue path when a repointed build
+			// turns out bad: the next wake execs the previous version.
+			if err := pointLive(host, prev); err != nil {
+				die("rollback %s: %v", host, err)
+			}
+			if err := reg.setVersions(host, prev, cur); err != nil {
+				die("rollback %s: record: %v", host, err)
+			}
+			fmt.Printf("rolled back %s to %s (hibernating — runs it on next wake)\n", host, prev)
+			continue
+		}
 		if err := pointLive(host, prev); err != nil {
 			die("rollback %s: %v", host, err)
 		}
@@ -335,8 +339,7 @@ func runRollback(args []string) {
 		if err := waitHealthy(rt.Socket, 20*time.Second); err != nil {
 			die("rollback %s: %v", host, err)
 		}
-		rt.Version, rt.PrevVersion = prev, cur
-		if err := reg.upsert(*rt); err != nil {
+		if err := reg.setVersions(host, prev, cur); err != nil {
 			die("rollback %s: record: %v", host, err)
 		}
 		restartBotSidecar(host)

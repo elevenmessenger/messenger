@@ -47,6 +47,8 @@
   header img { width: 44px; height: 44px; border-radius: 10px; }
   header h1 { font-size: 22px; font-weight: 650; }
   header .brand { color: var(--ink-2); font-size: 14px; }
+  nav.pages { font-size: 14px; color: var(--ink-2); margin: 2px 0 10px; }
+  nav.pages [aria-current] { color: var(--ink); font-weight: 650; }
   .lede { color: var(--ink-2); margin: 6px 0 2px; }
   .asof { font-weight: 600; margin: 10px 0 24px; }
   .asof .stale { color: var(--bad); font-weight: 600; }
@@ -69,6 +71,12 @@
   .bars { list-style: none; padding: 0; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; }
   .bars li { display: grid; grid-template-columns: minmax(90px, 160px) 1fr 3.5em; align-items: center; gap: 12px; padding: 10px 16px; }
   .bars li + li { border-top: 1px solid var(--grid); }
+  .ledger { list-style: none; padding: 0; display: grid; gap: 0; }
+  .ledger li { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; padding: 9px 2px; border-bottom: 1px solid var(--border); font-size: 15px; }
+  .ledger .amt { font-variant-numeric: tabular-nums; font-weight: 600; white-space: nowrap; }
+  .ledger-total { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; padding: 11px 2px 0; font-weight: 700; }
+  .ledger-total .amt { font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .ledger-total .caveat { font-weight: 400; font-size: 13px; color: var(--ink-2); }
   .bars .tier { font-size: 14px; font-weight: 600; text-transform: capitalize; overflow-wrap: anywhere; }
   .bars .track { height: 12px; }
   .bars .bar { height: 12px; min-width: 2px; background: var(--series); border-radius: 0 4px 4px 0; }
@@ -92,6 +100,8 @@
       <h1>The books</h1>
     </div>
   </header>
+  <!-- Cross-links between the three status pages; the current one is inert. -->
+  <nav class="pages" aria-label="Status pages"><a href="./index.html">Fleet</a> · <span aria-current="page">Books</span> · <a href="./security.html">Security</a></nav>
   <p class="lede">Eleven’s income and spending, published as they stand — part
   of running the service in the open.</p>
   <p class="asof">As of <time id="asof" datetime="">—</time><span id="staleness"></span></p>
@@ -124,7 +134,8 @@
       <h2 id="h-expenditure">Expenditure</h2>
       <p class="note explain"><strong>Itemized by design:</strong> one line per
       provider, in that provider’s own billing currency — never converted.</p>
-      <div class="tiles" id="exp-tiles"></div>
+      <ul class="ledger" id="exp-lines"></ul>
+      <div class="ledger-total" id="exp-total"></div>
     </section>
   </div>
 
@@ -148,7 +159,7 @@ const FIELDS = [
   "mrr_cents", "collected_month_cents",
   "expenses.month", "expenses.providers[].provider", "expenses.providers[].currency",
   "expenses.providers[].month_to_date_cents", "expenses.providers[].monthly_cents",
-  "expenses.providers[].yearly_cents",
+  "expenses.providers[].yearly_cents", "expenses.providers[].to_date_cents",
 ];
 
 const $ = (id) => document.getElementById(id);
@@ -231,7 +242,7 @@ const EXPENSE_LABELS = {
   "aws": "AWS · month to date",
   "hetzner": "Hetzner · monthly flat",
   "anthropic": "Anthropic API · month to date",
-  "claude.ai": "claude.ai · monthly",
+  "claude.ai": "claude.ai · to date (approx.)",
   "dnsimple": "DNSimple · month to date",
   "apple": "Apple Developer · yearly",
 };
@@ -239,27 +250,48 @@ const EXPENSE_LABELS = {
 function renderExpenses(exp) {
   const sec = $("s-expenditure");
   const providers = (exp && exp.providers) || [];
-  const tiles = $("exp-tiles");
-  tiles.replaceChildren();
+  const lines = $("exp-lines");
+  lines.replaceChildren();
+  // Totals are PER CURRENCY only — usd and eur never sum into one number
+  // (no FX), and the caveat owns the other honesty gap: the lines mix
+  // billing periods (month-to-date, monthly, yearly, to-date), so the tally
+  // is a scale read, not an invoice.
+  const totals = {};
   for (const p of providers) {
     // Exactly one amount key per provider: metered month-to-date, flat
-    // monthly, or flat yearly — each shown as billed (a yearly fee is never
-    // divided into a fake monthly).
-    const cents = [p.month_to_date_cents, p.monthly_cents, p.yearly_cents].find((v) => typeof v === "number");
+    // monthly, flat yearly, or cumulative to-date — each shown as billed
+    // (a yearly fee is never divided into a fake monthly; a lifetime figure
+    // is labelled to date, not smeared across months).
+    const cents = [p.month_to_date_cents, p.monthly_cents, p.yearly_cents, p.to_date_cents].find((v) => typeof v === "number");
     if (typeof cents !== "number") continue;
-    const tile = document.createElement("div");
-    tile.className = "tile";
-    const label = document.createElement("div");
-    label.className = "label";
+    const cur = (p.currency || "eur").toUpperCase();
+    totals[cur] = (totals[cur] || 0) + cents;
+    const li = document.createElement("li");
+    const label = document.createElement("span");
     label.textContent = EXPENSE_LABELS[p.provider] || p.provider;
-    const value = document.createElement("div");
-    value.className = "value";
-    const fmt = new Intl.NumberFormat("en-IE", { style: "currency", currency: (p.currency || "eur").toUpperCase() });
+    const value = document.createElement("span");
+    value.className = "amt";
+    const fmt = new Intl.NumberFormat("en-IE", { style: "currency", currency: cur });
     value.textContent = fmt.format(cents / 100);
-    tile.append(label, value);
-    tiles.append(tile);
+    li.append(label, value);
+    lines.append(li);
   }
-  sec.hidden = tiles.childElementCount === 0;
+  const totalEl = $("exp-total");
+  totalEl.replaceChildren();
+  if (lines.childElementCount > 0) {
+    const label = document.createElement("span");
+    label.textContent = "Total";
+    const caveat = document.createElement("span");
+    caveat.className = "caveat";
+    caveat.textContent = "across mixed billing periods";
+    const amt = document.createElement("span");
+    amt.className = "amt";
+    amt.textContent = Object.entries(totals).map(([c, v]) =>
+      new Intl.NumberFormat("en-IE", { style: "currency", currency: c }).format(v / 100)).join(" + ");
+    label.append(document.createTextNode(" "), caveat);
+    totalEl.append(label, amt);
+  }
+  sec.hidden = lines.childElementCount === 0;
 }
 
 async function refresh() {

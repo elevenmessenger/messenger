@@ -2,11 +2,23 @@
 // web/status/ declares it reads (its FIELDS manifest) must exist in the JSON
 // deploy/status-publish.sh generates. The fixtures in test/status-fixtures/
 // are the script's own --dry-run output (fleet.json, books.json,
-// books-no-expenses.json; regenerate with `./deploy/status-publish.sh
-// --dry-run <dir>` after changing the generator — the no-expenses variant via
-// STATUS_DRY_EXPENSES=omit) plus the hand-pinned degraded shape
-// (books-unavailable.json, matching books_unavailable()). If this fails, page
-// and generator have drifted — fix whichever side changed, then the fixtures.
+// books-no-expenses.json, books-hetzner-constant.json; regenerate with
+// `./deploy/status-publish.sh --dry-run <dir>` after changing the generator —
+// the no-expenses variant via STATUS_DRY_EXPENSES=omit, the hetzner-constant
+// one via STATUS_DRY_EXPENSES=hetzner-constant) plus the hand-pinned degraded
+// shape (books-unavailable.json, matching books_unavailable()). If this
+// fails, page and generator have drifted — fix whichever side changed, then
+// the fixtures.
+//
+// The security ledger rides the same pattern with its own generator:
+// test/status-fixtures/security.json is deploy/security-scan.sh's --dry-run
+// output (the ATTENTION shape, folded from a fixture govulncheck stream full
+// of fake CVE/GHSA/GO ids — regenerate with
+// `./deploy/security-scan.sh --dry-run test/status-fixtures`), and
+// web/status/security.json is the committed real scan. Both must satisfy the
+// redaction contract below: status + counts + sha + timestamp, NEVER an
+// advisory id or package path (an unpatched-vuln inventory is an attacker
+// roadmap — see the scan script's disclosure header).
 // node test/status-contract.test.mjs
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -31,6 +43,7 @@ const fleetAC = JSON.parse(read("test/status-fixtures/fleet-at-capacity.json"));
 const books = JSON.parse(read("test/status-fixtures/books.json"));
 const booksDown = JSON.parse(read("test/status-fixtures/books-unavailable.json"));
 const booksNoExp = JSON.parse(read("test/status-fixtures/books-no-expenses.json"));
+const booksHzConst = JSON.parse(read("test/status-fixtures/books-hetzner-constant.json"));
 
 // Pull the FIELDS manifest out of a page's inline script.
 function fields(html) {
@@ -72,6 +85,16 @@ const carbonHtml = read("web/status/carbon.html");
 // The contributors index is COMMITTED data too (tools/contributors.mjs).
 const contributors = JSON.parse(read("web/status/contributors.json"));
 const contributorsHtml = read("web/status/contributors.html");
+// The security ledger: the dry-run fixture (attention shape — proves the
+// dirty path redacts) plus, when present, the committed real scan. The real
+// file may legitimately be absent (the page then shows "scan pending", never
+// a fake clean), so it's checked only when it exists.
+const securityFix = JSON.parse(read("test/status-fixtures/security.json"));
+const securityHtml = read("web/status/security.html");
+let securityLive = null;
+try { securityLive = JSON.parse(read("web/status/security.json")); } catch { /* absent = pending, honest */ }
+const securityShapes = [["security fixture", securityFix]]
+  .concat(securityLive ? [["committed security.json", securityLive]] : []);
 
 await test("fleet page fields all exist in the generator's fleet.json", () => {
   for (const f of fields(indexHtml)) {
@@ -95,6 +118,14 @@ await test("carbon page fields all exist in the committed carbon.json", () => {
 await test("contributors page fields all exist in the committed contributors.json", () => {
   for (const f of fields(contributorsHtml)) {
     assert.notEqual(resolve(contributors, f), undefined, "contributors.json is missing " + f);
+  }
+});
+
+await test("security page fields all exist in the scanner's security.json", () => {
+  for (const [name, s] of securityShapes) {
+    for (const f of fields(securityHtml)) {
+      assert.notEqual(resolve(s, f), undefined, name + " is missing " + f);
+    }
   }
 });
 
@@ -122,7 +153,7 @@ await test("contributors entries are well-formed, sorted, and email-free", () =>
 // A manifest entry nobody reads is drift too: each leaf property must appear
 // in the page's render code, not just the manifest.
 await test("every declared field is actually read by its page", () => {
-  for (const [html, fs] of [[indexHtml, fields(indexHtml)], [booksHtml, fields(booksHtml)], [carbonHtml, fields(carbonHtml)], [contributorsHtml, fields(contributorsHtml)]]) {
+  for (const [html, fs] of [[indexHtml, fields(indexHtml)], [booksHtml, fields(booksHtml)], [carbonHtml, fields(carbonHtml)], [contributorsHtml, fields(contributorsHtml)], [securityHtml, fields(securityHtml)]]) {
     const body = html.slice(html.indexOf("];") + 2);
     for (const f of fs) {
       const leaf = f.split(".").pop().replace("[]", "");
@@ -143,32 +174,79 @@ await test("degraded books shape carries available:false + reason", () => {
 // customer, transaction, or provider-account/workspace id may appear in
 // published output.
 await test("fixtures contain no per-payer ids or hostnames", () => {
-  for (const j of [fleet, fleetGF, fleetAC, books, booksDown, booksNoExp, carbon, contributors]) {
+  for (const j of [fleet, fleetGF, fleetAC, books, booksDown, booksNoExp, booksHzConst, carbon, contributors, ...securityShapes.map(([, s]) => s)]) {
     const s = JSON.stringify(j);
-    assert.ok(!/sub_|cus_|txn_|wrkspc_|req_fixture|ce_fixture|dnsfix|\.example|\.sock/.test(s), "leak in " + s.slice(0, 80));
+    assert.ok(!/sub_|cus_|txn_|wrkspc_|req_fixture|ce_fixture|dnsfix|hzfix|\.example|\.sock/.test(s), "leak in " + s.slice(0, 80));
   }
+});
+
+// ---- the security ledger: redacted by contract --------------------------------
+// The disclosure line (deploy/security-scan.sh header): the published block is
+// a STATUS + COUNT only. The schema is an ALLOWLIST — any extra key fails, so
+// an advisory id, package path, or version list can't ship by accident.
+await test("security ledger carries only the redacted hygiene schema", () => {
+  for (const [name, s] of securityShapes) {
+    assert.deepEqual(Object.keys(s).sort(), ["dependencies", "generated_at", "go_modules", "scanned_sha"], name + ": keys");
+    assert.match(s.generated_at, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/, name + ": generated_at is ISO UTC");
+    // The build sha is already public via the signed release feed — the one
+    // version identifier the page may carry.
+    assert.match(s.scanned_sha, /^[0-9a-f]{7,40}$/, name + ": scanned_sha is a git sha");
+    assert.ok(Number.isInteger(s.go_modules) && s.go_modules > 0, name + ": go_modules is a positive count");
+    assert.deepEqual(Object.keys(s.dependencies).sort(), ["advisories_under_remediation", "status"], name + ": dependency keys");
+    assert.ok(["clean", "attention", "pending"].includes(s.dependencies.status),
+      name + ": status is a vocabulary word, got " + s.dependencies.status);
+    const n = s.dependencies.advisories_under_remediation;
+    assert.ok(Number.isInteger(n) && n >= 0, name + ": count is an integer ≥ 0");
+    // Status and count must agree — "clean" beside a nonzero count (or the
+    // reverse) would be a lie in one direction or the other.
+    assert.equal(n > 0, s.dependencies.status === "attention", name + ": status agrees with the count");
+  }
+});
+
+// The redaction guard: no advisory id in ANY grammar (Go vulndb GO-…, CVE,
+// GHSA) — an unpatched finding publishes as a count, never a name. The
+// fixture was folded from a stream FULL of such ids, so this proves the
+// generator strips them, not merely that the input was clean.
+await test("security ledger never names an advisory", () => {
+  for (const [name, s] of securityShapes) {
+    const t = JSON.stringify(s);
+    assert.ok(!/CVE-\d{4}-\d+|GHSA-|GO-\d{4}-\d+/i.test(t), name + " carries an advisory id: " + t.slice(0, 120));
+  }
+});
+
+// Pin the dirty path end-to-end: the dry-run's fixture stream carries two
+// advisories with symbol-level findings (one of them twice — findings dedupe
+// by advisory) plus a module-level-only informational one that must NOT
+// count. Redacted result: attention + 2, and nothing else.
+await test("security dry-run fixture folds to attention + count 2", () => {
+  assert.equal(securityFix.dependencies.status, "attention");
+  assert.equal(securityFix.dependencies.advisories_under_remediation, 2);
+  assert.equal(securityFix.scanned_sha, "abc1234");
+  assert.equal(securityFix.go_modules, 42);
 });
 
 // Expenses publish ITEMIZED by design — decision #19's other half (income
 // aggregates, expenses itemize; the amounts are public on purpose). The
 // schema is still an ALLOWLIST: provider word + EXACTLY ONE amount key
 // (month_to_date_cents for metered providers, monthly_cents / yearly_cents
-// for flat subscriptions, each as billed — a yearly fee is never divided into
-// a fake monthly) + its own billing currency, nothing else — so an account
-// id, invoice id, or resource-level line can't ship by accident. Currencies
-// stay per-provider, never FX-converted, and only usd/eur exist today.
+// for flat subscriptions, to_date_cents for a cumulative operator-attested
+// lifetime figure — each as billed: a yearly fee is never divided into a
+// fake monthly, a lifetime figure never smeared across months) + its own
+// billing currency, nothing else — so an account id, invoice id, or
+// resource-level line can't ship by accident. Currencies stay per-provider,
+// never FX-converted, and only usd/eur exist today.
 await test("expenses carry only the allowed itemized schema", () => {
   const exp = books.expenses;
   assert.ok(exp, "books fixture carries expenses");
   assert.deepEqual(Object.keys(exp).sort(), ["month", "providers"], "expenses keys");
   assert.match(exp.month, /^\d{4}-\d{2}$/, "expenses.month is YYYY-MM");
-  // Each provider's key set carries exactly one of the three amount keys —
+  // Each provider's key set carries exactly one of the four amount keys —
   // the deepEqual below enforces the exactly-one rule per provider.
   const allowed = {
     "aws":       ["currency", "month_to_date_cents", "provider"],
     "hetzner":   ["currency", "monthly_cents", "provider"],
     "anthropic": ["currency", "month_to_date_cents", "provider"],
-    "claude.ai": ["currency", "monthly_cents", "provider"],
+    "claude.ai": ["currency", "provider", "to_date_cents"],
     "dnsimple":  ["currency", "month_to_date_cents", "provider"],
     "apple":     ["currency", "provider", "yearly_cents"],
   };
@@ -179,7 +257,7 @@ await test("expenses carry only the allowed itemized schema", () => {
     assert.ok(p.provider in allowed, "unknown provider " + p.provider);
     assert.deepEqual(Object.keys(p).sort(), allowed[p.provider], p.provider + " keys");
     assert.ok(["usd", "eur"].includes(p.currency), p.provider + " currency ∈ {usd,eur}, got " + p.currency);
-    const cents = p.month_to_date_cents ?? p.monthly_cents ?? p.yearly_cents;
+    const cents = p.month_to_date_cents ?? p.monthly_cents ?? p.yearly_cents ?? p.to_date_cents;
     assert.ok(Number.isInteger(cents) && cents >= 0, p.provider + " amount is integer cents ≥ 0");
   }
 });
@@ -189,6 +267,22 @@ await test("expenses carry only the allowed itemized schema", () => {
 await test("expenses omit entirely when no provider resolves", () => {
   assert.ok(!("expenses" in booksNoExp), "no-expenses fixture must omit the key");
   assert.equal(booksNoExp.available, true, "omission is independent of income availability");
+});
+
+// Hetzner's figure is API-computed when the operator constant is unset: the
+// default fixture pins the servers-API math (two dry-run fixture pages, each
+// server priced by the ONE server_type.prices[] entry matching its own
+// location — gross monthly EUR 16.4288 + 4.5100 = 20.9388, rounded once at
+// the total to 2094 cents). And when STATUS_HETZNER_MONTHLY_CENTS is set the
+// constant wins over a resolvable API path — operator truth beats computed.
+// Either way the key shape is identical (monthly_cents, eur).
+await test("hetzner: API-computed cents with rounding; constant overrides", () => {
+  const hz = books.expenses.providers.find((p) => p.provider === "hetzner");
+  assert.deepEqual(hz, { provider: "hetzner", monthly_cents: 2094, currency: "eur" },
+    "API path: location-matched gross sum, rounded");
+  const hzc = booksHzConst.expenses.providers.find((p) => p.provider === "hetzner");
+  assert.deepEqual(hzc, { provider: "hetzner", monthly_cents: 1400, currency: "eur" },
+    "constant override: the operator figure publishes, same shape");
 });
 
 // The carbon tally must stay internally consistent as entries accrue — the

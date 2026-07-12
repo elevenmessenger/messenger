@@ -51,6 +51,8 @@
   header img { width: 44px; height: 44px; border-radius: 10px; }
   header h1 { font-size: 22px; font-weight: 650; }
   header .brand { color: var(--ink-2); font-size: 14px; }
+  nav.pages { font-size: 14px; color: var(--ink-2); margin: 2px 0 10px; }
+  nav.pages [aria-current] { color: var(--ink); font-weight: 650; }
   .lede { color: var(--ink-2); margin: 6px 0 2px; }
   .asof { font-weight: 600; margin: 10px 0 24px; }
   .asof .stale { color: var(--bad); font-weight: 600; }
@@ -127,6 +129,8 @@
       <h1>Fleet status</h1>
     </div>
   </header>
+  <!-- Cross-links between the three status pages; the current one is inert. -->
+  <nav class="pages" aria-label="Status pages"><span aria-current="page">Fleet</span> · <a href="./books.html">Books</a> · <a href="./security.html">Security</a></nav>
   <p class="lede">Live aggregate health of the Eleven fleet — how many spaces are running
   (always-on or on-demand, and of the on-demand ones how many are awake), what
   they run, and whether the shared services are up.

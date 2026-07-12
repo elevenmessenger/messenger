@@ -56,6 +56,14 @@
 #     republished as-is. Public GitHub identities + commit counts only;
 #     contributors own their row (bio, hidden) in the committed JSON.
 #
+#   security.json — also COMMITTED data (deploy/security-scan.sh, run at
+#     BUILD time where the Go toolchain lives — this box never computes a
+#     scan), republished as-is. It is REDACTED BY CONSTRUCTION: a status word,
+#     an advisory COUNT, a module count, the build sha, a timestamp — never a
+#     CVE/GHSA/OSV id, package, or code location of anything unpatched (that
+#     would be an attacker roadmap; see the scan script's disclosure header).
+#     Absent file → the page shows "scan pending", never a fake clean.
+#
 # Adding a field? It must be an aggregate over the whole fleet / all payers,
 # or it doesn't ship.
 # ==============================================================================
@@ -81,8 +89,12 @@
 #                       (infra/prod/status.tf; Put/Get/List on the status
 #                       bucket, no Delete, plus ce:GetCostAndUsage for the
 #                       expenses section). chown lchat, chmod 0600. Optional
-#                       expense vars ride here too: STATUS_HETZNER_MONTHLY_CENTS,
-#                       STATUS_CLAUDE_MONTHLY_CENTS, STATUS_APPLE_YEARLY_CENTS,
+#                       expense vars ride here too: STATUS_HETZNER_TOKEN (a
+#                       read-only Hetzner Cloud API token — computes the
+#                       monthly server cost; never echoed) and/or
+#                       STATUS_HETZNER_MONTHLY_CENTS (operator constant —
+#                       overrides the token when both are set),
+#                       STATUS_CLAUDE_TO_DATE_CENTS, STATUS_APPLE_YEARLY_CENTS,
 #                       STATUS_ANTHROPIC_ADMIN_KEY (an sk-ant-admin… key with
 #                       read-only usage scope — NOT the sidecars' completion
 #                       key), and STATUS_DNSIMPLE_TOKEN + STATUS_DNSIMPLE_ACCOUNT
@@ -90,7 +102,8 @@
 #                       echoed — plus the numeric account id).
 #   /opt/lchat/status-pages/ — the viewer pages, copied from web/status/
 #                       (index.html, books.html, carbon.html, carbon.json,
-#                       contributors.html, contributors.json, icon-192.png).
+#                       contributors.html, contributors.json, security.html,
+#                       security.json, icon-192.png).
 #   aws CLI + sqlite3 (apt install awscli sqlite3).
 set -euo pipefail
 
@@ -520,6 +533,67 @@ fetch_aws_cents() {
   sqj "SELECT CAST(ROUND($amount * 100) AS INTEGER)"
 }
 
+# hetzner_get_page <page> <outfile> — one authenticated GET of the Hetzner
+# Cloud servers list (Bearer auth; the token rides only in the header — -sS
+# keeps curl from ever printing it). Dry-run reads numbered fixture pages
+# instead, so the caller's pagination loop is exercised by the twin.
+hetzner_get_page() {
+  if [ -n "$DRY_RUN" ]; then
+    [ -f "$FIXDIR/hetzner-servers-$1.json" ] || return 1
+    cp "$FIXDIR/hetzner-servers-$1.json" "$2"
+    return
+  fi
+  [ -n "${STATUS_HETZNER_TOKEN:-}" ] || return 1
+  curl -sS --fail --max-time 30 \
+    -H "Authorization: Bearer $STATUS_HETZNER_TOKEN" \
+    "https://api.hetzner.cloud/v1/servers?page=$1&per_page=50" > "$2"
+}
+
+# fetch_hetzner_cents <month> — the account's monthly server cost, computed
+# from the Cloud API: GET /v1/servers, pages followed via
+# meta.pagination.next_page (hard cap 10 pages / 500 servers — a partial sum
+# must never publish). Each server embeds its type's per-location price list
+# (server_type.prices[]); the entry whose location matches the server's own
+# location.name prices it — price_monthly.gross, a decimal string, VAT
+# included. EXACTLY one entry may match per server or the fetch counts as
+# failed: no match means the server can't be honestly priced, and a duplicate
+# would double-count. The prices carry no currency field, so the published
+# `eur` is the documented constant (Hetzner bills in EUR), not parsed. The
+# figure is SERVER COMPUTE ONLY, deliberately: primary IPs, backups, volumes,
+# and traffic overages price via the separate /pricing endpoint, not
+# per-server — revisit if that delta ever matters. The <month> arg is unused
+# (a flat price list, not month-to-date); it exists for cached_cost_cents'
+# shared interface. STATUS_HETZNER_TOKEN is a READ-ONLY Cloud API token and
+# must never be echoed or logged; the operator constant
+# STATUS_HETZNER_MONTHLY_CENTS overrides this fetch entirely (expenses_object).
+fetch_hetzner_cents() {
+  local page=1 n=0 f next amt load="CREATE TABLE srv(j TEXT);"
+  local match="json_extract(p.value,'\$.location') = json_extract(s.j,'\$.location.name')"
+  while :; do
+    n=$((n + 1))
+    f="$TMP/hetzner-servers-$n.json"
+    hetzner_get_page "$page" "$f" || return 1
+    [ "$(sqj "SELECT json_valid(readfile('$f')) AND json_type(readfile('$f'), '\$.servers')='array'
+              AND json_type(readfile('$f'), '\$.meta.pagination')='object'")" = "1" ] || return 1
+    load="$load INSERT INTO srv SELECT value FROM json_each(readfile('$f'), '\$.servers');"
+    next=$(sqj "SELECT COALESCE(json_extract(readfile('$f'), '\$.meta.pagination.next_page'), '')")
+    [ -n "$next" ] || break
+    case "$next" in *[!0-9]*) return 1 ;; esac
+    [ "$n" -lt 10 ] || return 1
+    page=$next
+  done
+  # Exactly one matching price row per server (see above), and every matched
+  # amount a plain decimal — or the figure is omitted, never misstated.
+  [ "$(sqj "$load SELECT COUNT(*) FROM srv s
+            WHERE (SELECT COUNT(*) FROM json_each(s.j, '\$.server_type.prices') p WHERE $match) <> 1")" = "0" ] || return 1
+  while IFS= read -r amt; do
+    case "$amt" in ''|.|*[!0-9.]*|*.*.*) return 1 ;; esac
+  done < <(sqj "$load SELECT json_extract(p.value, '\$.price_monthly.gross')
+                FROM srv s, json_each(s.j, '\$.server_type.prices') p WHERE $match")
+  sqj "$load SELECT CAST(ROUND(COALESCE(SUM(json_extract(p.value, '\$.price_monthly.gross')), 0) * 100) AS INTEGER)
+       FROM srv s, json_each(s.j, '\$.server_type.prices') p WHERE $match"
+}
+
 # fetch_anthropic_cents <month> — one live Admin API cost-report call:
 # GET /v1/organizations/cost_report, daily buckets from the month start
 # (limit=31 covers a full month in one page; no ending_at → runs to now, so
@@ -590,21 +664,25 @@ fetch_dnsimple_cents() {
        WHERE json_extract(c.value, '\$.state')='collected'"
 }
 
-# cached_cost_cents <provider> <month> — the shared fetch-through-cache for
-# the metered providers (aws, anthropic, dnsimple — fetch_<provider>_cents above).
-# These APIs charge or rate-limit per request (Cost Explorer bills ~$0.01 per
-# query) and this script runs every 5 minutes — an uncached publisher would
-# spend real money asking how much it spends. So each provider's result is
-# cached in $COSTS_CACHE and refetched only when its entry is older than
-# STATUS_COSTS_MAX_AGE_HOURS (default 6) or from a previous month (last
-# month's total is not this month's spend — a cross-month entry never
-# publishes). A failed refetch falls back to the valid-but-stale same-month
-# entry (stale beats absent for a month-to-date figure); no usable entry +
-# failure → echoes nothing and the provider is omitted.
+# cached_cost_cents <provider> <month> [default-age-hours] — the shared
+# fetch-through-cache for the API-computed providers (aws, hetzner, anthropic,
+# dnsimple — fetch_<provider>_cents above). These APIs charge or rate-limit
+# per request (Cost Explorer bills ~$0.01 per query) and this script runs
+# every 5 minutes — an uncached publisher would spend real money asking how
+# much it spends. So each provider's result is cached in $COSTS_CACHE and
+# refetched only when its entry is older than STATUS_COSTS_MAX_AGE_HOURS
+# (default: the caller's default-age-hours arg, else 6 — hetzner passes 24,
+# its flat price list changes ~never) or from a previous month (last month's
+# total is not this month's spend — a cross-month entry never publishes; for
+# hetzner that just means one refetch at the month turn). A failed refetch
+# falls back to the valid-but-stale same-month entry (stale beats absent);
+# no usable entry + failure → echoes nothing and the provider is omitted.
+# The cache field name month_to_date_cents is generic storage — for hetzner
+# it holds the flat monthly figure.
 cached_cost_cents() {
   local provider=$1 month=$2 now have_cache="" cache_ts=0 cache_month="" cache_cents="" max_age_h cents
   now=$(date -u +%s)
-  max_age_h=${STATUS_COSTS_MAX_AGE_HOURS:-6}
+  max_age_h=${STATUS_COSTS_MAX_AGE_HOURS:-${3:-6}}
   case "$max_age_h" in ''|*[!0-9]*) max_age_h=6 ;; esac
 
   if [ -f "$COSTS_CACHE" ] && [ "$(sqj "SELECT json_valid(readfile('$COSTS_CACHE'))" 2>/dev/null)" = "1" ]; then
@@ -641,14 +719,22 @@ cached_cost_cents() {
 # expenses_object — the expenses JSON object, or nothing when no provider
 # resolves. Providers, in publish order:
 #   aws       — Cost Explorer month-to-date (metered; cached above), USD.
-#   hetzner   — no billing API exists: the box is a flat-rate Hetzner Cloud
-#               server, so the figure is the honest operator-set constant
-#               STATUS_HETZNER_MONTHLY_CENTS (EUR — Hetzner bills in EUR).
-#               Revisit if Hetzner ever ships a billing API.
+#   hetzner   — the flat-rate Hetzner Cloud servers. No billing API exists,
+#               but the servers API prices each server (its type's embedded
+#               per-location price list), so STATUS_HETZNER_TOKEN computes
+#               the account's monthly server cost (fetch_hetzner_cents —
+#               server compute only; cached, 24h default freshness). The
+#               operator-set constant STATUS_HETZNER_MONTHLY_CENTS overrides
+#               the API when set — operator truth wins. EUR either way
+#               (Hetzner bills in EUR). Neither set → omitted.
 #   anthropic — Admin API cost report month-to-date (metered; cached), USD —
 #               the bot sidecars' API spend.
-#   claude.ai — the claude.ai subscription: fixed monthly, no API for it, so
-#               the operator-set constant STATUS_CLAUDE_MONTHLY_CENTS (USD).
+#   claude.ai — the claude.ai subscriptions: no API for them, and the honest
+#               figure Paul can attest is LIFETIME spend, not a monthly — so
+#               the operator-set constant STATUS_CLAUDE_TO_DATE_CENTS (EUR)
+#               publishes as to_date_cents, the cumulative shape. It's an
+#               operator-attested estimate by nature, which is why the page
+#               labels it "(approx.)".
 #   dnsimple  — the product domains (elevenmessenger.com, 11ch.at,
 #               11factor.org): billing-charges month-to-date (metered;
 #               cached), USD.
@@ -663,14 +749,18 @@ expenses_object() {
   cents=$(cached_cost_cents aws "$month")
   [ -n "$cents" ] && providers=$(sqj "SELECT json_object('provider','aws','month_to_date_cents',$cents,'currency','usd')")
 
+  # Operator constant first — when set, the API is never called (or cached).
   cents=$(env_cents "${STATUS_HETZNER_MONTHLY_CENTS:-}")
+  [ -n "$cents" ] || cents=$(cached_cost_cents hetzner "$month" 24)
   [ -n "$cents" ] && providers="${providers:+$providers,}$(sqj "SELECT json_object('provider','hetzner','monthly_cents',$cents,'currency','eur')")"
 
   cents=$(cached_cost_cents anthropic "$month")
   [ -n "$cents" ] && providers="${providers:+$providers,}$(sqj "SELECT json_object('provider','anthropic','month_to_date_cents',$cents,'currency','usd')")"
 
-  cents=$(env_cents "${STATUS_CLAUDE_MONTHLY_CENTS:-}")
-  [ -n "$cents" ] && providers="${providers:+$providers,}$(sqj "SELECT json_object('provider','claude.ai','monthly_cents',$cents,'currency','usd')")"
+  # Cumulative, not monthly: the operator attests lifetime spend to date (an
+  # approximation by nature — the page carries the "(approx.)" marker).
+  cents=$(env_cents "${STATUS_CLAUDE_TO_DATE_CENTS:-}")
+  [ -n "$cents" ] && providers="${providers:+$providers,}$(sqj "SELECT json_object('provider','claude.ai','to_date_cents',$cents,'currency','eur')")"
 
   cents=$(cached_cost_cents dnsimple "$month")
   [ -n "$cents" ] && providers="${providers:+$providers,}$(sqj "SELECT json_object('provider','dnsimple','month_to_date_cents',$cents,'currency','usd')")"
@@ -805,6 +895,12 @@ publish() {
     [ -f "$PAGES_DIR/carbon.json" ]  && upload "$PAGES_DIR/carbon.json"  carbon.json  "application/json" "max-age=300"
     [ -f "$PAGES_DIR/contributors.html" ] && upload "$PAGES_DIR/contributors.html" contributors.html "text/html; charset=utf-8" "max-age=300"
     [ -f "$PAGES_DIR/contributors.json" ] && upload "$PAGES_DIR/contributors.json" contributors.json "application/json" "max-age=300"
+    # The security ledger: page + committed, build-time-scanned, REDACTED JSON
+    # (deploy/security-scan.sh — see the header). A missing security.json is
+    # honest: the page renders "scan pending" rather than a fake clean, so the
+    # page uploads even when the JSON hasn't been staged.
+    [ -f "$PAGES_DIR/security.html" ] && upload "$PAGES_DIR/security.html" security.html "text/html; charset=utf-8" "max-age=300"
+    [ -f "$PAGES_DIR/security.json" ] && upload "$PAGES_DIR/security.json" security.json "application/json" "max-age=300"
     [ -f "$PAGES_DIR/icon-192.png" ] && upload "$PAGES_DIR/icon-192.png" icon-192.png "image/png" "max-age=86400"
   else
     echo "warning: $PAGES_DIR missing — JSONs published, pages skipped (copy web/status/* there)" >&2
@@ -866,7 +962,7 @@ EOF
   systemctl daemon-reload
   systemctl enable --now lchat-status.timer
   echo "installed — verify with: systemctl list-timers lchat-status.timer; journalctl -u lchat-status -n 20"
-  echo "remember: copy web/status/{index.html,books.html,icon-192.png} to $PAGES_DIR"
+  echo "remember: copy web/status/* (pages, committed JSONs, icon-192.png) to $PAGES_DIR"
 }
 
 # ---- dry-run: self-constructed fixtures, real aggregation code ----------------
@@ -953,40 +1049,76 @@ EOF
     echo "LCHAT_STRIPE_SECRET_KEY=sk_test_dryrun_not_a_real_key" > "$FIXDIR/cloud.env"
   fi
 
-  # Expense fixtures (STATUS_DRY_EXPENSES=omit|stale-cache; default = all six
-  # providers resolve). The cost cache is repointed into FIXDIR — the dry run
-  # never touches $DATA_DIR. The metered fixtures carry fixture-only ids
-  # (request id, workspace id, charge references/domains): only the parsed
-  # integers may survive into books.json — the leak grep below is the proof.
+  # Expense fixtures (STATUS_DRY_EXPENSES=omit|stale-cache|hetzner-constant;
+  # default = all six providers resolve, hetzner from its API fixture). The
+  # cost cache is repointed into FIXDIR — the dry run never touches $DATA_DIR.
+  # The API fixtures carry fixture-only ids (request id, workspace id, charge
+  # references/domains, server names): only the parsed integers may survive
+  # into books.json — the leak grep below is the proof.
   COSTS_CACHE="$FIXDIR/costs-cache.json"
   case "${STATUS_DRY_EXPENSES:-}" in
     omit)
-      # No metered fixtures, no cache, no operator constants → every provider,
+      # No API fixtures, no cache, no operator constants → every provider,
       # and then the whole expenses object, is omitted.
       STATUS_HETZNER_MONTHLY_CENTS=""
-      STATUS_CLAUDE_MONTHLY_CENTS=""
+      STATUS_CLAUDE_TO_DATE_CENTS=""
       STATUS_APPLE_YEARLY_CENTS=""
       ;;
     stale-cache)
-      # No metered fixtures (all three "fetches" fail) but valid same-month
-      # cache entries well past the max age → the stale figures serve rather
-      # than vanishing (stale beats absent for month-to-date).
+      # No API fixtures (all four "fetches" fail) but valid same-month cache
+      # entries well past the max age → the stale figures serve rather than
+      # vanishing (stale beats absent for month-to-date).
       STATUS_HETZNER_MONTHLY_CENTS=""
-      STATUS_CLAUDE_MONTHLY_CENTS=""
+      STATUS_CLAUDE_TO_DATE_CENTS=""
       STATUS_APPLE_YEARLY_CENTS=""
       sqj "SELECT json_object(
         'aws',       json_object('fetched_at', strftime('%s','now') - 999999, 'month', strftime('%Y-%m','now'), 'month_to_date_cents', 999),
+        'hetzner',   json_object('fetched_at', strftime('%s','now') - 999999, 'month', strftime('%Y-%m','now'), 'month_to_date_cents', 1399),
         'anthropic', json_object('fetched_at', strftime('%s','now') - 999999, 'month', strftime('%Y-%m','now'), 'month_to_date_cents', 888),
         'dnsimple',  json_object('fetched_at', strftime('%s','now') - 999999, 'month', strftime('%Y-%m','now'), 'month_to_date_cents', 777))" \
         > "$COSTS_CACHE"
       ;;
     *)
-      STATUS_HETZNER_MONTHLY_CENTS=1400
-      STATUS_CLAUDE_MONTHLY_CENTS=2000
+      # Default: hetzner's constant is cleared so its API fixture drives the
+      # figure (and an ambient operator env can't leak in);
+      # STATUS_DRY_EXPENSES=hetzner-constant sets it WITH the fixture still
+      # present, asserting the constant wins over a resolvable API path.
+      STATUS_HETZNER_MONTHLY_CENTS=""
+      [ "${STATUS_DRY_EXPENSES:-}" = hetzner-constant ] && STATUS_HETZNER_MONTHLY_CENTS=1400
+      STATUS_CLAUDE_TO_DATE_CENTS=229000
       STATUS_APPLE_YEARLY_CENTS=9900
       # Cost Explorer shape; Amount 12.3399999 USD exercises the cents rounding (→ 1234).
       cat > "$FIXDIR/aws-ce.json" <<'EOF'
 {"ce_fixture_request_id":"req_fixture_1","ResultsByTime":[{"TimePeriod":{"Start":"2026-07-01","End":"2026-07-12"},"Total":{"UnblendedCost":{"Amount":"12.3399999","Unit":"USD"}},"Groups":[],"Estimated":true}]}
+EOF
+      # Hetzner servers shape, TWO pages (exercises meta.pagination.next_page):
+      # each server carries its type's per-location price list, and only the
+      # entry matching the server's own location.name may price it — the
+      # decoy entries for the other location differ on purpose. Gross monthly
+      # EUR strings: 16.4288 (cpx31 @ hel1; NOT the fsn1 16.1840) + 4.5100
+      # (cx22 @ fsn1; NOT the hel1 4.6900) = 20.9388 → rounds to 2094 cents.
+      # Server names are fixture markers that must not survive aggregation.
+      cat > "$FIXDIR/hetzner-servers-1.json" <<'EOF'
+{"servers":[
+ {"id":101,"name":"hzfix-alpha","status":"running",
+  "location":{"id":3,"name":"hel1","description":"Helsinki DC Park 1","country":"FI","city":"Helsinki","network_zone":"eu-central"},
+  "server_type":{"id":104,"name":"cpx31","cores":4,"memory":8,"disk":160,"deprecated":false,
+   "prices":[
+    {"location":"fsn1","price_hourly":{"net":"0.0225","gross":"0.0268"},"price_monthly":{"net":"13.6000","gross":"16.1840"}},
+    {"location":"hel1","price_hourly":{"net":"0.0229","gross":"0.0273"},"price_monthly":{"net":"13.8057","gross":"16.4288"}}
+   ]}}
+],"meta":{"pagination":{"page":1,"per_page":1,"previous_page":null,"next_page":2,"last_page":2,"total_entries":2}}}
+EOF
+      cat > "$FIXDIR/hetzner-servers-2.json" <<'EOF'
+{"servers":[
+ {"id":102,"name":"hzfix-bravo","status":"running",
+  "location":{"id":1,"name":"fsn1","description":"Falkenstein DC Park 1","country":"DE","city":"Falkenstein","network_zone":"eu-central"},
+  "server_type":{"id":22,"name":"cx22","cores":2,"memory":4,"disk":40,"deprecated":false,
+   "prices":[
+    {"location":"fsn1","price_hourly":{"net":"0.0063","gross":"0.0075"},"price_monthly":{"net":"3.7900","gross":"4.5100"}},
+    {"location":"hel1","price_hourly":{"net":"0.0066","gross":"0.0079"},"price_monthly":{"net":"3.9400","gross":"4.6900"}}
+   ]}}
+],"meta":{"pagination":{"page":2,"per_page":1,"previous_page":1,"next_page":null,"last_page":2,"total_entries":2}}}
 EOF
       # Anthropic cost-report shape: two daily buckets, amounts are decimal
       # strings of CENTS (150.25 + 99.5 → rounds to 250). The workspace id is
@@ -1049,7 +1181,7 @@ EOF
   # Self-checks: valid JSON, and no per-payer fixture value leaked through.
   sqj "SELECT CASE WHEN json_valid(readfile('$outdir/fleet.json')) AND json_valid(readfile('$outdir/books.json')) THEN 'ok' ELSE 'INVALID' END" \
     | grep -qx ok || { echo "dry-run: output is not valid JSON" >&2; exit 1; }
-  if grep -qE 'sub_fixture|cus_fixture|txn_fixture|req_fixture|ce_fixture|wrkspc_fixture|dnsfix|\.example' "$outdir/fleet.json" "$outdir/books.json"; then
+  if grep -qE 'sub_fixture|cus_fixture|txn_fixture|req_fixture|ce_fixture|wrkspc_fixture|dnsfix|hzfix|\.example' "$outdir/fleet.json" "$outdir/books.json"; then
     echo "dry-run: PRIVACY LEAK — a per-payer/provider-account id or hostname reached the output" >&2
     exit 1
   fi
@@ -1068,10 +1200,12 @@ EOF
   fi
   # Expenses: itemized by design, but the shape is still pinned — and the
   # cache seams must behave (cached_cost_cents). Default: all six providers
-  # from fixtures/env, with the metered results freshly cached; omit: no
-  # expenses key at all; stale-cache: all three metered fetches failed and the
-  # seeded same-month cache served (aws 999 / anthropic 888 / dnsimple 777).
-  local aws_c an_c dn_c
+  # from fixtures/env (hetzner computed from its servers-API fixture), with
+  # the API results freshly cached; hetzner-constant: same fixtures but the
+  # operator constant wins; omit: no expenses key at all; stale-cache: all
+  # four API fetches failed and the seeded same-month cache served
+  # (aws 999 / hetzner 1399 / anthropic 888 / dnsimple 777).
+  local aws_c hz_c an_c dn_c
   aws_c=$(sqj "SELECT json_extract(readfile('$outdir/books.json'), '\$.expenses.providers[0].month_to_date_cents')")
   case "${STATUS_DRY_EXPENSES:-}" in
     omit)
@@ -1079,10 +1213,11 @@ EOF
         { echo "dry-run: expenses must be omitted entirely when no provider resolves" >&2; exit 1; }
       ;;
     stale-cache)
-      an_c=$(sqj "SELECT json_extract(readfile('$outdir/books.json'), '\$.expenses.providers[1].month_to_date_cents')")
-      dn_c=$(sqj "SELECT json_extract(readfile('$outdir/books.json'), '\$.expenses.providers[2].month_to_date_cents')")
-      [ "$aws_c" = "999" ] && [ "$an_c" = "888" ] && [ "$dn_c" = "777" ] ||
-        { echo "dry-run: stale same-month cache must serve on fetch failure (got aws='$aws_c' anthropic='$an_c' dnsimple='$dn_c')" >&2; exit 1; }
+      hz_c=$(sqj "SELECT json_extract(readfile('$outdir/books.json'), '\$.expenses.providers[1].monthly_cents')")
+      an_c=$(sqj "SELECT json_extract(readfile('$outdir/books.json'), '\$.expenses.providers[2].month_to_date_cents')")
+      dn_c=$(sqj "SELECT json_extract(readfile('$outdir/books.json'), '\$.expenses.providers[3].month_to_date_cents')")
+      [ "$aws_c" = "999" ] && [ "$hz_c" = "1399" ] && [ "$an_c" = "888" ] && [ "$dn_c" = "777" ] ||
+        { echo "dry-run: stale same-month cache must serve on fetch failure (got aws='$aws_c' hetzner='$hz_c' anthropic='$an_c' dnsimple='$dn_c')" >&2; exit 1; }
       ;;
     *)
       an_c=$(sqj "SELECT json_extract(readfile('$outdir/books.json'), '\$.expenses.providers[2].month_to_date_cents')")
@@ -1090,10 +1225,21 @@ EOF
       [ "$aws_c" = "1234" ] || { echo "dry-run: CE fixture must yield 1234 cents (got '$aws_c')" >&2; exit 1; }
       [ "$an_c" = "250" ]   || { echo "dry-run: anthropic fixture must yield 250 cents (got '$an_c')" >&2; exit 1; }
       [ "$dn_c" = "2450" ]  || { echo "dry-run: dnsimple fixture must yield 2450 cents — collected only (got '$dn_c')" >&2; exit 1; }
-      [ "$(sqj "SELECT json_extract(readfile('$outdir/books.json'), '\$.expenses.providers[1].monthly_cents')")" = "1400" ] ||
-        { echo "dry-run: hetzner constant must yield 1400 cents" >&2; exit 1; }
-      [ "$(sqj "SELECT json_extract(readfile('$outdir/books.json'), '\$.expenses.providers[3].monthly_cents')")" = "2000" ] ||
-        { echo "dry-run: claude.ai constant must yield 2000 cents" >&2; exit 1; }
+      hz_c=$(sqj "SELECT json_extract(readfile('$outdir/books.json'), '\$.expenses.providers[1].monthly_cents')")
+      if [ "${STATUS_DRY_EXPENSES:-}" = hetzner-constant ]; then
+        [ "$hz_c" = "1400" ] ||
+          { echo "dry-run: hetzner constant must override the API fixture — 1400 cents (got '$hz_c')" >&2; exit 1; }
+        # The constant must short-circuit the API entirely: nothing cached.
+        [ "$(sqj "SELECT json_extract(readfile('$COSTS_CACHE'), '\$.hetzner') IS NULL")" = "1" ] ||
+          { echo "dry-run: hetzner constant must skip the API (a hetzner cache entry exists)" >&2; exit 1; }
+      else
+        [ "$hz_c" = "2094" ] ||
+          { echo "dry-run: hetzner servers fixture must yield 2094 cents — location-matched gross, rounded (got '$hz_c')" >&2; exit 1; }
+        [ "$(sqj "SELECT json_extract(readfile('$COSTS_CACHE'), '\$.hetzner.month_to_date_cents')")" = "2094" ] ||
+          { echo "dry-run: hetzner API result must be cached" >&2; exit 1; }
+      fi
+      [ "$(sqj "SELECT json_extract(readfile('$outdir/books.json'), '\$.expenses.providers[3].to_date_cents')")" = "229000" ] ||
+        { echo "dry-run: claude.ai constant must yield 229000 cents, cumulative (to_date_cents)" >&2; exit 1; }
       [ "$(sqj "SELECT json_extract(readfile('$outdir/books.json'), '\$.expenses.providers[5].yearly_cents')")" = "9900" ] ||
         { echo "dry-run: apple constant must yield 9900 cents, as billed (yearly)" >&2; exit 1; }
       [ -f "$COSTS_CACHE" ] &&

@@ -130,7 +130,8 @@ import { startWelcome } from "/static/apps/welcome.js"; // the joiner welcome co
 import { planQuickForm } from "/static/apps/quickform.js"; // "Fill in a form instead" — values → verbs+records
 import "/static/apps/admin.js"; // the admin panel (admin-only; opened via /admin or setup's chip)
 import "/static/apps/appstudio.js"; // make + manage your own member apps (docs/member-apps.md)
-import { setHost as setChatAppHost, setConnected as setChatAppConnected, appendNotice, setNoticeTyping, feedGlideToBottom } from "/static/apps/chat.js";
+import { setHost as setChatAppHost, setConnected as setChatAppConnected, appendNotice, setNoticeTyping, feedGlideToBottom, scrollToMessage } from "/static/apps/chat.js";
+import { SearchIndex, snippetFor } from "/static/search.js"; // message search over the local store (#586)
 import { loadMemberApps, setMemberSeeder, setSurfaceRefresh, setMemberAdmin, recentLocalDeploy, pushTheme } from "/static/sandbox.js"; // member-built apps, run sandboxed (docs/member-apps.md)
 import { parseInviteFragment, buildInviteFragment } from "/static/invite.js";
 import { qrCanvas } from "/static/qrcode.js";
@@ -146,6 +147,26 @@ import {
   isSubscribed,
   idbSet,
 } from "/static/push.js";
+// The local message store (#457): raw server responses cached in IndexedDB so
+// reloads and thread switches paint instantly (and, later, search works). See
+// store.js's header for the trust-boundary rationale (ciphertext only).
+import {
+  SNAP_VERSION,
+  snapshotUsable,
+  staleThreadIds,
+  getSnapshot as storeGetSnapshot,
+  putSnapshot as storePutSnapshot,
+  getRecentMessages as storeRecentMessages,
+  putMessages as storePutMessages,
+  applyEditRow as storeApplyEdit,
+  deleteMessageRow as storeDeleteMessage,
+  clearThread as storeClearThread,
+  cachedThreadIds as storeCachedThreadIds,
+  wipeStore,
+  allMessages as storeAllMessages,
+  getBackfillMark as storeBackfillMark,
+  runBackfill as storeRunBackfill,
+} from "/static/store.js";
 
 const SESSION_KEY = "lchat_session";
 const ACTIVE_KEY = "lchat_active"; // last-open thread id, so a refresh lands back in it
@@ -969,9 +990,89 @@ async function loadMemberAppsNow() {
   }
 }
 
+// ---- local-store boot cache (#457) ----------------------------------------
+// The raw server responses the last boot saw, cloned at fetch time (before any
+// apply-side decryption touches them) and persisted as one snapshot. On the
+// next load, hydrateFromCache() replays them through the same apply pipeline —
+// instant paint, zero network — then the real fetches reconcile.
+const bootRaw = { threads: null, roster: null, nick: null, tiers: null, instance: null };
+let cachePainted = false; // a cached paint happened; network failures must not blank it
+let snapTimer = null;
+function scheduleStoreSnapshot() {
+  if (embed || !bootRaw.threads || !bootRaw.roster) return;
+  clearTimeout(snapTimer);
+  snapTimer = setTimeout(() => {
+    storePutSnapshot({
+      v: SNAP_VERSION,
+      ts: Date.now(),
+      // Bind the snapshot to this session's identity: a claim flow can replace
+      // lchat_session without a sign-out (add-device, paste-to-join), and the
+      // next boot must not hydrate the previous person's cache.
+      owner: session.userPub || "",
+      threads: bootRaw.threads,
+      roster: bootRaw.roster,
+      nick: bootRaw.nick,
+      tiers: bootRaw.tiers,
+      instance: bootRaw.instance,
+    }).catch(() => {});
+  }, 1500);
+}
+
+// Paint the whole app from the cached snapshot: same apply pipeline, no
+// network. Returns true when the shell painted (the boot scene then stays
+// down and the reveal has already happened). Any failure means "no cache" —
+// boot proceeds exactly as it always has.
+async function hydrateFromCache() {
+  if (embed) return false;
+  let snap = null;
+  try {
+    snap = await storeGetSnapshot();
+  } catch {}
+  if (!snapshotUsable(snap)) return false;
+  // A different member's leftovers (session replaced by a claim flow, no
+  // sign-out): their ciphertext is useless to this key anyway — wipe, don't
+  // hydrate a cache that can only render undecryptable rows.
+  if (snap.owner !== (session.userPub || "")) {
+    wipeStore().catch(() => {});
+    return false;
+  }
+  try {
+    await applyRoster(snap.roster);
+    if (snap.instance && snap.instance.wrapped) {
+      try {
+        instanceKeyB64 = await unwrapThreadKey(snap.instance.wrapped, session.userPriv);
+        instanceKey = await importKey(instanceKeyB64);
+      } catch {}
+    }
+    if (snap.nick) {
+      const n = await applyNicknamesBody(snap.nick).catch(() => null);
+      if (n) nicknames = n;
+    }
+    if (Array.isArray(snap.tiers)) await applyTiers(snap.tiers, false);
+    await applyThreads(snap.threads);
+    await decryptRosterLabels();
+    await recomputeThreadNames();
+    const opened = renderApp(); // the initial thread's feed folds from the store
+    connectWS(); // live frames flow into the cached paint immediately
+    // A failed initial open (e.g. offline + a never-cached thread) still leaves
+    // a usable shell — reveal rather than fall back to the boot scene.
+    await Promise.resolve(opened).catch(() => {});
+    cachePainted = true;
+    hideLoading();
+    return true;
+  } catch (e) {
+    console.error("hydrate from cache", e);
+    return cachePainted;
+  }
+}
+
 async function boot() {
   try {
-    startBootScene();
+    // An instant paint from the local snapshot, when one exists. The boot
+    // scene is first-run theatre: it only shows when there's nothing to paint.
+    const painted = await hydrateFromCache();
+    if (!painted) startBootScene();
+    if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
     await loadCustomApps();
     await ensurePubkey();
     // Role + first-run state, fetched in parallel with the heavy loads:
@@ -1011,8 +1112,32 @@ async function boot() {
     await recomputeThreadNames(); // titles were cached (by loadThreads) before the key was ready
     syncThreadKeysToSW(); // and so were the SW's notification titles
     await publishMyLabel();
-    const opened = renderApp(); // paints the shell; opens the initial thread (async)
-    connectWS();
+    if (!painted) {
+      const opened = renderApp(); // paints the shell; opens the initial thread (async)
+      connectWS();
+      // Reveal only once the initial feed is loaded + scrolled — so the first
+      // paint is the finished layout, not an empty feed that then jumps to the
+      // bottom.
+      await opened;
+    } else {
+      // The shell painted from the snapshot before these loads ran — refresh
+      // its surfaces with server truth (folds dedupe; renders are idempotent).
+      // No catch-up here: the cached open already reconciled the active feed
+      // (openAppThreadView fires one on its cache path, and its network path
+      // IS a fresh fetch) — a second identical fetch would be pure waste.
+      renderThreadList();
+      refreshNamesUI();
+      // Member/custom apps register only in the loads above — a cached open of
+      // one of their threads mounted BEFORE registration and drew nothing
+      // (renderMiniApp on an unknown app is a no-op over a cleared pane).
+      // An empty pane with an active thread is exactly that case: mount it
+      // again now the registry is complete.
+      const pane = document.getElementById("app-pane");
+      if (activeId && pane && !pane.childNodes.length && renderAppFor(activeId)) {
+        delete appPaneCache[activeId];
+        await openAppThreadView(activeId, ++openSeq, renderAppFor(activeId), threadApp[activeId] || null);
+      }
+    }
     registerSW(session); // best-effort; subscribes if notifications already on
     startHeartbeat();
     // The backup banner is initialised inside maybeStartSetup (below): while the
@@ -1024,9 +1149,6 @@ async function boot() {
         if (e.data && e.data.type === "open-thread" && e.data.thread) openThreadById(e.data.thread);
       });
     }
-    // Reveal only once the initial feed is loaded + scrolled — so the first paint
-    // is the finished layout, not an empty feed that then jumps to the bottom.
-    await opened;
     // First-run: open the admin's setup conversation before the reveal, so the
     // first thing an admin ever sees IS the chat with Eleven (no-op otherwise).
     await maybeStartSetup(mePromise);
@@ -1035,9 +1157,13 @@ async function boot() {
     await maybeStartWelcome();
   } catch (e) {
     console.error(e);
-    app.innerHTML =
-      `<div class="center"><div class="card"><h1>Something went wrong</h1>` +
-      `<p>Couldn't load your chats. Try reloading.</p></div></div>`;
+    // A failed network boot over a successful cached paint is the OFFLINE case
+    // working as designed — the app stays readable; never blank it.
+    if (!cachePainted) {
+      app.innerHTML =
+        `<div class="center"><div class="card"><h1>Something went wrong</h1>` +
+        `<p>Couldn't load your chats. Try reloading.</p></div></div>`;
+    }
   } finally {
     hideLoading();
   }
@@ -1322,6 +1448,15 @@ function ensurePubkey() {
 
 async function loadRoster() {
   const r = await (await fetch(`/api/roster?token=${encodeURIComponent(session.token)}`)).json();
+  // Snapshot the response BEFORE apply: decryptRosterLabels writes decrypted
+  // names onto these entries, and plaintext must never reach the store.
+  if (Array.isArray(r.roster)) bootRaw.roster = structuredClone(r);
+  await applyRoster(r);
+  scheduleStoreSnapshot();
+}
+
+// The apply half of loadRoster — also run over the cached response on boot.
+async function applyRoster(r) {
   roster = r.roster || [];
   // In embed mode the shell tells us our user id up front (it can't be matched by
   // public key — the webview never holds one). Otherwise find ourselves by pubkey.
@@ -1459,13 +1594,21 @@ async function fetchServerNicknames() {
     const r = await fetch(`/api/nicknames?token=${encodeURIComponent(session.token)}`);
     if (!r.ok) return null;
     const body = await r.json();
-    nicknamesVersion = body.version || 0;
-    if (!body.nicknames_blob) return {};
-    const obj = await openSealed(body.nicknames_blob, session.userPriv);
-    return (obj && obj.names) || {};
+    bootRaw.nick = { version: body.version || 0, nicknames_blob: body.nicknames_blob || "" };
+    scheduleStoreSnapshot();
+    return await applyNicknamesBody(body);
   } catch {
     return null;
   }
+}
+
+// Decode a /api/nicknames body (sealed to our own key) — shared with the
+// cached-snapshot hydrate.
+async function applyNicknamesBody(body) {
+  nicknamesVersion = body.version || 0;
+  if (!body.nicknames_blob) return {};
+  const obj = await openSealed(body.nicknames_blob, session.userPriv);
+  return (obj && obj.names) || {};
 }
 
 async function loadNicknames() {
@@ -1665,6 +1808,8 @@ async function setupInstanceKey() {
     return;
   }
   if (r.wrapped) {
+    bootRaw.instance = { wrapped: r.wrapped };
+    scheduleStoreSnapshot();
     try {
       instanceKeyB64 = await unwrapThreadKey(r.wrapped, session.userPriv);
       instanceKey = await importKey(instanceKeyB64);
@@ -1732,6 +1877,15 @@ async function loadTiers() {
   } catch {
     return; // offline — the next boot or WS prod retries
   }
+  bootRaw.tiers = structuredClone(rows);
+  scheduleStoreSnapshot();
+  await applyTiers(rows, true);
+}
+
+// The apply half of loadTiers. `live` gates the nudge/grant side-effects —
+// a cached-snapshot hydrate only unwraps keys; the real fetch that follows
+// does the network housekeeping.
+async function applyTiers(rows, live) {
   tiers = rows;
   for (const t of tiers) {
     if (!tierKeys[t.id] && t.wrapped) {
@@ -1743,6 +1897,7 @@ async function loadTiers() {
         console.error("unwrap tier", t.id, e);
       }
     }
+    if (!live) continue;
     if (t.mine && !t.wrapped && (t.have || []).length) {
       fetch(`/api/tiers/${encodeURIComponent(t.id)}/nudge`, {
         method: "POST",
@@ -1968,6 +2123,24 @@ async function threadAvatarFor(threadId) {
 
 async function loadThreads() {
   const r = await (await fetch(`/api/threads?token=${encodeURIComponent(session.token)}`)).json();
+  if (Array.isArray(r.threads) && !embed) {
+    // Snapshot before apply mutates entries (e.g. the open_key "set" gate fix).
+    bootRaw.threads = structuredClone(r);
+    scheduleStoreSnapshot();
+    // Threads we've left / been removed from must not keep readable local rows
+    // beyond what this device's keys already imply — prune the store to the
+    // live list (an error body never reaches here, so it can't wipe the cache).
+    storeCachedThreadIds()
+      .then((ids) => Promise.all(staleThreadIds(ids, r).map((id) => storeClearThread(id))))
+      .catch(() => {});
+  }
+  await applyThreads(r);
+}
+
+// The apply half of loadThreads (unwrap keys → titles → previews → dots) —
+// also run over the cached response on boot, so hydration and the network
+// path are one code path.
+async function applyThreads(r) {
   threads = r.threads || [];
   for (const t of threads) {
     if (!threadKeys[t.id] && (t.wrapped || t.open_key)) {
@@ -2432,12 +2605,15 @@ function renderApp() {
   document.getElementById("new-chat").onclick = showNewChat;
   document.getElementById("back-btn").onclick = showList;
 
-  // Filter the chat list as you type (name match only; never sent anywhere).
+  // Filter the chat list as you type (name match only; never sent anywhere) —
+  // and search MESSAGES too (#586): matches from the local store render below
+  // the (filtered) chat list. All local: nothing typed here leaves the device.
   const filter = document.getElementById("chat-filter");
   if (filter)
     filter.oninput = () => {
       chatFilter = filter.value.trim().toLowerCase();
       renderThreadList();
+      scheduleMessageSearch(filter.value.trim());
     };
 
   // The funnel beside search: a small menu of list filters ("Show online
@@ -4370,9 +4546,222 @@ async function chatAppLoadOlder(threadId, beforeSid) {
   } catch {
     return 0;
   }
+  if (!embed) storePutMessages(threadId, msgs).catch(() => {});
   for (const m of msgs) await chatAppFoldMessage(threadId, m);
   if (threadId === activeId) renderActiveSurfaces();
   return msgs.length;
+}
+
+// ---- message search (#586) -------------------------------------------------
+// Search over the local store: rows decrypt lazily into an in-MEMORY index
+// (search.js — never written anywhere), then queries are instant scans.
+// Everything is local; the query never leaves the device. Results render in
+// the sidebar (#msg-results) below the name-filtered chat list; a row jumps
+// to the message in its thread. "Search earlier messages" walks incomplete
+// threads' full history into the store (runBackfill), streaming new hits in,
+// cancellable — the #228 time machine.
+const searchIdx = new SearchIndex(async (row, tid) => {
+  try {
+    const data = await decrypt(threadKeys[tid], row.blob);
+    // Only plain chat prose is searchable — typed app events and reactions
+    // have no text a member would hunt for.
+    if (data.type || !data.text) return null;
+    return { text: data.text, name: data.name || "", ts: data.ts || row.created_at * 1000 };
+  } catch {
+    return null;
+  }
+});
+
+// The threads search covers: every chat-feed thread we hold a key for.
+function searchableThreads() {
+  return threads.filter((t) => chatAppFor(t.id) && threadKeys[t.id]);
+}
+
+let searchSeq = 0;
+let searchTimer = null;
+let searchBackfill = null; // { controller } while the deep walk runs
+
+function scheduleMessageSearch(query) {
+  clearTimeout(searchTimer);
+  const box = document.getElementById("msg-results");
+  if (!box) return;
+  if (!query || query.length < 2) {
+    // Leaving search cancels any deep walk — its watermark persists, so a
+    // later "Search earlier messages" resumes where it stopped.
+    if (searchBackfill) searchBackfill.controller.abort();
+    searchSeq++;
+    box.classList.add("hidden");
+    box.textContent = "";
+    return;
+  }
+  searchTimer = setTimeout(() => runMessageSearch(query), 250);
+}
+
+async function runMessageSearch(query) {
+  const mySeq = ++searchSeq;
+  // Stream: render after each thread's ensure, so a big space's first search
+  // shows hits as they decrypt instead of a long blank box.
+  for (const t of searchableThreads()) {
+    await searchIdx.ensureThread(t.id, await storeAllMessages(t.id));
+    if (mySeq !== searchSeq) return; // superseded while decrypting
+    renderSearchResults(query);
+  }
+}
+
+// The results scaffold persists across renders: ONE aria-live status node
+// whose text mutates (a recreated live region isn't reliably announced, and
+// two would double-speak), a list rebuilt per render, and a single footer
+// slot (the deeper-search affordance / the walk's Stop control — the latter
+// outside the live region so it isn't re-announced).
+function resultsScaffold() {
+  const box = document.getElementById("msg-results");
+  if (!box) return null;
+  if (!box.firstChild) {
+    const status = document.createElement("div");
+    status.className = "msg-results-count";
+    status.setAttribute("aria-live", "polite");
+    const list = document.createElement("div");
+    const footer = document.createElement("div");
+    box.append(status, list, footer);
+  }
+  const [status, list, footer] = box.children;
+  return { box, status, list, footer };
+}
+
+function renderSearchResults(query) {
+  const s = resultsScaffold();
+  if (!s) return;
+  const hits = searchIdx.query(query);
+  s.box.classList.remove("hidden");
+  let statusText = hits.length
+    ? `${hits.length}${hits.length === 50 ? "+" : ""} message${hits.length === 1 ? "" : "s"}`
+    : "No messages found";
+  // The deep walk's narration shares the single live region — one voice.
+  if (searchBackfill) statusText += ` · ${searchBackfill.progress}`;
+  if (s.status.textContent !== statusText) s.status.textContent = statusText;
+  s.list.textContent = "";
+  for (const h of hits) {
+    const row = document.createElement("button");
+    row.type = "button";
+    row.className = "msg-result";
+    const top = document.createElement("div");
+    top.className = "msg-result-top";
+    const who = document.createElement("span");
+    who.className = "msg-result-who";
+    who.textContent = h.name || "Someone";
+    const where = document.createElement("span");
+    where.className = "msg-result-where";
+    where.textContent = `${threadName[h.tid] || "Chat"} · ${relTime(Math.floor(h.ts / 1000))}`;
+    top.append(who, where);
+    const snip = document.createElement("div");
+    snip.className = "msg-result-snippet";
+    snip.textContent = snippetFor(h.text, query);
+    row.append(top, snip);
+    row.onclick = () => jumpToMessage(h.tid, h.id);
+    s.list.appendChild(row);
+  }
+  renderSearchFooter(query);
+}
+
+// The footer slot: "Search earlier messages…" while any thread's history is
+// partial, or the running walk's Stop control. Guarded by searchSeq so a slow
+// mark read can't append a stale button over a newer render's footer.
+async function renderSearchFooter(query) {
+  const s = resultsScaffold();
+  if (!s) return;
+  if (searchBackfill) {
+    s.footer.replaceChildren(searchBackfill.cancel);
+    return;
+  }
+  const mySeq = searchSeq;
+  const incomplete = [];
+  for (const t of searchableThreads()) {
+    const mark = await storeBackfillMark(t.id);
+    if (!mark || !mark.complete) incomplete.push(t.id);
+  }
+  if (mySeq !== searchSeq || searchBackfill) return; // superseded meanwhile
+  s.footer.textContent = "";
+  if (!incomplete.length) return;
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "msg-result-deeper";
+  btn.textContent = "Search earlier messages…";
+  btn.onclick = () => startDeepSearch(query, incomplete);
+  s.footer.replaceChildren(btn);
+}
+
+async function startDeepSearch(query, threadIds) {
+  if (searchBackfill) return; // one walk at a time
+  const controller = new AbortController();
+  const cancel = document.createElement("button");
+  cancel.type = "button";
+  cancel.className = "msg-result-cancel";
+  cancel.textContent = "Stop searching";
+  cancel.onclick = () => controller.abort();
+  searchBackfill = { controller, cancel, progress: "Searching…" };
+  renderSearchResults(query); // swaps the footer button for Stop
+  try {
+    for (const tid of threadIds) {
+      if (controller.signal.aborted) break;
+      await storeRunBackfill(tid, (before) => fetchMessagePage(tid, before), {
+        signal: controller.signal,
+        onPage: async ({ oldestAt, rows }) => {
+          // Narrate how deep we've dug; index ONLY this page's rows (the
+          // seen-set dedupes) — re-reading the whole thread per page would
+          // make a long walk O(pages²).
+          if (searchBackfill) {
+            const d = oldestAt ? new Date(oldestAt * 1000) : null;
+            searchBackfill.progress = d
+              ? `Searching back to ${d.toLocaleDateString([], { month: "long", year: "numeric" })}…`
+              : "Searching…";
+          }
+          await searchIdx.ensureThread(tid, rows || []);
+          const q = (document.getElementById("chat-filter") || {}).value || "";
+          if (q.trim().length >= 2) renderSearchResults(q.trim());
+        },
+      });
+    }
+  } finally {
+    searchBackfill = null;
+    const q = (document.getElementById("chat-filter") || {}).value || "";
+    if (q.trim().length >= 2) renderSearchResults(q.trim());
+  }
+}
+
+// One history page for the backfill walk (before=0 ⇒ the most recent page).
+async function fetchMessagePage(threadId, before) {
+  const q = before ? `&before=${before}&limit=200` : "&limit=200";
+  const r = await (
+    await fetch(`/api/messages?token=${encodeURIComponent(session.token)}&thread=${encodeURIComponent(threadId)}${q}`)
+  ).json();
+  return r.messages || [];
+}
+
+// Open the hit's thread and land on the message: page history back (bounded,
+// DOM-guided — the oldest rendered bubble's data-id is the cursor) until the
+// sid is in the feed, then reuse the reply-jump's scroll + flash.
+async function jumpToMessage(tid, sid) {
+  await openThread(tid);
+  const pane = document.getElementById("app-pane");
+  const feed = pane && pane.querySelector(".chatapp-feed");
+  if (!feed) return;
+  for (let i = 0; i < 12 && !feed.querySelector(`.msg[data-id="${sid}"]`); i++) {
+    const first = feed.querySelector(".msg[data-id]");
+    const oldest = first ? +first.dataset.id : 0;
+    if (!oldest || oldest <= sid) break;
+    if (!(await chatAppLoadOlder(tid, oldest))) break;
+  }
+  scrollToMessage(feed, sid);
+  // Move focus with the navigation (the result button may now be hidden —
+  // mobile swaps the sidebar for the thread — and focus must never strand on
+  // an offscreen control). The bubble itself takes it; a deleted/never-found
+  // target falls back to the composer.
+  const target = feed.querySelector(`.msg[data-id="${sid}"]`);
+  const focusEl = target || document.querySelector(".chatapp-root .composer textarea");
+  if (focusEl) {
+    if (target) target.tabIndex = -1;
+    focusEl.focus({ preventScroll: true });
+  }
 }
 
 // Ephemeral transport (ctx.emitEphemeral): same encryption as emit, but the
@@ -5720,7 +6109,12 @@ async function chatAppFoldMessage(threadId, m) {
     }
     if (data.type || (!data.text && !data.attachments)) return;
     foldHostEvent(threadId, "chat", chatMsgEvent(data), { id: m.id, ts: data.ts || m.created_at * 1000 });
-    if (m.edited_at) foldHostEvent(threadId, "chat", { type: "chat.edit", msgId: m.id });
+    // Carry the (post-edit) text, matching the live edit frame's fold event.
+    // With state built fresh from server rows this was redundant (the chat.msg
+    // fold above already had the new text); over a pre-seeded local store it's
+    // load-bearing — the chat.msg fold dedupes against the CACHED text, and
+    // only this event updates a message edited while this device was away.
+    if (m.edited_at) foldHostEvent(threadId, "chat", { type: "chat.edit", msgId: m.id, text: data.text || "" });
   } catch {}
 }
 // The app the active thread renders full-pane, if any: a personal app-thread's
@@ -5927,11 +6321,29 @@ async function openAppThreadView(id, gen, appName = threadApp[id], ownerApp = nu
   resetThread(id);
   await seedAppState(id);
   if (gen !== openSeq) return;
+  // Local-first for the chat app (#457): a thread we've seen before folds its
+  // cached ciphertext rows — instant, offline-capable — then reconciles with a
+  // background refetch (fold dedupe by id; edits refold via edited_at; deletes
+  // replay via tombstone rows). First-ever opens still fetch below.
+  if (appName === "chat" && !embed && threadKeys[id]) {
+    const rows = await storeRecentMessages(id, 100);
+    if (gen !== openSeq) return;
+    if (rows.length) {
+      for (const m of rows) await chatAppFoldMessage(id, m);
+      if (gen !== openSeq) return;
+      renderMiniApp(id, appName, pane);
+      appPaneCache[id] = { root: null, scrollTop: null, loaded: true };
+      if (chatAppFor(id)) refreshGroupAppsUI(id);
+      catchUpActiveMessages();
+      return;
+    }
+  }
   try {
     const r = await (
       await fetch(`/api/messages?token=${encodeURIComponent(session.token)}&thread=${encodeURIComponent(id)}`)
     ).json();
     if (gen !== openSeq) return;
+    if (appName === "chat" && !embed) storePutMessages(id, r.messages || []).catch(() => {});
     for (const m of r.messages || []) {
       // The chat app consumes the classic protocol (chatAppFoldMessage folds each
       // message with its server-side trimmings); a takeover app-thread folds only
@@ -6765,6 +7177,10 @@ async function catchUpActiveMessages() {
         await fetch(`/api/messages?token=${encodeURIComponent(session.token)}&thread=${encodeURIComponent(id)}`)
       ).json();
       if (id !== activeId) return;
+      // Same gate as the open path: only chat-feed threads hydrate from the
+      // store today, so only they write through (app-thread rows would be
+      // dead weight until an app-thread hydrate exists).
+      if (!embed && chatAppFor(id)) storePutMessages(id, r.messages || []).catch(() => {});
       for (const m of r.messages || []) await chatAppFoldMessage(id, m);
       renderActiveSurfaces();
       refreshGroupAppsUI(id); // an app add/remove may have landed while offline
@@ -7024,6 +7440,7 @@ function connectWS() {
     if (msg.type === "edit") {
       // Chat app: an edit (server-verified author) replaces the message text in
       // the fold; the original feed's in-place bubble update follows unchanged.
+      if (!embed) storeApplyEdit(msg.thread_id, msg.id, msg.blob, msg.edited_at).catch(() => {});
       if (chatAppFor(msg.thread_id) && threadKeys[msg.thread_id]) {
         try {
           const nd = await decrypt(threadKeys[msg.thread_id], msg.blob);
@@ -7035,7 +7452,11 @@ function connectWS() {
     }
     if (msg.type === "delete") {
       // Chat app: a delete (server-verified author, ciphertext hard-deleted
-      // upstream) removes the message from the fold.
+      // upstream) removes the message from the fold. The local store drops its
+      // ciphertext too — deleting really deletes, here as on the server —
+      // and the in-memory search index forgets it the same moment.
+      if (!embed) storeDeleteMessage(msg.thread_id, msg.id).catch(() => {});
+      searchIdx.dropMessage(msg.thread_id, msg.id);
       if (chatAppFor(msg.thread_id)) {
         foldHostEvent(msg.thread_id, "chat", { type: "chat.delete", msgId: msg.id });
         if (msg.thread_id === activeId) renderActiveSurfaces();
@@ -7084,6 +7505,13 @@ function connectWS() {
         if (isAppType(p.type)) deliverEphemeral(tid, p);
       } catch {}
       return;
+    }
+    // Persist the stored row (#457) — the same ciphertext the server just
+    // stored, so the next reload paints this message without a fetch. Same
+    // chat-feed gate as every other write site: only chat threads hydrate
+    // from the store today.
+    if (!embed && msg.id && chatAppFor(tid)) {
+      storePutMessages(tid, [{ id: msg.id, created_at: msg.created_at, blob: msg.blob }]).catch(() => {});
     }
     // New activity normally reopens a closed chat — the server clears its hidden
     // flag on every message insert (db.go's insertMessage), unconditionally,
@@ -8310,6 +8738,8 @@ async function leaveGroup() {
   }
   threads = threads.filter((x) => x.id !== id);
   delete threadKeys[id];
+  storeClearThread(id).catch(() => {}); // a left thread keeps no local rows (#457)
+  searchIdx.dropThread(id); // …and stops matching in search (#586)
   if (activeId === id) {
     activeId = null;
     localStorage.removeItem(ACTIVE_KEY); // the thread we were in is gone
@@ -9932,7 +10362,12 @@ function doSignout() {
     body: JSON.stringify({ token: session.token }),
   })
     .catch(() => {})
-    .finally(() => {
+    .finally(async () => {
+      // The local message store goes with the session (#457): the next person
+      // on this browser profile must find nothing readable.
+      try {
+        await wipeStore();
+      } catch {}
       localStorage.removeItem(SESSION_KEY);
       location.reload();
     });
@@ -10002,6 +10437,21 @@ function parseLink(text) {
 }
 
 function showNoInvite() {
+  // A bare browser visit with no session belongs on the home server's sign-in
+  // page — members recover their spaces there, new people learn what Eleven
+  // is, and the instance's landing reveals nothing (which sealed branding
+  // makes literal). The card below survives for the one surface that NEEDS
+  // it: the installed Home-Screen app consumes invite links by paste — it has
+  // no other way in — and ?stay=1 keeps it reachable everywhere (debugging,
+  // and a deliberate "no, this instance's page" bookmark). Native webviews
+  // never get here (route() hands embed to bootEmbed first). The origin check
+  // also skips a dev page served without __HOME_ORIGIN__ substitution.
+  const standalone =
+    matchMedia("(display-mode: standalone)").matches || window.navigator.standalone === true;
+  const home = window.__homeOrigin || "";
+  if (!standalone && home.startsWith("http") && !new URLSearchParams(location.search).has("stay")) {
+    return location.replace(home);
+  }
   hideLoading();
   app.appendChild(tpl("noinvite-tpl"));
   // Public branding: reveal the server photo once /api/group confirms one is
