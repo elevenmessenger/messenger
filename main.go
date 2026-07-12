@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
@@ -110,6 +111,15 @@ type Server struct {
 	// pay is the payment provider for paid access levels (subscriptions.go).
 	// noPay unless Stripe Connect is configured — the feature is dormant then.
 	pay PayProvider
+	// Tamper evidence (checkpoint.go): the per-instance checkpoint signing key.
+	// Empty ckptKeyPath (the default) stores the seed in the DB config so it
+	// rides restores; LCHAT_CHECKPOINT_KEY_FILE overrides to a file. ckptMu
+	// guards lazy loading (success-only caching); ckptSweepMu serializes the
+	// checkpoint sweep so the chain can't fork.
+	ckptKeyPath string
+	ckptMu      sync.Mutex
+	ckptKey     ed25519.PrivateKey
+	ckptSweepMu sync.Mutex
 }
 
 func main() {
@@ -185,6 +195,9 @@ func main() {
 		case "try":
 			runTryCmd(os.Args[2:])
 			return
+		case "relay":
+			runRelayCmd(os.Args[2:])
+			return
 		case "tunnel":
 			runTunnelCmd(os.Args[2:])
 			return
@@ -247,6 +260,11 @@ func main() {
 		appsDir:   strings.TrimSpace(os.Getenv("LCHAT_APPS_DIR"))}
 	s.brakes = newModBrakes()
 
+	// Tamper evidence (checkpoint.go): by default the signing seed lives in
+	// the DB config so it survives hibernation wakes and migrations; set
+	// LCHAT_CHECKPOINT_KEY_FILE to keep it in a file outside the DB instead.
+	s.ckptKeyPath = strings.TrimSpace(os.Getenv("LCHAT_CHECKPOINT_KEY_FILE"))
+
 	// Web Push: self-generated VAPID keypair (no third-party account).
 	if pub, priv, err := db.ensureVAPID(); err != nil {
 		log.Fatalf("vapid: %v", err)
@@ -267,6 +285,9 @@ func main() {
 	go s.runUpdateChecker()
 	// Presence idle sweep (presence.go). Tests call sweepPresence directly.
 	go s.runPresenceSweeper()
+	// Tamper evidence: fold new journal rows into signed checkpoints
+	// (checkpoint.go). Tests call sweepCheckpoint directly.
+	go s.runCheckpointer()
 	// Push release notes new in THIS binary to the admins (announce.go). Tests
 	// call announceChangelog directly.
 	go s.announceChangelog()
@@ -382,6 +403,9 @@ func (s *Server) handler() http.Handler {
 
 	// Chat API (transport auth via invite token; never sees plaintext)
 	mux.HandleFunc("GET /api/messages", s.getMessages)
+	// Tamper evidence: the signed checkpoint chain over the event journal
+	// (checkpoint.go; docs/tamper-evidence.md). Member-gated like messages.
+	mux.HandleFunc("GET /api/checkpoints", s.getCheckpoints)
 	mux.HandleFunc("POST /api/messages", s.postMessage)
 	mux.HandleFunc("GET /ws", s.handleWS)
 
@@ -422,6 +446,7 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("GET /api/admin/billing", s.getBillingStatus)
 	mux.HandleFunc("POST /api/billing/webhook", s.stripeConnectWebhook)
 	mux.HandleFunc("POST /api/label", s.postLabel)
+	mux.HandleFunc("POST /api/label/backfill", s.postLabelBackfill)
 	mux.HandleFunc("POST /api/presence", s.postPresence)
 	mux.HandleFunc("POST /api/avatar", s.postAvatar)
 	mux.HandleFunc("POST /api/description", s.postDescription)
@@ -528,6 +553,10 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("GET /api/member-app-guide", s.getMemberAppGuide)
 	mux.HandleFunc("GET /api/check-app.mjs", s.getAppChecker)
 	mux.HandleFunc("POST /api/admin/group", s.setGroup)
+	// Sealed branding (docs/no-plaintext.md): the client-sealed branding set
+	// and its reversal. Admin-gated; the ciphertext is produced client-side.
+	mux.HandleFunc("POST /api/admin/branding/seal", s.sealBranding)
+	mux.HandleFunc("POST /api/admin/branding/unseal", s.unsealBranding)
 
 	// Admin API (requires admin token)
 	mux.HandleFunc("GET /api/admin/settings", s.getSettings)
@@ -662,7 +691,9 @@ func (s *Server) servePage(name string) http.HandlerFunc {
 		if name == "join.html" {
 			base := requestBase(r)
 			ogImage := base + "/static/icon-512.png"
-			if _, _, _, hasAvatar := s.db.getInstanceAvatar(); hasAvatar {
+			// A sealed avatar is ciphertext — crawlers can't render it, so OG
+			// cards keep the app logo (the group name is likewise the default).
+			if _, mime, _, hasAvatar := s.db.getInstanceAvatar(); hasAvatar && mime != sealedAvatarMime {
 				ogImage = base + "/api/server-avatar"
 			}
 			page = strings.ReplaceAll(page, "__OG_URL__", html.EscapeString(base+r.URL.EscapedPath()))
@@ -1982,6 +2013,48 @@ func (s *Server) postLabel(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
+// postLabelBackfill seals another member's LEGACY plaintext label under the
+// instance key (docs/no-plaintext.md): any member's client that holds the key
+// may do this on roster load, so one visit from anyone scrubs names members
+// left at rest before label_blob existed. The DB gate is strictly fill-once
+// (people only, plaintext still present, no existing blob), so an HONEST
+// client only re-encodes the name the server already stored. The server
+// cannot verify the blob's content (it has no key), so a malicious MEMBER
+// could seal a different name here — a deliberate, narrow trade: it needs a
+// roster member holding the instance key, it works once per legacy row only,
+// it touches nothing but a display name, and the victim re-setting their name
+// overrides it. The alternative (leaving inactive members' real names in
+// plaintext at rest, forever) loses to that.
+func (s *Server) postLabelBackfill(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Token     string `json:"token"`
+		UserID    string `json:"user_id"`
+		LabelBlob string `json:"label_blob"`
+	}
+	if json.NewDecoder(r.Body).Decode(&body) != nil {
+		httpError(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	if !s.tokenOK(body.Token) {
+		httpError(w, http.StatusForbidden, "not a member")
+		return
+	}
+	if body.UserID == "" || body.LabelBlob == "" || len(body.LabelBlob) > 4096 {
+		httpError(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	filled, err := s.db.backfillUserLabelBlob(body.UserID, body.LabelBlob)
+	if err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	if filled {
+		out, _ := json.Marshal(map[string]any{"type": "label", "user_id": body.UserID, "label_blob": body.LabelBlob})
+		s.hub.broadcast <- outbound{data: out}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "filled": filled})
+}
+
 // postAvatar sets the caller's profile photo (an encrypted blob id, or "" to clear).
 func (s *Server) postAvatar(w http.ResponseWriter, r *http.Request) {
 	var body struct {
@@ -2179,6 +2252,9 @@ func (s *Server) postPrefs(w http.ResponseWriter, r *http.Request) {
 // readable on the join card before an invitee holds any key. "" clears it.
 func (s *Server) postGroupDescription(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAdmin(w, r) {
+		return
+	}
+	if !s.requireUnsealed(w) {
 		return
 	}
 	var body struct {
@@ -3056,6 +3132,15 @@ func (s *Server) getKeyInvite(w http.ResponseWriter, r *http.Request) {
 		if d := s.db.getGroupDescription(); d != "" {
 			resp["description"] = d
 		}
+		// Sealed branding: the invite link's #fragment carries B, so the join
+		// card decrypts the full branding set (name, description, avatar alt)
+		// from this blob instead of the plaintext fields above.
+		if s.db.brandingSealed() {
+			blob, _, _ := s.db.getConfig("branding_blob")
+			salt, _, _ := s.db.getConfig("branding_salt")
+			resp["branding_blob"] = blob
+			resp["branding_salt"] = salt
+		}
 		// A cohort invite says which access level the joiner lands in — the
 		// level NAME is branding-class by design (plaintext space policy), and
 		// like the description it's served to link-holders only.
@@ -3832,10 +3917,31 @@ func (s *Server) getGroup(w http.ResponseWriter, r *http.Request) {
 		alt, _, _ := s.db.getConfig("server_avatar_alt")
 		out["avatar_alt"] = alt
 	}
+	// Sealed branding (docs/no-plaintext.md): the flag is public (join cards
+	// need it to skip rendering ciphertext), but the blob + salt are NOT —
+	// members get them below, and invitees get them via their unguessable
+	// invite id (getKeyInvite). Serving ciphertext to bare visitors would only
+	// widen the old plaintext gating: anyone could start the offline
+	// brute-force, and any past link-holder could open the admin
+	// name/email — a tier the plaintext era kept members-only. `name` above
+	// already fell back to the compiled-in default (seal clears group_name).
+	if s.db.brandingSealed() {
+		out["sealed"] = true
+	}
 	// The administrator identity is member-only, not public branding: this
 	// endpoint is also the unauthenticated onboarding read, so only add the
 	// admin's name + contact email when a valid member token is presented.
 	if s.tokenOK(r.URL.Query().Get("token")) {
+		// Members get the sealed branding set plus the branding key wrapped
+		// under the instance key, so nobody has to re-visit an invite link.
+		if s.db.brandingSealed() {
+			blob, _, _ := s.db.getConfig("branding_blob")
+			salt, _, _ := s.db.getConfig("branding_salt")
+			out["branding_blob"] = blob
+			out["branding_salt"] = salt
+			ks, _, _ := s.db.getConfig("branding_key_sealed")
+			out["branding_key_sealed"] = ks
+		}
 		out["admin_name"] = s.db.getAdminName()
 		out["admin_email"] = s.db.getAdminEmail()
 		// The space description is member-gated like the admin identity: this
@@ -3881,8 +3987,13 @@ func (s *Server) getServerAvatar(w http.ResponseWriter, r *http.Request) {
 
 // setServerAvatar (admin) stores a new branding photo. The body is the raw image
 // bytes; the type is sniffed from the content, not trusted from a header.
+// While branding is sealed, photos go through sealBranding instead (the bytes
+// here would be readable at rest).
 func (s *Server) setServerAvatar(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAdmin(w, r) {
+		return
+	}
+	if !s.requireUnsealed(w) {
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxServerAvatarBytes)
@@ -3933,6 +4044,9 @@ func (s *Server) deleteServerAvatar(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) setGroup(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAdmin(w, r) {
+		return
+	}
+	if !s.requireUnsealed(w) {
 		return
 	}
 	var body struct {
@@ -4138,6 +4252,12 @@ func (s *Server) setSettings(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if body.AvatarAlt != nil {
+		// The one branding field in this settings grab-bag — while sealed it
+		// must 409 like every other plaintext branding setter (alt text rides
+		// inside the sealed blob instead).
+		if !s.requireUnsealed(w) {
+			return
+		}
 		if err := s.db.setConfig("server_avatar_alt", trimAltText(*body.AvatarAlt)); err != nil {
 			httpError(w, http.StatusInternalServerError, "db error")
 			return

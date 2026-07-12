@@ -284,7 +284,15 @@ export const app = defineApp({
       previewGlyph.style.display = hasPhoto ? "none" : "";
       previewPhoto.style.display = hasPhoto ? "" : "none";
       if (hasPhoto) {
-        previewPhoto.src = "/api/server-avatar?t=" + Date.now();
+        // Via the bridge: while sealed the raw endpoint serves ciphertext,
+        // and the shell hands back a decrypted object URL instead.
+        bridge.serverAvatarURL().then((url) => {
+          if (url) previewPhoto.src = url;
+          else {
+            previewGlyph.style.display = "";
+            previewPhoto.style.display = "none";
+          }
+        });
         previewPhoto.alt = alt || "";
       }
     };
@@ -366,6 +374,44 @@ export const app = defineApp({
       } else {
         invCheck.checked = !want; // revert — the server didn't take it
         flash(permsStatus, "Couldn't save — try again.");
+      }
+    };
+
+    // ---- Privacy: sealed branding (docs/no-plaintext.md) ------------------------
+    // One switch: lock the space's name, description, photo, and admin contact
+    // into a sealed blob only link-holders can open. The shell does all crypto;
+    // this is pure UI over bridge.brandingSeal/brandingUnseal.
+    const sealSec = section("Privacy");
+    const sealDesc = document.createElement("p");
+    sealDesc.style.cssText = "font-size:13px;color:var(--muted);margin:0 0 8px";
+    sealDesc.textContent =
+      "Normally the space's name, photo, and description sit on the server so invite pages can show them. " +
+      "Sealing locks them in a box only your invite links can open — the people who run the server are never sent a key. " +
+      "Messages and photos people share are always locked, either way. " +
+      "For now the iPhone and Mac apps can't open the box yet, so they show a generic name and no photo while sealed.";
+    sealSec.appendChild(sealDesc);
+    const sealCheck = switchRow(sealSec, "Seal the space's name and photo");
+    const sealStatus = statusLine(sealSec);
+    sealCheck.disabled = true;
+    bridge.brandingSealed().then((sealed) => {
+      sealCheck.checked = sealed;
+      sealCheck.disabled = false;
+    });
+    sealCheck.onchange = async () => {
+      const want = sealCheck.checked;
+      sealCheck.disabled = true;
+      const r = want ? await bridge.brandingSeal() : await bridge.brandingUnseal();
+      sealCheck.disabled = false;
+      if (r === "ok") {
+        flash(
+          sealStatus,
+          want
+            ? "Sealed. New invite links carry the key; the server holds only the locked box."
+            : "Unsealed. The name and description are readable on the server again — re-add the photo if you had one.",
+        );
+      } else {
+        sealCheck.checked = !want; // revert — the server didn't take it
+        flash(sealStatus, "Couldn't change the seal — try again.");
       }
     };
 
@@ -640,6 +686,9 @@ export const app = defineApp({
           row.style.cssText = "display:flex;align-items:center;gap:8px;padding:4px 0;cursor:pointer";
           const cb = document.createElement("input");
           cb.type = "checkbox";
+          // Escape the app-wide `input { width:100% }` rule, which would make the
+          // checkbox a full-width flex item and shove the name to the far edge.
+          cb.style.cssText = "width:18px;height:18px;flex:none;margin:0";
           cb.checked = selected.has(p.user_id);
           cb.onchange = () => (cb.checked ? selected.add(p.user_id) : selected.delete(p.user_id));
           const l = document.createElement("span");
@@ -1263,7 +1312,11 @@ export const app = defineApp({
       photoImg.style.display = has ? "" : "none";
       photoRemove.style.display = has ? "" : "none";
       altRow.style.display = has ? "" : "none"; // alt text only means something with a photo
-      if (has) photoImg.src = "/api/server-avatar?t=" + Date.now();
+      if (has)
+        bridge.serverAvatarURL().then((url) => {
+          if (url) photoImg.src = url;
+          else photoImg.style.display = "none"; // sealed, no key to open it
+        });
       photoPick.textContent = has ? "Change" : "Upload";
       paintPreview(nameInput.value.trim(), has, photoState.alt);
     };

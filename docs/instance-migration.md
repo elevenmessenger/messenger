@@ -61,6 +61,11 @@ These are the disk-backed attachment bytes the DB references by id; copy them at
 or after the DB snapshot (blobs uploaded to the source afterward are subject to
 the same gap check as messages — see step 5).
 
+**Also copy the VAPID keyfile** (`/data/<host>.vapid`, another DB sibling —
+kept out of the DB so S3 replicas never carry a private key). Without it the
+destination re-mints the pair on first boot and every member's web-push
+subscription silently breaks until their next visit re-subscribes them.
+
 ### 4. Import on the destination (preserve token + config)
 
 With the migrated DB already at `/data/<host>.db`, run `add-instance` with

@@ -477,7 +477,7 @@ func deleteInstance(reg *Registry, host string) error {
 	if err := os.MkdirAll(trash, 0o700); err != nil {
 		return fmt.Errorf("trash dir: %v", err)
 	}
-	for _, name := range []string{host + ".db", host + ".db-wal", host + ".db-shm", host + ".db" + litestream.MetaDirSuffix, host + ".env"} {
+	for _, name := range []string{host + ".db", host + ".db-wal", host + ".db-shm", host + ".db" + litestream.MetaDirSuffix, host + ".env", host + ".vapid"} {
 		src := filepath.Join(instanceDataDir, name)
 		if _, err := os.Stat(src); err == nil {
 			if err := os.Rename(src, filepath.Join(trash, name)); err != nil {

@@ -113,6 +113,32 @@ func TestMessagesThreadScoping(t *testing.T) {
 	}
 }
 
+// A delete's tombstone row (#581) rides the ordinary /api/messages read:
+// clients that were offline for the live broadcast see `tombstone_of` on a
+// fresh row and fold it as a delete. The wire shape is what old clients skip
+// (empty blob) and what the chat.json event vector pins.
+func TestMessagesTombstoneOnWire(t *testing.T) {
+	ts, srv := newTestServer(t)
+	tok, _, tid := joinedMember(t, srv, "Member")
+	m1, _ := srv.db.insertMessage(tid, "blob1", hashToken(tok))
+	m2, _ := srv.db.insertMessage(tid, "blob2", hashToken(tok))
+	if ok, err := srv.db.deleteMessage(m1.ID, hashToken(tok)); err != nil || !ok {
+		t.Fatalf("deleteMessage: ok=%v err=%v", ok, err)
+	}
+
+	// A client catching up from m2 (its watermark) receives just the tombstone.
+	r, _ := http.Get(ts.URL + "/api/messages?token=" + tok + "&thread=" + tid + "&after=" + strconv.FormatInt(m2.ID, 10))
+	var got struct {
+		Messages []Message `json:"messages"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if len(got.Messages) != 1 || got.Messages[0].TombstoneOf != m1.ID || got.Messages[0].Blob != "" {
+		t.Fatalf("catch-up page: %+v (want one tombstone of %d)", got.Messages, m1.ID)
+	}
+}
+
 func TestKeyInviteFlow(t *testing.T) {
 	ts, _ := newTestServer(t)
 

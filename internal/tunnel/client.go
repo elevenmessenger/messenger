@@ -2,6 +2,8 @@ package tunnel
 
 import (
 	"context"
+	"crypto/ed25519"
+	"encoding/base64"
 	"fmt"
 	"io"
 	"net"
@@ -19,6 +21,10 @@ type Client struct {
 	Gateway   string // gateway origin, e.g. "https://tunnel.11ch.at" (or http:// in tests)
 	LocalAddr string // where the local instance listens, e.g. "127.0.0.1:52801"
 	Version   string // informative, sent in the hello
+	// Relay mode: with Identity set the client says hello with Mode "relay"
+	// and answers the gateway's challenge, claiming (or reclaiming) the
+	// stable hostname that belongs to this keypair. Nil Identity = a trial.
+	Identity ed25519.PrivateKey
 }
 
 // Run registers, reports the assigned public host on ready, then serves dials
@@ -34,7 +40,11 @@ func (cl *Client) Run(ctx context.Context, ready func(host string)) error {
 	defer c.CloseNow()
 	c.SetReadLimit(1 << 16)
 
-	if err := writeJSON(ctx, c, ControlMsg{Type: "hello", Version: cl.Version}); err != nil {
+	hello := ControlMsg{Type: "hello", Version: cl.Version}
+	if cl.Identity != nil {
+		hello.Mode = "relay"
+	}
+	if err := writeJSON(ctx, c, hello); err != nil {
 		return err
 	}
 
@@ -68,6 +78,15 @@ func (cl *Client) Run(ctx context.Context, ready func(host string)) error {
 			return fmt.Errorf("tunnel closed: %w", err)
 		}
 		switch m.Type {
+		case "challenge":
+			if cl.Identity == nil {
+				return fmt.Errorf("gateway sent a challenge but no relay identity is set")
+			}
+			pub := base64.RawURLEncoding.EncodeToString(cl.Identity.Public().(ed25519.PublicKey))
+			sig := base64.RawURLEncoding.EncodeToString(ed25519.Sign(cl.Identity, []byte(m.Nonce)))
+			if err := writeJSON(ctx, c, ControlMsg{Type: "claim", PubKey: pub, Sig: sig}); err != nil {
+				return err
+			}
 		case "dial":
 			go cl.serveDial(ctx, m.ID)
 		case "ready":
