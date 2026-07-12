@@ -157,7 +157,7 @@
     before the first run are lost. Newest first.</p>
     <div class="table-scroll">
     <table id="sessions-table">
-      <thead><tr><th>started</th><th>model</th><th class="num">prompts</th><th class="num">redactions</th><th class="num">size</th><th>first prompt</th></tr></thead>
+      <thead><tr><th>started</th><th>who</th><th>model</th><th>summary</th></tr></thead>
       <tbody id="sessions"></tbody>
     </table>
     </div>
@@ -336,16 +336,18 @@
       a.textContent = fmtDate(s.started_at);
       tdDate.appendChild(a);
       tr.appendChild(tdDate);
+      const tdWho = document.createElement("td");
+      tdWho.textContent = s.contributor || s.source || "—";
+      tr.appendChild(tdWho);
       const tdModel = document.createElement("td");
       tdModel.className = "meta";
       tdModel.textContent = (s.models || []).join(", ") || "—";
       tr.appendChild(tdModel);
-      for (const v of [fmtInt(s.prompts), fmtInt(s.redactions), fmtBytes(s.bytes)]) {
-        const td = document.createElement("td"); td.className = "num"; td.textContent = v; tr.appendChild(td);
-      }
-      const tdSnip = document.createElement("td"); tdSnip.className = "snippet";
-      appendRedactable(tdSnip, s.first_prompt || "(no text prompt — resumed or tool-driven session)");
-      tr.appendChild(tdSnip);
+      // Haiku one-liner when the corpus has one; the session's first prompt
+      // is the AI-free fallback.
+      const tdSum = document.createElement("td"); tdSum.className = "snippet";
+      appendRedactable(tdSum, s.summary || s.first_prompt || "(no text prompt — resumed or tool-driven session)");
+      tr.appendChild(tdSum);
       body.appendChild(tr);
     }
     pager($("session-pager"), index.sessions.length, sessionPage, (n) => { sessionPage = n; renderSessions(); });

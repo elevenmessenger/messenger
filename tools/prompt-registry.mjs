@@ -21,6 +21,13 @@
 //                           to the anonymous machine label) — publishing under
 //                           your name is the same choice as publishing at all
 //
+// With ANTHROPIC_API_KEY set, each session gets a one-line Haiku summary for
+// the index — generated from the session's REDACTED prompts (nothing
+// unredacted leaves this machine), cached per session across runs, and passed
+// through the same fail-closed verifier as everything else. Without a key the
+// index falls back to each session's first prompt: the tool never *requires*
+// AI (CLAUDE.md: built to outlive it).
+//
 // Output layout (uploaded to the status bucket under prompts/):
 //   <dir>/prompts/index.json      — session index + redaction tallies
 //   <dir>/prompts/prompts.json    — every prompt (capped text), for the page's
@@ -259,6 +266,59 @@ for (const file of files) {
 }
 sessions.sort((a, b) => (b.started_at || "").localeCompare(a.started_at || ""));
 allPrompts.sort((a, b) => (b.ts || "").localeCompare(a.ts || ""));
+
+// ---- one-line session summaries (Haiku, optional) --------------------------
+// Input is the session's redacted prompts only. Cached by id+line-count so a
+// re-run only summarizes new or still-growing sessions.
+const HAIKU = "claude-haiku-4-5-20251001";
+const apiKey = process.env.ANTHROPIC_API_KEY;
+const prevSummaries = new Map();
+try {
+  for (const s of JSON.parse(readFileSync(join(outRoot, "prompts", "index.json"), "utf8")).sessions) {
+    if (s.summary) prevSummaries.set(s.id + ":" + s.lines, s.summary);
+  }
+} catch {} // first run, or no prior corpus — nothing cached
+
+async function summarize(sess) {
+  const texts = allPrompts.filter((p) => p.s === sess.id).map((p) => p.t.slice(0, 300)).reverse();
+  if (!texts.length) return null;
+  const body = {
+    model: HAIKU,
+    max_tokens: 60,
+    messages: [{ role: "user", content:
+      "One line, at most 90 characters, plain text, no quotes or trailing period: " +
+      "what was this coding session about? Base it only on the user's prompts below.\n\n" +
+      texts.join("\n---\n").slice(0, 8000) }],
+  };
+  const res = await fetch("https://api.anthropic.com/v1/messages", {
+    method: "POST",
+    headers: { "x-api-key": apiKey, "anthropic-version": "2023-06-01", "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) throw new Error("api " + res.status);
+  const out = (await res.json()).content?.find((b) => b.type === "text")?.text?.trim();
+  return out ? out.split("\n")[0].slice(0, 120) : null;
+}
+
+if (apiKey && !checkOnly) {
+  let done = 0, fresh = 0, failed = 0;
+  const queue = [...sessions];
+  await Promise.all(Array.from({ length: 4 }, async () => {
+    for (let s; (s = queue.shift()); ) {
+      const cached = prevSummaries.get(s.id + ":" + s.lines);
+      if (cached) s.summary = cached;
+      else {
+        try { s.summary = redactString((await summarize(s)) || "", {}) || undefined; fresh++; }
+        catch { failed++; } // no summary — the page falls back to first_prompt
+      }
+      if (++done % 50 === 0) console.log("summaries: " + done + "/" + sessions.length);
+    }
+  }));
+  console.log("summaries: " + sessions.length + " sessions (" + fresh + " new, " + failed + " failed)");
+} else if (!checkOnly) {
+  console.log("summaries: skipped (no ANTHROPIC_API_KEY) — index falls back to first prompts");
+  for (const s of sessions) { const c = prevSummaries.get(s.id + ":" + s.lines); if (c) s.summary = c; }
+}
 
 const index = {
   generated_at: new Date().toISOString(),
