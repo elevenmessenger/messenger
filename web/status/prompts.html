@@ -296,18 +296,55 @@
     return d;
   }
 
+  // The corpus is per-contributor: prompts/contributors.json lists every
+  // slug, each with its own index/prompts/issues under prompts/<slug>/…, and
+  // the page merges them here. A corpus published before the manifest existed
+  // (flat prompts/index.json) still loads via the fallback.
+  const prefixById = new Map(); // session id → "slug/" for transcript fetches
+  const jf = async (p) => { const r = await fetch(p); if (!r.ok) throw 0; return r.json(); };
   let index, promptsDoc;
   try {
-    index = await (await fetch("./prompts/index.json")).json();
-    promptsDoc = await (await fetch("./prompts/prompts.json")).json();
+    let sessions = [], prompts = [], why = {}, omitted = 0, source = null;
+    try {
+      const manifest = await jf("./prompts/contributors.json");
+      const parts = (await Promise.all((manifest.contributors || []).map(async (c) => {
+        try {
+          const idx = await jf("./prompts/" + encodeURIComponent(c.slug) + "/index.json");
+          const pr = await jf("./prompts/" + encodeURIComponent(c.slug) + "/prompts.json").catch(() => ({ prompts: [] }));
+          const iss = await jf("./prompts/" + encodeURIComponent(c.slug) + "/issues.json").catch(() => ({}));
+          return { slug: c.slug, idx, pr, iss };
+        } catch { return null; } // listed but not uploaded yet
+      }))).filter(Boolean);
+      if (!parts.length) throw 0;
+      for (const p of parts) {
+        for (const s of p.idx.sessions || []) { prefixById.set(s.id, p.slug + "/"); sessions.push(s); }
+        prompts.push(...(p.pr.prompts || []));
+        Object.assign(why, p.idx.why || {});
+        Object.assign(ISSUES, p.iss || {});
+        omitted += (p.idx.totals && p.idx.totals.omitted) || 0;
+        source = source || p.idx.source;
+      }
+    } catch {
+      // pre-manifest flat layout
+      const idx = await jf("./prompts/index.json");
+      sessions = idx.sessions || []; why = idx.why || {};
+      omitted = (idx.totals && idx.totals.omitted) || 0; source = idx.source;
+      prompts = (await jf("./prompts/prompts.json").catch(() => ({ prompts: [] }))).prompts || [];
+      try { Object.assign(ISSUES, await jf("./prompts/issues.json")); } catch {}
+    }
+    sessions.sort((a, b) => (b.started_at || "").localeCompare(a.started_at || ""));
+    index = { sessions, why, source, totals: {
+      sessions: sessions.length,
+      prompts: sessions.reduce((a, s) => a + (s.prompts || 0), 0),
+      redactions: sessions.reduce((a, s) => a + (s.redactions || 0), 0),
+      withheld: sessions.filter((s) => s.withheld).length,
+      omitted,
+    } };
+    promptsDoc = { prompts };
   } catch {
     $("totals").textContent = "The registry corpus hasn’t been uploaded yet.";
     return;
   }
-  try {
-    const r = await fetch("./prompts/issues.json");
-    if (r.ok) ISSUES = await r.json();
-  } catch {} // no titles — GitHub links fall back to repo#n
   WHY = index.why || {};
   const allPrompts = promptsDoc.prompts || [];
   const contributors = [...new Set(allPrompts.map((p) => p.c).filter(Boolean))];
@@ -498,13 +535,13 @@
     $("viewer-status").textContent = "Loading transcript (" + fmtBytes(s.bytes) + ")…";
     let raw, gists = {};
     try {
-      raw = await (await fetch("./prompts/" + encodeURIComponent(id) + ".jsonl")).text();
+      raw = await (await fetch("./prompts/" + (prefixById.get(id) || "") + encodeURIComponent(id) + ".jsonl")).text();
     } catch {
       $("viewer-status").textContent = "Couldn’t load the transcript.";
       return;
     }
     try {
-      const r = await fetch("./prompts/" + encodeURIComponent(id) + ".sum.json");
+      const r = await fetch("./prompts/" + (prefixById.get(id) || "") + encodeURIComponent(id) + ".sum.json");
       if (r.ok) gists = (await r.json()).gists || {};
     } catch {} // no gists — labels fall back to each reply's first line
     $("viewer-status").hidden = true;

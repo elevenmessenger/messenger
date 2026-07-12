@@ -357,6 +357,37 @@ transcript, but that becomes a *requirement* on other contributors only once
 agreed with them — don't encode it as a rule anywhere until that conversation
 has happened.
 
+**Bucket layout is per-contributor** — corpora can never clobber each other:
+
+```
+prompts/contributors.json        ← the manifest: [{ slug, name }] the page merges
+prompts/<slug>/index.json        ← one prefix per contributor (slug = kebab-cased
+prompts/<slug>/prompts.json        --contributor name); everything the tool
+prompts/<slug>/issues.json         builds lands under the contributor's own slug
+prompts/<slug>/<session>.jsonl
+prompts/<slug>/<session>.sum.json
+```
+
+The tool merges this machine's entry into the *live* manifest (a public read —
+no creds needed) before writing contributors.json, so uploading it never drops
+other contributors. If it prints the OFFLINE warning, don't upload the
+manifest from that build — re-run online.
+
+**How another contributor joins** (their choice, per the policy above): run
+the tool on their machine with `--contributor "Their Name"` (plus their own
+`--personal` / `--sessions` files and the security sweep — same rules for
+everyone), then publish their prefix one of two ways:
+
+- **With bucket creds** (mint a scoped IAM key allowing PutObject on
+  `prompts/<their-slug>/*` + `prompts/contributors.json` only): run the two
+  `aws s3` commands the tool prints — `sync` of their own prefix, `cp` of the
+  manifest.
+- **Without creds**: `tar czf corpus.tgz -C <out>/prompts <slug>
+  contributors.json` and hand the tarball to an operator, who extracts and
+  runs the same two commands from the router box (`set -a; . /data/status.env;
+  set +a` for the creds). The operator never edits the corpus — the
+  contributor's build is what publishes, fail-closed scan and all.
+
 Accruing a machine's sessions:
 
 1. `node tools/prompt-registry.mjs --out <dir>` (from the repo root) — sweeps
@@ -367,11 +398,13 @@ Accruing a machine's sessions:
    whole-corpus-per-machine for now; per-session accrual can come later if
    two machines ever need to merge into one index.
 2. Upload the corpus straight to the status bucket (it's far too large to
-   commit — a quarter GB and growing):
-   `aws s3 sync <dir>/prompts s3://eleven-status-<account>/prompts
-   --cache-control max-age=300` (run it on the box with the status-publisher
-   creds — `set -a; . /data/status.env; set +a` — or anywhere with
-   equivalent PutObject rights).
+   commit — a quarter GB and growing). The tool prints the exact commands:
+   `aws s3 sync <dir>/prompts/<slug> s3://eleven-status-<account>/prompts/<slug>
+   --delete --cache-control max-age=300`, then `aws s3 cp` the manifest (run
+   on the box with the status-publisher creds — `set -a; . /data/status.env;
+   set +a` — or anywhere with equivalent PutObject rights). Sync **only your
+   own prefix**; the manifest upload is a `cp`, never a sync with `--delete`
+   at the `prompts/` root, which would erase other contributors.
 3. `prompts.html` itself is a committed viewer page: copy it to the box's
    `/opt/lchat/status-pages/` like the other pages; the 5-minute publish
    re-uploads it.
