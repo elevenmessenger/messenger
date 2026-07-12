@@ -889,13 +889,40 @@ func runDeploy(args []string) {
 		}
 		if rt.Hibernate {
 			// No unit to restart — and starting one would fight the activator's
-			// child for the socket. Skip quietly in a fleet promote; refuse
-			// loudly when the operator named this host.
-			if *all {
-				fmt.Printf("skipped %s (hibernating — flip it back to deploy: lchat hibernate %s --off)\n", host, host)
+			// child for the socket. A --version deploy is still meaningful as a
+			// pure repoint (the next wake execs it — same dance as the
+			// auto-updater's hibernating phase, and the rescue path for a bad
+			// repointed build). A plain restart-deploy has nothing to restart.
+			if ver == "" {
+				if *all {
+					fmt.Printf("skipped %s (hibernating — nothing to restart; use --version to repoint)\n", host)
+					continue
+				}
+				die("deploy %s: instance is hibernating (no unit to restart) — use --version to repoint it for its next wake", host)
+			}
+			cur, _ := liveVersion(host)
+			if cur == ver {
+				fmt.Printf("deployed %s (already on %s)\n", host, ver)
 				continue
 			}
-			die("deploy %s: instance is hibernating (activator-managed, no unit) — flip it back first: lchat hibernate %s --off", host, host)
+			if err := pointLive(host, ver); err != nil {
+				die("deploy %s: %v", host, err)
+			}
+			if err := reg.setVersions(host, ver, cur); err != nil {
+				die("deploy %s: repointed but recording the version failed: %v", host, err)
+			}
+			fmt.Printf("deployed %s @ %s (hibernating — no health check; runs it on next wake)\n", host, ver)
+			if *pinFlag {
+				// The pin lives in the instance's DB, written over its socket —
+				// which wakes it, onto the build just repointed. Deliberate: a
+				// pinned deploy is a canary, and its operator is about to poke
+				// it anyway.
+				if err := pinHost(rt, ver); err != nil {
+					die("deploy %s: deployed @ %s but PINNING FAILED (%v) — the next update pass may move it; retry with `lchat update pin %s %s`", host, ver, err, host, ver)
+				}
+				fmt.Printf("pinned %s to %s (auto-updates paused; the pin write woke it)\n", host, ver)
+			}
+			continue
 		}
 		unit := *unitTmpl + host
 
@@ -963,7 +990,10 @@ func deployHostVersion(reg *Registry, rt *Route, unit, ver string) (changed bool
 		return false, fmt.Errorf("failed health check (%v), rolled back to %q", err, prev)
 	}
 	rt.PrevVersion, rt.Version = prev, ver
-	if err := reg.upsert(*rt); err != nil {
+	// Narrow UPDATE, not a full upsert: rt was read before a possibly-long
+	// download, and writing every column back would clobber whatever the
+	// activator or an operator changed meanwhile (next_due, hibernate).
+	if err := reg.setVersions(host, ver, prev); err != nil {
 		return true, fmt.Errorf("record version: %v", err)
 	}
 	restartBotSidecar(host)
