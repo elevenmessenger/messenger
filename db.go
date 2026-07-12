@@ -3068,6 +3068,14 @@ func (db *DB) listReports(forAdminID string) ([]Report, error) {
 	return out, rows.Err()
 }
 
+// openReportCount is what the report notification says — "N waiting" is
+// queue metadata the server already holds, never content.
+func (db *DB) openReportCount() int {
+	var n int
+	db.sql.QueryRow("SELECT COUNT(*) FROM reports WHERE status = 'open'").Scan(&n)
+	return n
+}
+
 // resolveReport records the outcome. Reports whether the row was still open
 // (a second resolver loses, keeping one outcome per report).
 func (db *DB) resolveReport(id, action, resolvedBy string) (bool, error) {
