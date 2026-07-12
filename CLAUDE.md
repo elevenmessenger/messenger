@@ -512,7 +512,9 @@ sessions (they trample each other):
   stored in 1Password — everything about them dies with the session.
 - Corollary for fleet-wide operations (channel changes, unpin sweeps,
   `deploy --all`): check `lchat update status` first — every `AUTO=pinned`
-  row is someone's live canary; leave it alone.
+  row is someone's live canary; leave it alone. (`deploy --all --version`
+  now skips pinned rows by itself; `--include-pinned` is the deliberate
+  override. The check still matters for channel changes and unpin sweeps.)
 
 ## Dev CLI (`tools/dev`)
 

@@ -843,9 +843,10 @@ func runDeploy(args []string) {
 	fs := flag.NewFlagSet("deploy", flag.ExitOnError)
 	registryPath := fs.String("registry", envOr("LCHAT_REGISTRY", "/data/registry.db"), "router registry SQLite path")
 	unitTmpl := fs.String("unit", envOr("LCHAT_UNIT", "lchat@"), "systemd instance unit template prefix")
-	all := fs.Bool("all", false, "deploy every instance, one at a time")
+	all := fs.Bool("all", false, "deploy every instance, one at a time (skips pinned canaries — see --include-pinned)")
 	verFlag := fs.String("version", "", "point the instance(s) at this staged version before restarting (see `lchat stage`)")
 	pinFlag := fs.Bool("pin", false, "also pin the instance(s) to --version, so the auto-updater leaves them alone (the canary flow)")
+	includePinned := fs.Bool("include-pinned", false, "let --all move pinned instances too (a pinned host is someone's live canary — override deliberately)")
 	_ = fs.Parse(reorderFlagsFirst(fs, args))
 
 	ver := strings.TrimSpace(*verFlag)
@@ -859,6 +860,9 @@ func runDeploy(args []string) {
 	}
 	if *pinFlag && ver == "" {
 		die("deploy: --pin requires --version (a pin names one exact build)")
+	}
+	if *pinFlag && *all {
+		die("deploy: --pin with --all would pin the whole fleet — pin one canary at a time")
 	}
 
 	unlock, err := acquireDeployLock()
@@ -886,6 +890,20 @@ func runDeploy(args []string) {
 		}
 		if rt.Kind != "instance" {
 			die("deploy %s: not an instance (kind %q) — only messenger instances are deployed", host, rt.Kind)
+		}
+		// A fleet sweep leaves pinned instances alone: a pin is someone's live
+		// canary (CLAUDE.md § per-session canaries), and until now only the
+		// AUTO-updater honoured it — `deploy --all` was the loophole that
+		// stomped a pinned canary onto the channel build while its pin sat
+		// intact. Naming a host explicitly still deploys it (that's intent);
+		// --include-pinned overrides the sweep on purpose.
+		if *all && ver != "" && !*includePinned {
+			if skip, why := sweepSkipsPinned(rt, ver); skip {
+				fmt.Printf("skipped %s (%s — move it with `lchat deploy %s --version %s --pin`, or rerun with --include-pinned)\n", host, why, host, ver)
+				continue
+			} else if why != "" {
+				fmt.Printf("note: %s: %s\n", host, why)
+			}
 		}
 		if rt.Hibernate {
 			// No unit to restart — and starting one would fight the activator's
@@ -961,6 +979,31 @@ func runDeploy(args []string) {
 				host, prefs.Pin, host, ver, host)
 		}
 	}
+}
+
+// sweepSkipsPinned decides whether a fleet sweep (`deploy --all --version`)
+// leaves this host alone, returning the reason to print either way. Split
+// failure policies, both deliberate:
+//   - a RUNNING host whose prefs can't be fetched is probably crashed — the
+//     sweep is how it gets rescued, so deploy anyway (with a note);
+//   - a HIBERNATING host whose parked DB can't be read fails CLOSED (skip),
+//     matching the auto-updater: its pin may live only in the unreadable
+//     copy, and "the one host that must not move, moves" is the failure
+//     that matters. It converges once a wake leaves a warm local DB.
+func sweepSkipsPinned(rt *Route, ver string) (skip bool, why string) {
+	var prefs updatePrefs
+	var err error
+	if rt.Hibernate {
+		if prefs, err = hibernatingPrefs(rt.Host); err != nil {
+			return true, fmt.Sprintf("hibernating and its parked prefs are unreadable (%v) — pin unknown, left alone", err)
+		}
+	} else if prefs, err = fetchUpdatePrefs(rt.Socket); err != nil {
+		return false, fmt.Sprintf("couldn't read update prefs (%v) — deploying anyway", err)
+	}
+	if prefs.Pin != "" && prefs.Pin != ver {
+		return true, "pinned to " + prefs.Pin + " — a canary"
+	}
+	return false, ""
 }
 
 // deployHostVersion is the one per-host apply dance, shared by `deploy
