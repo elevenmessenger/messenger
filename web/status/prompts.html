@@ -90,6 +90,7 @@
   th { color: var(--ink-2); font-weight: 600; }
   td.num, th.num { text-align: right; padding-right: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
   .snippet { color: var(--ink-2); overflow-wrap: anywhere; }
+  .lbl { color: var(--ink-2); font-size: 0.85em; text-transform: uppercase; letter-spacing: 0.04em; margin-right: 6px; }
   mark.redaction {
     background: var(--redact-bg); color: var(--redact-ink);
     border-radius: 4px; padding: 0 4px; font-size: 0.85em; white-space: nowrap;
@@ -373,17 +374,25 @@
         body.appendChild(tr);
         continue;
       }
-      // Haiku one-liner as the headline (first prompt is the AI-free
-      // fallback), with the session's latest prompt as a muted second line.
+      // Labelled lines so a summary is never mistaken for a prompt: the Haiku
+      // summary headlines when present, with the first (and latest) prompts
+      // beneath; without one, the first prompt headlines under its own label.
       const tdSum = document.createElement("td");
-      const head = document.createElement("div");
-      appendRedactable(head, s.summary || s.first_prompt || "(no text prompt — resumed or tool-driven session)");
-      tdSum.appendChild(head);
-      if (s.last_prompt && (s.summary || s.prompts > 1)) {
-        const tail = document.createElement("div"); tail.className = "snippet";
-        appendRedactable(tail, "latest: " + s.last_prompt);
-        tdSum.appendChild(tail);
+      const line = (label, text, muted) => {
+        const div = document.createElement("div");
+        if (muted) div.className = "snippet";
+        const l = document.createElement("span"); l.className = "lbl"; l.textContent = label;
+        div.appendChild(l);
+        appendRedactable(div, text);
+        tdSum.appendChild(div);
+      };
+      if (s.summary) {
+        line("summary", s.summary, false);
+        if (s.first_prompt) line("first", s.first_prompt, true);
+      } else {
+        line("first prompt", s.first_prompt || "(no text prompt — resumed or tool-driven session)", false);
       }
+      if (s.last_prompt && s.prompts > 1) line("latest", s.last_prompt, true);
       tr.appendChild(tdSum);
       body.appendChild(tr);
     }
