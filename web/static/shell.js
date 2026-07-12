@@ -55,7 +55,9 @@ import { emojify, emojiMatches } from "/static/emoji.js";
 import { startBootScene, finishBootScene } from "/static/bootscene.js";
 import { encodeBlurhash } from "/static/blurhash.js";
 import { MESSAGE_TYPE_TYPING } from "/static/message.js";
+import { createIntegrity } from "/static/integrity.js";
 import {
+  registerFloorCommand,
   setEmitTransport,
   setScheduleTransport,
   setEphemeralTransport,
@@ -2180,7 +2182,7 @@ async function applyThreads(r) {
     readMarks[t.id] = Math.max(readMarks[t.id] || 0, t.last_read_at || 0);
     if (t.last_blob && threadKeys[t.id]) {
       try {
-        const payload = await decrypt(threadKeys[t.id], t.last_blob);
+        const payload = takeGossip(await decrypt(threadKeys[t.id], t.last_blob), false);
         // A typed app event (e.g. vault.add) has no .text — previewText would
         // read it as an empty chat message and render "Name: " with nothing
         // after the colon. Route it through the OWNING APP's preview hook
@@ -3500,6 +3502,135 @@ function offerAppReload() {
   b.append(msg, row);
 }
 
+// ---- tamper evidence (docs/tamper-evidence.md, integrity.js) -------------
+// The client verifies the instance's signed checkpoint chain and gossips its
+// verified head inside encrypted payloads — the server can't read the gossip,
+// so it can't selectively strip it, and two members shown different histories
+// betray the fork to each other. Detection only: alerts surface via the
+// /integrity command, never a banner (that UX needs its own pass).
+const integrity = createIntegrity({
+  store: localStorage,
+  fetchPage: (after) =>
+    fetch(`/api/checkpoints?token=${encodeURIComponent(session.token)}&after=${after}`).then((r) => (r.ok ? r.json() : null)),
+  // A new integrity FAILURE raises the banner (a pulled self-check via
+  // /integrity is enough for "all clear"; a failure has to come find you).
+  onAlert: () => renderIntegrityBanner(),
+});
+let integrityTimer = null; // slow poll while the socket is open
+
+// Plain-language line per alert kind — members, not developers. Every kind
+// here is a server misbehaviour the E2E rule is meant to make impossible to
+// hide; the wording says what it means and what to do, without jargon.
+function integrityAlertMessage(kind) {
+  switch (kind) {
+    case "gossip-fork":
+      return "Your record of this space's history disagrees with another member's. A trustworthy server shows everyone the same history — this one may not have.";
+    case "rollback":
+      return "This space's server served an older version of its history than your device had already verified.";
+    case "withheld":
+      return "Another member has verified activity in this space that this space's server won't show you.";
+    case "bad-signature":
+    case "malformed":
+      return "This space's activity record failed its cryptographic check — it may have been altered.";
+    case "broken-link":
+    case "bad-chain-hash":
+    case "gap":
+    case "row-drift":
+      return "This space's activity record doesn't hold together as it should — a sign it may have been altered.";
+    default:
+      return "This space failed an integrity check.";
+  }
+}
+
+// renderIntegrityBanner shows/updates the top failure band from the monitor's
+// unresolved alerts. Called on every new alert and once on boot (a failure
+// recorded in a past session must greet you). Never shown for "all clear".
+function renderIntegrityBanner() {
+  const el = document.getElementById("integrity-banner");
+  if (!el) return;
+  const alerts = integrity.unresolvedAlerts();
+  if (!alerts.length) {
+    el.classList.add("hidden");
+    el.replaceChildren();
+    return;
+  }
+  const latest = alerts[alerts.length - 1];
+  el.replaceChildren();
+  const icon = document.createElement("span");
+  icon.className = "ib-icon";
+  icon.textContent = "⚠️";
+  icon.setAttribute("aria-hidden", "true");
+  const text = document.createElement("div");
+  text.className = "ib-text";
+  const title = document.createElement("div");
+  title.className = "ib-title";
+  title.textContent = alerts.length > 1 ? `Integrity check failed (${alerts.length} alerts)` : "Integrity check failed";
+  const body = document.createElement("div");
+  body.textContent = `${integrityAlertMessage(latest.kind)} Keep this device — its records are the evidence — and contact your space's admin.`;
+  text.append(title, body);
+  const actions = document.createElement("div");
+  actions.className = "ib-actions";
+  const details = document.createElement("button");
+  details.type = "button";
+  details.className = "ib-primary";
+  details.textContent = "What's this?";
+  details.addEventListener("click", () => {
+    // Answer in place: run /integrity so the full read-out lands in the open
+    // feed as a private notice (same sink the composer uses for commands).
+    if (activeId) runCommand("/integrity", activeId, (r) => appendNotice(activeId, r));
+  });
+  const dismiss = document.createElement("button");
+  dismiss.type = "button";
+  dismiss.textContent = "Dismiss";
+  dismiss.addEventListener("click", () => {
+    integrity.acknowledge();
+    renderIntegrityBanner();
+  });
+  actions.append(details, dismiss);
+  el.append(icon, text, actions);
+  el.classList.remove("hidden");
+}
+
+// takeGossip inspects and strips a decrypted payload's `_ckpt` before anything
+// downstream (folds, previews, app snapshots, the sandbox) sees it. Applied at
+// EVERY message-decrypt site, live and history alike — the host chooses which
+// path a message arrives by, so gossip that only counted when live would let
+// it route damning messages through catch-up. countPeer guards the stats:
+// own echoes and history refolds compare (evidence is evidence) but don't
+// inflate "peer heads compared".
+function takeGossip(payload, countPeer) {
+  if (payload && payload._ckpt) {
+    try {
+      integrity.gossipIn(payload._ckpt, { countPeer: !!countPeer });
+    } catch {}
+    delete payload._ckpt;
+  }
+  return payload;
+}
+
+registerFloorCommand("/integrity", {
+  desc: "Check this space's tamper-evidence chain (only visible to you)",
+  run: (_args, _threadId, reply) => {
+    const st = integrity.state();
+    const lines = [];
+    if (!st.head) {
+      lines.push("No verified checkpoints yet — the chain starts with this space's first activity.");
+    } else {
+      lines.push(`Verified head: entry ${st.head.seqTo}, chain ${st.head.chain.slice(0, 12)}…`);
+      if (st.stats.lastPollAt) lines.push(`Last checked: ${new Date(st.stats.lastPollAt).toLocaleString()}`);
+      lines.push(st.sigOk ? "Signatures: verified (Ed25519)" : "Signatures: not checked (this browser lacks WebCrypto Ed25519); hash chain still verified");
+      const seen = st.stats.gossipSeen || 0;
+      if (seen) lines.push(`Peer heads compared: ${seen} (${st.stats.gossipMatch || 0} matched)`);
+    }
+    if (st.alerts && st.alerts.length) {
+      lines.push(`⚠️ ${st.alerts.length} integrity alert(s) — latest: ${st.alerts.at(-1).kind}. Keep this device's records and contact your admin.`);
+    } else {
+      lines.push("No integrity alerts.");
+    }
+    reply({ text: lines.join("\n") });
+  },
+});
+
 // ---- mini-apps ----------------------------------------------------------
 // Mini-app events ride the exact same encrypted-message path as chat: the app
 // only produces a typed payload, and the transport wraps it with the same
@@ -3509,6 +3640,10 @@ setEmitTransport((threadId, event) => {
   if (!key || !ws || ws.readyState !== WebSocket.OPEN) return Promise.resolve(false);
   const payload = { ...event, name: session.name, ts: Date.now() };
   if (myUserId) payload.uid = myUserId;
+  // Tuck our verified chain head into the encrypted payload (tamper-evidence
+  // gossip) — peers compare it against their own view; apps never see it.
+  const head = integrity.gossipOut();
+  if (head) payload._ckpt = head;
   return encrypt(key, payload).then((blob) => {
     ws.send(JSON.stringify({ type: "msg", thread_id: threadId, blob }));
     return true;
@@ -4698,7 +4833,7 @@ async function seedAppState(threadId) {
     for (const m of msgs) {
       after = Math.max(after, m.id);
       try {
-        const data = await decrypt(threadKeys[threadId], m.blob);
+        const data = takeGossip(await decrypt(threadKeys[threadId], m.blob), false);
         if (isAppType(data.type)) foldEvent(threadId, data, { id: m.id, ts: data.ts });
       } catch {}
     }
@@ -5954,7 +6089,7 @@ async function chatAppFoldMessage(threadId, m) {
     return;
   }
   try {
-    const data = await decrypt(threadKeys[threadId], m.blob);
+    const data = takeGossip(await decrypt(threadKeys[threadId], m.blob), false);
     if (data.type === "reaction") {
       foldHostEvent(threadId, "chat", { type: "chat.reaction", targetSid: data.targetSid, emoji: data.emoji, uid: data.uid, on: data.on, ts: data.ts });
       return;
@@ -6083,7 +6218,7 @@ async function foldAppThreadMessage(threadId, ownerApp, m) {
     return;
   }
   try {
-    const data = await decrypt(threadKeys[threadId], m.blob);
+    const data = takeGossip(await decrypt(threadKeys[threadId], m.blob), false);
     if (isAppType(data.type)) {
       foldEvent(threadId, data, { id: m.id, ts: data.ts });
       foldAppEventBubble(threadId, ownerApp, data, { id: m.id, ts: data.ts });
@@ -6216,7 +6351,7 @@ async function openAppThreadView(id, gen, appName = threadApp[id], ownerApp = nu
       if (appName === "chat") await chatAppFoldMessage(id, m);
       else {
         try {
-          const data = await decrypt(threadKeys[id], m.blob);
+          const data = takeGossip(await decrypt(threadKeys[id], m.blob), false);
           if (isAppType(data.type)) foldEvent(id, data, { id: m.id, ts: data.ts });
         } catch {}
       }
@@ -7099,6 +7234,13 @@ function connectWS() {
     pingTimer = setInterval(() => {
       if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "ping" }));
     }, 25000);
+    // Tamper evidence: verify any new checkpoints now, then on a slow tick —
+    // the sweep server-side runs every 5 minutes, so match its cadence. Show
+    // the failure banner up front if a past session left an unresolved alert.
+    if (integrityTimer) clearInterval(integrityTimer);
+    renderIntegrityBanner();
+    integrity.poll();
+    integrityTimer = setInterval(() => integrity.poll(), 5 * 60 * 1000);
     // A reconnect (not the first connect) means we were offline — pull anything
     // the socket missed while it was down. The initial connect follows boot()'s
     // fresh load, so there's nothing to catch up on then. Presence transitions
@@ -7395,6 +7537,10 @@ function connectWS() {
     try {
       payload = await decrypt(threadKeys[tid], msg.blob);
     } catch {}
+    // Tamper-evidence gossip: compare the sender's chain head against ours and
+    // strip it before anything downstream (folds, previews) sees the payload.
+    // Own echoes still compare (per-device split view) but don't count as peers.
+    takeGossip(payload, payload && payload.uid && payload.uid !== myUserId);
     // A reaction event: fold it so the target bubble's chips update live, then
     // stop — reactions stay silent in the thread list (no preview, no unread
     // dot, no native notify), like the plaintext reaction frames they replace.
@@ -7495,6 +7641,10 @@ function connectWS() {
     if (pingTimer) {
       clearInterval(pingTimer);
       pingTimer = null;
+    }
+    if (integrityTimer) {
+      clearInterval(integrityTimer);
+      integrityTimer = null;
     }
     // Only flash "Reconnecting…" if the outage persists past a brief blip.
     if (!reconnectStatusTimer) {
