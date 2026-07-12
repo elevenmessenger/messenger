@@ -928,3 +928,41 @@ func TestUpdatePassRepointsHibernating(t *testing.T) {
 	}
 	assertLive("h1.hib", "new1234")
 }
+
+func TestStatusPrefsReadsParkedDB(t *testing.T) {
+	oldData := instanceDataDir
+	instanceDataDir = t.TempDir()
+	t.Cleanup(func() { instanceDataDir = oldData })
+	deadSocket := filepath.Join(t.TempDir(), "no.sock")
+
+	// A sleeping pinned canary: nothing listens on its socket, its prefs live
+	// only in the parked DB — status must show them, not "?" (an invisible pin
+	// is how a fleet operation stomps a canary).
+	db, err := openDB(filepath.Join(instanceDataDir, "h1.hib.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for k, v := range map[string]string{"update_channel": "edge", "update_pin": "pin1234"} {
+		if err := db.setConfig(k, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	db.sql.Close()
+
+	p, err := statusPrefs(Route{Host: "h1.hib", Hibernate: true, Socket: deadSocket})
+	if err != nil {
+		t.Fatalf("statusPrefs: %v", err)
+	}
+	if p.Channel != "edge" || p.Pin != "pin1234" {
+		t.Fatalf("prefs = %+v, want edge/pin1234", p)
+	}
+
+	// Fail-closed both ways: a sleeping host with no local DB stays an honest
+	// "?", and a unit-managed host's dead socket never falls back to a DB read.
+	if _, err := statusPrefs(Route{Host: "h2.hib", Hibernate: true, Socket: deadSocket}); err == nil {
+		t.Fatal("expected an error for an absent parked DB")
+	}
+	if _, err := statusPrefs(Route{Host: "h1.hib", Hibernate: false, Socket: deadSocket}); err == nil {
+		t.Fatal("expected an error for a dead socket on a unit-managed host")
+	}
+}

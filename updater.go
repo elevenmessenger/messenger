@@ -686,6 +686,19 @@ func runUpdateRun(args []string) {
 	}
 }
 
+// statusPrefs resolves the prefs a status row shows: the live socket when the
+// host answers; a hibernating host's parked DB (the same fail-closed read the
+// update pass trusts) when it doesn't. The error keeps the caller's honest
+// "?" for a host unreadable either way — status must never guess what an
+// admin chose.
+func statusPrefs(rt Route) (updatePrefs, error) {
+	p, err := fetchUpdatePrefs(rt.Socket)
+	if err != nil && rt.Hibernate {
+		return hibernatingPrefs(rt.Host)
+	}
+	return p, err
+}
+
 // runUpdateStatus prints where every instance stands relative to its channel.
 func runUpdateStatus(args []string) {
 	fs := flag.NewFlagSet("update status", flag.ExitOnError)
@@ -708,7 +721,7 @@ func runUpdateStatus(args []string) {
 			continue
 		}
 		channel, auto := "?", "?"
-		if prefs, err := fetchUpdatePrefs(rt.Socket); err == nil {
+		if prefs, err := statusPrefs(rt); err == nil {
 			channel = prefs.Channel
 			switch {
 			case prefs.Pin != "":
