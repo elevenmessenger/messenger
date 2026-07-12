@@ -62,16 +62,17 @@ final class ComposerTypeaheadTests: XCTestCase {
         // itself: the panel commands (/emoji, /gif — the command-host webview,
         // #497), /me, and theming (SlashCommands.swift) — and nothing that
         // only a bot could answer (/help would post into the void). Ordered
-        // like the web's commandCatalog: panels, /me, then the bot floor.
-        XCTAssertEqual(commandNames(hasBot: false), ["/emoji", "/gif", "/me", "/theme", "/themes"])
+        // like the web's commandCatalog: panels, /me, /integrity, then the bot floor.
+        XCTAssertEqual(commandNames(hasBot: false), ["/emoji", "/gif", "/me", "/integrity", "/theme", "/themes"])
     }
 
     func testBotfulChatOffersTheFullFloor() {
-        // Nine commands exist with a bot present but the typeahead caps at 8
-        // (the web's cap too) — the ordering guarantees the victim is the
-        // TAIL of the bot list (/profile), never /me or a panel command.
+        // Ten commands exist with a bot present but the typeahead caps at 8
+        // (the web's cap too) — the ordering guarantees the victims are the
+        // TAIL of the bot list (/light, /profile), never /me, /integrity, or a
+        // panel command.
         XCTAssertEqual(commandNames(hasBot: true),
-                       ["/emoji", "/gif", "/me", "/help", "/theme", "/themes", "/dark", "/light"])
+                       ["/emoji", "/gif", "/me", "/integrity", "/help", "/theme", "/themes", "/dark"])
         // Every bot command is still reachable the moment its prefix is typed —
         // the cap hides, it never disables.
         for expected in botCommands.map(\.name) {
@@ -165,7 +166,7 @@ final class ComposerTypeaheadTests: XCTestCase {
         let bare = ComposerToken(kind: .command, query: "", start: 0)
         XCTAssertEqual(typeaheadItems(bare, roster: roster, myUserId: "u2", hasBot: false,
                                       appCommands: add).map(\.insert),
-                       ["/add ", "/emoji ", "/gif ", "/me ", "/theme ", "/themes "],
+                       ["/add ", "/emoji ", "/gif ", "/me ", "/integrity ", "/theme ", "/themes "],
                        "no bot → the local verb leads; client-answered floor follows")
         XCTAssertEqual(typeaheadItems(bare, roster: roster, myUserId: "u2", hasBot: true,
                                       appCommands: add).map(\.insert).first,

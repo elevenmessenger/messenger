@@ -165,6 +165,14 @@ public struct MessagePayload: Codable, Equatable, Sendable {
     public var emoji: String?     // the reaction emoji
     public var on: Bool?          // true to add, false to remove
 
+    // Tamper-evidence gossip (docs/tamper-evidence.md, #573): the sender's
+    // verified checkpoint head, `[seqTo, chain]`, riding inside the encrypted
+    // payload so the server can neither read nor selectively strip it. Host
+    // metadata, never chat content — read by the integrity monitor, then
+    // ignored by rendering (the web strips it before folds; native just never
+    // renders it). Optional, so it's absent on messages that don't gossip.
+    public var _ckpt: CkptGossip?
+
     /// Mirrors web/static/message.js acceptsMessageType: render untyped (legacy)
     /// and "chat" payloads; skip unknown future kinds rather than mis-render them.
     public var isRenderableChat: Bool { type == nil || type == "chat" }

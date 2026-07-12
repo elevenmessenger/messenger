@@ -94,7 +94,16 @@ struct ThreadListView: View {
         // quiet a cue when a chat silently vanished from the list. Occupies
         // safe-area space (never floats over rows), with a one-tap way back.
         .safeAreaInset(edge: .top, spacing: 0) {
-            if filtering { filterChip }
+            VStack(spacing: 0) {
+                // Tamper-evidence failure banner (docs/tamper-evidence.md) — shows
+                // only when this space fails an integrity check; "What's this?"
+                // runs /integrity into the report alert below.
+                IntegrityBanner(monitor: NativeFeedModelCache.shared.integrityMonitor(for: store.instance)) {
+                    integrityReport = NativeFeedModelCache.shared
+                        .integrityMonitor(for: store.instance).reportLines().joined(separator: "\n")
+                }
+                if filtering { filterChip }
+            }
         }
         .searchable(text: $search, prompt: "Search chats")
         // A fresh member lands straight in Eleven's welcome conversation (the
@@ -227,14 +236,32 @@ struct ThreadListView: View {
             }
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active { shareFiles = ShareInbox.pending() }
+            if phase == .active {
+                shareFiles = ShareInbox.pending()
+                // Tamper evidence: re-verify the checkpoint chain on foreground
+                // (the native twin of the web's poll on ws.onopen).
+                let inst = store.instance
+                Task { await NativeFeedModelCache.shared.pollIntegrity(for: inst) }
+            }
         }
         .onAppear { shareFiles = ShareInbox.pending() }
         // Keyed on the instance: when the store swaps in place (switching server),
         // SwiftUI reuses this view, so an un-keyed .task would not re-fire and the new
         // server's chats would never load.
-        .task(id: store.instance.id) { await load() }
+        .task(id: store.instance.id) {
+            await NativeFeedModelCache.shared.pollIntegrity(for: store.instance)
+            await load()
+        }
+        // /integrity read-out, shown from the banner's "What's this?".
+        .alert("Integrity check", isPresented: .init(
+            get: { integrityReport != nil }, set: { if !$0 { integrityReport = nil } })
+        ) {
+            Button("OK", role: .cancel) { integrityReport = nil }
+        } message: {
+            Text(integrityReport ?? "")
+        }
     }
+    @State private var integrityReport: String?
 
     // ---- search results (conversations + message full-text) -----------------
 

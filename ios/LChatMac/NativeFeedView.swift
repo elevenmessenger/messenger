@@ -173,6 +173,7 @@ struct NativeFeedView: View {
     // The native composer's draft — cleared only when a send actually reaches
     // the server (model.send returns false on a down socket, keeping the text).
     @State private var draft = ""
+    @State private var integrityReport: String?   // /integrity read-out (tamper evidence)
     @FocusState private var composerFocused: Bool
     // Attachments staged on the draft: picked → uploading (spinner) → ready.
     // Several can ride one message, like the web's pending list.
@@ -464,6 +465,27 @@ struct NativeFeedView: View {
             // above it, so the band can't grow and curtain the chat (the
             // failure that got the original full-inset .bar slab removed).
             composer
+        }
+        // Tamper-evidence failure banner (docs/tamper-evidence.md) — only when
+        // this space fails an integrity check; "What's this?" fills the report
+        // alert below.
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if let instance {
+                IntegrityBanner(monitor: NativeFeedModelCache.shared.integrityMonitor(for: instance)) {
+                    integrityReport = NativeFeedModelCache.shared
+                        .integrityMonitor(for: instance).reportLines().joined(separator: "\n")
+                }
+            }
+        }
+        .alert("Integrity check", isPresented: .init(
+            get: { integrityReport != nil }, set: { if !$0 { integrityReport = nil } })
+        ) {
+            Button("OK", role: .cancel) { integrityReport = nil }
+        } message: {
+            Text(integrityReport ?? "")
+        }
+        .task(id: instance?.id) {
+            if let instance { await NativeFeedModelCache.shared.pollIntegrity(for: instance) }
         }
         // Track the feed's window frame so the swipe monitor only claims
         // scroll events that happen over it.
@@ -1207,6 +1229,11 @@ struct NativeFeedView: View {
             case .openThemes:
                 draft = ""
                 openThemeSettings()
+                return
+            case .integrity:
+                draft = ""
+                integrityReport = (model.integrity?.reportLines()).map { $0.joined(separator: "\n") }
+                    ?? "Integrity monitoring isn't active for this space."
                 return
             case .help, .sendAsMessage:
                 break // fall through — a bot answers /help and bot commands
