@@ -359,6 +359,70 @@ func (r *Runtime) buildContext(tc *ThreadCtx) ([]anthMessage, error) {
 	return out, nil
 }
 
+// charterHomeNote is the per-thread system addendum for a member bot's home
+// thread: which charter this chat belongs to, its exact bot id, and how to
+// change or retire it — the context that turns "change it to The Journal"
+// from a guess into an edit. Empty for every other thread. The charter is
+// re-read from the store per reply, so an edit that just landed describes
+// itself correctly.
+func (r *Runtime) charterHomeNote(tc *ThreadCtx) string {
+	if !r.Charters {
+		return ""
+	}
+	h, ok := r.charterHomeFor(tc.ID)
+	if !ok {
+		return ""
+	}
+	instKey, err := r.instanceKey()
+	if err != nil {
+		return ""
+	}
+	c, err := r.fetchCharter(h.BotID, instKey)
+	if err != nil || c == nil || c.Thread != tc.ID {
+		return ""
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "This chat is the home of %s %s — a scheduled bot you run for the member here, "+
+		"who owns it. The %s-named messages are the bot's own editions; you reply as yourself.\n\n",
+		c.Title, c.Glyph, c.Title)
+	b.WriteString("Its charter right now — when updating, repeat any field you aren't changing exactly as given:\n")
+	fmt.Fprintf(&b, "- bot_id: %s (use this exact id; never invent another)\n", h.BotID)
+	fmt.Fprintf(&b, "- title: %s · glyph: %s\n", c.Title, c.Glyph)
+	if c.Schedule.At != "" {
+		fmt.Fprintf(&b, "- schedule: at %q", c.Schedule.At)
+		if c.Schedule.TZ != "" {
+			fmt.Fprintf(&b, ", tz %q", c.Schedule.TZ)
+		}
+		b.WriteString("\n")
+	} else {
+		fmt.Fprintf(&b, "- schedule: every %q\n", c.Schedule.Every)
+	}
+	if c.Task.Fetch != nil && len(c.Task.Fetch.Allow) > 0 {
+		// The allowlist holds discovered feed URLs; the member (and create_bot)
+		// speak in sites — so present each entry as its site, deduped.
+		var labels []string
+		seen := map[string]bool{}
+		for _, u := range c.Task.Fetch.Allow {
+			if l := hostLabel(u); !seen[l] {
+				seen[l] = true
+				labels = append(labels, l)
+			}
+		}
+		fmt.Fprintf(&b, "- sources (as sites): %s\n", strings.Join(labels, ", "))
+	} else {
+		b.WriteString("- sources: none — it writes from its own knowledge\n")
+	}
+	fmt.Fprintf(&b, "- standing instructions: %q\n\n", c.Task.Prompt)
+	b.WriteString("When the member asks to change ANYTHING about this bot — its sources (\"switch to X\"), " +
+		"schedule, name, tone, or instructions — call create_bot with the bot_id above and the COMPLETE " +
+		"updated spec (sources as sites the member would name, e.g. \"rte.ie\" — never feed URLs; the " +
+		"setup re-tests the bot and posts the outcome here). When they ask to stop, remove, or delete it, " +
+		"call remove_bot with that bot_id — this chat and its history stay theirs. Questions about what " +
+		"it does, when it runs, or why an edition looks off, answer directly from the charter above and " +
+		"the conversation.")
+	return b.String()
+}
+
 // promisedButton catches a reply that PROMISES an action instead of attaching
 // one: the classic "tap the button" with no tool call, and the fetch-promise
 // family ("Great! Let me pull up the open issues for you." — the live stall
@@ -404,12 +468,19 @@ func (r *Runtime) modelReply(tc *ThreadCtx) (Reply, bool) {
 	if len(context) == 0 {
 		context = []anthMessage{{Role: "user", Content: "Say hello."}}
 	}
+	// In a member bot's home thread the brain also gets the charter — appended
+	// AFTER the cached block, so the big stable prompt still caches and the
+	// per-thread addendum rides uncached.
+	system := r.systemBlocks()
+	if note := r.charterHomeNote(tc); note != "" {
+		system = append(system, anthBlock{Type: "text", Text: note})
+	}
 	resp, err := r.ai.create(anthRequest{
 		Model: r.model,
 		// Thinking, text and any tool call share this budget — a tight cap
 		// truncates the tool_use off the end and the chip silently vanishes.
 		MaxTokens: 4096,
-		System:    r.systemBlocks(),
+		System:    system,
 		Thinking:  adaptiveThinking(r.model),
 		Tools:     r.replyTools(),
 		Messages:  context,
@@ -478,7 +549,7 @@ func (r *Runtime) modelReply(tc *ThreadCtx) (Reply, bool) {
 		resp2, err := r.ai.create(anthRequest{
 			Model:     r.model,
 			MaxTokens: 4096,
-			System:    r.systemBlocks(),
+			System:    system,
 			// Forced tool_choice requires thinking off; omitting the field is
 			// "off" and every model accepts it (an explicit thinking type here
 			// would 400 on Haiku, which is exactly the bug this path must avoid).

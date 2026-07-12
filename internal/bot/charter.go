@@ -195,6 +195,10 @@ func (r *Runtime) listCharters(instKey []byte) ([]charterEntry, error) {
 		}
 		out = append(out, charterEntry{ID: b.ID, Charter: &c})
 	}
+	// Every read refreshes the thread→charter map that makes each bot's home
+	// thread conversational (runtime.go) — connect, reconcile, ticks, builds
+	// and removals all pass through here, so the map never goes stale long.
+	r.setCharterHomes(out)
 	return out, nil
 }
 

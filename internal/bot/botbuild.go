@@ -50,8 +50,9 @@ func createBotTool() anthTool {
 			"properties": map[string]any{
 				"bot_id": map[string]any{
 					"type": "string",
-					"description": "ONLY to UPDATE a bot you already created in this conversation — the exact opaque id " +
-						"from your earlier reply (looks like \"bot-1a2b3c4d\"). NEVER invent one. Omit to create.",
+					"description": "ONLY to UPDATE an existing bot — the exact opaque id from your earlier reply, or " +
+						"from your context when you're chatting in the bot's own chat (looks like \"bot-1a2b3c4d\"). " +
+						"NEVER invent one. Omit to create.",
 				},
 				"name": map[string]any{
 					"type":        "string",
@@ -100,8 +101,9 @@ func removeBotTool() anthTool {
 	return anthTool{
 		Name: "remove_bot",
 		Description: "Retire one of this member's bots — it stops running and its charter is deleted " +
-			"(its chat and history stay). Use the exact bot id from an earlier reply. Only do this when " +
-			"the member clearly asked to stop/remove the bot.",
+			"(its chat and history stay). Use the exact bot id from an earlier reply or from your " +
+			"context in the bot's own chat. Only do this when the member clearly asked to stop/remove " +
+			"the bot.",
 		InputSchema: map[string]any{
 			"type":       "object",
 			"properties": map[string]any{"bot_id": map[string]any{"type": "string"}},
@@ -418,9 +420,22 @@ func (r *Runtime) runBotBuild(tc *ThreadCtx, req botBuildReq, requester, request
 	// next one lands, in plain words — no URLs (they'd drag a link preview into
 	// the chat), no error transcripts (the log has those), and the opaque id
 	// rides the muted breadcrumb line, where the brain can still read it back
-	// for later updates without it cluttering the real message.
-	sentences := fmt.Sprintf("✨ %s %s %s — its first edition is waiting in your new **%s** chat, and the next arrives %s.",
-		req.Title, req.Glyph, verb, req.Title, charter.Schedule.Summary())
+	// for later updates without it cluttering the real message. Told from
+	// where the member is standing: an ask made IN the bot's own chat isn't
+	// pointed at "your new chat" — the fresh edition just posted right here.
+	inHome := tc.ID == charter.Thread
+	var sentences string
+	switch {
+	case inHome:
+		sentences = fmt.Sprintf("✨ %s %s %s — that fresh edition above is the proof, and the next arrives %s.",
+			req.Title, req.Glyph, verb, charter.Schedule.Summary())
+	case existing != nil:
+		sentences = fmt.Sprintf("✨ %s %s %s — a fresh edition just landed in its **%s** chat, and the next arrives %s.",
+			req.Title, req.Glyph, verb, req.Title, charter.Schedule.Summary())
+	default:
+		sentences = fmt.Sprintf("✨ %s %s %s — its first edition is waiting in your new **%s** chat, and the next arrives %s.",
+			req.Title, req.Glyph, verb, req.Title, charter.Schedule.Summary())
+	}
 	if len(req.Sources) > 0 {
 		labels := make([]string, len(req.Sources))
 		for i, s := range req.Sources {
@@ -435,6 +450,10 @@ func (r *Runtime) runBotBuild(tc *ThreadCtx, req botBuildReq, requester, request
 	}
 	sentences += " Want to change it — or stop it? Just ask me here."
 	r.logf("bot build %q: stored as %s (%d sources)", req.Name, id, len(allow))
+	if inHome {
+		settle(fmt.Sprintf("✅ %s %s %s · %s", req.Title, req.Glyph, verb, id), sentences)
+		return
+	}
 	settle(fmt.Sprintf("✅ %s %s %s · %s", req.Title, req.Glyph, verb, id),
 		sentences,
 		map[string]any{"type": "open_thread", "thread": charter.Thread, "label": "Open " + req.Title + " " + req.Glyph})
