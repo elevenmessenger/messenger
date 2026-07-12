@@ -42,18 +42,24 @@ func TestJournalFollowsMessageWrites(t *testing.T) {
 	}
 
 	rows := journalRows(t, db)
-	if len(rows) != 3 {
-		t.Fatalf("want 3 journal rows, got %d: %+v", len(rows), rows)
+	// insert, edit, delete — plus the delete's tombstone, itself an ordinary
+	// message row (empty blob) that must be journaled like any other insert.
+	if len(rows) != 4 {
+		t.Fatalf("want 4 journal rows, got %d: %+v", len(rows), rows)
 	}
 	wantKinds := []string{"msg", "edit", "delete"}
 	wantHashes := []string{ciphertextHash("blob-one"), ciphertextHash("blob-two"), ""}
-	for i, r := range rows {
+	for i, r := range rows[:3] {
 		if r.Kind != wantKinds[i] || r.MsgID != m.ID || r.ThreadID != "t1" || r.BlobHash != wantHashes[i] {
 			t.Errorf("row %d: got %+v", i, r)
 		}
 		if r.Seq != int64(i+1) {
 			t.Errorf("row %d: seq %d, want %d", i, r.Seq, i+1)
 		}
+	}
+	tomb := rows[3]
+	if tomb.Kind != "msg" || tomb.MsgID == m.ID || tomb.ThreadID != "t1" || tomb.BlobHash != ciphertextHash("") {
+		t.Errorf("tombstone journal row: got %+v", tomb)
 	}
 	// The journal must never hold ciphertext — hashes and empties only.
 	for _, r := range rows {
@@ -432,7 +438,7 @@ func TestCheckpointColumnsMatchPayload(t *testing.T) {
 // write site, update the expected counts here.
 func TestMessageWritesAreJournaled(t *testing.T) {
 	want := map[string]int{ // file → number of messages-table write statements
-		"db.go": 6, // insertMessage, editMessage, deleteMessage, removeUser ×2, deliverScheduledMessage
+		"db.go": 7, // insertMessage, editMessage, deleteMessage (delete + tombstone insert), removeUser ×2, deliverScheduledMessage
 	}
 	re := regexp.MustCompile(`INSERT INTO messages|UPDATE messages|DELETE FROM messages`)
 	files, err := filepath.Glob("*.go")

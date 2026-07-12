@@ -36,8 +36,12 @@ func (db *DB) setGroupName(name string) error {
 
 // groupNameSet reports whether an admin explicitly named the instance (vs the
 // compiled-in default) — the setup conversation asks fresh instead of offering
-// a default to keep.
+// a default to keep. A sealed instance is always named: the name lives in the
+// branding blob and the plaintext column is deliberately empty.
 func (db *DB) groupNameSet() bool {
+	if db.brandingSealed() {
+		return true
+	}
 	v, ok, _ := db.getConfig("group_name")
 	return ok && strings.TrimSpace(v) != ""
 }
@@ -215,6 +219,10 @@ type DB struct {
 	// (<db>-blobs/), but nothing outside blobstore.go may assume that — the
 	// blobs *table* keeps the metadata (size, thread tag) either way.
 	blobs blobStore
+	// vapidPath is the sidecar keyfile (<db>.vapid) holding the Web Push VAPID
+	// pair — outside the DB so hibernation's S3 replica never carries a private
+	// key (see ensureVAPID in push.go).
+	vapidPath string
 }
 
 func openDB(path string) (*DB, error) {
@@ -238,7 +246,8 @@ func openDB(path string) (*DB, error) {
 	if err != nil {
 		return nil, err
 	}
-	db := &DB{sql: d, blobs: blobs}
+	db := &DB{sql: d, blobs: blobs,
+		vapidPath: strings.TrimSuffix(path, filepath.Ext(path)) + ".vapid"}
 	if err := db.migrate(); err != nil {
 		return nil, err
 	}
@@ -268,13 +277,6 @@ CREATE TABLE IF NOT EXISTS apns_tokens (
   token      TEXT NOT NULL,
   sandbox    INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL
-);
-CREATE TABLE IF NOT EXISTS reactions (
-  message_id INTEGER NOT NULL,
-  token      TEXT NOT NULL,
-  emoji      TEXT NOT NULL,
-  created_at INTEGER NOT NULL,
-  PRIMARY KEY (message_id, token, emoji)
 );
 -- Attachment/photo bytes. Two storage modes coexist so older DBs keep working:
 --   * disk-backed (new): bytes live at blobDir/id; the data column is empty, size>0.
@@ -306,13 +308,16 @@ CREATE TABLE IF NOT EXISTS device_tokens (
   label      TEXT NOT NULL DEFAULT '',
   created_at INTEGER NOT NULL
 );
-CREATE TABLE IF NOT EXISTS link_previews (
-  url         TEXT PRIMARY KEY,
-  title       TEXT NOT NULL DEFAULT '',
-  description TEXT NOT NULL DEFAULT '',
-  image       TEXT NOT NULL DEFAULT '',
-  ok          INTEGER NOT NULL DEFAULT 0,
-  fetched_at  INTEGER NOT NULL
+-- Link-preview cache, sealed at rest (docs/no-plaintext.md): the row key is a
+-- salted hash of the URL and the card is AES-GCM ciphertext under a key derived
+-- from the URL itself (convergent — only someone who knows the URL can find or
+-- open a row; the server derives it transiently at request time, when it sees
+-- the URL anyway). fetched_at stays plaintext for TTL eviction — a timestamp,
+-- like messages.created_at.
+CREATE TABLE IF NOT EXISTS link_previews_sealed (
+  url_hash   TEXT PRIMARY KEY,
+  blob       TEXT NOT NULL,
+  fetched_at INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS threads (
   id         TEXT PRIMARY KEY,
@@ -582,6 +587,17 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_checkpoints_seq_from ON checkpoints(seq_fr
 		// stored in clear and are no longer accepted; drop the table so a stolen DB
 		// retains no plaintext credentials. Members re-authenticate via device tokens.
 		"DROP TABLE IF EXISTS invites",
+		// The reactions table is vestigial: reactions became encrypted message
+		// events (the chat.react fold), so nothing writes or reads it anymore.
+		// Legacy rows stored the reactor's RAW session token in the clear — drop
+		// the table so a stolen DB retains no plaintext credentials (same
+		// rationale as the invites drop above).
+		"DROP TABLE IF EXISTS reactions",
+		// The old link-preview cache stored plaintext URLs + OpenGraph cards
+		// derived from message content, unevicted. Superseded by
+		// link_previews_sealed (ciphertext at rest); it's a cache, so old rows
+		// are simply dropped and re-fetched on demand.
+		"DROP TABLE IF EXISTS link_previews",
 		// Which user a push subscription belongs to, so removing a user can drop their
 		// subscriptions (sign-out clears them by token; removal has only the user id).
 		"ALTER TABLE push_subscriptions ADD COLUMN user_id TEXT",
@@ -709,6 +725,14 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_checkpoints_seq_from ON checkpoints(seq_fr
 		// so a redelivered or out-of-order webhook (Stripe is at-least-once and
 		// can reorder) is ignored rather than resurrecting a revoked membership.
 		"ALTER TABLE user_tiers ADD COLUMN ext_event_ts INTEGER NOT NULL DEFAULT 0",
+		// Delete tombstones (#581): unsending hard-deletes the row (the
+		// ciphertext really goes) and inserts a fresh empty row whose
+		// tombstone_of names the deleted id. The fresh autoincrement id lands
+		// above every client's forward-sync watermark, so offline clients
+		// replay the delete from ordinary catch-up — the live broadcast stays
+		// the instant path. Stores only (thread, target id, deleted-at):
+		// metadata the server transiently knew when it performed the delete.
+		"ALTER TABLE messages ADD COLUMN tombstone_of INTEGER",
 	} {
 		if _, err := db.sql.Exec(c); err != nil && !strings.Contains(err.Error(), "duplicate column") {
 			return err
@@ -794,36 +818,76 @@ func (db *DB) backfillTokenHash(table, keyCol string) error {
 	return nil
 }
 
-// ---- link previews (cache) ----------------------------------------------
+// ---- link previews (cache, sealed at rest) -------------------------------
+//
+// Rows are found by a salted hash of the URL and opened with a key derived
+// from the URL (see sealPreview/openPreview in unfurl.go). The per-instance
+// random salt only defeats precomputation across instances — it is not a
+// secret; the protection at rest is the URL's own entropy, which is exactly
+// the honest claim: bulk reading of the cache is gone, guessable URLs are
+// guessable (docs/no-plaintext.md § the plan).
+
+// previewSalt returns the instance's preview-cache salt, minting it on first
+// use (INSERT OR IGNORE + read-back keeps concurrent first calls agreeing).
+func (db *DB) previewSalt() (string, error) {
+	salt, err := randToken()
+	if err != nil {
+		return "", err
+	}
+	if _, err := db.sql.Exec(
+		"INSERT OR IGNORE INTO config(key, value) VALUES('preview_salt', ?)", salt); err != nil {
+		return "", err
+	}
+	v, _, err := db.getConfig("preview_salt")
+	return v, err
+}
 
 func (db *DB) getLinkPreview(u string) (LinkPreview, bool, error) {
-	var pv LinkPreview
-	var ok int
-	err := db.sql.QueryRow(
-		"SELECT url, title, description, image, ok, fetched_at FROM link_previews WHERE url = ?", u,
-	).Scan(&pv.URL, &pv.Title, &pv.Description, &pv.Image, &ok, &pv.FetchedAt)
+	salt, err := db.previewSalt()
+	if err != nil {
+		return LinkPreview{}, false, err
+	}
+	var blob string
+	var fetchedAt int64
+	err = db.sql.QueryRow(
+		"SELECT blob, fetched_at FROM link_previews_sealed WHERE url_hash = ?", previewURLHash(salt, u),
+	).Scan(&blob, &fetchedAt)
 	if err == sql.ErrNoRows {
 		return LinkPreview{}, false, nil
 	}
 	if err != nil {
 		return LinkPreview{}, false, err
 	}
-	pv.OK = ok != 0
+	pv, ok := openPreview(salt, u, blob)
+	if !ok {
+		// Undecryptable row (corruption): treat as a miss; the next put
+		// overwrites it under the same hash.
+		return LinkPreview{}, false, nil
+	}
+	pv.URL = u
+	pv.FetchedAt = fetchedAt
 	return pv, true, nil
 }
 
 func (db *DB) putLinkPreview(pv LinkPreview) error {
-	ok := 0
-	if pv.OK {
-		ok = 1
+	salt, err := db.previewSalt()
+	if err != nil {
+		return err
 	}
-	_, err := db.sql.Exec(
-		`INSERT INTO link_previews(url, title, description, image, ok, fetched_at)
-		 VALUES(?, ?, ?, ?, ?, ?)
-		 ON CONFLICT(url) DO UPDATE SET
-		   title=excluded.title, description=excluded.description,
-		   image=excluded.image, ok=excluded.ok, fetched_at=excluded.fetched_at`,
-		pv.URL, pv.Title, pv.Description, pv.Image, ok, pv.FetchedAt,
+	blob, err := sealPreview(salt, pv)
+	if err != nil {
+		return err
+	}
+	// Put-time TTL sweep: the cache self-prunes with activity, so previews of
+	// long-forgotten URLs don't sit at rest (or in hibernation replicas) forever.
+	db.sql.Exec("DELETE FROM link_previews_sealed WHERE fetched_at < ?",
+		time.Now().Unix()-previewMaxAge)
+	_, err = db.sql.Exec(
+		`INSERT INTO link_previews_sealed(url_hash, blob, fetched_at)
+		 VALUES(?, ?, ?)
+		 ON CONFLICT(url_hash) DO UPDATE SET
+		   blob=excluded.blob, fetched_at=excluded.fetched_at`,
+		previewURLHash(salt, pv.URL), blob, pv.FetchedAt,
 	)
 	return err
 }
@@ -1005,6 +1069,25 @@ func (db *DB) listUsers() ([]User, error) {
 func (db *DB) setUserLabelBlob(userID, blob string) error {
 	_, err := db.sql.Exec("UPDATE users SET label_blob = ?, label = '' WHERE id = ? AND COALESCE(is_agent, 0) = 0", blob, userID)
 	return err
+}
+
+// backfillUserLabelBlob seals a LEGACY plaintext label (docs/no-plaintext.md):
+// members whose name predates label_blob keep a readable label at rest until
+// they next load the app — which an inactive member never does. Any
+// instance-key holder may seal it for them, but strictly fill-once: people
+// only, only while the plaintext is still there, and only if no blob exists —
+// so it can never overwrite a name someone set themselves, and racing or
+// repeated calls are harmless no-ops. Returns whether this call did the fill.
+func (db *DB) backfillUserLabelBlob(userID, blob string) (bool, error) {
+	res, err := db.sql.Exec(
+		`UPDATE users SET label_blob = ?, label = ''
+		 WHERE id = ? AND COALESCE(is_agent, 0) = 0
+		   AND COALESCE(label_blob, '') = '' AND label != ''`, blob, userID)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
 }
 
 // setUserDescriptionBlob stores a person's "about me" text encrypted under the
@@ -1431,7 +1514,7 @@ func (db *DB) userPresenceInfo(userID string) (pinned string, isAgent bool) {
 
 // removeUser deletes a user and all their traces (admin roster management): device
 // tokens, thread membership + wrapped keys, DM-pair records, pending invites, their
-// instance-key copy, reactions, and their own messages — then cleans up any thread
+// instance-key copy, and their own messages — then cleans up any thread
 // left with no members. Threads they merely shared (a DM/group with others) survive;
 // the other members keep them.
 func (db *DB) removeUser(id string) error {
@@ -1536,7 +1619,6 @@ func (db *DB) removeUser(id string) error {
 		{"DELETE FROM user_tiers WHERE user_id = ?", []any{id}},
 		{"DELETE FROM tier_keys WHERE user_id = ?", []any{id}},
 		{"DELETE FROM dm_pairs WHERE user_a = ? OR user_b = ?", []any{id, id}},
-		{"DELETE FROM reactions WHERE token = ?", []any{id}},
 		{"DELETE FROM messages WHERE author_hash = ?", []any{id}},
 		{"DELETE FROM push_subscriptions WHERE user_id = ?", []any{id}},
 		{"DELETE FROM users WHERE id = ?", []any{id}},
@@ -2494,8 +2576,10 @@ func (db *DB) wrappedKeyFor(threadID, userID string) (string, bool, error) {
 func (db *DB) threadsForUser(userID string) ([]Thread, error) {
 	rows, err := db.sql.Query(`
 		SELECT t.id, t.kind, COALESCE(t.name_blob, ''), t.created_at, COALESCE(k.wrapped, ''),
-		  COALESCE((SELECT blob FROM messages WHERE thread_id = t.id ORDER BY id DESC LIMIT 1), ''),
-		  COALESCE((SELECT created_at FROM messages WHERE thread_id = t.id ORDER BY id DESC LIMIT 1), 0),
+		  -- tombstone rows (#581) are sync bookkeeping, not activity: they must
+		  -- not become the preview blob or bump the thread's recency below.
+		  COALESCE((SELECT blob FROM messages WHERE thread_id = t.id AND tombstone_of IS NULL ORDER BY id DESC LIMIT 1), ''),
+		  COALESCE((SELECT created_at FROM messages WHERE thread_id = t.id AND tombstone_of IS NULL ORDER BY id DESC LIMIT 1), 0),
 		  COALESCE(t.avatar_blob, ''),
 		  COALESCE(t.visibility, 'invite'), COALESCE(t.open_key, ''), COALESCE(t.open_tier, ''), COALESCE(t.default_join, 0),
 		  EXISTS(SELECT 1 FROM hidden_threads h WHERE h.thread_id = t.id AND h.user_id = m.user_id),
@@ -2506,10 +2590,10 @@ func (db *DB) threadsForUser(userID string) ([]Thread, error) {
 		LEFT JOIN thread_keys k ON k.thread_id = t.id AND k.user_id = m.user_id
 		WHERE m.user_id = ?
 		ORDER BY pinned DESC,
-		         COALESCE((SELECT MAX(created_at) FROM messages WHERE thread_id = t.id), t.created_at) DESC,
+		         COALESCE((SELECT MAX(created_at) FROM messages WHERE thread_id = t.id AND tombstone_of IS NULL), t.created_at) DESC,
 		         -- created_at is second-resolution, so threads active in the same
 		         -- second tie; message ids are monotonic, making the order stable.
-		         COALESCE((SELECT MAX(id) FROM messages WHERE thread_id = t.id), 0) DESC,
+		         COALESCE((SELECT MAX(id) FROM messages WHERE thread_id = t.id AND tombstone_of IS NULL), 0) DESC,
 		         t.created_at DESC`, userID)
 	if err != nil {
 		return nil, err
@@ -2991,6 +3075,10 @@ type Message struct {
 	CreatedAt int64  `json:"created_at"`
 	Blob      string `json:"blob"`
 	EditedAt  int64  `json:"edited_at,omitempty"`
+	// Non-zero marks this row a delete tombstone: the id of the message it
+	// unsent (#581). Tombstone rows have an empty blob; created_at is the
+	// deletion time. Old clients drop empty-blob rows, so this is additive.
+	TombstoneOf int64 `json:"tombstone_of,omitempty"`
 }
 
 func (db *DB) insertMessage(threadID, blob, authorHash string) (Message, error) {
@@ -3066,33 +3154,71 @@ func (db *DB) editMessage(id int64, blob, authorHash string, window time.Duratio
 	return Message{ID: id, Blob: blob, EditedAt: now.Unix()}, true, nil
 }
 
-// deleteMessage hard-deletes a message (and its reactions) if authorHash is the
-// author — unsend-style, so the ciphertext is actually gone, not just hidden.
+// deleteMessage hard-deletes a message if authorHash is the author —
+// unsend-style, so the ciphertext is actually gone, not just hidden.
 // Returns whether a row was removed (false = not the author / unknown id).
+// Reactions live inside encrypted message events, so there is nothing else
+// to clean up here.
+//
+// In the same transaction it inserts a tombstone row (#581): fresh id, empty
+// blob, tombstone_of = the deleted id. The live "delete" broadcast reaches
+// only connected clients; the tombstone's fresh id lands above every
+// watermark, so clients that were offline replay the delete from the
+// ordinary `after:` catch-up with no new sync machinery. (Tombstones
+// themselves can't be deleted or edited: their author_hash is NULL, which
+// matches no caller.)
 func (db *DB) deleteMessage(id int64, authorHash string) (bool, error) {
 	tx, err := db.sql.Begin()
 	if err != nil {
 		return false, err
 	}
 	defer tx.Rollback()
-	// Journal before the row is gone (tamper evidence) — the SELECT + DELETE
-	// stay atomic inside this transaction.
+	var threadID sql.NullString
+	err = tx.QueryRow("SELECT thread_id FROM messages WHERE id = ? AND author_hash = ?", id, authorHash).Scan(&threadID)
+	if err == sql.ErrNoRows {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	// Journal before the row is gone (tamper evidence) — stays atomic with the
+	// DELETE below inside this transaction.
 	if err := journalMessageDeletesTx(tx, "id = ? AND author_hash = ?", id, authorHash); err != nil {
 		return false, err
 	}
+	// The DELETE re-checks author_hash and gates on RowsAffected, preserving the
+	// old single-statement invariant: true means THIS call removed the row. A
+	// raced duplicate (double-tap, retried frame) loses here and mints no
+	// second tombstone.
 	res, err := tx.Exec("DELETE FROM messages WHERE id = ? AND author_hash = ?", id, authorHash)
 	if err != nil {
 		return false, err
 	}
-	n, err := res.RowsAffected()
-	if err != nil {
+	if n, err := res.RowsAffected(); err != nil || n == 0 {
 		return false, err
 	}
-	if n == 0 {
-		return false, tx.Commit()
-	}
-	if _, err := tx.Exec("DELETE FROM reactions WHERE message_id = ?", id); err != nil {
-		return false, err
+	// A legacy pre-thread_id row (NULL) is unreachable by thread reads, so no
+	// client ever rendered it — skip the tombstone rather than insert one no
+	// catch-up query could deliver.
+	if threadID.Valid {
+		now := time.Now().Unix()
+		res, err := tx.Exec(
+			"INSERT INTO messages(created_at, blob, thread_id, tombstone_of) VALUES(?, '', ?, ?)",
+			now, threadID.String, id,
+		)
+		if err != nil {
+			return false, err
+		}
+		// The tombstone is a real message row (clients replay it from catch-up),
+		// so it gets a journal row like any other insert — an unexplained row
+		// would read as tampering to a verifier.
+		tombID, err := res.LastInsertId()
+		if err != nil {
+			return false, err
+		}
+		if err := appendJournalTx(tx, now, "msg", tombID, threadID.String, ciphertextHash("")); err != nil {
+			return false, err
+		}
 	}
 	return true, tx.Commit()
 }
@@ -3101,7 +3227,7 @@ func (db *DB) deleteMessage(id int64, authorHash string) (bool, error) {
 // (id < before), ascending — used to paginate history upward.
 func (db *DB) messagesBefore(threadID string, before int64, limit int) ([]Message, error) {
 	rows, err := db.sql.Query(
-		"SELECT id, created_at, blob, COALESCE(edited_at, 0) FROM (SELECT id, created_at, blob, edited_at FROM messages WHERE thread_id = ? AND id < ? ORDER BY id DESC LIMIT ?) ORDER BY id ASC",
+		"SELECT id, created_at, blob, COALESCE(edited_at, 0), COALESCE(tombstone_of, 0) FROM (SELECT id, created_at, blob, edited_at, tombstone_of FROM messages WHERE thread_id = ? AND id < ? ORDER BY id DESC LIMIT ?) ORDER BY id ASC",
 		threadID, before, limit,
 	)
 	if err != nil {
@@ -3111,7 +3237,7 @@ func (db *DB) messagesBefore(threadID string, before int64, limit int) ([]Messag
 	out := []Message{}
 	for rows.Next() {
 		var m Message
-		if err := rows.Scan(&m.ID, &m.CreatedAt, &m.Blob, &m.EditedAt); err != nil {
+		if err := rows.Scan(&m.ID, &m.CreatedAt, &m.Blob, &m.EditedAt, &m.TombstoneOf); err != nil {
 			return nil, err
 		}
 		out = append(out, m)
@@ -3126,12 +3252,12 @@ func (db *DB) messagesAfter(threadID string, after int64, limit int) ([]Message,
 	var err error
 	if after == 0 {
 		rows, err = db.sql.Query(
-			"SELECT id, created_at, blob, COALESCE(edited_at, 0) FROM (SELECT id, created_at, blob, edited_at FROM messages WHERE thread_id = ? ORDER BY id DESC LIMIT ?) ORDER BY id ASC",
+			"SELECT id, created_at, blob, COALESCE(edited_at, 0), COALESCE(tombstone_of, 0) FROM (SELECT id, created_at, blob, edited_at, tombstone_of FROM messages WHERE thread_id = ? ORDER BY id DESC LIMIT ?) ORDER BY id ASC",
 			threadID, limit,
 		)
 	} else {
 		rows, err = db.sql.Query(
-			"SELECT id, created_at, blob, COALESCE(edited_at, 0) FROM messages WHERE thread_id = ? AND id > ? ORDER BY id ASC LIMIT ?",
+			"SELECT id, created_at, blob, COALESCE(edited_at, 0), COALESCE(tombstone_of, 0) FROM messages WHERE thread_id = ? AND id > ? ORDER BY id ASC LIMIT ?",
 			threadID, after, limit,
 		)
 	}
@@ -3142,7 +3268,7 @@ func (db *DB) messagesAfter(threadID string, after int64, limit int) ([]Message,
 	out := []Message{}
 	for rows.Next() {
 		var m Message
-		if err := rows.Scan(&m.ID, &m.CreatedAt, &m.Blob, &m.EditedAt); err != nil {
+		if err := rows.Scan(&m.ID, &m.CreatedAt, &m.Blob, &m.EditedAt, &m.TombstoneOf); err != nil {
 			return nil, err
 		}
 		out = append(out, m)
@@ -3922,12 +4048,6 @@ func (db *DB) deleteMemberBot(id string) (bool, error) {
 	n, _ := res.RowsAffected()
 	return n > 0, nil
 }
-
-// ---- reactions ----------------------------------------------------------
-//
-// A reaction is (message_id, token, emoji). The emoji is stored in the clear so
-// the server can count and de-duplicate them; message content stays encrypted.
-// The token identifies the reactor for toggling, never their screen name.
 
 // ---- event journal + checkpoints (tamper evidence, checkpoint.go) --------
 //

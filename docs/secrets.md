@@ -29,10 +29,15 @@ live in `CLAUDE.local.md` and 1Password, not here.
   mint a replacement via the relay's admin API, swap the env, restart, revoke
   the old — no Apple interaction needed.
 - **VAPID keypair** — Web Push self-identification, generated on first use
-  and stored in the instance DB (`config` table). *Blast radius*: junk web
-  pushes to that instance's subscribers. *Rotate*: delete the config rows and
-  restart to regenerate; existing push subscriptions break and members
-  re-subscribe on next visit.
+  and stored in a 0600 sidecar keyfile next to the DB (`<db>.vapid`) —
+  deliberately *not* in the DB, so hibernation's S3 replica of `lchat.db`
+  never carries a private key (docs/no-plaintext.md § 2; pre-keyfile
+  instances migrate the legacy `config` rows into the file on first boot).
+  Corollary: a hibernated instance restored onto a *different* box loses the
+  file and re-mints on wake — see *Rotate* for what that costs. *Blast
+  radius*: junk web pushes to that instance's subscribers. *Rotate*: delete
+  the keyfile and restart to regenerate; existing push subscriptions break
+  and members re-subscribe on next visit.
 
 ## Home
 

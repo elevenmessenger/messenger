@@ -145,35 +145,41 @@ await test("degraded books shape carries available:false + reason", () => {
 await test("fixtures contain no per-payer ids or hostnames", () => {
   for (const j of [fleet, fleetGF, fleetAC, books, booksDown, booksNoExp, carbon, contributors]) {
     const s = JSON.stringify(j);
-    assert.ok(!/sub_|cus_|txn_|wrkspc_|req_fixture|ce_fixture|\.example|\.sock/.test(s), "leak in " + s.slice(0, 80));
+    assert.ok(!/sub_|cus_|txn_|wrkspc_|req_fixture|ce_fixture|dnsfix|\.example|\.sock/.test(s), "leak in " + s.slice(0, 80));
   }
 });
 
 // Expenses publish ITEMIZED by design — decision #19's other half (income
 // aggregates, expenses itemize; the amounts are public on purpose). The
-// schema is still an ALLOWLIST: provider word + one amount + its own billing
-// currency, nothing else — so an account id, invoice id, or resource-level
-// line can't ship by accident. Currencies stay per-provider, never
-// FX-converted, and only usd/eur exist today.
+// schema is still an ALLOWLIST: provider word + EXACTLY ONE amount key
+// (month_to_date_cents for metered providers, monthly_cents / yearly_cents
+// for flat subscriptions, each as billed — a yearly fee is never divided into
+// a fake monthly) + its own billing currency, nothing else — so an account
+// id, invoice id, or resource-level line can't ship by accident. Currencies
+// stay per-provider, never FX-converted, and only usd/eur exist today.
 await test("expenses carry only the allowed itemized schema", () => {
   const exp = books.expenses;
   assert.ok(exp, "books fixture carries expenses");
   assert.deepEqual(Object.keys(exp).sort(), ["month", "providers"], "expenses keys");
   assert.match(exp.month, /^\d{4}-\d{2}$/, "expenses.month is YYYY-MM");
+  // Each provider's key set carries exactly one of the three amount keys —
+  // the deepEqual below enforces the exactly-one rule per provider.
   const allowed = {
     "aws":       ["currency", "month_to_date_cents", "provider"],
     "hetzner":   ["currency", "monthly_cents", "provider"],
     "anthropic": ["currency", "month_to_date_cents", "provider"],
     "claude.ai": ["currency", "monthly_cents", "provider"],
+    "dnsimple":  ["currency", "month_to_date_cents", "provider"],
+    "apple":     ["currency", "provider", "yearly_cents"],
   };
   // The dry-run's fixed fixture exercises every provider, in publish order.
   assert.deepEqual(exp.providers.map((p) => p.provider),
-    ["aws", "hetzner", "anthropic", "claude.ai"], "fixture exercises all providers");
+    ["aws", "hetzner", "anthropic", "claude.ai", "dnsimple", "apple"], "fixture exercises all providers");
   for (const p of exp.providers) {
     assert.ok(p.provider in allowed, "unknown provider " + p.provider);
     assert.deepEqual(Object.keys(p).sort(), allowed[p.provider], p.provider + " keys");
     assert.ok(["usd", "eur"].includes(p.currency), p.provider + " currency ∈ {usd,eur}, got " + p.currency);
-    const cents = p.month_to_date_cents ?? p.monthly_cents;
+    const cents = p.month_to_date_cents ?? p.monthly_cents ?? p.yearly_cents;
     assert.ok(Number.isInteger(cents) && cents >= 0, p.provider + " amount is integer cents ≥ 0");
   }
 });
