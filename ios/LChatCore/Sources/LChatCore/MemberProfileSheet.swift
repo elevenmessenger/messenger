@@ -16,6 +16,9 @@ public struct MemberProfileSheet<AvatarView: View>: View {
     @State private var editing = false
     @State private var draft = ""
     @State private var syncing = false
+    @State private var showReport = false
+    @State private var blockBusy = false
+    @State private var blockFailed = false
     @FocusState private var draftFocused: Bool
 
     public init(store: ThreadStore, uid: String,
@@ -48,6 +51,69 @@ public struct MemberProfileSheet<AvatarView: View>: View {
                     nickArea
                 }
             }
+
+            // Mute them (#578) — their messages in shared chats fold to a
+            // quiet stub and never notify. Private: they don't find out, and
+            // the server can't read the muted set either. Anyone but yourself
+            // (bots included), matching the web's profile card.
+            if uid != store.myUserId {
+                Button(store.mutedPeople.contains(uid)
+                    ? "Unmute \(shownName.isEmpty ? "them" : shownName)"
+                    : "Mute \(shownName.isEmpty ? "them" : shownName)") {
+                    let on = !store.mutedPeople.contains(uid)
+                    Task { await store.setPersonMuted(uid: uid, muted: on) }
+                }
+                .buttonStyle(.borderless)
+            }
+
+            // Report them (#578) — the same sheet a message's Report action
+            // opens, minus the quoted message. People only (the web's
+            // !e.is_agent gate); a bot has no behaviour to adjudicate.
+            if isPerson {
+                Button("Report \(shownName.isEmpty ? "them" : shownName)") {
+                    showReport = true
+                }
+                .buttonStyle(.borderless)
+            }
+
+            // Block them (#578): mute + end the DM + server-enforced no new
+            // contact — no new DMs, no adding each other to groups. They're
+            // never told. People only, like the web's profile card; the
+            // footnote says plainly what each direction does.
+            if isPerson {
+                let blocked = store.blockedPeople.contains(uid)
+                Button(blocked ? "Unblock \(shownName.isEmpty ? "them" : shownName)"
+                               : "Block \(shownName.isEmpty ? "them" : shownName)",
+                       role: blocked ? nil : .destructive) {
+                    blockFailed = false
+                    blockBusy = true
+                    Task {
+                        let ok = await store.setPersonBlocked(uid: uid, on: !blocked)
+                        blockBusy = false
+                        blockFailed = !ok
+                    }
+                }
+                .buttonStyle(.borderless)
+                .disabled(blockBusy)
+                if blockFailed {
+                    // Inline, occupying layout space — never a floating toast.
+                    Text("Couldn't save — try again.")
+                        .font(.footnote)
+                        .foregroundStyle(.red)
+                } else {
+                    Text(blocked
+                        ? "Unblocking makes contact possible again — nothing reopens by itself."
+                        : "Blocking mutes them, ends your direct messages, and stops new contact both ways. They won't be told.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: 280)
+                }
+            }
+        }
+        .sheet(isPresented: $showReport) {
+            ReportSheet(store: store, uid: uid)
         }
         .padding(24)
         .padding(.top, 8) // room for the Done control above the avatar
