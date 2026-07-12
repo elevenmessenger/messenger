@@ -31,12 +31,32 @@ struct NewChatPopover: View {
     @Environment(\.colorScheme) private var scheme
     private var accent: Color { ChatTheme.classic.accent.resolved(scheme) }
 
+    @State private var search = ""
+    private var query: String { search.trimmingCharacters(in: .whitespaces) }
+
     // Bots off drops agents from the picker (matching the web sheet) — existing
     // bot DMs stay in the sidebar; only starting new ones hides.
     private var others: [RosterEntry] {
-        store.roster.filter {
+        store.rosterMatches(store.roster.filter {
             $0.user_id != store.myUserId && !$0.label.isEmpty && (store.botsEnabled || !$0.isAgent)
-        }
+        }, query)
+    }
+
+    // The web picker searches apps by title too (matchingApps/adminMatches) —
+    // typing "to" should surface To-do just like it does there.
+    private var visibleApps: [(id: String, title: String, glyph: String)] {
+        query.isEmpty ? ThreadStore.personalApps
+            : ThreadStore.personalApps.filter { $0.title.localizedCaseInsensitiveContains(query) }
+    }
+    private var adminVisible: Bool {
+        store.isAdmin && (query.isEmpty || "Admin".localizedCaseInsensitiveContains(query))
+    }
+    // "No matches." mirrors the web sheet: only when nothing at all survives the
+    // query. Group mode searches people only (shared apps are picked, not found).
+    private var noMatches: Bool {
+        guard !query.isEmpty, others.isEmpty else { return false }
+        if groupMode { return true }
+        return !(store.appsEnabled && !visibleApps.isEmpty) && !adminVisible
     }
 
     var body: some View {
@@ -62,6 +82,7 @@ struct NewChatPopover: View {
                     groupMode.toggle()
                     selected = []
                     selectedApps = []
+                    search = ""
                 }
                 .buttonStyle(.link)
                 .font(.system(size: 12))
@@ -84,11 +105,32 @@ struct NewChatPopover: View {
                     .toggleStyle(.checkbox)
                 }
             }
+            // The web sheet's Search field, right above the list. Enter opens
+            // the top match (or, in group mode, creates the group) — same as
+            // the web's submit-on-Enter.
+            TextField("Search", text: $search)
+                .textFieldStyle(.roundedBorder)
+                .font(.system(size: 13))
+                .onSubmit {
+                    guard !busy else { return }
+                    if groupMode {
+                        if !selected.isEmpty || openGroup { create(Array(selected), name: groupName) }
+                    } else if let first = others.first {
+                        create([first.user_id], name: nil)
+                    }
+                }
             Divider()
             ScrollView {
                 VStack(alignment: .leading, spacing: 1) {
                     ForEach(others, id: \.user_id) { person in
                         personRow(person)
+                    }
+                    if noMatches {
+                        Text("No matches.")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 6)
                     }
                     // Bring someone new onto the server (the iOS picker's row;
                     // the server says no if the admin turned member invites off).
@@ -102,14 +144,14 @@ struct NewChatPopover: View {
                     // lands as a groupapps.add in the fresh log). Both vanish
                     // when the admin turned apps off — except the Admin row,
                     // which is how an admin would switch apps back on.
-                    if !groupMode && (store.appsEnabled || store.isAdmin) {
+                    if !groupMode && ((store.appsEnabled && !visibleApps.isEmpty) || adminVisible) {
                         Text("APPS")
                             .font(.system(size: 10, weight: .semibold))
                             .kerning(0.5)
                             .foregroundStyle(.tertiary)
                             .padding(EdgeInsets(top: 10, leading: 8, bottom: 2, trailing: 0))
                         if store.appsEnabled {
-                            ForEach(ThreadStore.personalApps, id: \.id) { appEntry in
+                            ForEach(visibleApps, id: \.id) { appEntry in
                                 appRow(appEntry)
                             }
                         }
@@ -118,7 +160,7 @@ struct NewChatPopover: View {
                         // way in beyond /admin. Same open action, popover closes
                         // into the thread via onCreated like every app row.
                         // Deliberately exempt from the apps gate.
-                        if store.isAdmin {
+                        if adminVisible {
                             appRow(("admin", "Admin", "🛠️"))
                                 .accessibilityLabel("Admin")
                                 .accessibilityHint("Opens this space's admin panel")
@@ -260,6 +302,7 @@ struct NewChatPopover: View {
         copied = false
         error = nil
         busy = false
+        search = "" // a reopened popover starts unfiltered, like the web sheet
     }
 
     private func createInvite() {
@@ -293,9 +336,11 @@ struct NewChatPopover: View {
             }
         } label: {
             HStack(spacing: 8) {
-                NativeChatView.ThreadAvatar(title: person.label,
+                // Nickname-resolved, like every other member list — the filter
+                // matches this name, so the row must show it too.
+                NativeChatView.ThreadAvatar(title: store.displayName(for: person),
                                             source: store.avatarSource(for: person), size: 26)
-                Text(person.label)
+                Text(store.displayName(for: person))
                     .font(.system(size: 13, weight: .medium))
                     .lineLimit(1)
                 if person.isAgent {
