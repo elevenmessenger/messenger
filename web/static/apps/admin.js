@@ -841,6 +841,10 @@ export const app = defineApp({
 
     const fmtWhen = (ts) => new Date(ts * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
 
+    // Queue actions append audit entries, so resolving a report repaints the
+    // Audit section too (bound once that section exists below).
+    let repaintAudit = () => {};
+
     const buildReportBox = (rep, refresh) => {
       const box = document.createElement("div");
       box.className = "admin-report" + (rep.status === "open" ? "" : " resolved");
@@ -1027,7 +1031,13 @@ export const app = defineApp({
         repList.appendChild(empty);
         return;
       }
-      for (const rep of reports) repList.appendChild(buildReportBox(rep, paintReports));
+      for (const rep of reports)
+        repList.appendChild(
+          buildReportBox(rep, () => {
+            paintReports();
+            repaintAudit();
+          }),
+        );
     };
     paintReports();
 
@@ -1085,6 +1095,7 @@ export const app = defineApp({
       }
     };
     paintAudit(false);
+    repaintAudit = () => paintAudit(false);
 
     // ---- Updates ---------------------------------------------------------------
     const updSec = section("Updates");
