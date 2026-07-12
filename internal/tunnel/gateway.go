@@ -34,6 +34,14 @@ type Gateway struct {
 	OnRegister func(host string) error
 	OnClose    func(host string)
 
+	// Relay mode: stable keypair-claimed hostnames (docs/relay-mode.md).
+	// Off unless RelayDomain and ClaimsDB are both set — the gateway then
+	// refuses "relay" hellos, and trials behave exactly as before.
+	RelayDomain string        // e.g. "example-relay.net" — relay hosts are r-<slug>.<RelayDomain>
+	ClaimsDB    *Claims       // claim persistence (gateway-owned sqlite)
+	MaxRelays   int           // claimed hostnames (0 = default 200)
+	RelayGrace  time.Duration // route lifetime after a relay disconnects (0 = default 15m)
+
 	MaxTunnels  int           // concurrent tunnels (0 = default 50)
 	MaxConns    int           // concurrent data connections per tunnel (0 = default 32)
 	MaxPerIP    int           // new tunnels per IP per hour (0 = default 5)
@@ -53,6 +61,13 @@ type liveTunnel struct {
 	created time.Time
 	closed  chan struct{}
 	once    sync.Once
+	// relay tunnels survive a disconnect: sleeping keeps the hostname
+	// routable (answering 503) for RelayGrace so a home connection blip
+	// isn't an outage; reattach cancels the grace timer.
+	relay    bool
+	pubkey   string
+	sleeping bool
+	grace    *time.Timer
 	// conns counts live + in-flight data connections, bounding how much of the
 	// trial machine's uplink one hostile visitor can claim.
 	conns atomic.Int32
@@ -106,6 +121,13 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "this trial space isn't running — its lchat try command has stopped", http.StatusBadGateway)
 		return
 	}
+	g.mu.Lock()
+	asleep := t.sleeping
+	g.mu.Unlock()
+	if asleep {
+		http.Error(w, "this space's machine is offline right now — it reconnects automatically when it's back", http.StatusServiceUnavailable)
+		return
+	}
 	t.proxy.ServeHTTP(w, r)
 }
 
@@ -129,6 +151,11 @@ func (g *Gateway) handleRegister(w http.ResponseWriter, r *http.Request) {
 	var hello ControlMsg
 	if err := readJSON(ctx, c, &hello); err != nil || hello.Type != "hello" {
 		writeJSON(ctx, c, ControlMsg{Type: "error", Error: "expected hello"})
+		return
+	}
+
+	if hello.Mode == "relay" {
+		g.handleRelayRegister(ctx, c, ip)
 		return
 	}
 
@@ -368,19 +395,26 @@ func (g *Gateway) probeBackend(ctx context.Context, t *liveTunnel) error {
 	return nil
 }
 
-// drop removes the tunnel everywhere, once.
+// drop removes the tunnel everywhere, once. The map guard matters for
+// relays: a superseded tunnel dropping late must not take down the
+// reattached one that now owns the hostname.
 func (g *Gateway) drop(t *liveTunnel) {
 	t.once.Do(func() {
 		close(t.closed)
 		g.mu.Lock()
-		delete(g.tunnels, t.host)
+		owns := g.tunnels[t.host] == t
+		if owns {
+			delete(g.tunnels, t.host)
+		}
 		g.mu.Unlock()
-		if g.OnClose != nil {
+		if owns && g.OnClose != nil {
 			g.OnClose(t.host)
 		}
 		t.control.CloseNow()
 	})
 }
+
+var errNoFreeHost = fmt.Errorf("couldn't find a free address")
 
 // admit enforces the per-IP rate and the global cap. Guardrails, not a wall:
 // this is a free trial surface on a shared box, and the failure mode we're

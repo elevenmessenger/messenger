@@ -312,6 +312,29 @@ allVectors.chat.forEach((vector) => {
       assert(!result.msgs.some((m) => m.sid === msgId), "deleted message should not be present");
     });
   }
+
+  if (vector.name === "tombstone_delete") {
+    test(`tombstone: ${vector.name} — stored row folds like the live delete frame`, () => {
+      // The translation rule (shell.js chatAppFoldMessage / foldAppThreadMessage):
+      // a history row carrying tombstone_of folds { type:"chat.delete",
+      // msgId: tombstone_of } — byte-identical to the live frame's fold event,
+      // so there is exactly one delete path.
+      const row = vector.server_message;
+      assert.strictEqual(row.blob, "", "tombstone rows carry no ciphertext");
+      assert(row.id > row.tombstone_of, "tombstone id is fresh — above the id it unsends");
+      const event = { type: "chat.delete", msgId: row.tombstone_of };
+      assert.deepStrictEqual(event, vector.expected_fold_event, "translation matches the pinned fold event");
+
+      const state = { msgs: [{ sid: row.tombstone_of, text: "unsent" }, { sid: row.tombstone_of + 1, text: "after" }] };
+      const result = testChatDeleteFold(state, event);
+      assert(!result.msgs.some((m) => m.sid === row.tombstone_of), "target dropped from state");
+      assert.strictEqual(result.msgs.length, 1, "only the target dropped");
+
+      // A client that never held the message (fresh load) folds it as a no-op.
+      const fresh = testChatDeleteFold({ msgs: [{ sid: 1, text: "x" }] }, event);
+      assert.strictEqual(fresh.msgs.length, 1, "no-op on a client with no local copy");
+    });
+  }
 });
 
 // Test todo vectors
