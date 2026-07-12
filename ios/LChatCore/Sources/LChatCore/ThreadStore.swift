@@ -553,6 +553,18 @@ public final class ThreadStore: ObservableObject {
         return name.isEmpty ? entry.label : name
     }
 
+    /// The web picker's rosterMatches, natively: case-insensitive substring on
+    /// the published label OR my nickname for them (displayName), so the filter
+    /// finds people by whichever name the picker row shows. An empty query
+    /// passes everyone through — the pickers filter unconditionally.
+    public func rosterMatches(_ entries: [RosterEntry], _ query: String) -> [RosterEntry] {
+        guard !query.isEmpty else { return entries }
+        return entries.filter {
+            $0.label.localizedCaseInsensitiveContains(query)
+                || displayName(for: $0).localizedCaseInsensitiveContains(query)
+        }
+    }
+
     /// The unacknowledged rename for a member, if any (see Nicknames.renameNotice).
     public func renameNotice(for uid: String) -> (from: String, to: String)? {
         Nicknames.renameNotice(nicknames[uid], label: rosterLabels[uid])

@@ -445,6 +445,15 @@ struct NativeChatScreen: View {
             .sheet(isPresented: $showThemeSettings) {
                 ServerSettingsSheet(store: store)
             }
+            // /integrity read-out (tamper evidence). A private, in-place answer,
+            // like the web command's notice.
+            .alert("Integrity check", isPresented: .init(
+                get: { integrityReport != nil }, set: { if !$0 { integrityReport = nil } })
+            ) {
+                Button("OK", role: .cancel) { integrityReport = nil }
+            } message: {
+                Text(integrityReport ?? "")
+            }
     }
 
     // The viewers own their whole choreography — the photo zooms out of (and
@@ -1321,6 +1330,11 @@ struct NativeChatScreen: View {
                 draft = ""
                 showThemeSettings = true
                 return
+            case .integrity:
+                draft = ""
+                integrityReport = (model.integrity?.reportLines()).map { $0.joined(separator: "\n") }
+                    ?? "Integrity monitoring isn't active for this space."
+                return
             case .help, .sendAsMessage:
                 break
             }
@@ -1367,6 +1381,7 @@ struct NativeChatScreen: View {
     }
 
     @State private var showThemeSettings = false
+    @State private var integrityReport: String?   // /integrity read-out (tamper evidence)
 
     private func startReply(_ m: ChatFeedModel.Message) {
         editingID = nil

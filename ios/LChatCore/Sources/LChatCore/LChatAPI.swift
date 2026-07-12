@@ -165,6 +165,19 @@ public struct LChatAPI {
         return (try? await getJSON("/api/messages", Resp.self, query: items))?.messages ?? []
     }
 
+    /// The instance's signed checkpoint chain past `after` (a checkpoint row id),
+    /// plus its current checkpoint public key — the tamper-evidence poll
+    /// (docs/tamper-evidence.md, #573). Returns nil on a network error (the
+    /// monitor treats that as "nothing to conclude" and retries). Verification
+    /// is on the body, so no HTTP-status check is needed here.
+    public func checkpoints(after: Int64) async -> CheckpointsResponse? {
+        let items = [
+            URLQueryItem(name: "token", value: token),
+            URLQueryItem(name: "after", value: String(after)),
+        ]
+        return try? await getJSON("/api/checkpoints", CheckpointsResponse.self, query: items)
+    }
+
     /// The page of messages immediately older than `before` (ascending) —
     /// scroll-back pagination, mirroring the web's loadOlder.
     public func messagesBefore(thread: String, before: Int64) async -> [ServerMessage] {

@@ -126,16 +126,28 @@ type HistoryMsg struct {
 func (tc *ThreadCtx) History(limit int) ([]HistoryMsg, error) {
 	var ml struct {
 		Messages []struct {
-			ID   int64  `json:"id"`
-			Blob string `json:"blob"`
+			ID          int64  `json:"id"`
+			Blob        string `json:"blob"`
+			TombstoneOf int64  `json:"tombstone_of"`
 		} `json:"messages"`
 	}
-	path := fmt.Sprintf("/api/messages?thread=%s&limit=%d", url.QueryEscape(tc.ID), limit)
+	// Over-fetch: delete tombstones (#581), reactions and app events ride the
+	// window too, and each would otherwise shrink the model's context — a
+	// thread with a burst of unsends could leave the brain near-blind (#765).
+	// The server caps limit at 200; trim back to `limit` real lines below.
+	fetch := limit * 2
+	if fetch > 200 {
+		fetch = 200
+	}
+	path := fmt.Sprintf("/api/messages?thread=%s&limit=%d", url.QueryEscape(tc.ID), fetch)
 	if err := tc.rt.get(path, &ml); err != nil {
 		return nil, err
 	}
 	var out []HistoryMsg
 	for _, m := range ml.Messages {
+		if m.TombstoneOf != 0 {
+			continue // an unsent message's marker, not a line anyone said
+		}
 		var p struct {
 			Type    string           `json:"type"`
 			Name    string           `json:"name"`
@@ -149,6 +161,9 @@ func (tc *ThreadCtx) History(limit int) ([]HistoryMsg, error) {
 			ID: m.ID, Name: p.Name, Text: p.Text,
 			Mine: p.Name == tc.rt.Session.Name, ActionCount: len(p.Actions),
 		})
+	}
+	if len(out) > limit {
+		out = out[len(out)-limit:] // newest `limit` — oldest-first order kept
 	}
 	return out, nil
 }

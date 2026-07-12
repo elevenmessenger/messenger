@@ -831,3 +831,138 @@ func TestAcquireDeployLockExcludes(t *testing.T) {
 	}
 	unlock2()
 }
+
+// Hibernating hosts (#550): no unit to restart and never woken — the pass
+// repoints their live symlink instead, so the NEXT wake execs the new binary.
+// Prefs come from the parked DB; no DB reads as the defaults; pins hold.
+func TestUpdatePassRepointsHibernating(t *testing.T) {
+	withTempOpt(t)
+	calls := stubSystemctl(t)
+
+	oldData := instanceDataDir
+	instanceDataDir = t.TempDir()
+	t.Cleanup(func() { instanceDataDir = oldData })
+
+	_, setChannels := startFeed(t, map[string]string{
+		"new1234": "new-binary-content",
+		"edge777": "edge-binary-content",
+	})
+	setChannels(map[string]string{"stable": "new1234", "edge": "edge777"})
+
+	reg, err := openRegistry(filepath.Join(t.TempDir(), "reg.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	seed := func(host string) {
+		t.Helper()
+		src := filepath.Join(t.TempDir(), "old")
+		writeFakeBinary(t, src, "old-binary")
+		if err := stageVersion(src, "old1111"); err != nil {
+			t.Fatal(err)
+		}
+		if err := pointLive(host, "old1111"); err != nil {
+			t.Fatal(err)
+		}
+		if err := reg.upsert(Route{Host: host, Kind: "instance", Status: "ready",
+			Socket: filepath.Join(t.TempDir(), "no.sock"), Hibernate: true, Version: "old1111"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seedDB := func(host string, kv map[string]string) {
+		t.Helper()
+		db, err := openDB(filepath.Join(instanceDataDir, host+".db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for k, v := range kv {
+			if err := db.setConfig(k, v); err != nil {
+				t.Fatal(err)
+			}
+		}
+		db.sql.Close()
+	}
+
+	// h1: parked DB with no update keys — defaults (stable/on/on) → repointed.
+	// h2: parked DB says edge → repointed to the edge head.
+	// h3: pinned in the parked DB → untouched.
+	// h4: downloads+updates off → untouched.
+	// h5: NO parked DB — prefs unknowable, fail-closed → untouched.
+	for _, h := range []string{"h1.hib", "h2.hib", "h3.hib", "h4.hib", "h5.hib"} {
+		seed(h)
+	}
+	seedDB("h1.hib", map[string]string{})
+	seedDB("h2.hib", map[string]string{"update_channel": "edge"})
+	seedDB("h3.hib", map[string]string{"update_pin": "old1111"})
+	seedDB("h4.hib", map[string]string{"update_auto": "0", "update_download": "0"})
+
+	if err := updatePass(reg, "lchat@", false); err != nil {
+		t.Fatalf("updatePass: %v", err)
+	}
+
+	assertLive := func(host, want string) {
+		t.Helper()
+		if v, _ := liveVersion(host); v != want {
+			t.Errorf("%s live version = %q, want %q", host, v, want)
+		}
+	}
+	assertLive("h1.hib", "new1234")
+	assertLive("h2.hib", "edge777")
+	assertLive("h3.hib", "old1111")
+	assertLive("h4.hib", "old1111")
+	assertLive("h5.hib", "old1111")
+
+	// The registry records the move (and the previous version, for rollback).
+	rt, _ := reg.get("h1.hib")
+	if rt.Version != "new1234" || rt.PrevVersion != "old1111" {
+		t.Errorf("h1 registry = %q prev %q", rt.Version, rt.PrevVersion)
+	}
+
+	// The whole point: no unit was restarted, nothing was woken.
+	if len(*calls) != 0 {
+		t.Fatalf("systemctl touched for hibernating hosts: %v", *calls)
+	}
+
+	// A second pass is quiet + idempotent.
+	if err := updatePass(reg, "lchat@", false); err != nil {
+		t.Fatalf("second pass: %v", err)
+	}
+	assertLive("h1.hib", "new1234")
+}
+
+func TestStatusPrefsReadsParkedDB(t *testing.T) {
+	oldData := instanceDataDir
+	instanceDataDir = t.TempDir()
+	t.Cleanup(func() { instanceDataDir = oldData })
+	deadSocket := filepath.Join(t.TempDir(), "no.sock")
+
+	// A sleeping pinned canary: nothing listens on its socket, its prefs live
+	// only in the parked DB — status must show them, not "?" (an invisible pin
+	// is how a fleet operation stomps a canary).
+	db, err := openDB(filepath.Join(instanceDataDir, "h1.hib.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for k, v := range map[string]string{"update_channel": "edge", "update_pin": "pin1234"} {
+		if err := db.setConfig(k, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	db.sql.Close()
+
+	p, err := statusPrefs(Route{Host: "h1.hib", Hibernate: true, Socket: deadSocket})
+	if err != nil {
+		t.Fatalf("statusPrefs: %v", err)
+	}
+	if p.Channel != "edge" || p.Pin != "pin1234" {
+		t.Fatalf("prefs = %+v, want edge/pin1234", p)
+	}
+
+	// Fail-closed both ways: a sleeping host with no local DB stays an honest
+	// "?", and a unit-managed host's dead socket never falls back to a DB read.
+	if _, err := statusPrefs(Route{Host: "h2.hib", Hibernate: true, Socket: deadSocket}); err == nil {
+		t.Fatal("expected an error for an absent parked DB")
+	}
+	if _, err := statusPrefs(Route{Host: "h1.hib", Hibernate: false, Socket: deadSocket}); err == nil {
+		t.Fatal("expected an error for a dead socket on a unit-managed host")
+	}
+}

@@ -147,6 +147,20 @@ public final class ChatFeedModel: ObservableObject {
     private let key: GroupKey?
     private var socket: ChatSocket?
 
+    // Tamper evidence (docs/tamper-evidence.md, #573): the per-instance monitor,
+    // set by the app after creating the model. Outgoing messages carry its
+    // verified head as `_ckpt`; incoming `_ckpt` is compared to detect a server
+    // that showed members different histories. nil = feature inert.
+    public var integrity: IntegrityMonitor?
+
+    /// Compare a decrypted payload's gossip (if any) against our verified chain
+    /// head. Called on EVERY inbound decrypt path — live, history, reactions —
+    /// because the server chooses which path a message arrives by. `own`
+    /// messages still compare (per-device split view) but don't count as peers.
+    private func noteGossip(_ payload: MessagePayload?, own: Bool) {
+        if let g = payload?._ckpt { integrity?.gossipIn(g, countPeer: !own) }
+    }
+
     // ---- group apps (the web's groupapps registry, folded natively) ---------
 
     /// The mini-apps added to this GROUP chat (⋮ → Add apps on the web),
@@ -480,6 +494,7 @@ public final class ChatFeedModel: ObservableObject {
         var action: Bool?          // /me-style centred line, not a bubble
         var attachments: [Attachment]?
         var replyTo: ReplyRef?
+        var _ckpt: CkptGossip?     // tamper-evidence gossip (nil = omitted)
     }
 
     // A typed mini-app event (todo.add, remind.add, …) — the web's ctx.emit
@@ -768,6 +783,7 @@ public final class ChatFeedModel: ObservableObject {
         if !myUserId.isEmpty { payload.uid = myUserId }
         if !attachments.isEmpty { payload.attachments = attachments }
         payload.replyTo = replyTo
+        payload._ckpt = integrity?.gossipOut() // tamper-evidence gossip (inside the ciphertext)
         // The hub stores + broadcasts to everyone including us; the echo frame
         // folds the message into the list (same as the web — no optimistic row).
         encryptAndSend(payload, via: socket)
@@ -784,6 +800,7 @@ public final class ChatFeedModel: ObservableObject {
                                ts: Int64(Date().timeIntervalSince1970 * 1000))
         if !myUserId.isEmpty { payload.uid = myUserId }
         if !attachments.isEmpty { payload.attachments = attachments }
+        payload._ckpt = integrity?.gossipOut()
         let sendable = payload
         guard let blob = await Task.detached(priority: .userInitiated,
                                              operation: { try? key.encryptJSON(sendable) }).value,
@@ -907,8 +924,41 @@ public final class ChatFeedModel: ObservableObject {
         messages = list
     }
 
+    /// The message ids a fetched page's delete tombstones evict (#582): each
+    /// tombstone row is the stored form of the live "delete" frame, for
+    /// clients that were offline when it fired. Pure (hence nonisolated) —
+    /// shared with BackgroundSync and pinned by the tombstone_delete vector.
+    nonisolated public static func tombstoneEvictions(_ rows: [ServerMessage]) -> [Int64] {
+        rows.compactMap { row in
+            guard let t = row.tombstone_of, t > 0 else { return nil }
+            return t
+        }
+    }
+
     private func foldPageDetached(_ rows: [ServerMessage]) async {
         guard let key else { return }
+        // Deletes that happened while this device was away: evict before the
+        // fold, mirroring the live "delete" frame (list, group-app events,
+        // store) — minus its implosion animation; a reconcile is silent.
+        let evict = Self.tombstoneEvictions(rows)
+        if !evict.isEmpty {
+            var pruned = messages
+            pruned.removeAll { evict.contains($0.id) }
+            if pruned.count != messages.count {
+                Self.refreshReplyCounts(&pruned)
+                messages = pruned
+            }
+            var unfolded = false
+            for id in evict where groupAppsEvents.removeValue(forKey: id) != nil { unfolded = true }
+            if unfolded { recomputeGroupApps() }
+            let instanceID = instance.id
+            let tid = threadID
+            Task.detached(priority: .utility) {
+                for id in evict {
+                    await MessageStore.shared.delete(instance: instanceID, thread: tid, id: id)
+                }
+            }
+        }
         let myUserId = self.myUserId
         let screenName = self.instance.screenName
         let wantGroupApps = threadKind == "group"
@@ -920,6 +970,7 @@ public final class ChatFeedModel: ObservableObject {
             var events: [(Int64, GroupApps.Event)] = []
             var reacts: [MessagePayload] = []
             for row in rows {
+                if (row.tombstone_of ?? 0) > 0 { continue } // evicted above; empty blob, nothing to fold
                 if wantGroupApps, let e = Self.groupAppsEvent(row.blob, key: key) {
                     events.append((row.id, e))
                 }
@@ -948,6 +999,13 @@ public final class ChatFeedModel: ObservableObject {
             }
             return (out, toStore, events, reacts)
         }.value
+        // Tamper-evidence (history): compare gossip from every message + reaction
+        // this page decrypted — the server can route forged messages via
+        // catch-up, so history must count too, not just live frames.
+        if integrity != nil {
+            for s in stored { noteGossip(s.payload, own: s.payload.uid == myUserId) }
+            for p in reactionRows { noteGossip(p, own: p.uid == myUserId) }
+        }
         if !appEvents.isEmpty {
             for (id, e) in appEvents { groupAppsEvents[id] = e }
             recomputeGroupApps()
@@ -1108,6 +1166,7 @@ public final class ChatFeedModel: ObservableObject {
     /// target message, and mirror the derived tally into the local store so a
     /// reopened chat renders it from disk.
     private func applyReactionEvent(_ payload: MessagePayload) {
+        noteGossip(payload, own: payload.uid == myUserId) // tamper-evidence (live reactions)
         guard let sid = payload.targetSid,
               let i = messages.firstIndex(where: { $0.id == sid }) else { return }
         var m = messages[i]
@@ -1232,6 +1291,7 @@ public final class ChatFeedModel: ObservableObject {
     // store.
     private func foldDecrypted(id: Int64, at: Int64, payload: MessagePayload?,
                                edited: Bool, reactions: [Reaction]) {
+        noteGossip(payload, own: payload?.uid == myUserId) // tamper-evidence (live)
         var list = messages
         fold(id: id, at: at, payload: payload,
              edited: edited, reactions: reactions, into: &list)

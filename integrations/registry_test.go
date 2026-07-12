@@ -8,11 +8,11 @@ import (
 func TestMustRegistryLoadsEmbeddedManifests(t *testing.T) {
 	reg := MustRegistry()
 	list := reg.List()
-	if len(list) != 4 {
-		t.Fatalf("embedded manifests: got %d, want 4", len(list))
+	if len(list) != 5 {
+		t.Fatalf("embedded manifests: got %d, want 5", len(list))
 	}
 	// List is sorted by id.
-	want := []string{"dnsimple", "github", "hubspot", "stripe"}
+	want := []string{"dnsimple", "github", "hubspot", "linear", "stripe"}
 	for i, m := range list {
 		if m.ID != want[i] {
 			t.Errorf("List()[%d] = %q, want %q", i, m.ID, want[i])

@@ -86,6 +86,10 @@ type grant struct {
 	// and hand the new pair back (sealed to the member) on the result.
 	Refresh  string `json:"refresh"`
 	TokenExp int64  `json:"token_expires_at"` // unix millis; 0 = non-expiring
+	// Kind is how the credential was born ("pat" | "oauth"; empty = legacy).
+	// Mixed-scheme providers need it: Linear's pasted keys go in the header
+	// bare, its OAuth tokens as Bearer — ExecuteAs picks per token.
+	Kind string `json:"kind"`
 }
 
 // handleConnect runs a capability op against a sealed grant. It replies ONLY
@@ -157,7 +161,7 @@ func (r *Runtime) handleConnect(threadID string, key []byte, p *connectPayload) 
 				}
 				token, renewed = pair.Access, pair
 			}
-			data, err := integrations.Execute(m, p.Op, p.Args, token)
+			data, err := integrations.ExecuteAs(m, p.Op, p.Args, token, g.Kind)
 			// A 401 on an un-refreshed expiring pair means the expiry stamp
 			// lied (revoked-and-reissued, clock skew): rotate once and retry.
 			var se *integrations.StatusError
@@ -165,7 +169,7 @@ func (r *Runtime) handleConnect(threadID string, key []byte, p *connectPayload) 
 				pair, rerr := r.refreshGrant(&g, p.UID)
 				if rerr == nil {
 					token, renewed = pair.Access, pair
-					data, err = integrations.Execute(m, p.Op, p.Args, token)
+					data, err = integrations.ExecuteAs(m, p.Op, p.Args, token, g.Kind)
 				}
 			}
 			if err != nil {

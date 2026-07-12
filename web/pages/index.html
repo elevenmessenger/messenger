@@ -23,6 +23,28 @@
 <script nonce="__CSP_NONCE__">
   window.__homeOrigin = "__HOME_ORIGIN__";
 </script>
+<!-- Pre-paint bounce: a signed-out browser visit belongs on home's sign-in
+     page. This must be client-side — the session lives in localStorage, which
+     the server (deliberately) cannot see, so an HTTP redirect would bounce
+     signed-in members too. Running it here, before first paint, makes it feel
+     like one: nothing renders before the hop. shell.js's showNoInvite keeps
+     the same check as a backstop (corrupt session, storage denied). Stays put:
+     native webviews (__lchatEmbed, injected at documentStart), the installed
+     Home-Screen app (paste-to-join is its only way to consume an invite
+     link), ?stay=1, restore returns from home, and unsubstituted dev pages. -->
+<script nonce="__CSP_NONCE__">
+  (function () {
+    try {
+      if (window.__lchatEmbed) return;
+      if (matchMedia("(display-mode: standalone)").matches || navigator.standalone === true) return;
+      if (localStorage.getItem("lchat_session")) return;
+      if (location.hash.indexOf("lchat_restore=") !== -1) return;
+      if (new URLSearchParams(location.search).has("stay")) return;
+      var home = window.__homeOrigin || "";
+      if (home.indexOf("http") === 0) location.replace(home);
+    } catch (e) {} /* storage denied etc.: route() decides after boot */
+  })();
+</script>
 <link rel="stylesheet" href="/static/style.css" />
 <link rel="manifest" href="/manifest.webmanifest" />
 <link rel="icon" href="/static/icon-192.png" />
@@ -89,6 +111,11 @@
 <template id="app-tpl">
   <div class="tt" id="tt">
     <div class="conn-status hidden" id="conn-status" role="status" aria-live="polite">Reconnecting…</div>
+    <!-- Tamper-evidence failure banner (docs/tamper-evidence.md): a full-width
+         top band shown ONLY when this space fails an integrity check. Inline
+         (occupies layout, never overlays); contents built in shell.js. -->
+    <div class="integrity-banner hidden" id="integrity-banner" role="alert"></div>
+    <div class="tt-body">
     <aside class="sidebar">
       <header class="side-head">
         <button class="avatar-btn" id="me-btn" aria-label="Edit profile" title="Edit profile">
@@ -136,6 +163,10 @@
           </div>
         </div>
       </div>
+      <!-- Message search results (#586, shell.js): filled while the search box
+           holds a query; each row jumps to the message in its thread. Inline in
+           the sidebar — occupies layout space, never floats. -->
+      <div class="msg-results hidden" id="msg-results" role="region" aria-label="Message search results"></div>
       <!-- Inline passkey-backup nudge (backup.js fills it in). It occupies layout
            space in the sidebar — never a floating toast. -->
       <div class="backup-banner hidden" id="backup-banner"></div>
@@ -211,6 +242,7 @@
         </form>
       </div>
     </section>
+    </div>
   </div>
 </template>
 
