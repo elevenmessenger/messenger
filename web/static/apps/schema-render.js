@@ -43,7 +43,11 @@ export function schemaInitialState(schema) {
 }
 
 export function schemaRender(schema, opts = {}) {
-  return (state, el, ctx) => render(schema, state, el, ctx, opts);
+  // The host passes the raw folded state, which is undefined for a thread with
+  // no events yet (state is only seeded on the first fold). The pre-schema
+  // hand-written renders guarded that themselves; guard it here for every
+  // schema app, so a virgin thread renders as the empty state, not an error.
+  return (state, el, ctx) => render(schema, state || initialState(schema), el, ctx, opts);
 }
 
 // ---- transient UI state (search query, collapsed sections) -----------------

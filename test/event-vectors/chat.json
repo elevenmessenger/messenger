@@ -411,7 +411,8 @@
         "type": "chat.edit",
         "msgId": 12350,
         "text": "no typo here"
-      }
+      },
+      "note": "History/catch-up folds of an edited row (edited_at set) emit this SAME event, text included (#457): over a pre-seeded local store the chat.msg fold dedupes against the cached text, so this event is what carries an edit made while the device was away."
     },
     {
       "name": "delete",
@@ -461,6 +462,40 @@
         "attachments": []
       },
       "note": "Both implementations should treat missing uid as valid and fall back to name-based matching for reply attribution."
+    },
+    {
+      "name": "message_with_transport_gossip",
+      "description": "A message whose payload carries the host-level _ckpt tamper-evidence gossip field (docs/tamper-evidence.md). _ckpt is transport metadata injected/stripped by the web host: folds must drop it (never render or store it), and native decode must tolerate and ignore it — it is not app or chat content and must never be re-emitted.",
+      "note": "Added with #573 slice 2. The web host strips _ckpt before folding; this vector pins that even an unstripped payload folds without it (the reduce allow-lists fields). Native: Codable ignores unknown keys — this vector documents that as contract, not accident.",
+      "decrypted_payload": {
+        "name": "Alice",
+        "text": "Hello with gossip",
+        "ts": 1700000000000,
+        "uid": "user-alice-1",
+        "_ckpt": [
+          9,
+          "b95fd584ded27920b2b8aa67add5b59269ac572f2924d1fb5a1387e650b5344e"
+        ]
+      },
+      "server_message": {
+        "id": 12399,
+        "created_at": 1700000000,
+        "blob": "encrypted(decrypted_payload)"
+      },
+      "expected_fold_event": {
+        "type": "chat.msg",
+        "name": "Alice",
+        "text": "Hello with gossip",
+        "ts": 1700000000000,
+        "uid": "user-alice-1",
+        "attachments": []
+      },
+      "expected_native_fields": {
+        "name": "Alice",
+        "text": "Hello with gossip",
+        "uid": "user-alice-1",
+        "isRenderableChat": true
+      }
     },
     {
       "name": "admin_warning_message",
