@@ -217,10 +217,12 @@ func TestMultiServiceExchangeAndConfig(t *testing.T) {
 // /api/refresh rotates an expiring pair: grant_type=refresh_token with the
 // service's client pair, and the WHOLE new pair (access + rotated refresh +
 // expiry) comes back for the sidecar to reseal. Unauthenticated → 401.
-// A manifest that declares OAuth scope lists (stripe: read_only vs
-// read_write) gets them on /config — public data the client uses to put the
-// cap-matched scope set on the authorize URL. Scope-less services (dnsimple)
-// stay scope-less.
+// A manifest that declares OAuth scope lists gets them on /config — public
+// data the client uses to put the cap-matched scope set on the authorize URL.
+// Stripe declares ONE scope list (read_write serves both caps: Stripe refuses
+// the read_only OAuth scope without a per-platform support grant, so the
+// connection cap is the read-only enforcement there); HubSpot declares both.
+// Scope-less services (dnsimple) stay scope-less.
 func TestConfigCarriesManifestScopes(t *testing.T) {
 	ts := newTestBroker(t, "https://unused.example")
 	resp, err := http.Get(ts.URL + "/config?service=stripe")
@@ -231,9 +233,11 @@ func TestConfigCarriesManifestScopes(t *testing.T) {
 	var c map[string]any
 	json.NewDecoder(resp.Body).Decode(&c)
 	scopes, _ := c["scopes"].([]any)
-	scopesWrite, _ := c["scopes_write"].([]any)
-	if len(scopes) != 1 || scopes[0] != "read_only" || len(scopesWrite) != 1 || scopesWrite[0] != "read_write" {
-		t.Fatalf("stripe scopes: %v / %v", c["scopes"], c["scopes_write"])
+	if len(scopes) != 1 || scopes[0] != "read_write" {
+		t.Fatalf("stripe scopes: %v", c["scopes"])
+	}
+	if _, has := c["scopes_write"]; has {
+		t.Fatalf("stripe declares one scope list; scopes_write should be absent: %v", c)
 	}
 
 	respD, err := http.Get(ts.URL + "/config?service=dnsimple")

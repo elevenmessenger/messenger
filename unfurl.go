@@ -1,6 +1,14 @@
 package main
 
 import (
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/hkdf"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"html"
@@ -20,9 +28,10 @@ import (
 // disabled later if that trade-off stops being acceptable.
 
 const (
-	previewFreshTTL = 7 * 24 * 60 * 60 // serve-stale-after, then refresh in the background
-	previewFailTTL  = 60 * 60          // retry failed/blank lookups sooner
-	previewMaxBytes = 512 * 1024       // only read the start of the page
+	previewFreshTTL = 7 * 24 * 60 * 60  // serve-stale-after, then refresh in the background
+	previewFailTTL  = 60 * 60           // retry failed/blank lookups sooner
+	previewMaxAge   = 30 * 24 * 60 * 60 // evict cache rows older than this (put-time sweep)
+	previewMaxBytes = 512 * 1024        // only read the start of the page
 	previewTimeout  = 6 * time.Second
 )
 
@@ -34,6 +43,85 @@ type LinkPreview struct {
 	Image       string `json:"image"`
 	OK          bool   `json:"ok"`
 	FetchedAt   int64  `json:"-"`
+}
+
+// ---- sealing the cache at rest (docs/no-plaintext.md) ---------------------
+//
+// Convergent encryption: both the row key and the AES key are derived from the
+// URL itself (plus a per-instance salt that only defeats cross-instance
+// precomputation). The server sees URLs transiently at request time — the
+// documented unfurl exception — derives, opens or seals, and stores only
+// ciphertext, so the cache at rest reveals nothing a reader doesn't already
+// know the URL for.
+
+// previewURLHash is the row key: hex sha256(salt || url).
+func previewURLHash(salt, u string) string {
+	h := sha256.Sum256([]byte(salt + u))
+	return hex.EncodeToString(h[:])
+}
+
+// previewAEAD derives the URL's AES-GCM cipher.
+func previewAEAD(salt, u string) (cipher.AEAD, error) {
+	key, err := hkdf.Key(sha256.New, []byte(u), []byte(salt), "lchat link preview v1", 32)
+	if err != nil {
+		return nil, err
+	}
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, err
+	}
+	return cipher.NewGCM(block)
+}
+
+// sealedPreview is the card as stored inside the ciphertext — everything but
+// the URL (which is the key) and fetched_at (plaintext, for eviction).
+type sealedPreview struct {
+	Title       string `json:"title"`
+	Description string `json:"description"`
+	Image       string `json:"image"`
+	OK          bool   `json:"ok"`
+}
+
+// sealPreview encrypts a card to the base64url iv||ciphertext format
+// (crypto.js's convention, kept for consistency).
+func sealPreview(salt string, pv LinkPreview) (string, error) {
+	aead, err := previewAEAD(salt, pv.URL)
+	if err != nil {
+		return "", err
+	}
+	iv := make([]byte, aead.NonceSize())
+	if _, err := rand.Read(iv); err != nil {
+		return "", err
+	}
+	plain, err := json.Marshal(sealedPreview{
+		Title: pv.Title, Description: pv.Description, Image: pv.Image, OK: pv.OK,
+	})
+	if err != nil {
+		return "", err
+	}
+	return base64.RawURLEncoding.EncodeToString(aead.Seal(iv, iv, plain, nil)), nil
+}
+
+// openPreview decrypts a stored card; false on any mismatch or corruption
+// (callers treat that as a cache miss).
+func openPreview(salt, u, blob string) (LinkPreview, bool) {
+	aead, err := previewAEAD(salt, u)
+	if err != nil {
+		return LinkPreview{}, false
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(blob)
+	if err != nil || len(raw) < aead.NonceSize() {
+		return LinkPreview{}, false
+	}
+	plain, err := aead.Open(nil, raw[:aead.NonceSize()], raw[aead.NonceSize():], nil)
+	if err != nil {
+		return LinkPreview{}, false
+	}
+	var sp sealedPreview
+	if json.Unmarshal(plain, &sp) != nil {
+		return LinkPreview{}, false
+	}
+	return LinkPreview{Title: sp.Title, Description: sp.Description, Image: sp.Image, OK: sp.OK}, true
 }
 
 // allowPrivatePreviewHosts is flipped on only in tests (so an httptest server on

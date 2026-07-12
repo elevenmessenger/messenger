@@ -58,9 +58,10 @@
 
   section h2 { font-size: 15px; font-weight: 650; margin: 0 0 10px; }
   section { margin-bottom: 28px; }
-  /* Infrastructure note sits directly under its tiles, in secondary ink. */
-  #infra-tiles { margin-bottom: 10px; }
+  section h3 { font-size: 14px; font-weight: 650; margin: 18px 0 10px; }
   .note { color: var(--ink-2); font-size: 14px; }
+  /* One-line design explainer directly under each section heading. */
+  .explain { margin: -4px 0 12px; }
 
   /* Per-tier subscriptions: single-series horizontal bar list; rows are real
      text (their own table view), bars aria-hidden. Thin mark, 4px rounded
@@ -91,35 +92,39 @@
       <h1>The books</h1>
     </div>
   </header>
-  <p class="lede">Eleven’s income, published as it stands — part of running the
-  service in the open. <strong>Aggregated by design:</strong> our billing records hold no
-  customer identities (Stripe does), and what appears here is totals only —
-  never a per-payer line, never an individual payment.</p>
+  <p class="lede">Eleven’s income and spending, published as they stand — part
+  of running the service in the open.</p>
   <p class="asof">As of <time id="asof" datetime="">—</time><span id="staleness"></span></p>
 
   <p id="error" role="alert">Couldn’t load the books feed. It may be mid-publish — this page retries every minute.</p>
-  <p id="unavailable" role="status">Income is unavailable right now: <span id="reason"></span>.</p>
 
   <div id="books">
+    <!-- Two clearly-headed halves, the deliberate mirror image of each other:
+         income aggregates, expenditure itemizes (decision #19). Each section
+         renders independently — a degraded income feed shows its notice here,
+         inside Income, and never hides Expenditure (or vice versa). -->
     <section aria-labelledby="h-income" id="s-income">
       <h2 id="h-income">Income</h2>
-      <div class="tiles">
-        <div class="tile"><div class="label">Active subscriptions</div><div class="value" id="t-active">—</div></div>
-        <div class="tile"><div class="label">Monthly recurring revenue</div><div class="value" id="t-mrr">—</div></div>
-        <div class="tile"><div class="label" id="l-collected">Collected this month</div><div class="value" id="t-collected">—</div></div>
+      <p class="note explain"><strong>Aggregated by design:</strong> our billing
+      records hold no customer identities (Stripe does), and what appears here
+      is totals only — never a per-payer line, never an individual payment.</p>
+      <p id="unavailable" role="status">Income is unavailable right now: <span id="reason"></span>.</p>
+      <div id="income-body">
+        <div class="tiles">
+          <div class="tile"><div class="label">Active subscriptions</div><div class="value" id="t-active">—</div></div>
+          <div class="tile"><div class="label">Monthly recurring revenue</div><div class="value" id="t-mrr">—</div></div>
+          <div class="tile"><div class="label" id="l-collected">Collected this month</div><div class="value" id="t-collected">—</div></div>
+        </div>
+        <h3 id="h-tiers">Subscriptions by tier</h3>
+        <ul class="bars" id="tiers"><li><span class="empty">Loading…</span></li></ul>
       </div>
     </section>
 
-    <section aria-labelledby="h-infra" id="s-infra" hidden>
-      <h2 id="h-infra">Infrastructure</h2>
-      <div class="tiles" id="infra-tiles"></div>
-      <p class="note">Expenses publish itemized by design — one line per
-      provider, in that provider’s own billing currency.</p>
-    </section>
-
-    <section aria-labelledby="h-tiers" id="s-tiers">
-      <h2 id="h-tiers">Subscriptions by tier</h2>
-      <ul class="bars" id="tiers"><li><span class="empty">Loading…</span></li></ul>
+    <section aria-labelledby="h-expenditure" id="s-expenditure" hidden>
+      <h2 id="h-expenditure">Expenditure</h2>
+      <p class="note explain"><strong>Itemized by design:</strong> one line per
+      provider, in that provider’s own billing currency — never converted.</p>
+      <div class="tiles" id="exp-tiles"></div>
     </section>
   </div>
 
@@ -143,6 +148,7 @@ const FIELDS = [
   "mrr_cents", "collected_month_cents",
   "expenses.month", "expenses.providers[].provider", "expenses.providers[].currency",
   "expenses.providers[].month_to_date_cents", "expenses.providers[].monthly_cents",
+  "expenses.providers[].yearly_cents", "expenses.providers[].to_date_cents",
 ];
 
 const $ = (id) => document.getElementById(id);
@@ -162,17 +168,18 @@ function render(d) {
     staleEl.textContent = " — this feed looks stale";
   }
 
-  // Income surfaces fold on the available flag; expenses ride BOTH shapes —
-  // a Stripe outage must not hide infrastructure spend the feed can still
-  // honestly state (and vice versa: no expenses just hides that section).
+  // Income folds on the available flag INSIDE its own section — the degraded
+  // notice renders under the Income heading, the heading stays. Expenses ride
+  // BOTH shapes and render independently: a Stripe outage must not hide
+  // infrastructure spend the feed can still honestly state (and vice versa:
+  // no expenses just hides the Expenditure section).
   if (!d.available) {
     $("reason").textContent = d.reason || "not configured";
     $("unavailable").classList.add("show");
   } else {
     $("unavailable").classList.remove("show");
   }
-  $("s-income").hidden = !d.available;
-  $("s-tiers").hidden = !d.available;
+  $("income-body").hidden = !d.available;
   renderExpenses(d.expenses);
   if (!d.available) return;
 
@@ -224,16 +231,22 @@ const EXPENSE_LABELS = {
   "aws": "AWS · month to date",
   "hetzner": "Hetzner · monthly flat",
   "anthropic": "Anthropic API · month to date",
-  "claude.ai": "claude.ai · monthly",
+  "claude.ai": "claude.ai · to date (approx.)",
+  "dnsimple": "DNSimple · month to date",
+  "apple": "Apple Developer · yearly",
 };
 
 function renderExpenses(exp) {
-  const sec = $("s-infra");
+  const sec = $("s-expenditure");
   const providers = (exp && exp.providers) || [];
-  const tiles = $("infra-tiles");
+  const tiles = $("exp-tiles");
   tiles.replaceChildren();
   for (const p of providers) {
-    const cents = typeof p.month_to_date_cents === "number" ? p.month_to_date_cents : p.monthly_cents;
+    // Exactly one amount key per provider: metered month-to-date, flat
+    // monthly, flat yearly, or cumulative to-date — each shown as billed
+    // (a yearly fee is never divided into a fake monthly; a lifetime figure
+    // is labelled to date, not smeared across months).
+    const cents = [p.month_to_date_cents, p.monthly_cents, p.yearly_cents, p.to_date_cents].find((v) => typeof v === "number");
     if (typeof cents !== "number") continue;
     const tile = document.createElement("div");
     tile.className = "tile";

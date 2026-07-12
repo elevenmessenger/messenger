@@ -7,7 +7,7 @@ import Foundation
 public struct LChatAPI {
     public let baseURL: URL
     public let token: String
-    private let session = URLSession(configuration: .default)
+    let session = URLSession(configuration: .default)  // internal: SealedBranding.swift shares it
 
     public init(baseURL: URL, token: String) {
         self.baseURL = baseURL
@@ -372,18 +372,27 @@ public struct LChatAPI {
     /// even literally "lchat" — always shows); the literal check is only the
     /// degraded path for older servers that don't send the flag.
     public func groupName() async -> String {
-        struct Resp: Codable { let name: String?; let name_set: Bool? }
+        struct Resp: Codable { let name: String?; let name_set: Bool?; let sealed: Bool? }
         guard let r = try? await getJSON("/api/group", Resp.self, authed: false) else { return "" }
+        // Sealed branding (docs/no-plaintext.md): the readable name lives in a
+        // blob this build can't open yet — degrade to "" so callers use their
+        // host fallback rather than parroting the server's compiled-in default.
+        if r.sealed == true { return "" }
         return Self.chosenName(r.name, nameSet: r.name_set)
     }
 
     /// Public per-instance branding: the display name ("" when never named —
     /// see groupName) plus whether a server photo is set. Both are public
-    /// (shown during add-a-chat, before any key exists).
-    public func serverInfo() async -> (name: String, hasAvatar: Bool) {
-        struct Resp: Codable { let name: String?; let name_set: Bool?; let avatar: Bool? }
+    /// (shown during add-a-chat, before any key exists). `sealed` tells a
+    /// key-holding caller to take the decrypting path instead
+    /// (SealedBranding.swift); keyless callers just render the fallbacks.
+    public func serverInfo() async -> (name: String, hasAvatar: Bool, sealed: Bool) {
+        struct Resp: Codable { let name: String?; let name_set: Bool?; let avatar: Bool?; let sealed: Bool? }
         let r = try? await getJSON("/api/group", Resp.self, authed: false)
-        return (Self.chosenName(r?.name, nameSet: r?.name_set), r?.avatar ?? false)
+        // Sealed: no readable name, and the photo endpoint serves ciphertext —
+        // report unnamed + photoless so keyless surfaces degrade gracefully.
+        if r?.sealed == true { return ("", false, true) }
+        return (Self.chosenName(r?.name, nameSet: r?.name_set), r?.avatar ?? false, false)
     }
 
     static func chosenName(_ name: String?, nameSet: Bool?) -> String {
@@ -417,14 +426,17 @@ public struct LChatAPI {
         guard let url = URL(string: "/api/server-avatar", relativeTo: baseURL),
               let (data, resp) = try? await session.data(from: url),
               let http = resp as? HTTPURLResponse, http.statusCode == 200,
-              !data.isEmpty
+              !data.isEmpty,
+              // Sealed-branding ciphertext, not an image — callers would just
+              // fail the decode; skip it explicitly.
+              http.value(forHTTPHeaderField: "Content-Type") != "application/vnd.lchat.sealed"
         else { return nil }
         return data
     }
 
     // MARK: Plumbing
 
-    private func getJSON<T: Decodable>(
+    func getJSON<T: Decodable>(
         _ path: String, _ type: T.Type, query: [URLQueryItem]? = nil, authed: Bool = true
     ) async throws -> T {
         var comps = URLComponents(url: baseURL.appending(path: path), resolvingAgainstBaseURL: false)!

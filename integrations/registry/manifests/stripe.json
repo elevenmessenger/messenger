@@ -11,8 +11,7 @@
     "oauth": {
       "authorize_url": "https://connect.stripe.com/oauth/authorize",
       "token_url": "https://connect.stripe.com/oauth/token",
-      "scopes": ["read_only"],
-      "scopes_write": ["read_write"]
+      "scopes": ["read_write"]
     }
   },
   "ops": [
