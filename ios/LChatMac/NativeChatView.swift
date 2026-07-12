@@ -913,6 +913,9 @@ struct NativeChatView: View {
     // ---- search typeahead (Messages.app-style dropdown) ----------------------
 
     @State private var searchHits: [(thread: String, message: MessageStore.StoredMessage)] = []
+    // The #584 deep walk (shared LChatCore runner — same one the iOS list
+    // uses): fetch-and-file full history so search reaches the beginning.
+    @StateObject private var backfill = HistoryBackfill()
     @State private var searchSel = 0
 
     private var searching: Bool { !search.trimmingCharacters(in: .whitespaces).isEmpty }
@@ -994,6 +997,37 @@ struct NativeChatView: View {
                     .foregroundStyle(.secondary)
                     .padding(12)
             }
+            // "Search earlier messages" (#584): offered until every chat's
+            // history is local; while the walk runs, the #228 time machine
+            // narrates and Stop cancels (the watermark persists — a later
+            // run resumes where this one stopped).
+            if !backfill.completed.contains(instance.id) {
+                Divider().padding(.vertical, 4)
+                if backfill.running {
+                    HStack(spacing: 8) {
+                        Text(backfill.progress ?? "Searching…")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                        Spacer(minLength: 0)
+                        Button("Stop") { backfill.cancel() }
+                            .buttonStyle(.plain)
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(theme.accent.resolved(scheme))
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 4)
+                    .accessibilityElement(children: .combine)
+                } else {
+                    Button("Search earlier messages…") {
+                        backfill.start(instance: instance)
+                    }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(theme.accent.resolved(scheme))
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 4)
+                }
+            }
         }
         .padding(.bottom, 6)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1003,7 +1037,9 @@ struct NativeChatView: View {
         .padding(.horizontal, 8)
         // Debounced FTS against the local store (decrypted at ingest — the
         // search your SQLite proposal was for).
-        .task(id: search) {
+        // Keyed on the query AND the walk's page counter, so a running deep
+        // search streams fresh hits into the open results.
+        .task(id: "\(search)|\(backfill.pageTick)") {
             searchSel = 0
             let q = search.trimmingCharacters(in: .whitespaces)
             guard !q.isEmpty else { searchHits = []; return }

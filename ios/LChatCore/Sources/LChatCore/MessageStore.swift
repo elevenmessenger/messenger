@@ -97,6 +97,18 @@ public actor MessageStore {
             CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts
             USING fts5(text, instance UNINDEXED, thread UNINDEXED, msgid UNINDEXED)
             """)
+        // Where each thread's full-history backfill has reached (#584): the
+        // oldest fetched id, and whether the walk hit the beginning. Additive,
+        // like every migration here.
+        exec(handle, """
+            CREATE TABLE IF NOT EXISTS backfill(
+              instance TEXT NOT NULL,
+              thread   TEXT NOT NULL,
+              oldest   INTEGER NOT NULL DEFAULT 0,
+              complete INTEGER NOT NULL DEFAULT 0,
+              PRIMARY KEY(instance, thread)
+            )
+            """)
         // Never in a backup; protected at rest like the keys.
         try? FileManager.default.setAttributes(
             [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication],
@@ -156,6 +168,48 @@ public actor MessageStore {
             bind($0, 1, json); bind($0, 2, instance); bind($0, 3, thread)
             sqlite3_bind_int64($0, 4, id)
         }
+    }
+
+    // ---- full-history backfill (#584) ---------------------------------------
+
+    /// Where a thread's backwards walk has reached. (0, false) = never started.
+    public func backfillMark(instance: String, thread: String) -> (oldest: Int64, complete: Bool) {
+        guard let handle = open() else { return (0, false) }
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(handle,
+            "SELECT oldest, complete FROM backfill WHERE instance=? AND thread=?",
+            -1, &stmt, nil) == SQLITE_OK else { return (0, false) }
+        defer { sqlite3_finalize(stmt) }
+        bind(stmt, 1, instance)
+        bind(stmt, 2, thread)
+        guard sqlite3_step(stmt) == SQLITE_ROW else { return (0, false) }
+        return (sqlite3_column_int64(stmt, 0), sqlite3_column_int64(stmt, 1) == 1)
+    }
+
+    public func setBackfillMark(instance: String, thread: String, oldest: Int64, complete: Bool) {
+        guard let handle = open() else { return }
+        run(handle, """
+            INSERT INTO backfill(instance, thread, oldest, complete) VALUES(?,?,?,?)
+            ON CONFLICT(instance, thread) DO UPDATE SET oldest=excluded.oldest, complete=excluded.complete
+            """) {
+            bind($0, 1, instance); bind($0, 2, thread)
+            sqlite3_bind_int64($0, 3, oldest); sqlite3_bind_int64($0, 4, complete ? 1 : 0)
+        }
+    }
+
+    /// The lowest stored id for a thread — where a first walk starts from.
+    /// 0 when nothing is stored yet.
+    public func oldestStoredId(instance: String, thread: String) -> Int64 {
+        guard let handle = open() else { return 0 }
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(handle,
+            "SELECT id FROM messages WHERE instance=? AND thread=? ORDER BY id ASC LIMIT 1",
+            -1, &stmt, nil) == SQLITE_OK else { return 0 }
+        defer { sqlite3_finalize(stmt) }
+        bind(stmt, 1, instance)
+        bind(stmt, 2, thread)
+        guard sqlite3_step(stmt) == SQLITE_ROW else { return 0 }
+        return sqlite3_column_int64(stmt, 0)
     }
 
     public func delete(instance: String, thread: String, id: Int64) {
