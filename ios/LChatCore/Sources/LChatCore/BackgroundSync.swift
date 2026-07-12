@@ -44,7 +44,14 @@ public enum BackgroundSync {
             if local.at > 0, (t.last_at ?? 0) <= local.at { continue }
             let rows = await api.messages(thread: t.id, after: local.id)
             guard !rows.isEmpty else { continue }
+            // Deletes that happened while the app was suspended arrive as
+            // tombstone rows (#582) — drop the targets from the store (and
+            // its FTS index) before filing the page's real messages.
+            for id in ChatFeedModel.tombstoneEvictions(rows) {
+                await MessageStore.shared.delete(instance: inst.id, thread: t.id, id: id)
+            }
             let batch: [MessageStore.StoredMessage] = rows.compactMap { row in
+                guard (row.tombstone_of ?? 0) <= 0 else { return nil }
                 guard let p = ChatFeedModel.renderable(row.blob, key: key,
                                                        group: t.kind == "group") else { return nil }
                 // Reactions are encrypted events now — rows carry no tally;
