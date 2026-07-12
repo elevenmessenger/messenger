@@ -9,7 +9,8 @@ public final class ChatSocket: NSObject, URLSessionWebSocketDelegate {
     // One hub frame, decoded leniently: the hub sends several shapes (msg /
     // edit / delete / typing) that share `type` + `thread_id`; fields
     // the shape doesn't carry just stay nil. Reactions are now encrypted events
-    // (type="reaction") inside "msg" frames.
+    // (type="reaction") inside "msg" frames. dm_closed / dm_reopened (#578)
+    // carry only type + thread_id and need no fields of their own.
     public struct Frame: Decodable {
         public let type: String
         public let thread_id: String?
