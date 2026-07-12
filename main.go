@@ -395,6 +395,9 @@ func (s *Server) handler() http.Handler {
 	// Tamper evidence: the signed checkpoint chain over the event journal
 	// (checkpoint.go; docs/tamper-evidence.md). Member-gated like messages.
 	mux.HandleFunc("GET /api/checkpoints", s.getCheckpoints)
+	// Merkle inclusion proof that a held message is committed to the chain
+	// (checkpoint.go; docs/tamper-evidence.md client sampling). Member-gated.
+	mux.HandleFunc("GET /api/checkpoint-proof", s.getCheckpointProof)
 	mux.HandleFunc("POST /api/messages", s.postMessage)
 	mux.HandleFunc("GET /ws", s.handleWS)
 
