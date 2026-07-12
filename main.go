@@ -90,6 +90,11 @@ type Server struct {
 	// Directory of sideloaded mini-app modules served at /static/apps-custom/
 	// (LCHAT_APPS_DIR); empty disables the feature. See customapps.go.
 	appsDir string
+	// The report-notification throttle (issue #578): one push per quiet
+	// window however many reports land. In-memory on purpose — a restart at
+	// worst re-notifies once, and the queue itself is the durable record.
+	reportPushMu   sync.Mutex
+	lastReportPush time.Time
 	// inflight de-duplicates concurrent unfurls of the same URL.
 	inflight sync.Map
 	// active tracks the last time each device token reported being open + focused
@@ -3353,7 +3358,7 @@ func (s *Server) postReport(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusInternalServerError, "db error")
 		return
 	}
-	// Nudge admins' live clients so the queue badge updates without a reload.
+	// Nudge admins' live clients so the queue updates without a reload.
 	admins, _ := s.db.adminUserIDs()
 	if len(admins) > 0 {
 		set := map[string]bool{}
@@ -3363,6 +3368,8 @@ func (s *Server) postReport(w http.ResponseWriter, r *http.Request) {
 		out, _ := json.Marshal(map[string]any{"type": "report_filed", "report_id": id})
 		s.hub.broadcast <- outbound{members: set, data: out}
 	}
+	// And their away devices, throttled — one push per burst, not one per report.
+	go s.pushReportNotice()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": id})
 }
 
@@ -3437,6 +3444,48 @@ func (s *Server) adminWarn(w http.ResponseWriter, r *http.Request) {
 	}
 	s.db.addAudit(s.adminActor(r), "member.warned", body.UserID, "", body.ReportID, "")
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// reportPushCooldown is the report notification's quiet window: the first
+// report of a burst notifies at once; everything else inside the window rides
+// silently (the notification's job is "go look", and each one carries the
+// current open count, so nothing is lost to the throttle).
+const reportPushCooldown = 15 * time.Minute
+
+// pushReportNotice tells the space's admins a report arrived — at most once
+// per quiet window. The words are server-composed metadata ("N waiting"),
+// never report content: the same plaintext-operational class as the changelog
+// announcement, delivered the same two ways (Web Push + APNs) and shown even
+// while the app is open (there's no in-app badge to lean on). Returns whether
+// this call was the one that notified, for the throttle test.
+func (s *Server) pushReportNotice() bool {
+	s.reportPushMu.Lock()
+	if time.Since(s.lastReportPush) < reportPushCooldown {
+		s.reportPushMu.Unlock()
+		return false
+	}
+	s.lastReportPush = time.Now()
+	s.reportPushMu.Unlock()
+
+	admins, err := s.db.adminUserIDs()
+	if err != nil || len(admins) == 0 {
+		return true // throttle consumed; nobody to tell
+	}
+	recipients := make(map[string]bool, len(admins))
+	for _, id := range admins {
+		recipients[id] = true
+	}
+	n := s.db.openReportCount()
+	title := "New report in " + s.db.getGroupName()
+	body := "A report is waiting for review in the Admin panel."
+	if n > 1 {
+		body = fmt.Sprintf("%d reports are waiting for review in the Admin panel.", n)
+	}
+	payload, _ := json.Marshal(map[string]any{"report": true, "title": title, "body": body})
+	sent := s.sendToRecipients(payload, "report", "", false, recipients)
+	sent += s.apnsAnnounce(title, body, recipients)
+	log.Printf("reports: notified admins (%d subscription(s), %d open)", sent, n)
+	return true
 }
 
 // adminAudit pages the moderation audit log, newest first.
