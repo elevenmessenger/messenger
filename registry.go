@@ -207,6 +207,17 @@ func (r *Registry) setHibernate(host string, on bool) error {
 	return err
 }
 
+// setVersions records a host's current + previous version, same narrow-UPDATE
+// contract as setHibernate/setNextDue. Deploys and update passes hold their
+// route reads for a while (minutes, when a download runs) — a full upsert
+// would write back next_due/hibernate as they were at READ time, clobbering
+// the activator's mid-pass setNextDue (a silently missed scheduled wake) or
+// an operator's hibernate flip.
+func (r *Registry) setVersions(host, ver, prev string) error {
+	_, err := r.sql.Exec(`UPDATE routes SET version = ?, prev_version = ? WHERE host = ?`, ver, prev, host)
+	return err
+}
+
 // ---- due-time index (#550 Part 4 v2 follow-up) --------------------------------
 //
 // The activator's persistence for scheduled deliveries on hibernating hosts:

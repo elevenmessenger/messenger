@@ -11,6 +11,7 @@ public enum SlashCommand: Equatable {
     case setTheme(String)      // apply a native theme id
     case openThemes            // open the theme picker (unknown/blank /theme)
     case help                  // list available commands (private notice)
+    case integrity             // tamper-evidence status (private notice, #573)
     case sendAsMessage         // not a client command — send the text as-is
 
     /// Classify composer text. `meName` is the sender's screen name (for /me).
@@ -36,6 +37,8 @@ public enum SlashCommand: Equatable {
             return .openThemes
         case "/help":
             return .help
+        case "/integrity":
+            return .integrity
         default:
             // Unknown or bot-owned (/dark, /light, /profile, …) → send it; a bot
             // answers where present, exactly like the web's bot-command path.

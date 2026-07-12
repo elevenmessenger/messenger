@@ -9,6 +9,16 @@
 // shape (books-unavailable.json, matching books_unavailable()). If this
 // fails, page and generator have drifted — fix whichever side changed, then
 // the fixtures.
+//
+// The security ledger rides the same pattern with its own generator:
+// test/status-fixtures/security.json is deploy/security-scan.sh's --dry-run
+// output (the ATTENTION shape, folded from a fixture govulncheck stream full
+// of fake CVE/GHSA/GO ids — regenerate with
+// `./deploy/security-scan.sh --dry-run test/status-fixtures`), and
+// web/status/security.json is the committed real scan. Both must satisfy the
+// redaction contract below: status + counts + sha + timestamp, NEVER an
+// advisory id or package path (an unpatched-vuln inventory is an attacker
+// roadmap — see the scan script's disclosure header).
 // node test/status-contract.test.mjs
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -68,13 +78,29 @@ function resolve(obj, path) {
 
 const indexHtml = read("web/status/index.html");
 const booksHtml = read("web/status/books.html");
-// The carbon tally is COMMITTED data (accrued by tools/carbon-tally.mjs), not
-// dry-run output — the real file is its own fixture.
+// The carbon page reads TWO shapes. `built` is COMMITTED data (accrued by
+// tools/carbon-tally.mjs) — the real web/status/carbon.json is its own fixture,
+// and carries only { updated_at, methodology, built:{…} } (run absent → page
+// shows "pending"). The live `run` block is injected by deploy/status-publish.sh
+// at upload; its shape is pinned by the dry-run fixture test/status-fixtures/
+// carbon.json (built + run — regenerate with `./deploy/status-publish.sh
+// --dry-run <dir>` then copy <dir>/carbon.json here).
 const carbon = JSON.parse(read("web/status/carbon.json"));
+const carbonRun = JSON.parse(read("test/status-fixtures/carbon.json"));
 const carbonHtml = read("web/status/carbon.html");
 // The contributors index is COMMITTED data too (tools/contributors.mjs).
 const contributors = JSON.parse(read("web/status/contributors.json"));
 const contributorsHtml = read("web/status/contributors.html");
+// The security ledger: the dry-run fixture (attention shape — proves the
+// dirty path redacts) plus, when present, the committed real scan. The real
+// file may legitimately be absent (the page then shows "scan pending", never
+// a fake clean), so it's checked only when it exists.
+const securityFix = JSON.parse(read("test/status-fixtures/security.json"));
+const securityHtml = read("web/status/security.html");
+let securityLive = null;
+try { securityLive = JSON.parse(read("web/status/security.json")); } catch { /* absent = pending, honest */ }
+const securityShapes = [["security fixture", securityFix]]
+  .concat(securityLive ? [["committed security.json", securityLive]] : []);
 
 await test("fleet page fields all exist in the generator's fleet.json", () => {
   for (const f of fields(indexHtml)) {
@@ -89,15 +115,28 @@ await test("books page fields all exist in one of the two books shapes", () => {
   }
 });
 
-await test("carbon page fields all exist in the committed carbon.json", () => {
+await test("carbon page fields resolve — built in committed carbon.json, run in the live fixture", () => {
   for (const f of fields(carbonHtml)) {
-    assert.notEqual(resolve(carbon, f), undefined, "carbon.json is missing " + f);
+    if (f.startsWith("run.")) {
+      // run.* is absent from the committed file by design — pinned by the fixture.
+      assert.notEqual(resolve(carbonRun, f), undefined, "run fixture is missing " + f);
+    } else {
+      assert.notEqual(resolve(carbon, f), undefined, "committed carbon.json is missing " + f);
+    }
   }
 });
 
 await test("contributors page fields all exist in the committed contributors.json", () => {
   for (const f of fields(contributorsHtml)) {
     assert.notEqual(resolve(contributors, f), undefined, "contributors.json is missing " + f);
+  }
+});
+
+await test("security page fields all exist in the scanner's security.json", () => {
+  for (const [name, s] of securityShapes) {
+    for (const f of fields(securityHtml)) {
+      assert.notEqual(resolve(s, f), undefined, name + " is missing " + f);
+    }
   }
 });
 
@@ -125,7 +164,7 @@ await test("contributors entries are well-formed, sorted, and email-free", () =>
 // A manifest entry nobody reads is drift too: each leaf property must appear
 // in the page's render code, not just the manifest.
 await test("every declared field is actually read by its page", () => {
-  for (const [html, fs] of [[indexHtml, fields(indexHtml)], [booksHtml, fields(booksHtml)], [carbonHtml, fields(carbonHtml)], [contributorsHtml, fields(contributorsHtml)]]) {
+  for (const [html, fs] of [[indexHtml, fields(indexHtml)], [booksHtml, fields(booksHtml)], [carbonHtml, fields(carbonHtml)], [contributorsHtml, fields(contributorsHtml)], [securityHtml, fields(securityHtml)]]) {
     const body = html.slice(html.indexOf("];") + 2);
     for (const f of fs) {
       const leaf = f.split(".").pop().replace("[]", "");
@@ -146,10 +185,55 @@ await test("degraded books shape carries available:false + reason", () => {
 // customer, transaction, or provider-account/workspace id may appear in
 // published output.
 await test("fixtures contain no per-payer ids or hostnames", () => {
-  for (const j of [fleet, fleetGF, fleetAC, books, booksDown, booksNoExp, booksHzConst, carbon, contributors]) {
+  for (const j of [fleet, fleetGF, fleetAC, books, booksDown, booksNoExp, booksHzConst, carbon, carbonRun, contributors, ...securityShapes.map(([, s]) => s)]) {
     const s = JSON.stringify(j);
     assert.ok(!/sub_|cus_|txn_|wrkspc_|req_fixture|ce_fixture|dnsfix|hzfix|\.example|\.sock/.test(s), "leak in " + s.slice(0, 80));
   }
+});
+
+// ---- the security ledger: redacted by contract --------------------------------
+// The disclosure line (deploy/security-scan.sh header): the published block is
+// a STATUS + COUNT only. The schema is an ALLOWLIST — any extra key fails, so
+// an advisory id, package path, or version list can't ship by accident.
+await test("security ledger carries only the redacted hygiene schema", () => {
+  for (const [name, s] of securityShapes) {
+    assert.deepEqual(Object.keys(s).sort(), ["dependencies", "generated_at", "go_modules", "scanned_sha"], name + ": keys");
+    assert.match(s.generated_at, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/, name + ": generated_at is ISO UTC");
+    // The build sha is already public via the signed release feed — the one
+    // version identifier the page may carry.
+    assert.match(s.scanned_sha, /^[0-9a-f]{7,40}$/, name + ": scanned_sha is a git sha");
+    assert.ok(Number.isInteger(s.go_modules) && s.go_modules > 0, name + ": go_modules is a positive count");
+    assert.deepEqual(Object.keys(s.dependencies).sort(), ["advisories_under_remediation", "status"], name + ": dependency keys");
+    assert.ok(["clean", "attention", "pending"].includes(s.dependencies.status),
+      name + ": status is a vocabulary word, got " + s.dependencies.status);
+    const n = s.dependencies.advisories_under_remediation;
+    assert.ok(Number.isInteger(n) && n >= 0, name + ": count is an integer ≥ 0");
+    // Status and count must agree — "clean" beside a nonzero count (or the
+    // reverse) would be a lie in one direction or the other.
+    assert.equal(n > 0, s.dependencies.status === "attention", name + ": status agrees with the count");
+  }
+});
+
+// The redaction guard: no advisory id in ANY grammar (Go vulndb GO-…, CVE,
+// GHSA) — an unpatched finding publishes as a count, never a name. The
+// fixture was folded from a stream FULL of such ids, so this proves the
+// generator strips them, not merely that the input was clean.
+await test("security ledger never names an advisory", () => {
+  for (const [name, s] of securityShapes) {
+    const t = JSON.stringify(s);
+    assert.ok(!/CVE-\d{4}-\d+|GHSA-|GO-\d{4}-\d+/i.test(t), name + " carries an advisory id: " + t.slice(0, 120));
+  }
+});
+
+// Pin the dirty path end-to-end: the dry-run's fixture stream carries two
+// advisories with symbol-level findings (one of them twice — findings dedupe
+// by advisory) plus a module-level-only informational one that must NOT
+// count. Redacted result: attention + 2, and nothing else.
+await test("security dry-run fixture folds to attention + count 2", () => {
+  assert.equal(securityFix.dependencies.status, "attention");
+  assert.equal(securityFix.dependencies.advisories_under_remediation, 2);
+  assert.equal(securityFix.scanned_sha, "abc1234");
+  assert.equal(securityFix.go_modules, 42);
 });
 
 // Expenses publish ITEMIZED by design — decision #19's other half (income
@@ -221,11 +305,12 @@ await test("hetzner: API-computed cents with rounding; constant overrides", () =
 // anonymous name-pair labels, same rule as the fleet's box labels: the tally
 // is public, so never a hostname or username.
 await test("carbon tally arithmetic + per-source chronology hold", () => {
-  const f = carbon.factors_mg_co2e_per_output_token;
+  const b = carbon.built;
+  const f = b.factors_mg_co2e_per_output_token;
   assert.ok(f.low < f.central && f.central < f.high, "factors ordered");
   let out = 0, kg = { low: 0, central: 0, high: 0 };
   const prevEnd = new Map();
-  for (const e of carbon.entries) {
+  for (const e of b.entries) {
     assert.match(e.source, /^[a-z]+-[a-z]+$/, "source must be a name-pair label, got " + e.source);
     assert.ok(["measured", "extrapolated"].includes(e.basis), "basis word: " + e.basis);
     assert.ok(Date.parse(e.period_start) < Date.parse(e.period_end), "period runs forward");
@@ -240,13 +325,62 @@ await test("carbon tally arithmetic + per-source chronology hold", () => {
     }
     out += e.output_tokens;
   }
-  assert.equal(carbon.totals.output_tokens, out, "totals.output_tokens is the ledger sum");
+  assert.equal(b.totals.output_tokens, out, "built.totals.output_tokens is the ledger sum");
   for (const band of ["low", "central", "high"]) {
-    assert.ok(Math.abs(carbon.totals["kg_" + band] - kg[band]) <= 0.05,
-      "totals.kg_" + band + " is the ledger sum");
+    assert.ok(Math.abs(b.totals["kg_" + band] - kg[band]) <= 0.05,
+      "built.totals.kg_" + band + " is the ledger sum");
   }
-  assert.equal(Date.parse(carbon.updated_at), Math.max(...carbon.entries.map((e) => Date.parse(e.period_end))),
-    "updated_at is the newest period_end");
+  assert.equal(Date.parse(carbon.updated_at), Math.max(...b.entries.map((e) => Date.parse(e.period_end))),
+    "updated_at is the newest built period_end");
+});
+
+// The injected run block: an ALLOWLIST schema (any extra key fails, so a needle
+// can't ship by accident), banded low≤central≤high, aggregates only — no
+// hostname/IP/socket, and the per-space denominator is the public instance
+// count, NEVER per-member.
+await test("run block carries only the allowed operational schema, banded, no needles", () => {
+  const r = carbonRun.run;
+  assert.deepEqual(Object.keys(r).sort(),
+    ["cumulative_kg", "daily_kg", "generated_at", "grid_g_per_kwh", "per_space_daily_kg",
+     "pue", "services", "since", "spaces", "vcpus", "watts"], "run keys");
+  assert.match(r.generated_at, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/, "generated_at is ISO UTC");
+  assert.match(r.since, /^\d{4}-\d{2}-\d{2}$/, "since is a date");
+  assert.ok(Number.isInteger(r.spaces) && r.spaces > 0, "spaces is a positive instance count");
+  assert.ok(Number.isInteger(r.vcpus) && r.vcpus > 0, "vcpus is a positive count");
+  assert.ok(typeof r.pue === "number" && r.pue >= 1, "pue is a real ≥ 1");
+  for (const band of ["watts", "grid_g_per_kwh", "daily_kg", "cumulative_kg", "per_space_daily_kg"]) {
+    assert.deepEqual(Object.keys(r[band]).sort(), ["central", "high", "low"], band + " is banded");
+    assert.ok(r[band].low <= r[band].central && r[band].central <= r[band].high, band + " ordered low≤central≤high");
+  }
+  for (const s of r.services) {
+    assert.deepEqual(Object.keys(s).sort(), ["daily_kg_central", "name"], "service " + s.name + " keys");
+    assert.ok(typeof s.name === "string" && s.name.length > 0, "service name");
+    assert.ok(typeof s.daily_kg_central === "number" && s.daily_kg_central >= 0, s.name + " daily kg ≥ 0");
+  }
+  const t = JSON.stringify(r);
+  assert.ok(!/\d+\.\d+\.\d+\.\d+|[a-z0-9-]+\.(sock|example|com|net|chat|at)\b/i.test(t),
+    "run block reads like a hostname/IP: " + t.slice(0, 80));
+});
+
+// The run math folds server_type + region grid → watts → kg exactly, so the
+// generator's arithmetic can't drift (mirrors deploy/status-publish.sh's
+// carbon_run_object + its dry-run assertions). 6 vCPUs (cpx31=4 + cx22=2), the
+// Germany fixture grid 350 g/kWh, W/vCPU central 3.5, PUE 1.15, 10-day span, 6
+// spaces.
+await test("run fixture folds server_type + grid to the asserted watts→kg math", () => {
+  const r = carbonRun.run;
+  assert.equal(r.vcpus, 6, "vCPUs summed across the servers fixture");
+  assert.equal(r.watts.central, 21, "6 vCPU × 3.5 W");
+  assert.equal(r.grid_g_per_kwh.central, 350, "Germany fixture grid");
+  assert.equal(r.pue, 1.15);
+  // 6 × 3.5 × 24 × 350 × 1.15 / 1e6 + 0.001 (AWS) + 0.005 (inference) = 0.20886.
+  assert.equal(r.daily_kg.central, 0.20886, "daily central kg");
+  assert.equal(r.cumulative_kg.central, 2.0886, "cumulative = daily × 10 days");
+  assert.equal(r.per_space_daily_kg.central, 0.03481, "per space = daily ÷ 6 spaces");
+  // The service breakdown's central terms sum to the daily central (router term
+  // is the watts→kg piece; AWS + inference are the small explicit terms).
+  const sum = r.services.reduce((a, s) => a + s.daily_kg_central, 0);
+  assert.ok(Math.abs(sum - r.daily_kg.central) <= 1e-6, "services sum to the daily central");
 });
 
 // Capacity + hosts publish ABSTRACT levels only (Paul's call: bucketed words,

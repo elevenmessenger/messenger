@@ -1642,7 +1642,7 @@ func (db *DB) userPublicKey(id string) string {
 	return pk.String
 }
 
-// setUserPresence pins ('away') or unpins ('') a user's presence.
+// setUserPresence pins ('away') or unpins (”) a user's presence.
 func (db *DB) setUserPresence(userID, presence string) error {
 	_, err := db.sql.Exec("UPDATE users SET presence = ? WHERE id = ?", presence, userID)
 	return err
@@ -1742,6 +1742,35 @@ func (db *DB) removeUser(id string) error {
 	// The user's own rows. Their messages get journaled first (tamper
 	// evidence) — removal deletes them below, and the trail must say so.
 	if err := journalMessageDeletesTx(tx, "author_hash = ?", id); err != nil {
+		return err
+	}
+	// Tombstone each doomed message (#765, same mechanism as deleteMessage's
+	// #581): members' devices that already hold these messages learn to drop
+	// them from ordinary forward catch-up — a purge is exactly when that
+	// propagation matters most. Skipped for legacy NULL-thread rows
+	// (unreachable by thread reads); the fresh tombstones have a NULL
+	// author_hash, so the cascade's DELETE below can't touch them. Threads
+	// torn down whole (above) need none — the thread's disappearance already
+	// clears every client's copy.
+	purgeNow := time.Now().Unix()
+	if _, err := tx.Exec(
+		"INSERT INTO messages(created_at, blob, thread_id, tombstone_of) SELECT ?, '', thread_id, id FROM messages WHERE author_hash = ? AND thread_id IS NOT NULL",
+		purgeNow, id,
+	); err != nil {
+		return err
+	}
+	// Each tombstone is a real message row (clients replay it from catch-up),
+	// so each gets a journal row like any other insert — an unexplained row
+	// would read as tampering to a verifier. Set-based like the insert above:
+	// the fresh tombstones are exactly those pointing at a still-present row
+	// of the purged author (deleteMessage's older tombstones point at ids
+	// already gone, so the join can't double-journal them).
+	if _, err := tx.Exec(
+		"INSERT INTO event_journal(ts, kind, msg_id, thread_id, blob_hash) "+
+			"SELECT ?, 'msg', t.id, COALESCE(t.thread_id, ''), ? FROM messages t "+
+			"JOIN messages d ON d.id = t.tombstone_of AND d.author_hash = ?",
+		purgeNow, ciphertextHash(""), id,
+	); err != nil {
 		return err
 	}
 	for _, s := range []struct {
@@ -2025,6 +2054,66 @@ func (db *DB) instanceKeyHolders() ([]string, error) {
 		out = append(out, u)
 	}
 	return out, rows.Err()
+}
+
+// lastReadActivity is the newest read watermark across a set of users — the
+// durable "when were they last around" proxy (#785): read marks persist and
+// advance with any real use, unlike the in-memory presence map that resets on
+// restart. 0 when none of them ever read anything.
+func (db *DB) lastReadActivity(userIDs []string) (int64, error) {
+	if len(userIDs) == 0 {
+		return 0, nil
+	}
+	args := make([]any, len(userIDs))
+	marks := make([]string, len(userIDs))
+	for i, u := range userIDs {
+		args[i] = u
+		marks[i] = "?"
+	}
+	var at sql.NullInt64
+	err := db.sql.QueryRow(
+		"SELECT MAX(last_read_at) FROM read_marks WHERE user_id IN ("+strings.Join(marks, ",")+")",
+		args...,
+	).Scan(&at)
+	if err != nil {
+		return 0, err
+	}
+	return at.Int64, nil
+}
+
+// resetInstanceKey is the admin break-glass for an ORPHANED instance key
+// (#785): every holder gone for good, so no one can ever be granted it and
+// every newer member stays keyless. Dropping all holder rows lets the next
+// member to boot mint a fresh key (setupInstanceKey's bootstrap branch) and
+// grant it outward as people come online. The old key's sealed blobs are
+// unreadable forever, so this also clears what can regrow and demotes what
+// can't:
+//   - members' sealed name/photo/about columns → NULL (each republishes their
+//     name on next load; photos/abouts are re-entered)
+//   - open groups gated under the instance key → invite-only, open_key
+//     dropped (members keep their thread keys; an admin can re-open the
+//     group afterwards, which wraps its key under the NEW instance key)
+//   - member apps/bots stay as rows but skip as undecryptable — deleting
+//     user content outright is worse than leaving it inert
+//
+// The server never sees any key either way — this deletes wrapped blobs it
+// could never open.
+func (db *DB) resetInstanceKey() error {
+	tx, err := db.sql.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, q := range []string{
+		"DELETE FROM instance_keys",
+		"UPDATE users SET label_blob = NULL, avatar_blob = NULL, avatar_alt_blob = NULL, description_blob = NULL",
+		"UPDATE threads SET visibility = 'invite', open_key = NULL, default_join = 0 WHERE visibility = 'open' AND (open_tier IS NULL OR open_tier = '')",
+	} {
+		if _, err := tx.Exec(q); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // grantInstanceKey wraps the instance key to a member who doesn't yet hold it.
@@ -4715,6 +4804,70 @@ func (db *DB) checkpointsAfter(after int64, limit int) ([]Checkpoint, error) {
 			return nil, err
 		}
 		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+// checkpointCovering returns the checkpoint whose range includes journal seq
+// (seq_from <= seq <= seq_to) — the one an inclusion proof for that seq builds
+// against. ok=false when seq is beyond the last checkpoint (not yet committed,
+// which the client reads as "too recent", not tampering).
+func (db *DB) checkpointCovering(seq int64) (Checkpoint, bool, error) {
+	var c Checkpoint
+	err := db.sql.QueryRow(
+		"SELECT id, seq_from, seq_to, root, chain, ts, signed FROM checkpoints WHERE seq_from <= ? AND seq_to >= ? LIMIT 1",
+		seq, seq,
+	).Scan(&c.ID, &c.SeqFrom, &c.SeqTo, &c.Root, &c.Chain, &c.TS, &c.Signed)
+	if err == sql.ErrNoRows {
+		return Checkpoint{}, false, nil
+	}
+	if err != nil {
+		return Checkpoint{}, false, err
+	}
+	return c, true, nil
+}
+
+// journalRange returns the journal rows with seq in [from, to] in order — the
+// leaves of a checkpoint's Merkle tree, for building an audit path.
+func (db *DB) journalRange(from, to int64) ([]JournalRow, error) {
+	rows, err := db.sql.Query(
+		"SELECT seq, ts, kind, msg_id, thread_id, blob_hash FROM event_journal WHERE seq >= ? AND seq <= ? ORDER BY seq",
+		from, to,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []JournalRow
+	for rows.Next() {
+		var r JournalRow
+		if err := rows.Scan(&r.Seq, &r.TS, &r.Kind, &r.MsgID, &r.ThreadID, &r.BlobHash); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// journalRowsForMsg returns every journal row for a message id (its insert,
+// any edits, a delete) in order — a client sampling that message asks for its
+// proofs and matches the one whose blob_hash equals its held ciphertext.
+func (db *DB) journalRowsForMsg(msgID int64) ([]JournalRow, error) {
+	rows, err := db.sql.Query(
+		"SELECT seq, ts, kind, msg_id, thread_id, blob_hash FROM event_journal WHERE msg_id = ? ORDER BY seq",
+		msgID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []JournalRow
+	for rows.Next() {
+		var r JournalRow
+		if err := rows.Scan(&r.Seq, &r.TS, &r.Kind, &r.MsgID, &r.ThreadID, &r.BlobHash); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
 	}
 	return out, rows.Err()
 }

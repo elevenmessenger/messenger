@@ -2878,3 +2878,114 @@ func TestTierVisibility(t *testing.T) {
 		t.Fatalf("user + Bea hidden → admin still sees Bea: %v", m)
 	}
 }
+
+// The orphaned-instance-key story (#785), full circle: a keyless member sees
+// holder liveness on the key read (honest copy needs it); the admin reset
+// clears the holders, the dead-key-sealed user columns, and demotes
+// instance-key open groups; afterwards a fresh bootstrap works — the space
+// heals instead of staying wedged forever.
+func TestInstanceKeyOrphanAndReset(t *testing.T) {
+	ts, srv := newTestServer(t)
+
+	// Holder Anna bootstrapped the key once; Bea joined later and never got it.
+	annaTok, annaUID, _ := joinedMember(t, srv, "Anna")
+	beaTok, beaUID, _ := joinedMember(t, srv, "Bea")
+	grant := `{"token":"` + annaTok + `","grants":[{"user_id":"` + annaUID + `","wrapped":"wrapped-to-anna"}]}`
+	if r, _ := http.Post(ts.URL+"/api/instance-key", "application/json", strings.NewReader(grant)); r.StatusCode != http.StatusOK {
+		t.Fatalf("bootstrap grant: %d", r.StatusCode)
+	}
+	if _, err := srv.db.setThreadRead(annaUID, "t-any", 1751000000); err != nil {
+		t.Fatalf("setThreadRead: %v", err)
+	}
+	srv.db.setUserLabelBlob(beaUID, "sealed-name")
+
+	// Bea's key read carries holder liveness: Anna holds it, isn't connected,
+	// and was last around at her read mark.
+	r, _ := http.Get(ts.URL + "/api/instance-key?token=" + beaTok)
+	var got struct {
+		Wrapped           string   `json:"wrapped"`
+		Have              []string `json:"have"`
+		HoldersOnline     *bool    `json:"holders_online"`
+		HoldersLastActive int64    `json:"holders_last_active"`
+	}
+	json.NewDecoder(r.Body).Decode(&got)
+	if got.Wrapped != "" || len(got.Have) != 1 {
+		t.Fatalf("keyless read: %+v", got)
+	}
+	if got.HoldersOnline == nil || *got.HoldersOnline {
+		t.Fatalf("holders_online: %+v (want present and false)", got.HoldersOnline)
+	}
+	if got.HoldersLastActive != 1751000000 {
+		t.Fatalf("holders_last_active: %d", got.HoldersLastActive)
+	}
+
+	// A holder's OWN read carries no liveness noise.
+	r, _ = http.Get(ts.URL + "/api/instance-key?token=" + annaTok)
+	var holder map[string]any
+	json.NewDecoder(r.Body).Decode(&holder)
+	if _, present := holder["holders_online"]; present {
+		t.Fatal("holder's read must not carry liveness fields")
+	}
+
+	// An open group gated under the instance key, plus one under a tier —
+	// reset demotes only the former.
+	openTid, err := srv.db.createThreadVis("group", "n", []ThreadMemberKey{{UserID: annaUID, Wrapped: "w"}}, "open", "open-key-blob", "")
+	if err != nil {
+		t.Fatalf("createThreadVis: %v", err)
+	}
+	tierTid, err := srv.db.createThreadVis("group", "n2", []ThreadMemberKey{{UserID: annaUID, Wrapped: "w2"}}, "open", "tier-open-key", "tier-1")
+	if err != nil {
+		t.Fatalf("createThreadVis tier: %v", err)
+	}
+
+	// The reset is admin-gated.
+	if r, _ := http.Post(ts.URL+"/api/admin/instance-key/reset", "application/json", nil); r.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated reset: want 401, got %d", r.StatusCode)
+	}
+	if r := adminPost(t, ts.URL+"/api/admin/instance-key/reset", `{}`); r.StatusCode != http.StatusOK {
+		t.Fatalf("admin reset: %d", r.StatusCode)
+	}
+
+	// Holders gone; Bea's next read shows a bootstrappable space (no liveness
+	// fields — there are no holders to wait for).
+	r, _ = http.Get(ts.URL + "/api/instance-key?token=" + beaTok)
+	var after map[string]any
+	json.NewDecoder(r.Body).Decode(&after)
+	if have := after["have"].([]any); len(have) != 0 {
+		t.Fatalf("holders after reset: %v", have)
+	}
+	if _, present := after["holders_online"]; present {
+		t.Fatal("no-holder read must not carry liveness fields")
+	}
+
+	// Dead-key-sealed columns cleared; instance-key open group demoted with
+	// its open_key dropped; tier-gated one untouched.
+	entries, _ := srv.db.roster()
+	for _, e := range entries {
+		if e.LabelBlob != "" {
+			t.Fatalf("sealed label survived reset: %+v", e)
+		}
+	}
+	threads, _ := srv.db.threadsForUser(annaUID)
+	for _, th := range threads {
+		switch th.ID {
+		case openTid:
+			if th.Visibility == "open" || th.OpenKey != "" {
+				t.Fatalf("instance-key open group not demoted: %+v", th)
+			}
+		case tierTid:
+			if th.Visibility != "open" || th.OpenKey != "tier-open-key" {
+				t.Fatalf("tier-gated group wrongly touched: %+v", th)
+			}
+		}
+	}
+
+	// Full circle: Bea bootstraps a fresh key.
+	grant = `{"token":"` + beaTok + `","grants":[{"user_id":"` + beaUID + `","wrapped":"wrapped-to-bea"}]}`
+	if r, _ := http.Post(ts.URL+"/api/instance-key", "application/json", strings.NewReader(grant)); r.StatusCode != http.StatusOK {
+		t.Fatalf("re-bootstrap: %d", r.StatusCode)
+	}
+	if w, ok, _ := srv.db.instanceKeyFor(beaUID); !ok || w != "wrapped-to-bea" {
+		t.Fatalf("fresh key not held after reset: %q ok=%v", w, ok)
+	}
+}

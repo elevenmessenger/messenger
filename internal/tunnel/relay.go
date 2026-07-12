@@ -17,6 +17,39 @@ import (
 )
 
 func (g *Gateway) maxRelays() int { return orInt(g.MaxRelays, 200) }
+func (g *Gateway) claimIdle() time.Duration {
+	if g.ClaimIdle > 0 {
+		return g.ClaimIdle
+	}
+	return 45 * 24 * time.Hour
+}
+
+// StartClaimJanitor frees claims whose owners haven't connected for ClaimIdle
+// (default 45 days), hourly. Currently-connected tunnels are never swept, no
+// matter how old their last_seen — Touch only runs at claim time.
+func (g *Gateway) StartClaimJanitor() {
+	if g.ClaimsDB == nil {
+		return
+	}
+	go func() {
+		for range time.Tick(time.Hour) {
+			g.mu.Lock()
+			keep := make(map[string]bool, len(g.tunnels))
+			for h := range g.tunnels {
+				keep[h] = true
+			}
+			g.mu.Unlock()
+			freed, err := g.ClaimsDB.SweepIdle(g.claimIdle(), keep)
+			if err != nil {
+				log.Printf("tunnel: claim janitor: %v", err)
+				continue
+			}
+			for _, h := range freed {
+				log.Printf("tunnel: claim janitor freed %s (idle > %s)", h, g.claimIdle())
+			}
+		}
+	}()
+}
 func (g *Gateway) relayGrace() time.Duration {
 	if g.RelayGrace > 0 {
 		return g.RelayGrace

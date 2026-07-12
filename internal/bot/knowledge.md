@@ -458,10 +458,11 @@ A personal app-thread is presented one of two ways, and **the app chooses**:
   a note, or who you saved it from.
 
 - **Connected services (Integrations)** — wire up a third-party account
-  (GitHub, DNSimple, Stripe, HubSpot) *without* handing the server a usable
-  credential. Open **Integrations** (＋ New chat → Integrations): connect by
-  authorizing on the provider's own site where offered (GitHub, DNSimple), or
-  by pasting a scoped token. Either way the key is locked to *you* — the
+  (GitHub, DNSimple, Stripe, HubSpot, Linear) *without* handing the server a
+  usable credential. Open **Integrations** (＋ New chat → Integrations): connect
+  by authorizing on the provider's own site where offered (GitHub, DNSimple), or
+  by pasting a scoped token (Linear connects with a personal API key). Either
+  way the key is locked to *you* — the
   server stores a box only you can open. Once connected, a service can
   install its own app (GitHub's repositories and issues; DNSimple's domains),
   and the connected row's **Open** button goes straight there.
