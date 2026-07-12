@@ -1141,7 +1141,9 @@ function agentTag(kind) {
   return t;
 }
 
-function scrollToMessage(near, sid) {
+// Exported for the shell's search-result jump (#586): `near` is any node
+// inside the target feed (the feed itself works).
+export function scrollToMessage(near, sid) {
   const feed = near.closest(".chatapp-feed");
   const target = feed && feed.querySelector(`.msg[data-id="${sid}"]`);
   if (!target) return;

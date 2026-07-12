@@ -136,6 +136,10 @@
           </div>
         </div>
       </div>
+      <!-- Message search results (#586, shell.js): filled while the search box
+           holds a query; each row jumps to the message in its thread. Inline in
+           the sidebar — occupies layout space, never floats. -->
+      <div class="msg-results hidden" id="msg-results" role="region" aria-label="Message search results"></div>
       <!-- Inline passkey-backup nudge (backup.js fills it in). It occupies layout
            space in the sidebar — never a floating toast. -->
       <div class="backup-banner hidden" id="backup-banner"></div>

@@ -128,7 +128,8 @@ import { startWelcome } from "/static/apps/welcome.js"; // the joiner welcome co
 import { planQuickForm } from "/static/apps/quickform.js"; // "Fill in a form instead" — values → verbs+records
 import "/static/apps/admin.js"; // the admin panel (admin-only; opened via /admin or setup's chip)
 import "/static/apps/appstudio.js"; // make + manage your own member apps (docs/member-apps.md)
-import { setHost as setChatAppHost, setConnected as setChatAppConnected, appendNotice, setNoticeTyping, feedGlideToBottom } from "/static/apps/chat.js";
+import { setHost as setChatAppHost, setConnected as setChatAppConnected, appendNotice, setNoticeTyping, feedGlideToBottom, scrollToMessage } from "/static/apps/chat.js";
+import { SearchIndex, snippetFor } from "/static/search.js"; // message search over the local store (#586)
 import { loadMemberApps, setMemberSeeder, setSurfaceRefresh, setMemberAdmin, recentLocalDeploy, pushTheme } from "/static/sandbox.js"; // member-built apps, run sandboxed (docs/member-apps.md)
 import { parseInviteFragment, buildInviteFragment } from "/static/invite.js";
 import { qrCanvas } from "/static/qrcode.js";
@@ -160,6 +161,9 @@ import {
   clearThread as storeClearThread,
   cachedThreadIds as storeCachedThreadIds,
   wipeStore,
+  allMessages as storeAllMessages,
+  getBackfillMark as storeBackfillMark,
+  runBackfill as storeRunBackfill,
 } from "/static/store.js";
 
 const SESSION_KEY = "lchat_session";
@@ -2599,12 +2603,15 @@ function renderApp() {
   document.getElementById("new-chat").onclick = showNewChat;
   document.getElementById("back-btn").onclick = showList;
 
-  // Filter the chat list as you type (name match only; never sent anywhere).
+  // Filter the chat list as you type (name match only; never sent anywhere) —
+  // and search MESSAGES too (#586): matches from the local store render below
+  // the (filtered) chat list. All local: nothing typed here leaves the device.
   const filter = document.getElementById("chat-filter");
   if (filter)
     filter.oninput = () => {
       chatFilter = filter.value.trim().toLowerCase();
       renderThreadList();
+      scheduleMessageSearch(filter.value.trim());
     };
 
   // The funnel beside search: a small menu of list filters ("Show online
@@ -4408,6 +4415,190 @@ async function chatAppLoadOlder(threadId, beforeSid) {
   for (const m of msgs) await chatAppFoldMessage(threadId, m);
   if (threadId === activeId) renderActiveSurfaces();
   return msgs.length;
+}
+
+// ---- message search (#586) -------------------------------------------------
+// Search over the local store: rows decrypt lazily into an in-MEMORY index
+// (search.js — never written anywhere), then queries are instant scans.
+// Everything is local; the query never leaves the device. Results render in
+// the sidebar (#msg-results) below the name-filtered chat list; a row jumps
+// to the message in its thread. "Search earlier messages" walks incomplete
+// threads' full history into the store (runBackfill), streaming new hits in,
+// cancellable — the #228 time machine.
+const searchIdx = new SearchIndex(async (row, tid) => {
+  try {
+    const data = await decrypt(threadKeys[tid], row.blob);
+    // Only plain chat prose is searchable — typed app events and reactions
+    // have no text a member would hunt for.
+    if (data.type || !data.text) return null;
+    return { text: data.text, name: data.name || "", ts: data.ts || row.created_at * 1000 };
+  } catch {
+    return null;
+  }
+});
+
+// The threads search covers: every chat-feed thread we hold a key for.
+function searchableThreads() {
+  return threads.filter((t) => chatAppFor(t.id) && threadKeys[t.id]);
+}
+
+let searchSeq = 0;
+let searchTimer = null;
+let searchBackfill = null; // { controller } while the deep walk runs
+
+function scheduleMessageSearch(query) {
+  clearTimeout(searchTimer);
+  const box = document.getElementById("msg-results");
+  if (!box) return;
+  if (!query || query.length < 2) {
+    // Leaving search cancels any deep walk — its watermark persists, so a
+    // later "Search earlier messages" resumes where it stopped.
+    if (searchBackfill) searchBackfill.controller.abort();
+    searchSeq++;
+    box.classList.add("hidden");
+    box.textContent = "";
+    return;
+  }
+  searchTimer = setTimeout(() => runMessageSearch(query), 250);
+}
+
+async function runMessageSearch(query) {
+  const mySeq = ++searchSeq;
+  for (const t of searchableThreads()) {
+    await searchIdx.ensureThread(t.id, await storeAllMessages(t.id));
+    if (mySeq !== searchSeq) return; // superseded while decrypting
+  }
+  if (mySeq !== searchSeq) return;
+  renderSearchResults(query);
+}
+
+function renderSearchResults(query) {
+  const box = document.getElementById("msg-results");
+  if (!box) return;
+  const hits = searchIdx.query(query);
+  box.textContent = "";
+  box.classList.remove("hidden");
+  const list = document.createElement("div");
+  list.setAttribute("role", "list");
+  const count = document.createElement("div");
+  count.className = "msg-results-count";
+  count.setAttribute("aria-live", "polite");
+  count.textContent = hits.length
+    ? `${hits.length}${hits.length === 50 ? "+" : ""} message${hits.length === 1 ? "" : "s"}`
+    : "No messages found";
+  box.appendChild(count);
+  for (const h of hits) {
+    const row = document.createElement("button");
+    row.type = "button";
+    row.className = "msg-result";
+    row.setAttribute("role", "listitem");
+    const top = document.createElement("div");
+    top.className = "msg-result-top";
+    const who = document.createElement("span");
+    who.className = "msg-result-who";
+    who.textContent = h.name || "Someone";
+    const where = document.createElement("span");
+    where.className = "msg-result-where";
+    where.textContent = `${threadName[h.tid] || "Chat"} · ${relTime(Math.floor(h.ts / 1000))}`;
+    top.append(who, where);
+    const snip = document.createElement("div");
+    snip.className = "msg-result-snippet";
+    snip.textContent = snippetFor(h.text, query);
+    row.append(top, snip);
+    row.onclick = () => jumpToMessage(h.tid, h.id);
+    list.appendChild(row);
+  }
+  box.appendChild(list);
+  appendDeeperSearchControls(box, query);
+}
+
+// The "searching back to 2025…" affordance: offered while any searchable
+// thread's history hasn't fully backfilled; runs thread by thread, streaming
+// hits into the open results as pages land. Cancel keeps the watermark.
+async function appendDeeperSearchControls(box, query) {
+  if (searchBackfill) {
+    // A walk is running — its progress line re-renders with the results.
+    box.appendChild(searchBackfill.status);
+    return;
+  }
+  const incomplete = [];
+  for (const t of searchableThreads()) {
+    const mark = await storeBackfillMark(t.id);
+    if (!mark || !mark.complete) incomplete.push(t.id);
+  }
+  if (!incomplete.length) return;
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "msg-result-deeper";
+  btn.textContent = "Search earlier messages…";
+  btn.onclick = () => startDeepSearch(query, incomplete);
+  box.appendChild(btn);
+}
+
+async function startDeepSearch(query, threadIds) {
+  const controller = new AbortController();
+  const status = document.createElement("div");
+  status.className = "msg-result-status";
+  status.setAttribute("aria-live", "polite");
+  const label = document.createElement("span");
+  label.textContent = "Searching…";
+  const cancel = document.createElement("button");
+  cancel.type = "button";
+  cancel.className = "msg-result-cancel";
+  cancel.textContent = "Stop";
+  cancel.onclick = () => controller.abort();
+  status.append(label, cancel);
+  searchBackfill = { controller, status };
+  renderSearchResults(query); // re-render swaps the button for the status line
+  try {
+    for (const tid of threadIds) {
+      if (controller.signal.aborted) break;
+      await storeRunBackfill(tid, (before) => fetchMessagePage(tid, before), {
+        signal: controller.signal,
+        onPage: async ({ oldestAt }) => {
+          // Narrate how deep we've dug, stream fresh hits into the results.
+          const d = oldestAt ? new Date(oldestAt * 1000) : null;
+          label.textContent = d
+            ? `Searching back to ${d.toLocaleDateString([], { month: "long", year: "numeric" })}…`
+            : "Searching…";
+          await searchIdx.ensureThread(tid, await storeAllMessages(tid));
+          const q = (document.getElementById("chat-filter") || {}).value || "";
+          if (q.trim().length >= 2) renderSearchResults(q.trim());
+        },
+      });
+      await searchIdx.ensureThread(tid, await storeAllMessages(tid));
+    }
+  } finally {
+    searchBackfill = null;
+    const q = (document.getElementById("chat-filter") || {}).value || "";
+    if (q.trim().length >= 2) renderSearchResults(q.trim());
+  }
+}
+
+// One history page for the backfill walk (before=0 ⇒ the most recent page).
+async function fetchMessagePage(threadId, before) {
+  const q = before ? `&before=${before}&limit=200` : "&limit=200";
+  const r = await (
+    await fetch(`/api/messages?token=${encodeURIComponent(session.token)}&thread=${encodeURIComponent(threadId)}${q}`)
+  ).json();
+  return r.messages || [];
+}
+
+// Open the hit's thread and land on the message: page history back (bounded,
+// DOM-guided — the oldest rendered bubble's data-id is the cursor) until the
+// sid is in the feed, then reuse the reply-jump's scroll + flash.
+async function jumpToMessage(tid, sid) {
+  await openThread(tid);
+  const pane = document.getElementById("app-pane");
+  const feed = pane && pane.querySelector(".chatapp-feed");
+  if (!feed) return;
+  for (let i = 0; i < 12 && !feed.querySelector(`.msg[data-id="${sid}"]`); i++) {
+    const first = feed.querySelector(".msg[data-id]");
+    const oldest = first ? +first.dataset.id : 0;
+    if (!oldest || oldest <= sid) break;
+    if (!(await chatAppLoadOlder(tid, oldest))) break;
+  }
+  scrollToMessage(feed, sid);
 }
 
 // Ephemeral transport (ctx.emitEphemeral): same encryption as emit, but the
@@ -7092,8 +7283,10 @@ function connectWS() {
     if (msg.type === "delete") {
       // Chat app: a delete (server-verified author, ciphertext hard-deleted
       // upstream) removes the message from the fold. The local store drops its
-      // ciphertext too — deleting really deletes, here as on the server.
+      // ciphertext too — deleting really deletes, here as on the server —
+      // and the in-memory search index forgets it the same moment.
       if (!embed) storeDeleteMessage(msg.thread_id, msg.id).catch(() => {});
+      searchIdx.dropMessage(msg.thread_id, msg.id);
       if (chatAppFor(msg.thread_id)) {
         foldHostEvent(msg.thread_id, "chat", { type: "chat.delete", msgId: msg.id });
         if (msg.thread_id === activeId) renderActiveSurfaces();
@@ -8368,6 +8561,7 @@ async function leaveGroup() {
   threads = threads.filter((x) => x.id !== id);
   delete threadKeys[id];
   storeClearThread(id).catch(() => {}); // a left thread keeps no local rows (#457)
+  searchIdx.dropThread(id); // …and stops matching in search (#586)
   if (activeId === id) {
     activeId = null;
     localStorage.removeItem(ACTIVE_KEY); // the thread we were in is gone
