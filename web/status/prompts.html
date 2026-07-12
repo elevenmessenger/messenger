@@ -1,0 +1,282 @@
+<!-- 🤖 Public prompt registry: every Claude Code session transcript behind this
+     codebase, published whole with credentials redacted and each redaction
+     annotated in place (tools/prompt-registry.mjs builds the corpus; the
+     redaction bar and its rationale live in docs/status.md § The prompt
+     registry). Fully self-contained: inline CSS/JS, no external requests
+     except ./prompts/index.json and ./prompts/<session>.jsonl (relative).
+     Unlike fleet/books, the corpus is accrued data uploaded from a
+     contributor machine, republished as-is — never generated on the box. -->
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="color-scheme" content="light dark" />
+<title>Eleven — the prompt registry</title>
+<link rel="icon" type="image/png" href="./icon-192.png" />
+<style>
+  /* Same validated palette roles as index.html / carbon.html. */
+  :root {
+    --plane: #f9f9f7; --surface: #fcfcfb;
+    --ink: #0b0b0b; --ink-2: #52514e;
+    --grid: #e1e0d9; --border: rgba(11,11,11,0.10);
+    --series: #4a3aa7;
+    --bad: #b23030;
+    --link: #4a3aa7;
+    --redact-bg: #f3e9d8; --redact-ink: #7a5b16;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --plane: #0d0d0d; --surface: #1a1a19;
+      --ink: #ffffff; --ink-2: #c3c2b7;
+      --grid: #2c2c2a; --border: rgba(255,255,255,0.10);
+      --series: #9085e9;
+      --bad: #e66767;
+      --link: #9085e9;
+      --redact-bg: #3a3220; --redact-ink: #e0c274;
+    }
+  }
+  * { box-sizing: border-box; margin: 0; }
+  body {
+    background: var(--plane); color: var(--ink);
+    font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+    padding: 24px 16px 48px;
+  }
+  .wrap { max-width: 860px; margin: 0 auto; }
+  a { color: var(--link); }
+  a:focus-visible, summary:focus-visible, button:focus-visible {
+    outline: 2px solid var(--series); outline-offset: 2px; border-radius: 4px;
+  }
+  h1 { font-size: 1.5rem; margin: 8px 0 4px; }
+  h2 { font-size: 1.1rem; margin: 28px 0 8px; }
+  .sub, .meta { color: var(--ink-2); font-size: 0.9rem; }
+  .card {
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: 10px; padding: 14px 16px; margin: 14px 0;
+  }
+  .policy { border-left: 4px solid var(--series); }
+  .totals { display: flex; gap: 24px; flex-wrap: wrap; }
+  .totals div b { font-size: 1.3rem; display: block; }
+  table { width: 100%; border-collapse: collapse; font-size: 0.92rem; }
+  th, td { text-align: left; padding: 8px 10px 8px 0; border-bottom: 1px solid var(--grid); vertical-align: top; }
+  th { color: var(--ink-2); font-weight: 600; }
+  td.num, th.num { text-align: right; padding-right: 12px; white-space: nowrap; }
+  .snippet { color: var(--ink-2); overflow-wrap: anywhere; }
+  mark.redaction {
+    background: var(--redact-bg); color: var(--redact-ink);
+    border-radius: 4px; padding: 0 4px; font-size: 0.85em; white-space: nowrap;
+  }
+  /* viewer */
+  .msg { margin: 10px 0; }
+  .prompt {
+    background: var(--surface); border: 1px solid var(--border);
+    border-left: 4px solid var(--series);
+    border-radius: 10px; padding: 10px 14px; white-space: pre-wrap; overflow-wrap: anywhere;
+  }
+  details { margin: 4px 0 4px 12px; }
+  summary { cursor: pointer; color: var(--ink-2); font-size: 0.9rem; }
+  details pre {
+    white-space: pre-wrap; overflow-wrap: anywhere; overflow-x: auto;
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: 8px; padding: 10px 12px; font-size: 0.85rem; margin-top: 6px;
+  }
+  .legend dt { font-weight: 600; margin-top: 8px; }
+  .legend dd { color: var(--ink-2); margin-left: 0; }
+  nav.status-nav { margin-bottom: 4px; font-size: 0.9rem; }
+  .backlink { display: inline-block; margin: 8px 0; }
+  #viewer-status[hidden], #viewer[hidden], #home[hidden] { display: none; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <nav class="status-nav" aria-label="Status pages">
+    <a href="./index.html">fleet</a> · <a href="./books.html">the books</a> ·
+    <a href="./carbon.html">carbon</a> · <a href="./contributors.html">contributors</a> · <strong>prompts</strong>
+  </nav>
+
+  <div id="home">
+    <h1>The prompt registry</h1>
+    <p class="sub">Every AI session transcript behind Eleven, published whole.</p>
+
+    <div class="card policy">
+      <p><strong>Eleven is largely built with AI, and this is the provenance record.</strong>
+      Each entry below is a complete Claude Code session transcript — the prompts, the
+      model's replies, and the commands it ran. Credentials are the only thing removed:
+      every secret, token, key, and the private ops runbook are redacted in place, and
+      every redaction is annotated with why (legend below).</p>
+      <p style="margin-top:8px">Today this covers Paul's own sessions, published by his
+      choice. The intent is that <em>every contribution built with AI includes its prompt
+      transcript</em> — that becomes a requirement for all contributors only once agreed
+      with them, not by surprise.</p>
+    </div>
+
+    <div class="card totals" id="totals" aria-live="polite"></div>
+
+    <h2>Sessions</h2>
+    <p class="meta">Local transcripts prune after roughly a week, so the registry accrues
+    from each run of <code>tools/prompt-registry.mjs</code> forward; sessions that pruned
+    before the first run are lost. Newest first.</p>
+    <table id="sessions-table">
+      <thead><tr><th>started</th><th class="num">prompts</th><th class="num">redactions</th><th class="num">size</th><th>first prompt</th></tr></thead>
+      <tbody id="sessions"></tbody>
+    </table>
+
+    <h2>What gets redacted, and why</h2>
+    <div class="card"><dl class="legend" id="legend"></dl></div>
+  </div>
+
+  <div id="viewer" hidden>
+    <a class="backlink" href="#" id="back">← all sessions</a>
+    <h1 id="viewer-title">Session</h1>
+    <p class="meta" id="viewer-meta"></p>
+    <p class="meta" id="viewer-status" aria-live="polite"></p>
+    <div id="messages"></div>
+  </div>
+</div>
+
+<script>
+(async function () {
+  "use strict";
+  const $ = (id) => document.getElementById(id);
+  const REDACT_RE = /⟦redacted: ([a-z-]+)⟧/g;
+  let WHY = {};
+
+  const fmtBytes = (n) => n > 1048576 ? (n / 1048576).toFixed(1) + " MB" : Math.round(n / 1024) + " KB";
+  const fmtDate = (iso) => iso ? new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) : "—";
+
+  // Append text into el with ⟦redacted:…⟧ markers rendered as annotated marks.
+  // DOM nodes only — transcript content must never reach innerHTML.
+  function appendRedactable(el, text) {
+    let last = 0;
+    for (const m of text.matchAll(REDACT_RE)) {
+      el.appendChild(document.createTextNode(text.slice(last, m.index)));
+      const mk = document.createElement("mark");
+      mk.className = "redaction";
+      mk.textContent = "redacted: " + m[1];
+      mk.title = WHY[m[1]] || "";
+      el.appendChild(mk);
+      last = m.index + m[0].length;
+    }
+    el.appendChild(document.createTextNode(text.slice(last)));
+  }
+
+  function collapsible(label, text) {
+    const d = document.createElement("details");
+    const s = document.createElement("summary");
+    s.textContent = label;
+    d.appendChild(s);
+    const pre = document.createElement("pre");
+    appendRedactable(pre, text.length > 200000 ? text.slice(0, 200000) + "\n… (truncated view — full text is in the JSONL)" : text);
+    d.appendChild(pre);
+    return d;
+  }
+
+  let index;
+  try {
+    index = await (await fetch("./prompts/index.json")).json();
+  } catch {
+    $("totals").textContent = "The registry corpus hasn’t been uploaded yet.";
+    return;
+  }
+  WHY = index.why || {};
+
+  // legend
+  for (const [cat, why] of Object.entries(WHY)) {
+    const dt = document.createElement("dt"); dt.textContent = cat;
+    const dd = document.createElement("dd"); dd.textContent = why;
+    $("legend").append(dt, dd);
+  }
+
+  // totals
+  for (const [label, val] of [["sessions", index.totals.sessions],
+    ["prompts", index.totals.prompts], ["redactions", index.totals.redactions],
+    ["machine", index.source]]) {
+    const div = document.createElement("div");
+    const b = document.createElement("b"); b.textContent = String(val);
+    div.appendChild(b); div.appendChild(document.createTextNode(label));
+    $("totals").appendChild(div);
+  }
+
+  // session rows
+  const byId = new Map();
+  for (const s of index.sessions) {
+    byId.set(s.id, s);
+    const tr = document.createElement("tr");
+    const cells = [];
+    const tdDate = document.createElement("td");
+    const a = document.createElement("a");
+    a.href = "#s=" + s.id;
+    a.textContent = fmtDate(s.started_at);
+    tdDate.appendChild(a); cells.push(tdDate);
+    for (const v of [s.prompts, s.redactions, fmtBytes(s.bytes)]) {
+      const td = document.createElement("td"); td.className = "num"; td.textContent = String(v); cells.push(td);
+    }
+    const tdSnip = document.createElement("td"); tdSnip.className = "snippet";
+    appendRedactable(tdSnip, s.first_prompt || "(no text prompt — resumed or tool-driven session)");
+    cells.push(tdSnip);
+    tr.append(...cells);
+    $("sessions").appendChild(tr);
+  }
+
+  const textBlocks = (c) => typeof c === "string" ? [{ type: "text", text: c }] : Array.isArray(c) ? c : [];
+
+  async function showSession(id) {
+    const s = byId.get(id);
+    if (!s) { location.hash = ""; return; }
+    $("home").hidden = true; $("viewer").hidden = false;
+    $("viewer-title").textContent = "Session " + id.slice(0, 8);
+    $("viewer-meta").textContent = fmtDate(s.started_at) + " → " + fmtDate(s.ended_at) +
+      " · " + s.prompts + " prompts · " + s.redactions + " redactions · " + fmtBytes(s.bytes);
+    const box = $("messages");
+    box.textContent = "";
+    $("viewer-status").hidden = false;
+    $("viewer-status").textContent = "Loading transcript (" + fmtBytes(s.bytes) + ")…";
+    let raw;
+    try {
+      raw = await (await fetch("./prompts/" + encodeURIComponent(id) + ".jsonl")).text();
+    } catch {
+      $("viewer-status").textContent = "Couldn’t load the transcript.";
+      return;
+    }
+    $("viewer-status").hidden = true;
+    for (const line of raw.split("\n")) {
+      if (!line.trim()) continue;
+      let o; try { o = JSON.parse(line); } catch { continue; }
+      if (o.type === "user" && !o.isMeta) {
+        for (const b of textBlocks(o.message && o.message.content)) {
+          if (b.type === "text" && b.text) {
+            const div = document.createElement("div"); div.className = "msg";
+            if (b.text.startsWith("<") || b.text.startsWith("Caveat:")) {
+              div.appendChild(collapsible("context sent with the prompt", b.text));
+            } else {
+              const p = document.createElement("div"); p.className = "prompt";
+              appendRedactable(p, b.text); div.appendChild(p);
+            }
+            box.appendChild(div);
+          } else if (b.type === "tool_result") {
+            const t = textBlocks(b.content).filter((x) => x.type === "text").map((x) => x.text).join("\n");
+            if (t) box.appendChild(collapsible("tool result", t));
+          }
+        }
+      } else if (o.type === "assistant") {
+        for (const b of textBlocks(o.message && o.message.content)) {
+          if (b.type === "text" && b.text) box.appendChild(collapsible("Claude replied", b.text));
+          else if (b.type === "thinking" && b.thinking) box.appendChild(collapsible("thinking", b.thinking));
+          else if (b.type === "tool_use") box.appendChild(collapsible("⚙ " + (b.name || "tool"), JSON.stringify(b.input, null, 2)));
+        }
+      }
+    }
+  }
+
+  function route() {
+    const m = location.hash.match(/^#s=([A-Za-z0-9-]+)$/);
+    if (m) showSession(m[1]);
+    else { $("viewer").hidden = true; $("home").hidden = false; }
+  }
+  $("back").addEventListener("click", (e) => { e.preventDefault(); location.hash = ""; });
+  addEventListener("hashchange", route);
+  route();
+})();
+</script>
+</body>
+</html>

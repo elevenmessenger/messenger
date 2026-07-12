@@ -1,6 +1,6 @@
-# 🤖 Public status dashboards — fleet, books, carbon & contributors
+# 🤖 Public status dashboards — fleet, books, carbon, contributors & prompts
 
-Three world-readable pages, published every 5 minutes from the router box: the
+World-readable pages, published every 5 minutes from the router box: the
 running half of #550 Part 11/12's transparency direction (the append-only
 public *ledger* repo is still roadmap — see `docs/planet-scale.md`).
 
@@ -32,6 +32,13 @@ public *ledger* repo is still roadmap — see `docs/planet-scale.md`).
   bios seed from the GitHub profile, then edits to the committed JSON win —
   customise your `bio` (or set `"hidden": true` to leave the index) by PR, and
   the tool preserves those fields on every refresh.
+- **The prompt registry** (`prompts.html` + the `prompts/` corpus in the
+  bucket) — the provenance record of AI-assisted work: whole Claude Code
+  session transcripts, credentials redacted and every redaction annotated in
+  place. Accrued data like the carbon tally, but far too large to commit: a
+  contributor runs `tools/prompt-registry.mjs` and uploads the corpus straight
+  to the bucket (see *The prompt registry* below). The page is a committed
+  viewer, republished with the others.
 
 Pieces: generator `deploy/status-publish.sh` (box timer, mirrors
 `deploy/fleet-backup.sh`), viewer pages `web/status/`, bucket + IAM
@@ -73,11 +80,26 @@ aggregation boundary lives in the generator and holds by construction:
   greps), never private activity. Anyone listed can hide themselves with
   `"hidden": true` in the committed JSON.
 - **Carbon: aggregate token counts and kg estimates only.** Never per-session
-  data, never prompt or transcript content — the tally reads token *usage
-  numbers* from local transcripts and publishes only their sums.
+  data, never prompt or transcript content in *this feed* — the tally reads
+  token *usage numbers* from local transcripts and publishes only their sums.
+  (Transcript *content* publishes only through the prompt registry, below,
+  under its own explicitly different bar.)
+- **The prompt registry publishes transcripts on purpose — its bar is
+  credentials-only** (Paul's decision, 2026-07-12; it supersedes the
+  no-hostnames rule for this feed alone). Transcripts are a contributor's own
+  working record, published *whole* as provenance: hostnames and ops narrative
+  stay (instance hostnames are already public record via Certificate
+  Transparency logs), while every secret, token, key, and the gitignored
+  CLAUDE.local.md runbook are redacted with an in-place annotation saying why.
+  The build is fail-closed: `tools/prompt-registry.mjs` re-scans its own
+  output with the same detectors and refuses to emit the corpus on any hit.
+  Publishing a machine's registry is **that contributor's choice** — the tool
+  only reads the machine it runs on, and nothing here auto-collects anyone's
+  transcripts.
 - Adding a field? It must be an aggregate over the whole fleet / all payers,
-  or it doesn't ship. The `--dry-run` self-check and the contract test both
-  fail if a fixture hostname or per-payer id reaches the output.
+  or it doesn't ship (the prompt registry, a whole-transcript feed by design,
+  is the one standing exception). The `--dry-run` self-check and the contract
+  test both fail if a fixture hostname or per-payer id reaches the output.
 
 ## What's in the JSONs
 
@@ -262,6 +284,40 @@ The conversion factors live in the JSON so a recalibration (better public
 data) is one committed change; if the factors change, recompute the whole
 ledger's kg columns rather than mixing eras (`docs/comparison-carbon.md`
 carries the sources and the "as of" date).
+
+## The prompt registry
+
+The provenance record of AI-assisted work: whole Claude Code session
+transcripts, published at `prompts.html` with credentials redacted and every
+redaction annotated in place (the redaction bar and its rationale: *The
+privacy rules* above). Like the carbon tally, the raw material is the local
+transcripts that **prune after roughly a week** — accrue before they age out
+or the sessions are lost to the registry.
+
+Where it stands today: **Paul's sessions, published by his own choice.** The
+direction is that every contribution built with AI includes its prompt
+transcript, but that becomes a *requirement* on other contributors only once
+agreed with them — don't encode it as a rule anywhere until that conversation
+has happened.
+
+Accruing a machine's sessions:
+
+1. `node tools/prompt-registry.mjs --out <dir>` (from the repo root) — sweeps
+   this machine's transcripts for this repo (worktree sessions included),
+   redacts, and writes `<dir>/prompts/` (the redacted JSONL corpus +
+   `index.json`). The build is **fail-closed**: outputs are re-scanned with
+   the same detectors and the corpus is not emitted on any hit. Publishing is
+   whole-corpus-per-machine for now; per-session accrual can come later if
+   two machines ever need to merge into one index.
+2. Upload the corpus straight to the status bucket (it's far too large to
+   commit — a quarter GB and growing):
+   `aws s3 sync <dir>/prompts s3://eleven-status-<account>/prompts
+   --cache-control max-age=300` (run it on the box with the status-publisher
+   creds — `set -a; . /data/status.env; set +a` — or anywhere with
+   equivalent PutObject rights).
+3. `prompts.html` itself is a committed viewer page: copy it to the box's
+   `/opt/lchat/status-pages/` like the other pages; the 5-minute publish
+   re-uploads it.
 
 ## Install (router box)
 

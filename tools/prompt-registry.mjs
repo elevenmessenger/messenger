@@ -1,0 +1,271 @@
+#!/usr/bin/env node
+// 🤖 Build the public prompt registry (status.elevenmessenger.com/prompts.html)
+// from local Claude Code transcripts — every AI session behind this codebase,
+// published whole, with credentials REDACTED and each redaction annotated.
+//
+// Why publish transcripts at all: the same transparency leg as the carbon
+// tally and the contributors page — this codebase is largely AI-built, and
+// the registry is the provenance record. The redaction bar (Paul's call,
+// 2026-07-12) is CREDENTIALS-ONLY: secrets, tokens, keys, and the gitignored
+// CLAUDE.local.md ops runbook are removed and annotated in place; hostnames
+// and ops narrative stay (instance hostnames are already public record via
+// Certificate Transparency logs).
+//
+//   node tools/prompt-registry.mjs --out <dir>    # build the corpus
+//   node tools/prompt-registry.mjs --out <dir> --check-only  # scan, no write
+//
+// Output layout (uploaded to the status bucket under prompts/):
+//   <dir>/prompts/index.json      — session index + redaction tallies
+//   <dir>/prompts/<session>.jsonl — the redacted transcript, original shape
+//
+// FAIL-CLOSED CONTRACT: after building, every output file is re-scanned with
+// the same detector set (plus sentinel phrases from CLAUDE.local.md); any hit
+// aborts the build with a non-zero exit. Nothing partial is ever left behind
+// for an upload script to grab: outputs are written to a temp dir and moved
+// into place only after the whole corpus passes.
+//
+// Known limits (documented, not hidden): base64 blobs are removed wholesale
+// because images can't be text-audited; the high-entropy backstop over-redacts
+// (ciphertext samples, wrapped keys, message ids look exactly like tokens —
+// losing those from a public copy costs nothing); a std-base64 secret whose
+// '/' lands unluckily can split below the backstop's length floor — the
+// contextual rules (env assignments, auth headers, url params, known
+// prefixes) are the real net for labelled secrets.
+import { readFileSync, writeFileSync, readdirSync, existsSync, mkdirSync, rmSync, renameSync, statSync } from "node:fs";
+import { execSync } from "node:child_process";
+import { join, basename } from "node:path";
+import os from "node:os";
+
+const args = process.argv.slice(2);
+const outRoot = args.includes("--out") ? args[args.indexOf("--out") + 1] : null;
+const checkOnly = args.includes("--check-only");
+if (!outRoot) {
+  console.error("usage: node tools/prompt-registry.mjs --out <dir> [--check-only]");
+  process.exit(1);
+}
+
+const git = (a) => execSync("git " + a, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+
+// Same public-safe machine label as the carbon tally (never a hostname).
+const NAMES = ["ada", "grace", "alan", "edsger", "radia", "hedy", "katherine", "margaret",
+  "linus", "barbara", "donald", "hypatia", "annie", "vint", "niklaus", "frances"];
+const DOINGS = ["stargazing", "whistling", "humming", "sketching", "wandering", "gardening",
+  "juggling", "sailing", "painting", "daydreaming", "tinkering", "strolling", "fiddling",
+  "doodling", "pottering", "moseying"];
+function sourceLabel() {
+  if (process.env.LCHAT_CARBON_SOURCE) return process.env.LCHAT_CARBON_SOURCE;
+  const seed = os.userInfo().username + "@" + os.hostname().split(".")[0];
+  let h = 2166136261; // FNV-1a
+  for (const c of seed) { h ^= c.codePointAt(0); h = Math.imul(h, 16777619) >>> 0; }
+  return NAMES[h % NAMES.length] + "-" + DOINGS[(h >>> 4) % DOINGS.length];
+}
+const source = sourceLabel();
+
+// ---- redaction rules ---------------------------------------------------------
+// Each category carries the "why" that the annotation and the registry page
+// show. Order matters: structural blocks first (so one marker replaces a whole
+// runbook or image, not a thousand token-shaped shreds), the entropy backstop
+// last.
+const WHY = {
+  "claude-local-md": "the gitignored CLAUDE.local.md ops runbook (server addresses, token-recovery paths, secret locations) — excluded wholesale",
+  "private-key": "cryptographic private key material",
+  "binary-payload": "base64 binary (image/file) removed — binary can't be text-audited for embedded secrets",
+  "api-key": "provider API key or token (recognised key format)",
+  "jwt": "signed bearer token (JWT)",
+  "url-token": "credential-bearing URL parameter or fragment (e.g. an admin link)",
+  "auth-header": "HTTP authorization header value",
+  "env-secret": "secret-valued environment assignment (…TOKEN / KEY / SECRET / PASSWORD = …)",
+  "kv-secret": "password/token field in structured output",
+  "high-entropy": "long high-entropy string — could be a credential, redacted fail-closed",
+};
+const mark = (cat) => "⟦redacted: " + cat + "⟧";
+
+// The CLAUDE.local.md block as embedded in every session's context reminder:
+// from its "Contents of …CLAUDE.local.md…" header to the next top-level
+// context section (or end of string).
+const LOCAL_MD_BLOCK = /Contents of [^\n]*CLAUDE\.local\.md[^\n]*\n[\s\S]*?(?=\nContents of |\n# userEmail|\n# currentDate|$)/g;
+// Sentinels: phrases that live in CLAUDE.local.md and nowhere legitimate. Any
+// survivor means the block regex missed a variant — nuke the whole containing
+// string, annotated, rather than ship it.
+const LOCAL_MD_SENTINELS = ["sync-claude-local.sh", "CLAUDE.local.md (deploy runbook)"];
+
+const RULES = [
+  ["claude-local-md", LOCAL_MD_BLOCK],
+  ["private-key", /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g],
+  ["private-key", /\bAGE-SECRET-KEY-1[A-Z0-9]{8,}/g],
+  ["binary-payload", /(?:data:[a-z0-9.+/-]+;base64,)?[A-Za-z0-9+/=\n]{1024,}/g],
+  ["api-key", /\bsk-ant-[A-Za-z0-9_-]{8,}/g],
+  ["api-key", /\b(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{8,}/g],
+  ["api-key", /\bwhsec_[A-Za-z0-9]{8,}/g],
+  ["api-key", /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}/g],
+  ["api-key", /\bgithub_pat_[A-Za-z0-9_]{20,}/g],
+  ["api-key", /\bxox[a-z]-[A-Za-z0-9-]{10,}/g],
+  ["api-key", /\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/g],
+  ["jwt", /\beyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\b/g],
+  ["url-token", /([#?&](?:token|secret|key|auth|access_token|invite)=)[A-Za-z0-9._~%-]{6,}/gi],
+  ["auth-header", /((?:Authorization|X-Api-Key|X-Auth-Token)["']?\s*[:=]\s*["']?(?:Bearer\s+|Basic\s+|token\s+)?)(?!(?:Bearer|Basic|token)\b)[A-Za-z0-9._~+/=-]{6,}/gi],
+  ["env-secret", /\b([A-Z][A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIALS?|APIKEY|API_KEY|PRIVATE_KEY|KEY))=(["']?)[^\s"']{6,}\2/g],
+  ["kv-secret", /("(?:password|token|secret|credential|api_key|admin_token)"\s*:\s*")([^"⟦]{6,})(")/gi],
+  // Backstop: base64url-ish runs ≥36 chars mixing upper+lower+digit (an lchat
+  // token is exactly 43 such chars). Pure hex (git SHAs) and UUIDs never mix
+  // case, so they survive.
+  ["high-entropy", /(?=[A-Za-z0-9_+-]*[A-Z])(?=[A-Za-z0-9_+-]*[a-z])(?=[A-Za-z0-9_+-]*[0-9])\b[A-Za-z0-9_+-]{36,}={0,2}\b/g],
+  ["high-entropy", /(?=[A-Za-z0-9+/]*[A-Z])(?=[A-Za-z0-9+/]*[a-z])(?=[A-Za-z0-9+/]*[0-9])\b[A-Za-z0-9+/]{44,}={0,2}\b/g],
+];
+
+function redactString(s, tally) {
+  for (const [cat, re] of RULES) {
+    re.lastIndex = 0;
+    if (!re.test(s)) continue;
+    re.lastIndex = 0;
+    s = s.replace(re, (...m) => {
+      tally[cat] = (tally[cat] || 0) + 1;
+      // Rules with capture groups keep the non-secret label (param name, env
+      // var name, header prefix) and redact only the value.
+      if (cat === "url-token" || cat === "auth-header") return m[1] + mark(cat);
+      if (cat === "env-secret") return m[1] + "=" + m[2] + mark(cat) + m[2];
+      if (cat === "kv-secret") return m[1] + mark(cat) + m[3];
+      return mark(cat);
+    });
+  }
+  for (const sn of LOCAL_MD_SENTINELS) {
+    if (s.includes(sn)) { // fail closed: the block regex missed a variant
+      tally["claude-local-md"] = (tally["claude-local-md"] || 0) + 1;
+      return mark("claude-local-md");
+    }
+  }
+  return s;
+}
+
+function walk(v, tally) {
+  if (typeof v === "string") return redactString(v, tally);
+  if (Array.isArray(v)) return v.map((x) => walk(x, tally));
+  if (v && typeof v === "object") {
+    const o = {};
+    for (const [k, val] of Object.entries(v)) o[k] = walk(val, tally);
+    return o;
+  }
+  return v;
+}
+
+// Post-build detector: the same rules re-run over every PARSED string of the
+// finished files — symmetric with how redaction walked them (running over the
+// serialized JSONL instead would manufacture matches out of `\t`/`\\` escape
+// sequences the parsed-string redactor never saw). Markers become a single
+// space first, so a redacted value must leave nothing behind that still
+// detects, and a marker can never join two innocent runs into a match.
+function detectStrings(v, hits, path) {
+  if (typeof v === "string") {
+    const s = v.replace(/⟦redacted: [a-z-]+⟧/g, " ");
+    for (const [cat, re] of RULES) {
+      re.lastIndex = 0;
+      if (re.test(s)) hits.push(cat + " @" + path);
+    }
+    for (const sn of LOCAL_MD_SENTINELS) if (s.includes(sn)) hits.push("sentinel:" + sn + " @" + path);
+  } else if (Array.isArray(v)) v.forEach((x, i) => detectStrings(x, hits, path + "." + i));
+  else if (v && typeof v === "object") for (const [k, val] of Object.entries(v)) detectStrings(val, hits, path + "." + k);
+}
+function detect(text, whole) {
+  const hits = [];
+  if (whole) { // index.json is one pretty-printed document, not JSONL
+    try { detectStrings(JSON.parse(text), hits, "doc"); } catch { hits.push("unparseable doc"); }
+    return hits;
+  }
+  let n = 0;
+  for (const line of text.split("\n")) {
+    n++;
+    if (!line.trim()) continue;
+    try { detectStrings(JSON.parse(line), hits, "line" + n); } catch { hits.push("unparseable @line" + n); }
+    if (hits.length) break; // one finding fails the file; no need to keep scanning
+  }
+  return hits;
+}
+
+// ---- gather sessions -----------------------------------------------------------
+// Same dir resolution as the carbon tally: the main checkout's sanitized path
+// plus prefix-matched worktree dirs.
+const repoRoot = join(git("rev-parse --path-format=absolute --git-common-dir").trim(), "..");
+const sanitized = repoRoot.replace(/[^a-zA-Z0-9]/g, "-");
+const projectsDir = join(os.homedir(), ".claude", "projects");
+const dirs = readdirSync(projectsDir).filter((d) => d.startsWith(sanitized)).map((d) => join(projectsDir, d));
+
+const files = dirs.flatMap((d) =>
+  readdirSync(d).filter((f) => f.endsWith(".jsonl")).map((f) => join(d, f)));
+console.log("transcript dirs: " + dirs.length + ", sessions: " + files.length + " (machine label: " + source + ")");
+
+const tmp = outRoot + ".building";
+rmSync(tmp, { recursive: true, force: true });
+mkdirSync(join(tmp, "prompts"), { recursive: true });
+
+const promptText = (msg) => {
+  // First real user prompt: a plain string, or the text blocks of a user turn —
+  // skipping tool results, harness wrappers (<system-reminder>, <command-…>),
+  // and interrupted-request stubs.
+  const c = msg?.message?.content;
+  const texts = typeof c === "string" ? [c]
+    : Array.isArray(c) ? c.filter((b) => b.type === "text").map((b) => b.text) : [];
+  return texts.find((t) => t && !t.startsWith("<") && !t.startsWith("Caveat:") && !t.startsWith("[Request interrupted"));
+};
+
+const sessions = [];
+let grandTally = {};
+for (const file of files) {
+  const id = basename(file, ".jsonl");
+  const tally = {};
+  const outLines = [];
+  let first = null, last = null, prompts = 0, snippet = null;
+  for (const line of readFileSync(file, "utf8").split("\n")) {
+    if (!line.trim()) continue;
+    let obj;
+    try { obj = JSON.parse(line); } catch { continue; } // torn tail line of a live session
+    const red = walk(obj, tally);
+    if (red.timestamp) { last = red.timestamp; first = first || red.timestamp; }
+    if (red.type === "user" && !red.isMeta) {
+      const t = promptText(red);
+      if (t) { prompts++; snippet = snippet || t.slice(0, 240); }
+    }
+    outLines.push(JSON.stringify(red));
+  }
+  if (outLines.length === 0) continue;
+  const body = outLines.join("\n") + "\n";
+  if (!checkOnly) writeFileSync(join(tmp, "prompts", id + ".jsonl"), body);
+  const redactions = Object.values(tally).reduce((a, b) => a + b, 0);
+  for (const [k, v] of Object.entries(tally)) grandTally[k] = (grandTally[k] || 0) + v;
+  sessions.push({ id, source, started_at: first, ended_at: last, prompts,
+    lines: outLines.length, bytes: Buffer.byteLength(body), redactions,
+    redacted: tally, first_prompt: snippet });
+}
+sessions.sort((a, b) => (b.started_at || "").localeCompare(a.started_at || ""));
+
+const index = {
+  generated_at: new Date().toISOString(),
+  source,
+  note: "Every Claude Code session transcript behind this codebase from this machine, credentials redacted and annotated in place. Local transcripts prune after roughly a week, so the registry accrues per run; sessions predating the tool's first run are lost to pruning.",
+  why: WHY,
+  totals: { sessions: sessions.length, prompts: sessions.reduce((a, s) => a + s.prompts, 0), redactions: sessions.reduce((a, s) => a + s.redactions, 0) },
+  sessions,
+};
+if (!checkOnly) writeFileSync(join(tmp, "prompts", "index.json"), JSON.stringify(index, null, 1));
+
+// ---- fail-closed verification --------------------------------------------------
+let bad = 0;
+if (!checkOnly) {
+  for (const f of readdirSync(join(tmp, "prompts"))) {
+    const hits = detect(readFileSync(join(tmp, "prompts", f), "utf8"), f.endsWith(".json"));
+    if (hits.length) { bad++; console.error("LEAK " + f + ": " + hits.join(", ")); }
+  }
+  if (bad) {
+    console.error("\n" + bad + " file(s) failed post-redaction scan — corpus NOT published, left in " + tmp);
+    process.exit(1);
+  }
+  rmSync(join(outRoot, "prompts"), { recursive: true, force: true });
+  mkdirSync(outRoot, { recursive: true });
+  renameSync(join(tmp, "prompts"), join(outRoot, "prompts"));
+  rmSync(tmp, { recursive: true, force: true });
+}
+
+const mb = (n) => (n / 1048576).toFixed(1) + " MB";
+console.log("sessions: " + sessions.length + ", prompts: " + index.totals.prompts +
+  ", redactions: " + index.totals.redactions + " " + JSON.stringify(grandTally));
+console.log("corpus: " + mb(sessions.reduce((a, s) => a + s.bytes, 0)) +
+  (checkOnly ? " (check-only, nothing written)" : " → " + join(outRoot, "prompts")));
