@@ -621,6 +621,12 @@ export const app = defineApp({
     // renderer, so /poll shows the same card in the same place.
     renderSurfaces(ctx.threadId, root.querySelector(":scope > .app-surface"));
 
+    // A closed DM (issue #578): the server refuses new traffic, so the
+    // composer gives way to an honest banner with the one useful action —
+    // Reopen. Re-evaluated every render, so the dm_closed/dm_reopened frames
+    // flip the pane live.
+    paintClosedState(root, ctx);
+
     // Let addLocalNotice re-render this pane when a command reply comes in — the
     // reply isn't folded state, so nothing else would. Points at the live mount
     // (like the hotkeys/native re-points above), self-removed on teardown.
@@ -796,6 +802,46 @@ const revealedMuted = new Set();
 function mutedRev(m, ctx) {
   if (!m.uid || !ctx || m.uid === ctx.me || !host || !host.mutedPerson || !host.mutedPerson(m.uid)) return "";
   return revealedMuted.has(m.sid) ? "|m1" : "|m0";
+}
+
+// Swap the composer for the closed-conversation banner while the host says
+// this DM is closed (issue #578). The banner occupies the composer's layout
+// slot — inline, never floating over the feed.
+function paintClosedState(root, ctx) {
+  const closed = !!(host && host.dmClosed && host.dmClosed(ctx.threadId));
+  const compose = root.querySelector(".composer");
+  const float = root.querySelector(".composer-float");
+  let bar = root.querySelector(":scope > .dm-closed-bar");
+  if (!closed) {
+    if (bar) bar.remove();
+    if (compose) compose.classList.remove("hidden");
+    if (float) float.classList.remove("hidden");
+    return;
+  }
+  if (compose) compose.classList.add("hidden");
+  if (float) float.classList.add("hidden");
+  if (bar) return; // already painted; keep any inline error it shows
+  bar = document.createElement("div");
+  bar.className = "dm-closed-bar";
+  const text = document.createElement("span");
+  text.textContent = "This conversation is closed.";
+  bar.appendChild(text);
+  const reopen = document.createElement("button");
+  reopen.type = "button";
+  reopen.textContent = "Reopen";
+  reopen.onclick = async () => {
+    reopen.disabled = true;
+    const r = host && host.reopenDM ? await host.reopenDM(ctx.threadId) : { ok: false };
+    if (r && r.ok) return; // the host repaints; the banner unmounts itself
+    reopen.disabled = false;
+    // "dms closed" = their DM door (issue #578); anything else is transient.
+    text.textContent =
+      r && String(r.error).includes("dms closed")
+        ? "They're not accepting direct messages right now."
+        : "Couldn't reopen — try again.";
+  };
+  bar.appendChild(reopen);
+  root.appendChild(bar);
 }
 
 // ---- bubbles: the original feed's exact markup ------------------------------

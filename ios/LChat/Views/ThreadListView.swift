@@ -449,6 +449,13 @@ struct ThreadListView: View {
                 store.applyPresence(userID: uid, state: state)
                 return
             }
+            // A DM ended or revived (#578), by either side, maybe elsewhere —
+            // fold the flag in place like presence; the frame is the change.
+            if frame.type == "dm_closed" || frame.type == "dm_reopened",
+               let tid = frame.thread_id {
+                store.applyDMClosed(threadID: tid, closed: frame.type == "dm_closed")
+                return
+            }
             guard frame.ephemeral != true,
                   ["msg", "edit", "delete"].contains(frame.type) else { return }
             guard !refreshPending else { return }

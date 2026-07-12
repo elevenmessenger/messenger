@@ -444,6 +444,7 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("POST /api/nicknames", s.postNicknames)
 	mux.HandleFunc("GET /api/prefs", s.getPrefs)
 	mux.HandleFunc("POST /api/prefs", s.postPrefs)
+	mux.HandleFunc("POST /api/dm-privacy", s.postDMPrivacy)
 	mux.HandleFunc("POST /api/group-description", s.postGroupDescription)
 	mux.HandleFunc("GET /api/threads", s.getThreads)
 	mux.HandleFunc("POST /api/threads", s.postThread)
@@ -460,6 +461,8 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("POST /api/threads/{id}/hidden", s.postThreadHidden)
 	mux.HandleFunc("POST /api/threads/{id}/pinned", s.postThreadPinned)
 	mux.HandleFunc("POST /api/threads/{id}/muted", s.postThreadMuted)
+	mux.HandleFunc("POST /api/threads/{id}/close-dm", s.postCloseDM)
+	mux.HandleFunc("POST /api/threads/{id}/reopen-dm", s.postReopenDM)
 	mux.HandleFunc("POST /api/threads/{id}/read", s.postThreadRead)
 
 	// Mini-apps (miniapps.go): scheduled "future messages" + per-thread state
@@ -893,6 +896,11 @@ func (s *Server) postMessage(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusForbidden, "not a member of that thread")
 		return
 	}
+	// Same closed-DM gate as the WebSocket "msg" case (issue #578).
+	if closed, _ := s.db.dmClosed(body.ThreadID); closed {
+		httpError(w, http.StatusForbidden, "conversation closed")
+		return
+	}
 	m, err := s.db.insertMessage(body.ThreadID, body.Blob, userID)
 	if err != nil {
 		log.Println("insert message:", err)
@@ -1044,6 +1052,8 @@ func (s *Server) getMe(w http.ResponseWriter, r *http.Request) {
 	if me["role"] == "admin" {
 		me["sole_admin"] = s.db.adminCount() == 1
 	}
+	// DM privacy (issue #578): what the caller's own settings toggle reflects.
+	me["dm_privacy"] = s.db.userDMPrivacy(uid)
 	writeJSON(w, http.StatusOK, me)
 }
 
@@ -1173,6 +1183,13 @@ func (s *Server) postThread(w http.ResponseWriter, r *http.Request) {
 		}
 		if existing, found, _ := s.db.dmThreadFor(uid, other); found {
 			writeJSON(w, http.StatusOK, map[string]any{"thread_id": existing, "existing": true})
+			return
+		}
+		// DM privacy (issue #578): a NEW DM respects the other person's door.
+		// An existing conversation (above) is untouched — the setting governs
+		// opening contact, not history.
+		if !s.dmAllowed(uid, other) {
+			httpError(w, http.StatusForbidden, "dms closed")
 			return
 		}
 	}
@@ -2363,6 +2380,152 @@ func (s *Server) postThreadPinned(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusInternalServerError, "db error")
 		return
 	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// dmAllowed says whether `from` may open a NEW DM with `to`. Admins and bots
+// pass a closed door — the space's operator must stay reachable, and
+// onboarding speaks through Eleven's welcome DM — and the setting's UI copy
+// says so out loud rather than implying an absolute wall.
+func (s *Server) dmAllowed(from, to string) bool {
+	if s.db.userDMPrivacy(to) != "nobody" {
+		return true
+	}
+	return s.db.userRole(from) == "admin" || s.db.isAgent(from)
+}
+
+// postDMPrivacy sets the caller's own DM door: "" / "everyone" (anyone in the
+// space may open a DM with them) or "nobody". Enforced at DM creation — see
+// dmAllowed.
+func (s *Server) postDMPrivacy(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Token     string `json:"token"`
+		DMPrivacy string `json:"dm_privacy"`
+	}
+	if json.NewDecoder(r.Body).Decode(&body) != nil {
+		httpError(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	if !s.tokenOK(body.Token) {
+		httpError(w, http.StatusForbidden, "not a member")
+		return
+	}
+	uid, ok := s.db.deviceTokenUser(body.Token)
+	if !ok {
+		httpError(w, http.StatusForbidden, "no user for token")
+		return
+	}
+	v := body.DMPrivacy
+	if v == "everyone" {
+		v = "" // the default, stored lean
+	}
+	if v != "" && v != "nobody" {
+		httpError(w, http.StatusBadRequest, "bad dm_privacy")
+		return
+	}
+	if err := s.db.setUserDMPrivacy(uid, v); err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "dm_privacy": v})
+}
+
+// postCloseDM ends a DM for both parties (issue #578): it drops off both
+// lists and the server refuses new traffic into it until someone reopens it.
+// Distinct from hiding (which quietly returns on activity) and from blocking
+// (which is about the person): closing is about this conversation.
+func (s *Server) postCloseDM(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Token string `json:"token"`
+	}
+	if json.NewDecoder(r.Body).Decode(&body) != nil {
+		httpError(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	if !s.tokenOK(body.Token) {
+		httpError(w, http.StatusForbidden, "not a member")
+		return
+	}
+	uid, ok := s.db.deviceTokenUser(body.Token)
+	if !ok {
+		httpError(w, http.StatusForbidden, "no user for token")
+		return
+	}
+	threadID := r.PathValue("id")
+	if !s.db.threadMember(threadID, uid) {
+		httpError(w, http.StatusForbidden, "not a thread member")
+		return
+	}
+	if s.db.threadKind(threadID) != "dm" {
+		httpError(w, http.StatusBadRequest, "not a dm")
+		return
+	}
+	if err := s.db.closeDM(threadID, uid); err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	// Drop it from both lists (per-user hidden markers), and tell both sides'
+	// live clients so open panes swap to the closed banner at once.
+	members, _ := s.db.memberUserIDs(threadID)
+	set := map[string]bool{}
+	for _, m := range members {
+		_ = s.db.setThreadHidden(m, threadID, true)
+		set[m] = true
+	}
+	out, _ := json.Marshal(map[string]any{"type": "dm_closed", "thread_id": threadID})
+	s.hub.broadcast <- outbound{members: set, data: out}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// postReopenDM reopens a closed DM. Either side may — but through the other
+// person's DM door: if they've since closed DMs, reopening follows their
+// setting (the same dmAllowed gate as opening a fresh DM).
+func (s *Server) postReopenDM(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Token string `json:"token"`
+	}
+	if json.NewDecoder(r.Body).Decode(&body) != nil {
+		httpError(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	if !s.tokenOK(body.Token) {
+		httpError(w, http.StatusForbidden, "not a member")
+		return
+	}
+	uid, ok := s.db.deviceTokenUser(body.Token)
+	if !ok {
+		httpError(w, http.StatusForbidden, "no user for token")
+		return
+	}
+	threadID := r.PathValue("id")
+	if !s.db.threadMember(threadID, uid) {
+		httpError(w, http.StatusForbidden, "not a thread member")
+		return
+	}
+	closed, _ := s.db.dmClosed(threadID)
+	if !closed {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true}) // already open
+		return
+	}
+	other, _ := s.db.otherThreadMember(threadID, uid)
+	if other != "" && !s.dmAllowed(uid, other) {
+		httpError(w, http.StatusForbidden, "dms closed")
+		return
+	}
+	if err := s.db.reopenDM(threadID); err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	// The reopener sees it again now; the other side stays hidden until the
+	// first new message unhides it (insertMessage's clearThreadHidden).
+	_ = s.db.setThreadHidden(uid, threadID, false)
+	members, _ := s.db.memberUserIDs(threadID)
+	set := map[string]bool{}
+	for _, m := range members {
+		set[m] = true
+	}
+	out, _ := json.Marshal(map[string]any{"type": "dm_reopened", "thread_id": threadID})
+	s.hub.broadcast <- outbound{members: set, data: out}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 

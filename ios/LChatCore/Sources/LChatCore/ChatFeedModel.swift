@@ -124,6 +124,10 @@ public final class ChatFeedModel: ObservableObject {
     private var idleTimer: Timer?
     /// True once scroll-back has reached the beginning of the thread.
     @Published public private(set) var exhausted = false
+    /// An ended DM (issue #578): the server refuses new messages for both
+    /// parties, so the feed's composer gives way to the closed banner. Seeded
+    /// from the thread row, kept live by the dm_closed/dm_reopened frames.
+    @Published public private(set) var dmClosed = false
     /// True once the first history page is in — the scroll-back trigger must
     /// not fire during initial render.
     @Published public private(set) var ready = false
@@ -206,6 +210,15 @@ public final class ChatFeedModel: ObservableObject {
         self.myUserId = myUserId
         self.api = instance.baseURL.map { LChatAPI(baseURL: $0, token: instance.deviceToken) }
         self.key = Data(base64urlEncoded: thread.threadKeyB64).flatMap { try? GroupKey(rawKey: $0) }
+        self.dmClosed = thread.dmClosed
+    }
+
+    /// Adopt a fresher closed-flag than the live frames delivered — the cache
+    /// syncs a parked model from the row it's re-handed (the other side may
+    /// have acted while the app was suspended), and ThreadStore's own
+    /// close/reopen applies here without waiting for the echo frame.
+    public func noteDMClosed(_ closed: Bool) {
+        if dmClosed != closed { dmClosed = closed }
     }
 
     /// Where an attachment's encrypted bytes live + the key to open them — an
@@ -1120,6 +1133,12 @@ public final class ChatFeedModel: ObservableObject {
             Task.detached(priority: .utility) {
                 await MessageStore.shared.delete(instance: instanceID, thread: tid, id: id)
             }
+        case "dm_closed", "dm_reopened":
+            // Either side ended (or revived) this DM (issue #578) — the open
+            // pane swaps between composer and closed banner live, the web's
+            // renderActiveSurfaces on these frames. The sidebar row rides the
+            // store's socket separately.
+            dmClosed = frame.type == "dm_closed"
         default:
             break // presence/read ride the store's socket; unknown types ignored
         }

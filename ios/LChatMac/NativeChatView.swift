@@ -177,6 +177,27 @@ struct NativeChatView: View {
         .sheet(item: $membersSheetThread) { t in
             MembersSheet(store: store, thread: t)
         }
+        // End conversation (#578): the destructive confirm behind the menu
+        // item — ending is mutual, so it never fires on a bare click.
+        .confirmationDialog("End this conversation?",
+                            isPresented: Binding(
+                                get: { endConversationTarget != nil },
+                                set: { if !$0 { endConversationTarget = nil } }),
+                            titleVisibility: .visible,
+                            presenting: endConversationTarget) { t in
+            Button("End Conversation", role: .destructive) {
+                Task {
+                    // Optimistic in the store; a refused POST reverts. Ending
+                    // hides the chat, so move the selection off it (the Close
+                    // item's rule).
+                    if await store.endConversation(t), selectedID == t.id {
+                        selectedID = store.threads.first(where: { !$0.hidden && $0.id != t.id })?.id
+                    }
+                }
+            }
+        } message: { _ in
+            Text("It closes for both of you, and no new messages can be sent unless someone reopens it.")
+        }
         .sheet(item: $headerProfile) { target in
             MemberProfileSheet(store: store, uid: target.id) { e in
                 ThreadAvatar(title: store.displayName(for: e),
@@ -517,6 +538,12 @@ struct NativeChatView: View {
                                       s.roster.first { $0.user_id == uid }.flatMap(s.avatarSource(for:))
                                   }
                               },
+                              // The closed banner's Reopen (#578) goes through
+                              // the store so the sidebar row un-hides in the
+                              // same beat as the composer's return.
+                              onReopenDM: { [weak store] in
+                                  await store?.reopenDM(thread.id) ?? .failed
+                              },
                               // Mute/unmute a sender (#578) — the feed reads
                               // the muted set off its model; writes go through
                               // the store's sealed-prefs save.
@@ -631,7 +658,16 @@ struct NativeChatView: View {
                 }
             }
         }
+        // End conversation (#578): DM-only, stronger than Close — mutual and
+        // server-enforced, hence the confirm. Once ended, the closed banner's
+        // Reopen is the way back, so the item hides on an ended DM too.
+        if t.kind == "dm", !t.dmClosed {
+            Button("End Conversation…", role: .destructive) { endConversationTarget = t }
+        }
     }
+
+    // The End-conversation confirm's target thread (#578) — nil = no dialog.
+    @State private var endConversationTarget: ChatThread?
 
     // ---- companion apps: native chat beside the app's web interface --------
 
@@ -1353,6 +1389,13 @@ struct NativeChatView: View {
             // no fetch needed, the frame carries the whole change.
             if frame.type == "read", let tid = frame.thread_id, let at = frame.last_read_at {
                 store.applyReadFrame(threadID: tid, lastReadAt: at)
+                return
+            }
+            // A DM ended or revived (#578), by either side, maybe elsewhere —
+            // fold the flag in place like presence; the frame is the change.
+            if frame.type == "dm_closed" || frame.type == "dm_reopened",
+               let tid = frame.thread_id {
+                store.applyDMClosed(threadID: tid, closed: frame.type == "dm_closed")
                 return
             }
             // Any stored-message mutation anywhere in the instance refreshes

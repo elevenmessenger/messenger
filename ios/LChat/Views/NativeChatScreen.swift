@@ -171,6 +171,11 @@ struct NativeChatScreen: View {
     @State private var showMembers = false
     @State private var showRename = false
     @State private var showGroupApps = false
+    // End conversation (#578): the destructive confirm, and the closed
+    // banner's in-flight / refusal state (inline copy, never an alert).
+    @State private var showEndConfirm = false
+    @State private var reopenBusy = false
+    @State private var reopenNote: String?
 
     // The group's chosen view for this session: nil = the conversation, an app
     // id = that shared app's interface (GroupAppMemory keeps it across pushes,
@@ -311,14 +316,21 @@ struct NativeChatScreen: View {
                 // An app surface owns the whole pane, inputs included — the
                 // chat composer steps aside (ChatView's interface-view rule).
                 if activeGroupAppID == nil {
-                    composerCluster
-                        .background(GeometryReader { g in
-                            // Measured for the feed's inset-growth re-pin —
-                            // a background probe, so it never shapes layout.
-                            Color.clear
-                                .onAppear { composerHeight = g.size.height }
-                                .onChange(of: g.size.height) { _, h in composerHeight = h }
-                        })
+                    // An ended DM (#578): the server refuses new messages, so
+                    // the composer gives way to the closed banner — the one
+                    // honest action left is Reopen.
+                    if model.dmClosed {
+                        dmClosedBanner
+                    } else {
+                        composerCluster
+                            .background(GeometryReader { g in
+                                // Measured for the feed's inset-growth re-pin —
+                                // a background probe, so it never shapes layout.
+                                Color.clear
+                                    .onAppear { composerHeight = g.size.height }
+                                    .onChange(of: g.size.height) { _, h in composerHeight = h }
+                            })
+                    }
                 }
             }
             .toolbar {
@@ -384,11 +396,33 @@ struct NativeChatScreen: View {
                         } label: {
                             Label("Close chat", systemImage: "xmark.circle")
                         }
+                        // End conversation (#578): DM-only, stronger than Close
+                        // chat — mutual and server-enforced, hence the confirm.
+                        // Once ended, the banner's Reopen is the way back.
+                        if thread.kind == "dm", !model.dmClosed {
+                            Button(role: .destructive) {
+                                showEndConfirm = true
+                            } label: {
+                                Label("End conversation", systemImage: "nosign")
+                            }
+                        }
                     } label: {
                         Image(systemName: "ellipsis.circle")
                     }
                     .accessibilityLabel("Chat options")
                 }
+            }
+            .confirmationDialog("End this conversation?",
+                                isPresented: $showEndConfirm, titleVisibility: .visible) {
+                Button("End conversation", role: .destructive) {
+                    Task {
+                        // Optimistic in the store; a refused POST reverts and
+                        // we simply stay in the chat, unchanged.
+                        if await store.endConversation(thread) { dismiss() }
+                    }
+                }
+            } message: {
+                Text("It closes for both of you, and no new messages can be sent unless someone reopens it.")
             }
             .sheet(isPresented: $showMembers) { MembersSheet(store: store, thread: thread) }
             .sheet(isPresented: $showRename) { RenameGroupSheet(store: store, thread: thread) }
@@ -1145,6 +1179,40 @@ struct NativeChatScreen: View {
     }
 
     // ---- composer ------------------------------------------------------------
+
+    // The ended-DM banner that takes the composer's place (#578): inline in
+    // the composer's layout slot — never floating over the feed. A refused
+    // reopen swaps the line for its reason (their DM door / a blip), the
+    // web's dm-closed-bar behaviour.
+    private var dmClosedBanner: some View {
+        HStack(spacing: 12) {
+            Text(reopenNote ?? "This conversation is closed.")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button("Reopen") {
+                reopenNote = nil
+                reopenBusy = true
+                Task {
+                    switch await store.reopenDM(thread.id) {
+                    case .ok:
+                        break // the flag flips (store + model); the composer returns
+                    case .dmsClosed:
+                        reopenNote = "They're not accepting direct messages right now."
+                    case .failed:
+                        reopenNote = "Couldn't reopen — try again."
+                    }
+                    reopenBusy = false
+                }
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(reopenBusy)
+            .accessibilityHint("Reopens this conversation for both of you")
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .background(.bar)
+    }
 
     private var composerCluster: some View {
         VStack(spacing: 6) {

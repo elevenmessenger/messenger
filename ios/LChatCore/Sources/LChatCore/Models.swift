@@ -82,6 +82,7 @@ public struct ServerThread: Codable {
     public var avatar: String?
     public var pinned: Bool?
     public var hidden: Bool?         // this user "closed" the chat (per-user, server-synced)
+    public var dm_closed: Bool?      // an ended DM — the server refuses new messages for BOTH parties (#578)
     public var muted: Bool?          // this user muted the chat (per-user, server-synced; server skips its pushes)
     public var last_read_at: Int64?  // this user's read watermark (per-user, server-synced)
     public var visibility: String?   // "open" for a community group anyone can join
@@ -364,6 +365,7 @@ public struct ChatThread: Identifiable, Equatable, Codable {
     public var unread: Bool
     public var pinned: Bool          // user pinned this chat to the top (set on the web/Mac client)
     public var hidden: Bool          // user "closed" this chat: dropped from the list, still findable in search
+    public var dmClosed = false      // an ended DM (mutual, server-enforced): the composer gives way to the closed banner (#578)
     // User muted this chat: no unread dot, no notifications (the server skips
     // its pushes too). Optional so parked ThreadListSnapshot rows from before
     // the field decode — missing reads as unmuted, via isMuted.

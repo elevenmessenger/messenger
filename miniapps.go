@@ -278,6 +278,13 @@ func (s *Server) sweepDueScheduled() int {
 	}
 	n := 0
 	for _, sm := range due {
+		// A DM closed since this was scheduled (issue #578): the conversation
+		// ended, so the queued message dies with it rather than forcing the
+		// thread back open.
+		if closed, _ := s.db.dmClosed(sm.ThreadID); closed {
+			_ = s.db.deleteScheduledMessage(sm.ID)
+			continue
+		}
 		m, ok, err := s.db.deliverScheduledMessage(sm)
 		if err != nil {
 			log.Println("schedule: deliver:", err)

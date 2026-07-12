@@ -105,6 +105,7 @@ struct NativeFeedView: View {
          isActive: Bool = true, roster: [RosterEntry],
          instance: SavedInstance? = nil, instanceKeyB64: String? = nil,
          mentionAvatar: @escaping (String) -> AvatarSource?,
+         onReopenDM: (() async -> LChatAPI.ReopenDM)? = nil,
          onMutePerson: ((String, Bool) -> Void)? = nil) {
         // The model arrives PARKED (NativeFeedModelCache) — folded messages and
         // a live socket survive leaving the chat, so re-opening never flashes.
@@ -136,6 +137,7 @@ struct NativeFeedView: View {
         self.thread = thread
         self.instance = instance
         self.instanceKeyB64 = instanceKeyB64
+        self.onReopenDM = onReopenDM
         self.onMutePerson = onMutePerson
     }
 
@@ -146,6 +148,10 @@ struct NativeFeedView: View {
     private let thread: ChatThread
     private let instance: SavedInstance?
     private let instanceKeyB64: String?
+    // The closed banner's Reopen (#578) — routed through the mounting view's
+    // ThreadStore so the sidebar row updates with the composer. nil (a mount
+    // without a store, e.g. the Debug pane) just hides the button's action.
+    private let onReopenDM: (() async -> LChatAPI.ReopenDM)?
     // Mute/unmute a message's sender (#578) — the container (NativeChatView)
     // routes it to ThreadStore.setPersonMuted; nil hides the menu item.
     private let onMutePerson: ((String, Bool) -> Void)?
@@ -465,11 +471,19 @@ struct NativeFeedView: View {
             }
         }
         .safeAreaInset(edge: .bottom) {
-            // The material band lives on the input row INSIDE `composer`, never
-            // on this whole inset: staged previews/banners float transparent
-            // above it, so the band can't grow and curtain the chat (the
-            // failure that got the original full-inset .bar slab removed).
-            composer
+            // An ended DM (#578): the server refuses new messages, so the
+            // composer gives way to the closed banner — the one honest action
+            // left is Reopen.
+            if model.dmClosed {
+                dmClosedBanner
+            } else {
+                // The material band lives on the input row INSIDE `composer`,
+                // never on this whole inset: staged previews/banners float
+                // transparent above it, so the band can't grow and curtain the
+                // chat (the failure that got the original full-inset .bar slab
+                // removed).
+                composer
+            }
         }
         // Tamper-evidence failure banner (docs/tamper-evidence.md) — only when
         // this space fails an integrity check; "What's this?" fills the report
@@ -801,6 +815,44 @@ struct NativeFeedView: View {
     @State private var taToken: ComposerToken?
     @State private var taItems: [TypeaheadItem] = []
     @State private var taIndex = 0
+
+    // The ended-DM banner that takes the composer's place (#578): inline in
+    // the composer's layout slot — never floating over the feed. A refused
+    // reopen swaps the line for its reason (their DM door / a blip), the
+    // web's dm-closed-bar behaviour.
+    @State private var reopenBusy = false
+    @State private var reopenNote: String?
+
+    private var dmClosedBanner: some View {
+        HStack(spacing: 10) {
+            Text(reopenNote ?? "This conversation is closed.")
+                .font(.system(size: 13))
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button("Reopen") {
+                guard let onReopenDM else { return }
+                reopenNote = nil
+                reopenBusy = true
+                Task {
+                    switch await onReopenDM() {
+                    case .ok:
+                        break // the flag flips (store + model); the composer returns
+                    case .dmsClosed:
+                        reopenNote = "They're not accepting direct messages right now."
+                    case .failed:
+                        reopenNote = "Couldn't reopen — try again."
+                    }
+                    reopenBusy = false
+                }
+            }
+            .disabled(reopenBusy || onReopenDM == nil)
+            .accessibilityHint("Reopens this conversation for both of you")
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity)
+        .background(FrostedBand())
+    }
 
     private var composer: some View {
         VStack(alignment: .leading, spacing: 4) {

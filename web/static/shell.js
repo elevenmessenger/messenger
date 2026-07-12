@@ -892,6 +892,7 @@ const readMarks = {};
 const hidden = {}; // thread id -> bool: closed (hidden from the list), synced from the server
 const pinned = {}; // thread id -> bool: pinned to the top of the list, synced from the server
 const muted = {}; // thread id -> bool: muted (no notifications), synced from the server
+const dmClosed = {}; // thread id -> bool: DM ended by either party (server-enforced)
 let chatFilter = ""; // lowercased substring filtering the thread list (search box)
 // The funnel menu beside search: online-only plus category checkboxes. All
 // categories on + online off = the unfiltered default (funnel unhighlighted).
@@ -2290,6 +2291,7 @@ async function applyThreads(r) {
     hidden[t.id] = !!t.hidden; // closed chats (server-synced) are dropped from the list
     pinned[t.id] = !!t.pinned; // pinned chats (server-synced) float to the top
     muted[t.id] = !!t.muted; // muted chats (server-synced) stay quiet
+    dmClosed[t.id] = !!t.dm_closed; // ended DMs show the closed banner, not a composer
     // The server's watermark can trail a POST we just made — never regress ours.
     readMarks[t.id] = Math.max(readMarks[t.id] || 0, t.last_read_at || 0);
     if (t.last_blob && threadKeys[t.id]) {
@@ -2855,6 +2857,10 @@ function renderApp() {
     closeTMenu();
     closeChat();
   };
+  document.getElementById("thread-end").onclick = () => {
+    closeTMenu();
+    endConversation();
+  };
   document.getElementById("thread-leave").onclick = () => {
     closeTMenu();
     leaveGroup();
@@ -3365,6 +3371,9 @@ function paintThreadHeader(id) {
   }
   document.getElementById("thread-pin").textContent = pinned[id] ? "Unpin chat" : "Pin chat";
   document.getElementById("thread-mute").textContent = muted[id] ? "Unmute chat" : "Mute chat";
+  // End conversation is a DM-only act (issue #578) — and once ended, the
+  // banner's Reopen is the way back, so the item hides on a closed DM too.
+  document.getElementById("thread-end").style.display = t && t.kind === "dm" && !dmClosed[id] ? "" : "none";
   paintViewToggle(id);
   paintHeaderAvatar(id);
 }
@@ -4586,6 +4595,29 @@ setChatAppHost({
   // messages into a quiet stub and offers Mute/Unmute in the message menu.
   mutedPerson: (uid) => mutedPeople.has(uid),
   setPersonMuted: (uid, on) => setPersonMuted(uid, on),
+  // Closed DMs (issue #578): the app swaps its composer for the closed banner
+  // and offers Reopen; the server owns the state, the shell mirrors it.
+  dmClosed: (threadId) => !!dmClosed[threadId],
+  reopenDM: async (threadId) => {
+    try {
+      const r = await fetch(`/api/threads/${encodeURIComponent(threadId)}/reopen-dm`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token: session.token }),
+      });
+      if (r.ok) {
+        dmClosed[threadId] = false;
+        hidden[threadId] = false;
+        renderThreadList();
+        renderActiveSurfaces(); // swap the banner back to the composer
+        return { ok: true };
+      }
+      const body = await r.json().catch(() => ({}));
+      return { ok: false, error: body.error || "server" };
+    } catch {
+      return { ok: false, error: "network" };
+    }
+  },
 });
 
 // The lab app's native-composer handlers (registered via the bridge when the
@@ -7554,6 +7586,16 @@ function connectWS() {
       refreshAvatars();
       return;
     }
+    if (msg.type === "dm_closed" || msg.type === "dm_reopened") {
+      // Either party ended (or revived) this DM. An open pane swaps between
+      // composer and closed banner live; the list updates its hidden state.
+      const tid = msg.thread_id;
+      dmClosed[tid] = msg.type === "dm_closed";
+      if (msg.type === "dm_closed") hidden[tid] = true;
+      renderThreadList();
+      if (activeId === tid) renderActiveSurfaces();
+      return;
+    }
     if (msg.type === "read") {
       // Our own read watermark advanced on another of this user's devices (the
       // server routes this frame only to the owner's connections) — clear the
@@ -8223,6 +8265,9 @@ async function openOrCreateDM(uid) {
     renderThreadList();
     openThread(id);
   } catch (e) {
+    // Their DM door is closed (issue #578) — tell the caller so the button
+    // that asked can say so inline instead of failing silently.
+    if (String(e && e.message).includes("dms closed")) return false;
     console.error(e);
   }
 }
@@ -8444,9 +8489,16 @@ function viewProfile(uid) {
     row.style.cssText = "justify-content:center;margin-top:14px";
     const msg = document.createElement("button");
     msg.textContent = `Message ${displayNameFor(nicknames[uid], e.label) || "them"}`;
-    msg.onclick = () => {
+    msg.onclick = async () => {
+      // Their DM door may be closed (issue #578) — say so on the button
+      // itself instead of closing the card over a silent failure.
+      msg.disabled = true;
+      const refused = (await openOrCreateDM(uid)) === false;
+      if (refused) {
+        msg.textContent = "They're not accepting messages";
+        return;
+      }
       backdrop.remove();
-      openOrCreateDM(uid);
     };
     row.appendChild(msg);
     card.appendChild(row);
@@ -8686,6 +8738,36 @@ async function closeChat() {
   stashFeed(id); // keep its rendered feed cached for a quick reopen
   activeId = null;
   localStorage.removeItem(ACTIVE_KEY); // don't reopen a closed chat on refresh
+  renderThreadList();
+  document.getElementById("thread-view").classList.add("hidden");
+  document.getElementById("thread-empty").classList.remove("hidden");
+  showList();
+}
+
+// End the open DM for both people (issue #578): it drops off both lists and
+// the server refuses new messages until someone reopens it. Stronger than
+// Close chat (which quietly returns on activity) and explicitly mutual — hence
+// the confirm.
+async function endConversation() {
+  const id = activeId;
+  const t = threads.find((x) => x.id === id);
+  if (!t || t.kind !== "dm") return;
+  if (!confirm("End this conversation? It closes for both of you, and no new messages can be sent unless someone reopens it.")) return;
+  try {
+    const r = await fetch(`/api/threads/${encodeURIComponent(id)}/close-dm`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token: session.token }),
+    });
+    if (!r.ok) throw new Error("server");
+  } catch {
+    return; // nothing changed server-side; leave the chat as it was
+  }
+  dmClosed[id] = true;
+  hidden[id] = true;
+  stashFeed(id);
+  activeId = null;
+  localStorage.removeItem(ACTIVE_KEY);
   renderThreadList();
   document.getElementById("thread-view").classList.add("hidden");
   document.getElementById("thread-empty").classList.remove("hidden");
@@ -9891,7 +9973,9 @@ async function createThread(otherIds, opts = {}) {
       body: JSON.stringify(body),
     })
   ).json();
-  if (!r.thread_id) throw new Error("no thread id");
+  // Surface the server's refusal reason ("dms closed" — the person's DM door,
+  // issue #578) so callers can answer with honest copy, not a generic failure.
+  if (!r.thread_id) throw new Error(r.error || "no thread id");
   // The server dedupes DMs: if one already exists it returns it with existing:true.
   // Keep that thread's real key — don't overwrite it with the throwaway key we
   // generated for the would-be new thread (which no member could decrypt).
@@ -10349,6 +10433,54 @@ function editProfile() {
   about.value = (e && e.about) || "";
   card.appendChild(aboutLabel);
   card.appendChild(about);
+
+  // DM privacy (issue #578): who may START a direct message with you. Honest
+  // about the carve-out — admins and bots still can (the operator must stay
+  // reachable; Eleven's welcome DM is how onboarding speaks). Saved on change,
+  // independent of the Save button, like a settings switch.
+  const dmLabel = document.createElement("label");
+  dmLabel.className = "field-label";
+  dmLabel.style.marginTop = "14px";
+  dmLabel.textContent = "Who can message you directly";
+  dmLabel.htmlFor = "me-dm-privacy";
+  const dmSel = document.createElement("select");
+  dmSel.id = "me-dm-privacy";
+  for (const [val, text] of [
+    ["everyone", "Everyone in this space"],
+    ["nobody", "No one"],
+  ]) {
+    const o = document.createElement("option");
+    o.value = val;
+    o.textContent = text;
+    dmSel.appendChild(o);
+  }
+  const dmNote = document.createElement("div");
+  dmNote.className = "field-note";
+  dmNote.textContent = "Existing chats keep working. Admins and helper bots can always reach you.";
+  fetch(`/api/me?token=${encodeURIComponent(session.token)}`)
+    .then((r) => r.json())
+    .then((m) => {
+      dmSel.value = m.dm_privacy === "nobody" ? "nobody" : "everyone";
+    })
+    .catch(() => {});
+  dmSel.onchange = async () => {
+    dmSel.disabled = true;
+    try {
+      const r = await fetch("/api/dm-privacy", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token: session.token, dm_privacy: dmSel.value }),
+      });
+      if (!r.ok) throw new Error("server");
+    } catch {
+      dmNote.textContent = "Couldn't save — try again.";
+    } finally {
+      dmSel.disabled = false;
+    }
+  };
+  card.appendChild(dmLabel);
+  card.appendChild(dmSel);
+  card.appendChild(dmNote);
 
   // Your access levels — read-only here (an admin, or another member of the
   // level, grants them; docs/community-and-tiers.md). The self-facing mirror

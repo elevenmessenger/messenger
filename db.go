@@ -403,6 +403,16 @@ CREATE TABLE IF NOT EXISTS muted_threads (
   thread_id TEXT NOT NULL,
   PRIMARY KEY (user_id, thread_id)
 );
+-- a closed DM (issue #578): either party ended the conversation. The thread
+-- and its history stay (the words belong to both people), but the server
+-- refuses new messages/edits/typing into it until someone reopens it — a
+-- client-side-only close would be bypassable. Connection metadata only: who
+-- closed and when, never why.
+CREATE TABLE IF NOT EXISTS closed_dms (
+  thread_id  TEXT PRIMARY KEY,
+  closed_by  TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
 -- per-user read watermark: the time of the newest message that user has read in
 -- a thread, so "read here" clears the unread dot on their other devices too.
 -- A timestamp only — no content, and it never affects other members.
@@ -747,6 +757,13 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_checkpoints_seq_from ON checkpoints(seq_fr
 		// read who muted whom, it just syncs the ciphertext across their devices.
 		"ALTER TABLE users ADD COLUMN prefs_blob TEXT",
 		"ALTER TABLE users ADD COLUMN prefs_version INTEGER NOT NULL DEFAULT 0",
+		// DM privacy (issue #578): who may open a NEW direct message with this
+		// member. '' = everyone in the space (the default, today's behaviour);
+		// 'nobody' = no one — with a disclosed carve-out for admins and bots
+		// (the operator must stay reachable; onboarding speaks through Eleven's
+		// welcome DM). Enforced server-side at DM creation, where a client-only
+		// check would be bypassable. A routing preference, never content.
+		"ALTER TABLE users ADD COLUMN dm_privacy TEXT NOT NULL DEFAULT ''",
 	} {
 		if _, err := db.sql.Exec(c); err != nil && !strings.Contains(err.Error(), "duplicate column") {
 			return err
@@ -2558,6 +2575,10 @@ type Thread struct {
 	// Muted is true when the requesting user has muted this chat — no pushes,
 	// no unread-badge escalation on their devices.
 	Muted bool `json:"muted,omitempty"`
+	// DMClosed is true when either party ended this DM (issue #578): the
+	// server refuses new messages until someone reopens it, and clients show
+	// the closed banner instead of the composer.
+	DMClosed bool `json:"dm_closed,omitempty"`
 	// Visibility is "open" for a community group any member can discover and
 	// join (see openThreads); omitted for ordinary invite-only threads.
 	Visibility string `json:"visibility,omitempty"`
@@ -2684,6 +2705,7 @@ func (db *DB) deleteThread(id string) error {
 	for _, q := range []string{
 		"DELETE FROM thread_keys WHERE thread_id = ?",
 		"DELETE FROM thread_members WHERE thread_id = ?",
+		"DELETE FROM closed_dms WHERE thread_id = ?",
 		"DELETE FROM threads WHERE id = ?",
 	} {
 		if _, err := tx.Exec(q, id); err != nil {
@@ -2724,6 +2746,7 @@ func (db *DB) threadsForUser(userID string) ([]Thread, error) {
 		  EXISTS(SELECT 1 FROM hidden_threads h WHERE h.thread_id = t.id AND h.user_id = m.user_id),
 		  EXISTS(SELECT 1 FROM pinned_threads p WHERE p.thread_id = t.id AND p.user_id = m.user_id) AS pinned,
 		  EXISTS(SELECT 1 FROM muted_threads mu WHERE mu.thread_id = t.id AND mu.user_id = m.user_id),
+		  EXISTS(SELECT 1 FROM closed_dms c WHERE c.thread_id = t.id),
 		  COALESCE((SELECT last_read_at FROM read_marks r WHERE r.thread_id = t.id AND r.user_id = m.user_id), 0)
 		FROM threads t
 		JOIN thread_members m ON m.thread_id = t.id
@@ -2742,7 +2765,7 @@ func (db *DB) threadsForUser(userID string) ([]Thread, error) {
 	out := []Thread{}
 	for rows.Next() {
 		var t Thread
-		if err := rows.Scan(&t.ID, &t.Kind, &t.NameBlob, &t.CreatedAt, &t.Wrapped, &t.LastBlob, &t.LastAt, &t.Avatar, &t.Visibility, &t.OpenKey, &t.OpenTier, &t.DefaultJoin, &t.Hidden, &t.Pinned, &t.Muted, &t.LastReadAt); err != nil {
+		if err := rows.Scan(&t.ID, &t.Kind, &t.NameBlob, &t.CreatedAt, &t.Wrapped, &t.LastBlob, &t.LastAt, &t.Avatar, &t.Visibility, &t.OpenKey, &t.OpenTier, &t.DefaultJoin, &t.Hidden, &t.Pinned, &t.Muted, &t.DMClosed, &t.LastReadAt); err != nil {
 			return nil, err
 		}
 		if t.Visibility == "invite" {
@@ -2972,6 +2995,41 @@ func (db *DB) setThreadPinned(userID, threadID string, pinned bool) error {
 	}
 	_, err := db.sql.Exec("DELETE FROM pinned_threads WHERE user_id = ? AND thread_id = ?", userID, threadID)
 	return err
+}
+
+// userDMPrivacy returns a member's DM-privacy setting: "" (everyone, the
+// default) or "nobody".
+func (db *DB) userDMPrivacy(userID string) string {
+	var v string
+	db.sql.QueryRow("SELECT COALESCE(dm_privacy, '') FROM users WHERE id = ?", userID).Scan(&v)
+	return v
+}
+
+func (db *DB) setUserDMPrivacy(userID, v string) error {
+	_, err := db.sql.Exec("UPDATE users SET dm_privacy = ? WHERE id = ?", v, userID)
+	return err
+}
+
+// closeDM marks a DM closed: the server stops accepting new traffic into it
+// until reopenDM. Idempotent — the first closer wins the closed_by credit.
+func (db *DB) closeDM(threadID, userID string) error {
+	_, err := db.sql.Exec(
+		"INSERT OR IGNORE INTO closed_dms(thread_id, closed_by, created_at) VALUES(?, ?, ?)",
+		threadID, userID, time.Now().Unix(),
+	)
+	return err
+}
+
+func (db *DB) reopenDM(threadID string) error {
+	_, err := db.sql.Exec("DELETE FROM closed_dms WHERE thread_id = ?", threadID)
+	return err
+}
+
+// dmClosed reports whether a DM is closed, and by whom.
+func (db *DB) dmClosed(threadID string) (bool, string) {
+	var by string
+	err := db.sql.QueryRow("SELECT closed_by FROM closed_dms WHERE thread_id = ?", threadID).Scan(&by)
+	return err == nil, by
 }
 
 // setThreadMuted mutes (muted=true) or unmutes (muted=false) a chat for one
