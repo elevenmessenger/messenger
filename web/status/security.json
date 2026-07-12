@@ -1,0 +1,9 @@
+{
+  "generated_at": "2026-07-12T08:30:40Z",
+  "scanned_sha": "c2236e8",
+  "go_modules": 192,
+  "dependencies": {
+    "status": "attention",
+    "advisories_under_remediation": 24
+  }
+}

@@ -56,6 +56,14 @@
 #     republished as-is. Public GitHub identities + commit counts only;
 #     contributors own their row (bio, hidden) in the committed JSON.
 #
+#   security.json — also COMMITTED data (deploy/security-scan.sh, run at
+#     BUILD time where the Go toolchain lives — this box never computes a
+#     scan), republished as-is. It is REDACTED BY CONSTRUCTION: a status word,
+#     an advisory COUNT, a module count, the build sha, a timestamp — never a
+#     CVE/GHSA/OSV id, package, or code location of anything unpatched (that
+#     would be an attacker roadmap; see the scan script's disclosure header).
+#     Absent file → the page shows "scan pending", never a fake clean.
+#
 # Adding a field? It must be an aggregate over the whole fleet / all payers,
 # or it doesn't ship.
 # ==============================================================================
@@ -94,7 +102,8 @@
 #                       echoed — plus the numeric account id).
 #   /opt/lchat/status-pages/ — the viewer pages, copied from web/status/
 #                       (index.html, books.html, carbon.html, carbon.json,
-#                       contributors.html, contributors.json, icon-192.png).
+#                       contributors.html, contributors.json, security.html,
+#                       security.json, icon-192.png).
 #   aws CLI + sqlite3 (apt install awscli sqlite3).
 set -euo pipefail
 
@@ -886,6 +895,12 @@ publish() {
     [ -f "$PAGES_DIR/carbon.json" ]  && upload "$PAGES_DIR/carbon.json"  carbon.json  "application/json" "max-age=300"
     [ -f "$PAGES_DIR/contributors.html" ] && upload "$PAGES_DIR/contributors.html" contributors.html "text/html; charset=utf-8" "max-age=300"
     [ -f "$PAGES_DIR/contributors.json" ] && upload "$PAGES_DIR/contributors.json" contributors.json "application/json" "max-age=300"
+    # The security ledger: page + committed, build-time-scanned, REDACTED JSON
+    # (deploy/security-scan.sh — see the header). A missing security.json is
+    # honest: the page renders "scan pending" rather than a fake clean, so the
+    # page uploads even when the JSON hasn't been staged.
+    [ -f "$PAGES_DIR/security.html" ] && upload "$PAGES_DIR/security.html" security.html "text/html; charset=utf-8" "max-age=300"
+    [ -f "$PAGES_DIR/security.json" ] && upload "$PAGES_DIR/security.json" security.json "application/json" "max-age=300"
     [ -f "$PAGES_DIR/icon-192.png" ] && upload "$PAGES_DIR/icon-192.png" icon-192.png "image/png" "max-age=86400"
   else
     echo "warning: $PAGES_DIR missing — JSONs published, pages skipped (copy web/status/* there)" >&2
@@ -947,7 +962,7 @@ EOF
   systemctl daemon-reload
   systemctl enable --now lchat-status.timer
   echo "installed — verify with: systemctl list-timers lchat-status.timer; journalctl -u lchat-status -n 20"
-  echo "remember: copy web/status/{index.html,books.html,icon-192.png} to $PAGES_DIR"
+  echo "remember: copy web/status/* (pages, committed JSONs, icon-192.png) to $PAGES_DIR"
 }
 
 # ---- dry-run: self-constructed fixtures, real aggregation code ----------------
