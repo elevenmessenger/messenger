@@ -3,9 +3,10 @@
      annotated in place (tools/prompt-registry.mjs builds the corpus; the
      redaction bar and its rationale live in docs/status.md § The prompt
      registry). Fully self-contained: inline CSS/JS, no external requests
-     except ./prompts/index.json and ./prompts/<session>.jsonl (relative).
-     Unlike fleet/books, the corpus is accrued data uploaded from a
-     contributor machine, republished as-is — never generated on the box. -->
+     except ./prompts/index.json, ./prompts/prompts.json and
+     ./prompts/<session>.jsonl (relative). Unlike fleet/books, the corpus is
+     accrued data uploaded from a contributor machine, republished as-is —
+     never generated on the box. -->
 <!doctype html>
 <html lang="en">
 <head>
@@ -44,7 +45,7 @@
   }
   .wrap { max-width: 860px; margin: 0 auto; }
   a { color: var(--link); }
-  a:focus-visible, summary:focus-visible, button:focus-visible {
+  a:focus-visible, summary:focus-visible, button:focus-visible, input:focus-visible {
     outline: 2px solid var(--series); outline-offset: 2px; border-radius: 4px;
   }
   h1 { font-size: 1.5rem; margin: 8px 0 4px; }
@@ -56,13 +57,38 @@
   }
   .policy { border-left: 4px solid var(--series); }
   .totals { display: flex; gap: 24px; flex-wrap: wrap; }
-  .totals div b { font-size: 1.3rem; display: block; }
+  .totals div b { font-size: 1.3rem; display: block; font-variant-numeric: tabular-nums; }
+  /* search + contributor filter */
+  .controls { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin: 12px 0; }
+  .controls input[type="search"] {
+    flex: 1 1 240px; min-height: 36px; padding: 4px 12px;
+    background: var(--surface); color: var(--ink);
+    border: 1px solid var(--grid); border-radius: 8px; font: inherit;
+  }
+  button.chip {
+    min-height: 32px; padding: 2px 12px; cursor: pointer; font: inherit; font-size: 0.9rem;
+    background: var(--surface); color: var(--ink);
+    border: 1px solid var(--grid); border-radius: 999px;
+  }
+  button.chip[aria-pressed="true"] { border-color: var(--series); color: var(--series); font-weight: 600; }
+  /* prompt list */
+  ol.prompts { list-style: none; padding: 0; }
+  ol.prompts li { border-bottom: 1px solid var(--grid); padding: 10px 0; }
+  ol.prompts .when { white-space: nowrap; color: var(--ink-2); font-size: 0.85rem; }
+  ol.prompts .text { overflow-wrap: anywhere; }
+  .pager { display: flex; gap: 12px; align-items: center; margin: 12px 0; }
+  .pager button {
+    min-height: 32px; padding: 2px 14px; cursor: pointer; font: inherit;
+    background: var(--surface); color: var(--ink);
+    border: 1px solid var(--grid); border-radius: 8px;
+  }
+  .pager button:disabled { opacity: 0.4; cursor: default; }
   .table-scroll { overflow-x: auto; } /* wide table scrolls itself, never the page */
   table { width: 100%; border-collapse: collapse; font-size: 0.92rem; }
   #sessions-table th:first-child, #sessions-table td:first-child { white-space: nowrap; }
   th, td { text-align: left; padding: 8px 10px 8px 0; border-bottom: 1px solid var(--grid); vertical-align: top; }
   th { color: var(--ink-2); font-weight: 600; }
-  td.num, th.num { text-align: right; padding-right: 12px; white-space: nowrap; }
+  td.num, th.num { text-align: right; padding-right: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
   .snippet { color: var(--ink-2); overflow-wrap: anywhere; }
   mark.redaction {
     background: var(--redact-bg); color: var(--redact-ink);
@@ -75,6 +101,7 @@
     border-left: 4px solid var(--series);
     border-radius: 10px; padding: 10px 14px; white-space: pre-wrap; overflow-wrap: anywhere;
   }
+  .prompt.anchored { outline: 2px solid var(--series); }
   details { margin: 4px 0 4px 12px; }
   summary { cursor: pointer; color: var(--ink-2); font-size: 0.9rem; }
   details pre {
@@ -115,16 +142,26 @@
 
     <div class="card totals" id="totals" aria-live="polite"></div>
 
+    <h2>Prompts</h2>
+    <div class="controls">
+      <input type="search" id="q" placeholder="Search prompts…" aria-label="Search prompts" />
+      <span id="chips" role="group" aria-label="Filter by contributor"></span>
+    </div>
+    <p class="meta" id="prompt-count" aria-live="polite"></p>
+    <ol class="prompts" id="prompt-list"></ol>
+    <div class="pager" id="prompt-pager"></div>
+
     <h2>Sessions</h2>
     <p class="meta">Local transcripts prune after roughly a week, so the registry accrues
     from each run of <code>tools/prompt-registry.mjs</code> forward; sessions that pruned
     before the first run are lost. Newest first.</p>
     <div class="table-scroll">
     <table id="sessions-table">
-      <thead><tr><th>started</th><th class="num">prompts</th><th class="num">redactions</th><th class="num">size</th><th>first prompt</th></tr></thead>
+      <thead><tr><th>started</th><th>model</th><th class="num">prompts</th><th class="num">redactions</th><th class="num">size</th><th>first prompt</th></tr></thead>
       <tbody id="sessions"></tbody>
     </table>
     </div>
+    <div class="pager" id="session-pager"></div>
 
     <h2>What gets redacted, and why</h2>
     <div class="card"><dl class="legend" id="legend"></dl></div>
@@ -144,9 +181,11 @@
   "use strict";
   const $ = (id) => document.getElementById(id);
   const REDACT_RE = /⟦redacted: ([a-z-]+)⟧/g;
+  const PAGE = 25;
   let WHY = {};
 
-  const fmtBytes = (n) => n > 1048576 ? (n / 1048576).toFixed(1) + " MB" : Math.round(n / 1024) + " KB";
+  const fmtInt = (n) => Number(n).toLocaleString();
+  const fmtBytes = (n) => n > 1048576 ? (n / 1048576).toLocaleString(undefined, { maximumFractionDigits: 1 }) + " MB" : fmtInt(Math.round(n / 1024)) + " KB";
   const fmtDate = (iso) => iso ? new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) : "—";
 
   // Append text into el with ⟦redacted:…⟧ markers rendered as annotated marks.
@@ -176,14 +215,33 @@
     return d;
   }
 
-  let index;
+  // pager helper: prev/next + localized "page X of Y" driving a render(page)
+  function pager(el, total, page, onPage) {
+    el.textContent = "";
+    const pages = Math.max(1, Math.ceil(total / PAGE));
+    const prev = document.createElement("button");
+    prev.textContent = "← newer"; prev.disabled = page <= 1;
+    prev.addEventListener("click", () => onPage(page - 1));
+    const label = document.createElement("span");
+    label.className = "meta";
+    label.textContent = "page " + fmtInt(page) + " of " + fmtInt(pages);
+    const next = document.createElement("button");
+    next.textContent = "older →"; next.disabled = page >= pages;
+    next.addEventListener("click", () => onPage(page + 1));
+    el.append(prev, label, next);
+  }
+
+  let index, promptsDoc;
   try {
     index = await (await fetch("./prompts/index.json")).json();
+    promptsDoc = await (await fetch("./prompts/prompts.json")).json();
   } catch {
     $("totals").textContent = "The registry corpus hasn’t been uploaded yet.";
     return;
   }
   WHY = index.why || {};
+  const allPrompts = promptsDoc.prompts || [];
+  const contributors = [...new Set(allPrompts.map((p) => p.c).filter(Boolean))];
 
   // legend
   for (const [cat, why] of Object.entries(WHY)) {
@@ -193,45 +251,120 @@
   }
 
   // totals
-  for (const [label, val] of [["sessions", index.totals.sessions],
-    ["prompts", index.totals.prompts], ["redactions", index.totals.redactions],
-    ["machine", index.source]]) {
+  for (const [label, val] of [["sessions", fmtInt(index.totals.sessions)],
+    ["prompts", fmtInt(index.totals.prompts)], ["redactions", fmtInt(index.totals.redactions)],
+    ["contributors", contributors.length ? fmtInt(contributors.length) : index.source]]) {
     const div = document.createElement("div");
     const b = document.createElement("b"); b.textContent = String(val);
     div.appendChild(b); div.appendChild(document.createTextNode(label));
     $("totals").appendChild(div);
   }
 
-  // session rows
-  const byId = new Map();
-  for (const s of index.sessions) {
-    byId.set(s.id, s);
-    const tr = document.createElement("tr");
-    const cells = [];
-    const tdDate = document.createElement("td");
-    const a = document.createElement("a");
-    a.href = "#s=" + s.id;
-    a.textContent = fmtDate(s.started_at);
-    tdDate.appendChild(a); cells.push(tdDate);
-    for (const v of [s.prompts, s.redactions, fmtBytes(s.bytes)]) {
-      const td = document.createElement("td"); td.className = "num"; td.textContent = String(v); cells.push(td);
-    }
-    const tdSnip = document.createElement("td"); tdSnip.className = "snippet";
-    appendRedactable(tdSnip, s.first_prompt || "(no text prompt — resumed or tool-driven session)");
-    cells.push(tdSnip);
-    tr.append(...cells);
-    $("sessions").appendChild(tr);
+  // ---- prompt browser: contributor chips + search + pagination ----
+  const filter = { q: "", c: null };
+  let promptPage = 1;
+
+  function chip(label, value) {
+    const b = document.createElement("button");
+    b.className = "chip"; b.type = "button";
+    b.textContent = label;
+    b.setAttribute("aria-pressed", String(filter.c === value));
+    b.addEventListener("click", () => {
+      filter.c = value;
+      promptPage = 1;
+      for (const c of $("chips").children) c.setAttribute("aria-pressed", "false");
+      b.setAttribute("aria-pressed", "true");
+      renderPrompts();
+    });
+    return b;
+  }
+  $("chips").appendChild(chip("everyone", null));
+  for (const c of contributors) {
+    const count = allPrompts.filter((p) => p.c === c).length;
+    $("chips").appendChild(chip(c + " (" + fmtInt(count) + ")", c));
+  }
+  $("chips").children[0].setAttribute("aria-pressed", "true");
+
+  function matches(p) {
+    if (filter.c && p.c !== filter.c) return false;
+    if (filter.q && !(p.t || "").toLowerCase().includes(filter.q)) return false;
+    return true;
   }
 
-  const textBlocks = (c) => typeof c === "string" ? [{ type: "text", text: c }] : Array.isArray(c) ? c : [];
+  function renderPrompts() {
+    const hits = allPrompts.filter(matches);
+    $("prompt-count").textContent = fmtInt(hits.length) + " of " + fmtInt(allPrompts.length) + " prompts";
+    const list = $("prompt-list");
+    list.textContent = "";
+    for (const p of hits.slice((promptPage - 1) * PAGE, promptPage * PAGE)) {
+      const li = document.createElement("li");
+      const when = document.createElement("div"); when.className = "when";
+      const a = document.createElement("a");
+      a.href = "#s=" + p.s + "&p=" + p.n;
+      a.textContent = fmtDate(p.ts);
+      when.appendChild(a);
+      if (contributors.length > 1 && p.c) when.appendChild(document.createTextNode(" · " + p.c));
+      const text = document.createElement("div"); text.className = "text";
+      appendRedactable(text, p.t.length > 280 ? p.t.slice(0, 280) + "…" : p.t);
+      li.append(when, text);
+      list.appendChild(li);
+    }
+    pager($("prompt-pager"), hits.length, promptPage, (n) => { promptPage = n; renderPrompts(); });
+  }
+  let debounce;
+  $("q").addEventListener("input", () => {
+    clearTimeout(debounce);
+    debounce = setTimeout(() => {
+      filter.q = $("q").value.trim().toLowerCase();
+      promptPage = 1;
+      renderPrompts();
+    }, 150);
+  });
+  renderPrompts();
 
-  async function showSession(id) {
+  // ---- session table, paginated ----
+  const byId = new Map(index.sessions.map((s) => [s.id, s]));
+  let sessionPage = 1;
+  function renderSessions() {
+    const body = $("sessions");
+    body.textContent = "";
+    for (const s of index.sessions.slice((sessionPage - 1) * PAGE, sessionPage * PAGE)) {
+      const tr = document.createElement("tr");
+      const tdDate = document.createElement("td");
+      const a = document.createElement("a");
+      a.href = "#s=" + s.id;
+      a.textContent = fmtDate(s.started_at);
+      tdDate.appendChild(a);
+      tr.appendChild(tdDate);
+      const tdModel = document.createElement("td");
+      tdModel.className = "meta";
+      tdModel.textContent = (s.models || []).join(", ") || "—";
+      tr.appendChild(tdModel);
+      for (const v of [fmtInt(s.prompts), fmtInt(s.redactions), fmtBytes(s.bytes)]) {
+        const td = document.createElement("td"); td.className = "num"; td.textContent = v; tr.appendChild(td);
+      }
+      const tdSnip = document.createElement("td"); tdSnip.className = "snippet";
+      appendRedactable(tdSnip, s.first_prompt || "(no text prompt — resumed or tool-driven session)");
+      tr.appendChild(tdSnip);
+      body.appendChild(tr);
+    }
+    pager($("session-pager"), index.sessions.length, sessionPage, (n) => { sessionPage = n; renderSessions(); });
+  }
+  renderSessions();
+
+  // ---- session viewer ----
+  const textBlocks = (c) => typeof c === "string" ? [{ type: "text", text: c }] : Array.isArray(c) ? c : [];
+  // Same predicate as the builder, so prompt ordinals anchor correctly.
+  const isPrompt = (t) => t && !t.startsWith("<") && !t.startsWith("Caveat:") && !t.startsWith("[Request interrupted");
+
+  async function showSession(id, anchorN) {
     const s = byId.get(id);
     if (!s) { location.hash = ""; return; }
     $("home").hidden = true; $("viewer").hidden = false;
     $("viewer-title").textContent = "Session " + id.slice(0, 8);
     $("viewer-meta").textContent = fmtDate(s.started_at) + " → " + fmtDate(s.ended_at) +
-      " · " + s.prompts + " prompts · " + s.redactions + " redactions · " + fmtBytes(s.bytes);
+      " · " + fmtInt(s.prompts) + " prompts · " + fmtInt(s.redactions) + " redactions · " + fmtBytes(s.bytes) +
+      ((s.models || []).length ? " · " + s.models.join(", ") : "");
     const box = $("messages");
     box.textContent = "";
     $("viewer-status").hidden = false;
@@ -244,6 +377,7 @@
       return;
     }
     $("viewer-status").hidden = true;
+    let anchored = null, promptN = 0;
     for (const line of raw.split("\n")) {
       if (!line.trim()) continue;
       let o; try { o = JSON.parse(line); } catch { continue; }
@@ -251,11 +385,14 @@
         for (const b of textBlocks(o.message && o.message.content)) {
           if (b.type === "text" && b.text) {
             const div = document.createElement("div"); div.className = "msg";
-            if (b.text.startsWith("<") || b.text.startsWith("Caveat:")) {
+            if (!isPrompt(b.text)) {
               div.appendChild(collapsible("context sent with the prompt", b.text));
             } else {
+              promptN++;
               const p = document.createElement("div"); p.className = "prompt";
+              p.tabIndex = -1;
               appendRedactable(p, b.text); div.appendChild(p);
+              if (promptN === anchorN) { p.classList.add("anchored"); anchored = p; }
             }
             box.appendChild(div);
           } else if (b.type === "tool_result") {
@@ -271,11 +408,13 @@
         }
       }
     }
+    if (anchored) { anchored.scrollIntoView({ block: "center" }); anchored.focus({ preventScroll: true }); }
+    else window.scrollTo(0, 0);
   }
 
   function route() {
-    const m = location.hash.match(/^#s=([A-Za-z0-9-]+)$/);
-    if (m) showSession(m[1]);
+    const m = location.hash.match(/^#s=([A-Za-z0-9-]+)(?:&p=(\d+))?$/);
+    if (m) showSession(m[1], m[2] ? Number(m[2]) : null);
     else { $("viewer").hidden = true; $("home").hidden = false; }
   }
   $("back").addEventListener("click", (e) => { e.preventDefault(); location.hash = ""; });

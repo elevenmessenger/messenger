@@ -13,9 +13,18 @@
 //
 //   node tools/prompt-registry.mjs --out <dir>    # build the corpus
 //   node tools/prompt-registry.mjs --out <dir> --check-only  # scan, no write
+//     --also <path>         extra checkout path whose sessions to include
+//                           (repeatable) — e.g. the repo's pre-rename path:
+//                           dormant project dirs escape Claude Code's pruning,
+//                           so the oldest surviving sessions live there
+//     --contributor <name>  the human name sessions publish under (defaults
+//                           to the anonymous machine label) — publishing under
+//                           your name is the same choice as publishing at all
 //
 // Output layout (uploaded to the status bucket under prompts/):
 //   <dir>/prompts/index.json      — session index + redaction tallies
+//   <dir>/prompts/prompts.json    — every prompt (capped text), for the page's
+//                                   search / pagination / by-contributor views
 //   <dir>/prompts/<session>.jsonl — the redacted transcript, original shape
 //
 // FAIL-CLOSED CONTRACT: after building, every output file is re-scanned with
@@ -37,10 +46,12 @@ import { join, basename } from "node:path";
 import os from "node:os";
 
 const args = process.argv.slice(2);
-const outRoot = args.includes("--out") ? args[args.indexOf("--out") + 1] : null;
+const argAll = (flag) => args.flatMap((a, i) => (a === flag && args[i + 1] ? [args[i + 1]] : []));
+const outRoot = argAll("--out")[0] || null;
+const alsoRoots = argAll("--also");
 const checkOnly = args.includes("--check-only");
 if (!outRoot) {
-  console.error("usage: node tools/prompt-registry.mjs --out <dir> [--check-only]");
+  console.error("usage: node tools/prompt-registry.mjs --out <dir> [--check-only] [--also <path>]… [--contributor <name>]");
   process.exit(1);
 }
 
@@ -60,6 +71,7 @@ function sourceLabel() {
   return NAMES[h % NAMES.length] + "-" + DOINGS[(h >>> 4) % DOINGS.length];
 }
 const source = sourceLabel();
+const contributor = argAll("--contributor")[0] || source;
 
 // ---- redaction rules ---------------------------------------------------------
 // Each category carries the "why" that the annotation and the registry page
@@ -183,11 +195,12 @@ function detect(text, whole) {
 
 // ---- gather sessions -----------------------------------------------------------
 // Same dir resolution as the carbon tally: the main checkout's sanitized path
-// plus prefix-matched worktree dirs.
+// plus prefix-matched worktree dirs — plus any --also paths (a renamed/moved
+// checkout leaves its sessions under the old sanitized path).
 const repoRoot = join(git("rev-parse --path-format=absolute --git-common-dir").trim(), "..");
-const sanitized = repoRoot.replace(/[^a-zA-Z0-9]/g, "-");
+const prefixes = [repoRoot, ...alsoRoots].map((p) => p.replace(/[^a-zA-Z0-9]/g, "-"));
 const projectsDir = join(os.homedir(), ".claude", "projects");
-const dirs = readdirSync(projectsDir).filter((d) => d.startsWith(sanitized)).map((d) => join(projectsDir, d));
+const dirs = readdirSync(projectsDir).filter((d) => prefixes.some((p) => d.startsWith(p))).map((d) => join(projectsDir, d));
 
 const files = dirs.flatMap((d) =>
   readdirSync(d).filter((f) => f.endsWith(".jsonl")).map((f) => join(d, f)));
@@ -197,22 +210,25 @@ const tmp = outRoot + ".building";
 rmSync(tmp, { recursive: true, force: true });
 mkdirSync(join(tmp, "prompts"), { recursive: true });
 
-const promptText = (msg) => {
-  // First real user prompt: a plain string, or the text blocks of a user turn —
-  // skipping tool results, harness wrappers (<system-reminder>, <command-…>),
-  // and interrupted-request stubs.
+// Real user prompts in a user turn: plain-string content, or its text blocks —
+// skipping tool results, harness wrappers (<system-reminder>, <command-…>),
+// and interrupted-request stubs. The viewer applies the SAME predicate so a
+// prompt's ordinal here anchors to the right card there.
+const promptTexts = (msg) => {
   const c = msg?.message?.content;
   const texts = typeof c === "string" ? [c]
     : Array.isArray(c) ? c.filter((b) => b.type === "text").map((b) => b.text) : [];
-  return texts.find((t) => t && !t.startsWith("<") && !t.startsWith("Caveat:") && !t.startsWith("[Request interrupted"));
+  return texts.filter((t) => t && !t.startsWith("<") && !t.startsWith("Caveat:") && !t.startsWith("[Request interrupted"));
 };
 
 const sessions = [];
+const allPrompts = [];
 let grandTally = {};
 for (const file of files) {
   const id = basename(file, ".jsonl");
   const tally = {};
   const outLines = [];
+  const models = new Set(); // every model that spoke in the session (incl. subagents)
   let first = null, last = null, prompts = 0, snippet = null;
   for (const line of readFileSync(file, "utf8").split("\n")) {
     if (!line.trim()) continue;
@@ -220,9 +236,13 @@ for (const file of files) {
     try { obj = JSON.parse(line); } catch { continue; } // torn tail line of a live session
     const red = walk(obj, tally);
     if (red.timestamp) { last = red.timestamp; first = first || red.timestamp; }
+    if (red.type === "assistant" && red.message && red.message.model) models.add(red.message.model);
     if (red.type === "user" && !red.isMeta) {
-      const t = promptText(red);
-      if (t) { prompts++; snippet = snippet || t.slice(0, 240); }
+      for (const t of promptTexts(red)) {
+        prompts++;
+        snippet = snippet || t.slice(0, 240);
+        allPrompts.push({ c: contributor, s: id, ts: red.timestamp || null, n: prompts, t: t.slice(0, 1200) });
+      }
     }
     outLines.push(JSON.stringify(red));
   }
@@ -231,11 +251,13 @@ for (const file of files) {
   if (!checkOnly) writeFileSync(join(tmp, "prompts", id + ".jsonl"), body);
   const redactions = Object.values(tally).reduce((a, b) => a + b, 0);
   for (const [k, v] of Object.entries(tally)) grandTally[k] = (grandTally[k] || 0) + v;
-  sessions.push({ id, source, started_at: first, ended_at: last, prompts,
+  sessions.push({ id, source, contributor, models: [...models].sort(),
+    started_at: first, ended_at: last, prompts,
     lines: outLines.length, bytes: Buffer.byteLength(body), redactions,
     redacted: tally, first_prompt: snippet });
 }
 sessions.sort((a, b) => (b.started_at || "").localeCompare(a.started_at || ""));
+allPrompts.sort((a, b) => (b.ts || "").localeCompare(a.ts || ""));
 
 const index = {
   generated_at: new Date().toISOString(),
@@ -245,7 +267,11 @@ const index = {
   totals: { sessions: sessions.length, prompts: sessions.reduce((a, s) => a + s.prompts, 0), redactions: sessions.reduce((a, s) => a + s.redactions, 0) },
   sessions,
 };
-if (!checkOnly) writeFileSync(join(tmp, "prompts", "index.json"), JSON.stringify(index, null, 1));
+if (!checkOnly) {
+  writeFileSync(join(tmp, "prompts", "index.json"), JSON.stringify(index, null, 1));
+  writeFileSync(join(tmp, "prompts", "prompts.json"),
+    JSON.stringify({ generated_at: index.generated_at, prompts: allPrompts }));
+}
 
 // ---- fail-closed verification --------------------------------------------------
 let bad = 0;
