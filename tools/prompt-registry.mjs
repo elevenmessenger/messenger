@@ -76,6 +76,7 @@
 // prefixes) are the real net for labelled secrets.
 import { readFileSync, writeFileSync, readdirSync, existsSync, mkdirSync, rmSync, renameSync, statSync } from "node:fs";
 import { execSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { join, basename } from "node:path";
 import os from "node:os";
 
@@ -570,6 +571,19 @@ if (!checkOnly) {
     console.error("\n" + bad + " file(s) failed post-redaction scan — corpus NOT published, left in " + tmp);
     process.exit(1);
   }
+  // The hash ledger entry: sha256 of every published file under this slug,
+  // committed to the PUBLIC elevenmessenger/releases repo (its git history is
+  // the tamper-evidence — see docs/status.md § The prompt registry). Written
+  // after verification so it hashes exactly what publishes; also uploaded
+  // with the corpus so the bucket is self-describing.
+  const hashed = {};
+  for (const f of readdirSync(join(tmp, "prompts", slug)).sort()) {
+    hashed[f] = "sha256:" + createHash("sha256").update(readFileSync(join(tmp, "prompts", slug, f))).digest("hex");
+  }
+  const ledger = { generated_at: index.generated_at, contributor, slug,
+    totals: index.totals, files: hashed };
+  writeFileSync(join(tmp, "prompts", slug, "manifest.sha256.json"), JSON.stringify(ledger, null, 1));
+
   rmSync(join(outRoot, "prompts"), { recursive: true, force: true });
   mkdirSync(outRoot, { recursive: true });
   renameSync(join(tmp, "prompts"), join(outRoot, "prompts"));
@@ -587,4 +601,9 @@ if (!checkOnly) {
     (manifestLive
       ? "\n  aws s3 cp " + join(outRoot, "prompts", "contributors.json") + " s3://<status-bucket>/prompts/contributors.json --cache-control max-age=300"
       : "\n  ⚠ manifest built OFFLINE — do NOT upload contributors.json (it would drop other contributors); re-run online first"));
+  console.log("ledger (public tamper-evidence — commit the hash manifest to elevenmessenger/releases):" +
+    "\n  gh api -X PUT repos/elevenmessenger/releases/contents/prompt-registry/" + slug + ".json" +
+    " -f message='prompt-registry: accrue " + slug + "'" +
+    " -f content=\"$(base64 -i " + join(outRoot, "prompts", slug, "manifest.sha256.json") + ")\"" +
+    " -f sha=\"$(gh api repos/elevenmessenger/releases/contents/prompt-registry/" + slug + ".json --jq .sha 2>/dev/null || true)\"");
 }
