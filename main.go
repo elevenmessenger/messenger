@@ -3552,6 +3552,12 @@ func (s *Server) pushReportNotice() bool {
 	payload, _ := json.Marshal(map[string]any{"report": true, "title": title, "body": body})
 	sent := s.sendToRecipients(payload, "report", "", false, recipients)
 	sent += s.apnsAnnounce(title, body, recipients)
+	// The same once-per-burst signal to LIVE admin sessions: each open device
+	// lights the Admin thread's dot from this frame directly (a self-posted
+	// bubble couldn't — your own messages never light your dots), and one
+	// visible session writes the durable line into the Admin stream.
+	frame, _ := json.Marshal(map[string]any{"type": "report_notice", "n": n})
+	s.hub.broadcast <- outbound{members: recipients, data: frame}
 	log.Printf("reports: notified admins (%d subscription(s), %d open)", sent, n)
 	return true
 }
