@@ -276,8 +276,10 @@ export function backfillCursor(mark, oldestStored) {
 // Drive a thread's backfill to completion (or cancellation). Transport is
 // injected — fetchPage(before) resolves the raw rows of one page (before=0 ⇒
 // the most recent page) — so this stays free of tokens and testable end to
-// end by importing the module. onPage({oldest, oldestAt, count}) narrates
-// progress ("searching back to 2024…"); an AbortSignal cancels between pages.
+// end by importing the module. onPage({oldest, oldestAt, count, rows}) is
+// AWAITED per page — it narrates progress ("searching back to 2024…") and
+// receives the page's rows for incremental indexing; an AbortSignal cancels
+// between pages.
 export async function runBackfill(threadId, fetchPage, { onPage, signal } = {}) {
   let cursor = backfillCursor(await getBackfillMark(threadId), await oldestStoredId(threadId));
   if (cursor === -1) return { complete: true };
@@ -301,7 +303,9 @@ export async function runBackfill(threadId, fetchPage, { onPage, signal } = {}) 
     await putMessages(threadId, rows);
     cursor = rows[0].id; // pages come ascending; the first row is the oldest
     await setBackfillMark(threadId, { oldest: cursor, complete: false });
-    if (onPage) onPage({ oldest: cursor, oldestAt: rows[0].created_at || 0, count: rows.length });
+    // Hand the page's rows over for incremental indexing, and AWAIT: a slow
+    // consumer backpressures the walk rather than racing it.
+    if (onPage) await onPage({ oldest: cursor, oldestAt: rows[0].created_at || 0, count: rows.length, rows });
   }
   return { complete: false };
 }
