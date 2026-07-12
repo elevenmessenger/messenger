@@ -1121,6 +1121,16 @@ async function boot() {
       // IS a fresh fetch) — a second identical fetch would be pure waste.
       renderThreadList();
       refreshNamesUI();
+      // Member/custom apps register only in the loads above — a cached open of
+      // one of their threads mounted BEFORE registration and drew nothing
+      // (renderMiniApp on an unknown app is a no-op over a cleared pane).
+      // An empty pane with an active thread is exactly that case: mount it
+      // again now the registry is complete.
+      const pane = document.getElementById("app-pane");
+      if (activeId && pane && !pane.childNodes.length && renderAppFor(activeId)) {
+        delete appPaneCache[activeId];
+        await openAppThreadView(activeId, ++openSeq, renderAppFor(activeId), threadApp[activeId] || null);
+      }
     }
     registerSW(session); // best-effort; subscribes if notifications already on
     startHeartbeat();
@@ -7134,8 +7144,10 @@ function connectWS() {
       return;
     }
     // Persist the stored row (#457) — the same ciphertext the server just
-    // stored, so the next reload paints this message without a fetch.
-    if (!embed && msg.id) {
+    // stored, so the next reload paints this message without a fetch. Same
+    // chat-feed gate as every other write site: only chat threads hydrate
+    // from the store today.
+    if (!embed && msg.id && chatAppFor(tid)) {
       storePutMessages(tid, [{ id: msg.id, created_at: msg.created_at, blob: msg.blob }]).catch(() => {});
     }
     // New activity normally reopens a closed chat — the server clears its hidden
