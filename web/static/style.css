@@ -2287,6 +2287,10 @@ input.filter-check:focus-visible { outline: 2px solid var(--accent); outline-off
 .member-main span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .member-remove { flex: none; background: transparent; color: var(--danger); font-weight: 600; font-size: 14px; padding: 4px 8px; }
 .sheet-foot { display: flex; justify-content: flex-end; gap: 10px; margin-top: 16px; }
+/* An inline failure reason in a sheet (#786) — occupies layout space above
+   the buttons, never a floating toast. Colour is not the only signal: the
+   role=alert announcement + the wording carry it. */
+.sheet-error { color: var(--danger, #c0392b); font-size: 14px; margin: 10px 0 0; }
 
 /* Open groups. Two pieces of vocabulary, both built from the sheet's existing
    language so community UI reads as native, not bolted on:
