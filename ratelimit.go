@@ -88,7 +88,7 @@ const probationWindow = 24 * time.Hour
 // allowDM picks the probation bucket for members younger than a day.
 func (s *Server) allowDM(uid string, createdAt int64) bool {
 	if time.Since(time.Unix(createdAt, 0)) < probationWindow {
-		return s.brakes.dmsNew.allow(uid)
+		return s.brake().dmsNew.allow(uid)
 	}
-	return s.brakes.dms.allow(uid)
+	return s.brake().dms.allow(uid)
 }

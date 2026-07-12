@@ -334,6 +334,12 @@ func listen(addr, socketPath string) (net.Listener, string, error) {
 // handler wires up all routes. It's a method so tests can exercise the full
 // router via httptest without starting a real listener.
 func (s *Server) handler() http.Handler {
+	// The moderation brakes (ratelimit.go) exist before the first request —
+	// handler() is the one door every construction path (main, tests) passes
+	// through, so the lazy s.brake() fallback never races concurrent handlers.
+	if s.brakes == nil {
+		s.brakes = newModBrakes()
+	}
 	staticFS, err := fs.Sub(webFS, "web/static")
 	if err != nil {
 		log.Fatalf("static fs: %v", err)
