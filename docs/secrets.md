@@ -14,7 +14,9 @@ identity keys and the Anthropic key, held by sidecars — machines that are
 deliberately *members*, never the server.)
 
 Operator-specific locations (which box, which env file, which 1Password item)
-live in `CLAUDE.local.md` and 1Password, not here.
+live in `CLAUDE.local.md` and 1Password, not here. The storage and recovery
+scheme for these secrets — the sealed vault repo, and why it is deliberately
+private — is `docs/secrets-vault.md`.
 
 ## Per-instance
 
