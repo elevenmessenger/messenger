@@ -251,6 +251,37 @@ func TestExecuteGraphQLBareTokenAndBracePassthrough(t *testing.T) {
 	}
 }
 
+func TestExecuteAsOAuthForcesBearer(t *testing.T) {
+	// Mixed-scheme providers: the manifest's "none" scheme is for pasted
+	// keys; a credential of kind "oauth" is a Bearer token by definition
+	// (RFC 6750), so ExecuteAs must override the manifest for it — and leave
+	// "pat" and legacy (empty) kinds on the manifest's bare-token scheme.
+	m, err := Parse([]byte(graphqlManifest))
+	if err != nil {
+		t.Fatalf("graphql manifest: %v", err)
+	}
+	var auth string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth = r.Header.Get("Authorization")
+		io.WriteString(w, `{"data":{"issues":{"nodes":[]}}}`)
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("LCHAT_INTEGRATIONS_BASE_TESTSVC", srv.URL)
+
+	for kind, want := range map[string]string{
+		"oauth": "Bearer lin_oauth_tok",
+		"pat":   "lin_oauth_tok",
+		"":      "lin_oauth_tok",
+	} {
+		if _, err := ExecuteAs(m, "issues.list", map[string]string{"team": "ENG"}, "lin_oauth_tok", kind); err != nil {
+			t.Fatalf("ExecuteAs(kind=%q): %v", kind, err)
+		}
+		if auth != want {
+			t.Errorf("kind %q: authorization %q, want %q", kind, auth, want)
+		}
+	}
+}
+
 // pickManifest declares ops with response projections: an enveloped list
 // (DNSimple's {"data": […]} shape), a bare object with a nested dot-path
 // field (GitHub's user.login shape), and a root-only descent.

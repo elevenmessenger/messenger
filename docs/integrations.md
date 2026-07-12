@@ -155,7 +155,15 @@ can do, growable by PR without touching this codebase. The pipeline:
    static query string plus member input in `variables`, `pick`'s dot-path
    root descends the `data.…` envelope, and its personal API keys ride
    `"authorization": "none"` (Linear rejects a Bearer prefix on them — the
-   header is the bare key). One authoring rule keeps GraphQL text out of the
+   header is the bare key). Linear is also the first **mixed-scheme** service —
+   its OAuth tokens DO want Bearer — which is why the sealed credential now
+   records its `kind` ("pat" | "oauth") at connect time: grants carry it, and
+   the executor (`ExecuteAs`) sends an OAuth token as Bearer per RFC 6750
+   whatever the manifest's pasted-key scheme says (empty kind = legacy
+   credential = manifest scheme, unchanged). Its 24-hour OAuth tokens ride the
+   expiring-pair rotation below unchanged; `scopes`/`scopes_write` map the
+   connection cap to Linear's `read` vs `read issues:create`. One authoring
+   rule keeps GraphQL text out of the
    placeholder machinery: every brace in query text keeps a space inside
    (`{ nodes ` never `{nodes`), so nothing can parse as a `{arg}` placeholder —
    the fail-closed loader rejects any slip.

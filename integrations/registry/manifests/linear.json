@@ -4,10 +4,16 @@
   "name": "Linear",
   "category": "development",
   "auth": {
-    "kind": "pat",
+    "kind": "both",
     "base": "https://api.linear.app",
     "authorization": "none",
-    "pat_help": "https://linear.app/settings/account/security — create a personal API key under Security & access; the key acts as your Linear account, so keep the connection read-only unless you want issue creation"
+    "pat_help": "https://linear.app/settings/account/security — create a personal API key under Security & access; the key acts as your Linear account, so keep the connection read-only unless you want issue creation",
+    "oauth": {
+      "authorize_url": "https://linear.app/oauth/authorize",
+      "token_url": "https://api.linear.app/oauth/token",
+      "scopes": ["read"],
+      "scopes_write": ["read", "issues:create"]
+    }
   },
   "ops": [
     {

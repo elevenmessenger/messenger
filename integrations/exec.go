@@ -61,6 +61,15 @@ func baseOverride(id string) string {
 // response body as a string. Errors are values — the sidecar feeds them back
 // into the thread as an honest failure, never a silent gap.
 func Execute(m *Manifest, opID string, args map[string]string, token string) (string, error) {
+	return ExecuteAs(m, opID, args, token, "")
+}
+
+// ExecuteAs is Execute plus the credential's kind ("pat" | "oauth"; "" for
+// legacy credentials stored before kinds existed). An OAuth token is a Bearer
+// token by definition (RFC 6750), whatever scheme the manifest picked for
+// pasted keys — Linear's personal API keys go bare while its OAuth tokens
+// carry Bearer. Any other kind keeps the manifest's scheme.
+func ExecuteAs(m *Manifest, opID string, args map[string]string, token, tokenKind string) (string, error) {
 	op := m.Op(opID)
 	if op == nil {
 		// Absence is refusal: an op the manifest doesn't declare cannot run.
@@ -126,6 +135,9 @@ func Execute(m *Manifest, opID string, args map[string]string, token string) (st
 	}
 	scheme := m.Auth.Authorization
 	if scheme == "" {
+		scheme = "Bearer"
+	}
+	if tokenKind == "oauth" {
 		scheme = "Bearer"
 	}
 	if scheme == "none" {

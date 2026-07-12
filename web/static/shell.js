@@ -3833,8 +3833,10 @@ async function completeOAuth(pend, code) {
   const opened = await openSealed(sealed, session.userPriv);
   // Expiring-token providers hand back {secret, refresh, expires_at}; store
   // the whole pair (absent fields drop out of the JSON) so ops can rotate it.
-  // The access cap chosen before the consent trip rides into the credential.
-  await storeCredential(pend.service, { ...opened, cap: pend.cap });
+  // The access cap chosen before the consent trip rides into the credential,
+  // as does the credential's kind — mixed-scheme providers (Linear) send an
+  // OAuth token as Bearer where a pasted key goes in the header bare.
+  await storeCredential(pend.service, { ...opened, cap: pend.cap, kind: "oauth" });
 }
 
 // Seal a credential object to the member's OWN key and store the opaque blob —
@@ -3845,7 +3847,7 @@ async function completeOAuth(pend, code) {
 // can read or change it.
 async function storeCredential(service, cred) {
   const me = roster.find((e) => e.user_id === myUserId);
-  const blob = await sealForPub(me.public_key, { secret: cred.secret, refresh: cred.refresh, expires_at: cred.expires_at, cap: cred.cap });
+  const blob = await sealForPub(me.public_key, { secret: cred.secret, refresh: cred.refresh, expires_at: cred.expires_at, cap: cred.cap, kind: cred.kind });
   const r = await fetch(`/api/connected/${encodeURIComponent(service)}`, {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
@@ -3902,6 +3904,10 @@ async function requestOp(service, op, args, access, ttlMs = 120000, src = "") {
     // so the bot can rotate a stale pair mid-op (absent fields drop out).
     refresh: ch.opened.refresh,
     token_expires_at: ch.opened.expires_at,
+    // The credential's kind rides too: mixed-scheme providers (Linear) need
+    // the executor to send an OAuth token as Bearer where a pasted key goes
+    // in the header bare.
+    kind: ch.opened.kind,
   });
   const payload = { type: "connect.op", service, op, args: args || {}, grant, rid, name: session.name, ts: Date.now() };
   // Chip-originated ops are the bot's own proposals: tagging them lets the
@@ -3920,8 +3926,9 @@ async function requestOp(service, op, args, access, ttlMs = 120000, src = "") {
   if (res.renewed) {
     try {
       // The rotated pair inherits the connection's cap — rotation refreshes
-      // the token, never the member's access choice.
-      await storeCredential(service, { ...(await openSealed(res.renewed, session.userPriv)), cap: ch.opened.cap });
+      // the token, never the member's access choice. A rotated pair is an
+      // OAuth pair by construction (only they carry refresh tokens).
+      await storeCredential(service, { ...(await openSealed(res.renewed, session.userPriv)), cap: ch.opened.cap, kind: "oauth" });
     } catch {}
   }
   return { ok: true, ...res };
@@ -3953,6 +3960,7 @@ async function requestResearch(services, goal) {
       access: "read",
       refresh: ch.opened.refresh,
       token_expires_at: ch.opened.expires_at,
+      kind: ch.opened.kind,
     });
   }
   const rid = bytesToB64url(crypto.getRandomValues(new Uint8Array(12)));
@@ -3977,7 +3985,8 @@ async function pollResearchRenewals(threadId, key, rid, caps) {
     if (!res || !res.renewed) continue;
     for (const [service, sealed] of Object.entries(res.renewed)) {
       try {
-        await storeCredential(service, { ...(await openSealed(sealed, session.userPriv)), cap: caps[service] });
+        // Rotated pairs are OAuth pairs by construction.
+        await storeCredential(service, { ...(await openSealed(sealed, session.userPriv)), cap: caps[service], kind: "oauth" });
       } catch {}
     }
     return;
@@ -3992,7 +4001,9 @@ setHostBridge({
       if (!session.userPriv) return { ok: false, error: "connecting services isn't supported in the native app yet" };
       const me = roster.find((e) => e.user_id === myUserId);
       if (!me || !me.public_key) return { ok: false, error: "your encryption key isn't ready yet" };
-      const blob = await sealForPub(me.public_key, { secret, cap: cap || "read" });
+      // A pasted token is a personal key — kind "pat" keeps the manifest's
+      // header scheme (Linear: bare) where OAuth tokens force Bearer.
+      const blob = await sealForPub(me.public_key, { secret, cap: cap || "read", kind: "pat" });
       const r = await fetch(`/api/connected/${encodeURIComponent(service)}`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
