@@ -686,6 +686,9 @@ export const app = defineApp({
           row.style.cssText = "display:flex;align-items:center;gap:8px;padding:4px 0;cursor:pointer";
           const cb = document.createElement("input");
           cb.type = "checkbox";
+          // Escape the app-wide `input { width:100% }` rule, which would make the
+          // checkbox a full-width flex item and shove the name to the far edge.
+          cb.style.cssText = "width:18px;height:18px;flex:none;margin:0";
           cb.checked = selected.has(p.user_id);
           cb.onchange = () => (cb.checked ? selected.add(p.user_id) : selected.delete(p.user_id));
           const l = document.createElement("span");

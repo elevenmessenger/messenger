@@ -9581,6 +9581,9 @@ function editProfile() {
           "display:flex;align-items:center;gap:8px;font-size:13px;color:var(--muted);margin-top:8px;cursor:pointer";
         const cb = document.createElement("input");
         cb.type = "checkbox";
+        // Escape the app-wide `input { width:100% }` rule, which would make the
+        // checkbox a full-width flex item and shove the label to the far edge.
+        cb.style.cssText = "width:18px;height:18px;flex:none;margin:0";
         cb.checked = !tt.hidden; // hidden=true → currently NOT shown to others
         cb.onchange = async () => {
           cb.disabled = true;
