@@ -148,8 +148,25 @@ can do, growable by PR without touching this codebase. The pipeline:
 
 ## What's built (this branch)
 
-1. `integrations/registry/` — schema + README + four manifests (DNSimple,
-   GitHub, Stripe, HubSpot; reads with `pick` projections, confirmed writes).
+1. `integrations/registry/` — schema + README + five manifests (DNSimple,
+   GitHub, Stripe, HubSpot, Linear; reads with `pick` projections, confirmed
+   writes). Linear is the first GraphQL service and needs no executor
+   special-casing: each op is a POST to `/graphql` whose `body_json` carries a
+   static query string plus member input in `variables`, `pick`'s dot-path
+   root descends the `data.…` envelope, and its personal API keys ride
+   `"authorization": "none"` (Linear rejects a Bearer prefix on them — the
+   header is the bare key). Linear is also the first **mixed-scheme** service —
+   its OAuth tokens DO want Bearer — which is why the sealed credential now
+   records its `kind` ("pat" | "oauth") at connect time: grants carry it, and
+   the executor (`ExecuteAs`) sends an OAuth token as Bearer per RFC 6750
+   whatever the manifest's pasted-key scheme says (empty kind = legacy
+   credential = manifest scheme, unchanged). Its 24-hour OAuth tokens ride the
+   expiring-pair rotation below unchanged; `scopes`/`scopes_write` map the
+   connection cap to Linear's `read` vs `read issues:create`. One authoring
+   rule keeps GraphQL text out of the
+   placeholder machinery: every brace in query text keeps a space inside
+   (`{ nodes ` never `{nodes`), so nothing can parse as a `{arg}` placeholder —
+   the fail-closed loader rejects any slip.
 2. `integrations` Go package — fail-closed loader + the pinned executor
    (arg validation, path/query escaping, JSON/form bodies, host pinning,
    response caps, `pick` projection), embedded into the binary.
