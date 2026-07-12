@@ -374,7 +374,9 @@ if (!cmd || cmd === "-h" || cmd === "--help" || cmd === "help") {
 }
 
 if (commands[cmd]) {
-  commands[cmd]().catch((e) => {
+  // Some commands are sync (build/test) and return undefined — wrap, so the
+  // failure handler works for both instead of crashing on `.catch`.
+  Promise.resolve(commands[cmd]()).catch((e) => {
     console.error(`Error: ${e.message}`);
     process.exit(1);
   });

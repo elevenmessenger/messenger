@@ -386,8 +386,8 @@ func TestRegistry(t *testing.T) {
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
 		t.Fatal(err)
 	}
-	if out.Schema != 1 || len(out.Services) != 4 {
-		t.Fatalf("registry = schema %d, %d services (want 1, 4)", out.Schema, len(out.Services))
+	if out.Schema != 1 || len(out.Services) != 5 {
+		t.Fatalf("registry = schema %d, %d services (want 1, 5)", out.Schema, len(out.Services))
 	}
 }
 

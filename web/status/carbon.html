@@ -1,8 +1,15 @@
-<!-- 🤖 Public AI-build carbon tally (the honesty leg of docs/comparison-carbon.md).
+<!-- 🤖 Public carbon page: two honest ledgers side by side (docs/comparison-carbon.md).
      Fully self-contained: inline CSS/JS, no external requests except
-     ./carbon.json (relative). Unlike fleet/books, the JSON is COMMITTED data
-     (web/status/carbon.json, accrued by tools/carbon-tally.mjs), republished
-     as-is by deploy/status-publish.sh — aggregate token counts and kg only.
+     ./carbon.json (relative). The JSON is { updated_at, methodology,
+     built:{…}, run:{…} }:
+       built — COMMITTED data (web/status/carbon.json, accrued by
+         tools/carbon-tally.mjs): the one-time AI cost of BUILDING the app,
+         republished as-is by deploy/status-publish.sh (token counts + kg only).
+       run  — a LIVE operational estimate the publisher INJECTS at upload
+         (deploy/status-publish.sh § build_carbon): the ongoing cost of running
+         every service in the fleet, banded, as a daily rate + cumulative +
+         per-space. Absent (no live inputs) → the Run section shows a pending
+         note, never a fake zero.
      The JSON stays metric (canonical); the metric/imperial toggle is purely
      presentational (?units=imperial|metric, remembered per browser). -->
 <!doctype html>
@@ -13,48 +20,17 @@
 <meta name="color-scheme" content="light dark" />
 <title>Eleven — the carbon tally</title>
 <link rel="icon" type="image/png" href="./icon-192.png" />
+<link rel="stylesheet" href="./status.css" />
 <style>
-  /* Same validated palette roles as index.html (dataviz six-checks, light +
-     dark); violet series hue, secondary ink for all small text (>=4.5:1). */
-  :root {
-    --plane: #f9f9f7; --surface: #fcfcfb;
-    --ink: #0b0b0b; --ink-2: #52514e;
-    --grid: #e1e0d9; --border: rgba(11,11,11,0.10);
-    --series: #4a3aa7;
-    --bad: #b23030; --bad-mark: #d03b3b;
-    --link: #4a3aa7;
-  }
-  @media (prefers-color-scheme: dark) {
-    :root {
-      --plane: #0d0d0d; --surface: #1a1a19;
-      --ink: #ffffff; --ink-2: #c3c2b7;
-      --grid: #2c2c2a; --border: rgba(255,255,255,0.10);
-      --series: #9085e9;
-      --bad: #e66767; --bad-mark: #e66767;
-      --link: #9085e9;
-    }
-  }
-  * { box-sizing: border-box; margin: 0; }
-  body {
-    background: var(--plane); color: var(--ink);
-    font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
-    padding: 24px 16px 48px;
-  }
-  .wrap { max-width: 760px; margin: 0 auto; }
-  a { color: var(--link); }
-  a:focus-visible { outline: 2px solid var(--series); outline-offset: 2px; border-radius: 4px; }
+  /* Carbon-page-only styles — the Built/Run sections, units toggle, everyday
+     anchors, accrual chart, and the ledger bars' wider columns. Everything
+     shared (tokens, header, nav, .bars base, #error, footer) is in status.css. */
 
-  header { display: flex; align-items: center; gap: 14px; margin-bottom: 6px; }
-  header img { width: 44px; height: 44px; border-radius: 10px; }
-  header h1 { font-size: 22px; font-weight: 650; }
-  header .brand { color: var(--ink-2); font-size: 14px; }
-  .lede { color: var(--ink-2); margin: 6px 0 2px; }
-  .asof { font-weight: 600; margin: 10px 0 24px; }
-
-  .row { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin: 0 0 10px; }
+  .row { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin: 12px 0 24px; }
   .row h2 { margin: 0; }
   /* Metric/imperial: a labelled two-button group; the selected unit reads by
-     weight + an underline mark, never color alone. */
+     weight + an underline mark, never color alone. One toggle drives both
+     sections. */
   .units { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
   .units button {
     font: inherit; font-size: 13px; padding: 4px 12px; border: 0; cursor: pointer;
@@ -67,17 +43,32 @@
   }
   .units button:focus-visible { outline: 2px solid var(--series); outline-offset: -2px; }
 
-  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; margin-bottom: 12px; }
+  /* Two peer sections — Built (one-time) and Run (ongoing). The big heading
+     names each; sub-heads inside are h3. */
+  .part { border-top: 1px solid var(--border); padding-top: 22px; margin-top: 30px; }
+  .part:first-of-type { border-top: 0; padding-top: 0; margin-top: 8px; }
+  .part-title { font-size: 19px; font-weight: 650; margin: 0 0 4px; }
+  .part-lede { color: var(--ink-2); margin: 0 0 16px; }
+  .part h3 { font-size: 15px; font-weight: 650; margin: 22px 0 10px; }
+
+  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px; margin-bottom: 12px; }
   .tile { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; }
   .tile .label { font-size: 13px; color: var(--ink-2); }
-  .tile .value { font-size: 30px; font-weight: 600; margin-top: 2px; }
-  .equiv { color: var(--ink-2); margin: 0 0 28px; }
+  .tile .value { font-size: 28px; font-weight: 600; margin-top: 2px; }
+  .equiv { color: var(--ink-2); margin: 0 0 14px; }
+  #built-notcounted { margin-top: 18px; }
 
-  section h2 { font-size: 15px; font-weight: 650; margin: 0 0 10px; }
-  section { margin-bottom: 28px; }
+  /* Everyday anchors: a short list, each an "≈ …" line of real text; the mark
+     is decorative (aria-hidden) so screen readers just read the phrase. */
+  .anchors { list-style: none; padding: 0; margin: 2px 0 8px; }
+  .anchors li { color: var(--ink-2); padding: 3px 0 3px 22px; position: relative; }
+  .anchors li::before {
+    content: "\2248"; position: absolute; left: 0; color: var(--series);
+    font-weight: 650;
+  }
 
-  /* Cumulative chart: single series (no legend box — the title names it),
-     2px line, 10%-wash uncertainty band, hairline gridlines, crosshair +
+  /* Cumulative chart (Built): single series (no legend box — the title names
+     it), 2px line, 10%-wash uncertainty band, hairline gridlines, crosshair +
      one tooltip. The ledger list below is the chart's table view. */
   figure { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 14px 8px 6px; position: relative; }
   figure svg { display: block; width: 100%; height: auto; }
@@ -91,22 +82,14 @@
   #tip .sub { color: var(--ink-2); }
   .pt:focus-visible { outline: 2px solid var(--series); outline-offset: 2px; border-radius: 50%; }
 
-  /* Measurement ledger: single-series horizontal bars (central estimate);
-     rows are real text, bars aria-hidden — same mark spec as books.html. */
-  .bars { list-style: none; padding: 0; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; }
-  .bars li { display: grid; grid-template-columns: minmax(120px, 200px) 1fr 5.5em; align-items: center; gap: 12px; padding: 10px 16px; }
-  .bars li + li { border-top: 1px solid var(--grid); }
+  /* Built ledger + Run breakdown both use .bars (base in status.css); they
+     just want a wider first column + a kg cell. */
+  .bars li { grid-template-columns: minmax(120px, 200px) 1fr 5.5em; }
   .bars .period { font-size: 14px; font-weight: 600; }
   .bars .basis { display: block; font-size: 12px; font-weight: 400; color: var(--ink-2); }
-  .bars .track { height: 12px; }
-  .bars .bar { height: 12px; min-width: 2px; background: var(--series); border-radius: 0 4px 4px 0; }
   .bars .kg { font-size: 14px; color: var(--ink-2); text-align: right; font-variant-numeric: tabular-nums; }
 
-  #error { display: none; background: var(--surface); border: 1px solid var(--bad-mark); border-radius: 12px; padding: 14px 16px; margin-bottom: 24px; }
-  #error.show { display: block; }
-
-  footer { margin-top: 36px; color: var(--ink-2); font-size: 14px; }
-  footer p { margin-top: 6px; }
+  #run-pending { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; color: var(--ink-2); }
 </style>
 </head>
 <body>
@@ -118,74 +101,123 @@
       <h1>The carbon tally</h1>
     </div>
   </header>
-  <p class="lede">Eleven is AI-written, and the honest carbon ledger includes
-  the AI: this is a running estimate of the CO₂e cost of the LLM tokens spent
-  <em>building</em> the app. Token counts are exact; the carbon conversion is
-  an estimate with wide error bars, because no model provider publishes
-  per-token figures — <span id="factors">—</span>. Full methodology and
-  honesty notes:
+  <nav class="status-nav" aria-label="Status">
+    <a href="./index.html">Fleet</a>
+    <a href="./books.html">Income &amp; Expenditure</a>
+    <a href="./security.html">Security</a>
+    <span aria-current="page">Carbon use</span>
+    <a href="./contributors.html">Contributors</a>
+    <a href="./prompts.html">Prompt Ledger</a>
+  </nav>
+  <p class="lede">Eleven is AI-written, and the honest carbon ledger has two
+  halves: what it cost to <em>build</em> the app (the AI tokens spent writing
+  it) and what it costs to <em>run</em> it (every service in the fleet, every
+  day). Building is one-time and grows only as more AI development happens;
+  running is ongoing and rises with the fleet. Full methodology and honesty
+  notes:
   <a href="https://github.com/elevenmessenger/messenger/blob/main/docs/comparison-carbon.md">the
   carbon comparison</a>.</p>
-  <p class="asof">Last measured <time id="asof" datetime="">—</time></p>
+
+  <div class="row">
+    <p class="asof">Last measured <time id="asof" datetime="">—</time></p>
+    <div class="units" role="group" aria-label="Measurement units">
+      <button type="button" id="u-metric" aria-pressed="false">Metric</button>
+      <button type="button" id="u-imperial" aria-pressed="false">Imperial</button>
+    </div>
+  </div>
 
   <p id="error" role="alert">Couldn’t load the carbon tally. It may be mid-publish — this page retries every minute.</p>
 
-  <div id="tally">
-    <section aria-labelledby="h-total">
-      <div class="row">
-        <h2 id="h-total">Estimated so far</h2>
-        <div class="units" role="group" aria-label="Measurement units">
-          <button type="button" id="u-metric" aria-pressed="false">Metric</button>
-          <button type="button" id="u-imperial" aria-pressed="false">Imperial</button>
-        </div>
-      </div>
+  <!-- BUILT — the one-time AI cost of making the app -->
+  <section class="part" id="built" aria-labelledby="h-built">
+    <h2 class="part-title" id="h-built">Built — one-time, to make it</h2>
+    <p class="part-lede">A running estimate of the CO₂e cost of the LLM tokens
+    spent building Eleven. Token counts are exact; the carbon conversion is an
+    estimate with wide error bars, because no model provider publishes per-token
+    figures — <span id="factors">—</span>. This grows only when more AI
+    development happens.</p>
+    <div class="tiles">
+      <div class="tile"><div class="label">Central estimate</div><div class="value" id="bt-central">—</div></div>
+      <div class="tile"><div class="label">Honest range</div><div class="value" id="bt-range">—</div></div>
+      <div class="tile"><div class="label">Output tokens</div><div class="value" id="bt-tokens">—</div></div>
+    </div>
+    <p class="equiv" style="margin-bottom:4px">That’s about the same CO₂e as, centrally:</p>
+    <ul class="anchors" id="built-anchors"></ul>
+    <p class="equiv" id="built-band"></p>
+
+    <h3 id="h-built-chart">Accrual over time</h3>
+    <figure>
+      <svg id="chart" viewBox="0 0 720 240" role="img" aria-label=""></svg>
+      <div id="tip"></div>
+      <figcaption id="chart-cap">Cumulative CO₂e — the line is the central
+      estimate, the wash is the low–high band. Exact figures are in the ledger
+      below.</figcaption>
+    </figure>
+
+    <h3 id="h-built-entries">The ledger (central estimate per period)</h3>
+    <ul class="bars" id="built-entries"><li><span class="period">Loading…</span></li></ul>
+    <p class="equiv" id="built-notcounted"></p>
+  </section>
+
+  <!-- RUN — the ongoing cost of operating the whole fleet -->
+  <section class="part" id="run" aria-labelledby="h-run">
+    <h2 class="part-title" id="h-run">Run — ongoing, to operate it</h2>
+    <p class="part-lede">A live estimate of the CO₂e cost of running every
+    service in the fleet — the router box and its instances, object storage, and
+    bot inference — banded low to high. It rises as boxes are added; the
+    per-space figure is what stays meaningful at any size.</p>
+
+    <div id="run-body" hidden>
       <div class="tiles">
-        <div class="tile"><div class="label">Central estimate</div><div class="value" id="t-central">—</div></div>
-        <div class="tile"><div class="label">Honest range</div><div class="value" id="t-range">—</div></div>
-        <div class="tile"><div class="label">Output tokens</div><div class="value" id="t-tokens">—</div></div>
+        <div class="tile"><div class="label">Per day, whole fleet</div><div class="value" id="rt-daily">—</div><div class="label" id="rt-daily-range">—</div></div>
+        <div class="tile"><div class="label" id="rt-cum-label">Cumulative to date</div><div class="value" id="rt-cum">—</div><div class="label" id="rt-cum-range">—</div></div>
+        <div class="tile"><div class="label">Per space, per day</div><div class="value" id="rt-space">—</div></div>
       </div>
-      <p class="equiv" id="equiv"></p>
-    </section>
+      <p class="equiv" style="margin-bottom:4px" id="run-anchors-lede">Cumulatively so far, that’s about the same CO₂e as, centrally:</p>
+      <ul class="anchors" id="run-anchors"></ul>
+      <p class="equiv" id="run-band"></p>
 
-    <section aria-labelledby="h-chart">
-      <h2 id="h-chart">Accrual over time</h2>
-      <figure>
-        <svg id="chart" viewBox="0 0 720 240" role="img" aria-label=""></svg>
-        <div id="tip"></div>
-        <figcaption id="chart-cap">Cumulative CO₂e — the line is the central
-        estimate, the wash is the low–high band. Exact figures are in the
-        ledger below.</figcaption>
-      </figure>
-    </section>
-
-    <section aria-labelledby="h-entries">
-      <h2 id="h-entries">The ledger (central estimate per period)</h2>
-      <ul class="bars" id="entries"><li><span class="period">Loading…</span></li></ul>
-      <p class="equiv" id="notcounted"></p>
-    </section>
-  </div>
+      <h3 id="h-run-breakdown">Where the watts go (central, per day)</h3>
+      <ul class="bars" id="run-bars"></ul>
+      <p class="equiv" id="run-assumptions"></p>
+    </div>
+    <p id="run-pending" hidden>Operational estimate pending — the live fleet
+    inputs (server type and grid) weren’t available at the last publish. It
+    fills in on the next successful publish; nothing here is ever shown as a
+    fake zero.</p>
+  </section>
 
   <footer>
-    <p><a href="./index.html">Fleet status</a> · <a href="./books.html">The books</a> · <a href="./contributors.html">Contributors</a></p>
-    <p>Accrues when we re-measure (at least weekly — the tally is committed to
-    the repo and republished with these dashboards). The running fleet’s own
-    footprint is tiny by comparison: see the carbon comparison linked above.</p>
+    <p>The build tally accrues when we re-measure (at least weekly — it’s
+    committed to the repo and republished with these dashboards). The run
+    estimate is recomputed live at each publish. How the two compare in full is
+    in the carbon comparison linked above.</p>
   </footer>
 </div>
 
 <script>
 // contract: the fields this page reads from ./carbon.json — kept in sync with
-// web/status/carbon.json (committed) and checked by test/status-contract.test.mjs.
+// web/status/carbon.json (committed `built`) + the run block the publisher
+// injects, and checked by test/status-contract.test.mjs. Built fields resolve
+// against the committed file; run fields resolve against the live/dry-run
+// fixture (run is absent from the committed file → the Run section is pending).
 const FIELDS = [
   "updated_at",
-  "factors_mg_co2e_per_output_token.low",
-  "factors_mg_co2e_per_output_token.central",
-  "factors_mg_co2e_per_output_token.high",
-  "not_counted",
-  "entries[].period_start", "entries[].period_end", "entries[].source",
-  "entries[].basis", "entries[].output_tokens", "entries[].kg_low",
-  "entries[].kg_central", "entries[].kg_high", "entries[].note",
-  "totals.output_tokens", "totals.kg_low", "totals.kg_central", "totals.kg_high",
+  "built.factors_mg_co2e_per_output_token.low",
+  "built.factors_mg_co2e_per_output_token.central",
+  "built.factors_mg_co2e_per_output_token.high",
+  "built.not_counted",
+  "built.entries[].period_start", "built.entries[].period_end", "built.entries[].source",
+  "built.entries[].basis", "built.entries[].output_tokens", "built.entries[].kg_low",
+  "built.entries[].kg_central", "built.entries[].kg_high", "built.entries[].note",
+  "built.totals.output_tokens", "built.totals.kg_low", "built.totals.kg_central", "built.totals.kg_high",
+  "run.generated_at", "run.since", "run.spaces", "run.pue", "run.vcpus",
+  "run.watts.low", "run.watts.central", "run.watts.high",
+  "run.grid_g_per_kwh.low", "run.grid_g_per_kwh.central", "run.grid_g_per_kwh.high",
+  "run.daily_kg.low", "run.daily_kg.central", "run.daily_kg.high",
+  "run.cumulative_kg.low", "run.cumulative_kg.central", "run.cumulative_kg.high",
+  "run.per_space_daily_kg.low", "run.per_space_daily_kg.central", "run.per_space_daily_kg.high",
+  "run.services[].name", "run.services[].daily_kg_central",
 ];
 
 const $ = (id) => document.getElementById(id);
@@ -193,12 +225,28 @@ const day = (iso) => new Date(iso).toLocaleDateString(undefined, { month: "short
 const compact = new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 });
 const NS = "http://www.w3.org/2000/svg";
 
-// Everyday equivalents (docs/comparison-carbon.md): a typical petrol car emits
-// ~170 g CO₂e/km, burning 1 L of petrol ≈ 2.3 kg, and the fleet estimate is
-// ~2 g CO₂e per member per year.
-const CAR_G_PER_KM = 170, PETROL_KG_PER_L = 2.3, FLEET_G_PER_MEMBER_YEAR = 2;
+// Everyday-equivalent factors (all documented + banded + dated in
+// docs/comparison-carbon.md § What the anchors mean; snapshot July 2026):
+//   petrol car     ~170 g CO₂e/km, burning 1 L petrol ≈ 2.3 kg (DEFRA class).
+//   short-haul air ~0.145 kg CO₂e per economy passenger-km INCLUDING the
+//                  non-CO₂ altitude uplift (~1.9× radiative forcing; DEFRA
+//                  short-haul-with-RF class, band 0.13–0.16). Expressed against
+//                  one real short leg — Dublin–London (DUB–LHR) ≈ 460 km great
+//                  circle → ≈ 67 kg CO₂e per economy leg.
+//   leaf blower    2-stroke ~1 L/h → ~2.3 kg CO₂/h.
+//   beef           ~60 kg CO₂e/kg, land-use-inclusive (Poore & Nemecek 2018).
+//   tree           a mature tree absorbs ~21 kg CO₂/yr.
+// These apply to BOTH sections, each scaled to its own magnitude.
+const CAR_G_PER_KM = 170, PETROL_KG_PER_L = 2.3;
+const FLIGHT_KG_PER_PAX_KM = 0.145, FLIGHT_LEG_KM = 460;
+const FLIGHT_LEG_KG = FLIGHT_KG_PER_PAX_KM * FLIGHT_LEG_KM;   // ≈ 67 kg / leg
+const LEAFBLOWER_KG_PER_H = 2.3;
+const BEEF_KG_CO2E_PER_KG = 60;
+const TREE_KG_PER_YEAR = 21;
 
-// The JSON is canonical metric; imperial is a display conversion only.
+// The JSON is canonical metric; imperial is a display conversion only. Distances
+// and volumes convert (car km/litres); the new anchors are mass/time/count —
+// mass converts via massF (beef), counts/durations stay unit-agnostic.
 const UNITS = {
   metric: { mass: "kg", massF: 1, dist: "km", distF: 1, vol: "litres", volF: 1 },
   imperial: { mass: "lb", massF: 2.20462, dist: "miles", distF: 0.621371, vol: "US gallons", volF: 0.264172 },
@@ -217,11 +265,73 @@ function initialUnits() {
 }
 let units = initialUnits();
 const U = () => UNITS[units];
-// Whole numbers once they're big enough to not need the decimal.
+// Whole numbers once they're big enough to not need the decimal (used by the
+// chart's kg-scale axis).
 const nice = (v) => (Math.abs(v) >= 20 ? Math.round(v) : Math.round(v * 10) / 10);
 const mass = (kg) => nice(kg * U().massF);
+// Adaptive precision for a plain number: fewer decimals the bigger it is.
+function fmtNum(v) {
+  const a = Math.abs(v);
+  const r = a >= 100 ? Math.round(v) : a >= 1 ? Math.round(v * 10) / 10
+    : a >= 0.1 ? Math.round(v * 100) / 100 : Math.round(v * 1000) / 1000;
+  return r.toLocaleString();
+}
+// Mass, adaptive across scales so tiny run figures don't collapse to "0 kg":
+// grams under a kilo (metric), ounces under a pound (imperial).
+function fmtMass(kg) {
+  if (units === "metric") return Math.abs(kg) < 1 ? fmtNum(kg * 1000) + " g" : fmtNum(kg) + " kg";
+  const lb = kg * UNITS.imperial.massF;
+  return Math.abs(lb) < 1 ? fmtNum(lb * 16) + " oz" : fmtNum(lb) + " lb";
+}
+// A low–high pair: collapse to one unit when both ends share it, else keep both.
+function rangeStr(lo, hi) {
+  const a = fmtMass(lo), b = fmtMass(hi);
+  const unit = (s) => s.replace(/^[\d.,]+\s*/, "");
+  return unit(a) === unit(b) ? a.replace(/\s*\S+$/, "") + "–" + b : a + " – " + b;
+}
+const plur = (n, s) => n + " " + (n === 1 ? s : s + "s");
 
 let lastData = null;
+
+// ---- everyday anchors (shared by both sections) ------------------------------
+function flightPhrase(legs) {
+  if (legs >= 0.95) return "about " + plur(nice(legs), "Dublin–London economy flight");
+  const pct = legs * 100;
+  return "about " + (pct >= 10 ? Math.round(pct) : Math.round(pct * 10) / 10) + "% of one Dublin–London economy flight";
+}
+function durationPhrase(hours) {
+  if (hours >= 1) return "for about " + plur(nice(hours), "hour");
+  const mins = hours * 60;
+  if (mins >= 1) return "for about " + plur(Math.round(mins), "minute");
+  return "for about " + plur(Math.max(1, Math.round(mins * 60)), "second");
+}
+function treePhrase(years) {
+  if (years >= 1) return "about " + plur(nice(years), "tree-year") + " to soak it back up";
+  const days = years * 365;
+  if (days >= 1) return "about " + plur(Math.round(days), "tree-day") + " to soak it back up";
+  return "under a tree-day to soak it back up";
+}
+// Build the anchor list for a given central-estimate kg. Central values only;
+// the band is noted once beneath (in the *-band element).
+function anchorList(ul, kg) {
+  ul.replaceChildren();
+  const U0 = U();
+  const items = [
+    "driving a petrol car about " + fmtNum(kg * 1000 / CAR_G_PER_KM * U0.distF) + " " + U0.dist +
+      " (burning ~" + fmtNum(kg / PETROL_KG_PER_L * U0.volF) + " " + U0.vol + " of petrol)",
+    flightPhrase(kg / FLIGHT_LEG_KG),
+    "running a petrol leaf blower " + durationPhrase(kg / LEAFBLOWER_KG_PER_H),
+    "about " + fmtMass(kg / BEEF_KG_CO2E_PER_KG) + " of beef",
+    treePhrase(kg / TREE_KG_PER_YEAR),
+  ];
+  for (const t of items) {
+    const li = document.createElement("li");
+    li.textContent = t;
+    ul.append(li);
+  }
+}
+const bandNote = (lo, hi) => "Central estimates; the honest range is " + rangeStr(lo, hi) +
+  " CO₂e. Flights are economy short-haul, including the altitude (radiative-forcing) uplift.";
 
 // All rendering is textContent / createElement — never innerHTML of fetched
 // data, even though the feed is our own.
@@ -233,29 +343,30 @@ function render(d) {
   $("asof").dateTime = d.updated_at;
   $("asof").textContent = new Date(d.updated_at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 
-  const f = d.factors_mg_co2e_per_output_token;
+  renderBuilt(d.built);
+  renderRun(d.run);
+}
+
+function renderBuilt(b) {
+  const f = b.factors_mg_co2e_per_output_token;
   $("factors").textContent = "we band public calibration points at " + f.low + "–" + f.high +
     " mg CO₂e per output token, central " + f.central + " mg";
 
-  $("t-central").textContent = "~" + mass(d.totals.kg_central) + " " + U().mass + " CO₂e";
-  $("t-range").textContent = mass(d.totals.kg_low) + "–" + mass(d.totals.kg_high) + " " + U().mass;
-  $("t-tokens").textContent = compact.format(d.totals.output_tokens);
+  $("bt-central").textContent = "~" + fmtMass(b.totals.kg_central) + " CO₂e";
+  $("bt-range").textContent = rangeStr(b.totals.kg_low, b.totals.kg_high);
+  $("bt-tokens").textContent = compact.format(b.totals.output_tokens);
 
-  const dist = nice(d.totals.kg_central * 1000 / CAR_G_PER_KM * U().distF);
-  const vol = nice(d.totals.kg_central / PETROL_KG_PER_L * U().volF);
-  const memberYears = Math.round(d.totals.kg_central * 1000 / FLEET_G_PER_MEMBER_YEAR);
-  $("equiv").textContent = "Centrally, that’s like driving a petrol car about " + dist + " " + U().dist +
-    " (burning ~" + vol + " " + U().vol + " of petrol) — or roughly " +
-    memberYears.toLocaleString() + " member-years of actually running the service.";
+  anchorList($("built-anchors"), b.totals.kg_central);
+  $("built-band").textContent = bandNote(b.totals.kg_low, b.totals.kg_high);
 
   $("chart-cap").textContent = "Cumulative " + U().mass + " CO₂e — the line is the central estimate, " +
     "the wash is the low–high band. Exact figures are in the ledger below.";
-  chart(d);
+  builtChart(b);
 
-  const list = $("entries");
+  const list = $("built-entries");
   list.replaceChildren();
   // Ledger order = time order, even when contributor machines interleave.
-  const entries = (d.entries || []).slice().sort((a, b) => Date.parse(a.period_end) - Date.parse(b.period_end));
+  const entries = (b.entries || []).slice().sort((a, c) => Date.parse(a.period_end) - Date.parse(c.period_end));
   const max = Math.max(1, ...entries.map((e) => e.kg_central));
   for (const e of entries) {
     const li = document.createElement("li");
@@ -277,27 +388,78 @@ function render(d) {
     track.append(bar);
     const kg = document.createElement("span");
     kg.className = "kg";
-    kg.textContent = mass(e.kg_central) + " " + U().mass;
+    kg.textContent = fmtMass(e.kg_central);
     li.append(period, track, kg);
     list.append(li);
   }
 
-  $("notcounted").textContent = "Known undercounts, on purpose: " + d.not_counted + ".";
+  $("built-notcounted").textContent = "Known undercounts, on purpose: " + b.not_counted + ".";
 }
 
-// Cumulative line over time: central line + low–high wash. Crosshair snaps to
-// the nearest measurement; points are keyboard-focusable with the same tooltip.
-// Values are cumulated in canonical kg, converted to the display unit at the
-// last moment so labels, ticks, and tooltip always agree.
-function chart(d) {
+function renderRun(r) {
+  const body = $("run-body"), pending = $("run-pending");
+  if (!r) { body.hidden = true; pending.hidden = false; return; }
+  body.hidden = false; pending.hidden = true;
+
+  $("rt-daily").textContent = "~" + fmtMass(r.daily_kg.central);
+  $("rt-daily-range").textContent = "range " + rangeStr(r.daily_kg.low, r.daily_kg.high);
+  $("rt-cum-label").textContent = "Cumulative since " + day(r.since);
+  $("rt-cum").textContent = "~" + fmtMass(r.cumulative_kg.central);
+  $("rt-cum-range").textContent = "range " + rangeStr(r.cumulative_kg.low, r.cumulative_kg.high);
+  $("rt-space").textContent = "~" + fmtMass(r.per_space_daily_kg.central);
+
+  // Anchors scale to the cumulative-to-date central — the run section's most
+  // legible magnitude as the fleet grows (a single day is grams).
+  $("run-anchors-lede").textContent = "Cumulatively since " + day(r.since) +
+    ", that’s about the same CO₂e as, centrally:";
+  anchorList($("run-anchors"), r.cumulative_kg.central);
+  $("run-band").textContent = bandNote(r.cumulative_kg.low, r.cumulative_kg.high);
+
+  // Service breakdown: central daily kg per service (rows text, bars aria-hidden).
+  const list = $("run-bars");
+  list.replaceChildren();
+  const max = Math.max(1e-9, ...r.services.map((s) => s.daily_kg_central));
+  for (const s of r.services) {
+    const li = document.createElement("li");
+    const period = document.createElement("span");
+    period.className = "period";
+    period.textContent = s.name;
+    const track = document.createElement("span");
+    track.className = "track";
+    track.setAttribute("aria-hidden", "true");
+    const bar = document.createElement("span");
+    bar.className = "bar";
+    bar.style.width = (100 * s.daily_kg_central / max) + "%";
+    bar.style.display = "block";
+    track.append(bar);
+    const kg = document.createElement("span");
+    kg.className = "kg";
+    kg.textContent = fmtMass(s.daily_kg_central);
+    li.append(period, track, kg);
+    list.append(li);
+  }
+
+  const asof = new Date(r.generated_at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+  $("run-assumptions").textContent = "Estimated from ~" + r.vcpus.toLocaleString() + " vCPUs drawing ~" +
+    r.watts.central.toLocaleString() + " W (central), a ~" + r.grid_g_per_kwh.central.toLocaleString() +
+    " g CO₂e/kWh grid and PUE ~" + r.pue + ", plus small explicit terms for object storage and bot " +
+    "inference; normalised over " + plur(r.spaces, "space") + ". Recomputed live at each publish (as of " +
+    asof + ").";
+}
+
+// Cumulative line over time (Built): central line + low–high wash. Crosshair
+// snaps to the nearest measurement; points are keyboard-focusable with the same
+// tooltip. Values are cumulated in canonical kg, converted to the display unit
+// at the last moment so labels, ticks, and tooltip always agree.
+function builtChart(b) {
   const svg = $("chart");
   svg.replaceChildren();
   const round1 = (v) => Math.round(v * 10) / 10;
   const disp = (kg) => nice(kg * U().massF);
   // Cumulate in period_end order across ALL sources; the curve starts at the
   // earliest period_start any source measured from.
-  const ordered = d.entries.slice().sort((a, b) => Date.parse(a.period_end) - Date.parse(b.period_end));
-  const t0 = Math.min(...d.entries.map((e) => Date.parse(e.period_start)));
+  const ordered = b.entries.slice().sort((a, c) => Date.parse(a.period_end) - Date.parse(c.period_end));
+  const t0 = Math.min(...b.entries.map((e) => Date.parse(e.period_start)));
   const pts = [{ t: t0, c: 0, lo: 0, hi: 0 }];
   let c = 0, lo = 0, hi = 0;
   for (const e of ordered) {

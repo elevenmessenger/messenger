@@ -43,6 +43,7 @@ async function init() {
   wireUpdates();
   wireCustomApps();
   wireTestPush();
+  wireResetInstanceKey();
   wireCreateAdmin();
   wireCreate();
   wireCreateAgent();
@@ -431,6 +432,30 @@ function wireCustomApps() {
 }
 
 // ---- notifications ------------------------------------------------------
+
+// The #785 break-glass: reset an orphaned shared (instance) key. Guarded by a
+// typed confirmation — this is the one admin action that permanently orphans
+// content (old-key photos/abouts/member apps), so a misclick must not fire it.
+function wireResetInstanceKey() {
+  const status = document.getElementById("resetKeyStatus");
+  document.getElementById("resetInstanceKey").onclick = async () => {
+    const word = prompt(
+      "Reset this space's shared key?\n\n" +
+        "Profile photos, about-me notes and member-built apps locked with the old key are lost for good. " +
+        "Names return automatically; photos and apps must be re-added. Open groups close to invite-only. " +
+        "Messages are untouched.\n\nType RESET to confirm.",
+    );
+    if (word === null) return;
+    if (word.trim().toUpperCase() !== "RESET") {
+      status.textContent = "Not reset — confirmation didn't match.";
+      return;
+    }
+    const res = await api("POST", "/api/admin/instance-key/reset");
+    status.textContent = res.ok
+      ? "Shared key reset. The next member to open the app mints a fresh one."
+      : "Couldn't reset — try again.";
+  };
+}
 
 function wireTestPush() {
   document.getElementById("testPush").onclick = async () => {

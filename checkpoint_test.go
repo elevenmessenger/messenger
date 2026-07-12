@@ -110,7 +110,10 @@ func TestJournalCoversRemoveUserPurge(t *testing.T) {
 	for _, r := range journalRows(t, srv.db) {
 		kinds = append(kinds, r.Kind)
 	}
-	want := []string{"msg", "msg", "delete", "delete"}
+	// Two sends, their purge deletes, then the purge's tombstones (#765) —
+	// real rows clients replay, so each carries its own 'msg' journal row
+	// (an unexplained messages row would read as tampering to a verifier).
+	want := []string{"msg", "msg", "delete", "delete", "msg", "msg"}
 	if len(kinds) != len(want) {
 		t.Fatalf("journal kinds %v, want %v", kinds, want)
 	}
@@ -438,7 +441,7 @@ func TestCheckpointColumnsMatchPayload(t *testing.T) {
 // write site, update the expected counts here.
 func TestMessageWritesAreJournaled(t *testing.T) {
 	want := map[string]int{ // file → number of messages-table write statements
-		"db.go": 7, // insertMessage, editMessage, deleteMessage (delete + tombstone insert), removeUser ×2, deliverScheduledMessage
+		"db.go": 8, // insertMessage, editMessage, deleteMessage (delete + tombstone insert), removeUser ×3 (purge tombstone insert #765 + delete ×2), deliverScheduledMessage
 	}
 	re := regexp.MustCompile(`INSERT INTO messages|UPDATE messages|DELETE FROM messages`)
 	files, err := filepath.Glob("*.go")

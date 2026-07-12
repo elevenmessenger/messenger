@@ -172,6 +172,11 @@ Frontend module layout:
   retiring the original chat).
 - `format.js`, `ui.js` — **pure, framework-free helpers kept separate so they're
   unit-testable in Node** (`tokenizeText`, `formatBytes`, `shouldSend`).
+- `store.js` — the local message store (#457): IndexedDB cache of RAW server
+  responses (ciphertext rows + wrapped keys, never plaintext) that boot and
+  thread-opens hydrate from before reconciling over the network. Its pure
+  decision helpers are Node-tested (`test/store.test.mjs`); the DB is
+  `lchat-store`, deliberately separate from the SW's version-pinned `lchat` DB.
 - `apps.js` + `apps/*.js` — the mini-app framework and the apps themselves (one
   self-contained file each). See `web/static/apps/README.md`.
 - `push.js` / `sw.js` — push subscription + service worker.
@@ -277,6 +282,12 @@ open with the note itself) carry the 🤖 on their first line.
   render inline, occupying layout space — nothing overlays content someone may
   be reading or about to tap. Existing floating-`#toast` uses migrate to
   inline feedback as they're touched (see `docs/onboarding-and-home-server.md`).
+- 🤖 **Every displayed number pluralises and localises.** Any count shown with
+  a label handles pluralisation ("1 contributor" / "2 contributors" — never
+  "1 contributors"), and digits render with locale delimiting
+  (`toLocaleString()` on web / `NumberFormatter`–`Text(_, format:)` on
+  native: 2,723 not 2723; prefer `font-variant-numeric: tabular-nums` where
+  columns align). Never concatenate a bare `n + " things"`.
 - 🤖 **Accessibility is a shipping requirement — WCAG 2.2 AA** (statement:
   `docs/accessibility.md`). New/changed UI is keyboard-operable with visible,
   managed focus; icon-only controls are labelled (give DOM nodes their ARIA as
@@ -501,7 +512,9 @@ sessions (they trample each other):
   stored in 1Password — everything about them dies with the session.
 - Corollary for fleet-wide operations (channel changes, unpin sweeps,
   `deploy --all`): check `lchat update status` first — every `AUTO=pinned`
-  row is someone's live canary; leave it alone.
+  row is someone's live canary; leave it alone. (`deploy --all --version`
+  now skips pinned rows by itself; `--include-pinned` is the deliberate
+  override. The check still matters for channel changes and unpin sweeps.)
 
 ## Dev CLI (`tools/dev`)
 

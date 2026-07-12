@@ -105,7 +105,7 @@ public func typeaheadItems(_ token: ComposerToken, roster: [RosterEntry],
         // the 8-item cap can only ever hide the TAIL of the bot list (the
         // web's cap victim is /profile too), never /me, which the previous
         // append-last ordering silently dropped in every botful thread.
-        let floor = WebPanelCommands.catalog + [meCommand]
+        let floor = WebPanelCommands.catalog + [meCommand, integrityCommand]
             + botCommands.filter { hasBot || clientAnswered.contains($0.name) }
         // Deduplicate by name (case-insensitive) to avoid showing the same command twice
         var seen = Set<String>()
@@ -159,6 +159,11 @@ let clientAnswered: Set<String> = ["/theme", "/themes"]
 // /me is handled by the composer itself (SlashCommand.parseMe) — listed so the
 // "/" typeahead surfaces it everywhere, like the web's commandCatalog does.
 let meCommand = (name: "/me", desc: "post an action line, e.g. /me waves")
+
+// /integrity is client-answered (SlashCommands.swift → the private report),
+// per-instance, so it's offered in every thread like /me — the native twin of
+// the web's registerFloorCommand("/integrity") entry (shell.js).
+let integrityCommand = (name: "/integrity", desc: "check this space's tamper-evidence (only you see it)")
 
 // ---- emoji (emoji.js) -----------------------------------------------------
 
