@@ -330,6 +330,14 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 				!s.db.messageInThread(in.MessageID, in.ThreadID) {
 				continue
 			}
+			// Edits share the message bucket — each one broadcasts to the whole
+			// thread, so edit-churn is just message spam wearing a hat. (Typing
+			// and ephemeral relays stay unthrottled on purpose: never stored,
+			// never pushed, and burning message tokens on typing beats would
+			// starve real sends.)
+			if s.db.userRole(userID) != "admin" && !s.brake().messages.allow(userID) {
+				continue
+			}
 			m, ok, err := s.db.editMessage(in.MessageID, in.Blob, userID, editWindow)
 			if err != nil {
 				log.Println("edit message:", err)
