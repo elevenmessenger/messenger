@@ -20,43 +20,11 @@
 <meta name="color-scheme" content="light dark" />
 <title>Eleven — the carbon tally</title>
 <link rel="icon" type="image/png" href="./icon-192.png" />
+<link rel="stylesheet" href="./status.css" />
 <style>
-  /* Same validated palette roles as index.html (dataviz six-checks, light +
-     dark); violet series hue, secondary ink for all small text (>=4.5:1). */
-  :root {
-    --plane: #f9f9f7; --surface: #fcfcfb;
-    --ink: #0b0b0b; --ink-2: #52514e;
-    --grid: #e1e0d9; --border: rgba(11,11,11,0.10);
-    --series: #4a3aa7;
-    --bad: #b23030; --bad-mark: #d03b3b;
-    --link: #4a3aa7;
-  }
-  @media (prefers-color-scheme: dark) {
-    :root {
-      --plane: #0d0d0d; --surface: #1a1a19;
-      --ink: #ffffff; --ink-2: #c3c2b7;
-      --grid: #2c2c2a; --border: rgba(255,255,255,0.10);
-      --series: #9085e9;
-      --bad: #e66767; --bad-mark: #e66767;
-      --link: #9085e9;
-    }
-  }
-  * { box-sizing: border-box; margin: 0; }
-  body {
-    background: var(--plane); color: var(--ink);
-    font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
-    padding: 24px 16px 48px;
-  }
-  .wrap { max-width: 760px; margin: 0 auto; }
-  a { color: var(--link); }
-  a:focus-visible { outline: 2px solid var(--series); outline-offset: 2px; border-radius: 4px; }
-
-  header { display: flex; align-items: center; gap: 14px; margin-bottom: 6px; }
-  header img { width: 44px; height: 44px; border-radius: 10px; }
-  header h1 { font-size: 22px; font-weight: 650; }
-  header .brand { color: var(--ink-2); font-size: 14px; }
-  .lede { color: var(--ink-2); margin: 6px 0 2px; }
-  .asof { font-weight: 600; margin: 0; }
+  /* Carbon-page-only styles — the Built/Run sections, units toggle, everyday
+     anchors, accrual chart, and the ledger bars' wider columns. Everything
+     shared (tokens, header, nav, .bars base, #error, footer) is in status.css. */
 
   .row { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin: 12px 0 24px; }
   .row h2 { margin: 0; }
@@ -114,24 +82,14 @@
   #tip .sub { color: var(--ink-2); }
   .pt:focus-visible { outline: 2px solid var(--series); outline-offset: 2px; border-radius: 50%; }
 
-  /* Horizontal-bar list: the Built ledger (per-period) and the Run breakdown
-     (per-service) share this mark spec — rows are real text, bars aria-hidden. */
-  .bars { list-style: none; padding: 0; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; }
-  .bars li { display: grid; grid-template-columns: minmax(120px, 200px) 1fr 5.5em; align-items: center; gap: 12px; padding: 10px 16px; }
-  .bars li + li { border-top: 1px solid var(--grid); }
+  /* Built ledger + Run breakdown both use .bars (base in status.css); they
+     just want a wider first column + a kg cell. */
+  .bars li { grid-template-columns: minmax(120px, 200px) 1fr 5.5em; }
   .bars .period { font-size: 14px; font-weight: 600; }
   .bars .basis { display: block; font-size: 12px; font-weight: 400; color: var(--ink-2); }
-  .bars .track { height: 12px; }
-  .bars .bar { height: 12px; min-width: 2px; background: var(--series); border-radius: 0 4px 4px 0; }
   .bars .kg { font-size: 14px; color: var(--ink-2); text-align: right; font-variant-numeric: tabular-nums; }
 
   #run-pending { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; color: var(--ink-2); }
-
-  #error { display: none; background: var(--surface); border: 1px solid var(--bad-mark); border-radius: 12px; padding: 14px 16px; margin-bottom: 24px; }
-  #error.show { display: block; }
-
-  footer { margin-top: 36px; color: var(--ink-2); font-size: 14px; }
-  footer p { margin-top: 6px; }
 </style>
 </head>
 <body>
@@ -143,6 +101,14 @@
       <h1>The carbon tally</h1>
     </div>
   </header>
+  <nav class="status-nav" aria-label="Status">
+    <a href="./index.html">Fleet</a>
+    <a href="./books.html">Income &amp; Expenditure</a>
+    <a href="./security.html">Security</a>
+    <span aria-current="page">Carbon use</span>
+    <a href="./contributors.html">Contributors</a>
+    <a href="./prompts.html">Prompt Ledger</a>
+  </nav>
   <p class="lede">Eleven is AI-written, and the honest carbon ledger has two
   halves: what it cost to <em>build</em> the app (the AI tokens spent writing
   it) and what it costs to <em>run</em> it (every service in the fleet, every
@@ -222,7 +188,6 @@
   </section>
 
   <footer>
-    <p><a href="./index.html">Fleet status</a> · <a href="./books.html">The books</a> · <a href="./contributors.html">Contributors</a></p>
     <p>The build tally accrues when we re-measure (at least weekly — it’s
     committed to the repo and republished with these dashboards). The run
     estimate is recomputed live at each publish. How the two compare in full is

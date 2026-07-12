@@ -105,9 +105,11 @@
 #                       (an account API token — read-only use here, never
 #                       echoed — plus the numeric account id).
 #   /opt/lchat/status-pages/ — the viewer pages, copied from web/status/
-#                       (index.html, books.html, carbon.html, carbon.json,
-#                       contributors.html, contributors.json, security.html,
-#                       security.json, icon-192.png).
+#                       (status.css, index.html, books.html, carbon.html,
+#                       carbon.json, contributors.html, contributors.json,
+#                       security.html, security.json, prompts.html,
+#                       icon-192.png). status.css is the shared stylesheet every
+#                       page links; it uploads before the pages (see publish()).
 #   aws CLI + sqlite3 (apt install awscli sqlite3).
 set -euo pipefail
 
@@ -1030,6 +1032,11 @@ publish() {
   # The viewer pages + brand mark (from web/status/, staged on the box).
   # Re-uploading tiny idempotent files every run self-heals a missed copy.
   if [ -d "$PAGES_DIR" ]; then
+    # The shared stylesheet goes up FIRST, before any page that <link>s it, so a
+    # freshly-uploaded page is never served ahead of its styles (a page fetched
+    # in the gap would render unstyled until it revalidates). Same-origin in the
+    # status bucket — no third-party request, so the privacy line holds.
+    [ -f "$PAGES_DIR/status.css" ]   && upload "$PAGES_DIR/status.css"   status.css   "text/css; charset=utf-8" "max-age=300"
     [ -f "$PAGES_DIR/index.html" ]   && upload "$PAGES_DIR/index.html"   index.html   "text/html; charset=utf-8" "max-age=300"
     [ -f "$PAGES_DIR/books.html" ]   && upload "$PAGES_DIR/books.html"   books.html   "text/html; charset=utf-8" "max-age=300"
     [ -f "$PAGES_DIR/carbon.html" ]  && upload "$PAGES_DIR/carbon.html"  carbon.html  "text/html; charset=utf-8" "max-age=300"

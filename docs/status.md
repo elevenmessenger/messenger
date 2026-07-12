@@ -54,7 +54,13 @@ public *ledger* repo is still roadmap — see `docs/planet-scale.md`).
 
 Pieces: generator `deploy/status-publish.sh` (box timer, mirrors
 `deploy/fleet-backup.sh`), viewer pages `web/status/`, bucket + IAM
-`infra/prod/status.tf`, contract test `test/status-contract.test.mjs`.
+`infra/prod/status.tf`, contract test `test/status-contract.test.mjs`. All six
+pages share one stylesheet, `web/status/status.css` — the design tokens, the
+brand masthead, the six-item nav that steps through every dashboard, and the
+common components (tiles, bar lists, notes, footer). Each page keeps only a
+small inline `<style>` for its own bits. It's same-origin in the status bucket
+(no third-party request — the privacy line holds), and the publish script
+uploads it *before* the pages so a page is never served ahead of its styles.
 
 ## The privacy rules (non-negotiable)
 
@@ -357,6 +363,37 @@ transcript, but that becomes a *requirement* on other contributors only once
 agreed with them — don't encode it as a rule anywhere until that conversation
 has happened.
 
+**Bucket layout is per-contributor** — corpora can never clobber each other:
+
+```
+prompts/contributors.json        ← the manifest: [{ slug, name }] the page merges
+prompts/<slug>/index.json        ← one prefix per contributor (slug = kebab-cased
+prompts/<slug>/prompts.json        --contributor name); everything the tool
+prompts/<slug>/issues.json         builds lands under the contributor's own slug
+prompts/<slug>/<session>.jsonl
+prompts/<slug>/<session>.sum.json
+```
+
+The tool merges this machine's entry into the *live* manifest (a public read —
+no creds needed) before writing contributors.json, so uploading it never drops
+other contributors. If it prints the OFFLINE warning, don't upload the
+manifest from that build — re-run online.
+
+**How another contributor joins** (their choice, per the policy above): run
+the tool on their machine with `--contributor "Their Name"` (plus their own
+`--personal` / `--sessions` files and the security sweep — same rules for
+everyone), then publish their prefix one of two ways:
+
+- **With bucket creds** (mint a scoped IAM key allowing PutObject on
+  `prompts/<their-slug>/*` + `prompts/contributors.json` only): run the two
+  `aws s3` commands the tool prints — `sync` of their own prefix, `cp` of the
+  manifest.
+- **Without creds**: `tar czf corpus.tgz -C <out>/prompts <slug>
+  contributors.json` and hand the tarball to an operator, who extracts and
+  runs the same two commands from the router box (`set -a; . /data/status.env;
+  set +a` for the creds). The operator never edits the corpus — the
+  contributor's build is what publishes, fail-closed scan and all.
+
 Accruing a machine's sessions:
 
 1. `node tools/prompt-registry.mjs --out <dir>` (from the repo root) — sweeps
@@ -367,12 +404,21 @@ Accruing a machine's sessions:
    whole-corpus-per-machine for now; per-session accrual can come later if
    two machines ever need to merge into one index.
 2. Upload the corpus straight to the status bucket (it's far too large to
-   commit — a quarter GB and growing):
-   `aws s3 sync <dir>/prompts s3://eleven-status-<account>/prompts
-   --cache-control max-age=300` (run it on the box with the status-publisher
-   creds — `set -a; . /data/status.env; set +a` — or anywhere with
-   equivalent PutObject rights).
-3. `prompts.html` itself is a committed viewer page: copy it to the box's
+   commit — a quarter GB and growing). The tool prints the exact commands:
+   `aws s3 sync <dir>/prompts/<slug> s3://eleven-status-<account>/prompts/<slug>
+   --delete --cache-control max-age=300`, then `aws s3 cp` the manifest (run
+   on the box with the status-publisher creds — `set -a; . /data/status.env;
+   set +a` — or anywhere with equivalent PutObject rights). Sync **only your
+   own prefix**; the manifest upload is a `cp`, never a sync with `--delete`
+   at the `prompts/` root, which would erase other contributors.
+3. Commit the hash ledger entry (the tool prints the exact command): the
+   corpus's `manifest.sha256.json` goes to the **public**
+   `elevenmessenger/releases` repo at `prompt-registry/<slug>.json` via
+   `gh api -X PUT`. Its git history is the registry's tamper-evidence — a
+   few KB per accrual, and any after-the-fact change to a published
+   transcript shows as a dated hash change. (The manifest also uploads with
+   the corpus, so the bucket is self-describing.)
+4. `prompts.html` itself is a committed viewer page: copy it to the box's
    `/opt/lchat/status-pages/` like the other pages; the 5-minute publish
    re-uploads it.
 
@@ -397,8 +443,9 @@ Accruing a machine's sessions:
    completion key), and `STATUS_DNSIMPLE_TOKEN=…` + `STATUS_DNSIMPLE_ACCOUNT=…`
    (a DNSimple account API token — read-only use here, never echoed — plus
    the numeric account id). `chown lchat:lchat`, `chmod 0600`.
-3. **Pages on the box**: `scp web/status/{index.html,books.html,carbon.html,carbon.json,contributors.html,contributors.json,security.html,security.json,icon-192.png}
-   root@<box>:/opt/lchat/status-pages/`.
+3. **Pages on the box**: `scp web/status/{status.css,index.html,books.html,carbon.html,carbon.json,contributors.html,contributors.json,security.html,security.json,prompts.html,icon-192.png}
+   root@<box>:/opt/lchat/status-pages/`. `status.css` is the shared stylesheet
+   every page links (uploaded before the pages by the publish script).
 4. **Install the timer**: `scp deploy/status-publish.sh root@<box>:/opt/lchat/`
    then `ssh root@<box> /opt/lchat/status-publish.sh install`. The unit runs
    as the `lchat` user (least privilege: registry + cloud env are lchat-owned;
