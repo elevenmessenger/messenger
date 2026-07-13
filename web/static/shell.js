@@ -125,6 +125,7 @@ import "/static/apps/dnsimple.js";
 import "/static/apps/stripe.js";
 import "/static/apps/hubspot.js";
 import "/static/apps/github.js";
+import { openThreadView } from "/static/apps/views.js"; // views: bot-created data surfaces (docs/views.md); also registers the app
 import "/static/apps/emoji.js"; // /emoji — the command-panel reference app
 import "/static/apps/gif.js"; // /gif — Giphy search in a command panel (bring-your-own key; posts via ctx.host.gif)
 import { startTour } from "/static/apps/tutorial.js"; // also registers the /tutorial floor command
@@ -337,6 +338,10 @@ const CHIP_RUNNERS = {
   // stays as-is (returns null), since the tour appears below it in the feed.
   open_tutorial: () => (startTour((spec) => appendNotice(activeId, spec)), null),
   open_thread: (a) => (openThreadById(a.thread), null),
+  // Open a bot-created view in this chat (docs/views.md): pins the view's
+  // panel above the feed from state already folded here. Returns the in-place
+  // line when the view isn't in the fold (yet) — never throws.
+  open_view: (a) => openThreadView(activeId, a.view) || null,
   // The memory scratchpad, for the thread the chip was tapped in (the chip is
   // sidecar-attached on every remember/forget write — transparency + the door
   // in one tap). Returns null: the chip keeps its label for re-taps.
@@ -407,6 +412,7 @@ const chipLabel = (a) =>
     open_profile: "Edit my profile",
     open_tutorial: "Take the tour",
     open_thread: "Open the chat",
+    open_view: "Open the view",
     open_memory: "See what I remember",
     service_op: `Run ${a.op} on ${a.service}`,
     service_research: `Look at ${(a.services || []).join(" & ")} (read-only)`,
@@ -1268,12 +1274,14 @@ async function boot() {
 }
 
 // Fade out and remove the full-screen loading cover (shown until the app's first
-// meaningful paint). Idempotent — safe to call from any entry path. If a quote
-// is mid-display on the boot scene, the reveal waits until it's been readable.
+// meaningful paint). Idempotent — safe to call from any entry path. The cover
+// assembles in stages (bootscene.js), and the reveal waits out whatever it had
+// time to show: a posed brand gets its beat, a quote its read, the full scene
+// its punch to eleven.
 function hideLoading() {
   const el = document.getElementById("app-loading");
   if (!el) return;
-  const clicked = finishBootScene(); // the scene punches to eleven — let it land
+  const clicked = finishBootScene(); // the dwell the staged cover is owed — let it land
   setTimeout(() => {
     // cover-out, NOT the global .hidden — that's display:none !important and
     // would snap the cover off with no cross-fade.

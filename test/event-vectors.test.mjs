@@ -4,6 +4,9 @@ import { allVectors } from "./event-vectors/index.js";
 // exports both as pure functions), not a reconstruction — grouping rules are
 // too easy to fork silently.
 import { viewItems, replyTarget } from "../web/static/apps/chat.js";
+// Views fold against the REAL app (views.js exports it) — its whole job is
+// clamping hostile events, so a reconstruction would test the wrong thing.
+import { viewsApp } from "../web/static/apps/views.js";
 
 // Import chat.js fold handlers — the ones we're testing.
 // The app.hostEvents from web/static/apps/chat.js.
@@ -524,6 +527,18 @@ allVectors.admin.forEach((vector) => {
       }
     });
   }
+});
+
+// Views vectors (docs/views.md) — folded by the real handlers, so the clamps
+// (url schemes, caps, update-never-creates) are pinned exactly as shipped.
+allVectors.views.forEach((vector) => {
+  test(`views: ${vector.name} — folds to the expected state`, () => {
+    const state = { views: (vector.initial_state && vector.initial_state.views) || [] };
+    const fold = viewsApp.events[vector.event.type];
+    assert.strictEqual(typeof fold, "function", `views app owns ${vector.event.type}`);
+    const result = fold(state, vector.event);
+    assert.deepStrictEqual(result.views, vector.expected_state_update.views, "views state should match the vector exactly");
+  });
 });
 
 if (fails) process.exit(1);

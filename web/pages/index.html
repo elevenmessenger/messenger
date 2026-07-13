@@ -85,10 +85,11 @@
 <div id="app-loading" class="app-loading">
   <!-- The boot scene (bootscene.js): smoke and dust in a haze-filled room, lit
        from below by an UNSEEN 11-segment meter — two strips of light from the
-       bottom corners converging behind the server's avatar. Green drifts up
-       while loading; at ready it slams to eleven and bows out. The children
-       stay hidden until startBootScene poses them (.scene-on) so the embed and
-       signed-out paths, which never start the scene, show only the plain bg. -->
+       bottom corners converging behind the server's avatar. The cover
+       assembles in stages as a boot takes longer (spinner → brand → quote →
+       smoke); at ready it slams to eleven and bows out. The children stay
+       hidden (opacity 0) until bootscene.js poses them, so the embed and
+       signed-out paths, which never run the scene, show only the plain bg. -->
   <canvas class="boot-canvas" id="boot-canvas" aria-hidden="true"></canvas>
   <div class="boot-brand" id="boot-brand">
     <div class="boot-avatar" id="boot-avatar-tile" aria-hidden="true">

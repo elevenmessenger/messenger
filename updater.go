@@ -816,6 +816,7 @@ func statusPrefs(rt Route) (updatePrefs, error) {
 func runUpdateStatus(args []string) {
 	fs := flag.NewFlagSet("update status", flag.ExitOnError)
 	registryPath := fs.String("registry", envOr("LCHAT_REGISTRY", "/data/registry.db"), "router registry SQLite path")
+	probe := fs.Bool("probe", false, "also read each instance's socket /api/version — the build it's ACTUALLY serving, which an awake hibernating instance can lag behind its symlink (docs/awake-instance-convergence.md)")
 	_ = fs.Parse(reorderFlagsFirst(fs, args))
 
 	reg, err := openRegistry(*registryPath)
@@ -829,7 +830,12 @@ func runUpdateStatus(args []string) {
 	m, merr := fetchReleaseManifest(releaseManifestURL)
 	bake := loadFirstSeen()
 
-	fmt.Printf("%-34s %-8s %-8s %-12s %s\n", "HOST", "CHANNEL", "AUTO", "CURRENT", "AVAILABLE")
+	if *probe {
+		fmt.Printf("%-34s %-8s %-8s %-12s %-12s %s\n", "HOST", "CHANNEL", "AUTO", "SYMLINK", "SERVING", "AVAILABLE")
+	} else {
+		fmt.Printf("%-34s %-8s %-8s %-12s %s\n", "HOST", "CHANNEL", "AUTO", "CURRENT", "AVAILABLE")
+	}
+	staleServing := false
 	for _, rt := range routes {
 		if rt.Kind != "instance" {
 			continue
@@ -874,7 +880,24 @@ func runUpdateStatus(args []string) {
 				}
 			}
 		}
-		fmt.Printf("%-34s %-8s %-8s %-12s %s\n", rt.Host, channel, auto, cur, avail)
+		if *probe {
+			// The build the process is actually serving (vs. the symlink `cur`).
+			serving, ok := probeVersion(rt.Socket)
+			if !ok {
+				serving = "asleep" // socket didn't answer — hibernating, converges on wake
+			} else if serving != cur {
+				serving += " ⚠" // awake but stale: symlink moved, process didn't
+				staleServing = true
+			}
+			fmt.Printf("%-34s %-8s %-8s %-12s %-12s %s\n", rt.Host, channel, auto, cur, serving, avail)
+		} else {
+			fmt.Printf("%-34s %-8s %-8s %-12s %s\n", rt.Host, channel, auto, cur, avail)
+		}
+	}
+	if staleServing {
+		fmt.Println("\n⚠ = awake but serving an older build than its symlink names (a running process doesn't follow the")
+		fmt.Println("    symlink). Converges on next sleep/wake, or cycle now with: lchat hibernate <host> --off && … --on")
+		fmt.Println("    (docs/awake-instance-convergence.md).")
 	}
 	if merr != nil {
 		fmt.Printf("(no manifest: %v)\n", merr)

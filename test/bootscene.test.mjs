@@ -1,7 +1,8 @@
 // Tests for the boot scene's pure timing/geometry (the light's band math, the
-// quote fade envelope, the reading-time guarantee).  node test/bootscene.test.mjs
+// quote fade envelope, the staged cover's dwell guarantees).  node test/bootscene.test.mjs
 import assert from "node:assert/strict";
-import { BANDS, bandLight, quoteOpacity, finishWait } from "../web/static/bootscene.js";
+import { readFileSync } from "node:fs";
+import { BANDS, bandLight, quoteOpacity, finishWait, coverWait, validQuoteLib } from "../web/static/bootscene.js";
 
 let failures = 0;
 async function test(name, fn) {
@@ -86,6 +87,47 @@ test("reading-time guarantee: a fresh quote delays the punch, an old one doesn't
   assert.equal(finishWait(1000, 4500), 3500);
   assert.equal(finishWait(4500, 4500), 0);
   assert.equal(finishWait(60000, 4500), 0, "a long-displayed quote owes nothing");
+});
+
+test("staged cover: nothing assembled → no dwell owed", () => {
+  assert.equal(coverWait(null, null), 0, "a fast boot fades before any stage enters");
+});
+
+test("staged cover: an entered brand gets its fade plus a beat", () => {
+  assert.equal(coverWait(0, null), 850, "just entered: full fade (350) + dwell (500)");
+  assert.equal(coverWait(600, null), 250);
+  assert.equal(coverWait(850, null), 0, "dwell spent — exactly when the quote's stage may open");
+  assert.equal(coverWait(60000, null), 0);
+});
+
+test("staged cover: an entered quote gets its fade plus a read, subsuming the brand", () => {
+  assert.equal(coverWait(9999, 0), 3200, "just dealt: full fade (2200) + read (1000)");
+  assert.equal(coverWait(9999, 2200), 1000, "fully faded in — the read is still owed");
+  assert.equal(coverWait(9999, 3200), 0, "read spent — exactly when the smoke's stage may open");
+  assert.equal(coverWait(null, 0), 3200, "the quote's guarantee stands on its own");
+});
+
+test("validQuoteLib accepts only a real library", () => {
+  const good = Array.from({ length: 25 }, (_, i) => [`quote ${i}`, `who ${i}`]);
+  assert.ok(validQuoteLib(good));
+  assert.ok(!validQuoteLib(null), "null");
+  assert.ok(!validQuoteLib("[]"), "a string");
+  assert.ok(!validQuoteLib([]), "empty");
+  assert.ok(!validQuoteLib(good.slice(0, 10)), "too small to be the library");
+  assert.ok(!validQuoteLib(Array.from({ length: 25 }, () => ["text only"])), "pairs missing an attribution");
+  assert.ok(!validQuoteLib(Array.from({ length: 25 }, () => ["", "who"])), "empty quote text");
+});
+
+test("the shipped library is valid, generous, and deduped", () => {
+  const lib = JSON.parse(readFileSync(new URL("../web/static/quotes.json", import.meta.url), "utf8"));
+  assert.ok(validQuoteLib(lib), "shape: an array of [text, attribution] pairs");
+  assert.ok(lib.length >= 300, `to-a-human enormous: only ${lib.length} quotes`);
+  const texts = new Set(lib.map((q) => q[0]));
+  assert.equal(texts.size, lib.length, "no duplicate quote texts");
+  for (const [text, attr] of lib) {
+    assert.ok(text.length <= 240, `fits the card: "${text.slice(0, 50)}…" is ${text.length} chars`);
+    assert.ok(attr.length <= 120, `attribution fits: "${attr.slice(0, 50)}…"`);
+  }
 });
 
 process.exit(failures ? 1 : 0);

@@ -92,8 +92,33 @@ public struct CkptAlert: Codable, Sendable, Equatable {
 public struct CkptPageResult: Sendable {
     public var head: CkptHead?
     public var hist: [CkptGossip]      // verified (seqTo, chain) boundary pairs
+    public var roots: [String]         // verified checkpoint roots (inclusion-proof trust)
     public var alerts: [CkptAlert]
     public var fatal: Bool             // a non-`keep` alert stopped the walk
+}
+
+/// One journal event proven to be in a committed checkpoint's Merkle tree
+/// (docs/tamper-evidence.md client sampling). The wire shape from
+/// GET /api/checkpoint-proof (checkpoint.go inclusionProof). The client
+/// recomputes the leaf from the row fields, walks the audit path, and checks
+/// the root against a checkpoint it already trusts via the signed chain.
+public struct InclusionProof: Codable, Sendable {
+    public let seq: Int64
+    public let ts: Int64
+    public let kind: String
+    public let msg_id: Int64
+    public let thread_id: String
+    public let blob_hash: String
+    public let checkpoint_id: Int64
+    public let root: String
+    public let leaf_index: Int
+    public let tree_size: Int
+    public let audit_path: [String]   // hex sibling hashes, bottom-up
+}
+
+public struct CheckpointProofResponse: Codable, Sendable {
+    public let proofs: [InclusionProof]?
+    public let committed_to: Int64?
 }
 
 // MARK: - Pure verification core (nonisolated, vector-pinned)
@@ -130,6 +155,7 @@ public enum Checkpoint {
     public static func verifyPage(_ rows: [CheckpointRow], prior: CkptHead?, checkSigs: Bool) -> CkptPageResult {
         var alerts: [CkptAlert] = []
         var hist: [CkptGossip] = []
+        var roots: [String] = []   // root is chain-hash-bound below, so trusting it is sound
         var head = prior
         var pub = prior?.pub
         let now = Int64(Date().timeIntervalSince1970)
@@ -174,9 +200,85 @@ public enum Checkpoint {
             pub = payload.pub
             head = CkptHead(id: cp.id, seqTo: payload.seq_to, chain: payload.chain, pub: payload.pub)
             hist.append(CkptGossip(seqTo: payload.seq_to, chain: payload.chain))
+            roots.append(payload.root)
         }
         let fatal = alerts.contains { $0.keep != true }
-        return CkptPageResult(head: head, hist: hist, alerts: alerts, fatal: fatal)
+        return CkptPageResult(head: head, hist: hist, roots: roots, alerts: alerts, fatal: fatal)
+    }
+
+    // MARK: - Inclusion proofs (mirror checkpoint.go / integrity.js)
+
+    static let leafDomain = "lchat-ckpt-leaf\n"
+    static let nodeDomain = "lchat-ckpt-node\n"
+
+    private static func hex(_ d: [UInt8]) -> String { d.map { String(format: "%02x", $0) }.joined() }
+    private static func fromHex(_ s: String) -> [UInt8]? {
+        guard s.count % 2 == 0 else { return nil }
+        var out = [UInt8](); out.reserveCapacity(s.count / 2)
+        var i = s.startIndex
+        while i < s.endIndex {
+            let j = s.index(i, offsetBy: 2)
+            guard let b = UInt8(s[i..<j], radix: 16) else { return nil }
+            out.append(b); i = j
+        }
+        return out
+    }
+
+    /// leafHashHex mirrors journalLeafHash — the domain-separated hash of a
+    /// journal row (the tree's leaf). Field order is wire format (checkpoint.go).
+    public static func leafHashHex(seq: Int64, ts: Int64, kind: String, msgID: Int64, blobHash: String, threadID: String) -> String {
+        let enc = leafDomain + String(seq) + "\n" + String(ts) + "\n" + kind + "\n"
+            + String(msgID) + "\n" + blobHash + "\n" + threadID
+        return hex(Array(SHA256.hash(data: Data(enc.utf8))))
+    }
+
+    private static func nodeHash(_ l: [UInt8], _ r: [UInt8]) -> [UInt8] {
+        var data = Data(nodeDomain.utf8); data.append(contentsOf: l); data.append(contentsOf: r)
+        return Array(SHA256.hash(data: data))
+    }
+
+    /// rootFromAuditPath recomputes the Merkle root from a leaf (hex), its index
+    /// m in a tree of n leaves, and its audit path (hex siblings, bottom-up) —
+    /// the exact mirror of checkpoint.go's rootFromAuditPath. Returns the root
+    /// hex, or nil on a malformed proof.
+    public static func rootFromAuditPath(leafHex: String, m: Int, n: Int, pathHex: [String]) -> String? {
+        guard m >= 0, m < n, let leaf = fromHex(leafHex) else { return nil }
+        var path: [[UInt8]] = []
+        for h in pathHex { guard let b = fromHex(h) else { return nil }; path.append(b) }
+        func recompute(_ leaf: [UInt8], _ m: Int, _ n: Int, _ path: [[UInt8]]) -> [UInt8]? {
+            if n == 1 { return path.isEmpty ? leaf : nil }
+            if path.isEmpty { return nil }
+            var k = 1
+            while k * 2 < n { k *= 2 }
+            let sibling = path[path.count - 1]
+            let rest = Array(path[0..<(path.count - 1)])
+            if m < k {
+                guard let left = recompute(leaf, m, k, rest) else { return nil }
+                return nodeHash(left, sibling)
+            }
+            guard let right = recompute(leaf, m - k, n - k, rest) else { return nil }
+            return nodeHash(sibling, right)
+        }
+        guard let root = recompute(leaf, m, n, path) else { return nil }
+        return hex(root)
+    }
+
+    /// verifyInclusion checks one proof: recompute the leaf from its row fields,
+    /// walk the audit path, and confirm it reaches the proof's stated root. The
+    /// caller separately checks proof.root is a root it TRUSTS (via the signed
+    /// chain); this only proves the leaf is in that root's tree. Returns
+    /// (ok, recomputed root).
+    public static func verifyInclusion(_ p: InclusionProof) -> (ok: Bool, root: String?) {
+        let leaf = leafHashHex(seq: p.seq, ts: p.ts, kind: p.kind, msgID: p.msg_id, blobHash: p.blob_hash, threadID: p.thread_id)
+        let root = rootFromAuditPath(leafHex: leaf, m: p.leaf_index, n: p.tree_size, pathHex: p.audit_path)
+        return (root != nil && root == p.root, root)
+    }
+
+    /// blobHashHex commits to a stored ciphertext string the way the server does
+    /// (ciphertextHash = sha256 hex of the blob string), so a client sampling a
+    /// message can match the journal's blob_hash against what it holds.
+    public static func blobHashHex(_ blob: String) -> String {
+        hex(Array(SHA256.hash(data: Data(blob.utf8))))
     }
 
     /// gossipVerdict compares a peer's gossiped head against our verified head +

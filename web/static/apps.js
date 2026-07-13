@@ -97,6 +97,20 @@ injectStyles(
 }
 .cmd-panel-x:hover { color: var(--ink); background: var(--bubble-them); }
 .cmd-panel-body { padding: 8px 14px 10px; max-height: 34vh; overflow-y: auto; }
+/* The side placement: a full-height right column — a vertical sidebar for
+   list-shaped panels (views). The root reserves the gutter with padding, so
+   the column occupies real layout space (nothing floats over content); on
+   narrow screens it falls back to the in-flow bottom band. */
+@media (min-width: 721px) {
+  .chatapp-root.has-side-panel { padding-right: min(340px, 40%); }
+  .cmd-panel--side {
+    position: absolute; top: 0; right: 0; bottom: 0; width: min(340px, 40%);
+    border-top: none; border-left: 1px solid var(--border);
+    box-shadow: none;
+  }
+  .cmd-panel--side .cmd-panel-head { padding-top: 12px; }
+  .cmd-panel--side .cmd-panel-body { max-height: none; flex: 1 1 auto; }
+}
 /* An app's glyph avatar (sidebar + header) and the "app" badge on its row. */
 .app-avatar { display: flex; align-items: center; justify-content: center; background: var(--bubble-them); font-size: 18px; }
 .app-badge {

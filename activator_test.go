@@ -108,6 +108,13 @@ type fakeBackend struct {
 	dueVal     int64 // what the instance reports at the sleep-time next-due probe
 	dueErr     error // when non-nil, the probe fails (dead socket, missing token, …)
 
+	// execVerFn models the live/<host> target the child execs at spawn — start()
+	// returns it as the spawnVersion, exactly as s3Backend reads the symlink just
+	// before Start(). Nil → "" (unknown), which disables convergence, so tests
+	// that don't care are unaffected. Point it at the same source as the sweep's
+	// liveVer seam to model a symlink faithfully (both read the current target).
+	execVerFn func() string
+
 	// Bot sidecar co-spawn. sidecarStaged is hasSidecar's answer (false by
 	// default, so every pre-co-spawn test doubles as the "host without a
 	// sidecar spawns none" case); sidecarErr injects spawn failures.
@@ -153,18 +160,23 @@ func (b *fakeBackend) restore(context.Context, string, string) error {
 	return nil
 }
 
-func (b *fakeBackend) start(context.Context, Route) (actProc, error) {
+func (b *fakeBackend) start(context.Context, Route) (actProc, string, error) {
 	b.mu.Lock()
 	b.starts++
 	b.order = append(b.order, "start:instance")
 	gate := b.startGate
+	fn := b.execVerFn
 	proc := &fakeProc{label: "instance", rec: b}
 	b.procs = append(b.procs, proc)
 	b.mu.Unlock()
 	if gate != nil {
 		<-gate
 	}
-	return proc, nil
+	ver := ""
+	if fn != nil {
+		ver = fn()
+	}
+	return proc, ver, nil
 }
 
 func (b *fakeBackend) nextDue(context.Context, Route) (int64, error) {
@@ -391,6 +403,173 @@ func TestActivatorInflightKeepsAwake(t *testing.T) {
 	clk.advance(11 * time.Second)
 	a.sweepOnce()
 	waitFor(t, "hibernation", func() bool { return a.entryCount() == 0 })
+}
+
+// A ship repoints live/<host> under an awake child. A running process never
+// re-reads its symlink, so idle-hibernate is the only thing that converges an
+// instance — and an always-awake space (every bot-sidecar host) never idles.
+// The sweep closes that gap: it notices the drift and, after a grace window and
+// rate-limited to one per tick, gracefully cycles the child so its next wake
+// execs the new binary. See docs/awake-instance-convergence.md.
+func TestActivatorConvergesOnSymlinkRepoint(t *testing.T) {
+	a, b, clk, _ := testActivator(t, time.Hour) // idle far away — isolate the convergence path
+	var ver atomic.Value                        // the live/<host> symlink target; swapped to model a ship
+	ver.Store("v1")
+	// Model one symlink: the child execs whatever it points at now (execVerFn,
+	// frozen into spawnVersion at wake), and the sweep reads the current target
+	// (liveVer). A "ship" swaps ver; the running child keeps its frozen version.
+	a.liveVer = func(string) (string, error) { return ver.Load().(string), nil }
+	b.execVerFn = func() string { return ver.Load().(string) }
+
+	release, err := a.beginRequest(context.Background(), testRoute("one.example.com"))
+	if err != nil {
+		t.Fatalf("beginRequest: %v", err)
+	}
+	release()
+
+	// Symlink unchanged: never cycles, however long it stays awake.
+	clk.advance(3 * convergeGrace)
+	a.sweepOnce()
+	if a.entryCount() != 1 {
+		t.Fatal("cycled an instance whose symlink never moved")
+	}
+
+	// Ship: repoint the symlink. The first sweep after only starts the grace
+	// clock — it must not cycle yet, so a move-then-rollback never drops a live
+	// connection.
+	ver.Store("v2")
+	a.sweepOnce()
+	if a.entryCount() != 1 {
+		t.Fatal("cycled inside the grace window — a transient repoint would drop a live connection")
+	}
+
+	// Past the grace: gracefully cycle (stop → final checkpoint → lease release →
+	// asleep). The reconnecting client/sidecar would wake it onto v2.
+	clk.advance(convergeGrace + time.Second)
+	a.sweepOnce()
+	waitFor(t, "convergence cycle", func() bool { return a.entryCount() == 0 })
+	if !b.lastProc().isStopped() {
+		t.Fatal("stale instance's process was not stopped")
+	}
+	if !b.lastRep().isClosed() {
+		t.Fatal("convergence cycle skipped the final checkpoint / lease release")
+	}
+
+	// Re-wake against the now-current symlink: spawnVersion tracks v2, so it
+	// never cycles again — no thrash.
+	release, err = a.beginRequest(context.Background(), testRoute("one.example.com"))
+	if err != nil {
+		t.Fatalf("re-wake after convergence: %v", err)
+	}
+	release()
+	clk.advance(3 * convergeGrace)
+	a.sweepOnce()
+	if a.entryCount() != 1 {
+		t.Fatal("cycled again after already converging onto the current build")
+	}
+}
+
+// Two awake children go stale at once (a fleet-wide ship). One sweep cycles at
+// most one — a staggered convergence, never a simultaneous blip of every space.
+func TestActivatorConvergenceRateLimitsPerSweep(t *testing.T) {
+	a, b, clk, _ := testActivator(t, time.Hour)
+	var ver atomic.Value
+	ver.Store("v1")
+	a.liveVer = func(string) (string, error) { return ver.Load().(string), nil }
+	b.execVerFn = func() string { return ver.Load().(string) }
+
+	for _, h := range []string{"one.example.com", "two.example.com"} {
+		release, err := a.beginRequest(context.Background(), testRoute(h))
+		if err != nil {
+			t.Fatalf("beginRequest %s: %v", h, err)
+		}
+		release()
+	}
+	if a.entryCount() != 2 {
+		t.Fatalf("want 2 awake instances, got %d", a.entryCount())
+	}
+
+	ver.Store("v2") // ship under both
+	a.sweepOnce()   // starts the grace clock for both
+	clk.advance(convergeGrace + time.Second)
+
+	a.sweepOnce() // both are past grace, but only one may cycle this tick
+	waitFor(t, "first convergence cycle", func() bool { return a.entryCount() == 1 })
+	// A moment later, the sweep takes the second.
+	a.sweepOnce()
+	waitFor(t, "second convergence cycle", func() bool { return a.entryCount() == 0 })
+}
+
+// The feature's whole premise: converge a space that NEVER reaches inflight==0
+// (an open WebSocket, or a bot sidecar's persistent connection), which
+// idle-hibernate can never touch. Unlike idle-hibernate, convergence fires with
+// a request in flight — the graceful stop drains it exactly as a restart would.
+func TestActivatorConvergesWithRequestInFlight(t *testing.T) {
+	a, b, clk, _ := testActivator(t, time.Hour)
+	var ver atomic.Value
+	ver.Store("v1")
+	a.liveVer = func(string) (string, error) { return ver.Load().(string), nil }
+	b.execVerFn = func() string { return ver.Load().(string) }
+
+	// Hold the request open for the whole test — inflight stays 1, so the idle
+	// path (which needs inflight==0) can never converge this host.
+	release, err := a.beginRequest(context.Background(), testRoute("one.example.com"))
+	if err != nil {
+		t.Fatalf("beginRequest: %v", err)
+	}
+	defer release()
+
+	ver.Store("v2") // ship under the busy space
+	a.sweepOnce()   // grace starts; must not cycle a busy space mid-grace
+	if a.entryCount() != 1 {
+		t.Fatal("cycled inside the grace window")
+	}
+	clk.advance(convergeGrace + time.Second)
+	a.sweepOnce()
+	// Cycles despite the in-flight request — idle-hibernate never would.
+	waitFor(t, "busy-space convergence", func() bool { return a.entryCount() == 0 })
+	if !b.lastProc().isStopped() {
+		t.Fatal("busy stale instance's process was not stopped")
+	}
+}
+
+// convergeDecision's state machine, exhaustively: the grace clock starts on
+// first drift, survives a rollback correctly, and a read error never clears
+// accrued grace (it means "unknown", not "converged").
+func TestConvergeDecision(t *testing.T) {
+	base := time.Unix(1_700_000_000, 0)
+	set := base.Add(-40 * time.Second) // a grace clock that started 40s ago
+	errBoom := errors.New("readlink boom")
+	cases := []struct {
+		name       string
+		cur        string
+		readErr    error
+		spawnVer   string
+		staleSince time.Time
+		wantCycle  bool
+		wantStale  time.Time
+	}{
+		{"matches — clears grace", "v1", nil, "v1", set, false, time.Time{}},
+		{"empty cur — no data, clears", "", nil, "v1", set, false, time.Time{}},
+		{"empty spawnVer — unknown, clears", "v2", nil, "", set, false, time.Time{}},
+		{"first drift — starts grace, no cycle", "v2", nil, "v1", time.Time{}, false, base},
+		{"drift within grace — holds, no cycle", "v2", nil, "v1", base.Add(-30 * time.Second), false, base.Add(-30 * time.Second)},
+		{"drift past grace — cycles", "v2", nil, "v1", base.Add(-convergeGrace - time.Second), true, base.Add(-convergeGrace - time.Second)},
+		{"read error — preserves accrued grace", "", errBoom, "v1", set, false, set},
+		{"read error before any drift — stays zero", "", errBoom, "v1", time.Time{}, false, time.Time{}},
+		{"rollback to spawn — clears grace", "v1", nil, "v1", base.Add(-convergeGrace - time.Second), false, time.Time{}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			cycle, next := convergeDecision(c.cur, c.readErr, c.spawnVer, c.staleSince, base, convergeGrace)
+			if cycle != c.wantCycle {
+				t.Errorf("cycle = %v, want %v", cycle, c.wantCycle)
+			}
+			if !next.Equal(c.wantStale) {
+				t.Errorf("nextStale = %v, want %v", next, c.wantStale)
+			}
+		})
+	}
 }
 
 // A lost lease (failed renewal) stands the instance down immediately — no
