@@ -11,6 +11,7 @@
 // throughout. It's a TAKEOVER app (no chatMessage): the dashboard IS the
 // thread, so money data never echoes into chat bubbles or notifications.
 import { defineApp } from "../apps.js";
+import { LOGO_STRIPE } from "../logos.js";
 
 // Stripe amounts are integer minor units except in zero-decimal currencies.
 const ZERO_DECIMAL = new Set(["bif", "clp", "djf", "gnf", "jpy", "kmf", "krw", "mga", "pyg", "rwf", "ugx", "vnd", "vuv", "xaf", "xof", "xpf"]);
@@ -78,6 +79,7 @@ export const app = defineApp({
   title: "Stripe",
   blurb: "Balance, charges & payouts",
   glyph: "💳",
+  logo: LOGO_STRIPE,
   scope: "personal",
   // Only listed in New chat once Stripe is linked (shell.js gates on this).
   requiresService: "stripe",

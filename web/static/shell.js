@@ -109,6 +109,7 @@ import {
   renderInline as renderAppLine,
   setCommandPanelObserver,
   closeCommandPanel,
+  appGlyphInto,
 } from "/static/apps.js";
 // Register the mini-apps (side-effect imports). Each is a single self-contained
 // file (JS + its own CSS). Personal apps get their own sidebar thread; shared
@@ -3346,7 +3347,7 @@ function renderThreadList() {
         av.setAttribute("role", "img");
         av.setAttribute("aria-label", (app && app.title) || appName);
       } else {
-        av.textContent = (app && app.glyph) || "▦";
+        appGlyphInto(av, app);
       }
       row.appendChild(av);
     } else {
@@ -3569,6 +3570,15 @@ function paintHeaderAvatar(id) {
   if (!el) return;
   const t = threads.find((x) => x.id === id);
   const ownerApp = threadApp[id] && appByName(threadApp[id]);
+  // A logo-bearing app heads its thread with the mark itself — no photo
+  // loader, no initials fallback (paintAvatar can't draw an inline SVG).
+  if (ownerApp && !ownerApp.avatar && ownerApp.logo) {
+    el.classList.add("avatar", "app-avatar");
+    el.classList.remove("zoomable");
+    el.onclick = null;
+    appGlyphInto(el, ownerApp);
+    return;
+  }
   let loader;
   if (ownerApp && ownerApp.avatar) loader = () => Promise.resolve(ownerApp.avatar); // e.g. Eleven's app icon
   else if (t && t.kind === "group") loader = () => threadAvatarFor(id);
@@ -9606,7 +9616,7 @@ function manageGroupApps() {
     row.className = "list-row static";
     const av = document.createElement("span");
     av.className = "avatar app-avatar";
-    av.textContent = app.glyph || "▦";
+    appGlyphInto(av, app);
     const body = document.createElement("span");
     body.style.cssText = "flex:1;min-width:0;";
     const nm = document.createElement("span");
@@ -9779,7 +9789,7 @@ function showNewChat(startMode) {
     b.className = "list-row";
     const g = document.createElement("span");
     g.className = "avatar app-avatar";
-    g.textContent = app.glyph || "▦";
+    appGlyphInto(g, app);
     const nm = document.createElement("span");
     nm.textContent = app.title || app.name;
     b.append(g, nm);
@@ -10576,7 +10586,7 @@ function showApps() {
       b.className = "list-row";
       const g = document.createElement("span");
       g.className = "avatar app-avatar";
-      g.textContent = app.glyph || "▦";
+      appGlyphInto(g, app);
       const nm = document.createElement("span");
       nm.textContent = app.title || app.name;
       b.append(g, nm);
