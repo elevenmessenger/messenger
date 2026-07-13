@@ -2374,8 +2374,10 @@ func (db *DB) setEntitlement(e Entitlement) error {
 		return err
 	}
 	// No source= here: preserve an existing admin/invite grant (see doc above).
+	// MAX() so a checkout receipt (EventTS 0 — see applySubEvent) folded after a
+	// real lifecycle event can't wind the ordering watermark backwards.
 	if _, err := tx.Exec(
-		"UPDATE user_tiers SET status=?, paid_until=?, grace_deadline=?, ext_sub=?, ext_customer=?, ext_event_ts=? WHERE tier_id=? AND user_id=?",
+		"UPDATE user_tiers SET status=?, paid_until=?, grace_deadline=?, ext_sub=?, ext_customer=?, ext_event_ts=MAX(ext_event_ts, ?) WHERE tier_id=? AND user_id=?",
 		e.Status, e.PaidUntil, e.GraceDeadline, nullable(e.ExtSub), nullable(e.ExtCustomer), e.EventTS, e.TierID, e.UserID); err != nil {
 		return err
 	}

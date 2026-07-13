@@ -387,3 +387,61 @@ func TestBillingSweepBackstop(t *testing.T) {
 		t.Fatalf("healthy sub wrongly revoked")
 	}
 }
+
+// TestCheckoutFirstDeliveryKeepsPeriodEnd pins the delivery-order race found
+// live on the first real sandbox run: Stripe stamps checkout.session.completed
+// one second AFTER customer.subscription.created but delivered it FIRST. The
+// checkout receipt (which carries no period end) must not claim the ordering
+// watermark, or the created event — the only one with current_period_end — is
+// dropped as stale and paid_until sticks at 0.
+func TestCheckoutFirstDeliveryKeepsPeriodEnd(t *testing.T) {
+	_, srv := newTestServer(t)
+	tid, uid := seedTierAndMember(t, srv, "Gold", "cara")
+	now := int64(2_000_000)
+	month := int64(30 * 24 * 3600)
+
+	// Delivered first: the checkout receipt, stamped now (later than the
+	// subscription.created it reports on).
+	if err := srv.applyWebhookEvent(context.Background(), SubEvent{
+		ExtSub: "subX", ExtCustomer: "cusX", UserRef: uid, TierRef: tid,
+		Status: "active", Created: now, AllowCreate: true, Checkout: true,
+	}, now); err != nil {
+		t.Fatalf("checkout event: %v", err)
+	}
+	// Delivered second: subscription.created, stamped a second EARLIER, carrying
+	// the real period end. It must still fold.
+	if err := srv.applyWebhookEvent(context.Background(), SubEvent{
+		ExtSub: "subX", ExtCustomer: "cusX", UserRef: uid, TierRef: tid,
+		Status: "active", CurrentPeriodEnd: now + month, Created: now - 1, AllowCreate: true,
+	}, now); err != nil {
+		t.Fatalf("created event: %v", err)
+	}
+	e, ok := srv.db.memberEntitlement(tid, uid)
+	if !ok || e.PaidUntil != now+month {
+		t.Fatalf("paid_until = %d, want %d (subscription.created dropped by the watermark?)", e.PaidUntil, now+month)
+	}
+
+	// The watermark still guards real lifecycle reordering: a stale pre-dating
+	// "canceled" must be ignored.
+	if err := srv.applyWebhookEvent(context.Background(), SubEvent{
+		ExtSub: "subX", UserRef: uid, TierRef: tid,
+		Status: "canceled", Deleted: true, Created: now - 2,
+	}, now); err != nil {
+		t.Fatalf("stale delete: %v", err)
+	}
+	if e, ok = srv.db.memberEntitlement(tid, uid); !ok || e.Status != "active" {
+		t.Fatalf("status = %q after stale delete, want active", e.Status)
+	}
+
+	// And the reverse order stays correct: a late checkout receipt neither
+	// zeroes paid_until nor winds the watermark back.
+	if err := srv.applyWebhookEvent(context.Background(), SubEvent{
+		ExtSub: "subX", ExtCustomer: "cusX", UserRef: uid, TierRef: tid,
+		Status: "active", Created: now + 1, AllowCreate: true, Checkout: true,
+	}, now); err != nil {
+		t.Fatalf("late checkout: %v", err)
+	}
+	if e, ok = srv.db.memberEntitlement(tid, uid); !ok || e.PaidUntil != now+month || e.EventTS != now-1 {
+		t.Fatalf("after late checkout: paid_until=%d eventTS=%d, want %d/%d", e.PaidUntil, e.EventTS, now+month, now-1)
+	}
+}
