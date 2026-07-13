@@ -44,9 +44,30 @@ public final class NativeFeedModelCache {
     public func pollIntegrity(for instance: SavedInstance) async {
         guard let base = instance.baseURL else { return }
         let api = LChatAPI(baseURL: base, token: instance.deviceToken)
-        await integrityMonitor(for: instance).poll { after in
-            await api.checkpoints(after: after)
+        let monitor = integrityMonitor(for: instance)
+        await monitor.poll { after in await api.checkpoints(after: after) }
+        await sampleInclusion(instance: instance, api: api, monitor: monitor)
+    }
+
+    /// Prove a few messages this device can see are committed to the verified
+    /// chain (docs/tamper-evidence.md client sampling). Native doesn't cache raw
+    /// ciphertext, so we re-fetch a couple of recent rows (ServerMessage.blob),
+    /// hash them the way the server did, and verify the inclusion proofs against
+    /// roots the monitor trusts. Best-effort; a forged proof raises a bad-proof
+    /// alert, a no-proof is never alarmed (could be too recent).
+    private func sampleInclusion(instance: SavedInstance, api: LChatAPI, monitor: IntegrityMonitor) async {
+        // A couple of threads, a few messages each — across many members over
+        // time this covers the DB probabilistically at trivial per-poll cost.
+        let threads = await api.threads().shuffled().prefix(2)
+        var samples: [(msgID: Int64, blobHash: String)] = []
+        for t in threads {
+            let msgs = await api.messages(thread: t.id, after: 0).suffix(20).shuffled().prefix(3)
+            for m in msgs where !m.blob.isEmpty {
+                samples.append((msgID: m.id, blobHash: Checkpoint.blobHashHex(m.blob)))
+            }
         }
+        guard !samples.isEmpty else { return }
+        await monitor.sampleAndVerify(samples) { msgID in await api.checkpointProof(msgID: msgID) }
     }
 
     // The latest decrypted roster names per instance (uid → name) — seeded

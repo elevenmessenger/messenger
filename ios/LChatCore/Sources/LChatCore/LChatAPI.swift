@@ -17,8 +17,11 @@ public struct LChatAPI {
     // MARK: Identity / roster
 
     /// Registers (idempotently) this device's user public key in the roster.
-    public func ensurePubkey(_ publicKey: String) async {
-        await postJSON("/api/pubkey", ["token": token, "public_key": publicKey])
+    /// `bindMac` is the key-transparency binding (#573) — HMAC of the key under
+    /// the invite secret T, so the inviter can verify it. Empty for add-device /
+    /// pre-KT (the server treats "" as absent).
+    public func ensurePubkey(_ publicKey: String, bindMac: String = "") async {
+        await postJSON("/api/pubkey", ["token": token, "public_key": publicKey, "bind_mac": bindMac])
     }
 
     public func roster() async -> [RosterEntry] {
@@ -176,6 +179,18 @@ public struct LChatAPI {
             URLQueryItem(name: "after", value: String(after)),
         ]
         return try? await getJSON("/api/checkpoints", CheckpointsResponse.self, query: items)
+    }
+
+    /// Merkle inclusion proofs that a message is committed to the chain
+    /// (docs/tamper-evidence.md client sampling). Returns every committed
+    /// journal event of msgID with its audit path, plus committed_to. nil on a
+    /// network error (the monitor treats that as "nothing to conclude").
+    public func checkpointProof(msgID: Int64) async -> CheckpointProofResponse? {
+        let items = [
+            URLQueryItem(name: "token", value: token),
+            URLQueryItem(name: "msg", value: String(msgID)),
+        ]
+        return try? await getJSON("/api/checkpoint-proof", CheckpointProofResponse.self, query: items)
     }
 
     /// The page of messages immediately older than `before` (ascending) —
@@ -463,25 +478,25 @@ public struct LChatAPI {
     /// e.g. the admin has inviting turned off).
     public func createUserInvite(labelBlob: String, id: String, wrapped: String,
                                  selfWrapped: String, claimHash: String)
-        async -> (threadID: String?, error: String?) {
+        async -> (threadID: String?, userID: String?, error: String?) {
         guard let url = URL(string: "api/invites", relativeTo: baseURL),
               let data = try? JSONSerialization.data(withJSONObject: [
                   "token": token, "label_blob": labelBlob, "id": id,
                   "wrapped": wrapped, "self_wrapped": selfWrapped,
                   "claim_hash": claimHash,
-              ]) else { return (nil, "bad request") }
+              ]) else { return (nil, nil, "bad request") }
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = data
         guard let (body, resp) = try? await session.data(for: req),
-              let http = resp as? HTTPURLResponse else { return (nil, "network error") }
-        struct R: Codable { var thread_id: String?; var error: String? }
+              let http = resp as? HTTPURLResponse else { return (nil, nil, "network error") }
+        struct R: Codable { var thread_id: String?; var user_id: String?; var error: String? }
         let r = try? JSONDecoder().decode(R.self, from: body)
         guard http.statusCode == 200, let tid = r?.thread_id else {
-            return (nil, r?.error ?? "invite failed")
+            return (nil, nil, r?.error ?? "invite failed")
         }
-        return (tid, nil)
+        return (tid, r?.user_id, nil)
     }
 
     /// Publish the caller's display name — encrypted under the instance key
