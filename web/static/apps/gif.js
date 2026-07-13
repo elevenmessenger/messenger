@@ -11,6 +11,7 @@
 // flow works in the native shells' command-host webview, where there is no web
 // composer to stage into.
 import { defineApp } from "../apps.js";
+import { ICON_FILM } from "../icons.js";
 
 // The largest GIF we'll post. Giphy's "downsized" rendition targets ~2 MB;
 // this cap is the backstop when only bigger renditions exist.
@@ -63,6 +64,7 @@ export const app = defineApp({
   name: "gif",
   title: "GIFs",
   glyph: "🎞️",
+  logo: ICON_FILM,
   // Command-only, like /emoji: no personal thread, nothing to instantiate —
   // the command acts in the chat you typed it in.
   personal: false,

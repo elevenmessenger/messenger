@@ -13,6 +13,7 @@
 // Relative import (not "/static/apps.js") so the reducer is exercisable in Node
 // tests while still resolving to /static/apps.js in the browser.
 import { defineApp } from "../apps.js";
+import { ICON_SQUARE_CHECK } from "../icons.js";
 import { schemaEvents, schemaInitialState, schemaRender, schemaStyles } from "./schema-render.js";
 import schema from "./schemas/todo.json" with { type: "json" };
 
@@ -23,6 +24,7 @@ export const app = defineApp({
   title: schema.title,
   blurb: schema.blurb, // sidebar subtitle before first use (sync w/ native)
   glyph: schema.glyph,
+  logo: ICON_SQUARE_CHECK,
   scope: "personal",
   // Also addable to a group chat (⋮ → Add apps): one SHARED list for the whole
   // group — the same events and folds, applied to the group thread's log

@@ -799,70 +799,8 @@ const TYPING_EXPIRY_S = 15;
 // An exact per-message time is still available on hover (desktop).
 const TIME_SEPARATOR_GAP_MS = 15 * 60 * 1000;
 
-// Curved reply arrow (hover affordance, swipe icon, composer banner).
-const ICON_REPLY =
-  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" ' +
-  'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
-  '<polyline points="9 17 4 12 9 7"></polyline>' +
-  '<path d="M20 18v-2a4 4 0 0 0-4-4H4"></path></svg>';
-// Optically-centered close cross (the reply banner's cancel button).
-const ICON_X =
-  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" ' +
-  'stroke-linecap="round" aria-hidden="true">' +
-  '<line x1="6" y1="6" x2="18" y2="18"></line>' +
-  '<line x1="18" y1="6" x2="6" y2="18"></line></svg>';
-// Pencil, for the desktop hover edit affordance on your own messages.
-const ICON_EDIT =
-  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" ' +
-  'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
-  '<path d="M12 20h9"></path>' +
-  '<path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"></path></svg>';
-// Smiley, for the desktop hover "react" affordance (opens the emoji picker).
-const ICON_REACT =
-  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" ' +
-  'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
-  '<circle cx="12" cy="12" r="9"></circle>' +
-  '<path d="M8 14s1.5 2 4 2 4-2 4-2"></path>' +
-  '<line x1="9" y1="9" x2="9.01" y2="9"></line>' +
-  '<line x1="15" y1="9" x2="15.01" y2="9"></line></svg>';
-// Trash, for the "Delete" action in the message picker.
-const ICON_TRASH =
-  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" ' +
-  'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
-  '<polyline points="3 6 5 6 21 6"></polyline>' +
-  '<path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>';
-// Filled play triangle, for the click-to-play YouTube card.
-const ICON_PLAY =
-  '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">' +
-  '<path d="M8 5.5v13a1 1 0 0 0 1.53.85l10.2-6.5a1 1 0 0 0 0-1.7L9.53 4.65A1 1 0 0 0 8 5.5z"></path></svg>';
-// Filled pushpin marking pinned chats in the thread list — solid so it stays
-// crisp at ~12px, tilted via CSS for the classic "tacked on" look.
-const ICON_PIN =
-  '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">' +
-  '<path d="M16 9V4h1c.55 0 1-.45 1-1s-.45-1-1-1H7c-.55 0-1 .45-1 1s.45 1 1 1h1v5c0 1.66-1.34 ' +
-  '3-3 3v2h5.97v7l1 1 1-1v-7H19v-2c-1.66 0-3-1.34-3-3z"></path></svg>';
-// Slashed bell marking muted chats in the thread list — outline stroke like
-// ICON_COPY so the slash reads clearly at ~12px.
-const ICON_MUTE =
-  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" ' +
-  'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
-  '<path d="M13.73 21a2 2 0 0 1-3.46 0"></path>' +
-  '<path d="M18.63 13A17.9 17.9 0 0 1 18 8"></path>' +
-  '<path d="M6.26 6.26A5.86 5.86 0 0 0 6 8c0 7-3 9-3 9h14"></path>' +
-  '<path d="M18 8a6 6 0 0 0-9.33-5"></path>' +
-  '<line x1="1" y1="1" x2="23" y2="23"></line></svg>';
-// A flag, for reporting a message or a person to the space's admins.
-const ICON_REPORT =
-  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" ' +
-  'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
-  '<path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"></path>' +
-  '<line x1="4" y1="22" x2="4" y2="15"></line></svg>';
-// Overlapping pages, for the "Copy" action in the mobile long-press menu.
-const ICON_COPY =
-  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" ' +
-  'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
-  '<rect x="9" y="9" width="12" height="12" rx="2"></rect>' +
-  '<path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>';
+// The UI icon set (web/static/icons.js — Lucide idiom, docs/icons.md).
+import { ICON_REPLY, ICON_X, ICON_EDIT, ICON_REACT, ICON_TRASH, ICON_PLAY, ICON_PIN, ICON_MUTE, ICON_REPORT, ICON_COPY, ICON_CHEVRON_LEFT, ICON_MORE_VERTICAL, ICON_BRAIN, ICON_WRENCH } from "/static/icons.js";
 
 // These five always ALIAS the open thread's feed-cache entry (see feedCache /
 // bindThreadState). All the render/update code operates on "the active thread"
@@ -3276,6 +3214,9 @@ function renderApp() {
   // Per-thread kebab (thread header): rename group / view members.
   const tmenu = document.getElementById("thread-menu");
   const tmenuBtn = document.getElementById("thread-menu-btn");
+  tmenuBtn.innerHTML = ICON_MORE_VERTICAL; // static in-code SVG (icons.js)
+  const backBtn = document.getElementById("back-btn");
+  if (backBtn) backBtn.innerHTML = ICON_CHEVRON_LEFT;
   const closeTMenu = () => tmenu.classList.add("hidden");
   tmenuBtn.onclick = (e) => {
     e.stopPropagation();
@@ -3800,7 +3741,7 @@ function threadHasAIPeer(id) {
 // first (the same order /views shows). Empty = the button hides.
 function viewsMenuEntries(id) {
   const entries = [];
-  if (threadHasAIPeer(id)) entries.push({ glyph: "🧠", label: "Memory", open: () => openMemoryPanel(id) });
+  if (threadHasAIPeer(id)) entries.push({ svg: ICON_BRAIN, label: "Memory", open: () => openMemoryPanel(id) });
   const st = appStateFor(id, "views");
   const views = st && Array.isArray(st.views) ? st.views : [];
   for (const v of views.slice().reverse()) {
@@ -9958,7 +9899,7 @@ function showNewChat(startMode) {
   // admins get its row in the Apps section all the same — the discoverable way
   // in, beyond the /admin command. Null for everyone else. Deliberately exempt
   // from the apps gate: Admin is how an admin switches apps back on.
-  const adminApp = isAdmin() ? { name: "admin", title: "Admin", glyph: "🛠️" } : null;
+  const adminApp = isAdmin() ? { name: "admin", title: "Admin", glyph: "🛠️", logo: ICON_WRENCH } : null;
   const adminMatches = (q) => !!adminApp && adminApp.title.toLowerCase().includes(q);
   const addAppRow = (listEl, app) => {
     const b = document.createElement("button");

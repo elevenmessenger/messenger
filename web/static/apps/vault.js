@@ -41,6 +41,7 @@
 // Relative import (not "/static/apps.js") so the reducer is exercisable in Node
 // tests while still resolving to /static/apps.js in the browser.
 import { defineApp, addItem, updateItem, removeItem, currentUserId } from "../apps.js";
+import { ICON_LOCK } from "../icons.js";
 
 // How long a revealed value stays visible before it re-locks itself — short, so a
 // vault left open on screen doesn't sit unmasked. Clicking it again re-arms it.
@@ -89,6 +90,7 @@ export const app = defineApp({
   title: "Vault",
   blurb: "Keep secrets safe", // sidebar subtitle before first use (sync w/ native)
   glyph: "🔒",
+  logo: ICON_LOCK,
   scope: "personal",
   groupCapable: true, // can also be added to a group chat, one shared instance for all
   groupChatOnly: true, // chatMessage below projects into a GROUP's chat feed only — never a Chat view of the personal thread (see apps/README.md "Companion projection")

@@ -28,6 +28,7 @@
 // Relative import (not "/static/apps.js") so the parser + reducer are exercisable
 // in Node tests while still resolving to /static/apps.js in the browser.
 import { defineApp } from "../apps.js";
+import { ICON_ALARM_CLOCK } from "../icons.js";
 import { schemaEvents, schemaInitialState, schemaRender, schemaStyles } from "./schema-render.js";
 import schema from "./schemas/remind.json" with { type: "json" };
 
@@ -157,6 +158,7 @@ export const app = defineApp({
   title: schema.title,
   blurb: schema.blurb, // sidebar subtitle before first use (sync w/ native)
   glyph: schema.glyph,
+  logo: ICON_ALARM_CLOCK,
   scope: "personal",
   // Also addable to a group chat (⋮ → Add apps): shared reminders for the whole
   // group — the server delivers remind.fire into the GROUP thread, so every

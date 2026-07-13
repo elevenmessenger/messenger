@@ -413,6 +413,8 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
   justify-content: center;
 }
 .icon-btn svg { display: block; }
+#thread-menu-btn svg { width: 19px; height: 19px; }
+#back-btn svg { width: 22px; height: 22px; }
 /* The Views dropdown (thread header): a labelled button, and menu rows with a
    fixed glyph column so long view titles wrap under their own text, never
    under the emoji. */

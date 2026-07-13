@@ -10,6 +10,7 @@
 // Relative imports (not "/static/…") so the reducer + link detection are
 // exercisable in Node tests while still resolving under /static/ in the browser.
 import { defineApp, addItem, removeItem } from "../apps.js";
+import { ICON_BOOKMARK } from "../icons.js";
 import { firstLink } from "../format.js";
 
 // A URL is accepted as-is when it already has an http(s) scheme; a bare domain
@@ -47,6 +48,7 @@ export const app = defineApp({
   title: "Bookmarks",
   blurb: "Save a bookmark", // sidebar subtitle before first use (sync w/ native)
   glyph: "🔖",
+  logo: ICON_BOOKMARK,
   scope: "personal",
   // Also addable to a group chat (⋮ → Add apps): a shared link list for the
   // group, folded from the group thread's log; /save there scopes to the group

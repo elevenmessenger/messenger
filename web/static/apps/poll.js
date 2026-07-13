@@ -8,6 +8,7 @@
 // Relative import (not "/static/apps.js") so the reducer is exercisable in Node
 // tests while still resolving to /static/apps.js in the browser.
 import { defineApp, addItem, keyedList } from "../apps.js";
+import { ICON_CHART_COLUMN } from "../icons.js";
 
 // pollSummary turns a finished poll into the plain-text results message that
 // gets posted back into the chat — options with their counts, then the verdict
@@ -44,6 +45,7 @@ export const app = defineApp({
   title: "Poll",
   blurb: "Start a poll", // sidebar subtitle before first use (sync w/ native)
   glyph: "📊",
+  logo: ICON_CHART_COLUMN,
   scope: "shared",
   initialState: () => ({ polls: [] }),
   events: {
