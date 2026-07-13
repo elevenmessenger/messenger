@@ -268,11 +268,19 @@ func (r *Runtime) runBotBuild(tc *ThreadCtx, req botBuildReq, requester, request
 		status.set(breadcrumb)
 		r.postReply(tc.ID, tc.key, Reply{Text: message, Actions: actions})
 	}
+	// Failure copy speaks the member's situation: a failed CREATE made
+	// nothing; a failed UPDATE changed nothing — the bot they have keeps
+	// running exactly as it was, and saying "nothing was created" there reads
+	// like the bot is gone. The vars flip once the update path loads the
+	// existing charter (fail is a closure, so later calls see the flip).
+	doing := "set up"
+	cantIntro := "I couldn't set that bot up — "
+	nothing := "Nothing was created."
 	fail := func(format string, args ...any) {
 		msg := fmt.Sprintf(format, args...)
 		r.logf("bot build %q: %s", req.Name, msg)
-		settle(fmt.Sprintf("❌ Couldn't set up %s %s.", req.Title, req.Glyph),
-			"I couldn't set that bot up — "+msg+" Feel free to ask me to try again.")
+		settle(fmt.Sprintf("❌ Couldn't %s %s %s.", doing, req.Title, req.Glyph),
+			cantIntro+msg+" Feel free to ask me to try again.")
 	}
 
 	if requesterUID == "" {
@@ -315,6 +323,9 @@ func (r *Runtime) runBotBuild(tc *ThreadCtx, req botBuildReq, requester, request
 		default:
 			existing = c
 			req.Name = c.Name
+			doing = "update"
+			cantIntro = "I couldn't make that change — "
+			nothing = "Your bot is unchanged and still running as before."
 		}
 	}
 	if req.BotID == "" {
@@ -350,20 +361,22 @@ func (r *Runtime) runBotBuild(tc *ThreadCtx, req botBuildReq, requester, request
 	}
 
 	// THE DRY RUN IS THE GATE: run the task once, now. No result → no bot.
+	// sourcesDown is checked FIRST: an all-sources-failed run that also came
+	// back textless should name the real problem, not "empty".
 	phase <- "running a first edition as a test"
 	sample, err := r.execTask(charter.Title, &charter.Task)
 	if err != nil {
-		fail(fmt.Sprintf("the test run failed (%v). Nothing was created.", err))
-		return
-	}
-	if strings.TrimSpace(sample.text) == "" {
-		fail("the test run came back empty — the sources may not be readable. Nothing was created.")
+		fail(fmt.Sprintf("the test run failed (%v). %s", err, nothing))
 		return
 	}
 	if sample.sourcesDown() {
 		// The model reached NONE of the sources: the "edition" is an apology,
 		// not proof. Same gate as empty — never mint a bot that's born failing.
-		fail("the test run couldn't read any of its sources — they may be down or blocking readers right now. Nothing was created.")
+		fail("the test run couldn't read any of its sources — they may be down or blocking readers right now. " + nothing)
+		return
+	}
+	if strings.TrimSpace(sample.text) == "" {
+		fail("the test run came back empty — the sources may not be readable. " + nothing)
 		return
 	}
 
@@ -393,6 +406,13 @@ func (r *Runtime) runBotBuild(tc *ThreadCtx, req botBuildReq, requester, request
 	if err := r.putCharter(id, charter, instKey); err != nil {
 		fail(fmt.Sprintf("storing the bot was rejected (%v).", err))
 		return
+	}
+
+	// A renamed bot renames its chat — but ONLY when the persona actually
+	// changed: a member's hand-picked group name must survive an unrelated
+	// schedule or source tweak.
+	if existing != nil && (existing.Title != req.Title || existing.Glyph != req.Glyph) {
+		r.renameCharterThread(charter.Thread, req.Title+" "+req.Glyph)
 	}
 
 	// Re-arm cleanly: drop any pending alarm for this bot (an update may have

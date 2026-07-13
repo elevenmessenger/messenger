@@ -251,6 +251,69 @@ function setTextSize(px) {
 }
 applyTextSize(currentTextSize());
 
+// ---- split view divider ----------------------------------------------------
+// Desktop-only Chat|Interface split (see the [data-app-view="split"] CSS):
+// #app-split-divider lets a member drag the boundary between #app-pane and
+// #interface-pane. The ratio is a local preference, same pattern as the theme
+// and text size — applied as a CSS custom property the split CSS reads.
+const SPLIT_RATIO_KEY = "lchat_split_ratio";
+const SPLIT_RATIO_MIN = 0.2;
+const SPLIT_RATIO_MAX = 0.8;
+const clampSplitRatio = (r) => Math.min(SPLIT_RATIO_MAX, Math.max(SPLIT_RATIO_MIN, r));
+const currentSplitRatio = () => {
+  const v = parseFloat(localStorage.getItem(SPLIT_RATIO_KEY));
+  return Number.isFinite(v) ? clampSplitRatio(v) : 0.5;
+};
+function applySplitRatio(ratio) {
+  document.documentElement.style.setProperty("--split-ratio", String(ratio));
+  const divider = document.getElementById("app-split-divider");
+  if (divider) divider.setAttribute("aria-valuenow", String(Math.round(ratio * 100)));
+}
+function setSplitRatio(ratio) {
+  ratio = clampSplitRatio(ratio);
+  localStorage.setItem(SPLIT_RATIO_KEY, String(ratio));
+  applySplitRatio(ratio);
+}
+// #app-split-divider lives inside #app-tpl (cloned into the DOM by renderApp,
+// below), so it doesn't exist yet at module load — applySplitRatio's element
+// lookup is a no-op until renderApp calls wireSplitDivider().
+function wireSplitDivider() {
+  const divider = document.getElementById("app-split-divider");
+  const container = document.getElementById("app-split");
+  if (!divider || !container) return;
+  applySplitRatio(currentSplitRatio());
+  const step = 0.02;
+  let startX = 0;
+  let startRatio = 0.5;
+  divider.addEventListener("pointerdown", (e) => {
+    divider.setPointerCapture?.(e.pointerId);
+    startX = e.clientX;
+    startRatio = currentSplitRatio();
+    divider.classList.add("dragging");
+  });
+  divider.addEventListener("pointermove", (e) => {
+    if (!divider.classList.contains("dragging")) return;
+    const rect = container.getBoundingClientRect();
+    if (rect.width) setSplitRatio(startRatio + (e.clientX - startX) / rect.width);
+  });
+  const endDrag = (e) => {
+    divider.classList.remove("dragging");
+    divider.releasePointerCapture?.(e.pointerId);
+  };
+  divider.addEventListener("pointerup", endDrag);
+  divider.addEventListener("pointercancel", endDrag);
+  divider.addEventListener("dblclick", () => setSplitRatio(0.5));
+  divider.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowLeft") setSplitRatio(currentSplitRatio() - step);
+    else if (e.key === "ArrowRight") setSplitRatio(currentSplitRatio() + step);
+    else if (e.key === "Home") setSplitRatio(SPLIT_RATIO_MIN);
+    else if (e.key === "End") setSplitRatio(SPLIT_RATIO_MAX);
+    else if (e.key === "Enter") setSplitRatio(0.5);
+    else return;
+    e.preventDefault();
+  });
+}
+
 // ---- action chips ---------------------------------------------------------
 // One-tap buttons a helper attaches to its reply ("Switch to dark" etc.).
 // Consent-based by design: nothing runs until the member taps — payloads
@@ -3026,6 +3089,7 @@ function renderApp() {
 
   document.getElementById("new-chat").onclick = showNewChat;
   document.getElementById("back-btn").onclick = showList;
+  wireSplitDivider();
 
   // Filter the chat list as you type (name match only; never sent anywhere) —
   // and search MESSAGES too (#586): matches from the local store render below

@@ -257,8 +257,8 @@ func runRouter(args []string) {
 			// membership view.
 			act.mesh = mesh
 			mesh.start()
-			log.Printf("router: activator mesh on — this box is %s (heartbeats s3://%s/%s every %s, peers stale after %s)",
-				mesh.self, hc.Bucket, hc.meshPrefix(), mesh.interval, mesh.staleAfter)
+			log.Printf("router: activator mesh on — this box is %s (heartbeats s3://%s/%s every %s, peers stale after %s, placement scoped to %v)",
+				mesh.self, hc.Bucket, hc.meshPrefix(), mesh.interval, mesh.staleAfter, mesh.domains)
 		}
 		act.start()
 		log.Printf("router: hibernation active (bucket %s, prefix %q, idle %s) — flagged instances wake on demand",
