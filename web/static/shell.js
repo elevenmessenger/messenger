@@ -111,6 +111,7 @@ import {
   closeCommandPanel,
   setMemoryStore,
   appGlyphInto,
+  addCommandPanelObserver,
 } from "/static/apps.js";
 // Register the mini-apps (side-effect imports). Each is a single self-contained
 // file (JS + its own CSS). Personal apps get their own sidebar thread; shared
@@ -3213,10 +3214,15 @@ function renderApp() {
     vmenu.replaceChildren();
     // The standing last item closes whatever the sidebar is showing — the
     // menu is the sidebar's home, so its off switch lives here too.
-    const entries = [...viewsMenuEntries(activeId), { svg: ICON_X, label: "Close views sidebar", open: () => closeCommandPanel(activeId) }];
+    const entries = [...viewsMenuEntries(activeId)];
+    if (openPanelTitle[activeId]) entries.push({ svg: ICON_X, label: "Close views sidebar", open: () => closeCommandPanel(activeId) });
     for (const entry of entries) {
+      // A row is a DIV holding sibling buttons (open + remove) — a button
+      // can't legally nest a button, and browsers eject the inner one.
+      const row = document.createElement("div");
+      row.className = "menu-item views-item";
       const b = document.createElement("button");
-      b.className = "menu-item views-item";
+      b.className = "views-item-main";
       b.setAttribute("role", "menuitem");
       const g = document.createElement("span");
       g.className = "views-item-glyph";
@@ -3230,7 +3236,23 @@ function renderApp() {
         closeVMenu();
         entry.open();
       };
-      vmenu.appendChild(b);
+      row.appendChild(b);
+      // A bot view you're done with removes from here — the ✕ emits the
+      // existing view.remove event, so it leaves for every member and device
+      // (Memory and the close row aren't removable; they carry no remove).
+      if (entry.remove) {
+        const x = document.createElement("button");
+        x.className = "views-item-x";
+        x.setAttribute("aria-label", `Remove "${entry.label}"`);
+        x.innerHTML = ICON_X; // static in-code SVG
+        x.onclick = (e) => {
+          e.stopPropagation();
+          closeVMenu();
+          entry.remove();
+        };
+        row.appendChild(x);
+      }
+      vmenu.appendChild(row);
     }
     vmenu.classList.remove("hidden");
   };
@@ -3239,6 +3261,13 @@ function renderApp() {
   });
   // A view folding in (or out of) the open thread re-paints the button.
   document.addEventListener("lchat:views-changed", () => paintViewsMenu(activeId));
+  // Mirror what the sidebar is showing: the button reads "Open" at rest and
+  // the open view's own name while one is up (additive observer — the
+  // command-host embed keeps the set-slot).
+  addCommandPanelObserver((threadId, spec) => {
+    openPanelTitle[threadId] = (spec && spec.title) || "";
+    if (threadId === activeId) paintViewsMenu(threadId);
+  });
 
   // Per-thread kebab (thread header): rename group / view members.
   const tmenu = document.getElementById("thread-menu");
@@ -3771,7 +3800,16 @@ function viewsMenuEntries(id) {
   const st = appStateFor(id, "views");
   const views = st && Array.isArray(st.views) ? st.views : [];
   for (const v of views.slice().reverse()) {
-    entries.push({ glyph: v.glyph || "▤", label: v.title, open: () => openThreadView(id, v.id) });
+    entries.push({
+      glyph: v.glyph || "▤",
+      label: v.title,
+      open: () => openThreadView(id, v.id),
+      remove: () => {
+        // If the sidebar is showing this very view, close it with the removal.
+        if (openPanelTitle[id] === v.title) closeCommandPanel(id);
+        emitAppEvent(id, { type: "view.remove", id: v.id });
+      },
+    });
   }
   return entries;
 }
@@ -3780,9 +3818,16 @@ function viewsMenuEntries(id) {
 // offer. Called from paintThreadHeader and whenever a view folds (views.js
 // pokes lchat:views-changed), so a view arriving mid-conversation surfaces
 // the button without a reload.
+const openPanelTitle = {}; // threadId → title of the open command panel ("" = none)
+
 function paintViewsMenu(id) {
   const wrap = document.getElementById("views-menu-wrap");
-  if (wrap) wrap.classList.toggle("hidden", !id || viewsMenuEntries(id).length === 0);
+  if (!wrap) return;
+  wrap.classList.toggle("hidden", !id || (viewsMenuEntries(id).length === 0 && !openPanelTitle[id]));
+  // At rest the button offers "Open"; while a view is up it names it — the
+  // header tells you where you are, not just what exists.
+  const label = document.getElementById("views-menu-label");
+  if (label) label.textContent = (id && openPanelTitle[id]) || "Open";
 }
 
 function paintThreadHeader(id) {
