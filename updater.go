@@ -340,7 +340,9 @@ func ensureVersionStaged(e releaseEntry) error {
 // updatePass is one full check-and-apply sweep, split from runUpdateRun so
 // tests drive it directly (die()-free: per-host problems log and continue —
 // an unreachable instance must not strand the rest of the fleet unchecked).
-func updatePass(reg *Registry, unitTmpl string, dryRun bool) error {
+// ignoreBake is the local, root-only override of the supply-chain bake window
+// (bake.go) — deliberately never a publisher-side flag.
+func updatePass(reg *Registry, unitTmpl string, dryRun, ignoreBake bool) error {
 	m, err := fetchReleaseManifest(releaseManifestURL)
 	if err != nil {
 		// No feed is a normal state (the releases repo may not exist yet, or
@@ -355,6 +357,16 @@ func updatePass(reg *Registry, unitTmpl string, dryRun bool) error {
 	if !dryRun {
 		if err := writeManifestStamp(m.GeneratedAt); err != nil {
 			return fmt.Errorf("record manifest stamp: %v", err)
+		}
+	}
+	// Tick the bake clock: record every channel head this box hasn't seen at
+	// that head before, so the supply-chain window is measured from the box's
+	// own first sighting, never a feed timestamp (bake.go). Dry runs compute
+	// eligibility but persist nothing.
+	bake := loadFirstSeen()
+	if bake.observe(m, time.Now()) && !dryRun {
+		if err := bake.save(); err != nil {
+			return fmt.Errorf("record bake clock: %v", err)
 		}
 	}
 
@@ -406,6 +418,11 @@ func updatePass(reg *Registry, unitTmpl string, dryRun bool) error {
 		cur, _ := liveVersion(rt.Host)
 		if cur == e.Version {
 			continue // up to date — stay quiet on the hourly tick
+		}
+		if hold := bakeHold(bake, prefs.Channel, e.Version, ignoreBake, time.Now()); hold != "" {
+			fmt.Printf("  %s: %s (%s) is %s — apply now: lchat deploy %s --version %s\n",
+				rt.Host, e.Version, prefs.Channel, hold, rt.Host, e.Version)
+			continue
 		}
 		if !prefs.AutoDownload && !prefs.AutoUpdate {
 			fmt.Printf("  %s: %s available on %s (downloads off — admin's call)\n", rt.Host, e.Version, prefs.Channel)
@@ -472,6 +489,11 @@ func updatePass(reg *Registry, unitTmpl string, dryRun bool) error {
 		cur, _ := liveVersion(rt.Host)
 		if cur == e.Version {
 			continue // up to date — stay quiet on the hourly tick
+		}
+		if hold := bakeHold(bake, prefs.Channel, e.Version, ignoreBake, time.Now()); hold != "" {
+			fmt.Printf("  %s: %s (%s) is %s — apply now: lchat deploy %s --version %s\n",
+				rt.Host, e.Version, prefs.Channel, hold, rt.Host, e.Version)
+			continue
 		}
 		if !prefs.AutoDownload && !prefs.AutoUpdate {
 			fmt.Printf("  %s: %s available on %s (downloads off — admin's call)\n", rt.Host, e.Version, prefs.Channel)
@@ -669,6 +691,7 @@ func runUpdateRun(args []string) {
 	registryPath := fs.String("registry", envOr("LCHAT_REGISTRY", "/data/registry.db"), "router registry SQLite path")
 	unitTmpl := fs.String("unit", envOr("LCHAT_UNIT", "lchat@"), "systemd instance unit template prefix")
 	dryRun := fs.Bool("dry-run", false, "report what would change without staging or restarting anything")
+	ignoreBake := fs.Bool("ignore-bake", false, "install channel heads still inside their supply-chain bake window (the deliberate local override)")
 	_ = fs.Parse(reorderFlagsFirst(fs, args))
 
 	unlock, err := acquireDeployLock()
@@ -681,7 +704,7 @@ func runUpdateRun(args []string) {
 	if err != nil {
 		die("update: open registry: %v", err)
 	}
-	if err := updatePass(reg, *unitTmpl, *dryRun); err != nil {
+	if err := updatePass(reg, *unitTmpl, *dryRun, *ignoreBake); err != nil {
 		die("update: %v", err)
 	}
 }
@@ -714,6 +737,7 @@ func runUpdateStatus(args []string) {
 		die("update: %v", err)
 	}
 	m, merr := fetchReleaseManifest(releaseManifestURL)
+	bake := loadFirstSeen()
 
 	fmt.Printf("%-34s %-8s %-8s %-12s %s\n", "HOST", "CHANNEL", "AUTO", "CURRENT", "AVAILABLE")
 	for _, rt := range routes {
@@ -744,8 +768,17 @@ func runUpdateStatus(args []string) {
 		if m != nil {
 			if e, ok := m.Channels[channel]; ok {
 				avail = e.Version
-				if e.Version == cur {
+				switch {
+				case e.Version == cur:
 					avail += " (current)"
+				case bakeDelays[channel] > 0:
+					// Status reads the bake clock without ticking it — only an
+					// update pass observes. An unticked head shows as held too.
+					if at, ok := bake.bakeEligibleAt(channel, e.Version); !ok {
+						avail += " (held — bake starts on the next update pass)"
+					} else if time.Now().Before(at) {
+						avail += " (held until " + at.UTC().Format("2006-01-02 15:04 MST") + ")"
+					}
 				}
 			}
 		}
