@@ -146,7 +146,7 @@ export const viewsApp = defineApp({
         if (!views.length) return ctx.reply({ text: "No views in this chat yet — ask a bot to show you something." });
         const opened = ctx.panel({
           title: "Views",
-          position: "top",
+          position: "side",
           render: (el, panel) => renderViewIndex(el, panel, ctx.threadId, views),
         });
         if (!opened) ctx.reply({ text: "Open a chat to see its views." });
@@ -200,7 +200,7 @@ export function openThreadView(threadId, viewId) {
   if (!view) return "That view isn't here yet — try again in a moment";
   const opened = openCommandPanel(threadId, {
     title: view.title,
-    position: "top",
+    position: "side",
     render: (el) => renderViewOne(el, view, threadId),
   });
   return opened ? "" : "Open this chat to see the view";

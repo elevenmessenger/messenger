@@ -10,8 +10,10 @@ search results — it can now create a **view** in the chat where you asked.
 A view is **schema + data, never code**. It is:
 
 - **A surface the current chat carries.** Not an app, not a separate chat, no
-  sidebar entry. It opens from an **Open view** chip on the bot's reply, pinned
-  above the feed (the command-panel surface), and dismisses like any panel.
+  sidebar entry. It opens from an **Open view** chip on the bot's reply as a
+  full-height right-hand column (the command panel's `side` placement — a
+  vertical sidebar suits list-shaped content; narrow screens fall back to the
+  in-flow band), and dismisses like any panel.
 - **Thread state, like everything else.** A view rides the thread's own
   encrypted log (`view.create` / `view.update` / `view.remove` events), folded
   client-side by the `views` registry app and covered by the ordinary app-state
