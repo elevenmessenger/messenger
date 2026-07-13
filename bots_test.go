@@ -17,7 +17,7 @@ func TestHelpersCatalogInConnections(t *testing.T) {
 		if err != nil {
 			t.Fatalf("createUser %s: %v", name, err)
 		}
-		if err := db.setUserPublicKey(id, "pub-"+name); err != nil {
+		if err := db.setUserPublicKey(id, "pub-"+name, ""); err != nil {
 			t.Fatalf("setUserPublicKey %s: %v", name, err)
 		}
 		return id
@@ -121,7 +121,7 @@ func TestHelpersCatalogHTTP(t *testing.T) {
 	paul, _ := srv.db.createUser("Paul")
 	srv.db.createKeyInvite("inv-paul", paul, "", testClaimHash, 0)
 	tok, _, _ := srv.db.claimKeyInvite("inv-paul", "Paul", "", testClaimSecret)
-	srv.db.setUserPublicKey(paul, "pub-paul")
+	srv.db.setUserPublicKey(paul, "pub-paul", "")
 
 	// Admin mints an agent invite with a description, shown to members.
 	r := adminPost(t, ts.URL+"/api/admin/key-invites",
@@ -154,7 +154,7 @@ func TestHelpersCatalogHTTP(t *testing.T) {
 		t.Fatalf("bot claim: ok=%v err=%v", ok, err)
 	}
 	botID, _ := srv.db.deviceTokenUser(botTok)
-	srv.db.setUserPublicKey(botID, "pub-sunny")
+	srv.db.setUserPublicKey(botID, "pub-sunny", "")
 
 	var helper *RosterEntry
 	roster := fetchRoster()
@@ -180,7 +180,7 @@ func TestVettedAgentSeesFullRoster(t *testing.T) {
 		uid, _ := srv.db.createUser(label)
 		srv.db.createKeyInvite(inv, uid, "", testClaimHash, 0)
 		tok, _, _ := srv.db.claimKeyInvite(inv, label, "", testClaimSecret)
-		srv.db.setUserPublicKey(uid, "pub-"+label)
+		srv.db.setUserPublicKey(uid, "pub-"+label, "")
 		return uid, tok
 	}
 	_, paulTok := join("Paul", "inv-p")
@@ -311,7 +311,7 @@ func TestBotKindDeclareAndWelcome(t *testing.T) {
 	uid, _ := srv.db.createUser("Eleven")
 	srv.db.createKeyInvite("inv-k", uid, "", testClaimHash, 0)
 	tok, _, _ := srv.db.claimKeyInvite("inv-k", "Eleven", "", testClaimSecret)
-	srv.db.setUserPublicKey(uid, "pub-eleven")
+	srv.db.setUserPublicKey(uid, "pub-eleven", "")
 	srv.db.setUserAgent(uid)
 
 	declare := func(token, kind string) int {

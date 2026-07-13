@@ -429,6 +429,19 @@ export function createIntegrity({ store, fetchPage, now = () => Date.now(), key 
       return { checked, verified };
     },
 
+    // recordAlert lets other subsystems (e.g. key-transparency bind-MAC
+    // verification in shell.js) file an integrity alert through the same
+    // deduped, banner-raising path the chain checks use. `key` distinguishes
+    // instances of the same kind (e.g. a user id) so re-checking the same
+    // member doesn't spam.
+    recordAlert(kind, key) {
+      const st = load();
+      // `id` is the dedup discriminator (alertKey/sameAlert), so keying by e.g.
+      // a user id means re-checking the same member doesn't re-file.
+      addAlert(st, { kind, seqTo: undefined, id: key });
+      save(st);
+    },
+
     // state powers the /integrity command's private reply.
     state() {
       return load();

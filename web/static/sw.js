@@ -160,6 +160,21 @@ async function handlePush(event) {
       data: {},
     });
     return;
+  } else if (data.release) {
+    // A new server release sighted on this space's update channel
+    // (releasealert.go) — the heads-up that makes the supply-chain safety
+    // hold useful. Server-composed public feed data (channel/version/hold),
+    // the changelog banner's class: in the clear, shown even while the app
+    // is open, its own tag so a fresh sighting replaces the old banner.
+    await self.registration.showNotification(String(data.title || "Server update on the way"), {
+      body: String(data.body || ""),
+      icon: "/static/icon-192.png",
+      badge: "/static/icon-192.png",
+      tag: "lchat-release",
+      renotify: true,
+      data: {},
+    });
+    return;
   } else {
     // File the row into the local message store first (#457 phase 2) — even
     // when the notification is suppressed below, an idempotent put costs

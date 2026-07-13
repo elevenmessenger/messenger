@@ -40,7 +40,7 @@ func startFakeInstance(t *testing.T, host string, prefsCode int, prefs updatePre
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
-			"auto_update": prefs.AutoUpdate, "auto_download": prefs.AutoDownload, "channel": prefs.Channel, "pin": prefs.Pin,
+			"auto_update": prefs.AutoUpdate, "auto_download": prefs.AutoDownload, "channel": prefs.Channel, "pin": prefs.Pin, "major": prefs.Major,
 		})
 	})
 	mux.HandleFunc("/api/version", func(w http.ResponseWriter, r *http.Request) {
@@ -60,6 +60,11 @@ func startFakeInstance(t *testing.T, host string, prefsCode int, prefs updatePre
 	t.Cleanup(func() { srv.Close() })
 	return socket
 }
+
+// feedSemvers, when a test seeds it, stamps a semver onto matching versions
+// in every manifest startFeed signs (tests run serially, so a package-level
+// map is safe; entries are cleared via t.Cleanup in the tests that set them).
+var feedSemvers = map[string]string{}
 
 // startFeed signs entries into a manifest and serves it (plus each version's
 // binary bytes) from a loopback server, swapping in a test trust root.
@@ -114,6 +119,7 @@ func startFeed(t *testing.T, binaries map[string]string) (*httptest.Server, func
 				SHA256:      hex.EncodeToString(sum[:]),
 				ARM64URL:    ts.URL + "/arm/" + ver,
 				ARM64SHA256: hex.EncodeToString(armSum[:]),
+				Semver:      feedSemvers[ver],
 			}
 		}
 		w, err := signReleaseManifest(priv, m)
@@ -185,8 +191,18 @@ func seedInstance(t *testing.T, reg *Registry, host, socket, ver string) {
 	}
 }
 
+// zeroBake disables the supply-chain bake window (bake.go) for tests that
+// exercise the rest of the pipeline; bake behaviour has its own tests below.
+func zeroBake(t *testing.T) {
+	t.Helper()
+	prev := bakeDelays
+	bakeDelays = map[string]time.Duration{"edge": 0, "beta": 0, "stable": 0}
+	t.Cleanup(func() { bakeDelays = prev })
+}
+
 func TestUpdatePassAppliesPerPrefs(t *testing.T) {
 	withTempOpt(t)
+	zeroBake(t)
 	calls := stubSystemctl(t)
 	shrink := deployHealthTimeout
 	deployHealthTimeout = 2 * time.Second
@@ -216,7 +232,7 @@ func TestUpdatePassAppliesPerPrefs(t *testing.T) {
 	seedInstance(t, reg, "h3.example.com", s3, "old1111")
 	seedInstance(t, reg, "h4.example.com", s4, "old1111")
 
-	if err := updatePass(reg, "lchat@", false); err != nil {
+	if err := updatePass(reg, "lchat@", false, false); err != nil {
 		t.Fatalf("updatePass: %v", err)
 	}
 
@@ -274,6 +290,7 @@ func TestUpdatePassAppliesPerPrefs(t *testing.T) {
 
 func TestUpdatePassRollsBackAndPoisons(t *testing.T) {
 	withTempOpt(t)
+	zeroBake(t)
 	calls := stubSystemctl(t)
 	shrink := deployHealthTimeout
 	deployHealthTimeout = 500 * time.Millisecond
@@ -292,7 +309,7 @@ func TestUpdatePassRollsBackAndPoisons(t *testing.T) {
 	seedInstance(t, reg, "h1.example.com", s1, "old1111")
 	seedInstance(t, reg, "h2.example.com", s2, "old1111")
 
-	if err := updatePass(reg, "lchat@", false); err != nil {
+	if err := updatePass(reg, "lchat@", false, false); err != nil {
 		t.Fatalf("updatePass: %v", err)
 	}
 
@@ -327,13 +344,14 @@ func TestUpdatePassRefusesReplayedManifest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := updatePass(reg, "lchat@", false); err == nil || !strings.Contains(err.Error(), "replayed") {
+	if err := updatePass(reg, "lchat@", false, false); err == nil || !strings.Contains(err.Error(), "replayed") {
 		t.Fatalf("want replay refusal, got %v", err)
 	}
 }
 
 func TestUpdatePassDryRunTouchesNothing(t *testing.T) {
 	withTempOpt(t)
+	zeroBake(t)
 	calls := stubSystemctl(t)
 
 	_, setChannels := startFeed(t, map[string]string{"new1234": "content"})
@@ -346,7 +364,7 @@ func TestUpdatePassDryRunTouchesNothing(t *testing.T) {
 	s1 := startFakeInstance(t, "h1.example.com", http.StatusNotFound, updatePrefs{}, "")
 	seedInstance(t, reg, "h1.example.com", s1, "old1111")
 
-	if err := updatePass(reg, "lchat@", true); err != nil {
+	if err := updatePass(reg, "lchat@", true, false); err != nil {
 		t.Fatal(err)
 	}
 	if v, _ := liveVersion("h1.example.com"); v != "old1111" {
@@ -365,6 +383,7 @@ func TestUpdatePassDryRunTouchesNothing(t *testing.T) {
 
 func TestUpdatePassStagesTheRightArch(t *testing.T) {
 	withTempOpt(t)
+	zeroBake(t)
 	stubSystemctl(t)
 
 	_, setChannels := startFeed(t, map[string]string{"new1234": "binary-content"})
@@ -379,7 +398,7 @@ func TestUpdatePassStagesTheRightArch(t *testing.T) {
 	s1 := startFakeInstance(t, "h1.example.com", http.StatusNotFound, updatePrefs{}, "")
 	seedInstance(t, reg, "h1.example.com", s1, "old1111")
 
-	if err := updatePass(reg, "lchat@", false); err != nil {
+	if err := updatePass(reg, "lchat@", false, false); err != nil {
 		t.Fatal(err)
 	}
 	staged, err := os.ReadFile(versionBinPath("new1234"))
@@ -393,6 +412,7 @@ func TestUpdatePassStagesTheRightArch(t *testing.T) {
 
 func TestUpdatePassSkipsArchlessRelease(t *testing.T) {
 	withTempOpt(t)
+	zeroBake(t)
 	calls := stubSystemctl(t)
 	prevArch := updaterArch
 	updaterArch = "arm64"
@@ -420,7 +440,7 @@ func TestUpdatePassSkipsArchlessRelease(t *testing.T) {
 	s1 := startFakeInstance(t, "h1.example.com", http.StatusNotFound, updatePrefs{}, "")
 	seedInstance(t, reg, "h1.example.com", s1, "old1111")
 
-	if err := updatePass(reg, "lchat@", false); err != nil {
+	if err := updatePass(reg, "lchat@", false, false); err != nil {
 		t.Fatal(err)
 	}
 	if v, _ := liveVersion("h1.example.com"); v != "old1111" {
@@ -456,7 +476,7 @@ func TestUpdatePassSkipsPinnedInstance(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := updatePass(reg, "lchat@", false); err != nil {
+	if err := updatePass(reg, "lchat@", false, false); err != nil {
 		t.Fatal(err)
 	}
 
@@ -712,7 +732,7 @@ func TestFetchManifestKeepsStalePrimaryWhenMirrorNoFresher(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := updatePass(reg, "lchat@", false); err == nil || !strings.Contains(err.Error(), "replayed") {
+	if err := updatePass(reg, "lchat@", false, false); err == nil || !strings.Contains(err.Error(), "replayed") {
 		t.Fatalf("want replay refusal, got %v", err)
 	}
 }
@@ -759,6 +779,7 @@ func mirrorBinaryFeed(t *testing.T, binaryContent, mirrorContent string) {
 
 func TestUpdatePassFallsBackToMirrorBinary(t *testing.T) {
 	withTempOpt(t)
+	zeroBake(t)
 	stubSystemctl(t)
 	shrink := deployHealthTimeout
 	deployHealthTimeout = 2 * time.Second
@@ -774,7 +795,7 @@ func TestUpdatePassFallsBackToMirrorBinary(t *testing.T) {
 	s1 := startFakeInstance(t, "h1.example.com", http.StatusNotFound, updatePrefs{}, "")
 	seedInstance(t, reg, "h1.example.com", s1, "old1111")
 
-	if err := updatePass(reg, "lchat@", false); err != nil {
+	if err := updatePass(reg, "lchat@", false, false); err != nil {
 		t.Fatal(err)
 	}
 	if v, _ := liveVersion("h1.example.com"); v != "new1234" {
@@ -788,6 +809,7 @@ func TestUpdatePassFallsBackToMirrorBinary(t *testing.T) {
 
 func TestUpdatePassRejectsBadMirrorBinary(t *testing.T) {
 	withTempOpt(t)
+	zeroBake(t)
 	calls := stubSystemctl(t)
 
 	// The mirror serves bytes that don't hash to the signed sha256 — a
@@ -801,7 +823,7 @@ func TestUpdatePassRejectsBadMirrorBinary(t *testing.T) {
 	s1 := startFakeInstance(t, "h1.example.com", http.StatusNotFound, updatePrefs{}, "")
 	seedInstance(t, reg, "h1.example.com", s1, "old1111")
 
-	if err := updatePass(reg, "lchat@", false); err != nil {
+	if err := updatePass(reg, "lchat@", false, false); err != nil {
 		t.Fatal(err)
 	}
 	if v, _ := liveVersion("h1.example.com"); v != "old1111" {
@@ -837,6 +859,7 @@ func TestAcquireDeployLockExcludes(t *testing.T) {
 // Prefs come from the parked DB; no DB reads as the defaults; pins hold.
 func TestUpdatePassRepointsHibernating(t *testing.T) {
 	withTempOpt(t)
+	zeroBake(t)
 	calls := stubSystemctl(t)
 
 	oldData := instanceDataDir
@@ -895,7 +918,7 @@ func TestUpdatePassRepointsHibernating(t *testing.T) {
 	seedDB("h3.hib", map[string]string{"update_pin": "old1111"})
 	seedDB("h4.hib", map[string]string{"update_auto": "0", "update_download": "0"})
 
-	if err := updatePass(reg, "lchat@", false); err != nil {
+	if err := updatePass(reg, "lchat@", false, false); err != nil {
 		t.Fatalf("updatePass: %v", err)
 	}
 
@@ -923,7 +946,7 @@ func TestUpdatePassRepointsHibernating(t *testing.T) {
 	}
 
 	// A second pass is quiet + idempotent.
-	if err := updatePass(reg, "lchat@", false); err != nil {
+	if err := updatePass(reg, "lchat@", false, false); err != nil {
 		t.Fatalf("second pass: %v", err)
 	}
 	assertLive("h1.hib", "new1234")

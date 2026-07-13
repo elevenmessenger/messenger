@@ -450,6 +450,24 @@ func (a *activatorSvc) hasLiveEntry(host string) bool {
 	return ok
 }
 
+// awakeCount is this box's own count of genuinely serving hibernating
+// children — actAwake only, not actWaking/actStopping transients — for the
+// Fleet status page's per-box awake/asleep split (meshstats.go). Unlike
+// deploy/status-publish.sh's own `ss`-probing of the LOCAL box (an external
+// process with no other view into the router), this is the activator's
+// authoritative in-memory state — no socket probing needed.
+func (a *activatorSvc) awakeCount() int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	n := 0
+	for _, e := range a.entries {
+		if e.state == actAwake {
+			n++
+		}
+	}
+	return n
+}
+
 func (a *activatorSvc) releaseFunc(e *actEntry) func() {
 	var once sync.Once
 	return func() {

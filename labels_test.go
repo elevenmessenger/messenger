@@ -15,7 +15,7 @@ func TestUserLabelsEncryptedAtRest(t *testing.T) {
 
 	// A person: nameless in plaintext, name lives in label_blob.
 	alice, _ := db.createUser("")
-	db.setUserPublicKey(alice, "pub-alice")
+	db.setUserPublicKey(alice, "pub-alice", "")
 	if err := db.setUserLabelBlob(alice, "ENC(alice)"); err != nil {
 		t.Fatalf("setUserLabelBlob: %v", err)
 	}
@@ -46,7 +46,7 @@ func TestUserLabelsEncryptedAtRest(t *testing.T) {
 	// (setUserLabelBlob only touches non-agents), so an accidental/hostile call
 	// can't blank a bot's name.
 	bot, _ := db.createUser("Sunny")
-	db.setUserPublicKey(bot, "pub-bot")
+	db.setUserPublicKey(bot, "pub-bot", "")
 	if err := db.setUserAgent(bot); err != nil {
 		t.Fatalf("setUserAgent: %v", err)
 	}

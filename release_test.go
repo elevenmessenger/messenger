@@ -89,12 +89,16 @@ func TestReleaseManifestRejectsTamperAndWrongKey(t *testing.T) {
 
 func TestValidateManifestRejectsBadEntries(t *testing.T) {
 	cases := map[string]func(*releaseManifest){
-		"unknown channel":  func(m *releaseManifest) { m.Channels["nightly"] = m.Channels["edge"] },
-		"bad version":      func(m *releaseManifest) { e := m.Channels["edge"]; e.Version = "../evil"; m.Channels["edge"] = e },
-		"dev version":      func(m *releaseManifest) { e := m.Channels["edge"]; e.Version = "dev"; m.Channels["edge"] = e },
-		"http url":         func(m *releaseManifest) { e := m.Channels["edge"]; e.URL = "http://x/lchat"; m.Channels["edge"] = e },
-		"short sha256":     func(m *releaseManifest) { e := m.Channels["edge"]; e.SHA256 = "abcd"; m.Channels["edge"] = e },
-		"non-hex sha256":   func(m *releaseManifest) { e := m.Channels["edge"]; e.SHA256 = strings.Repeat("zz", 32); m.Channels["edge"] = e },
+		"unknown channel": func(m *releaseManifest) { m.Channels["nightly"] = m.Channels["edge"] },
+		"bad version":     func(m *releaseManifest) { e := m.Channels["edge"]; e.Version = "../evil"; m.Channels["edge"] = e },
+		"dev version":     func(m *releaseManifest) { e := m.Channels["edge"]; e.Version = "dev"; m.Channels["edge"] = e },
+		"http url":        func(m *releaseManifest) { e := m.Channels["edge"]; e.URL = "http://x/lchat"; m.Channels["edge"] = e },
+		"short sha256":    func(m *releaseManifest) { e := m.Channels["edge"]; e.SHA256 = "abcd"; m.Channels["edge"] = e },
+		"non-hex sha256": func(m *releaseManifest) {
+			e := m.Channels["edge"]
+			e.SHA256 = strings.Repeat("zz", 32)
+			m.Channels["edge"] = e
+		},
 		"unknown schema":   func(m *releaseManifest) { m.Schema = 2 },
 		"zero generatedAt": func(m *releaseManifest) { m.GeneratedAt = time.Time{} },
 	}

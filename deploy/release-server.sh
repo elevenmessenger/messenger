@@ -127,15 +127,22 @@ publish)
     mirror_upload "$TMP/$A" "server-$VER/$A"
   done
 
+  # The human version (deploy/SERVER_SEMVER) rides along as `semver` — the
+  # sha stays the artifact id. It's what major pinning (update_major)
+  # evaluates on the box; a missing file publishes without one, which HOLDS
+  # any major-pinned instance (fail closed), so keep the file current.
+  SEMVER="$(tr -d '[:space:]' < deploy/SERVER_SEMVER 2>/dev/null || true)"
+  [ -n "$SEMVER" ] || echo "release-server: note: no deploy/SERVER_SEMVER — publishing without a semver (major-pinned instances will hold this release)" >&2
   fetch_payload | jq \
     --arg ver "$VER" --arg sha "$SHA" --argjson size "$SIZE" --arg notes "$NOTES" \
     --arg sha_arm "$SHA_ARM" --argjson size_arm "$SIZE_ARM" \
     --arg url "https://github.com/$REPO/releases/download/server-$VER/$BIN" \
     --arg url_arm "https://github.com/$REPO/releases/download/server-$VER/$BIN_ARM" \
-    --arg now "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-    '.channels.edge = {version:$ver, url:$url, sha256:$sha, size:$size,
+    --arg now "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg semver "$SEMVER" \
+    '.channels.edge = ({version:$ver, url:$url, sha256:$sha, size:$size,
        arm64_url:$url_arm, arm64_sha256:$sha_arm, arm64_size:$size_arm,
-       notes:$notes, published_at:$now}' \
+       notes:$notes, published_at:$now}
+       + (if $semver == "" then {} else {semver:$semver} end))' \
     > "$TMP/payload.json"
   sign_and_upload "$TMP/payload.json"
   # The installer rides the rolling release too, so its URL is always current.
@@ -167,6 +174,9 @@ promote)
   # releases stay amd64-only).
   ENTRY="$(jq --arg ver "$VER" '[.channels[] | select(.version == $ver)][0] // empty' "$TMP/payload.json")"
   if [ -z "$ENTRY" ]; then
+    # A rebuilt entry can't recover the semver the build was published with —
+    # major-pinned instances hold semver-less releases, so say so.
+    echo "release-server: note: rebuilding the $VER entry from release assets — it will carry no semver (major-pinned instances will hold it)" >&2
     gh release download "server-$VER" -R "$REPO" -p "$BIN.sha256" -O "$TMP/$BIN.sha256" || {
       echo "release-server: no server-$VER release on $REPO" >&2; exit 1; }
     SHA="$(cut -d' ' -f1 < "$TMP/$BIN.sha256")"
@@ -216,16 +226,27 @@ ship)
     STATUS="$(ssh "$BOX" /opt/lchat/lchat update status || true)"
     # Done when no un-pinned instance with a known channel head is behind, and
     # at least one row proves a feed landed at all. Pinned rows are someone's
-    # canary: reported, never waited on.
-    BEHIND="$(printf '%s\n' "$STATUS" | awk 'NR>1 && $3!="pinned" && $5!="-" && $0 !~ /\(current\)/ {print $1}')"
+    # canary: reported, never waited on. Held rows (a beta/stable head still
+    # inside its supply-chain bake window) are likewise reported, not waited
+    # on — the hold is measured in days and ship's deadline in minutes.
+    BEHIND="$(printf '%s\n' "$STATUS" | awk 'NR>1 && $3!="pinned" && $5!="-" && $0 !~ /\(current\)/ && $0 !~ /\(held/ {print $1}')"
     if [ -z "$BEHIND" ] && printf '%s\n' "$STATUS" | grep -q "(current)"; then
       printf '%s\n' "$STATUS"
       printf '%s\n' "$STATUS" | awk 'NR>1 && $3=="pinned" {print "note: " $1 " is pinned (a canary) - left alone"}'
+      printf '%s\n' "$STATUS" | awk 'NR>1 && /\(held/ {print "note: " $1 " is holding its channel head (safety hold) - not waited on"}'
       if printf '%s\n' "$STATUS" | grep -q "$VER (current)"; then
         echo "shipped $VER - every un-pinned instance is current"
       else
         echo "shipped - every un-pinned instance is current on its channel (none rides a channel pointing at $VER yet)"
       fi
+      exit 0
+    fi
+    # Nothing behind and nothing current can still be a clean stop: every
+    # remaining row is inside its safety hold (e.g. the whole fleet rides
+    # stable right after a promote). They install when the window elapses.
+    if [ -z "$BEHIND" ] && printf '%s\n' "$STATUS" | grep -q "(held"; then
+      printf '%s\n' "$STATUS"
+      echo "shipped the feed - every remaining instance is holding its channel head inside the safety window (installs when it elapses; per-host override: lchat deploy <host> --version <ver>)"
       exit 0
     fi
     if [ "$(date +%s)" -ge "$DEADLINE" ]; then

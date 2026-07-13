@@ -313,6 +313,23 @@ await test("sampleAndVerify confirms committed messages and flags forged proofs"
   assert.equal(mon2.state().alerts.length, 0);
 });
 
+await test("recordAlert files a deduped, banner-raising alert (KT key-substitution)", async () => {
+  const store = fakeStore();
+  const raised = [];
+  const mon = createIntegrity({ store, fetchPage: async () => ({ checkpoints: [], public_key: "" }), onAlert: (a) => raised.push(a.kind) });
+  mon.recordAlert("key-substitution", "user-mallory");
+  assert.equal(mon.unresolvedAlerts().length, 1);
+  assert.equal(mon.unresolvedAlerts()[0].kind, "key-substitution");
+  assert.deepEqual(raised, ["key-substitution"]);
+  // Re-checking the SAME user doesn't re-file (keyed by id).
+  mon.recordAlert("key-substitution", "user-mallory");
+  assert.equal(mon.unresolvedAlerts().length, 1);
+  assert.equal(raised.length, 1);
+  // A DIFFERENT user is a distinct alert.
+  mon.recordAlert("key-substitution", "user-eve");
+  assert.equal(mon.unresolvedAlerts().length, 2);
+});
+
 for (const r of results) console.log(r);
 if (process.exitCode) console.log("\nSOME TESTS FAILED");
 else console.log("\nALL PASSED");

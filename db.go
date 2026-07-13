@@ -190,6 +190,20 @@ func (db *DB) updatePin() string {
 }
 func (db *DB) setUpdatePin(v string) error { return db.setConfig("update_pin", v) }
 
+// updateMajor, when set, keeps this instance on one major version: it follows
+// its channel for minors and patches but a release whose semver crosses the
+// major is held, never auto-installed (majorHold, release.go). Empty = follow
+// everything; a garbled stored value reads as unset — like updatePin, it must
+// not freeze anything silently.
+func (db *DB) updateMajor() string {
+	v, _, _ := db.getConfig("update_major")
+	if !validMajor(v) {
+		return ""
+	}
+	return v
+}
+func (db *DB) setUpdateMajor(v string) error { return db.setConfig("update_major", v) }
+
 // charterNextDue is the sidecar-reported earliest next run across this space's
 // member-bot charters (unix seconds; 0 or absent = none). Charters themselves
 // are instance-key-encrypted blobs the server can't read (memberbots.go), so
@@ -644,6 +658,11 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_checkpoints_seq_from ON checkpoints(seq_fr
 		// and each user's ECDH public key (the roster). Both additive over old DBs.
 		"ALTER TABLE messages ADD COLUMN thread_id TEXT",
 		"ALTER TABLE users ADD COLUMN public_key TEXT",
+		// Key transparency (#573, docs/tamper-evidence.md): the joiner's HMAC of
+		// its public key under bind_key = HKDF(invite secret T). A T-holder (the
+		// inviter) verifies it before trusting/wrapping to the member, catching a
+		// server that substituted its own key. Opaque to the server (no T).
+		"ALTER TABLE users ADD COLUMN bind_mac TEXT",
 		// Profile photo: an encrypted blob id (encrypted with the instance key).
 		"ALTER TABLE users ADD COLUMN avatar_blob TEXT",
 		// A person's display name encrypted under the instance key (server-blind).
@@ -1607,7 +1626,11 @@ type RosterEntry struct {
 	Label     string `json:"label"`
 	LabelBlob string `json:"label_blob,omitempty"`
 	PublicKey string `json:"public_key"`
-	Avatar    string `json:"avatar,omitempty"`
+	// Key transparency (#573): the joiner's HMAC of PublicKey under HKDF(invite
+	// secret T). A verifier holding T recomputes it (crypto.js verifyBindMac) to
+	// confirm the server didn't substitute its own key. "" for pre-KT members.
+	BindMAC string `json:"bind_mac,omitempty"`
+	Avatar  string `json:"avatar,omitempty"`
 	// The photo's alt text, encrypted under the instance key (client decrypts).
 	AvatarAltBlob string `json:"avatar_alt_blob,omitempty"`
 	// A person's free-text "about me", encrypted under the instance key (client
@@ -1630,7 +1653,7 @@ type RosterEntry struct {
 	Presence string `json:"presence,omitempty"`
 }
 
-func (db *DB) setUserPublicKey(userID, pub string) error {
+func (db *DB) setUserPublicKey(userID, pub, bindMac string) error {
 	// Transactional so the key transparency 'join' event can't be missing for a
 	// member who's now keyed — a gap would read as roster tampering to a
 	// verifier, exactly like a missing message journal row.
@@ -1641,13 +1664,20 @@ func (db *DB) setUserPublicKey(userID, pub string) error {
 	defer tx.Rollback()
 	var cur string
 	tx.QueryRow("SELECT COALESCE(public_key, '') FROM users WHERE id = ?", userID).Scan(&cur)
-	if _, err := tx.Exec("UPDATE users SET public_key = ? WHERE id = ?", pub, userID); err != nil {
-		return err
-	}
-	// First key for this member (empty → set) is a 'join' KT event. Re-setting
-	// the SAME key (add-device) is not a new join, so it doesn't re-journal.
+	// First key for this member (empty → set): store the pubkey AND its
+	// key-transparency bind-MAC, and journal the 'join'. The bind-MAC is written
+	// ONLY here and never overwritten, so an add-device re-register of the same
+	// key can't drop (or replace) the original binding (#573).
 	if cur == "" && pub != "" {
+		if _, err := tx.Exec("UPDATE users SET public_key = ?, bind_mac = ? WHERE id = ?", pub, bindMac, userID); err != nil {
+			return err
+		}
 		if err := appendRosterEventTx(tx, time.Now().Unix(), "join", userID, ktPubHash(pub)); err != nil {
+			return err
+		}
+	} else {
+		// Re-registering the same key (add-device) — keep the existing bind_mac.
+		if _, err := tx.Exec("UPDATE users SET public_key = ? WHERE id = ?", pub, userID); err != nil {
 			return err
 		}
 	}
@@ -2005,7 +2035,7 @@ func (db *DB) setAvatar(userID, blobID, altBlob string) error {
 // they share a thread with). Kept for admin/back-end use and tests.
 func (db *DB) roster() ([]RosterEntry, error) {
 	rows, err := db.sql.Query(
-		`SELECT u.id, u.label, COALESCE(u.label_blob, ''), u.public_key, COALESCE(u.avatar_blob, ''), COALESCE(u.avatar_alt_blob, ''), COALESCE(u.description_blob, ''), COALESCE(u.role, 'member'), COALESCE(u.is_agent, 0), COALESCE(b.description, ''), COALESCE(b.kind, 'ai'), COALESCE(u.presence, '')
+		`SELECT u.id, u.label, COALESCE(u.label_blob, ''), u.public_key, COALESCE(u.avatar_blob, ''), COALESCE(u.avatar_alt_blob, ''), COALESCE(u.description_blob, ''), COALESCE(u.role, 'member'), COALESCE(u.is_agent, 0), COALESCE(b.description, ''), COALESCE(b.kind, 'ai'), COALESCE(u.presence, ''), COALESCE(u.bind_mac, '')
 		 FROM users u LEFT JOIN bot_configs b ON b.user_id = u.id
 		 WHERE u.public_key IS NOT NULL AND u.public_key <> '' ORDER BY u.label`,
 	)
@@ -2028,7 +2058,7 @@ func (db *DB) roster() ([]RosterEntry, error) {
 // connections-only; only vetted, clearly-badged helpers are instance-visible.
 func (db *DB) connections(userID string) ([]RosterEntry, error) {
 	rows, err := db.sql.Query(`
-		SELECT u.id, u.label, COALESCE(u.label_blob, ''), COALESCE(u.public_key, ''), COALESCE(u.avatar_blob, ''), COALESCE(u.avatar_alt_blob, ''), COALESCE(u.description_blob, ''), COALESCE(u.role, 'member'), COALESCE(u.is_agent, 0), COALESCE(b.description, ''), COALESCE(b.kind, 'ai'), COALESCE(u.presence, '')
+		SELECT u.id, u.label, COALESCE(u.label_blob, ''), COALESCE(u.public_key, ''), COALESCE(u.avatar_blob, ''), COALESCE(u.avatar_alt_blob, ''), COALESCE(u.description_blob, ''), COALESCE(u.role, 'member'), COALESCE(u.is_agent, 0), COALESCE(b.description, ''), COALESCE(b.kind, 'ai'), COALESCE(u.presence, ''), COALESCE(u.bind_mac, '')
 		FROM users u LEFT JOIN bot_configs b ON b.user_id = u.id
 		WHERE u.id = ?
 		   OR u.id IN (
@@ -2052,7 +2082,7 @@ func scanRoster(rows *sql.Rows) ([]RosterEntry, error) {
 		var e RosterEntry
 		var isAgent int
 		var kind string
-		if err := rows.Scan(&e.UserID, &e.Label, &e.LabelBlob, &e.PublicKey, &e.Avatar, &e.AvatarAltBlob, &e.DescriptionBlob, &e.Role, &isAgent, &e.Description, &kind, &e.Presence); err != nil {
+		if err := rows.Scan(&e.UserID, &e.Label, &e.LabelBlob, &e.PublicKey, &e.Avatar, &e.AvatarAltBlob, &e.DescriptionBlob, &e.Role, &isAgent, &e.Description, &kind, &e.Presence, &e.BindMAC); err != nil {
 			return nil, err
 		}
 		e.IsAgent = isAgent != 0

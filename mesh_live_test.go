@@ -146,7 +146,7 @@ func setupMeshLive(t *testing.T, host string) (boxA, boxB *liveMeshBox, adminTok
 		if err != nil {
 			t.Fatalf("heartbeat store: %v", err)
 		}
-		box.mesh = newMesh(box.self, hb)
+		box.mesh = newMesh(box.self, hb, nil)
 		box.mesh.interval = time.Second
 		box.mesh.staleAfter = 3 * time.Second
 		box.act.mesh = box.mesh

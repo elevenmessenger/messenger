@@ -652,11 +652,11 @@ func TestKeyTransparencyRosterEvents(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := srv.db.setUserPublicKey(u, "PUBKEY-ALICE"); err != nil {
+	if err := srv.db.setUserPublicKey(u, "PUBKEY-ALICE", ""); err != nil {
 		t.Fatal(err)
 	}
 	// Add-device: re-registering the identical key is not a new join.
-	if err := srv.db.setUserPublicKey(u, "PUBKEY-ALICE"); err != nil {
+	if err := srv.db.setUserPublicKey(u, "PUBKEY-ALICE", ""); err != nil {
 		t.Fatal(err)
 	}
 	joins := 0
@@ -703,5 +703,53 @@ func TestKeyTransparencyRosterEvents(t *testing.T) {
 	}
 	if cp.SeqTo < maxSeq {
 		t.Fatalf("checkpoint head %d does not cover the roster events (max seq %d)", cp.SeqTo, maxSeq)
+	}
+}
+
+// Key transparency part 2: the joiner's bind-MAC is stored beside its pubkey
+// and served in the roster, so a T-holder can verify it. Only the first key
+// publish records it (add-device re-register keeps the original).
+func TestBindMacStoredAndServed(t *testing.T) {
+	_, srv := newTestServer(t)
+	u, err := srv.db.createUser("Alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A pending-DM style connection so Alice shows in a caller's roster: create
+	// a second user sharing a thread with Alice.
+	other, _ := srv.db.createUser("Bob")
+	if err := srv.db.setUserPublicKey(other, "PUBKEY-BOB", "mac-bob"); err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.db.setUserPublicKey(u, "PUBKEY-ALICE", "MAC-ALICE"); err != nil {
+		t.Fatal(err)
+	}
+	// The full roster carries the bind_mac beside the key.
+	entries, err := srv.db.roster()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var alice *RosterEntry
+	for i := range entries {
+		if entries[i].UserID == u {
+			alice = &entries[i]
+		}
+	}
+	if alice == nil {
+		t.Fatal("Alice not in roster")
+	}
+	if alice.PublicKey != "PUBKEY-ALICE" || alice.BindMAC != "MAC-ALICE" {
+		t.Fatalf("roster entry missing/wrong bind_mac: %+v", alice)
+	}
+
+	// Add-device: re-registering the same key must NOT overwrite the bind_mac.
+	if err := srv.db.setUserPublicKey(u, "PUBKEY-ALICE", "different-mac"); err != nil {
+		t.Fatal(err)
+	}
+	entries, _ = srv.db.roster()
+	for i := range entries {
+		if entries[i].UserID == u && entries[i].BindMAC != "MAC-ALICE" {
+			t.Fatalf("add-device overwrote bind_mac: %q", entries[i].BindMAC)
+		}
 	}
 }

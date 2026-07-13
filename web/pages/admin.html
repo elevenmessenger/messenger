@@ -130,6 +130,12 @@
         <option value="beta">Beta — near-stable, newer features</option>
         <option value="edge">Edge — the bleeding edge</option>
       </select>
+      <label class="field-label" for="updateMajor">Stay on major version</label>
+      <input id="updateMajor" inputmode="numeric" placeholder="any" style="display:block;width:100%;margin:0 0 4px" />
+      <p class="sub" style="margin:0 0 8px">
+        Leave empty to follow every release. With a number set, small updates keep
+        arriving but a release crossing that major version waits for your say-so.
+      </p>
       <p id="updateFeedback" class="sub" style="margin:0" aria-live="polite"></p>
     </section>
 

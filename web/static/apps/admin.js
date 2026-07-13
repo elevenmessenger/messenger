@@ -1204,6 +1204,26 @@ export const app = defineApp({
     }
     chanRow.append(chanLabel, chanSelect);
     updSec.appendChild(chanRow);
+    // The major pin (update_major): follow the channel for minors/patches,
+    // wait at a major-version boundary until the admin raises this.
+    const majorRow = document.createElement("div");
+    majorRow.className = "admin-row";
+    const majorLabel = document.createElement("label");
+    majorLabel.textContent = "Stay on major version";
+    majorLabel.htmlFor = "adm-update-major";
+    const majorInput = document.createElement("input");
+    majorInput.type = "text";
+    majorInput.id = "adm-update-major";
+    majorInput.inputMode = "numeric";
+    majorInput.placeholder = "any";
+    majorInput.style.width = "72px";
+    majorRow.append(majorLabel, majorInput);
+    updSec.appendChild(majorRow);
+    const majorHint = document.createElement("p");
+    majorHint.style.cssText = "font-size:12px;color:var(--muted);margin:4px 0 12px";
+    majorHint.textContent =
+      "Leave empty to follow every release. With a number set, small updates keep arriving but a release crossing that major version waits for your say-so.";
+    updSec.appendChild(majorHint);
     const updStatus = statusLine(updSec);
 
     const paintUpdateInfo = (update, channel, pin) => {
@@ -1212,7 +1232,14 @@ export const app = defineApp({
       if (pin) {
         line += ` — pinned to ${pin}; automatic updates are paused (pick a channel to resume)`;
       } else if (u.available_version && u.available_version !== u.build) {
-        line += ` — ${u.available_version} is available on ${channel}`;
+        const label = u.available_semver ? `v${u.available_semver} (${u.available_version})` : u.available_version;
+        line += ` — ${label} is available on ${channel}`;
+        if (u.major_held) {
+          line += ` (held: it crosses the major version this space stays on)`;
+        } else if (u.bake_hours) {
+          // The supply-chain safety hold: new releases wait before auto-installing.
+          line += ` (auto-installs after a ${u.bake_hours}-hour safety hold)`;
+        }
       } else if (u.checked_at) {
         line += ` — up to date on ${channel}`;
       } else {
@@ -1239,7 +1266,7 @@ export const app = defineApp({
       }
     };
 
-    const updState = { update: {}, channel: "stable", pin: "" };
+    const updState = { update: {}, channel: "stable", pin: "", major: "" };
     const saveUpdatePref = async (patch, revert, saved) => {
       if (await bridge.setUpdatePrefs(patch)) {
         flash(updStatus, saved);
@@ -1248,6 +1275,24 @@ export const app = defineApp({
       revert();
       flash(updStatus, "Couldn't save — try again.");
       return false;
+    };
+    majorInput.onchange = async () => {
+      const v = majorInput.value.trim();
+      if (v !== "" && !/^\d{1,4}$/.test(v)) {
+        flash(updStatus, "Major version must be a number — or empty to follow everything.");
+        majorInput.value = updState.major;
+        return;
+      }
+      const prev = updState.major;
+      const ok = await saveUpdatePref(
+        { update_major: v },
+        () => (majorInput.value = prev),
+        v ? `Staying on major version ${v} — bigger jumps wait for you.` : "Following every release.",
+      );
+      if (ok) {
+        updState.major = v;
+        majorInput.value = v;
+      }
     };
     autoCheck.onchange = () =>
       saveUpdatePref(
@@ -1350,7 +1395,9 @@ export const app = defineApp({
       updState.channel = info.updateChannel || "stable";
       updState.update = info.update || {};
       updState.pin = info.updatePin || "";
+      updState.major = info.updateMajor || "";
       chanSelect.value = updState.channel;
+      majorInput.value = updState.major;
       showPinned(updState.pin);
       paintUpdateInfo(updState.update, updState.channel, updState.pin);
       photoState.alt = info.avatarAlt || "";

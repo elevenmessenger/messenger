@@ -19,6 +19,7 @@ import (
 
 	"golang.org/x/crypto/acme/autocert"
 
+	"lchat/internal/activator"
 	"lchat/internal/bot"
 )
 
@@ -257,8 +258,17 @@ func runRouter(args []string) {
 			// membership view.
 			act.mesh = mesh
 			mesh.start()
-			log.Printf("router: activator mesh on — this box is %s (heartbeats s3://%s/%s every %s, peers stale after %s)",
-				mesh.self, hc.Bucket, hc.meshPrefix(), mesh.interval, mesh.staleAfter)
+			log.Printf("router: activator mesh on — this box is %s (heartbeats s3://%s/%s every %s, peers stale after %s, placement scoped to %v)",
+				mesh.self, hc.Bucket, hc.meshPrefix(), mesh.interval, mesh.staleAfter, mesh.domains)
+
+			// This box's own capacity snapshot for the Fleet status page's
+			// multi-host aggregation (meshstats.go) — a separate S3 client on
+			// the same store, since meshSvc's is interface-typed for tests.
+			if statsStore, err := activator.NewHeartbeatStore(context.Background(), hc.Bucket, hc.meshPrefix(), hc.Region); err != nil {
+				log.Printf("router: mesh stats reporter: %v — this box's capacity snapshot won't publish", err)
+			} else {
+				startStatsReporter(statsStore, mesh.self, reg, act)
+			}
 		}
 		act.start()
 		log.Printf("router: hibernation active (bucket %s, prefix %q, idle %s) — flagged instances wake on demand",
@@ -405,11 +415,22 @@ func runRouter(args []string) {
 		http.Redirect(w, r, "https://"+host+r.URL.RequestURI(), http.StatusFound)
 	})
 
+	// The mesh route-replication endpoint (meshreplicate.go) only exists when
+	// the mesh is on — everything else keeps proxying straight through rt, so
+	// a non-mesh box's HTTPS handler is byte-identical to before this existed.
+	var httpsHandler http.Handler = rt
+	if mesh != nil {
+		mux := http.NewServeMux()
+		mux.Handle("POST /api/mesh/route", meshRouteHandler(reg, rt, mesh.token))
+		mux.Handle("/", rt)
+		httpsHandler = mux
+	}
+
 	// ReadHeaderTimeout guards the public front door against Slowloris-style slow-
 	// header connection exhaustion. No ReadTimeout/WriteTimeout — those would break
 	// long-lived proxied WebSockets.
 	httpSrv := &http.Server{Addr: *httpAddr, Handler: m.HTTPHandler(httpFallback), ReadHeaderTimeout: 10 * time.Second}
-	httpsSrv := &http.Server{Addr: *httpsAddr, Handler: rt, TLSConfig: tlsCfg, ReadHeaderTimeout: 10 * time.Second}
+	httpsSrv := &http.Server{Addr: *httpsAddr, Handler: httpsHandler, TLSConfig: tlsCfg, ReadHeaderTimeout: 10 * time.Second}
 
 	// :80 serves the ACME HTTP-01 challenge and redirects everything else to https.
 	go func() {

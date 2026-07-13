@@ -103,6 +103,86 @@ The updater downloads and *executes* native code, so the chain matters:
   validly signed) manifest can't downgrade a fleet. An intentional pull-back is
   a *re-signed* manifest with a newer timestamp, which still applies.
 
+### The bake window (supply-chain hold)
+
+Everything above assumes the signing key is honest. The bake window is the
+defence for the day it isn't — a stolen seed, or a compromised operator
+machine signing a malicious build. beta and stable subscribers don't install
+a release the moment it appears; the box waits until the release has **sat at
+the channel head for a while**:
+
+| channel | hold |
+|---------|------|
+| `edge`   | none — it *is* the operator's own deploy path |
+| `beta`   | 24 h |
+| `stable` | 72 h |
+
+Real supply-chain incidents are bimodal: noisy ones (malicious npm/PyPI
+releases, stolen-token publishes) are overwhelmingly detected and yanked
+within hours to ~3 days; stealthy targeted ones take weeks and no tolerable
+hold defends against them (that's what key hygiene is for). 24 h absorbs the
+caught-within-a-day mass; 72 h additionally **spans a weekend** — a
+Friday-night malicious publish is seen by a human on Monday with margin to
+pull the channel back, and a pull-back to a previously-seen version applies
+*immediately* (evacuation never bakes). This is also why stable-channel lag
+saved every distro from xz-utils.
+
+The mechanics (`bake.go`):
+
+- **The clock is the box's own first sighting** — `lchat update run` records
+  "first saw `<ver>` at the head of `<chan>`" in
+  `/opt/lchat/channel-first-seen.json` and installs only once that record is
+  old enough. Never a manifest timestamp: an attacker holding the key
+  controls every timestamp in the feed and would simply backdate one, but
+  cannot backdate what the box already saw. A missing/corrupt clock file
+  fails **closed** (everything bakes from now).
+- **Jitter**: each box waits `hold × (1 + j)`, `j ∈ [0, 0.25)` minted once
+  per box — a fleet of self-hosted boxes doesn't install in the same hour,
+  so the earliest are canaries for the rest.
+- **There is deliberately NO publisher-side bypass** ("critical fix, skip the
+  hold") — that flag is the first thing an attacker would set. The bypass is
+  local and explicit, requiring root on the box:
+  `lchat update run --ignore-bake`, or a plain
+  `lchat deploy <host> --version <ver>`. A held release shows in
+  `lchat update status` as `(held until <time>)` and in the admin consoles as
+  "auto-installs after a N-hour safety hold".
+- **Detection inside the window** is what makes the hold worth anything: each
+  instance's own 6-hourly feed check pushes the space's admins when its
+  channel head *changes* (`releasealert.go`) — the alert fires on observation
+  of the feed, out-of-band from the signing key, so a rogue publish can't be
+  quiet. edge sightings stay silent (its riders are the operators doing the
+  publishing; the post-install changelog banner covers arrival).
+  Belt-and-braces for operators: also GitHub-watch the releases repo
+  (Watch → Custom → Releases), so a publish you didn't make lands in your
+  inbox through a channel the release key never touches.
+
+### Major version pinning
+
+Releases carry two names: the **sha** (`version`, the artifact id everything
+deploys by) and a **human semver** (`semver`, stamped at publish time from
+`deploy/SERVER_SEMVER` — bump that file as part of cutting a release; plain
+`MAJOR.MINOR.PATCH`, no suffixes). The semver exists for one consumer: an
+instance that wants minors and patches but not to be auto-updated across a
+breaking major.
+
+- **Setting the pin**: `update_major` is an instance setting like the version
+  pin — `lchat update major <host> <n>` / `lchat update major <host> clear`
+  on the box, or `update_major` through the admin settings API.
+- **Semantics are halt-and-notify, not LTS.** A channel head whose major is
+  ≤ the pin installs as normal; one that crosses it is *held* — the pass says
+  so, `update status` shows `(held by major pin N)`, and the admin console
+  explains it on the available line. Nothing auto-installs until the admin
+  raises or clears the pin. There are no per-major channel heads: we don't
+  maintain old-major branches, so a pinned instance's updates simply stop at
+  the boundary (that's the honest promise; per-major heads can be added if an
+  LTS branch ever actually exists).
+- **Fail closed**: a release with no semver at all also holds a major-pinned
+  instance — the pin is a promise not to cross a boundary, so an unlabelled
+  release must never sneak past it. (`release-server.sh` warns when it
+  publishes without `deploy/SERVER_SEMVER`, and when a `promote` has to
+  rebuild an entry from release assets, which loses the semver.)
+- **Pull-backs always pass**: an older major is never held.
+
 ## The S3 mirror
 
 GitHub's asset CDN is the feed's single point of failure — and it has served

@@ -143,6 +143,9 @@ func main() {
 		case "add-instance":
 			runAddInstance(os.Args[2:])
 			return
+		case "mesh-seed":
+			runMeshSeed(os.Args[2:])
+			return
 		case "deploy":
 			runDeploy(os.Args[2:])
 			return
@@ -973,6 +976,10 @@ func (s *Server) setPubkey(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Token     string `json:"token"`
 		PublicKey string `json:"public_key"`
+		// Key transparency (#573): HMAC of PublicKey under the invite secret T,
+		// so a T-holder can verify the roster key. Opaque to us; stored beside
+		// the key and served in the roster. Absent for pre-KT / add-device.
+		BindMac string `json:"bind_mac"`
 	}
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
 		httpError(w, http.StatusBadRequest, "bad request")
@@ -980,6 +987,10 @@ func (s *Server) setPubkey(w http.ResponseWriter, r *http.Request) {
 	}
 	if !s.tokenOK(body.Token) {
 		httpError(w, http.StatusForbidden, "not a member")
+		return
+	}
+	if len(body.BindMac) > 200 {
+		httpError(w, http.StatusBadRequest, "bad bind mac")
 		return
 	}
 	uid, ok := s.db.deviceTokenUser(body.Token)
@@ -1006,7 +1017,7 @@ func (s *Server) setPubkey(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusConflict, "public key already registered")
 		return
 	}
-	if err := s.db.setUserPublicKey(uid, body.PublicKey); err != nil {
+	if err := s.db.setUserPublicKey(uid, body.PublicKey, body.BindMac); err != nil {
 		httpError(w, http.StatusInternalServerError, "db error")
 		return
 	}
@@ -4262,6 +4273,7 @@ func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 		"update_download": s.db.updateDownload(),
 		"update_channel":  s.db.updateChannel(),
 		"update_pin":      s.db.updatePin(),
+		"update_major":    s.db.updateMajor(),
 		"update":          s.updateInfo(),
 	})
 }
@@ -4293,6 +4305,9 @@ func (s *Server) setSettings(w http.ResponseWriter, r *http.Request) {
 		// instance entirely. Set by `lchat update pin` / `deploy --pin`; cleared
 		// from the admin UI by picking a channel.
 		UpdatePin *string `json:"update_pin"`
+		// Stay on one major version ("" clears): minors/patches follow the
+		// channel, a major bump holds until the admin raises this.
+		UpdateMajor *string `json:"update_major"`
 	}
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
 		httpError(w, http.StatusBadRequest, "bad request")
@@ -4306,6 +4321,10 @@ func (s *Server) setSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.UpdatePin != nil && *body.UpdatePin != "" && !validVersion(*body.UpdatePin) {
 		httpError(w, http.StatusBadRequest, "invalid pin version")
+		return
+	}
+	if body.UpdateMajor != nil && !validMajor(*body.UpdateMajor) {
+		httpError(w, http.StatusBadRequest, "invalid major version (a number, or empty to follow everything)")
 		return
 	}
 	if body.UserInvites != nil {
@@ -4380,6 +4399,12 @@ func (s *Server) setSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.UpdatePin != nil {
 		if err := s.db.setUpdatePin(*body.UpdatePin); err != nil {
+			httpError(w, http.StatusInternalServerError, "db error")
+			return
+		}
+	}
+	if body.UpdateMajor != nil {
+		if err := s.db.setUpdateMajor(*body.UpdateMajor); err != nil {
 			httpError(w, http.StatusInternalServerError, "db error")
 			return
 		}

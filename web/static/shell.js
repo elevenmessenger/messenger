@@ -23,6 +23,8 @@ import {
   b64urlToBytes,
   randomSecret,
   deriveInvite,
+  bindMac,
+  verifyBindMac,
   mintBrandingKey,
   deriveBrandingKey,
 } from "/static/crypto.js";
@@ -249,6 +251,69 @@ function setTextSize(px) {
   applyTextSize(px);
 }
 applyTextSize(currentTextSize());
+
+// ---- split view divider ----------------------------------------------------
+// Desktop-only Chat|Interface split (see the [data-app-view="split"] CSS):
+// #app-split-divider lets a member drag the boundary between #app-pane and
+// #interface-pane. The ratio is a local preference, same pattern as the theme
+// and text size — applied as a CSS custom property the split CSS reads.
+const SPLIT_RATIO_KEY = "lchat_split_ratio";
+const SPLIT_RATIO_MIN = 0.2;
+const SPLIT_RATIO_MAX = 0.8;
+const clampSplitRatio = (r) => Math.min(SPLIT_RATIO_MAX, Math.max(SPLIT_RATIO_MIN, r));
+const currentSplitRatio = () => {
+  const v = parseFloat(localStorage.getItem(SPLIT_RATIO_KEY));
+  return Number.isFinite(v) ? clampSplitRatio(v) : 0.5;
+};
+function applySplitRatio(ratio) {
+  document.documentElement.style.setProperty("--split-ratio", String(ratio));
+  const divider = document.getElementById("app-split-divider");
+  if (divider) divider.setAttribute("aria-valuenow", String(Math.round(ratio * 100)));
+}
+function setSplitRatio(ratio) {
+  ratio = clampSplitRatio(ratio);
+  localStorage.setItem(SPLIT_RATIO_KEY, String(ratio));
+  applySplitRatio(ratio);
+}
+// #app-split-divider lives inside #app-tpl (cloned into the DOM by renderApp,
+// below), so it doesn't exist yet at module load — applySplitRatio's element
+// lookup is a no-op until renderApp calls wireSplitDivider().
+function wireSplitDivider() {
+  const divider = document.getElementById("app-split-divider");
+  const container = document.getElementById("app-split");
+  if (!divider || !container) return;
+  applySplitRatio(currentSplitRatio());
+  const step = 0.02;
+  let startX = 0;
+  let startRatio = 0.5;
+  divider.addEventListener("pointerdown", (e) => {
+    divider.setPointerCapture?.(e.pointerId);
+    startX = e.clientX;
+    startRatio = currentSplitRatio();
+    divider.classList.add("dragging");
+  });
+  divider.addEventListener("pointermove", (e) => {
+    if (!divider.classList.contains("dragging")) return;
+    const rect = container.getBoundingClientRect();
+    if (rect.width) setSplitRatio(startRatio + (e.clientX - startX) / rect.width);
+  });
+  const endDrag = (e) => {
+    divider.classList.remove("dragging");
+    divider.releasePointerCapture?.(e.pointerId);
+  };
+  divider.addEventListener("pointerup", endDrag);
+  divider.addEventListener("pointercancel", endDrag);
+  divider.addEventListener("dblclick", () => setSplitRatio(0.5));
+  divider.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowLeft") setSplitRatio(currentSplitRatio() - step);
+    else if (e.key === "ArrowRight") setSplitRatio(currentSplitRatio() + step);
+    else if (e.key === "Home") setSplitRatio(SPLIT_RATIO_MIN);
+    else if (e.key === "End") setSplitRatio(SPLIT_RATIO_MAX);
+    else if (e.key === "Enter") setSplitRatio(0.5);
+    else return;
+    e.preventDefault();
+  });
+}
 
 // ---- action chips ---------------------------------------------------------
 // One-tap buttons a helper attaches to its reply ("Switch to dark" etc.).
@@ -1501,6 +1566,77 @@ async function applyRoster(r) {
   // they send anything before answering, recipients never see a blank sender.
   setCurrentUser(myUserId, session.name || "New member"); // let apps do per-user logic (e.g. poll "your vote")
   if (instanceKey) await decryptRosterLabels();
+  verifyInviteBindings(); // KT: check any invitees we hold bind keys for (#573)
+}
+
+// ---- key transparency: verify-before-wrap (advisory, #573) ----------------
+// The inviter is the one member who holds T for a joiner, so only they can
+// check the bind-MAC. We stash each invitee's bind key at invite time, and
+// once they've joined + published a key, confirm the roster key is the one
+// THEY published — not a substitute the server slipped in. Advisory by design
+// (Paul's call): a mismatch records an integrity alert (raising the banner),
+// never blocks a wrap. A verified binding is dropped (the key can't change —
+// setUserPublicKey never overwrites it). Absence of a bind-MAC (a pre-KT
+// member) is "unverified", not an alarm.
+// Only 1:1 single-use invites (inviteSomeone) stash a bind key: their T is
+// known to exactly the inviter + joiner, so the MAC is unforgeable. Reusable
+// admin/cohort invites share T among every link holder, so their bind-MAC
+// proves nothing — NEVER call rememberInviteBindKey for those.
+const INVITE_BINDS_KEY = "lchat_invite_binds";
+const INVITE_BINDS_MAX = 500;
+let bindUnverifiedCount = 0; // invited members keyed WITHOUT a MAC (rollout / downgrade); shown in /integrity
+function loadInviteBinds() {
+  try {
+    return JSON.parse(localStorage.getItem(INVITE_BINDS_KEY) || "{}") || {};
+  } catch {
+    return {};
+  }
+}
+function rememberInviteBindKey(uid, bindKey) {
+  if (!uid || !bindKey) return;
+  const m = loadInviteBinds();
+  m[uid] = bindKey;
+  localStorage.setItem(INVITE_BINDS_KEY, JSON.stringify(m));
+}
+async function verifyInviteBindings() {
+  const m = loadInviteBinds();
+  const uids = Object.keys(m);
+  if (!uids.length) return;
+  let unverified = 0;
+  const next = {}; // rebuilt so members who've LEFT the roster are pruned (bounded growth)
+  for (const uid of uids) {
+    const e = roster.find((x) => x.user_id === uid);
+    if (!e) continue; // member gone (removed) — drop the stale stash
+    // Keep the bind key as long as the member is present and re-verify on EVERY
+    // roster load, NOT once: a compromised server can substitute the key at any
+    // later wrap (a new group, a tier re-key), so a one-shot check would miss it.
+    next[uid] = m[uid];
+    if (!e.public_key) continue; // hasn't published a key yet — check next time
+    if (!e.bind_mac) {
+      // Keyed but no MAC. Benign during rollout (a pre-KT joiner), but for
+      // someone WE invited post-rollout it's a possible downgrade — surface it
+      // in /integrity (advisory), don't banner (rollout would be too noisy).
+      unverified++;
+      continue;
+    }
+    let ok = false;
+    try {
+      ok = await verifyBindMac(m[uid], e.public_key, e.bind_mac);
+    } catch {
+      continue;
+    }
+    if (!ok) {
+      integrity.recordAlert("key-substitution", uid);
+      renderIntegrityBanner();
+    }
+  }
+  // Hard backstop on growth (object keeps insertion order → drop the oldest).
+  const keep = Object.keys(next);
+  if (keep.length > INVITE_BINDS_MAX) {
+    for (const k of keep.slice(0, keep.length - INVITE_BINDS_MAX)) delete next[k];
+  }
+  bindUnverifiedCount = unverified;
+  localStorage.setItem(INVITE_BINDS_KEY, JSON.stringify(next));
 }
 
 // People's display names arrive encrypted under the instance key (label_blob).
@@ -2959,6 +3095,7 @@ function renderApp() {
 
   document.getElementById("new-chat").onclick = showNewChat;
   document.getElementById("back-btn").onclick = showList;
+  wireSplitDivider();
 
   // Filter the chat list as you type (name match only; never sent anywhere) —
   // and search MESSAGES too (#586): matches from the local store render below
@@ -3963,6 +4100,8 @@ function integrityAlertMessage(kind) {
       return "This space's activity record doesn't hold together as it should — a sign it may have been altered.";
     case "bad-proof":
       return "The server couldn't prove one of your messages is in this space's activity record — a sign the record may have been altered.";
+    case "key-substitution":
+      return "The key shown for someone you invited isn't the one they set up with. The server may have swapped in its own key to read your messages — don't share anything sensitive, and check with them on another channel.";
     default:
       return "This space failed an integrity check.";
   }
@@ -4049,6 +4188,16 @@ registerFloorCommand("/integrity", {
       if (seen) lines.push(`Peer heads compared: ${seen} (${st.stats.gossipMatch || 0} matched)`);
       const verified = st.stats.sampleVerified || 0;
       if (verified) lines.push(`Your messages proven in the record: ${verified.toLocaleString()}`);
+      // KT: members you invited who are keyed but published no bind-MAC — an
+      // older client (normal during rollout) or, post-rollout, a possible
+      // downgrade worth a second look.
+      if (bindUnverifiedCount) {
+        lines.push(
+          bindUnverifiedCount === 1
+            ? "1 member you invited couldn't be key-verified (older client, or worth checking)."
+            : `${bindUnverifiedCount.toLocaleString()} members you invited couldn't be key-verified (older clients, or worth checking).`,
+        );
+      }
     }
     if (st.alerts && st.alerts.length) {
       lines.push(`⚠️ ${st.alerts.length} integrity alert(s) — latest: ${st.alerts.at(-1).kind}. Keep this device's records and contact your admin.`);
@@ -5782,6 +5931,7 @@ setSetupBridge({
         updateDownload: !!s.update_download,
         updateChannel: s.update_channel || "stable",
         updatePin: s.update_pin || "",
+        updateMajor: s.update_major || "",
         update: s.update || {},
       };
     } catch {
@@ -5799,7 +5949,8 @@ setSetupBridge({
     }
   },
   // Auto-update prefs — a partial update; pass only the changed field
-  // (update_auto / update_download / update_channel / update_pin).
+  // (update_auto / update_download / update_channel / update_pin /
+  // update_major).
   setUpdatePrefs: async (patch) => {
     try {
       return (await fetch("/api/admin/settings", { method: "POST", headers: adminAuth(), body: JSON.stringify(patch) })).ok;
@@ -10541,7 +10692,7 @@ function keylessInviteReason() {
 
 async function inviteSomeone(name, tierID = "") {
   const T = randomSecret();
-  const { id, wrapKey, claimHash } = await deriveInvite(T);
+  const { id, wrapKey, claimHash, bindKey } = await deriveInvite(T);
   const { key, b64 } = await generateKey();
   const me = roster.find((e) => e.user_id === myUserId);
   if (!me || !me.public_key) throw friendlyError("Your account is still loading — give it a second and try again.");
@@ -10562,6 +10713,10 @@ async function inviteSomeone(name, tierID = "") {
   threadKeys[r.thread_id] = key;
   threadKeyB64[r.thread_id] = b64;
   inviteLinks[r.thread_id] = inviteLink(name, T);
+  // Key transparency (#573): stash the T-derived bind key against the invitee's
+  // user id, so once they join and publish a key, verifyInviteBindings() can
+  // confirm the roster key is the one THEY published (not a server substitute).
+  if (r.user_id) rememberInviteBindKey(r.user_id, bindKey);
   // Add the (keyless) invitee to our local roster now, so the pending DM titles by
   // their name straight away — without waiting for the next connections reload.
   if (r.user_id && !roster.some((e) => e.user_id === r.user_id)) {
@@ -11251,16 +11406,17 @@ function doSignout() {
 // for a new person; unwrap the shipped one for an added device), register the
 // public key, and store the session.
 async function claimInvite(T, name) {
-  const { id, wrapKey, claimSecret } = await deriveInvite(T);
+  const { id, wrapKey, claimSecret, bindKey } = await deriveInvite(T);
   const info = await (await fetch(`/api/key-invite/${encodeURIComponent(id)}`)).json();
   if (!info.ok) throw new Error("invite unavailable");
-  let pub, priv, wrappedSelf = "";
+  let pub, priv, wrappedSelf = "", addDevice = false;
   if (info.wrapped) {
     const payload = await decrypt(wrapKey, info.wrapped);
     if (payload.priv) {
       // Add-device link: it carries this user's own keypair.
       pub = payload.pub;
       priv = payload.priv;
+      addDevice = true;
     } else if (payload.threadKey) {
       // User invite: a new person joining into a DM — fresh keypair, and re-wrap the
       // DM key to it so we can read the chat straight away. (Paste-to-join only runs
@@ -11285,10 +11441,19 @@ async function claimInvite(T, name) {
     })
   ).json();
   if (!claim.ok || !claim.token) throw new Error("claim failed");
+  // Key transparency (#573): a fresh joiner MACs its public key under the
+  // T-derived bind key so the inviter can verify it. Add-device re-registers an
+  // existing key (its original binding stands), so no MAC. Computed in its own
+  // try — a bind-MAC hiccup must never break the load-bearing pubkey publish +
+  // session save below (that would leave a claimed-but-keyless broken join).
+  let mac = "";
+  try {
+    if (!addDevice && bindKey) mac = await bindMac(bindKey, pub);
+  } catch {}
   await fetch("/api/pubkey", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ token: claim.token, public_key: pub }),
+    body: JSON.stringify({ token: claim.token, public_key: pub, bind_mac: mac }),
   });
   localStorage.setItem(SESSION_KEY, JSON.stringify({ token: claim.token, name, userPub: pub, userPriv: priv }));
   // Land straight in the DM this invite created (boot opens it).
