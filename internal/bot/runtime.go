@@ -103,6 +103,23 @@ type Runtime struct {
 	// or a removal clears it from the builder goroutine.
 	failMu       sync.Mutex
 	charterFails map[string]int
+
+	// charterHomes maps each member bot's dedicated thread to (bot id, owner)
+	// — what makes the bot's own chat conversational: the owner talking there
+	// is always talking to the host, no @mention needed, and the brain gets
+	// the charter as context (charterHomeNote, brain.go). Rebuilt whole on
+	// every listCharters, so builds, edits, and removals all refresh it. Own
+	// lock: the frame goroutine reads per message; reconcile + builder
+	// goroutines write.
+	homeMu       sync.Mutex
+	charterHomes map[string]charterHome
+}
+
+// charterHome is one entry of charterHomes: which charter a thread belongs to
+// and whose bot it is.
+type charterHome struct {
+	BotID string
+	Owner string
 }
 
 // ThreadCtx hands a Handler the thread's services: decrypted history, the
@@ -234,6 +251,7 @@ func (r *Runtime) Run(ctx context.Context) error {
 	r.muted = map[string]time.Time{}
 	r.charterRuns = map[string]time.Time{}
 	r.charterFails = map[string]int{}
+	r.charterHomes = map[string]charterHome{}
 	r.mention = regexp.MustCompile(`(?i)(^|[^a-z0-9])@` + regexp.QuoteMeta(r.Session.Name) + `\b`)
 	r.bare = regexp.MustCompile(`(?i)(^|[^a-z0-9])` + regexp.QuoteMeta(r.Session.Name) + `\b`)
 	if r.AIKey != "" {
@@ -438,7 +456,7 @@ func (r *Runtime) processMsg(threadID string, id int64, blob string) {
 		Kind:      entry.kind,
 		Sender:    p.Name,
 		Text:      p.Text,
-		Triggered: r.triggered(tc, p.Text),
+		Triggered: r.triggered(tc, p.Text, p.UID),
 	})
 	if !ok {
 		return
@@ -506,21 +524,54 @@ func (r *Runtime) handleTyped(threadID string, entry threadEntry, typ, blob stri
 }
 
 // triggered decides whether the bot was addressed. DMs always; groups on an
-// explicit @Name. Listen mode "name" (console config) also counts a bare-name
-// mention — but a bare name is ambiguous (people talk *about* a bot as often
-// as *to* it), so it must additionally pass the model classifier, which means
-// the mode does nothing without an API key.
-func (r *Runtime) triggered(tc *ThreadCtx, text string) bool {
+// explicit @Name — except a member bot's home thread, where the OWNER talking
+// is always talking to the host (the thread holds no one else, and "Hello?"
+// going unanswered there reads as the bot ignoring them). The uid gate
+// matters: the bot's own editions post under the persona name, not ours, so
+// without it the host would answer its own bot every occurrence. Listen mode
+// "name" (console config) also counts a bare-name mention — but a bare name
+// is ambiguous (people talk *about* a bot as often as *to* it), so it must
+// additionally pass the model classifier, which means the mode does nothing
+// without an API key.
+func (r *Runtime) triggered(tc *ThreadCtx, text, uid string) bool {
 	if tc.Kind == "dm" {
 		return true
 	}
 	if r.mention.MatchString(text) {
 		return true
 	}
+	if r.ai != nil && uid != "" {
+		if h, ok := r.charterHomeFor(tc.ID); ok && h.Owner == uid {
+			return true
+		}
+	}
 	if r.listen == "name" && r.ai != nil && r.bare.MatchString(text) {
 		return r.isAddressed(tc)
 	}
 	return false
+}
+
+// charterHomeFor looks a thread up in the charter-home map (any goroutine).
+func (r *Runtime) charterHomeFor(threadID string) (charterHome, bool) {
+	r.homeMu.Lock()
+	defer r.homeMu.Unlock()
+	h, ok := r.charterHomes[threadID]
+	return h, ok
+}
+
+// setCharterHomes replaces the charter-home map with the store's current
+// truth — called from listCharters, so every path that reads charters
+// (connect + slow reconcile, ticks, builds, removals) keeps it fresh.
+func (r *Runtime) setCharterHomes(entries []charterEntry) {
+	homes := make(map[string]charterHome, len(entries))
+	for _, e := range entries {
+		if e.Charter.Thread != "" {
+			homes[e.Charter.Thread] = charterHome{BotID: e.ID, Owner: e.Charter.Owner}
+		}
+	}
+	r.homeMu.Lock()
+	r.charterHomes = homes
+	r.homeMu.Unlock()
 }
 
 // postReply encrypts and sends one chat reply payload — the same wire shape the

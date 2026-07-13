@@ -107,6 +107,15 @@ keypair. The plaintext trust note is the same as any AI bot today: the
 sidecar process holds thread plaintext while it works; the *server* still
 never holds a usable key.
 
+**That thread is conversational.** The owner talking there is always talking
+to the host — no `@` needed (`triggered`, `runtime.go`, gated on the owner's
+uid so the bot's own persona-named editions never draw a reply) — and the
+brain answers with the charter as per-thread system context: the real
+`bot_id`, persona, schedule, sources, and standing instructions
+(`charterHomeNote`, `brain.go`), plus the `create_bot`/`remove_bot` tools. So
+"change it to The Journal", "make it daily at 8", and "remove this bot" all
+work right in the bot's own chat, not just in the DM where it was born.
+
 ## How one is born: the builder, and the dry run as the gate
 
 `internal/bot/botbuild.go`, mirroring `appbuild.go`: the brain's `create_bot`
@@ -127,11 +136,12 @@ the setup on its own goroutine, reporting progress on one action line.
    first alarm armed, and the dry run's output delivered as the bot's **first
    edition** — proof, not promise.
 
-Changing a bot is conversational: ask the builder in the same DM
-(`create_bot` with the `bot_id` from its earlier reply — ownership checked
-against the requester in the sidecar, where plaintext lives). `remove_bot`
-retires it: the charter is deleted, alarms cancelled, and the bot's thread —
-the member's history — stays.
+Changing a bot is conversational: ask in the bot's own chat (the host has the
+charter and its id as context there), or ask the builder in the DM where it
+was born (`create_bot` with the `bot_id` from its earlier reply). Ownership is
+checked against the requester in the sidecar, where plaintext lives, either
+way. `remove_bot` retires it: the charter is deleted, alarms cancelled, and
+the bot's thread — the member's history — stays.
 
 ## What the server gained (deliberately little)
 
@@ -187,4 +197,5 @@ later — the bot nudges your open tab to grant it.
 - **Governance dials**: write rate limits; an admin oversight panel. (The
   interval floor is handled: 15 minutes in production, lowered only via
   `LCHAT_BOT_MIN_EVERY` on tests/demo canaries.)
-- A client surface for listing/managing your bots (today: ask the builder).
+- A client surface for listing/managing your bots (today: ask in the bot's
+  own chat, or ask the builder).
