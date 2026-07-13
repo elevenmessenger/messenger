@@ -147,6 +147,12 @@ private — is `docs/secrets-vault.md`.
 - **`dev-agent` access key** — AdministratorAccess on the dev account, for
   IaC; in 1Password. *Rotate*: IAM two-key rotation. To be replaced by scoped
   roles once the OpenTofu skeleton defines them.
+- **`dev-agent-james` access key** — James's own AdministratorAccess user on
+  the same account, same purpose (IaC/tofu runs), so each operator has a
+  revocable identity and CloudTrail attribution. Sealed in the secrets vault
+  (`aws-dev-agent-james.env`, bundled with the DNSimple token so one file
+  covers an `infra/` run). *Rotate*: IAM two-key rotation + re-seal.
+  *Revoke*: delete the IAM user — independent of `dev-agent`.
 - **`litestream-fleet` access key** — object-rw on the fleet-backup bucket
   only, lives in the router box's env file. *Blast radius*: read/delete
   backup ciphertext — versioning (which this user cannot touch) keeps 14 days
