@@ -133,11 +133,15 @@ export async function deriveInvite(tB64) {
 // stores the MAC beside the key and serves it in the roster. A client that
 // holds T for that invite (the inviter) recomputes and verifies before it
 // trusts/wraps to the member — catching a server that substituted its own key.
-// MAC over the base64url public-key STRING (what the roster hands verifiers),
-// so signer and verifier can't disagree on the input encoding.
+// MAC over the DECODED public-key bytes, not its base64url string: the wrap path
+// only ever uses the raw key bytes, so a server that re-encodes the roster string
+// (padding, +/- vs -/_ — all tolerated by b64urlToBytes) changes the string but
+// not the key. MAC'ing the string would let that re-encoding break an honest
+// member's verification (a false-alarm / cry-wolf primitive); MAC'ing the bytes
+// makes the binding canonical.
 export async function bindMac(bindKeyB64, pubB64) {
   const key = await crypto.subtle.importKey("raw", b64urlToBytes(bindKeyB64), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-  const sig = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(pubB64));
+  const sig = await crypto.subtle.sign("HMAC", key, b64urlToBytes(pubB64));
   return bytesToB64url(new Uint8Array(sig));
 }
 
@@ -145,7 +149,7 @@ export async function verifyBindMac(bindKeyB64, pubB64, macB64) {
   if (!bindKeyB64 || !pubB64 || !macB64) return false;
   try {
     const key = await crypto.subtle.importKey("raw", b64urlToBytes(bindKeyB64), { name: "HMAC", hash: "SHA-256" }, false, ["verify"]);
-    return await crypto.subtle.verify("HMAC", key, b64urlToBytes(macB64), new TextEncoder().encode(pubB64));
+    return await crypto.subtle.verify("HMAC", key, b64urlToBytes(macB64), b64urlToBytes(pubB64));
   } catch {
     return false; // malformed MAC/key never throws — a bad MAC is a "false", surfaced by the caller
   }

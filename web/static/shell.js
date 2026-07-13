@@ -1509,7 +1509,13 @@ async function applyRoster(r) {
 // never blocks a wrap. A verified binding is dropped (the key can't change —
 // setUserPublicKey never overwrites it). Absence of a bind-MAC (a pre-KT
 // member) is "unverified", not an alarm.
+// Only 1:1 single-use invites (inviteSomeone) stash a bind key: their T is
+// known to exactly the inviter + joiner, so the MAC is unforgeable. Reusable
+// admin/cohort invites share T among every link holder, so their bind-MAC
+// proves nothing — NEVER call rememberInviteBindKey for those.
 const INVITE_BINDS_KEY = "lchat_invite_binds";
+const INVITE_BINDS_MAX = 500;
+let bindUnverifiedCount = 0; // invited members keyed WITHOUT a MAC (rollout / downgrade); shown in /integrity
 function loadInviteBinds() {
   try {
     return JSON.parse(localStorage.getItem(INVITE_BINDS_KEY) || "{}") || {};
@@ -1527,26 +1533,41 @@ async function verifyInviteBindings() {
   const m = loadInviteBinds();
   const uids = Object.keys(m);
   if (!uids.length) return;
-  let changed = false;
+  let unverified = 0;
+  const next = {}; // rebuilt so members who've LEFT the roster are pruned (bounded growth)
   for (const uid of uids) {
     const e = roster.find((x) => x.user_id === uid);
-    if (!e || !e.public_key) continue; // hasn't joined/keyed yet — check later
-    if (!e.bind_mac) continue; // pre-KT member: unverifiable, not a failure
+    if (!e) continue; // member gone (removed) — drop the stale stash
+    // Keep the bind key as long as the member is present and re-verify on EVERY
+    // roster load, NOT once: a compromised server can substitute the key at any
+    // later wrap (a new group, a tier re-key), so a one-shot check would miss it.
+    next[uid] = m[uid];
+    if (!e.public_key) continue; // hasn't published a key yet — check next time
+    if (!e.bind_mac) {
+      // Keyed but no MAC. Benign during rollout (a pre-KT joiner), but for
+      // someone WE invited post-rollout it's a possible downgrade — surface it
+      // in /integrity (advisory), don't banner (rollout would be too noisy).
+      unverified++;
+      continue;
+    }
     let ok = false;
     try {
       ok = await verifyBindMac(m[uid], e.public_key, e.bind_mac);
     } catch {
       continue;
     }
-    if (ok) {
-      delete m[uid]; // verified once and forever (the key can't be re-registered)
-      changed = true;
-    } else {
+    if (!ok) {
       integrity.recordAlert("key-substitution", uid);
       renderIntegrityBanner();
     }
   }
-  if (changed) localStorage.setItem(INVITE_BINDS_KEY, JSON.stringify(m));
+  // Hard backstop on growth (object keeps insertion order → drop the oldest).
+  const keep = Object.keys(next);
+  if (keep.length > INVITE_BINDS_MAX) {
+    for (const k of keep.slice(0, keep.length - INVITE_BINDS_MAX)) delete next[k];
+  }
+  bindUnverifiedCount = unverified;
+  localStorage.setItem(INVITE_BINDS_KEY, JSON.stringify(next));
 }
 
 // People's display names arrive encrypted under the instance key (label_blob).
@@ -4097,6 +4118,16 @@ registerFloorCommand("/integrity", {
       if (seen) lines.push(`Peer heads compared: ${seen} (${st.stats.gossipMatch || 0} matched)`);
       const verified = st.stats.sampleVerified || 0;
       if (verified) lines.push(`Your messages proven in the record: ${verified.toLocaleString()}`);
+      // KT: members you invited who are keyed but published no bind-MAC — an
+      // older client (normal during rollout) or, post-rollout, a possible
+      // downgrade worth a second look.
+      if (bindUnverifiedCount) {
+        lines.push(
+          bindUnverifiedCount === 1
+            ? "1 member you invited couldn't be key-verified (older client, or worth checking)."
+            : `${bindUnverifiedCount.toLocaleString()} members you invited couldn't be key-verified (older clients, or worth checking).`,
+        );
+      }
     }
     if (st.alerts && st.alerts.length) {
       lines.push(`⚠️ ${st.alerts.length} integrity alert(s) — latest: ${st.alerts.at(-1).kind}. Keep this device's records and contact your admin.`);
@@ -11340,8 +11371,13 @@ async function claimInvite(T, name) {
   if (!claim.ok || !claim.token) throw new Error("claim failed");
   // Key transparency (#573): a fresh joiner MACs its public key under the
   // T-derived bind key so the inviter can verify it. Add-device re-registers an
-  // existing key (its original binding stands), so no MAC here.
-  const mac = !addDevice && bindKey ? await bindMac(bindKey, pub) : "";
+  // existing key (its original binding stands), so no MAC. Computed in its own
+  // try — a bind-MAC hiccup must never break the load-bearing pubkey publish +
+  // session save below (that would leave a claimed-but-keyless broken join).
+  let mac = "";
+  try {
+    if (!addDevice && bindKey) mac = await bindMac(bindKey, pub);
+  } catch {}
   await fetch("/api/pubkey", {
     method: "POST",
     headers: { "Content-Type": "application/json" },

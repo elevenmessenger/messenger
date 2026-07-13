@@ -197,6 +197,18 @@ await test("bindKey is deterministic from T and domain-separated", async () => {
   assert.notEqual(a.bindKey, a.claimSecret);
 });
 
+await test("bindMac is over canonical key BYTES (re-encoding the string still verifies)", async () => {
+  const { bindKey } = await deriveInvite(randomSecret());
+  const { publicKey: pub } = await generateUserKeypair();
+  const mac = await bindMac(bindKey, pub);
+  // A server that re-encodes the SAME key bytes (add '=' padding, or the
+  // standard +/ alphabet) changes the string but not the key — verification
+  // must still hold, so it can't cry wolf on an honest member. (b64urlToBytes
+  // tolerates both, and the MAC is over the decoded bytes.)
+  const reencoded = pub + "="; // a tolerated padding variant of the same bytes
+  assert.equal(await verifyBindMac(bindKey, reencoded, mac), true, "re-encoded key still verifies");
+});
+
 await test("bindMac verifies for the right key+pubkey and fails otherwise", async () => {
   const { bindKey } = await deriveInvite(randomSecret());
   const { publicKey: pub } = await generateUserKeypair();

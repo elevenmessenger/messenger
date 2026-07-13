@@ -400,14 +400,19 @@ async function finish(id, name, pub, priv, wrappedSelf = "") {
     localStorage.removeItem("lchat_welcome_pending");
     return showError("This invite was just used. Ask for a new one.");
   }
+  // Key transparency (#573): MAC our public key under the T-derived bind key so
+  // the inviter can verify it's the key WE published. Computed OUTSIDE the
+  // publish try — a bind-MAC hiccup must never skip the load-bearing pubkey
+  // registration (that would leave a claimed-but-keyless broken join).
+  let bindMacVal = "";
   try {
-    // Key transparency (#573): MAC our public key under the T-derived bind key
-    // so the inviter can verify it's the key WE published, not a substitute.
-    const mac = inviteBindKey ? await bindMac(inviteBindKey, pub) : "";
+    if (inviteBindKey) bindMacVal = await bindMac(inviteBindKey, pub);
+  } catch {}
+  try {
     await fetch("/api/pubkey", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ token: claim.token, public_key: pub, bind_mac: mac }),
+      body: JSON.stringify({ token: claim.token, public_key: pub, bind_mac: bindMacVal }),
     });
   } catch {}
   if (!window.__lchatEmbed) {
