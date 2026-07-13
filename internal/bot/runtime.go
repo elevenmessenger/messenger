@@ -986,6 +986,31 @@ func (r *Runtime) createCharterThread(ownerUID, title string) (string, []byte, e
 	return out.ThreadID, key, nil
 }
 
+// renameCharterThread re-titles a member bot's dedicated thread — a renamed
+// bot renames its chat, since the thread was titled after the bot at birth
+// and members read the bot's identity off that name. Same name_blob shape the
+// web client's "Edit group" writes, encrypted under the thread key; the key
+// comes off the threads endpoint (wrappedKeyFor) so the builder goroutine
+// stays off r.keys. Best-effort: the charter (the truth) is already stored,
+// so a failed rename costs a stale label, never a wrong bot.
+func (r *Runtime) renameCharterThread(threadID, title string) {
+	key, err := r.wrappedKeyFor(threadID)
+	if err != nil {
+		r.logf("bot rename %s: %v", threadID, err)
+		return
+	}
+	nameBlob, err := e2ee.EncryptJSON(key, map[string]any{"name": title})
+	if err != nil {
+		r.logf("bot rename %s: %v", threadID, err)
+		return
+	}
+	if err := r.post("/api/threads/"+url.PathEscape(threadID)+"/name", map[string]any{
+		"token": r.Session.Token, "name_blob": nameBlob,
+	}, nil); err != nil {
+		r.logf("bot rename %s: %v", threadID, err)
+	}
+}
+
 func (r *Runtime) post(path string, body any, out any) error {
 	data, err := json.Marshal(body)
 	if err != nil {

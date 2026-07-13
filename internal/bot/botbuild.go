@@ -408,6 +408,13 @@ func (r *Runtime) runBotBuild(tc *ThreadCtx, req botBuildReq, requester, request
 		return
 	}
 
+	// A renamed bot renames its chat — but ONLY when the persona actually
+	// changed: a member's hand-picked group name must survive an unrelated
+	// schedule or source tweak.
+	if existing != nil && (existing.Title != req.Title || existing.Glyph != req.Glyph) {
+		r.renameCharterThread(charter.Thread, req.Title+" "+req.Glyph)
+	}
+
 	// Re-arm cleanly: drop any pending alarm for this bot (an update may have
 	// changed the schedule), then arm the next occurrence. A fresh charter also
 	// starts with a clean slate — the dry run just proved it works, so any
