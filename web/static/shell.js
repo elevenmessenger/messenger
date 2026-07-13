@@ -3219,10 +3219,6 @@ function renderApp() {
     closeTMenu();
     manageGroupApps();
   };
-  document.getElementById("thread-memory").onclick = () => {
-    closeTMenu();
-    openMemoryPanel(activeId);
-  };
   document.getElementById("thread-pin").onclick = () => {
     closeTMenu();
     togglePin();
@@ -3749,15 +3745,6 @@ function paintThreadHeader(id) {
   }
   document.getElementById("thread-pin").textContent = pinned[id] ? "Unpin chat" : "Pin chat";
   document.getElementById("thread-mute").textContent = muted[id] ? "Unmute chat" : "Mute chat";
-  // Memory is a DM-with-an-AI surface (docs/eleven-memory.md): the standing
-  // door to the scratchpad of what this helper remembers about you.
-  const aiPeer =
-    t && t.kind === "dm" &&
-    members.some((uid) => {
-      const e = roster.find((x) => x.user_id === uid);
-      return e && e.is_agent && e.kind === "ai";
-    });
-  document.getElementById("thread-memory").style.display = aiPeer ? "" : "none";
   // End conversation is a DM-only act (issue #578) — and once ended, the
   // banner's Reopen is the way back, so the item hides on a closed DM too.
   document.getElementById("thread-end").style.display = t && t.kind === "dm" && !dmClosed[id] ? "" : "none";
