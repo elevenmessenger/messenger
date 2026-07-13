@@ -5,6 +5,7 @@
 // state, no thread of its own — the command and its temporary surface are the
 // whole app.
 import { defineApp } from "../apps.js";
+import { ICON_SMILE } from "../icons.js";
 import { EMOJI } from "../emoji.js";
 
 // searchEmoji filters the shortcode set by a substring of the name and
@@ -27,6 +28,7 @@ export const app = defineApp({
   name: "emoji",
   title: "Emoji",
   glyph: "😊",
+  logo: ICON_SMILE,
   // Command-only: no personal thread to route to (the command acts where you
   // typed it) and nothing to instantiate from the Apps menu.
   personal: false,

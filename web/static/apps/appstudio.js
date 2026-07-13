@@ -11,6 +11,7 @@
 // encrypt/deploy), so the privileged work lives in ../sandbox.js; App Studio
 // is just the UI over it. The authoring rules are at GET /api/member-app-guide.
 import { defineApp } from "../apps.js";
+import { ICON_PUZZLE } from "../icons.js";
 import {
   listDeployedApps,
   listAppVersions,
@@ -91,6 +92,7 @@ export const app = defineApp({
   title: "App Studio",
   blurb: "Make and manage your own apps",
   glyph: "🧩",
+  logo: ICON_PUZZLE,
   scope: "personal",
   initialState: () => ({}),
   events: {},

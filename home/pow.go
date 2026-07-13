@@ -1,8 +1,8 @@
 package main
 
 // Hashcash at space creation (#561): the client burns a few seconds of CPU
-// per space, making the Sybil loop (mint invites → fresh accounts → 3 more
-// free spaces each) cost compute instead of nothing. The burn runs during the
+// per space, making the Sybil loop (mint invites → fresh accounts → another
+// free space each) cost compute instead of nothing. The burn runs during the
 // fader's "Hold on…" build phase — the cost IS the animation.
 //
 // Classic hashcash: the server hands out a sealed, expiring, single-use

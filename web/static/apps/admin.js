@@ -11,6 +11,7 @@
 // the update stream: release notes the app posts (admin.note), read in the
 // companion Chat view — see announceNew below.
 import { defineApp, setupBridge, registerFloorCommand, openAppThread } from "../apps.js";
+import { ICON_WRENCH } from "../icons.js";
 import { changelogParagraphs } from "../format.js";
 
 // ── Release notes → the Chat view ─────────────────────────────────────────
@@ -90,6 +91,7 @@ export const app = defineApp({
   name: "admin",
   title: "Admin",
   glyph: "🛠️",
+  logo: ICON_WRENCH,
   scope: "system",
   snapshot: false,
   // A companion app that leads with its Interface: opening Admin shows the

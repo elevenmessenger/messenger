@@ -8,6 +8,7 @@
 // Relative import (not "/static/apps.js") so the reducer is exercisable in Node
 // tests while still resolving to /static/apps.js in the browser.
 import { defineApp, addItem } from "../apps.js";
+import { ICON_PRESENTATION } from "../icons.js";
 
 // Points are stored in a fixed logical canvas size, not normalized — every
 // device draws the same picture at the same coordinates regardless of its own
@@ -47,6 +48,7 @@ export const app = defineApp({
   title: "Whiteboard",
   blurb: "Sketch on a whiteboard", // sidebar subtitle before first use (sync w/ native)
   glyph: "🎨",
+  logo: ICON_PRESENTATION,
   scope: "shared",
   initialState: () => ({ open: false, strokes: [] }),
   events: {

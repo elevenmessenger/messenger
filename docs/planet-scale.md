@@ -123,9 +123,14 @@ correction the plan earned by testing (recorded on #550): the issue assumed
 the lease was CLI config, but **the lease exists only in the library API — the
 CLI silently absorbs a second replicator**, orphaning the loser's writes with
 no error signal. Embedding it turned that from a footgun into the mechanism.
-TTL is 30 s, renewed every 10 s; a failed renewal means leadership is lost and
-the holder stands down — a wedged process is claimable by a healthy peer
-within ~30 s, which is the failover window of the whole design. Restores run
+TTL is 15 m, renewed every 5 m (each renewal is one S3 Tier-1 PUT — at the
+original 30 s/10 s cadence the lease heartbeat alone was ~70% of the fleet's
+S3 request bill, ~$16/yr per always-awake instance against €5/y plans); a
+failed renewal means leadership is lost and the holder stands down. The
+failover window follows the TTL: a wedged or hard-killed process is claimable
+by a healthy peer within ~15 m of its last renewal — every graceful path
+(sleep, deploy, shutdown) releases explicitly and hands over in seconds, so
+the window prices only real crashes. Restores run
 *under* the held lease (restoring outside it could resurrect a stale copy that
 shadows the true holder's newer state).
 
@@ -249,10 +254,11 @@ The multi-box mechanism from Part 4 v2 shipped as PR #678, gated on
 codepaths, and the current single-box deployment runs exactly as before.
 
 - **Membership is S3 heartbeats**, not gossip: each box PUTs one object per
-  15 seconds under the hibernation prefix's `mesh/members/`, and the object
+  60 seconds under the hibernation prefix's `mesh/members/`, and the object
   *key* is the record (base64url of the peer URL) so a single LIST yields the
   whole membership. Liveness reads S3's own `LastModified`, so a box with a
-  wrong clock can't poison the staleness judgment. Stale after 45s.
+  wrong clock can't poison the staleness judgment. Stale after 3 m (three
+  missed beats — well inside the lease expiry that actually gates takeover).
 - **Rendezvous (HRW) hashing is the placement hint** — `owner(host)` is a
   pure function of the live member set; adding a box moves only the hosts
   that land on it. **The lease stays the truth**: a box that wrongly believes
@@ -265,8 +271,9 @@ codepaths, and the current single-box deployment runs exactly as before.
 - **Drain deletes the heartbeat first**, then checkpoints and releases as
   usual — so deploys, scale-down, and box death are the same code path. The
   kill-a-box property is a live test, both ways: a drained owner's instances
-  are serving on the survivor ~2 seconds later; a SIGKILLed owner's within
-  ~30 (the lease TTL), data intact in both.
+  are serving on the survivor ~2 seconds later; a SIGKILLed owner's once its
+  leases expire (the TTL — proven live at the original 30 s TTL, since raised
+  to 15 m for S3 request cost), data intact in both.
 
 Hardening that same week (PR #681, both lessons from the first real
 production flip): flipping a host refuses while the box-wide backup

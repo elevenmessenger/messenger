@@ -117,7 +117,12 @@ type addInstanceOpts struct {
 	HomeOrigin     string
 	PushRelayURL   string
 	PushRelayToken string
-	HomeRegion     string // geo seam (#550 Part 7): "" = the single implicit region
+	// Entitlement mirrors the cloud ledger's plan flag ("free"/"paid") into the
+	// instance env (LCHAT_ENTITLEMENT) so its UI can gate billing affordances —
+	// the space menu's Upgrade. Empty for operator-created instances, which have
+	// no billing surface and show nothing.
+	Entitlement string
+	HomeRegion  string // geo seam (#550 Part 7): "" = the single implicit region
 	Provider       string // co-op seam (#550 Part 10): "" = the single implicit provider
 	// Hibernate registers the instance as activator-managed (#550 Part 4 v2):
 	// no systemd unit is created — the router wakes it on first request. Needs
@@ -223,6 +228,7 @@ func materializeInstance(reg *Registry, route Route, token string, opts addInsta
 		"LCHAT_HOME_ORIGIN":      opts.HomeOrigin,
 		"LCHAT_PUSH_RELAY_URL":   opts.PushRelayURL,
 		"LCHAT_PUSH_RELAY_TOKEN": opts.PushRelayToken,
+		"LCHAT_ENTITLEMENT":      opts.Entitlement,
 	} {
 		if v != "" {
 			env[k] = v

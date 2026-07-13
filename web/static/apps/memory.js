@@ -9,6 +9,7 @@
 // The store rides a host bridge (setMemoryStore in apps.js, wired by
 // shell.js, which holds the thread keys) — this file never touches crypto.
 import { defineApp, getMemoryStore, openCommandPanel, motionOK } from "../apps.js";
+import { ICON_BRAIN } from "../icons.js";
 
 export const MAX_FACTS = 24;
 export const MAX_FACT_CHARS = 280;
@@ -34,6 +35,7 @@ defineApp({
   name: "memory",
   title: "Memory",
   glyph: "🧠",
+  logo: ICON_BRAIN,
   scope: "system", // a scratchpad panel over the current DM — never a listed app
   commands: {
     "/memory": {

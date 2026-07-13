@@ -23,37 +23,46 @@ import (
 	lss3 "github.com/benbjohnson/litestream/s3"
 )
 
-// LeaseTTL matches litestream's own default. Renewal runs at TTL/3, so a
-// wedged process loses the lease (and a healthy peer can claim it) within
-// ~30s of its last renewal — the failover window of the whole design.
-const LeaseTTL = 30 * time.Second
+// LeaseTTL is deliberately long — 30× litestream's 30s default. Renewal runs
+// at TTL/3 and each renewal is one S3 Tier-1 PUT, so at the old 30s TTL the
+// lease heartbeat alone was 8,640 PUTs/day per awake instance (~$16/yr —
+// ~70% of the fleet's entire S3 bill, and more than a €5/y space's revenue);
+// at 15m it's 288/day (~$0.50/yr). The price is the failover window: a
+// HARD-crashed holder (kill -9, box death) strands the lease until expiry,
+// so a peer's takeover — or a re-wake on the same box — can stall up to
+// ~15m. Every graceful path (sleep, deploy, shutdown) releases the lease
+// explicitly and is unaffected. Shorten this only if fast crash-failover
+// ever outranks per-instance cost.
+const LeaseTTL = 15 * time.Minute
 
 // compactionLevels replaces litestream.DefaultCompactionLevels (L1 30s /
-// L2 5m / L3 1h) with a ~10× gentler ladder. The defaults are tuned for a
+// L2 5m / L3 1h) with a far gentler ladder. The defaults are tuned for a
 // long-lived replicator where background compaction promptness matters; a
 // hibernating instance instead checkpoints deterministically at sleep via
 // SyncAndWait (which calls db.Sync + Replica.Sync directly, independent of
 // every interval here), so aggressive background compaction buys nothing —
 // it only burns S3 Tier-1 LISTs: each level's monitor tick costs up to two
-// LISTs per DB, and L1 at 30s dominated the fleet's idle request bill.
+// LISTs per DB even with zero writes — L1 at 30s dominated the fleet's idle
+// request bill, and the first fix (5m/30m/3h) still left ~1.3k LISTs/day per
+// awake instance once the lease PUTs were tamed.
 // Correctness is untouched — compaction is purely a restore-time
 // read-amplification optimisation (restore replays snapshot + whatever L0
 // files exist), and each level's monitor still runs one immediate pass at
 // store.Open, so every wake compacts anything a previous short awake window
 // left pending. Same three-level geometric shape, so restore reads stay
-// bounded.
+// bounded: worst case a hard crash replays up to ~an hour of L0 files.
 var compactionLevels = litestream.CompactionLevels{
 	{Level: 0, Interval: 0},
-	{Level: 1, Interval: 5 * time.Minute},
-	{Level: 2, Interval: 30 * time.Minute},
-	{Level: 3, Interval: 3 * time.Hour},
+	{Level: 1, Interval: 1 * time.Hour},
+	{Level: 2, Interval: 6 * time.Hour},
+	{Level: 3, Interval: 24 * time.Hour},
 }
 
 // dbMonitorInterval slows litestream's DB monitor (default 1s) — the local
 // WAL poll that shovels new frames into shadow LTX. It makes no S3 calls,
 // but 1s polling per awake instance is pointless churn when the sleep-time
-// SyncAndWait ships everything regardless; 10s keeps an awake instance's
-// background replication lag negligible against the 30s lease TTL.
+// SyncAndWait ships everything regardless; 10s bounds an awake instance's
+// crash-loss window to ~10s, plenty tight for chat.
 // (Replica.SyncInterval stays at its 1s default on purpose: idle replica
 // ticks make zero S3 calls — the upload loop no-ops when the local TXID
 // hasn't moved — and while awake it bounds crash-loss to ~1s.)
@@ -63,9 +72,10 @@ const dbMonitorInterval = 10 * time.Second
 // 15s — tuned for litestream's VFS read replicas, which we don't run). Every
 // tick LISTs L1 and usually L0 per DB even with zero writes — the single
 // biggest idle-request source. L0 files only become reclaimable after an L1
-// compaction, so checking more often than the L1 interval (5m above) is pure
-// waste; matching it cuts the LISTs 20× with no change to what gets deleted.
-const l0RetentionCheckInterval = 5 * time.Minute
+// compaction, so checking more often than the L1 interval (1h above) is pure
+// waste; matching it cuts the LISTs 240× vs the default with no change to
+// what gets deleted.
+const l0RetentionCheckInterval = 1 * time.Hour
 
 // renewer keeps a held lease alive on a ticker. A failed renewal is recorded
 // and renewal stops — leadership is lost and the owner must stand down;
@@ -293,8 +303,9 @@ func (r *LeasedReplicator) Close(ctx context.Context) error {
 	if lease != nil {
 		// The release gets its OWN budget, never the caller's: a wedged final
 		// sync exhausts ctx, and releasing under a dead context leaves the
-		// lease held until TTL — the next wake then 503s for up to 30s over
-		// nothing (hit live on the first real instance flip). The release is
+		// lease held until TTL — the next wake then 503s for up to the full
+		// TTL over nothing (hit live on the first real instance flip). The
+		// release is
 		// one small S3 DELETE; five seconds is generous.
 		relCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
