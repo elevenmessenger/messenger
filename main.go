@@ -89,9 +89,9 @@ type Server struct {
 	entitlement string
 	vapidPub    string
 	vapidPriv   string
-	apns       apnsSender // nil unless APNs (direct p8 or relay) is configured
-	maxUpload  int64      // per-upload attachment cap (LCHAT_MAX_UPLOAD_BYTES)
-	blobQuota  int64      // per-instance total blob-bytes ceiling (LCHAT_BLOB_QUOTA_BYTES)
+	apns        apnsSender // nil unless APNs (direct p8 or relay) is configured
+	maxUpload   int64      // per-upload attachment cap (LCHAT_MAX_UPLOAD_BYTES)
+	blobQuota   int64      // per-instance total blob-bytes ceiling (LCHAT_BLOB_QUOTA_BYTES)
 	// The usage-pipe relay (usage.go, #857): where sidecar usage reports go
 	// and the per-space meter token that authenticates them. Pushed into the
 	// env by the provisioner; empty = unmetered (self-hosted / BYO key).
@@ -126,6 +126,10 @@ type Server struct {
 	// pay is the payment provider for paid access levels (subscriptions.go).
 	// noPay unless Stripe Connect is configured — the feature is dormant then.
 	pay PayProvider
+	// subFold serializes subscription-event folds: the ordering decision
+	// (read the watermark, then write the row) spans separate statements,
+	// and webhooks arrive concurrently.
+	subFold sync.Mutex
 	// Tamper evidence (checkpoint.go): the per-instance checkpoint signing key.
 	// Empty ckptKeyPath (the default) stores the seed in the DB config so it
 	// rides restores; LCHAT_CHECKPOINT_KEY_FILE overrides to a file. ckptMu
@@ -277,11 +281,11 @@ func main() {
 	s := &Server{db: db, hub: hub, pages: pages, changelog: loadChangelog(), version: frontendVersion(),
 		appStoreURL: strings.TrimSpace(os.Getenv("LCHAT_APP_STORE_URL")), homeOrigin: homeOrigin,
 		entitlement: strings.TrimSpace(os.Getenv("LCHAT_ENTITLEMENT")),
-		maxUpload: envBytes("LCHAT_MAX_UPLOAD_BYTES", defaultMaxUploadBytes),
-		blobQuota: envBytes("LCHAT_BLOB_QUOTA_BYTES", defaultBlobQuotaBytes),
-		meterURL:   strings.TrimSpace(os.Getenv("LCHAT_METER_URL")),
-		meterToken: strings.TrimSpace(os.Getenv("LCHAT_METER_TOKEN")),
-		appsDir:    strings.TrimSpace(os.Getenv("LCHAT_APPS_DIR"))}
+		maxUpload:   envBytes("LCHAT_MAX_UPLOAD_BYTES", defaultMaxUploadBytes),
+		blobQuota:   envBytes("LCHAT_BLOB_QUOTA_BYTES", defaultBlobQuotaBytes),
+		meterURL:    strings.TrimSpace(os.Getenv("LCHAT_METER_URL")),
+		meterToken:  strings.TrimSpace(os.Getenv("LCHAT_METER_TOKEN")),
+		appsDir:     strings.TrimSpace(os.Getenv("LCHAT_APPS_DIR"))}
 	s.brakes = newModBrakes()
 
 	// Tamper evidence (checkpoint.go): by default the signing seed lives in
