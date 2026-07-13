@@ -149,6 +149,44 @@ entitlement lives on the instance, not the device.
 - **Webhooks** land at one platform-level Connect endpoint on the broker and
   are relayed to the instance as minimal entitlement changes.
 
+### Our own space plans: Stripe-only, no IAP (decided 2026-07-13)
+
+The section above is about *creator* tiers — members paying a space's admin.
+For **Eleven's own space plans** (Family/Community/Business, sold by us) the
+decision is simpler and firmer: **Stripe Checkout from the home page is the
+only purchase path; we do not offer IAP for space plans.** Why:
+
+- **Wrong identity spine.** The buyer is a home account (passkey) upgrading a
+  *space* whose benefits reach every member on every platform. IAP binds the
+  entitlement to an Apple ID — reconciling that back into the cloud ledger
+  means receipt validation, App Store Server Notifications, and refund sync: a
+  second source of billing truth beside the one Stripe webhook we have.
+- **The fee scales with price.** Apple's 15% is €0.75 on a €5/y Family space
+  but ~€150 on a €999/y Business space; Stripe is ~€0.33 and ~€15.
+- **The link-out era removed the main upside.** Since the May 2025 US ruling,
+  the iOS app can link to web checkout in the US storefront with no fee and no
+  entitlement; the EU allows it under fee-and-reporting terms we deliberately
+  don't take (below); other storefronts stay quiet.
+
+**Steering posture** (what renders where — this is the part that keeps us
+clean under App Store rule 3.1.1 and the EU DMA fee terms):
+
+- **Per-client UI can gate by platform/storefront**, and does: the space
+  menu's Upgrade entry shows on the web, and on iOS only where a storefront
+  is in the allowlist (US to start — the clean no-fee, no-reporting regime;
+  the EU stays off it so we owe Apple neither commission nor monthly
+  transaction reporting).
+- **Chat content cannot gate** — a message renders on every device the member
+  owns, so a payment link posted in chat reaches storefronts where steering
+  is still restricted. Therefore **Eleven and the other first-party bots
+  never post checkout/payment links in chat, and never proactively upsell**.
+  A bot we ship is *our* content — "a bot said it" is still the app steering,
+  and E2EE hiding the message from Apple is not a compliance posture (our
+  prompts and Eleven's knowledge file are published). When a member asks how
+  to upgrade, Eleven describes the path — the home page — without a link.
+- **Proactive upsell belongs to channels Apple has no claim on**: the home
+  page, the web shell, email.
+
 ### App-store billing (optional, beside Stripe — never instead)
 
 IAP products belong to *our* bundle ID, so this path is inherently central
