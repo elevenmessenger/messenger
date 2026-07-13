@@ -42,7 +42,7 @@ public enum GroupApps {
     /// is the SF-symbol twin for iOS menus, which drop any Label icon that
     /// isn't a real image.
     public static let catalog: [(id: String, title: String, glyph: String, symbol: String)] = [
-        ("todo", "To-do", "✓", "checkmark"),
+        ("todo", "To-do", "✓", "checkmark.square"),
         ("remind", "Reminders", "⏰", "alarm"),
         ("bookmarks", "Bookmarks", "🔖", "bookmark"),
         ("vault", "Vault", "🔒", "lock"),

@@ -518,9 +518,18 @@ struct CommandPalette: View {
     private func chatRow(_ c: PaletteChat, highlighted: Bool) -> some View {
         rowShell(highlighted: highlighted, action: { pick(.chat(c)) }) {
             statusDot(current: c.active)
-            // The native surface knows each chat's real (decrypted) photo —
-            // show it; glyph/initials remain the webview path's fallback.
-            if let avatar = app.nativeChats.first(where: { $0.id == c.id })?.avatar {
+            // The native surface knows each chat's real (decrypted) photo and
+            // which app a thread belongs to — show the photo, or the app's
+            // identity mark (docs/icons.md); glyph/initials remain the webview
+            // path's fallback.
+            let native = app.nativeChats.first(where: { $0.id == c.id })
+            if let appId = native?.appId,
+               AppIdentity.symbol(for: appId) != nil || AppIdentity.mark(for: appId) != nil {
+                NativeChatView.ThreadAvatar(title: c.name, source: nil, size: 38,
+                                            glyph: native?.glyph,
+                                            symbol: AppIdentity.symbol(for: appId),
+                                            mark: AppIdentity.mark(for: appId))
+            } else if let avatar = native?.avatar {
                 NativeChatView.ThreadAvatar(title: c.name, source: avatar, size: 38)
             } else {
                 Text(c.glyph ?? chatInitials(c.name))

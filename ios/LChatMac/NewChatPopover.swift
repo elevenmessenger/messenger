@@ -379,7 +379,9 @@ struct NewChatPopover: View {
         } label: {
             HStack(spacing: 8) {
                 NativeChatView.ThreadAvatar(title: entry.title, source: nil,
-                                            size: 26, glyph: entry.glyph)
+                                            size: 26, glyph: entry.glyph,
+                                            symbol: AppIdentity.symbol(for: entry.id),
+                                            mark: AppIdentity.mark(for: entry.id))
                 Text(entry.title)
                     .font(.system(size: 13, weight: .medium))
                     .lineLimit(1)
@@ -406,7 +408,8 @@ struct NewChatPopover: View {
         } label: {
             HStack(spacing: 8) {
                 NativeChatView.ThreadAvatar(title: entry.title, source: nil,
-                                            size: 26, glyph: entry.glyph)
+                                            size: 26, glyph: entry.glyph,
+                                            symbol: entry.symbol)
                 Text(entry.title)
                     .font(.system(size: 13, weight: .medium))
                     .lineLimit(1)

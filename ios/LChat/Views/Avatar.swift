@@ -17,6 +17,11 @@ struct Avatar: View {
     var photo: UIImage? = nil
     // An app-thread's emoji glyph (⏰, ✓, …) — replaces the initial.
     var glyph: String? = nil
+    // The app's identity mark (docs/icons.md): an SF Symbol name for
+    // first-party apps, or a vendored brand template (GitHub, Linear, …).
+    // Either wins over the glyph — emoji is content, never chrome.
+    var symbol: String? = nil
+    var mark: UIImage? = nil
     // Presence, iOS-style: a subtle green ring just outside the avatar edge.
     // Mobile has no room for the web/Mac dot+word status line, so online is
     // signalled here — and ONLY online; away/offline draw nothing (see
@@ -30,6 +35,19 @@ struct Avatar: View {
         ZStack {
             if let shown = photo ?? image {
                 Image(uiImage: shown).resizable().scaledToFill()
+            } else if let mark {
+                Circle().fill(.primary.opacity(0.08))
+                Image(uiImage: mark)
+                    .renderingMode(.template)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: size * 0.5, height: size * 0.5)
+                    .foregroundStyle(.primary)
+            } else if let symbol {
+                Circle().fill(.primary.opacity(0.08))
+                Image(systemName: symbol)
+                    .font(.system(size: size * 0.42, weight: .medium))
+                    .foregroundStyle(.primary)
             } else if let glyph {
                 Circle().fill(.primary.opacity(0.08))
                 Text(glyph).font(.system(size: size * 0.5))

@@ -271,6 +271,7 @@ final class MacAppState: ObservableObject {
         let title: String
         let glyph: String?
         let avatar: AvatarSource? // the chat's real photo, when we hold the key
+        var appId: String? = nil // set for app-threads — drives the identity mark
     }
 
     // Selecting a chat records it as most-recently-accessed (for the palette).
