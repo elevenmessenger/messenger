@@ -12,6 +12,7 @@ public enum InviteCrypto {
         public let wrapKey: GroupKey   // AES-GCM from HKDF("lchat-invite-wrap")
         public let claimSecret: String // b64url HKDF("lchat-invite-claim") — sent raw to CLAIM
         public let claimHash: String   // lowercase hex SHA-256 of the claim secret (stored on MINT)
+        public let bindKey: String     // b64url HKDF("lchat-invite-bind") — key transparency (#573)
     }
 
     /// A fresh 128-bit invite secret (crypto.js randomSecret).
@@ -35,7 +36,34 @@ public enum InviteCrypto {
         return Derived(id: bits("lchat-invite-id").base64urlEncodedString(),
                        wrapKey: try GroupKey(rawKey: bits("lchat-invite-wrap")),
                        claimSecret: claimSecret,
-                       claimHash: claimHash)
+                       claimHash: claimHash,
+                       bindKey: bits("lchat-invite-bind").base64urlEncodedString())
+    }
+
+    // Key transparency (#573, docs/tamper-evidence.md): the joiner MACs its
+    // published public key under bindKey (derived from T) so a T-holder (the
+    // inviter) can verify the roster key wasn't substituted. Byte-compatible
+    // with crypto.js bindMac/verifyBindMac — HMAC-SHA256 over the DECODED
+    // public-key bytes (not the base64url string), so a server re-encoding the
+    // roster string can't break an honest member's verify.
+
+    /// Sign a public key: bindMac(bindKey, pub) = HMAC-SHA256(decode(pub)) keyed
+    /// by decode(bindKey). Inputs and output are base64url. Returns nil on
+    /// malformed input.
+    public static func bindMac(bindKeyB64: String, pubB64: String) -> String? {
+        guard let keyData = Data(base64urlEncoded: bindKeyB64),
+              let pubData = Data(base64urlEncoded: pubB64) else { return nil }
+        let mac = HMAC<SHA256>.authenticationCode(for: pubData, using: SymmetricKey(data: keyData))
+        return Data(mac).base64urlEncodedString()
+    }
+
+    /// Verify a bind-MAC — false (never throws) on any malformed input.
+    public static func verifyBindMac(bindKeyB64: String, pubB64: String, macB64: String) -> Bool {
+        guard !bindKeyB64.isEmpty, !pubB64.isEmpty, !macB64.isEmpty,
+              let keyData = Data(base64urlEncoded: bindKeyB64),
+              let pubData = Data(base64urlEncoded: pubB64),
+              let macData = Data(base64urlEncoded: macB64) else { return false }
+        return HMAC<SHA256>.isValidAuthenticationCode(macData, authenticating: pubData, using: SymmetricKey(data: keyData))
     }
 
     /// invite.js buildInviteFragment: "e1.<T>" or "e1.<T>~<encoded name>".

@@ -116,6 +116,7 @@ public enum SpaceClaim {
         var keypair: (pub: String, priv: String)
         var wrappedSelf = "" // a DM invite's thread key, re-wrapped to us
         var suggested = ""   // add-device links carry the name in the fragment
+        var addDevice = false // add-device re-registers an existing key: no new bind-MAC
         if let w = info.wrapped, !w.isEmpty {
             guard let payload = try? derived.wrapKey.decryptJSON(InvitePayload.self, blob: w) else {
                 throw SpaceClaimError("Couldn't unlock this link (wrong or corrupt secret).")
@@ -123,6 +124,7 @@ public enum SpaceClaim {
             if let priv = payload.priv, let pub = payload.pub {
                 // Add-device: sign in as the existing identity.
                 keypair = (pub, priv)
+                addDevice = true
                 suggested = suggestedName(fromFragment: joinURL.fragment ?? "") ?? "Me"
             } else if let tk = payload.threadKey, let raw = Data(base64urlEncoded: tk) {
                 // DM invite: fresh identity, our copy of the DM key rides with
@@ -155,7 +157,11 @@ public enum SpaceClaim {
 
         let screenName = screenName.isEmpty ? suggested : screenName
         let api = LChatAPI(baseURL: base, token: token)
-        await api.ensurePubkey(keypair.pub)
+        // Key transparency (#573): a fresh joiner MACs its key under the
+        // T-derived bind key so the inviter can verify it wasn't substituted.
+        // Add-device keeps its original binding (no new MAC).
+        let bindMac = addDevice ? "" : (InviteCrypto.bindMac(bindKeyB64: derived.bindKey, pubB64: keypair.pub) ?? "")
+        await api.ensurePubkey(keypair.pub, bindMac: bindMac)
 
         var inst = SavedInstance(origin: origin, deviceToken: token,
                                  screenName: screenName,
