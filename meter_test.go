@@ -122,34 +122,39 @@ func TestSetInstanceQuota(t *testing.T) {
 	if err := os.WriteFile(path, []byte("LCHAT_ADMIN_TOKEN=secret\nLCHAT_DB=/data/x.db\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := setInstanceQuota(path, 25e9); err != nil {
+	if err := setInstanceQuota(path, 25e9, "free"); err != nil {
 		t.Fatal(err)
 	}
 	env, err := readEnvFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The cap is set and every other var survived.
-	if env["LCHAT_BLOB_QUOTA_BYTES"] != "25000000000" || env["LCHAT_ADMIN_TOKEN"] != "secret" || env["LCHAT_DB"] != "/data/x.db" {
+	// The cap and entitlement are set and every other var survived.
+	if env["LCHAT_BLOB_QUOTA_BYTES"] != "25000000000" || env["LCHAT_ENTITLEMENT"] != "free" ||
+		env["LCHAT_ADMIN_TOKEN"] != "secret" || env["LCHAT_DB"] != "/data/x.db" {
 		t.Fatalf("env after set = %v", env)
 	}
-	// Idempotent update, then removal at 0.
-	if err := setInstanceQuota(path, 10e9); err != nil {
+	// Idempotent update; an empty entitlement leaves the flag alone.
+	if err := setInstanceQuota(path, 10e9, ""); err != nil {
 		t.Fatal(err)
 	}
 	env, _ = readEnvFile(path)
-	if env["LCHAT_BLOB_QUOTA_BYTES"] != "10000000000" {
+	if env["LCHAT_BLOB_QUOTA_BYTES"] != "10000000000" || env["LCHAT_ENTITLEMENT"] != "free" {
 		t.Fatalf("env after update = %v", env)
 	}
-	if err := setInstanceQuota(path, 0); err != nil {
+	// A billing flip rides the same write; removal at 0 spares the flag.
+	if err := setInstanceQuota(path, 0, "paid"); err != nil {
 		t.Fatal(err)
 	}
 	env, _ = readEnvFile(path)
 	if _, ok := env["LCHAT_BLOB_QUOTA_BYTES"]; ok {
 		t.Fatalf("cap not removed: %v", env)
 	}
+	if env["LCHAT_ENTITLEMENT"] != "paid" {
+		t.Fatalf("entitlement not flipped: %v", env)
+	}
 	// A missing instance surfaces not-exist (the handler's 404).
-	if err := setInstanceQuota(filepath.Join(t.TempDir(), "absent.env"), 1); !os.IsNotExist(err) {
+	if err := setInstanceQuota(filepath.Join(t.TempDir(), "absent.env"), 1, ""); !os.IsNotExist(err) {
 		t.Errorf("absent env: err = %v, want not-exist", err)
 	}
 }

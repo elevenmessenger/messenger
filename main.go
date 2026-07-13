@@ -82,8 +82,13 @@ type Server struct {
 	// <homeOrigin>/enroll as a user-initiated popup to back this instance up (see
 	// the enrolment cross-origin contract); set LCHAT_HOME_ORIGIN per deployment.
 	homeOrigin string
-	vapidPub   string
-	vapidPriv  string
+	// The cloud ledger's plan flag, mirrored into this instance's env by the
+	// provisioner (LCHAT_ENTITLEMENT, "free"/"paid"). Gates the space menu's
+	// Upgrade entry; empty on self-hosted/operator instances, which have no
+	// billing surface and show nothing.
+	entitlement string
+	vapidPub    string
+	vapidPriv   string
 	apns       apnsSender // nil unless APNs (direct p8 or relay) is configured
 	maxUpload  int64      // per-upload attachment cap (LCHAT_MAX_UPLOAD_BYTES)
 	blobQuota  int64      // per-instance total blob-bytes ceiling (LCHAT_BLOB_QUOTA_BYTES)
@@ -263,6 +268,7 @@ func main() {
 	}
 	s := &Server{db: db, hub: hub, pages: pages, changelog: loadChangelog(), version: frontendVersion(),
 		appStoreURL: strings.TrimSpace(os.Getenv("LCHAT_APP_STORE_URL")), homeOrigin: homeOrigin,
+		entitlement: strings.TrimSpace(os.Getenv("LCHAT_ENTITLEMENT")),
 		maxUpload: envBytes("LCHAT_MAX_UPLOAD_BYTES", defaultMaxUploadBytes),
 		blobQuota: envBytes("LCHAT_BLOB_QUOTA_BYTES", defaultBlobQuotaBytes),
 		appsDir:   strings.TrimSpace(os.Getenv("LCHAT_APPS_DIR"))}
@@ -696,6 +702,10 @@ func (s *Server) servePage(name string) http.HandlerFunc {
 		page = strings.ReplaceAll(page, "__APP_STORE_URL__", html.EscapeString(s.appStoreURL))
 		// The home server the chat page enrols into for passkey backup.
 		page = strings.ReplaceAll(page, "__HOME_ORIGIN__", html.EscapeString(s.homeOrigin))
+		// The provisioner-pushed plan flag ("free"/"paid"; empty when self-hosted)
+		// — gates the space menu's Upgrade entry, enforced by nothing here: the
+		// checkout itself lives on the home server.
+		page = strings.ReplaceAll(page, "__ENTITLEMENT__", html.EscapeString(s.entitlement))
 		// Link-preview (OpenGraph) fields for the join page. Absolute URLs, since
 		// crawlers fetch with no base. The image is the server branding avatar when
 		// set, else the app logo — both plaintext branding, never user content, so
