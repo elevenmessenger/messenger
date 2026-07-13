@@ -287,6 +287,11 @@ export const CHIP_TYPES = {
   // member of simply fails, so a crafted chip can't do more than a tap on the
   // sidebar could.
   open_thread: { param: "thread", valid: (v) => /^[A-Za-z0-9_-]{1,64}$/.test(v) },
+  // Open the memory scratchpad for the thread the chip sits in — how a
+  // remember/forget write announces itself (the sidecar attaches this, never
+  // the model). Navigation-free and read-only at the tap: it opens a panel
+  // over state already synced to this device.
+  open_memory: {},
   // Connected-service op (the integrations registry, docs/integrations.md): a
   // bot proposes running one manifest operation and the tap is the member's
   // consent — for writes, the chip's label carries the manifest's confirm line

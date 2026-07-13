@@ -835,6 +835,17 @@ let threadIsGroupFn = null;
 export function setThreadIsGroup(fn) {
   threadIsGroupFn = fn;
 }
+// The memory scratchpad's store (web/static/apps/memory.js): shell.js wires
+// load/save closures that hold the thread keys and the session token, so the
+// app file itself never touches crypto. load(threadId) → { memory, version };
+// save(threadId, memory, version) → new version (throws on a 409 conflict).
+let memoryStoreFns = null;
+export function setMemoryStore(fns) {
+  memoryStoreFns = fns;
+}
+export function getMemoryStore() {
+  return memoryStoreFns;
+}
 // Which app OWNS a thread (a kind=="self" app-thread's app name, else null) —
 // shell.js injects its threadApp lookup. This is what scopes local commands and
 // the default command to the app's own thread. Absent → no thread is app-owned.
