@@ -62,6 +62,9 @@ func (s *Server) checkForUpdate() error {
 	s.upd.mu.Lock()
 	s.upd.manifest, s.upd.checkedAt = m, time.Now()
 	s.upd.mu.Unlock()
+	// A changed channel head alerts the space's admins (releasealert.go) —
+	// the detection half of the supply-chain bake window.
+	s.noteReleaseSightings(m)
 	return nil
 }
 

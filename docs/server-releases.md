@@ -146,6 +146,15 @@ The mechanics (`bake.go`):
   `lchat deploy <host> --version <ver>`. A held release shows in
   `lchat update status` as `(held until <time>)` and in the admin consoles as
   "auto-installs after a N-hour safety hold".
+- **Detection inside the window** is what makes the hold worth anything: each
+  instance's own 6-hourly feed check pushes the space's admins when its
+  channel head *changes* (`releasealert.go`) — the alert fires on observation
+  of the feed, out-of-band from the signing key, so a rogue publish can't be
+  quiet. edge sightings stay silent (its riders are the operators doing the
+  publishing; the post-install changelog banner covers arrival).
+  Belt-and-braces for operators: also GitHub-watch the releases repo
+  (Watch → Custom → Releases), so a publish you didn't make lands in your
+  inbox through a channel the release key never touches.
 
 ### Major version pinning
 
