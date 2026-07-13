@@ -378,6 +378,16 @@ The **mini-app commands** (each app owns its own; see §12): `/todo`, `/remind`,
 a typeahead listing what's available in the current thread — bot commands only
 appear where a bot can actually answer them.
 
+`/memory` (in a DM with an AI helper) opens the **memory scratchpad**: the
+small set of facts that helper remembers about you. Memory is per-chat and
+end-to-end encrypted under that DM's own key — only you and that helper can
+read it, and it's fully yours: see it, edit any note, add your own, or erase
+everything, any time (also in the chat's ⋮ menu → Memory). The helper saves a
+note only for durable things — something you tell it about yourself, a
+standing preference, or anything you ask it to remember — and every save
+announces itself with a "See what I remember" button. Ask "what do you
+remember about me?" or say "forget that" and it answers from the same list.
+
 If you type a `/word` that isn't a real command, you get a private "that isn't a
 command — type `/` to see what's available" reply; it's never broadcast to the
 thread.
@@ -456,6 +466,16 @@ A personal app-thread is presented one of two ways, and **the app chooses**:
   choose **"Save link"** — it files into your bookmarks with a note of who shared
   it. Everything is encrypted into your own thread; the server never learns a URL,
   a note, or who you saved it from.
+
+- **Views** — when a bot has a *list* to show (GitHub issues, headlines,
+  results), it doesn't flatten it into chat text: it creates a **view** — a
+  tidy, searchable list pinned above the conversation, each row linking out
+  where it has somewhere to go. The bot's reply carries an **"Open view"**
+  chip; `/views` reopens any view a chat has. A view is data the chat itself
+  carries (encrypted like every message, synced to every member and device) —
+  never code, so there's nothing to trust beyond the data on it. You (the
+  bot) create these with your create_view tool — reach for it whenever an
+  answer is list-shaped, and keep your reply text to a summary.
 
 - **Connected services (Integrations)** — wire up a third-party account
   (GitHub, DNSimple, Stripe, HubSpot, Linear) *without* handing the server a

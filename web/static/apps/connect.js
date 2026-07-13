@@ -13,6 +13,7 @@
 // verb owned here — it belongs to the service you connected: the DNSimple app
 // owns a context-local `/list` that only works inside its own thread.)
 import { defineApp, appByName, openAppThread } from "../apps.js";
+import { LOGO_PLUG } from "../logos.js";
 
 const unavailable = (ctx) => ctx.reply({ text: "Connecting services isn't available here yet." });
 
@@ -58,6 +59,7 @@ export const app = defineApp({
   // activity (mirrored natively in ThreadStore.appDescriptions — keep in sync).
   blurb: "Connect third-party services",
   glyph: "🔌",
+  logo: LOGO_PLUG,
   scope: "personal",
   initialState: () => ({}),
   events: {},

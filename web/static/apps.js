@@ -90,14 +90,33 @@ injectStyles(
   font-size: 12px; color: var(--muted);
 }
 .cmd-panel-title { font-weight: 600; flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cmd-panel-extra { flex: 0 0 auto; display: flex; align-items: center; }
 .cmd-panel-x {
   flex: 0 0 auto; border: none; background: none; color: var(--muted);
   font-size: 16px; line-height: 1; padding: 2px 4px; cursor: pointer; border-radius: 6px;
 }
 .cmd-panel-x:hover { color: var(--ink); background: var(--bubble-them); }
 .cmd-panel-body { padding: 8px 14px 10px; max-height: 34vh; overflow-y: auto; }
+/* The side placement: a full-height right column — a vertical sidebar for
+   list-shaped panels (views). The root reserves the gutter with padding, so
+   the column occupies real layout space (nothing floats over content); on
+   narrow screens it falls back to the in-flow bottom band. */
+@media (min-width: 721px) {
+  .chatapp-root.has-side-panel { padding-right: min(340px, 40%); }
+  .cmd-panel--side {
+    position: absolute; top: 0; right: 0; bottom: 0; width: min(340px, 40%);
+    border-top: none; border-left: 1px solid var(--border);
+    box-shadow: none;
+  }
+  .cmd-panel--side .cmd-panel-head { padding-top: 12px; }
+  .cmd-panel--side .cmd-panel-body { max-height: none; flex: 1 1 auto; }
+}
 /* An app's glyph avatar (sidebar + header) and the "app" badge on its row. */
 .app-avatar { display: flex; align-items: center; justify-content: center; background: var(--bubble-them); font-size: 18px; }
+/* A vendored brand logo inside an avatar or notice glyph slot (appGlyphInto):
+   sized to sit like the emoji it replaces, inked like text. */
+.app-logo svg { width: 55%; height: 55%; display: block; color: var(--ink); }
+.local-notice-glyph.app-logo svg { width: 14px; height: 14px; }
 .app-badge {
   font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em;
   color: var(--muted); background: var(--bubble-them); border-radius: 6px;
@@ -156,6 +175,19 @@ injectStyles(
 //          never stored, never folded — presence traffic like typing
 // The owned event types (app.types) and the reducer (app.reduce) are derived from
 // `events` — one source of truth, so a type can never drift out of sync.
+// appGlyphInto paints an app's identity mark into an avatar-ish element: its
+// vendored brand logo (static in-code SVG — web/static/logos.js) when it has
+// one, else its emoji glyph. The glyph stays the app's cross-surface fallback
+// (native palettes and plain-string contexts can't render an SVG).
+export function appGlyphInto(el, app) {
+  if (app && app.logo) {
+    el.classList.add("app-logo");
+    el.innerHTML = app.logo; // static in-code SVG, never user content
+  } else {
+    el.textContent = (app && app.glyph) || "▦";
+  }
+}
+
 export function defineApp(spec) {
   const app = { commands: {}, ...spec };
   // Reconcile the legacy `scope` enum with the capability flags it's dissolving
@@ -835,6 +867,17 @@ let threadIsGroupFn = null;
 export function setThreadIsGroup(fn) {
   threadIsGroupFn = fn;
 }
+// The memory scratchpad's store (web/static/apps/memory.js): shell.js wires
+// load/save closures that hold the thread keys and the session token, so the
+// app file itself never touches crypto. load(threadId) → { memory, version };
+// save(threadId, memory, version) → new version (throws on a 409 conflict).
+let memoryStoreFns = null;
+export function setMemoryStore(fns) {
+  memoryStoreFns = fns;
+}
+export function getMemoryStore() {
+  return memoryStoreFns;
+}
 // Which app OWNS a thread (a kind=="self" app-thread's app name, else null) —
 // shell.js injects its threadApp lookup. This is what scopes local commands and
 // the default command to the app's own thread. Absent → no thread is app-owned.
@@ -1106,7 +1149,7 @@ export function runAppMention(text, threadId, respond) {
   const spec = m.app.commands[m.app.defaultCommand];
   if (!spec || !spec.run) return false;
   const label = m.app.title || m.app.name;
-  const sender = { name: label, glyph: m.app.glyph, kind: "app" };
+  const sender = { name: label, glyph: m.app.glyph, logo: m.app.logo, kind: "app" };
   const reply = (r) => {
     try {
       respond && respond({ sender, ...r });
@@ -1179,12 +1222,20 @@ let panelObserver = null; // (threadId, spec|null) => void
 export function setCommandPanelObserver(fn) {
   panelObserver = fn;
 }
+// Additive observers, for host chrome that mirrors panel state without owning
+// it (the shell's Views button names whatever the sidebar is showing). The
+// single set-slot above stays the command-host embed's — the two never fight.
+const panelObservers = new Set();
+export function addCommandPanelObserver(fn) {
+  panelObservers.add(fn);
+}
 export function notifyCommandPanel(threadId, spec) {
-  if (!panelObserver) return;
-  try {
-    panelObserver(threadId, spec || null);
-  } catch (e) {
-    console.error(e);
+  for (const fn of panelObserver ? [panelObserver, ...panelObservers] : [...panelObservers]) {
+    try {
+      fn(threadId, spec || null);
+    } catch (e) {
+      console.error(e);
+    }
   }
 }
 
@@ -1253,7 +1304,7 @@ export function runCommand(text, activeThreadId, respond) {
     if (BOT_COMMANDS[cmd.name]) return false;
     // In an app's own thread the app answers for itself; elsewhere Eleven does.
     const owner = threadOwnerApp(activeThreadId);
-    const sender = owner ? { name: owner.title || owner.name, glyph: owner.glyph, kind: "app" } : defaultBotFn ? defaultBotFn() : null;
+    const sender = owner ? { name: owner.title || owner.name, glyph: owner.glyph, logo: owner.logo, kind: "app" } : defaultBotFn ? defaultBotFn() : null;
     reply({ sender, text: `${cmd.name} isn't a command. Type / to see what's available.` });
     return true; // swallow — a failed command is answered, not broadcast
   }
@@ -1261,7 +1312,7 @@ export function runCommand(text, activeThreadId, respond) {
   (async () => {
     let target = activeThreadId;
     let args = cmd.args;
-    const sender = { name: app.title || app.name, glyph: app.glyph, kind: "app" };
+    const sender = { name: app.title || app.name, glyph: app.glyph, logo: app.logo, kind: "app" };
     // "/todo @here buy milk" — the @here flag addresses THIS chat's shared
     // instance, INSTALLING the app into the group first if needed (the same
     // groupapps.add the Add-apps sheet emits, so everyone gets the widget bar
@@ -1476,10 +1527,10 @@ function fillFullNotice(row, spec = {}, opts = {}) {
   const head = document.createElement("div");
   head.className = "local-notice-head";
   if (!opts.cont && sender && sender.name) {
-    if (sender.glyph) {
+    if (sender.logo || sender.glyph) {
       const g = document.createElement("span");
       g.className = "local-notice-glyph";
-      g.textContent = sender.glyph;
+      appGlyphInto(g, sender);
       head.appendChild(g);
     }
     const nm = document.createElement("span");
@@ -1587,10 +1638,10 @@ function fillCompactNotice(row, spec = {}) {
   row.classList.add("local-notice--compact");
   const { sender, actions } = spec;
   const { from, what } = noticeParts(spec);
-  if (sender && sender.glyph) {
+  if (sender && (sender.logo || sender.glyph)) {
     const g = document.createElement("span");
     g.className = "local-notice-glyph";
-    g.textContent = sender.glyph;
+    appGlyphInto(g, sender);
     row.appendChild(g);
   }
   if (from) {

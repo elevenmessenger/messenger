@@ -632,8 +632,30 @@ func runUpdate(args []string) {
 // over the unix socket — the pin is instance state (the same value the admin
 // panel shows and /api/update-prefs reports), not a registry side-channel. The
 // admin token comes from the instance's EnvironmentFile, like `admin-link`.
+// The write is read back before reporting success: a pin the operator
+// believes is set but isn't is exactly how the next hourly pass stomps a
+// canary.
 func pinHost(rt *Route, pin string) error {
-	return writeHostSetting(rt, "update_pin", pin)
+	if err := writeHostSetting(rt, "update_pin", pin); err != nil {
+		return err
+	}
+	return confirmHostSetting(rt, "pin", pin, func(p updatePrefs) string { return p.Pin })
+}
+
+// confirmHostSetting re-reads /api/update-prefs after a settings write and
+// errors when the value didn't stick. An instance binary that predates a
+// setting ACCEPTS the POST and silently ignores the unknown field — found
+// live: `update major` against a pre-0.11.0 build reported success while
+// storing nothing.
+func confirmHostSetting(rt *Route, what, want string, read func(updatePrefs) string) error {
+	p, err := fetchUpdatePrefs(rt.Socket)
+	if err != nil {
+		return fmt.Errorf("wrote the %s but couldn't read it back (%v) — verify with `lchat update status`", what, err)
+	}
+	if got := read(p); got != want {
+		return fmt.Errorf("%s accepted the %s write but reports %q — its binary likely predates the setting; update the instance first, then retry", rt.Host, what, got)
+	}
+	return nil
 }
 
 // writeHostSetting posts one settings key into the instance's own admin API —
@@ -744,6 +766,9 @@ func runUpdateMajor(args []string) {
 	if err := writeHostSetting(rt, "update_major", major); err != nil {
 		die("update major %s: %v", host, err)
 	}
+	if err := confirmHostSetting(rt, "major pin", major, func(p updatePrefs) string { return p.Major }); err != nil {
+		die("update major: %v", err)
+	}
 	if major == "" {
 		fmt.Printf("cleared %s's major pin (follows its channel fully from the next update pass)\n", host)
 	} else {
@@ -791,6 +816,7 @@ func statusPrefs(rt Route) (updatePrefs, error) {
 func runUpdateStatus(args []string) {
 	fs := flag.NewFlagSet("update status", flag.ExitOnError)
 	registryPath := fs.String("registry", envOr("LCHAT_REGISTRY", "/data/registry.db"), "router registry SQLite path")
+	probe := fs.Bool("probe", false, "also read each instance's socket /api/version — the build it's ACTUALLY serving, which an awake hibernating instance can lag behind its symlink (docs/awake-instance-convergence.md)")
 	_ = fs.Parse(reorderFlagsFirst(fs, args))
 
 	reg, err := openRegistry(*registryPath)
@@ -804,7 +830,12 @@ func runUpdateStatus(args []string) {
 	m, merr := fetchReleaseManifest(releaseManifestURL)
 	bake := loadFirstSeen()
 
-	fmt.Printf("%-34s %-8s %-8s %-12s %s\n", "HOST", "CHANNEL", "AUTO", "CURRENT", "AVAILABLE")
+	if *probe {
+		fmt.Printf("%-34s %-8s %-8s %-12s %-12s %s\n", "HOST", "CHANNEL", "AUTO", "SYMLINK", "SERVING", "AVAILABLE")
+	} else {
+		fmt.Printf("%-34s %-8s %-8s %-12s %s\n", "HOST", "CHANNEL", "AUTO", "CURRENT", "AVAILABLE")
+	}
+	staleServing := false
 	for _, rt := range routes {
 		if rt.Kind != "instance" {
 			continue
@@ -849,7 +880,24 @@ func runUpdateStatus(args []string) {
 				}
 			}
 		}
-		fmt.Printf("%-34s %-8s %-8s %-12s %s\n", rt.Host, channel, auto, cur, avail)
+		if *probe {
+			// The build the process is actually serving (vs. the symlink `cur`).
+			serving, ok := probeVersion(rt.Socket)
+			if !ok {
+				serving = "asleep" // socket didn't answer — hibernating, converges on wake
+			} else if serving != cur {
+				serving += " ⚠" // awake but stale: symlink moved, process didn't
+				staleServing = true
+			}
+			fmt.Printf("%-34s %-8s %-8s %-12s %-12s %s\n", rt.Host, channel, auto, cur, serving, avail)
+		} else {
+			fmt.Printf("%-34s %-8s %-8s %-12s %s\n", rt.Host, channel, auto, cur, avail)
+		}
+	}
+	if staleServing {
+		fmt.Println("\n⚠ = awake but serving an older build than its symlink names (a running process doesn't follow the")
+		fmt.Println("    symlink). Converges on next sleep/wake, or cycle now with: lchat hibernate <host> --off && … --on")
+		fmt.Println("    (docs/awake-instance-convergence.md).")
 	}
 	if merr != nil {
 		fmt.Printf("(no manifest: %v)\n", merr)

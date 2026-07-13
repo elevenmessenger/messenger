@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>The mesh — Running the fleet</title>
+<link rel="stylesheet" href="guide.css" />
+<script src="guide.js" defer></script>
+</head>
+<body data-page="mesh.html">
+<div class="frame">
+<nav class="side"></nav>
+<main class="content">
+<div class="wrap">
+
+<header class="top">
+  <p class="eyebrow"><span class="robot">&#129302;</span> Running the fleet &middot; Part 07 of 09</p>
+  <h1>The mesh: running more than one box</h1>
+  <p class="thesis">The mesh lets several boxes serve one fleet of hibernating spaces <strong>with no coordinator, no shared database, and no new network protocol between them</strong>: boxes announce themselves with heartbeat objects in the shared S3 bucket, a hashing rule decides which box should own which space, and the per-space lease guarantees correctness even when boxes disagree.</p>
+</header>
+
+<div class="sysmap" data-highlight="peer bucket"></div>
+<p class="sysmap-caption">You are here: the peer boxes, and the bucket they coordinate through. Note that peers never need to discover each other directly — everything flows through the bucket they already share for hibernation.</p>
+
+<div class="warn">
+  <span class="label">Read this first: the mesh is built, but dormant</span>
+  <p>Be clear about what you are reading. The mesh code on this page is complete, merged, and covered by live kill-a-box tests — but as of this writing <strong>no production box enables it</strong> (every box runs with <code>LCHAT_MESH_SELF</code> unset, which means zero mesh code paths execute), and one prerequisite for convenient multi-box operation — automatically copying routing entries between boxes — was merged, then withdrawn for rework, and is <em>not</em> on the main branch. The <a href="#mesh-limits">honest limits</a> section at the end spells out exactly what that means for an operator today. Everything else on this page describes code as it exists and behaves when enabled.</p>
+</div>
+
+<h2 id="mesh-idea">The idea: ownership as a rule, correctness as a lock</h2>
+<p>Hibernation (<a href="hibernation.html">part 06</a>) already moved every space&rsquo;s durable state into the bucket, and made the per-space <a href="hibernation.html#the-lease">lease</a> the single arbiter of who may write it. That does most of the multi-box work by itself: any box <em>could</em> wake any space, and the lease already prevents two from doing so at once. What remains is efficiency and manners — spaces should not ping-pong between boxes, and a request that lands on the &ldquo;wrong&rdquo; box should still be answered. The mesh adds exactly three small mechanisms on top of the bucket:</p>
+<ol>
+  <li><strong>Membership:</strong> each box periodically writes a tiny heartbeat object; listing them yields the set of live boxes.</li>
+  <li><strong>Placement:</strong> a deterministic hashing rule (&ldquo;rendezvous hashing&rdquo;) maps each hostname to one preferred owner among the live boxes.</li>
+  <li><strong>Forwarding:</strong> a box that receives a request for a space it does not own transparently proxies the request to the owner.</li>
+</ol>
+<div class="plain">
+  <span class="label">In plain words</span>
+  <p>The boxes never talk to each other to decide who does what. Each box signs a guest book in the shared storage room every fifteen seconds, everyone applies the same arithmetic to the guest book to work out who should host which space, and the storage room&rsquo;s key hooks (the leases) make it impossible for two boxes to act on a disagreement. A box that stops signing the book is presumed gone within forty-five seconds, and its spaces re-home themselves automatically.</p>
+</div>
+
+<h2 id="mesh-config">Enabling the mesh on a box</h2>
+<p>Two environment variables in <code>/data/router.env</code>, on top of an already-configured hibernation bucket:</p>
+<figure class="cmd">
+<figcaption>Contents of /data/router.env (then: systemctl restart lchat-router)</figcaption>
+<pre><code>LCHAT_HIBERNATE_BUCKET=my-hibernation-bucket   # prerequisite: the mesh rides on the hibernation bucket
+LCHAT_MESH_SELF=https://box-1.example.net      # this box&rsquo;s identity: a base URL its PEERS can reach it at
+LCHAT_MESH_DOMAINS=11ch.example.com            # comma-separated; ONLY hosts under these domains participate</code></pre>
+</figure>
+<dl>
+  <dt><code>LCHAT_MESH_SELF</code> — the master switch and the box&rsquo;s identity</dt>
+  <dd>A URL with a scheme (<code>https</code> or <code>http</code>) and a host, no path. Its <em>presence</em> turns the mesh on; absent means a single box and zero mesh code. It must be reachable by the <em>other boxes</em> (it is what they proxy to), which may be a private network address (<code>http://10.0.0.5</code>) or a public one.</dd>
+  <dt><code>LCHAT_MESH_DOMAINS</code> — the scope, and it is required</dt>
+  <dd>The router refuses to start with <code>LCHAT_MESH_SELF</code> set but no domains. Only hostnames equal to or directly under a listed domain participate in mesh placement; every other host is always served locally, exactly as without a mesh. Two reasons for the scoping, both practical: a routing entry for a host only exists on the boxes that have it in their registry (see <a href="#mesh-limits">the limits</a>), so placement must be confined to hosts every member can serve; and every mesh member must be able to obtain a TLS certificate for any host that might land on it, which per-host issuance cannot promise (it ties a certificate to whichever box the public DNS points at) but a shared <a href="router.html#dns01">wildcard certificate</a> can. In practice: <strong>mesh domains should be wildcard-certificate domains.</strong></dd>
+</dl>
+
+<h2 id="membership">Membership: heartbeats in the bucket</h2>
+<p>Every fifteen seconds, each mesh box writes one object under <code>&lt;prefix&gt;/mesh/members/</code> in the hibernation bucket and lists the others. The scheme has three properties worth appreciating:</p>
+<ul>
+  <li><strong>The object&rsquo;s key <em>is</em> the record</strong> — it is an encoding of the box&rsquo;s own <code>LCHAT_MESH_SELF</code> URL — so a single cheap LIST operation yields the entire membership, with no per-member reads.</li>
+  <li><strong>Liveness is judged by the bucket&rsquo;s clock</strong>, not the boxes&rsquo; clocks: freshness is the object&rsquo;s last-modified time as recorded by S3 itself, so a box with a wrong clock cannot poison anyone&rsquo;s view. A heartbeat older than forty-five seconds (three missed beats) marks its box dead.</li>
+  <li><strong>Failures are soft.</strong> A box that fails to write its beat is simply taken over by its peers (the lease arbitrates any overlap); a box that fails to <em>read</em> keeps its last known view and at worst misroutes — which, again, the lease absorbs. Neither failure is fatal, and both are logged.</li>
+</ul>
+<figure class="cmd">
+<figcaption>Run anywhere with bucket credentials — who is in the mesh right now?</figcaption>
+<pre><code>aws s3 ls s3://my-hibernation-bucket/prod/mesh/members/
+<span class="out">2026-07-13 14:02:11         38 aHR0cHM6Ly9ib3gtMS5leGFtcGxlLm5ldA
+2026-07-13 14:02:09         38 aHR0cHM6Ly9ib3gtMi5leGFtcGxlLm5ldA</span>
+# the timestamps are the liveness signal; the key decodes to the peer URL:
+echo aHR0cHM6Ly9ib3gtMS5leGFtcGxlLm5ldA | base64 -d
+<span class="out">https://box-1.example.net</span></code></pre>
+</figure>
+
+<h2 id="placement">Placement: rendezvous hashing, and why the lease still decides</h2>
+<p>For each in-scope hostname, every box independently computes a score for every live member (a hash of the pair &ldquo;this box, this host&rdquo;) and the highest score wins ownership. This is <strong>rendezvous hashing</strong>, and its virtue is minimal disruption: because each (box, host) pair&rsquo;s score never changes, adding or removing one box only reassigns the hosts whose winning box appeared or vanished — roughly <em>1/N</em> of them — while everything else stays put. There is no table to distribute, no leader to elect: ownership is arithmetic on the guest book.</p>
+<p>But membership views can momentarily disagree (one box has seen a fresh heartbeat the other has not). The design&rsquo;s answer is that <strong>hashing is only a hint, and the lease is the truth</strong>: a box that wrongly believes it owns a space simply loses the lease race at wake time, loudly, and the requester retries onto the right answer. Transient disagreement structurally cannot corrupt anything — it can only cost a retry.</p>
+<p>Two refinements keep behaviour calm: a space that is <em>currently awake</em> on some box stays there until its natural sleep, even if the hash now prefers another box — its state is already in the bucket, so &ldquo;migration&rdquo; is nothing more than waking on the new owner next time. And <a href="hibernation.html#due-time-wakes">scheduled wakes</a> fire only on the box that owns the host, so a due reminder wakes one box, not all of them.</p>
+
+<h2 id="one-hop">Forwarding: wrong-box requests proxy to the owner, once</h2>
+<p>When a request arrives at a box that is not the computed owner, the box reverse-proxies the entire request to the owner&rsquo;s <code>LCHAT_MESH_SELF</code> URL — preserving the original hostname, verifying the owner&rsquo;s TLS certificate against <em>the instance&rsquo;s hostname</em> (this is why mesh domains want the shared wildcard certificate), and pinning the underlying connection to the peer&rsquo;s address. There is no certificate-verification bypass anywhere. A forwarded request is marked with an internal header (<code>X-Lchat-Mesh-Forwarded</code>, stripped from all outside traffic), and a marked request is <strong>never forwarded again</strong>: if two boxes disagree about ownership, the second box serves the request locally — a wrong-box wake the lease then resolves — instead of the pair bouncing the request forever.</p>
+
+<h2 id="box-lifecycle">Adding, draining, and losing a box</h2>
+<h3 id="add-box">Adding a box to the mesh</h3>
+<ol class="procedure">
+  <li><p class="step-title">Provision the box normally.</p>
+  <p>Install the binary and run <code>lchat bootstrap</code>, exactly as in <a href="deploys.html#bootstrap">part 04</a>. Give it the <em>same</em> hibernation bucket, prefix, and credentials as its peers in <code>/data/router.env</code> — the shared bucket is the entire coordination fabric.</p></li>
+  <li><p class="step-title">Give it the shared wildcard certificate capability.</p>
+  <p>Configure <code>LCHAT_WILDCARD_DOMAINS</code> (and the DNS API token) for the mesh domains, so this box can present valid certificates for any space that lands on it.</p></li>
+  <li><p class="step-title">Ensure it has registry rows for the mesh-scoped hosts.</p>
+  <p>This is the manual step that automation was supposed to remove (see <a href="#mesh-limits">the limits</a>): a box can only serve hosts present in its own registry. Today that means registering the hibernating hosts on the new box yourself — for each host, <code>lchat add-instance &lt;host&gt; --hibernate --admin-token &lt;the host&rsquo;s existing token&gt;</code>, reusing the token from the host&rsquo;s environment file on the original box so nothing is re-minted.</p></li>
+  <li><p class="step-title">Set its mesh identity and restart the router.</p>
+  <figure class="cmd"><figcaption>Run on the new box — /data/router.env additions, then restart</figcaption>
+  <pre><code>LCHAT_MESH_SELF=https://box-2.example.net
+LCHAT_MESH_DOMAINS=11ch.example.com
+# then:  systemctl restart lchat-router</code></pre></figure>
+  <p>Within one heartbeat interval the peers see the new member, and roughly <em>1/N</em> of the in-scope spaces re-home to it at their next sleep/wake boundary. Nothing needs announcing; the guest book does it.</p></li>
+</ol>
+<h3 id="drain-box">Draining a box (deploys, maintenance, scale-down)</h3>
+<p>Stopping the router <em>is</em> the drain: its shutdown sequence <strong>deletes this box&rsquo;s heartbeat first</strong> — so peers take ownership immediately — and then checkpoints every awake space to the bucket and releases its leases as usual. Deploying a new router build, retiring a box, and reacting to failure are deliberately the same code path.</p>
+<figure class="cmd">
+<figcaption>Run on the box being drained</figcaption>
+<pre><code>systemctl stop lchat-router   # heartbeat deleted, spaces checkpointed, leases released</code></pre>
+</figure>
+<p>The recovery numbers, verified by live tests in both directions: after a <em>graceful</em> drain, the survivor is serving the drained box&rsquo;s spaces about <strong>two seconds</strong> later; after a <em>hard kill</em> (no drain, heartbeat left to rot), within about <strong>thirty seconds</strong> — the lease lifetime — with data intact in both cases, because every write had been streaming to the bucket all along.</p>
+
+<h2 id="mesh-limits">The honest limits: what stands between here and a true multi-box fleet</h2>
+<p>Three gaps, in decreasing order of consequence. None of them is speculative — each corresponds to a concrete piece of code that exists, is reserved, or was withdrawn:</p>
+<ul>
+  <li><span class="status planned">not on main</span> <strong>Registries do not replicate.</strong> Each box&rsquo;s registry is its own SQLite file, and a request for a host the box has no row for is answered 404 <em>before</em> any mesh logic runs. A change that fanned new routes out to every live peer (plus a <code>mesh-seed</code> command for a joining box&rsquo;s initial catch-up, authenticated by a new shared secret) was merged and then <strong>reverted for rework</strong>; it currently lives on side branches only. Until it, or a successor, lands: keeping registries aligned across mesh boxes is <em>manual</em> (step 3 of &ldquo;adding a box&rdquo; above), and route changes after creation — renames, removals, hibernation flips — must be repeated on every box by hand.</li>
+  <li><span class="status partial">partially built</span> <strong>The certificate cache is per box.</strong> The wildcard certificate makes mesh domains workable (each box independently obtains its own copy), but per-host certificates for domains outside the wildcard cannot follow a space between boxes; the S3-backed shared cache that would fix this is reserved (<code>LCHAT_CERT_CACHE=s3</code>) and deliberately refuses to start. See <a href="router.html#tls">part 02</a>.</li>
+  <li><span class="status planned">not on main</span> <strong>Fleet-wide status aggregation.</strong> The public fleet dashboard reports the local box only; the change that lets each mesh member publish its counts as a sibling object next to its heartbeat, for the status publisher to merge, sits on an unmerged branch (and its bucket-permission change has not been applied). See <a href="operations.html#observability">part 08</a>.</li>
+</ul>
+<div class="roadmap">
+  <span class="label">Designed, not built: what the mesh grows into</span>
+  <p>The written design (<code>docs/planet-scale.md</code>) carries the mesh further than any current code: per-space <em>geographic</em> placement using the registry&rsquo;s <code>home_region</code> field (relocating a space between regions while it sleeps, by copying its bucket prefix and flipping the field); an autoscaling group of boxes behind a network load balancer, sized on warm-set memory; and a co-operative &ldquo;provider&rdquo; seam in which spaces could be delegated to operators other than the product&rsquo;s own. Each of these has a schema field or an interface already cut for it, and none has operable behaviour today.</p>
+</div>
+
+</div>
+</main>
+</div>
+</body>
+</html>

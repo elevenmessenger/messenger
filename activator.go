@@ -133,8 +133,12 @@ type actBackend interface {
 	// restore materializes the local DB from S3 when it's absent (a no-op when
 	// the warm-cache copy is still on disk).
 	restore(ctx context.Context, host, dbPath string) error
-	// start spawns the instance process and waits until its socket accepts.
-	start(ctx context.Context, rt Route) (actProc, error)
+	// start spawns the instance process and waits until its socket accepts. It
+	// also returns the build it execed (the live/<host> symlink target read at
+	// spawn), so the sweep can later spot a repoint under a still-running child
+	// and converge it. Empty when unknown — the sweep treats that as "don't
+	// cycle" (fail-safe).
+	start(ctx context.Context, rt Route) (actProc, string, error)
 	// nextDue asks a running instance for its earliest pending scheduled
 	// delivery (unix seconds; 0 = nothing scheduled). Queried at sleep time,
 	// while the socket still answers, to feed the due-time index.
@@ -221,6 +225,16 @@ type actEntry struct {
 	rep  actRep
 	proc actProc
 
+	// Convergence: the `live/<host>` symlink target this child was spawned
+	// against. A running process never re-reads the symlink, so once a ship
+	// (or `deploy --version`) repoints it, an awake child keeps serving the old
+	// build until it's cycled. spawnVersion lets the sweep notice the drift;
+	// staleSince is when it first did, so a brief transient (a symlink moved
+	// then rolled straight back) doesn't trigger a needless cycle. Both empty/
+	// zero until the wake resolves.
+	spawnVersion string
+	staleSince   time.Time
+
 	// Bot sidecar co-spawn: the sidecar exists exactly while its instance is
 	// awake. All sidecar fields are written under a.mu in the awake state only
 	// (wake's attach, the sweeper's restart); a stop flips the state under the
@@ -247,6 +261,47 @@ const (
 // behind this timeout is insurance.
 const sidecarStopTimeout = 5 * time.Second
 
+// Build convergence: how long an awake child may serve a symlink-stale binary
+// before the sweep gracefully cycles it, and how many to cycle per tick.
+//   - convergeGrace comfortably exceeds one sweep interval (≤30s) and the
+//     sidecar's ~32s reconnect, so a genuinely-persistent drift is required —
+//     a symlink that moved then rolled straight back never trips it, and a
+//     briefly-busy space gets a chance to idle-hibernate (which converges for
+//     free) first.
+//   - one per tick staggers a fleet-wide ship across sweeps instead of blipping
+//     every space's connections at once.
+//
+// Convergence is a latency/observability fix, not urgent (the supply-chain bake
+// window already holds releases 72h), so a leisurely, gentle cadence is right.
+const (
+	convergeGrace             = 90 * time.Second
+	maxConvergeCyclesPerSweep = 1
+)
+
+// convergeDecision is the pure state machine behind build convergence: given the
+// symlink target read this tick (cur/readErr), the build the child execed
+// (spawnVer), and when the drift was first seen (staleSince), it says whether to
+// cycle now and returns the staleSince to carry forward. Split out so the grace/
+// reset logic is unit-testable without a live activator. Three cases:
+//   - read error: unknown — neither cycle nor clear the grace; retry next tick.
+//   - converged / rolled-back / nothing to compare (cur=="" or spawnVer=="" or
+//     cur==spawnVer): clear the grace clock, don't cycle.
+//   - stale (symlink moved since spawn): start the grace clock on first sight,
+//     cycle once the drift has persisted past grace.
+func convergeDecision(cur string, readErr error, spawnVer string, staleSince, now time.Time, grace time.Duration) (cycle bool, nextStale time.Time) {
+	switch {
+	case readErr != nil:
+		return false, staleSince
+	case cur == "" || spawnVer == "" || cur == spawnVer:
+		return false, time.Time{}
+	default:
+		if staleSince.IsZero() {
+			staleSince = now
+		}
+		return now.Sub(staleSince) >= grace, staleSince
+	}
+}
+
 // wakeWaitBound caps how long a request queues on someone else's wake or stop
 // before giving up with 503 — a wedged wake must not pile up connections
 // forever. A var so tests can shrink it.
@@ -270,7 +325,8 @@ type activatorSvc struct {
 	cfg     hibernateConfig
 	backend actBackend
 	due     actDueStore
-	now     func() time.Time // a seam for the unit tests' clock
+	now     func() time.Time             // a seam for the unit tests' clock
+	liveVer func(string) (string, error) // live/<host> symlink target; a seam for tests
 
 	// mesh, when non-nil, is the multi-box placement layer (mesh.go): requests
 	// for hosts whose HRW owner is another live box are proxied there, and the
@@ -292,6 +348,7 @@ func newActivator(cfg hibernateConfig, backend actBackend, due actDueStore) *act
 		backend: backend,
 		due:     due,
 		now:     time.Now,
+		liveVer: liveVersion,
 		entries: make(map[string]*actEntry),
 	}
 }
@@ -502,6 +559,13 @@ func (a *activatorSvc) wake(e *actEntry) {
 		e.sidecarBackoff = 0
 		e.sidecarRetryAt = time.Time{} // a wake-time spawn failure retries on the next sweep
 		e.lastActive = a.now()
+		// The build this child actually execed, captured at Start() inside the
+		// backend (not re-read here — a ship during the wake window would make a
+		// re-read name the new target while the process runs the old binary, and
+		// the sweep would never converge it). Empty = unknown → the sweep won't
+		// cycle. Fresh wake, so it can't be stale yet.
+		e.spawnVersion = w.spawnVersion
+		e.staleSince = time.Time{}
 	}
 	a.mu.Unlock()
 	close(e.ready)
@@ -516,6 +580,7 @@ type wokenInstance struct {
 	proc          actProc
 	sidecar       actProc
 	sidecarWanted bool
+	spawnVersion  string // live/<host> target read at exec — for build convergence
 }
 
 func (a *activatorSvc) doWake(ctx context.Context, rt Route) (*wokenInstance, error) {
@@ -551,7 +616,7 @@ func (a *activatorSvc) doWake(ctx context.Context, rt Route) (*wokenInstance, er
 	// on boot, so waiting for the socket guarantees the file exists for
 	// litestream to open. Writes that land in the gap are picked up by the
 	// replica's first sync.
-	proc, err := a.backend.start(ctx, rt)
+	proc, spawnVer, err := a.backend.start(ctx, rt)
 	if err != nil {
 		_ = lease.release(ctx)
 		return nil, fmt.Errorf("start %s: %w", host, err)
@@ -572,7 +637,7 @@ func (a *activatorSvc) doWake(ctx context.Context, rt Route) (*wokenInstance, er
 	// (its marked requests pass through the router while we're awake). A
 	// spawn failure is loud but never fails the wake: members come before
 	// bots, and the sweeper retries with backoff.
-	w := &wokenInstance{rep: rep, proc: proc}
+	w := &wokenInstance{rep: rep, proc: proc, spawnVersion: spawnVer}
 	if a.backend.hasSidecar(host) {
 		w.sidecarWanted = true
 		if sc, err := a.backend.startSidecar(ctx, rt); err != nil {
@@ -705,6 +770,7 @@ func (a *activatorSvc) sweepOnce() {
 		log.Printf("activator: due-time sweep: %v", err)
 	}
 	a.mu.Lock()
+	cycled := 0 // build-convergence cycles started this tick (rate-limited)
 	for _, e := range a.entries {
 		if e.state != actAwake {
 			continue
@@ -722,6 +788,31 @@ func (a *activatorSvc) sweepOnce() {
 		if e.inflight == 0 && now.Sub(e.lastActive) >= a.cfg.Idle {
 			log.Printf("activator: %s idle %s — hibernating", e.host, now.Sub(e.lastActive).Truncate(time.Second))
 			a.beginStopLocked(e)
+			continue
+		}
+		// Converge onto a shipped build. A running child never re-reads
+		// live/<host>, so once a ship or `deploy --version` repoints the symlink
+		// this awake child is serving a stale binary. Idle spaces converge for
+		// free on their next wake; this cycle is for the always-awake ones —
+		// notably every bot-sidecar host, which never sleeps — that otherwise
+		// serve the old build indefinitely. Gracefully cycle: beginStopLocked
+		// drains via SIGTERM, takes the final checkpoint, releases the lease, and
+		// leaves the host asleep; a member request (or the due-time index for
+		// scheduled charters) then wakes it onto the new binary — the same clean
+		// cycle `systemctl restart` gives a unit-managed host. Unlike idle
+		// hibernation this can fire with a request in flight; the stop still
+		// drains HTTP gracefully and reconnecting clients coalesce onto the fresh
+		// wake, so a long upload past the ~10s drain is cut exactly as a restart
+		// would cut it. A pinned canary never trips this: the updater leaves its
+		// symlink alone, so spawnVersion still matches. See
+		// docs/awake-instance-convergence.md.
+		cur, readErr := a.liveVer(e.host)
+		cycle, next := convergeDecision(cur, readErr, e.spawnVersion, e.staleSince, now, convergeGrace)
+		e.staleSince = next
+		if cycle && cycled < maxConvergeCyclesPerSweep {
+			log.Printf("activator: %s serving %s but live symlink is now %s — cycling onto the new build", e.host, e.spawnVersion, cur)
+			a.beginStopLocked(e)
+			cycled++
 			continue
 		}
 		// Sidecar supervision — Restart=always, sweep-driven, no supervisor
@@ -1051,7 +1142,7 @@ func (b *s3Backend) nextDue(ctx context.Context, rt Route) (int64, error) {
 // socket and answer. A var so tests can shrink the failure path.
 var spawnHealthTimeout = 30 * time.Second
 
-func (b *s3Backend) start(ctx context.Context, rt Route) (actProc, error) {
+func (b *s3Backend) start(ctx context.Context, rt Route) (actProc, string, error) {
 	host := rt.Host
 	dbPath := rt.DBPath
 	if dbPath == "" {
@@ -1067,17 +1158,17 @@ func (b *s3Backend) start(ctx context.Context, rt Route) (actProc, error) {
 	if _, err := os.Stat(bin); err != nil {
 		ver, err := ensureSelfStaged()
 		if err != nil {
-			return nil, fmt.Errorf("stage binary: %w", err)
+			return nil, "", fmt.Errorf("stage binary: %w", err)
 		}
 		if err := pointLive(host, ver); err != nil {
-			return nil, fmt.Errorf("point live symlink: %w", err)
+			return nil, "", fmt.Errorf("point live symlink: %w", err)
 		}
 	}
 
 	// The env file is optional, like the unit's "-" prefix.
 	fileEnv, err := readEnvFile(filepath.Join(instanceDataDir, host+".env"))
 	if err != nil && !os.IsNotExist(err) {
-		return nil, fmt.Errorf("read env file: %w", err)
+		return nil, "", fmt.Errorf("read env file: %w", err)
 	}
 
 	cmd := exec.Command(bin, "--socket", rt.Socket, "--db", dbPath)
@@ -1086,8 +1177,18 @@ func (b *s3Backend) start(ctx context.Context, rt Route) (actProc, error) {
 	// systemd); there's no per-instance unit to own a log stream anymore.
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
+	// Record the build we're about to exec — read the symlink immediately before
+	// Start() so it names the version the kernel will resolve. Reading it here,
+	// rather than back in wake() after the health wait, closes a real window: a
+	// concurrent ship's pointLive during the up-to-30s wait would otherwise make
+	// us record the NEW target while this child runs the OLD binary, and the
+	// sweep would then think it's already converged and never cycle it. The
+	// residual sub-exec race (a repoint between this read and Start) is in the
+	// safe direction — we'd record the older version, so the sweep cycles once
+	// too often rather than never. Empty on a read error: the sweep won't cycle.
+	spawnVer, _ := liveVersion(host)
 	if err := cmd.Start(); err != nil {
-		return nil, err
+		return nil, "", err
 	}
 
 	p := &childProc{cmd: cmd, done: make(chan struct{})}
@@ -1100,9 +1201,9 @@ func (b *s3Backend) start(ctx context.Context, rt Route) (actProc, error) {
 		stopCtx, cancel := context.WithTimeout(context.Background(), actStopTimeout)
 		defer cancel()
 		_ = p.stop(stopCtx)
-		return nil, err
+		return nil, "", err
 	}
-	return p, nil
+	return p, spawnVer, nil
 }
 
 // childEnv approximates a systemd unit's environment from inside the router:

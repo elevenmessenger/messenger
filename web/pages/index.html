@@ -85,10 +85,11 @@
 <div id="app-loading" class="app-loading">
   <!-- The boot scene (bootscene.js): smoke and dust in a haze-filled room, lit
        from below by an UNSEEN 11-segment meter — two strips of light from the
-       bottom corners converging behind the server's avatar. Green drifts up
-       while loading; at ready it slams to eleven and bows out. The children
-       stay hidden until startBootScene poses them (.scene-on) so the embed and
-       signed-out paths, which never start the scene, show only the plain bg. -->
+       bottom corners converging behind the server's avatar. The cover
+       assembles in stages as a boot takes longer (spinner → brand → quote →
+       smoke); at ready it slams to eleven and bows out. The children stay
+       hidden (opacity 0) until bootscene.js poses them, so the embed and
+       signed-out paths, which never run the scene, show only the plain bg. -->
   <canvas class="boot-canvas" id="boot-canvas" aria-hidden="true"></canvas>
   <div class="boot-brand" id="boot-brand">
     <div class="boot-avatar" id="boot-avatar-tile" aria-hidden="true">
@@ -187,6 +188,10 @@
           <div class="thread-head-title">
             <div class="thread-title" id="thread-title"></div>
             <div class="thread-sub" id="thread-sub"></div>
+          </div>
+          <div class="menu-wrap hidden" id="views-menu-wrap">
+            <button class="icon-btn views-btn" id="views-menu-btn" aria-haspopup="true"><span id="views-menu-label">Open</span> <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg></button>
+            <div class="menu hidden" id="views-menu" role="menu"></div>
           </div>
           <div class="menu-wrap" id="thread-menu-wrap">
             <button class="icon-btn" id="thread-menu-btn" aria-label="Chat options" aria-haspopup="true">⋮</button>

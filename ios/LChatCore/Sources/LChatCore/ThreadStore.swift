@@ -198,6 +198,7 @@ public final class ThreadStore: ObservableObject {
             Task { await api.nudgeTier(id) }
         }
         roster = folded.people
+        verifyInviteBindings() // KT: check any invitees we hold bind keys for (#573)
         rosterLabels = folded.rosterLabels
         nicknames = folded.nicknames
         if let nf = nickFetch, nf.version >= nicknamesVersion { nicknamesVersion = nf.version }
@@ -1405,9 +1406,57 @@ public final class ThreadStore: ObservableObject {
                                            wrapped: built.wrapped, selfWrapped: built.selfWrapped,
                                            claimHash: built.claimHash)
         guard r.threadID != nil else { return (nil, r.error) }
+        // Key transparency (#573): stash the T-derived bind key against the
+        // invitee's user id. Once they join and publish a key, verifyInviteBindings
+        // confirms the roster key is the one THEY published, not a substitute.
+        if let uid = r.userID, let bindKey = try? InviteCrypto.derive(t).bindKey {
+            rememberInviteBindKey(uid: uid, bindKey: bindKey)
+        }
         await refresh()
         let link = instance.origin + "/join/join#" + InviteCrypto.fragment(t, name: name)
         return (link, nil)
+    }
+
+    // ---- key transparency: verify-before-wrap (advisory, #573) ----------------
+    // The inviter is the one member who holds T for a joiner, so only they can
+    // check the bind-MAC. We stash each invitee's bind key at invite time, and
+    // once they've joined + published a key, confirm the roster key is the one
+    // THEY published. Advisory (Paul's call): a mismatch records an integrity
+    // alert (raising the banner), never blocks. A verified binding stays stashed
+    // and re-checks every roster load (a later substitution at a new wrap is
+    // caught too, not just the join window). A pre-KT member with no bind-MAC is
+    // "unverified", not a failure.
+    private var inviteBindsKey: String { "lchat_invite_binds_" + instance.id }
+    private func loadInviteBinds() -> [String: String] {
+        (UserDefaults.standard.dictionary(forKey: inviteBindsKey) as? [String: String]) ?? [:]
+    }
+    private func rememberInviteBindKey(uid: String, bindKey: String) {
+        var m = loadInviteBinds()
+        m[uid] = bindKey
+        UserDefaults.standard.set(m, forKey: inviteBindsKey)
+    }
+    private func verifyInviteBindings() {
+        var m = loadInviteBinds()
+        guard !m.isEmpty else { return }
+        let monitor = NativeFeedModelCache.shared.integrityMonitor(for: instance)
+        var next: [String: String] = [:]
+        for (uid, bindKey) in m {
+            guard let e = roster.first(where: { $0.user_id == uid }) else { continue } // gone → drop
+            next[uid] = bindKey // keep + re-check every load
+            if e.public_key.isEmpty { continue } // not keyed yet
+            guard let mac = e.bind_mac, !mac.isEmpty else { continue } // pre-KT: unverifiable, not a failure
+            if !InviteCrypto.verifyBindMac(bindKeyB64: bindKey, pubB64: e.public_key, macB64: mac) {
+                monitor.recordAlert(kind: "key-substitution", key: uidToAlertKey(uid))
+            }
+        }
+        if next.count != m.count { UserDefaults.standard.set(next, forKey: inviteBindsKey) }
+        m = next
+    }
+    // The alert dedup discriminator is an Int64; hash the uid stably into one.
+    private func uidToAlertKey(_ uid: String) -> Int64 {
+        var h: UInt64 = 1469598103934665603
+        for b in uid.utf8 { h = (h ^ UInt64(b)) &* 1099511628211 }
+        return Int64(bitPattern: h)
     }
 
     /// Change your display name across the instance: encrypted under the

@@ -343,6 +343,17 @@ open with the note itself) carry the 🤖 on their first line.
   downloadable (TestFlight for iOS; GitHub Releases/Sparkle for Mac) — so a
   native feature PR ships *without* an entry, and the PR that mints the release
   adds one covering everything in that build.
+- 🤖 **Keep the fleet operations guide current.** `docs/planet-scale-guide/` is
+  the multi-page, human-focussed HTML guide to the planet-scale machinery — the
+  router, the process/systemd model, versioned deploys and channels, space
+  creation/removal, hibernation, and the mesh. A PR that changes any of that
+  machinery's operator-visible behaviour (commands, flags, env vars, unit files,
+  filesystem layout, timings/defaults, or the shipped-vs-roadmap status of a
+  feature) updates the guide in the same PR. Keep its status badges honest —
+  "running today" / "partially built" / "designed, not built" — and when a
+  roadmap item ships, promote its badge and move the text out of the dashed
+  roadmap panel. How the guide is structured (shared nav in `guide.js`, shared
+  styles, page conventions): `docs/planet-scale-guide/README.html`.
 - **Refresh Eleven's stats periodically.** `internal/bot/knowledge.md` §16 has a
   *"By the numbers"* block (LOC + binary/app sizes) that Eleven quotes to members
   (this file is Eleven's reference — the single source both sidecars use: the Go
