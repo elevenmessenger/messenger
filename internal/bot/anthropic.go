@@ -60,6 +60,24 @@ type anthBlock struct {
 	Data      string `json:"data,omitempty"` // redacted_thinking payload
 }
 
+// MarshalJSON closes an omitempty trap on the tool-loop echo: the API
+// REQUIRES tool_use.input to be present, but Go's omitempty drops empty maps
+// along with nil ones — so echoing a tool the model called with NO arguments
+// (a bare issues.list, say) produced an assistant turn whose tool_use carried
+// no input at all, a hard 400 ("tool_use.input: Field required") on the
+// loop's next call. An argless tool_use marshals with an explicit empty
+// input; every other block shape is untouched.
+func (b anthBlock) MarshalJSON() ([]byte, error) {
+	type alias anthBlock // method-less: plain marshalling, no recursion
+	if b.Type != "tool_use" || len(b.Input) > 0 {
+		return json.Marshal(alias(b))
+	}
+	return json.Marshal(struct {
+		alias
+		Input map[string]any `json:"input"` // shallower field wins: {} rides
+	}{alias(b), map[string]any{}})
+}
+
 type anthCache struct {
 	Type string `json:"type"` // "ephemeral"
 }
