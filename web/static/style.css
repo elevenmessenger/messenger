@@ -413,6 +413,15 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
   justify-content: center;
 }
 .icon-btn svg { display: block; }
+/* The Views dropdown (thread header): a labelled button, and menu rows with a
+   fixed glyph column so long view titles wrap under their own text, never
+   under the emoji. */
+.views-btn { padding: 6px 10px; font-size: 13px; font-weight: 600; gap: 4px; }
+.views-btn svg { width: 14px; height: 14px; }
+.views-item-glyph svg { width: 15px; height: 15px; display: inline-block; vertical-align: -2px; }
+.menu-item.views-item { display: flex; align-items: flex-start; gap: 8px; }
+.views-item-glyph { flex: 0 0 20px; text-align: center; }
+.views-item-label { flex: 1 1 auto; min-width: 0; }
 .icon-btn:hover { background: var(--bubble-them); }
 .menu-wrap { position: relative; flex: none; }
 .menu {

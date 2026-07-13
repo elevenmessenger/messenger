@@ -127,14 +127,14 @@ export const viewsApp = defineApp({
     // merge to reason about and stale fields can't linger.
     "view.create": (s, e) => {
       const v = sanitizeView(e);
-      return v ? { views: upsert(s.views || [], v) } : s;
+      return v ? poked({ views: upsert(s.views || [], v) }) : s;
     },
     "view.update": (s, e) => {
       const v = sanitizeView(e);
       if (!v || !(s.views || []).some((x) => x.id === v.id)) return s; // update never creates
-      return { views: upsert(s.views, v) };
+      return poked({ views: upsert(s.views, v) });
     },
-    "view.remove": (s, e) => ({ views: (s.views || []).filter((v) => v.id !== e.id) }),
+    "view.remove": (s, e) => poked({ views: (s.views || []).filter((v) => v.id !== e.id) }),
   },
   // Views arrive alongside a bot reply that already narrates them (and carries
   // the Open view chip) — a second action line would just double the bubble.
@@ -155,6 +155,16 @@ export const viewsApp = defineApp({
   },
   styles: schemaStyles + viewsStyles(),
 });
+
+// poked passes folded state through while nudging the shell's ▤ Views button
+// (a view arriving mid-conversation should surface it without a reload).
+// Headless folds (Node tests) skip the nudge.
+function poked(state) {
+  try {
+    if (typeof document !== "undefined") document.dispatchEvent(new CustomEvent("lchat:views-changed"));
+  } catch {}
+  return state;
+}
 
 function viewsFor(threadId) {
   const s = appStateFor(threadId, "views");
