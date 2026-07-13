@@ -358,12 +358,20 @@ mesh_peer_boxes() {
     return
   fi
 
-  local bucket region prefix
+  local bucket region prefix mesh_prefix
   bucket=$(env_str "$ROUTER_ENV" LCHAT_HIBERNATE_BUCKET)
   prefix=$(env_str "$ROUTER_ENV" LCHAT_HIBERNATE_PREFIX)
   if [ -z "$bucket" ] || [ -z "$prefix" ]; then echo '[]'; return; fi
   region=$(env_str "$ROUTER_ENV" LCHAT_HIBERNATE_REGION)
   region=${region:-eu-west-1}
+  # Must match hc.meshPrefix() (activator.go) exactly — the membership
+  # heartbeat lives at "<prefix>/mesh/members/<peer>", and statsKey
+  # (internal/activator/heartbeat.go) appends "-stats" to that WHOLE path,
+  # not to the bare hibernation prefix: "<prefix>/mesh/members-stats/<peer>".
+  # (Caught 2026-07-13 before the flip: an earlier version of this function
+  # listed "<prefix>-stats/" instead — empty either way today since nothing
+  # has ever published there, so it silently proved nothing.)
+  mesh_prefix="${prefix}/mesh/members"
 
   # `aws s3 ls` (the high-level command), never `aws s3api list-objects*` —
   # the latter crashes on this fleet's aws-cli/Python combination (a Python
@@ -375,7 +383,7 @@ mesh_peer_boxes() {
   # already relies on). `s3 ls` hits the same ListObjectsV2 API underneath;
   # its plain-text output already has everything needed (date, time, key).
   local listing
-  listing=$(aws s3 ls "s3://$bucket/${prefix}-stats/" --region "$region" 2>/dev/null) || true
+  listing=$(aws s3 ls "s3://$bucket/${mesh_prefix}-stats/" --region "$region" 2>/dev/null) || true
   [ -n "$listing" ] || { echo '[]'; return; }
 
   # A plain string compare against the cutoff is exact as long as both sides
@@ -394,7 +402,7 @@ mesh_peer_boxes() {
     [ -n "$key" ] || continue
     [ "$date_part $time_part" '>' "$cutoff" ] || continue # stale — treat like a dead mesh member
     tmp="$TMP/mesh-stat-$(printf '%s' "$key" | tr '/' '_').json"
-    aws s3 cp "s3://$bucket/${prefix}-stats/$key" "$tmp" --region "$region" >/dev/null 2>&1 || continue
+    aws s3 cp "s3://$bucket/${mesh_prefix}-stats/$key" "$tmp" --region "$region" >/dev/null 2>&1 || continue
     body=$(cat "$tmp" 2>/dev/null) || continue
     [ -n "$body" ] || continue
     peers=$(sqj "SELECT json_insert(
