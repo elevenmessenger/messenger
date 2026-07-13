@@ -405,6 +405,26 @@ func waitHealthyVersion(socket, wantBuild string, timeout time.Duration) error {
 	return fmt.Errorf("instance didn't report build %q within %s: %v", wantBuild, timeout, last)
 }
 
+// probeVersion reads the build the process behind a socket is ACTUALLY serving
+// (its /api/version), not the symlink target. This is how `update status
+// --probe` catches an awake hibernating instance that repointed its symlink but
+// still runs the old binary (docs/awake-instance-convergence.md). "" + ok=false
+// when the socket doesn't answer (asleep, or no such instance).
+func probeVersion(socket string) (build string, ok bool) {
+	resp, err := unixHTTPClient(socket).Get("http://lchat/api/version")
+	if err != nil {
+		return "", false
+	}
+	defer resp.Body.Close()
+	var body struct {
+		Build string `json:"build"`
+	}
+	if json.NewDecoder(io.LimitReader(resp.Body, 1<<16)).Decode(&body) != nil {
+		return "", false
+	}
+	return body.Build, body.Build != ""
+}
+
 // unixHTTPClient dials a unix socket over HTTP — the router↔instance transport,
 // reused by the health checks.
 func unixHTTPClient(socket string) *http.Client {

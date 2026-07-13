@@ -109,6 +109,7 @@ import {
   renderInline as renderAppLine,
   setCommandPanelObserver,
   closeCommandPanel,
+  setMemoryStore,
   appGlyphInto,
 } from "/static/apps.js";
 // Register the mini-apps (side-effect imports). Each is a single self-contained
@@ -125,6 +126,7 @@ import "/static/apps/dnsimple.js";
 import "/static/apps/stripe.js";
 import "/static/apps/hubspot.js";
 import "/static/apps/github.js";
+import { openThreadView } from "/static/apps/views.js"; // views: bot-created data surfaces (docs/views.md); also registers the app
 import "/static/apps/emoji.js"; // /emoji — the command-panel reference app
 import "/static/apps/gif.js"; // /gif — Giphy search in a command panel (bring-your-own key; posts via ctx.host.gif)
 import { startTour } from "/static/apps/tutorial.js"; // also registers the /tutorial floor command
@@ -133,6 +135,7 @@ import { startWelcome } from "/static/apps/welcome.js"; // the joiner welcome co
 import { planQuickForm } from "/static/apps/quickform.js"; // "Fill in a form instead" — values → verbs+records
 import "/static/apps/admin.js"; // the admin panel (admin-only; opened via /admin or setup's chip)
 import "/static/apps/appstudio.js"; // make + manage your own member apps (docs/member-apps.md)
+import { openMemoryPanel } from "/static/apps/memory.js"; // /memory — the AI-memory scratchpad (docs/eleven-memory.md)
 import { setHost as setChatAppHost, setConnected as setChatAppConnected, appendNotice, setNoticeTyping, feedGlideToBottom, scrollToMessage } from "/static/apps/chat.js";
 import { SearchIndex, snippetFor } from "/static/search.js"; // message search over the local store (#586)
 import { loadMemberApps, setMemberSeeder, setSurfaceRefresh, setMemberAdmin, recentLocalDeploy, pushTheme } from "/static/sandbox.js"; // member-built apps, run sandboxed (docs/member-apps.md)
@@ -336,6 +339,14 @@ const CHIP_RUNNERS = {
   // stays as-is (returns null), since the tour appears below it in the feed.
   open_tutorial: () => (startTour((spec) => appendNotice(activeId, spec)), null),
   open_thread: (a) => (openThreadById(a.thread), null),
+  // Open a bot-created view in this chat (docs/views.md): pins the view's
+  // panel above the feed from state already folded here. Returns the in-place
+  // line when the view isn't in the fold (yet) — never throws.
+  open_view: (a) => openThreadView(activeId, a.view) || null,
+  // The memory scratchpad, for the thread the chip was tapped in (the chip is
+  // sidecar-attached on every remember/forget write — transparency + the door
+  // in one tap). Returns null: the chip keeps its label for re-taps.
+  open_memory: () => (openMemoryPanel(activeId), null),
   // Connected-service op: the tap IS the consent (a write chip's label carries
   // the manifest's confirm line). Lock the chip immediately so a double-tap
   // can't run the op twice; the run is async and its outcome lands as a private
@@ -402,6 +413,8 @@ const chipLabel = (a) =>
     open_profile: "Edit my profile",
     open_tutorial: "Take the tour",
     open_thread: "Open the chat",
+    open_view: "Open the view",
+    open_memory: "See what I remember",
     service_op: `Run ${a.op} on ${a.service}`,
     service_research: `Look at ${(a.services || []).join(" & ")} (read-only)`,
     // The command IS the label (ui.js strips any free label) — a run_command
@@ -1262,12 +1275,14 @@ async function boot() {
 }
 
 // Fade out and remove the full-screen loading cover (shown until the app's first
-// meaningful paint). Idempotent — safe to call from any entry path. If a quote
-// is mid-display on the boot scene, the reveal waits until it's been readable.
+// meaningful paint). Idempotent — safe to call from any entry path. The cover
+// assembles in stages (bootscene.js), and the reveal waits out whatever it had
+// time to show: a posed brand gets its beat, a quote its read, the full scene
+// its punch to eleven.
 function hideLoading() {
   const el = document.getElementById("app-loading");
   if (!el) return;
-  const clicked = finishBootScene(); // the scene punches to eleven — let it land
+  const clicked = finishBootScene(); // the dwell the staged cover is owed — let it land
   setTimeout(() => {
     // cover-out, NOT the global .hidden — that's display:none !important and
     // would snap the cover off with no cross-fade.
@@ -5465,6 +5480,41 @@ async function seedAppState(threadId) {
 }
 
 // Persist a fresh snapshot when folds made new state (debounced by apps.js).
+// The memory scratchpad's store (apps/memory.js): the "memory" slot of the
+// thread's state store, encrypted under the thread key — E2EE to exactly this
+// DM's two participants. Same endpoint + versioning as the app snapshots
+// above; a different slot, so the two never contend.
+setMemoryStore({
+  load: async (threadId) => {
+    const key = threadKeys[threadId];
+    if (!key) return null;
+    const r = await fetch(
+      `/api/threads/${encodeURIComponent(threadId)}/state?token=${encodeURIComponent(session.token)}&slot=memory`,
+    );
+    if (!r.ok) return null;
+    const { blob, version } = await r.json();
+    let memory = null;
+    if (blob) {
+      try {
+        memory = await decrypt(key, blob);
+      } catch {} // undecryptable → treat as empty (the panel starts fresh)
+    }
+    return { memory, version: version || 0 };
+  },
+  save: async (threadId, memory, version) => {
+    const key = threadKeys[threadId];
+    if (!key) throw new Error("no key");
+    const blob = await encrypt(key, memory);
+    const r = await fetch(`/api/threads/${encodeURIComponent(threadId)}/state`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token: session.token, slot: "memory", blob, version: version || 0 }),
+    });
+    if (!r.ok) throw new Error(`save ${r.status}`);
+    return (await r.json()).version || 0;
+  },
+});
+
 setStateSaver(async (threadId) => {
   const key = threadKeys[threadId];
   if (!key) return;

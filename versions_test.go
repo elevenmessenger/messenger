@@ -1,6 +1,9 @@
 package main
 
 import (
+	"io"
+	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"testing"
@@ -123,5 +126,36 @@ func TestLiveVersionMissing(t *testing.T) {
 	}
 	if got != "" {
 		t.Errorf("liveVersion(missing) = %q, want empty", got)
+	}
+}
+
+// probeVersion reads the build a socket actually serves — the honest half of
+// `update status --probe` (docs/awake-instance-convergence.md). A tiny HTTP
+// server over a real unix socket stands in for a running instance.
+func TestProbeVersion(t *testing.T) {
+	dir := t.TempDir()
+	sock := filepath.Join(dir, "inst.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/version" {
+			io.WriteString(w, `{"build":"abc1234","version":"deadbeef"}`)
+			return
+		}
+		http.NotFound(w, r)
+	})}
+	go srv.Serve(ln)
+	defer srv.Close()
+
+	build, ok := probeVersion(sock)
+	if !ok || build != "abc1234" {
+		t.Fatalf("probeVersion served socket: build=%q ok=%v, want abc1234/true", build, ok)
+	}
+
+	// A socket that doesn't answer → ok=false (asleep / no instance), never a panic.
+	if _, ok := probeVersion(filepath.Join(dir, "nope.sock")); ok {
+		t.Fatal("probeVersion of a dead socket returned ok=true")
 	}
 }

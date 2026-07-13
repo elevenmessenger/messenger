@@ -95,6 +95,10 @@ public struct RosterEntry: Codable, Equatable {
     public var label: String           // display name; decrypted from label_blob when present
     public var label_blob: String?     // name encrypted under the instance key (server blanks `label` once set this way)
     public let public_key: String
+    // Key transparency (#573): HMAC of public_key under the invite secret T, so
+    // a T-holder (the inviter) can verify the roster key wasn't substituted
+    // (InviteCrypto.verifyBindMac). "" / nil for pre-KT or add-device members.
+    public var bind_mac: String?
     public var avatar: String?
     public var is_agent: Bool? // an agent/bot helper, not a person (BOT badge in pickers)
     public var kind: String? = nil // "ai" = LLM-backed (AI badge); anything else = deterministic bot

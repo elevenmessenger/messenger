@@ -3093,8 +3093,10 @@ function buildSkeleton(el, ctx) {
   // where the panel is the whole page and the NATIVE shell animates the
   // frame instead (an in-page ease inside a just-revealed frame reads as a
   // flash, not a slide).
+  // (The side column skips the ease outright — its reveal is horizontal, and
+  // a height roll inside a full-height column reads as a glitch.)
   const panelEases = (spec) =>
-    spec && spec.animate !== false && motionOK() && !document.body.classList.contains("command-host");
+    spec && spec.animate !== false && spec.position !== "side" && motionOK() && !document.body.classList.contains("command-host");
   const clearPanelEase = () => {
     panelBox.style.removeProperty("height");
     panelBox.style.removeProperty("overflow");
@@ -3115,13 +3117,20 @@ function buildSkeleton(el, ctx) {
     panelBox.replaceChildren();
     panelBox.classList.toggle("hidden", !panelSpec);
     panelBox.classList.toggle("cmd-panel--top", !!(panelSpec && panelSpec.position === "top"));
+    panelBox.classList.toggle("cmd-panel--side", !!(panelSpec && panelSpec.position === "side"));
+    // The side placement reserves a right-hand gutter on the root (padding,
+    // so the column occupies real layout space and nothing renders under it).
+    root.classList.toggle("has-side-panel", !!(panelSpec && panelSpec.position === "side"));
     if (!panelSpec) {
       notifyCommandPanel(ctx.threadId, null);
       return;
     }
-    // Both placements are in-flow: "top" pins it above the feed (under the
-    // shared-app surface); the default sits at the bottom of the pane, above
-    // the composer stack (before the zero-height .composer-float anchor).
+    // Every placement is in-flow: "top" pins it above the feed (under the
+    // shared-app surface); "side" is a full-height right column (a vertical
+    // sidebar — list-shaped content wants a tall, narrow box, not a wide,
+    // short band; on narrow screens its CSS falls back to the bottom band);
+    // the default sits at the bottom of the pane, above the composer stack
+    // (before the zero-height .composer-float anchor).
     root.insertBefore(panelBox, panelSpec.position === "top" ? feedWrap : float);
     const head = document.createElement("div");
     head.className = "cmd-panel-head";
@@ -3140,7 +3149,21 @@ function buildSkeleton(el, ctx) {
     x.setAttribute("aria-label", "Dismiss");
     x.innerHTML = icon("x");
     x.onclick = () => hidePanel();
-    head.append(title, x);
+    // headExtra: a spec-provided slot in the title row, between the title and
+    // the dismiss — for a panel's one standing control (Memory's "Forget…"),
+    // so it sits inline with the name instead of eating body space.
+    if (typeof panelSpec.headExtra === "function") {
+      const extra = document.createElement("span");
+      extra.className = "cmd-panel-extra";
+      try {
+        panelSpec.headExtra(extra);
+      } catch (e) {
+        console.error(e);
+      }
+      head.append(title, extra, x);
+    } else {
+      head.append(title, x);
+    }
     const body = document.createElement("div");
     body.className = "cmd-panel-body";
     panelBox.append(head, body);

@@ -90,12 +90,27 @@ injectStyles(
   font-size: 12px; color: var(--muted);
 }
 .cmd-panel-title { font-weight: 600; flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cmd-panel-extra { flex: 0 0 auto; display: flex; align-items: center; }
 .cmd-panel-x {
   flex: 0 0 auto; border: none; background: none; color: var(--muted);
   font-size: 16px; line-height: 1; padding: 2px 4px; cursor: pointer; border-radius: 6px;
 }
 .cmd-panel-x:hover { color: var(--ink); background: var(--bubble-them); }
 .cmd-panel-body { padding: 8px 14px 10px; max-height: 34vh; overflow-y: auto; }
+/* The side placement: a full-height right column — a vertical sidebar for
+   list-shaped panels (views). The root reserves the gutter with padding, so
+   the column occupies real layout space (nothing floats over content); on
+   narrow screens it falls back to the in-flow bottom band. */
+@media (min-width: 721px) {
+  .chatapp-root.has-side-panel { padding-right: min(340px, 40%); }
+  .cmd-panel--side {
+    position: absolute; top: 0; right: 0; bottom: 0; width: min(340px, 40%);
+    border-top: none; border-left: 1px solid var(--border);
+    box-shadow: none;
+  }
+  .cmd-panel--side .cmd-panel-head { padding-top: 12px; }
+  .cmd-panel--side .cmd-panel-body { max-height: none; flex: 1 1 auto; }
+}
 /* An app's glyph avatar (sidebar + header) and the "app" badge on its row. */
 .app-avatar { display: flex; align-items: center; justify-content: center; background: var(--bubble-them); font-size: 18px; }
 /* A vendored brand logo inside an avatar or notice glyph slot (appGlyphInto):
@@ -851,6 +866,17 @@ export function setThreadHasBot(fn) {
 let threadIsGroupFn = null;
 export function setThreadIsGroup(fn) {
   threadIsGroupFn = fn;
+}
+// The memory scratchpad's store (web/static/apps/memory.js): shell.js wires
+// load/save closures that hold the thread keys and the session token, so the
+// app file itself never touches crypto. load(threadId) → { memory, version };
+// save(threadId, memory, version) → new version (throws on a 409 conflict).
+let memoryStoreFns = null;
+export function setMemoryStore(fns) {
+  memoryStoreFns = fns;
+}
+export function getMemoryStore() {
+  return memoryStoreFns;
 }
 // Which app OWNS a thread (a kind=="self" app-thread's app name, else null) —
 // shell.js injects its threadApp lookup. This is what scopes local commands and

@@ -25,6 +25,13 @@ or even recognise app logic — everything happens in the browser.
 > folds, or view behaviour, change the schema (and its byte-identical copy in
 > `ios/LChatCore/Sources/LChatCore/Schemas/`) in the same PR; `npm test` holds
 > the twins together.
+>
+> **Views** (`views.js`, design: `docs/views.md`) ride this same engine from
+> the other direction: a bot posts SCHEMA + DATA (never code) as thread
+> events, and the views app expands each into a schema list pinned above the
+> feed — opened from an `open_view` chip on the bot's reply, reopened with
+> `/views`. Apps and bots in the chat can read and replace a view's data
+> through ordinary `view.create`/`view.update` events.
 
 An app is four small things:
 

@@ -9,6 +9,7 @@ export const todoVectors = JSON.parse(readFileSync(join(__dirname, "todo.json"),
 export const remindVectors = JSON.parse(readFileSync(join(__dirname, "remind.json"), "utf8"));
 export const groupAppsVectors = JSON.parse(readFileSync(join(__dirname, "groupapps.json"), "utf8"));
 export const adminVectors = JSON.parse(readFileSync(join(__dirname, "admin.json"), "utf8"));
+export const viewsVectors = JSON.parse(readFileSync(join(__dirname, "views.json"), "utf8"));
 
 // Flatten all vectors for easy iteration in tests
 export const allVectors = {
@@ -17,4 +18,5 @@ export const allVectors = {
   remind: remindVectors.vectors || [],
   groupapps: groupAppsVectors.vectors || [],
   admin: adminVectors.vectors || [],
+  views: viewsVectors.vectors || [],
 };
