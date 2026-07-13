@@ -170,8 +170,26 @@ func (s *cloudServer) createSpaceHandler(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if overQuota {
+		// Before refusing, try to free the slot ourselves: the requester's own
+		// abandoned space (a create that died mid-flight, or one they never set
+		// up) shouldn't block their fresh start for the reaper's 14 days. Only
+		// ever reclaims under the reaper's own never-used guards + an age gate,
+		// so a space mid-setup or in real use is never eaten.
+		if s.reclaimOwnSpace(callerID, req.Requester) {
+			id, overQuota, err = s.db.allocateSpace(callerID, req.Requester, s.quota)
+			if err != nil {
+				writeControlErr(w, http.StatusInternalServerError, "create_failed", "db error")
+				return
+			}
+		}
+	}
+	if overQuota {
+		noun := "spaces"
+		if s.quota == 1 {
+			noun = "space"
+		}
 		writeControlErr(w, http.StatusConflict, "quota_exceeded",
-			fmt.Sprintf("this account already has %d free spaces (the limit) — upgrading a space frees its slot", s.quota))
+			fmt.Sprintf("this account already has %d free %s (the limit) — upgrading a space frees its slot, and so does deleting one you no longer use", s.quota, noun))
 		return
 	}
 
@@ -388,7 +406,7 @@ func runCloud(args []string) {
 	socketPath := fs.String("socket", envOr("LCHAT_SOCKET", ""), "unix socket to serve on instead of -addr")
 	dbPath := fs.String("db", envOr("LCHAT_CLOUD_DB", "cloud.db"), "provisioner SQLite path")
 	baseDomain := fs.String("base-domain", os.Getenv("LCHAT_CLOUD_BASE_DOMAIN"), "domain spaces are created under (required; needs wildcard DNS at this box)")
-	quota := fs.Int("quota", envInt("LCHAT_CLOUD_QUOTA", 3), "max spaces per caller+requester")
+	quota := fs.Int("quota", envInt("LCHAT_CLOUD_QUOTA", 1), "max free spaces per caller+requester (paid spaces never count)")
 	controlSocket := fs.String("control-socket", envOr("LCHAT_CONTROL_SOCKET", "/run/lchat/control.sock"), "the control daemon's unix socket")
 	reapAfterDays := fs.Int("reap-after-days", envInt("LCHAT_CLOUD_REAP_AFTER_DAYS", 0), "reclaim never-claimed (zero-member) spaces older than this many days; 0 disables the reaper")
 	reapIntervalHours := fs.Int("reap-interval-hours", envInt("LCHAT_CLOUD_REAP_INTERVAL_HOURS", 6), "how often the reaper sweeps")

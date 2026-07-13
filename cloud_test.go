@@ -10,7 +10,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 // fakeControl serves a stand-in control daemon on a unix socket, so the cloud
@@ -316,6 +318,148 @@ func mustCallerID(t *testing.T, s *cloudServer, label string) string {
 	}
 	t.Fatalf("no caller token labelled %q", label)
 	return ""
+}
+
+// reclaimTracker scripts the fake control daemon for the self-reclaim tests
+// and records what got deleted.
+type reclaimTracker struct {
+	mu      sync.Mutex
+	stats   instanceStats
+	deleted []string
+}
+
+func (tr *reclaimTracker) count() int {
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+	return len(tr.deleted)
+}
+
+// reclaimControl answers creates with 201, stats from tr.stats, and records deletes.
+func reclaimControl(t *testing.T, tr *reclaimTracker) string {
+	return fakeControl(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == "GET" && strings.HasSuffix(r.URL.Path, "/stats"):
+			tr.mu.Lock()
+			st := tr.stats
+			tr.mu.Unlock()
+			writeJSON(w, http.StatusOK, st)
+		case r.Method == "DELETE":
+			tr.mu.Lock()
+			tr.deleted = append(tr.deleted, strings.TrimPrefix(r.URL.Path, "/instances/"))
+			tr.mu.Unlock()
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+		default:
+			var req controlCreateReq
+			json.NewDecoder(r.Body).Decode(&req)
+			writeJSON(w, http.StatusCreated, map[string]any{
+				"host": req.Host, "url": "https://" + req.Host, "setup_link": "https://" + req.Host + "/join/setup#S",
+			})
+		}
+	})
+}
+
+// A quota-blocked create reclaims the account's own abandoned space (never set
+// up, past the age gate) instead of failing: the old instance archives via
+// controld and the fresh one takes its slot. A space younger than the age gate
+// is never touched — not even consulted.
+func TestCloudQuotaSelfReclaim(t *testing.T) {
+	tr := &reclaimTracker{} // zero-value stats = never set up, nobody joined, no content
+	srv, s := newTestCloud(t, reclaimControl(t, tr))
+	s.quota = 1
+	tok := mintCaller(t, srv, "home")
+
+	resp := createSpace(t, srv, tok, "user-1")
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("first create: %d", resp.StatusCode)
+	}
+	first, _ := decodeBody(t, resp)["host"].(string)
+
+	// Fresh space → the age gate holds: 409, and controld is never asked.
+	if r := createSpace(t, srv, tok, "user-1"); r.StatusCode != http.StatusConflict {
+		t.Fatalf("fresh over-quota create: %d, want 409 (age gate)", r.StatusCode)
+	}
+	if n := tr.count(); n != 0 {
+		t.Fatalf("age-gated create deleted %d space(s) — must not touch a fresh space", n)
+	}
+
+	// Age it past the gate → the next create reclaims it and succeeds.
+	if _, err := s.db.sql.Exec(`UPDATE spaces SET created_at = created_at - 7200`); err != nil {
+		t.Fatal(err)
+	}
+	resp = createSpace(t, srv, tok, "user-1")
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("reclaiming create: %d, want 201", resp.StatusCode)
+	}
+	second, _ := decodeBody(t, resp)["host"].(string)
+	if second == first {
+		t.Fatalf("second host = first (%s), want a fresh instance", first)
+	}
+	tr.mu.Lock()
+	deleted := append([]string(nil), tr.deleted...)
+	tr.mu.Unlock()
+	if len(deleted) != 1 || deleted[0] != first {
+		t.Errorf("deleted = %v, want [%s]", deleted, first)
+	}
+	spaces, err := s.db.listSpaces(mustCallerID(t, s, "home"), "user-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(spaces) != 1 || spaces[0].Host != second {
+		t.Errorf("ledger = %+v, want just %s", spaces, second)
+	}
+}
+
+// A space in real use — set up, joined, or holding content — is never
+// self-reclaimed: the quota refusal stands.
+func TestCloudQuotaSelfReclaimKeepsUsedSpaces(t *testing.T) {
+	tr := &reclaimTracker{stats: instanceStats{Members: 1, SetupComplete: true}}
+	srv, s := newTestCloud(t, reclaimControl(t, tr))
+	s.quota = 1
+	tok := mintCaller(t, srv, "home")
+
+	if r := createSpace(t, srv, tok, "user-1"); r.StatusCode != http.StatusCreated {
+		t.Fatalf("create: %d", r.StatusCode)
+	}
+	if _, err := s.db.sql.Exec(`UPDATE spaces SET created_at = created_at - 7200`); err != nil {
+		t.Fatal(err)
+	}
+	if r := createSpace(t, srv, tok, "user-1"); r.StatusCode != http.StatusConflict {
+		t.Fatalf("over quota vs a set-up space: %d, want 409", r.StatusCode)
+	}
+	if n := tr.count(); n != 0 {
+		t.Errorf("deleted %d space(s) — a set-up space must never be reclaimed", n)
+	}
+}
+
+// A pending row (a create that died between allocate and finalize) past the
+// age gate frees on the next create instead of holding the slot forever —
+// ledger-only, no controld call (there is no instance behind it).
+func TestCloudQuotaSelfReclaimStalePending(t *testing.T) {
+	tr := &reclaimTracker{}
+	srv, s := newTestCloud(t, reclaimControl(t, tr))
+	s.quota = 1
+	tok := mintCaller(t, srv, "home")
+	callerID := mustCallerID(t, s, "home")
+
+	if _, err := s.db.sql.Exec(
+		`INSERT INTO spaces(host, caller_id, requester, created_at) VALUES(NULL, ?, ?, ?)`,
+		callerID, "user-1", time.Now().Add(-2*time.Hour).Unix()); err != nil {
+		t.Fatal(err)
+	}
+	resp := createSpace(t, srv, tok, "user-1")
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create blocked by a stale pending row: %d, want 201", resp.StatusCode)
+	}
+	if n := tr.count(); n != 0 {
+		t.Errorf("controld deletes = %d, want 0 (pending rows are ledger-only)", n)
+	}
+	spaces, err := s.db.listSpaces(callerID, "user-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(spaces) != 1 {
+		t.Errorf("ledger = %+v, want exactly the new space", spaces)
+	}
 }
 
 func TestCloudAdminTokenLifecycle(t *testing.T) {
