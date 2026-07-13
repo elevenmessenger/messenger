@@ -97,6 +97,9 @@ let billingTiers = []; // the provisioner's price book: [{key, name, label}]
 // by the first showVault after return.
 let upgradedHost = new URLSearchParams(location.search).get("upgraded") || "";
 if (upgradedHost) history.replaceState(null, "", location.pathname + location.hash);
+// A space's own menu deep-links here as #upgrade=<host>; consumed once the
+// provisioner ledger is in hand (before sign-in it just waits in the fragment).
+let upgradeLinkHost = ((location.hash.match(/^#upgrade=([A-Za-z0-9.-]+)$/) || [])[1] || "").toLowerCase();
 
 // Ceremony options are pre-fetched so the button click reaches
 // navigator.credentials.* synchronously — Safari drops the user activation
@@ -341,8 +344,25 @@ function refreshProvisioned() {
       provisioned = {};
       for (const sp of r.spaces || []) provisioned[sp.host] = sp;
       if (vault && !$("vault").classList.contains("hidden")) showVault();
+      consumeUpgradeLink();
     })
     .catch(() => { /* ledger unreachable — render without the affordance */ });
+}
+
+// consumeUpgradeLink honours a #upgrade=<host> deep link (the space menu's
+// Upgrade entry) once the ledger is in: opens the tier picker for that space
+// if it's this account's and still free. Cleared either way, so a stale
+// fragment can't re-fire the sheet on later renders.
+function consumeUpgradeLink() {
+  if (!upgradeLinkHost || !vault) return;
+  const target = upgradeLinkHost;
+  upgradeLinkHost = "";
+  history.replaceState(null, "", location.pathname + location.search);
+  const s = (vault.obj.servers || []).find((sv) => {
+    try { return new URL(sv.url).host.toLowerCase() === target; } catch { return false; }
+  });
+  const ledger = provisioned && provisioned[target];
+  if (s && ledger && ledger.entitlement !== "paid") openUpgrade(s);
 }
 
 // ---- archive: undo banner + entry point --------------------------------------

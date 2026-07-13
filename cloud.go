@@ -234,9 +234,12 @@ func (s *cloudServer) createSpaceHandler(w http.ResponseWriter, r *http.Request)
 	}
 }
 
-// controlCreate posts one creation request to the control daemon.
+// controlCreate posts one creation request to the control daemon. Every
+// provisioned space is born free — the entitlement lands in the instance env
+// so its UI can offer Upgrade from day one; billing flips re-push via the
+// quota path.
 func (s *cloudServer) controlCreate(host string) (int, map[string]any, error) {
-	payload, _ := json.Marshal(controlCreateReq{Host: host})
+	payload, _ := json.Marshal(controlCreateReq{Host: host, Entitlement: entFree})
 	req, err := http.NewRequest("POST", "http://control/instances", bytes.NewReader(payload))
 	if err != nil {
 		return 0, nil, err

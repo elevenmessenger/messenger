@@ -177,8 +177,8 @@ func (s *cloudServer) capFor(entitlement, tier string) int64 {
 }
 
 // controlSetQuota pushes one instance's storage ceiling to controld.
-func (s *cloudServer) controlSetQuota(host string, quota int64) error {
-	payload, _ := json.Marshal(map[string]int64{"bytes": quota})
+func (s *cloudServer) controlSetQuota(host string, quota int64, entitlement string) error {
+	payload, _ := json.Marshal(map[string]any{"bytes": quota, "entitlement": entitlement})
 	req, err := http.NewRequest("POST", "http://control/instances/"+host+"/quota", bytes.NewReader(payload))
 	if err != nil {
 		return err
@@ -204,7 +204,7 @@ func (s *cloudServer) pushQuota(id int64, host, entitlement, tier string) {
 	if cap <= 0 {
 		return
 	}
-	if err := s.controlSetQuota(host, cap); err != nil {
+	if err := s.controlSetQuota(host, cap, entitlement); err != nil {
 		log.Printf("cloud: quota push %s: %v (sweep will retry)", host, err)
 		return
 	}
@@ -225,9 +225,11 @@ func entitlementLabel(entitlement, tier string) string {
 // ---- quota apply (controld-side, root) -------------------------------------------
 
 // setInstanceQuota upserts LCHAT_BLOB_QUOTA_BYTES in an instance's env file
-// (0 removes it — back to the compiled default), preserving every other var.
-// Pure but for the filesystem, so it's directly testable.
-func setInstanceQuota(envPath string, quota int64) error {
+// (0 removes it — back to the compiled default) and, when entitlement is
+// non-empty, mirrors LCHAT_ENTITLEMENT ("free"/"paid" — the UI's billing-
+// affordance gate) in the same write, preserving every other var. Pure but
+// for the filesystem, so it's directly testable.
+func setInstanceQuota(envPath string, quota int64, entitlement string) error {
 	env, err := readEnvFile(envPath)
 	if err != nil {
 		return err
@@ -236,6 +238,9 @@ func setInstanceQuota(envPath string, quota int64) error {
 		delete(env, "LCHAT_BLOB_QUOTA_BYTES")
 	} else {
 		env["LCHAT_BLOB_QUOTA_BYTES"] = strconv.FormatInt(quota, 10)
+	}
+	if entitlement != "" {
+		env["LCHAT_ENTITLEMENT"] = entitlement
 	}
 	return writeEnvFile(envPath, env)
 }

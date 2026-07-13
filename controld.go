@@ -83,6 +83,7 @@ type controlCreateReq struct {
 	HomeOrigin     string `json:"home_origin,omitempty"`
 	PushRelayURL   string `json:"push_relay_url,omitempty"`
 	PushRelayToken string `json:"push_relay_token,omitempty"`
+	Entitlement    string `json:"entitlement,omitempty"`
 }
 
 // controlErr is the wire error shape: a stable machine code plus a human
@@ -106,10 +107,11 @@ func (c *controld) handler() http.Handler {
 }
 
 // quotaHandler applies a storage cap to one instance: upsert
-// LCHAT_BLOB_QUOTA_BYTES in its env file (0 = back to the compiled default)
-// and bounce a unit-managed instance so it applies now. A hibernating
-// instance's env is read at spawn, so its cap simply applies on next wake —
-// never wake a space to limit it.
+// LCHAT_BLOB_QUOTA_BYTES in its env file (0 = back to the compiled default),
+// mirror the billing entitlement alongside it when the caller sends one, and
+// bounce a unit-managed instance so it applies now. A hibernating instance's
+// env is read at spawn, so its cap simply applies on next wake — never wake a
+// space to limit it.
 func (c *controld) quotaHandler(w http.ResponseWriter, r *http.Request) {
 	host := strings.ToLower(strings.TrimSpace(r.PathValue("host")))
 	if !validHost(host) {
@@ -117,14 +119,19 @@ func (c *controld) quotaHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Bytes int64 `json:"bytes"`
+		Bytes       int64  `json:"bytes"`
+		Entitlement string `json:"entitlement"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 4<<10)).Decode(&req); err != nil || req.Bytes < 0 {
 		writeControlErr(w, http.StatusBadRequest, "bad_request", "bytes required (>= 0; 0 restores the default)")
 		return
 	}
+	if req.Entitlement != "" && req.Entitlement != "free" && req.Entitlement != "paid" {
+		writeControlErr(w, http.StatusBadRequest, "bad_request", `entitlement must be "free" or "paid" (or omitted)`)
+		return
+	}
 	envPath := filepath.Join(instanceDataDir, host+".env")
-	if err := setInstanceQuota(envPath, req.Bytes); err != nil {
+	if err := setInstanceQuota(envPath, req.Bytes, req.Entitlement); err != nil {
 		if os.IsNotExist(err) {
 			writeControlErr(w, http.StatusNotFound, "unknown_host", "no such instance")
 			return
@@ -314,6 +321,7 @@ func (c *controld) createHandler(w http.ResponseWriter, r *http.Request) {
 		HomeOrigin:     req.HomeOrigin,
 		PushRelayURL:   req.PushRelayURL,
 		PushRelayToken: req.PushRelayToken,
+		Entitlement:    req.Entitlement,
 		// Hibernate-by-default (#550): with LCHAT_CONTROL_HIBERNATE_CREATES=1
 		// every provisioner-created space is born activator-managed — the
 		// create's public-readiness probe is its one (first) wake, minting the

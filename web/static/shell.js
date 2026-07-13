@@ -3113,6 +3113,21 @@ function renderApp() {
   wireItem("menu-rename", editProfile);
   wireItem("menu-leave", leave);
 
+  // Upgrade — revealed only on a free cloud-provisioned space in a real
+  // browser. The checkout lives on the home page (this server has no billing
+  // surface), and the native wrappers must not link out to external purchases
+  // (App Store rules), so they stay quiet. Self-hosted instances have no
+  // __entitlement and never see this.
+  const inNativeWrapper =
+    document.documentElement.classList.contains("native") ||
+    !!(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.lchat);
+  if (window.__entitlement === "free" && window.__homeOrigin && !inNativeWrapper) {
+    document.getElementById("menu-upgrade").hidden = false;
+    wireItem("menu-upgrade", () =>
+      window.open(window.__homeOrigin + "/#upgrade=" + encodeURIComponent(location.host), "_blank"),
+    );
+  }
+
   // Notifications toggle (hidden where push isn't usable, e.g. iOS before install).
   const notif = document.getElementById("menu-notif");
   const refreshNotif = async () => {
