@@ -8,7 +8,7 @@
 //
 // The store rides a host bridge (setMemoryStore in apps.js, wired by
 // shell.js, which holds the thread keys) — this file never touches crypto.
-import { defineApp, getMemoryStore, openCommandPanel } from "../apps.js";
+import { defineApp, getMemoryStore, openCommandPanel, motionOK } from "../apps.js";
 
 export const MAX_FACTS = 24;
 export const MAX_FACT_CHARS = 280;
@@ -54,8 +54,9 @@ export function openMemoryPanel(threadId) {
   const store = getMemoryStore();
   if (!store) return "Memory isn't available here.";
   const opened = openCommandPanel(threadId, {
+    // No sender glyph: the Views dropdown row and the header button already
+    // carry the identity — the panel head repeating it read as clutter.
     title: "Memory",
-    sender: { glyph: "🧠" },
     position: "side",
     render: (el, panel) => mountScratchpad(el, panel, threadId, store),
   });
@@ -82,7 +83,14 @@ async function mountScratchpad(el, panel, threadId, store) {
     note.textContent = "Memory isn't available in this chat.";
     return;
   }
-  const state = { mem: sanitizeMemory(loaded.memory), version: loaded.version, notice: "" };
+  const state = { mem: sanitizeMemory(loaded.memory), version: loaded.version, notice: "", flash: "" };
+  // The forget flow: idle → armed (tap again) → counting (cancellable) → gone.
+  let wipeTimer = null;
+  const cancelWipe = () => {
+    if (wipeTimer) clearInterval(wipeTimer);
+    wipeTimer = null;
+    state.phase = "idle";
+  };
 
   const save = async () => {
     try {
@@ -104,17 +112,84 @@ async function mountScratchpad(el, panel, threadId, store) {
   };
 
   const draw = () => {
-    if (!el.isConnected) return;
+    if (!el.isConnected) return cancelWipe();
     el.replaceChildren();
 
+    // Top bar: what this is (left) and Forget… (top right). Forgetting is
+    // three deliberate beats — arm, confirm, a cancellable countdown — so an
+    // erase is always an intention, never a slip.
+    const top = document.createElement("div");
+    top.className = "memory-top";
     const intro = document.createElement("p");
     intro.className = "memory-note";
     intro.textContent =
       "What your AI helper remembers about you in this chat. It's yours: edit or remove anything, " +
       "and it's stored encrypted — only the two of you can read it.";
-    el.appendChild(intro);
+    top.appendChild(intro);
+    if (state.mem.facts.length) {
+      const wipe = document.createElement("button");
+      wipe.type = "button";
+      wipe.className = "memory-wipe";
+      if (state.phase === "counting") {
+        wipe.textContent = "Cancel";
+        wipe.onclick = () => {
+          cancelWipe();
+          draw();
+        };
+      } else if (state.phase === "armed") {
+        wipe.textContent = "Erase it all?";
+        wipe.classList.add("armed");
+        wipe.onclick = () => {
+          state.phase = "counting";
+          state.count = 5;
+          wipeTimer = setInterval(() => {
+            if (!el.isConnected) return cancelWipe();
+            state.count--;
+            if (state.count > 0) return draw();
+            cancelWipe();
+            // The flourish: rows drift out together, then the erase commits.
+            // Reduced motion skips straight to the result.
+            const list = el.querySelector(".memory-list");
+            if (list && motionOK()) {
+              list.classList.add("memory-vanish");
+              setTimeout(finishWipe, 650);
+            } else {
+              finishWipe();
+            }
+          }, 1000);
+          draw();
+        };
+      } else {
+        wipe.textContent = "Forget…";
+        wipe.onclick = () => {
+          state.phase = "armed";
+          draw();
+          setTimeout(() => {
+            if (state.phase === "armed") {
+              state.phase = "idle";
+              draw();
+            }
+          }, 4000);
+        };
+      }
+      top.appendChild(wipe);
+    }
+    el.appendChild(top);
 
-    if (state.notice) {
+    if (state.phase === "counting") {
+      const c = document.createElement("p");
+      c.className = "memory-notice memory-countdown";
+      c.setAttribute("role", "status");
+      c.textContent = `Forgetting everything in ${state.count}…`;
+      el.appendChild(c);
+    } else if (state.flash) {
+      const n = document.createElement("p");
+      n.className = "memory-notice";
+      n.setAttribute("role", "status");
+      n.textContent = state.flash;
+      state.flash = "";
+      el.appendChild(n);
+    } else if (state.notice) {
       const n = document.createElement("p");
       n.className = "memory-notice";
       n.setAttribute("role", "status");
@@ -122,21 +197,8 @@ async function mountScratchpad(el, panel, threadId, store) {
       el.appendChild(n);
     }
 
-    const ul = document.createElement("ul");
-    ul.className = "memory-list";
-    for (const f of state.mem.facts) {
-      ul.appendChild(factRow(f));
-    }
-    if (!state.mem.facts.length) {
-      const empty = document.createElement("p");
-      empty.className = "memory-empty";
-      empty.textContent = "Nothing here yet. Ask it to remember something — or add a note yourself below.";
-      el.appendChild(empty);
-    } else {
-      el.appendChild(ul);
-    }
-
-    // Add a fact by hand — memory is the member's as much as the bot's.
+    // Add a fact by hand, right at the top — memory is the member's as much
+    // as the bot's, and the newest note belongs where the eye already is.
     const addRow = document.createElement("form");
     addRow.className = "memory-add";
     const input = document.createElement("input");
@@ -157,34 +219,30 @@ async function mountScratchpad(el, panel, threadId, store) {
         draw();
         return;
       }
-      state.mem.facts.push({ id: "m" + Date.now().toString(36), text, ts: Date.now() });
+      state.mem.facts.unshift({ id: "m" + Date.now().toString(36), text, ts: Date.now() });
       save();
     };
     el.appendChild(addRow);
 
-    if (state.mem.facts.length) {
-      const wipe = document.createElement("button");
-      wipe.type = "button";
-      wipe.className = "memory-wipe";
-      wipe.textContent = "Forget everything";
-      wipe.onclick = () => {
-        // Two-step, in place: the first tap arms, the second erases.
-        if (wipe.dataset.armed) {
-          state.mem.facts = [];
-          save();
-          return;
-        }
-        wipe.dataset.armed = "1";
-        wipe.textContent = "Tap again to erase it all";
-        setTimeout(() => {
-          if (wipe.isConnected) {
-            delete wipe.dataset.armed;
-            wipe.textContent = "Forget everything";
-          }
-        }, 4000);
-      };
-      el.appendChild(wipe);
+    const ul = document.createElement("ul");
+    ul.className = "memory-list";
+    for (const f of state.mem.facts) {
+      ul.appendChild(factRow(f));
     }
+    if (!state.mem.facts.length) {
+      const empty = document.createElement("p");
+      empty.className = "memory-empty";
+      empty.textContent = "Nothing here yet. Ask it to remember something — or add a note yourself above.";
+      el.appendChild(empty);
+    } else {
+      el.appendChild(ul);
+    }
+  };
+
+  const finishWipe = () => {
+    state.mem.facts = [];
+    state.flash = "All forgotten ✨";
+    save();
   };
 
   const factRow = (f) => {
@@ -267,10 +325,18 @@ function memoryStyles() {
     font: inherit; font-size: 13px; padding: 8px 10px; min-height: 60px; resize: vertical;
     border: 1px solid var(--border); border-radius: 10px; background: var(--panel); color: var(--ink);
   }
+  .memory-top { display: flex; align-items: flex-start; gap: 8px; }
+  .memory-top .memory-note { flex: 1 1 auto; min-width: 0; }
   .memory-wipe {
-    font: inherit; font-size: 12px; padding: 6px 10px; border: none; border-radius: 8px;
-    background: none; color: var(--danger, #c0392b); cursor: pointer; align-self: flex-start; min-height: 24px;
+    flex: 0 0 auto; font: inherit; font-size: 12px; padding: 6px 10px; border: none; border-radius: 8px;
+    background: none; color: var(--danger, #c0392b); cursor: pointer; min-height: 24px; white-space: nowrap;
   }
   .memory-wipe:hover, .memory-wipe:focus-visible { background: var(--hover, rgba(192,57,43,.1)); }
+  .memory-wipe.armed { background: var(--danger, #c0392b); color: #fff; }
+  .memory-countdown { font-weight: 600; }
+  .memory-list.memory-vanish .memory-fact {
+    opacity: 0; transform: translateY(-6px) scale(0.98);
+    transition: opacity 0.5s ease, transform 0.5s ease;
+  }
   `;
 }

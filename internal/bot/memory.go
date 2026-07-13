@@ -174,7 +174,9 @@ func (r *Runtime) runMemoryOp(tc *ThreadCtx, u anthBlock) (string, bool) {
 			r.logf("memory: %s: full (%d facts) — remember dropped", tc.ID, maxMemFacts)
 			return "", false
 		}
-		mem.Facts = append(mem.Facts, memFact{ID: newMemID(), Text: fact, TS: time.Now().UnixMilli()})
+		// Newest first — the scratchpad reads top-down, and a note just made
+		// belongs where the eye already is (the panel prepends the same way).
+		mem.Facts = append([]memFact{{ID: newMemID(), Text: fact, TS: time.Now().UnixMilli()}}, mem.Facts...)
 		if !r.saveMemory(tc.ID, tc.key, mem, version) {
 			return "", false
 		}
