@@ -19,6 +19,7 @@ import (
 
 	"golang.org/x/crypto/acme/autocert"
 
+	"lchat/internal/activator"
 	"lchat/internal/bot"
 )
 
@@ -259,6 +260,15 @@ func runRouter(args []string) {
 			mesh.start()
 			log.Printf("router: activator mesh on — this box is %s (heartbeats s3://%s/%s every %s, peers stale after %s, placement scoped to %v)",
 				mesh.self, hc.Bucket, hc.meshPrefix(), mesh.interval, mesh.staleAfter, mesh.domains)
+
+			// This box's own capacity snapshot for the Fleet status page's
+			// multi-host aggregation (meshstats.go) — a separate S3 client on
+			// the same store, since meshSvc's is interface-typed for tests.
+			if statsStore, err := activator.NewHeartbeatStore(context.Background(), hc.Bucket, hc.meshPrefix(), hc.Region); err != nil {
+				log.Printf("router: mesh stats reporter: %v — this box's capacity snapshot won't publish", err)
+			} else {
+				startStatsReporter(statsStore, mesh.self, reg, act)
+			}
 		}
 		act.start()
 		log.Printf("router: hibernation active (bucket %s, prefix %q, idle %s) — flagged instances wake on demand",

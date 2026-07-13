@@ -82,6 +82,50 @@ func (s *HeartbeatStore) key(peer string) string {
 	return path.Join(s.prefix, encodeHeartbeatKey(peer))
 }
 
+// statsKey is a SIBLING object next to the membership heartbeat, under a
+// separate "<prefix>-stats/" path — never mixed into the heartbeat body
+// itself, so the hot membership path (List, polled every meshHeartbeatInterval
+// for HRW placement) never pays to write or parse a body it doesn't need.
+// Stats are read far less often (deploy/status-publish.sh's 5-minute Fleet
+// publish), by a different reader (bash, via the AWS CLI, not this package).
+func (s *HeartbeatStore) statsKey(peer string) string {
+	return path.Join(s.prefix+"-stats", encodeHeartbeatKey(peer))
+}
+
+// BoxStats is one box's self-published capacity snapshot: band words and
+// counts only, matching the Fleet dashboard's public disclosure rule
+// (status.md — "never remaining slot counts... percentages, or cap values").
+// Awake/Asleep are nil when unknown (never guessed, same convention as
+// fleet.json's own awake/asleep). Load is a band word (comfortable/busy/
+// critical) or "" when unknown — never a raw memory ratio.
+type BoxStats struct {
+	// Label is this box's own whimsical, hash-derived name ("ada-stargazing",
+	// meshstats.go's boxLabel — the exact same algorithm and word lists as
+	// deploy/status-publish.sh's box_label, kept in sync by hand: neither
+	// side can compute the OTHER box's label, since it hashes a machine id
+	// only that box has, so each box must self-report the label, never the
+	// id it was derived from.
+	Label  string `json:"label"`
+	Awake  *int   `json:"awake"`
+	Asleep *int   `json:"asleep"`
+	Load   string `json:"load,omitempty"`
+}
+
+// PutStats writes this box's stats snapshot. Called on its own slower cadence
+// (meshstats.go), independent of the membership beat.
+func (s *HeartbeatStore) PutStats(ctx context.Context, peer string, stats BoxStats) error {
+	body, err := json.Marshal(stats)
+	if err != nil {
+		return err
+	}
+	_, err = s.client.PutObject(ctx, &awss3.PutObjectInput{
+		Bucket: aws.String(s.bucket),
+		Key:    aws.String(s.statsKey(peer)),
+		Body:   bytes.NewReader(body),
+	})
+	return err
+}
+
 // Put writes (or refreshes) this box's heartbeat. The write itself is the
 // timestamp — LastModified advances on every beat.
 func (s *HeartbeatStore) Put(ctx context.Context, peer string) error {
