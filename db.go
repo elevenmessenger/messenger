@@ -190,6 +190,20 @@ func (db *DB) updatePin() string {
 }
 func (db *DB) setUpdatePin(v string) error { return db.setConfig("update_pin", v) }
 
+// updateMajor, when set, keeps this instance on one major version: it follows
+// its channel for minors and patches but a release whose semver crosses the
+// major is held, never auto-installed (majorHold, release.go). Empty = follow
+// everything; a garbled stored value reads as unset — like updatePin, it must
+// not freeze anything silently.
+func (db *DB) updateMajor() string {
+	v, _, _ := db.getConfig("update_major")
+	if !validMajor(v) {
+		return ""
+	}
+	return v
+}
+func (db *DB) setUpdateMajor(v string) error { return db.setConfig("update_major", v) }
+
 // charterNextDue is the sidecar-reported earliest next run across this space's
 // member-bot charters (unix seconds; 0 or absent = none). Charters themselves
 // are instance-key-encrypted blobs the server can't read (memberbots.go), so

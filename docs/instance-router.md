@@ -519,6 +519,12 @@ described in `docs/server-releases.md`:
   and a pull-back to a previously-seen version applies immediately. Local
   override: `lchat update run --ignore-bake` (root); design + numbers in
   `docs/server-releases.md § The bake window`.
+- **Major version pinning**: `lchat update major <host> <n>` (or the
+  `update_major` admin setting) keeps an instance on one major — minors and
+  patches keep flowing, a head whose `semver` crosses the pin is held
+  (halt-and-notify; a semver-less release also holds, fail closed). Clear
+  with `lchat update major <host> clear`. See
+  `docs/server-releases.md § Major version pinning`.
 - **GC**: after a pass, version-store dirs nothing references (no route's
   current/previous, no channel head, no live symlink, not the control binary's
   own build) are pruned, and crashed `dl-*` downloads in `incoming/` are

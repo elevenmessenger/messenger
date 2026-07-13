@@ -11,6 +11,8 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -109,6 +111,12 @@ type releaseEntry struct {
 	ARM64Size   int64  `json:"arm64_size,omitempty"`
 	Notes       string `json:"notes,omitempty"`
 	PublishedAt string `json:"published_at,omitempty"`
+	// Semver is the human version stamped at publish time (deploy/SERVER_SEMVER
+	// via release-server.sh); Version stays the artifact id (the git short sha).
+	// Optional and additive — old updaters ignore it — but it's what major
+	// pinning (update_major) evaluates, so a semver-less entry HOLDS a
+	// major-pinned instance rather than moving it (fail closed).
+	Semver string `json:"semver,omitempty"`
 }
 
 // forArch resolves the binary for a GOARCH: amd64 is the flat fields, arm64
@@ -176,8 +184,76 @@ func validateManifest(m *releaseManifest) error {
 				return fmt.Errorf("channel %s: arm64 sha256 must be %d hex chars", ch, sha256.Size*2)
 			}
 		}
+		if e.Semver != "" {
+			if _, ok := semverMajor(e.Semver); !ok {
+				return fmt.Errorf("channel %s: invalid semver %q", ch, e.Semver)
+			}
+		}
 	}
 	return nil
+}
+
+// semverRe pins the plain MAJOR.MINOR.PATCH shape the release feed stamps —
+// no pre-release/build suffixes until something actually needs them.
+var semverRe = regexp.MustCompile(`^(\d{1,4})\.\d{1,4}\.\d{1,4}$`)
+
+// semverMajor extracts the major from a MAJOR.MINOR.PATCH string.
+func semverMajor(s string) (int, bool) {
+	m := semverRe.FindStringSubmatch(s)
+	if m == nil {
+		return 0, false
+	}
+	n, err := strconv.Atoi(m[1])
+	if err != nil {
+		return 0, false
+	}
+	return n, true
+}
+
+// validMajor accepts what update_major may hold: empty (follow everything) or
+// a bare major number ("1").
+func validMajor(v string) bool {
+	if v == "" {
+		return true
+	}
+	if len(v) > 4 {
+		return false
+	}
+	n, err := strconv.Atoi(v)
+	return err == nil && n >= 0
+}
+
+// majorHold returns a human reason when an instance pinned to a major must
+// not follow a channel entry, "" when it may. Semantics are halt-and-notify:
+// nothing above the pinned major installs, and a feed entry with no semver at
+// all also holds — the pin is a promise not to cross a boundary, so an
+// unlabelled release fails closed rather than sneaking past it. Older majors
+// pass (a channel pull-back is never blocked).
+func majorHold(prefMajor string, e releaseEntry) string {
+	if prefMajor == "" {
+		return ""
+	}
+	want, err := strconv.Atoi(prefMajor)
+	if err != nil {
+		// The pref readers clear garbled values ("a garbled pin must not freeze
+		// anything silently") — belt and braces here.
+		return ""
+	}
+	if e.Semver == "" {
+		return fmt.Sprintf("%s carries no semver but this instance is pinned to major %d — held (publish with a semver, or clear the major pin)",
+			e.Version, want)
+	}
+	got, ok := semverMajor(e.Semver)
+	if !ok {
+		// validateManifest rejects malformed semvers, so this is unreachable —
+		// but an unparseable label must hold, never pass, a pinned instance.
+		return fmt.Sprintf("%s has unparseable semver %q — held", e.Version, e.Semver)
+	}
+	if got > want {
+		return fmt.Sprintf("v%s (%s) crosses pinned major %d — held (raise or clear the major pin to take it)",
+			e.Semver, e.Version, want)
+	}
+	return ""
 }
 
 // isLoopbackURL allows plain-http binary URLs only on loopback — local feeds

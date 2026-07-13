@@ -133,6 +133,10 @@ type updatePrefs struct {
 	// Pin, when set, freezes the instance on that exact version — the updater
 	// skips it entirely (pin beats channel). How a canary declares itself.
 	Pin string `json:"pin"`
+	// Major, when set, keeps the instance on that major version: minors and
+	// patches follow the channel, a head whose semver crosses the major is
+	// held (majorHold, release.go).
+	Major string `json:"major"`
 }
 
 // fetchUpdatePrefs reads an instance's prefs over its unix socket. A binary
@@ -161,6 +165,9 @@ func fetchUpdatePrefs(socket string) (updatePrefs, error) {
 	}
 	if !validVersion(p.Pin) {
 		p.Pin = "" // a garbled pin must not freeze anything silently
+	}
+	if !validMajor(p.Major) {
+		p.Major = "" // same rule as the pin
 	}
 	return p, nil
 }
@@ -226,6 +233,11 @@ func hibernatingPrefs(host string) (updatePrefs, error) {
 		return p, err
 	} else if ok && validVersion(v) {
 		p.Pin = v
+	}
+	if v, ok, err := get("update_major"); err != nil {
+		return p, err
+	} else if ok && validMajor(v) {
+		p.Major = v
 	}
 	return p, nil
 }
@@ -419,6 +431,10 @@ func updatePass(reg *Registry, unitTmpl string, dryRun, ignoreBake bool) error {
 		if cur == e.Version {
 			continue // up to date — stay quiet on the hourly tick
 		}
+		if hold := majorHold(prefs.Major, e); hold != "" {
+			fmt.Printf("  %s: %s\n", rt.Host, hold)
+			continue
+		}
 		if hold := bakeHold(bake, prefs.Channel, e.Version, ignoreBake, time.Now()); hold != "" {
 			fmt.Printf("  %s: %s (%s) is %s — apply now: lchat deploy %s --version %s\n",
 				rt.Host, e.Version, prefs.Channel, hold, rt.Host, e.Version)
@@ -489,6 +505,10 @@ func updatePass(reg *Registry, unitTmpl string, dryRun, ignoreBake bool) error {
 		cur, _ := liveVersion(rt.Host)
 		if cur == e.Version {
 			continue // up to date — stay quiet on the hourly tick
+		}
+		if hold := majorHold(prefs.Major, e); hold != "" {
+			fmt.Printf("  %s: %s\n", rt.Host, hold)
+			continue
 		}
 		if hold := bakeHold(bake, prefs.Channel, e.Version, ignoreBake, time.Now()); hold != "" {
 			fmt.Printf("  %s: %s (%s) is %s — apply now: lchat deploy %s --version %s\n",
@@ -587,10 +607,10 @@ func gcVersions(reg *Registry, m *releaseManifest, keepExtra []string) {
 	}
 }
 
-// runUpdate: `lchat update run|status|pin|unpin` — the auto-updater CLI.
+// runUpdate: `lchat update run|status|pin|unpin|major` — the auto-updater CLI.
 func runUpdate(args []string) {
 	if len(args) == 0 {
-		die("update: subcommand required: run | status | pin | unpin")
+		die("update: subcommand required: run | status | pin | unpin | major")
 	}
 	switch args[0] {
 	case "run":
@@ -601,8 +621,10 @@ func runUpdate(args []string) {
 		runUpdatePin(args[1:], true)
 	case "unpin":
 		runUpdatePin(args[1:], false)
+	case "major":
+		runUpdateMajor(args[1:])
 	default:
-		die("update: unknown subcommand %q (run | status | pin | unpin)", args[0])
+		die("update: unknown subcommand %q (run | status | pin | unpin | major)", args[0])
 	}
 }
 
@@ -611,6 +633,12 @@ func runUpdate(args []string) {
 // panel shows and /api/update-prefs reports), not a registry side-channel. The
 // admin token comes from the instance's EnvironmentFile, like `admin-link`.
 func pinHost(rt *Route, pin string) error {
+	return writeHostSetting(rt, "update_pin", pin)
+}
+
+// writeHostSetting posts one settings key into the instance's own admin API —
+// the shared plumbing behind `update pin`/`update major`.
+func writeHostSetting(rt *Route, key, value string) error {
 	env, err := readEnvFile(filepath.Join(instanceDataDir, rt.Host+".env"))
 	if err != nil {
 		return err
@@ -619,7 +647,7 @@ func pinHost(rt *Route, pin string) error {
 	if tok == "" {
 		return fmt.Errorf("no LCHAT_ADMIN_TOKEN in %s/%s.env", instanceDataDir, rt.Host)
 	}
-	body, err := json.Marshal(map[string]string{"update_pin": pin})
+	body, err := json.Marshal(map[string]string{key: value})
 	if err != nil {
 		return err
 	}
@@ -686,6 +714,43 @@ func runUpdatePin(args []string, pin bool) {
 	}
 }
 
+// runUpdateMajor: `lchat update major <host> <n>|clear` keeps an instance on
+// one major version — minors/patches keep flowing, a major bump holds until
+// the admin raises or clears it. Unlike `pin` there is no default: staying on
+// a major is a statement about the future, so the operator says which one.
+func runUpdateMajor(args []string) {
+	fs := flag.NewFlagSet("update major", flag.ExitOnError)
+	registryPath := fs.String("registry", envOr("LCHAT_REGISTRY", "/data/registry.db"), "router registry SQLite path")
+	_ = fs.Parse(reorderFlagsFirst(fs, args))
+
+	host := strings.ToLower(strings.TrimSpace(fs.Arg(0)))
+	if !validHost(host) {
+		die("update major: invalid host %q", host)
+	}
+	major := strings.TrimSpace(fs.Arg(1))
+	if major == "clear" {
+		major = ""
+	} else if major == "" || !validMajor(major) {
+		die("update major: pass a major version number, or `clear` to follow everything")
+	}
+	reg, err := openRegistry(*registryPath)
+	if err != nil {
+		die("update major: open registry: %v", err)
+	}
+	rt, err := reg.get(host)
+	if err != nil || rt == nil || rt.Kind != "instance" {
+		die("update major: %s is not a managed instance", host)
+	}
+	if err := writeHostSetting(rt, "update_major", major); err != nil {
+		die("update major %s: %v", host, err)
+	}
+	if major == "" {
+		fmt.Printf("cleared %s's major pin (follows its channel fully from the next update pass)\n", host)
+	} else {
+		fmt.Printf("%s stays on major %s (minors and patches keep flowing; a release crossing major %s is held until this is raised or cleared)\n", host, major, major)
+	}
+}
+
 func runUpdateRun(args []string) {
 	fs := flag.NewFlagSet("update run", flag.ExitOnError)
 	registryPath := fs.String("registry", envOr("LCHAT_REGISTRY", "/data/registry.db"), "router registry SQLite path")
@@ -744,9 +809,9 @@ func runUpdateStatus(args []string) {
 		if rt.Kind != "instance" {
 			continue
 		}
-		channel, auto := "?", "?"
+		channel, auto, major := "?", "?", ""
 		if prefs, err := statusPrefs(rt); err == nil {
-			channel = prefs.Channel
+			channel, major = prefs.Channel, prefs.Major
 			switch {
 			case prefs.Pin != "":
 				auto = "pinned" // pin beats channel; the updater skips this host
@@ -771,6 +836,8 @@ func runUpdateStatus(args []string) {
 				switch {
 				case e.Version == cur:
 					avail += " (current)"
+				case majorHold(major, e) != "":
+					avail += " (held by major pin " + major + ")"
 				case bakeDelays[channel] > 0:
 					// Status reads the bake clock without ticking it — only an
 					// update pass observes. An unticked head shows as held too.

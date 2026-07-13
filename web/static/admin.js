@@ -126,8 +126,11 @@ async function wireUpdates() {
     if (s.update_pin) {
       line += ` — pinned to ${s.update_pin}; automatic updates are paused (pick a channel to resume)`;
     } else if (u.available_version && u.available_version !== u.build) {
-      line += ` — ${u.available_version} is available on ${s.update_channel}`;
-      if (u.bake_hours) {
+      const label = u.available_semver ? `v${u.available_semver} (${u.available_version})` : u.available_version;
+      line += ` — ${label} is available on ${s.update_channel}`;
+      if (u.major_held) {
+        line += ` (held: it crosses the major version this space stays on — ${s.update_major || "?"})`;
+      } else if (u.bake_hours) {
         // The supply-chain safety hold: new releases wait before auto-installing.
         line += ` (auto-installs after a ${u.bake_hours}-hour safety hold)`;
       }
