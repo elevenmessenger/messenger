@@ -443,6 +443,20 @@ await test("multi-host fixture merges the local box with a live mesh peer", () =
   assert.notEqual(local.label, peer.label, "the two boxes must have distinct labels");
 });
 
+// A host genuinely running on a mesh peer has no local socket on this box, so
+// the top-level instances.awake/asleep must sum every box's own verified
+// split, not just this box's — otherwise a peer-hosted instance reads as
+// "asleep" fleet-wide even while it's actually awake there.
+await test("top-level awake/asleep are fleet-wide, not just the local box", () => {
+  const [local, peer] = fleetMH.hosts.boxes;
+  assert.equal(fleetMH.instances.awake, local.awake + peer.awake,
+    "instances.awake must sum every box's own awake count");
+  assert.equal(fleetMH.instances.asleep, fleetMH.instances.hibernating - fleetMH.instances.awake,
+    "instances.asleep must be hibernating minus the fleet-wide awake total");
+  assert.notEqual(fleetMH.instances.awake, local.awake,
+    "a regression would silently drop back to only the local box's awake count");
+});
+
 // Each committed fixture set derives its band — pins the 70/90 thresholds and
 // the disk-floor rule in the generator (see dry_run's capacity fixtures).
 await test("capacity fixtures derive plenty / getting-full / at-capacity", () => {
