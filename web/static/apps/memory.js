@@ -221,13 +221,22 @@ async function mountScratchpad(el, panel, threadId, store, headSlot = {}) {
       if (!text) return;
       if (state.mem.facts.length >= MAX_FACTS) {
         state.notice = `Memory holds ${MAX_FACTS} notes — remove one first.`;
+        state.refocusAdd = true;
         draw();
         return;
       }
       state.mem.facts.unshift({ id: "m" + Date.now().toString(36), text, ts: Date.now() });
+      state.refocusAdd = true;
       save();
     };
     el.appendChild(addRow);
+    if (state.refocusAdd) {
+      // Adding rebuilds the panel — hand focus back to the input so a run of
+      // notes types straight through (draw() is synchronous, but save()'s
+      // round-trip redraw isn't; consume the flag whenever the redraw lands).
+      state.refocusAdd = false;
+      input.focus();
+    }
 
     const ul = document.createElement("ul");
     ul.className = "memory-list";
