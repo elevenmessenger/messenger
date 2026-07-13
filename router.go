@@ -248,10 +248,20 @@ func runRouter(args []string) {
 		log.Fatalf("router: %v", err)
 	}
 	if hc != nil {
+		// materialize (cloud.go's controldMaterializeFunc) routes a route's
+		// first-wake staging through the control daemon instead of writing
+		// /opt/lchat directly, which this sandboxed process can't do (see
+		// s3Backend.materialize's doc comment). nil — the common case, no
+		// LoadCredential=control-token:… on this unit — falls back to the
+		// direct calls, today's long-standing behavior, unchanged.
+		materialize := controldMaterializeFunc()
+		if materialize == nil {
+			log.Printf("router: no control token available — a route materialized elsewhere (e.g. a mesh-replicated route) will fail its first wake here; see deploy/systemd/lchat-router-control-token.conf")
+		}
 		// The registry doubles as the due-time index's store (routes.next_due),
 		// so scheduled deliveries survive router restarts and fire on time even
 		// for sleeping instances.
-		act = newActivator(*hc, &s3Backend{cfg: *hc}, reg)
+		act = newActivator(*hc, &s3Backend{cfg: *hc, materialize: materialize}, reg)
 		if mesh != nil {
 			// Wired and beating before act.start(): the sweeper consults the
 			// mesh from its first tick, and the first request deserves a

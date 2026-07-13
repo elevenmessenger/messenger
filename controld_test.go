@@ -576,3 +576,86 @@ func TestControldCapCountsMaterializedOnlyWhenHibernateCreates(t *testing.T) {
 		t.Errorf("error = %v, want at_capacity", m["error"])
 	}
 }
+
+// --- materialize (the controld-mediated fix for mesh-replicated routes' first wake) ---
+
+func controlMaterialize(t *testing.T, srv *httptest.Server, token, host string) *http.Response {
+	t.Helper()
+	req, _ := http.NewRequest("POST", srv.URL+"/instances/"+host+"/materialize", nil)
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { resp.Body.Close() })
+	return resp
+}
+
+func TestControldMaterializeRequiresToken(t *testing.T) {
+	reg := controlTestEnv(t)
+	srv, _ := newTestControld(t, reg, 40)
+	if resp := controlMaterialize(t, srv, "", "a.example.com"); resp.StatusCode != http.StatusUnauthorized {
+		t.Errorf("no token: status = %d, want 401", resp.StatusCode)
+	}
+}
+
+func TestControldMaterializeUnknownHost(t *testing.T) {
+	reg := controlTestEnv(t)
+	srv, token := newTestControld(t, reg, 40)
+	resp := controlMaterialize(t, srv, token, "never-registered.example.com")
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("status = %d, want 404", resp.StatusCode)
+	}
+	if m := decodeBody(t, resp); m["error"] != "unknown_host" {
+		t.Errorf("error = %v, want unknown_host", m["error"])
+	}
+}
+
+// Mirrors the exact scenario found live 2026-07-13: a route with a registry
+// row but no live symlink (meshreplicate.go's meshRouteHandler only ever
+// upserts the row) must come out materialized — staged binary + live symlink
+// — after one call, ready for s3Backend.start to exec.
+func TestControldMaterializeStagesAndPointsLive(t *testing.T) {
+	reg := controlTestEnv(t)
+	if err := reg.upsert(Route{Host: "seeded.11ch.at", Kind: "instance", Socket: "/run/seeded.sock", Hibernate: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(liveLink("seeded.11ch.at")); err == nil {
+		t.Fatal("test setup: live symlink should not exist yet")
+	}
+
+	srv, token := newTestControld(t, reg, 40)
+	resp := controlMaterialize(t, srv, token, "seeded.11ch.at")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200", resp.StatusCode)
+	}
+	m := decodeBody(t, resp)
+	if m["ok"] != true || m["version"] == "" {
+		t.Fatalf("body = %v, want ok:true + a version", m)
+	}
+
+	ver, err := liveVersion("seeded.11ch.at")
+	if err != nil || ver == "" {
+		t.Fatalf("liveVersion after materialize: %v, %v — symlink was not created", ver, err)
+	}
+	if _, err := os.Stat(versionBinPath(ver)); err != nil {
+		t.Fatalf("staged binary missing at the version path: %v", err)
+	}
+}
+
+// A second call (the retry a wake would make) must not fail just because the
+// symlink already exists — pointLive happily repoints at the same version.
+func TestControldMaterializeIdempotent(t *testing.T) {
+	reg := controlTestEnv(t)
+	if err := reg.upsert(Route{Host: "seeded2.11ch.at", Kind: "instance", Socket: "/run/seeded2.sock", Hibernate: true}); err != nil {
+		t.Fatal(err)
+	}
+	srv, token := newTestControld(t, reg, 40)
+	for i := 0; i < 2; i++ {
+		if resp := controlMaterialize(t, srv, token, "seeded2.11ch.at"); resp.StatusCode != http.StatusOK {
+			t.Fatalf("call %d: status = %d, want 200", i, resp.StatusCode)
+		}
+	}
+}
