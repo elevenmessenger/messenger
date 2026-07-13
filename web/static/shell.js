@@ -1261,12 +1261,14 @@ async function boot() {
 }
 
 // Fade out and remove the full-screen loading cover (shown until the app's first
-// meaningful paint). Idempotent — safe to call from any entry path. If a quote
-// is mid-display on the boot scene, the reveal waits until it's been readable.
+// meaningful paint). Idempotent — safe to call from any entry path. The cover
+// assembles in stages (bootscene.js), and the reveal waits out whatever it had
+// time to show: a posed brand gets its beat, a quote its read, the full scene
+// its punch to eleven.
 function hideLoading() {
   const el = document.getElementById("app-loading");
   if (!el) return;
-  const clicked = finishBootScene(); // the scene punches to eleven — let it land
+  const clicked = finishBootScene(); // the dwell the staged cover is owed — let it land
   setTimeout(() => {
     // cover-out, NOT the global .hidden — that's display:none !important and
     // would snap the cover off with no cross-fade.
