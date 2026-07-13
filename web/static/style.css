@@ -2315,6 +2315,7 @@ button.danger { background: transparent; border: 1px solid var(--danger); color:
 .thread-view.app-mode #app-split { display: flex; }
 #interface-pane:empty { display: none; } /* a normal chat has no interface pane */
 .view-toggle-btn.split-only { display: none; } /* Split is desktop-only (revealed below) */
+.app-split-divider { display: none; } /* only ever shown in split view on desktop, below */
 @media (min-width: 721px) {
   /* Desktop: three views — chat | split (both, the default) | interface. */
   #app-split { flex-direction: row; }
@@ -2322,6 +2323,35 @@ button.danger { background: transparent; border: 1px solid var(--danger); color:
   .view-toggle-btn.split-only { display: inline-flex; }
   .thread-view[data-app-view="chat"] #interface-pane { display: none; }
   .thread-view[data-app-view="interface"] #app-pane { display: none; }
+  /* Split: the divider between the panes is draggable (mouse/touch/pen) and
+     keyboard-operable (arrow keys), and owns the separating line — so the
+     plain border above is switched off here in favour of the divider's own. */
+  .thread-view[data-app-view="split"] #app-pane {
+    flex: 0 0 auto;
+    width: calc(var(--split-ratio, 0.5) * 100%);
+  }
+  .thread-view[data-app-view="split"] #interface-pane {
+    flex: 1 1 auto;
+    border-left: none;
+  }
+  .thread-view[data-app-view="split"] #app-split-divider {
+    display: flex; align-items: center; justify-content: center;
+    flex: 0 0 11px; width: 11px; min-height: 0;
+    cursor: col-resize; touch-action: none; position: relative;
+  }
+  .app-split-divider::before {
+    content: ""; position: absolute; top: 0; bottom: 0; left: 50%;
+    width: 1px; background: var(--border);
+  }
+  .app-split-divider::after {
+    content: ""; width: 3px; height: 32px; border-radius: 2px;
+    background: var(--border);
+  }
+  .app-split-divider:hover::after,
+  .app-split-divider:focus-visible::after,
+  .app-split-divider.dragging::after { background: var(--muted); }
+  .app-split-divider:focus-visible { outline: none; } /* the grip itself shows focus */
+  .app-split-divider:focus-visible::after { box-shadow: 0 0 0 2px var(--accent); }
 }
 @media (max-width: 720px) {
   /* Mobile: one pane, no split — chat/split → Chat, interface → Interface. */
