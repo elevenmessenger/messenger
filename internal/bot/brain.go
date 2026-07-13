@@ -423,6 +423,18 @@ func (r *Runtime) charterHomeNote(tc *ThreadCtx) string {
 	return b.String()
 }
 
+// noteToSelfRE matches the history annotation buildContext appends to past
+// assistant turns ("[note to self: this reply attached N button(s) via tool
+// calls]"). The model reads those turns as its own words, and despite the
+// system-prompt rule it eventually IMITATES the pattern, writing the bracket
+// line into a live reply (seen on team.elevenmessenger.com). The note is for
+// the model, never for members — scrub it from anything about to post.
+var noteToSelfRE = regexp.MustCompile(`\s*\[note to self:[^\]]*\]`)
+
+func scrubSelfNotes(text string) string {
+	return strings.TrimSpace(noteToSelfRE.ReplaceAllString(text, ""))
+}
+
 // promisedButton catches a reply that PROMISES an action instead of attaching
 // one: the classic "tap the button" with no tool call, and the fetch-promise
 // family ("Great! Let me pull up the open issues for you." — the live stall
@@ -489,7 +501,7 @@ func (r *Runtime) modelReply(tc *ThreadCtx) (Reply, bool) {
 		r.logf("claude: %v", err)
 		return Reply{}, false
 	}
-	text := strings.TrimSpace(resp.text())
+	text := scrubSelfNotes(resp.text())
 	// create_app / create_bot are EXECUTORS, not chips: the sidecar itself runs
 	// the build (appbuild.go / botbuild.go) on its own goroutine so other
 	// threads keep getting replies, and posts the outcome when done. The reply
@@ -559,7 +571,7 @@ func (r *Runtime) modelReply(tc *ThreadCtx) (Reply, bool) {
 		})
 		if err == nil {
 			actions = actionsFromToolUse(resp2.Content)
-			if t2 := strings.TrimSpace(resp2.text()); len(actions) > 0 && t2 != "" {
+			if t2 := scrubSelfNotes(resp2.text()); len(actions) > 0 && t2 != "" {
 				text = t2 // keep the original text if the retry was tool-only
 			}
 		}

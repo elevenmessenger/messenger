@@ -15,3 +15,13 @@ export function trimContext(messages) {
   while (out.length && out[out.length - 1].role === "assistant") out.pop();
   return out;
 }
+
+// scrubSelfNotes removes the "[note to self: …]" history annotation from a
+// reply about to POST. The note is appended to past assistant turns (see
+// buildContext in runtime.mjs) so the model knows which of its old replies
+// carried buttons — but the model reads those turns as its own words and,
+// despite the system-prompt rule, eventually imitates the pattern into a live
+// reply. The note is for the model, never for members.
+export function scrubSelfNotes(text) {
+  return (text || "").replace(/\s*\[note to self:[^\]]*\]/g, "").trim();
+}

@@ -11,7 +11,7 @@ import { importKey, encrypt, decrypt, unwrapThreadKey, openSealed, sealForPub } 
 import { BASE, WS_BASE, MODEL, CLASSIFIER_MODEL, APP_NAME, AI_ENABLED } from "./config.mjs";
 import { actionsFromToolUse } from "./actions.mjs";
 import { runCommand } from "./commands.mjs";
-import { trimContext } from "./context.mjs";
+import { trimContext, scrubSelfNotes } from "./context.mjs";
 import { listDomains, exchangeViaBroker } from "./dnsimple.mjs";
 
 const log = (m) => {
@@ -264,11 +264,12 @@ export function runBot({ name, session, builtinPersona = "", builtinDocs = "", t
         ...(tools ? { tools } : {}),
         messages: context.length ? context : [{ role: "user", content: "Say hello." }],
       });
-      text = r.content
-        .filter((b) => b.type === "text")
-        .map((b) => b.text)
-        .join("")
-        .trim();
+      text = scrubSelfNotes(
+        r.content
+          .filter((b) => b.type === "text")
+          .map((b) => b.text)
+          .join(""),
+      );
       // Tool calls become one-tap chips on the message; there's no tool_result
       // round-trip — the "result" is the member tapping (or not tapping) it.
       if (tools) actions = actionsFromToolUse(r.content);
@@ -289,11 +290,12 @@ export function runBot({ name, session, builtinPersona = "", builtinDocs = "", t
           messages: context.length ? context : [{ role: "user", content: "Say hello." }],
         });
         actions = actionsFromToolUse(r2.content);
-        const t2 = r2.content
-          .filter((b) => b.type === "text")
-          .map((b) => b.text)
-          .join("")
-          .trim();
+        const t2 = scrubSelfNotes(
+          r2.content
+            .filter((b) => b.type === "text")
+            .map((b) => b.text)
+            .join(""),
+        );
         if (actions.length && t2) text = t2; // keep the original text if the retry was tool-only
       }
       if (!text && !actions.length) tag(`empty reply dropped (stop_reason=${r.stop_reason})`);
