@@ -15,6 +15,7 @@
 // It's a TAKEOVER app (no chatMessage): the tables ARE the thread, so team
 // and issue data never echoes into chat bubbles, previews, or notifications.
 import { defineApp } from "../apps.js";
+import { LOGO_LINEAR } from "../logos.js";
 
 // Results arrive as pick-projected rows with flattened dot-path keys
 // ("state.name") — normalise to plain fields once, at fold time, and tolerate
@@ -76,6 +77,7 @@ export const app = defineApp({
   name: "linear",
   title: "Linear",
   glyph: "📐",
+  logo: LOGO_LINEAR,
   scope: "personal",
   // Only listed in New chat once Linear is linked (shell.js gates on this).
   requiresService: "linear",
