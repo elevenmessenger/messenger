@@ -9,10 +9,12 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
@@ -1425,5 +1427,98 @@ func TestHibernateConfigFromEnv(t *testing.T) {
 	t.Setenv("LCHAT_HIBERNATE_IDLE", "banana")
 	if _, err := hibernateConfigFromEnv(); err == nil {
 		t.Fatal("bad idle duration should error, not default silently")
+	}
+}
+
+// --- ensureLiveLink (the controld-mediated fix for mesh-replicated routes) ---
+
+// ensureLiveLinkTestEnv redirects optDir/selfPath into temp dirs, same seam
+// controld_test.go's controlTestEnv uses, so ensureSelfStaged/pointLive run
+// for real against throwaway paths.
+func ensureLiveLinkTestEnv(t *testing.T) {
+	t.Helper()
+	oldOpt, oldSelf := optDir, selfPath
+	t.Cleanup(func() { optDir, selfPath = oldOpt, oldSelf })
+	optDir = t.TempDir()
+	stub := filepath.Join(t.TempDir(), "stub")
+	if err := os.WriteFile(stub, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	selfPath = func() (string, error) { return stub, nil }
+}
+
+// Already-materialized: the common case for every existing box A instance —
+// neither the direct path nor materialize is ever invoked.
+func TestEnsureLiveLinkAlreadyMaterialized(t *testing.T) {
+	ensureLiveLinkTestEnv(t)
+	ver, err := ensureSelfStaged()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pointLive("existing.example.com", ver); err != nil {
+		t.Fatal(err)
+	}
+	called := false
+	materialize := func(context.Context, string) error { called = true; return nil }
+	if err := ensureLiveLink(context.Background(), "existing.example.com", materialize); err != nil {
+		t.Fatalf("ensureLiveLink: %v", err)
+	}
+	if called {
+		t.Error("materialize was called for an already-materialized host")
+	}
+}
+
+// No materialize hook configured (no control token — the common case for any
+// box that hasn't opted in): falls back to the direct calls, today's
+// long-standing behavior.
+func TestEnsureLiveLinkFallsBackWithoutMaterialize(t *testing.T) {
+	ensureLiveLinkTestEnv(t)
+	if err := ensureLiveLink(context.Background(), "fresh.example.com", nil); err != nil {
+		t.Fatalf("ensureLiveLink: %v", err)
+	}
+	if _, err := os.Stat(liveLink("fresh.example.com")); err != nil {
+		t.Fatalf("live symlink was not created: %v", err)
+	}
+}
+
+// Missing symlink + materialize configured: routed through materialize, not
+// the direct (sandboxed-and-failing, in production) calls.
+func TestEnsureLiveLinkUsesMaterializeWhenConfigured(t *testing.T) {
+	ensureLiveLinkTestEnv(t)
+	var gotHost string
+	materialize := func(_ context.Context, host string) error {
+		gotHost = host
+		// The real controld handler stages + points live; a fake only needs
+		// to prove IT was the one asked, and that its result is honored.
+		ver, err := ensureSelfStaged()
+		if err != nil {
+			return err
+		}
+		return pointLive(host, ver)
+	}
+	if err := ensureLiveLink(context.Background(), "seeded.11ch.at", materialize); err != nil {
+		t.Fatalf("ensureLiveLink: %v", err)
+	}
+	if gotHost != "seeded.11ch.at" {
+		t.Fatalf("materialize called with %q, want seeded.11ch.at", gotHost)
+	}
+	if _, err := os.Stat(liveLink("seeded.11ch.at")); err != nil {
+		t.Fatalf("live symlink was not created via materialize: %v", err)
+	}
+}
+
+// A materialize failure (e.g. controld unreachable) must propagate — the
+// exact live symptom found 2026-07-13 (a 503 "instance failed to wake"),
+// never silently swallowed into "looks fine, wakes anyway."
+func TestEnsureLiveLinkPropagatesMaterializeError(t *testing.T) {
+	ensureLiveLinkTestEnv(t)
+	wantErr := fmt.Errorf("controld materialize seeded.11ch.at: HTTP 502")
+	materialize := func(context.Context, string) error { return wantErr }
+	err := ensureLiveLink(context.Background(), "seeded.11ch.at", materialize)
+	if err == nil {
+		t.Fatal("expected an error, got nil")
+	}
+	if _, statErr := os.Stat(liveLink("seeded.11ch.at")); statErr == nil {
+		t.Fatal("live symlink should not exist after a failed materialize")
 	}
 }

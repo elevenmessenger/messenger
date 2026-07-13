@@ -499,3 +499,43 @@ func controlClient(socket string) *http.Client {
 		},
 	}
 }
+
+// controldMaterializeFunc builds the router's s3Backend.materialize hook
+// (activator.go): a POST to controld's privileged /instances/{host}/
+// materialize endpoint over its local socket, instead of staging the binary
+// and pointing the live symlink directly — the router runs sandboxed
+// (ProtectSystem=strict, no write access outside /data and /run/lchat) and
+// can't do that write itself; controld always runs unsandboxed as root.
+//
+// Returns nil when the control token isn't available — no systemd
+// LoadCredential=control-token:… on this unit, the case for any box that
+// doesn't run controld (self-hosters, and any box before it's specifically
+// opted into this via the drop-in — see
+// deploy/systemd/lchat-router-control-token.conf). A nil hook means
+// s3Backend.start falls back to the direct calls, today's behavior,
+// unchanged — so this is purely additive for boxes that don't opt in.
+func controldMaterializeFunc() func(ctx context.Context, host string) error {
+	token, err := readControlToken()
+	if err != nil {
+		return nil
+	}
+	socket := envOr("LCHAT_CONTROL_SOCKET", "/run/lchat/control.sock")
+	client := controlClient(socket)
+	return func(ctx context.Context, host string) error {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://control/instances/"+host+"/materialize", nil)
+		if err != nil {
+			return err
+		}
+		req.Header.Set("Authorization", "Bearer "+token)
+		resp, err := client.Do(req)
+		if err != nil {
+			return err
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<12))
+			return fmt.Errorf("controld materialize %s: HTTP %d %s", host, resp.StatusCode, body)
+		}
+		return nil
+	}
+}

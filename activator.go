@@ -1048,6 +1048,13 @@ func (a *activatorSvc) serveHTTP(w http.ResponseWriter, r *http.Request, rt Rout
 // versioned binary the systemd unit would run.
 type s3Backend struct {
 	cfg hibernateConfig
+	// materialize, when non-nil, stages the running binary and points a
+	// host's live symlink at it via the control daemon (cloud.go's
+	// controldMaterializeFunc) instead of doing it directly — needed because
+	// this process runs sandboxed and can't write to /opt/lchat itself. nil
+	// falls back to the direct calls (start's else branch), today's
+	// long-standing behavior for any box that hasn't opted in.
+	materialize func(ctx context.Context, host string) error
 }
 
 func (b *s3Backend) acquire(ctx context.Context, host string) (actLease, error) {
@@ -1142,6 +1149,39 @@ func (b *s3Backend) nextDue(ctx context.Context, rt Route) (int64, error) {
 // socket and answer. A var so tests can shrink the failure path.
 var spawnHealthTimeout = 30 * time.Second
 
+// ensureLiveLink materializes host's live symlink (/opt/lchat/live/<host> →
+// a staged version) if this box hasn't already — the future create-is-a-row
+// flow, or (found live, 2026-07-13) a mesh-replicated route, which only ever
+// inserts a registry row (meshreplicate.go), never a symlink. Split out of
+// s3Backend.start for focused testing: exercising this doesn't need a real
+// spawned process, just the filesystem.
+//
+// Prefers routing the write through controld (materialize, non-nil) over
+// doing it directly: this process runs sandboxed (ProtectSystem=strict) and
+// can't write to /opt/lchat itself — a direct call here only ever worked by
+// accident, when some other, unsandboxed path (add-instance) had already
+// materialized every host this box would ever wake.
+func ensureLiveLink(ctx context.Context, host string, materialize func(ctx context.Context, host string) error) error {
+	bin := liveLink(host)
+	if _, err := os.Stat(bin); err == nil {
+		return nil
+	}
+	if materialize != nil {
+		if err := materialize(ctx, host); err != nil {
+			return fmt.Errorf("materialize via controld: %w", err)
+		}
+		return nil
+	}
+	ver, err := ensureSelfStaged()
+	if err != nil {
+		return fmt.Errorf("stage binary: %w", err)
+	}
+	if err := pointLive(host, ver); err != nil {
+		return fmt.Errorf("point live symlink: %w", err)
+	}
+	return nil
+}
+
 func (b *s3Backend) start(ctx context.Context, rt Route) (actProc, string, error) {
 	host := rt.Host
 	dbPath := rt.DBPath
@@ -1151,18 +1191,11 @@ func (b *s3Backend) start(ctx context.Context, rt Route) (actProc, string, error
 
 	// Exec exactly what the systemd unit would: the per-instance live symlink
 	// (/opt/lchat/live/<host> → a staged version), same --socket/--db flags,
-	// same EnvironmentFile. If the host was registered but never materialized
-	// (the future create-is-a-row flow), stage the running binary and point
-	// the link, exactly as materializeInstance would have.
+	// same EnvironmentFile. ensureLiveLink materializes it first if this box
+	// never has (a mesh-replicated route, or the future create-is-a-row flow).
 	bin := liveLink(host)
-	if _, err := os.Stat(bin); err != nil {
-		ver, err := ensureSelfStaged()
-		if err != nil {
-			return nil, "", fmt.Errorf("stage binary: %w", err)
-		}
-		if err := pointLive(host, ver); err != nil {
-			return nil, "", fmt.Errorf("point live symlink: %w", err)
-		}
+	if err := ensureLiveLink(ctx, host, b.materialize); err != nil {
+		return nil, "", err
 	}
 
 	// The env file is optional, like the unit's "-" prefix.

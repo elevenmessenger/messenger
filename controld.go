@@ -103,7 +103,53 @@ func (c *controld) handler() http.Handler {
 	mux.HandleFunc("DELETE /instances/{host}", c.auth(c.deleteHandler))
 	mux.HandleFunc("GET /instances/{host}/stats", c.auth(c.statsHandler))
 	mux.HandleFunc("POST /instances/{host}/quota", c.auth(c.quotaHandler))
+	mux.HandleFunc("POST /instances/{host}/materialize", c.auth(c.materializeHandler))
 	return mux
+}
+
+// materializeHandler stages the running control binary and points host's live
+// symlink at it, if not already done. This is the privileged half of a route's
+// first wake on a box that never locally created it (control.go's
+// materializeInstance normally does this at add-instance time, but a
+// mesh-replicated route — meshreplicate.go — only ever inserts a registry row,
+// never a symlink, since the receiving box didn't create the space).
+// activator.go's s3Backend.start can't do this itself: the router runs
+// sandboxed (ProtectSystem=strict, no write access outside /data and
+// /run/lchat — see docs/instance-router.md § Hardening), so only this
+// always-unsandboxed root daemon can. Idempotent: safe to call even if the
+// host is already materialized (pointLive happily repoints at the same or a
+// newer version), and safe to call for a host this box didn't create — the
+// row already exists (checked below) is the only prerequisite.
+func (c *controld) materializeHandler(w http.ResponseWriter, r *http.Request) {
+	host := strings.ToLower(strings.TrimSpace(r.PathValue("host")))
+	if !validHost(host) {
+		writeControlErr(w, http.StatusBadRequest, "invalid_host", "not a valid hostname")
+		return
+	}
+	if c.reg != nil {
+		rt, err := c.reg.get(host)
+		if err != nil {
+			log.Printf("controld: materialize %s: lookup: %v", host, err)
+			writeControlErr(w, http.StatusInternalServerError, "lookup_failed", "db error")
+			return
+		}
+		if rt == nil {
+			writeControlErr(w, http.StatusNotFound, "unknown_host", "no such route")
+			return
+		}
+	}
+	ver, err := ensureSelfStaged()
+	if err != nil {
+		log.Printf("controld: materialize %s: stage: %v", host, err)
+		writeControlErr(w, http.StatusInternalServerError, "stage_failed", err.Error())
+		return
+	}
+	if err := pointLive(host, ver); err != nil {
+		log.Printf("controld: materialize %s: point live: %v", host, err)
+		writeControlErr(w, http.StatusInternalServerError, "point_live_failed", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "version": ver})
 }
 
 // quotaHandler applies a storage cap to one instance: upsert
