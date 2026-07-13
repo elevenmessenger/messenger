@@ -216,16 +216,27 @@ ship)
     STATUS="$(ssh "$BOX" /opt/lchat/lchat update status || true)"
     # Done when no un-pinned instance with a known channel head is behind, and
     # at least one row proves a feed landed at all. Pinned rows are someone's
-    # canary: reported, never waited on.
-    BEHIND="$(printf '%s\n' "$STATUS" | awk 'NR>1 && $3!="pinned" && $5!="-" && $0 !~ /\(current\)/ {print $1}')"
+    # canary: reported, never waited on. Held rows (a beta/stable head still
+    # inside its supply-chain bake window) are likewise reported, not waited
+    # on — the hold is measured in days and ship's deadline in minutes.
+    BEHIND="$(printf '%s\n' "$STATUS" | awk 'NR>1 && $3!="pinned" && $5!="-" && $0 !~ /\(current\)/ && $0 !~ /\(held/ {print $1}')"
     if [ -z "$BEHIND" ] && printf '%s\n' "$STATUS" | grep -q "(current)"; then
       printf '%s\n' "$STATUS"
       printf '%s\n' "$STATUS" | awk 'NR>1 && $3=="pinned" {print "note: " $1 " is pinned (a canary) - left alone"}'
+      printf '%s\n' "$STATUS" | awk 'NR>1 && /\(held/ {print "note: " $1 " is holding its channel head (safety hold) - not waited on"}'
       if printf '%s\n' "$STATUS" | grep -q "$VER (current)"; then
         echo "shipped $VER - every un-pinned instance is current"
       else
         echo "shipped - every un-pinned instance is current on its channel (none rides a channel pointing at $VER yet)"
       fi
+      exit 0
+    fi
+    # Nothing behind and nothing current can still be a clean stop: every
+    # remaining row is inside its safety hold (e.g. the whole fleet rides
+    # stable right after a promote). They install when the window elapses.
+    if [ -z "$BEHIND" ] && printf '%s\n' "$STATUS" | grep -q "(held"; then
+      printf '%s\n' "$STATUS"
+      echo "shipped the feed - every remaining instance is holding its channel head inside the safety window (installs when it elapses; per-host override: lchat deploy <host> --version <ver>)"
       exit 0
     fi
     if [ "$(date +%s)" -ge "$DEADLINE" ]; then
