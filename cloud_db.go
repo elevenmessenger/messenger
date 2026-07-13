@@ -349,6 +349,32 @@ type reapCandidate struct {
 	CreatedAt int64
 }
 
+// reclaimCandidates returns one account's own free-entitlement rows created
+// at/before cutoff, oldest first — the pool the create path may self-reclaim
+// from when the quota is hit. Unlike spacesOlderThan this INCLUDES pending
+// rows (NULL host, returned as ""): a create that died between allocate and
+// finalize holds a quota slot forever otherwise, which at quota 1 would brick
+// the account. Paid rows are excluded at the source, same as the reaper.
+func (db *cloudDB) reclaimCandidates(callerID, requester string, cutoff int64) ([]reapCandidate, error) {
+	rows, err := db.sql.Query(
+		`SELECT id, COALESCE(host, ''), created_at FROM spaces
+		 WHERE caller_id = ? AND requester = ? AND entitlement = 'free' AND created_at <= ?
+		 ORDER BY created_at`, callerID, requester, cutoff)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []reapCandidate
+	for rows.Next() {
+		var c reapCandidate
+		if err := rows.Scan(&c.ID, &c.Host, &c.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
 // spacesOlderThan returns finalized spaces created at/before cutoff (unix secs),
 // oldest first — the reaper's candidate set. A NULL host (create in flight or
 // rolled back) is never a candidate, and neither is a paid space: someone paying

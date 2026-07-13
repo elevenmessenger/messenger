@@ -159,7 +159,9 @@ subdomains land on the fallback over https too.
 ```
 POST /api/instances          bearer: caller token   {requester: <opaque id>}
   201 {host, url, setup_link}
-  409 {error: quota_exceeded}          per (caller, requester) quota, default 3
+  409 {error: quota_exceeded}          per (caller, requester) FREE-space quota,
+                                       default 1 (LCHAT_CLOUD_QUOTA; paid spaces
+                                       never count, and upgrading frees the slot)
   503 {error: at_capacity, message}    the box is full
 GET  /api/instances?requester=…        this requester's spaces (+ entitlement/tier,
                                        and a top-level billing price book)
@@ -291,6 +293,26 @@ would otherwise sit there forever: empty, but holding a slot and a disk. The
 
 Because the reaper only ever considers hosts **in the cloud ledger**, operator-run
 instances (family.…, home, push, …) are never candidates.
+
+### Self-reclaim: a quota-blocked create frees the account's own dead weight
+
+With the free quota at 1, a fumbled create (made a space, lost the tab, never
+set it up) must not lock the account out until the reaper's 14-day sweep. So
+when a create hits `quota_exceeded`, the cloud first tries to reclaim **one of
+the requester's own abandoned allocations** and, if that frees a slot, proceeds
+with the create instead of failing:
+
+- Candidates are only the same (caller, requester)'s free-entitlement rows
+  **older than one hour** — setup takes minutes, so the age gate cleanly
+  separates "abandoned, retrying" from "setting it up in another tab right
+  now" (the home page keeps the setup link for continuing inside the window).
+- A **pending row** (a create that died between allocate and finalize — it
+  would otherwise hold the slot forever) is cleared ledger-only.
+- A **provisioned space** must clear the reaper's exact three guards above
+  (never set up, nobody joined, zero content); it archives to `/data/trash`
+  through the same controld delete. A stats error is a skip, never a reclaim.
+- Anything in real use stays untouched and the 409 stands — the way out then
+  is upgrading a space (paid spaces don't count) or deleting one from home.
 
 **Hibernating spaces never wake for the reaper.** Stats always come from local
 state, not from the instance: an *asleep* space is read from its on-disk DB (the

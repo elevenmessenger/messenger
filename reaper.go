@@ -254,3 +254,62 @@ func (s *cloudServer) reapOnce(now time.Time) (reaped, kept int) {
 	}
 	return reaped, kept
 }
+
+// ---- self-reclaim (the create path's escape hatch) ------------------------------
+
+// reclaimAge is how old one of the account's own spaces must be before a
+// quota-blocked create may reclaim it. Setup takes minutes, so an hour cleanly
+// separates "abandoned yesterday, retrying now" (reclaim) from "setting it up
+// in another tab right now" (never touch) — and the home page keeps the setup
+// link for continuing inside the window.
+const reclaimAge = time.Hour
+
+// reclaimOwnSpace frees at most one quota slot for (caller, requester) by
+// reclaiming their own oldest abandoned allocation: a pending row whose create
+// died between allocate and finalize, or a provisioned space that clears the
+// reaper's never-used guards (never set up, nobody joined, zero content) —
+// plus ownership and the age gate on top. Data still archives to /data/trash
+// via controld, same as the reaper. A stats error is a skip, never a reclaim.
+// Returns whether a slot was freed.
+func (s *cloudServer) reclaimOwnSpace(callerID, requester string) bool {
+	cands, err := s.db.reclaimCandidates(callerID, requester, time.Now().Add(-reclaimAge).Unix())
+	if err != nil {
+		log.Printf("cloud: self-reclaim: ledger query: %v", err)
+		return false
+	}
+	for _, c := range cands {
+		if c.Host == "" {
+			// A pending row this old is a dead create (real ones finalize in
+			// seconds); there is no instance behind it — ledger-only cleanup.
+			if err := s.db.deleteSpaceByID(c.ID); err != nil {
+				log.Printf("cloud: self-reclaim: clear stale pending row (id %d): %v", c.ID, err)
+				continue
+			}
+			log.Printf("cloud: self-reclaim: cleared stale pending allocation (id %d, requester of caller %.8s…)", c.ID, callerID)
+			return true
+		}
+		st, err := s.controlStats(c.Host)
+		if err != nil {
+			log.Printf("cloud: self-reclaim: skip %s (stats unavailable): %v", c.Host, err)
+			continue
+		}
+		if st.SetupComplete || st.Members > 1 || st.HasContent {
+			continue // in real use — the quota refusal stands
+		}
+		status, body, err := s.controlDelete(c.Host)
+		if err != nil {
+			log.Printf("cloud: self-reclaim: delete %s failed: %v", c.Host, err)
+			continue
+		}
+		if status != http.StatusOK && body["error"] != "unknown_host" {
+			log.Printf("cloud: self-reclaim: delete %s: HTTP %d", c.Host, status)
+			continue
+		}
+		if err := s.db.deleteSpaceByID(c.ID); err != nil {
+			log.Printf("cloud: self-reclaim: ledger delete %s (id %d): %v", c.Host, c.ID, err)
+		}
+		log.Printf("cloud: self-reclaim: reclaimed %s (id %d) — owner's own never-set-up space, making room for their new create", c.Host, c.ID)
+		return true
+	}
+	return false
+}
