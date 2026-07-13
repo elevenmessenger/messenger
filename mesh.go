@@ -28,6 +28,18 @@ package main
 //     dead/stale owner drops out of the member set, so the hash reassigns and
 //     the request falls through to a local wake — failover IS the routine
 //     wake path.
+//  5. Domain scoping (LCHAT_MESH_DOMAINS) — HRW placement only ever applies to
+//     hosts under a configured mesh domain; everything else always resolves
+//     locally, on whichever box is asked. This isn't an optimization: a
+//     registry row only ever exists on the boxes it was explicitly replicated
+//     to (see registerInstance in control.go), so a host outside the
+//     configured domains was never given a row anywhere but its original box,
+//     and letting the hash "place" it elsewhere would just 404 there. It also
+//     keeps placement bounded to hosts every mesh member can actually get a
+//     matching TLS cert for (typically the same domains as
+//     LCHAT_WILDCARD_DOMAINS's ACME DNS-01 cert, which — unlike per-host
+//     HTTP-01 — any box can obtain independently of which box DNS currently
+//     points at).
 //
 // Drain (activatorSvc.shutdown) deletes the heartbeat FIRST, then checkpoints
 // and releases as today — peers take over immediately, and deploys, box
@@ -86,6 +98,7 @@ type meshStore interface {
 type meshSvc struct {
 	self       string // this box's peer base URL — its mesh identity
 	store      meshStore
+	domains    []string // LCHAT_MESH_DOMAINS, lowercased — see inScope. Empty = unrestricted (test convenience only; meshFromEnv always supplies a non-empty list)
 	interval   time.Duration
 	staleAfter time.Duration
 	now        func() time.Time // a seam for the unit tests' clock
@@ -99,10 +112,11 @@ type meshSvc struct {
 	done   chan struct{}
 }
 
-func newMesh(self string, store meshStore) *meshSvc {
+func newMesh(self string, store meshStore, domains []string) *meshSvc {
 	return &meshSvc{
 		self:       self,
 		store:      store,
+		domains:    domains,
 		interval:   meshHeartbeatInterval,
 		staleAfter: meshStaleAfter,
 		now:        time.Now,
@@ -117,7 +131,11 @@ func newMesh(self string, store meshStore) *meshSvc {
 // network, or https where the box presents a verifiable cert (see
 // newPeerProxy). Presence turns the mesh on; absent = single box, zero mesh
 // codepaths. The mesh rides on the hibernation bucket, so it requires
-// LCHAT_HIBERNATE_BUCKET.
+// LCHAT_HIBERNATE_BUCKET. It also requires LCHAT_MESH_DOMAINS (same
+// comma-list shape as LCHAT_WILDCARD_DOMAINS, parsed by the same
+// splitDomains): failing loudly here beats silently letting HRW "place" a
+// host onto a box that has no registry row for it (a 404, not a graceful
+// wake) or that could never get it a matching cert — see inScope.
 func meshFromEnv(hc *hibernateConfig) (*meshSvc, error) {
 	self := strings.TrimSpace(os.Getenv("LCHAT_MESH_SELF"))
 	if self == "" {
@@ -125,6 +143,10 @@ func meshFromEnv(hc *hibernateConfig) (*meshSvc, error) {
 	}
 	if hc == nil {
 		return nil, errors.New("LCHAT_MESH_SELF set but LCHAT_HIBERNATE_BUCKET missing — the mesh rides on the hibernation bucket and only places hibernating instances")
+	}
+	domains := splitDomains(os.Getenv("LCHAT_MESH_DOMAINS"))
+	if len(domains) == 0 {
+		return nil, errors.New("LCHAT_MESH_SELF set but LCHAT_MESH_DOMAINS missing — mesh placement needs an explicit domain allowlist so HRW never assigns a host to a box that has no registry row for it or can't obtain it a matching cert; set it to the domains every mesh member can serve (typically the same value as LCHAT_WILDCARD_DOMAINS)")
 	}
 	self = strings.TrimRight(self, "/")
 	u, err := url.Parse(self)
@@ -135,7 +157,7 @@ func meshFromEnv(hc *hibernateConfig) (*meshSvc, error) {
 	if err != nil {
 		return nil, fmt.Errorf("mesh heartbeat store: %w", err)
 	}
-	return newMesh(self, store), nil
+	return newMesh(self, store, domains), nil
 }
 
 // start registers this box (one synchronous beat, so the first sweep and the
@@ -236,17 +258,48 @@ func (m *meshSvc) liveBoxes() []string {
 	return boxes
 }
 
+// inScope reports whether host participates in HRW placement at all. Only
+// hosts under a configured LCHAT_MESH_DOMAINS domain are ever hashed across
+// boxes; everything else always resolves to whichever box is asked — correct
+// because registerInstance only ever replicates a route to the boxes covered
+// by those same domains (control.go), so no other box has a row for it
+// anyway, and this box (which was asked) is the only one that could possibly
+// serve it. An empty domain list is unrestricted — a test-construction
+// convenience (direct newMesh callers exercising bare HRW); meshFromEnv
+// always supplies a non-empty list in production.
+func (m *meshSvc) inScope(host string) bool {
+	if len(m.domains) == 0 {
+		return true
+	}
+	host = strings.ToLower(host)
+	for _, d := range m.domains {
+		if host == d || strings.HasSuffix(host, "."+d) {
+			return true
+		}
+	}
+	return false
+}
+
 // owns reports whether this box is host's HRW owner in the live member set —
-// the due-time sweeper's gate: only the owner due-wakes a host.
+// the due-time sweeper's gate: only the owner due-wakes a host. Out-of-scope
+// hosts always report true: this box is the only one ever asked about them
+// (see inScope), so there is nothing to arbitrate.
 func (m *meshSvc) owns(host string) bool {
+	if !m.inScope(host) {
+		return true
+	}
 	return hrwOwner(host, m.liveBoxes()) == m.self
 }
 
 // remoteOwner returns the peer to proxy host to when its HRW owner is another
-// live box. ok=false means serve locally: we are the owner, or the previous
-// owner is dead/stale (it's out of the member set, so the hash has already
-// reassigned — possibly to us — and a local wake is the failover).
+// live box. ok=false means serve locally: host is out of mesh scope, we are
+// the owner, or the previous owner is dead/stale (it's out of the member set,
+// so the hash has already reassigned — possibly to us — and a local wake is
+// the failover).
 func (m *meshSvc) remoteOwner(host string) (peer string, ok bool) {
+	if !m.inScope(host) {
+		return "", false
+	}
 	if o := hrwOwner(host, m.liveBoxes()); o != m.self {
 		return o, true
 	}
