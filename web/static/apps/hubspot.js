@@ -10,6 +10,7 @@
 // devices via snapshots. TAKEOVER app (no chatMessage): CRM data never echoes
 // into chat bubbles or notifications.
 import { defineApp } from "../apps.js";
+import { LOGO_HUBSPOT } from "../logos.js";
 
 // Results arrive pick-projected with flattened dot-path keys
 // ("properties.email") — normalise once at fold time, drop the malformed.
@@ -59,6 +60,7 @@ export const app = defineApp({
   title: "HubSpot",
   blurb: "Contacts & deals",
   glyph: "🧲",
+  logo: LOGO_HUBSPOT,
   scope: "personal",
   // Only listed in New chat once HubSpot is linked (shell.js gates on this).
   requiresService: "hubspot",

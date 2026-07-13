@@ -113,6 +113,10 @@ injectStyles(
 }
 /* An app's glyph avatar (sidebar + header) and the "app" badge on its row. */
 .app-avatar { display: flex; align-items: center; justify-content: center; background: var(--bubble-them); font-size: 18px; }
+/* A vendored brand logo inside an avatar or notice glyph slot (appGlyphInto):
+   sized to sit like the emoji it replaces, inked like text. */
+.app-logo svg { width: 55%; height: 55%; display: block; color: var(--ink); }
+.local-notice-glyph.app-logo svg { width: 14px; height: 14px; }
 .app-badge {
   font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em;
   color: var(--muted); background: var(--bubble-them); border-radius: 6px;
@@ -171,6 +175,19 @@ injectStyles(
 //          never stored, never folded — presence traffic like typing
 // The owned event types (app.types) and the reducer (app.reduce) are derived from
 // `events` — one source of truth, so a type can never drift out of sync.
+// appGlyphInto paints an app's identity mark into an avatar-ish element: its
+// vendored brand logo (static in-code SVG — web/static/logos.js) when it has
+// one, else its emoji glyph. The glyph stays the app's cross-surface fallback
+// (native palettes and plain-string contexts can't render an SVG).
+export function appGlyphInto(el, app) {
+  if (app && app.logo) {
+    el.classList.add("app-logo");
+    el.innerHTML = app.logo; // static in-code SVG, never user content
+  } else {
+    el.textContent = (app && app.glyph) || "▦";
+  }
+}
+
 export function defineApp(spec) {
   const app = { commands: {}, ...spec };
   // Reconcile the legacy `scope` enum with the capability flags it's dissolving
@@ -1132,7 +1149,7 @@ export function runAppMention(text, threadId, respond) {
   const spec = m.app.commands[m.app.defaultCommand];
   if (!spec || !spec.run) return false;
   const label = m.app.title || m.app.name;
-  const sender = { name: label, glyph: m.app.glyph, kind: "app" };
+  const sender = { name: label, glyph: m.app.glyph, logo: m.app.logo, kind: "app" };
   const reply = (r) => {
     try {
       respond && respond({ sender, ...r });
@@ -1279,7 +1296,7 @@ export function runCommand(text, activeThreadId, respond) {
     if (BOT_COMMANDS[cmd.name]) return false;
     // In an app's own thread the app answers for itself; elsewhere Eleven does.
     const owner = threadOwnerApp(activeThreadId);
-    const sender = owner ? { name: owner.title || owner.name, glyph: owner.glyph, kind: "app" } : defaultBotFn ? defaultBotFn() : null;
+    const sender = owner ? { name: owner.title || owner.name, glyph: owner.glyph, logo: owner.logo, kind: "app" } : defaultBotFn ? defaultBotFn() : null;
     reply({ sender, text: `${cmd.name} isn't a command. Type / to see what's available.` });
     return true; // swallow — a failed command is answered, not broadcast
   }
@@ -1287,7 +1304,7 @@ export function runCommand(text, activeThreadId, respond) {
   (async () => {
     let target = activeThreadId;
     let args = cmd.args;
-    const sender = { name: app.title || app.name, glyph: app.glyph, kind: "app" };
+    const sender = { name: app.title || app.name, glyph: app.glyph, logo: app.logo, kind: "app" };
     // "/todo @here buy milk" — the @here flag addresses THIS chat's shared
     // instance, INSTALLING the app into the group first if needed (the same
     // groupapps.add the Add-apps sheet emits, so everyone gets the widget bar
@@ -1502,10 +1519,10 @@ function fillFullNotice(row, spec = {}, opts = {}) {
   const head = document.createElement("div");
   head.className = "local-notice-head";
   if (!opts.cont && sender && sender.name) {
-    if (sender.glyph) {
+    if (sender.logo || sender.glyph) {
       const g = document.createElement("span");
       g.className = "local-notice-glyph";
-      g.textContent = sender.glyph;
+      appGlyphInto(g, sender);
       head.appendChild(g);
     }
     const nm = document.createElement("span");
@@ -1613,10 +1630,10 @@ function fillCompactNotice(row, spec = {}) {
   row.classList.add("local-notice--compact");
   const { sender, actions } = spec;
   const { from, what } = noticeParts(spec);
-  if (sender && sender.glyph) {
+  if (sender && (sender.logo || sender.glyph)) {
     const g = document.createElement("span");
     g.className = "local-notice-glyph";
-    g.textContent = sender.glyph;
+    appGlyphInto(g, sender);
     row.appendChild(g);
   }
   if (from) {

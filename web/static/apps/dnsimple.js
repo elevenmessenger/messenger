@@ -14,6 +14,7 @@
 // split (see apps/README.md). Your domain list is folded state, so it persists
 // across devices and survives reopen via the snapshot, just like any other app.
 import { defineApp } from "../apps.js";
+import { LOGO_DNSIMPLE } from "../logos.js";
 
 // A tiny helper so both the Chat projection and the reducer agree on wording.
 const summary = (domains) =>
@@ -43,6 +44,7 @@ export const app = defineApp({
   name: "dnsimple",
   title: "DNSimple",
   glyph: "🌐",
+  logo: LOGO_DNSIMPLE,
   scope: "personal",
   // Only listed in New chat once DNSimple is linked (shell.js gates on this).
   requiresService: "dnsimple",
