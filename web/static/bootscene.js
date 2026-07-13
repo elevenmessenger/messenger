@@ -89,6 +89,12 @@ export function coverWait(brandAgeMs, quoteAgeMs) {
 // Something to actually read while the green drifts. The deck order and a
 // pointer persist in localStorage, so a member never meets the same quote
 // twice until the whole library has played.
+//
+// This embedded deck is only the STARTER — enough for the very first boot and
+// for offline. The full library ships as /static/quotes.json (small on disk,
+// enormous to a human) and is cached in localStorage, so every boot after the
+// first holds the whole deck synchronously: the quote stage can't wait on a
+// fetch.
 const QUOTES = [
   ["From each according to his ability, to each according to his needs.", "Karl Marx"],
   ["These go to eleven.", "Nigel Tufnel — This Is Spinal Tap"],
@@ -137,6 +143,43 @@ const QUOTES = [
   ["Good night, and good luck.", "Edward R. Murrow"],
 ];
 
+// A fetched or cached library is adopted only if it really is one: a
+// non-trivial array of [text, attribution] string pairs.
+export function validQuoteLib(lib) {
+  return (
+    Array.isArray(lib) &&
+    lib.length >= 20 &&
+    lib.every((q) => Array.isArray(q) && typeof q[0] === "string" && q[0].length > 0 && typeof q[1] === "string")
+  );
+}
+
+let LIB = QUOTES; // the deck in play — upgraded to the full library below
+const LIB_KEY = "lchat_boot_quote_lib";
+let libLoadStarted = false;
+function loadQuoteLib() {
+  if (libLoadStarted) return;
+  libLoadStarted = true;
+  try {
+    const cached = JSON.parse(localStorage.getItem(LIB_KEY) || "null");
+    if (validQuoteLib(cached)) LIB = cached;
+  } catch {}
+  // Refresh in the background whenever the shipped file changed. Adopting it
+  // mid-boot just reshuffles the deck on the next deal (nextQuote sees the
+  // length change) — only ever the first boot, before the cache exists.
+  fetch("/static/quotes.json")
+    .then((r) => (r.ok ? r.json() : null))
+    .then((lib) => {
+      if (!validQuoteLib(lib)) return;
+      const s = JSON.stringify(lib);
+      if (s === JSON.stringify(LIB)) return;
+      try {
+        localStorage.setItem(LIB_KEY, s);
+      } catch {}
+      LIB = lib;
+    })
+    .catch(() => {});
+}
+
 const QUOTES_KEY = "lchat_boot_quotes";
 // Deal the next quote: a persisted shuffled order + pointer, reshuffled when
 // the library exhausts (or when it grows — a stale order is just reshuffled).
@@ -145,15 +188,15 @@ function nextQuote() {
   try {
     state = JSON.parse(localStorage.getItem(QUOTES_KEY) || "null");
   } catch {}
-  if (!state || !Array.isArray(state.order) || state.order.length !== QUOTES.length || state.i >= state.order.length) {
-    const order = QUOTES.map((_, i) => i);
+  if (!state || !Array.isArray(state.order) || state.order.length !== LIB.length || state.i >= state.order.length) {
+    const order = LIB.map((_, i) => i);
     for (let i = order.length - 1; i > 0; i--) {
       const j = (Math.random() * (i + 1)) | 0;
       [order[i], order[j]] = [order[j], order[i]];
     }
     state = { order, i: 0 };
   }
-  const q = QUOTES[state.order[state.i]] || QUOTES[0];
+  const q = LIB[state.order[state.i]] || LIB[0];
   state.i++;
   try {
     localStorage.setItem(QUOTES_KEY, JSON.stringify(state));
@@ -310,6 +353,7 @@ function poseBootCover() {
     session = localStorage.getItem("lchat_session");
   } catch {}
   if (!session) return;
+  loadQuoteLib(); // the full deck, from cache now and the server in the background
   const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
   chrome = { t0: performance.now(), brandAt: null, qStart: null, quote: null, phase: "climb", els: coverEls(), reduced, fade: 0, raf: 0 };
   poseBranding(cover);
@@ -340,6 +384,7 @@ export function startBootScene() {
     : { comp: "source-over", neutral: [74, 74, 80], neutralA: 0.34, leds: LEDS_LIGHT, glowA: 0.34, spillA: 0.26, mote: [12, 12, 16], moteDark: true };
 
   poseBranding(cover); // no-op when the chrome stage already did it
+  loadQuoteLib(); // ditto — poseBootCover normally beat us to it
 
   const shapes = Array.from({ length: 6 }, () => makePuffShape(256));
   const sprites = shapes.map((s) => ({ neutral: tinted(s, room.neutral), lit: room.leds.map((c) => tinted(s, c)) }));

@@ -1,7 +1,8 @@
 // Tests for the boot scene's pure timing/geometry (the light's band math, the
 // quote fade envelope, the staged cover's dwell guarantees).  node test/bootscene.test.mjs
 import assert from "node:assert/strict";
-import { BANDS, bandLight, quoteOpacity, finishWait, coverWait } from "../web/static/bootscene.js";
+import { readFileSync } from "node:fs";
+import { BANDS, bandLight, quoteOpacity, finishWait, coverWait, validQuoteLib } from "../web/static/bootscene.js";
 
 let failures = 0;
 async function test(name, fn) {
@@ -104,6 +105,29 @@ test("staged cover: an entered quote gets its fade plus a read, subsuming the br
   assert.equal(coverWait(9999, 2200), 1000, "fully faded in — the read is still owed");
   assert.equal(coverWait(9999, 3200), 0, "read spent — exactly when the smoke's stage may open");
   assert.equal(coverWait(null, 0), 3200, "the quote's guarantee stands on its own");
+});
+
+test("validQuoteLib accepts only a real library", () => {
+  const good = Array.from({ length: 25 }, (_, i) => [`quote ${i}`, `who ${i}`]);
+  assert.ok(validQuoteLib(good));
+  assert.ok(!validQuoteLib(null), "null");
+  assert.ok(!validQuoteLib("[]"), "a string");
+  assert.ok(!validQuoteLib([]), "empty");
+  assert.ok(!validQuoteLib(good.slice(0, 10)), "too small to be the library");
+  assert.ok(!validQuoteLib(Array.from({ length: 25 }, () => ["text only"])), "pairs missing an attribution");
+  assert.ok(!validQuoteLib(Array.from({ length: 25 }, () => ["", "who"])), "empty quote text");
+});
+
+test("the shipped library is valid, generous, and deduped", () => {
+  const lib = JSON.parse(readFileSync(new URL("../web/static/quotes.json", import.meta.url), "utf8"));
+  assert.ok(validQuoteLib(lib), "shape: an array of [text, attribution] pairs");
+  assert.ok(lib.length >= 300, `to-a-human enormous: only ${lib.length} quotes`);
+  const texts = new Set(lib.map((q) => q[0]));
+  assert.equal(texts.size, lib.length, "no duplicate quote texts");
+  for (const [text, attr] of lib) {
+    assert.ok(text.length <= 240, `fits the card: "${text.slice(0, 50)}…" is ${text.length} chars`);
+    assert.ok(attr.length <= 120, `attribution fits: "${attr.slice(0, 50)}…"`);
+  }
 });
 
 process.exit(failures ? 1 : 0);
