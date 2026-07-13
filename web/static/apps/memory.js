@@ -133,7 +133,12 @@ async function mountScratchpad(el, panel, threadId, store, headSlot = {}) {
   const paintWipe = () => {
     wipe.style.display = state.mem.facts.length ? "" : "none";
     wipe.classList.toggle("armed", state.phase === "armed");
-    count.textContent = state.phase === "counting" ? `${state.count}…` : "";
+    // The head status span pulls double duty: the ticking number while
+    // counting, and "All forgotten ✨" where the button was — until a new
+    // note brings Forget… back and clears it.
+    if (state.mem.facts.length) state.flash = "";
+    count.classList.toggle("flash", !!state.flash && state.phase !== "counting");
+    count.textContent = state.phase === "counting" ? `${state.count}…` : state.flash;
     if (state.phase === "counting") {
       wipe.textContent = "Cancel";
       wipe.onclick = () => {
@@ -189,14 +194,7 @@ async function mountScratchpad(el, panel, threadId, store, headSlot = {}) {
       "and it's stored encrypted — only the two of you can read it.";
     el.appendChild(intro);
 
-    if (state.flash) {
-      const n = document.createElement("p");
-      n.className = "memory-notice";
-      n.setAttribute("role", "status");
-      n.textContent = state.flash;
-      state.flash = "";
-      el.appendChild(n);
-    } else if (state.notice) {
+    if (state.notice) {
       const n = document.createElement("p");
       n.className = "memory-notice";
       n.setAttribute("role", "status");
@@ -338,7 +336,8 @@ function memoryStyles() {
   }
   .memory-wipe:hover, .memory-wipe:focus-visible { background: var(--hover, rgba(192,57,43,.1)); }
   .memory-wipe.armed { background: var(--danger, #c0392b); color: #fff; }
-  .memory-count { font-size: 12px; font-weight: 600; color: var(--danger, #c0392b); margin-right: 2px; font-variant-numeric: tabular-nums; }
+  .memory-count { font-size: 12px; font-weight: 600; color: var(--danger, #c0392b); margin-right: 2px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .memory-count.flash { color: var(--muted); font-weight: 500; }
   .memory-list.memory-vanish .memory-fact {
     opacity: 0; transform: translateY(-6px) scale(0.98);
     transition: opacity 0.5s ease, transform 0.5s ease;
