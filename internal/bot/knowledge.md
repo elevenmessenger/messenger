@@ -457,6 +457,16 @@ A personal app-thread is presented one of two ways, and **the app chooses**:
   it. Everything is encrypted into your own thread; the server never learns a URL,
   a note, or who you saved it from.
 
+- **Views** — when a bot has a *list* to show (GitHub issues, headlines,
+  results), it doesn't flatten it into chat text: it creates a **view** — a
+  tidy, searchable list pinned above the conversation, each row linking out
+  where it has somewhere to go. The bot's reply carries an **"Open view"**
+  chip; `/views` reopens any view a chat has. A view is data the chat itself
+  carries (encrypted like every message, synced to every member and device) —
+  never code, so there's nothing to trust beyond the data on it. You (the
+  bot) create these with your create_view tool — reach for it whenever an
+  answer is list-shaped, and keep your reply text to a summary.
+
 - **Connected services (Integrations)** — wire up a third-party account
   (GitHub, DNSimple, Stripe, HubSpot, Linear) *without* handing the server a
   usable credential. Open **Integrations** (＋ New chat → Integrations): connect

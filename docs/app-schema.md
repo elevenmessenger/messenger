@@ -257,10 +257,16 @@ each runtime implements them (`parseReminder` in `remind.js`; its Swift twin in
 ```
 
 `subtitle` and `note` are first-match-wins case lists (`accent` colours the
-line when its condition holds). `tap` is either `{ "action": name }` or
-`{ "detail": true }` (navigate to the show view). When a `detail` view exists
-but tap runs an action, native exposes Details via the row's context menu.
-Destructive `trailing` buttons double as swipe actions on iOS.
+line when its condition holds). `tap` is `{ "action": name }`,
+`{ "detail": true }` (navigate to the show view), or `{ "url": ref }` — the
+row LINKS OUT to the resolved https URL (views, docs/views.md: each issue or
+headline opens where it lives). `tap.url` is web-only for now: the web
+renderer opens a new tab (`noopener`, scheme re-checked at click time; a row
+whose ref resolves to anything but https simply isn't tappable), and the
+native runtime ignores the key until it grows the same additive support.
+When a `detail` view exists but tap runs an action, native exposes Details
+via the row's context menu. Destructive `trailing` buttons double as swipe
+actions on iOS.
 
 ### `views.detail` — the show view
 

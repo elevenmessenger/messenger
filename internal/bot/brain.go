@@ -198,7 +198,10 @@ func (r *Runtime) systemPrompt() string {
 // instance serves the authoring guide. Everything except create_app becomes a
 // CONSENT CHIP — the client whitelists, and nothing runs until a tap.
 func (r *Runtime) replyTools() []anthTool {
-	tools := retryTools()
+	// create_view is an EXECUTOR like the builders (the sidecar posts the view
+	// itself, no tap needed — a view is inert data, docs/views.md), so it lives
+	// here rather than in the forced-retry chip palette.
+	tools := append(retryTools(), createViewTool())
 	if r.appGuide != "" {
 		tools = append(tools, createAppTool())
 	}
@@ -537,6 +540,23 @@ func (r *Runtime) modelReply(tc *ThreadCtx) (Reply, bool) {
 			}
 			botID, _ := b.Input["bot_id"].(string)
 			return r.runBotRemove(tc, strings.TrimSpace(botID), tc.SenderUID), true
+		case "create_view":
+			// Quick enough to run inline: validate, post the view.create event,
+			// and hand the reply the sidecar-minted open_view chip (the chip
+			// carries the view's real title, so it can't claim another).
+			spec, err := normalizeViewSpec(b.Input)
+			if err != nil {
+				return Reply{Text: "I couldn't lay that out as a view — " + err.Error() + "."}, true
+			}
+			chip, err := r.postView(tc.ID, tc.key, spec)
+			if err != nil {
+				r.logf("create_view: %v", err)
+				return Reply{Text: "I couldn't post that view just now — mind asking again?"}, true
+			}
+			if text == "" {
+				text = "Here you go — it's in the view below."
+			}
+			return Reply{Text: text, Actions: []map[string]any{chip}}, true
 		}
 	}
 	actions := actionsFromToolUse(resp.Content)

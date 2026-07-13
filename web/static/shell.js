@@ -122,6 +122,7 @@ import "/static/apps/dnsimple.js";
 import "/static/apps/stripe.js";
 import "/static/apps/hubspot.js";
 import "/static/apps/github.js";
+import { openThreadView } from "/static/apps/views.js"; // views: bot-created data surfaces (docs/views.md); also registers the app
 import "/static/apps/emoji.js"; // /emoji — the command-panel reference app
 import "/static/apps/gif.js"; // /gif — Giphy search in a command panel (bring-your-own key; posts via ctx.host.gif)
 import { startTour } from "/static/apps/tutorial.js"; // also registers the /tutorial floor command
@@ -270,6 +271,10 @@ const CHIP_RUNNERS = {
   // stays as-is (returns null), since the tour appears below it in the feed.
   open_tutorial: () => (startTour((spec) => appendNotice(activeId, spec)), null),
   open_thread: (a) => (openThreadById(a.thread), null),
+  // Open a bot-created view in this chat (docs/views.md): pins the view's
+  // panel above the feed from state already folded here. Returns the in-place
+  // line when the view isn't in the fold (yet) — never throws.
+  open_view: (a) => openThreadView(activeId, a.view) || null,
   // Connected-service op: the tap IS the consent (a write chip's label carries
   // the manifest's confirm line). Lock the chip immediately so a double-tap
   // can't run the op twice; the run is async and its outcome lands as a private
@@ -336,6 +341,7 @@ const chipLabel = (a) =>
     open_profile: "Edit my profile",
     open_tutorial: "Take the tour",
     open_thread: "Open the chat",
+    open_view: "Open the view",
     service_op: `Run ${a.op} on ${a.service}`,
     service_research: `Look at ${(a.services || []).join(" & ")} (read-only)`,
     // The command IS the label (ui.js strips any free label) — a run_command
