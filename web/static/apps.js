@@ -1222,12 +1222,20 @@ let panelObserver = null; // (threadId, spec|null) => void
 export function setCommandPanelObserver(fn) {
   panelObserver = fn;
 }
+// Additive observers, for host chrome that mirrors panel state without owning
+// it (the shell's Views button names whatever the sidebar is showing). The
+// single set-slot above stays the command-host embed's — the two never fight.
+const panelObservers = new Set();
+export function addCommandPanelObserver(fn) {
+  panelObservers.add(fn);
+}
 export function notifyCommandPanel(threadId, spec) {
-  if (!panelObserver) return;
-  try {
-    panelObserver(threadId, spec || null);
-  } catch (e) {
-    console.error(e);
+  for (const fn of panelObserver ? [panelObserver, ...panelObservers] : [...panelObservers]) {
+    try {
+      fn(threadId, spec || null);
+    } catch (e) {
+      console.error(e);
+    }
   }
 }
 

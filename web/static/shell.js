@@ -111,6 +111,7 @@ import {
   closeCommandPanel,
   setMemoryStore,
   appGlyphInto,
+  addCommandPanelObserver,
 } from "/static/apps.js";
 // Register the mini-apps (side-effect imports). Each is a single self-contained
 // file (JS + its own CSS). Personal apps get their own sidebar thread; shared
@@ -3200,12 +3201,85 @@ function renderApp() {
   paintAvatar(document.getElementById("me-avatar"), session.name, () => avatarFor(myUserId));
   document.getElementById("me-btn").onclick = editProfile;
 
+  // The ▤ Views dropdown (beside the kebab): the chat's live views, plus
+  // Memory as the persistent view of an AI DM. Rebuilt on every open, so it
+  // always reflects the folded state of the thread you're looking at.
+  const vmenu = document.getElementById("views-menu");
+  const vmenuBtn = document.getElementById("views-menu-btn");
+  const closeVMenu = () => vmenu.classList.add("hidden");
+  vmenuBtn.onclick = (e) => {
+    e.stopPropagation();
+    closeTMenu(); // one header menu at a time
+    if (!vmenu.classList.contains("hidden")) return closeVMenu();
+    vmenu.replaceChildren();
+    // The standing last item closes whatever the sidebar is showing — the
+    // menu is the sidebar's home, so its off switch lives here too.
+    const entries = [...viewsMenuEntries(activeId)];
+    if (openPanelTitle[activeId]) entries.push({ label: "Close views sidebar", open: () => closeCommandPanel(activeId) });
+    for (const entry of entries) {
+      // A row is a DIV holding sibling buttons (open + remove) — a button
+      // can't legally nest a button, and browsers eject the inner one.
+      const row = document.createElement("div");
+      row.className = "menu-item views-item";
+      const b = document.createElement("button");
+      b.className = "views-item-main";
+      b.setAttribute("role", "menuitem");
+      // A command row (Close) is plain text; view rows carry their glyph.
+      if (entry.svg || entry.glyph) {
+        const g = document.createElement("span");
+        g.className = "views-item-glyph";
+        if (entry.svg) g.innerHTML = entry.svg; // static in-code SVG, never data
+        else g.textContent = entry.glyph;
+        b.appendChild(g);
+      }
+      const l = document.createElement("span");
+      l.className = "views-item-label";
+      l.textContent = entry.label;
+      b.appendChild(l);
+      b.onclick = () => {
+        closeVMenu();
+        entry.open();
+      };
+      row.appendChild(b);
+      // A bot view you're done with removes from here — the ✕ emits the
+      // existing view.remove event, so it leaves for every member and device
+      // (Memory and the close row aren't removable; they carry no remove).
+      if (entry.remove) {
+        const x = document.createElement("button");
+        x.className = "views-item-x";
+        x.setAttribute("aria-label", `Remove "${entry.label}"`);
+        x.innerHTML = ICON_X; // static in-code SVG
+        x.onclick = (e) => {
+          e.stopPropagation();
+          closeVMenu();
+          entry.remove();
+        };
+        row.appendChild(x);
+      }
+      vmenu.appendChild(row);
+    }
+    vmenu.classList.remove("hidden");
+  };
+  document.addEventListener("click", (e) => {
+    if (e.target !== vmenuBtn && !vmenu.contains(e.target)) closeVMenu();
+  });
+  // A view folding in (or out of) the open thread re-paints the button.
+  document.addEventListener("lchat:views-changed", () => paintViewsMenu(activeId));
+  // Mirror what the sidebar is showing: the button reads "Open" at rest and
+  // the open view's own name while one is up (additive observer — the
+  // command-host embed keeps the set-slot).
+  addCommandPanelObserver((threadId, spec) => {
+    openPanelTitle[threadId] = (spec && spec.title) || "";
+    if (threadId === activeId) paintViewsMenu(threadId);
+  });
+
   // Per-thread kebab (thread header): rename group / view members.
   const tmenu = document.getElementById("thread-menu");
   const tmenuBtn = document.getElementById("thread-menu-btn");
   const closeTMenu = () => tmenu.classList.add("hidden");
   tmenuBtn.onclick = (e) => {
     e.stopPropagation();
+    closeVMenu(); // one header menu at a time
     if (nativeMenu) return openNativeMenu(tmenu, tmenuBtn); // native NSMenu on the Mac app
     tmenu.classList.toggle("hidden");
   };
@@ -3709,6 +3783,57 @@ function stashAppPane(id) {
 // openThread so membership changes (add/remove people) can refresh it in place —
 // openThread now early-returns for the already-open thread (feed cache), so it
 // can't be reused to re-render the header.
+// threadHasAIPeer: is this a DM whose other member is an AI agent? Gates the
+// memory surfaces (docs/eleven-memory.md) — the ⋮ Memory item and the Views
+// dropdown's persistent Memory entry.
+function threadHasAIPeer(id) {
+  const t = threads.find((x) => x.id === id);
+  if (!t || t.kind !== "dm") return false;
+  return (t.members || []).some((uid) => {
+    const e = roster.find((x) => x.user_id === uid);
+    return e && e.is_agent && e.kind === "ai";
+  });
+}
+
+// viewsMenuEntries: what the ▤ Views dropdown offers for a thread — Memory
+// (the persistent view of an AI DM) first, then every live bot view, newest
+// first (the same order /views shows). Empty = the button hides.
+function viewsMenuEntries(id) {
+  const entries = [];
+  if (threadHasAIPeer(id)) entries.push({ glyph: "🧠", label: "Memory", open: () => openMemoryPanel(id) });
+  const st = appStateFor(id, "views");
+  const views = st && Array.isArray(st.views) ? st.views : [];
+  for (const v of views.slice().reverse()) {
+    entries.push({
+      glyph: v.glyph || "▤",
+      label: v.title,
+      open: () => openThreadView(id, v.id),
+      remove: () => {
+        // If the sidebar is showing this very view, close it with the removal.
+        if (openPanelTitle[id] === v.title) closeCommandPanel(id);
+        emitAppEvent(id, { type: "view.remove", id: v.id });
+      },
+    });
+  }
+  return entries;
+}
+
+// paintViewsMenu shows the ▤ button only where the dropdown has something to
+// offer. Called from paintThreadHeader and whenever a view folds (views.js
+// pokes lchat:views-changed), so a view arriving mid-conversation surfaces
+// the button without a reload.
+const openPanelTitle = {}; // threadId → title of the open command panel ("" = none)
+
+function paintViewsMenu(id) {
+  const wrap = document.getElementById("views-menu-wrap");
+  if (!wrap) return;
+  wrap.classList.toggle("hidden", !id || (viewsMenuEntries(id).length === 0 && !openPanelTitle[id]));
+  // At rest the button offers "Open"; while a view is up it names it — the
+  // header tells you where you are, not just what exists.
+  const label = document.getElementById("views-menu-label");
+  if (label) label.textContent = (id && openPanelTitle[id]) || "Open";
+}
+
 function paintThreadHeader(id) {
   const t = threads.find((x) => x.id === id);
   const isGroup = t && t.kind === "group";
@@ -3763,6 +3888,7 @@ function paintThreadHeader(id) {
   }
   document.getElementById("thread-pin").textContent = pinned[id] ? "Unpin chat" : "Pin chat";
   document.getElementById("thread-mute").textContent = muted[id] ? "Unmute chat" : "Mute chat";
+  paintViewsMenu(id);
   // End conversation is a DM-only act (issue #578) — and once ended, the
   // banner's Reopen is the way back, so the item hides on a closed DM too.
   document.getElementById("thread-end").style.display = t && t.kind === "dm" && !dmClosed[id] ? "" : "none";
