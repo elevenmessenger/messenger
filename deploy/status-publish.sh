@@ -546,9 +546,12 @@ build_fleet() {
   # is deliberately this box's own view, not the fleet total.) The optional
   # region is the operator-set coarse continent + country word pair (see
   # PRIVACY) — absent env, absent key, never guessed; escaped like the version
-  # strings so a quote can't break out of the SQL literal. Peers don't carry
-  # always_on/region (both stay local-box-only concepts for now — an honest
-  # limitation, not a bug).
+  # strings so a quote can't break out of the SQL literal. A peer's region
+  # (if its own LCHAT_BOX_REGION is set — meshstats.go's boxRegion) rides
+  # through automatically: mesh_peer_boxes inserts each peer's whole
+  # self-published object verbatim, so an extra key needs no bash change
+  # here. `always_on` stays a genuinely local-box-only concept, though — no
+  # peer publishes one.
   local boxes peer_boxes region_kv=""
   # Resolved here, not at file top: DRY_RUN/argv must be parsed first so the
   # dry-run's no-live-probes guard actually guards (and the dry-run fixture's
@@ -1328,8 +1331,11 @@ EOF
     # (echo + foxtrot, 2 of them) — otherwise the fleet-wide awake/asleep sum
     # below goes negative, which would mean the fixture models an impossible
     # state, not a real one.
+    # region present here (unlike an earlier version of this fixture) —
+    # exercises a peer that HAS set its own LCHAT_BOX_REGION, proving the
+    # merge's raw passthrough carries an extra key with no bash-side change.
     cat > "$FIXDIR/mesh-peers.json" <<'EOF'
-[{"label":"turing-orienteering","awake":1,"asleep":1,"load":"busy"}]
+[{"label":"turing-orienteering","awake":1,"asleep":1,"load":"busy","region":"UK · London"}]
 EOF
   fi
 

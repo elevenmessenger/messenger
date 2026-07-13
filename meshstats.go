@@ -117,6 +117,20 @@ var boxLabelActions = []string{
 	"spelunking", "kayaking", "orienteering", "puppeteering", "tinkering",
 }
 
+// boxRegion resolves this box's coarse region for peer publishing, straight
+// from LCHAT_BOX_REGION — an explicit operator override only. Unlike
+// status-publish.sh's own box_region() (which prefers auto-detecting via
+// Hetzner/AWS instance metadata for the LOCAL box, falling back to a hand-set
+// override), a mesh peer publishes here from the Go binary, which has no
+// metadata-probing code of its own — so this box's operator sets the string
+// once in its router.env, same coarse "continent · country" shape, and it
+// rides through status-publish.sh's mesh_peer_boxes unchanged (that merge is
+// already a raw passthrough of the whole published object). Empty env means
+// omitted, never guessed.
+func boxRegion() string {
+	return os.Getenv("LCHAT_BOX_REGION")
+}
+
 // machineIDPath is a seam for tests, matching meminfoPath's convention.
 var machineIDPath = "/etc/machine-id"
 
@@ -145,7 +159,19 @@ func boxLabel() string {
 // computeBoxStats builds this box's publishable snapshot: asleep is derived
 // (every hibernating route not currently awake), never separately probed, so
 // the two counts can never disagree with each other.
-func computeBoxStats(reg *Registry, act *activatorSvc) activator.BoxStats {
+//
+// hib only counts routes THIS box currently HRW-owns (mesh.owns — nil mesh,
+// e.g. in tests that don't exercise the mesh, counts everything). Without
+// this filter, a mesh-replicated route is known to (and counted by) every
+// peer it's been seeded onto, so two boxes would each report it — correctly,
+// from each one's own local blind spot — and the Fleet page's per-box rows
+// would visibly overlap (the same instance reads as "asleep" on more than one
+// host, with no way to tell it's the same instance). Filtering to the sole
+// current owner makes every box's row a genuine, non-overlapping partition of
+// the fleet: an out-of-scope route (mesh.owns always true for those, since
+// only one box was ever going to have its row anyway) still counts locally,
+// exactly as before mesh placement existed.
+func computeBoxStats(reg *Registry, act *activatorSvc, mesh *meshSvc) activator.BoxStats {
 	routes, err := reg.list()
 	if err != nil {
 		log.Printf("mesh: stats: list routes: %v", err)
@@ -153,15 +179,19 @@ func computeBoxStats(reg *Registry, act *activatorSvc) activator.BoxStats {
 	}
 	hib := 0
 	for _, r := range routes {
-		if r.Kind == "instance" && r.Hibernate {
-			hib++
+		if r.Kind != "instance" || !r.Hibernate {
+			continue
 		}
+		if mesh != nil && !mesh.owns(r.Host) {
+			continue // a live peer owns it — that box's own snapshot counts it, not this one
+		}
+		hib++
 	}
 	awake := act.awakeCount()
 	asleep := hib - awake
 	load, _ := memLoadWord() // "" (omitted) when unknown
 
-	return activator.BoxStats{Label: boxLabel(), Awake: &awake, Asleep: &asleep, Load: load}
+	return activator.BoxStats{Label: boxLabel(), Awake: &awake, Asleep: &asleep, Load: load, Region: boxRegion()}
 }
 
 // startStatsReporter runs alongside the mesh (wired only when mesh != nil,
@@ -169,11 +199,11 @@ func computeBoxStats(reg *Registry, act *activatorSvc) activator.BoxStats {
 // for as long as the process runs — like the router's other background
 // loops (e.g. its registry-watcher poll), it has no graceful stop; the
 // process exiting is what stops it.
-func startStatsReporter(store *activator.HeartbeatStore, self string, reg *Registry, act *activatorSvc) {
+func startStatsReporter(store *activator.HeartbeatStore, self string, reg *Registry, act *activatorSvc, mesh *meshSvc) {
 	report := func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		if err := store.PutStats(ctx, self, computeBoxStats(reg, act)); err != nil {
+		if err := store.PutStats(ctx, self, computeBoxStats(reg, act, mesh)); err != nil {
 			log.Printf("mesh: stats: publish failed: %v", err)
 		}
 	}
