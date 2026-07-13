@@ -75,14 +75,19 @@ const meshForwardedHeader = "X-Lchat-Mesh-Forwarded"
 
 const (
 	// meshHeartbeatInterval paces the PUT + LIST beat. Membership changes are
-	// rare events; this is liveness, not coordination.
-	meshHeartbeatInterval = 15 * time.Second
+	// rare events; this is liveness, not coordination — and each beat is two
+	// S3 Tier-1 requests, so 15s cost ~11.5k requests/day per box (~$21/yr)
+	// for nothing membership-shaped in return. Slower still would work, but
+	// staleness (3 beats) rides on this, and 3m dead-box detection already
+	// sits well inside the lease expiry that actually gates takeover.
+	meshHeartbeatInterval = 60 * time.Second
 	// meshStaleAfter is how old a heartbeat may be before its box is presumed
 	// dead — three missed beats. It's judged against the reader's clock but
 	// the timestamp is S3's LastModified (the bucket's clock), so only
-	// reader-vs-S3 skew matters, tiny against 45s. Together with the ~30s
-	// lease TTL this bounds failover: a hard-killed box's hosts wake elsewhere
-	// once its heartbeat is stale AND its leases expire.
+	// reader-vs-S3 skew matters, tiny against 3m. Together with the lease
+	// TTL (activator.LeaseTTL, 15m) this bounds failover: a hard-killed box's
+	// hosts wake elsewhere once its heartbeat is stale AND its leases expire —
+	// lease-dominated, so ~15m.
 	meshStaleAfter = 3 * meshHeartbeatInterval
 )
 
