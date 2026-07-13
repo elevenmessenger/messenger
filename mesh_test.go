@@ -424,6 +424,7 @@ func TestMeshDomainScopingBypassesHRW(t *testing.T) {
 // no registry row for it (see the inScope doc comment).
 func TestMeshFromEnvRequiresDomains(t *testing.T) {
 	t.Setenv("LCHAT_MESH_SELF", "https://box-a.internal")
+	t.Setenv("LCHAT_MESH_TOKEN", "shared-secret")
 	t.Setenv("LCHAT_MESH_DOMAINS", "")
 	if _, err := meshFromEnv(&hibernateConfig{Bucket: "b", Region: "eu-west-1"}); err == nil {
 		t.Fatal("mesh without LCHAT_MESH_DOMAINS should be a config error")
@@ -436,6 +437,27 @@ func TestMeshFromEnvRequiresDomains(t *testing.T) {
 	}
 	if len(m.domains) != 2 || m.domains[0] != "11ch.at" || m.domains[1] != "11relay.com" {
 		t.Fatalf("domains = %v, want the parsed, trimmed, lowercased list", m.domains)
+	}
+}
+
+// meshFromEnv refuses to start the mesh without a shared route-replication
+// secret — an unauthenticated /api/mesh/route would let any caller hand this
+// box arbitrary routes (see meshreplicate.go).
+func TestMeshFromEnvRequiresToken(t *testing.T) {
+	t.Setenv("LCHAT_MESH_SELF", "https://box-a.internal")
+	t.Setenv("LCHAT_MESH_DOMAINS", "11ch.at")
+	t.Setenv("LCHAT_MESH_TOKEN", "")
+	if _, err := meshFromEnv(&hibernateConfig{Bucket: "b", Region: "eu-west-1"}); err == nil {
+		t.Fatal("mesh without LCHAT_MESH_TOKEN should be a config error")
+	}
+
+	t.Setenv("LCHAT_MESH_TOKEN", "shared-secret")
+	m, err := meshFromEnv(&hibernateConfig{Bucket: "b", Region: "eu-west-1"})
+	if err != nil || m == nil {
+		t.Fatalf("valid token: %v, %v", m, err)
+	}
+	if m.token != "shared-secret" {
+		t.Fatalf("token = %q, want it read through", m.token)
 	}
 }
 
@@ -616,9 +638,11 @@ func TestMeshOffTripwire(t *testing.T) {
 // meshFromEnv: unset = off (nil, nil — the zero-change default); set without
 // the hibernation bucket = a loud config error; malformed URLs rejected.
 func TestMeshFromEnv(t *testing.T) {
-	// A valid domain allowlist throughout — TestMeshFromEnvRequiresDomains
-	// covers the missing-domains case on its own.
+	// A valid domain allowlist and token throughout —
+	// TestMeshFromEnvRequiresDomains/TestMeshFromEnvRequiresToken cover their
+	// missing cases on their own.
 	t.Setenv("LCHAT_MESH_DOMAINS", "11ch.at")
+	t.Setenv("LCHAT_MESH_TOKEN", "shared-secret")
 
 	t.Setenv("LCHAT_MESH_SELF", "")
 	if m, err := meshFromEnv(&hibernateConfig{Bucket: "b"}); err != nil || m != nil {

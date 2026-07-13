@@ -99,6 +99,7 @@ type meshSvc struct {
 	self       string // this box's peer base URL — its mesh identity
 	store      meshStore
 	domains    []string // LCHAT_MESH_DOMAINS, lowercased — see inScope. Empty = unrestricted (test convenience only; meshFromEnv always supplies a non-empty list)
+	token      string   // LCHAT_MESH_TOKEN — shared secret authenticating box-to-box route replication (meshreplicate.go); empty = unrestricted (test convenience only)
 	interval   time.Duration
 	staleAfter time.Duration
 	now        func() time.Time // a seam for the unit tests' clock
@@ -135,7 +136,10 @@ func newMesh(self string, store meshStore, domains []string) *meshSvc {
 // comma-list shape as LCHAT_WILDCARD_DOMAINS, parsed by the same
 // splitDomains): failing loudly here beats silently letting HRW "place" a
 // host onto a box that has no registry row for it (a 404, not a graceful
-// wake) or that could never get it a matching cert — see inScope.
+// wake) or that could never get it a matching cert — see inScope. And
+// LCHAT_MESH_TOKEN, the shared secret every mesh member authenticates
+// box-to-box route replication with (meshreplicate.go) — without it any box
+// could hand any other box arbitrary routes.
 func meshFromEnv(hc *hibernateConfig) (*meshSvc, error) {
 	self := strings.TrimSpace(os.Getenv("LCHAT_MESH_SELF"))
 	if self == "" {
@@ -148,6 +152,10 @@ func meshFromEnv(hc *hibernateConfig) (*meshSvc, error) {
 	if len(domains) == 0 {
 		return nil, errors.New("LCHAT_MESH_SELF set but LCHAT_MESH_DOMAINS missing — mesh placement needs an explicit domain allowlist so HRW never assigns a host to a box that has no registry row for it or can't obtain it a matching cert; set it to the domains every mesh member can serve (typically the same value as LCHAT_WILDCARD_DOMAINS)")
 	}
+	token := strings.TrimSpace(os.Getenv("LCHAT_MESH_TOKEN"))
+	if token == "" {
+		return nil, errors.New("LCHAT_MESH_SELF set but LCHAT_MESH_TOKEN missing — route replication between mesh members needs a shared secret; generate one and set it identically on every mesh box")
+	}
 	self = strings.TrimRight(self, "/")
 	u, err := url.Parse(self)
 	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") || u.Path != "" {
@@ -157,7 +165,9 @@ func meshFromEnv(hc *hibernateConfig) (*meshSvc, error) {
 	if err != nil {
 		return nil, fmt.Errorf("mesh heartbeat store: %w", err)
 	}
-	return newMesh(self, store, domains), nil
+	m := newMesh(self, store, domains)
+	m.token = token
+	return m, nil
 }
 
 // start registers this box (one synchronous beat, so the first sweep and the
@@ -262,17 +272,24 @@ func (m *meshSvc) liveBoxes() []string {
 // hosts under a configured LCHAT_MESH_DOMAINS domain are ever hashed across
 // boxes; everything else always resolves to whichever box is asked — correct
 // because registerInstance only ever replicates a route to the boxes covered
-// by those same domains (control.go), so no other box has a row for it
+// by those same domains (meshreplicate.go), so no other box has a row for it
 // anyway, and this box (which was asked) is the only one that could possibly
 // serve it. An empty domain list is unrestricted — a test-construction
 // convenience (direct newMesh callers exercising bare HRW); meshFromEnv
 // always supplies a non-empty list in production.
 func (m *meshSvc) inScope(host string) bool {
-	if len(m.domains) == 0 {
+	return hostInDomains(host, m.domains)
+}
+
+// hostInDomains is inScope's matching rule, factored out so `lchat mesh-seed`
+// (meshreplicate.go) can filter routes to replicate without needing a full
+// meshSvc: host equals a configured domain, or is a subdomain of one.
+func hostInDomains(host string, domains []string) bool {
+	if len(domains) == 0 {
 		return true
 	}
 	host = strings.ToLower(host)
-	for _, d := range m.domains {
+	for _, d := range domains {
 		if host == d || strings.HasSuffix(host, "."+d) {
 			return true
 		}

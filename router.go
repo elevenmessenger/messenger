@@ -405,11 +405,22 @@ func runRouter(args []string) {
 		http.Redirect(w, r, "https://"+host+r.URL.RequestURI(), http.StatusFound)
 	})
 
+	// The mesh route-replication endpoint (meshreplicate.go) only exists when
+	// the mesh is on — everything else keeps proxying straight through rt, so
+	// a non-mesh box's HTTPS handler is byte-identical to before this existed.
+	var httpsHandler http.Handler = rt
+	if mesh != nil {
+		mux := http.NewServeMux()
+		mux.Handle("POST /api/mesh/route", meshRouteHandler(reg, rt, mesh.token))
+		mux.Handle("/", rt)
+		httpsHandler = mux
+	}
+
 	// ReadHeaderTimeout guards the public front door against Slowloris-style slow-
 	// header connection exhaustion. No ReadTimeout/WriteTimeout — those would break
 	// long-lived proxied WebSockets.
 	httpSrv := &http.Server{Addr: *httpAddr, Handler: m.HTTPHandler(httpFallback), ReadHeaderTimeout: 10 * time.Second}
-	httpsSrv := &http.Server{Addr: *httpsAddr, Handler: rt, TLSConfig: tlsCfg, ReadHeaderTimeout: 10 * time.Second}
+	httpsSrv := &http.Server{Addr: *httpsAddr, Handler: httpsHandler, TLSConfig: tlsCfg, ReadHeaderTimeout: 10 * time.Second}
 
 	// :80 serves the ACME HTTP-01 challenge and redirects everything else to https.
 	go func() {
