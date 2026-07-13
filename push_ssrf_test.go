@@ -10,13 +10,13 @@ import (
 // validatePushEndpoint is the ingest guard: only plain https URLs with a host.
 func TestValidatePushEndpoint(t *testing.T) {
 	bad := []string{
-		"",                                    // empty
-		"http://fcm.googleapis.com/x",         // not https
-		"http://169.254.169.254/latest",       // http + cloud metadata
-		"https://",                            // no host
-		"ftp://example.com/x",                 // wrong scheme
-		"file:///etc/passwd",                  // wrong scheme
-		"http://[::1]/x",                      // not https (loopback)
+		"",                              // empty
+		"http://fcm.googleapis.com/x",   // not https
+		"http://169.254.169.254/latest", // http + cloud metadata
+		"https://",                      // no host
+		"ftp://example.com/x",           // wrong scheme
+		"file:///etc/passwd",            // wrong scheme
+		"http://[::1]/x",                // not https (loopback)
 	}
 	for _, e := range bad {
 		if err := validatePushEndpoint(e); err == nil {

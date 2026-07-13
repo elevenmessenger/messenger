@@ -349,7 +349,7 @@ func TestBotBuildsCompanionCommandApp(t *testing.T) {
 			{"type": "text", "text": "Building it."},
 			{"type": "tool_use", "name": "create_app", "input": map[string]any{
 				"name": "habit", "title": "Habits", "glyph": "🌱",
-				"spec": "a habit tracker; /habit adds one; the thread reads as a conversation",
+				"spec":     "a habit tracker; /habit adds one; the thread reads as a conversation",
 				"commands": []any{map[string]any{"name": "/habit", "desc": "Track a habit", "args": "<name>"}},
 			}},
 		},

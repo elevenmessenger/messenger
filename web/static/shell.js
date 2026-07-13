@@ -23,6 +23,8 @@ import {
   b64urlToBytes,
   randomSecret,
   deriveInvite,
+  bindMac,
+  verifyBindMac,
   mintBrandingKey,
   deriveBrandingKey,
 } from "/static/crypto.js";
@@ -1495,6 +1497,56 @@ async function applyRoster(r) {
   // they send anything before answering, recipients never see a blank sender.
   setCurrentUser(myUserId, session.name || "New member"); // let apps do per-user logic (e.g. poll "your vote")
   if (instanceKey) await decryptRosterLabels();
+  verifyInviteBindings(); // KT: check any invitees we hold bind keys for (#573)
+}
+
+// ---- key transparency: verify-before-wrap (advisory, #573) ----------------
+// The inviter is the one member who holds T for a joiner, so only they can
+// check the bind-MAC. We stash each invitee's bind key at invite time, and
+// once they've joined + published a key, confirm the roster key is the one
+// THEY published — not a substitute the server slipped in. Advisory by design
+// (Paul's call): a mismatch records an integrity alert (raising the banner),
+// never blocks a wrap. A verified binding is dropped (the key can't change —
+// setUserPublicKey never overwrites it). Absence of a bind-MAC (a pre-KT
+// member) is "unverified", not an alarm.
+const INVITE_BINDS_KEY = "lchat_invite_binds";
+function loadInviteBinds() {
+  try {
+    return JSON.parse(localStorage.getItem(INVITE_BINDS_KEY) || "{}") || {};
+  } catch {
+    return {};
+  }
+}
+function rememberInviteBindKey(uid, bindKey) {
+  if (!uid || !bindKey) return;
+  const m = loadInviteBinds();
+  m[uid] = bindKey;
+  localStorage.setItem(INVITE_BINDS_KEY, JSON.stringify(m));
+}
+async function verifyInviteBindings() {
+  const m = loadInviteBinds();
+  const uids = Object.keys(m);
+  if (!uids.length) return;
+  let changed = false;
+  for (const uid of uids) {
+    const e = roster.find((x) => x.user_id === uid);
+    if (!e || !e.public_key) continue; // hasn't joined/keyed yet — check later
+    if (!e.bind_mac) continue; // pre-KT member: unverifiable, not a failure
+    let ok = false;
+    try {
+      ok = await verifyBindMac(m[uid], e.public_key, e.bind_mac);
+    } catch {
+      continue;
+    }
+    if (ok) {
+      delete m[uid]; // verified once and forever (the key can't be re-registered)
+      changed = true;
+    } else {
+      integrity.recordAlert("key-substitution", uid);
+      renderIntegrityBanner();
+    }
+  }
+  if (changed) localStorage.setItem(INVITE_BINDS_KEY, JSON.stringify(m));
 }
 
 // People's display names arrive encrypted under the instance key (label_blob).
@@ -3957,6 +4009,8 @@ function integrityAlertMessage(kind) {
       return "This space's activity record doesn't hold together as it should — a sign it may have been altered.";
     case "bad-proof":
       return "The server couldn't prove one of your messages is in this space's activity record — a sign the record may have been altered.";
+    case "key-substitution":
+      return "The key shown for someone you invited isn't the one they set up with. The server may have swapped in its own key to read your messages — don't share anything sensitive, and check with them on another channel.";
     default:
       return "This space failed an integrity check.";
   }
@@ -10535,7 +10589,7 @@ function keylessInviteReason() {
 
 async function inviteSomeone(name, tierID = "") {
   const T = randomSecret();
-  const { id, wrapKey, claimHash } = await deriveInvite(T);
+  const { id, wrapKey, claimHash, bindKey } = await deriveInvite(T);
   const { key, b64 } = await generateKey();
   const me = roster.find((e) => e.user_id === myUserId);
   if (!me || !me.public_key) throw friendlyError("Your account is still loading — give it a second and try again.");
@@ -10556,6 +10610,10 @@ async function inviteSomeone(name, tierID = "") {
   threadKeys[r.thread_id] = key;
   threadKeyB64[r.thread_id] = b64;
   inviteLinks[r.thread_id] = inviteLink(name, T);
+  // Key transparency (#573): stash the T-derived bind key against the invitee's
+  // user id, so once they join and publish a key, verifyInviteBindings() can
+  // confirm the roster key is the one THEY published (not a server substitute).
+  if (r.user_id) rememberInviteBindKey(r.user_id, bindKey);
   // Add the (keyless) invitee to our local roster now, so the pending DM titles by
   // their name straight away — without waiting for the next connections reload.
   if (r.user_id && !roster.some((e) => e.user_id === r.user_id)) {
@@ -11245,16 +11303,17 @@ function doSignout() {
 // for a new person; unwrap the shipped one for an added device), register the
 // public key, and store the session.
 async function claimInvite(T, name) {
-  const { id, wrapKey, claimSecret } = await deriveInvite(T);
+  const { id, wrapKey, claimSecret, bindKey } = await deriveInvite(T);
   const info = await (await fetch(`/api/key-invite/${encodeURIComponent(id)}`)).json();
   if (!info.ok) throw new Error("invite unavailable");
-  let pub, priv, wrappedSelf = "";
+  let pub, priv, wrappedSelf = "", addDevice = false;
   if (info.wrapped) {
     const payload = await decrypt(wrapKey, info.wrapped);
     if (payload.priv) {
       // Add-device link: it carries this user's own keypair.
       pub = payload.pub;
       priv = payload.priv;
+      addDevice = true;
     } else if (payload.threadKey) {
       // User invite: a new person joining into a DM — fresh keypair, and re-wrap the
       // DM key to it so we can read the chat straight away. (Paste-to-join only runs
@@ -11279,10 +11338,14 @@ async function claimInvite(T, name) {
     })
   ).json();
   if (!claim.ok || !claim.token) throw new Error("claim failed");
+  // Key transparency (#573): a fresh joiner MACs its public key under the
+  // T-derived bind key so the inviter can verify it. Add-device re-registers an
+  // existing key (its original binding stands), so no MAC here.
+  const mac = !addDevice && bindKey ? await bindMac(bindKey, pub) : "";
   await fetch("/api/pubkey", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ token: claim.token, public_key: pub }),
+    body: JSON.stringify({ token: claim.token, public_key: pub, bind_mac: mac }),
   });
   localStorage.setItem(SESSION_KEY, JSON.stringify({ token: claim.token, name, userPub: pub, userPriv: priv }));
   // Land straight in the DM this invite created (boot opens it).

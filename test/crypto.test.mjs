@@ -12,6 +12,8 @@ import {
   bytesToB64url,
   randomSecret,
   deriveInvite,
+  bindMac,
+  verifyBindMac,
   wrapGroupKey,
   unwrapGroupKey,
   generateUserKeypair,
@@ -182,6 +184,34 @@ await test("branding key: pinned KDF vector decrypts", async () => {
   const blob = "uu9h74mrboFkgWSzYhnd67QKxlD7k9t6nJ79flw9UKkdkTMIZRTtxOcBW-ivDIckbudRf9uB64AXiGB4qcPfOA";
   const opened = await decrypt(await deriveBrandingKey(b, salt), blob);
   assert.deepEqual(opened, { name: "Vector Pin", emoji: "🔏" });
+});
+
+await test("bindKey is deterministic from T and domain-separated", async () => {
+  const T = randomSecret();
+  const a = await deriveInvite(T);
+  const b = await deriveInvite(T);
+  assert.equal(a.bindKey, b.bindKey, "same T → same bindKey");
+  const c = await deriveInvite(randomSecret());
+  assert.notEqual(a.bindKey, c.bindKey, "different T → different bindKey");
+  // bindKey must not equal the other derivations (domain separation).
+  assert.notEqual(a.bindKey, a.claimSecret);
+});
+
+await test("bindMac verifies for the right key+pubkey and fails otherwise", async () => {
+  const { bindKey } = await deriveInvite(randomSecret());
+  const { publicKey: pub } = await generateUserKeypair();
+  const mac = await bindMac(bindKey, pub);
+  assert.equal(await verifyBindMac(bindKey, pub, mac), true, "correct MAC verifies");
+  // Wrong (substituted) public key must NOT verify — the whole point.
+  const { publicKey: evilPub } = await generateUserKeypair();
+  assert.equal(await verifyBindMac(bindKey, evilPub, mac), false, "substituted key rejected");
+  // Wrong bind key (a different invite's T) must not verify.
+  const { bindKey: otherKey } = await deriveInvite(randomSecret());
+  assert.equal(await verifyBindMac(otherKey, pub, mac), false, "wrong bindKey rejected");
+  // Malformed inputs return false, never throw.
+  assert.equal(await verifyBindMac(bindKey, pub, "not-base64!!"), false);
+  assert.equal(await verifyBindMac("", pub, mac), false);
+  assert.equal(await verifyBindMac(bindKey, pub, ""), false);
 });
 
 console.log(failures === 0 ? "\nALL PASSED" : `\n${failures} FAILED`);

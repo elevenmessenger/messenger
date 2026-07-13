@@ -103,10 +103,13 @@ async function sha256hex(str) {
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-// deriveInvite returns { id, wrapKey, claimSecret, claimHash } from the secret T,
-// each domain-separated. claimSecret proves knowledge of T when claiming; claimHash
-// is what the inviter hands the server to store. The server keeps only id + claimHash,
-// so reading the DB isn't enough to claim — you still need T to derive claimSecret.
+// deriveInvite returns { id, wrapKey, claimSecret, claimHash, bindKey } from the
+// secret T, each domain-separated. claimSecret proves knowledge of T when
+// claiming; claimHash is what the inviter hands the server to store. bindKey is
+// the key-transparency binding key (#573): the joiner MACs its published public
+// key under it so a T-holder (the inviter) can verify the roster key wasn't
+// substituted (bindMac / verifyBindMac). The server keeps only id + claimHash,
+// so reading the DB isn't enough to claim OR to forge a bind-MAC — both need T.
 export async function deriveInvite(tB64) {
   const idd = await hkdf(tB64, "lchat-invite-id");
   const idBits = await crypto.subtle.deriveBits(idd.params, idd.ikm, 256);
@@ -118,7 +121,34 @@ export async function deriveInvite(tB64) {
   const claimBits = await crypto.subtle.deriveBits(cld.params, cld.ikm, 256);
   const claimSecret = bytesToB64url(new Uint8Array(claimBits));
   const claimHash = await sha256hex(claimSecret);
-  return { id: bytesToB64url(new Uint8Array(idBits)), wrapKey, claimSecret, claimHash };
+  const bkd = await hkdf(tB64, "lchat-invite-bind");
+  const bindBits = await crypto.subtle.deriveBits(bkd.params, bkd.ikm, 256);
+  const bindKey = bytesToB64url(new Uint8Array(bindBits));
+  return { id: bytesToB64url(new Uint8Array(idBits)), wrapKey, claimSecret, claimHash, bindKey };
+}
+
+// bindMac / verifyBindMac — the key-transparency binding (#573,
+// docs/tamper-evidence.md). The joiner signs its published public key string
+// with HMAC-SHA256 under bindKey (derived from the invite secret T); the server
+// stores the MAC beside the key and serves it in the roster. A client that
+// holds T for that invite (the inviter) recomputes and verifies before it
+// trusts/wraps to the member — catching a server that substituted its own key.
+// MAC over the base64url public-key STRING (what the roster hands verifiers),
+// so signer and verifier can't disagree on the input encoding.
+export async function bindMac(bindKeyB64, pubB64) {
+  const key = await crypto.subtle.importKey("raw", b64urlToBytes(bindKeyB64), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const sig = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(pubB64));
+  return bytesToB64url(new Uint8Array(sig));
+}
+
+export async function verifyBindMac(bindKeyB64, pubB64, macB64) {
+  if (!bindKeyB64 || !pubB64 || !macB64) return false;
+  try {
+    const key = await crypto.subtle.importKey("raw", b64urlToBytes(bindKeyB64), { name: "HMAC", hash: "SHA-256" }, false, ["verify"]);
+    return await crypto.subtle.verify("HMAC", key, b64urlToBytes(macB64), new TextEncoder().encode(pubB64));
+  } catch {
+    return false; // malformed MAC/key never throws — a bad MAC is a "false", surfaced by the caller
+  }
 }
 
 // wrap/unwrap the group key (base64url) under a derived wrapping CryptoKey.

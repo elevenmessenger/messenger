@@ -72,7 +72,7 @@ func TestAdminAuthGating(t *testing.T) {
 func TestRenameUser(t *testing.T) {
 	ts, srv := newTestServer(t)
 	uid, _ := srv.db.createUser("Claude")
-	srv.db.setUserPublicKey(uid, "pub-bot")
+	srv.db.setUserPublicKey(uid, "pub-bot", "")
 	srv.db.setUserAgent(uid) // only bots have an admin-settable plaintext name now
 
 	if r, _ := http.Post(ts.URL+"/api/admin/users/"+uid+"/label", "application/json", strings.NewReader(`{"label":"Eleven"}`)); r.StatusCode != http.StatusUnauthorized {
@@ -784,7 +784,7 @@ func TestPostThreadDedupesDM(t *testing.T) {
 		if err != nil || !ok {
 			t.Fatalf("claimKeyInvite %s: ok=%v err=%v", label, ok, err)
 		}
-		if err := srv.db.setUserPublicKey(u, "pub-"+label); err != nil {
+		if err := srv.db.setUserPublicKey(u, "pub-"+label, ""); err != nil {
 			t.Fatalf("setUserPublicKey %s: %v", label, err)
 		}
 		return tk, u
@@ -845,7 +845,7 @@ func TestThreadHiddenAndRemove(t *testing.T) {
 		if err != nil || !ok {
 			t.Fatalf("claimKeyInvite %s: ok=%v err=%v", label, ok, err)
 		}
-		if err := srv.db.setUserPublicKey(u, "pub-"+label); err != nil {
+		if err := srv.db.setUserPublicKey(u, "pub-"+label, ""); err != nil {
 			t.Fatalf("setUserPublicKey %s: %v", label, err)
 		}
 		return tk, u
@@ -1165,7 +1165,7 @@ func joinedMember(t *testing.T, srv *Server, label string) (token, userID, threa
 	if err != nil || !ok {
 		t.Fatalf("claimKeyInvite: ok=%v err=%v", ok, err)
 	}
-	if err := srv.db.setUserPublicKey(uid, "pub-"+label); err != nil {
+	if err := srv.db.setUserPublicKey(uid, "pub-"+label, ""); err != nil {
 		t.Fatalf("setUserPublicKey: %v", err)
 	}
 	tid, err := srv.db.createThread("group", "", []ThreadMemberKey{{UserID: uid, Wrapped: "wrap"}})
@@ -1868,7 +1868,7 @@ func TestOpenGroups(t *testing.T) {
 		if err != nil || !ok {
 			t.Fatalf("claimKeyInvite %s: ok=%v err=%v", label, ok, err)
 		}
-		if err := srv.db.setUserPublicKey(u, "pub-"+label); err != nil {
+		if err := srv.db.setUserPublicKey(u, "pub-"+label, ""); err != nil {
 			t.Fatalf("setUserPublicKey %s: %v", label, err)
 		}
 		return tk, u
@@ -2079,7 +2079,7 @@ func TestDefaultGroups(t *testing.T) {
 		if err != nil || !ok {
 			t.Fatalf("claimKeyInvite %s: ok=%v err=%v", label, ok, err)
 		}
-		if err := srv.db.setUserPublicKey(u, "pub-"+label); err != nil {
+		if err := srv.db.setUserPublicKey(u, "pub-"+label, ""); err != nil {
 			t.Fatalf("setUserPublicKey %s: %v", label, err)
 		}
 		return tk, u
@@ -2195,7 +2195,7 @@ func TestTiers(t *testing.T) {
 		if err != nil || !ok {
 			t.Fatalf("claimKeyInvite %s: ok=%v err=%v", label, ok, err)
 		}
-		if err := srv.db.setUserPublicKey(u, "pub-"+label); err != nil {
+		if err := srv.db.setUserPublicKey(u, "pub-"+label, ""); err != nil {
 			t.Fatalf("setUserPublicKey %s: %v", label, err)
 		}
 		return tk, u
@@ -2356,7 +2356,7 @@ func TestLevelGatedGroups(t *testing.T) {
 		if err != nil || !ok {
 			t.Fatalf("claimKeyInvite %s: ok=%v err=%v", label, ok, err)
 		}
-		if err := srv.db.setUserPublicKey(u, "pub-"+label); err != nil {
+		if err := srv.db.setUserPublicKey(u, "pub-"+label, ""); err != nil {
 			t.Fatalf("setUserPublicKey %s: %v", label, err)
 		}
 		return tk, u
@@ -2503,7 +2503,7 @@ func TestTierKeyLifecycle(t *testing.T) {
 		if err != nil || !ok {
 			t.Fatalf("claimKeyInvite %s: ok=%v err=%v", label, ok, err)
 		}
-		if err := srv.db.setUserPublicKey(u, "pub-"+label); err != nil {
+		if err := srv.db.setUserPublicKey(u, "pub-"+label, ""); err != nil {
 			t.Fatalf("setUserPublicKey %s: %v", label, err)
 		}
 		return tk, u
@@ -2709,7 +2709,7 @@ func TestCohortInviteFromChat(t *testing.T) {
 		if err != nil || !ok {
 			t.Fatalf("claim: ok=%v err=%v", ok, err)
 		}
-		if err := srv.db.setUserPublicKey(u, "pub-"+label); err != nil {
+		if err := srv.db.setUserPublicKey(u, "pub-"+label, ""); err != nil {
 			t.Fatalf("setUserPublicKey: %v", err)
 		}
 		return tk, u
@@ -2786,7 +2786,7 @@ func TestTierVisibility(t *testing.T) {
 		if err != nil || !ok {
 			t.Fatalf("claim: ok=%v err=%v", ok, err)
 		}
-		if err := srv.db.setUserPublicKey(u, "pub-"+label); err != nil {
+		if err := srv.db.setUserPublicKey(u, "pub-"+label, ""); err != nil {
 			t.Fatalf("setUserPublicKey: %v", err)
 		}
 		return tk, u
