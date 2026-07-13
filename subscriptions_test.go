@@ -445,3 +445,42 @@ func TestCheckoutFirstDeliveryKeepsPeriodEnd(t *testing.T) {
 		t.Fatalf("after late checkout: paid_until=%d eventTS=%d, want %d/%d", e.PaidUntil, e.EventTS, now+month, now-1)
 	}
 }
+
+// TestLevelSwitchResetsWatermark pins the review finding on the MAX() rewrite:
+// when a level switch moves a subscription onto a row that already carried a
+// DIFFERENT subscription's higher watermark, the watermark must reset to the
+// incoming event's stamp — a blanket MAX() would keep the stale-high mark and
+// drop the moved sub's later, lower-stamped lifecycle events (a cancel would
+// never fold; the member would keep access past period end).
+func TestLevelSwitchResetsWatermark(t *testing.T) {
+	_, srv := newTestServer(t)
+	tidGold, uid := seedTierAndMember(t, srv, "Gold", "dana")
+	tidSilver, err := srv.db.createTier("Silver")
+	if err != nil {
+		t.Fatalf("createTier: %v", err)
+	}
+	now := int64(3_000_000)
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("applyWebhookEvent: %v", err)
+		}
+	}
+	// Member holds Silver via subB, whose watermark sits HIGH (an event stamped
+	// now+5 was delivered early), and Gold via subA (stamped now).
+	must(srv.applyWebhookEvent(context.Background(), SubEvent{ExtSub: "subB", ExtCustomer: "c", UserRef: uid, TierRef: tidSilver,
+		Status: "active", CurrentPeriodEnd: now + 1000, AllowCreate: true, Created: now + 5}, now))
+	must(srv.applyWebhookEvent(context.Background(), SubEvent{ExtSub: "subA", ExtCustomer: "c", UserRef: uid, TierRef: tidGold,
+		Status: "active", CurrentPeriodEnd: now + 1000, AllowCreate: true, Created: now}, now))
+	// Level switch: subA's metadata now points at Silver; its update (stamped
+	// now) moves it onto the Silver row, displacing subB.
+	must(srv.applyWebhookEvent(context.Background(), SubEvent{ExtSub: "subA", ExtCustomer: "c", UserRef: uid, TierRef: tidSilver,
+		Status: "active", CurrentPeriodEnd: now + 2000, Created: now}, now))
+	// The member cancels subA. The delete is stamped now+2 — LOWER than subB's
+	// leftover now+5 — and must still fold and revoke.
+	must(srv.applyWebhookEvent(context.Background(), SubEvent{ExtSub: "subA", UserRef: uid, TierRef: tidSilver,
+		Status: "canceled", Deleted: true, Created: now + 2}, now+2))
+	if e, ok := srv.db.memberEntitlement(tidSilver, uid); ok && e.Status == "active" {
+		t.Fatalf("subA's cancel was dropped by the displaced sub's stale watermark (status=%q)", e.Status)
+	}
+}

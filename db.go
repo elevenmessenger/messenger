@@ -2374,11 +2374,20 @@ func (db *DB) setEntitlement(e Entitlement) error {
 		return err
 	}
 	// No source= here: preserve an existing admin/invite grant (see doc above).
+	// The ordering watermark's domain is ONE subscription: within the same sub,
 	// MAX() so a checkout receipt (EventTS 0 — see applySubEvent) folded after a
-	// real lifecycle event can't wind the ordering watermark backwards.
+	// real lifecycle event can't wind it backwards; when the row's subscription
+	// CHANGES (a level switch moved a different sub onto this row), the old
+	// sub's watermark is meaningless — keep the incoming event's stamp, or the
+	// moved sub's later, lower-stamped events would be dropped as stale.
 	if _, err := tx.Exec(
-		"UPDATE user_tiers SET status=?, paid_until=?, grace_deadline=?, ext_sub=?, ext_customer=?, ext_event_ts=MAX(ext_event_ts, ?) WHERE tier_id=? AND user_id=?",
-		e.Status, e.PaidUntil, e.GraceDeadline, nullable(e.ExtSub), nullable(e.ExtCustomer), e.EventTS, e.TierID, e.UserID); err != nil {
+		`UPDATE user_tiers SET status=?, paid_until=?, grace_deadline=?,
+		   ext_event_ts = CASE WHEN COALESCE(ext_sub,'') = COALESCE(?,'') THEN MAX(ext_event_ts, ?) ELSE ? END,
+		   ext_sub=?, ext_customer=?
+		 WHERE tier_id=? AND user_id=?`,
+		e.Status, e.PaidUntil, e.GraceDeadline,
+		nullable(e.ExtSub), e.EventTS, e.EventTS,
+		nullable(e.ExtSub), nullable(e.ExtCustomer), e.TierID, e.UserID); err != nil {
 		return err
 	}
 	return tx.Commit()
