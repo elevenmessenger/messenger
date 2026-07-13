@@ -443,6 +443,18 @@ await test("multi-host fixture merges the local box with a live mesh peer", () =
   assert.notEqual(local.label, peer.label, "the two boxes must have distinct labels");
 });
 
+// The local box's own row must prefer its self-published, ownership-filtered
+// snapshot (mesh-self-stats.json in the dry-run fixture: awake=1) over its
+// raw local `ss` sweep (which would show awake=2, see the single-box `fleet`
+// fixture) — otherwise this box's own row still overlaps a peer's, even once
+// the peer's row is correctly filtered.
+await test("the local box's own row prefers its self-published stats over its raw ss sweep", () => {
+  const [local] = fleetMH.hosts.boxes;
+  assert.equal(local.awake, 1, "local.awake must come from the self-published snapshot, not the unfiltered ss sweep (2)");
+  assert.notEqual(local.awake, fleet.hosts.boxes[0].awake,
+    "a regression would make the mesh-off and mesh-on local rows identical again");
+});
+
 // A host genuinely running on a mesh peer has no local socket on this box, so
 // the top-level instances.awake/asleep must sum every box's own verified
 // split, not just this box's — otherwise a peer-hosted instance reads as

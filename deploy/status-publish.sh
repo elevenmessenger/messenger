@@ -366,8 +366,21 @@ box_label() {
 # isn't mesh-configured, has no live peers, or any AWS call fails; a missing
 # peer here just means the Fleet page undercounts by one box, never a
 # publish failure.
+#
+# As a side effect (one listing, not two), also writes THIS box's own
+# self-published stats body to $TMP/mesh-self-stats-result.json (removed if
+# unpublished/stale/mesh off) — computeBoxStats (meshstats.go) already
+# ownership-partitions this box's own hib count the same way it does for a
+# peer, so build_fleet can prefer this over its own local `ss` sweep instead
+# of re-deriving an unfiltered view that double-counts against a peer's row.
+# A file, not a global var: the caller captures this function's stdout with
+# `$(...)`, which runs it in a subshell — a global assignment made in there
+# never survives back to the parent shell, but a file write does.
 mesh_peer_boxes() {
+  local self_out="$TMP/mesh-self-stats-result.json"
+  rm -f "$self_out"
   if [ -n "$DRY_RUN" ]; then
+    if [ -f "$FIXDIR/mesh-self-stats.json" ]; then cp "$FIXDIR/mesh-self-stats.json" "$self_out"; fi
     if [ -f "$FIXDIR/mesh-peers.json" ]; then cat "$FIXDIR/mesh-peers.json"; else echo '[]'; fi
     return
   fi
@@ -423,11 +436,14 @@ mesh_peer_boxes() {
     key=$(printf '%s' "$line" | awk '{print $4}')
     [ -n "$key" ] || continue
     [ "$date_part $time_part" '>' "$cutoff" ] || continue # stale — treat like a dead mesh member
-    if [ -n "$self" ] && [ "$(b64url_decode "$key")" = "$self" ]; then continue; fi
     tmp="$TMP/mesh-stat-$(printf '%s' "$key" | tr '/' '_').json"
     aws s3 cp "s3://$bucket/${mesh_prefix}-stats/$key" "$tmp" --region "$region" >/dev/null 2>&1 || continue
     body=$(cat "$tmp" 2>/dev/null) || continue
     [ -n "$body" ] || continue
+    if [ -n "$self" ] && [ "$(b64url_decode "$key")" = "$self" ]; then
+      printf '%s' "$body" > "$self_out"
+      continue
+    fi
     peers=$(sqj "SELECT json_insert(
       json('$(printf '%s' "$peers" | sed "s/'/''/g")'), '\$[#]',
       json('$(printf '%s' "$body" | sed "s/'/''/g")'))")
@@ -538,21 +554,37 @@ build_fleet() {
   # Labels are whimsical name-action pairs derived from a HASH of the machine
   # id ("ada-stargazing") — stable per box, and never peer URLs, IPs,
   # hostnames, or the machine id itself. Each box's awake/asleep entry here is
-  # its OWN locally-verified split — this box's is the `ss` check above, a
-  # peer's is its OWN self-published snapshot (mesh_peer_boxes above), already
-  # banded/counted-only by the time it left that box — never re-derived or
-  # second-guessed here. (Below, the top-level `instances.awake`/`asleep`
-  # fields are summed across every box in this array — a per-box figure here
-  # is deliberately this box's own view, not the fleet total.) The optional
-  # region is the operator-set coarse continent + country word pair (see
-  # PRIVACY) — absent env, absent key, never guessed; escaped like the version
-  # strings so a quote can't break out of the SQL literal. A peer's region
-  # (if its own LCHAT_BOX_REGION is set — meshstats.go's boxRegion) rides
-  # through automatically: mesh_peer_boxes inserts each peer's whole
-  # self-published object verbatim, so an extra key needs no bash change
-  # here. `always_on` stays a genuinely local-box-only concept, though — no
-  # peer publishes one.
+  # its OWN locally-verified split. mesh_peer_boxes must run FIRST: besides
+  # every peer's own snapshot, it also writes THIS box's own self-published
+  # one to $TMP/mesh-self-stats-result.json — computeBoxStats (meshstats.go)
+  # already filters that to routes this box currently HRW-owns, so preferring
+  # it here
+  # (over the raw local `ss` sweep above) keeps this box's row from
+  # double-reporting a mesh-replicated route a peer now owns. Falls back to
+  # the local sweep when mesh is off, unpublished yet, or stale — same
+  # "unknowns degrade gracefully" rule as the rest of this file. (Below, the
+  # top-level `instances.awake`/`asleep` fields are summed across every box in
+  # this array — a per-box figure here is this box's own ownership-scoped
+  # view, not the fleet total.) The optional region is the operator-set coarse
+  # continent + country word pair (see PRIVACY) — absent env, absent key,
+  # never guessed; escaped like the version strings so a quote can't break out
+  # of the SQL literal. A peer's region (if its own LCHAT_BOX_REGION is set —
+  # meshstats.go's boxRegion) rides through automatically: mesh_peer_boxes
+  # inserts each peer's whole self-published object verbatim, so an extra key
+  # needs no bash change here. `always_on` stays a genuinely local-box-only
+  # concept, though — no peer publishes one.
   local boxes peer_boxes region_kv=""
+  peer_boxes=$(mesh_peer_boxes)
+  local self_stats_file="$TMP/mesh-self-stats-result.json"
+  if [ -s "$self_stats_file" ]; then
+    local self_esc self_awake
+    self_esc=$(cat "$self_stats_file" | sed "s/'/''/g")
+    self_awake=$(sqj "SELECT json_extract('$self_esc', '\$.awake')")
+    if [ "$self_awake" != null ] && [ -n "$self_awake" ]; then
+      awake_json=$self_awake
+      asleep_json=$(sqj "SELECT json_extract('$self_esc', '\$.asleep')")
+    fi
+  fi
   # Resolved here, not at file top: DRY_RUN/argv must be parsed first so the
   # dry-run's no-live-probes guard actually guards (and the dry-run fixture's
   # direct BOX_REGION= assignment still wins over a re-resolve).
@@ -567,7 +599,6 @@ build_fleet() {
     'asleep', json('$asleep_json'),
     'load', json('$load_json')$region_kv))")
 
-  peer_boxes=$(mesh_peer_boxes)
   boxes=$(sqj "SELECT json_group_array(json(value)) FROM (
     SELECT value FROM json_each('$(printf '%s' "$boxes" | sed "s/'/''/g")')
     UNION ALL
@@ -1323,7 +1354,10 @@ EOF
   # self-published stats snapshot, exactly the shape internal/activator/
   # heartbeat.go's PutStats writes and mesh_peer_boxes reads back. Default
   # (unset) keeps hosts.count at 1, byte-identical to the single-box shape —
-  # the mesh's own "absence changes nothing" convention, mirrored here.
+  # the mesh's own "absence changes nothing" convention, mirrored here. This
+  # also seeds THIS box's own self-published stats fixture
+  # (mesh-self-stats.json), gated the same way: when mesh is off, this box
+  # never self-publishes either, so the single-box shape must stay untouched.
   if [ "${STATUS_DRY_MESH_PEER:-}" = 1 ]; then
     # awake=1 here, not some arbitrary number: this peer only ever runs
     # instances mesh-replicated FROM this box's own registry, so its awake
@@ -1336,6 +1370,13 @@ EOF
     # merge's raw passthrough carries an extra key with no bash-side change.
     cat > "$FIXDIR/mesh-peers.json" <<'EOF'
 [{"label":"turing-orienteering","awake":1,"asleep":1,"load":"busy","region":"UK · London"}]
+EOF
+    # awake=1/asleep=2 (3 total) here, one fewer than the local `ss` sweep's
+    # own awake=2/asleep=2 (4 total) above — proves build_fleet actually
+    # prefers this ownership-filtered snapshot over its own unfiltered local
+    # sweep, not just reads it and ignores it.
+    cat > "$FIXDIR/mesh-self-stats.json" <<'EOF'
+{"label":"hypatia-sketching","awake":1,"asleep":2,"load":"comfortable","region":"EU · Germany"}
 EOF
   fi
 
