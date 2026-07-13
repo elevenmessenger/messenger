@@ -3215,7 +3215,7 @@ function renderApp() {
     // The standing last item closes whatever the sidebar is showing — the
     // menu is the sidebar's home, so its off switch lives here too.
     const entries = [...viewsMenuEntries(activeId)];
-    if (openPanelTitle[activeId]) entries.push({ svg: ICON_X, label: "Close views sidebar", open: () => closeCommandPanel(activeId) });
+    if (openPanelTitle[activeId]) entries.push({ label: "Close views sidebar", open: () => closeCommandPanel(activeId) });
     for (const entry of entries) {
       // A row is a DIV holding sibling buttons (open + remove) — a button
       // can't legally nest a button, and browsers eject the inner one.
@@ -3224,14 +3224,18 @@ function renderApp() {
       const b = document.createElement("button");
       b.className = "views-item-main";
       b.setAttribute("role", "menuitem");
-      const g = document.createElement("span");
-      g.className = "views-item-glyph";
-      if (entry.svg) g.innerHTML = entry.svg; // static in-code SVG, never data
-      else g.textContent = entry.glyph;
+      // A command row (Close) is plain text; view rows carry their glyph.
+      if (entry.svg || entry.glyph) {
+        const g = document.createElement("span");
+        g.className = "views-item-glyph";
+        if (entry.svg) g.innerHTML = entry.svg; // static in-code SVG, never data
+        else g.textContent = entry.glyph;
+        b.appendChild(g);
+      }
       const l = document.createElement("span");
       l.className = "views-item-label";
       l.textContent = entry.label;
-      b.append(g, l);
+      b.appendChild(l);
       b.onclick = () => {
         closeVMenu();
         entry.open();
