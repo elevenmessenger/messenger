@@ -120,7 +120,7 @@ type meshTestBox struct {
 
 func (box *meshTestBox) self() string { return box.front.URL }
 
-func newMeshTestBox(t *testing.T, name string, store meshStore, clk *fakeClock) *meshTestBox {
+func newMeshTestBox(t *testing.T, name string, store meshStore, clk *fakeClock, domains []string) *meshTestBox {
 	t.Helper()
 	box := &meshTestBox{name: name, b: &fakeBackend{}}
 
@@ -154,7 +154,7 @@ func newMeshTestBox(t *testing.T, name string, store meshStore, clk *fakeClock) 
 	box.front = httptest.NewServer(box.rt)
 	t.Cleanup(box.front.Close)
 
-	box.mesh = newMesh(box.front.URL, store)
+	box.mesh = newMesh(box.front.URL, store, domains)
 	box.mesh.now = clk.now
 	box.act.mesh = box.mesh
 	return box
@@ -281,7 +281,7 @@ func TestHRWRedistributionMinimal(t *testing.T) {
 func TestMeshMembershipStaleness(t *testing.T) {
 	clk := &fakeClock{t: time.Unix(1_700_000_000, 0)}
 	store := newFakeMeshStore(clk.now)
-	m := newMesh("http://a", store)
+	m := newMesh("http://a", store, nil)
 	m.now = clk.now
 
 	// Before any beat: membership of one — the degenerate single box.
@@ -314,7 +314,7 @@ func TestMeshMembershipStaleness(t *testing.T) {
 func TestMeshRoutingDecision(t *testing.T) {
 	clk := &fakeClock{t: time.Unix(1_700_000_000, 0)}
 	store := newFakeMeshStore(clk.now)
-	m := newMesh("http://a", store)
+	m := newMesh("http://a", store, nil)
 	m.now = clk.now
 	store.setBeat("http://b", clk.now())
 	m.beat()
@@ -340,6 +340,102 @@ func TestMeshRoutingDecision(t *testing.T) {
 	}
 	if !m.owns(theirs) {
 		t.Fatal("survivor does not own the dead box's host")
+	}
+}
+
+// --- domain scoping ------------------------------------------------------------
+
+// inScope's matching rule: exact domain or a proper subdomain of one, case-
+// insensitive (hosts and configured domains alike); nothing else.
+func TestMeshInScope(t *testing.T) {
+	m := newMesh("http://a", newFakeMeshStore(time.Now), []string{"11ch.at", "11relay.com"})
+	cases := []struct {
+		host string
+		want bool
+	}{
+		{"11ch.at", true},     // the bare domain itself
+		{"abc.11ch.at", true}, // a subdomain
+		{"ABC.11CH.AT", true}, // case-insensitive
+		{"11relay.com", true},
+		{"abc.11relay.com", true},
+		{"family.luan.chat", false}, // a different domain entirely
+		{"evil11ch.at", false},      // must not match on a bare suffix
+		{"11ch.at.evil.com", false}, // must not match as a prefix
+	}
+	for _, c := range cases {
+		if got := m.inScope(c.host); got != c.want {
+			t.Errorf("inScope(%q) = %v, want %v", c.host, got, c.want)
+		}
+	}
+}
+
+// An out-of-scope host always resolves locally, regardless of what HRW would
+// otherwise say — it's never proxied away, and this box always reports owning
+// it (the sweep's due-wake gate must never skip it). Domain scoping exists
+// because a registry row for an out-of-scope host is only ever replicated to
+// the box(es) it already lives on (control.go's registerInstance): a host in
+// scope legitimately has rows on every mesh member and needs real HRW
+// placement; a host out of scope does not, and hashing it elsewhere would
+// just 404 there.
+func TestMeshDomainScopingBypassesHRW(t *testing.T) {
+	clk := &fakeClock{t: time.Unix(1_700_000_000, 0)}
+	store := newFakeMeshStore(clk.now)
+	m := newMesh("http://a", store, []string{"11ch.at"})
+	m.now = clk.now
+	store.setBeat("http://b", clk.now())
+	m.beat()
+
+	boxes := []string{"http://a", "http://b"}
+	// A host under the in-scope domain that genuinely hashes to the peer.
+	// hostOwnedBy's "space-N.test" hosts fall under no configured domain, so
+	// build one under 11ch.at directly.
+	var inScopeTheirs string
+	for i := 0; ; i++ {
+		h := fmt.Sprintf("space-%d.11ch.at", i)
+		if hrwOwner(h, boxes) == "http://b" {
+			inScopeTheirs = h
+			break
+		}
+	}
+	if peer, remote := m.remoteOwner(inScopeTheirs); !remote || peer != "http://b" {
+		t.Fatalf("in-scope host: remoteOwner = %q, %v; want b, true", peer, remote)
+	}
+
+	// The same host name, but under a domain the mesh isn't scoped to. Find
+	// one that HRW would (incorrectly, if honored) assign to the peer.
+	var outOfScope string
+	for i := 0; ; i++ {
+		h := fmt.Sprintf("family-%d.luan.chat", i)
+		if hrwOwner(h, boxes) == "http://b" {
+			outOfScope = h
+			break
+		}
+	}
+	if _, remote := m.remoteOwner(outOfScope); remote {
+		t.Fatalf("out-of-scope host %q was proxied away — domain scoping did not apply", outOfScope)
+	}
+	if !m.owns(outOfScope) {
+		t.Fatalf("out-of-scope host %q: owns() = false — the due-wake gate would wrongly skip it", outOfScope)
+	}
+}
+
+// meshFromEnv refuses to start the mesh without an explicit domain allowlist —
+// failing loudly beats silently letting HRW assign a host to a box that has
+// no registry row for it (see the inScope doc comment).
+func TestMeshFromEnvRequiresDomains(t *testing.T) {
+	t.Setenv("LCHAT_MESH_SELF", "https://box-a.internal")
+	t.Setenv("LCHAT_MESH_DOMAINS", "")
+	if _, err := meshFromEnv(&hibernateConfig{Bucket: "b", Region: "eu-west-1"}); err == nil {
+		t.Fatal("mesh without LCHAT_MESH_DOMAINS should be a config error")
+	}
+
+	t.Setenv("LCHAT_MESH_DOMAINS", "11ch.at, 11relay.com")
+	m, err := meshFromEnv(&hibernateConfig{Bucket: "b", Region: "eu-west-1"})
+	if err != nil || m == nil {
+		t.Fatalf("valid domains: %v, %v", m, err)
+	}
+	if len(m.domains) != 2 || m.domains[0] != "11ch.at" || m.domains[1] != "11relay.com" {
+		t.Fatalf("domains = %v, want the parsed, trimmed, lowercased list", m.domains)
 	}
 }
 
@@ -396,8 +492,8 @@ func TestPeerProxyRewrite(t *testing.T) {
 func TestMeshProxyToOwner(t *testing.T) {
 	clk := &fakeClock{t: time.Unix(1_700_000_000, 0)}
 	store := newFakeMeshStore(clk.now)
-	box1 := newMeshTestBox(t, "box1", store, clk)
-	box2 := newMeshTestBox(t, "box2", store, clk)
+	box1 := newMeshTestBox(t, "box1", store, clk, nil)
+	box2 := newMeshTestBox(t, "box2", store, clk, nil)
 	// Beat both (twice for box1, whose first beat predates box2's PUT) so
 	// each box sees the full membership.
 	box1.mesh.beat()
@@ -474,8 +570,8 @@ func TestMeshProxyToOwner(t *testing.T) {
 func TestMeshOffTripwire(t *testing.T) {
 	clk := &fakeClock{t: time.Unix(1_700_000_000, 0)}
 	store := newFakeMeshStore(clk.now)
-	box1 := newMeshTestBox(t, "box1", store, clk)
-	box2 := newMeshTestBox(t, "box2", store, clk)
+	box1 := newMeshTestBox(t, "box1", store, clk, nil)
+	box2 := newMeshTestBox(t, "box2", store, clk, nil)
 	box1.act.mesh = nil // the tripwire: box1 is mesh-off
 	box2.mesh.beat()    // box2 participates; its heartbeat is in the store
 
@@ -520,6 +616,10 @@ func TestMeshOffTripwire(t *testing.T) {
 // meshFromEnv: unset = off (nil, nil — the zero-change default); set without
 // the hibernation bucket = a loud config error; malformed URLs rejected.
 func TestMeshFromEnv(t *testing.T) {
+	// A valid domain allowlist throughout — TestMeshFromEnvRequiresDomains
+	// covers the missing-domains case on its own.
+	t.Setenv("LCHAT_MESH_DOMAINS", "11ch.at")
+
 	t.Setenv("LCHAT_MESH_SELF", "")
 	if m, err := meshFromEnv(&hibernateConfig{Bucket: "b"}); err != nil || m != nil {
 		t.Fatalf("unset: got %v, %v; want nil, nil (mesh off)", m, err)
@@ -557,7 +657,7 @@ func TestMeshDrainDeletesHeartbeatFirst(t *testing.T) {
 	a, b, clk, _ := testActivator(t, time.Hour)
 	store := newFakeMeshStore(clk.now)
 	store.rec = b.record // interleave heartbeat ops with the backend's order log
-	m := newMesh("http://box-a", store)
+	m := newMesh("http://box-a", store, nil)
 	m.now = clk.now
 	m.interval = time.Hour // the loop must never beat on its own mid-test
 	a.mesh = m
@@ -599,7 +699,7 @@ func TestMeshDrainDeletesHeartbeatFirst(t *testing.T) {
 func TestMeshDueSweepOnlyOwner(t *testing.T) {
 	a, b, clk, reg := testActivator(t, 10*time.Second)
 	store := newFakeMeshStore(clk.now)
-	m := newMesh("http://box-a", store)
+	m := newMesh("http://box-a", store, nil)
 	m.now = clk.now
 	a.mesh = m
 	store.setBeat("http://box-b", clk.now())
