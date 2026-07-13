@@ -24,6 +24,7 @@ import {
   foldSchemaEvent,
   initialState,
   evalCond,
+  evalValue,
 } from "./schema-engine.js";
 
 // ---- defineApp factories ---------------------------------------------------
@@ -273,6 +274,30 @@ function render(schema, state, el, ctx, opts) {
       li.classList.add("tappable");
       if (grace) li.title = "Tap to undo";
       li.onclick = () => act(rowSpec.tap.action, { item });
+    } else if (rowSpec.tap && rowSpec.tap.url) {
+      // tap.url: the row is a LINK OUT (views — docs/views.md). https only,
+      // re-checked here at click time whatever the fold stored; new tab,
+      // noopener. A row whose item has no usable url simply isn't tappable.
+      // (Web-only for now: the native runtime ignores tap.url — additive.)
+      const url = evalValue(rowSpec.tap.url, { item });
+      if (typeof url === "string" && /^https:\/\/[^\s]+$/.test(url)) {
+        li.classList.add("tappable");
+        li.setAttribute("role", "link");
+        li.tabIndex = 0;
+        let host = "";
+        try {
+          host = new URL(url).hostname;
+        } catch {}
+        li.setAttribute("aria-label", host ? `${model.title} — opens ${host}` : model.title);
+        const open = () => window.open(url, "_blank", "noopener");
+        li.onclick = open;
+        li.onkeydown = (e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            open();
+          }
+        };
+      }
     }
 
     if (section.reorder) li.draggable = true;

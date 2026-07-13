@@ -287,6 +287,12 @@ export const CHIP_TYPES = {
   // member of simply fails, so a crafted chip can't do more than a tap on the
   // sidebar could.
   open_thread: { param: "thread", valid: (v) => /^[A-Za-z0-9_-]{1,64}$/.test(v) },
+  // Open a VIEW a bot created in this chat (docs/views.md) — "here are the 5
+  // issues" + a chip that shows them. Navigation-only like open_thread: the
+  // tap just pins a panel rendering state this device already folded (and
+  // re-clamped) from the thread's own log, so a crafted chip can at worst
+  // open a view the member could open anyway with /views.
+  open_view: { param: "view", valid: (v) => /^[A-Za-z0-9_-]{1,64}$/.test(v) },
   // Connected-service op (the integrations registry, docs/integrations.md): a
   // bot proposes running one manifest operation and the tap is the member's
   // consent — for writes, the chip's label carries the manifest's confirm line
