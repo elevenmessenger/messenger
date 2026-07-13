@@ -124,10 +124,16 @@ async function mountScratchpad(el, panel, threadId, store, headSlot = {}) {
   const wipe = document.createElement("button");
   wipe.type = "button";
   wipe.className = "memory-wipe";
-  if (headSlot.el) headSlot.el.appendChild(wipe);
+  // The countdown is just the number, beside Cancel in the title row — the
+  // flipped button already says what's happening.
+  const count = document.createElement("span");
+  count.className = "memory-count";
+  count.setAttribute("role", "status");
+  if (headSlot.el) headSlot.el.append(count, wipe);
   const paintWipe = () => {
     wipe.style.display = state.mem.facts.length ? "" : "none";
     wipe.classList.toggle("armed", state.phase === "armed");
+    count.textContent = state.phase === "counting" ? `${state.count}…` : "";
     if (state.phase === "counting") {
       wipe.textContent = "Cancel";
       wipe.onclick = () => {
@@ -183,13 +189,7 @@ async function mountScratchpad(el, panel, threadId, store, headSlot = {}) {
       "and it's stored encrypted — only the two of you can read it.";
     el.appendChild(intro);
 
-    if (state.phase === "counting") {
-      const c = document.createElement("p");
-      c.className = "memory-notice memory-countdown";
-      c.setAttribute("role", "status");
-      c.textContent = `Forgetting everything in ${state.count}…`;
-      el.appendChild(c);
-    } else if (state.flash) {
+    if (state.flash) {
       const n = document.createElement("p");
       n.className = "memory-notice";
       n.setAttribute("role", "status");
@@ -338,7 +338,7 @@ function memoryStyles() {
   }
   .memory-wipe:hover, .memory-wipe:focus-visible { background: var(--hover, rgba(192,57,43,.1)); }
   .memory-wipe.armed { background: var(--danger, #c0392b); color: #fff; }
-  .memory-countdown { font-weight: 600; }
+  .memory-count { font-size: 12px; font-weight: 600; color: var(--danger, #c0392b); margin-right: 2px; font-variant-numeric: tabular-nums; }
   .memory-list.memory-vanish .memory-fact {
     opacity: 0; transform: translateY(-6px) scale(0.98);
     transition: opacity 0.5s ease, transform 0.5s ease;
