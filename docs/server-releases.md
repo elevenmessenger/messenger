@@ -103,6 +103,50 @@ The updater downloads and *executes* native code, so the chain matters:
   validly signed) manifest can't downgrade a fleet. An intentional pull-back is
   a *re-signed* manifest with a newer timestamp, which still applies.
 
+### The bake window (supply-chain hold)
+
+Everything above assumes the signing key is honest. The bake window is the
+defence for the day it isn't — a stolen seed, or a compromised operator
+machine signing a malicious build. beta and stable subscribers don't install
+a release the moment it appears; the box waits until the release has **sat at
+the channel head for a while**:
+
+| channel | hold |
+|---------|------|
+| `edge`   | none — it *is* the operator's own deploy path |
+| `beta`   | 24 h |
+| `stable` | 72 h |
+
+Real supply-chain incidents are bimodal: noisy ones (malicious npm/PyPI
+releases, stolen-token publishes) are overwhelmingly detected and yanked
+within hours to ~3 days; stealthy targeted ones take weeks and no tolerable
+hold defends against them (that's what key hygiene is for). 24 h absorbs the
+caught-within-a-day mass; 72 h additionally **spans a weekend** — a
+Friday-night malicious publish is seen by a human on Monday with margin to
+pull the channel back, and a pull-back to a previously-seen version applies
+*immediately* (evacuation never bakes). This is also why stable-channel lag
+saved every distro from xz-utils.
+
+The mechanics (`bake.go`):
+
+- **The clock is the box's own first sighting** — `lchat update run` records
+  "first saw `<ver>` at the head of `<chan>`" in
+  `/opt/lchat/channel-first-seen.json` and installs only once that record is
+  old enough. Never a manifest timestamp: an attacker holding the key
+  controls every timestamp in the feed and would simply backdate one, but
+  cannot backdate what the box already saw. A missing/corrupt clock file
+  fails **closed** (everything bakes from now).
+- **Jitter**: each box waits `hold × (1 + j)`, `j ∈ [0, 0.25)` minted once
+  per box — a fleet of self-hosted boxes doesn't install in the same hour,
+  so the earliest are canaries for the rest.
+- **There is deliberately NO publisher-side bypass** ("critical fix, skip the
+  hold") — that flag is the first thing an attacker would set. The bypass is
+  local and explicit, requiring root on the box:
+  `lchat update run --ignore-bake`, or a plain
+  `lchat deploy <host> --version <ver>`. A held release shows in
+  `lchat update status` as `(held until <time>)` and in the admin consoles as
+  "auto-installs after a N-hour safety hold".
+
 ## The S3 mirror
 
 GitHub's asset CDN is the feed's single point of failure — and it has served

@@ -78,6 +78,13 @@ func (s *Server) updateInfo() map[string]any {
 	if e, ok := m.Channels[s.db.updateChannel()]; ok {
 		info["available_version"] = e.Version
 		info["available_notes"] = e.Notes
+		// The channel's supply-chain bake window (bake.go), so the console can
+		// explain why a fresh release hasn't auto-installed yet. The instance
+		// can't see the box's bake clock — only the policy — so this is an
+		// "up to N hours" statement, never a countdown.
+		if h := bakeHours(s.db.updateChannel()); h > 0 {
+			info["bake_hours"] = h
+		}
 	}
 	return info
 }

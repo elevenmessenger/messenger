@@ -127,6 +127,10 @@ async function wireUpdates() {
       line += ` — pinned to ${s.update_pin}; automatic updates are paused (pick a channel to resume)`;
     } else if (u.available_version && u.available_version !== u.build) {
       line += ` — ${u.available_version} is available on ${s.update_channel}`;
+      if (u.bake_hours) {
+        // The supply-chain safety hold: new releases wait before auto-installing.
+        line += ` (auto-installs after a ${u.bake_hours}-hour safety hold)`;
+      }
     } else if (u.checked_at) {
       line += ` — up to date on ${s.update_channel}`;
     } else {
