@@ -109,6 +109,12 @@ type BoxStats struct {
 	Awake  *int   `json:"awake"`
 	Asleep *int   `json:"asleep"`
 	Load   string `json:"load,omitempty"`
+	// Region is this box's own coarse continent+country string ("EU ·
+	// Finland" — see status.md's PRIVACY rule), set only via the operator's
+	// explicit LCHAT_BOX_REGION env (meshstats.go's boxRegion) — unlike the
+	// local box's own status-publish.sh reading, a peer has no cloud-metadata
+	// auto-detect here, so absent env means omitted, never guessed.
+	Region string `json:"region,omitempty"`
 }
 
 // PutStats writes this box's stats snapshot. Called on its own slower cadence

@@ -438,8 +438,8 @@ await test("multi-host fixture merges the local box with a live mesh peer", () =
   assert.equal(fleetMH.hosts.boxes.length, 2);
   const [local, peer] = fleetMH.hosts.boxes;
   assert.ok("always_on" in local, "the local box still reports always_on");
-  assert.ok(!("always_on" in peer), "a remote peer never reports always_on (a local-box-only concept)");
-  assert.ok(!("region" in peer), "a remote peer never reports region in this fixture");
+  assert.ok(!("always_on" in peer), "a remote peer never reports always_on (a genuinely local-box-only concept)");
+  assert.equal(peer.region, "UK · London", "a peer's own LCHAT_BOX_REGION rides through the merge verbatim");
   assert.notEqual(local.label, peer.label, "the two boxes must have distinct labels");
 });
 

@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"testing"
+	"time"
 )
 
 func TestPctBandThresholds(t *testing.T) {
@@ -113,7 +114,7 @@ func TestComputeBoxStats(t *testing.T) {
 	act.entries["a.11ch.at"] = &actEntry{host: "a.11ch.at", state: actAwake}
 	act.entries["b.11ch.at"] = &actEntry{host: "b.11ch.at", state: actWaking} // not yet awake
 
-	stats := computeBoxStats(reg, act)
+	stats := computeBoxStats(reg, act, nil)
 	if stats.Label == "" {
 		t.Fatal("Label must be populated")
 	}
@@ -122,5 +123,111 @@ func TestComputeBoxStats(t *testing.T) {
 	}
 	if stats.Asleep == nil || *stats.Asleep != 2 {
 		t.Fatalf("Asleep = %v, want 2 (3 hibernating - 1 awake)", stats.Asleep)
+	}
+	if stats.Region != "" {
+		t.Fatalf("Region = %q, want empty (LCHAT_BOX_REGION unset)", stats.Region)
+	}
+}
+
+// boxRegion is an explicit-override-only read of LCHAT_BOX_REGION — absent
+// env means empty (never guessed), and computeBoxStats must carry whatever
+// it resolves straight into BoxStats.Region.
+func TestBoxRegionExplicitOverride(t *testing.T) {
+	t.Setenv("LCHAT_BOX_REGION", "")
+	if got := boxRegion(); got != "" {
+		t.Fatalf("boxRegion() = %q, want empty when LCHAT_BOX_REGION is unset", got)
+	}
+
+	t.Setenv("LCHAT_BOX_REGION", "UK · London")
+	if got, want := boxRegion(), "UK · London"; got != want {
+		t.Fatalf("boxRegion() = %q, want %q", got, want)
+	}
+
+	reg, err := openRegistry(filepath.Join(t.TempDir(), "registry.db"))
+	if err != nil {
+		t.Fatalf("open registry: %v", err)
+	}
+	act := newActivator(hibernateConfig{Bucket: "test-bucket"}, &fakeBackend{}, reg)
+	if got := computeBoxStats(reg, act, nil).Region; got != "UK · London" {
+		t.Fatalf("computeBoxStats().Region = %q, want %q", got, "UK · London")
+	}
+}
+
+// Two boxes that both know about the same mesh-replicated routes must never
+// both count the same route as hibernating in their own published snapshot —
+// that's exactly the "same instance reads as asleep on two hosts" confusion
+// the Fleet page must not show. computeBoxStats filters to routes THIS box
+// currently HRW-owns, so each box's own count is a genuine, non-overlapping
+// slice of the fleet: every in-scope route is owned by exactly one live box,
+// and an out-of-scope route (never replicated anywhere else) always counts
+// locally regardless of ownership.
+func TestComputeBoxStatsPartitionsOwnershipAcrossBoxes(t *testing.T) {
+	clk := &fakeClock{t: time.Now()}
+	store := newFakeMeshStore(clk.now)
+	domains := []string{"test"}
+
+	meshA := newMesh("http://box-a", store, domains)
+	meshB := newMesh("http://box-b", store, domains)
+	meshA.now, meshB.now = clk.now, clk.now
+	meshA.beat()
+	meshB.beat()
+	meshA.beat() // refresh A's view so it now also sees B as live
+
+	boxes := []string{meshA.self, meshB.self}
+	var ownedByA, ownedByB []string
+	for i := 0; len(ownedByA) < 2 || len(ownedByB) < 2; i++ {
+		h := "space-" + strconv.Itoa(i) + ".test"
+		switch hrwOwner(h, boxes) {
+		case meshA.self:
+			if len(ownedByA) < 2 {
+				ownedByA = append(ownedByA, h)
+			}
+		case meshB.self:
+			if len(ownedByB) < 2 {
+				ownedByB = append(ownedByB, h)
+			}
+		}
+	}
+
+	regA, err := openRegistry(filepath.Join(t.TempDir(), "a.db"))
+	if err != nil {
+		t.Fatalf("open registry A: %v", err)
+	}
+	regB, err := openRegistry(filepath.Join(t.TempDir(), "b.db"))
+	if err != nil {
+		t.Fatalf("open registry B: %v", err)
+	}
+	// Full replication: both boxes know about all 4 in-scope routes, exactly
+	// like mesh-seed/fanOutMeshRoute leave them today. Plus one out-of-scope
+	// route that only box A ever knew about (never replicated anywhere).
+	for _, reg := range []*Registry{regA, regB} {
+		for _, h := range append(append([]string{}, ownedByA...), ownedByB...) {
+			if err := reg.upsert(Route{Host: h, Kind: "instance", Socket: "/tmp/" + h + ".sock", Hibernate: true}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := regA.upsert(Route{Host: "local-only.example", Kind: "instance", Socket: "/tmp/local.sock", Hibernate: true}); err != nil {
+		t.Fatal(err)
+	}
+
+	actA := newActivator(hibernateConfig{Bucket: "test-bucket"}, &fakeBackend{}, regA)
+	actB := newActivator(hibernateConfig{Bucket: "test-bucket"}, &fakeBackend{}, regB)
+
+	statsA := computeBoxStats(regA, actA, meshA)
+	statsB := computeBoxStats(regB, actB, meshB)
+
+	// A owns its 2 + the 1 out-of-scope local-only route = 3; B owns its 2.
+	if statsA.Asleep == nil || *statsA.Asleep != 3 {
+		t.Fatalf("box A asleep = %v, want 3 (its 2 owned in-scope + 1 out-of-scope, never B's)", statsA.Asleep)
+	}
+	if statsB.Asleep == nil || *statsB.Asleep != 2 {
+		t.Fatalf("box B asleep = %v, want 2 (only its own 2 owned in-scope routes)", statsB.Asleep)
+	}
+	// The whole point: summed across both boxes' own reports, no route is
+	// ever double-counted, even though both registries physically hold all 4
+	// in-scope rows.
+	if got, want := *statsA.Asleep+*statsB.Asleep, 5; got != want {
+		t.Fatalf("fleet-wide total = %d, want %d (5 unique routes, no double count)", got, want)
 	}
 }

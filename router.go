@@ -277,7 +277,7 @@ func runRouter(args []string) {
 			if statsStore, err := activator.NewHeartbeatStore(context.Background(), hc.Bucket, hc.meshPrefix(), hc.Region); err != nil {
 				log.Printf("router: mesh stats reporter: %v — this box's capacity snapshot won't publish", err)
 			} else {
-				startStatsReporter(statsStore, mesh.self, reg, act)
+				startStatsReporter(statsStore, mesh.self, reg, act, mesh)
 			}
 		}
 		act.start()
