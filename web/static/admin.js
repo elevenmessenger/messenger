@@ -109,6 +109,7 @@ async function wireUpdates() {
   const auto = document.getElementById("updateAuto");
   const dl = document.getElementById("updateDownload");
   const chan = document.getElementById("updateChannel");
+  const major = document.getElementById("updateMajor");
   const status = document.getElementById("updateStatus");
   const feedback = document.getElementById("updateFeedback");
 
@@ -161,11 +162,13 @@ async function wireUpdates() {
   };
 
   let prevChannel = "stable";
+  let prevMajor = "";
   try {
     const s = await (await api("GET", "/api/admin/settings")).json();
     auto.checked = !!s.update_auto;
     dl.checked = !!s.update_download;
     chan.value = prevChannel = s.update_channel || "stable";
+    major.value = prevMajor = s.update_major || "";
     showPinned(s.update_pin);
     renderStatus(s);
   } catch {}
@@ -193,6 +196,17 @@ async function wireUpdates() {
     if (await save({ update_channel: chan.value, update_pin: "" }, revert)) {
       prevChannel = chan.value;
       showPinned("");
+    }
+  };
+  major.onchange = async () => {
+    const v = major.value.trim();
+    if (v !== "" && !/^\d{1,4}$/.test(v)) {
+      flash("Major version must be a number — or empty to follow everything.", true);
+      major.value = prevMajor;
+      return;
+    }
+    if (await save({ update_major: v }, () => (major.value = prevMajor))) {
+      prevMajor = major.value = v;
     }
   };
 }
