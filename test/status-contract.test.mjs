@@ -40,6 +40,9 @@ const fleet = JSON.parse(read("test/status-fixtures/fleet.json"));
 // them) — the abstract derivation is pinned at every level.
 const fleetGF = JSON.parse(read("test/status-fixtures/fleet-getting-full.json"));
 const fleetAC = JSON.parse(read("test/status-fixtures/fleet-at-capacity.json"));
+// STATUS_DRY_MESH_PEER=1 regenerates this one — a second, live mesh peer's
+// self-published stats merged into hosts.boxes alongside the local box.
+const fleetMH = JSON.parse(read("test/status-fixtures/fleet-multi-host.json"));
 const books = JSON.parse(read("test/status-fixtures/books.json"));
 const booksDown = JSON.parse(read("test/status-fixtures/books-unavailable.json"));
 const booksNoExp = JSON.parse(read("test/status-fixtures/books-no-expenses.json"));
@@ -388,7 +391,10 @@ await test("run fixture folds server_type + grid to the asserted watts→kg math
 // capacity fails, so a precise number (remaining slots, GB, percentages, cap
 // values) can't ship by accident, and the level/load words themselves must be
 // digit-free vocabulary entries.
-const fleetShapes = [["fleet", fleet], ["fleet-getting-full", fleetGF], ["fleet-at-capacity", fleetAC]];
+const fleetShapes = [
+  ["fleet", fleet], ["fleet-getting-full", fleetGF], ["fleet-at-capacity", fleetAC],
+  ["fleet-multi-host", fleetMH],
+];
 await test("hosts + capacity carry only the allowed abstract schema", () => {
   for (const [name, f] of fleetShapes) {
     assert.deepEqual(Object.keys(f.capacity).sort(), ["level"], name + ": capacity keys");
@@ -400,14 +406,19 @@ await test("hosts + capacity carry only the allowed abstract schema", () => {
       // region is optional (omitted when the operator sets none). When present
       // it must be a coarse public area — continent + country — and must never
       // read like an IP or hostname (no dots-and-digits / label.tld shapes).
-      const base = ["always_on", "asleep", "awake", "label", "load"];
+      // always_on is likewise optional: a REMOTE mesh peer's self-published
+      // snapshot (mesh_peer_boxes) never carries it — that's a local-box-only
+      // concept — so a peer's key set is the "required" set on its own,
+      // while the LOCAL box always adds always_on.
+      const required = ["asleep", "awake", "label", "load"];
+      const keys = Object.keys(b).sort();
+      const allowed = required.concat(["always_on", "region"]).sort();
+      assert.ok(required.every((k) => keys.includes(k)), name + ": box missing a required key: " + keys);
+      assert.ok(keys.every((k) => allowed.includes(k)), name + ": box carries a disallowed key: " + keys);
       if ("region" in b) {
-        assert.deepEqual(Object.keys(b).sort(), base.concat("region"), name + ": box keys");
         assert.equal(typeof b.region, "string", name + ": region is a string");
         assert.ok(!/\d+\.\d+|[a-z0-9-]+\.[a-z]{2,}/i.test(b.region),
           name + ": region reads like an IP/hostname: " + b.region);
-      } else {
-        assert.deepEqual(Object.keys(b).sort(), base, name + ": box keys");
       }
       // Labels are anonymous ordinals — never a hostname, IP, or URL.
       assert.match(b.label, /^[a-z]+-[a-z]+$/, name + ": box label must be a name-action pair");
@@ -418,6 +429,18 @@ await test("hosts + capacity carry only the allowed abstract schema", () => {
     // public surface.
     assert.ok(!/\d/.test(JSON.stringify(f.capacity)), name + ": capacity carries a number");
   }
+});
+
+// The multi-host fixture specifically: a second, live mesh peer merges into
+// hosts.boxes without displacing the local box, and count reflects both.
+await test("multi-host fixture merges the local box with a live mesh peer", () => {
+  assert.equal(fleetMH.hosts.count, 2, "hosts.count reflects both boxes");
+  assert.equal(fleetMH.hosts.boxes.length, 2);
+  const [local, peer] = fleetMH.hosts.boxes;
+  assert.ok("always_on" in local, "the local box still reports always_on");
+  assert.ok(!("always_on" in peer), "a remote peer never reports always_on (a local-box-only concept)");
+  assert.ok(!("region" in peer), "a remote peer never reports region in this fixture");
+  assert.notEqual(local.label, peer.label, "the two boxes must have distinct labels");
 });
 
 // Each committed fixture set derives its band — pins the 70/90 thresholds and

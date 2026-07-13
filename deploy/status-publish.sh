@@ -121,6 +121,17 @@ CLOUD_ENV=${STATUS_CLOUD_ENV:-/data/cloud.env}
 # root-owned/unreadable to the lchat user — then the code defaults below apply,
 # which are exactly what controld itself defaults to when the vars are unset.
 CONTROL_ENV=${STATUS_CONTROL_ENV:-/data/control.env}
+# The router's own env — read (same lchat user, same file the router loads)
+# only for the mesh's bucket/prefix, so this box can find its live peers'
+# self-published stats (mesh_peer_boxes below). Absent LCHAT_HIBERNATE_BUCKET/
+# _PREFIX here just means the mesh isn't configured on this box — hosts stays
+# a single-box array, byte-identical to before multi-box existed.
+ROUTER_ENV=${STATUS_ROUTER_ENV:-/data/router.env}
+# Staleness cutoff for a peer's self-published stats object — three missed
+# beats, mirroring mesh.go's own meshStaleAfter convention, at the STATS
+# cadence (meshstats.go's meshStatsInterval, 60s) rather than the membership
+# heartbeat's faster one.
+MESH_STATS_STALE_SECONDS=${STATUS_MESH_STATS_STALE_SECONDS:-180}
 # Box-load + disk inputs (STATUS_ overrides exist for testability; the dry-run
 # uses fixture twins instead and never reads live box state).
 MEMINFO=${STATUS_MEMINFO:-/proc/meminfo}
@@ -266,6 +277,12 @@ env_int() {
   case "$v" in ''|*[!0-9]*) echo "$3" ;; *) echo "$v" ;; esac
 }
 
+# env_str <file> <VAR> — like env_int but for string values (bucket names,
+# prefixes): no numeric coercion, empty when the file or var is absent.
+env_str() {
+  grep -E "^$2=" "$1" 2>/dev/null | head -n1 | cut -d= -f2- || true
+}
+
 # disk_free_gb — whole GB free on the data disk (`df -Pk`: POSIX, and avail
 # matches controld's Statfs Bavail). Empty on failure — an unknown contributes
 # nothing to the band, never a guess.
@@ -321,6 +338,60 @@ box_label() {
   local n=$(( 16#${seed:0:8} % ${#names[@]} ))
   local a=$(( 16#${seed:8:8} % ${#actions[@]} ))
   printf '%s-%s' "${names[$n]}" "${actions[$a]}"
+}
+
+# mesh_peer_boxes prints a JSON array of every OTHER live mesh box's
+# self-published stats object — {label, awake, asleep, load} — read from the
+# hibernation bucket's stats side-channel (internal/activator/heartbeat.go's
+# PutStats, a sibling object next to the membership heartbeat every mesh
+# member already writes; meshstats.go computes each box's own snapshot on its
+# own slower cadence). Deliberately NOT a new box-to-box port: this rides the
+# same S3 substrate the mesh already uses for membership, exactly the seam
+# mesh.go's own doc comment anticipates ("a future AWS pool" that "may not
+# even share a network"). Empty array — not an error — whenever this box
+# isn't mesh-configured, has no live peers, or any AWS call fails; a missing
+# peer here just means the Fleet page undercounts by one box, never a
+# publish failure.
+mesh_peer_boxes() {
+  if [ -n "$DRY_RUN" ]; then
+    if [ -f "$FIXDIR/mesh-peers.json" ]; then cat "$FIXDIR/mesh-peers.json"; else echo '[]'; fi
+    return
+  fi
+
+  local bucket region prefix
+  bucket=$(env_str "$ROUTER_ENV" LCHAT_HIBERNATE_BUCKET)
+  prefix=$(env_str "$ROUTER_ENV" LCHAT_HIBERNATE_PREFIX)
+  if [ -z "$bucket" ] || [ -z "$prefix" ]; then echo '[]'; return; fi
+  region=$(env_str "$ROUTER_ENV" LCHAT_HIBERNATE_REGION)
+  region=${region:-eu-west-1}
+
+  local listf="$TMP/mesh-stats-objects.json"
+  if ! aws s3api list-objects-v2 --bucket "$bucket" --prefix "${prefix}-stats/" \
+         --region "$region" --output json > "$listf" 2>/dev/null; then
+    echo '[]'; return
+  fi
+
+  # ISO8601 timestamps sort lexicographically, so a plain string compare
+  # against the cutoff is exact — no date-library parsing needed, and a box
+  # whose clock is off only ever misjudges its OWN staleness, same tradeoff
+  # mesh.go's own reader-vs-S3-clock note accepts for membership.
+  local cutoff peers="[]" key lastmod tmp body
+  cutoff=$(date -u -d "-${MESH_STATS_STALE_SECONDS} seconds" +%Y-%m-%dT%H:%M:%S)
+
+  while IFS=$'\t' read -r key lastmod; do
+    [ -n "$key" ] || continue
+    [ "$lastmod" '>' "$cutoff" ] || continue # stale — treat like a dead mesh member
+    tmp="$TMP/mesh-stat-$(printf '%s' "$key" | tr '/' '_').json"
+    aws s3 cp "s3://$bucket/$key" "$tmp" --region "$region" >/dev/null 2>&1 || continue
+    body=$(cat "$tmp" 2>/dev/null) || continue
+    [ -n "$body" ] || continue
+    peers=$(sqj "SELECT json_insert(
+      json('$(printf '%s' "$peers" | sed "s/'/''/g")'), '\$[#]',
+      json('$(printf '%s' "$body" | sed "s/'/''/g")'))")
+  done < <(sqj "SELECT json_extract(value, '\$.Key') || char(9) || json_extract(value, '\$.LastModified')
+                FROM json_each(json_extract(readfile('$listf'), '\$.Contents'))" 2>/dev/null)
+
+  printf '%s' "$peers"
 }
 
 build_fleet() {
@@ -421,19 +492,19 @@ build_fleet() {
   local capacity_level
   capacity_level=$(band_word "$band")
 
-  # ---- hosts: v1 is the local box alone --------------------------------------
-  # Mesh membership isn't enabled on this box, and the status-publisher's S3
-  # key is scoped to the status bucket, so it couldn't list mesh heartbeats
-  # anyway — multi-box joins here when the mesh goes live (it will need a read
-  # grant on the mesh prefix). Labels are whimsical name-action pairs derived
-  # from a HASH of the machine id ("ada-stargazing") — stable per box, and
-  # never peer URLs, IPs, hostnames, or the machine id itself. Per-box
-  # awake/asleep are the fleet-wide counts (one box = the whole fleet),
-  # already public above. The optional region is the operator-set coarse
-  # continent + country word pair (see PRIVACY) — absent env, absent key,
-  # never guessed; escaped like the version strings so a quote can't break
-  # out of the SQL literal.
-  local boxes region_kv=""
+  # ---- hosts: this box, plus every other live mesh member --------------------
+  # Labels are whimsical name-action pairs derived from a HASH of the machine
+  # id ("ada-stargazing") — stable per box, and never peer URLs, IPs,
+  # hostnames, or the machine id itself. This box's own awake/asleep are the
+  # fleet-wide counts (one box = the whole fleet when the mesh is off, exactly
+  # as before); a peer's are its OWN self-published snapshot (mesh_peer_boxes
+  # above), already banded/counted-only by the time it left that box — never
+  # re-derived or second-guessed here. The optional region is the operator-set
+  # coarse continent + country word pair (see PRIVACY) — absent env, absent
+  # key, never guessed; escaped like the version strings so a quote can't
+  # break out of the SQL literal. Peers don't carry always_on/region (both
+  # stay local-box-only concepts for now — an honest limitation, not a bug).
+  local boxes peer_boxes region_kv=""
   # Resolved here, not at file top: DRY_RUN/argv must be parsed first so the
   # dry-run's no-live-probes guard actually guards (and the dry-run fixture's
   # direct BOX_REGION= assignment still wins over a re-resolve).
@@ -448,6 +519,14 @@ build_fleet() {
     'asleep', json('$asleep_json'),
     'load', json('$load_json')$region_kv))")
 
+  peer_boxes=$(mesh_peer_boxes)
+  boxes=$(sqj "SELECT json_group_array(json(value)) FROM (
+    SELECT value FROM json_each('$(printf '%s' "$boxes" | sed "s/'/''/g")')
+    UNION ALL
+    SELECT value FROM json_each('$(printf '%s' "$peer_boxes" | sed "s/'/''/g")'))")
+  local host_count
+  host_count=$(sqj "SELECT json_array_length('$(printf '%s' "$boxes" | sed "s/'/''/g")')")
+
   # Assembled by sqlite json_object: the only interpolated values are
   # script-controlled numerals/booleans/band-words and the sqlite-built arrays.
   sqj "SELECT json_object(
@@ -459,7 +538,7 @@ build_fleet() {
       'awake', json('$awake_json'),
       'asleep', json('$asleep_json')),
     'hosts', json_object(
-      'count', 1,
+      'count', $host_count,
       'boxes', json('$boxes')),
     'capacity', json_object(
       'level', '$capacity_level'),
@@ -1169,6 +1248,17 @@ EOF
   # contract test pins both the value and its coarse continent+country shape).
   BOX_REGION="EU · Germany"
   echo 42 > "$FIXDIR/replication-lag.txt"
+
+  # Multi-host fixture (STATUS_DRY_MESH_PEER=1): one other live mesh box's
+  # self-published stats snapshot, exactly the shape internal/activator/
+  # heartbeat.go's PutStats writes and mesh_peer_boxes reads back. Default
+  # (unset) keeps hosts.count at 1, byte-identical to the single-box shape —
+  # the mesh's own "absence changes nothing" convention, mirrored here.
+  if [ "${STATUS_DRY_MESH_PEER:-}" = 1 ]; then
+    cat > "$FIXDIR/mesh-peers.json" <<'EOF'
+[{"label":"turing-orienteering","awake":3,"asleep":1,"load":"busy"}]
+EOF
+  fi
 
   # Capacity fixtures (control caps + disk + meminfo): one set per public band
   # (default plenty; STATUS_DRY_CAPACITY=getting-full|at-capacity), so the

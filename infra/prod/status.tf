@@ -107,6 +107,32 @@ data "aws_iam_policy_document" "status_publisher" {
     resources = ["${aws_s3_bucket.status.arn}/*"]
   }
 
+  # Read-only access to the mesh's stats side-channel in the hibernation
+  # bucket (hibernate.tf's prod_instances) — deploy/status-publish.sh's
+  # mesh_peer_boxes reads every live mesh peer's self-published capacity
+  # snapshot (band words + counts only — never raw ratios, meshstats.go) to
+  # build fleet.json's multi-host hosts.boxes array. Scoped to the "*-stats/"
+  # sibling prefix internal/activator/heartbeat.go's PutStats writes to, not
+  # the whole bucket: the publisher must never be able to read or restore
+  # actual (ciphertext) instance replicas, only the small stats objects next
+  # to them. No s3:PutObject/DeleteObject here — this credential only reads.
+  statement {
+    sid       = "ListMeshStatsPrefix"
+    actions   = ["s3:ListBucket"]
+    resources = [aws_s3_bucket.prod_instances.arn]
+    condition {
+      test     = "StringLike"
+      variable = "s3:prefix"
+      values   = ["*-stats/*"]
+    }
+  }
+
+  statement {
+    sid       = "ReadMeshStatsObjects"
+    actions   = ["s3:GetObject"]
+    resources = ["${aws_s3_bucket.prod_instances.arn}/*-stats/*"]
+  }
+
   # The books page's expenses section: the publisher asks Cost Explorer for
   # the account's month-to-date spend (deploy/status-publish.sh, cached — CE
   # bills per request). ce:GetCostAndUsage has no resource-level scoping, so
