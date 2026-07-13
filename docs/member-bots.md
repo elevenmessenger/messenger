@@ -115,6 +115,9 @@ brain answers with the charter as per-thread system context: the real
 (`charterHomeNote`, `brain.go`), plus the `create_bot`/`remove_bot` tools. So
 "change it to The Journal", "make it daily at 8", and "remove this bot" all
 work right in the bot's own chat, not just in the DM where it was born.
+Renaming the bot renames its chat too (`renameCharterThread`) — but only when
+the persona actually changed, so a group name the member set by hand survives
+an unrelated schedule or source tweak.
 
 ## How one is born: the builder, and the dry run as the gate
 
