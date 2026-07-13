@@ -214,9 +214,11 @@ func (r *Runtime) memoryNote(tc *ThreadCtx) string {
 	b.WriteString("You keep a small MEMORY about this member — durable facts and preferences, stored " +
 		"encrypted in this chat where only the two of you can read it. The member can open, edit, or " +
 		"erase it any time with /memory (mention that when you save something, or when they ask what " +
-		"you know). Use the remember tool when they share something durable or ask you to keep it; use " +
-		"forget (with the id) when they ask you to drop something. Never claim to remember anything " +
-		"that isn't listed below.\n\n")
+		"you know). Use the remember tool when they share something durable or ask you to keep it — " +
+		"and ESPECIALLY when they answer a question you asked about them (their role, their situation, " +
+		"a preference): if you had to ask once, you must not need to ask twice. Use forget (with the " +
+		"id) when they ask you to drop something. Never claim to remember anything that isn't listed " +
+		"below.\n\n")
 	if len(mem.Facts) == 0 {
 		b.WriteString("Your memory of this member is empty so far.")
 		return b.String()
