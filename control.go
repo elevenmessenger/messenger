@@ -287,18 +287,6 @@ func materializeInstance(reg *Registry, route Route, token string, opts addInsta
 	if err := reg.upsert(route); err != nil {
 		return nil, fmt.Errorf("mark ready: %v", err)
 	}
-	if route.Hibernate {
-		// Best-effort: give any live mesh peer this route before HRW could ever
-		// place it there (meshreplicate.go). A no-op when the mesh is off or
-		// this host is out of LCHAT_MESH_DOMAINS scope — self-hosters and
-		// non-mesh boxes are unaffected. Never fails materialization: the
-		// route and admin link stand regardless of replication's outcome.
-		if hc, hcErr := hibernateConfigFromEnv(); hcErr != nil {
-			log.Printf("mesh: skipping route replication for %s: %v", host, hcErr)
-		} else {
-			fanOutMeshRoute(hc, route)
-		}
-	}
 	if err := systemctl("reload", routerUnit); err != nil {
 		return nil, fmt.Errorf("reload %s: %v (route added; run: systemctl reload %s)", routerUnit, err, routerUnit)
 	}

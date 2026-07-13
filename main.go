@@ -143,9 +143,6 @@ func main() {
 		case "add-instance":
 			runAddInstance(os.Args[2:])
 			return
-		case "mesh-seed":
-			runMeshSeed(os.Args[2:])
-			return
 		case "deploy":
 			runDeploy(os.Args[2:])
 			return
