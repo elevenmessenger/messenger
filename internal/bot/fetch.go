@@ -34,7 +34,10 @@ func allowPrivateFetch() bool { return os.Getenv("LCHAT_BOT_ALLOW_PRIVATE_FETCH"
 
 // checkFetchURL enforces scheme + allowlist. Allow entries are URL prefixes
 // ("https://www.rte.ie/feeds/"); a redirect target is re-checked with the same
-// rule, so a fetch can never wander off the list.
+// rule, so a fetch can never wander off the list. The apex↔www dance counts
+// as the same site (feed discovery already treats it so): a homepage-fallback
+// entry like "https://irishtimes.com" must survive the site's own 301 to
+// www.irishtimes.com, or every fetch dies on its first redirect.
 func checkFetchURL(raw string, allow []string) error {
 	u, err := url.Parse(raw)
 	if err != nil {
@@ -47,12 +50,51 @@ func checkFetchURL(raw string, allow []string) error {
 	if u.Scheme != "https" && u.Scheme != scheme {
 		return fmt.Errorf("only https urls may be fetched")
 	}
-	for _, a := range allow {
-		if strings.HasPrefix(raw, a) {
-			return nil
+	for _, candidate := range []string{raw, toggleWWW(u)} {
+		if candidate == "" {
+			continue
+		}
+		for _, a := range allow {
+			if allowPrefixMatch(candidate, a) {
+				return nil
+			}
 		}
 	}
 	return fmt.Errorf("url not in this bot's allowlist")
+}
+
+// allowPrefixMatch reports whether a URL falls under one allow entry. Not a
+// bare HasPrefix: a bare-host entry ("https://irishtimes.com") must not match
+// a LONGER host ("https://irishtimes.com.evil.com" — and the MODEL picks
+// fetch URLs, so the boundary is load-bearing). Unless the entry already ends
+// inside its path or query, the match must stop at a URL boundary character.
+func allowPrefixMatch(raw, entry string) bool {
+	if !strings.HasPrefix(raw, entry) {
+		return false
+	}
+	if len(raw) == len(entry) || strings.HasSuffix(entry, "/") || strings.Contains(entry, "?") {
+		return true
+	}
+	switch raw[len(entry)] {
+	case '/', '?', '#':
+		return true
+	}
+	return false
+}
+
+// toggleWWW is u with its host's leading "www." flipped (added or removed) —
+// the same-site variant the allowlist tolerates. "" when there's no host.
+func toggleWWW(u *url.URL) string {
+	if u.Host == "" {
+		return ""
+	}
+	v := *u
+	if strings.HasPrefix(v.Host, "www.") {
+		v.Host = strings.TrimPrefix(v.Host, "www.")
+	} else {
+		v.Host = "www." + v.Host
+	}
+	return v.String()
 }
 
 // privateIP reports whether an address must not be dialled: loopback,

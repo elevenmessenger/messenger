@@ -248,12 +248,15 @@ func (r *Runtime) charterTick(selfID string, selfKey []byte, tp *tickPayload) {
 	case err != nil:
 		r.logf("charters: %s: %v", c.Name, err)
 		r.charterRunFailed(selfID, selfKey, tp.Bot, c, key, taskResult{})
+	case res.sourcesDown():
+		// Before the empty check: an all-sources-failed run that also came
+		// back textless should log (and, on the first failure, explain) the
+		// real problem.
+		r.logf("charters: %s: reached none of its sources (%d fetches)", c.Name, res.fetches)
+		r.charterRunFailed(selfID, selfKey, tp.Bot, c, key, res)
 	case res.text == "":
 		r.logf("charters: %s: empty result — nothing posted", c.Name)
 		r.charterRunFailed(selfID, selfKey, tp.Bot, c, key, taskResult{})
-	case res.sourcesDown():
-		r.logf("charters: %s: reached none of its sources (%d fetches)", c.Name, res.fetches)
-		r.charterRunFailed(selfID, selfKey, tp.Bot, c, key, res)
 	default:
 		r.clearCharterFails(tp.Bot)
 		r.postTaskResult(c.Thread, key, c.Title, &c.Task, res.text, res.card)

@@ -25,6 +25,59 @@ func TestCheckFetchURL(t *testing.T) {
 	}
 }
 
+// TestCheckFetchURLWWW pins the apex↔www tolerance: a homepage-fallback allow
+// entry survives the site's own redirect to (or from) www — the live failure
+// that broke "switch to the Irish Times" (irishtimes.com 301s to www).
+func TestCheckFetchURLWWW(t *testing.T) {
+	cases := []struct {
+		raw   string
+		allow string
+		ok    bool
+	}{
+		{"https://www.irishtimes.com/", "https://irishtimes.com", true},
+		{"https://irishtimes.com/news", "https://www.irishtimes.com", true},
+		{"https://www.irishtimes.com/news?page=2", "https://irishtimes.com", true},
+		// www tolerance is not subdomain tolerance.
+		{"https://api.irishtimes.com/", "https://irishtimes.com", false},
+		{"https://wwwx.irishtimes.com/", "https://irishtimes.com", false},
+	}
+	for _, c := range cases {
+		err := checkFetchURL(c.raw, []string{c.allow})
+		if (err == nil) != c.ok {
+			t.Errorf("checkFetchURL(%q, allow %q) = %v, want ok=%v", c.raw, c.allow, err, c.ok)
+		}
+	}
+}
+
+// TestAllowPrefixMatchBoundary pins the boundary rule: a bare-host entry must
+// not match a LONGER host that merely starts with the same bytes — the model
+// picks fetch URLs, so this edge is load-bearing.
+func TestAllowPrefixMatchBoundary(t *testing.T) {
+	cases := []struct {
+		raw   string
+		entry string
+		ok    bool
+	}{
+		{"https://irishtimes.com", "https://irishtimes.com", true},
+		{"https://irishtimes.com/", "https://irishtimes.com", true},
+		{"https://irishtimes.com/news", "https://irishtimes.com", true},
+		{"https://irishtimes.com?utm=x", "https://irishtimes.com", true},
+		{"https://irishtimes.com.evil.com/", "https://irishtimes.com", false},
+		{"https://irishtimes.community/", "https://irishtimes.com", false},
+		{"https://irishtimes.com:8443/", "https://irishtimes.com", false},
+		// Entries ending in a slash or already inside a query keep plain
+		// prefix semantics.
+		{"https://www.rte.ie/feeds/rss/news.xml", "https://www.rte.ie/feeds/", true},
+		{"https://a.com/feed?index=/news/&limit=100", "https://a.com/feed?index=/news/", true},
+		{"https://a.com/feedsecret", "https://a.com/feeds", false},
+	}
+	for _, c := range cases {
+		if got := allowPrefixMatch(c.raw, c.entry); got != c.ok {
+			t.Errorf("allowPrefixMatch(%q, %q) = %v, want %v", c.raw, c.entry, got, c.ok)
+		}
+	}
+}
+
 // TestFetchBlocksPrivateAddresses pins the SSRF guard: without the test-only
 // escape hatch, a loopback URL — even one on the allowlist — must not connect.
 func TestFetchBlocksPrivateAddresses(t *testing.T) {

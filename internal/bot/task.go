@@ -154,16 +154,34 @@ func (res *taskResult) sourcesDown() bool { return res.fetches > 0 && res.fetchO
 // scheduler) and the builder's dry run (botbuild.go), which captures the
 // output as the gate + first post instead of a separate delivery.
 func (r *Runtime) execTask(persona string, t *TaskSpec) (taskResult, error) {
-	var res taskResult
+	res, stop, err := r.execTaskOnce(persona, t, true)
+	if err != nil || res.text != "" {
+		return res, err
+	}
+	// An empty final is nearly always adaptive thinking having spent the
+	// whole token budget before any text was written (stop_reason
+	// "max_tokens" — seen live on a long feed digest). A thinking-free
+	// retry has the full budget for the answer: the same trade modelReply's
+	// forced-chip retry makes.
+	r.logf("task: empty result (stop_reason=%s) — retrying without thinking", stop)
+	res, _, err = r.execTaskOnce(persona, t, false)
+	return res, err
+}
+
+func (r *Runtime) execTaskOnce(persona string, t *TaskSpec, think bool) (res taskResult, stop string, err error) {
 	if r.ai == nil {
 		// Fail closed but not silent: a scheduled task that can never run is a
 		// misconfiguration the owner should see once per firing, in the log.
-		return res, fmt.Errorf("no model available (ANTHROPIC_API_KEY unset)")
+		return res, "", fmt.Errorf("no model available (ANTHROPIC_API_KEY unset)")
 	}
 	model := firstOf(t.Model, r.model, defaultModel)
 	maxCalls := t.MaxToolCalls
 	if maxCalls == 0 {
 		maxCalls = defaultMaxToolCalls
+	}
+	var thinking map[string]any
+	if think {
+		thinking = adaptiveThinking(model)
 	}
 
 	system := []anthBlock{{Type: "text", Text: r.taskSystemPrompt(persona, t), CacheControl: &anthCache{Type: "ephemeral"}}}
@@ -178,13 +196,14 @@ func (r *Runtime) execTask(persona string, t *TaskSpec) (taskResult, error) {
 			Model:     model,
 			MaxTokens: 4096,
 			System:    system,
-			Thinking:  adaptiveThinking(model),
+			Thinking:  thinking,
 			Tools:     r.taskTools(t),
 			Messages:  messages,
 		})
 		if err != nil {
-			return res, fmt.Errorf("model: %w", err)
+			return res, stop, fmt.Errorf("model: %w", err)
 		}
+		stop = resp.StopReason
 		uses := toolUses(resp.Content)
 		if len(uses) == 0 {
 			res.text = strings.TrimSpace(resp.text())
@@ -206,7 +225,7 @@ func (r *Runtime) execTask(persona string, t *TaskSpec) (taskResult, error) {
 		}
 		messages = append(messages, anthMessage{Role: "user", Content: results})
 	}
-	return res, nil
+	return res, stop, nil
 }
 
 // runTaskTool executes one tool_use block. Errors become the result text —
