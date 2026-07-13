@@ -29,7 +29,7 @@ func TestConnectionsRoster(t *testing.T) {
 		if err != nil {
 			t.Fatalf("createUser %s: %v", name, err)
 		}
-		if err := db.setUserPublicKey(id, "pub-"+name); err != nil {
+		if err := db.setUserPublicKey(id, "pub-"+name, ""); err != nil {
 			t.Fatalf("setUserPublicKey %s: %v", name, err)
 		}
 		return id
@@ -70,7 +70,7 @@ func TestUserInviteFreshJoin(t *testing.T) {
 	if err != nil {
 		t.Fatalf("createUser: %v", err)
 	}
-	if err := db.setUserPublicKey(inviter, "pub-paul"); err != nil {
+	if err := db.setUserPublicKey(inviter, "pub-paul", ""); err != nil {
 		t.Fatalf("setUserPublicKey: %v", err)
 	}
 
@@ -129,7 +129,7 @@ func TestUserInviteAdoptExisting(t *testing.T) {
 	db := newTestDB(t)
 	mk := func(name string) string {
 		id, _ := db.createUser(name)
-		db.setUserPublicKey(id, "pub-"+name)
+		db.setUserPublicKey(id, "pub-"+name, "")
 		return id
 	}
 	inviter := mk("Paul")
@@ -174,7 +174,7 @@ func TestUserInviteAdoptDedupesExistingDM(t *testing.T) {
 	db := newTestDB(t)
 	mk := func(name string) string {
 		id, _ := db.createUser(name)
-		db.setUserPublicKey(id, "pub-"+name)
+		db.setUserPublicKey(id, "pub-"+name, "")
 		return id
 	}
 	inviter := mk("Paul")
@@ -212,7 +212,7 @@ func TestUserInviteAdoptDedupesExistingDM(t *testing.T) {
 func TestCancelUserInvite(t *testing.T) {
 	db := newTestDB(t)
 	inviter, _ := db.createUser("Paul")
-	db.setUserPublicKey(inviter, "pub-paul")
+	db.setUserPublicKey(inviter, "pub-paul", "")
 	threadID, placeholder, err := db.createUserInvite(inviter, "inv1", "Grandma", "boot", "self", testClaimHash, 0)
 	if err != nil {
 		t.Fatalf("createUserInvite: %v", err)
@@ -244,7 +244,7 @@ func TestCancelUserInvite(t *testing.T) {
 func TestUserInviteClaimBlockedAfterJoin(t *testing.T) {
 	db := newTestDB(t)
 	inviter, _ := db.createUser("Paul")
-	db.setUserPublicKey(inviter, "pub-paul")
+	db.setUserPublicKey(inviter, "pub-paul", "")
 	threadID, invitee, err := db.createUserInvite(inviter, "invA", "Grandma", "boot", "self", testClaimHash, 0)
 	if err != nil {
 		t.Fatalf("createUserInvite: %v", err)
@@ -268,7 +268,7 @@ func TestUserInviteClaimBlockedAfterJoin(t *testing.T) {
 func TestRemoveUserTearsDownPendingInvite(t *testing.T) {
 	db := newTestDB(t)
 	inviter, _ := db.createUser("Paul")
-	db.setUserPublicKey(inviter, "pub-paul")
+	db.setUserPublicKey(inviter, "pub-paul", "")
 	threadID, invitee, err := db.createUserInvite(inviter, "inv1", "Grandma", "boot", "self", testClaimHash, 0)
 	if err != nil {
 		t.Fatalf("createUserInvite: %v", err)
@@ -297,7 +297,7 @@ func TestUserInviteHTTPGateAndRoster(t *testing.T) {
 	uid, _ := srv.db.createUser("Paul")
 	srv.db.createKeyInvite("inv-paul", uid, "", testClaimHash, 0)
 	tok, _, _ := srv.db.claimKeyInvite("inv-paul", "Paul", "", testClaimSecret)
-	srv.db.setUserPublicKey(uid, "pub-paul")
+	srv.db.setUserPublicKey(uid, "pub-paul", "")
 
 	body := func(id string) string {
 		return `{"token":"` + tok + `","label_blob":"Grandma","id":"` + id +

@@ -55,7 +55,7 @@ func seedTierAndMember(t *testing.T, srv *Server, level, label string) (string, 
 	if err != nil {
 		t.Fatalf("createUser: %v", err)
 	}
-	if err := srv.db.setUserPublicKey(u, "pub-"+label); err != nil {
+	if err := srv.db.setUserPublicKey(u, "pub-"+label, ""); err != nil {
 		t.Fatalf("setUserPublicKey: %v", err)
 	}
 	return tid, u
@@ -207,7 +207,7 @@ func TestSubscribeHandlers(t *testing.T) {
 		if err != nil || !ok {
 			t.Fatalf("claim: ok=%v err=%v", ok, err)
 		}
-		if err := srv.db.setUserPublicKey(u, "pub-"+label); err != nil {
+		if err := srv.db.setUserPublicKey(u, "pub-"+label, ""); err != nil {
 			t.Fatalf("setUserPublicKey: %v", err)
 		}
 		return tk, u

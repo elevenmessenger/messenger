@@ -105,7 +105,7 @@ func TestServiceOpEndToEnd(t *testing.T) {
 		ownerUID, _ := s.db.deviceTokenUser(owner.Token)
 		postTyped(t, ts.URL, owner, dmID, dmKey, map[string]any{
 			"type": "connect.op", "service": "dnsimple", "op": "domain.register",
-			"args": map[string]any{"account": "123", "domain": "blip.com", "registrant_id": "77"},
+			"args":  map[string]any{"account": "123", "domain": "blip.com", "registrant_id": "77"},
 			"grant": grant, "rid": rid, "uid": ownerUID, "name": "Owner", "ts": time.Now().UnixMilli(),
 		})
 	}

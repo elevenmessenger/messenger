@@ -973,6 +973,10 @@ func (s *Server) setPubkey(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Token     string `json:"token"`
 		PublicKey string `json:"public_key"`
+		// Key transparency (#573): HMAC of PublicKey under the invite secret T,
+		// so a T-holder can verify the roster key. Opaque to us; stored beside
+		// the key and served in the roster. Absent for pre-KT / add-device.
+		BindMac string `json:"bind_mac"`
 	}
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
 		httpError(w, http.StatusBadRequest, "bad request")
@@ -980,6 +984,10 @@ func (s *Server) setPubkey(w http.ResponseWriter, r *http.Request) {
 	}
 	if !s.tokenOK(body.Token) {
 		httpError(w, http.StatusForbidden, "not a member")
+		return
+	}
+	if len(body.BindMac) > 200 {
+		httpError(w, http.StatusBadRequest, "bad bind mac")
 		return
 	}
 	uid, ok := s.db.deviceTokenUser(body.Token)
@@ -1006,7 +1014,7 @@ func (s *Server) setPubkey(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusConflict, "public key already registered")
 		return
 	}
-	if err := s.db.setUserPublicKey(uid, body.PublicKey); err != nil {
+	if err := s.db.setUserPublicKey(uid, body.PublicKey, body.BindMac); err != nil {
 		httpError(w, http.StatusInternalServerError, "db error")
 		return
 	}

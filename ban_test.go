@@ -17,7 +17,7 @@ func TestBan(t *testing.T) {
 		t.Fatal(err)
 	}
 	tokBad, uidBad, tidBad := joinedMember(t, srv, "Spammer")
-	if err := srv.db.setUserPublicKey(uidBad, "PUBKEY-SPAMMER"); err != nil {
+	if err := srv.db.setUserPublicKey(uidBad, "PUBKEY-SPAMMER", ""); err != nil {
 		t.Fatal(err)
 	}
 	// A queued future message from the spammer.
@@ -131,4 +131,3 @@ func TestModerationBrakes(t *testing.T) {
 		}
 	}
 }
-

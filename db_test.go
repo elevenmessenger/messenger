@@ -16,7 +16,6 @@ func newTestDB(t *testing.T) *DB {
 	return db
 }
 
-
 func TestAdminToken(t *testing.T) {
 	db := newTestDB(t)
 	if _, err := db.ensureAdminToken("s3cret"); err != nil {
@@ -98,8 +97,8 @@ func TestRemoveUserTombstonesMessages(t *testing.T) {
 	db := newTestDB(t)
 	uidA, _ := db.createUser("Alice")
 	uidB, _ := db.createUser("Bea")
-	db.setUserPublicKey(uidA, "pub-a")
-	db.setUserPublicKey(uidB, "pub-b")
+	db.setUserPublicKey(uidA, "pub-a", "")
+	db.setUserPublicKey(uidB, "pub-b", "")
 	shared, err := db.createThread("group", "n", []ThreadMemberKey{
 		{UserID: uidA, Wrapped: "wa"}, {UserID: uidB, Wrapped: "wb"},
 	})
@@ -320,7 +319,6 @@ func TestSelectRecipientsExcludesAllSenderDevices(t *testing.T) {
 	}
 }
 
-
 func TestGroupName(t *testing.T) {
 	db := newTestDB(t)
 	if got := db.getGroupName(); got != defaultGroupName {
@@ -486,7 +484,7 @@ func TestThreadsAndRoster(t *testing.T) {
 		if err != nil {
 			t.Fatalf("createUser %s: %v", name, err)
 		}
-		if err := db.setUserPublicKey(id, "pub-"+name); err != nil {
+		if err := db.setUserPublicKey(id, "pub-"+name, ""); err != nil {
 			t.Fatalf("setUserPublicKey: %v", err)
 		}
 		ids[name] = id
