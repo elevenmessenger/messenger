@@ -36,6 +36,7 @@ public final class UserDefaultsIntegrityStore: IntegrityStore {
 struct IntegrityState: Codable {
     var head: CkptHead?
     var hist: [CkptGossip] = []
+    var roots: [String] = []          // verified checkpoint roots (inclusion-proof trust)
     var alerts: [CkptAlert] = []
     var acked: [String] = []
     var pending: PendingAhead?
@@ -44,6 +45,7 @@ struct IntegrityState: Codable {
     var lastPollAt: Int64?
     var gossipSeen: Int = 0
     var gossipMatch: Int = 0
+    var sampleVerified: Int = 0       // held messages proven committed via inclusion proofs
 
     struct PendingAhead: Codable { var seqTo: Int64; var chain: String; var at: Int64 }
 }
@@ -54,6 +56,7 @@ public final class IntegrityMonitor: ObservableObject {
     /// us before we call it withholding (the sweep runs every 5 minutes).
     public static let aheadGraceMs: Int64 = 15 * 60 * 1000
     private static let histKeep = 64
+    private static let rootsKeep = 64
     private static let alertsKeep = 20
     private static let pageSize = 100
 
@@ -106,6 +109,52 @@ public final class IntegrityMonitor: ObservableObject {
         return v
     }
 
+    /// recordAlert lets other subsystems (e.g. key-transparency bind-MAC
+    /// verification) file an integrity alert through the same deduped,
+    /// banner-raising path the chain checks use. `key` distinguishes instances
+    /// of the same kind (e.g. a user id) so re-checking the same member doesn't
+    /// spam. Mirrors integrity.js recordAlert.
+    public func recordAlert(kind: String, key: Int64) {
+        addAlert(CkptAlert(kind: kind, seqTo: nil, id: key, at: now()))
+        save()
+    }
+
+    // MARK: inclusion-proof sampling
+
+    /// sampleAndVerify proves a handful of messages the client HOLDS are
+    /// committed to the chain (docs/tamper-evidence.md client sampling). For
+    /// each (msgID, blobHash) sample, fetch its inclusion proofs and check them
+    /// against roots we verified via the signed chain. Sound + false-alarm-free:
+    ///   • a proof against a trusted root whose audit path doesn't recompute →
+    ///     the server forged it → "bad-proof" alert.
+    ///   • a proof against a trusted root matching our held ciphertext → that
+    ///     message is provably committed (counted).
+    ///   • no matching proof → NOT alarmed (could be too recent to checkpoint).
+    /// Mirror of integrity.js sampleAndVerify.
+    @discardableResult
+    public func sampleAndVerify(_ samples: [(msgID: Int64, blobHash: String)],
+                                fetchProof: (Int64) async -> CheckpointProofResponse?) async -> (checked: Int, verified: Int) {
+        let trusted = Set(state.roots)
+        guard !trusted.isEmpty else { return (0, 0) } // nothing verified to check against yet
+        var checked = 0, verified = 0
+        for s in samples {
+            guard let resp = await fetchProof(s.msgID), let proofs = resp.proofs else { continue }
+            checked += 1
+            for proof in proofs {
+                guard trusted.contains(proof.root) else { continue } // a checkpoint we haven't verified
+                let (ok, _) = Checkpoint.verifyInclusion(proof)
+                if !ok {
+                    addAlert(CkptAlert(kind: "bad-proof", seqTo: proof.seq, id: nil, at: now()))
+                    continue
+                }
+                if proof.blob_hash == s.blobHash { verified += 1 }
+            }
+        }
+        state.sampleVerified += verified
+        save()
+        return (checked, verified)
+    }
+
     // MARK: poll
 
     /// Verify everything past our head. The first page re-fetches the head row
@@ -148,6 +197,7 @@ public final class IntegrityMonitor: ObservableObject {
                 for a in out.alerts { addAlert(a) }
                 if let h = out.head { state.head = h }
                 state.hist = Array((state.hist + out.hist).suffix(Self.histKeep))
+                state.roots = Array((state.roots + out.roots).suffix(Self.rootsKeep))
                 if out.fatal { save(); return }
             }
             if rawLen < Self.pageSize { caughtUp = true; break }
@@ -189,12 +239,14 @@ public final class IntegrityMonitor: ObservableObject {
         public var sigOk: Bool
         public var gossipSeen: Int
         public var gossipMatch: Int
+        public var sampleVerified: Int
         public var alertCount: Int
         public var latestAlertKind: String?
     }
     public func report() -> Report {
         Report(head: state.head, lastPollAt: state.lastPollAt, sigOk: state.sigOk ?? true,
                gossipSeen: state.gossipSeen, gossipMatch: state.gossipMatch,
+               sampleVerified: state.sampleVerified,
                alertCount: state.alerts.count, latestAlertKind: state.alerts.last?.kind)
     }
 
@@ -215,6 +267,10 @@ public final class IntegrityMonitor: ObservableObject {
             return "This space's activity record failed its cryptographic check — it may have been altered."
         case "broken-link", "bad-chain-hash", "gap", "row-drift", "key-change":
             return "This space's activity record doesn't hold together as it should — a sign it may have been altered."
+        case "bad-proof":
+            return "The server couldn't prove one of your messages is in this space's activity record — a sign the record may have been altered."
+        case "key-substitution":
+            return "The key shown for someone you invited isn't the one they set up with. The server may have swapped in its own key to read your messages — don't share anything sensitive, and check with them on another channel."
         default:
             return "This space failed an integrity check."
         }
@@ -238,6 +294,9 @@ public final class IntegrityMonitor: ObservableObject {
             if r.gossipSeen > 0 {
                 let heads = r.gossipSeen == 1 ? "1 peer's record" : "\(r.gossipSeen.formatted()) peers' records"
                 lines.append("Cross-checked against \(heads) (\(r.gossipMatch.formatted()) matched)")
+            }
+            if r.sampleVerified > 0 {
+                lines.append("Your messages proven in the record: \(r.sampleVerified.formatted())")
             }
         } else {
             lines.append("No verified checkpoints yet — the chain starts with this space's first activity.")
