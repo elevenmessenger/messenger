@@ -37,5 +37,6 @@ declared here.
 - `eleven-dev-home-…` — the home vault bucket for the `s3Store` backend work
   (#550 Part 1): same posture.
 - A scoped `litestream-canary` IAM user/policy confined to the canary's prefix
-  — the shape per-instance credentials will take; the admin `dev-agent` user
-  is console-made and not managed here.
+  — the shape per-instance credentials will take; the admin `dev-agent` and
+  `dev-agent-james` users (one per operator; James's key is sealed in the
+  secrets vault) are console-made and not managed here.
