@@ -197,7 +197,7 @@ func (r *Runtime) systemPrompt() string {
 // the member to connect first if they haven't), plus the app-builder when the
 // instance serves the authoring guide. Everything except create_app becomes a
 // CONSENT CHIP — the client whitelists, and nothing runs until a tap.
-func (r *Runtime) replyTools() []anthTool {
+func (r *Runtime) replyTools(tc *ThreadCtx) []anthTool {
 	// create_view is an EXECUTOR like the builders (the sidecar posts the view
 	// itself, no tap needed — a view is inert data, docs/views.md), so it lives
 	// here rather than in the forced-retry chip palette.
@@ -207,6 +207,11 @@ func (r *Runtime) replyTools() []anthTool {
 	}
 	if r.Charters {
 		tools = append(tools, createBotTool(), removeBotTool())
+	}
+	// Memory is per-relationship and DM-only (docs/eleven-memory.md): the
+	// tools exist exactly where the memory lives — this DM's state slot.
+	if tc != nil && tc.Kind == "dm" {
+		tools = append(tools, rememberTool(), forgetTool())
 	}
 	return tools
 }
@@ -483,12 +488,15 @@ func (r *Runtime) modelReply(tc *ThreadCtx) (Reply, bool) {
 	if len(context) == 0 {
 		context = []anthMessage{{Role: "user", Content: "Say hello."}}
 	}
-	// In a member bot's home thread the brain also gets the charter — appended
-	// AFTER the cached block, so the big stable prompt still caches and the
-	// per-thread addendum rides uncached.
+	// Per-thread system addenda ride AFTER the cached block, so the big stable
+	// prompt still caches: a member bot's home thread gets its charter; a DM
+	// gets the memory of this member (docs/eleven-memory.md).
 	system := r.systemBlocks()
 	if note := r.charterHomeNote(tc); note != "" {
 		system = append(system, anthBlock{Type: "text", Text: note})
+	}
+	if tc.Kind == "dm" {
+		system = append(system, anthBlock{Type: "text", Text: r.memoryNote(tc)})
 	}
 	resp, err := r.ai.create(anthRequest{
 		Model: r.model,
@@ -497,7 +505,7 @@ func (r *Runtime) modelReply(tc *ThreadCtx) (Reply, bool) {
 		MaxTokens: 4096,
 		System:    system,
 		Thinking:  adaptiveThinking(r.model),
-		Tools:     r.replyTools(),
+		Tools:     r.replyTools(tc),
 		Messages:  context,
 	})
 	if err != nil {
@@ -572,6 +580,20 @@ func (r *Runtime) modelReply(tc *ThreadCtx) (Reply, bool) {
 		}
 	}
 	actions := actionsFromToolUse(resp.Content)
+	// Memory writes (remember/forget, memory.go) run inline — two small REST
+	// calls — and every successful write announces itself: the sidecar (never
+	// the model) appends an open_memory chip, so the note and the door to the
+	// scratchpad arrive in the same breath. DM-only, like the tools.
+	if tc.Kind == "dm" {
+		for _, b := range resp.Content {
+			if b.Type != "tool_use" || (b.Name != "remember" && b.Name != "forget") {
+				continue
+			}
+			if label, ok := r.runMemoryOp(tc, b); ok {
+				actions = append(actions, map[string]any{"type": "open_memory", "label": label})
+			}
+		}
+	}
 	// Self-heal the promised-button case: threads full of pre-annotation chip
 	// texts bait the model into promising a button WITHOUT the tool call. The
 	// promise is detectable, so make it deterministic: ask once more with a

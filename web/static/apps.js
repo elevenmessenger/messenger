@@ -90,6 +90,7 @@ injectStyles(
   font-size: 12px; color: var(--muted);
 }
 .cmd-panel-title { font-weight: 600; flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cmd-panel-extra { flex: 0 0 auto; display: flex; align-items: center; }
 .cmd-panel-x {
   flex: 0 0 auto; border: none; background: none; color: var(--muted);
   font-size: 16px; line-height: 1; padding: 2px 4px; cursor: pointer; border-radius: 6px;
@@ -848,6 +849,17 @@ export function setThreadHasBot(fn) {
 let threadIsGroupFn = null;
 export function setThreadIsGroup(fn) {
   threadIsGroupFn = fn;
+}
+// The memory scratchpad's store (web/static/apps/memory.js): shell.js wires
+// load/save closures that hold the thread keys and the session token, so the
+// app file itself never touches crypto. load(threadId) → { memory, version };
+// save(threadId, memory, version) → new version (throws on a 409 conflict).
+let memoryStoreFns = null;
+export function setMemoryStore(fns) {
+  memoryStoreFns = fns;
+}
+export function getMemoryStore() {
+  return memoryStoreFns;
 }
 // Which app OWNS a thread (a kind=="self" app-thread's app name, else null) —
 // shell.js injects its threadApp lookup. This is what scopes local commands and

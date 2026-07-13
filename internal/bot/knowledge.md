@@ -378,6 +378,16 @@ The **mini-app commands** (each app owns its own; see §12): `/todo`, `/remind`,
 a typeahead listing what's available in the current thread — bot commands only
 appear where a bot can actually answer them.
 
+`/memory` (in a DM with an AI helper) opens the **memory scratchpad**: the
+small set of facts that helper remembers about you. Memory is per-chat and
+end-to-end encrypted under that DM's own key — only you and that helper can
+read it, and it's fully yours: see it, edit any note, add your own, or erase
+everything, any time (also in the chat's ⋮ menu → Memory). The helper saves a
+note only for durable things — something you tell it about yourself, a
+standing preference, or anything you ask it to remember — and every save
+announces itself with a "See what I remember" button. Ask "what do you
+remember about me?" or say "forget that" and it answers from the same list.
+
 If you type a `/word` that isn't a real command, you get a private "that isn't a
 command — type `/` to see what's available" reply; it's never broadcast to the
 thread.

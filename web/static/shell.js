@@ -109,6 +109,7 @@ import {
   renderInline as renderAppLine,
   setCommandPanelObserver,
   closeCommandPanel,
+  setMemoryStore,
 } from "/static/apps.js";
 // Register the mini-apps (side-effect imports). Each is a single self-contained
 // file (JS + its own CSS). Personal apps get their own sidebar thread; shared
@@ -133,6 +134,7 @@ import { startWelcome } from "/static/apps/welcome.js"; // the joiner welcome co
 import { planQuickForm } from "/static/apps/quickform.js"; // "Fill in a form instead" — values → verbs+records
 import "/static/apps/admin.js"; // the admin panel (admin-only; opened via /admin or setup's chip)
 import "/static/apps/appstudio.js"; // make + manage your own member apps (docs/member-apps.md)
+import { openMemoryPanel } from "/static/apps/memory.js"; // /memory — the AI-memory scratchpad (docs/eleven-memory.md)
 import { setHost as setChatAppHost, setConnected as setChatAppConnected, appendNotice, setNoticeTyping, feedGlideToBottom, scrollToMessage } from "/static/apps/chat.js";
 import { SearchIndex, snippetFor } from "/static/search.js"; // message search over the local store (#586)
 import { loadMemberApps, setMemberSeeder, setSurfaceRefresh, setMemberAdmin, recentLocalDeploy, pushTheme } from "/static/sandbox.js"; // member-built apps, run sandboxed (docs/member-apps.md)
@@ -340,6 +342,10 @@ const CHIP_RUNNERS = {
   // panel above the feed from state already folded here. Returns the in-place
   // line when the view isn't in the fold (yet) — never throws.
   open_view: (a) => openThreadView(activeId, a.view) || null,
+  // The memory scratchpad, for the thread the chip was tapped in (the chip is
+  // sidecar-attached on every remember/forget write — transparency + the door
+  // in one tap). Returns null: the chip keeps its label for re-taps.
+  open_memory: () => (openMemoryPanel(activeId), null),
   // Connected-service op: the tap IS the consent (a write chip's label carries
   // the manifest's confirm line). Lock the chip immediately so a double-tap
   // can't run the op twice; the run is async and its outcome lands as a private
@@ -407,6 +413,7 @@ const chipLabel = (a) =>
     open_tutorial: "Take the tour",
     open_thread: "Open the chat",
     open_view: "Open the view",
+    open_memory: "See what I remember",
     service_op: `Run ${a.op} on ${a.service}`,
     service_research: `Look at ${(a.services || []).join(" & ")} (read-only)`,
     // The command IS the label (ui.js strips any free label) — a run_command
@@ -5463,6 +5470,41 @@ async function seedAppState(threadId) {
 }
 
 // Persist a fresh snapshot when folds made new state (debounced by apps.js).
+// The memory scratchpad's store (apps/memory.js): the "memory" slot of the
+// thread's state store, encrypted under the thread key — E2EE to exactly this
+// DM's two participants. Same endpoint + versioning as the app snapshots
+// above; a different slot, so the two never contend.
+setMemoryStore({
+  load: async (threadId) => {
+    const key = threadKeys[threadId];
+    if (!key) return null;
+    const r = await fetch(
+      `/api/threads/${encodeURIComponent(threadId)}/state?token=${encodeURIComponent(session.token)}&slot=memory`,
+    );
+    if (!r.ok) return null;
+    const { blob, version } = await r.json();
+    let memory = null;
+    if (blob) {
+      try {
+        memory = await decrypt(key, blob);
+      } catch {} // undecryptable → treat as empty (the panel starts fresh)
+    }
+    return { memory, version: version || 0 };
+  },
+  save: async (threadId, memory, version) => {
+    const key = threadKeys[threadId];
+    if (!key) throw new Error("no key");
+    const blob = await encrypt(key, memory);
+    const r = await fetch(`/api/threads/${encodeURIComponent(threadId)}/state`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token: session.token, slot: "memory", blob, version: version || 0 }),
+    });
+    if (!r.ok) throw new Error(`save ${r.status}`);
+    return (await r.json()).version || 0;
+  },
+});
+
 setStateSaver(async (threadId) => {
   const key = threadKeys[threadId];
   if (!key) return;

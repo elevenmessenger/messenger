@@ -98,7 +98,7 @@ func TestCreateViewToolDeclared(t *testing.T) {
 		return false
 	}
 	r := &Runtime{}
-	if !has(r.replyTools()) {
+	if !has(r.replyTools(&ThreadCtx{Kind: "dm"})) {
 		t.Error("create_view missing from the conversational palette")
 	}
 	if !has(researchTools([]string{"github"})) {
