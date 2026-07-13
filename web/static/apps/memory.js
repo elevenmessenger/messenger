@@ -53,12 +53,18 @@ defineApp({
 export function openMemoryPanel(threadId) {
   const store = getMemoryStore();
   if (!store) return "Memory isn't available here.";
+  // headSlot hands mountScratchpad the title-row slot where its Forget…
+  // control lives (chat.js renders the head before the body mounts).
+  const headSlot = {};
   const opened = openCommandPanel(threadId, {
     // No sender glyph: the Views dropdown row and the header button already
     // carry the identity — the panel head repeating it read as clutter.
     title: "Memory",
     position: "side",
-    render: (el, panel) => mountScratchpad(el, panel, threadId, store),
+    headExtra: (el) => {
+      headSlot.el = el;
+    },
+    render: (el, panel) => mountScratchpad(el, panel, threadId, store, headSlot),
   });
   return opened ? "" : "Open a chat with your AI helper to see its memory.";
 }
@@ -66,7 +72,7 @@ export function openMemoryPanel(threadId) {
 // mountScratchpad loads then renders — every mutation writes the WHOLE blob
 // at the version read (the store 409s a concurrent write; we reload and the
 // member redoes the edit — memory edits are seconds apart in practice).
-async function mountScratchpad(el, panel, threadId, store) {
+async function mountScratchpad(el, panel, threadId, store, headSlot = {}) {
   el.replaceChildren();
   const note = document.createElement("p");
   note.className = "memory-note";
@@ -111,70 +117,71 @@ async function mountScratchpad(el, panel, threadId, store) {
     draw();
   };
 
+  // Forget… lives INLINE with the panel title (the headExtra slot) —
+  // forgetting is three deliberate beats: arm, confirm, a cancellable
+  // countdown — so an erase is always an intention, never a slip. One
+  // persistent button, repainted per phase (the head renders once).
+  const wipe = document.createElement("button");
+  wipe.type = "button";
+  wipe.className = "memory-wipe";
+  if (headSlot.el) headSlot.el.appendChild(wipe);
+  const paintWipe = () => {
+    wipe.style.display = state.mem.facts.length ? "" : "none";
+    wipe.classList.toggle("armed", state.phase === "armed");
+    if (state.phase === "counting") {
+      wipe.textContent = "Cancel";
+      wipe.onclick = () => {
+        cancelWipe();
+        draw();
+      };
+    } else if (state.phase === "armed") {
+      wipe.textContent = "Erase it all?";
+      wipe.onclick = () => {
+        state.phase = "counting";
+        state.count = 5;
+        wipeTimer = setInterval(() => {
+          if (!el.isConnected) return cancelWipe();
+          state.count--;
+          if (state.count > 0) return draw();
+          cancelWipe();
+          // The flourish: rows drift out together, then the erase commits.
+          // Reduced motion skips straight to the result.
+          const list = el.querySelector(".memory-list");
+          if (list && motionOK()) {
+            list.classList.add("memory-vanish");
+            setTimeout(finishWipe, 650);
+          } else {
+            finishWipe();
+          }
+        }, 1000);
+        draw();
+      };
+    } else {
+      wipe.textContent = "Forget…";
+      wipe.onclick = () => {
+        state.phase = "armed";
+        draw();
+        setTimeout(() => {
+          if (state.phase === "armed") {
+            state.phase = "idle";
+            draw();
+          }
+        }, 4000);
+      };
+    }
+  };
+
   const draw = () => {
     if (!el.isConnected) return cancelWipe();
+    paintWipe();
     el.replaceChildren();
 
-    // Top bar: what this is (left) and Forget… (top right). Forgetting is
-    // three deliberate beats — arm, confirm, a cancellable countdown — so an
-    // erase is always an intention, never a slip.
-    const top = document.createElement("div");
-    top.className = "memory-top";
     const intro = document.createElement("p");
     intro.className = "memory-note";
     intro.textContent =
       "What your AI helper remembers about you in this chat. It's yours: edit or remove anything, " +
       "and it's stored encrypted — only the two of you can read it.";
-    top.appendChild(intro);
-    if (state.mem.facts.length) {
-      const wipe = document.createElement("button");
-      wipe.type = "button";
-      wipe.className = "memory-wipe";
-      if (state.phase === "counting") {
-        wipe.textContent = "Cancel";
-        wipe.onclick = () => {
-          cancelWipe();
-          draw();
-        };
-      } else if (state.phase === "armed") {
-        wipe.textContent = "Erase it all?";
-        wipe.classList.add("armed");
-        wipe.onclick = () => {
-          state.phase = "counting";
-          state.count = 5;
-          wipeTimer = setInterval(() => {
-            if (!el.isConnected) return cancelWipe();
-            state.count--;
-            if (state.count > 0) return draw();
-            cancelWipe();
-            // The flourish: rows drift out together, then the erase commits.
-            // Reduced motion skips straight to the result.
-            const list = el.querySelector(".memory-list");
-            if (list && motionOK()) {
-              list.classList.add("memory-vanish");
-              setTimeout(finishWipe, 650);
-            } else {
-              finishWipe();
-            }
-          }, 1000);
-          draw();
-        };
-      } else {
-        wipe.textContent = "Forget…";
-        wipe.onclick = () => {
-          state.phase = "armed";
-          draw();
-          setTimeout(() => {
-            if (state.phase === "armed") {
-              state.phase = "idle";
-              draw();
-            }
-          }, 4000);
-        };
-      }
-      top.appendChild(wipe);
-    }
-    el.appendChild(top);
+    el.appendChild(intro);
 
     if (state.phase === "counting") {
       const c = document.createElement("p");
@@ -325,10 +332,8 @@ function memoryStyles() {
     font: inherit; font-size: 13px; padding: 8px 10px; min-height: 60px; resize: vertical;
     border: 1px solid var(--border); border-radius: 10px; background: var(--panel); color: var(--ink);
   }
-  .memory-top { display: flex; align-items: flex-start; gap: 8px; }
-  .memory-top .memory-note { flex: 1 1 auto; min-width: 0; }
   .memory-wipe {
-    flex: 0 0 auto; font: inherit; font-size: 12px; padding: 6px 10px; border: none; border-radius: 8px;
+    flex: 0 0 auto; font: inherit; font-size: 12px; padding: 4px 8px; border: none; border-radius: 8px;
     background: none; color: var(--danger, #c0392b); cursor: pointer; min-height: 24px; white-space: nowrap;
   }
   .memory-wipe:hover, .memory-wipe:focus-visible { background: var(--hover, rgba(192,57,43,.1)); }

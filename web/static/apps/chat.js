@@ -3140,7 +3140,21 @@ function buildSkeleton(el, ctx) {
     x.setAttribute("aria-label", "Dismiss");
     x.innerHTML = icon("x");
     x.onclick = () => hidePanel();
-    head.append(title, x);
+    // headExtra: a spec-provided slot in the title row, between the title and
+    // the dismiss — for a panel's one standing control (Memory's "Forget…"),
+    // so it sits inline with the name instead of eating body space.
+    if (typeof panelSpec.headExtra === "function") {
+      const extra = document.createElement("span");
+      extra.className = "cmd-panel-extra";
+      try {
+        panelSpec.headExtra(extra);
+      } catch (e) {
+        console.error(e);
+      }
+      head.append(title, extra, x);
+    } else {
+      head.append(title, x);
+    }
     const body = document.createElement("div");
     body.className = "cmd-panel-body";
     panelBox.append(head, body);

@@ -90,6 +90,7 @@ injectStyles(
   font-size: 12px; color: var(--muted);
 }
 .cmd-panel-title { font-weight: 600; flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cmd-panel-extra { flex: 0 0 auto; display: flex; align-items: center; }
 .cmd-panel-x {
   flex: 0 0 auto; border: none; background: none; color: var(--muted);
   font-size: 16px; line-height: 1; padding: 2px 4px; cursor: pointer; border-radius: 6px;
