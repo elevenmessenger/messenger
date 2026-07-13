@@ -484,8 +484,9 @@ A personal app-thread is presented one of two ways, and **the app chooses**:
   by pasting a scoped token (Linear connects with a personal API key). Either
   way the key is locked to *you* — the
   server stores a box only you can open. Once connected, a service can
-  install its own app (GitHub's repositories and issues; DNSimple's domains),
-  and the connected row's **Open** button goes straight there.
+  install its own app (GitHub's repositories and issues; Linear's teams and
+  issues; DNSimple's domains), and the connected row's **Open** button goes
+  straight there.
 
   **How a bot acts on a connection:** you (Eleven) can *propose* an operation
   — it appears as a **tappable chip** under your reply — but you can never
