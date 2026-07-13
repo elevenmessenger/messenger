@@ -1,10 +1,12 @@
-# 🤖 Awake-instance convergence: diagnosis + proposed fix
+# 🤖 Awake-instance convergence: diagnosis + fix
 
-**Status: proposal for review.** This documents a known production gap — awake
-hibernate-managed instances keep serving their old binary after a release ships
-— and proposes the smallest safe fix. It touches the live-serving router path
-that fronts every member space, so it is written for a human to approve before
-any code lands.
+**Status: IMPLEMENTED (sweep-driven).** This documents a production gap — awake
+hibernate-managed instances kept serving their old binary after a release ships
+— and the fix that closed it. The fix landed as a fourth staleness case in the
+activator's existing idle sweep (`activator.go`, `sweepOnce`); it needed **no
+new router control channel**, no updater changes, and no change to the deploy
+path. The sections below keep the original diagnosis, then describe what was
+built and why it differs from the first proposal.
 
 ## The symptom
 
@@ -81,66 +83,95 @@ due-wake re-execs `liveLink(host)`, which now resolves to the **new** binary.
 So a respawn-onto-new-symlink path exists; it's just **lazy (next request), not
 triggered by a ship.**
 
-## Proposed fix (smallest safe change)
+## The fix as built (smallest safe change)
 
-Make a ship **trigger the existing graceful stop** for awake hosts, gated so it
-never drops a live connection:
+The convergence check is a **fourth staleness case in the sweep** the activator
+already runs (`sweepOnce`, every `Idle/4`, capped 30s). The sweep already reaps
+awake children for three reasons — lost lease, dead child, idle — each via the
+graceful `beginStopLocked`. Convergence is the fourth:
 
-1. **Add the router control channel.** `router.go` already flags it —
-   *"add-instance/deploy will also trigger this via the control socket in a
-   later step."* Add a per-host `cycle <host>` verb to that control socket.
-2. **Add `activatorSvc.cycle(host)`.** Under `a.mu`, if the host's entry is
-   `actAwake` **and `e.inflight == 0`**, call the already-graceful
-   `beginStopLocked(e)`. If `inflight > 0`, do nothing and let the ordinary
-   idle sweep take it later — turning "never converges" into "converges within
-   one idle window" **without ever cutting an open WebSocket.** Optionally kick
-   a request-less re-wake (mirroring the due-wake path) so the first post-cycle
-   request isn't cold.
-3. **Call it from the repoint sites.** After a successful `pointLive` in
-   `updatePass` phase 2 and `deploy`'s hibernating branch, fire `cycle(host)`
-   for hosts the router reports awake.
+1. **Record the spawned build.** The backend's `start` reads `liveVersion(host)`
+   **immediately before `cmd.Start()`** and returns it, so `spawnVersion` names
+   the build the kernel actually resolved the symlink to — not a value re-read
+   later in `wake()`, which a ship landing during the up-to-30s health wait
+   could make disagree with the running binary. A read error leaves it empty,
+   which disables the check for that entry (fail-safe: never cycle on a version
+   we couldn't read).
+2. **Notice the drift, then wait out a grace.** Each sweep compares the live
+   symlink against `spawnVersion` (the pure `convergeDecision` helper holds this
+   state machine, so it's unit-tested directly). On first divergence it stamps
+   `staleSince`; only once the drift has persisted `convergeGrace` (90s) does it
+   cycle. The grace means a symlink that moved then rolled straight back (a bad
+   promote reverted) never drops a connection, and a briefly-busy space gets a
+   chance to idle-hibernate — which converges for free — first. A transient
+   symlink-read error is treated as "unknown" — it neither cycles nor resets the
+   accrued grace.
+3. **Cycle gracefully, one per tick.** Past the grace it calls the same
+   `beginStopLocked` the other three cases use: sidecar stopped first, SIGTERM
+   drain, final S3 checkpoint, lease released, entry deleted → **asleep**. A
+   subsequent **member request** — or the **due-time index** for a space with a
+   scheduled charter — then wakes it, re-execing `liveLink(host)` = the new
+   binary. (The sidecar itself is SIGKILLed during the stop and can't self-wake;
+   a bot space with no members present and no scheduled work simply stays asleep
+   until someone arrives, which is correct hibernation.) At most
+   `maxConvergeCyclesPerSweep` (1) per tick, so a fleet-wide ship staggers across
+   sweeps instead of blipping every space at once.
 
-This **reuses** the graceful stop (SIGTERM drain + checkpoint + lease release)
-and the wake path (re-reads the symlink) — it extends the convergence
-machinery rather than duplicating it.
+Unlike idle-hibernation (which only fires at `inflight == 0`), this cycle can
+fire with a request in flight — that's deliberate, since the always-awake spaces
+it targets never reach `inflight == 0`. The graceful stop drains in-flight HTTP
+just as `systemctl restart` does, so the only thing cut is a request still
+running past the instance's ~10s drain (a large upload) — identical to a unit
+restart landing mid-request, not a new failure mode.
 
-### Exclusions
+No repoint-site call, no control channel: the updater/deploy still just
+`pointLive`, and the router's own sweep picks up the drift within ≤30s. This
+**reuses** the graceful stop and the lazy wake-re-execs-the-symlink path — it
+extends the existing convergence machinery rather than adding a new one.
 
-- **Pinned canaries** — already skipped upstream (`prefs.Pin`); the cycle must
-  keep honouring it.
-- **Unit-managed (non-hibernating) hosts** — not activator children; they
-  already converge via `systemctl restart`. `cycle` applies only to
-  `rt.Hibernate` hosts.
-- **Bot-sidecar spaces are the PRIMARY target, not an exclusion** — the sidecar
-  is stopped-first and re-spawned on wake, so cycling is sidecar-safe. This is
-  exactly the case the manual flip-off flow exists to handle today; this change
-  automates it.
+### Exclusions (all automatic — no special-casing)
 
-## The open decisions for review
+- **Pinned canaries.** The updater never repoints a pinned host's symlink, so
+  `spawnVersion` keeps matching and the check never fires. Honouring the pin
+  needs no code here — it falls out of "cycle only when the symlink moved."
+- **Unit-managed (non-hibernating) hosts.** Not activator children — they have
+  no `entries[host]`, so the sweep never sees them; they converge via
+  `systemctl restart` as before.
+- **Bot-sidecar spaces are the PRIMARY target.** They never idle, so the idle
+  case never converges them; this cycle does, and the sidecar is stopped-first
+  and re-spawned on wake, so it's sidecar-safe. This automates exactly what the
+  manual `hibernate --off`/`--on` flip did by hand.
 
-1. **Gate policy.** `inflight == 0` only (never touch a busy instance — safest,
-   but a permanently-busy space still lags) vs. a bounded drain (cycle after
-   draining WS with a grace deadline — converges everything but can drop a
-   long-lived WS). Recommendation: start with `inflight == 0` — it makes the
-   common case (idle-ish member spaces) converge promptly with zero connection
-   loss, and leaves the always-busy case to the existing manual flip.
-2. **Control-channel surface.** This adds the first per-host *command* into the
-   live router (today it only takes SIGHUP-reload + SIGTERM-shutdown). That's
-   new attack surface on the process fronting every space — worth a deliberate
-   look at auth (it's a root-only local socket, same trust as the control
-   daemon).
-3. **Urgency.** The supply-chain bake window already holds new releases 72h
-   before member spaces auto-apply, and the lazy next-wake path does eventually
-   converge most spaces. So this is a *latency/observability* fix (make
-   `status` honest, make always-awake spaces converge without manual work), not
-   a correctness emergency.
+## Why this shape, not the first proposal
 
-## Interim mitigation (no code)
+The original proposal (kept in git history) added a per-host `cycle` verb to a
+new router control socket and gated on `inflight == 0`. Both were dropped:
 
-Until this lands, the honest operator move after a ship is to **verify
-`/api/version` over the socket** (not trust the `status` column) and, for a
-space that must converge now, use the documented flip:
-`lchat hibernate <host> --off` → update → `--on`. `status` should probably also
-grow a `--probe` mode that reads each socket's `/api/version` so the false
-"current" reading stops misleading operators — a small, safe, independently
-shippable first step.
+- **No control channel.** A push from the repoint site would have added the
+  first per-host *command* into the live router — new attack surface on the
+  process fronting every space. The sweep already wakes hosts on a timer, so a
+  ≤30s lazy pull needs none of that. The convergence latency (seconds to a
+  couple of minutes) is irrelevant given the 72h supply-chain bake window.
+- **Grace window, not `inflight == 0`.** An `inflight == 0` gate would leave the
+  *primary* target — always-awake bot-sidecar spaces, whose persistent
+  WebSocket keeps `inflight > 0` forever — stale indefinitely, defeating the
+  point. Cycling them requires a brief connection drop, which the graceful
+  SIGTERM drain + the router's `actStopping` connection-shed makes clean:
+  clients reconnect onto the new binary, exactly as they do across a normal
+  unit `systemctl restart`. The grace window (plus one-per-tick) is what keeps
+  it gentle — a space that goes quiet converges via idle-hibernate first, and
+  only a persistently-awake space is force-cycled, once, per ship.
+
+This is a *latency/observability* fix, not a correctness emergency: the bake
+window holds releases 72h and the lazy next-wake path already converged
+sleeping spaces. The gap was the always-awake spaces and the dishonest `status`
+column — both now closed (see below).
+
+## Companion: honest `status` (already shipped)
+
+`lchat update status --probe` reads each instance's `/api/version` over its
+socket and flags an awake-stale instance (⚠) where the old symlink-only column
+read "current". That shipped first as a small, safe, independent step; this
+sweep fix removes the underlying staleness the probe surfaces. The manual
+`lchat hibernate <host> --off` → update → `--on` flip still works for forcing an
+immediate converge, but is no longer needed for routine ships.
