@@ -270,6 +270,14 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 		if in.ThreadID == "" || !s.db.threadMember(in.ThreadID, userID) {
 			continue
 		}
+		// A closed DM (issue #578) accepts no new traffic — messages, edits,
+		// and typing are all communication. Deletes still pass: taking your
+		// own words back is always allowed.
+		if in.Type != "delete" {
+			if closed, _ := s.db.dmClosed(in.ThreadID); closed {
+				continue
+			}
+		}
 
 		switch in.Type {
 		case "typing":
@@ -290,6 +298,11 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 
 		case "msg":
 			if in.Blob == "" || len(in.Blob) > maxBlobBytes {
+				continue
+			}
+			// The content-blind message brake (issue #578): far above any
+			// human pace; a flood just stops landing. Admins exempt.
+			if s.db.userRole(userID) != "admin" && !s.brake().messages.allow(userID) {
 				continue
 			}
 			// Ephemeral: relay to the thread's members and forget — no store, no
@@ -315,6 +328,14 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 		case "edit":
 			if in.MessageID <= 0 || in.Blob == "" || len(in.Blob) > maxBlobBytes ||
 				!s.db.messageInThread(in.MessageID, in.ThreadID) {
+				continue
+			}
+			// Edits share the message bucket — each one broadcasts to the whole
+			// thread, so edit-churn is just message spam wearing a hat. (Typing
+			// and ephemeral relays stay unthrottled on purpose: never stored,
+			// never pushed, and burning message tokens on typing beats would
+			// starve real sends.)
+			if s.db.userRole(userID) != "admin" && !s.brake().messages.allow(userID) {
 				continue
 			}
 			m, ok, err := s.db.editMessage(in.MessageID, in.Blob, userID, editWindow)

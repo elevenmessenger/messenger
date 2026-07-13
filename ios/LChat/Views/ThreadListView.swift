@@ -76,7 +76,8 @@ struct ThreadListView: View {
                     },
                     onClose: { store.setHidden($0, true) },
                     onPin: { store.setPinned($0, !$0.pinned) },
-                    onToggleUnread: { $0.unread ? store.markRead($0) : store.markUnread($0) }
+                    onToggleUnread: { $0.unread ? store.markRead($0) : store.markUnread($0) },
+                    onMute: { store.setMuted($0, !$0.isMuted) }
                 )
                 // Extend under the nav bar (and home indicator) so the list scrolls
                 // *behind* the frosted bar; the collection view's automatic content
@@ -446,6 +447,13 @@ struct ThreadListView: View {
             // store (rows re-render off the published change).
             if frame.type == "presence", let uid = frame.user_id, let state = frame.presence {
                 store.applyPresence(userID: uid, state: state)
+                return
+            }
+            // A DM ended or revived (#578), by either side, maybe elsewhere —
+            // fold the flag in place like presence; the frame is the change.
+            if frame.type == "dm_closed" || frame.type == "dm_reopened",
+               let tid = frame.thread_id {
+                store.applyDMClosed(threadID: tid, closed: frame.type == "dm_closed")
                 return
             }
             guard frame.ephemeral != true,

@@ -77,6 +77,19 @@ public final class NativeFeedModelCache {
         onNamesUpdate?(instanceID, labels)
     }
 
+    // The muted-people set per instance (#578) — the senderNames treatment:
+    // seeded into models handed out later, pushed into live/parked ones now,
+    // so a mute folds the person's bubbles in every open feed at once.
+    private var mutedPeople: [String: Set<String>] = [:]
+
+    /// A fresh prefs load's (or local toggle's) muted set — from ThreadStore.
+    public func updateMutedPeople(instance instanceID: String, muted: Set<String>) {
+        mutedPeople[instanceID] = muted
+        for (key, entry) in entries where key.hasPrefix(instanceID + "|") {
+            if entry.model.mutedPeople != muted { entry.model.mutedPeople = muted }
+        }
+    }
+
     /// The live model for a thread — reused (and re-marked recent) when parked,
     /// created and started when not.
     public func model(for instance: SavedInstance, thread: ChatThread, myUserId: String) -> ChatFeedModel {
@@ -90,16 +103,28 @@ public final class NativeFeedModelCache {
             let model = entry.model
             model.integrity = integrityMonitor(for: instance)
             Task { await model.catchUpFromStore() }
+            // Same staleness for an ended DM (#578): the row the caller holds
+            // is fresher than a park that slept through the dm_closed frame.
+            model.noteDMClosed(thread.dmClosed)
             return entry.model
         }
         entries.removeValue(forKey: key)?.model.stop()
         let model = ChatFeedModel(instance: instance, thread: thread, myUserId: myUserId)
         model.senderNames = senderNames[instance.id] ?? [:]
+        model.mutedPeople = mutedPeople[instance.id] ?? []
         model.integrity = integrityMonitor(for: instance) // tamper-evidence gossip
         model.start()
         entries[key] = Entry(model: model, seedKey: thread.threadKeyB64)
         evictIfNeeded()
         return model
+    }
+
+    /// Flip a parked model's ended-DM flag (#578): ThreadStore's own
+    /// close/reopen reaches an open pane immediately, without waiting for the
+    /// server's echo frame. A thread with no parked model is a no-op — the
+    /// next model is seeded from its (already updated) row.
+    public func noteDMClosed(instance instanceID: String, thread threadID: String, closed: Bool) {
+        entries[instanceID + "|" + threadID]?.model.noteDMClosed(closed)
     }
 
     /// Warm the top of the sidebar so first taps land on already-folded feeds.

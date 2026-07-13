@@ -227,6 +227,12 @@ func (s *Server) pushNewMessage(blob, threadID, senderToken string, id, at int64
 	for _, u := range members {
 		set[u] = true
 	}
+	s.dropMutedRecipients(threadID, set)
+	// And members who BLOCK the sender (issue #578): a blocked member's group
+	// messages must never buzz the blocker (the client folds them away too).
+	if senderUser, ok := s.db.deviceTokenUser(senderToken); ok {
+		s.dropBlockingRecipients(senderUser, set)
+	}
 	// id/at ride along so the service worker can file the row straight into
 	// the page's local message store (#457 phase 2) — opening from a
 	// notification then paints with the message already in place. Additive:
@@ -239,6 +245,33 @@ func (s *Server) pushNewMessage(blob, threadID, senderToken string, id, at int64
 	// Same message, same rules, over APNs to the native iOS apps (no-op unless
 	// LCHAT_APNS_* is configured).
 	s.apnsFanOut(threadID, blob, id, at, senderToken, true, set)
+}
+
+// dropMutedRecipients removes members who muted the thread from a push
+// recipient set — a mute means no buzz on any device, over either transport.
+// The messages themselves still flow; only notifications stop.
+func (s *Server) dropMutedRecipients(threadID string, set map[string]bool) {
+	muted, err := s.db.mutedUserIDs(threadID)
+	if err != nil {
+		log.Println("push: muted members:", err)
+		return // best-effort: on error, prefer a spurious buzz over a lost one
+	}
+	for u := range muted {
+		delete(set, u)
+	}
+}
+
+// dropBlockingRecipients removes members who have blocked the author from a
+// push recipient set — block implies never hearing from them again.
+func (s *Server) dropBlockingRecipients(authorID string, set map[string]bool) {
+	blockers, err := s.db.blockersOf(authorID)
+	if err != nil {
+		log.Println("push: blockers:", err)
+		return
+	}
+	for u := range blockers {
+		delete(set, u)
+	}
 }
 
 // sendTestPush delivers a generic "it works" notification to every subscriber,

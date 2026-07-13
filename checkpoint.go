@@ -91,6 +91,69 @@ func merkleRoot(leaves [][32]byte) [32]byte {
 	return sha256.Sum256(append(append([]byte(ckptNodeDomain), l[:]...), r[:]...))
 }
 
+// merkleNode hashes an interior node (its two child hashes). Split out so the
+// audit-path recompute and merkleRoot agree byte for byte.
+func merkleNode(l, r [32]byte) [32]byte {
+	return sha256.Sum256(append(append([]byte(ckptNodeDomain), l[:]...), r[:]...))
+}
+
+// merkleAuditPath returns the RFC 6962 inclusion proof for leaf index m in a
+// tree of these leaves: the sibling subtree roots bottom-up. A verifier
+// recombines them with the leaf (rootFromAuditPath) to reach the committed
+// root — proving the leaf is in the tree without the server handing over the
+// whole log. Same power-of-two split as merkleRoot, so proofs are standard.
+func merkleAuditPath(leaves [][32]byte, m int) [][32]byte {
+	n := len(leaves)
+	if n <= 1 {
+		return nil
+	}
+	k := 1
+	for k*2 < n {
+		k *= 2
+	}
+	if m < k {
+		return append(merkleAuditPath(leaves[:k], m), merkleRoot(leaves[k:]))
+	}
+	return append(merkleAuditPath(leaves[k:], m-k), merkleRoot(leaves[:k]))
+}
+
+// rootFromAuditPath recomputes the Merkle root from a leaf, its index m in a
+// tree of n leaves, and its audit path — the verifier's side of
+// merkleAuditPath. It mirrors that function's recursion: the LAST path element
+// is the sibling at this level, and the rest belongs to the subtree the leaf
+// is in, so m/n alone decide each sibling's left/right position (no per-step
+// direction bit). The JS and Swift clients mirror this; a Go test pins all
+// three against each other for every (n, m).
+func rootFromAuditPath(leaf [32]byte, m, n int, path [][32]byte) ([32]byte, bool) {
+	if m < 0 || m >= n {
+		return [32]byte{}, false
+	}
+	if n == 1 {
+		return leaf, len(path) == 0
+	}
+	if len(path) == 0 {
+		return [32]byte{}, false
+	}
+	k := 1
+	for k*2 < n {
+		k *= 2
+	}
+	sibling := path[len(path)-1]
+	rest := path[:len(path)-1]
+	if m < k {
+		left, ok := rootFromAuditPath(leaf, m, k, rest)
+		if !ok {
+			return [32]byte{}, false
+		}
+		return merkleNode(left, sibling), true
+	}
+	right, ok := rootFromAuditPath(leaf, m-k, n-k, rest)
+	if !ok {
+		return [32]byte{}, false
+	}
+	return merkleNode(sibling, right), true
+}
+
 // chainHash commits a checkpoint to its predecessor. prevChain is "" for the
 // genesis checkpoint. seq_to rides inside so two chains can't agree while
 // disagreeing about how much history a head covers.
@@ -342,4 +405,114 @@ func (s *Server) getCheckpoints(w http.ResponseWriter, r *http.Request) {
 		"checkpoints": cps,
 		"public_key":  pub,
 	})
+}
+
+// inclusionProof is one journal event proven to be in a committed checkpoint's
+// Merkle tree. The client recomputes the leaf from the row fields, recombines
+// the audit path to a root, and checks that root against the checkpoint it
+// already trusts via the signed chain — so it can confirm a message it holds
+// is committed to the tamper-evident log without the server handing over the
+// whole log.
+type inclusionProof struct {
+	Seq          int64    `json:"seq"`
+	TS           int64    `json:"ts"`
+	Kind         string   `json:"kind"`
+	MsgID        int64    `json:"msg_id"`
+	ThreadID     string   `json:"thread_id"`
+	BlobHash     string   `json:"blob_hash"`
+	CheckpointID int64    `json:"checkpoint_id"`
+	Root         string   `json:"root"`
+	LeafIndex    int      `json:"leaf_index"`
+	TreeSize     int      `json:"tree_size"`
+	AuditPath    []string `json:"audit_path"` // hex sibling hashes, bottom-up
+}
+
+// getCheckpointProof serves Merkle inclusion proofs for a message: every
+// journal event of that message id (insert / edit / delete) that a checkpoint
+// already covers, each with its audit path. A client sampling the message
+// matches the proof whose blob_hash equals its held ciphertext's hash and
+// verifies it against a trusted root. `committed_to` is the highest checkpointed
+// seq, so a client can tell "not proven because too recent" (seq beyond it)
+// from "not proven because missing" (tampering). Member-gated like messages.
+func (s *Server) getCheckpointProof(w http.ResponseWriter, r *http.Request) {
+	token := r.URL.Query().Get("token")
+	if !s.tokenOK(token) {
+		httpError(w, http.StatusForbidden, "invalid invite")
+		return
+	}
+	msgID, err := strconv.ParseInt(r.URL.Query().Get("msg"), 10, 64)
+	if err != nil || msgID <= 0 {
+		httpError(w, http.StatusBadRequest, "bad msg id")
+		return
+	}
+	journalRows, err := s.db.journalRowsForMsg(msgID)
+	if err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	head, hasHead, err := s.db.latestCheckpoint()
+	if err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	committedTo := int64(0)
+	if hasHead {
+		committedTo = head.SeqTo
+	}
+	proofs := []inclusionProof{}
+	for _, jr := range journalRows {
+		cp, covered, err := s.db.checkpointCovering(jr.Seq)
+		if err != nil {
+			httpError(w, http.StatusInternalServerError, "db error")
+			return
+		}
+		if !covered {
+			continue // too recent to be checkpointed yet — not an error
+		}
+		proof, ok, err := s.buildInclusionProof(jr, cp)
+		if err != nil {
+			httpError(w, http.StatusInternalServerError, "db error")
+			return
+		}
+		if ok {
+			proofs = append(proofs, proof)
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"proofs":       proofs,
+		"committed_to": committedTo,
+	})
+}
+
+// buildInclusionProof rebuilds the covering checkpoint's Merkle tree from the
+// journal and extracts the audit path for jr's leaf. ok=false only if the
+// journal row somehow isn't in its own checkpoint's range (shouldn't happen —
+// the journal is append-only — but never serve a bogus proof).
+func (s *Server) buildInclusionProof(jr JournalRow, cp Checkpoint) (inclusionProof, bool, error) {
+	rows, err := s.db.journalRange(cp.SeqFrom, cp.SeqTo)
+	if err != nil {
+		return inclusionProof{}, false, err
+	}
+	idx := -1
+	leaves := make([][32]byte, len(rows))
+	for i, row := range rows {
+		leaves[i] = journalLeafHash(row)
+		if row.Seq == jr.Seq {
+			idx = i
+		}
+	}
+	if idx < 0 {
+		return inclusionProof{}, false, nil
+	}
+	path := merkleAuditPath(leaves, idx)
+	hexPath := make([]string, len(path))
+	for i, h := range path {
+		hexPath[i] = hex.EncodeToString(h[:])
+	}
+	return inclusionProof{
+		Seq: jr.Seq, TS: jr.TS, Kind: jr.Kind, MsgID: jr.MsgID,
+		ThreadID: jr.ThreadID, BlobHash: jr.BlobHash,
+		CheckpointID: cp.ID, Root: cp.Root, LeafIndex: idx, TreeSize: len(leaves),
+		AuditPath: hexPath,
+	}, true, nil
 }

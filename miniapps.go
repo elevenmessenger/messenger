@@ -278,6 +278,13 @@ func (s *Server) sweepDueScheduled() int {
 	}
 	n := 0
 	for _, sm := range due {
+		// A DM closed since this was scheduled (issue #578): the conversation
+		// ended, so the queued message dies with it rather than forcing the
+		// thread back open.
+		if closed, _ := s.db.dmClosed(sm.ThreadID); closed {
+			_ = s.db.deleteScheduledMessage(sm.ID)
+			continue
+		}
 		m, ok, err := s.db.deliverScheduledMessage(sm)
 		if err != nil {
 			log.Println("schedule: deliver:", err)
@@ -289,7 +296,7 @@ func (s *Server) sweepDueScheduled() int {
 		n++
 		out, _ := json.Marshal(wsOut{Type: "msg", ThreadID: sm.ThreadID, ID: m.ID, CreatedAt: m.CreatedAt, Blob: m.Blob})
 		s.broadcastToThread(sm.ThreadID, out)
-		go s.pushScheduled(m.Blob, sm.ThreadID, m.ID, m.CreatedAt)
+		go s.pushScheduled(m.Blob, sm.ThreadID, sm.AuthorID, m.ID, m.CreatedAt)
 	}
 	return n
 }
@@ -298,7 +305,7 @@ func (s *Server) sweepDueScheduled() int {
 // difference: NO sender exclusion. The creator is exactly who wants this push (a
 // reminder that skipped its own author would be useless). skipActive stays on —
 // an open client receives the WS frame and the app's notify hook handles it.
-func (s *Server) pushScheduled(blob, threadID string, id, at int64) {
+func (s *Server) pushScheduled(blob, threadID, authorID string, id, at int64) {
 	members, err := s.db.memberUserIDs(threadID)
 	if err != nil {
 		log.Println("schedule: push members:", err)
@@ -307,6 +314,10 @@ func (s *Server) pushScheduled(blob, threadID string, id, at int64) {
 	set := make(map[string]bool, len(members))
 	for _, u := range members {
 		set[u] = true
+	}
+	s.dropMutedRecipients(threadID, set) // mute wins even over a reminder
+	if authorID != "" {
+		s.dropBlockingRecipients(authorID, set) // a blocked author never buzzes the blocker
 	}
 	payload, _ := json.Marshal(map[string]string{"blob": blob, "thread": threadID})
 	s.sendToRecipients(payload, "sched", "", true, set)

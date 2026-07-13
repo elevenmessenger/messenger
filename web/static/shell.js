@@ -761,6 +761,22 @@ const ICON_PIN =
   '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">' +
   '<path d="M16 9V4h1c.55 0 1-.45 1-1s-.45-1-1-1H7c-.55 0-1 .45-1 1s.45 1 1 1h1v5c0 1.66-1.34 ' +
   '3-3 3v2h5.97v7l1 1 1-1v-7H19v-2c-1.66 0-3-1.34-3-3z"></path></svg>';
+// Slashed bell marking muted chats in the thread list — outline stroke like
+// ICON_COPY so the slash reads clearly at ~12px.
+const ICON_MUTE =
+  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" ' +
+  'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+  '<path d="M13.73 21a2 2 0 0 1-3.46 0"></path>' +
+  '<path d="M18.63 13A17.9 17.9 0 0 1 18 8"></path>' +
+  '<path d="M6.26 6.26A5.86 5.86 0 0 0 6 8c0 7-3 9-3 9h14"></path>' +
+  '<path d="M18 8a6 6 0 0 0-9.33-5"></path>' +
+  '<line x1="1" y1="1" x2="23" y2="23"></line></svg>';
+// A flag, for reporting a message or a person to the space's admins.
+const ICON_REPORT =
+  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" ' +
+  'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+  '<path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"></path>' +
+  '<line x1="4" y1="22" x2="4" y2="15"></line></svg>';
 // Overlapping pages, for the "Copy" action in the mobile long-press menu.
 const ICON_COPY =
   '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" ' +
@@ -881,6 +897,8 @@ const unread = {}; // thread id -> bool
 const readMarks = {};
 const hidden = {}; // thread id -> bool: closed (hidden from the list), synced from the server
 const pinned = {}; // thread id -> bool: pinned to the top of the list, synced from the server
+const muted = {}; // thread id -> bool: muted (no notifications), synced from the server
+const dmClosed = {}; // thread id -> bool: DM ended by either party (server-enforced)
 let chatFilter = ""; // lowercased substring filtering the thread list (search box)
 // The funnel menu beside search: online-only plus category checkboxes. All
 // categories on + online off = the unfiltered default (funnel unhighlighted).
@@ -1095,6 +1113,14 @@ async function boot() {
     const nickLoad = loadNicknames().then(() => {
       if (document.getElementById("thread-list")) refreshNamesUI();
     });
+    // Muted people ride the same sealed-blob shape; a late arrival just means
+    // a few bubbles unfold on the repaint that follows.
+    loadModPrefs().then(() => {
+      syncThreadKeysToSW();
+      renderActiveSurfaces();
+    });
+    loadBlocks(); // the profile card's Block/Unblock state
+
     await Promise.all([setupInstanceKey(), loadThreads(), Promise.race([nickLoad, new Promise((res) => setTimeout(res, 3000))])]);
     await bootstrapBranding(); // sealed instances: open the branding blob (needs the instance key for first-time B)
     await loadTiers(); // before the re-fold: gated groups unwrap via tier keys
@@ -1698,6 +1724,315 @@ async function resolveRename(uid, keep) {
   return ok;
 }
 
+// ---- Muted people (issue #578) ----------------------------------------------
+// Who I've muted, as a private set synced across my devices via the sealed
+// prefs blob (/api/prefs) — the same seal-to-my-own-key + compare-and-swap
+// shape as nicknames. Fully client-side: a muted person's messages fold to a
+// quiet stub and never notify, but nothing changes for them and the server
+// never learns who's muted.
+let mutedPeople = new Set();
+const mutedOps = new Map(); // uid -> true (mute) | false (unmute), pending sync
+let mutedRetryTimer = 0;
+let prefsVersion = 0;
+
+async function fetchServerPrefs() {
+  if (!session.userPriv) return null;
+  try {
+    const r = await fetch(`/api/prefs?token=${encodeURIComponent(session.token)}`);
+    if (!r.ok) return null;
+    const body = await r.json();
+    prefsVersion = body.version || 0;
+    if (!body.prefs_blob) return {};
+    const obj = await openSealed(body.prefs_blob, session.userPriv);
+    return obj || {};
+  } catch {
+    return null;
+  }
+}
+
+async function loadModPrefs() {
+  const server = await fetchServerPrefs();
+  if (server) mutedPeople = new Set(server.mutedPeople || []);
+}
+
+// Read-modify-write with the same serialized chain + retry the nicknames blob
+// uses: replay only this device's pending ops over a fresh server read.
+let prefsSaveChain = Promise.resolve(true);
+function saveModPrefs() {
+  prefsSaveChain = prefsSaveChain.then(saveModPrefsNow, saveModPrefsNow);
+  return prefsSaveChain;
+}
+
+async function saveModPrefsNow() {
+  if (!session.userPriv || !session.userPub) return true;
+  if (!mutedOps.size) return true;
+  const included = [...mutedOps.entries()];
+  const base = await fetchServerPrefs();
+  if (!base) return queuePrefsRetry();
+  const baseVersion = prefsVersion;
+  const merged = new Set(base.mutedPeople || []);
+  for (const [uid, on] of included) {
+    if (on) merged.add(uid);
+    else merged.delete(uid);
+  }
+  try {
+    const blob = await sealForPub(session.userPub, { v: 1, mutedPeople: [...merged] });
+    const r = await fetch("/api/prefs", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token: session.token, prefs_blob: blob, version: baseVersion }),
+    });
+    if (!r.ok) return queuePrefsRetry();
+    prefsVersion = ((await r.json()) || {}).version || baseVersion + 1;
+    mutedPeople = merged; // adopt another device's writes too
+    for (const [uid, on] of included) if (mutedOps.get(uid) === on) mutedOps.delete(uid);
+    return true;
+  } catch {
+    return queuePrefsRetry();
+  }
+}
+
+function queuePrefsRetry() {
+  clearTimeout(mutedRetryTimer);
+  mutedRetryTimer = setTimeout(() => {
+    if (mutedOps.size) saveModPrefs();
+  }, 5000);
+  return false;
+}
+
+// Mute or unmute a person, applying locally at once (the sync is eventual).
+function setPersonMuted(uid, on) {
+  if (!uid || uid === myUserId) return;
+  if (on) mutedPeople.add(uid);
+  else mutedPeople.delete(uid);
+  mutedOps.set(uid, on);
+  saveModPrefs();
+  syncThreadKeysToSW(); // keep the SW's muted-people set current
+  renderActiveSurfaces(); // fold/unfold their bubbles in the open thread
+}
+
+// ---- Report to admins (issue #578) ------------------------------------------
+// The report sheet: category + optional words + the quoted message, sealed by
+// THIS client to each admin's public key and posted as opaque blobs. The
+// server keeps only queue metadata (who reported whom, where) — it cannot
+// read a report, and the sheet says plainly that admins will.
+function openReportSheet({ uid, threadId, message }) {
+  const e = roster.find((x) => x.user_id === uid);
+  if (!e) return;
+  const who = displayNameFor(nicknames[uid], e.label) || "this member";
+  const backdrop = modal();
+  const card = backdrop.querySelector(".sheet");
+  const h = document.createElement("h2");
+  h.textContent = `Report ${who}`;
+  card.appendChild(h);
+
+  // Category — the familiar triad, as radio chips.
+  const catWrap = document.createElement("div");
+  catWrap.className = "report-cats";
+  catWrap.setAttribute("role", "radiogroup");
+  catWrap.setAttribute("aria-label", "Reason");
+  let category = "";
+  const cats = [
+    ["spam", "Spam"],
+    ["harassment", "Harassment"],
+    ["other", "Something else"],
+  ];
+  for (const [val, label] of cats) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "report-cat";
+    b.textContent = label;
+    b.setAttribute("role", "radio");
+    b.setAttribute("aria-checked", "false");
+    b.onclick = () => {
+      category = val;
+      for (const x of catWrap.children) {
+        x.classList.toggle("on", x === b);
+        x.setAttribute("aria-checked", x === b ? "true" : "false");
+      }
+      send.disabled = false;
+    };
+    catWrap.appendChild(b);
+  }
+  card.appendChild(catWrap);
+
+  // The quoted evidence — shown so the reporter knows exactly what travels.
+  if (message && (message.text || (message.attachments || []).length)) {
+    const q = document.createElement("blockquote");
+    q.className = "report-quote";
+    const qwho = document.createElement("strong");
+    qwho.textContent = who + ": ";
+    q.appendChild(qwho);
+    q.appendChild(
+      document.createTextNode(message.text || (message.attachments || []).map((a) => a.name || "attachment").join(", ")),
+    );
+    card.appendChild(q);
+  }
+
+  const ta = document.createElement("textarea");
+  ta.rows = 3;
+  ta.maxLength = 1000;
+  ta.placeholder = "Anything the admins should know (optional)";
+  card.appendChild(ta);
+
+  // Honest copy — testimony, not proof; admins see what you send.
+  const note = document.createElement("div");
+  note.className = "field-note";
+  note.textContent =
+    "Your report goes to this space's admins, including the message above and what you write. Reports can't be verified automatically — admins read them and use their judgment.";
+  card.appendChild(note);
+
+  // One tap to also stop seeing them.
+  const muteRow = document.createElement("label");
+  muteRow.className = "report-mute-row";
+  const muteCb = document.createElement("input");
+  muteCb.type = "checkbox";
+  muteRow.appendChild(muteCb);
+  muteRow.appendChild(document.createTextNode(` Also mute ${who}`));
+  if (!mutedPeople.has(uid)) card.appendChild(muteRow);
+  const blockRow2 = document.createElement("label");
+  blockRow2.className = "report-mute-row";
+  const blockCb = document.createElement("input");
+  blockCb.type = "checkbox";
+  blockRow2.appendChild(blockCb);
+  blockRow2.appendChild(document.createTextNode(` Also block ${who} (mutes, ends your DM, stops new contact)`));
+  if (!blockedPeople.has(uid)) card.appendChild(blockRow2);
+
+  const foot = document.createElement("div");
+  foot.className = "row";
+  foot.style.cssText = "justify-content:flex-end;gap:8px;margin-top:14px";
+  const cancel = document.createElement("button");
+  cancel.className = "secondary";
+  cancel.textContent = "Cancel";
+  cancel.onclick = () => backdrop.remove();
+  const send = document.createElement("button");
+  send.textContent = "Send report";
+  send.disabled = true; // until a category is picked
+  send.onclick = async () => {
+    // Sealing to every admin key + the POST takes a beat — freeze the whole
+    // form and spin on the button so the pause reads as work, not a hang.
+    const controls = [send, cancel, ta, muteCb, blockCb, ...catWrap.querySelectorAll("button")];
+    const freeze = (on) => {
+      for (const c of controls) c.disabled = on;
+    };
+    freeze(true);
+    send.textContent = "";
+    const spin = document.createElement("span");
+    spin.className = "btn-spinner";
+    spin.setAttribute("aria-hidden", "true");
+    send.append(spin, document.createTextNode(" Sending…"));
+    send.setAttribute("aria-busy", "true");
+    const unfreeze = (label) => {
+      freeze(false);
+      send.removeAttribute("aria-busy");
+      send.textContent = label;
+    };
+    try {
+      const admins = roster.filter((x) => x.role === "admin" && x.public_key && !x.is_agent);
+      if (!admins.length) throw new Error("no admins");
+      const content = {
+        v: 1,
+        category,
+        text: ta.value.trim(),
+        reported: { uid, name: e.label || "" },
+        threadName: threadId ? threadName[threadId] || "" : "",
+      };
+      if (message) {
+        content.evidence = [
+          {
+            sid: message.sid || 0,
+            uid: message.uid || "",
+            name: message.name || "",
+            ts: message.ts || 0,
+            text: message.text || "",
+            attachments: (message.attachments || []).map((a) => a.name || a.type || "attachment"),
+          },
+        ];
+      }
+      const blobs = [];
+      for (const a of admins) {
+        blobs.push({ admin_id: a.user_id, blob: await sealForPub(a.public_key, content) });
+      }
+      const r = await fetch("/api/reports", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token: session.token, reported_id: uid, thread_id: threadId || "", blobs }),
+      });
+      if (r.status === 429) {
+        unfreeze("Too many reports just now — try later");
+        send.disabled = true; // the brake decides when, not another click
+        return;
+      }
+      if (!r.ok) throw new Error("server");
+      if (blockCb.checked) await setPersonBlocked(uid, true);
+      else if (muteCb.checked) setPersonMuted(uid, true);
+      // Success replaces the WHOLE sheet — a frozen form with its buttons
+      // gone reads as broken, not done. role=status so AT announces it.
+      card.textContent = "";
+      const done = document.createElement("div");
+      done.className = "report-done";
+      done.setAttribute("role", "status");
+      done.textContent = "✓ Report sent — the admins will take it from here.";
+      card.appendChild(done);
+      setTimeout(() => backdrop.remove(), 1400);
+    } catch {
+      unfreeze("Couldn't send — try again");
+    }
+  };
+  foot.appendChild(cancel);
+  foot.appendChild(send);
+  card.appendChild(foot);
+}
+
+// ---- Blocked people (issue #578) ---------------------------------------------
+// Who I've blocked. The record lives server-side (it's what ENFORCES no new
+// contact — DMs, group adds, pushes); blocking also mutes client-side so their
+// existing messages fold away. They're never told.
+let blockedPeople = new Set();
+
+async function loadBlocks() {
+  try {
+    const r = await fetch(`/api/blocks?token=${encodeURIComponent(session.token)}`);
+    if (!r.ok) return;
+    const body = await r.json();
+    blockedPeople = new Set(body.blocked || []);
+  } catch {}
+}
+
+async function setPersonBlocked(uid, on) {
+  if (!uid || uid === myUserId) return false;
+  try {
+    const r = on
+      ? await fetch("/api/blocks", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ token: session.token, user_id: uid }),
+        })
+      : await fetch(`/api/blocks/${encodeURIComponent(uid)}`, {
+          method: "DELETE",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ token: session.token }),
+        });
+    if (!r.ok) return false;
+  } catch {
+    return false;
+  }
+  if (on) {
+    blockedPeople.add(uid);
+    setPersonMuted(uid, true); // block implies you stop seeing them
+    const dm = existingDM(uid);
+    if (dm) {
+      dmClosed[dm.id] = true; // the server just closed it; mirror at once
+      hidden[dm.id] = true;
+    }
+  } else {
+    blockedPeople.delete(uid); // the mute stays until they unmute — a separate choice
+  }
+  renderThreadList();
+  renderActiveSurfaces();
+  return true;
+}
+
 function rosterLabel(userId) {
   const e = roster.find((x) => x.user_id === userId);
   return displayNameFor(nicknames[userId], e && e.label) || "Someone";
@@ -2185,6 +2520,8 @@ async function applyThreads(r) {
     threadName[t.id] = await displayName(t);
     hidden[t.id] = !!t.hidden; // closed chats (server-synced) are dropped from the list
     pinned[t.id] = !!t.pinned; // pinned chats (server-synced) float to the top
+    muted[t.id] = !!t.muted; // muted chats (server-synced) stay quiet
+    dmClosed[t.id] = !!t.dm_closed; // ended DMs show the closed banner, not a composer
     // The server's watermark can trail a POST we just made — never regress ours.
     readMarks[t.id] = Math.max(readMarks[t.id] || 0, t.last_read_at || 0);
     if (t.last_blob && threadKeys[t.id]) {
@@ -2265,6 +2602,11 @@ function syncThreadKeysToSW() {
     if (n) byUid[e.user_id] = n;
   }
   idbSet("memberNames", { byUid, renames: nicknameRenames() }).catch(() => {});
+  // Mute state for the SW's own notification gate. The server already skips
+  // pushes for muted THREADS; muted PEOPLE are invisible to it by design, so
+  // the sender check after decryption is the only place that one can run.
+  const mutedThreads = Object.keys(muted).filter((id) => muted[id]);
+  idbSet("muted", { threads: mutedThreads, people: [...mutedPeople] }).catch(() => {});
 }
 
 // The frontend build this page loaded with (server-injected into the HTML).
@@ -2737,9 +3079,17 @@ function renderApp() {
     closeTMenu();
     togglePin();
   };
+  document.getElementById("thread-mute").onclick = () => {
+    closeTMenu();
+    toggleMute();
+  };
   document.getElementById("thread-close").onclick = () => {
     closeTMenu();
     closeChat();
+  };
+  document.getElementById("thread-end").onclick = () => {
+    closeTMenu();
+    endConversation();
   };
   document.getElementById("thread-leave").onclick = () => {
     closeTMenu();
@@ -2927,8 +3277,18 @@ function renderThreadList() {
       pin.innerHTML = ICON_PIN; // static in-code SVG (safe)
       meta.appendChild(pin);
     }
+    if (muted[t.id]) {
+      const mu = document.createElement("span");
+      mu.className = "thread-row-mute";
+      mu.innerHTML = ICON_MUTE; // static in-code SVG (safe)
+      mu.setAttribute("role", "img");
+      mu.setAttribute("aria-label", "Muted");
+      meta.appendChild(mu);
+    }
+    // A muted chat never escalates: no unread dot (the mute icon marks the
+    // state instead — state is never color alone).
     const dot = document.createElement("span");
-    dot.className = "unread-dot" + (unread[t.id] ? " on" : "");
+    dot.className = "unread-dot" + (unread[t.id] && !muted[t.id] ? " on" : "");
     meta.appendChild(dot);
     row.appendChild(meta);
 
@@ -3240,6 +3600,10 @@ function paintThreadHeader(id) {
     if (el) el.style.display = isGroup ? "" : "none";
   }
   document.getElementById("thread-pin").textContent = pinned[id] ? "Unpin chat" : "Pin chat";
+  document.getElementById("thread-mute").textContent = muted[id] ? "Unmute chat" : "Mute chat";
+  // End conversation is a DM-only act (issue #578) — and once ended, the
+  // banner's Reopen is the way back, so the item hides on a closed DM too.
+  document.getElementById("thread-end").style.display = t && t.kind === "dm" && !dmClosed[id] ? "" : "none";
   paintViewToggle(id);
   paintHeaderAvatar(id);
 }
@@ -3525,6 +3889,53 @@ const integrity = createIntegrity({
 });
 let integrityTimer = null; // slow poll while the socket is open
 
+// sampleIntegrity proves a few messages this device holds are committed to the
+// verified chain (docs/tamper-evidence.md client sampling). Picks random
+// cached messages, hashes their stored ciphertext the way the server did
+// (ciphertextHash = sha256 hex of the blob string), and asks integrity.js to
+// check the inclusion proofs against roots it trusts. Cheap + best-effort;
+// runs after each poll (so roots exist to check against).
+async function sampleIntegrity() {
+  try {
+    const ids = storeCachedThreadIds();
+    if (!ids.length) return;
+    const samples = [];
+    // A couple of threads, a few messages each — enough that, across many
+    // members over time, the whole DB is covered probabilistically.
+    for (const tid of shuffleTake(ids, 2)) {
+      for (const row of shuffleTake(storeRecentMessages(tid, 60), 3)) {
+        if (row && row.id && row.blob) {
+          samples.push({ msgId: row.id, blobHash: await sha256Hex(row.blob) });
+        }
+      }
+    }
+    if (!samples.length) return;
+    await integrity.sampleAndVerify(samples, (msgId) =>
+      fetch(`/api/checkpoint-proof?token=${encodeURIComponent(session.token)}&msg=${msgId}`).then((r) => (r.ok ? r.json() : null)),
+    );
+    renderIntegrityBanner(); // a bad-proof would have raised an alert
+  } catch {
+    /* best-effort: a failed sample never disrupts the app */
+  }
+}
+
+// sha256Hex of a string's UTF-8 bytes — matches the server's ciphertextHash
+// (sha256 hex of the stored blob string).
+async function sha256Hex(str) {
+  const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(str));
+  return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+// shuffleTake returns up to n random elements (Fisher–Yates on a copy).
+function shuffleTake(arr, n) {
+  const a = arr.slice();
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [a[i], a[j]] = [a[j], a[i]];
+  }
+  return a.slice(0, n);
+}
+
 // Plain-language line per alert kind — members, not developers. Every kind
 // here is a server misbehaviour the E2E rule is meant to make impossible to
 // hide; the wording says what it means and what to do, without jargon.
@@ -3544,6 +3955,8 @@ function integrityAlertMessage(kind) {
     case "gap":
     case "row-drift":
       return "This space's activity record doesn't hold together as it should — a sign it may have been altered.";
+    case "bad-proof":
+      return "The server couldn't prove one of your messages is in this space's activity record — a sign the record may have been altered.";
     default:
       return "This space failed an integrity check.";
   }
@@ -3628,6 +4041,8 @@ registerFloorCommand("/integrity", {
       lines.push(st.sigOk ? "Signatures: verified (Ed25519)" : "Signatures: not checked (this browser lacks WebCrypto Ed25519); hash chain still verified");
       const seen = st.stats.gossipSeen || 0;
       if (seen) lines.push(`Peer heads compared: ${seen} (${st.stats.gossipMatch || 0} matched)`);
+      const verified = st.stats.sampleVerified || 0;
+      if (verified) lines.push(`Your messages proven in the record: ${verified.toLocaleString()}`);
     }
     if (st.alerts && st.alerts.length) {
       lines.push(`⚠️ ${st.alerts.length} integrity alert(s) — latest: ${st.alerts.at(-1).kind}. Keep this device's records and contact your admin.`);
@@ -3833,8 +4248,10 @@ async function completeOAuth(pend, code) {
   const opened = await openSealed(sealed, session.userPriv);
   // Expiring-token providers hand back {secret, refresh, expires_at}; store
   // the whole pair (absent fields drop out of the JSON) so ops can rotate it.
-  // The access cap chosen before the consent trip rides into the credential.
-  await storeCredential(pend.service, { ...opened, cap: pend.cap });
+  // The access cap chosen before the consent trip rides into the credential,
+  // as does the credential's kind — mixed-scheme providers (Linear) send an
+  // OAuth token as Bearer where a pasted key goes in the header bare.
+  await storeCredential(pend.service, { ...opened, cap: pend.cap, kind: "oauth" });
 }
 
 // Seal a credential object to the member's OWN key and store the opaque blob —
@@ -3845,7 +4262,7 @@ async function completeOAuth(pend, code) {
 // can read or change it.
 async function storeCredential(service, cred) {
   const me = roster.find((e) => e.user_id === myUserId);
-  const blob = await sealForPub(me.public_key, { secret: cred.secret, refresh: cred.refresh, expires_at: cred.expires_at, cap: cred.cap });
+  const blob = await sealForPub(me.public_key, { secret: cred.secret, refresh: cred.refresh, expires_at: cred.expires_at, cap: cred.cap, kind: cred.kind });
   const r = await fetch(`/api/connected/${encodeURIComponent(service)}`, {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
@@ -3902,6 +4319,10 @@ async function requestOp(service, op, args, access, ttlMs = 120000, src = "") {
     // so the bot can rotate a stale pair mid-op (absent fields drop out).
     refresh: ch.opened.refresh,
     token_expires_at: ch.opened.expires_at,
+    // The credential's kind rides too: mixed-scheme providers (Linear) need
+    // the executor to send an OAuth token as Bearer where a pasted key goes
+    // in the header bare.
+    kind: ch.opened.kind,
   });
   const payload = { type: "connect.op", service, op, args: args || {}, grant, rid, name: session.name, ts: Date.now() };
   // Chip-originated ops are the bot's own proposals: tagging them lets the
@@ -3920,8 +4341,9 @@ async function requestOp(service, op, args, access, ttlMs = 120000, src = "") {
   if (res.renewed) {
     try {
       // The rotated pair inherits the connection's cap — rotation refreshes
-      // the token, never the member's access choice.
-      await storeCredential(service, { ...(await openSealed(res.renewed, session.userPriv)), cap: ch.opened.cap });
+      // the token, never the member's access choice. A rotated pair is an
+      // OAuth pair by construction (only they carry refresh tokens).
+      await storeCredential(service, { ...(await openSealed(res.renewed, session.userPriv)), cap: ch.opened.cap, kind: "oauth" });
     } catch {}
   }
   return { ok: true, ...res };
@@ -3953,6 +4375,7 @@ async function requestResearch(services, goal) {
       access: "read",
       refresh: ch.opened.refresh,
       token_expires_at: ch.opened.expires_at,
+      kind: ch.opened.kind,
     });
   }
   const rid = bytesToB64url(crypto.getRandomValues(new Uint8Array(12)));
@@ -3977,7 +4400,8 @@ async function pollResearchRenewals(threadId, key, rid, caps) {
     if (!res || !res.renewed) continue;
     for (const [service, sealed] of Object.entries(res.renewed)) {
       try {
-        await storeCredential(service, { ...(await openSealed(sealed, session.userPriv)), cap: caps[service] });
+        // Rotated pairs are OAuth pairs by construction.
+        await storeCredential(service, { ...(await openSealed(sealed, session.userPriv)), cap: caps[service], kind: "oauth" });
       } catch {}
     }
     return;
@@ -3992,7 +4416,9 @@ setHostBridge({
       if (!session.userPriv) return { ok: false, error: "connecting services isn't supported in the native app yet" };
       const me = roster.find((e) => e.user_id === myUserId);
       if (!me || !me.public_key) return { ok: false, error: "your encryption key isn't ready yet" };
-      const blob = await sealForPub(me.public_key, { secret, cap: cap || "read" });
+      // A pasted token is a personal key — kind "pat" keeps the manifest's
+      // header scheme (Linear: bare) where OAuth tokens force Bearer.
+      const blob = await sealForPub(me.public_key, { secret, cap: cap || "read", kind: "pat" });
       const r = await fetch(`/api/connected/${encodeURIComponent(service)}`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
@@ -4425,7 +4851,7 @@ setChatAppHost({
     }
     return null;
   },
-  icons: { reply: ICON_REPLY, edit: ICON_EDIT, react: ICON_REACT, trash: ICON_TRASH, x: ICON_X, play: ICON_PLAY, copy: ICON_COPY },
+  icons: { reply: ICON_REPLY, edit: ICON_EDIT, react: ICON_REACT, trash: ICON_TRASH, x: ICON_X, play: ICON_PLAY, copy: ICON_COPY, mute: ICON_MUTE, report: ICON_REPORT },
   // Helper-proposed one-tap action chips ("Switch to dark" …): whitelisted,
   // labelled, and run by the host — the app just mounts the returned row.
   actionChips: (actions) => {
@@ -4444,6 +4870,37 @@ setChatAppHost({
   native: (msg) => nativePost(msg),
   registerNative: (handlers) => {
     chatAppNative = handlers;
+  },
+  // Moderation (issue #578): the muted-people set lives here in the shell
+  // (sealed prefs blob, synced across devices); the app folds a muted member's
+  // messages into a quiet stub and offers Mute/Unmute in the message menu.
+  mutedPerson: (uid) => mutedPeople.has(uid),
+  setPersonMuted: (uid, on) => setPersonMuted(uid, on),
+  // Report a message (issue #578): the sheet lives in the shell — it holds
+  // the roster and the keys that seal the report to each admin.
+  reportMessage: (threadId, m) => openReportSheet({ uid: m.uid, threadId, message: m }),
+  // Closed DMs (issue #578): the app swaps its composer for the closed banner
+  // and offers Reopen; the server owns the state, the shell mirrors it.
+  dmClosed: (threadId) => !!dmClosed[threadId],
+  reopenDM: async (threadId) => {
+    try {
+      const r = await fetch(`/api/threads/${encodeURIComponent(threadId)}/reopen-dm`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token: session.token }),
+      });
+      if (r.ok) {
+        dmClosed[threadId] = false;
+        hidden[threadId] = false;
+        renderThreadList();
+        renderActiveSurfaces(); // swap the banner back to the composer
+        return { ok: true };
+      }
+      const body = await r.json().catch(() => ({}));
+      return { ok: false, error: body.error || "server" };
+    } catch {
+      return { ok: false, error: "network" };
+    }
   },
 });
 
@@ -4974,6 +5431,142 @@ setSetupBridge({
     const me = document.getElementById("me-avatar");
     if (me) paintAvatar(me, session.name, () => avatarFor(myUserId));
     await publishMyLabel();
+  },
+  // ---- Moderation (issue #578): report queue + audit log ----
+  // The Admin app is pure UI; everything key- or name-shaped happens here.
+  // Each queue row's content blob is sealed to THIS admin's key — openSealed
+  // with our private key is the only place it ever becomes words.
+  reports: async () => {
+    try {
+      const r = await fetch("/api/admin/reports", { headers: adminAuth() });
+      if (!r.ok) return null;
+      const { reports } = await r.json();
+      for (const rep of reports) {
+        rep.reporter_name = rosterLabel(rep.reporter_id) || "A former member";
+        rep.reported_name = rosterLabel(rep.reported_id) || "A former member";
+        rep.resolved_name = rep.resolved_by ? rosterLabel(rep.resolved_by) || "an admin" : "";
+        rep.thread_name = rep.thread_id ? threadName[rep.thread_id] || "" : "";
+        rep.invited_by_name = rep.invited_by ? rosterLabel(rep.invited_by) || "a former member" : "";
+        rep.reported_gone = !roster.some((x) => x.user_id === rep.reported_id);
+        if (rep.blob && session.userPriv) {
+          try {
+            rep.content = await openSealed(rep.blob, session.userPriv);
+          } catch {
+            rep.content = null; // filed before I was admin — not sealed to me
+          }
+        }
+        delete rep.blob;
+      }
+      return reports;
+    } catch {
+      return null;
+    }
+  },
+  resolveReport: async (id, action) => {
+    try {
+      const r = await fetch(`/api/admin/reports/${encodeURIComponent(id)}/resolve`, {
+        method: "POST",
+        headers: adminAuth(),
+        body: JSON.stringify({ action }),
+      });
+      return r.ok;
+    } catch {
+      return false;
+    }
+  },
+  audit: async (before) => {
+    try {
+      const r = await fetch(`/api/admin/audit${before ? `?before=${encodeURIComponent(before)}` : ""}`, {
+        headers: adminAuth(),
+      });
+      if (!r.ok) return null;
+      const { entries } = await r.json();
+      for (const e of entries) {
+        e.actor_name = e.actor_id === "console" ? "Admin console" : rosterLabel(e.actor_id) || "A former admin";
+        e.subject_name = e.subject_id ? rosterLabel(e.subject_id) || "a former member" : "";
+      }
+      return entries;
+    } catch {
+      return null;
+    }
+  },
+  // Warn: the words travel as an ordinary E2EE DM from THIS admin with a
+  // `warn` flag inside the ciphertext; the server records only that the rung
+  // was used (the audit entry) — never what was said.
+  warnUser: async (uid, text, reportId) => {
+    try {
+      const dm = existingDM(uid);
+      const tid = dm ? dm.id : await createThread([uid], { group: false });
+      if (!threadKeys[tid]) await loadThreads();
+      const key = threadKeys[tid];
+      if (!key || !ws || ws.readyState !== WebSocket.OPEN) return false;
+      const payload = { name: session.name || "", uid: myUserId, ts: Date.now(), text, warn: true };
+      const blob = await encrypt(key, payload);
+      ws.send(JSON.stringify({ type: "msg", thread_id: tid, blob }));
+      const r = await fetch("/api/admin/warn", {
+        method: "POST",
+        headers: adminAuth(),
+        body: JSON.stringify({ user_id: uid, report_id: reportId || "" }),
+      });
+      return r.ok;
+    } catch {
+      return false;
+    }
+  },
+  banFromSpace: async (uid) => {
+    try {
+      const r = await fetch(`/api/admin/users/${encodeURIComponent(uid)}/ban`, {
+        method: "POST",
+        headers: adminAuth(),
+      });
+      if (r.ok) await loadRoster();
+      return r.ok;
+    } catch {
+      return false;
+    }
+  },
+  removeFromSpace: async (uid) => {
+    try {
+      const r = await fetch(`/api/admin/users/${encodeURIComponent(uid)}/remove`, {
+        method: "POST",
+        headers: adminAuth(),
+      });
+      if (r.ok) await loadRoster();
+      return r.ok;
+    } catch {
+      return false;
+    }
+  },
+  removeFromThread: async (threadId, uid) => {
+    try {
+      const r = await fetch(`/api/threads/${encodeURIComponent(threadId)}/remove`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token: session.token, user_id: uid }),
+      });
+      return r.ok;
+    } catch {
+      return false;
+    }
+  },
+  // The demote rung (the access-levels tie-in): which levels the member
+  // holds, and taking one away. Level names are policy every member already
+  // sees via /api/tiers — no new disclosure.
+  memberLevels: async (uid) => {
+    await loadTiers();
+    return tiers.filter((tt) => (tt.members || []).includes(uid)).map((tt) => ({ id: tt.id, name: tt.name }));
+  },
+  removeFromLevel: async (tierId, uid) => {
+    try {
+      const r = await fetch(`/api/tiers/${encodeURIComponent(tierId)}/remove`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token: session.token, user_id: uid }),
+      });
+      return r.ok;
+    } catch {
+      return false;
+    }
   },
   setGroupName: (name) => saveGroupSettings({ name }),
   setContactEmail: (email) => saveGroupSettings({ admin_email: email }),
@@ -7246,8 +7839,8 @@ function connectWS() {
     // the failure banner up front if a past session left an unresolved alert.
     if (integrityTimer) clearInterval(integrityTimer);
     renderIntegrityBanner();
-    integrity.poll();
-    integrityTimer = setInterval(() => integrity.poll(), 5 * 60 * 1000);
+    integrity.poll().then(sampleIntegrity);
+    integrityTimer = setInterval(() => integrity.poll().then(sampleIntegrity), 5 * 60 * 1000);
     // A reconnect (not the first connect) means we were offline — pull anything
     // the socket missed while it was down. The initial connect follows boot()'s
     // fresh load, so there's nothing to catch up on then. Presence transitions
@@ -7411,6 +8004,55 @@ function connectWS() {
       if (t) t.avatar = msg.blob_id;
       delete avatarURLs["t:" + msg.thread_id];
       refreshAvatars();
+      return;
+    }
+    if (msg.type === "report_filed") {
+      // A report just landed (admins' connections only get this frame). If
+      // the Admin app is on screen its queue repaints; push covers the rest.
+      if (isAdmin()) renderActiveSurfaces();
+      return;
+    }
+    if (msg.type === "report_notice") {
+      // The server's once-per-burst report signal (admins only, throttled
+      // server-side). The FRAME drives the dot and the hidden-tab banner —
+      // a self-posted bubble can't light your own dot — and one visible
+      // session writes the durable line into the Admin stream. Fully closed
+      // apps are covered by the plaintext push instead.
+      const adminTid = Object.keys(threadApp).find((id) => threadApp[id] === "admin");
+      if (adminTid) {
+        unread[adminTid] = true;
+        renderThreadList();
+      }
+      const n = Number(msg.n) || 1;
+      const body = n > 1 ? `${n} reports are waiting for review.` : "A report is waiting for review.";
+      if (
+        typeof Notification !== "undefined" &&
+        Notification.permission === "granted" &&
+        document.visibilityState !== "visible"
+      ) {
+        try {
+          new Notification("New report", { body, tag: "lchat-app-admin" });
+        } catch {}
+      }
+      // Two visible devices of the same admin could both write the line — a
+      // rare, benign duplicate in a personal stream; the dot logic above is
+      // per-device and immune.
+      if (adminTid && document.visibilityState === "visible" && threadKeys[adminTid] && ws && ws.readyState === WebSocket.OPEN) {
+        const payload = { type: "admin.report", n, name: session.name || "", uid: myUserId, ts: Date.now() };
+        encrypt(threadKeys[adminTid], payload)
+          .then((blob) => ws.send(JSON.stringify({ type: "msg", thread_id: adminTid, blob })))
+          .catch(() => {});
+      }
+      return;
+    }
+    if (msg.type === "dm_closed" || msg.type === "dm_reopened") {
+      // Either party ended (or revived) this DM. An open pane swaps between
+      // composer and closed banner live; the list updates its hidden state.
+      const tid = msg.thread_id;
+      dmClosed[tid] = msg.type === "dm_closed";
+      if (msg.type === "dm_closed") hidden[tid] = true;
+      renderThreadList();
+      if (activeId === tid) renderActiveSurfaces();
       return;
     }
     if (msg.type === "read") {
@@ -8082,6 +8724,9 @@ async function openOrCreateDM(uid) {
     renderThreadList();
     openThread(id);
   } catch (e) {
+    // Their DM door is closed (issue #578) — tell the caller so the button
+    // that asked can say so inline instead of failing silently.
+    if (String(e && e.message).includes("dms closed")) return false;
     console.error(e);
   }
 }
@@ -8295,20 +8940,98 @@ function viewProfile(uid) {
   }
 
   // Message them — the card's action when it was reached from somewhere other
-  // than their DM (the member sheet, a mention). Inside their DM it's noise.
+  // than their DM (the member sheet, a mention). Inside their DM it's noise —
+  // and on someone you've blocked it's a contradiction (Unblock is below).
   const dm = existingDM(uid);
-  if (uid !== myUserId && !(dm && dm.id === activeId)) {
+  if (uid !== myUserId && !(dm && dm.id === activeId) && !blockedPeople.has(uid)) {
     const row = document.createElement("div");
     row.className = "row";
     row.style.cssText = "justify-content:center;margin-top:14px";
     const msg = document.createElement("button");
     msg.textContent = `Message ${displayNameFor(nicknames[uid], e.label) || "them"}`;
-    msg.onclick = () => {
+    msg.onclick = async () => {
+      // Their DM door may be closed (issue #578) — say so on the button
+      // itself instead of closing the card over a silent failure.
+      msg.disabled = true;
+      const refused = (await openOrCreateDM(uid)) === false;
+      if (refused) {
+        msg.textContent = "They're not accepting messages";
+        return;
+      }
       backdrop.remove();
-      openOrCreateDM(uid);
     };
     row.appendChild(msg);
     card.appendChild(row);
+  }
+
+  // Mute them (issue #578) — their messages in shared chats fold to a quiet
+  // stub and never notify. Private: they don't find out, and the server can't
+  // read the muted set either. Honest copy: they stop appearing to YOU.
+  if (uid !== myUserId) {
+    const modRow = document.createElement("div");
+    modRow.className = "row";
+    modRow.style.cssText = "justify-content:center;margin-top:10px";
+    const muteBtn = document.createElement("button");
+    muteBtn.className = "secondary";
+    const paintMute = () => {
+      muteBtn.textContent = mutedPeople.has(uid)
+        ? `Unmute ${displayNameFor(nicknames[uid], e.label) || "them"}`
+        : `Mute ${displayNameFor(nicknames[uid], e.label) || "them"}`;
+    };
+    paintMute();
+    muteBtn.onclick = () => {
+      setPersonMuted(uid, !mutedPeople.has(uid));
+      paintMute();
+    };
+    modRow.appendChild(muteBtn);
+    // Report them (issue #578) — the same sheet a message long-press opens,
+    // minus the quoted message.
+    if (!e.is_agent) {
+      const reportBtn = document.createElement("button");
+      reportBtn.className = "secondary";
+      reportBtn.textContent = `Report ${displayNameFor(nicknames[uid], e.label) || "them"}`;
+      reportBtn.onclick = () => {
+        backdrop.remove();
+        openReportSheet({ uid });
+      };
+      modRow.appendChild(reportBtn);
+    }
+    card.appendChild(modRow);
+
+    // Block (issue #578): mute + end the DM + server-enforced no new contact
+    // — no new DMs, no adding each other to groups. They're never told.
+    if (!e.is_agent) {
+      const blockRow = document.createElement("div");
+      blockRow.className = "row";
+      blockRow.style.cssText = "justify-content:center;margin-top:10px;flex-direction:column;align-items:center;gap:6px";
+      const blockBtn = document.createElement("button");
+      const blockNote = document.createElement("div");
+      blockNote.className = "field-note";
+      blockNote.style.textAlign = "center";
+      const paintBlock = () => {
+        const on = blockedPeople.has(uid);
+        blockBtn.className = on ? "secondary" : "danger";
+        blockBtn.textContent = on
+          ? `Unblock ${displayNameFor(nicknames[uid], e.label) || "them"}`
+          : `Block ${displayNameFor(nicknames[uid], e.label) || "them"}`;
+        blockNote.textContent = on
+          ? "Unblocking makes contact possible again — nothing reopens by itself."
+          : "Blocking mutes them, ends your direct messages, and stops new contact both ways. They won't be told.";
+      };
+      paintBlock();
+      blockBtn.onclick = async () => {
+        blockBtn.disabled = true;
+        const ok = await setPersonBlocked(uid, !blockedPeople.has(uid));
+        blockBtn.disabled = false;
+        if (!ok) {
+          blockNote.textContent = "Couldn't save — try again.";
+          return;
+        }
+        paintBlock();
+      };
+      blockRow.append(blockBtn, blockNote);
+      card.appendChild(blockRow);
+    }
   }
 }
 
@@ -8526,6 +9249,53 @@ async function closeChat() {
   document.getElementById("thread-view").classList.add("hidden");
   document.getElementById("thread-empty").classList.remove("hidden");
   showList();
+}
+
+// End the open DM for both people (issue #578): it drops off both lists and
+// the server refuses new messages until someone reopens it. Stronger than
+// Close chat (which quietly returns on activity) and explicitly mutual — hence
+// the confirm.
+async function endConversation() {
+  const id = activeId;
+  const t = threads.find((x) => x.id === id);
+  if (!t || t.kind !== "dm") return;
+  if (!confirm("End this conversation? It closes for both of you, and no new messages can be sent unless someone reopens it.")) return;
+  try {
+    const r = await fetch(`/api/threads/${encodeURIComponent(id)}/close-dm`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token: session.token }),
+    });
+    if (!r.ok) throw new Error("server");
+  } catch {
+    return; // nothing changed server-side; leave the chat as it was
+  }
+  dmClosed[id] = true;
+  hidden[id] = true;
+  stashFeed(id);
+  activeId = null;
+  localStorage.removeItem(ACTIVE_KEY);
+  renderThreadList();
+  document.getElementById("thread-view").classList.add("hidden");
+  document.getElementById("thread-empty").classList.remove("hidden");
+  showList();
+}
+
+// Mute/unmute the open chat: no notifications and no unread dot while muted;
+// messages still arrive normally. Per-user, synced across your devices — the
+// server just skips pushing to you for this thread.
+function toggleMute() {
+  const id = activeId;
+  if (!id) return;
+  muted[id] = !muted[id];
+  fetch(`/api/threads/${encodeURIComponent(id)}/muted`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ token: session.token, muted: muted[id] }),
+  }).catch(() => {});
+  document.getElementById("thread-mute").textContent = muted[id] ? "Unmute chat" : "Mute chat";
+  renderThreadList();
+  syncThreadKeysToSW(); // the SW's own muted check (belt to the server's braces)
 }
 
 // Pin/unpin the open chat: pinned chats float to the top of the list. Per-user,
@@ -9710,7 +10480,9 @@ async function createThread(otherIds, opts = {}) {
       body: JSON.stringify(body),
     })
   ).json();
-  if (!r.thread_id) throw new Error("no thread id");
+  // Surface the server's refusal reason ("dms closed" — the person's DM door,
+  // issue #578) so callers can answer with honest copy, not a generic failure.
+  if (!r.thread_id) throw new Error(r.error || "no thread id");
   // The server dedupes DMs: if one already exists it returns it with existing:true.
   // Keep that thread's real key — don't overwrite it with the throwaway key we
   // generated for the would-be new thread (which no member could decrypt).
@@ -10168,6 +10940,54 @@ function editProfile() {
   about.value = (e && e.about) || "";
   card.appendChild(aboutLabel);
   card.appendChild(about);
+
+  // DM privacy (issue #578): who may START a direct message with you. Honest
+  // about the carve-out — admins and bots still can (the operator must stay
+  // reachable; Eleven's welcome DM is how onboarding speaks). Saved on change,
+  // independent of the Save button, like a settings switch.
+  const dmLabel = document.createElement("label");
+  dmLabel.className = "field-label";
+  dmLabel.style.marginTop = "14px";
+  dmLabel.textContent = "Who can message you directly";
+  dmLabel.htmlFor = "me-dm-privacy";
+  const dmSel = document.createElement("select");
+  dmSel.id = "me-dm-privacy";
+  for (const [val, text] of [
+    ["everyone", "Everyone in this space"],
+    ["nobody", "No one"],
+  ]) {
+    const o = document.createElement("option");
+    o.value = val;
+    o.textContent = text;
+    dmSel.appendChild(o);
+  }
+  const dmNote = document.createElement("div");
+  dmNote.className = "field-note";
+  dmNote.textContent = "Existing chats keep working. Admins and helper bots can always reach you.";
+  fetch(`/api/me?token=${encodeURIComponent(session.token)}`)
+    .then((r) => r.json())
+    .then((m) => {
+      dmSel.value = m.dm_privacy === "nobody" ? "nobody" : "everyone";
+    })
+    .catch(() => {});
+  dmSel.onchange = async () => {
+    dmSel.disabled = true;
+    try {
+      const r = await fetch("/api/dm-privacy", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token: session.token, dm_privacy: dmSel.value }),
+      });
+      if (!r.ok) throw new Error("server");
+    } catch {
+      dmNote.textContent = "Couldn't save — try again.";
+    } finally {
+      dmSel.disabled = false;
+    }
+  };
+  card.appendChild(dmLabel);
+  card.appendChild(dmSel);
+  card.appendChild(dmNote);
 
   // Your access levels — read-only here (an admin, or another member of the
   // level, grants them; docs/community-and-tiers.md). The self-facing mirror
