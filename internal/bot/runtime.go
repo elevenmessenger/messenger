@@ -96,6 +96,13 @@ type Runtime struct {
 	// guard for the connect-time catch-up arm (see charterTick). Frame
 	// goroutine only, like muted.
 	charterRuns map[string]time.Time
+
+	// charterFails counts consecutive failed runs per charter — the backoff
+	// dial (charterRunFailed, chartersched.go). Unlike charterRuns it has its
+	// own lock: ticks bump it on the frame goroutine, but a successful build
+	// or a removal clears it from the builder goroutine.
+	failMu       sync.Mutex
+	charterFails map[string]int
 }
 
 // ThreadCtx hands a Handler the thread's services: decrypted history, the
@@ -226,6 +233,7 @@ func (r *Runtime) Run(ctx context.Context) error {
 	r.agents = map[string]bool{}
 	r.muted = map[string]time.Time{}
 	r.charterRuns = map[string]time.Time{}
+	r.charterFails = map[string]int{}
 	r.mention = regexp.MustCompile(`(?i)(^|[^a-z0-9])@` + regexp.QuoteMeta(r.Session.Name) + `\b`)
 	r.bare = regexp.MustCompile(`(?i)(^|[^a-z0-9])` + regexp.QuoteMeta(r.Session.Name) + `\b`)
 	if r.AIKey != "" {

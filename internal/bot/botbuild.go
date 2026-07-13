@@ -349,13 +349,19 @@ func (r *Runtime) runBotBuild(tc *ThreadCtx, req botBuildReq, requester, request
 
 	// THE DRY RUN IS THE GATE: run the task once, now. No result → no bot.
 	phase <- "running a first edition as a test"
-	sample, card, err := r.execTask(charter.Title, &charter.Task)
+	sample, err := r.execTask(charter.Title, &charter.Task)
 	if err != nil {
 		fail(fmt.Sprintf("the test run failed (%v). Nothing was created.", err))
 		return
 	}
-	if strings.TrimSpace(sample) == "" {
+	if strings.TrimSpace(sample.text) == "" {
 		fail("the test run came back empty — the sources may not be readable. Nothing was created.")
+		return
+	}
+	if sample.sourcesDown() {
+		// The model reached NONE of the sources: the "edition" is an apology,
+		// not proof. Same gate as empty — never mint a bot that's born failing.
+		fail("the test run couldn't read any of its sources — they may be down or blocking readers right now. Nothing was created.")
 		return
 	}
 
@@ -388,15 +394,11 @@ func (r *Runtime) runBotBuild(tc *ThreadCtx, req botBuildReq, requester, request
 	}
 
 	// Re-arm cleanly: drop any pending alarm for this bot (an update may have
-	// changed the schedule), then arm the next occurrence.
-	if pending, err := r.listSchedules(selfID); err == nil {
-		for _, p := range pending {
-			var tp tickPayload
-			if e2ee.DecryptJSON(selfKey, p.Blob, &tp) == nil && tp.Type == "bot.tick" && tp.Bot == id {
-				_ = r.unschedule(p.ID)
-			}
-		}
-	}
+	// changed the schedule), then arm the next occurrence. A fresh charter also
+	// starts with a clean slate — the dry run just proved it works, so any
+	// backoff from its previous shape is stale.
+	r.dropCharterAlarms(selfID, selfKey, id)
+	r.clearCharterFails(id)
 	r.armCharter(selfID, selfKey, id, charter.Schedule.next(time.Now()))
 	// The store changed shape — refresh the instance's charter wake-time so a
 	// hibernating instance is woken for the new/updated schedule
@@ -407,7 +409,7 @@ func (r *Runtime) runBotBuild(tc *ThreadCtx, req botBuildReq, requester, request
 	// comes back from createCharterThread only on the create path; on updates
 	// (and any refetch) read it via the threads endpoint to stay off r.keys.
 	if key, err := r.wrappedKeyFor(charter.Thread); err == nil {
-		r.postTaskResult(charter.Thread, key, charter.Title, &charter.Task, sample, card)
+		r.postTaskResult(charter.Thread, key, charter.Title, &charter.Task, sample.text, sample.card)
 	} else {
 		r.logf("bot build %q: first-edition post: %v", req.Name, err)
 	}
@@ -459,15 +461,9 @@ func (r *Runtime) runBotRemove(tc *ThreadCtx, botID, requesterUID string) Reply 
 		return Reply{Text: fmt.Sprintf("Removing it failed (%v) — try again in a moment.", err)}
 	}
 	if selfID, selfKey, ok := r.selfThread(); ok {
-		if pending, err := r.listSchedules(selfID); err == nil {
-			for _, p := range pending {
-				var tp tickPayload
-				if e2ee.DecryptJSON(selfKey, p.Blob, &tp) == nil && tp.Type == "bot.tick" && tp.Bot == botID {
-					_ = r.unschedule(p.ID)
-				}
-			}
-		}
+		r.dropCharterAlarms(selfID, selfKey, botID)
 	}
+	r.clearCharterFails(botID)
 	// The retired charter may have been the earliest — refresh the instance's
 	// charter wake-time so it doesn't wake a hibernating space for a bot that
 	// no longer exists.
