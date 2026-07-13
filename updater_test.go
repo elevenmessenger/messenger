@@ -40,7 +40,7 @@ func startFakeInstance(t *testing.T, host string, prefsCode int, prefs updatePre
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
-			"auto_update": prefs.AutoUpdate, "auto_download": prefs.AutoDownload, "channel": prefs.Channel, "pin": prefs.Pin,
+			"auto_update": prefs.AutoUpdate, "auto_download": prefs.AutoDownload, "channel": prefs.Channel, "pin": prefs.Pin, "major": prefs.Major,
 		})
 	})
 	mux.HandleFunc("/api/version", func(w http.ResponseWriter, r *http.Request) {
@@ -60,6 +60,11 @@ func startFakeInstance(t *testing.T, host string, prefsCode int, prefs updatePre
 	t.Cleanup(func() { srv.Close() })
 	return socket
 }
+
+// feedSemvers, when a test seeds it, stamps a semver onto matching versions
+// in every manifest startFeed signs (tests run serially, so a package-level
+// map is safe; entries are cleared via t.Cleanup in the tests that set them).
+var feedSemvers = map[string]string{}
 
 // startFeed signs entries into a manifest and serves it (plus each version's
 // binary bytes) from a loopback server, swapping in a test trust root.
@@ -114,6 +119,7 @@ func startFeed(t *testing.T, binaries map[string]string) (*httptest.Server, func
 				SHA256:      hex.EncodeToString(sum[:]),
 				ARM64URL:    ts.URL + "/arm/" + ver,
 				ARM64SHA256: hex.EncodeToString(armSum[:]),
+				Semver:      feedSemvers[ver],
 			}
 		}
 		w, err := signReleaseManifest(priv, m)

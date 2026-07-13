@@ -127,15 +127,22 @@ publish)
     mirror_upload "$TMP/$A" "server-$VER/$A"
   done
 
+  # The human version (deploy/SERVER_SEMVER) rides along as `semver` — the
+  # sha stays the artifact id. It's what major pinning (update_major)
+  # evaluates on the box; a missing file publishes without one, which HOLDS
+  # any major-pinned instance (fail closed), so keep the file current.
+  SEMVER="$(tr -d '[:space:]' < deploy/SERVER_SEMVER 2>/dev/null || true)"
+  [ -n "$SEMVER" ] || echo "release-server: note: no deploy/SERVER_SEMVER — publishing without a semver (major-pinned instances will hold this release)" >&2
   fetch_payload | jq \
     --arg ver "$VER" --arg sha "$SHA" --argjson size "$SIZE" --arg notes "$NOTES" \
     --arg sha_arm "$SHA_ARM" --argjson size_arm "$SIZE_ARM" \
     --arg url "https://github.com/$REPO/releases/download/server-$VER/$BIN" \
     --arg url_arm "https://github.com/$REPO/releases/download/server-$VER/$BIN_ARM" \
-    --arg now "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-    '.channels.edge = {version:$ver, url:$url, sha256:$sha, size:$size,
+    --arg now "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg semver "$SEMVER" \
+    '.channels.edge = ({version:$ver, url:$url, sha256:$sha, size:$size,
        arm64_url:$url_arm, arm64_sha256:$sha_arm, arm64_size:$size_arm,
-       notes:$notes, published_at:$now}' \
+       notes:$notes, published_at:$now}
+       + (if $semver == "" then {} else {semver:$semver} end))' \
     > "$TMP/payload.json"
   sign_and_upload "$TMP/payload.json"
   # The installer rides the rolling release too, so its URL is always current.
@@ -167,6 +174,9 @@ promote)
   # releases stay amd64-only).
   ENTRY="$(jq --arg ver "$VER" '[.channels[] | select(.version == $ver)][0] // empty' "$TMP/payload.json")"
   if [ -z "$ENTRY" ]; then
+    # A rebuilt entry can't recover the semver the build was published with —
+    # major-pinned instances hold semver-less releases, so say so.
+    echo "release-server: note: rebuilding the $VER entry from release assets — it will carry no semver (major-pinned instances will hold it)" >&2
     gh release download "server-$VER" -R "$REPO" -p "$BIN.sha256" -O "$TMP/$BIN.sha256" || {
       echo "release-server: no server-$VER release on $REPO" >&2; exit 1; }
     SHA="$(cut -d' ' -f1 < "$TMP/$BIN.sha256")"

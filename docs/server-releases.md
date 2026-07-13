@@ -147,6 +147,33 @@ The mechanics (`bake.go`):
   `lchat update status` as `(held until <time>)` and in the admin consoles as
   "auto-installs after a N-hour safety hold".
 
+### Major version pinning
+
+Releases carry two names: the **sha** (`version`, the artifact id everything
+deploys by) and a **human semver** (`semver`, stamped at publish time from
+`deploy/SERVER_SEMVER` — bump that file as part of cutting a release; plain
+`MAJOR.MINOR.PATCH`, no suffixes). The semver exists for one consumer: an
+instance that wants minors and patches but not to be auto-updated across a
+breaking major.
+
+- **Setting the pin**: `update_major` is an instance setting like the version
+  pin — `lchat update major <host> <n>` / `lchat update major <host> clear`
+  on the box, or `update_major` through the admin settings API.
+- **Semantics are halt-and-notify, not LTS.** A channel head whose major is
+  ≤ the pin installs as normal; one that crosses it is *held* — the pass says
+  so, `update status` shows `(held by major pin N)`, and the admin console
+  explains it on the available line. Nothing auto-installs until the admin
+  raises or clears the pin. There are no per-major channel heads: we don't
+  maintain old-major branches, so a pinned instance's updates simply stop at
+  the boundary (that's the honest promise; per-major heads can be added if an
+  LTS branch ever actually exists).
+- **Fail closed**: a release with no semver at all also holds a major-pinned
+  instance — the pin is a promise not to cross a boundary, so an unlabelled
+  release must never sneak past it. (`release-server.sh` warns when it
+  publishes without `deploy/SERVER_SEMVER`, and when a `promote` has to
+  rebuild an entry from release assets, which loses the semver.)
+- **Pull-backs always pass**: an older major is never held.
+
 ## The S3 mirror
 
 GitHub's asset CDN is the feed's single point of failure — and it has served

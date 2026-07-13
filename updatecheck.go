@@ -34,6 +34,7 @@ func (s *Server) getUpdatePrefs(w http.ResponseWriter, r *http.Request) {
 		"auto_download": s.db.updateDownload(),
 		"channel":       s.db.updateChannel(),
 		"pin":           s.db.updatePin(),
+		"major":         s.db.updateMajor(),
 	})
 }
 
@@ -78,6 +79,14 @@ func (s *Server) updateInfo() map[string]any {
 	if e, ok := m.Channels[s.db.updateChannel()]; ok {
 		info["available_version"] = e.Version
 		info["available_notes"] = e.Notes
+		if e.Semver != "" {
+			info["available_semver"] = e.Semver
+		}
+		// A major pin holding this head back is worth explaining in the console
+		// — same reason bake_hours below is served.
+		if hold := majorHold(s.db.updateMajor(), e); hold != "" {
+			info["major_held"] = true
+		}
 		// The channel's supply-chain bake window (bake.go), so the console can
 		// explain why a fresh release hasn't auto-installed yet. The instance
 		// can't see the box's bake clock — only the policy — so this is an

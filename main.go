@@ -4270,6 +4270,7 @@ func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 		"update_download": s.db.updateDownload(),
 		"update_channel":  s.db.updateChannel(),
 		"update_pin":      s.db.updatePin(),
+		"update_major":    s.db.updateMajor(),
 		"update":          s.updateInfo(),
 	})
 }
@@ -4301,6 +4302,9 @@ func (s *Server) setSettings(w http.ResponseWriter, r *http.Request) {
 		// instance entirely. Set by `lchat update pin` / `deploy --pin`; cleared
 		// from the admin UI by picking a channel.
 		UpdatePin *string `json:"update_pin"`
+		// Stay on one major version ("" clears): minors/patches follow the
+		// channel, a major bump holds until the admin raises this.
+		UpdateMajor *string `json:"update_major"`
 	}
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
 		httpError(w, http.StatusBadRequest, "bad request")
@@ -4314,6 +4318,10 @@ func (s *Server) setSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.UpdatePin != nil && *body.UpdatePin != "" && !validVersion(*body.UpdatePin) {
 		httpError(w, http.StatusBadRequest, "invalid pin version")
+		return
+	}
+	if body.UpdateMajor != nil && !validMajor(*body.UpdateMajor) {
+		httpError(w, http.StatusBadRequest, "invalid major version (a number, or empty to follow everything)")
 		return
 	}
 	if body.UserInvites != nil {
@@ -4388,6 +4396,12 @@ func (s *Server) setSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.UpdatePin != nil {
 		if err := s.db.setUpdatePin(*body.UpdatePin); err != nil {
+			httpError(w, http.StatusInternalServerError, "db error")
+			return
+		}
+	}
+	if body.UpdateMajor != nil {
+		if err := s.db.setUpdateMajor(*body.UpdateMajor); err != nil {
 			httpError(w, http.StatusInternalServerError, "db error")
 			return
 		}
