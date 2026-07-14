@@ -273,10 +273,11 @@ function render(d) {
   storage.replaceChildren();
   for (const s of d.storage_allowances || []) {
     const tr = document.createElement("tr");
-    // The target column reads "—" when the schedule changes nothing for the
-    // tier — only a genuinely bigger off-box allowance earns a number.
+    // The target column always shows a value — a row where it equals today's
+    // cap is saying "already at its 80/20 level", which is information, not
+    // absence. The "~" marks the one that's a projection, not yet enforced.
     tr.append(cell("th", null, s.tier), cell("td", "num", gbFmt(s.gb)),
-      cell("td", "num", s.target_gb > s.gb ? "~" + gbFmt(s.target_gb) : "—"));
+      cell("td", "num", (s.target_gb > s.gb ? "~" : "") + gbFmt(s.target_gb)));
     storage.append(tr);
   }
   const q = d.free_spaces_per_account;
