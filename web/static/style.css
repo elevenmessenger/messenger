@@ -467,22 +467,6 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 .menu-item.danger { color: var(--danger); }
 .menu-item.disabled,
 .menu-item.disabled:hover { color: var(--muted); cursor: default; background: transparent; }
-
-#feed {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  overflow-x: hidden; /* clip messages mid swipe-to-reply; no horizontal scrollbar */
-  padding: 18px;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-/* push a few messages to the bottom (near the composer); scrolls normally when full */
-#feed::before {
-  content: "";
-  margin-top: auto;
-}
 .msg {
   display: flex;
   flex-direction: column;
@@ -2628,22 +2612,6 @@ html.native .thread-head {
 .native-embed .composer-reply,
 .native-embed .composer-edit {
   display: none;
-}
-/* The native shell can run this page full-bleed with floating (glass) bars over
-   it. It injects the bar+keyboard heights as --native-top/bottom-inset; pad the
-   feed with them so messages scroll UNDER the bars but rest clear of them. The
-   vars default to 0, so a shell that doesn't inject them gets the plain layout. */
-.native-embed #feed {
-  padding-top: calc(18px + var(--native-top-inset, 0px));
-  /* Bottom clearance is a real in-flow spacer (::after), NOT padding: WebKit drops
-     a scroll container's trailing padding at the scroll end, so padding-bottom here
-     let the last message slip under the floating composer once a chat scrolled. */
-  padding-bottom: 0;
-}
-.native-embed #feed::after {
-  content: "";
-  flex: none;
-  height: calc(18px + var(--native-bottom-inset, 0px));
 }
 /* Keep the attachment preview visible: it's how a staged photo shows up just above
    the native composer (drag-drop or the native + button stage into it). The composer
