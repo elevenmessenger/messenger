@@ -78,6 +78,7 @@ async function wireFeatures() {
     ["aiEnabled", "ai_enabled", "AI replies are on", "AI replies are off — helpers answer commands only"],
     ["botsEnabled", "bots_enabled", "Members can create bots again", "Bot creation is off — existing bots keep running"],
     ["appsEnabled", "apps_enabled", "Apps are back in the New-chat menu", "Apps are off — existing app chats keep working"],
+    ["memberAppsEnabled", "member_apps_enabled", "Members can make their own apps again", "Member-made apps are off — apps already deployed keep working"],
   ];
   const agentSection = document.getElementById("agentSection");
   const syncAgentSection = (botsOn) => agentSection.classList.toggle("hidden", !botsOn);

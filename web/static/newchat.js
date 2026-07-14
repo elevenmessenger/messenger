@@ -3,13 +3,21 @@
 // verbatim from shell.js; behaviours ride the verbs seam, state shellstate.
 import { verbs } from "/static/shellverbs.js";
 import { ICON_WRENCH } from "/static/icons.js";
-import { session, roster, myUserId, threads, threadKeys, activeId, nicknames, threadName, threadKeyB64, hidden, dmClosed, embed, setActiveId, ENABLE_BOTS, ENABLE_APPS, instanceKey, ws, tiers, tierKeys, tierKeyB64 } from "/static/shellstate.js";
+import { session, roster, myUserId, threads, threadKeys, activeId, nicknames, threadName, threadKeyB64, hidden, dmClosed, embed, setActiveId, ENABLE_BOTS, ENABLE_APPS, ENABLE_MEMBER_APPS, instanceKey, ws, tiers, tierKeys, tierKeyB64 } from "/static/shellstate.js";
 import { avatarFor, avatarEl, paintAvatar } from "/static/avatars.js";
 import { decrypt, encrypt, generateKey, importKey, wrapThreadKey } from "/static/crypto.js";
 import { appGlyphInto, personalApps } from "/static/apps.js";
 import { rosterLabel, publishedLabel, rosterMatches, rosterPresence, setPresenceLine, agentTag, pickerName, pickerSection } from "/static/rosterui.js";
 
 // ---- new chat (roster picker) -------------------------------------------
+
+// The app pickers' view of the registry: with member-made apps off, App Studio
+// (the make-your-own entry point) hides — deploys would 403 anyway. Member apps
+// already deployed stay listed: like the wider apps gate, off only stops new
+// use, it never breaks what members already rely on.
+export function pickerApps() {
+  return personalApps().filter((a) => ENABLE_MEMBER_APPS || a.name !== "appstudio");
+}
 
 // The existing DM thread with a person, if any. There's exactly one DM per pair
 // (the server enforces it too), so starting a chat with someone you already DM
@@ -94,7 +102,7 @@ export function showNewChat(startMode) {
   const matchingApps = (q) =>
     !ENABLE_APPS
       ? []
-      : personalApps().filter(
+      : pickerApps().filter(
           (a) =>
             (a.title || a.name).toLowerCase().includes(q) &&
             (!a.requiresService || (connectedServices && connectedServices.has(a.requiresService))),
@@ -900,7 +908,7 @@ export function showApps() {
   let connectedServices = null; // null = unknown yet; a Set once loaded
   const paint = () => {
     list.innerHTML = "";
-    for (const app of personalApps()) {
+    for (const app of pickerApps()) {
       if (app.requiresService && !(connectedServices && connectedServices.has(app.requiresService)))
         continue;
       const b = document.createElement("button");

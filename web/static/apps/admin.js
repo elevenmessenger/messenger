@@ -472,6 +472,12 @@ export const app = defineApp({
       "Apps are back in the New-chat menu.",
       "Apps are off — existing app chats keep working.",
     );
+    const memberAppsCheck = featRow(
+      "Let members make their own apps",
+      "member_apps_enabled",
+      "Members can make their own apps again.",
+      "Member-made apps are off — apps already deployed keep working.",
+    );
     const featStatus = statusLine(featSec);
 
     // ---- Access levels ---------------------------------------------------------
@@ -1392,6 +1398,7 @@ export const app = defineApp({
       aiCheck.checked = info.aiEnabled !== false;
       botsCheck.checked = info.botsEnabled !== false;
       appsCheck.checked = info.appsEnabled !== false;
+      memberAppsCheck.checked = info.memberAppsEnabled !== false;
       autoCheck.checked = !!info.updateAuto;
       dlCheck.checked = !!info.updateDownload;
       updState.channel = info.updateChannel || "stable";

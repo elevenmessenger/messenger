@@ -67,7 +67,8 @@ Not encryptable without redesigning the product; enumerated here so the claim
 above stays honest about its scope:
 
 - **Enforcement machinery** the server must read to act: policy flags
-  (`user_invites_enabled`, `ai_enabled`, `apps_enabled`, `bots_enabled`),
+  (`user_invites_enabled`, `ai_enabled`, `apps_enabled`, `member_apps_enabled`,
+  `bots_enabled`),
   roles, `is_agent`, presence, update channel/pin, `setup_complete`,
   access-level pricing (`price_cents`/`currency`/`interval`) and Stripe ids.
 - **Shape**: the membership graph, thread kinds/visibility, timestamps,

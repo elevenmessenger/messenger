@@ -17,14 +17,14 @@ func TestFeatureGatesDefaultsAndSettings(t *testing.T) {
 	// A fresh instance has every gate ON (absent keys read true).
 	var s map[string]any
 	decodeJSON(t, adminGet(t, ts.URL+"/api/admin/settings"), &s)
-	for _, k := range []string{"ai_enabled", "bots_enabled", "apps_enabled"} {
+	for _, k := range []string{"ai_enabled", "bots_enabled", "apps_enabled", "member_apps_enabled"} {
 		if s[k] != true {
 			t.Fatalf("fresh settings %s = %v, want true", k, s[k])
 		}
 	}
 
 	// Each flag flips independently (partial updates, like user_invites).
-	for _, k := range []string{"ai_enabled", "bots_enabled", "apps_enabled"} {
+	for _, k := range []string{"ai_enabled", "bots_enabled", "apps_enabled", "member_apps_enabled"} {
 		if r := adminPost(t, ts.URL+"/api/admin/settings", fmt.Sprintf(`{"%s":false}`, k)); r.StatusCode != http.StatusOK {
 			t.Fatalf("set %s=false: %d", k, r.StatusCode)
 		}
@@ -37,12 +37,12 @@ func TestFeatureGatesDefaultsAndSettings(t *testing.T) {
 		}
 	}
 
-	// The member-visible /api/group read carries all three (native consumes it)
-	// — and only with a valid token (it's also the public onboarding read).
+	// The member-visible /api/group read carries all the gates (native consumes
+	// it) — and only with a valid token (it's also the public onboarding read).
 	tok, _, _ := joinedMember(t, srv, "Gates")
 	var g map[string]any
 	decodeJSON(t, mustGet(t, ts.URL+"/api/group?token="+tok), &g)
-	for _, k := range []string{"ai_enabled", "bots_enabled", "apps_enabled"} {
+	for _, k := range []string{"ai_enabled", "bots_enabled", "apps_enabled", "member_apps_enabled"} {
 		if g[k] != true {
 			t.Fatalf("member /api/group %s = %v, want true", k, g[k])
 		}
@@ -129,6 +129,64 @@ func TestAppsGate(t *testing.T) {
 	decodeJSON(t, r, &list)
 	if len(list.Apps) != 1 || list.Apps[0].Blob != "ciphertext-1" {
 		t.Fatalf("existing apps should still list with apps off: %+v", list.Apps)
+	}
+}
+
+// The narrower member-apps gate: the wider apps feature stays ON, only members
+// building/installing their OWN apps switches off — deploys and edits 403, the
+// authoring guide 404s (which flips the sidecar's builder off), and apps
+// already deployed keep listing.
+func TestMemberAppsGate(t *testing.T) {
+	ts, srv := newTestServer(t)
+	tok, _, _ := joinedMember(t, srv, "Maker")
+
+	// On by default, independent of the wider apps gate.
+	if r := doReq(t, "PUT", ts.URL+"/api/member-apps/app-abc123",
+		fmt.Sprintf(`{"token":"%s","blob":"ciphertext-1"}`, tok)); r.StatusCode != http.StatusOK {
+		t.Fatalf("deploy with member apps on: want 200, got %d", r.StatusCode)
+	}
+
+	adminPost(t, ts.URL+"/api/admin/settings", `{"member_apps_enabled":false}`)
+
+	if r := mustGet(t, ts.URL+"/api/member-app-guide"); r.StatusCode != http.StatusNotFound {
+		t.Fatalf("guide with member apps off: want 404, got %d", r.StatusCode)
+	}
+	// New deploys AND edits of an existing app are refused.
+	if r := doReq(t, "PUT", ts.URL+"/api/member-apps/app-new456",
+		fmt.Sprintf(`{"token":"%s","blob":"ciphertext-2"}`, tok)); r.StatusCode != http.StatusForbidden {
+		t.Fatalf("new deploy with member apps off: want 403, got %d", r.StatusCode)
+	}
+	if r := doReq(t, "PUT", ts.URL+"/api/member-apps/app-abc123",
+		fmt.Sprintf(`{"token":"%s","blob":"ciphertext-3"}`, tok)); r.StatusCode != http.StatusForbidden {
+		t.Fatalf("edit with member apps off: want 403, got %d", r.StatusCode)
+	}
+
+	// The wider apps feature is untouched: built-in apps stay in the menu
+	// (apps_enabled still reads true) and deployed member apps still list.
+	var g map[string]any
+	decodeJSON(t, mustGet(t, ts.URL+"/api/group?token="+tok), &g)
+	if g["apps_enabled"] != true || g["member_apps_enabled"] != false {
+		t.Fatalf("gates: apps_enabled = %v, member_apps_enabled = %v", g["apps_enabled"], g["member_apps_enabled"])
+	}
+	r, _ := http.Get(ts.URL + "/api/member-apps?token=" + tok)
+	var list struct{ Apps []MemberApp }
+	decodeJSON(t, r, &list)
+	if len(list.Apps) != 1 || list.Apps[0].Blob != "ciphertext-1" {
+		t.Fatalf("existing apps should still list with member apps off: %+v", list.Apps)
+	}
+	// Retiring your own app stays open — the gate stops new use, never cleanup.
+	if r := doReq(t, "DELETE", ts.URL+"/api/member-apps/app-abc123?token="+tok, ""); r.StatusCode != http.StatusOK {
+		t.Fatalf("retire with member apps off: want 200, got %d", r.StatusCode)
+	}
+
+	// Back on: deploys land again.
+	adminPost(t, ts.URL+"/api/admin/settings", `{"member_apps_enabled":true}`)
+	if r := mustGet(t, ts.URL+"/api/member-app-guide"); r.StatusCode != http.StatusOK {
+		t.Fatalf("guide with member apps back on: want 200, got %d", r.StatusCode)
+	}
+	if r := doReq(t, "PUT", ts.URL+"/api/member-apps/app-new456",
+		fmt.Sprintf(`{"token":"%s","blob":"ciphertext-4"}`, tok)); r.StatusCode != http.StatusOK {
+		t.Fatalf("deploy with member apps back on: want 200, got %d", r.StatusCode)
 	}
 }
 
