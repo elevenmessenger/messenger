@@ -78,7 +78,7 @@ struct MacComposerField: NSViewRepresentable {
         scroll.documentView = tv
         scroll.drawsBackground = false
         scroll.borderType = .noBorder
-        scroll.hasVerticalScroller = true
+        scroll.hasVerticalScroller = false // enabled by remeasure only past the 9-line cap
         scroll.autohidesScrollers = true
 
         controller?.view = tv
@@ -166,15 +166,28 @@ struct MacComposerField: NSViewRepresentable {
         // Grow with the text up to nine lines (the old field's lineLimit(1...9)),
         // then scroll within. Pushed to the binding — SwiftUI never re-asks
         // sizeThatFits on content change (the failure that sank attempt one).
-        func remeasure(_ tv: ComposerTextView) {
+        // `sync` writes the binding immediately (safe from textDidChange, the
+        // same discipline as the text write); calls that can land mid-update
+        // (updateNSView, frame observer) stay deferred.
+        func remeasure(_ tv: ComposerTextView, sync: Bool = false) {
             guard let container = tv.textContainer, let layout = tv.layoutManager else { return }
             layout.ensureLayout(for: container)
             let line = layout.defaultLineHeight(for: tv.baseFont)
             let used = layout.usedRect(for: container).height
-            let h = ceil(min(max(line, used), ceil(line * 9)))
+            let cap = ceil(line * 9)
+            let h = ceil(min(max(line, used), cap))
+            // No scroller below the cap: the frame always fits the content
+            // there, and the auto-hiding overlay scroller would otherwise
+            // flash in the beat between AppKit laying out the taller text and
+            // SwiftUI applying the new frame height.
+            tv.enclosingScrollView?.hasVerticalScroller = used > cap
             if parent.height != h {
-                DispatchQueue.main.async { [self] in
-                    if parent.height != h { parent.height = h }
+                if sync {
+                    parent.height = h
+                } else {
+                    DispatchQueue.main.async { [self] in
+                        if parent.height != h { parent.height = h }
+                    }
                 }
             }
         }
@@ -184,7 +197,7 @@ struct MacComposerField: NSViewRepresentable {
             parent.text = tv.string
             parent.caret?.wrappedValue = tv.selectedRange().location
             tv.placeholderLabel.isHidden = !tv.string.isEmpty
-            remeasure(tv)
+            remeasure(tv, sync: true)
             tv.scrollRangeToVisible(tv.selectedRange())
         }
 
@@ -203,6 +216,12 @@ struct MacComposerField: NSViewRepresentable {
                 if mods.contains(.shift) || mods.contains(.option) { return false }
                 if parent.onAccept() { return true }
                 parent.onSend()
+                return true
+            case #selector(NSResponder.insertLineBreak(_:)):
+                // ⌃Return maps here, and the standard behaviour inserts
+                // U+2028 (a line SEPARATOR, not "\n") — a character the wire
+                // format must never carry. Normalize to a plain newline.
+                textView.insertText("\n", replacementRange: textView.selectedRange())
                 return true
             case #selector(NSResponder.moveUp(_:)):
                 return parent.onMoveUp()
