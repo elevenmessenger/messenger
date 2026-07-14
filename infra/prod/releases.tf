@@ -72,6 +72,31 @@ data "aws_iam_policy_document" "releases_public_read" {
       identifiers = ["*"]
     }
   }
+
+  # Public means anonymous, not unencrypted: deny any request over plain
+  # HTTP. Updaters fetch the mirror via its https URL already (the manifest
+  # is Ed25519-signed regardless — TLS here is defence in depth, not the
+  # trust anchor).
+  statement {
+    sid     = "DenyInsecureTransport"
+    effect  = "Deny"
+    actions = ["s3:*"]
+    resources = [
+      aws_s3_bucket.releases.arn,
+      "${aws_s3_bucket.releases.arn}/*",
+    ]
+
+    principals {
+      type        = "*"
+      identifiers = ["*"]
+    }
+
+    condition {
+      test     = "Bool"
+      variable = "aws:SecureTransport"
+      values   = ["false"]
+    }
+  }
 }
 
 resource "aws_s3_bucket_policy" "releases" {

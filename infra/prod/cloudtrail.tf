@@ -59,6 +59,29 @@ data "aws_iam_policy_document" "trail_logs" {
       values   = ["bucket-owner-full-control"]
     }
   }
+
+  # TLS-only: deny any request arriving over plain HTTP (CloudTrail's own
+  # delivery is HTTPS; this just makes it policy).
+  statement {
+    sid     = "DenyInsecureTransport"
+    effect  = "Deny"
+    actions = ["s3:*"]
+    resources = [
+      aws_s3_bucket.trail_logs.arn,
+      "${aws_s3_bucket.trail_logs.arn}/*",
+    ]
+
+    principals {
+      type        = "*"
+      identifiers = ["*"]
+    }
+
+    condition {
+      test     = "Bool"
+      variable = "aws:SecureTransport"
+      values   = ["false"]
+    }
+  }
 }
 
 resource "aws_s3_bucket_policy" "trail_logs" {
