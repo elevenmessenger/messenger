@@ -175,6 +175,7 @@ import {
   getBackfillMark as storeBackfillMark,
   runBackfill as storeRunBackfill,
 } from "/static/store.js";
+import { anyComposerHasText } from "/static/composer.js";
 
 const SESSION_KEY = "lchat_session";
 const ACTIVE_KEY = "lchat_active"; // last-open thread id, so a refresh lands back in it
@@ -2741,10 +2742,13 @@ function isAdmin() {
 // an update never eats someone's draft. Covers every mounted chat-app composer
 // (Split view shows two) plus the legacy #text box.
 function hasUnsentDraft() {
-  for (const t of document.querySelectorAll(".composer textarea, #text")) {
-    if (t.value && t.value.trim()) return true;
-  }
-  return false;
+  // The chat composer(s) live behind the composer.js facade — Split view can
+  // mount two, and the rich backend isn't a textarea. Same semantics as the
+  // old DOM query: only MOUNTED composers block (parked panes never did).
+  if (anyComposerHasText()) return true;
+  // The retired classic feed's #text input, until its deletion.
+  const t = document.getElementById("text");
+  return !!(t && t.value && t.value.trim());
 }
 
 // On returning to the app, ask the server for the current build hash; if it shipped
@@ -2829,7 +2833,7 @@ function clearNotifications() {
 // — it runs the full web UI, not the embed-only window.lchatNative bridge.
 function focusChatComposer() {
   if (isCoarse) return;
-  const ta = document.querySelector(".chatapp-root .composer textarea");
+  const ta = document.querySelector(".chatapp-root .composer .composer-input");
   if (!ta || ta === document.activeElement) return;
   // Don't yank the caret out of another field the user left mid-edit (search,
   // an inline rename, …) — only auto-focus when nothing editable holds focus.
@@ -5478,7 +5482,7 @@ async function jumpToMessage(tid, sid) {
   // an offscreen control). The bubble itself takes it; a deleted/never-found
   // target falls back to the composer.
   const target = feed.querySelector(`.msg[data-id="${sid}"]`);
-  const focusEl = target || document.querySelector(".chatapp-root .composer textarea");
+  const focusEl = target || document.querySelector(".chatapp-root .composer .composer-input");
   if (focusEl) {
     if (target) target.tabIndex = -1;
     focusEl.focus({ preventScroll: true });
@@ -6465,7 +6469,7 @@ async function maybeStartWelcome() {
         await openThreadById(dmId);
         // They tapped "Say hi" — put the cursor where the hi goes.
         requestAnimationFrame(() => {
-          const ta = document.querySelector(".chatapp-root .composer textarea");
+          const ta = document.querySelector(".chatapp-root .composer .composer-input");
           if (ta) ta.focus();
         });
       };
@@ -9376,7 +9380,7 @@ function updateRenameBanner(t) {
   // the composer so keyboard users aren't dropped onto <body>.
   const choose = async (keepMine) => {
     await resolveRename(other, keepMine);
-    const box = view.querySelector(".chatapp-root .composer textarea") || document.getElementById("text");
+    const box = view.querySelector(".chatapp-root .composer .composer-input") || document.getElementById("text");
     if (box) box.focus();
   };
   for (const b of renameChoices(notice, choose)) bar.appendChild(b);
