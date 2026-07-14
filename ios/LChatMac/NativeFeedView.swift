@@ -572,7 +572,14 @@ struct NativeFeedView: View {
             installSwipeMonitor()
             registerForDrops()
         }
-        .onChange(of: isActive) { _, active in frames.isActive = active }
+        .onChange(of: isActive) { _, active in
+            frames.isActive = active
+            // Release or claim the composer with the pane: a hidden pane's
+            // stale focused=true would keep async-stealing first responder
+            // from the visible pane's field (the old @FocusState dropped
+            // itself automatically; the representable's @State cannot).
+            composerFocused = active
+        }
         .onDisappear {
             // Deliberately NOT model.stop(): parked models keep their socket
             // (the FeedWebCache rule); the cache's eviction stops them.
@@ -1337,13 +1344,14 @@ struct NativeFeedView: View {
                 // feed reveals: a FocusState write in onAppear races the
                 // freshly-inserted (still invisible) field and loses.
                 .onAppear {
+                    guard isActive else { return }
                     composerFocused = true
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
-                        composerFocused = true
+                        if isActive { composerFocused = true }
                     }
                 }
                 .onChange(of: settled) { _, isSettled in
-                    if isSettled { composerFocused = true }
+                    if isSettled, isActive { composerFocused = true }
                 }
             Button(action: sendDraft) {
                 if sendQueued {
