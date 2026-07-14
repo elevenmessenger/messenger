@@ -53,6 +53,7 @@ type meshRoutePayload struct {
 	Host           string
 	Kind           string
 	Hibernate      bool
+	Replication    string
 	AppStoreURL    string
 	HomeOrigin     string
 	PushRelayURL   string
@@ -64,7 +65,7 @@ type meshRoutePayload struct {
 
 func routeToPayload(r Route) meshRoutePayload {
 	return meshRoutePayload{
-		Host: r.Host, Kind: r.Kind, Hibernate: r.Hibernate,
+		Host: r.Host, Kind: r.Kind, Hibernate: r.Hibernate, Replication: r.Replication,
 		AppStoreURL: r.AppStoreURL, HomeOrigin: r.HomeOrigin,
 		PushRelayURL: r.PushRelayURL, PushRelayToken: r.PushRelayToken,
 		HomeRegion: r.HomeRegion, Provider: r.Provider, Version: r.Version,
@@ -93,6 +94,7 @@ func (p meshRoutePayload) toLocalRoute() (Route, error) {
 		HomeRegion:     p.HomeRegion,
 		Provider:       p.Provider,
 		Hibernate:      p.Hibernate,
+		Replication:    p.Replication,
 		Version:        p.Version,
 	}, nil
 }

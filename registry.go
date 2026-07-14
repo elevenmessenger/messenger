@@ -256,9 +256,13 @@ func (r *Registry) setHibernate(host string, on bool) error {
 }
 
 // setReplication records host's replication class, same narrow-UPDATE contract
-// as setHibernate. Validated here (not just at the CLI) so no write path —
-// operator, controld, or a future billing push — can store a class the wake
-// path would silently treat as stream. An unknown host is a quiet no-op.
+// as setHibernate. Validated here (not just at the CLI) so no LOCAL write path
+// — operator, controld, or a future billing push — can typo a class the wake
+// path would silently treat as stream. upsert deliberately does NOT validate:
+// a mesh peer on a newer build may replicate a class this build doesn't know,
+// and storing it verbatim (replicationSyncInterval fail-safes unknowns to
+// stream) keeps the space's failover working through the skew, converging when
+// this box updates. An unknown host is a quiet no-op.
 func (r *Registry) setReplication(host, class string) error {
 	if !validReplication(class) {
 		return fmt.Errorf("unknown replication class %q (want %s, %s or %s)",
