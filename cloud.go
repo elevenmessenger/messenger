@@ -110,6 +110,9 @@ func (s *cloudServer) handler() http.Handler {
 	// Usage ingest (#857): meter-token-gated, not caller-gated — an instance
 	// can only ever report as itself.
 	mux.HandleFunc("POST /api/usage", s.usageHandler)
+	// AI opt-in (#858): same meter-token gate — an instance whose admin
+	// switched AI on asks for its sidecar; idempotent all the way down.
+	mux.HandleFunc("POST /api/ai-optin", s.aiOptInHandler)
 	// Admin surface: mint / list / revoke caller tokens at runtime (mirrors the
 	// push relay's admin API).
 	mux.HandleFunc("POST /api/admin/tokens", s.admin(s.mintTokenHandler))
@@ -244,6 +247,12 @@ func (s *cloudServer) createSpaceHandler(w http.ResponseWriter, r *http.Request)
 		}
 		log.Printf("cloud: created %s (id %d, caller %.8s…)", host, id, callerID)
 		s.pushQuota(id, host, entFree, "") // insurance cap for a fresh free space (no-op unless caps configured)
+		if s.usageURL != "" {
+			// Meter token from first boot (#858): the usage pipe AND the AI
+			// opt-in channel — a fresh space's onboarding opt-in must not
+			// wait for the sweep to mint its credential.
+			s.pushMeterToken(id, host)
+		}
 		writeJSON(w, http.StatusCreated, map[string]any{
 			"host":       host,
 			"url":        body["url"],

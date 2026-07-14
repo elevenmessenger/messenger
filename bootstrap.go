@@ -87,7 +87,7 @@ func ensureServiceUser() {
 
 // chownToService recursively gives a path to the service user (best-effort exec of
 // chown -R, so it also fixes ownership of any data already present).
-func chownToService(path string) {
+var chownToService = func(path string) {
 	out, err := exec.Command("chown", "-R", serviceUser+":"+serviceUser, path).CombinedOutput()
 	if err != nil {
 		die("bootstrap: chown %s: %v: %s", path, err, strings.TrimSpace(string(out)))

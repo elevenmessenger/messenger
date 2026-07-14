@@ -205,70 +205,48 @@ export default {
       ],
     },
     {
-      // The extras trio (AI / bots / apps — the #712 gates) as ONE question
-      // with a one-tap common path; "Let me choose" opens the granular three.
-      // Defaults are already on server-side, so keeping everything on writes
-      // nothing — the granular chips write the setting either way.
+      // Bots + apps (two of the #712 gates) as ONE question with a one-tap
+      // common path; "Let me choose" opens the granular pair. Defaults are
+      // already on server-side, so keeping both on writes nothing — the
+      // granular chips write the setting either way. AI is deliberately NOT
+      // in this bundle: it gets its own explicit opt-in step below
+      // (docs/ai-provisioning.md — saying yes provisions a real helper, so
+      // it's never a side effect of "keep everything on").
       id: "extras",
       skipIf: ["done"],
-      skipTo: "keys", // past the granular trio, which only "Let me choose" enters
+      skipTo: "ai-optin", // past the granular pair, which only "Let me choose" enters
       entries: [
         // A resume that already finished the granular path: close this out.
         {
           if: "done.extras-apps",
           recordIfNew: { label: "chose this space's extras", value: "chosen" },
-          goto: "keys",
+          goto: "ai-optin",
         },
       ],
       bubbles: [
         {
           text:
-            "Nearly there. Your space comes with a few extras:\n\n" +
-            "• AI — ask Eleven things in plain language and it helps out.\n" +
+            "Nearly there. Your space comes with a couple of extras:\n\n" +
             "• Bots — little helpers members can create for reminders and jobs.\n" +
             "• Apps — to-dos, polls, whiteboards, and a studio for building your own.\n\n" +
-            "Everything essential works with any of these off, and you can change your mind anytime in Admin.",
+            "Everything essential works with these off, and you can change your mind anytime in Admin.",
         },
       ],
       chips: [
         {
-          label: "Keep everything on",
+          label: "Keep both on",
           spent: "Kept",
-          record: { label: "kept all the extras on", value: "all-on" },
-          goto: "keys",
+          record: { label: "kept bots and apps on", value: "all-on" },
+          goto: "ai-optin",
         },
-        { label: "Let me choose", goto: "extras-ai" },
-      ],
-    },
-    {
-      id: "extras-ai",
-      skipIf: ["done"],
-      bubbles: [
-        {
-          text: "AI first. With it on, members can ask Eleven things in plain language and it answers, builds, and helps out. Everything works without it — you just won't have the natural-language help.",
-        },
-      ],
-      chips: [
-        {
-          label: "Enable AI",
-          effect: { verb: "setFeature", args: ["ai", true] },
-          record: { label: "enabled AI", value: "on" },
-          goto: "extras-bots",
-        },
-        {
-          label: "No AI here",
-          spent: "Off",
-          effect: { verb: "setFeature", args: ["ai", false] },
-          record: { label: "switched AI off", value: "off" },
-          goto: "extras-bots",
-        },
+        { label: "Let me choose", goto: "extras-bots" },
       ],
     },
     {
       id: "extras-bots",
       skipIf: ["done"],
       bubbles: [
-        { text: "Bots next — helpers that live in chats and do jobs: reminders, summaries, little tools. Members can create their own." },
+        { text: "Bots — helpers that live in chats and do jobs: reminders, summaries, little tools. Members can create their own." },
       ],
       chips: [
         {
@@ -297,13 +275,45 @@ export default {
           label: "Enable apps",
           effect: { verb: "setFeature", args: ["apps", true] },
           record: { label: "enabled apps", value: "on" },
-          goto: "keys",
+          goto: "ai-optin",
         },
         {
           label: "No apps here",
           spent: "Off",
           effect: { verb: "setFeature", args: ["apps", false] },
           record: { label: "switched apps off", value: "off" },
+          goto: "ai-optin",
+        },
+      ],
+    },
+    {
+      // AI is opt-in with the honest note (docs/ai-provisioning.md): saying
+      // yes flips ai_enabled on, and on a cloud space the server asks the
+      // provisioner for the sidecar — Eleven joins moments later. Declining
+      // writes an explicit off. Either way the choice is the admin's, never
+      // a default's.
+      id: "ai-optin",
+      skipIf: ["done"],
+      bubbles: [
+        {
+          text:
+            "Last choice — AI. Say yes and Eleven, the built-in helper, joins this space: members can ask it things in plain language and it answers, builds, and helps out.\n\n" +
+            "An honest note before you decide: Eleven's AI runs on Eleven Messenger's machines, and it can read the chats it's invited to — that's what lets it help. It never sees chats it isn't in, and you can switch it off anytime in Admin.",
+        },
+      ],
+      chips: [
+        {
+          label: "Bring Eleven in",
+          spent: "On",
+          effect: { verb: "setFeature", args: ["ai", true] },
+          record: { label: "invited Eleven's AI in", value: "on" },
+          goto: "keys",
+        },
+        {
+          label: "Not now",
+          spent: "Off",
+          effect: { verb: "setFeature", args: ["ai", false] },
+          record: { label: "kept AI off", value: "off" },
           goto: "keys",
         },
       ],

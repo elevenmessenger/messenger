@@ -322,7 +322,7 @@
       "skipIf": [
         "done"
       ],
-      "skipTo": "keys",
+      "skipTo": "ai-optin",
       "entries": [
         {
           "if": "done.extras-apps",
@@ -330,70 +330,26 @@
             "label": "chose this space's extras",
             "value": "chosen"
           },
-          "goto": "keys"
+          "goto": "ai-optin"
         }
       ],
       "bubbles": [
         {
-          "text": "Nearly there. Your space comes with a few extras:\n\n• AI — ask Eleven things in plain language and it helps out.\n• Bots — little helpers members can create for reminders and jobs.\n• Apps — to-dos, polls, whiteboards, and a studio for building your own.\n\nEverything essential works with any of these off, and you can change your mind anytime in Admin."
+          "text": "Nearly there. Your space comes with a couple of extras:\n\n• Bots — little helpers members can create for reminders and jobs.\n• Apps — to-dos, polls, whiteboards, and a studio for building your own.\n\nEverything essential works with these off, and you can change your mind anytime in Admin."
         }
       ],
       "chips": [
         {
-          "label": "Keep everything on",
+          "label": "Keep both on",
           "spent": "Kept",
           "record": {
-            "label": "kept all the extras on",
+            "label": "kept bots and apps on",
             "value": "all-on"
           },
-          "goto": "keys"
+          "goto": "ai-optin"
         },
         {
           "label": "Let me choose",
-          "goto": "extras-ai"
-        }
-      ]
-    },
-    {
-      "id": "extras-ai",
-      "skipIf": [
-        "done"
-      ],
-      "bubbles": [
-        {
-          "text": "AI first. With it on, members can ask Eleven things in plain language and it answers, builds, and helps out. Everything works without it — you just won't have the natural-language help."
-        }
-      ],
-      "chips": [
-        {
-          "label": "Enable AI",
-          "effect": {
-            "verb": "setFeature",
-            "args": [
-              "ai",
-              true
-            ]
-          },
-          "record": {
-            "label": "enabled AI",
-            "value": "on"
-          },
-          "goto": "extras-bots"
-        },
-        {
-          "label": "No AI here",
-          "spent": "Off",
-          "effect": {
-            "verb": "setFeature",
-            "args": [
-              "ai",
-              false
-            ]
-          },
-          "record": {
-            "label": "switched AI off",
-            "value": "off"
-          },
           "goto": "extras-bots"
         }
       ]
@@ -405,7 +361,7 @@
       ],
       "bubbles": [
         {
-          "text": "Bots next — helpers that live in chats and do jobs: reminders, summaries, little tools. Members can create their own."
+          "text": "Bots — helpers that live in chats and do jobs: reminders, summaries, little tools. Members can create their own."
         }
       ],
       "chips": [
@@ -466,7 +422,7 @@
             "label": "enabled apps",
             "value": "on"
           },
-          "goto": "keys"
+          "goto": "ai-optin"
         },
         {
           "label": "No apps here",
@@ -480,6 +436,51 @@
           },
           "record": {
             "label": "switched apps off",
+            "value": "off"
+          },
+          "goto": "ai-optin"
+        }
+      ]
+    },
+    {
+      "id": "ai-optin",
+      "skipIf": [
+        "done"
+      ],
+      "bubbles": [
+        {
+          "text": "Last choice — AI. Say yes and Eleven, the built-in helper, joins this space: members can ask it things in plain language and it answers, builds, and helps out.\n\nAn honest note before you decide: Eleven's AI runs on Eleven Messenger's machines, and it can read the chats it's invited to — that's what lets it help. It never sees chats it isn't in, and you can switch it off anytime in Admin."
+        }
+      ],
+      "chips": [
+        {
+          "label": "Bring Eleven in",
+          "spent": "On",
+          "effect": {
+            "verb": "setFeature",
+            "args": [
+              "ai",
+              true
+            ]
+          },
+          "record": {
+            "label": "invited Eleven's AI in",
+            "value": "on"
+          },
+          "goto": "keys"
+        },
+        {
+          "label": "Not now",
+          "spent": "Off",
+          "effect": {
+            "verb": "setFeature",
+            "args": [
+              "ai",
+              false
+            ]
+          },
+          "record": {
+            "label": "kept AI off",
             "value": "off"
           },
           "goto": "keys"

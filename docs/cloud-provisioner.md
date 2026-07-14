@@ -557,6 +557,14 @@ curl -sX POST https://cloud.<domain>/api/admin/tokens \
 
 - **App UI** — "+ → Sign in (home.elevenmessenger.com) → new space", and the
   server list syncing/sorting through the existing encrypted blob.
-- **Bot sidecars on provisioned spaces** — once the Go bot runtime
-  (`lchat bot`) lands; controld grows an attach-bot step.
+- ~~**Bot sidecars on provisioned spaces**~~ — SHIPPED (#858): controld's
+  `POST /instances/{host}/bot` stages an **Eleven-only** sidecar (idempotent;
+  the model key comes from controld's own env, never the instance's). The
+  trigger is the admin's AI opt-in: setup's dedicated `ai-optin` step (or any
+  later flip of the AI toggle) makes the instance signal
+  `POST /api/ai-optin` on the cloud over its meter token, and the cloud calls
+  controld. Hibernating hosts stage the env only — the activator co-spawns at
+  wake, and its sweep adopts an already-awake child within seconds. Meter
+  tokens are now also minted eagerly at create, so a fresh space can opt in
+  during onboarding without waiting for the sweep.
 - **Multi-box placement** — a cloud front choosing among several router boxes.
