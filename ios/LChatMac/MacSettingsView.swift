@@ -65,11 +65,12 @@ struct MacSettingsView: View {
                 Text("Text size")
             }
             Section {
-                Toggle("Format as you type", isOn: $formatAsYouType)
+                Toggle("Convert common Markdown formatting as you type", isOn: $formatAsYouType)
             } header: {
                 Text("Composer")
             } footer: {
-                Text("**bold** becomes bold as you close the stars — same for *italics*, `code` and ~strikethrough~. Off, the markers stay visible while you type; messages render the same either way.")
+                // verbatim: the hint TEACHES the syntax — the markers must show.
+                Text(verbatim: "e.g. **bold**, *italic* (or _italic_) and ~strikethrough~")
             }
             CLIToolSection()
             Section("Profile") {
