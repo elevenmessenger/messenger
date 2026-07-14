@@ -395,9 +395,11 @@ final class GrowingTextView: UITextView {
         selectedRange = NSRange(location: absolute.location + (hit.content as NSString).length, length: 0)
         // The web's removeStoredMark: the next keystroke types unstyled.
         typingAttributes = baseAttributes
-        ruleUndoStamp = editCounter
         applyingRule = false
         delegate?.textViewDidChange?(self)
+        // Stamped AFTER the poke — it increments editCounter, and the
+        // Backspace-undo check compares against the post-poke value.
+        ruleUndoStamp = editCounter
     }
 
     // ---- paste ----

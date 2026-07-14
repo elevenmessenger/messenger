@@ -216,6 +216,7 @@ struct NativeFeedView: View {
     // Programmatic edits (typeahead splice, panel inserts) act on the view via
     // the controller, so the caret survives them.
     @State private var composerController = MacComposerController()
+    @AppStorage("formatAsYouType") private var formatAsYouType = true
     // Attachments staged on the draft: picked → uploading (spinner) → ready.
     // Several can ride one message, like the web's pending list.
     private struct Staged: Identifiable {
@@ -1256,6 +1257,7 @@ struct NativeFeedView: View {
                 // Queued behind an upload = the message is committed; editing
                 // what's about to auto-send would race it.
                 isDisabled: sendQueued,
+                formatAsYouType: formatAsYouType,
                 controller: composerController,
                 onSend: sendDraft,
                 onMoveUp: {
@@ -1433,12 +1435,21 @@ struct NativeFeedView: View {
         return host
     }
 
+    // The wire form of the draft: serialized markdown when the field is
+    // mounted (styled runs become markers — the vector-pinned twin), the raw
+    // draft otherwise. Commands and routing always read `draft` (the display
+    // text), mirroring the web's plain/markdown split.
+    private var wireDraft: String {
+        let wire = composerController.serializedMarkdown()
+        return wire.isEmpty ? draft : wire
+    }
+
     private func sendDraft() {
         // An edit replaces the message in place — no attachments/reply staging.
         // cancelEdit (not inline clears) so an edit inside an open thread view
         // hands the composer back to the thread's staged reply.
         if let id = editingID {
-            if model.edit(id, text: draft) { cancelEdit() }
+            if model.edit(id, text: wireDraft) { cancelEdit() }
             return
         }
         guard hasContent else { return }
@@ -1523,7 +1534,7 @@ struct NativeFeedView: View {
         }
         // Only clear once the send reaches the socket — a down socket keeps the
         // draft to resend, never silently drops it (the web's rule).
-        if model.send(draft, attachments: staged.compactMap(\.attachment), replyTo: replyTo) {
+        if model.send(wireDraft, attachments: staged.compactMap(\.attachment), replyTo: replyTo) {
             draft = ""
             staged = []
             // Sending from an open thread view keeps it open and re-stages the
