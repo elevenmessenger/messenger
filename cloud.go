@@ -83,7 +83,10 @@ type cloudServer struct {
 	reapMax      int              // max reclaims per sweep (blast-radius cap; 0 = unlimited)
 	billing      *stripeBilling   // optional space upgrades (billing.go); nil = not offered
 	storageCaps  map[string]int64 // tier key (+ "free") → storage cap pushed to instances; empty = no enforcement
-	createBudget int              // max creates fleet-wide per trailing 24h (0 = uncapped)
+	// replicationClasses maps tier keys (+ "free") to durability-ladder classes
+	// (cloudreplication.go); empty = classes never pushed, every space streams.
+	replicationClasses map[string]string
+	createBudget       int // max creates fleet-wide per trailing 24h (0 = uncapped)
 }
 
 func (s *cloudServer) handler() http.Handler {
@@ -237,9 +240,12 @@ func (s *cloudServer) createSpaceHandler(w http.ResponseWriter, r *http.Request)
 // controlCreate posts one creation request to the control daemon. Every
 // provisioned space is born free — the entitlement lands in the instance env
 // so its UI can offer Upgrade from day one; billing flips re-push via the
-// quota path.
+// quota path. The replication class rides along so the space is born on the
+// free rung of the durability ladder (billing flips re-push via
+// pushReplicationByID).
 func (s *cloudServer) controlCreate(host string) (int, map[string]any, error) {
-	payload, _ := json.Marshal(controlCreateReq{Host: host, Entitlement: entFree})
+	payload, _ := json.Marshal(controlCreateReq{Host: host, Entitlement: entFree,
+		Replication: s.replicationFor(entFree, "")})
 	req, err := http.NewRequest("POST", "http://control/instances", bytes.NewReader(payload))
 	if err != nil {
 		return 0, nil, err
@@ -438,6 +444,10 @@ func runCloud(args []string) {
 	if err != nil {
 		die("cloud: LCHAT_CLOUD_STORAGE_CAPS: %v", err)
 	}
+	replicationClasses, err := parseReplicationClasses(os.Getenv("LCHAT_CLOUD_REPLICATION_CLASSES"))
+	if err != nil {
+		die("cloud: LCHAT_CLOUD_REPLICATION_CLASSES: %v", err)
+	}
 	billing, err := newStripeBilling(
 		os.Getenv("LCHAT_STRIPE_SECRET_KEY"),
 		os.Getenv("LCHAT_STRIPE_WEBHOOK_SECRET"),
@@ -461,15 +471,19 @@ func runCloud(args []string) {
 		reapAfter:    time.Duration(*reapAfterDays) * 24 * time.Hour,
 		reapDryRun:   *reapDryRun,
 		reapMax:      *reapMax,
-		billing:      billing,
-		storageCaps:  storageCaps,
-		createBudget: *createBudget,
+		billing:            billing,
+		storageCaps:        storageCaps,
+		replicationClasses: replicationClasses,
+		createBudget:       *createBudget,
 	}
 	if *createBudget > 0 {
 		log.Printf("cloud: creation budget on (%d/day fleet-wide)", *createBudget)
 	}
 	if len(storageCaps) > 0 {
 		log.Printf("cloud: storage caps on (%d entries)", len(storageCaps))
+	}
+	if len(replicationClasses) > 0 {
+		log.Printf("cloud: replication classes on (%d entries)", len(replicationClasses))
 	}
 	if billing != nil {
 		log.Printf("cloud: billing on (%d tiers)", len(billing.tiers))
