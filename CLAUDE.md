@@ -189,6 +189,9 @@ Frontend module layout:
 - `moderation.js` — muted people, report-to-admins, blocked people (#578):
   sealed prefs under the member's own keypair; repaints via the
   `onModerationChange` sink.
+- `searchui.js` — message search (#586): index wiring over the local store,
+  results, the deep back-fill walk, jump-to-message. Navigation via the
+  `onSearchOpen` sink; `search.js` stays the pure index.
 - `store.js` — the local message store (#457): IndexedDB cache of RAW server
   responses (ciphertext rows + wrapped keys, never plaintext) that boot and
   thread-opens hydrate from before reconciling over the network. Its pure
