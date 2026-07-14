@@ -194,6 +194,13 @@ func (s *cloudServer) capFor(entitlement, tier string) int64 {
 	if entitlement == entPaid {
 		return s.storageCaps[tier]
 	}
+	// Demos get their own (tiny) cap when configured, else the free one —
+	// falling through beats leaving a demo uncapped.
+	if entitlement == entDemo {
+		if cap, ok := s.storageCaps[entDemo]; ok {
+			return cap
+		}
+	}
 	return s.storageCaps["free"]
 }
 

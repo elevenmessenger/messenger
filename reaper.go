@@ -233,7 +233,7 @@ func (s *cloudServer) reapOnce(now time.Time) (reaped, kept int) {
 			log.Printf("cloud: reaper: per-sweep cap (%d) reached — deferring the rest to the next sweep", s.reapMax)
 			break
 		}
-		status, body, err := s.controlDelete(c.Host)
+		status, body, err := s.controlDelete(c.Host, false)
 		if err != nil {
 			log.Printf("cloud: reaper: delete %s failed: %v", c.Host, err)
 			continue
@@ -296,7 +296,7 @@ func (s *cloudServer) reclaimOwnSpace(callerID, requester string) bool {
 		if st.SetupComplete || st.Members > 1 || st.HasContent {
 			continue // in real use — the quota refusal stands
 		}
-		status, body, err := s.controlDelete(c.Host)
+		status, body, err := s.controlDelete(c.Host, false)
 		if err != nil {
 			log.Printf("cloud: self-reclaim: delete %s failed: %v", c.Host, err)
 			continue
