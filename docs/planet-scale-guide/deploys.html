@@ -82,8 +82,8 @@
   <li><p class="step-title">Copy the binary to the box and stage it into the version store.</p>
   <figure class="cmd">
   <figcaption>Run on your own machine</figcaption>
-  <pre><code>scp lchat-linux-amd64 root@box-1:/opt/lchat/incoming
-ssh root@box-1 /opt/lchat/lchat stage --file /opt/lchat/incoming
+  <pre><code>scp lchat-linux-amd64 box-1:/opt/lchat/incoming
+ssh box-1 sudo /opt/lchat/lchat stage --file /opt/lchat/incoming
 <span class="out">staged 4f0a2d19</span></code></pre>
   </figure>
   <p><code>stage</code> asks the binary for its own build identifier and copies it to <code>/opt/lchat/versions/4f0a2d19/lchat</code>. Nothing is running it yet; staging is inert and always safe.</p></li>

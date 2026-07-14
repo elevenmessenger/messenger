@@ -10,6 +10,13 @@ ssh root@<box> '/opt/lchat/lchat bootstrap'   # writes units + dirs, starts the 
 
 # 2. add an instance (mints token + env file, starts it, registers + reloads)
 ssh root@<box> '/opt/lchat/lchat add-instance chat.example.com'
+
+# 3. operator setup — the last thing the root session does before retiring itself:
+#    create a named account per operator (groups lchat-operators + systemd-journal),
+#    install deploy/sudoers-operators -> /etc/sudoers.d/lchat-operators (0440)
+#    and deploy/lchat-env-install -> /usr/local/sbin/ (0755), add each operator's
+#    WireGuard peer, close public 22, and set PermitRootLogin no
+#    (drop-in /etc/ssh/sshd_config.d/60-lchat-noroot.conf)
 ```
 
 `lchat bootstrap` embeds the unit files (source `deploy/systemd/`) and writes
@@ -17,6 +24,14 @@ them, creates `/data` + `/run/lchat`, and starts the router. To install by hand
 instead: `scp deploy/systemd/*.service` to `/etc/systemd/system/`, drop a
 `/etc/tmpfiles.d/lchat.conf` (`d /run/lchat 0710 root root -`), `daemon-reload`,
 `systemctl enable --now lchat-router`.
+
+**Root SSH is for first bootstrap only.** After step 3, operators are named
+users over the WireGuard tunnel, and root capability exists only through the
+committed sudoers allowlist (`deploy/sudoers-operators`) — anything new that
+needs root gets an allowlist line via a reviewed PR, never a root shell. The
+full recipe (firewall, WireGuard peer configs, break-glass via the provider's
+rescue console, the deadman revert pattern): `docs/instance-router.md
+§ Hardening`.
 
 - `lchat-router.service` — the front door (binds :80/:443, autocert HTTP-01).
 - `lchat@.service` — an instance template; runs one instance on

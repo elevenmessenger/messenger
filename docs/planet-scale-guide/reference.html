@@ -23,7 +23,7 @@
 <p class="sysmap-caption">The map one last time, unhighlighted. If a term below is unfamiliar, the <a href="#glossary">glossary</a> at the bottom of this page defines it.</p>
 
 <h2 id="commands">Command reference: the <code>lchat</code> control commands</h2>
-<p>All of these run on a box (over <code>ssh</code>), as root, invoking <code>/opt/lchat/lchat</code>. Common conventions: <code>&lt;host&gt;</code> is always a full domain name; flags may come before or after the host; most commands accept <code>--registry &lt;path&gt;</code> to point at a non-default registry (you will essentially never need it — the default is <code>/data/registry.db</code>).</p>
+<p>All of these run on a box (over <code>ssh</code>, which rides the WireGuard tunnel — <a href="operations.html#hardening">part 08</a>), as a named operator invoking <code>/opt/lchat/lchat</code> through the committed sudo allowlist (root SSH is for first bootstrap only). Common conventions: <code>&lt;host&gt;</code> is always a full domain name; flags may come before or after the host; most commands accept <code>--registry &lt;path&gt;</code> to point at a non-default registry (you will essentially never need it — the default is <code>/data/registry.db</code>).</p>
 
 <h3 id="cmd-lifecycle">Box and instance lifecycle</h3>
 <dl>

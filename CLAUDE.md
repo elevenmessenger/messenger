@@ -499,6 +499,13 @@ Principles that hold regardless of environment:
   `LCHAT_`-prefix deliberately (a bare `ADMIN_TOKEN` can be auto-provisioned/
   overridden by the platform).
 - Keep a **throwaway instance** for verifying on real devices.
+- 🤖 **Fleet boxes: operator SSH rides WireGuard; root SSH is bootstrap-only.**
+  Public firewall = 80/443 + the WireGuard port only; operators connect as
+  named accounts over the tunnel, and root capability exists solely through
+  the committed sudoers allowlist (`deploy/sudoers-operators`) — anything new
+  that needs root gets an allowlist line via a reviewed PR, never a root
+  shell. Every operator SSH session gets a public why-entry in the status
+  ledger (`web/status/ssh/`). Recipe: `docs/instance-router.md § Hardening`.
 
 ### 🤖 Per-session canaries (test-*.11ch.at)
 
