@@ -571,14 +571,92 @@ else binds a unix socket and needs no capabilities (`CapabilityBoundingSet=`).
 > sidecar has no such caveat and gets the same hardening as the router and
 > instances.)
 
-**OS level** (one-time):
+🤖 **OS level** (one-time):
 
-- **Firewall** — allow only `22`, `80`, `443` inbound, default-deny the rest
-  (`ufw allow 22/tcp && ufw allow 80/tcp && ufw allow 443/tcp && ufw enable`; add
-  the `allow`s *before* enabling so you don't lock out SSH). Instances and services
-  talk over unix sockets, so nothing else needs a public port.
-- **SSH** — key-only: `PasswordAuthentication no`, `PermitRootLogin
-  prohibit-password` (or a sudo user + `PermitRootLogin no`).
+- **Firewall** — allow only `80`, `443`, and the WireGuard port (`51820/udp`)
+  inbound; default-deny the rest. SSH gets **no public allow** — it is reachable
+  only over the WireGuard interface (next bullet):
+
+  ```sh
+  ufw allow 80/tcp && ufw allow 443/tcp && ufw allow 51820/udp
+  ufw allow in on wg0 to any port 22 proto tcp
+  ufw enable          # add the allows *before* enabling so you don't lock yourself out
+  ```
+
+  Instances and services talk over unix sockets, so nothing else needs a public
+  port. `sshd` itself is left unchanged (still listening on 22, key-only:
+  `PasswordAuthentication no`) — the *firewall* does the gating, so there's no
+  boot-order coupling between sshd and the tunnel.
+- **SSH over WireGuard** — operator SSH rides a WireGuard tunnel instead of a
+  public port. WireGuard is silent to unauthenticated packets, so to a scanner
+  the port doesn't exist: the constant background brute-forcing every public 22
+  attracts drops to zero, and the tunnel key becomes the hard boundary for box
+  access. The box runs one `wg0` interface with a peer per operator; each
+  operator's config points at the box and keeps the tunnel warm:
+
+  ```ini
+  # box: /etc/wireguard/wg0.conf — pick any private subnet for the tunnel
+  [Interface]
+  Address = <wg-subnet>.1/24
+  ListenPort = 51820
+  PrivateKey = <box key>
+
+  [Peer]                          # one block per operator
+  PublicKey = <operator pubkey>
+  AllowedIPs = <wg-subnet>.2/32   # that operator's fixed tunnel address
+  ```
+
+  ```ini
+  # operator machine: the client side of the same tunnel
+  [Interface]
+  Address = <wg-subnet>.2/32
+  PrivateKey = <operator key>
+
+  [Peer]
+  PublicKey = <box pubkey>
+  Endpoint = <box public IP>:51820
+  AllowedIPs = <wg-subnet>.0/24   # route only the tunnel subnet, not all traffic
+  PersistentKeepalive = 25        # keep NAT mappings alive so ssh works instantly
+  ```
+
+  Operator machines run the tunnel persistently (launchd/systemd) and add an
+  `~/.ssh/config` alias whose `HostName` is the box's WireGuard address, so
+  every existing `ssh <box>` command keeps working unchanged.
+- **Root SSH is bootstrap-only.** A box's *first* root session runs
+  `lchat bootstrap`, then the operator-setup stage: create a named account per
+  operator (groups `lchat-operators` + `systemd-journal`, the latter so
+  operators can read journals), install the committed sudo allowlist
+  `deploy/sudoers-operators` at `/etc/sudoers.d/lchat-operators` (mode `0440`)
+  and the env-placement helper `deploy/lchat-env-install` at
+  `/usr/local/sbin/lchat-env-install` (mode `0755`), add the WireGuard peers —
+  and then disable root logins with a drop-in
+  `/etc/ssh/sshd_config.d/60-lchat-noroot.conf` (`PermitRootLogin no`).
+  Thereafter operators are named users over the tunnel; root capability exists
+  only through the allowlist, and anything new that needs root gets a line
+  added **via a reviewed PR + redeploy**, never a root shell or a hand-edit on
+  the box. The helper exists because placing secrets is the one routine
+  privileged op that doesn't fit a fixed command line:
+  `sops -d file.env | ssh <box> sudo lchat-env-install <name>`. Every operator
+  SSH session is published to the public status ledger. Be honest about what
+  this buys: the allowlist includes deploying binaries, so it is
+  accident-proofing, attribution, and a reviewable ops surface — **not** a hard
+  security boundary; the hard boundary is the WireGuard key.
+- **Break-glass** — with no public SSH, a lost tunnel key or a broken `wg0` is
+  recovered through the hosting provider's out-of-band path: the web console,
+  or rescue mode (boot the rescue system, mount the disk, repair the config).
+  Rare true-root operations (OS surgery, filesystem repair) go the same way —
+  they're what the console is for, not a reason to keep a root login open.
+- **The deadman pattern** — when flipping any remotely-reachable config
+  (firewall rules, sshd drop-ins, the WireGuard interface), schedule the
+  automatic revert *first*, verify from outside over a *fresh* connection, and
+  only then cancel the revert — so a mistake un-does itself instead of locking
+  you out:
+
+  ```sh
+  systemd-run --on-active=10min --unit=sshflip-revert ufw disable   # the safety net
+  # …apply the change, verify from a NEW connection from outside…
+  systemctl stop sshflip-revert.timer                               # all good — disarm
+  ```
 - **Automatic security updates** — enable `unattended-upgrades`.
 - If the box hosts its own services, pin their hostnames to loopback in
   `/etc/hosts` (see *Bots*).
