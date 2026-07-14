@@ -25,7 +25,18 @@
 import { defineApp, keyedList, runCommand, runAppMention, messageActionsFor, renderSurfaces, commandCatalog, buildLocalNotice, renderApp, deliverAnswer, parseMeCommand, defaultCommandFor, appChatReadOnly, setCommandPanelHost, notifyCommandPanel, motionOK } from "../apps.js";
 import { replySnippet, formatBytes, emojiOnlyCount, firstLink, youtubeId, typingSummary } from "../format.js";
 import { parseMessage, renderTree } from "../markdown.js";
-import { createComposer } from "../composer.js";
+import { createComposer, adoptComposer, classicComposerPref, formatAsYouTypePref } from "../composer.js";
+
+// The rich (ProseMirror) composer backend loads via a primed dynamic import —
+// fetching starts at module load, mounts long after — and never in the native
+// shells' webviews (they draw their own composer; the hidden one stays the
+// cheap textarea). If the import fails, the factory quietly falls back to the
+// plain backend: chat always works.
+let pmModule = null;
+// (typeof guard: the event-vector tests import this module under Node.)
+if (typeof document !== "undefined" && !document.documentElement.classList.contains("native")) {
+  import("../composer-pm.js").then((m) => (pmModule = m)).catch(() => null);
+}
 import { renderCard, CARD_CSS } from "../cards.js";
 import { emojify } from "../emoji.js";
 import { fileIcon, shouldSend, composerToken, ownMessage, sameSender } from "../ui.js";
@@ -2660,8 +2671,10 @@ function buildSkeleton(el, ctx) {
   // can slot in behind the same handle. The handler bodies are function
   // declarations further down (hoisted; they run long after the skeleton is
   // fully built, so the consts they close over are all live by then).
-  const composer = createComposer({
+  const inEmbed = !!(host && host.embed);
+  const composerOpts = {
     placeholder: composerHints.get(ctx.threadId) || basePlaceholder(),
+    formatAsYouType: formatAsYouTypePref(),
     onInput: () => onComposerInput(),
     onKeydown: (e) => onComposerKeydown(e),
     // Caret moves (click / arrows) can enter or leave a token too — re-check.
@@ -2677,7 +2690,15 @@ function buildSkeleton(el, ctx) {
       setTimeout(closeTypeahead, 100);
     },
     onPaste: (e) => onComposerPaste(e),
-  });
+    // Rich-backend file routes (ProseMirror owns paste/drop on its element).
+    onPasteFiles: (files) => stageFiles(files),
+    onDropFiles: (files) => stageFiles(files),
+    onOversizePaste: () => stageError("That's too long for a message — attach it as a file instead."),
+  };
+  const composer =
+    pmModule && !inEmbed && !appChatReadOnly(ctx.threadId) && !classicComposerPref()
+      ? adoptComposer(pmModule.createRichComposer(composerOpts))
+      : createComposer(composerOpts);
   const applyFieldLabel = () => {
     const label = composerLabels.get(ctx.threadId) || "";
     fieldLabel.textContent = label;
@@ -2753,6 +2774,7 @@ function buildSkeleton(el, ctx) {
   // ---- composer state (per mount; a fresh open rebuilds it clean) ----
   let replyTo = null; // { id, name, snippet } — the original payload shape
   let editing = null; // the item being edited
+  let editBaseline = ""; // getMarkdown() right after edit-load (the ↓-undo comparator)
   let pending = []; // staged attachments: { att | null (uploading), name, isImage }
   let sendQueued = false; // Enter landed mid-upload — auto-send once the uploads finish
   let staging = 0; // stageFiles batches in flight — a queued send waits for the whole batch
@@ -2804,7 +2826,6 @@ function buildSkeleton(el, ctx) {
       replyBanner.classList.remove("hidden");
     }
   };
-  const inEmbed = !!(host && host.embed);
   if (inEmbed) root.classList.add("embed"); // the native shell draws the composer
   // The owning app declared its chat a read-only stream — no composer to draw.
   if (appChatReadOnly(ctx.threadId)) root.classList.add("readonly");
@@ -2943,7 +2964,8 @@ function buildSkeleton(el, ctx) {
     startEdit(m) {
       replyTo = null;
       editing = m;
-      composer.setText(m.text, { notify: true }); // resize + reveal send
+      composer.setMarkdown(m.text, { notify: true }); // resize + reveal send
+      editBaseline = composer.getMarkdown(); // ↓-undo compares against this, not raw bytes
       refreshBanners();
       if (inEmbed) host.native({ editing: { text: m.text } });
       if (!inEmbed) composer.focus();
@@ -3201,7 +3223,7 @@ function buildSkeleton(el, ctx) {
     // Blockquote continuation: pasting multi-line text onto a bare "> " line
     // prefixes every line after the first with "> " so the whole quote stays a
     // quote — matches the original composer's paste behaviour.
-    if (!files.length) {
+    if (!files.length && composer.kind === "plain") {
       const textItem = [...(e.clipboardData?.items || [])].find((i) => i.type === "text/plain");
       if (textItem) {
         const start = composer.getCaret();
@@ -3435,8 +3457,12 @@ function buildSkeleton(el, ctx) {
       if (e.key === "Enter" || e.key === "Tab") return e.preventDefault(), acceptTypeahead();
       if (e.key === "Escape") return e.preventDefault(), closeTypeahead();
     }
-    // Desktop Enter sends (Shift+Enter newlines); touch Enter newlines.
-    if (shouldSend(e, coarse)) {
+    // Desktop Enter sends (Shift+Enter newlines); touch Enter newlines. A
+    // code fence is the one context that explicitly means "multi-line
+    // content", so Enter newlines there too. The isComposing guard stops a
+    // Japanese/Korean composition-confirm from sending early (a pre-existing
+    // textarea quirk, fixed while we're here).
+    if (shouldSend(e, coarse) && !composer.inCodeBlock() && !e.isComposing) {
       e.preventDefault();
       compose.requestSubmit();
       return;
@@ -3482,7 +3508,7 @@ function buildSkeleton(el, ctx) {
     // below the cursor to navigate to (the original rule).
     if (e.key === "ArrowDown" && editing) {
       const afterCursor = composer.getText().slice(composer.getSelectionEnd());
-      if (composer.getText() === editing.text && !afterCursor.includes("\n")) {
+      if (composer.getMarkdown() === editBaseline && !afterCursor.includes("\n")) {
         e.preventDefault();
         composer.setText("");
         cancelEdit();
@@ -3497,7 +3523,11 @@ function buildSkeleton(el, ctx) {
       setSendQueued(true); // still uploading — send as soon as it lands
       return;
     }
-    const text = emojify(composer.getText().trim()); // :tada: → 🎉, like the original composer
+    // Two readings of the composer: commands parse the PLAIN text (a command
+    // is not prose), the wire carries the serialized markdown. On the plain
+    // backend the two are identical bytes, exactly as before.
+    const plain = emojify(composer.getText().trim());
+    const text = emojify(composer.getMarkdown().trim()); // :tada: → 🎉, like the original composer
     const resetInput = () => {
       composer.clear();
       refreshSend();
@@ -3508,7 +3538,7 @@ function buildSkeleton(el, ctx) {
     // line ("Alice waves"), not a bubble — instead of answering privately, so
     // it's handled here rather than through runCommand (see parseMeCommand).
     if (!editing) {
-      const action = parseMeCommand(text);
+      const action = parseMeCommand(plain);
       if (action !== null) {
         if (!action) return resetInput(); // bare "/me" — nothing to say
         ctx.emit({ text: `${ctx.meName || "Someone"} ${action}`, action: true }).then((sent) => {
@@ -3523,7 +3553,7 @@ function buildSkeleton(el, ctx) {
     // instead of sending — it answers in place with a private "only visible to you"
     // reply that stacks in the feed and persists (addLocalNotice). Skipped while
     // editing, like the original composer.
-    if (!editing && runCommand(text, ctx.threadId, (r) => addLocalNotice(ctx, r))) {
+    if (!editing && runCommand(plain, ctx.threadId, (r) => addLocalNotice(ctx, r))) {
       resetInput();
       return;
     }
@@ -3531,7 +3561,7 @@ function buildSkeleton(el, ctx) {
     // app, the text runs its default command — an EVENT into this thread (shown
     // as an action line), not a message. Leading-@ only; a mention mid-text is
     // ordinary conversation. See runAppMention.
-    if (!editing && !replyTo && !pending.length && text && text[0] === "@" && runAppMention(text, ctx.threadId, (r) => addLocalNotice(ctx, r))) {
+    if (!editing && !replyTo && !pending.length && plain && plain[0] === "@" && runAppMention(plain, ctx.threadId, (r) => addLocalNotice(ctx, r))) {
       resetInput();
       return;
     }
@@ -3539,10 +3569,10 @@ function buildSkeleton(el, ctx) {
     // instead of sending a message nobody reads — typing "buy milk" into To-do
     // just adds it (defaultCommandFor gates this to app-threads with no bot;
     // slash text never falls through here, a "/" always means command).
-    if (!editing && !replyTo && text && text[0] !== "/" && !pending.length) {
+    if (!editing && !replyTo && plain && plain[0] !== "/" && !pending.length) {
       const dc = defaultCmd();
       if (dc) {
-        const typed = text;
+        const typed = plain;
         runCommand(dc.name + " " + typed, ctx.threadId, (r) => {
           addLocalNotice(ctx, r);
           // A reply with no `short` is the command PUSHING BACK ("when should
