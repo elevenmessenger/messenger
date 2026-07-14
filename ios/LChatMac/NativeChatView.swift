@@ -323,8 +323,7 @@ struct NativeChatView: View {
             VStack(spacing: 8) {
                 ForEach(visibleThreads) { thread in
                     Button {
-                        selectedID = thread.id
-                        store.markRead(thread)
+                        selectThread(thread)
                     } label: {
                         ThreadAvatar(title: thread.title, source: thread.avatar, photo: thread.isEleven ? ElevenBrand.icon : nil, glyph: thread.glyph, symbol: AppIdentity.symbol(for: thread.appId), mark: AppIdentity.mark(for: thread.appId))
                             .overlay(alignment: .topTrailing) {
@@ -343,7 +342,8 @@ struct NativeChatView: View {
                             .contentShape(Circle())
                     }
                     .buttonStyle(RailRowButtonStyle(selected: thread.id == selectedID,
-                                                    ring: theme.accent.resolved(scheme)))
+                                                    ring: theme.accent.resolved(scheme),
+                                                    onPress: { selectThread(thread) }))
                     .help(thread.title)
                     .contextMenu { threadMenu(thread) }
                 }
@@ -1281,11 +1281,17 @@ struct NativeChatView: View {
         filterApps = true
     }
 
+    // Selecting is one act whether it arrives on mouse-down (the style's
+    // onPress) or on the Button's release-time action (keyboard/AX).
+    private func selectThread(_ t: ChatThread) {
+        selectedID = t.id
+        store.markRead(t)
+        store.reopenIfHidden(t) // opening a closed chat from search reopens it
+    }
+
     private func threadRow(_ t: ChatThread) -> some View {
         Button {
-            selectedID = t.id
-            store.markRead(t)
-            store.reopenIfHidden(t) // opening a closed chat from search reopens it
+            selectThread(t)
         } label: {
             HStack(spacing: 10) {
                 ThreadAvatar(title: t.title, source: t.avatar, photo: t.isEleven ? ElevenBrand.icon : nil, glyph: t.glyph, symbol: AppIdentity.symbol(for: t.appId), mark: AppIdentity.mark(for: t.appId))
@@ -1337,7 +1343,8 @@ struct NativeChatView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
-        .buttonStyle(ThreadRowButtonStyle(selected: t.id == selectedID))
+        .buttonStyle(ThreadRowButtonStyle(selected: t.id == selectedID,
+                                          onPress: { selectThread(t) }))
         .contextMenu { threadMenu(t) }
     }
 
@@ -1602,31 +1609,41 @@ private struct GroupThreadSurface: View {
     }
 }
 
-// Chat-index buttons (rows, rail avatars): the selection highlight is drawn
-// by the STYLE, not the label, because only the style sees the press — and
-// like NSTableView, a row must light up on mouse-DOWN, not when the Button's
-// action fires on release. (These also deliberately skip .plain's mousedown
-// dim, which read as a translucency flicker on every chat switch.)
+// Chat-index buttons (rows, rail avatars): selection COMMITS on mouse-DOWN,
+// like NSTableView — the style is the one place that sees the press, so it
+// fires `onPress` the moment isPressed flips. Moving the selection itself
+// (not just a pressed tint) keeps exactly one row highlighted: the old row
+// un-fills in the same frame the new one lights. The Button's action still
+// runs on release for keyboard/AX activation, which never sets isPressed.
+// (These also deliberately skip .plain's mousedown dim, which read as a
+// translucency flicker on every chat switch.)
 struct ThreadRowButtonStyle: ButtonStyle {
     let selected: Bool
+    let onPress: () -> Void
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .background(RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(selected || configuration.isPressed
-                      ? Color.accentColor.opacity(0.16) : .clear))
+                .fill(selected ? Color.accentColor.opacity(0.16) : .clear))
+            .onChange(of: configuration.isPressed) { _, pressed in
+                if pressed { onPress() }
+            }
     }
 }
 
-// The rail posture's accent ring, press-lit the same way.
+// The rail posture's accent ring, selection-committed the same way.
 struct RailRowButtonStyle: ButtonStyle {
     let selected: Bool
     let ring: Color
+    let onPress: () -> Void
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .overlay {
-                if selected || configuration.isPressed {
+                if selected {
                     Circle().strokeBorder(ring, lineWidth: 2).padding(-3)
                 }
+            }
+            .onChange(of: configuration.isPressed) { _, pressed in
+                if pressed { onPress() }
             }
     }
 }
