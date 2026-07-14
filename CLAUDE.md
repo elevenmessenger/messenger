@@ -163,13 +163,15 @@ Frontend module layout:
   `decryptBytes` for binary). Format is base64url/`iv(12)||ciphertext`.
 - `shell.js` — the chat page **host/shell**: sidebar, thread list, WebSocket,
   crypto/keys, uploads, unfurl, push, and the bridge that mounts the app chat
-  engine. ⚠️ It also still holds the **retired original-chat feed** — the dead,
-  unreachable classic `#feed` renderer (`appendMessage`, `renderItem`,
-  `sendMessage`, `renderTyping`, `toggleReaction`, `openMessageSheet`,
-  `buildFileCard`, `openLightbox`, the classic composer/message-action wiring, …).
-  **Ignore that code — don't read it as a reference, edit it, or extend it. All
-  chat behaviour lives in `apps/chat.js`.** It is pending deletion (phase 2 of
-  retiring the original chat).
+  engine. **All chat behaviour lives in `apps/chat.js`** — the sole chat
+  experience, mounted full-pane into `#app-pane` (`.app-mode` hides the shell's
+  legacy chat surfaces). ⚠️ One last residue of the retired original chat
+  remains: the always-empty `#feed` div and its per-thread parking cache
+  (`feedCache`/`stashFeed`/`bindThreadState` and the alias maps
+  `msgEls`/`msgData`/… — nothing writes them anymore). Dead-in-effect, pending
+  deletion; don't extend it or read it as a reference. (The classic renderer
+  and its typing pipeline are already deleted; `openLightbox` is NOT legacy —
+  it's the live header-avatar zoom.)
 - `format.js`, `ui.js` — **pure, framework-free helpers kept separate so they're
   unit-testable in Node** (`tokenizeText`, `formatBytes`, `shouldSend`).
 - `store.js` — the local message store (#457): IndexedDB cache of RAW server
