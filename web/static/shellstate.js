@@ -1,0 +1,23 @@
+// The shell's shared mutable state — the seven bindings every part of the chat
+// page reads (docs/shell-modules.md § The shellstate seam). This module OWNS
+// them; everyone else imports them under these same names. ES-module live
+// bindings make reads and property mutations (threadKeys[id] = k) work
+// unchanged — only reassigning a WHOLE binding needs its setter, which is all
+// the setters are: assignment, no logic. Shared *behaviour* does not belong
+// here; helpers keep moving into their own modules.
+
+export let session = null; // { token, name } — set at boot (embed or localStorage)
+export let roster = []; // [{user_id, label, public_key}]
+export let myUserId = "";
+export let threads = []; // server Thread objects (id, kind, name_blob, members, wrapped)
+export let threadKeys = {}; // thread id -> CryptoKey
+export let activeId = null; // the open thread's id, or null
+export let ws = null; // the live WebSocket, or null between connects
+
+export function setSession(v) { session = v; }
+export function setRoster(v) { roster = v; }
+export function setMyUserId(v) { myUserId = v; }
+export function setThreads(v) { threads = v; }
+export function setThreadKeys(v) { threadKeys = v; }
+export function setActiveId(v) { activeId = v; }
+export function setWs(v) { ws = v; }

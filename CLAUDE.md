@@ -183,6 +183,9 @@ Frontend module layout:
 - `media.js` — pure client-side media helpers: `processImage` (downscale +
   re-encode + EXIF strip + BlurHash) and `videoMeta` (poster frame, dims,
   duration). Bytes out; callers encrypt.
+- `shellstate.js` — the shell's shared mutable state (session, threads,
+  threadKeys, activeId, ws, roster, myUserId): `export let` + assignment-only
+  setters. Design: `docs/shell-modules.md`. State only, never behaviour.
 - `store.js` — the local message store (#457): IndexedDB cache of RAW server
   responses (ciphertext rows + wrapped keys, never plaintext) that boot and
   thread-opens hydrate from before reconciling over the network. Its pure
