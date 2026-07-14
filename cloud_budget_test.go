@@ -32,12 +32,12 @@ func TestParseAIRates(t *testing.T) {
 
 func TestUsageCostEUR(t *testing.T) {
 	rows := []botUsageRow{
-		{Model: "claude-sonnet-5", Dimension: "llm_input_tokens", Quantity: 1_000_000},  // €10
-		{Model: "claude-sonnet-5", Dimension: "llm_output_tokens", Quantity: 200_000},   // €10
+		{Model: "claude-sonnet-5", Dimension: "llm_input_tokens", Quantity: 1_000_000},      // €10
+		{Model: "claude-sonnet-5", Dimension: "llm_output_tokens", Quantity: 200_000},       // €10
 		{Model: "claude-sonnet-5", Dimension: "llm_cache_read_tokens", Quantity: 3_000_000}, // €3
-		{Model: "claude-sonnet-5", Dimension: "llm_requests", Quantity: 42},             // request counts are free
-		{Dimension: "charter_runs", Quantity: 7},                                        // activity, not money
-		{Model: "unpriced-model", Dimension: "llm_output_tokens", Quantity: 1_000_000},  // no rate → 0 + a log line
+		{Model: "claude-sonnet-5", Dimension: "llm_requests", Quantity: 42},                 // request counts are free
+		{Dimension: "charter_runs", Quantity: 7},                                            // activity, not money
+		{Model: "unpriced-model", Dimension: "llm_output_tokens", Quantity: 1_000_000},      // no rate → 0 + a log line
 	}
 	if got := usageCostEUR(rows, testRates()); got != 23 {
 		t.Fatalf("cost = %v, want 23", got)

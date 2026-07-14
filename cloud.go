@@ -550,8 +550,8 @@ func runCloud(args []string) {
 		die("cloud: %v", err)
 	}
 	s.aiRates = aiRatesCfg
-	s.aiAllowanceEUR = envFloat("LCHAT_CLOUD_AI_ALLOWANCE_EUR")
-	s.aiPoolEUR = envFloat("LCHAT_CLOUD_AI_POOL_EUR")
+	s.aiAllowanceEUR = envFloat("LCHAT_CLOUD_AI_ALLOWANCE_EUR", 0)
+	s.aiPoolEUR = envFloat("LCHAT_CLOUD_AI_POOL_EUR", 0)
 	if len(s.aiRates) > 0 && s.aiAllowanceEUR > 0 {
 		log.Printf("cloud: AI budget on — allowance €%.2f/space/month, pool €%.2f/month (%d models priced)",
 			s.aiAllowanceEUR, s.aiPoolEUR, len(s.aiRates))

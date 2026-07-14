@@ -671,13 +671,3 @@ func envInt(key string, def int) int {
 	}
 	return def
 }
-
-// envFloat reads a float env var; absent or malformed reads 0 (feature off).
-func envFloat(key string) float64 {
-	if v := os.Getenv(key); v != "" {
-		if f, err := strconv.ParseFloat(v, 64); err == nil {
-			return f
-		}
-	}
-	return 0
-}

@@ -126,9 +126,9 @@ func TestActionsFromToolUseAppCommand(t *testing.T) {
 		t.Fatalf("chip: %+v", got)
 	}
 	bad := actionsFromToolUse([]anthBlock{
-		{Type: "tool_use", Name: "app_command", Input: map[string]any{"command": "remind me at 4"}},              // no slash
-		{Type: "tool_use", Name: "app_command", Input: map[string]any{"command": "/todo @here buy milk"}},        // group side effect
-		{Type: "tool_use", Name: "app_command", Input: map[string]any{"command": "/todo a\nb"}},                  // multi-line
+		{Type: "tool_use", Name: "app_command", Input: map[string]any{"command": "remind me at 4"}},               // no slash
+		{Type: "tool_use", Name: "app_command", Input: map[string]any{"command": "/todo @here buy milk"}},         // group side effect
+		{Type: "tool_use", Name: "app_command", Input: map[string]any{"command": "/todo a\nb"}},                   // multi-line
 		{Type: "tool_use", Name: "app_command", Input: map[string]any{"command": "/" + strings.Repeat("x", 300)}}, // too long
 	})
 	if len(bad) != 0 {
