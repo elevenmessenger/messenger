@@ -356,8 +356,11 @@ sweep reconciles drift — self-healing, best-effort at every step. A
 unit-managed instance is bounced (`try-restart`, seconds) so the cap applies
 now; a hibernating one picks it up at next wake — never wake a space to limit
 it. Unset = no enforcement, and operator-run instances (not in this ledger)
-are never touched. Caps are sized to the box today (see
-`tier-economics.md`); they rise when attachments move off-box (#550).
+are never touched. Caps follow the 80/20 margin
+rule in `tier-economics.md` (an allowance is what 20% of a tier's net buys
+in storage, forever) and always match the published allowance table.
+Business's 1 TB exceeds the box's disk — honored on demand (attach a Hetzner
+volume) until attachments move off-box (#550).
 
 ## The usage pipe (#857, #668 slices 2–3) — AI usage into the ledger
 
@@ -436,8 +439,9 @@ key in both metadata blobs — that's how events route back to a space.
 **Privacy (the point):** the ledger stores two opaque Stripe ids
 (`stripe_customer_id`, `stripe_subscription_id`), the `entitlement` flag, and
 `paid_until`. **Never an email, name, address, or card detail** — Stripe holds
-those on its side; paying deanonymizes you *to Stripe*, not to the ledger
-(#562's documented residual). Checkout Sessions are created with no customer
+those on its side, and the operator can see them in Stripe's dashboard.
+Paying is not anonymous; the invariant (#562's documented residual) is that
+the *ledger* carries no billing identity. Checkout Sessions are created with no customer
 fields at all. The webhook is the one public unauthenticated-by-token endpoint;
 its gate is Stripe's HMAC signature over the raw payload (±5 min replay window).
 
