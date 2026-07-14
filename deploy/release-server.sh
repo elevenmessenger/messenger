@@ -90,7 +90,7 @@ mirror_upload() {
 sign_and_upload() {
   "$TOOL" release sign --key "$KEY" --in "$1" --out "$TMP/manifest.json"
   gh release view server -R "$REPO" >/dev/null 2>&1 || \
-    gh release create server -R "$REPO" --title "Server release feed" \
+    gh release create server -R "$REPO" --title "Server release feed" --latest=false \
       --notes "Rolling release: manifest.json is the channel feed instances update from. See the messenger repo's docs/server-releases.md."
   gh release upload server "$TMP/manifest.json" -R "$REPO" --clobber
   "$TOOL" release verify --in "$TMP/manifest.json"
@@ -119,7 +119,12 @@ publish)
   if gh release view "server-$VER" -R "$REPO" >/dev/null 2>&1; then
     echo "release-server: server-$VER already exists on $REPO (promote it, or land a new commit)" >&2; exit 1
   fi
-  gh release create "server-$VER" -R "$REPO" --title "Server $VER" --notes "$NOTES" \
+  # --latest=false: the repo's "latest" pointer belongs to the MAC app —
+  # Sparkle's baked-in SUFeedURL is releases/latest/download/appcast.xml, and
+  # GitHub hands "latest" to the newest plain release by default, so every
+  # server publish was silently 404ing every Mac's update check (found
+  # 2026-07-14: the feed pointed at server-414bdeb0, no appcast there).
+  gh release create "server-$VER" -R "$REPO" --title "Server $VER" --notes "$NOTES" --latest=false \
     "$TMP/$BIN" "$TMP/$BIN.sha256" "$TMP/$BIN_ARM" "$TMP/$BIN_ARM.sha256"
   # Binaries mirror before the manifest that points at them, so the mirror
   # never serves a feed whose mirror-side binaries don't exist yet. Keys copy
