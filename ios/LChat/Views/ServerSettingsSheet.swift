@@ -9,6 +9,7 @@ struct ServerSettingsSheet: View {
     let store: ThreadStore
     @Environment(\.dismiss) private var dismiss
     @AppStorage("nativeTheme") private var themeName = "classic"
+    @AppStorage("formatAsYouType") private var formatAsYouType = true
 
     @State private var name = ""
     @State private var saving = false
@@ -80,6 +81,13 @@ struct ServerSettingsSheet: View {
                     }
                     .pickerStyle(.inline)
                     .labelsHidden()
+                }
+                Section {
+                    Toggle("Format as you type", isOn: $formatAsYouType)
+                } header: {
+                    Text("Composer")
+                } footer: {
+                    Text("**bold** becomes bold as you close the stars — same for *italics*, `code` and ~strikethrough~. Off, the markers stay visible while you type; messages render the same either way.")
                 }
                 Section {
                     Text("Notifications are managed in Settings ▸ Notifications ▸ Eleven.")
