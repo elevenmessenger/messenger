@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 )
@@ -229,5 +230,42 @@ func TestQuotaPushOnUpgradeAndSweep(t *testing.T) {
 	s2.pushQuotaByID(paidID)
 	if len(pushed2) != 0 {
 		t.Errorf("unconfigured caps pushed: %v", pushed2)
+	}
+}
+
+// The quota and meter pushes write DIFFERENT keys to the SAME env file from
+// separate request goroutines; updateInstanceEnv serializes them so neither
+// side's read-before-write snapshot can drop the other's keys. Hammered
+// concurrently, every key family must survive.
+func TestInstanceEnvWritesSerialized(t *testing.T) {
+	envPath := filepath.Join(t.TempDir(), "space.env")
+	if err := writeEnvFile(envPath, map[string]string{"LCHAT_ADMIN_TOKEN": "keepme"}); err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	for i := 0; i < 50; i++ {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			if err := setInstanceQuota(envPath, 12345, "free"); err != nil {
+				t.Error(err)
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			if err := setInstanceMeter(envPath, "https://cloud.example/api/usage", "tok"); err != nil {
+				t.Error(err)
+			}
+		}()
+	}
+	wg.Wait()
+	env, err := readEnvFile(envPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"LCHAT_ADMIN_TOKEN", "LCHAT_BLOB_QUOTA_BYTES", "LCHAT_METER_URL", "LCHAT_METER_TOKEN"} {
+		if env[key] == "" {
+			t.Errorf("%s lost in concurrent pushes: %v", key, env)
+		}
 	}
 }

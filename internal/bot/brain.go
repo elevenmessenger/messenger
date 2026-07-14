@@ -87,7 +87,7 @@ func (r *Runtime) loadConfig() {
 	// silent, and declareKind (which runs right after this) re-badges honestly.
 	if r.AIKey != "" && (c.AIEnabled == nil || *c.AIEnabled) {
 		if r.ai == nil {
-			r.ai = newAnthropicClient(r.AIKey)
+			r.ai = newAnthropicClient(r.AIKey, r.recordUsage)
 		}
 	} else {
 		r.ai = nil

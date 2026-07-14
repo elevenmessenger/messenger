@@ -551,8 +551,17 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
   border-left-color: color-mix(in srgb, var(--bubble-me-ink) 55%, transparent);
   color: color-mix(in srgb, var(--bubble-me-ink) 85%, transparent);
 }
+/* Markdown blocks (#531): paragraphs and lists inside bubbles. Lists render
+   tight always (the parse tree erases loose/tight), so item paragraphs are
+   flush; nested lists indent from their <li>. */
+.msg .bubble p { margin: 6px 0; }
+.msg .bubble ul, .msg .bubble ol { margin: 6px 0; padding-left: 22px; }
+.msg .bubble li { margin: 2px 0; }
+.msg .bubble li p, .msg .bubble li ul, .msg .bubble li ol { margin: 0; }
 /* blocks flush with the bubble's own padding at the edges */
+.msg .bubble p:first-child, .msg .bubble ul:first-child, .msg .bubble ol:first-child,
 .msg .bubble pre:first-child, .msg .bubble blockquote:first-child { margin-top: 0; }
+.msg .bubble p:last-child, .msg .bubble ul:last-child, .msg .bubble ol:last-child,
 .msg .bubble pre:last-child, .msg .bubble blockquote:last-child { margin-bottom: 0; }
 .msg.me { align-self: flex-end; align-items: flex-end; }
 .msg.me .bubble { background: var(--bubble-me); color: var(--bubble-me-ink); border-bottom-right-radius: 6px; }
@@ -1006,6 +1015,12 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
   border-radius: 5px;
 }
 .local-notice-body a { color: var(--accent); }
+/* Markdown blocks in notice bodies (#531) — same tight-list treatment as bubbles */
+.local-notice-body p, .local-notice-body ul, .local-notice-body ol { margin: 6px 0; }
+.local-notice-body ul, .local-notice-body ol { padding-left: 22px; }
+.local-notice-body li p, .local-notice-body li ul, .local-notice-body li ol { margin: 0; }
+.local-notice-body p:first-child, .local-notice-body ul:first-child, .local-notice-body ol:first-child { margin-top: 0; }
+.local-notice-body p:last-child, .local-notice-body ul:last-child, .local-notice-body ol:last-child { margin-bottom: 0; }
 /* Quoted machine output on a notice (a provider's error): a quotation, set off
    with a rule and muted — readable prose framing above, evidence below. Not
    monospaced: it's a quote, not code. */

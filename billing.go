@@ -10,8 +10,9 @@ package main
 //
 // Privacy invariants (see docs/cloud-provisioner.md § Billing):
 //   - We store two opaque Stripe ids, a flag, a tier key, and a period end.
-//     Never an email, name, address, or card detail — Stripe holds those;
-//     payment deanonymizes only on Stripe's side (#562's honest residual).
+//     Never an email, name, address, or card detail — Stripe holds those,
+//     and the operator can see them in Stripe's dashboard. Paying is not
+//     anonymous; the invariant is that OUR stores carry no billing identity.
 //   - Checkout Sessions are created WITHOUT customer details; the only thing we
 //     tell Stripe about a space is its numeric ledger id (client_reference_id +
 //     subscription metadata), which is what routes webhook events back to it.
@@ -410,7 +411,8 @@ func (s *cloudServer) handleCheckoutCompleted(raw json.RawMessage) error {
 	switch err := s.db.markSpacePaid(id, obj.Customer, obj.Subscription, obj.Metadata["tier"]); err {
 	case nil:
 		log.Printf("cloud: space id %d upgraded (checkout complete, tier %s)", id, obj.Metadata["tier"])
-		s.pushQuotaByID(id) // raise the space's storage cap to its new tier
+		s.pushQuotaByID(id)       // raise the space's storage cap to its new tier
+		s.pushReplicationByID(id) // move it onto its tier's durability rung
 		return nil
 	case sql.ErrNoRows:
 		log.Printf("cloud: webhook checkout for unknown space id %d — ignoring", id)
@@ -484,7 +486,8 @@ func (s *cloudServer) handleSubscriptionEvent(evType string, raw json.RawMessage
 	switch err := s.db.setEntitlementTier(id, ent, tier, paidUntil, obj.CancelAtPeriodEnd); err {
 	case nil:
 		log.Printf("cloud: space id %d entitlement → %s (tier %s, subscription %s, cancelling=%v)", id, ent, tier, obj.Status, obj.CancelAtPeriodEnd)
-		s.pushQuotaByID(id) // entitlement/tier moved — re-apply the matching cap
+		s.pushQuotaByID(id)       // entitlement/tier moved — re-apply the matching cap
+		s.pushReplicationByID(id) // and the matching durability rung (lapse = back to free's)
 		return nil
 	case sql.ErrNoRows:
 		log.Printf("cloud: webhook %s for unknown space id %d — ignoring", evType, id)

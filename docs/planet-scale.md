@@ -302,7 +302,8 @@ Small PRs that exist so later phases are config, not surgery:
 - **Billing rails** (PR #628): the cloud ledger's spaces table holds exactly
   Part 11's shape — `stripe_customer_id` (an opaque pointer into Stripe) and
   an `entitlement` flag — no email, name, or card detail anywhere in our
-  stores. Dormant until the Stripe env is set.
+  stores (identity lives in Stripe, where the operator can see it). Dormant
+  until the Stripe env is set.
 - **The release-feed mirror** (PR #662, `deploy/release-server.sh` +
   `updater.go`): the fleet self-updates from GitHub, whose CDN has served
   stale manifests — the Part 9 SPOF. Publishing now mirrors the signed feed
@@ -333,7 +334,7 @@ means the decision stands with nothing built against it yet.
 | 4 | metadata at rest | sealed bucket: HMAC(pepper) keys + pepper-encrypted metadata | **Not built** — object keys are plain uids; bucket stays private (Block Public Access) |
 | 5 | public bucket | design as if public; the flip is its own reviewed decision (takedown process prerequisite) | Held — posture unchanged |
 | 6 | instance runtime | hibernating processes over S3: local SQLite + Litestream, lease = single-writer lock (over Lambda / S3-as-only-DB / cells / renting DO-Fly) | **Shipped** #630/#641 — with the correction: the lease is Go-library-only; the CLI silently absorbs a second writer, so the activator embeds litestream |
-| 7 | placement | rendezvous hash as hint, S3 lease as truth (over a routing table) | **Shipped** (#678) — S3-heartbeat membership + HRW + proxy-to-owner; kill-a-box passes live both ways |
+| 7 | placement | rendezvous hash as hint, S3 lease as truth (over a routing table) | **Shipped** (#678) — S3-heartbeat membership + HRW + proxy-to-owner; kill-a-box passes live both ways. **Live in production 2026-07-13** across two boxes: domain-scoped placement (#820), automatic route replication + `mesh-seed` (#821), and fleet-wide status aggregation partitioned by ownership (#822/#849/#851/#852) |
 | 8 | instance data | one SQLite per space, forever (shared DB tier is the anti-goal) | Held, load-bearing |
 | 9 | attachments | blob interface → R2 from day one | Seam **shipped** #636; disk impl only, R2 roadmap |
 | 10 | provisioning | create = register only; materialize at first wake; controld dissolves | Split **shipped** #625, hibernate-by-default creates #663; full deferral + controld dissolution roadmap |
@@ -352,8 +353,13 @@ finding (#6 above); env-file ownership must follow the reader (root-written
 files, service-user activator — a wake died on it live); a never-woken
 hibernating space has no DB, so reaper stats answer from the registry row or
 register-only spaces become immortal; keep-last-N on S3 is an interface cap
-with the lifecycle as backstop, not a bucket guarantee; and `errBadVersion`
-is a SQLite-only nicety S3 cannot express.
+with the lifecycle as backstop, not a bucket guarantee; `errBadVersion` is a
+SQLite-only nicety S3 cannot express; and the first live mesh flip (#7,
+2026-07-13) taught that a replicated route is a registry row only — it never
+stages a binary or creates a `live` symlink, and the sandboxed router
+(`ProtectSystem=strict`) cannot do that itself, so a replicated route's first
+wake 503ed outright until the wake path was rerouted through the unsandboxed
+control daemon (#844) instead of writing `/opt/lchat` directly.
 
 ## The invariants — the review checklist
 

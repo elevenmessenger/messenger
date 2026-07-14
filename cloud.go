@@ -83,8 +83,15 @@ type cloudServer struct {
 	reapMax      int              // max reclaims per sweep (blast-radius cap; 0 = unlimited)
 	billing      *stripeBilling   // optional space upgrades (billing.go); nil = not offered
 	storageCaps  map[string]int64 // tier key (+ "free") → storage cap pushed to instances; empty = no enforcement
-	createBudget int              // max creates fleet-wide per trailing 24h (0 = uncapped)
-	pool         poolConfig       // free-pool gauge (pool.go); maxShare 0 = off
+	// replicationClasses maps tier keys (+ "free") to durability-ladder classes
+	// (cloudreplication.go); empty = classes never pushed, every space streams.
+	replicationClasses map[string]string
+	createBudget       int // max creates fleet-wide per trailing 24h (0 = uncapped)
+	// usageURL is this service's own public /api/usage URL, pushed into each
+	// instance's env (LCHAT_METER_URL) alongside a minted meter token so
+	// sidecar usage reports can flow (#857). Empty = the usage pipe is off.
+	usageURL string
+	pool     poolConfig // free-pool gauge (pool.go); maxShare 0 = off
 }
 
 func (s *cloudServer) handler() http.Handler {
@@ -98,6 +105,9 @@ func (s *cloudServer) handler() http.Handler {
 	mux.HandleFunc("POST /api/instances/{host}/checkout", s.callerAuth(s.checkoutHandler))
 	mux.HandleFunc("POST /api/instances/{host}/portal", s.callerAuth(s.portalHandler))
 	mux.HandleFunc("POST /api/stripe/webhook", s.stripeWebhookHandler)
+	// Usage ingest (#857): meter-token-gated, not caller-gated — an instance
+	// can only ever report as itself.
+	mux.HandleFunc("POST /api/usage", s.usageHandler)
 	// Admin surface: mint / list / revoke caller tokens at runtime (mirrors the
 	// push relay's admin API).
 	mux.HandleFunc("POST /api/admin/tokens", s.admin(s.mintTokenHandler))
@@ -240,9 +250,12 @@ func (s *cloudServer) createSpaceHandler(w http.ResponseWriter, r *http.Request)
 // controlCreate posts one creation request to the control daemon. Every
 // provisioned space is born free — the entitlement lands in the instance env
 // so its UI can offer Upgrade from day one; billing flips re-push via the
-// quota path.
+// quota path. The replication class rides along so the space is born on the
+// free rung of the durability ladder (billing flips re-push via
+// pushReplicationByID).
 func (s *cloudServer) controlCreate(host string) (int, map[string]any, error) {
-	payload, _ := json.Marshal(controlCreateReq{Host: host, Entitlement: entFree})
+	payload, _ := json.Marshal(controlCreateReq{Host: host, Entitlement: entFree,
+		Replication: s.replicationFor(entFree, "")})
 	req, err := http.NewRequest("POST", "http://control/instances", bytes.NewReader(payload))
 	if err != nil {
 		return 0, nil, err
@@ -445,6 +458,10 @@ func runCloud(args []string) {
 	if err != nil {
 		die("cloud: LCHAT_CLOUD_STORAGE_CAPS: %v", err)
 	}
+	replicationClasses, err := parseReplicationClasses(os.Getenv("LCHAT_CLOUD_REPLICATION_CLASSES"))
+	if err != nil {
+		die("cloud: LCHAT_CLOUD_REPLICATION_CLASSES: %v", err)
+	}
 	billing, err := newStripeBilling(
 		os.Getenv("LCHAT_STRIPE_SECRET_KEY"),
 		os.Getenv("LCHAT_STRIPE_WEBHOOK_SECRET"),
@@ -463,18 +480,20 @@ func runCloud(args []string) {
 	}
 
 	s := &cloudServer{
-		db:           db,
-		adminHash:    hashToken(admin),
-		controlToken: controlToken,
-		control:      controlClient(*controlSocket),
-		baseDomain:   *baseDomain,
-		quota:        *quota,
-		reapAfter:    time.Duration(*reapAfterDays) * 24 * time.Hour,
-		reapDryRun:   *reapDryRun,
-		reapMax:      *reapMax,
-		billing:      billing,
-		storageCaps:  storageCaps,
-		createBudget: *createBudget,
+		db:                 db,
+		adminHash:          hashToken(admin),
+		controlToken:       controlToken,
+		control:            controlClient(*controlSocket),
+		baseDomain:         *baseDomain,
+		quota:              *quota,
+		reapAfter:          time.Duration(*reapAfterDays) * 24 * time.Hour,
+		reapDryRun:         *reapDryRun,
+		reapMax:            *reapMax,
+		billing:            billing,
+		storageCaps:        storageCaps,
+		replicationClasses: replicationClasses,
+		createBudget:       *createBudget,
+		usageURL:           strings.TrimSpace(os.Getenv("LCHAT_CLOUD_USAGE_URL")),
 		pool: poolConfig{
 			maxShare:     *poolMaxShare,
 			revenueShare: *poolRevenueShare,
@@ -482,6 +501,9 @@ func runCloud(args []string) {
 			demoShare:    *poolDemoShare,
 			costs:        poolCosts,
 		},
+	}
+	if s.usageURL != "" {
+		log.Printf("cloud: usage pipe on — meter tokens push %s", s.usageURL)
 	}
 	if *createBudget > 0 {
 		log.Printf("cloud: creation budget on (%d/day fleet-wide)", *createBudget)
@@ -499,6 +521,9 @@ func runCloud(args []string) {
 	}
 	if len(storageCaps) > 0 {
 		log.Printf("cloud: storage caps on (%d entries)", len(storageCaps))
+	}
+	if len(replicationClasses) > 0 {
+		log.Printf("cloud: replication classes on (%d entries)", len(replicationClasses))
 	}
 	if billing != nil {
 		log.Printf("cloud: billing on (%d tiers)", len(billing.tiers))

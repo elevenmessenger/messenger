@@ -237,6 +237,8 @@ decision lives there, not spread through `shell.js`.
 
 Prose in this repo carries an authorship marker, so a reader (human or agent)
 can tell who wrote what — and so a human can **fence text off** from AI rewriting.
+(The formal, versioned form of this convention — the one the `LICENSE`'s
+Condition 3 binds — is `docs/ai-markers.md`; keep the two in step.)
 
 - **🤖 — written by an LLM.** Always **visible**, immediately before the heading,
   paragraph, or section it applies to (`# 🤖 Title`, or a leading `🤖 ` on a

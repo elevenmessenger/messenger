@@ -23,7 +23,8 @@
 // This is the DEFAULT chat experience for group/DM threads; a device can
 // switch back per-device (⋮ menu → "Use original chat" — see chat.js).
 import { defineApp, keyedList, runCommand, runAppMention, messageActionsFor, renderSurfaces, commandCatalog, buildLocalNotice, renderApp, deliverAnswer, parseMeCommand, defaultCommandFor, appChatReadOnly, setCommandPanelHost, notifyCommandPanel, motionOK } from "../apps.js";
-import { blockTokens, richTokens, replySnippet, formatBytes, emojiOnlyCount, firstLink, youtubeId, typingSummary } from "../format.js";
+import { replySnippet, formatBytes, emojiOnlyCount, firstLink, youtubeId, typingSummary } from "../format.js";
+import { parseMessage, renderTree } from "../markdown.js";
 import { renderCard, CARD_CSS } from "../cards.js";
 import { emojify } from "../emoji.js";
 import { fileIcon, shouldSend, composerToken, ownMessage, sameSender } from "../ui.js";
@@ -55,7 +56,6 @@ const TIME_SEPARATOR_GAP_MS = 15 * 60 * 1000; // mirrors the original feed's sep
 // so a single late/dropped beat doesn't blink the indicator out.
 const TYPING_INTERVAL_MS = 10000;
 const TYPING_EXPIRY_S = 15;
-const MARK_TAG = { b: "strong", i: "em", s: "s", code: "code" };
 const coarse = typeof matchMedia !== "undefined" && matchMedia("(pointer: coarse)").matches;
 
 // Per-thread presence: name → epoch ms until which they count as typing.
@@ -1792,8 +1792,9 @@ function attachSwipeReply(wrap, m, ctx) {
   wrap.addEventListener("touchcancel", () => onEnd(true));
 }
 
-// Rich text exactly like the original feed: block structure first (``` fences,
-// > quotes), then inline links/marks, then @mentions inside the plain runs —
+// Rich text through the allowlisted CommonMark subset (markdown.js, #531):
+// parseMessage builds the vector-pinned semantic tree, renderTree walks it into
+// DOM nodes, and @mentions are scanned inside the plain runs via the hook —
 // same class names (.mention / .mention-link), textContent everywhere.
 function escapeRegExp(s) {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -1845,46 +1846,7 @@ function renderRichText(el, text) {
     }
     if (last < t.length) target.appendChild(document.createTextNode(t.slice(last)));
   };
-  const inline = (target, t) => {
-    for (const tok of richTokens(t)) {
-      if (tok.href) {
-        const a = document.createElement("a");
-        a.href = tok.href;
-        a.target = "_blank";
-        a.rel = "noopener noreferrer";
-        a.textContent = tok.text;
-        target.appendChild(a);
-      } else if (tok.mark === "bi") {
-        // ***bold italic*** — the one combined mark: em nested inside strong.
-        const b = document.createElement("strong");
-        const i = document.createElement("em");
-        i.textContent = tok.text;
-        b.appendChild(i);
-        target.appendChild(b);
-      } else if (tok.mark) {
-        const w = document.createElement(MARK_TAG[tok.mark]);
-        w.textContent = tok.text;
-        target.appendChild(w);
-      } else {
-        plain(target, tok.text);
-      }
-    }
-  };
-  for (const b of blockTokens(text)) {
-    if (b.type === "code") {
-      const pre = document.createElement("pre");
-      const code = document.createElement("code");
-      code.textContent = b.text;
-      pre.appendChild(code);
-      el.appendChild(pre);
-    } else if (b.type === "quote") {
-      const q = document.createElement("blockquote");
-      inline(q, b.text);
-      el.appendChild(q);
-    } else {
-      inline(el, b.text);
-    }
-  }
+  renderTree(el, parseMessage(text), { plain });
 }
 
 // A download chip for a non-image attachment — the original .file-chip markup.

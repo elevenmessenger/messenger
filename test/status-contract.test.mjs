@@ -94,6 +94,11 @@ const carbonHtml = read("web/status/carbon.html");
 // The contributors index is COMMITTED data too (tools/contributors.mjs).
 const contributors = JSON.parse(read("web/status/contributors.json"));
 const contributorsHtml = read("web/status/contributors.html");
+// The tier-economics snapshot is COMMITTED data (re-derived by hand from
+// docs/tier-economics.md when prices or input rates change) — the real
+// web/status/economics.json is its own fixture, like the carbon ledger.
+const economics = JSON.parse(read("web/status/economics.json"));
+const economicsHtml = read("web/status/economics.html");
 // The security ledger: the dry-run fixture (attention shape — proves the
 // dirty path redacts) plus, when present, the committed real scan. The real
 // file may legitimately be absent (the page then shows "scan pending", never
@@ -135,6 +140,12 @@ await test("contributors page fields all exist in the committed contributors.jso
   }
 });
 
+await test("economics page fields all exist in the committed economics.json", () => {
+  for (const f of fields(economicsHtml)) {
+    assert.notEqual(resolve(economics, f), undefined, "economics.json is missing " + f);
+  }
+});
+
 await test("security page fields all exist in the scanner's security.json", () => {
   for (const [name, s] of securityShapes) {
     for (const f of fields(securityHtml)) {
@@ -164,10 +175,56 @@ await test("contributors entries are well-formed, sorted, and email-free", () =>
     "an email address leaked into contributors.json");
 });
 
+// The tier-economics snapshot must stay internally consistent as it's
+// re-derived (docs/tier-economics.md: the formulas are the contract, the
+// numbers a snapshot): net follows the Stripe fee line exactly (the two fee
+// constants below mirror the input-rates table — update both together),
+// profit ≈ net − cost within the doc's ~rounding, margin is profit over
+// GROSS, and every tier's included allowance sits below its break-even —
+// the "no tier can structurally lose money" claim the page makes in prose.
+await test("economics snapshot arithmetic + structurally-profitable claim hold", () => {
+  assert.match(economics.as_of, /^\d{4}-\d{2}-\d{2}$/, "as_of is a date");
+  assert.equal(economics.currency, "eur");
+  const q = economics.free_spaces_per_account;
+  assert.ok(Number.isInteger(q) && q >= 1, "free-space quota is a positive integer");
+  assert.ok(economics.price_book.length > 0 && economics.storage_allowances.length > 0
+    && economics.input_rates.length > 0 && economics.estimates.length > 0, "all four tables non-empty");
+  for (const p of economics.price_book) {
+    assert.ok(Number.isInteger(p.yearly_cents) && p.yearly_cents > 0, p.tier + ": yearly_cents is integer cents");
+    if ("monthly_cents" in p) {
+      assert.ok(Number.isInteger(p.monthly_cents) && p.monthly_cents > 0, p.tier + ": monthly_cents is integer cents");
+      // A monthly toggle must cost more per year than the annual price, or
+      // the annual default the page defends would be the worse deal.
+      assert.ok(12 * p.monthly_cents >= p.yearly_cents, p.tier + ": 12×monthly ≥ yearly");
+    }
+  }
+  const allowance = new Map(economics.storage_allowances.map((s) => [s.tier, s.gb]));
+  for (const s of economics.storage_allowances) {
+    assert.ok(Number.isInteger(s.gb) && s.gb > 0, s.tier + ": allowance is a positive GB integer");
+  }
+  for (const e of economics.estimates) {
+    const label = e.plan + " · " + e.billing;
+    const charges = e.billing === "monthly" ? 12 : 1;
+    // Stripe fee constants (1.5% + €0.25 per charge) from the input-rates table.
+    const net = e.gross_year_cents - 25 * charges - 0.015 * e.gross_year_cents;
+    assert.ok(Math.abs(e.net_year_cents - net) <= 1,
+      label + ": net must follow the fee model (" + e.net_year_cents + " vs " + net.toFixed(1) + ")");
+    assert.ok(e.cost_year_cents > 0 && e.cost_year_cents < e.net_year_cents, label + ": cost sits inside net");
+    const tol = Math.max(5, Math.round(e.gross_year_cents * 0.005)); // costs are ~ estimates
+    assert.ok(Math.abs(e.profit_year_cents - (e.net_year_cents - e.cost_year_cents)) <= tol,
+      label + ": profit ≈ net − cost (" + e.profit_year_cents + ")");
+    assert.ok(Math.abs(e.margin_pct - (100 * e.profit_year_cents) / e.gross_year_cents) <= 1,
+      label + ": margin is profit over gross");
+    const gb = allowance.get(e.plan);
+    assert.ok(Number.isInteger(gb), label + ": plan has a storage-allowance row");
+    assert.ok(e.break_even_gb > gb, label + ": allowance must sit below break-even (structurally profitable)");
+  }
+});
+
 // A manifest entry nobody reads is drift too: each leaf property must appear
 // in the page's render code, not just the manifest.
 await test("every declared field is actually read by its page", () => {
-  for (const [html, fs] of [[indexHtml, fields(indexHtml)], [booksHtml, fields(booksHtml)], [carbonHtml, fields(carbonHtml)], [contributorsHtml, fields(contributorsHtml)], [securityHtml, fields(securityHtml)]]) {
+  for (const [html, fs] of [[indexHtml, fields(indexHtml)], [booksHtml, fields(booksHtml)], [carbonHtml, fields(carbonHtml)], [contributorsHtml, fields(contributorsHtml)], [securityHtml, fields(securityHtml)], [economicsHtml, fields(economicsHtml)]]) {
     const body = html.slice(html.indexOf("];") + 2);
     for (const f of fs) {
       const leaf = f.split(".").pop().replace("[]", "");
@@ -188,7 +245,7 @@ await test("degraded books shape carries available:false + reason", () => {
 // customer, transaction, or provider-account/workspace id may appear in
 // published output.
 await test("fixtures contain no per-payer ids or hostnames", () => {
-  for (const j of [fleet, fleetGF, fleetAC, books, booksDown, booksNoExp, booksHzConst, carbon, carbonRun, contributors, ...securityShapes.map(([, s]) => s)]) {
+  for (const j of [fleet, fleetGF, fleetAC, books, booksDown, booksNoExp, booksHzConst, carbon, carbonRun, contributors, economics, ...securityShapes.map(([, s]) => s)]) {
     const s = JSON.stringify(j);
     assert.ok(!/sub_|cus_|txn_|wrkspc_|req_fixture|ce_fixture|dnsfix|hzfix|\.example|\.sock/.test(s), "leak in " + s.slice(0, 80));
   }

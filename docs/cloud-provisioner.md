@@ -356,8 +356,54 @@ sweep reconciles drift — self-healing, best-effort at every step. A
 unit-managed instance is bounced (`try-restart`, seconds) so the cap applies
 now; a hibernating one picks it up at next wake — never wake a space to limit
 it. Unset = no enforcement, and operator-run instances (not in this ledger)
-are never touched. Caps are sized to the box today (see
-`tier-economics.md`); they rise when attachments move off-box (#550).
+are never touched. Caps follow the 80/20 margin
+rule in `tier-economics.md` (an allowance is what 20% of a tier's net buys
+in storage, forever) and always match the published allowance table.
+Business's 1 TB exceeds the box's disk — honored on demand (attach a Hetzner
+volume) until attachments move off-box (#550).
+
+## The usage pipe (#857, #668 slices 2–3) — AI usage into the ledger
+
+With `LCHAT_CLOUD_USAGE_URL` set (the cloud's own public `/api/usage` URL),
+the same meter sweep mints each ledger space a **meter token** and pushes it
+into the instance env (`LCHAT_METER_URL` + `LCHAT_METER_TOKEN`, via controld
+`POST /instances/{host}/meter`, hash-only in the ledger, same self-healing
+best-effort shape as the quota push). The flow is sidecar → instance → cloud:
+
+- The **sidecar** counts model spend — it's the only place spend is visible —
+  as (day, model, dimension) quantities: `llm_requests`, the four token
+  counters (input / output / cache-write / cache-read, priced differently),
+  and `charter_runs`. It flushes every few minutes to its instance
+  (`POST /api/bot-usage`, bot-token-gated), keeping its egress surface at the
+  two destinations `docs/bots.md` promises.
+- The **instance** is a stateless relay: validate, forward with the meter
+  token, hand the response's budget state back to the sidecar. Unconfigured
+  (self-hosted, BYO key) it accepts and drops — answer `"unmetered"`, nothing
+  recorded anywhere.
+- The **cloud** upserts into `usage(space_id, day, model, dimension,
+  quantity)` — quantities only, never content, never per-member attribution
+  (#668's rule) — and answers a budget state, `"ok"` unconditionally until
+  the phase-3 allowance/budget math lands (docs/ai-provisioning.md).
+
+Unset `LCHAT_CLOUD_USAGE_URL` = the pipe is off fleet-wide: no tokens minted,
+no env pushes, instances answer sidecars `"unmetered"`.
+**Replication classes (the durability ladder).** With
+`LCHAT_CLOUD_REPLICATION_CLASSES` set
+(`free=daily,family=daily,community=batched,business=stream` — same key
+convention as storage caps), the cloud maps each ledger space's billing state
+to a replication class on the activator's S3 replica and pushes it via
+controld (`POST /instances/{host}/replication` → the registry route + a router
+reload, only on actual change). Same event-driven-plus-sweep shape as caps:
+spaces are **born classed** (the create request carries the free class),
+Stripe webhooks re-push on every entitlement move (a lapse drops the space
+back to the free rung), and the meter sweep reconciles drift. The class is
+wake-time config — nothing is restarted, no sleeping space is woken, and an
+awake instance keeps its current sync tick until it next sleeps. An unknown
+**paid** tier maps to `stream` on purpose: a config typo must fail toward
+durability, never away from what the member paid for. Unset = no pushes,
+every space streams (the pre-ladder status quo). What the classes mean —
+sync cadence, loss windows, and the graceful-flush guarantee — lives with
+the mechanism in `registry.go` and the ops guide.
 
 ## The free-pool gauge (docs/free-pool.md slice 1)
 
@@ -419,8 +465,9 @@ key in both metadata blobs — that's how events route back to a space.
 **Privacy (the point):** the ledger stores two opaque Stripe ids
 (`stripe_customer_id`, `stripe_subscription_id`), the `entitlement` flag, and
 `paid_until`. **Never an email, name, address, or card detail** — Stripe holds
-those on its side; paying deanonymizes you *to Stripe*, not to the ledger
-(#562's documented residual). Checkout Sessions are created with no customer
+those on its side, and the operator can see them in Stripe's dashboard.
+Paying is not anonymous; the invariant (#562's documented residual) is that
+the *ledger* carries no billing identity. Checkout Sessions are created with no customer
 fields at all. The webhook is the one public unauthenticated-by-token endpoint;
 its gate is Stripe's HMAC signature over the raw payload (±5 min replay window).
 
