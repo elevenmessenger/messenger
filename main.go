@@ -326,7 +326,10 @@ func main() {
 	}
 	log.Printf("lchat listening on %s (db: %s)", where, *dbPath)
 
-	srv := &http.Server{Handler: s.handler()}
+	// ReadHeaderTimeout caps how long a client may dribble request headers
+	// (Slowloris): standalone self-hosts bind this listener straight to public
+	// TCP. Same 10s the router/cloud/controld listeners use.
+	srv := &http.Server{Handler: s.handler(), ReadHeaderTimeout: 10 * time.Second}
 	go func() {
 		if err := srv.Serve(ln); err != nil && err != http.ErrServerClosed {
 			log.Fatalf("serve: %v", err)
