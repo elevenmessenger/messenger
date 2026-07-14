@@ -7,6 +7,7 @@ import SwiftUI
 struct MacSettingsView: View {
     @EnvironmentObject var app: MacAppState
     @AppStorage("nativeTheme") private var themeName = "classic"
+    @AppStorage("formatAsYouType") private var formatAsYouType = true
     @AppStorage(ChatTextSize.key) private var textSize = ChatTextSize.defaultSize
 
     @State private var name = ""
@@ -62,6 +63,13 @@ struct MacSettingsView: View {
                 .accessibilityLabel("Text size")
             } header: {
                 Text("Text size")
+            }
+            Section {
+                Toggle("Format as you type", isOn: $formatAsYouType)
+            } header: {
+                Text("Composer")
+            } footer: {
+                Text("**bold** becomes bold as you close the stars — same for *italics*, `code` and ~strikethrough~. Off, the markers stay visible while you type; messages render the same either way.")
             }
             CLIToolSection()
             Section("Profile") {
