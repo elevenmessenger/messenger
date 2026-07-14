@@ -43,6 +43,8 @@
   <dd>Reads (no argument) or sets a hibernating host&rsquo;s <a href="hibernation.html#replication-classes">replication class</a> — how often awake writes sync to the bucket. A set reloads the router and applies at the host&rsquo;s next wake; on provisioned fleets billing drives this instead. Explained in <a href="hibernation.html#replication-classes">part 06</a>.</dd>
   <dt><code>lchat instances</code></dt>
   <dd>Prints the registry: HOST, KIND, STATUS, VERSION, HIBERNATE, REPLICATION, SOCKET, plus a <code>last error</code> line for any failed row. The first stop for &ldquo;what does this box think it is serving?&rdquo;.</dd>
+  <dt><code>lchat mesh-seed &lt;peer-url&gt;</code></dt>
+  <dd>Run on an existing mesh box, pointed at a newly joined one: bulk-replicates every in-scope hibernating route to the peer in one pass, authenticated by <code>LCHAT_MESH_TOKEN</code>. The one-time catch-up step of <a href="mesh.html#add-box">adding a box to the mesh</a>. <a href="mesh.html#mesh-replication">Part 07</a>.</dd>
   <dt><code>lchat admin-link &lt;host&gt;</code> / <code>lchat setup-invite &lt;host&gt;</code></dt>
   <dd>Recover the admin link (from the environment file — the only plaintext copy of the token) / mint a fresh one-time setup invite.</dd>
 </dl>
@@ -95,6 +97,8 @@
   <tr><td><code>LCHAT_HIBERNATE_IDLE</code></td><td><code>15m</code></td><td>Idle window before sleep (a duration such as <code>15m</code> or <code>90s</code>; must be positive).</td></tr>
   <tr><td><code>LCHAT_MESH_SELF</code></td><td>unset (mesh off)</td><td>This box&rsquo;s peer-reachable base URL — the mesh&rsquo;s master switch. <a href="mesh.html#mesh-config">Part 07</a>.</td></tr>
   <tr><td><code>LCHAT_MESH_DOMAINS</code></td><td>unset</td><td>Comma list of domains whose hosts participate in mesh placement. Required whenever <code>LCHAT_MESH_SELF</code> is set.</td></tr>
+  <tr><td><code>LCHAT_MESH_TOKEN</code></td><td>unset</td><td>Shared secret authenticating route replication between mesh members. Required whenever <code>LCHAT_MESH_SELF</code> is set; identical on every box. <a href="mesh.html#mesh-config">Part 07</a>.</td></tr>
+  <tr><td><code>LCHAT_BOX_REGION</code></td><td>unset (omitted)</td><td>This box&rsquo;s coarse continent + country string, published to peers over the mesh stats channel for the Fleet dashboard&rsquo;s <code>region</code> field (e.g. &ldquo;EU &middot; Finland&rdquo;) — never a city, datacenter, IP, or hostname. <a href="operations.html#observability">Part 08</a>.</td></tr>
 </table>
 </div>
 
