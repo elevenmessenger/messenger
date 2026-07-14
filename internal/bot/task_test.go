@@ -39,7 +39,7 @@ func TestExecTaskRetriesWithoutThinking(t *testing.T) {
 	defer srv.Close()
 	t.Setenv("ANTHROPIC_BASE_URL", srv.URL)
 
-	r := &Runtime{Session: &Session{Name: "Eleven"}, ai: newAnthropicClient("test-key"), Logf: t.Logf}
+	r := &Runtime{Session: &Session{Name: "Eleven"}, ai: newAnthropicClient("test-key", nil), Logf: t.Logf}
 	res, err := r.execTask("Test Bot", &TaskSpec{Prompt: "write the edition"})
 	if err != nil {
 		t.Fatal(err)

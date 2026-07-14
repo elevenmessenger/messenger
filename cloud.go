@@ -87,6 +87,10 @@ type cloudServer struct {
 	// (cloudreplication.go); empty = classes never pushed, every space streams.
 	replicationClasses map[string]string
 	createBudget       int // max creates fleet-wide per trailing 24h (0 = uncapped)
+	// usageURL is this service's own public /api/usage URL, pushed into each
+	// instance's env (LCHAT_METER_URL) alongside a minted meter token so
+	// sidecar usage reports can flow (#857). Empty = the usage pipe is off.
+	usageURL string
 }
 
 func (s *cloudServer) handler() http.Handler {
@@ -100,6 +104,9 @@ func (s *cloudServer) handler() http.Handler {
 	mux.HandleFunc("POST /api/instances/{host}/checkout", s.callerAuth(s.checkoutHandler))
 	mux.HandleFunc("POST /api/instances/{host}/portal", s.callerAuth(s.portalHandler))
 	mux.HandleFunc("POST /api/stripe/webhook", s.stripeWebhookHandler)
+	// Usage ingest (#857): meter-token-gated, not caller-gated — an instance
+	// can only ever report as itself.
+	mux.HandleFunc("POST /api/usage", s.usageHandler)
 	// Admin surface: mint / list / revoke caller tokens at runtime (mirrors the
 	// push relay's admin API).
 	mux.HandleFunc("POST /api/admin/tokens", s.admin(s.mintTokenHandler))
@@ -475,6 +482,10 @@ func runCloud(args []string) {
 		storageCaps:        storageCaps,
 		replicationClasses: replicationClasses,
 		createBudget:       *createBudget,
+		usageURL:           strings.TrimSpace(os.Getenv("LCHAT_CLOUD_USAGE_URL")),
+	}
+	if s.usageURL != "" {
+		log.Printf("cloud: usage pipe on — meter tokens push %s", s.usageURL)
 	}
 	if *createBudget > 0 {
 		log.Printf("cloud: creation budget on (%d/day fleet-wide)", *createBudget)
