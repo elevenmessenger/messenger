@@ -66,11 +66,17 @@ one. Suggested defaults, all env-tunable on the cloud service:
 - Reaping **skips the trash archive** — a deliberate, documented exception to
   the "deleteInstance never destroys" rule, safe because the death was the
   contract from the first second.
-- **No S3 replication, ever.** A demo that hibernates keeps only its local
-  warm cache — a registry-row flag (`replicate=0` or equivalent) that the
-  activator honors. Without this, thousands of 24h demos would pay S3 PUT
-  tails and strand orphan prefixes — the exact request-cost class the
-  #836 cadence work eliminated. The flag flips on at claim time.
+- **No S3 replication, ever.** Implemented structurally (slice 1, PR #874):
+  a demo is **never activator-managed at all** — controld forces
+  `Hibernate=false` for demo creates even on hibernate-by-default boxes, so
+  there is no lease, no litestream replica, and no parked prefix by
+  construction. Without this, thousands of 24h demos would pay S3 PUT tails
+  and strand orphan prefixes — the exact request-cost class the #836 cadence
+  work eliminated. The price is that a demo holds a materialized slot for
+  its 24h life, which the live-demo cap bounds; a softer
+  "sleep locally without replicating" registry flag remains optional future
+  work if demo slot pressure ever warrants it. Claiming a demo converts it
+  to an ordinary free space, which hibernates (and replicates) normally.
 
 ## Anti-burner gates (the graduated-friction ladder)
 
