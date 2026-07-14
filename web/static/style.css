@@ -1573,6 +1573,10 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
    height and keeps it on line one as the box grows. */
 .composer-label {
   position: absolute;
+  /* Above the input: the rich composer's contenteditable is position:relative
+     (unlike the classic textarea), so without a z-index its opaque pill paints
+     over this label in DOM order. */
+  z-index: 1;
   left: 12px;
   top: 9px;
   padding: 1px 9px;
