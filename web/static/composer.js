@@ -39,9 +39,46 @@ export function anyComposerHasText() {
 }
 
 export function createComposer(opts = {}) {
-  const handle = createPlainComposer(opts);
+  return adoptComposer(createPlainComposer(opts));
+}
+
+// The rich backend (composer-pm.js) is dynamically imported by chat.js — it
+// registers its handles here so the draft guard and live settings see every
+// composer regardless of backend.
+export function adoptComposer(handle) {
   live.add(new WeakRef(handle));
   return handle;
+}
+
+// --- composer preferences (localStorage, like the theme prefs in shell.js) ---
+
+const FMT_KEY = "lchat_fmt_as_you_type";
+const CLASSIC_KEY = "lchat_classic_composer";
+
+// Default ON: absent means enabled.
+export function formatAsYouTypePref() {
+  return localStorage.getItem(FMT_KEY) !== "0";
+}
+export function setFormatAsYouType(on) {
+  localStorage.setItem(FMT_KEY, on ? "1" : "0");
+  // Live-reconfigure every mounted composer — no remount, history survives.
+  for (const ref of live) {
+    const c = ref.deref();
+    if (!c) {
+      live.delete(ref);
+      continue;
+    }
+    c.setFormatAsYouType(on);
+  }
+}
+
+// The escape hatch: force the plain textarea backend (picked up on the next
+// composer mount — shell.js reopens the pane when toggled).
+export function classicComposerPref() {
+  return localStorage.getItem(CLASSIC_KEY) === "1";
+}
+export function setClassicComposer(on) {
+  localStorage.setItem(CLASSIC_KEY, on ? "1" : "0");
 }
 
 // The plain backend — today's <textarea>, behaviour preserved to the letter

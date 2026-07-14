@@ -175,7 +175,7 @@ import {
   getBackfillMark as storeBackfillMark,
   runBackfill as storeRunBackfill,
 } from "/static/store.js";
-import { anyComposerHasText } from "/static/composer.js";
+import { anyComposerHasText, formatAsYouTypePref, setFormatAsYouType, classicComposerPref, setClassicComposer } from "/static/composer.js";
 
 const SESSION_KEY = "lchat_session";
 const ACTIVE_KEY = "lchat_active"; // last-open thread id, so a refresh lands back in it
@@ -538,6 +538,38 @@ function showThemePicker() {
     row.append(small, slider, big);
     card.appendChild(row);
   }
+
+  // Composer preferences (#531): "Format as you type" applies live to every
+  // mounted composer; "Classic composer" (the plain-textarea escape hatch)
+  // takes effect on the next thread open — reopening the current one here so
+  // the choice is visible immediately.
+  const composerLabel = document.createElement("label");
+  composerLabel.className = "field-label";
+  composerLabel.textContent = "Composer";
+  composerLabel.style.marginTop = "14px";
+  card.appendChild(composerLabel);
+  const toggleRow = (labelText, checked, onchange) => {
+    const row = document.createElement("label");
+    row.className = "composer-pref-row";
+    const box = document.createElement("input");
+    box.type = "checkbox";
+    box.checked = checked;
+    box.onchange = () => onchange(box.checked);
+    const txt = document.createElement("span");
+    txt.textContent = labelText;
+    row.append(box, txt);
+    card.appendChild(row);
+    return row;
+  };
+  toggleRow("Format as you type (**bold** becomes bold)", formatAsYouTypePref(), (on) => setFormatAsYouType(on));
+  toggleRow("Classic plain-text composer", classicComposerPref(), (on) => {
+    setClassicComposer(on);
+    // Remount the open thread's pane so the switch is immediate. Parked panes
+    // rebuild on their next open (appPaneCache entries are dropped).
+    for (const k of Object.keys(appPaneCache)) delete appPaneCache[k];
+    const active = localStorage.getItem(ACTIVE_KEY);
+    if (active && typeof openThreadById === "function") openThreadById(active);
+  });
 
   const foot = document.createElement("div");
   foot.className = "sheet-foot";
