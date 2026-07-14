@@ -46,7 +46,7 @@ struct ComposerField: UIViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
     func makeUIView(context: Context) -> GrowingTextView {
-        let tv = GrowingTextView()
+        let tv = GrowingTextView.makeWithComposerStack()
         tv.onPasteImage = onPasteImage
         tv.onEditLast = onEditLast
         tv.delegate = context.coordinator
@@ -107,10 +107,16 @@ struct ComposerField: UIViewRepresentable {
         func textViewDidChange(_ tv: UITextView) {
             guard let tv = tv as? GrowingTextView else { return }
             tv.editCounter &+= 1
+            tv.normalizeCaretLine() // a joined line settles on its first char's kind
             // Format-as-you-type runs before the binding sync so what the
             // binding sees is the post-rule text. Guarded against IME
             // composition and reentrancy inside.
-            if parent.formatAsYouType { tv.maybeApplyInlineRule() }
+            if parent.formatAsYouType {
+                let armed = tv.pendingRuleCheck
+                tv.maybeApplyInlineRule()
+                if armed { _ = tv.maybeApplyBlockTrigger() }
+            }
+            tv.setNeedsDisplay() // adornments (numbers especially) track edits
             // Kept SYNCHRONOUS on purpose. This fires only for user-driven edits
             // (a programmatic `tv.text` set does NOT call it), so it never runs
             // inside a SwiftUI view update — no "modifying state during update".
@@ -145,18 +151,25 @@ struct ComposerField: UIViewRepresentable {
                 return false
             }
             if replacement == "\n" {
-                // Desktop: Shift+Return falls through as a newline; a bare
-                // Return sends. Either way we swallow the keystroke so no
-                // stray newline lands in the field.
-                if parent.sendOnReturn, !growing.shiftHeld {
+                // Desktop: Shift+Return falls through structurally; a bare
+                // Return sends — EXCEPT inside a code fence, the one context
+                // that explicitly means multi-line content (the web's
+                // inCodeBlock gate). Touch Return is always structural: a new
+                // list item (an empty item exits), a quote line continues, a
+                // fence newline, else a plain break. Typed "\n"s carry the
+                // LINE KIND (blocks extend) but PLAIN inline style — the
+                // marked-break contract.
+                if parent.sendOnReturn, !growing.shiftHeld, !growing.inCodeBlock() {
                     parent.onSend()
                     return false
                 }
-                // A TYPED newline carries plain style — the marked-break
-                // contract (**a**\n**b** on the wire) — while the typing style
-                // is restored after, so continuing to type stays bold, like
-                // the web after Shift+Enter.
-                growing.insertPlainNewline()
+                growing.insertStructuralNewline()
+                return false
+            }
+            // Backspace at a block line's start lifts it back to a paragraph
+            // (a fence's first line dissolves the fence) — the web's
+            // Backspace-at-block-start behaviour.
+            if replacement.isEmpty, range.length == 1, growing.liftAtLineStartIfNeeded() {
                 return false
             }
             // Arm the format-as-you-type check: rules fire on single typed
@@ -284,7 +297,27 @@ final class GrowingTextView: UITextView {
         let strike = UIKeyCommand(input: "x", modifierFlags: [.command, .shift],
                                   action: #selector(toggleStrikeMark))
         commands.append(strike)
+        // The web composer's block shortcuts (Slack-style).
+        commands.append(UIKeyCommand(input: "7", modifierFlags: [.command, .shift],
+                                     action: #selector(toggleOrderedLine)))
+        commands.append(UIKeyCommand(input: "8", modifierFlags: [.command, .shift],
+                                     action: #selector(toggleBulletLine)))
+        commands.append(UIKeyCommand(input: "9", modifierFlags: [.command, .shift],
+                                     action: #selector(toggleQuoteLine)))
         return commands
+    }
+
+    @objc private func toggleOrderedLine() { toggleLineKind(.ordered(1)) }
+    @objc private func toggleBulletLine() { toggleLineKind(.bullet) }
+    @objc private func toggleQuoteLine() { toggleLineKind(.quote) }
+
+    private func toggleLineKind(_ kind: LineKind) {
+        let same: Bool
+        switch (lineKindAtCaret(), kind) {
+        case (.bullet, .bullet), (.quote, .quote), (.ordered, .ordered): same = true
+        default: same = false
+        }
+        setKindForCaretLine(same ? .paragraph : kind)
     }
 
     override func toggleBoldface(_ sender: Any?) { toggle(\.bold) }
@@ -350,7 +383,7 @@ final class GrowingTextView: UITextView {
     // ComposerRules, drift-gated against the web), swap the marker span for
     // the styled content. One Backspace (or ⌘Z) restores the literal.
     func maybeApplyInlineRule() {
-        guard pendingRuleCheck, !applyingRule, markedTextRange == nil else {
+        guard pendingRuleCheck, !applyingRule, markedTextRange == nil, !inCodeBlock() else {
             pendingRuleCheck = false
             return
         }
@@ -474,5 +507,324 @@ final class GrowingTextView: UITextView {
     override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
         shiftHeld = false
         super.pressesCancelled(presses, with: event)
+    }
+}
+
+// MARK: - Blocks (#890 stage 3)
+
+// Draws what the storage deliberately doesn't contain: bullets and numbers in
+// the 24pt gutter, quote bars, and the quiet box behind fence lines. Markers
+// never being characters is what keeps the caret math, copy behaviour and the
+// typeahead space trivially correct — the cost is this layout manager.
+final class ComposerLayoutManager: NSLayoutManager {
+    override func drawBackground(forGlyphRange glyphsToShow: NSRange, at origin: CGPoint) {
+        super.drawBackground(forGlyphRange: glyphsToShow, at: origin)
+        guard let storage = textStorage else { return }
+        let ns = storage.string as NSString
+        let charRange = characterRange(forGlyphRange: glyphsToShow, actualGlyphRange: nil)
+        var pos = charRange.location
+        while pos < NSMaxRange(charRange) || (pos == 0 && charRange.length == 0) {
+            let lineRange = ns.lineRange(for: NSRange(location: min(pos, max(0, ns.length - 1)), length: 0))
+            defer { pos = max(NSMaxRange(lineRange), pos + 1) }
+            guard lineRange.length > 0 || ns.length == 0 else { continue }
+            let probe = min(lineRange.location, max(0, storage.length - 1))
+            guard storage.length > 0,
+                  let kind = (storage.attribute(.composerLineKind, at: probe, effectiveRange: nil) as? ComposerLineKindAttr)?.kind
+            else { continue }
+            let glyphs = glyphRange(forCharacterRange: lineRange, actualCharacterRange: nil)
+            var fragRect = lineFragmentRect(forGlyphAt: min(glyphs.location, max(0, numberOfGlyphs - 1)), effectiveRange: nil)
+            fragRect.origin.x += origin.x
+            fragRect.origin.y += origin.y
+            switch kind {
+            case .bullet:
+                draw(marker: "•", in: fragRect)
+            case .ordered:
+                draw(marker: "\(orderedNumber(forLineAt: lineRange.location, in: storage, ns: ns)).", in: fragRect)
+            case .quote:
+                let bar = UIBezierPath(roundedRect: CGRect(x: fragRect.minX + 6, y: fragRect.minY + 1,
+                                                           width: 3, height: fragRect.height - 2), cornerRadius: 1.5)
+                UIColor.label.withAlphaComponent(0.35).setFill()
+                bar.fill()
+            case .fence:
+                let box = UIBezierPath(roundedRect: CGRect(x: fragRect.minX + 2, y: fragRect.minY,
+                                                           width: fragRect.width - 4, height: fragRect.height),
+                                       cornerRadius: 3)
+                UIColor.label.withAlphaComponent(0.08).setFill()
+                box.fill()
+            case .paragraph:
+                break
+            }
+        }
+    }
+
+    private func draw(marker: String, in fragRect: CGRect) {
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: UIFont.preferredFont(forTextStyle: .body),
+            .foregroundColor: UIColor.secondaryLabel,
+        ]
+        let size = (marker as NSString).size(withAttributes: attrs)
+        // Right-aligned in the gutter, just left of the 24pt indent.
+        (marker as NSString).draw(at: CGPoint(x: fragRect.minX + 20 - size.width,
+                                              y: fragRect.minY + (fragRect.height - size.height) / 2),
+                                  withAttributes: attrs)
+    }
+
+    // Numbers are derived, never stored: the run's first line's start plus the
+    // item's position within its contiguous ordered run — renumbering on
+    // insert/delete is just a redraw.
+    private func orderedNumber(forLineAt location: Int, in storage: NSTextStorage, ns: NSString) -> Int {
+        guard storage.length > 0 else { return 1 }
+        var start = 1
+        var stepsBack = 0
+        var lineStart = location
+        while true {
+            let probe = min(lineStart, storage.length - 1)
+            guard let attr = storage.attribute(.composerLineKind, at: probe, effectiveRange: nil) as? ComposerLineKindAttr,
+                  case .ordered(let n) = attr.kind else { break }
+            start = n
+            guard lineStart > 0 else { break }
+            let prevLine = ns.lineRange(for: NSRange(location: lineStart - 1, length: 0))
+            guard prevLine.location < lineStart,
+                  let prevAttr = storage.attribute(.composerLineKind, at: min(prevLine.location, storage.length - 1), effectiveRange: nil) as? ComposerLineKindAttr,
+                  case .ordered = prevAttr.kind else { break }
+            stepsBack += 1
+            lineStart = prevLine.location
+        }
+        return start + stepsBack
+    }
+}
+
+// The block half of the field: line kinds live in .composerLineKind (spanning
+// each line incl. its "\n"), rendering derives from them (indent via
+// paragraph style, adornments drawn by ComposerLayoutManager), and the
+// Enter/Backspace matrix + "- "/"1. "/"> "/``` triggers mirror the web
+// composer exactly.
+extension GrowingTextView {
+    // The explicit TextKit-1 stack: deterministic layout-manager drawing (a
+    // plain UITextView() on iOS 17 boots TextKit 2, where accessing
+    // `layoutManager` downgrades mid-flight — build the classic stack up
+    // front instead).
+    static func makeWithComposerStack() -> GrowingTextView {
+        let storage = NSTextStorage()
+        let layout = ComposerLayoutManager()
+        storage.addLayoutManager(layout)
+        let container = NSTextContainer(size: CGSize(width: 0, height: CGFloat.greatestFiniteMagnitude))
+        container.widthTracksTextView = true
+        layout.addTextContainer(container)
+        return GrowingTextView(frame: .zero, textContainer: container)
+    }
+
+    // ---- kind queries + mutations ----
+
+    func lineKind(at location: Int) -> LineKind {
+        guard textStorage.length > 0 else { return .paragraph }
+        let ns = text as NSString
+        let line = ns.lineRange(for: NSRange(location: min(location, ns.length), length: 0))
+        let probe = min(line.location, textStorage.length - 1)
+        return (textStorage.attribute(.composerLineKind, at: probe, effectiveRange: nil) as? ComposerLineKindAttr)?.kind ?? .paragraph
+    }
+
+    func lineKindAtCaret() -> LineKind { lineKind(at: selectedRange.location) }
+
+    var caretLineIsEmpty: Bool {
+        let ns = text as NSString
+        let line = ns.lineRange(for: NSRange(location: min(selectedRange.location, ns.length), length: 0))
+        return ns.substring(with: line).trimmingCharacters(in: .newlines).isEmpty
+    }
+
+    func inCodeBlock() -> Bool {
+        if case .fence = lineKindAtCaret() { return true }
+        return false
+    }
+
+    private func paragraphStyle(for kind: LineKind) -> NSParagraphStyle? {
+        switch kind {
+        case .bullet, .ordered, .quote:
+            let style = NSMutableParagraphStyle()
+            style.headIndent = 24
+            style.firstLineHeadIndent = 24
+            return style
+        case .fence:
+            let style = NSMutableParagraphStyle()
+            style.headIndent = 8
+            style.firstLineHeadIndent = 8
+            return style
+        case .paragraph:
+            return nil
+        }
+    }
+
+    /// Stamp a kind over the caret's whole line (incl. its "\n"), with undo
+    /// and the attribute-only delegate poke. Fences get mono + no inline
+    /// marks (code_block has marks:"" on the web schema too).
+    func setKindForCaretLine(_ kind: LineKind) {
+        let ns = text as NSString
+        let line = ns.lineRange(for: NSRange(location: min(selectedRange.location, ns.length), length: 0))
+        setKind(kind, over: line)
+    }
+
+    func setKind(_ kind: LineKind, over lineRange: NSRange) {
+        guard lineRange.length > 0 || textStorage.length == 0 else { return }
+        let range = NSRange(location: lineRange.location,
+                            length: min(lineRange.length, textStorage.length - lineRange.location))
+        let before = textStorage.attributedSubstring(from: range)
+        undoManager?.registerUndo(withTarget: self) { tv in
+            tv.textStorage.replaceCharacters(in: range, with: before)
+            tv.delegate?.textViewDidChange?(tv)
+        }
+        textStorage.beginEditing()
+        if kind == .paragraph {
+            textStorage.removeAttribute(.composerLineKind, range: range)
+            textStorage.removeAttribute(.paragraphStyle, range: range)
+        } else {
+            textStorage.addAttribute(.composerLineKind, value: ComposerLineKindAttr(kind), range: range)
+            if let style = paragraphStyle(for: kind) {
+                textStorage.addAttribute(.paragraphStyle, value: style, range: range)
+            }
+            if case .fence = kind {
+                textStorage.removeAttribute(.composerStyle, range: range)
+                textStorage.removeAttribute(.strikethroughStyle, range: range)
+                textStorage.addAttribute(.font, value: UIFont.monospacedSystemFont(ofSize: baseBodyFont.pointSize * 0.92, weight: .regular), range: range)
+            }
+        }
+        textStorage.endEditing()
+        // Typed text on this line inherits the kind through typingAttributes.
+        var attrs = typingAttributes
+        if kind == .paragraph {
+            attrs[.composerLineKind] = nil
+            attrs[.paragraphStyle] = nil
+            attrs[.font] = baseBodyFont
+        } else {
+            attrs[.composerLineKind] = ComposerLineKindAttr(kind)
+            if let style = paragraphStyle(for: kind) { attrs[.paragraphStyle] = style }
+            if case .fence = kind {
+                attrs[.composerStyle] = nil
+                attrs[.font] = UIFont.monospacedSystemFont(ofSize: baseBodyFont.pointSize * 0.92, weight: .regular)
+            }
+        }
+        typingAttributes = attrs
+        setNeedsDisplay()
+        delegate?.textViewDidChange?(self)
+    }
+
+    // ---- the Enter matrix (structural newlines) ----
+
+    /// Touch Return / Shift+Return: new list item (an EMPTY item exits the
+    /// list), a quote line continues the quote, a fence gets a plain newline
+    /// inside, a paragraph gets a plain break. The "\n" itself carries the
+    /// line kind (so the block extends) but PLAIN inline style — the
+    /// marked-break contract.
+    func insertStructuralNewline() {
+        let kind = lineKindAtCaret()
+        switch kind {
+        case .bullet, .ordered:
+            if caretLineIsEmpty {
+                setKindForCaretLine(.paragraph) // empty item exits the list
+                return
+            }
+            fallthrough
+        case .quote, .fence:
+            let saved = typingAttributes
+            var attrs = baseAttributes
+            attrs[.composerLineKind] = ComposerLineKindAttr(kind)
+            if let style = paragraphStyle(for: kind) { attrs[.paragraphStyle] = style }
+            typingAttributes = attrs
+            insertText("\n")
+            typingAttributes = saved
+        case .paragraph:
+            insertPlainNewline()
+        }
+    }
+
+    /// Backspace at a block line's start lifts it back to a paragraph — a
+    /// fence's FIRST line dissolves the whole fence. Returns whether consumed.
+    func liftAtLineStartIfNeeded() -> Bool {
+        let caret = selectedRange.location
+        guard selectedRange.length == 0, caret > 0 || textStorage.length > 0 else { return false }
+        let ns = text as NSString
+        let line = ns.lineRange(for: NSRange(location: min(caret, ns.length), length: 0))
+        guard caret == line.location else { return false }
+        let kind = lineKind(at: caret)
+        switch kind {
+        case .paragraph:
+            return false
+        case .fence:
+            // Whole contiguous fence run → paragraphs.
+            var start = line.location
+            while start > 0 {
+                let prev = ns.lineRange(for: NSRange(location: start - 1, length: 0))
+                guard case .fence = lineKind(at: prev.location) else { break }
+                start = prev.location
+            }
+            var end = NSMaxRange(line)
+            while end < ns.length {
+                guard case .fence = lineKind(at: end) else { break }
+                end = NSMaxRange(ns.lineRange(for: NSRange(location: end, length: 0)))
+            }
+            if line.location == start {
+                let run = NSRange(location: start, length: end - start)
+                setKind(.paragraph, over: run)
+                textStorage.addAttribute(.font, value: baseBodyFont, range: NSRange(location: run.location, length: min(run.length, textStorage.length - run.location)))
+                return true
+            }
+            return false
+        default:
+            setKindForCaretLine(.paragraph)
+            return true
+        }
+    }
+
+    /// A deletion can join two lines of different kinds — the joined line
+    /// settles on its FIRST character's kind (the web's join behaviour),
+    /// quietly (no undo entry: it's part of the same edit).
+    func normalizeCaretLine() {
+        guard textStorage.length > 0 else { return }
+        let ns = text as NSString
+        let line = ns.lineRange(for: NSRange(location: min(selectedRange.location, ns.length), length: 0))
+        guard line.length > 0 else { return }
+        let range = NSRange(location: line.location, length: min(line.length, textStorage.length - line.location))
+        let kind = (textStorage.attribute(.composerLineKind, at: range.location, effectiveRange: nil) as? ComposerLineKindAttr)?.kind ?? .paragraph
+        var mixed = false
+        textStorage.enumerateAttribute(.composerLineKind, in: range) { value, _, stop in
+            let k = (value as? ComposerLineKindAttr)?.kind ?? .paragraph
+            if k != kind { mixed = true; stop.pointee = true }
+        }
+        guard mixed else { return }
+        textStorage.beginEditing()
+        if kind == .paragraph {
+            textStorage.removeAttribute(.composerLineKind, range: range)
+            textStorage.removeAttribute(.paragraphStyle, range: range)
+        } else {
+            textStorage.addAttribute(.composerLineKind, value: ComposerLineKindAttr(kind), range: range)
+            if let style = paragraphStyle(for: kind) {
+                textStorage.addAttribute(.paragraphStyle, value: style, range: range)
+            }
+        }
+        textStorage.endEditing()
+    }
+
+    // ---- "- " / "1. " / "> " / ``` triggers ----
+
+    func maybeApplyBlockTrigger() -> Bool {
+        guard lineKindAtCaret() == .paragraph, selectedRange.length == 0 else { return false }
+        let caret = selectedRange.location
+        let ns = text as NSString
+        let line = ns.lineRange(for: NSRange(location: min(caret, ns.length), length: 0))
+        let upToCaret = NSRange(location: line.location, length: caret - line.location)
+        guard upToCaret.length > 0,
+              let trigger = blockTrigger(lineUpToCaret: ns.substring(with: upToCaret)) else { return false }
+        let kind: LineKind
+        switch trigger {
+        case .bullet: kind = .bullet
+        case .ordered(let start): kind = .ordered(start)
+        case .quote: kind = .quote
+        case .fence: kind = .fence(lang: "")
+        }
+        // Delete the typed prefix, then stamp the (now shorter) line.
+        textStorage.replaceCharacters(in: upToCaret, with: "")
+        selectedRange = NSRange(location: line.location, length: 0)
+        setKindForCaretLine(kind)
+        ruleUndoStamp = editCounter
+        return true
     }
 }

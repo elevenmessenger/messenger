@@ -52,7 +52,7 @@ public enum InlineNode: Equatable {
 
 // MARK: - Lines (what the editor derives from NSTextStorage)
 
-public enum LineKind: Equatable {
+public enum LineKind: Equatable, Hashable {
     case paragraph
     case bullet
     case ordered(Int) // the displayed number; grouping normalizes to the run's first
