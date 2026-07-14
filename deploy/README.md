@@ -14,9 +14,10 @@ ssh root@<box> '/opt/lchat/lchat add-instance chat.example.com'
 # 3. operator setup — the last thing the root session does before retiring itself:
 #    create a named account per operator (groups lchat-operators + systemd-journal),
 #    install deploy/sudoers-operators -> /etc/sudoers.d/lchat-operators (0440)
-#    and deploy/lchat-env-install -> /usr/local/sbin/ (0755), add each operator's
-#    WireGuard peer, close public 22, and set PermitRootLogin no
-#    (drop-in /etc/ssh/sshd_config.d/60-lchat-noroot.conf)
+#    and deploy/lchat-env-install + deploy/lchat-svc -> /usr/local/sbin/ (0755),
+#    add each operator's WireGuard peer, close public 22, and set
+#    PermitRootLogin no (drop-in /etc/ssh/sshd_config.d/10-lchat-noroot.conf —
+#    the 10- prefix wins sshd's first-match over the 50-hardening.conf default)
 ```
 
 `lchat bootstrap` embeds the unit files (source `deploy/systemd/`) and writes
