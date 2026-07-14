@@ -139,7 +139,13 @@ Readings:
 ## Re-deriving
 
 Update the two snapshot tables (input rates + estimates) and the date stamps;
-the formulas don't change. Current prices live in the provisioner's price book
+the formulas don't change. **This document publishes:** the status site's
+Economics page (`web/status/economics.{html,json}`) is the public snapshot of
+these tables — update it in the same change and copy it to the box
+(`docs/status.md § Keeping the tier-economics page current`; the contract
+test pins the arithmetic). Two numbers stay out of the public copy by
+design: the per-box instance cap and the box disk size (the status site's
+capacity privacy rule — band words, never cap values). Current prices live in the provisioner's price book
 (`LCHAT_STRIPE_PRICES` on the cloud service; see
 `cloud-provisioner.md § Billing`); money truth lives in the Stripe dashboard;
 entitlement truth in the provisioner ledger. Related: #550 (architecture +

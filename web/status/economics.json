@@ -1,0 +1,30 @@
+{
+  "as_of": "2026-07-11",
+  "currency": "eur",
+  "free_spaces_per_account": 3,
+  "price_book": [
+    { "tier": "Family", "yearly_cents": 500 },
+    { "tier": "Community & Friends", "monthly_cents": 400, "yearly_cents": 4000 },
+    { "tier": "Business", "monthly_cents": 9900, "yearly_cents": 99900 }
+  ],
+  "storage_allowances": [
+    { "tier": "Free", "gb": 1 },
+    { "tier": "Family", "gb": 5 },
+    { "tier": "Community & Friends", "gb": 10 },
+    { "tier": "Business", "gb": 25 }
+  ],
+  "input_rates": [
+    { "input": "Stripe fee (EU consumer card)", "rate": "1.5% + €0.25 per charge", "source": "Stripe pricing; EUR settlement, no FX" },
+    { "input": "Attachment storage (R2)", "rate": "~€0.014 per GB-month", "source": "$0.015, zero egress" },
+    { "input": "DB snapshots (S3)", "rate": "~€0.021 per GB-month", "source": "$0.023" },
+    { "input": "Box (whole cloud plane)", "rate": "~€35 per month", "source": "Hetzner + fixed services" },
+    { "input": "Resident-process slot", "rate": "~€0.81 per month", "source": "the box rate divided across its full instance capacity" }
+  ],
+  "estimates": [
+    { "plan": "Family", "billing": "yearly", "gross_year_cents": 500, "net_year_cents": 468, "profile": "10 members, 5 GB, mostly asleep", "cost_year_cents": 100, "profit_year_cents": 370, "margin_pct": 74, "break_even_gb": 28 },
+    { "plan": "Community & Friends", "billing": "yearly", "gross_year_cents": 4000, "net_year_cents": 3915, "profile": "40 members, 25 GB, awake ~20%", "cost_year_cents": 630, "profit_year_cents": 3290, "margin_pct": 82, "break_even_gb": 230 },
+    { "plan": "Community & Friends", "billing": "monthly", "gross_year_cents": 4800, "net_year_cents": 4428, "profile": "40 members, 25 GB, awake ~20%", "cost_year_cents": 630, "profit_year_cents": 3800, "margin_pct": 79, "break_even_gb": 265 },
+    { "plan": "Business", "billing": "yearly", "gross_year_cents": 99900, "net_year_cents": 98377, "profile": "150 members, 100 GB, awake ~50%", "cost_year_cents": 2200, "profit_year_cents": 96200, "margin_pct": 96, "break_even_gb": 5900 },
+    { "plan": "Business", "billing": "monthly", "gross_year_cents": 118800, "net_year_cents": 116718, "profile": "150 members, 100 GB, awake ~50%", "cost_year_cents": 2200, "profit_year_cents": 114500, "margin_pct": 96, "break_even_gb": 7000 }
+  ]
+}
