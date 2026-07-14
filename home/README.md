@@ -89,20 +89,21 @@ hostname once; changing it orphans existing passkeys. Deploy with
 `./deploy/miren/home.sh <instance> <hostname>` (data-safe redeploys, same rules as
 `deploy/miren.sh`: never delete the app to update it).
 
-### Optional: serving the planet-scale guide at /guide/
+### Optional: serving the planet-scale guide at /infrastructure/
 
-`LCHAT_HOME_GUIDE_DIR=<path>` serves the operator guide
-(`docs/planet-scale-guide/` in this repo) at `/guide/`, read straight from
-that directory on disk — unset (the default) means the route 404s. The
-guide's source stays in the repo; only a deploy step copies its built files
-onto the box:
+`LCHAT_HOME_INFRASTRUCTURE_DIR=<path>` serves the operator guide
+(`docs/planet-scale-guide/` in this repo) at `/infrastructure/`, read
+straight from that directory on disk — unset (the default) means the route
+404s. The guide's source stays in the repo; only a deploy step copies its
+built files onto the box:
 
 ```sh
-scp -r docs/planet-scale-guide/* root@<box>:/data/guide/
-# then set LCHAT_HOME_GUIDE_DIR=/data/guide in home's environment and restart
+scp -r docs/planet-scale-guide/* root@<box>:/data/infrastructure/
+# then set LCHAT_HOME_INFRASTRUCTURE_DIR=/data/infrastructure in home's
+# environment and restart
 ```
 
 Re-run the `scp` (it overwrites in place) whenever the guide changes; no
 restart is needed for guide-only content updates since it's read from disk on
 every request, not cached in the process. A restart is only needed the first
-time `LCHAT_HOME_GUIDE_DIR` is set.
+time `LCHAT_HOME_INFRASTRUCTURE_DIR` is set.
