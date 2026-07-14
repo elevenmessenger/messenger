@@ -28,6 +28,9 @@ jobs:
         with:
           sparse-checkout: docs/planet-scale-guide
           sparse-checkout-cone-mode: true
+          # Read-only source checkout; the push below uses the website
+          # checkout's own WEBSITE_REPO_TOKEN, not this credential.
+          persist-credentials: false
 
       - name: Check for the website repo token
         id: check-token
