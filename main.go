@@ -4365,18 +4365,23 @@ func (s *Server) setSettings(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if body.AIEnabled != nil {
-		was := s.db.aiEnabled()
+		// EXPLICIT consent is what signals, not the implicit default:
+		// aiEnabled() reads true on a fresh space (absent key, the compat
+		// default), so a plain was/now comparison would swallow the very
+		// first "Bring Eleven in" — the feature's core case. Explicitly-on
+		// before the write is the one state that stays silent.
+		wasExplicitlyOn := s.db.aiEnabledExplicitly()
 		if err := s.db.setAIEnabled(*body.AIEnabled); err != nil {
 			httpError(w, http.StatusInternalServerError, "db error")
 			return
 		}
-		// Flipping AI on asks the provisioner to make sure this space's
+		// An explicit enable asks the provisioner to make sure this space's
 		// sidecar exists (#858) — from ANY admin surface (setup flow, admin
 		// console, Admin app), so the toggle and the provisioning can't
 		// drift. Async and best-effort: idempotent end to end, no-op on
 		// self-hosted instances (no meter env), and a lost signal is
 		// re-sent by the next flip.
-		if !was && *body.AIEnabled {
+		if *body.AIEnabled && !wasExplicitlyOn {
 			go s.signalAIOptIn()
 		}
 	}

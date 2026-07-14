@@ -135,6 +135,17 @@ func (db *DB) aiEnabled() bool {
 	v, ok, _ := db.getConfig("ai_enabled")
 	return !ok || v == "1"
 }
+
+// aiEnabledExplicitly distinguishes "on because nothing was ever written"
+// (the compat default above) from "an admin explicitly said yes". The AI
+// opt-in signal (#858) keys on the latter: a fresh space's first "Bring
+// Eleven in" must count as consent even though the implicit default already
+// read true — and the default-on reading itself is harmless there, because
+// no sidecar exists until that explicit consent asks for one.
+func (db *DB) aiEnabledExplicitly() bool {
+	v, ok, _ := db.getConfig("ai_enabled")
+	return ok && v == "1"
+}
 func (db *DB) setAIEnabled(on bool) error { return db.setConfig("ai_enabled", boolStr(on)) }
 
 func (db *DB) botsEnabled() bool {

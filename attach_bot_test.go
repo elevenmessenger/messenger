@@ -208,15 +208,20 @@ func TestSetSettingsAIFlipSignals(t *testing.T) {
 			}
 		}
 	}
-	set(false) // default is on; make the next write a real transition
+	// THE core case: a fresh space's FIRST explicit "yes" signals, even
+	// though the implicit default already read as on (the reviewer-caught
+	// bug — a was/now comparison against the default swallowed it).
 	set(true)
 	waitSignal(true)
-	// Re-sending true is not a transition; turning off never signals.
+	// Re-sending true is not new consent; turning off never signals.
 	set(true)
 	set(false)
 	select {
 	case <-signals:
-		t.Fatal("non-transition writes must not signal")
+		t.Fatal("non-consent writes must not signal")
 	case <-time.After(300 * time.Millisecond):
 	}
+	// Off → on is consent again (the re-enable path re-asks the provisioner).
+	set(true)
+	waitSignal(true)
 }
