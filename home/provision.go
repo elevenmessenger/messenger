@@ -48,7 +48,10 @@ func newCloudProvisioner(url, token string) *cloudProvisioner {
 // so the page can hide UI it can't serve. Public: it reveals only a boolean,
 // never a token or endpoint that would work without one.
 func (s *Server) featuresHandler(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"spaces": s.cloud != nil})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"spaces": s.cloud != nil,
+		"demo":   s.demo != nil && s.cloud != nil,
+	})
 }
 
 // challengeHandler: POST /api/spaces/challenge — mint a proof-of-work

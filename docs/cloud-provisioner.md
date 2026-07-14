@@ -358,9 +358,23 @@ Three deliberate inversions of the free-space rules:
   slot for its 24h life; the live-demo cap bounds how many.
 
 Demos take a `demo` key in `LCHAT_CLOUD_STORAGE_CAPS` (falling back to the
-`free` cap when absent). This slice ships dark — home never sends
-`kind=demo` yet; the per-IP semaphore + cooldown + adaptive proof-of-work
-gates land before any surface does.
+`free` cap when absent).
+
+**The home-side gates** (`home/demo.go`, on with `LCHAT_HOME_DEMO=1` —
+default off): `POST /api/demo/challenge` + `POST /api/demo`, the one
+account-free creation path, so the graduated-friction ladder is the whole
+boundary — **mandatory adaptive hashcash** (base `LCHAT_DEMO_POW_BITS`,
+default 18; +1 bit at 5 creates in the trailing hour and another per
+doubling, with the difficulty sealed inside each challenge so escalation
+never voids honest work in flight), and **one demo per IP bucket per
+cycle** (IPv6 at /56; blocked from creation until expiry + one full TTL
+again, so serial recreation converges to one rolling slot). Buckets are
+HMACs under a per-process random key — no raw IP is ever stored, nothing
+links across a restart, and a failed create never burns the bucket. The
+client IP comes from the router's `X-Forwarded-For` stamp.
+`GET /api/features` advertises `demo` so clients can show the button only
+where it works. No UI sends any of this yet — the surface (home's "Try it
+now" + the countdown/claim banner) is the next slice.
 
 ## The storage meter (#668 slice 1)
 
