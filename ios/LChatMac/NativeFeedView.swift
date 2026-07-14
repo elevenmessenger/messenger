@@ -220,8 +220,10 @@ struct NativeFeedView: View {
     // Deliberately NOT persisted — it's a peek, not a mode.
     @State private var timesReveal: CGFloat = 0
     // The feed's window frame + the swipe monitor handle, for routing
-    // horizontal scroll events (vertical ones pass through untouched).
-    @State private var paneFrame: CGRect = .zero
+    // horizontal scroll events (vertical ones pass through untouched). The
+    // frame is a LiveFrame — read lazily at scroll-event time, never tracked
+    // with a per-frame `onChange(of: CGRect)` (window-resize churn — #899).
+    @State private var paneFrame = LiveFrame()
     @State private var swipeMonitor: Any?
     // Identifies this feed's registration on the shared drop router, so a
     // stale unregister (a thread switch's old feed disappearing after the new
@@ -281,10 +283,17 @@ struct NativeFeedView: View {
                             // (jump-without-scroll). Writes to the frame store,
                             // never to state.
                             .background(GeometryReader { g in
-                                let f = g.frame(in: .named("feed"))
+                                // Direct side-effect write on every layout pass —
+                                // NOT `.onChange(of: CGRect)`. Observing this
+                                // per-frame value fired SwiftUI's "onChange(of:
+                                // CGRect) action tried to update multiple times
+                                // per frame" churn (×every visible row) during a
+                                // window maximise/restore (#899). The store has
+                                // no @Published, so the write invalidates nothing
+                                // (see FrameStore) — this keeps `rows` just as
+                                // current, minus the observation.
+                                let _ = (frames.rows[m.id] = g.frame(in: .named("feed")))
                                 Color.clear
-                                    .onAppear { frames.rows[m.id] = f }
-                                    .onChange(of: f) { _, f in frames.rows[m.id] = f }
                                     .onDisappear { frames.rows.removeValue(forKey: m.id) }
                             })
                             // Scroll-back: the oldest row materialising means the
@@ -513,12 +522,8 @@ struct NativeFeedView: View {
             if let instance { await NativeFeedModelCache.shared.pollIntegrity(for: instance) }
         }
         // Track the feed's window frame so the swipe monitor only claims
-        // scroll events that happen over it.
-        .background(GeometryReader { g in
-            Color.clear
-                .onAppear { paneFrame = g.frame(in: .global) }
-                .onChange(of: g.frame(in: .global)) { _, f in paneFrame = f }
-        })
+        // scroll events that happen over it (read lazily — see paneFrame).
+        .trackingFrame(into: paneFrame)
         .onAppear {
             model.start() // idempotent — a parked model is already live
             frames.isActive = isActive
@@ -649,7 +654,7 @@ struct NativeFeedView: View {
             // Window coords are bottom-left; SwiftUI's .global is top-left.
             let p = event.locationInWindow
             let point = CGPoint(x: p.x, y: content.bounds.height - p.y)
-            guard paneFrame.contains(point) else { return event }
+            guard paneFrame.rect.contains(point) else { return event }
 
             // The release event arrives with ZERO deltas, so it must be
             // handled before any horizontal-dominance check — that guard
