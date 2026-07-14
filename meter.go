@@ -126,6 +126,11 @@ func (s *cloudServer) meterOnce() (metered int) {
 	if metered > 0 {
 		log.Printf("cloud: meter: refreshed %d space(s)", metered)
 	}
+	// The free-pool gauge rides the same sweep (pool.go): the storage figures
+	// it reads from the ledger were refreshed moments ago.
+	if s.pool.enabled() {
+		s.poolSweep(time.Now())
+	}
 	return metered
 }
 

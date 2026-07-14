@@ -49,6 +49,11 @@ type billingTier struct {
 	Name  string `json:"name"`
 	Label string `json:"label"`
 	Price string `json:"price"`
+	// NetEURYear is what one subscription nets per year after fees — the free
+	// pool's revenue input (docs/free-pool.md), keeping the standing property
+	// that the server never asks Stripe what a price costs. Optional and
+	// additive: entries without it contribute nothing to the pool budget.
+	NetEURYear float64 `json:"net_eur_year"`
 }
 
 // stripeBilling holds the cloud service's Stripe configuration. nil on a

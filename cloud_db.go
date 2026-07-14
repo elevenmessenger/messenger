@@ -76,7 +76,10 @@ CREATE TABLE IF NOT EXISTS creates_log (
 	if err := db.migrateMeter(); err != nil {
 		return err
 	}
-	return db.migrateUsage()
+	if err := db.migrateUsage(); err != nil {
+		return err
+	}
+	return db.migratePool()
 }
 
 // migrateUsage (#857): the per-space usage ledger — quantities only (token
@@ -661,6 +664,76 @@ func (db *cloudDB) allFinalizedSpaces() ([]meterRow, error) {
 		out = append(out, m)
 	}
 	return out, rows.Err()
+}
+
+// migratePool adds the free-pool gauge's history table (docs/free-pool.md):
+// one row per meter sweep, enough for the control loop, the admin API, and
+// eventually the status page. Additive like every other migration here.
+func (db *cloudDB) migratePool() error {
+	_, err := db.sql.Exec(`
+CREATE TABLE IF NOT EXISTS pool_meter (
+  ts              INTEGER PRIMARY KEY,
+  free_count      INTEGER NOT NULL,
+  demo_count      INTEGER NOT NULL,
+  paid_count      INTEGER NOT NULL,
+  free_cost_day   REAL NOT NULL,
+  total_cost_day  REAL NOT NULL,
+  net_revenue_day REAL NOT NULL,
+  budget_day      REAL NOT NULL,
+  pressure        REAL NOT NULL
+);`)
+	return err
+}
+
+// poolRows is the pool gauge's sweep set: what the budget math needs to know
+// about every finalized space. NetEURYear stays zero here — the DB layer
+// doesn't know the price book; the sweep resolves it.
+func (db *cloudDB) poolRows() ([]poolRow, error) {
+	rows, err := db.sql.Query(
+		`SELECT entitlement, tier, storage_bytes FROM spaces WHERE host IS NOT NULL`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []poolRow
+	for rows.Next() {
+		var r poolRow
+		if err := rows.Scan(&r.Entitlement, &r.Tier, &r.StorageBytes); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// insertPoolMeter records one gauge reading and prunes history past ~400 days
+// (a year of context plus slack; the table stays a few thousand rows).
+func (db *cloudDB) insertPoolMeter(ts int64, r poolReading) error {
+	if _, err := db.sql.Exec(
+		`INSERT OR REPLACE INTO pool_meter
+		   (ts, free_count, demo_count, paid_count, free_cost_day, total_cost_day, net_revenue_day, budget_day, pressure)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		ts, r.FreeCount, r.DemoCount, r.PaidCount, r.FreeCostDay, r.TotalCostDay, r.NetRevenueDay, r.BudgetDay, r.Pressure,
+	); err != nil {
+		return err
+	}
+	_, err := db.sql.Exec(`DELETE FROM pool_meter WHERE ts < ?`, ts-400*24*3600)
+	return err
+}
+
+// latestPoolMeter reads the newest gauge reading (ok=false: never swept).
+func (db *cloudDB) latestPoolMeter() (ts int64, r poolReading, ok bool, err error) {
+	err = db.sql.QueryRow(
+		`SELECT ts, free_count, demo_count, paid_count, free_cost_day, total_cost_day, net_revenue_day, budget_day, pressure
+		   FROM pool_meter ORDER BY ts DESC LIMIT 1`,
+	).Scan(&ts, &r.FreeCount, &r.DemoCount, &r.PaidCount, &r.FreeCostDay, &r.TotalCostDay, &r.NetRevenueDay, &r.BudgetDay, &r.Pressure)
+	if err == sql.ErrNoRows {
+		return 0, r, false, nil
+	}
+	if err != nil {
+		return 0, r, false, err
+	}
+	return ts, r, true, nil
 }
 
 // spaceBillingByID reads the billing state a quota push needs.

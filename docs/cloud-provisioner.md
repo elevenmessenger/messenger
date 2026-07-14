@@ -405,6 +405,32 @@ every space streams (the pre-ladder status quo). What the classes mean —
 sync cadence, loss windows, and the graceful-flush guarantee — lives with
 the mechanism in `registry.go` and the ops guide.
 
+## The free-pool gauge (docs/free-pool.md slice 1)
+
+The free pool runs the free tier as a budget: free + demo spend must never
+exceed a configured share of total cost, funded by paid revenue with an
+operator floor. **Slice 1 is a gauge only** — it computes and records, gates
+nothing, and ships off by default. At the end of each meter sweep the cloud
+service estimates every ledger space's daily cost from a declared cost model
+(`LCHAT_POOL_COSTS`, defaults = the docs/free-pool.md snapshot), derives
+
+```
+budget_day = min( X% × total_cost_day, max(floor, Y% × net_revenue_day) )
+pressure   = free_cost_day / budget_day
+```
+
+and records one `pool_meter` row (pruned past ~400 days) plus a log line.
+Knobs: `LCHAT_POOL_MAX_SHARE` (X — **0/unset = gauge off**),
+`LCHAT_POOL_REVENUE_SHARE` (Y, default 30), `LCHAT_POOL_BASE_EUR_DAY`
+(default 0.20), `LCHAT_POOL_DEMO_SHARE` (default 20, reserved for the demo
+tier). Revenue comes from an additive `net_eur_year` field per tier in
+`LCHAT_STRIPE_PRICES` (entries without it fund the pool as €0 and log a
+startup warning). `GET /api/pool` (admin token) serves the latest reading —
+labelled an estimate, because it is one: derived from declared constants,
+not metered. Admission control (`free_pool_full`) and demo coupling are
+later slices, armed only after the gauge has been watched — the reaper's
+dry-run-then-arm pattern.
+
 ## Billing (Stripe) — tiers, quota exemption, no metering
 
 Optional space upgrades (`billing.go`): a person who created a space can pay a
