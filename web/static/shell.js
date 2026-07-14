@@ -3871,7 +3871,7 @@ async function openThread(id) {
   // the pane (mobile navigates list → thread). No flash, no wiped draft.
   if (id === activeId) {
     document.getElementById("tt").classList.add("show-thread");
-    if (!isCoarse) document.getElementById("text").focus();
+    focusChatComposer(); // self-guards: no-op on touch / when another field holds focus
     return;
   }
   if (activeId) stashAppPane(activeId); // park the outgoing app-thread's full-pane root
@@ -3918,6 +3918,12 @@ async function openThread(id) {
   }
   if (renderApp) {
     await openAppThreadView(id, myOpen, renderApp, threadApp[id] || null);
+    // Land ready to type. The fresh-mount path focuses in chat.js as it
+    // builds; the instant-restore path re-attaches a parked root without
+    // rebuilding, so it needs this nudge. focusChatComposer self-guards
+    // (touch, another editable focused); embed's focus belongs to the
+    // native composer.
+    if (myOpen === openSeq && !embed) focusChatComposer();
     return;
   }
   // No feed to mount for this thread. Never leave the outgoing thread's feed
