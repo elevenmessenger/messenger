@@ -22,7 +22,7 @@
 // reducer shape here is deliberately snapshot-ready.
 
 import { BOT_COMMANDS } from "./bot-commands.js";
-import { richTokens } from "./format.js";
+import { parseMessage, renderTree } from "./markdown.js";
 
 const apps = [];
 const typeOwner = new Map(); // event type → owning app
@@ -1486,36 +1486,14 @@ export function motionOK() {
 // ({ label, run } — minted locally, so they bypass the untrusted-payload
 // whitelist) sit below.
 //
-// Notice bodies render the same safe inline formatting as chat messages, so a
-// command example in `backticks` shows as monospace code (and **bold**, links,
-// etc. work too). Built from richTokens as text nodes + a single wrapper element
-// each — never innerHTML, so untrusted text (a to-do name in a confirmation)
-// stays inert.
-const NOTICE_MARK_TAG = { b: "strong", i: "em", s: "s", code: "code" };
+// Notice bodies render the same allowlisted CommonMark subset as chat messages
+// (markdown.js, #531), so a command example in `backticks` shows as monospace
+// code (and **bold**, links, lists etc. work too). renderTree builds DOM from
+// text nodes + wrapper elements — never innerHTML, so untrusted text (a to-do
+// name in a confirmation) stays inert. No mention hook here: notices are
+// machine-authored, not member prose.
 function renderNoticeBody(text, el) {
-  for (const tok of richTokens(text)) {
-    if (tok.href) {
-      const a = document.createElement("a");
-      a.href = tok.href;
-      a.target = "_blank";
-      a.rel = "noopener noreferrer";
-      a.textContent = tok.text;
-      el.appendChild(a);
-    } else if (tok.mark === "bi") {
-      // ***bold italic*** — the one combined mark: em nested inside strong.
-      const b = document.createElement("strong");
-      const i = document.createElement("em");
-      i.textContent = tok.text;
-      b.appendChild(i);
-      el.appendChild(b);
-    } else if (tok.mark) {
-      const w = document.createElement(NOTICE_MARK_TAG[tok.mark]);
-      w.textContent = tok.text;
-      el.appendChild(w);
-    } else {
-      el.appendChild(document.createTextNode(tok.text));
-    }
-  }
+  renderTree(el, parseMessage(text));
 }
 
 function fillFullNotice(row, spec = {}, opts = {}) {
