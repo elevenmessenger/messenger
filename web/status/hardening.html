@@ -1,0 +1,316 @@
+<!-- 🤖 Public fleet hardening posture: per box in the mesh, whether SSH is
+     locked down (docs/status.md § The fleet hardening dashboard). Two halves,
+     both in ./hardening.json (deploy/hardening-posture.sh): the LOCAL box reads
+     its own OS state authoritatively (ufw / sshd / systemd / wireguard); each
+     PEER is seen only from an outside :22 banner-grab probe from the mesh.
+     Fully self-contained: inline CSS/JS, no external requests except that one
+     relative JSON. Unknown renders LOUD — a box whose exposure can't be read
+     never shows as a silent pass. -->
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="color-scheme" content="light dark" />
+<title>Eleven — fleet hardening posture</title>
+<link rel="icon" type="image/png" href="./icon-192.png" />
+<link rel="stylesheet" href="./status.css" />
+<style>
+  /* Hardening-only styles — the per-box cards, the loud/calm/unknown exposure
+     chips, and the small sub-state chips. Everything shared (tokens, header,
+     nav, tiles, #error, footer) is in status.css. */
+  .boxes { list-style: none; padding: 0; }
+  .boxes li {
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: 12px; padding: 14px 16px; margin: 10px 0;
+  }
+  .boxes .top { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: baseline; }
+  .boxes .name { font-weight: 650; }
+  .boxes .region { color: var(--ink-2); font-size: 14px; }
+  .selfmark {
+    font-size: 12px; font-weight: 600; color: var(--ink-2);
+    border: 1px solid var(--border); border-radius: 999px; padding: 1px 8px;
+  }
+  .detail { color: var(--ink-2); font-size: 14px; margin-top: 6px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+  .probe-note { color: var(--ink-2); font-size: 13px; margin-top: 6px; }
+
+  /* The exposure chip carries the verdict in WORD + WEIGHT + ICON, never colour
+     alone. Exposed is loud (bold, bordered, --bad); unknown is a warn state
+     (bordered, --warn) so it can never read as a quiet pass; hardened is calm. */
+  .chip {
+    display: inline-block; margin-top: 10px; font-weight: 650; font-size: 14px;
+    border-radius: 8px; padding: 4px 10px; border: 1px solid var(--border);
+  }
+  .chip.exposed {
+    color: var(--bad); border: 2px solid var(--bad-mark); font-weight: 700;
+    background: var(--surface);
+  }
+  .chip.inconclusive {
+    color: var(--warn); border: 1px solid var(--warn); background: var(--redact-bg);
+  }
+  .chip.hardened { color: var(--good); border-color: var(--good); }
+
+  /* Small secondary chips for the self-reported sub-states. Same rule: the value
+     word carries the state; an unknown one reads "not reported" behind a border
+     so it is visibly not a pass. */
+  .subchips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+  .sub {
+    font-size: 12px; border-radius: 999px; padding: 1px 9px;
+    border: 1px solid var(--border); color: var(--ink-2);
+  }
+  .sub .k { color: var(--ink-2); }
+  .sub .v { font-weight: 650; }
+  .sub.good .v { color: var(--good); }
+  .sub.warn { border-color: var(--warn); }
+  .sub.warn .v { color: var(--warn); }
+  .sub.bad { border-color: var(--bad-mark); }
+  .sub.bad .v { color: var(--bad); font-weight: 700; }
+  .sub.muted .v { color: var(--ink-2); font-style: italic; }
+
+  .policy { border-left: 4px solid var(--series); background: var(--surface); border-top: 1px solid var(--border); border-right: 1px solid var(--border); border-bottom: 1px solid var(--border); border-radius: 10px; padding: 12px 16px; margin: 14px 0; }
+  .policy summary { cursor: pointer; font-weight: 600; }
+  .policy summary:focus-visible { outline: 2px solid var(--series); outline-offset: 2px; border-radius: 4px; }
+  .policy p { margin-top: 8px; }
+  .empty { color: var(--ink-2); background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; }
+  .tiles .value { font-variant-numeric: tabular-nums; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <img src="./icon-192.png" alt="" />
+    <div>
+      <p class="brand">Eleven Messenger</p>
+      <h1>Fleet hardening posture</h1>
+    </div>
+  </header>
+  <nav class="status-nav" aria-label="Status">
+    <a href="./index.html">Fleet</a>
+    <a href="./books.html">Income &amp; Expenditure</a>
+    <a href="./economics.html">Economics</a>
+    <a href="./security.html">Security</a>
+    <a href="./carbon.html">Carbon use</a>
+    <a href="./contributors.html">Contributors</a>
+    <a href="./prompts.html">Prompt Ledger</a>
+    <a href="./ssh.html">Access Ledger</a>
+    <span aria-current="page">Fleet hardening</span>
+  </nav>
+
+  <p class="lede">Whether SSH is locked down on every server in the fleet, on the
+  public record — the same transparency-not-tamper-proof idea as the access
+  ledger, one level down at the machines themselves. Each box answers about
+  <em>itself</em>: it reads its own firewall, SSH config, auto-updates and admin
+  tunnel. Boxes it can see are also <em>probed from the outside</em> — a
+  connect-only check of whether port 22 answers from the mesh. That outside view
+  is vantage-dependent, so it is deliberately cautious (below): only a box that
+  actually answers with an SSH banner is called exposed. This is a mirror held
+  up to the fleet, not a security control.</p>
+
+  <p class="asof">Last collected <time id="asof" datetime="">—</time></p>
+
+  <p id="error" role="alert">Couldn’t load the hardening posture. It may be mid-publish — this page retries every minute.</p>
+
+  <details class="policy">
+    <summary>How each box is judged — and what the probe can’t prove</summary>
+    <p>🤖 <strong>The local read is authoritative; the outside probe is a hint.</strong>
+    A box reports its own posture from its own OS: <em>wireguard-only</em> when
+    port 22 is allowed only over the admin tunnel (<code>wg0</code>) and there is
+    no bare public rule, <em>internet-facing</em> the moment a public port-22
+    rule exists. Those local reads are the truth for that box.</p>
+    <p>🤖 <strong>The peer <code>:22</code> probe is vantage-dependent.</strong>
+    One box connecting to another’s port 22 only sees the fleet from where it
+    stands — a firewall might admit the probing box but deny everyone else. So
+    the probe is read conservatively: only a returned <code>SSH-…</code> banner
+    is a confident <em>exposed</em>; a clean refusal or timeout is <em>not
+    reachable</em>; anything else that isn’t a clean refusal is
+    <em>inconclusive</em> — shown as a warn state, never a pass. The definitive
+    answer for any box is that box self-reading its own firewall once it runs the
+    collector.</p>
+    <p>🤖 <strong>Unknown is loud.</strong> Any signal the collector can’t read —
+    an unreadable firewall, a peer that hasn’t self-reported — renders as a
+    bordered warn chip, never as a quiet green pass. And like the access ledger,
+    this is transparency, not tamper-proof forensics: the box publishes its own
+    report, and the bucket it publishes to is versioned so after-the-fact edits
+    leave a history. No hostnames appear here — a box is named by the same
+    whimsical label the fleet page shows.</p>
+  </details>
+
+  <div class="tiles" id="totals"></div>
+
+  <section aria-labelledby="h-boxes">
+    <h2 id="h-boxes">Servers, most exposed first</h2>
+    <ul class="boxes" id="boxes"></ul>
+    <p class="empty" id="empty" hidden>No boxes reported yet — the collector
+    publishes each box’s posture on its next pass.</p>
+  </section>
+
+  <footer>
+    <p>Collected on the box every 5 minutes by
+    <code>deploy/hardening-posture.sh</code>: each box reads its own ufw / sshd /
+    systemd / wireguard state, and peers are probed <code>:22</code> from the
+    mesh. Method and honest limits:
+    <a href="https://github.com/elevenmessenger/messenger/blob/main/docs/status.md">docs/status.md</a>.</p>
+  </footer>
+</div>
+
+<script>
+(async function () {
+  "use strict";
+  const $ = (id) => document.getElementById(id);
+
+  const fmtInt = (n) => Number(n).toLocaleString();
+  const PLURAL = new Intl.PluralRules();
+  const plural = (n, one, many) => PLURAL.select(n) === "one" ? one : (many || one + "s");
+  const fmtDay = (iso) => new Date(iso).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
+  const fmtTime = (iso) => new Date(iso).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+
+  // Which self-reported sub-states to show, in order, and how each value maps to
+  // a good / warn / bad / muted state. Only keys PRESENT on a box render — a
+  // peer (outside probe) carries just the three it might one day self-report, as
+  // "not reported"; the local box carries all five with real values.
+  const SUBS = [
+    ["root_login", "root login"],
+    ["password_auth", "password login"],
+    ["auto_updates", "auto-updates"],
+    ["wireguard", "wireguard"],
+    ["firewall_active", "firewall"],
+  ];
+  function subState(key, val) {
+    if (val === undefined || val === null || val === "unknown") return { cls: "muted", text: "not reported" };
+    switch (key) {
+      case "root_login":
+        if (val === "no") return { cls: "good", text: "no" };
+        if (val === "yes") return { cls: "bad", text: "yes" };
+        return { cls: "warn", text: String(val) };           // prohibit-password etc.
+      case "password_auth":
+        return val === "no" ? { cls: "good", text: "no" } : { cls: "bad", text: String(val) };
+      case "auto_updates":
+        return val === "active" ? { cls: "good", text: "active" } : { cls: "warn", text: String(val) };
+      case "wireguard":
+        return val === "up" ? { cls: "good", text: "up" } : { cls: "warn", text: String(val) };
+      case "firewall_active":
+        return val === true ? { cls: "good", text: "active" } : { cls: "bad", text: "inactive" };
+    }
+    return { cls: "muted", text: String(val) };
+  }
+
+  function exposureChip(box) {
+    const f = box.ssh_internet_facing;
+    const chip = document.createElement("span");
+    chip.className = "chip";
+    const glyph = document.createElement("span");
+    glyph.setAttribute("aria-hidden", "true");
+    let text;
+    if (f === true) { chip.classList.add("exposed"); glyph.textContent = "⚠ "; text = "SSH reachable from the internet"; }
+    else if (f === false) { chip.classList.add("hardened"); glyph.textContent = "✓ "; text = "SSH not internet-facing"; }
+    else { chip.classList.add("inconclusive"); glyph.textContent = "⚠ "; text = "SSH exposure not reported"; }
+    chip.append(glyph, document.createTextNode(text));
+    return chip;
+  }
+
+  function render(boxes) {
+    const list = $("boxes");
+    list.textContent = "";
+    $("empty").hidden = boxes.length > 0;
+
+    let exposed = 0, hardened = 0, notReported = 0;
+    for (const box of boxes) {
+      const f = box.ssh_internet_facing;
+      if (f === true) exposed++;
+      else if (f === false) hardened++;
+      else notReported++;
+
+      const li = document.createElement("li");
+
+      const top = document.createElement("div");
+      top.className = "top";
+      const name = document.createElement("span");
+      name.className = "name";
+      name.textContent = box.label || "unidentified box";
+      top.appendChild(name);
+      if (box.region) {
+        const r = document.createElement("span");
+        r.className = "region";
+        r.textContent = box.region;
+        top.appendChild(r);
+      }
+      if (box.is_self) {
+        const s = document.createElement("span");
+        s.className = "selfmark";
+        s.textContent = "this box";
+        top.appendChild(s);
+      }
+      li.appendChild(top);
+
+      li.appendChild(exposureChip(box));
+
+      if (box.detail) {
+        const d = document.createElement("div");
+        d.className = "detail";
+        d.textContent = box.detail;
+        li.appendChild(d);
+      }
+
+      const subs = document.createElement("div");
+      subs.className = "subchips";
+      for (const [key, label] of SUBS) {
+        if (!(key in box)) continue;                 // field this box doesn't claim
+        const st = subState(key, box[key]);
+        const chip = document.createElement("span");
+        chip.className = "sub " + st.cls;
+        const k = document.createElement("span"); k.className = "k"; k.textContent = label + ": ";
+        const v = document.createElement("span"); v.className = "v"; v.textContent = st.text;
+        chip.append(k, v);
+        subs.appendChild(chip);
+      }
+      if (subs.childNodes.length) li.appendChild(subs);
+
+      if (box.source === "probe") {
+        const note = document.createElement("p");
+        note.className = "probe-note";
+        note.textContent = "Seen from another box in the mesh — this box’s own report appears once it runs the collector.";
+        li.appendChild(note);
+      }
+
+      list.appendChild(li);
+    }
+
+    const total = boxes.length;
+    const tiles = [
+      [plural(total, "box", "boxes"), fmtInt(total)],
+      ["hardened", fmtInt(hardened)],
+      ["exposed", fmtInt(exposed)],
+      ["not reported", fmtInt(notReported)],
+    ];
+    const totals = $("totals");
+    totals.textContent = "";
+    for (const [label, val] of tiles) {
+      const tile = document.createElement("div");
+      tile.className = "tile";
+      const l = document.createElement("div"); l.className = "label"; l.textContent = label;
+      const v = document.createElement("div"); v.className = "value"; v.textContent = val;
+      tile.append(l, v);
+      totals.appendChild(tile);
+    }
+  }
+
+  async function load() {
+    try {
+      const r = await fetch("./hardening.json");
+      if (!r.ok) throw 0;
+      const doc = await r.json();
+      $("error").classList.remove("show");
+      const asof = $("asof");
+      asof.dateTime = doc.generated || "";
+      asof.textContent = doc.generated ? fmtDay(doc.generated) + " " + fmtTime(doc.generated) : "—";
+      render(Array.isArray(doc.boxes) ? doc.boxes : []);
+    } catch {
+      $("error").classList.add("show");
+    }
+  }
+  await load();
+  setInterval(load, 60000); // same retry cadence as the other dashboards
+})();
+</script>
+</body>
+</html>
