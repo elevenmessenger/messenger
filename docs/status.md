@@ -78,8 +78,13 @@ aggregation boundary lives in the generator and holds by construction:
   read internally to pick the word and die in the generator. Host labels are
   whimsical name-action pairs hashed from the machine id (`ada-stargazing`) — stable per box; never peer URLs, IPs, hostnames, or the machine id itself.
   A box's optional `region` is coarse by design: an operator-set continent +
-  country pair (`STATUS_BOX_REGION`, e.g. `EU · Germany`) — never a city,
-  datacenter, IP, or hostname; unset, the field is omitted (never guessed).
+  country pair (e.g. `EU · Germany`) — never a city, datacenter, IP, or
+  hostname; unset, the field is omitted (never guessed). The local box (the
+  one running the publisher) reads `STATUS_BOX_REGION`; a mesh peer publishes
+  its own via `LCHAT_BOX_REGION` (set in its own `/data/router.env`, read by
+  the router binary itself) — two different env vars on two different code
+  paths, since a peer's region rides the mesh stats side-channel, never the
+  publisher script.
 - **Books: aggregated income only** (decision #19 in #550: income publishes
   aggregated, never per-payer; invariant 12: no PII in our stores). Never
   customer ids, emails, subscription ids, per-payer lines, or timestamps of
@@ -199,10 +204,20 @@ proximity to the `LCHAT_MIN_FREE_GB` floor (at or below the floor is
 at-capacity outright), and memory utilization (`/proc/meminfo`). The caps are
 read from `/data/control.env`. A box's `load` word bands memory utilization
 the same way (`comfortable` / `busy` / `critical`, null when unknown). Only
-the words publish — never the ratios, GB, or caps behind them. `hosts` v1 is
-the local box alone; multi-box joins when the mesh goes live — per-box
-`region` will then ride the mesh heartbeats, with `STATUS_BOX_REGION` as the
-single-box seam until it does.
+the words publish — never the ratios, GB, or caps behind them. `hosts`
+aggregates across every live mesh box, not just the one running the
+publisher: each member self-publishes its own capacity snapshot as a sibling
+object next to its membership heartbeat (a slower, one-minute cadence — this
+is visibility, not coordination), and the publisher folds every live peer's
+snapshot into the array alongside its own. Each box's own awake/asleep count
+is filtered to the hosts it currently owns by the mesh's placement hash, so a
+host re-homed to a peer is never reported as "asleep" by more than one box —
+`instances.awake`/`asleep` at the top level sum every box's own count, which
+is exactly why that filtering matters. Single-box behavior (no live mesh
+peer) is unchanged: `hosts.count` stays `1`, byte-identical to before the
+mesh existed. Per-box `region` rides the same self-published snapshot
+(`LCHAT_BOX_REGION`, see the privacy rules above) — a peer with no region set
+simply omits the field, same as the local box's own `STATUS_BOX_REGION` seam.
 
 `books.json` (or `{"available": false, "reason": "…"}` when billing isn't
 configured / Stripe is unreachable):
