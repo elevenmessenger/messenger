@@ -103,7 +103,7 @@ function groupName() {
 // window.open relies on). Stays null when this instance has no photo set.
 let serverIconDataURI = null;
 
-async function prefetchServerIcon() {
+export async function prefetchServerIcon() {
   if (serverIconDataURI) return;
   try {
     const g = await (await fetch("/api/group")).json();

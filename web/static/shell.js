@@ -143,7 +143,7 @@ import { SearchIndex, snippetFor } from "/static/search.js"; // message search o
 import { loadMemberApps, setMemberSeeder, setSurfaceRefresh, setMemberAdmin, recentLocalDeploy, pushTheme } from "/static/sandbox.js"; // member-built apps, run sandboxed (docs/member-apps.md)
 import { parseInviteFragment, buildInviteFragment } from "/static/invite.js";
 import { qrCanvas } from "/static/qrcode.js";
-import { initBackupBanner, canRestore, launchRestore, checkRestoreReturn, launchEnrol, isEnrolled, deferBackupNudges } from "/static/backup.js";
+import { initBackupBanner, canRestore, launchRestore, checkRestoreReturn, launchEnrol, isEnrolled, deferBackupNudges, prefetchServerIcon } from "/static/backup.js";
 import {
   needsHomeScreen,
   pushAvailable,
@@ -11101,6 +11101,9 @@ async function addDevice() {
   }
   const backdrop = modal();
   const card = backdrop.querySelector(".sheet");
+  // Ready the branding photo so a passkey backup launched from here still shows
+  // the instance's confirmation card (the banner path prefetches this too).
+  if (window.__homeOrigin) prefetchServerIcon();
   const h = document.createElement("h2");
   h.textContent = "Add a device or back up";
   const note = document.createElement("p");
@@ -11146,6 +11149,22 @@ async function addDevice() {
   card.appendChild(note);
   card.appendChild(qr);
   card.appendChild(box);
+  // A passkey backup is the one-tap alternative to saving the link: enrol (or
+  // update) this instance with the home server's passkey. Only offered when a
+  // home server is configured — launchEnrol is a no-op otherwise. Kept visible
+  // when already enrolled, since re-running refreshes the stored credentials.
+  if (window.__homeOrigin) {
+    const passkey = document.createElement("button");
+    passkey.textContent = isEnrolled() ? "Update passkey backup" : "Back up with a passkey";
+    passkey.onclick = () => {
+      backdrop.remove(); // web navigates same-tab; native/PWA opens a new context
+      launchEnrol(session);
+    };
+    const passkeyRow = document.createElement("div");
+    passkeyRow.className = "row";
+    passkeyRow.appendChild(passkey);
+    card.appendChild(passkeyRow);
+  }
   card.appendChild(row);
 }
 
