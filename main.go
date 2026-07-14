@@ -445,6 +445,11 @@ func (s *Server) handler() http.Handler {
 	// (checkpoint.go; docs/tamper-evidence.md client sampling). Member-gated.
 	mux.HandleFunc("GET /api/checkpoint-proof", s.getCheckpointProof)
 	mux.HandleFunc("POST /api/messages", s.postMessage)
+	// Message permalinks ("Copy link", issue #893): mint an opaque, server-
+	// sealed token for a message; resolve turns it back into ids only for a
+	// caller who is currently a thread member (links.go).
+	mux.HandleFunc("POST /api/messages/{id}/link", s.mintMessageLink)
+	mux.HandleFunc("POST /api/resolve-link", s.resolveMessageLink)
 	mux.HandleFunc("GET /ws", s.handleWS)
 
 	// Threads & roster (see docs/threads-and-dms.md). The roster is the open

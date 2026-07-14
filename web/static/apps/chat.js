@@ -1103,10 +1103,21 @@ function renderItem(m, ctx) {
       actions.appendChild(editBtn);
       setTimeout(() => editBtn.remove(), remaining); // drop it when the window lapses
     }
-    const timeEl = document.createElement("span");
-    timeEl.className = "msg-time";
-    timeEl.textContent = formatTime(m.ts);
-    actions.appendChild(timeEl);
+    // The exact-time hover affordance doubles as a "Copy link" trigger (issue
+    // #893) — the Slack/Discord convention. A <button> (not a bare span) so it's
+    // keyboard-reachable and gets a real accessible name, not just visible text
+    // that reads as a plain timestamp.
+    const timeBtn = document.createElement("button");
+    timeBtn.type = "button";
+    timeBtn.className = "msg-time";
+    timeBtn.textContent = formatTime(m.ts);
+    timeBtn.title = "Copy link to this message";
+    timeBtn.setAttribute("aria-label", `Copy link to this message, sent ${formatTime(m.ts)}`);
+    timeBtn.onclick = (e) => {
+      e.stopPropagation();
+      copyMessageLink(ctx, m);
+    };
+    actions.appendChild(timeBtn);
     content.appendChild(actions);
   }
 
@@ -1264,6 +1275,26 @@ export function scrollToMessage(near, sid) {
   target.classList.add("flash");
 }
 
+// "Copy link" (issue #893): mint the permalink through the host (it holds
+// session.token and the fetch to /api/messages/{id}/link — see shell.js
+// mintMessageLink) and write it to the clipboard. Same await-and-toast
+// pattern as the existing plain-text Copy action, just via the host for the
+// network round-trip a link mint needs that a local clipboard copy doesn't.
+async function copyMessageLink(ctx, m) {
+  if (!host || !host.mintMessageLink || !host.toast) return;
+  const url = await host.mintMessageLink(ctx.threadId, m.sid);
+  if (!url) {
+    host.toast("Couldn't copy link");
+    return;
+  }
+  try {
+    await navigator.clipboard.writeText(url);
+    host.toast("Link copied");
+  } catch {
+    host.toast("Couldn't copy link");
+  }
+}
+
 function toggleReaction(m, emoji, ctx) {
   if (!host) return;
   const sid = m.sid;
@@ -1331,6 +1362,9 @@ function openMessagePicker(m, ctx, anchor) {
       }
     });
   }
+  // Copy link (issue #893) — a shareable permalink that jumps a member
+  // straight to this message; lives right after Copy.
+  action(icon("link"), "Copy link", () => copyMessageLink(ctx, m));
   // Same uid-or-name attribution as the feed, so the Edit/Delete actions show up
   // on your own legacy (uid-less) messages too.
   const mine = ownMessage({ uid: m.uid, name: m.name }, ctx.me, ctx.meName);
@@ -1404,7 +1438,7 @@ function openMessagePicker(m, ctx, anchor) {
 }
 
 // The actions in the touch long-press sheet, in the original feed's order: Reply,
-// Copy, then app-contributed actions (Save link…), then your-own Edit (in-window)
+// Copy, Copy link, then app-contributed actions (Save link…), then your-own Edit (in-window)
 // and Delete. Each is { label, icon | glyph, danger?, run } — mirrors messageActions
 // in the original chat.js.
 function sheetActions(m, ctx) {
@@ -1435,6 +1469,8 @@ function sheetActions(m, ctx) {
       },
     });
   }
+  // Copy link (issue #893) — same permalink as the desktop picker's action.
+  acts.push({ label: "Copy link", icon: icon("link"), run: () => copyMessageLink(ctx, m) });
   // Actions other mini-apps contribute (e.g. Bookmarks' "Save link") — each an
   // emoji glyph rendered as textContent, never innerHTML.
   for (const act of messageActionsFor({ text: m.text, from: m.name })) {
