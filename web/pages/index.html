@@ -227,30 +227,6 @@
           <div class="app-pane interface-pane" id="interface-pane"></div>
         </div>
         <div class="drop-overlay hidden" id="drop-overlay">Drop a photo or file to send</div>
-        <!-- Zero-height anchor at the top of the composer stack: the staged-
-             attachment chips paint upward from here, floating over the feed
-             instead of occupying their own band (see .composer-float). -->
-        <div class="composer-float">
-          <div class="composer-preview hidden" id="composer-preview"></div>
-        </div>
-        <div class="typeahead hidden" id="typeahead" role="listbox"></div>
-        <div class="composer-reply hidden" id="composer-reply"></div>
-        <div class="composer-edit hidden" id="composer-edit"></div>
-        <form class="composer" id="composer" autocomplete="off">
-          <button type="button" class="attach-btn" id="attach-btn" aria-label="Add a photo or file">＋</button>
-          <input type="file" id="file-input" multiple
-                 accept="image/*,.pdf,.txt,.md,.markdown,.csv,.json,.doc,.docx,.xls,.xlsx,.ppt,.pptx" hidden />
-          <div class="composer-field">
-            <textarea id="text" placeholder="Message" rows="1" autocomplete="off"></textarea>
-            <button type="submit" class="send-btn" id="send-btn" aria-label="Send" hidden>
-              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor"
-                   stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <line x1="12" y1="19" x2="12" y2="5"></line>
-                <polyline points="6 11 12 5 18 11"></polyline>
-              </svg>
-            </button>
-          </div>
-        </form>
       </div>
     </section>
     </div>
