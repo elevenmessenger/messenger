@@ -100,6 +100,20 @@ cheaper, a human-legible, well-tested baseline is the most solid floor it can
 build from. Either way the product doesn't wobble with the AI industry's
 fortunes.
 
+## 🤖 Carlos — the framework inside this codebase (deferred)
+
+Eleven's substrate — the opaque event log, wrapped-key store, mini-app fold
+framework, fleet machinery, and the thin blind sibling services — is a de
+facto framework we intend to extract one day as **Carlos** (working name):
+a framework for building 11-factor apps, and the reference implementation
+of 11factor.org. **Decided 2026-07-14: extraction starts only once Eleven
+is more-or-less feature-complete for v1.** Until then: don't start the
+split, don't mention Carlos in user-facing copy, but *do* prefer
+seam-preserving choices when touching the substrate (policy behind hooks,
+generic parts free of messenger imports), and the Phase 0 seam-hygiene PRs
+in the plan are welcome any time as ordinary work. Plan of record:
+`docs/carlos.md`.
+
 ## Architecture
 
 Single static Go binary; the frontend and a pure-Go SQLite engine are compiled

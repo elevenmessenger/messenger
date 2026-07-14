@@ -4,6 +4,11 @@ A **mini-app** is a small client-side program that lives alongside chats — a
 to-do list, a poll, reminders. This guide is written for both humans and LLMs:
 follow it top to bottom and you can add a new app in one self-contained file.
 
+> This framework is slated for extraction as **Carlos** after Eleven v1
+> (`docs/carlos.md`) — so keep the framework files (`apps.js`, the sandbox,
+> the vector harness) free of messenger-specific imports, and route product
+> capabilities through the injected `set*`/`hostBridge` seams, never directly.
+
 ## The one idea
 
 An app has no server. It trades **typed events** over the same end-to-end
