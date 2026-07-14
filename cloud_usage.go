@@ -27,19 +27,22 @@ func (s *cloudServer) usageHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Rows []botUsageRow `json:"rows"`
+		ReportID string        `json:"report_id"`
+		Rows     []botUsageRow `json:"rows"`
 	}
 	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&body) != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "bad request"})
 		return
 	}
-	// Same validator as the instance relay, so a row the relay accepted is by
-	// construction one the ledger accepts.
-	if err := validateUsageRows(body.Rows); err != nil {
+	// Same validator as the instance relay, so a report the relay accepted is
+	// by construction one the ledger accepts.
+	if err := validateUsageReport(body.ReportID, body.Rows); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
-	if err := s.db.addUsage(spaceID, body.Rows); err != nil {
+	// addUsage is idempotent on (space, report id): a replay whose first ack
+	// was lost lands here again and is dropped, never double-counted.
+	if err := s.db.addUsage(spaceID, body.ReportID, body.Rows); err != nil {
 		log.Printf("cloud: usage ingest space %d: %v", spaceID, err)
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "ledger error"})
 		return

@@ -99,6 +99,16 @@ func (db *cloudDB) migrateUsage() error {
   dimension TEXT NOT NULL,
   quantity  INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (space_id, day, model, dimension)
+);
+-- Applied report ids — the dedupe ledger that makes ingest idempotent. A
+-- sidecar resends a report verbatim when an ack is lost; the id tells a
+-- replay from new usage. Pruned after a retention window (the sidecar
+-- retries on a minutes scale, so days of memory is generous).
+CREATE TABLE IF NOT EXISTS usage_reports (
+  space_id   INTEGER NOT NULL,
+  report_id  TEXT NOT NULL,
+  applied_at INTEGER NOT NULL,
+  PRIMARY KEY (space_id, report_id)
 )`)
 	return err
 }
@@ -122,13 +132,27 @@ func (db *cloudDB) spaceByMeterToken(token string) (int64, bool) {
 }
 
 // addUsage folds one report into the ledger — additive upserts, so repeated
-// partial-day reports accumulate instead of clobbering.
-func (db *cloudDB) addUsage(spaceID int64, rows []botUsageRow) error {
+// partial-day reports accumulate instead of clobbering. Idempotent on
+// (space, report id): the report row and the quantity upserts share one
+// transaction, so a replay of an already-applied report (ack lost after
+// commit) is recognized and dropped whole.
+func (db *cloudDB) addUsage(spaceID int64, reportID string, rows []botUsageRow) error {
 	tx, err := db.sql.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	res, err := tx.Exec(`INSERT INTO usage_reports(space_id, report_id, applied_at)
+VALUES(?, ?, ?) ON CONFLICT(space_id, report_id) DO NOTHING`,
+		spaceID, reportID, time.Now().Unix())
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n == 0 {
+		return nil // replay of an applied report — already counted
+	}
 	for _, r := range rows {
 		if _, err := tx.Exec(`INSERT INTO usage(space_id, day, model, dimension, quantity)
 VALUES(?, ?, ?, ?, ?)
@@ -138,6 +162,13 @@ ON CONFLICT(space_id, day, model, dimension) DO UPDATE SET quantity = quantity +
 		}
 	}
 	return tx.Commit()
+}
+
+// pruneUsageReports drops applied-report ids older than the cutoff. The
+// sidecar's retry horizon is minutes, so days of dedupe memory is generous.
+func (db *cloudDB) pruneUsageReports(cutoff int64) error {
+	_, err := db.sql.Exec(`DELETE FROM usage_reports WHERE applied_at < ?`, cutoff)
+	return err
 }
 
 // usageFor reads a space's ledger rows (tests + the future usage surface).

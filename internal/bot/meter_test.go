@@ -131,3 +131,60 @@ func TestAnthropicUsageParsedStream(t *testing.T) {
 		t.Fatalf("record hook got %+v", got)
 	}
 }
+
+// The outbox contract (the ack-loss fix): a failed flush keeps the report
+// VERBATIM — same id, same rows — so the ledger can dedupe the replay, and
+// usage counted during the outage rides the NEXT report, never the pending one.
+func TestFlushUsageOutboxRetriesVerbatim(t *testing.T) {
+	type report struct {
+		ReportID string     `json:"report_id"`
+		Rows     []UsageRow `json:"rows"`
+	}
+	var got []report
+	fail := true
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var rep report
+		json.NewDecoder(r.Body).Decode(&rep)
+		got = append(got, rep)
+		if fail {
+			http.Error(w, "cloud blip", http.StatusBadGateway)
+			return
+		}
+		json.NewEncoder(w).Encode(map[string]any{"ok": true, "budget": map[string]any{"state": "ok"}})
+	}))
+	defer srv.Close()
+
+	r := &Runtime{Base: srv.URL, Session: &Session{Token: "tok", Name: "Eleven"}, Logf: t.Logf}
+	r.client = srv.Client()
+	r.meter = newUsageMeter()
+
+	r.meter.inc("charter_runs", 1)
+	r.flushUsage() // fails; report stays pending
+	r.meter.inc("charter_runs", 5)
+	r.flushUsage() // still failing; the SAME report is resent, new counts stay in the meter
+	fail = false
+	r.flushUsage() // succeeds: pending report lands
+	r.flushUsage() // then the accumulated counts land as a NEW report
+
+	if len(got) != 4 {
+		t.Fatalf("attempts = %d, want 4", len(got))
+	}
+	if got[0].ReportID == "" || got[0].ReportID != got[1].ReportID || got[1].ReportID != got[2].ReportID {
+		t.Fatalf("retries must reuse the report id: %q %q %q", got[0].ReportID, got[1].ReportID, got[2].ReportID)
+	}
+	if got[3].ReportID == got[2].ReportID {
+		t.Fatal("post-success flush must mint a fresh report id")
+	}
+	if len(got[2].Rows) != 1 || got[2].Rows[0].Quantity != 1 {
+		t.Fatalf("pending report mutated across retries: %+v", got[2].Rows)
+	}
+	if len(got[3].Rows) != 1 || got[3].Rows[0].Quantity != 5 {
+		t.Fatalf("outage-time counts must ride the next report: %+v", got[3].Rows)
+	}
+	if r.pendingUsage != nil {
+		t.Fatal("nothing should be pending after success")
+	}
+	if r.budgetState.Load() != "ok" {
+		t.Fatalf("budget state not stored: %v", r.budgetState.Load())
+	}
+}

@@ -6,11 +6,17 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 )
 
 func ingestUsage(t *testing.T, s *cloudServer, token string, rows []botUsageRow) (int, map[string]any) {
 	t.Helper()
-	raw, _ := json.Marshal(map[string]any{"rows": rows})
+	return ingestUsageReport(t, s, token, "bbbbbbbbbbbbbbbb", rows)
+}
+
+func ingestUsageReport(t *testing.T, s *cloudServer, token, reportID string, rows []botUsageRow) (int, map[string]any) {
+	t.Helper()
+	raw, _ := json.Marshal(map[string]any{"report_id": reportID, "rows": rows})
 	req := httptest.NewRequest("POST", "/api/usage", bytes.NewReader(raw))
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
@@ -36,12 +42,16 @@ func TestUsageIngest(t *testing.T) {
 		{Day: "2026-07-14", Model: "claude-sonnet-5", Dimension: "llm_input_tokens", Quantity: 100},
 		{Day: "2026-07-14", Dimension: "charter_runs", Quantity: 2},
 	}
-	if code, body := ingestUsage(t, s, "meter-tok", rows); code != http.StatusOK {
+	if code, body := ingestUsageReport(t, s, "meter-tok", "aa11aa11aa11aa11", rows); code != http.StatusOK {
 		t.Fatalf("ingest: %d %v", code, body)
 	}
-	// A second partial-day report adds, never clobbers.
-	if code, _ := ingestUsage(t, s, "meter-tok", rows[:1]); code != http.StatusOK {
+	// A second partial-day report (new id) adds, never clobbers.
+	if code, _ := ingestUsageReport(t, s, "meter-tok", "aa22aa22aa22aa22", rows[:1]); code != http.StatusOK {
 		t.Fatal("second ingest failed")
+	}
+	// A REPLAY (same id — the ack-lost retry) is recognized and dropped whole.
+	if code, _ := ingestUsageReport(t, s, "meter-tok", "aa11aa11aa11aa11", rows); code != http.StatusOK {
+		t.Fatal("replay must still answer ok")
 	}
 	got, err := db.usageFor(id)
 	if err != nil {
@@ -52,7 +62,12 @@ func TestUsageIngest(t *testing.T) {
 		byKey[r.Model+"|"+r.Dimension] = r.Quantity
 	}
 	if byKey["claude-sonnet-5|llm_input_tokens"] != 200 || byKey["|charter_runs"] != 2 {
-		t.Fatalf("ledger = %v", byKey)
+		t.Fatalf("ledger = %v (replay must not double-count)", byKey)
+	}
+	// Prune drops old dedupe ids; a post-prune replay would re-count, which
+	// is why the window is days against a minutes-scale retry horizon.
+	if err := db.pruneUsageReports(time.Now().Unix() + 1); err != nil {
+		t.Fatal(err)
 	}
 
 	if code, _ := ingestUsage(t, s, "wrong", rows); code != http.StatusForbidden {

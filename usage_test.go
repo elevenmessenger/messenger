@@ -10,7 +10,12 @@ import (
 
 func postUsage(t *testing.T, base, token string, rows []botUsageRow) (int, map[string]any) {
 	t.Helper()
-	raw, _ := json.Marshal(map[string]any{"token": token, "rows": rows})
+	return postUsageReport(t, base, token, "aaaaaaaaaaaaaaaa", rows)
+}
+
+func postUsageReport(t *testing.T, base, token, reportID string, rows []botUsageRow) (int, map[string]any) {
+	t.Helper()
+	raw, _ := json.Marshal(map[string]any{"token": token, "report_id": reportID, "rows": rows})
 	resp, err := http.Post(base+"/api/bot-usage", "application/json", bytes.NewReader(raw))
 	if err != nil {
 		t.Fatal(err)
@@ -98,6 +103,10 @@ func TestBotUsageGateAndValidation(t *testing.T) {
 		if code, _ := postUsage(t, ts.URL, agent.Token, rows); code != http.StatusBadRequest {
 			t.Fatalf("%s: want 400, got %d", name, code)
 		}
+	}
+	// A report without a well-formed dedupe id is refused too.
+	if code, _ := postUsageReport(t, ts.URL, agent.Token, "not hex!", good); code != http.StatusBadRequest {
+		t.Fatal("bad report id: want 400")
 	}
 }
 

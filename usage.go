@@ -47,9 +47,18 @@ var usageDimensions = map[string]bool{
 
 const maxUsageRows = 64
 
-// validateUsageRows is shared by the instance relay and the cloud ingester,
-// so a row the relay accepts is by construction one the ledger accepts.
-func validateUsageRows(rows []botUsageRow) error {
+// usageReportIDRe: the dedupe key a sidecar mints per flush — hex, bounded.
+// The ledger records it and drops replays, so an ack lost after a commit
+// can't double-count (the sidecar resends the same report verbatim).
+var usageReportIDRe = regexp.MustCompile(`^[0-9a-f]{16,64}$`)
+
+// validateUsageReport is shared by the instance relay and the cloud
+// ingester, so a report the relay accepts is by construction one the ledger
+// accepts.
+func validateUsageReport(reportID string, rows []botUsageRow) error {
+	if !usageReportIDRe.MatchString(reportID) {
+		return fmt.Errorf("bad report id")
+	}
 	if len(rows) == 0 || len(rows) > maxUsageRows {
 		return fmt.Errorf("1..%d rows required", maxUsageRows)
 	}
@@ -72,8 +81,9 @@ func validateUsageRows(rows []botUsageRow) error {
 // bot's own device token, same gate as the charter wake-time report.
 func (s *Server) postBotUsage(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Token string        `json:"token"`
-		Rows  []botUsageRow `json:"rows"`
+		Token    string        `json:"token"`
+		ReportID string        `json:"report_id"`
+		Rows     []botUsageRow `json:"rows"`
 	}
 	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&body) != nil {
 		httpError(w, http.StatusBadRequest, "bad request")
@@ -84,7 +94,7 @@ func (s *Server) postBotUsage(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusForbidden, "bot token required")
 		return
 	}
-	if err := validateUsageRows(body.Rows); err != nil {
+	if err := validateUsageReport(body.ReportID, body.Rows); err != nil {
 		httpError(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -95,7 +105,7 @@ func (s *Server) postBotUsage(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "budget": map[string]any{"state": "unmetered"}})
 		return
 	}
-	budget, err := relayUsage(s.meterURL, s.meterToken, body.Rows)
+	budget, err := relayUsage(s.meterURL, s.meterToken, body.ReportID, body.Rows)
 	if err != nil {
 		// The sidecar restores its counters and retries next tick — nothing
 		// is lost to a cloud blip, so a plain 502 is the whole story.
@@ -105,10 +115,10 @@ func (s *Server) postBotUsage(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "budget": budget})
 }
 
-// relayUsage forwards validated rows to the cloud ledger and returns the
+// relayUsage forwards a validated report to the cloud ledger and returns the
 // budget object from its response.
-func relayUsage(meterURL, meterToken string, rows []botUsageRow) (map[string]any, error) {
-	raw, err := json.Marshal(map[string]any{"rows": rows})
+func relayUsage(meterURL, meterToken, reportID string, rows []botUsageRow) (map[string]any, error) {
+	raw, err := json.Marshal(map[string]any{"report_id": reportID, "rows": rows})
 	if err != nil {
 		return nil, err
 	}

@@ -55,6 +55,10 @@ type Runtime struct {
 	client *http.Client
 	ai     *anthropicClient
 	meter  *usageMeter // model-spend accounting, flushed to the instance (#857, meter.go)
+	// pendingUsage is the one usage report in flight — kept verbatim across
+	// failed flushes so the ledger can dedupe a replay whose first ack was
+	// lost. Touched only on the meterLoop goroutine.
+	pendingUsage *usageReport
 	// budgetState is the space's AI budget as of the last usage flush ("ok",
 	// "unmetered", …). Inert today — phase 3 (docs/ai-provisioning.md) gates
 	// the model path on it.

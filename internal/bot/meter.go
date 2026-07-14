@@ -15,6 +15,8 @@ package bot
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"sync"
 	"time"
 )
@@ -114,6 +116,26 @@ func (r *Runtime) meterInc(dim string, n int64) {
 // crash can lose.
 const meterFlushEvery = 5 * time.Minute
 
+// usageReport is one flush in flight: drained rows plus the id the ledger
+// dedupes replays on. A failed flush keeps the report VERBATIM and resends
+// it — never re-drains into it — because "failed" includes "the cloud
+// committed but the ack got lost", and only a byte-identical replay under
+// the same id lets the ledger recognize and drop the duplicate.
+type usageReport struct {
+	ID   string     `json:"report_id"`
+	Rows []UsageRow `json:"rows"`
+}
+
+func newReportID() string {
+	raw := make([]byte, 16)
+	if _, err := rand.Read(raw); err != nil {
+		// Out of entropy is unrecoverable weirdness; a constant would break
+		// dedupe silently, so fail the report instead (retried next tick).
+		return ""
+	}
+	return hex.EncodeToString(raw)
+}
+
 func (r *Runtime) meterLoop(ctx context.Context) {
 	t := time.NewTicker(meterFlushEvery)
 	defer t.Stop()
@@ -130,16 +152,26 @@ func (r *Runtime) meterLoop(ctx context.Context) {
 	}
 }
 
-// flushUsage reports drained counters to the instance and remembers the
-// budget state the response carries. The state is inert today; phase 3
-// (docs/ai-provisioning.md) gates the model path on it.
+// flushUsage reports counters to the instance and remembers the budget state
+// the response carries (inert today; phase 3 gates the model path on it).
+// Runs only on the meterLoop goroutine, so pendingUsage needs no lock: a
+// pending report is retried as-is before anything new is drained, and fresh
+// counts keep accumulating in the meter for the report after it.
 func (r *Runtime) flushUsage() {
 	if r.meter == nil {
 		return
 	}
-	rows := r.meter.drain()
-	if len(rows) == 0 {
-		return
+	if r.pendingUsage == nil {
+		rows := r.meter.drain()
+		if len(rows) == 0 {
+			return
+		}
+		id := newReportID()
+		if id == "" {
+			r.meter.restore(rows)
+			return
+		}
+		r.pendingUsage = &usageReport{ID: id, Rows: rows}
 	}
 	var resp struct {
 		OK     bool `json:"ok"`
@@ -147,11 +179,13 @@ func (r *Runtime) flushUsage() {
 			State string `json:"state"`
 		} `json:"budget"`
 	}
-	if err := r.post("/api/bot-usage", map[string]any{"token": r.Session.Token, "rows": rows}, &resp); err != nil {
-		r.meter.restore(rows)
-		r.logf("usage: flush failed (%v) — counters kept for the next tick", err)
+	if err := r.post("/api/bot-usage", map[string]any{
+		"token": r.Session.Token, "report_id": r.pendingUsage.ID, "rows": r.pendingUsage.Rows,
+	}, &resp); err != nil {
+		r.logf("usage: flush failed (%v) — report retried next tick", err)
 		return
 	}
+	r.pendingUsage = nil
 	if resp.Budget.State != "" {
 		r.budgetState.Store(resp.Budget.State)
 	}
