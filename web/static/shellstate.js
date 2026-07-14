@@ -13,6 +13,7 @@ export let threads = []; // server Thread objects (id, kind, name_blob, members,
 export let threadKeys = {}; // thread id -> CryptoKey
 export let activeId = null; // the open thread's id, or null
 export let ws = null; // the live WebSocket, or null between connects
+export let nicknames = {}; // uid -> the name I call them (per-viewer names, #577)
 
 export function setSession(v) { session = v; }
 export function setRoster(v) { roster = v; }
@@ -21,3 +22,4 @@ export function setThreads(v) { threads = v; }
 export function setThreadKeys(v) { threadKeys = v; }
 export function setActiveId(v) { activeId = v; }
 export function setWs(v) { ws = v; }
+export function setNicknames(v) { nicknames = v; }
