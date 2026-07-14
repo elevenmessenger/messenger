@@ -73,6 +73,10 @@ struct NativeChatScreen: View {
     @State private var dcRouting = false
     @State private var replyTo: ReplyRef?
     @State private var editingID: Int64?
+    // Programmatic composer edits (typeahead splices) act on the field via
+    // the controller; the wire markdown is read from it at send (#890).
+    @State private var composerController = ComposerFieldController()
+    @AppStorage("formatAsYouType") private var formatAsYouType = true
     // The open reply-thread view's root id (nil = closed) and the header
     // stand-in while that root isn't loaded — frozen at open, like the web's
     // threadFallback (chat.js openThread's ref argument).
@@ -1348,7 +1352,10 @@ struct NativeChatScreen: View {
                 // sends (the shouldSend rule).
                 ComposerField(text: $draft, focused: $composerFocused, caret: $caret,
                               placeholder: defaultCommand?.placeholder ?? "Message",
-                              sendOnReturn: false, onSend: sendDraft,
+                              sendOnReturn: false,
+                              formatAsYouType: formatAsYouType,
+                              controller: composerController,
+                              onSend: sendDraft,
                               onPasteImage: { if defaultCommand == nil { stageImageData($0) } },
                               onEditLast: {
                                   if let last = model.messages.last(where: { $0.mine && !$0.action }) {
@@ -1447,9 +1454,18 @@ struct NativeChatScreen: View {
         }
     }
 
+    // The wire form of the draft: serialized markdown when the field is
+    // mounted (styled runs become markers — the vector-pinned twin), the raw
+    // draft otherwise. Commands and routing above always read `draft` (the
+    // display text), mirroring the web's plain/markdown split.
+    private var wireDraft: String {
+        let wire = composerController.serializedMarkdown()
+        return wire.isEmpty ? draft : wire
+    }
+
     private func sendDraft() {
         if let id = editingID {
-            if model.edit(id, text: draft) { cancelEdit() }
+            if model.edit(id, text: wireDraft) { cancelEdit() }
             return
         }
         guard canSend else { return }
@@ -1509,7 +1525,7 @@ struct NativeChatScreen: View {
             }
             return
         }
-        if model.send(draft, attachments: staged.compactMap(\.attachment), replyTo: replyTo) {
+        if model.send(wireDraft, attachments: staged.compactMap(\.attachment), replyTo: replyTo) {
             draft = ""
             staged = []
             // Sending from an open thread view keeps it open and re-stages the
@@ -1621,15 +1637,18 @@ struct NativeChatScreen: View {
 
     private func pick(_ item: TypeaheadItem) {
         guard let ta = nativeTypeahead else { return }
+        // Splice trigger → caret through the controller: a binding rewrite
+        // would clobber styled runs and park the caret at the end.
         let chars = Array(draft)
         let utf16 = min(max(caret, 0), draft.utf16.count)
         let charCaret = draft.distance(from: draft.startIndex,
                                        to: String.Index(utf16Offset: utf16, in: draft))
         let start = max(0, min(ta.token.start, chars.count))
         let end = max(start, min(charCaret, chars.count))
-        let head = String(chars[0..<start]) + item.insert
-        draft = head + String(chars[end...])
-        caret = head.utf16.count
+        let head = String(chars[0..<start])
+        let span = String(chars[start..<end])
+        composerController.insert(item.insert, replacingUTF16: NSRange(
+            location: (head as NSString).length, length: (span as NSString).length))
         nativeTypeahead = nil
         composerFocused = true
     }
