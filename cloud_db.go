@@ -171,6 +171,29 @@ func (db *cloudDB) pruneUsageReports(cutoff int64) error {
 	return err
 }
 
+// usageForMonth reads one space's ledger rows for a UTC month ("2006-01") —
+// the budget's allowance window (cloud_budget.go).
+func (db *cloudDB) usageForMonth(spaceID int64, month string) ([]botUsageRow, error) {
+	rows, err := db.sql.Query(
+		`SELECT day, model, dimension, quantity FROM usage WHERE space_id = ? AND day LIKE ?`,
+		spaceID, month+"-%")
+	if err != nil {
+		return nil, err
+	}
+	return scanUsageRows(rows)
+}
+
+// fleetUsageForMonth sums every space's rows for a month — the pool's view.
+func (db *cloudDB) fleetUsageForMonth(month string) ([]botUsageRow, error) {
+	rows, err := db.sql.Query(
+		`SELECT day, model, dimension, SUM(quantity) FROM usage WHERE day LIKE ?
+		 GROUP BY day, model, dimension`, month+"-%")
+	if err != nil {
+		return nil, err
+	}
+	return scanUsageRows(rows)
+}
+
 // usageFor reads a space's ledger rows (tests + the future usage surface).
 func (db *cloudDB) usageFor(spaceID int64) ([]botUsageRow, error) {
 	rows, err := db.sql.Query(
@@ -178,6 +201,10 @@ func (db *cloudDB) usageFor(spaceID int64) ([]botUsageRow, error) {
 	if err != nil {
 		return nil, err
 	}
+	return scanUsageRows(rows)
+}
+
+func scanUsageRows(rows *sql.Rows) ([]botUsageRow, error) {
 	defer rows.Close()
 	var out []botUsageRow
 	for rows.Next() {
