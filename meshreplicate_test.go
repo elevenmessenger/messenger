@@ -26,6 +26,7 @@ func TestMeshRoutePayloadTrustBoundary(t *testing.T) {
 		Host: "space1.11ch.at", Kind: "instance", Socket: "/peer/only/space1.sock",
 		DBPath: "/peer/only/space1.db", Hibernate: true, Version: "v1",
 		AppStoreURL: "https://apps.example.com", HomeRegion: "eu",
+		Replication: replicationDaily,
 	}
 	payload := routeToPayload(route)
 
@@ -54,6 +55,12 @@ func TestMeshRoutePayloadTrustBoundary(t *testing.T) {
 	}
 	if local.Host != route.Host || local.Version != route.Version || local.AppStoreURL != route.AppStoreURL || local.HomeRegion != route.HomeRegion || !local.Hibernate {
 		t.Fatalf("content fields did not survive: %+v", local)
+	}
+	// The replication class rides the mesh too — a space that fails over to a
+	// peer box must keep its durability rung, not silently revert to stream
+	// (safe for the data, wrong for the plan's economics).
+	if local.Replication != replicationDaily {
+		t.Fatalf("replication class did not survive: %q, want %q", local.Replication, replicationDaily)
 	}
 	if local.Status != "" || local.NextDue != 0 || local.CreatedAt != 0 {
 		t.Fatalf("receiver-local lifecycle fields should be zero, got %+v", local)

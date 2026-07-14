@@ -431,6 +431,121 @@ INSERT INTO routes (host, kind, socket, created_at) VALUES ('old.example.com', '
 	}
 }
 
+// A registry created before the replication column existed must gain it on
+// open, with existing rows reading as "" — the stream class, i.e. exactly the
+// pre-ladder behavior, so a deploy over the live fleet's registry changes no
+// host's durability until an operator (or billing) says so.
+func TestRegistryMigratesReplicationColumn(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "reg.db")
+
+	// The schema as of the hibernate flag — everything current EXCEPT replication.
+	old, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := old.Exec(`
+CREATE TABLE routes (
+  host             TEXT PRIMARY KEY,
+  kind             TEXT NOT NULL,
+  socket           TEXT NOT NULL,
+  status           TEXT NOT NULL DEFAULT 'ready',
+  last_error       TEXT NOT NULL DEFAULT '',
+  db_path          TEXT NOT NULL DEFAULT '',
+  version          TEXT NOT NULL DEFAULT '',
+  prev_version     TEXT NOT NULL DEFAULT '',
+  app_store_url    TEXT NOT NULL DEFAULT '',
+  home_origin      TEXT NOT NULL DEFAULT '',
+  push_relay_url   TEXT NOT NULL DEFAULT '',
+  push_relay_token TEXT NOT NULL DEFAULT '',
+  home_region      TEXT NOT NULL DEFAULT '',
+  provider         TEXT NOT NULL DEFAULT '',
+  hibernate        INTEGER NOT NULL DEFAULT 0,
+  next_due         INTEGER NOT NULL DEFAULT 0,
+  created_at       INTEGER NOT NULL
+);
+INSERT INTO routes (host, kind, socket, hibernate, created_at) VALUES ('old.example.com', 'instance', '/run/lchat/old.sock', 1, 1700000000);
+`); err != nil {
+		t.Fatal(err)
+	}
+	if err := old.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	reg, err := openRegistry(path)
+	if err != nil {
+		t.Fatalf("open over pre-replication registry: %v", err)
+	}
+	rt, err := reg.get("old.example.com")
+	if err != nil || rt == nil {
+		t.Fatalf("get pre-existing row: %+v, %v", rt, err)
+	}
+	if rt.Replication != "" {
+		t.Errorf("pre-existing row: replication=%q, want \"\" (the stream default)", rt.Replication)
+	}
+
+	// The class round-trips through the narrow setter, an upsert carries it,
+	// and setReplication stays orthogonal to the rest of the route.
+	if err := reg.setReplication("old.example.com", replicationDaily); err != nil {
+		t.Fatalf("setReplication: %v", err)
+	}
+	if got, _ := reg.get("old.example.com"); got == nil || got.Replication != replicationDaily || !got.Hibernate {
+		t.Fatalf("after setReplication, route = %+v, want daily + hibernate intact", got)
+	}
+	rt, _ = reg.get("old.example.com")
+	rt.Version = "v2"
+	if err := reg.upsert(*rt); err != nil {
+		t.Fatalf("upsert rewrite: %v", err)
+	}
+	if got, _ := reg.get("old.example.com"); got == nil || got.Replication != replicationDaily {
+		t.Fatalf("route rewrite dropped the class: %+v", got)
+	}
+
+	// Garbage never lands: no write path may store a class the wake path would
+	// silently read as stream.
+	if err := reg.setReplication("old.example.com", "hourly"); err == nil {
+		t.Error("setReplication accepted an unknown class")
+	}
+	if got, _ := reg.get("old.example.com"); got == nil || got.Replication != replicationDaily {
+		t.Fatalf("rejected set still changed the row: %+v", got)
+	}
+
+	// An unknown host is a quiet no-op, matching setHibernate/setNextDue.
+	if err := reg.setReplication("ghost.example.com", replicationBatched); err != nil {
+		t.Fatalf("setReplication unknown host: %v", err)
+	}
+
+	// migrate is idempotent — reopening must not trip on the added column.
+	if _, err := openRegistry(path); err != nil {
+		t.Errorf("reopen after migration: %v", err)
+	}
+}
+
+// The class→interval mapping is the ladder's contract: stream (and the unset
+// "" every pre-ladder registry row reads as) keeps litestream's default, and
+// the coarser classes stretch it — never the other way around.
+func TestReplicationSyncInterval(t *testing.T) {
+	for class, want := range map[string]time.Duration{
+		"":                 0,
+		replicationStream:  0,
+		replicationBatched: 5 * time.Minute,
+		replicationDaily:   24 * time.Hour,
+	} {
+		if got := replicationSyncInterval(class); got != want {
+			t.Errorf("replicationSyncInterval(%q) = %v, want %v", class, got, want)
+		}
+	}
+	for _, ok := range []string{"", "stream", "batched", "daily"} {
+		if !validReplication(ok) {
+			t.Errorf("validReplication(%q) = false, want true", ok)
+		}
+	}
+	for _, bad := range []string{"hourly", "Stream", "off"} {
+		if validReplication(bad) {
+			t.Errorf("validReplication(%q) = true, want false", bad)
+		}
+	}
+}
+
 // `add-instance --hibernate` produces a registered, unmaterialized-but-
 // spawnable route: everything the activator's spawn needs at first wake (the
 // env file with the admin token, a staged binary behind the live symlink, a

@@ -200,7 +200,16 @@ func (h *HeldLease) Release(ctx context.Context) error {
 // lease's S3 prefix. On success the HeldLease is spent — renewal duty moves to
 // the returned LeasedReplicator (Close it to release). On failure the lease is
 // STILL HELD; the caller decides whether to retry or Release.
-func (h *HeldLease) Replicate(ctx context.Context, dbPath string) (*LeasedReplicator, error) {
+//
+// syncInterval sets litestream's replica sync tick — the per-plan durability
+// ladder's one knob. It is a MINIMUM spacing between S3 syncs (the monitor's
+// change-notify only short-circuits the idle wait, never this spacing), so 5m
+// bounds an awake host's hard-crash loss to ~5m and 24h to ~a day, while the
+// wake-time initial pass and the sleep-time SyncAndWait/Close flush in full
+// regardless — the interval never weakens hibernation's parked copy. 0 keeps
+// litestream's 1s default (the stream class): idle ticks make zero S3 calls,
+// so stream's request bill is change-driven, not clock-driven.
+func (h *HeldLease) Replicate(ctx context.Context, dbPath string, syncInterval time.Duration) (*LeasedReplicator, error) {
 	if err := h.rn.Err(); err != nil {
 		return nil, fmt.Errorf("lease already lost: %w", err)
 	}
@@ -220,6 +229,9 @@ func (h *HeldLease) Replicate(ctx context.Context, dbPath string) (*LeasedReplic
 	client.Path = h.leaser.Path
 	client.Region = h.region
 	db.Replica = litestream.NewReplicaWithClient(db, client)
+	if syncInterval > 0 {
+		db.Replica.SyncInterval = syncInterval
+	}
 
 	store := litestream.NewStore([]*litestream.DB{db}, compactionLevels)
 	store.L0RetentionCheckInterval = l0RetentionCheckInterval
@@ -246,15 +258,16 @@ type LeasedReplicator struct {
 
 // ReplicateWithLease acquires the single-writer lease at
 // s3://bucket/prefix/lock.json and, only if that succeeds, starts litestream
-// replication of dbPath to s3://bucket/prefix. If another process holds the
-// lease it fails LOUDLY with a *litestream.LeaseExistsError (check with
-// errors.As) — this is the signal the activator reacts to.
+// replication of dbPath to s3://bucket/prefix at the default (stream-class)
+// sync interval. If another process holds the lease it fails LOUDLY with a
+// *litestream.LeaseExistsError (check with errors.As) — this is the signal
+// the activator reacts to.
 func ReplicateWithLease(ctx context.Context, dbPath, bucket, prefix, region string) (*LeasedReplicator, error) {
 	held, err := AcquireLease(ctx, bucket, prefix, region)
 	if err != nil {
 		return nil, err
 	}
-	r, err := held.Replicate(ctx, dbPath)
+	r, err := held.Replicate(ctx, dbPath, 0)
 	if err != nil {
 		_ = held.Release(ctx)
 		return nil, err
