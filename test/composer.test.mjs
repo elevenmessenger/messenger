@@ -14,6 +14,7 @@ import {
 } from "../web/static/composer-md.js";
 import { richTokens, blockTokens } from "../web/static/format.js";
 import { composerToken } from "../web/static/ui.js";
+import { parseMessage } from "../web/static/markdown.js";
 
 let failures = 0;
 async function test(name, fn) {
@@ -209,3 +210,25 @@ if (failures) {
   process.exit(1);
 }
 console.log("\ncomposer: all tests passed");
+
+await test("escaped mode: plain markers escape, WYSIWYG marks keep theirs", () => {
+  // Mirrors ComposerAttributesTests' escaped-mode cases byte-for-byte.
+  const doc = composerSchema.node("doc", null, [composerSchema.node("paragraph", null, [
+    composerSchema.text("lit *x* _y_ "),
+    composerSchema.text("bold", [composerSchema.marks.strong.create()]),
+  ])]);
+  assert.equal(serializeDoc(doc), "lit *x* _y_ **bold**");
+  assert.equal(serializeDoc(doc, { escapeLiterals: true }), "lit \\*x\\* \\_y\\_ **bold**");
+  const blocks = composerSchema.node("doc", null, [composerSchema.node("paragraph", null, [
+    composerSchema.text("- a"), composerSchema.nodes.hard_break.create(),
+    composerSchema.text("2. b"), composerSchema.nodes.hard_break.create(),
+    composerSchema.text("> q"),
+  ])]);
+  assert.equal(serializeDoc(blocks, { escapeLiterals: true }), "\\- a\n2\\. b\n\\> q");
+  const tick = composerSchema.node("doc", null, [composerSchema.node("paragraph", null, [
+    composerSchema.text("\\* and `tick`"),
+  ])]);
+  assert.equal(serializeDoc(tick, { escapeLiterals: true }), "\\\\\\* and \\`tick\\`");
+  // Escaped bytes render as the literal characters in the feed.
+  assert.deepEqual(parseMessage("\\*x\\* \\_y\\_"), [{ t: "p", children: [{ t: "text", text: "*x* _y_" }] }]);
+});

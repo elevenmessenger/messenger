@@ -190,9 +190,9 @@ final class ComposerFieldController {
         tv.insertText(text)
     }
 
-    func serializedMarkdown() -> String {
+    func serializedMarkdown(escapeLiterals: Bool = false) -> String {
         guard let tv = view else { return "" }
-        return composerMarkdown(of: tv.attributedText ?? NSAttributedString())
+        return composerMarkdown(of: tv.attributedText ?? NSAttributedString(), escapeLiterals: escapeLiterals)
     }
 
     func focus() {

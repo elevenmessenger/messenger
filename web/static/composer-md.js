@@ -187,6 +187,21 @@ function backticksFor(node, side) {
   return result;
 }
 
+// Literal-mode escaping for a plain run: marker characters everywhere, and
+// block-forming syntax at line starts (so a typed "- " or "> " reads back as
+// exactly those characters in every feed). `out` is the serializer's
+// accumulated output — empty or newline-terminated means this run opens a line.
+function escapeLiteralRun(text, out) {
+  let escaped = text.replace(/[\\`*_~]/g, (c) => "\\" + c);
+  const atLineStart = out === "" || out.endsWith("\n");
+  const guardLine = (line) =>
+    line
+      .replace(/^(\s*)([->+])(\s)/, "$1\\$2$3")
+      .replace(/^(\s*\d+)\.(\s)/, "$1\\.$2");
+  if (atLineStart) escaped = guardLine(escaped);
+  return escaped;
+}
+
 function safeHref(href) {
   return /[\s()]/.test(href) ? "<" + href + ">" : href;
 }
@@ -228,7 +243,15 @@ const mdSerializer = new MarkdownSerializer(
       state.renderContent(node);
     },
     text(state, node) {
-      state.text(escapeInMarks(node.text, node.marks), false);
+      // escapeLiterals (format-as-you-type OFF): plain-run marker characters
+      // are the member's literal text and must RENDER literally — escape
+      // them. Marked runs keep their generated markers (the WYSIWYG's work)
+      // and the normal in-mark escaping.
+      if (state.options.escapeLiterals && node.marks.length === 0) {
+        state.text(escapeLiteralRun(node.text, state.out), false);
+      } else {
+        state.text(escapeInMarks(node.text, node.marks), false);
+      }
     },
   },
   {
@@ -249,7 +272,7 @@ const mdSerializer = new MarkdownSerializer(
   },
 );
 
-export function serializeDoc(doc) {
+export function serializeDoc(doc, options = {}) {
   // tightLists: chat lists are always tight (the feed renders them tight, and
   // loose serialization would inject \n\n old clients show as blank lines).
   // The one escape prosemirror-markdown emits outside our handlers is the
@@ -257,7 +280,9 @@ export function serializeDoc(doc) {
   // image syntax). Our zero-escape policy never writes "\!", so stripping it
   // is unambiguous — and required: it's how an edit-loaded ![alt](url)
   // round-trips byte-identical (the feed renders images literally anyway).
-  return mdSerializer.serialize(doc, { tightLists: true }).replace(/\\(!\[)/g, "$1");
+  return mdSerializer
+    .serialize(doc, { tightLists: true, escapeLiterals: !!options.escapeLiterals })
+    .replace(/\\(!\[)/g, "$1");
 }
 
 // --- doc ⇄ plaintext offsets ----------------------------------------------------

@@ -65,3 +65,25 @@ final class ComposerAttributesTests: XCTestCase {
         XCTAssertNotEqual(ComposerStyleAttr(bold), ComposerStyleAttr(.plain))
     }
 }
+
+// Opt-out escaping (format-as-you-type OFF): typed markers are literal text
+// and must RENDER literally; only WYSIWYG-applied marks keep their markers.
+// The cases mirror test/composer.test.mjs's escaped-mode block byte-for-byte.
+extension ComposerAttributesTests {
+    func testEscapedModeEscapesPlainMarkers() {
+        let a = NSMutableAttributedString(string: "lit *x* _y_ ")
+        a.append(NSAttributedString(string: "bold", attributes: [.composerStyle: ComposerStyleAttr(InlineStyle(bold: true))]))
+        XCTAssertEqual(composerMarkdown(of: a), "lit *x* _y_ **bold**")
+        XCTAssertEqual(composerMarkdown(of: a, escapeLiterals: true), "lit \\*x\\* \\_y\\_ **bold**")
+    }
+
+    func testEscapedModeGuardsLineLeadingBlocks() {
+        let a = NSAttributedString(string: "- a\n2. b\n> q")
+        XCTAssertEqual(composerMarkdown(of: a, escapeLiterals: true), "\\- a\n2\\. b\n\\> q")
+    }
+
+    func testEscapedModeBackslashAndBacktick() {
+        let a = NSAttributedString(string: "\\* and `tick`")
+        XCTAssertEqual(composerMarkdown(of: a, escapeLiterals: true), "\\\\\\* and \\`tick\\`")
+    }
+}

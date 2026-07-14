@@ -61,6 +61,6 @@ public func composerInlineNodes(of a: NSAttributedString) -> [InlineNode] {
 // The editor's wire form: what sends when the draft was composed rich.
 // For an unstyled draft this equals the display string byte-for-byte (the
 // zero-escape guarantee, fuzz-pinned in ComposerSerializeTests).
-public func composerMarkdown(of a: NSAttributedString) -> String {
-    serializeComposer([.paragraph(composerInlineNodes(of: a))])
+public func composerMarkdown(of a: NSAttributedString, escapeLiterals: Bool = false) -> String {
+    serializeComposer([.paragraph(composerInlineNodes(of: a))], escapeLiterals: escapeLiterals)
 }

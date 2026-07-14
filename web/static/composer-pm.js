@@ -20,9 +20,9 @@
 import {
   EditorState, EditorView, TextSelection,
   history, undo, redo, keymap, baseKeymap,
-  inputRules, InputRule, wrappingInputRule, textblockTypeInputRule, undoInputRule,
-  chainCommands, toggleMark, newlineInCode, wrapIn, lift,
-  wrapInList, splitListItem, liftListItem,
+  inputRules, InputRule, undoInputRule,
+  chainCommands, toggleMark, newlineInCode,
+  splitListItem,
 } from "./vendor/prosemirror.js";
 import {
   composerSchema as schema,
@@ -54,22 +54,19 @@ function markInputRule(regexp, markType) {
 }
 
 function buildInputRules() {
+  // Inline marks ONLY — block conversion (lists/quotes/fences as you type)
+  // was deliberately removed after the native attempt showed the input-side
+  // jank isn't worth it: the composers stick to the basics, and block
+  // markdown stays a render-side ability (bots, history, hand-typed).
   return inputRules({
     rules: [
       // strong before em, so the ** closer never half-fires the * rule
       markInputRule(/\*\*([^*\s](?:[^*]*[^*\s])?)\*\*$/, schema.marks.strong),
       markInputRule(/(?<!\*)\*([^*\s](?:[^*]*[^*\s])?)\*$/, schema.marks.em),
+      // _underscores_ italicize too — never intraword (snake_case stays put)
+      markInputRule(/(?<![\w_])_([^_\s](?:[^_]*[^_\s])?)_$/, schema.marks.em),
       markInputRule(/`([^`\s](?:[^`]*[^`\s])?)`$/, schema.marks.code),
       markInputRule(/(?<!~)~([^~\s](?:[^~]*[^~\s])?)~$/, schema.marks.strike),
-      wrappingInputRule(/^\s*([-*])\s$/, schema.nodes.bullet_list),
-      wrappingInputRule(
-        /^(\d+)\.\s$/,
-        schema.nodes.ordered_list,
-        (match) => ({ order: +match[1] }),
-        (match, node) => node.childCount + node.attrs.order === +match[1],
-      ),
-      wrappingInputRule(/^\s*>\s$/, schema.nodes.blockquote),
-      textblockTypeInputRule(/^```$/, schema.nodes.code_block),
     ],
   });
 }
@@ -93,9 +90,6 @@ export function createRichComposer(opts = {}) {
     "Mod-i": toggleMark(schema.marks.em),
     "Mod-e": toggleMark(schema.marks.code),
     "Mod-Shift-x": toggleMark(schema.marks.strike),
-    "Mod-Shift-7": wrapInList(schema.nodes.ordered_list),
-    "Mod-Shift-8": wrapInList(schema.nodes.bullet_list),
-    "Mod-Shift-9": chainCommands(wrapIn(schema.nodes.blockquote), lift),
     "Mod-z": undo,
     "Mod-Shift-z": redo,
     "Mod-y": redo,
@@ -248,7 +242,11 @@ export function createRichComposer(opts = {}) {
       view.focus();
     },
     getMarkdown() {
-      return serializeDoc(view.state.doc);
+      // Opted out of format-as-you-type = typed markers are literal text and
+      // must RENDER literally: escape them at send, so only WYSIWYG-applied
+      // marks format. Opted in keeps the zero-escape wire (what you type is
+      // what sends).
+      return serializeDoc(view.state.doc, { escapeLiterals: !rulesOn });
     },
     setMarkdown(v, o = {}) {
       swapDoc(parseToDoc(v), o);
