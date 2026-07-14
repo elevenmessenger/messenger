@@ -174,7 +174,18 @@ export function createRichComposer(opts = {}) {
   view.dom.addEventListener("blur", () => opts.onBlur && opts.onBlur());
 
   const isEmptyDoc = () => docText(view.state.doc).trim() === "";
-  const refreshEmpty = () => view.dom.classList.toggle("pm-empty", isEmptyDoc());
+  // The placeholder shows only over a bare empty paragraph — an empty list
+  // item or fence is already visible structure, and the two would overlap.
+  const showsPlaceholder = () => {
+    const doc = view.state.doc;
+    return (
+      isEmptyDoc() &&
+      doc.childCount === 1 &&
+      doc.firstChild.type.name === "paragraph" &&
+      doc.firstChild.childCount === 0
+    );
+  };
+  const refreshEmpty = () => view.dom.classList.toggle("pm-empty", showsPlaceholder());
   if (opts.placeholder) view.dom.setAttribute("data-placeholder", opts.placeholder);
   refreshEmpty();
 
