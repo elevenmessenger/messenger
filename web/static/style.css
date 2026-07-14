@@ -378,11 +378,6 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
   animation: spin 0.8s linear infinite; margin-bottom: 14px; /* @keyframes spin defined above */
 }
 .card .row { display: flex; gap: 10px; margin-top: 14px; }
-/* Multi-button action rows that should hold one line but wrap when too narrow. */
-.card .row.wrap { flex-wrap: wrap; }
-/* A .sub that trails an action row (e.g. the add-device explanation, moved below
-   the QR + buttons) needs the top gap the generic .card p margin doesn't give. */
-.card p.device-hint { margin: 16px 0 2px; }
 
 /* Landing branding: the server photo + name — plaintext by design (CLAUDE.md
    branding exception), so a signed-out visitor sees whose door they're at.
@@ -1773,23 +1768,6 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
   image-rendering: pixelated; /* keep modules crisp when CSS scales the canvas down */
   border-radius: 8px;
 }
-/* A QR presented as a self-contained chip: a white plate (the code needs a light
-   quiet zone to scan anyway) lifted off the card by a soft shadow, so it reads
-   as a deliberate object rather than black modules adrift in the card's white —
-   a border alone won't do it, white-on-white is invisible. display:block +
-   fit-content overrides .qr-wrap's flex so the plate hugs the code. Scoped to
-   the add-device sheet — the bare .qr-wrap admin invite QR is unchanged. */
-.qr-tile {
-  display: block;
-  width: fit-content;
-  margin: 4px auto 6px;
-  padding: 10px;
-  background: #fff;
-  border: 1px solid var(--border);
-  border-radius: 18px;
-  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.10);
-}
-.qr-tile canvas { display: block; border-radius: 8px; }
 .qr-modal .row { justify-content: center; }
 
 /* input + button on one row (e.g. Create invite) */
