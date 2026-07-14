@@ -180,6 +180,9 @@ Frontend module layout:
 - `lightbox.js` — the shared photo lightbox (FLIP fly-in/out + gestures);
   one copy, imported by both `shell.js` (avatar zoom) and `apps/chat.js`
   (message photos) — they used to carry twin verbatim copies.
+- `media.js` — pure client-side media helpers: `processImage` (downscale +
+  re-encode + EXIF strip + BlurHash) and `videoMeta` (poster frame, dims,
+  duration). Bytes out; callers encrypt.
 - `store.js` — the local message store (#457): IndexedDB cache of RAW server
   responses (ciphertext rows + wrapped keys, never plaintext) that boot and
   thread-opens hydrate from before reconciling over the network. Its pure
