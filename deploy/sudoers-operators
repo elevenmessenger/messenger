@@ -1,0 +1,11 @@
+# Eleven Messenger fleet — operator command allowlist.
+# Installed at /etc/sudoers.d/lchat-operators (mode 0440) by the operator-setup stage.
+# This file IS the operator ops surface: amend it via a reviewed PR + redeploy,
+# never by hand-editing on a box. Root shells are bootstrap-only.
+%lchat-operators ALL=(root) NOPASSWD: /opt/lchat/lchat, /opt/lchat/lchat *
+%lchat-operators ALL=(root) NOPASSWD: /usr/bin/systemctl start lchat-*, /usr/bin/systemctl stop lchat-*, /usr/bin/systemctl restart lchat-*, /usr/bin/systemctl daemon-reload, /usr/bin/systemctl reset-failed lchat-*
+%lchat-operators ALL=(root) NOPASSWD: /usr/bin/systemctl enable lchat-*, /usr/bin/systemctl disable lchat-*
+%lchat-operators ALL=(root) NOPASSWD: /usr/bin/systemctl start sshroot-revert.service, /usr/bin/systemctl stop sshroot-revert.timer, /usr/bin/systemctl stop sshflip-revert.timer
+%lchat-operators ALL=(root) NOPASSWD: /usr/bin/wg, /usr/bin/wg *, /usr/bin/wg-quick save wg0
+%lchat-operators ALL=(root) NOPASSWD: /usr/local/sbin/lchat-env-install *
+%lchat-operators ALL=(root) NOPASSWD: /opt/lchat/fleet-backup.sh
