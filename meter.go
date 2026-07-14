@@ -126,6 +126,11 @@ func (s *cloudServer) meterOnce() (metered int) {
 	if metered > 0 {
 		log.Printf("cloud: meter: refreshed %d space(s)", metered)
 	}
+	// The free-pool gauge rides the same sweep (pool.go): the storage figures
+	// it reads from the ledger were refreshed moments ago.
+	if s.pool.enabled() {
+		s.poolSweep(time.Now())
+	}
 	return metered
 }
 
@@ -188,6 +193,13 @@ func (s *cloudServer) capFor(entitlement, tier string) int64 {
 	}
 	if entitlement == entPaid {
 		return s.storageCaps[tier]
+	}
+	// Demos get their own (tiny) cap when configured, else the free one —
+	// falling through beats leaving a demo uncapped.
+	if entitlement == entDemo {
+		if cap, ok := s.storageCaps[entDemo]; ok {
+			return cap
+		}
 	}
 	return s.storageCaps["free"]
 }

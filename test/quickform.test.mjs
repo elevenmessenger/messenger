@@ -39,6 +39,9 @@ await test("setup plan, everything on: no setFeature writes, the one-tap extras 
     { verb: "setGroupName", args: ["Team Awesome"] },
     { verb: "setContactEmail", args: ["paul@example.com"] },
     { verb: "setUserInvites", args: [true] },
+    // AI is its own explicit opt-in: ALWAYS written, even in the
+    // everything-on plan (bots/apps stay write-nothing defaults).
+    { verb: "setFeature", args: ["ai", true] },
   ]);
   assert.deepEqual(p.records, [
     { step: "name", label: "noted: you're Paul", value: "Paul" },
@@ -46,7 +49,8 @@ await test("setup plan, everything on: no setFeature writes, the one-tap extras 
     { step: "email", label: "noted a contact email", value: "paul@example.com" },
     { step: "photo", label: "skipped the space photo", value: "skipped" },
     { step: "invites", label: "decided members can invite people", value: "members" },
-    { step: "extras", label: "kept all the extras on", value: "all-on" },
+    { step: "extras", label: "kept bots and apps on", value: "all-on" },
+    { step: "ai-optin", label: "invited Eleven's AI in", value: "on" },
   ]);
 });
 
@@ -62,18 +66,18 @@ await test("setup plan, granular extras + skipped email + admin-only invites", (
   });
   assert.equal(p.verbs.some((v) => v.verb === "setContactEmail"), false, "an empty email writes nothing");
   assert.deepEqual(p.verbs.filter((v) => v.verb === "setFeature"), [
-    { verb: "setFeature", args: ["ai", false] },
     { verb: "setFeature", args: ["bots", true] },
     { verb: "setFeature", args: ["apps", false] },
+    { verb: "setFeature", args: ["ai", false] },
   ]);
   assert.deepEqual(p.verbs.find((v) => v.verb === "setUserInvites"), { verb: "setUserInvites", args: [false] });
   const by = Object.fromEntries(p.records.map((r) => [r.step, r]));
   assert.deepEqual(by.email, { step: "email", label: "skipped the contact email", value: "skipped" });
   assert.deepEqual(by.invites, { step: "invites", label: "decided only the admin invites people", value: "admin only" });
-  assert.deepEqual(by["extras-ai"], { step: "extras-ai", label: "switched AI off", value: "off" });
   assert.deepEqual(by["extras-bots"], { step: "extras-bots", label: "enabled bots", value: "on" });
   assert.deepEqual(by["extras-apps"], { step: "extras-apps", label: "switched apps off", value: "off" });
-  assert.equal(by.extras, undefined, "the one-tap record only when everything stays on");
+  assert.deepEqual(by["ai-optin"], { step: "ai-optin", label: "kept AI off", value: "off" });
+  assert.equal(by.extras, undefined, "the one-tap record only when the pair stays on");
 });
 
 // The crucial invariant behind the fast-fill: every planned record names a

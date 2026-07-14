@@ -123,7 +123,7 @@ type addInstanceOpts struct {
 	// no billing surface and show nothing.
 	Entitlement string
 	HomeRegion  string // geo seam (#550 Part 7): "" = the single implicit region
-	Provider       string // co-op seam (#550 Part 10): "" = the single implicit provider
+	Provider    string // co-op seam (#550 Part 10): "" = the single implicit provider
 	// Hibernate registers the instance as activator-managed (#550 Part 4 v2):
 	// no systemd unit is created — the router wakes it on first request. Needs
 	// the router running with LCHAT_HIBERNATE_BUCKET, or the host never answers.
@@ -459,7 +459,7 @@ var errUnknownHost = fmt.Errorf("unknown host")
 // noncurrent-version expiry, so an orphaned prefix ages rather than grows.
 // Reclaiming orphaned prefixes is deferred to the S3 lifecycle work — an
 // offline sweep comparing bucket prefixes against the registry.
-func deleteInstance(reg *Registry, host string) error {
+func deleteInstance(reg *Registry, host string, discard bool) error {
 	host = strings.ToLower(strings.TrimSpace(host))
 	if !validHost(host) {
 		return fmt.Errorf("%w: %q", errInvalidHost, host)
@@ -500,19 +500,31 @@ func deleteInstance(reg *Registry, host string) error {
 		// straggling checkpoint lands harmlessly inside the archive.
 		_ = waitSocketQuiet(rt.Socket, deleteReleaseTimeout)
 	}
-	// Archive the data (never destroy it here — the trash dir is the safety net).
+	// Archive the data (never destroy it here — the trash dir is the safety
+	// net) — except under discard, the demo tier's no-backups contract
+	// (docs/demo-spaces.md): a demo's files are removed outright, blob dir
+	// included, so nothing of a disclosed-24h space outlives it.
 	// The litestream meta dir rides along: it describes the archived DB, and a
 	// leftover would only confuse a future re-create of the same host (the wake
 	// path clears a stale one, but don't rely on it).
-	trash := filepath.Join(instanceDataDir, "trash", fmt.Sprintf("%s-%d", host, time.Now().Unix()))
-	if err := os.MkdirAll(trash, 0o700); err != nil {
-		return fmt.Errorf("trash dir: %v", err)
-	}
-	for _, name := range []string{host + ".db", host + ".db-wal", host + ".db-shm", host + ".db" + litestream.MetaDirSuffix, host + ".env", host + ".vapid"} {
-		src := filepath.Join(instanceDataDir, name)
-		if _, err := os.Stat(src); err == nil {
-			if err := os.Rename(src, filepath.Join(trash, name)); err != nil {
-				return fmt.Errorf("archive %s: %v", name, err)
+	names := []string{host + ".db", host + ".db-wal", host + ".db-shm", host + ".db" + litestream.MetaDirSuffix, host + ".env", host + ".vapid"}
+	if discard {
+		for _, name := range append(names, host+"-blobs") {
+			if err := os.RemoveAll(filepath.Join(instanceDataDir, name)); err != nil {
+				return fmt.Errorf("discard %s: %v", name, err)
+			}
+		}
+	} else {
+		trash := filepath.Join(instanceDataDir, "trash", fmt.Sprintf("%s-%d", host, time.Now().Unix()))
+		if err := os.MkdirAll(trash, 0o700); err != nil {
+			return fmt.Errorf("trash dir: %v", err)
+		}
+		for _, name := range names {
+			src := filepath.Join(instanceDataDir, name)
+			if _, err := os.Stat(src); err == nil {
+				if err := os.Rename(src, filepath.Join(trash, name)); err != nil {
+					return fmt.Errorf("archive %s: %v", name, err)
+				}
 			}
 		}
 	}

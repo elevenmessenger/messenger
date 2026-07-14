@@ -107,6 +107,7 @@ func (c *controld) handler() http.Handler {
 	mux.HandleFunc("GET /instances/{host}/stats", c.auth(c.statsHandler))
 	mux.HandleFunc("POST /instances/{host}/quota", c.auth(c.quotaHandler))
 	mux.HandleFunc("POST /instances/{host}/meter", c.auth(c.meterHandler))
+	mux.HandleFunc("POST /instances/{host}/bot", c.auth(c.botHandler))
 	mux.HandleFunc("POST /instances/{host}/replication", c.auth(c.replicationHandler))
 	mux.HandleFunc("POST /instances/{host}/materialize", c.auth(c.materializeHandler))
 	return mux
@@ -324,6 +325,48 @@ func (c *controld) meterHandler(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "restarted": restarted})
 }
 
+// botHandler attaches a bot sidecar to one instance — the provisioner's half
+// of the AI opt-in (#858, docs/ai-provisioning.md phase 2). Cloud spaces get
+// **Eleven only** (the product voice; admins add further agents through the
+// admin console, which the managed sidecar picks up). Idempotent: a host
+// whose bot env is already staged answers ok without touching anything, so
+// re-opt-ins and admin toggle flips are safe to signal every time.
+//
+// The model key comes from controld's own environment (ANTHROPIC_API_KEY) —
+// the sidecar holds it, never the instance (CLAUDE.md's bot invariant). With
+// no key configured the sidecar still attaches deterministic-only and the
+// response says so, so the operator gap is visible rather than silent.
+func (c *controld) botHandler(w http.ResponseWriter, r *http.Request) {
+	host := strings.ToLower(strings.TrimSpace(r.PathValue("host")))
+	if !validHost(host) {
+		writeControlErr(w, http.StatusBadRequest, "invalid_host", "not a valid hostname")
+		return
+	}
+	hibernating := false
+	if c.reg != nil {
+		rt, err := c.reg.get(host)
+		if err != nil || rt == nil || rt.Kind != "instance" {
+			writeControlErr(w, http.StatusNotFound, "unknown_host", "no such instance")
+			return
+		}
+		hibernating = rt.Hibernate
+	}
+	apiKey := strings.TrimSpace(os.Getenv("ANTHROPIC_API_KEY"))
+	msg, err := attachBot(host, hibernating, []botIdentitySpec{elevenIdentity}, apiKey, "", envOr("LCHAT_BOT_UNIT", "lchat-bot@"))
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			// No instance env file: a registered-but-never-materialized host.
+			writeControlErr(w, http.StatusNotFound, "unknown_host", "no such instance")
+			return
+		}
+		log.Printf("controld: attach-bot %s: %v", host, err)
+		writeControlErr(w, http.StatusInternalServerError, "attach_failed", err.Error())
+		return
+	}
+	log.Printf("controld: attach-bot %s — %s (ai=%v)", host, msg, apiKey != "")
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "detail": msg, "ai": apiKey != ""})
+}
+
 // statsHandler reports the reaper's guards for a space — setup_complete, member
 // count, and has_content (any message or thread). Read-only against the live
 // instance DB. validHost guards the DB path against traversal before it's joined
@@ -370,12 +413,15 @@ func (c *controld) statsHandler(w http.ResponseWriter, r *http.Request) {
 
 // deleteHandler deprovisions one instance (self-serve space deletion, reached
 // via the cloud provisioner which enforces ownership). The instance's data is
-// archived to /data/trash, not destroyed — see deleteInstance.
+// archived to /data/trash, not destroyed — see deleteInstance — unless the
+// caller passes ?discard=1, the demo tier's no-backups contract
+// (docs/demo-spaces.md): a demo's data dies with it, by disclosure.
 func (c *controld) deleteHandler(w http.ResponseWriter, r *http.Request) {
 	host := r.PathValue("host")
+	discard := r.URL.Query().Get("discard") == "1"
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	err := deleteInstance(c.reg, host)
+	err := deleteInstance(c.reg, host, discard)
 	switch {
 	case errors.Is(err, errInvalidHost):
 		writeControlErr(w, http.StatusBadRequest, "invalid_host", err.Error())
@@ -388,7 +434,11 @@ func (c *controld) deleteHandler(w http.ResponseWriter, r *http.Request) {
 		writeControlErr(w, http.StatusInternalServerError, "delete_failed", err.Error())
 		return
 	}
-	log.Printf("controld: deleted %s (data archived to trash)", host)
+	if discard {
+		log.Printf("controld: deleted %s (data DISCARDED — demo contract)", host)
+	} else {
+		log.Printf("controld: deleted %s (data archived to trash)", host)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
@@ -474,6 +524,14 @@ func (c *controld) createHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Demos are NEVER activator-managed, even on hibernate-by-default boxes:
+	// no lease, no litestream replica, no parked S3 prefix — "no backups"
+	// (docs/demo-spaces.md) is structural. They hold a materialized slot for
+	// their 24h life instead; the cloud's live-demo cap bounds how many.
+	hibernate := c.hibernateCreates
+	if strings.EqualFold(strings.TrimSpace(req.Entitlement), "demo") {
+		hibernate = false
+	}
 	res, err := addInstance(c.reg, addInstanceOpts{
 		Host:           req.Host,
 		AdminToken:     req.AdminToken,
@@ -489,7 +547,7 @@ func (c *controld) createHandler(w http.ResponseWriter, r *http.Request) {
 		// setup link and warming the cert, and the idle window then puts it to
 		// sleep. A never-claimed space costs zero RAM from that point on. Off
 		// by default so the flip stays a per-box config decision.
-		Hibernate: c.hibernateCreates,
+		Hibernate: hibernate,
 	})
 	switch {
 	case errors.Is(err, errInvalidHost):

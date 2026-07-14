@@ -65,6 +65,14 @@ type Server struct {
 	// so the page that launched one can poll for the finish. In-memory: if this
 	// server ever runs replicated, move the marks into the store.
 	enrol *enrolMarks
+	// infrastructureDir is an optional on-disk directory serving the
+	// planet-scale operations guide (docs/planet-scale-guide/ in the repo) at
+	// /infrastructure/ — read from disk, not embedded: go:embed can't reach
+	// outside this package's own directory tree without duplicating the
+	// guide's source, so a deploy step copies it here instead (see
+	// docs/planet-scale-guide's own deploy note). Empty means the route is
+	// off entirely — most self-hosted deployments have no reason to publish it.
+	infrastructureDir string
 }
 
 func main() {
@@ -102,6 +110,9 @@ func main() {
 	if bits, _ := strconv.Atoi(envOr("LCHAT_POW_BITS", "0")); bits > 0 {
 		s.pow = newPowGate(bits, s.keys)
 		log.Printf("space creation gated by proof of work (%d bits)", bits)
+	}
+	if s.infrastructureDir = os.Getenv("LCHAT_HOME_INFRASTRUCTURE_DIR"); s.infrastructureDir != "" {
+		log.Printf("planet-scale guide served from %s at /infrastructure/", s.infrastructureDir)
 	}
 	log.Printf("home listening on %s (store: %s, origin: %s)", *addr, storeDesc, *origin)
 	if err := serve(*addr, s.handler()); err != nil {
@@ -219,6 +230,24 @@ func (s *Server) handler() http.Handler {
 	// backup. Like /enroll, the request rides in the fragment; this just serves it.
 	mux.HandleFunc("GET /restore", s.serveRestore)
 	mux.Handle("GET /static/", noCache(http.StripPrefix("/static/", http.FileServer(http.FS(staticFS)))))
+
+	// The planet-scale operations guide — optional (see the infrastructureDir
+	// doc comment); s.infrastructureDir == "" answers 404, checked at request
+	// time like every other optional feature here (s.cloud, s.pow). Read from
+	// disk so the guide's source stays exactly where it lives in the repo
+	// (docs/planet-scale-guide/), with nothing duplicated or re-embedded
+	// here. Public, unauthenticated, and read-only — the guide itself is
+	// careful to name no real hostname, IP, or box identity (see its own
+	// PRIVACY convention), so serving it alongside the home page adds no
+	// exposure beyond the guide's own content.
+	mux.HandleFunc("GET /infrastructure/", s.serveInfrastructure)
+	mux.HandleFunc("GET /infrastructure", func(w http.ResponseWriter, r *http.Request) {
+		if s.infrastructureDir == "" {
+			http.NotFound(w, r)
+			return
+		}
+		http.Redirect(w, r, "/infrastructure/", http.StatusMovedPermanently)
+	})
 
 	// Apple app-site-association: lets the native Eleven apps run passkey
 	// ceremonies against this RP (the webcredentials service). Content-blind —
@@ -352,6 +381,24 @@ func noCache(next http.Handler) http.Handler {
 		w.Header().Set("Cache-Control", "no-cache")
 		next.ServeHTTP(w, r)
 	})
+}
+
+// serveInfrastructure answers /infrastructure/* from an on-disk directory
+// (infrastructureDir), or 404 if unconfigured. A strict, same-origin-only
+// CSP: the guide's pages carry no inline scripts/styles and make no outside
+// requests (unlike "/", which allows connect-src https: for one client-side
+// admin check), so this can be tighter than the rest of the site. Never
+// cached — like the embedded pages, the guide must never outlive a deploy.
+func (s *Server) serveInfrastructure(w http.ResponseWriter, r *http.Request) {
+	if s.infrastructureDir == "" {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Content-Security-Policy",
+		"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; "+
+			"object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+	http.StripPrefix("/infrastructure/", http.FileServer(http.Dir(s.infrastructureDir))).ServeHTTP(w, r)
 }
 
 // ---- auth helpers ---------------------------------------------------------

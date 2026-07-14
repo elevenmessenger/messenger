@@ -1,7 +1,9 @@
 # 🤖 Managed AI on provisioned spaces — design
 
-Status: **design agreed 2026-07-14** (decisions below are Paul's); nothing in
-this document is built unless a phase says so. This is the plan for making the
+Status: **design agreed 2026-07-14** (decisions below are Paul's). Built so
+far: phase 0 (#806 fix + Go invite mint, PRs #864/#865), phase 1 (the usage
+pipe, PR #867), phase 2 (attach-bot + the onboarding opt-in, #858). Phases
+3–5 are unbuilt. This is the plan for making the
 onboarding "enable AI" answer *do* something on self-serve spaces: provision a
 sidecar, meter what it spends, bill it honestly, and eventually move the whole
 bot trust plane off the serving box.

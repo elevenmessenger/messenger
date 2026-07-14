@@ -189,13 +189,18 @@ await test("setup: the full first-run transcript, happy path with detours", asyn
   await h.tap("Keep this photo");
   assert.deepEqual(h.records[3], { step: "photo", label: "set the space photo", value: "Our logo" });
 
-  // Invites → extras → keys: the one-tap common path records and moves on.
+  // Invites → extras → the AI opt-in → keys: the one-tap common path records
+  // and moves on, and AI is always its own explicit question.
   await h.tap("Only me");
   assert.ok(h.verbLog.find((v) => v[0] === "setUserInvites" && v[1] === false));
-  assert.ok(h.transcript.find((t) => /comes with a few extras/.test(t.text)));
-  await h.tap("Keep everything on");
+  assert.ok(h.transcript.find((t) => /comes with a couple of extras/.test(t.text)));
+  await h.tap("Keep both on");
   assert.ok(h.records.find((r) => r.step === "extras" && r.value === "all-on"));
   assert.equal(h.verbLog.some((v) => v[0] === "setFeature"), false, "keeping defaults writes nothing");
+  assert.ok(h.transcript.find((t) => /read the chats it's invited to/.test(t.text)), "the AI question carries the honest note");
+  await h.tap("Bring Eleven in");
+  assert.deepEqual(h.verbLog.at(-1), ["setFeature", "ai", true], "opting in writes the gate explicitly");
+  assert.ok(h.records.find((r) => r.step === "ai-optin" && r.value === "on"));
   assert.ok(h.transcript.find((t) => /Now the most important thing of all/.test(t.text)));
   await h.tap("Sign in");
   assert.ok(h.verbLog.find((v) => v[0] === "savePasskey"));
@@ -246,7 +251,9 @@ await test("setup: resumed run — skips, Keep chip, skip-everything path", asyn
   await h.tap("Skip for now"); // photo — must disarm the waiter
   assert.equal(h.cancelled, 1, "photo skip cancels the pending answer");
   await h.tap("Members can invite people");
-  await h.tap("Keep everything on");
+  await h.tap("Keep both on");
+  await h.tap("Not now"); // the AI opt-in — declining writes an explicit off
+  assert.deepEqual(h.verbLog.at(-1), ["setFeature", "ai", false]);
 
   // Keys: decline twice through the plain-words confirm.
   await h.tap("Not now");
@@ -266,7 +273,7 @@ await test("setup: already enrolled — keys short-circuits with the once-only a
   const h = harness({
     myName: "Paul",
     enrolled: true,
-    done: { name: true, group: true, email: true, photo: true, invites: true, extras: true },
+    done: { name: true, group: true, email: true, photo: true, invites: true, extras: true, "ai-optin": true },
   });
   runFlow(SETUP_FLOW, h.env, h.io);
   await tick();
@@ -276,7 +283,7 @@ await test("setup: already enrolled — keys short-circuits with the once-only a
   assert.ok(h.verbLog.find((v) => v[0] === "markSetupComplete"));
 
   // Second entry with keys done: no duplicate record, straight to finish.
-  const h2 = harness({ myName: "Paul", enrolled: true, done: { name: true, group: true, email: true, photo: true, invites: true, extras: true, keys: true } });
+  const h2 = harness({ myName: "Paul", enrolled: true, done: { name: true, group: true, email: true, photo: true, invites: true, extras: true, "ai-optin": true, keys: true } });
   runFlow(SETUP_FLOW, h2.env, h2.io);
   await tick();
   // No duplicate keys record — only finish stamping its completion marker.
@@ -284,30 +291,32 @@ await test("setup: already enrolled — keys short-circuits with the once-only a
   assert.equal(h2.transcript.some((t) => /key is safe. ✅/.test(t.text)), false);
 });
 
-await test("setup: extras — 'Let me choose' walks the trio and writes each gate", async () => {
+await test("setup: extras — 'Let me choose' walks the pair, then the AI opt-in", async () => {
   const h = harness({
     myName: "Paul",
     done: { name: true, group: true, email: true, photo: true, invites: true },
   });
   runFlow(SETUP_FLOW, h.env, h.io);
   await tick();
-  assert.ok(h.transcript.find((t) => /comes with a few extras/.test(t.text)));
+  assert.ok(h.transcript.find((t) => /comes with a couple of extras/.test(t.text)));
 
   await h.tap("Let me choose");
-  assert.ok(h.transcript.find((t) => /AI first/.test(t.text)));
-  await h.tap("No AI here");
-  assert.deepEqual(h.verbLog.at(-1), ["setFeature", "ai", false]);
+  assert.ok(h.transcript.find((t) => /Bots — helpers/.test(t.text)));
   await h.tap("Enable bots");
   assert.deepEqual(h.verbLog.at(-1), ["setFeature", "bots", true]);
   await h.tap("No apps here");
   assert.deepEqual(h.verbLog.at(-1), ["setFeature", "apps", false]);
-  assert.ok(h.records.find((r) => r.step === "extras-ai" && r.value === "off"));
+  // The AI opt-in follows the granular pair too — never skippable by path.
+  assert.ok(h.transcript.find((t) => /read the chats it's invited to/.test(t.text)));
+  await h.tap("Not now");
+  assert.deepEqual(h.verbLog.at(-1), ["setFeature", "ai", false]);
   assert.ok(h.records.find((r) => r.step === "extras-apps" && r.value === "off"));
-  // The trio lands on the keys pitch like the one-tap path.
+  assert.ok(h.records.find((r) => r.step === "ai-optin" && r.value === "off"));
+  // The path lands on the keys pitch like the one-tap path.
   assert.ok(h.transcript.find((t) => /Now the most important thing of all/.test(t.text)));
 
   // Resume after the granular path: the extras entry closes the step out and
-  // the trio never replays.
+  // neither the pair nor the AI question replays.
   const h2 = harness({
     myName: "Paul",
     enrolled: true,
@@ -315,7 +324,7 @@ await test("setup: extras — 'Let me choose' walks the trio and writes each gat
   });
   runFlow(SETUP_FLOW, h2.env, h2.io);
   await tick();
-  assert.equal(h2.transcript.some((t) => /AI first/.test(t.text)), false, "granular steps don't replay");
+  assert.equal(h2.transcript.some((t) => /read the chats it's invited to/.test(t.text)), false, "answered steps don't replay");
   assert.ok(h2.records.find((r) => r.step === "extras" && r.value === "chosen"), "the entry closes extras");
   assert.ok(h2.records.find((r) => r.step === "keys"), "resume reaches keys");
 });
@@ -324,7 +333,7 @@ await test("setup: from-home key step + settle auto-detects the enrolment return
   const h = harness({
     myName: "Paul",
     fromHome: true, // arrived from the Eleven sign-in page → the keys-home variant
-    done: { name: true, group: true, email: true, photo: true, invites: true, extras: true },
+    done: { name: true, group: true, email: true, photo: true, invites: true, extras: true, "ai-optin": true },
   });
   runFlow(SETUP_FLOW, h.env, h.io);
   await tick();
@@ -365,7 +374,8 @@ await test("setup: native creator — greeting shows, name pre-set, passkey neve
   await h.tap("Skip for now"); // email; photo auto-skips under native
   assert.equal(h.transcript.some((t) => t.extra.key === "q-photo"), false);
   await h.tap("Members can invite people");
-  await h.tap("Keep everything on");
+  await h.tap("Keep both on");
+  await h.tap("Not now"); // the AI opt-in runs under native too
 
   // Keys: never pitched — recorded as covered by the Eleven account.
   assert.equal(h.transcript.some((t) => /Now the most important thing of all/.test(t.text)), false);
@@ -625,7 +635,7 @@ await test("welcome: enrolment confirmed while on access-waiting settles through
 await test("setup: enrolment confirmed while on keys-waiting settles through", async () => {
   const h = harness({
     myName: "Paul",
-    done: { name: true, group: true, email: true, photo: true, invites: true, extras: true },
+    done: { name: true, group: true, email: true, photo: true, invites: true, extras: true, "ai-optin": true },
   });
   runFlow(SETUP_FLOW, h.env, h.io);
   await tick();

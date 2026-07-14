@@ -76,7 +76,10 @@ CREATE TABLE IF NOT EXISTS creates_log (
 	if err := db.migrateMeter(); err != nil {
 		return err
 	}
-	return db.migrateUsage()
+	if err := db.migrateUsage(); err != nil {
+		return err
+	}
+	return db.migratePool()
 }
 
 // migrateUsage (#857): the per-space usage ledger — quantities only (token
@@ -462,6 +465,65 @@ func (db *cloudDB) allocateSpace(callerID, requester string, quota int) (id int6
 	return id, false, tx.Commit()
 }
 
+// allocateDemoSpace reserves a demo row (docs/demo-spaces.md). Demos never
+// count against — and are never counted by — the free-space quota; their own
+// bounds are the live-demo cap (counted in cloud.go before this runs) and the
+// shared creates_log budget, which they do feed: a demo create is still a
+// create.
+func (db *cloudDB) allocateDemoSpace(callerID, requester string) (int64, error) {
+	tx, err := db.sql.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	now := time.Now().Unix()
+	res, err := tx.Exec(
+		`INSERT INTO spaces(host, caller_id, requester, created_at, entitlement) VALUES(NULL, ?, ?, ?, ?)`,
+		callerID, requester, now, entDemo,
+	)
+	if err != nil {
+		return 0, err
+	}
+	if _, err := tx.Exec(`INSERT INTO creates_log(created_at) VALUES(?)`, now); err != nil {
+		return 0, err
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		return 0, err
+	}
+	return id, tx.Commit()
+}
+
+// countDemos counts every live demo row, pending creates included — the
+// live-demo cap must see a create the moment it's reserved, not once it's up.
+func (db *cloudDB) countDemos() (int, error) {
+	var n int
+	err := db.sql.QueryRow(`SELECT COUNT(*) FROM spaces WHERE entitlement = ?`, entDemo).Scan(&n)
+	return n, err
+}
+
+// demosPastTTL lists every demo past its lifetime — finalized or pending (a
+// pending row is an allocation whose create died mid-flight; it holds a demo
+// slot and gets cleaned ledger-only).
+func (db *cloudDB) demosPastTTL(cutoff int64) ([]reapCandidate, error) {
+	rows, err := db.sql.Query(
+		`SELECT id, COALESCE(host, ''), created_at FROM spaces
+		  WHERE entitlement = ? AND created_at <= ? ORDER BY created_at`, entDemo, cutoff)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []reapCandidate
+	for rows.Next() {
+		var c reapCandidate
+		if err := rows.Scan(&c.ID, &c.Host, &c.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
 // createsSince counts allocations at/after cutoff — the global budget's meter.
 func (db *cloudDB) createsSince(cutoff int64) (int, error) {
 	var n int
@@ -611,6 +673,7 @@ func (db *cloudDB) listSpaces(callerID, requester string) ([]Space, error) {
 const (
 	entFree = "free"
 	entPaid = "paid"
+	entDemo = "demo" // 24h try-it spaces (docs/demo-spaces.md, demo.go)
 )
 
 // spaceEntitlement reads one space's entitlement flag.
@@ -688,6 +751,76 @@ func (db *cloudDB) allFinalizedSpaces() ([]meterRow, error) {
 		out = append(out, m)
 	}
 	return out, rows.Err()
+}
+
+// migratePool adds the free-pool gauge's history table (docs/free-pool.md):
+// one row per meter sweep, enough for the control loop, the admin API, and
+// eventually the status page. Additive like every other migration here.
+func (db *cloudDB) migratePool() error {
+	_, err := db.sql.Exec(`
+CREATE TABLE IF NOT EXISTS pool_meter (
+  ts              INTEGER PRIMARY KEY,
+  free_count      INTEGER NOT NULL,
+  demo_count      INTEGER NOT NULL,
+  paid_count      INTEGER NOT NULL,
+  free_cost_day   REAL NOT NULL,
+  total_cost_day  REAL NOT NULL,
+  net_revenue_day REAL NOT NULL,
+  budget_day      REAL NOT NULL,
+  pressure        REAL NOT NULL
+);`)
+	return err
+}
+
+// poolRows is the pool gauge's sweep set: what the budget math needs to know
+// about every finalized space. NetEURYear stays zero here — the DB layer
+// doesn't know the price book; the sweep resolves it.
+func (db *cloudDB) poolRows() ([]poolRow, error) {
+	rows, err := db.sql.Query(
+		`SELECT entitlement, tier, storage_bytes FROM spaces WHERE host IS NOT NULL`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []poolRow
+	for rows.Next() {
+		var r poolRow
+		if err := rows.Scan(&r.Entitlement, &r.Tier, &r.StorageBytes); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// insertPoolMeter records one gauge reading and prunes history past ~400 days
+// (a year of context plus slack; the table stays a few thousand rows).
+func (db *cloudDB) insertPoolMeter(ts int64, r poolReading) error {
+	if _, err := db.sql.Exec(
+		`INSERT OR REPLACE INTO pool_meter
+		   (ts, free_count, demo_count, paid_count, free_cost_day, total_cost_day, net_revenue_day, budget_day, pressure)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		ts, r.FreeCount, r.DemoCount, r.PaidCount, r.FreeCostDay, r.TotalCostDay, r.NetRevenueDay, r.BudgetDay, r.Pressure,
+	); err != nil {
+		return err
+	}
+	_, err := db.sql.Exec(`DELETE FROM pool_meter WHERE ts < ?`, ts-400*24*3600)
+	return err
+}
+
+// latestPoolMeter reads the newest gauge reading (ok=false: never swept).
+func (db *cloudDB) latestPoolMeter() (ts int64, r poolReading, ok bool, err error) {
+	err = db.sql.QueryRow(
+		`SELECT ts, free_count, demo_count, paid_count, free_cost_day, total_cost_day, net_revenue_day, budget_day, pressure
+		   FROM pool_meter ORDER BY ts DESC LIMIT 1`,
+	).Scan(&ts, &r.FreeCount, &r.DemoCount, &r.PaidCount, &r.FreeCostDay, &r.TotalCostDay, &r.NetRevenueDay, &r.BudgetDay, &r.Pressure)
+	if err == sql.ErrNoRows {
+		return 0, r, false, nil
+	}
+	if err != nil {
+		return 0, r, false, err
+	}
+	return ts, r, true, nil
 }
 
 // spaceBillingByID reads the billing state a quota push needs.

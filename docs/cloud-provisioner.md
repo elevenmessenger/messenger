@@ -334,6 +334,34 @@ window: `LCHAT_TRASH_KEEP_DAYS` (opt-in — 0/unset keeps trash forever) removes
 `/data/trash/<host>-<unix>` entries older than that, swept daily. Keep it well
 above the reap threshold so a mistaken reap stays recoverable for a while.
 
+## Demo spaces (docs/demo-spaces.md slice 1) — 24h, discarded, no backups
+
+With `LCHAT_DEMO_TTL_HOURS` set (unset = the shipped default, demos off), a
+create may carry `kind: "demo"`: an `entitlement='demo'` ledger row that
+skips the free-space quota and is bounded instead by `LCHAT_DEMO_MAX_LIVE`
+(default 10, pending rows included — refusals answer `demo_busy`) plus the
+shared creates-per-day breaker. The create response carries `expires_at`.
+Three deliberate inversions of the free-space rules:
+
+- **Reaped unconditionally** at `created_at + TTL` by an hourly demo sweep —
+  no stats call, no guards: content protects a free space, never a demo (the
+  24h death is the disclosed contract). `LCHAT_CLOUD_REAP_DRY_RUN` is
+  honoured. The main reaper never sees demos (its candidate query is
+  free-only).
+- **Discarded, not archived**: the reap deletes via controld
+  `DELETE /instances/{host}?discard=1`, which removes the files outright
+  (blobs included) instead of renaming into `/data/trash` — the one exception
+  to archive-everything.
+- **Never activator-managed**: controld forces `Hibernate=false` for a demo
+  create even on a hibernate-by-default box, so a demo never touches S3 — no
+  lease, no litestream replica, no parked prefix. It holds a materialized
+  slot for its 24h life; the live-demo cap bounds how many.
+
+Demos take a `demo` key in `LCHAT_CLOUD_STORAGE_CAPS` (falling back to the
+`free` cap when absent). This slice ships dark — home never sends
+`kind=demo` yet; the per-IP semaphore + cooldown + adaptive proof-of-work
+gates land before any surface does.
+
 ## The storage meter (#668 slice 1)
 
 Every sweep interval (`LCHAT_CLOUD_METER_INTERVAL_HOURS`, default 6, 0
@@ -404,6 +432,32 @@ durability, never away from what the member paid for. Unset = no pushes,
 every space streams (the pre-ladder status quo). What the classes mean —
 sync cadence, loss windows, and the graceful-flush guarantee — lives with
 the mechanism in `registry.go` and the ops guide.
+
+## The free-pool gauge (docs/free-pool.md slice 1)
+
+The free pool runs the free tier as a budget: free + demo spend must never
+exceed a configured share of total cost, funded by paid revenue with an
+operator floor. **Slice 1 is a gauge only** — it computes and records, gates
+nothing, and ships off by default. At the end of each meter sweep the cloud
+service estimates every ledger space's daily cost from a declared cost model
+(`LCHAT_POOL_COSTS`, defaults = the docs/free-pool.md snapshot), derives
+
+```
+budget_day = min( X% × total_cost_day, max(floor, Y% × net_revenue_day) )
+pressure   = free_cost_day / budget_day
+```
+
+and records one `pool_meter` row (pruned past ~400 days) plus a log line.
+Knobs: `LCHAT_POOL_MAX_SHARE` (X — **0/unset = gauge off**),
+`LCHAT_POOL_REVENUE_SHARE` (Y, default 30), `LCHAT_POOL_BASE_EUR_DAY`
+(default 0.20), `LCHAT_POOL_DEMO_SHARE` (default 20, reserved for the demo
+tier). Revenue comes from an additive `net_eur_year` field per tier in
+`LCHAT_STRIPE_PRICES` (entries without it fund the pool as €0 and log a
+startup warning). `GET /api/pool` (admin token) serves the latest reading —
+labelled an estimate, because it is one: derived from declared constants,
+not metered. Admission control (`free_pool_full`) and demo coupling are
+later slices, armed only after the gauge has been watched — the reaper's
+dry-run-then-arm pattern.
 
 ## Billing (Stripe) — tiers, quota exemption, no metering
 
@@ -503,6 +557,14 @@ curl -sX POST https://cloud.<domain>/api/admin/tokens \
 
 - **App UI** — "+ → Sign in (home.elevenmessenger.com) → new space", and the
   server list syncing/sorting through the existing encrypted blob.
-- **Bot sidecars on provisioned spaces** — once the Go bot runtime
-  (`lchat bot`) lands; controld grows an attach-bot step.
+- ~~**Bot sidecars on provisioned spaces**~~ — SHIPPED (#858): controld's
+  `POST /instances/{host}/bot` stages an **Eleven-only** sidecar (idempotent;
+  the model key comes from controld's own env, never the instance's). The
+  trigger is the admin's AI opt-in: setup's dedicated `ai-optin` step (or any
+  later flip of the AI toggle) makes the instance signal
+  `POST /api/ai-optin` on the cloud over its meter token, and the cloud calls
+  controld. Hibernating hosts stage the env only — the activator co-spawns at
+  wake, and its sweep adopts an already-awake child within seconds. Meter
+  tokens are now also minted eagerly at create, so a fresh space can opt in
+  during onboarding without waiting for the sweep.
 - **Multi-box placement** — a cloud front choosing among several router boxes.

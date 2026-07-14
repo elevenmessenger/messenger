@@ -824,9 +824,18 @@ func (a *activatorSvc) sweepOnce() {
 		// deliberately: an exec is quick, and the lock is what makes a restart
 		// impossible to race with a stop (sidecar fields only change in the
 		// awake state, and every stop flips the state under this same lock
-		// first). Only what the wake meant to spawn is managed — a bot env
-		// file appearing mid-flight (add-bot on an awake host) stays systemd's
-		// until the next wake, so the two never double-run one sidecar.
+		// first).
+		//
+		// A bot env staged MID-FLIGHT (attach-bot on an awake child — the AI
+		// opt-in, #858) is ADOPTED here rather than waiting for the next
+		// wake, so opting in takes effect in seconds. Safe against
+		// double-running: attach-bot never enables the systemd unit for a
+		// hibernating host, and only hibernating hosts are activator
+		// children — the staged sidecar has exactly one possible runner.
+		if !e.sidecarWanted && a.backend.hasSidecar(e.host) {
+			e.sidecarWanted = true
+			log.Printf("activator: sidecar staged for awake %s — adopting (AI opt-in)", e.host)
+		}
 		if e.sidecarWanted && (e.sidecar == nil || e.sidecar.exited()) && !now.Before(e.sidecarRetryAt) {
 			if e.sidecar != nil && now.Sub(e.sidecarStarted) >= sidecarHealthyRun {
 				e.sidecarBackoff = 0

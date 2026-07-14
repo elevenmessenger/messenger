@@ -6720,13 +6720,21 @@ async function openSetupQuickForm(threadId) {
   gh.className = "qf-label";
   gh.textContent = "Extras";
   extras.appendChild(gh);
+  const bots = quickFormToggle(extras, {
+    id: "qf-bots",
+    label: "Bots",
+    desc: "Everything essential works with these off — change your mind anytime in Admin.",
+  });
+  const apps = quickFormToggle(extras, { id: "qf-apps", label: "Apps" });
+  // AI is opt-IN — unticked by default, with the honest note (mirrors the
+  // conversation's dedicated ai-optin step; docs/ai-provisioning.md).
   const ai = quickFormToggle(extras, {
     id: "qf-ai",
-    label: "AI",
-    desc: "Everything essential works with any of these off — change your mind anytime in Admin.",
+    label: "AI — bring Eleven in",
+    desc:
+      "Eleven's AI runs on Eleven Messenger's machines and can read the chats it's invited to — that's what lets it help. It never sees chats it isn't in.",
+    checked: false,
   });
-  const bots = quickFormToggle(extras, { id: "qf-bots", label: "Bots" });
-  const apps = quickFormToggle(extras, { id: "qf-apps", label: "Apps" });
   sheet.card.appendChild(extras);
   sheet.finish();
   sheet.submit.onclick = async () => {

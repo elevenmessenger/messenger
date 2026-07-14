@@ -18,7 +18,10 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
+	"net/url"
+	"path"
 	"regexp"
 	"time"
 )
@@ -113,6 +116,49 @@ func (s *Server) postBotUsage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "budget": budget})
+}
+
+// meterSibling swaps the last path segment of the meter URL for a sibling
+// endpoint — the meter env carries one URL (…/api/usage) and the opt-in
+// signal (…/api/ai-optin) rides the same credential and base.
+func meterSibling(meterURL, name string) string {
+	u, err := url.Parse(meterURL)
+	if err != nil {
+		return ""
+	}
+	u.Path = path.Join(path.Dir(u.Path), name)
+	return u.String()
+}
+
+// signalAIOptIn tells the provisioner this space wants its bot sidecar
+// (#858). Fire-and-forget from setSettings: the attach is idempotent, a
+// failure only means the admin flips the toggle again (or asks), and a
+// self-hosted instance (no meter env) has no provisioner to ask.
+func (s *Server) signalAIOptIn() {
+	if s.meterURL == "" || s.meterToken == "" {
+		return
+	}
+	target := meterSibling(s.meterURL, "ai-optin")
+	if target == "" {
+		return
+	}
+	req, err := http.NewRequest("POST", target, nil)
+	if err != nil {
+		return
+	}
+	req.Header.Set("Authorization", "Bearer "+s.meterToken)
+	client := &http.Client{Timeout: 30 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		log.Printf("ai-optin: provisioner unreachable: %v", err)
+		return
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		log.Printf("ai-optin: provisioner answered HTTP %d", resp.StatusCode)
+		return
+	}
+	log.Printf("ai-optin: sidecar requested from the provisioner")
 }
 
 // relayUsage forwards a validated report to the cloud ledger and returns the
