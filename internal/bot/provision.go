@@ -68,6 +68,38 @@ func Provision(base, fragment, name string) (*Session, error) {
 	return &Session{Token: claim.Token, Name: name, UserPub: kp.PublicKey, UserPriv: kp.PrivateKey}, nil
 }
 
+// EnsureSession loads the session at path, self-provisioning it first when
+// the file is absent and an invite is available. This is what makes a freshly
+// staged sidecar zero-touch (#806): add-bot — and the activator's co-spawn on
+// a hibernating host — hand the process one-time invites in its environment,
+// and the first boot redeems them and writes the session, so keys are born on
+// the machine that runs the bot rather than copied to it. A missing session
+// with no invite still returns (nil, nil): "not provisioned" stays a normal
+// state the caller reports.
+func EnsureSession(base, path, invite, name string, logf func(string, ...any)) (*Session, error) {
+	sess, err := LoadSession(path)
+	if err != nil || sess != nil {
+		return sess, err
+	}
+	invite = strings.TrimSpace(invite)
+	if invite == "" {
+		return nil, nil
+	}
+	if logf != nil {
+		logf("bot: no session at %s — provisioning %q from its invite", path, name)
+	}
+	sess, err = Provision(base, invite, name)
+	if err != nil {
+		return nil, fmt.Errorf("bot: provision %q: %w", name, err)
+	}
+	// Persist before connecting: the invite is one-time, so a session held
+	// only in memory would be unrecoverable after the next restart.
+	if err := sess.Save(path); err != nil {
+		return nil, fmt.Errorf("bot: save session %s: %w", path, err)
+	}
+	return sess, nil
+}
+
 func getJSON(client *http.Client, url string, out any) error {
 	resp, err := client.Get(url)
 	if err != nil {
