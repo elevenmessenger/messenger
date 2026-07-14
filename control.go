@@ -127,9 +127,14 @@ type addInstanceOpts struct {
 	// Hibernate registers the instance as activator-managed (#550 Part 4 v2):
 	// no systemd unit is created — the router wakes it on first request. Needs
 	// the router running with LCHAT_HIBERNATE_BUCKET, or the host never answers.
-	Hibernate  bool
-	UnitTmpl   string // default "lchat@"
-	RouterUnit string // default "lchat-router"
+	Hibernate bool
+	// Replication is the durability class on the activator's S3 replica
+	// (registry.go: stream/batched/daily; "" = stream) — set at birth so a
+	// provisioned space starts on its plan's rung instead of the most
+	// expensive one. Inert unless Hibernate.
+	Replication string
+	UnitTmpl    string // default "lchat@"
+	RouterUnit  string // default "lchat-router"
 }
 
 // addInstanceResult is what a successful creation yields. SetupLink may be empty
@@ -191,10 +196,16 @@ func registerInstance(reg *Registry, opts addInstanceOpts) (Route, string, error
 		}
 	}
 
+	if !validReplication(opts.Replication) {
+		return Route{}, "", fmt.Errorf("unknown replication class %q (want %s, %s or %s)",
+			opts.Replication, replicationStream, replicationBatched, replicationDaily)
+	}
+
 	route := Route{Host: host, Kind: "instance", Socket: socket,
 		DBPath: filepath.Join(instanceDataDir, host+".db"), Status: "creating",
 		AppStoreURL: opts.AppStoreURL, HomeOrigin: opts.HomeOrigin, PushRelayURL: opts.PushRelayURL,
-		HomeRegion: opts.HomeRegion, Provider: opts.Provider, Hibernate: opts.Hibernate}
+		HomeRegion: opts.HomeRegion, Provider: opts.Provider, Hibernate: opts.Hibernate,
+		Replication: opts.Replication}
 	if err := reg.upsert(route); err != nil {
 		return Route{}, "", fmt.Errorf("register: %v", err)
 	}
@@ -350,6 +361,7 @@ func runAddInstance(args []string) {
 	pushRelayURL := fs.String("push-relay-url", "", "per-instance LCHAT_PUSH_RELAY_URL")
 	pushRelayToken := fs.String("push-relay-token", "", "per-instance LCHAT_PUSH_RELAY_TOKEN")
 	hibernate := fs.Bool("hibernate", false, "register as activator-managed (no systemd unit; the router wakes it on demand — requires the router to run with LCHAT_HIBERNATE_BUCKET)")
+	replication := fs.String("replication", "", "replication class on the activator's S3 replica: stream (default), batched, or daily — the per-plan durability ladder; inert without --hibernate")
 	_ = fs.Parse(reorderFlagsFirst(fs, args))
 
 	reg, err := openRegistry(*registryPath)
@@ -364,6 +376,7 @@ func runAddInstance(args []string) {
 		PushRelayURL:   *pushRelayURL,
 		PushRelayToken: *pushRelayToken,
 		Hibernate:      *hibernate,
+		Replication:    strings.ToLower(strings.TrimSpace(*replication)),
 		UnitTmpl:       *unitTmpl,
 		RouterUnit:     *routerUnit,
 	})
@@ -578,7 +591,7 @@ func runInstances(args []string) {
 		fmt.Println("(no routes)")
 		return
 	}
-	fmt.Printf("%-34s %-9s %-9s %-12s %-9s %s\n", "HOST", "KIND", "STATUS", "VERSION", "HIBERNATE", "SOCKET")
+	fmt.Printf("%-34s %-9s %-9s %-12s %-9s %-11s %s\n", "HOST", "KIND", "STATUS", "VERSION", "HIBERNATE", "REPLICATION", "SOCKET")
 	for _, r := range routes {
 		ver := r.Version
 		if ver == "" {
@@ -590,11 +603,93 @@ func runInstances(args []string) {
 		if r.Hibernate {
 			hib = "yes"
 		}
-		fmt.Printf("%-34s %-9s %-9s %-12s %-9s %s\n", r.Host, r.Kind, r.Status, ver, hib, r.Socket)
+		// Replication class: hibernating hosts show their effective class
+		// (unset = stream); a class staged on a systemd-managed host shows too
+		// (it's inert but deliberate); "-" = nothing set, nothing replicating.
+		repl := r.Replication
+		if repl == "" {
+			if r.Hibernate {
+				repl = replicationStream
+			} else {
+				repl = "-"
+			}
+		}
+		fmt.Printf("%-34s %-9s %-9s %-12s %-9s %-11s %s\n", r.Host, r.Kind, r.Status, ver, hib, repl, r.Socket)
 		if r.LastError != "" {
 			fmt.Printf("  last error: %s\n", r.LastError)
 		}
 	}
+}
+
+// runReplication: `lchat replication <host> [class]` — read or set one
+// instance's replication class on the activator's S3 replica (the per-plan
+// durability ladder: stream / batched / daily; registry.go has the intervals).
+// The class is read at wake time, so a set takes effect on the host's next
+// wake — an awake instance keeps its current tick until it sleeps. Setting a
+// class on a systemd-managed (non-hibernating) host is allowed but inert: it
+// pre-stages the class for a later hibernate flip.
+func runReplication(args []string) {
+	fs := flag.NewFlagSet("replication", flag.ExitOnError)
+	registryPath := fs.String("registry", envOr("LCHAT_REGISTRY", "/data/registry.db"), "router registry SQLite path")
+	routerUnit := fs.String("router-unit", envOr("LCHAT_ROUTER_UNIT", "lchat-router"), "router systemd unit to reload")
+	_ = fs.Parse(reorderFlagsFirst(fs, args))
+
+	host := strings.ToLower(strings.TrimSpace(fs.Arg(0)))
+	if !validHost(host) {
+		die("replication: invalid host %q (usage: lchat replication <host> [stream|batched|daily])", host)
+	}
+	reg, err := openRegistry(*registryPath)
+	if err != nil {
+		die("replication: open registry: %v", err)
+	}
+	rt, err := reg.get(host)
+	if err != nil {
+		die("replication: %v", err)
+	}
+	if rt == nil {
+		die("replication: unknown host %q", host)
+	}
+	if rt.Kind != "instance" {
+		die("replication: %q is a %s route, not an instance", host, rt.Kind)
+	}
+
+	effective := func(class string) string {
+		if class == "" {
+			return replicationStream
+		}
+		return class
+	}
+	describe := map[string]string{
+		replicationStream:  "change-driven S3 sync (~1s) — a hard crash loses seconds",
+		replicationBatched: "S3 sync at most every 5m — a hard crash loses minutes",
+		replicationDaily:   "S3 sync at wake, then at most every 24h — a hard crash loses up to a day",
+	}
+
+	class := strings.ToLower(strings.TrimSpace(fs.Arg(1)))
+	if class == "" {
+		fmt.Printf("%s: %s (%s)\n", host, effective(rt.Replication), describe[effective(rt.Replication)])
+		if !rt.Hibernate {
+			fmt.Println("  note: this host is systemd-managed (not hibernating) — the class is inert; the box-wide litestream replicates it")
+		}
+		return
+	}
+	if err := reg.setReplication(host, class); err != nil {
+		die("replication: %v", err)
+	}
+	fmt.Printf("%s replication → %s: %s\n", host, class, describe[class])
+	fmt.Println("  every graceful sleep/deploy/shutdown still flushes in full — the class only bounds hard-crash loss while awake")
+	if !rt.Hibernate {
+		fmt.Println("  note: this host is systemd-managed (not hibernating) — the class is stored but inert until a hibernate flip")
+		return
+	}
+	// The router's route map only swaps on reload; without it the new class
+	// never reaches a wake. The registry write above is durable either way, so
+	// a failed reload is a warning (reload by hand), not a dead flip.
+	if err := systemctl("reload", *routerUnit); err != nil {
+		fmt.Printf("  WARNING: reload %s failed (%v) — the class is stored but inert until the router reloads\n", *routerUnit, err)
+		return
+	}
+	fmt.Println("  takes effect at the next wake (an awake instance keeps its current tick until it sleeps)")
 }
 
 // runHibernate: `lchat hibernate <host> --on|--off` — flip one instance between
