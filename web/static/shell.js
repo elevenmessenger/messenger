@@ -475,7 +475,7 @@ function showThemePicker() {
   composerLabel.textContent = "Composer";
   composerLabel.style.marginTop = "14px";
   card.appendChild(composerLabel);
-  const toggleRow = (labelText, checked, onchange) => {
+  const toggleRow = (labelText, checked, onchange, hintText) => {
     const row = document.createElement("label");
     row.className = "composer-pref-row";
     const box = document.createElement("input");
@@ -486,9 +486,20 @@ function showThemePicker() {
     txt.textContent = labelText;
     row.append(box, txt);
     card.appendChild(row);
+    if (hintText) {
+      const hint = document.createElement("div");
+      hint.className = "composer-pref-hint";
+      hint.textContent = hintText; // literal markers on purpose — the hint teaches the syntax
+      card.appendChild(hint);
+    }
     return row;
   };
-  toggleRow("Format as you type (**bold** becomes bold)", formatAsYouTypePref(), (on) => setFormatAsYouType(on));
+  toggleRow(
+    "Convert common Markdown formatting as you type",
+    formatAsYouTypePref(),
+    (on) => setFormatAsYouType(on),
+    "e.g. **bold**, *italic* (or _italic_) and ~strikethrough~",
+  );
   toggleRow("Classic plain-text composer", classicComposerPref(), (on) => {
     setClassicComposer(on);
     // Remount the open thread's pane so the switch is immediate. Parked panes

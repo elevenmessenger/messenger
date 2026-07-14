@@ -1659,6 +1659,7 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
   cursor: pointer;
 }
 .composer-pref-row input[type="checkbox"] { accent-color: var(--accent); width: 18px; height: 18px; margin: 0; }
+.composer-pref-hint { margin: -4px 0 8px 28px; font-size: 12px; color: var(--muted); }
 .composer .composer-input.pm-empty::before {
   content: attr(data-placeholder);
   color: var(--muted);
