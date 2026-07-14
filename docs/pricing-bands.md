@@ -286,12 +286,22 @@ Business prices are VAT-exclusive** — the standard B2C/B2B convention.
   inclusive/exclusive split, which is per-tier, not per-currency.
   *Tax → Registrations* (dashboard.stripe.com/tax/registrations): **the
   load-bearing step** — Stripe Tax only calculates where a registration is
-  added and merely monitors thresholds elsewhere. Needed: the home-country
-  VAT registration + the **EU OSS (Union scheme)**, plus others as the
-  monitoring tab flags obligations. These are account-level actions the
-  code cannot and should not do — and until the code opts in
+  added and merely monitors thresholds elsewhere. Needed eventually: the
+  home-country VAT registration + the **EU OSS (Union scheme)**, plus
+  others as the monitoring tab flags obligations. These are account-level
+  actions the code cannot and should not do — and until the code opts in
   (`automatic_tax[enabled]=true` per session), a configured dashboard
   still changes nothing at checkout.
+  **Registrations are deferred (Paul, 2026-07-14).** Phase 0 ships without
+  them and behaves gracefully: with zero registrations Stripe Tax
+  calculates €0 everywhere, so inclusive prices are unchanged for the
+  buyer and Business checkouts add nothing yet — the plumbing
+  (per-Price `tax_behavior`, `automatic_tax`, `tax_id_collection`) is all
+  in place, and adding a registration later activates it with no code
+  change. Stripe Tax's threshold-monitoring tab is the revisit trigger
+  (note: monitoring tracks configuration, not obligation — whether an
+  obligation already exists today is an accountant question, not a
+  dashboard one).
 - Existing subscriptions keep their current Prices; the new tax behaviors
   apply as new Prices roll through checkout and reviews.
 
