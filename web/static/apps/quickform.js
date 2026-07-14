@@ -52,16 +52,15 @@ export function planQuickForm(kind, values) {
       : { step: "invites", label: "decided only the admin invites people", value: "admin only" },
   );
 
-  // The extras trio mirrors the conversation's two paths: everything on is the
-  // one-tap record (defaults are already on server-side — writing nothing is
-  // the point), anything off walks the granular records, writing each gate.
+  // Bots + apps mirror the conversation's two paths: both on is the one-tap
+  // record (defaults are already on server-side — writing nothing is the
+  // point), anything off walks the granular records, writing each gate.
   const extras = [
-    ["ai", v.ai !== false, "AI"],
     ["bots", v.bots !== false, "bots"],
     ["apps", v.apps !== false, "apps"],
   ];
   if (extras.every(([, on]) => on)) {
-    records.push({ step: "extras", label: "kept all the extras on", value: "all-on" });
+    records.push({ step: "extras", label: "kept bots and apps on", value: "all-on" });
   } else {
     for (const [key, on, noun] of extras) {
       verbs.push({ verb: "setFeature", args: [key, on] });
@@ -72,5 +71,16 @@ export function planQuickForm(kind, values) {
       });
     }
   }
+  // AI is its own explicit opt-IN (docs/ai-provisioning.md): ALWAYS written —
+  // unticked means off, matching the conversation's dedicated step — and
+  // never bundled into the everything-on shortcut, because saying yes
+  // provisions a real helper on a cloud space.
+  const ai = v.ai === true;
+  verbs.push({ verb: "setFeature", args: ["ai", ai] });
+  records.push({
+    step: "ai-optin",
+    label: ai ? "invited Eleven's AI in" : "kept AI off",
+    value: ai ? "on" : "off",
+  });
   return { name, verbs, records };
 }

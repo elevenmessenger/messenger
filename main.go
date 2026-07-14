@@ -4365,9 +4365,19 @@ func (s *Server) setSettings(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if body.AIEnabled != nil {
+		was := s.db.aiEnabled()
 		if err := s.db.setAIEnabled(*body.AIEnabled); err != nil {
 			httpError(w, http.StatusInternalServerError, "db error")
 			return
+		}
+		// Flipping AI on asks the provisioner to make sure this space's
+		// sidecar exists (#858) — from ANY admin surface (setup flow, admin
+		// console, Admin app), so the toggle and the provisioning can't
+		// drift. Async and best-effort: idempotent end to end, no-op on
+		// self-hosted instances (no meter env), and a lost signal is
+		// re-sent by the next flip.
+		if !was && *body.AIEnabled {
+			go s.signalAIOptIn()
 		}
 	}
 	if body.BotsEnabled != nil {

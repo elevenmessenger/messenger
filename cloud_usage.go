@@ -53,6 +53,56 @@ func (s *cloudServer) usageHandler(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "budget": map[string]any{"state": "ok"}})
 }
 
+// aiOptInHandler provisions a space's bot sidecar when its admin switches AI
+// on (#858, docs/ai-provisioning.md phase 2). Auth is the space's meter token
+// — the instance's one cloud-facing credential — so a space can only ever ask
+// for itself. Idempotent end to end (controld answers ok for an
+// already-staged sidecar), so the instance signals on every flip-to-on.
+func (s *cloudServer) aiOptInHandler(w http.ResponseWriter, r *http.Request) {
+	spaceID, ok := s.db.spaceByMeterToken(bearerTokenHeader(r))
+	if !ok {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "bad meter token"})
+		return
+	}
+	m, err := s.db.spaceBillingByID(spaceID)
+	if err != nil || m.Host == "" {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "unknown space"})
+		return
+	}
+	detail, err := s.controlAttachBot(m.Host)
+	if err != nil {
+		log.Printf("cloud: ai-optin %s: %v", m.Host, err)
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": "provisioning failed"})
+		return
+	}
+	log.Printf("cloud: ai-optin %s — %s", m.Host, detail)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "detail": detail})
+}
+
+// controlAttachBot asks controld to stage one instance's sidecar.
+func (s *cloudServer) controlAttachBot(host string) (string, error) {
+	req, err := http.NewRequest("POST", "http://control/instances/"+host+"/bot", nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Authorization", "Bearer "+s.controlToken)
+	resp, err := s.control.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("control attach-bot %s: HTTP %d", host, resp.StatusCode)
+	}
+	var out struct {
+		Detail string `json:"detail"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return "", err
+	}
+	return out.Detail, nil
+}
+
 // ---- meter-token mint + push (sweep-driven) --------------------------------------
 
 // pushMeterToken mints a fresh meter token for a space and hands it to the
