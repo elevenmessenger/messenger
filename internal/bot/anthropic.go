@@ -25,16 +25,21 @@ type anthropicClient struct {
 	key  string
 	base string
 	http *http.Client
+	// record, when set, receives every successful call's usage block — the
+	// usage meter's tap (#857). It sits here, not at the call sites, so every
+	// model path (reply, classifier, task, research, app build) is counted
+	// without each one remembering to.
+	record func(model string, u anthUsage)
 }
 
-func newAnthropicClient(key string) *anthropicClient {
+func newAnthropicClient(key string, record func(model string, u anthUsage)) *anthropicClient {
 	base := os.Getenv("ANTHROPIC_BASE_URL")
 	if base == "" {
 		base = "https://api.anthropic.com"
 	}
 	// Long timeout: a thinking run over a large cached system prompt can
 	// legitimately take a couple of minutes.
-	return &anthropicClient{key: key, base: base, http: &http.Client{Timeout: 5 * time.Minute}}
+	return &anthropicClient{key: key, base: base, http: &http.Client{Timeout: 5 * time.Minute}, record: record}
 }
 
 type anthBlock struct {
@@ -109,6 +114,18 @@ type anthRequest struct {
 type anthResponse struct {
 	Content    []anthBlock `json:"content"`
 	StopReason string      `json:"stop_reason"`
+	Usage      anthUsage   `json:"usage"`
+}
+
+// anthUsage is the token accounting block every Messages response carries.
+// All four counters are kept distinct — cache reads and writes price
+// differently from fresh input, so the usage meter (#857) records each as its
+// own dimension.
+type anthUsage struct {
+	InputTokens              int64 `json:"input_tokens"`
+	OutputTokens             int64 `json:"output_tokens"`
+	CacheCreationInputTokens int64 `json:"cache_creation_input_tokens"`
+	CacheReadInputTokens     int64 `json:"cache_read_input_tokens"`
 }
 
 // anthHTTPError is a non-200 response — carried as an error so create's retry
@@ -158,6 +175,9 @@ func (c *anthropicClient) do(req anthRequest, stream bool) (*anthResponse, error
 			resp, err = c.doRequest(body)
 		}
 		if err == nil {
+			if c.record != nil {
+				c.record(req.Model, resp.Usage)
+			}
 			return resp, nil
 		}
 		lastErr = err
@@ -256,6 +276,13 @@ func (c *anthropicClient) doStream(body []byte) (*anthResponse, error) {
 				PartialJSON string `json:"partial_json"`
 				StopReason  string `json:"stop_reason"`
 			} `json:"delta"`
+			// Usage rides message_start (input + cache counters, inside the
+			// message envelope) and message_delta (cumulative output tokens,
+			// as a sibling of delta) — both are folded into out.Usage.
+			Message *struct {
+				Usage anthUsage `json:"usage"`
+			} `json:"message"`
+			Usage *anthUsage `json:"usage"`
 			Error *struct {
 				Type    string `json:"type"`
 				Message string `json:"message"`
@@ -265,6 +292,10 @@ func (c *anthropicClient) doStream(body []byte) (*anthResponse, error) {
 			continue
 		}
 		switch ev.Type {
+		case "message_start":
+			if ev.Message != nil {
+				out.Usage = ev.Message.Usage
+			}
 		case "content_block_start":
 			for len(blocks) <= ev.Index {
 				blocks = append(blocks, nil)
@@ -288,6 +319,22 @@ func (c *anthropicClient) doStream(body []byte) (*anthResponse, error) {
 		case "message_delta":
 			if ev.Delta != nil && ev.Delta.StopReason != "" {
 				out.StopReason = ev.Delta.StopReason
+			}
+			// message_delta usage counters are cumulative totals — take the
+			// latest non-zero values rather than summing.
+			if ev.Usage != nil {
+				if ev.Usage.OutputTokens > 0 {
+					out.Usage.OutputTokens = ev.Usage.OutputTokens
+				}
+				if ev.Usage.InputTokens > 0 {
+					out.Usage.InputTokens = ev.Usage.InputTokens
+				}
+				if ev.Usage.CacheCreationInputTokens > 0 {
+					out.Usage.CacheCreationInputTokens = ev.Usage.CacheCreationInputTokens
+				}
+				if ev.Usage.CacheReadInputTokens > 0 {
+					out.Usage.CacheReadInputTokens = ev.Usage.CacheReadInputTokens
+				}
 			}
 		case "error":
 			if ev.Error != nil {

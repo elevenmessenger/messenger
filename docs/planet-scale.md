@@ -302,7 +302,8 @@ Small PRs that exist so later phases are config, not surgery:
 - **Billing rails** (PR #628): the cloud ledger's spaces table holds exactly
   Part 11's shape — `stripe_customer_id` (an opaque pointer into Stripe) and
   an `entitlement` flag — no email, name, or card detail anywhere in our
-  stores. Dormant until the Stripe env is set.
+  stores (identity lives in Stripe, where the operator can see it). Dormant
+  until the Stripe env is set.
 - **The release-feed mirror** (PR #662, `deploy/release-server.sh` +
   `updater.go`): the fleet self-updates from GitHub, whose CDN has served
   stale manifests — the Part 9 SPOF. Publishing now mirrors the signed feed

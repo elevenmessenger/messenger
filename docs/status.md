@@ -1,4 +1,4 @@
-# 🤖 Public status dashboards — fleet, books, security, carbon, contributors & prompts
+# 🤖 Public status dashboards — fleet, books, economics, security, carbon, contributors & prompts
 
 World-readable pages, published every 5 minutes from the router box: the
 running half of #550 Part 11/12's transparency direction (the append-only
@@ -17,6 +17,14 @@ public *ledger* repo is still roadmap — see `docs/planet-scale.md`).
   claude.ai, DNSimple, Apple Developer). Each section renders independently:
   a degraded income feed shows its notice inside the Income section and never
   hides Expenditure.
+- **Tier economics** (`economics.html` + `economics.json`) — the cost-model
+  half of the books: the public price book, storage allowances, input rates,
+  and per-tier revenue/cost/break-even estimates, published so #562's
+  commitment — *the price is the cost plus resilience* — is a checkable
+  claim. The JSON is **committed data** (`web/status/economics.json`), a
+  hand-derived snapshot of `docs/tier-economics.md` (the repo is private;
+  this page is what makes the doc actually public), republished as-is. See
+  *Keeping the tier-economics page current* below.
 - **The carbon tally** (`carbon.html` + `carbon.json`) — the running estimate
   of the CO₂e cost of the LLM tokens spent *building* Eleven, as a cumulative
   chart + ledger with everyday equivalents. Unlike the other two feeds, the
@@ -54,9 +62,9 @@ public *ledger* repo is still roadmap — see `docs/planet-scale.md`).
 
 Pieces: generator `deploy/status-publish.sh` (box timer, mirrors
 `deploy/fleet-backup.sh`), viewer pages `web/status/`, bucket + IAM
-`infra/prod/status.tf`, contract test `test/status-contract.test.mjs`. All six
+`infra/prod/status.tf`, contract test `test/status-contract.test.mjs`. All seven
 pages share one stylesheet, `web/status/status.css` — the design tokens, the
-brand masthead, the six-item nav that steps through every dashboard, and the
+brand masthead, the seven-item nav that steps through every dashboard, and the
 common components (tiles, bar lists, notes, footer). Each page keeps only a
 small inline `<style>` for its own bits. It's same-origin in the status bucket
 (no third-party request — the privacy line holds), and the publish script
@@ -89,6 +97,13 @@ aggregation boundary lives in the generator and holds by construction:
   aggregated, never per-payer; invariant 12: no PII in our stores). Never
   customer ids, emails, subscription ids, per-payer lines, or timestamps of
   individual payments.
+- **Economics: the cost model, never live utilization.** Prices, storage
+  allowances, unit rates, and per-tier estimates are fleet-level constants,
+  published on purpose. Two source-doc numbers deliberately do NOT publish:
+  the per-box instance cap and the box's disk size — either one, combined
+  with the fleet feed's public instance count, would reconstruct the
+  remaining-slot needle the capacity band words exist to hide. Keep the slot
+  rate's denominator qualitative ("full instance capacity"), never the cap.
 - **Expenses: itemized by design** — decision #19's other half: our spend is
   ours to disclose, so it publishes one line per provider with the real
   amount, in that provider's *own billing currency* (never FX-converted — no
@@ -333,6 +348,22 @@ status-pages dir. No hook nudges for this one: unlike the carbon tally there
 is no pruning window, so a stale count costs nothing and catches up on the
 next refresh.
 
+## Keeping the tier-economics page current
+
+`web/status/economics.json` is a hand-derived snapshot of
+`docs/tier-economics.md` — the formulas are the contract, the numbers a
+snapshot. Whenever prices, storage allowances, the free-space quota, or the
+input rates change (a Stripe price-book edit, a provider rate move, a quota
+default actually shipping), update BOTH in the same change: re-derive the
+doc's tables, mirror them into the JSON (and the page's static prose if a
+reading shifted), and run `test/status-contract.test.mjs` — it pins net
+against the Stripe fee line, profit/margin consistency, and that every
+tier's allowance stays below its break-even. Then copy
+`web/status/economics.{html,json}` to the box's `/opt/lchat/status-pages/`;
+the next 5-minute publish uploads them. No timer regenerates this feed — a
+stale snapshot is the failure mode, so treat a pricing change as incomplete
+until the snapshot moves with it.
+
 ## Keeping the carbon tally accruing
 
 The tally's raw material is the local Claude Code transcripts on **each
@@ -458,7 +489,7 @@ Accruing a machine's sessions:
    completion key), and `STATUS_DNSIMPLE_TOKEN=…` + `STATUS_DNSIMPLE_ACCOUNT=…`
    (a DNSimple account API token — read-only use here, never echoed — plus
    the numeric account id). `chown lchat:lchat`, `chmod 0600`.
-3. **Pages on the box**: `scp web/status/{status.css,index.html,books.html,carbon.html,carbon.json,contributors.html,contributors.json,security.html,security.json,prompts.html,icon-192.png}
+3. **Pages on the box**: `scp web/status/{status.css,index.html,books.html,economics.html,economics.json,carbon.html,carbon.json,contributors.html,contributors.json,security.html,security.json,prompts.html,icon-192.png}
    root@<box>:/opt/lchat/status-pages/`. `status.css` is the shared stylesheet
    every page links (uploaded before the pages by the publish script).
 4. **Install the timer**: `scp deploy/status-publish.sh root@<box>:/opt/lchat/`

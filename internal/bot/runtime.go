@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -51,14 +52,23 @@ type Runtime struct {
 	// charter would run once per host (botcmd elects it).
 	Charters bool
 
-	client  *http.Client
-	ai      *anthropicClient
-	connect *connectConfig // connected-services (docs/connected-services.md)
-	keys    map[string]threadEntry
-	cursors map[string]int64 // threadId -> last message id we've processed
-	agents  map[string]bool  // roster labels of ALL agents — never reply to one
-	mention *regexp.Regexp
-	bare    *regexp.Regexp // bare-name mention, for listen mode "name"
+	client *http.Client
+	ai     *anthropicClient
+	meter  *usageMeter // model-spend accounting, flushed to the instance (#857, meter.go)
+	// pendingUsage is the one usage report in flight — kept verbatim across
+	// failed flushes so the ledger can dedupe a replay whose first ack was
+	// lost. Touched only on the meterLoop goroutine.
+	pendingUsage *usageReport
+	// budgetState is the space's AI budget as of the last usage flush ("ok",
+	// "unmetered", …). Inert today — phase 3 (docs/ai-provisioning.md) gates
+	// the model path on it.
+	budgetState atomic.Value
+	connect     *connectConfig // connected-services (docs/connected-services.md)
+	keys        map[string]threadEntry
+	cursors     map[string]int64 // threadId -> last message id we've processed
+	agents      map[string]bool  // roster labels of ALL agents — never reply to one
+	mention     *regexp.Regexp
+	bare        *regexp.Regexp // bare-name mention, for listen mode "name"
 
 	// Console-managed config (loadConfig, re-fetched each connect).
 	persona string
@@ -254,10 +264,14 @@ func (r *Runtime) Run(ctx context.Context) error {
 	r.charterHomes = map[string]charterHome{}
 	r.mention = regexp.MustCompile(`(?i)(^|[^a-z0-9])@` + regexp.QuoteMeta(r.Session.Name) + `\b`)
 	r.bare = regexp.MustCompile(`(?i)(^|[^a-z0-9])` + regexp.QuoteMeta(r.Session.Name) + `\b`)
+	r.meter = newUsageMeter()
 	if r.AIKey != "" {
-		r.ai = newAnthropicClient(r.AIKey)
+		r.ai = newAnthropicClient(r.AIKey, r.recordUsage)
 	}
 	r.connect = loadConnectConfig()
+	// The usage meter flushes on its own clock, independent of connection
+	// state — a failed flush restores the counters and the next tick retries.
+	go r.meterLoop(ctx)
 	if r.Charters {
 		// The slow reconcile loop: heals lost ticks, drops alarms for deleted
 		// charters, and arms charters that appeared while we were connected.
