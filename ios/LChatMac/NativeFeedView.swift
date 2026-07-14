@@ -562,7 +562,8 @@ struct NativeFeedView: View {
                             .overlay(Circle().strokeBorder(.quaternary, lineWidth: 1))
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("Scroll to latest messages")
+                    .accessibilityLabel("Jump to latest")
+                    .help("Jump to latest") // mouse-hover tooltip (the web button's title=)
                     .padding(16)
                     .transition(.opacity)
                 }

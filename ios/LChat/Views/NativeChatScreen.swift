@@ -921,7 +921,7 @@ struct NativeChatScreen: View {
                             .floatingGlass(in: Circle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("Scroll to latest messages")
+                    .accessibilityLabel("Jump to latest")
                     .padding(16)
                     .transition(.opacity)
                 }

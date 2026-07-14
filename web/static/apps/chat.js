@@ -2301,7 +2301,10 @@ function buildSkeleton(el, ctx) {
   const jumpBtn = document.createElement("button");
   jumpBtn.type = "button";
   jumpBtn.className = "feed-jump-btn hidden";
-  jumpBtn.setAttribute("aria-label", "Scroll to latest messages");
+  // aria-label carries the accessible name; title mirrors it as a mouse-hover
+  // tooltip (icon-only button — see docs/accessibility.md's icon-label rule).
+  jumpBtn.setAttribute("aria-label", "Jump to latest");
+  jumpBtn.title = "Jump to latest";
   jumpBtn.innerHTML = icon("chevronDown");
   jumpBtn.onclick = () => feedGlideToBottom(feed, false);
   feedWrap.appendChild(jumpBtn);
