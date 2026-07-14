@@ -356,8 +356,10 @@ sweep reconciles drift — self-healing, best-effort at every step. A
 unit-managed instance is bounced (`try-restart`, seconds) so the cap applies
 now; a hibernating one picks it up at next wake — never wake a space to limit
 it. Unset = no enforcement, and operator-run instances (not in this ledger)
-are never touched. Caps are sized to the box today (see
-`tier-economics.md`); they rise when attachments move off-box (#550).
+are never touched. Caps follow the 80/20 margin
+rule in `tier-economics.md` (an allowance is what 20% of a tier's net buys
+in storage, forever), bounded by the box today; Business's ~1 TB target
+arrives when attachments move off-box (#550).
 
 ## Billing (Stripe) — tiers, quota exemption, no metering
 

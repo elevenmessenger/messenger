@@ -109,16 +109,20 @@
     <div class="tablewrap">
       <table>
         <caption>Included storage per tier</caption>
-        <thead><tr><th scope="col">Tier</th><th scope="col" class="num">Included storage</th></tr></thead>
+        <thead><tr><th scope="col">Tier</th><th scope="col" class="num">Enforced today</th><th scope="col" class="num">80/20 target (off-box)</th></tr></thead>
         <tbody id="storage"></tbody>
       </table>
     </div>
     <p class="note" style="margin-top:10px" id="quota-note"></p>
-    <p class="note">Today’s allowances are deliberately conservative — insurance
-    against any one space exhausting the shared machine, not the product’s
-    ambition; they rise when attachment storage moves off-box. Uploads past an
-    allowance are refused; nothing is ever deleted, and messages always keep
-    working.</p>
+    <p class="note">Allowances are a function of margin: an allowance is the
+    storage a space could fill <em>forever</em> with the tier still keeping at
+    least 80% of gross — 20% of the price buys your storage, 80% stays for
+    resilience. Two honest exceptions: Free has no revenue (its 1 GB is cost
+    containment), and Family’s €5/year buys only ~3 GB at strict 80/20 — we
+    hold it at 5 GB rather than shrink the family tier. Enforced caps are
+    bounded by the shared machine today; the target column arrives as
+    attachment storage moves off-box. Uploads past an allowance are refused;
+    nothing is ever deleted, and messages always keep working.</p>
   </section>
 
   <section aria-labelledby="h-rates">
@@ -222,7 +226,7 @@ break_even_GB = net ÷ (storage_rate × 12)         # where a space stops coveri
 const FIELDS = [
   "as_of", "currency", "free_spaces_per_account",
   "price_book[].tier", "price_book[].monthly_cents", "price_book[].yearly_cents",
-  "storage_allowances[].tier", "storage_allowances[].gb",
+  "storage_allowances[].tier", "storage_allowances[].gb", "storage_allowances[].target_gb",
   "input_rates[].input", "input_rates[].rate", "input_rates[].source",
   "estimates[].plan", "estimates[].billing", "estimates[].profile",
   "estimates[].gross_year_cents", "estimates[].net_year_cents",
@@ -269,7 +273,10 @@ function render(d) {
   storage.replaceChildren();
   for (const s of d.storage_allowances || []) {
     const tr = document.createElement("tr");
-    tr.append(cell("th", null, s.tier), cell("td", "num", gbFmt(s.gb)));
+    // The target column reads "—" when the schedule changes nothing for the
+    // tier — only a genuinely bigger off-box allowance earns a number.
+    tr.append(cell("th", null, s.tier), cell("td", "num", gbFmt(s.gb)),
+      cell("td", "num", s.target_gb > s.gb ? "~" + gbFmt(s.target_gb) : "—"));
     storage.append(tr);
   }
   const q = d.free_spaces_per_account;

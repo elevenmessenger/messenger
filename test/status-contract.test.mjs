@@ -199,8 +199,12 @@ await test("economics snapshot arithmetic + structurally-profitable claim hold",
     }
   }
   const allowance = new Map(economics.storage_allowances.map((s) => [s.tier, s.gb]));
+  const target = new Map(economics.storage_allowances.map((s) => [s.tier, s.target_gb]));
   for (const s of economics.storage_allowances) {
     assert.ok(Number.isInteger(s.gb) && s.gb > 0, s.tier + ": allowance is a positive GB integer");
+    // The off-box schedule may only grow an allowance — publishing a target
+    // below today's enforced cap would be a quiet take-back.
+    assert.ok(Number.isInteger(s.target_gb) && s.target_gb >= s.gb, s.tier + ": target never shrinks the allowance");
   }
   for (const e of economics.estimates) {
     const label = e.plan + " · " + e.billing;
@@ -218,6 +222,7 @@ await test("economics snapshot arithmetic + structurally-profitable claim hold",
     const gb = allowance.get(e.plan);
     assert.ok(Number.isInteger(gb), label + ": plan has a storage-allowance row");
     assert.ok(e.break_even_gb > gb, label + ": allowance must sit below break-even (structurally profitable)");
+    assert.ok(e.break_even_gb > target.get(e.plan), label + ": the off-box target stays below break-even too");
   }
 });
 
