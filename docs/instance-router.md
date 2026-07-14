@@ -296,7 +296,8 @@ no re-provisioning and no lost identity:
 
 Once **no** unit on the box still `ExecStart`s Node, the Node runtime and the
 `agent/node_modules` install can be removed entirely — the box becomes a pure
-Go deployment.
+Go deployment. (`add-bot` itself no longer needs Node either: since #856 it
+mints agent invites in Go via `internal/e2ee`, not `agent/mint-invite.mjs`.)
 
 ### Upgrading an existing box to version-tracked bots
 
