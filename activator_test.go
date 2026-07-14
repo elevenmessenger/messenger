@@ -93,10 +93,20 @@ func (p *fakeProc) isStopped() bool {
 	return p.stopped
 }
 
-type fakeLease struct{ rep *fakeRep }
+type fakeLease struct {
+	rep *fakeRep
+	b   *fakeBackend // records the sync interval the wake threads through
+}
 
-func (l *fakeLease) replicate(context.Context, string) (actRep, error) { return l.rep, nil }
-func (l *fakeLease) release(context.Context) error                     { return nil }
+func (l *fakeLease) replicate(_ context.Context, _ string, syncInterval time.Duration) (actRep, error) {
+	if l.b != nil {
+		l.b.mu.Lock()
+		l.b.syncIntervals = append(l.b.syncIntervals, syncInterval)
+		l.b.mu.Unlock()
+	}
+	return l.rep, nil
+}
+func (l *fakeLease) release(context.Context) error { return nil }
 
 type fakeBackend struct {
 	mu         sync.Mutex
@@ -107,6 +117,9 @@ type fakeBackend struct {
 	startGate  chan struct{} // when non-nil, start() blocks until closed
 	reps       []*fakeRep
 	procs      []*fakeProc
+	// syncIntervals records, per wake, the replication-class tick doWake
+	// threads into replicate() — the ladder's seam assertion.
+	syncIntervals []time.Duration
 	dueVal     int64 // what the instance reports at the sleep-time next-due probe
 	dueErr     error // when non-nil, the probe fails (dead socket, missing token, …)
 
@@ -152,7 +165,7 @@ func (b *fakeBackend) acquire(context.Context, string) (actLease, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &fakeLease{rep: rep}, nil
+	return &fakeLease{rep: rep, b: b}, nil
 }
 
 func (b *fakeBackend) restore(context.Context, string, string) error {
@@ -338,6 +351,38 @@ func TestActivatorWakeCoalesces(t *testing.T) {
 	acquires, restores, starts := b.counts()
 	if acquires != 1 || restores != 1 || starts != 1 {
 		t.Fatalf("wake did not coalesce: acquires=%d restores=%d starts=%d (want 1 each)", acquires, restores, starts)
+	}
+}
+
+// The wake threads the route's replication class into replicate() as the
+// litestream sync interval — the per-plan durability ladder's seam. Unset
+// (every pre-ladder route) must thread 0, i.e. litestream's default: a deploy
+// of the ladder changes no host's durability by itself.
+func TestActivatorWakeThreadsReplicationClass(t *testing.T) {
+	a, b, _, _ := testActivator(t, time.Minute)
+
+	for i, tc := range []struct {
+		class string
+		want  time.Duration
+	}{
+		{"", 0},
+		{replicationStream, 0},
+		{replicationBatched, 5 * time.Minute},
+		{replicationDaily, 24 * time.Hour},
+	} {
+		rt := testRoute(fmt.Sprintf("ladder%d.example.com", i))
+		rt.Replication = tc.class
+		release, err := a.beginRequest(context.Background(), rt)
+		if err != nil {
+			t.Fatalf("beginRequest(%q): %v", tc.class, err)
+		}
+		release()
+		b.mu.Lock()
+		got := b.syncIntervals[len(b.syncIntervals)-1]
+		b.mu.Unlock()
+		if got != tc.want {
+			t.Errorf("class %q threaded sync interval %v, want %v", tc.class, got, tc.want)
+		}
 	}
 }
 

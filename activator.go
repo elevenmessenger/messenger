@@ -162,8 +162,9 @@ type actDueStore interface {
 // actLease is a held-but-not-yet-replicating lease (wake in progress).
 type actLease interface {
 	// replicate trades the lease for running replication of the (now present)
-	// local DB; the lease handle is spent on success.
-	replicate(ctx context.Context, dbPath string) (actRep, error)
+	// local DB; the lease handle is spent on success. syncInterval is the
+	// route's replication-class tick (replicationSyncInterval; 0 = stream).
+	replicate(ctx context.Context, dbPath string, syncInterval time.Duration) (actRep, error)
 	// release gives the lease up — the bail-out when a wake fails partway.
 	release(ctx context.Context) error
 }
@@ -622,8 +623,9 @@ func (a *activatorSvc) doWake(ctx context.Context, rt Route) (*wokenInstance, er
 		return nil, fmt.Errorf("start %s: %w", host, err)
 	}
 
-	// 4. Trade the held lease for running replication.
-	rep, err := lease.replicate(ctx, dbPath)
+	// 4. Trade the held lease for running replication, at the route's
+	// replication-class sync interval (the per-plan durability ladder).
+	rep, err := lease.replicate(ctx, dbPath, replicationSyncInterval(rt.Replication))
 	if err != nil {
 		stopCtx, cancel := context.WithTimeout(context.Background(), actStopTimeout)
 		defer cancel()
@@ -1075,8 +1077,8 @@ func (b *s3Backend) acquire(ctx context.Context, host string) (actLease, error) 
 
 type s3Lease struct{ held *activator.HeldLease }
 
-func (l *s3Lease) replicate(ctx context.Context, dbPath string) (actRep, error) {
-	return l.held.Replicate(ctx, dbPath)
+func (l *s3Lease) replicate(ctx context.Context, dbPath string, syncInterval time.Duration) (actRep, error) {
+	return l.held.Replicate(ctx, dbPath, syncInterval)
 }
 func (l *s3Lease) release(ctx context.Context) error { return l.held.Release(ctx) }
 

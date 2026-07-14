@@ -119,6 +119,9 @@ func (s *cloudServer) meterOnce() (metered int) {
 		if s.usageURL != "" && sp.MeterTokenHash == "" {
 			s.pushMeterToken(sp.ID, sp.Host)
 		}
+		// Replication class reconcile (cloudreplication.go): no ledger record
+		// to compare, so push each pass — controld no-ops on a matching class.
+		s.pushReplication(sp.Host, sp.Entitlement, sp.Tier)
 	}
 	if metered > 0 {
 		log.Printf("cloud: meter: refreshed %d space(s)", metered)

@@ -2,6 +2,7 @@ package main
 
 import (
 	"database/sql"
+	"fmt"
 	"strings"
 	"time"
 )
@@ -42,6 +43,16 @@ type Route struct {
 	// hibernate while the rest of the box is untouched. Flipped by
 	// `lchat hibernate <host> --on/--off` via setHibernate.
 	Hibernate bool
+	// Replication is the host's durability class on the activator's S3 replica
+	// — the per-plan ladder ("stream"/"batched"/"daily"; "" = stream, the
+	// historical behavior). It sets how often litestream's replica syncs local
+	// changes to S3 while the host is awake; every graceful path (sleep,
+	// deploy, shutdown) still flushes everything regardless of class, so the
+	// class only bounds what a HARD crash of the box can lose. Inert for
+	// systemd-managed hosts (no activator replication to tune). Applied at
+	// wake time — a change takes effect on the next wake. Flipped by
+	// `lchat replication <host> <class>` via setReplication.
+	Replication string
 	// NextDue is the due-time index (#550 Part 4 v2): the earliest pending
 	// scheduled delivery (unix seconds; 0 = none) recorded by the activator when
 	// the instance hibernates, so the sweeper can wake it in time to fire. In
@@ -49,6 +60,41 @@ type Route struct {
 	// (the registry is fleet-backed-up). Written via setNextDue only.
 	NextDue   int64
 	CreatedAt int64
+}
+
+// The replication classes — the durability ladder a plan buys (#853). Class
+// names describe the mechanism, not the plan, so billing can remap tiers to
+// classes without touching the router. All classes flush in full on every
+// graceful sleep/deploy/shutdown; the sync interval below only bounds the
+// hard-crash loss window (and its S3 Tier-1 request bill) while awake.
+const (
+	replicationStream  = "stream"  // change-driven ~1s sync — loss window seconds
+	replicationBatched = "batched" // sync at most every 5m — loss window minutes
+	replicationDaily   = "daily"   // sync at wake + every 24h — loss window up to a day
+)
+
+// validReplication reports whether s names a replication class ("" counts:
+// it's the unset default, stream).
+func validReplication(s string) bool {
+	switch s {
+	case "", replicationStream, replicationBatched, replicationDaily:
+		return true
+	}
+	return false
+}
+
+// replicationSyncInterval maps a class to the litestream replica sync
+// interval it buys. 0 means "keep litestream's default" (1s, change-driven —
+// idle ticks make zero S3 calls), which is what stream and the unset ""
+// deliberately share so pre-ladder registries keep today's behavior exactly.
+func replicationSyncInterval(class string) time.Duration {
+	switch class {
+	case replicationBatched:
+		return 5 * time.Minute
+	case replicationDaily:
+		return 24 * time.Hour
+	}
+	return 0
 }
 
 func openRegistry(path string) (*Registry, error) {
@@ -94,6 +140,7 @@ CREATE TABLE IF NOT EXISTS routes (
   home_region      TEXT NOT NULL DEFAULT '',
   provider         TEXT NOT NULL DEFAULT '',
   hibernate        INTEGER NOT NULL DEFAULT 0,
+  replication      TEXT NOT NULL DEFAULT '',
   next_due         INTEGER NOT NULL DEFAULT 0,
   created_at       INTEGER NOT NULL
 );`); err != nil {
@@ -108,6 +155,7 @@ CREATE TABLE IF NOT EXISTS routes (
 		`ALTER TABLE routes ADD COLUMN provider TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE routes ADD COLUMN next_due INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE routes ADD COLUMN hibernate INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE routes ADD COLUMN replication TEXT NOT NULL DEFAULT ''`,
 	} {
 		if _, err := r.sql.Exec(stmt); err != nil && !strings.Contains(err.Error(), "duplicate column") {
 			return err
@@ -121,7 +169,7 @@ func (r *Registry) list() ([]Route, error) {
 	rows, err := r.sql.Query(`
 SELECT host, kind, socket, status, last_error, db_path, version, prev_version,
        app_store_url, home_origin, push_relay_url, push_relay_token,
-       home_region, provider, hibernate, next_due, created_at
+       home_region, provider, hibernate, replication, next_due, created_at
 FROM routes ORDER BY host`)
 	if err != nil {
 		return nil, err
@@ -132,7 +180,7 @@ FROM routes ORDER BY host`)
 		var t Route
 		if err := rows.Scan(&t.Host, &t.Kind, &t.Socket, &t.Status, &t.LastError,
 			&t.DBPath, &t.Version, &t.PrevVersion, &t.AppStoreURL, &t.HomeOrigin,
-			&t.PushRelayURL, &t.PushRelayToken, &t.HomeRegion, &t.Provider, &t.Hibernate, &t.NextDue, &t.CreatedAt); err != nil {
+			&t.PushRelayURL, &t.PushRelayToken, &t.HomeRegion, &t.Provider, &t.Hibernate, &t.Replication, &t.NextDue, &t.CreatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, t)
@@ -146,10 +194,10 @@ func (r *Registry) get(host string) (*Route, error) {
 	err := r.sql.QueryRow(`
 SELECT host, kind, socket, status, last_error, db_path, version, prev_version,
        app_store_url, home_origin, push_relay_url, push_relay_token,
-       home_region, provider, hibernate, next_due, created_at
+       home_region, provider, hibernate, replication, next_due, created_at
 FROM routes WHERE host = ?`, host).Scan(&t.Host, &t.Kind, &t.Socket, &t.Status,
 		&t.LastError, &t.DBPath, &t.Version, &t.PrevVersion, &t.AppStoreURL, &t.HomeOrigin,
-		&t.PushRelayURL, &t.PushRelayToken, &t.HomeRegion, &t.Provider, &t.Hibernate, &t.NextDue, &t.CreatedAt)
+		&t.PushRelayURL, &t.PushRelayToken, &t.HomeRegion, &t.Provider, &t.Hibernate, &t.Replication, &t.NextDue, &t.CreatedAt)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -182,8 +230,8 @@ func (r *Registry) upsert(t Route) error {
 	_, err := r.sql.Exec(`
 INSERT INTO routes (host, kind, socket, status, last_error, db_path, version, prev_version,
                     app_store_url, home_origin, push_relay_url, push_relay_token,
-                    home_region, provider, hibernate, next_due, created_at)
-VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                    home_region, provider, hibernate, replication, next_due, created_at)
+VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 ON CONFLICT(host) DO UPDATE SET
   kind=excluded.kind, socket=excluded.socket, status=excluded.status,
   last_error=excluded.last_error, db_path=excluded.db_path, version=excluded.version,
@@ -191,10 +239,10 @@ ON CONFLICT(host) DO UPDATE SET
   app_store_url=excluded.app_store_url, home_origin=excluded.home_origin,
   push_relay_url=excluded.push_relay_url, push_relay_token=excluded.push_relay_token,
   home_region=excluded.home_region, provider=excluded.provider,
-  hibernate=excluded.hibernate, next_due=excluded.next_due`,
+  hibernate=excluded.hibernate, replication=excluded.replication, next_due=excluded.next_due`,
 		t.Host, t.Kind, t.Socket, t.Status, t.LastError, t.DBPath, t.Version, t.PrevVersion,
 		t.AppStoreURL, t.HomeOrigin, t.PushRelayURL, t.PushRelayToken,
-		t.HomeRegion, t.Provider, t.Hibernate, t.NextDue, t.CreatedAt)
+		t.HomeRegion, t.Provider, t.Hibernate, t.Replication, t.NextDue, t.CreatedAt)
 	return err
 }
 
@@ -204,6 +252,23 @@ ON CONFLICT(host) DO UPDATE SET
 // unknown host is a quiet no-op, matching setNextDue.
 func (r *Registry) setHibernate(host string, on bool) error {
 	_, err := r.sql.Exec(`UPDATE routes SET hibernate = ? WHERE host = ?`, on, host)
+	return err
+}
+
+// setReplication records host's replication class, same narrow-UPDATE contract
+// as setHibernate. Validated here (not just at the CLI) so no LOCAL write path
+// — operator, controld, or a future billing push — can typo a class the wake
+// path would silently treat as stream. upsert deliberately does NOT validate:
+// a mesh peer on a newer build may replicate a class this build doesn't know,
+// and storing it verbatim (replicationSyncInterval fail-safes unknowns to
+// stream) keeps the space's failover working through the skew, converging when
+// this box updates. An unknown host is a quiet no-op.
+func (r *Registry) setReplication(host, class string) error {
+	if !validReplication(class) {
+		return fmt.Errorf("unknown replication class %q (want %s, %s or %s)",
+			class, replicationStream, replicationBatched, replicationDaily)
+	}
+	_, err := r.sql.Exec(`UPDATE routes SET replication = ? WHERE host = ?`, class, host)
 	return err
 }
 

@@ -84,6 +84,9 @@ type controlCreateReq struct {
 	PushRelayURL   string `json:"push_relay_url,omitempty"`
 	PushRelayToken string `json:"push_relay_token,omitempty"`
 	Entitlement    string `json:"entitlement,omitempty"`
+	// Replication classes the space at birth (registry.go's durability ladder)
+	// so a free space never spends a single awake window on the streaming rung.
+	Replication string `json:"replication,omitempty"`
 }
 
 // controlErr is the wire error shape: a stable machine code plus a human
@@ -104,8 +107,67 @@ func (c *controld) handler() http.Handler {
 	mux.HandleFunc("GET /instances/{host}/stats", c.auth(c.statsHandler))
 	mux.HandleFunc("POST /instances/{host}/quota", c.auth(c.quotaHandler))
 	mux.HandleFunc("POST /instances/{host}/meter", c.auth(c.meterHandler))
+	mux.HandleFunc("POST /instances/{host}/replication", c.auth(c.replicationHandler))
 	mux.HandleFunc("POST /instances/{host}/materialize", c.auth(c.materializeHandler))
 	return mux
+}
+
+// replicationHandler records one instance's replication class on its registry
+// route (the durability ladder — registry.go) and reloads the router so the
+// next wake reads it. The class is wake-time config, so nothing is restarted
+// and no sleeping space is woken: an awake instance keeps its current sync
+// tick until it next sleeps. Idempotent, and deliberately reload-free when the
+// class already matches — the cloud sweep re-pushes every pass, and a router
+// reload per space per sweep would be pointless churn.
+func (c *controld) replicationHandler(w http.ResponseWriter, r *http.Request) {
+	host := strings.ToLower(strings.TrimSpace(r.PathValue("host")))
+	if !validHost(host) {
+		writeControlErr(w, http.StatusBadRequest, "invalid_host", "not a valid hostname")
+		return
+	}
+	var req struct {
+		Class string `json:"class"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4<<10)).Decode(&req); err != nil {
+		writeControlErr(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
+		return
+	}
+	class := strings.ToLower(strings.TrimSpace(req.Class))
+	if class == "" || !validReplication(class) {
+		writeControlErr(w, http.StatusBadRequest, "bad_request",
+			fmt.Sprintf("class must be %s, %s or %s", replicationStream, replicationBatched, replicationDaily))
+		return
+	}
+	rt, err := c.reg.get(host)
+	if err != nil {
+		log.Printf("controld: replication %s: lookup: %v", host, err)
+		writeControlErr(w, http.StatusInternalServerError, "lookup_failed", "db error")
+		return
+	}
+	if rt == nil || rt.Kind != "instance" {
+		writeControlErr(w, http.StatusNotFound, "unknown_host", "no such instance")
+		return
+	}
+	if rt.Replication == class {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "changed": false})
+		return
+	}
+	if err := c.reg.setReplication(host, class); err != nil {
+		log.Printf("controld: replication %s: %v", host, err)
+		writeControlErr(w, http.StatusInternalServerError, "replication_failed", err.Error())
+		return
+	}
+	// Best-effort: the registry write is durable either way, and the sweep's
+	// next push finds changed=false and stops — so a failed reload here must be
+	// loud (it's the only convergence signal left until something else reloads
+	// the router).
+	reloaded := true
+	if err := systemctl("reload", "lchat-router"); err != nil {
+		reloaded = false
+		log.Printf("controld: replication %s → %s: router reload FAILED: %v (class is stored but inert until a reload)", host, class, err)
+	}
+	log.Printf("controld: replication %s → %s (reloaded=%v)", host, class, reloaded)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "changed": true, "reloaded": reloaded})
 }
 
 // materializeHandler stages the running control binary and points host's live
@@ -420,6 +482,7 @@ func (c *controld) createHandler(w http.ResponseWriter, r *http.Request) {
 		PushRelayURL:   req.PushRelayURL,
 		PushRelayToken: req.PushRelayToken,
 		Entitlement:    req.Entitlement,
+		Replication:    strings.ToLower(strings.TrimSpace(req.Replication)),
 		// Hibernate-by-default (#550): with LCHAT_CONTROL_HIBERNATE_CREATES=1
 		// every provisioner-created space is born activator-managed — the
 		// create's public-readiness probe is its one (first) wake, minting the
