@@ -2504,6 +2504,30 @@ func (db *DB) entitlementsDueForRevoke(now int64) ([]Entitlement, error) {
 	return out, rows.Err()
 }
 
+// entitlementsNeedingRepair finds paid memberships stuck ACTIVE with no
+// period end — rows whose lifecycle events were lost, which neither
+// entitlementsDueForRevoke clause can ever match. The sweep re-fetches
+// provider truth for these (repairEntitlements).
+func (db *DB) entitlementsNeedingRepair(limit int) ([]Entitlement, error) {
+	rows, err := db.sql.Query(
+		`SELECT tier_id, user_id, ext_sub FROM user_tiers
+		 WHERE ext_sub IS NOT NULL AND ext_sub != '' AND status = 'active' AND paid_until = 0
+		 LIMIT ?`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Entitlement{}
+	for rows.Next() {
+		var e Entitlement
+		if err := rows.Scan(&e.TierID, &e.UserID, &e.ExtSub); err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
 // grantTierKey stores one member's wrapped copy of a tier key. DO NOTHING,
 // never overwrite — the grantInstanceKey anti-brick rule, per tier.
 func (db *DB) grantTierKey(tierID, userID, wrapped string) error {
