@@ -205,7 +205,17 @@ struct NativeFeedView: View {
     // the server (model.send returns false on a down socket, keeping the text).
     @State private var draft = ""
     @State private var integrityReport: String?   // /integrity read-out (tamper evidence)
-    @FocusState private var composerFocused: Bool
+    // Plain @State: MacComposerField drives first responder from it directly.
+    @State private var composerFocused = false
+    // The caret as a UTF-16 offset into `draft` — real caret tracking for the
+    // typeahead (the old TextField could only assume caret-at-end).
+    @State private var composerCaret = 0
+    // The field's measured height (1–9 lines), pushed by the field on every
+    // content/width/font change — SwiftUI never re-asks a representable.
+    @State private var composerHeight: CGFloat = 22
+    // Programmatic edits (typeahead splice, panel inserts) act on the view via
+    // the controller, so the caret survives them.
+    @State private var composerController = MacComposerController()
     // Attachments staged on the draft: picked → uploading (spinner) → ready.
     // Several can ride one message, like the web's pending list.
     private struct Staged: Identifiable {
@@ -1073,15 +1083,7 @@ struct NativeFeedView: View {
             .background(FrostedBand())
         }
         .onChange(of: draft) { _, text in
-            // Caret-at-end is the common case while typing; caret tracking for
-            // mid-text edits needs the NSTextView-backed field (iOS's
-            // ComposerField pattern) — container work.
-            taToken = composerToken(text)
-            taItems = taToken.map {
-                typeaheadItems($0, roster: roster, myUserId: myUserId, hasBot: hasBot,
-                               appCommands: appCommands, displayNames: model.senderNames)
-            } ?? []
-            taIndex = 0
+            refreshTypeahead()
             // The typing beats: alive while there's a draft, an immediate
             // clear when it empties (edits don't announce themselves).
             model.typingBeat(active: !text.isEmpty && editingID == nil)
@@ -1089,13 +1091,43 @@ struct NativeFeedView: View {
             // by the time Enter runs the command (a cold page queues it).
             if text.first == "/", commandHost == nil { ensureCommandHost() }
         }
+        // Caret moves (clicks / arrows) can enter or leave a token with the
+        // text unchanged — re-check, like the web composer's keyup handler.
+        .onChange(of: composerCaret) { _, _ in refreshTypeahead() }
+    }
+
+    // The token under the REAL caret (MacComposerField tracks it). The field
+    // reports UTF-16, the tokenizer speaks Characters — convert at the
+    // boundary, exactly as the iOS screens do.
+    private func refreshTypeahead() {
+        let utf16 = min(max(composerCaret, 0), draft.utf16.count)
+        let idx = String.Index(utf16Offset: utf16, in: draft)
+        let charCaret = draft.distance(from: draft.startIndex, to: idx)
+        taToken = composerToken(draft, caret: charCaret)
+        taItems = taToken.map {
+            typeaheadItems($0, roster: roster, myUserId: myUserId, hasBot: hasBot,
+                           appCommands: appCommands, displayNames: model.senderNames)
+        } ?? []
+        taIndex = 0
     }
 
     // Accept a candidate: splice it over the token (trigger → caret), exactly
     // like the web's acceptTypeahead.
     private func pick(_ item: TypeaheadItem, token: ComposerToken) {
+        // Splice trigger → caret, PRESERVING the tail after the caret (the old
+        // TextField assumed caret-at-end and dropped it). Characters → UTF-16
+        // at the boundary; the field edits itself via the controller, so the
+        // caret lands right after the insert.
         let chars = Array(draft)
-        draft = String(chars[0..<token.start]) + item.insert
+        let utf16 = min(max(composerCaret, 0), draft.utf16.count)
+        let idx = String.Index(utf16Offset: utf16, in: draft)
+        let charCaret = draft.distance(from: draft.startIndex, to: idx)
+        let start = min(token.start, chars.count)
+        let end = min(max(charCaret, start), chars.count)
+        let head = String(chars[0..<start])
+        let span = String(chars[start..<end])
+        composerController.insert(item.insert, replacingUTF16: NSRange(
+            location: (head as NSString).length, length: (span as NSString).length))
         taToken = nil
         taItems = []
         composerFocused = true
@@ -1207,17 +1239,77 @@ struct NativeFeedView: View {
                 .buttonStyle(.plain)
                 .padding(.bottom, 4)
             }
-            TextField(defaultCommand?.placeholder ?? "Message", text: $draft, axis: .vertical)
-                // Paste an image (or a copied file) straight onto the draft -
-                // it stages as an upload, like the web composer's paste. In a
-                // default-command thread the type list is empty, so ⌘V is NOT
-                // claimed here and the field's normal text paste still works.
-                .onPasteCommand(of: defaultCommand == nil ? [.png, .jpeg, .tiff, .image, .fileURL] : []) { providers in
-                    handlePaste(providers)
-                }
-                .textFieldStyle(.plain)
-                .font(.system(size: chatFontSize)) // the feed's reading size, like the web composer
-                .lineLimit(1...9) // grows to ~9 lines, then scrolls within itself
+            // The NSTextView-backed field (MacComposerField): a real caret —
+            // mid-text typeahead, Shift/⌥+Return newlines AT the caret (#819),
+            // caret-preserving splices — and the base the rich stages of #890
+            // build on. Plain text at this stage. Typeahead keys route through
+            // the handlers: ↑↓ move, Tab/Return accept, Esc dismisses — Return
+            // falls through to send when no menu is up; ↑ on an empty draft
+            // edits the last message.
+            MacComposerField(
+                text: $draft,
+                focused: $composerFocused,
+                height: $composerHeight,
+                caret: $composerCaret,
+                placeholder: defaultCommand?.placeholder ?? "Message",
+                fontSize: chatFontSize, // the feed's reading size, like the web composer
+                // Queued behind an upload = the message is committed; editing
+                // what's about to auto-send would race it.
+                isDisabled: sendQueued,
+                controller: composerController,
+                onSend: sendDraft,
+                onMoveUp: {
+                    if !taItems.isEmpty {
+                        taIndex = (taIndex + taItems.count - 1) % taItems.count
+                        return true
+                    }
+                    if draft.isEmpty, editingID == nil,
+                       let last = model.messages.last(where: { $0.mine && !$0.action }) {
+                        startEdit(last)
+                        return true
+                    }
+                    return false
+                },
+                onMoveDown: {
+                    guard !taItems.isEmpty else { return false }
+                    taIndex = (taIndex + 1) % taItems.count
+                    return true
+                },
+                onAccept: {
+                    guard !taItems.isEmpty, let token = taToken else { return false }
+                    pick(taItems[taIndex], token: token)
+                    return true
+                },
+                onEscape: {
+                    if !taItems.isEmpty {
+                        taToken = nil
+                        taItems = []
+                        return true
+                    }
+                    // An open command panel is the most recently summoned
+                    // layer — Escape peels it before reply/edit below (the
+                    // page posts {panel: null} back, which collapses the
+                    // frame, so the panel's onClose hook always runs).
+                    if panelVisible {
+                        commandHost?.dismissPanel()
+                        return true
+                    }
+                    return false
+                },
+                // Paste an image (or a copied file) straight onto the draft —
+                // it stages as an upload, like the web composer's paste.
+                // Absent in a default-command thread (text-only surface), so a
+                // text paste there stays a plain text paste.
+                onStagePaste: defaultCommand == nil ? { stagePasteboard($0) } : nil
+            )
+                // The field's height is pushed by the field itself (measured
+                // 1–9 lines) — SwiftUI never re-asks a representable when only
+                // its content changes.
+                .frame(height: composerHeight)
+                // Claim the row's full width (the + and send buttons keep
+                // their fixed sizes) — without this the HStack centres a
+                // short pill around the representable's measured width.
+                .frame(maxWidth: .infinity)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 9)
                 // The web composer: a bordered pill on the panel background,
@@ -1226,68 +1318,6 @@ struct NativeFeedView: View {
                     .fill(.background))
                 .overlay(RoundedRectangle(cornerRadius: 19, style: .continuous)
                     .strokeBorder(.quaternary, lineWidth: 1))
-                .onSubmit(sendDraft)
-                // Queued behind an upload = the message is committed; editing
-                // what's about to auto-send would race it.
-                .disabled(sendQueued)
-                // Typeahead keys: ↑↓ move, Tab/Return accept, Esc dismisses —
-                // Return falls through to send when no menu is up. Up-arrow
-                // ALSO edits the last message when the box is empty (one
-                // handler — two .onKeyPress(.upArrow) on a field don't both
-                // fire, which is why the edit shortcut never worked).
-                .onKeyPress(.upArrow) {
-                    if !taItems.isEmpty {
-                        taIndex = (taIndex + taItems.count - 1) % taItems.count
-                        return .handled
-                    }
-                    if draft.isEmpty, editingID == nil,
-                       let last = model.messages.last(where: { $0.mine && !$0.action }) {
-                        startEdit(last)
-                        return .handled
-                    }
-                    return .ignored
-                }
-                .onKeyPress(.downArrow) {
-                    guard !taItems.isEmpty else { return .ignored }
-                    taIndex = (taIndex + 1) % taItems.count
-                    return .handled
-                }
-                .onKeyPress(.tab) {
-                    guard !taItems.isEmpty, let token = taToken else { return .ignored }
-                    pick(taItems[taIndex], token: token)
-                    return .handled
-                }
-                .onKeyPress(phases: .down) { press in
-                    guard press.key == .return else { return .ignored }
-                    // Desktop shouldSend: Shift/Option+Return newlines, plain
-                    // Return accepts the typeahead or sends (via onSubmit).
-                    if press.modifiers.contains(.shift) || press.modifiers.contains(.option) {
-                        draft += "\n"
-                        return .handled
-                    }
-                    if !taItems.isEmpty, let token = taToken {
-                        pick(taItems[taIndex], token: token)
-                        return .handled
-                    }
-                    return .ignored
-                }
-                .onKeyPress(.escape) {
-                    if !taItems.isEmpty {
-                        taToken = nil
-                        taItems = []
-                        return .handled
-                    }
-                    // An open command panel is the most recently summoned
-                    // layer — Escape peels it before reply/edit below (the
-                    // page posts {panel: null} back, which collapses the
-                    // frame, so the panel's onClose hook always runs).
-                    if panelVisible {
-                        commandHost?.dismissPanel()
-                        return .handled
-                    }
-                    return .ignored
-                }
-                .focused($composerFocused)
                 // Regaining the app drops the caret into the message box, the
                 // same courtesy the webview shell extends (focusComposer) —
                 // but ONLY from the pane actually on screen (every instance's
@@ -1390,10 +1420,9 @@ struct NativeFeedView: View {
                     }
                 }
             case .composerInsert(let text):
-                // A panel acting on the composer (an /emoji tap). Caret-aware
-                // splicing needs the NSTextView-backed field (the typeahead's
-                // known limitation) — append, the common caret-at-end case.
-                draft += text
+                // A panel acting on the composer (an /emoji tap) — inserted at
+                // the caret, like the web's insertAtCaret.
+                composerController.insert(text, replacingUTF16: nil)
                 composerFocused = true
             case .notice(let from, let text):
                 // A command's private "only visible to you" reply — the same
@@ -1744,9 +1773,25 @@ struct NativeFeedView: View {
         }
     }
 
-    // Pasted content routes through the same provider pipeline as drops.
-    private func handlePaste(_ providers: [NSItemProvider]) {
-        stageProviders(providers)
+    // Pasted content (from MacComposerField's paste override): file URLs stage
+    // directly; raw image data stages as a PNG (like the web composer's
+    // paste-to-upload). Returns whether anything staged, so the field knows
+    // the paste was (partly) consumed. Drops keep their own provider pipeline
+    // (stageProviders); the pasteboard hands us its contents directly.
+    private func stagePasteboard(_ pb: NSPasteboard) -> Bool {
+        if let urls = pb.readObjects(forClasses: [NSURL.self]) as? [URL] {
+            let files = urls.filter(\.isFileURL)
+            if !files.isEmpty {
+                files.forEach { stage($0) }
+                return true
+            }
+        }
+        for type in [NSPasteboard.PasteboardType.png, .tiff] {
+            guard let data = pb.data(forType: type) else { continue }
+            stage(data: data, name: "pasted.png", type: type == .png ? .png : .tiff)
+            return true
+        }
+        return false
     }
 
     // ONE pipeline for every provider source (paste, drop): a real file URL
