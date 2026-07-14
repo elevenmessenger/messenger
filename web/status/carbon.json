@@ -1,5 +1,5 @@
 {
-  "updated_at": "2026-07-12T11:08:41.593Z",
+  "updated_at": "2026-07-14T14:58:16.193Z",
   "methodology": "https://github.com/elevenmessenger/messenger/blob/main/docs/comparison-carbon.md",
   "built": {
     "unit": "kg CO2e",
@@ -51,13 +51,27 @@
         "kg_central": 15,
         "kg_high": 82,
         "note": "local Claude Code transcripts, one dev machine"
+      },
+      {
+        "period_start": "2026-07-08T15:56:43.149Z",
+        "period_end": "2026-07-14T14:58:16.193Z",
+        "source": "margaret-gardening",
+        "basis": "measured",
+        "sessions": 13,
+        "output_tokens": 944162,
+        "fresh_input_tokens": 3049474,
+        "cache_read_tokens": 127320071,
+        "kg_low": 0.1,
+        "kg_central": 0.5,
+        "kg_high": 2.8,
+        "note": "local Claude Code transcripts, one dev machine"
       }
     ],
     "totals": {
-      "output_tokens": 61334823,
-      "kg_low": 6.1,
-      "kg_central": 33.7,
-      "kg_high": 184
+      "output_tokens": 62278985,
+      "kg_low": 6.2,
+      "kg_central": 34.2,
+      "kg_high": 186.8
     }
   }
 }
