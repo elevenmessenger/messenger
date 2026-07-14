@@ -21,7 +21,7 @@ import Markdown
 
 // MARK: - The tree (the vector contract)
 
-public enum MDInline: Equatable {
+public enum MDInline: Equatable, Hashable {
     case text(String)
     case br
     case code(String)
@@ -31,7 +31,7 @@ public enum MDInline: Equatable {
     case strike([MDInline])
 }
 
-public enum MDBlock: Equatable {
+public enum MDBlock: Equatable, Hashable {
     case p([MDInline])
     case quote([MDBlock])
     case ul(items: [[MDBlock]])
