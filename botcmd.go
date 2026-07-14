@@ -59,33 +59,62 @@ func runBotRun(args []string) {
 	if *base == "" {
 		die("bot run: set -base (or LCHAT_BASE) to your instance URL")
 	}
-	paths := fs.Args()
-	if len(paths) == 0 {
+	// Each identity pairs a session path with the one-time invite that can
+	// mint it: a fresh sidecar self-provisions on first boot (#806) instead of
+	// crash-looping until an operator runs `bot provision` by hand — the
+	// behavior add-bot and the activator co-spawn were written to rely on.
+	type botIdentity struct {
+		path   string
+		invite string // one-time agent invite; consulted only when the session is absent
+		name   string // identity name stamped into a self-provisioned session
+	}
+	var ids []botIdentity
+	if args := fs.Args(); len(args) > 0 {
+		for _, p := range args {
+			ids = append(ids, botIdentity{path: p})
+		}
+		if len(ids) == 1 {
+			// A lone hand-run session may still self-provision, matching the
+			// Node reference sidecar (it redeems LCHAT_INVITE on first boot).
+			ids[0].invite = os.Getenv("LCHAT_INVITE")
+			ids[0].name = envOr("LCHAT_AGENT_NAME", "Claude")
+		}
+	} else {
 		// No sessions on the command line: source them from the env the sidecar
 		// unit provides, running whichever identities are set — so the generic
 		// lchat-bot@.service template needs no per-host args, and a full pair or an
 		// Eleven-only box both work. Falls back to a lone session.json for a
 		// hand-run bot with nothing set. (LCHAT_ANNOUNCER_SESSION stays listed so
 		// a pre-retirement EnvironmentFile still resolves; the session is then
-		// skipped by name below.)
-		for _, ev := range []string{"LCHAT_SESSION", "LCHAT_ELEVEN_SESSION", "LCHAT_ANNOUNCER_SESSION"} {
-			if p := strings.TrimSpace(os.Getenv(ev)); p != "" {
-				paths = append(paths, p)
+		// skipped by name below — and never self-provisioned: the identity is
+		// retired.)
+		for _, src := range []struct{ session, invite, name string }{
+			{"LCHAT_SESSION", "LCHAT_INVITE", "Claude"},
+			{"LCHAT_ELEVEN_SESSION", "LCHAT_ELEVEN_INVITE", "Eleven"},
+			{"LCHAT_ANNOUNCER_SESSION", "", "Announcer"},
+		} {
+			if p := strings.TrimSpace(os.Getenv(src.session)); p != "" {
+				var invite string
+				if src.invite != "" {
+					invite = os.Getenv(src.invite)
+				}
+				ids = append(ids, botIdentity{path: p, invite: invite, name: src.name})
 			}
 		}
-		if len(paths) == 0 {
-			paths = []string{"session.json"}
+		if len(ids) == 0 {
+			ids = []botIdentity{{path: "session.json", invite: os.Getenv("LCHAT_INVITE"), name: envOr("LCHAT_AGENT_NAME", "Claude")}}
 		}
 	}
 	var engines []*bot.Engine
-	for _, path := range paths {
-		sess, err := bot.LoadSession(path)
+	for _, id := range ids {
+		sess, err := bot.EnsureSession(strings.TrimRight(*base, "/"), id.path, id.invite, id.name, log.Printf)
 		if err != nil {
 			die("bot run: %v", err)
 		}
 		if sess == nil {
-			die("bot run: no session at %s — provision it first (lchat bot provision)", path)
+			die("bot run: no session at %s — provision it first (lchat bot provision, or set the matching invite env var)", id.path)
 		}
+		path := id.path
 		if sess.Name == "Announcer" {
 			// The Announcer is retired (the server announces its own changelog —
 			// announce.go). Running this identity under the default message recipe
