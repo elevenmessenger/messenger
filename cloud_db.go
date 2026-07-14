@@ -73,7 +73,124 @@ CREATE TABLE IF NOT EXISTS creates_log (
 	if err := db.migrateBilling(); err != nil {
 		return err
 	}
-	return db.migrateMeter()
+	if err := db.migrateMeter(); err != nil {
+		return err
+	}
+	if err := db.migrateUsage(); err != nil {
+		return err
+	}
+	return db.migratePool()
+}
+
+// migrateUsage (#857): the per-space usage ledger — quantities only (token
+// counts, request counts, run counts), never content — plus the meter token
+// each instance authenticates its reports with. The token itself is pushed
+// into the instance env (LCHAT_METER_URL/_TOKEN) by the sweep; only its hash
+// lives here, same posture as caller tokens.
+func (db *cloudDB) migrateUsage() error {
+	if has, err := db.spacesHasColumn("meter_token_hash"); err != nil {
+		return err
+	} else if !has {
+		if _, err := db.sql.Exec(`ALTER TABLE spaces ADD COLUMN meter_token_hash TEXT NOT NULL DEFAULT ''`); err != nil {
+			return err
+		}
+	}
+	_, err := db.sql.Exec(`CREATE TABLE IF NOT EXISTS usage (
+  space_id  INTEGER NOT NULL,
+  day       TEXT NOT NULL,
+  model     TEXT NOT NULL DEFAULT '',
+  dimension TEXT NOT NULL,
+  quantity  INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (space_id, day, model, dimension)
+);
+-- Applied report ids — the dedupe ledger that makes ingest idempotent. A
+-- sidecar resends a report verbatim when an ack is lost; the id tells a
+-- replay from new usage. Pruned after a retention window (the sidecar
+-- retries on a minutes scale, so days of memory is generous).
+CREATE TABLE IF NOT EXISTS usage_reports (
+  space_id   INTEGER NOT NULL,
+  report_id  TEXT NOT NULL,
+  applied_at INTEGER NOT NULL,
+  PRIMARY KEY (space_id, report_id)
+)`)
+	return err
+}
+
+// setMeterTokenHash records the hash of the meter token last pushed to a
+// space's instance. Overwriting is the rotation path: last push wins.
+func (db *cloudDB) setMeterTokenHash(id int64, hash string) error {
+	_, err := db.sql.Exec(`UPDATE spaces SET meter_token_hash = ? WHERE id = ?`, hash, id)
+	return err
+}
+
+// spaceByMeterToken resolves a usage report's bearer token to its space. An
+// empty stored hash never matches (hashToken of any presented token is
+// non-empty), so unmetered spaces can't be reported against.
+func (db *cloudDB) spaceByMeterToken(token string) (int64, bool) {
+	var id int64
+	err := db.sql.QueryRow(
+		`SELECT id FROM spaces WHERE meter_token_hash = ? AND meter_token_hash != ''`,
+		hashToken(token)).Scan(&id)
+	return id, err == nil
+}
+
+// addUsage folds one report into the ledger — additive upserts, so repeated
+// partial-day reports accumulate instead of clobbering. Idempotent on
+// (space, report id): the report row and the quantity upserts share one
+// transaction, so a replay of an already-applied report (ack lost after
+// commit) is recognized and dropped whole.
+func (db *cloudDB) addUsage(spaceID int64, reportID string, rows []botUsageRow) error {
+	tx, err := db.sql.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	res, err := tx.Exec(`INSERT INTO usage_reports(space_id, report_id, applied_at)
+VALUES(?, ?, ?) ON CONFLICT(space_id, report_id) DO NOTHING`,
+		spaceID, reportID, time.Now().Unix())
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n == 0 {
+		return nil // replay of an applied report — already counted
+	}
+	for _, r := range rows {
+		if _, err := tx.Exec(`INSERT INTO usage(space_id, day, model, dimension, quantity)
+VALUES(?, ?, ?, ?, ?)
+ON CONFLICT(space_id, day, model, dimension) DO UPDATE SET quantity = quantity + excluded.quantity`,
+			spaceID, r.Day, r.Model, r.Dimension, r.Quantity); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// pruneUsageReports drops applied-report ids older than the cutoff. The
+// sidecar's retry horizon is minutes, so days of dedupe memory is generous.
+func (db *cloudDB) pruneUsageReports(cutoff int64) error {
+	_, err := db.sql.Exec(`DELETE FROM usage_reports WHERE applied_at < ?`, cutoff)
+	return err
+}
+
+// usageFor reads a space's ledger rows (tests + the future usage surface).
+func (db *cloudDB) usageFor(spaceID int64) ([]botUsageRow, error) {
+	rows, err := db.sql.Query(
+		`SELECT day, model, dimension, quantity FROM usage WHERE space_id = ? ORDER BY day, model, dimension`, spaceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []botUsageRow
+	for rows.Next() {
+		var r botUsageRow
+		if err := rows.Scan(&r.Day, &r.Model, &r.Dimension, &r.Quantity); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
 }
 
 // migrateSpacesID rebuilds a spaces table created under the original host-PK
@@ -582,17 +699,18 @@ func (db *cloudDB) setEntitlementTier(id int64, ent, tier string, paidUntil int6
 // meterRow is one space in the meter's sweep set — enough billing state to
 // reconcile its quota alongside the byte reading.
 type meterRow struct {
-	ID          int64
-	Host        string
-	Entitlement string
-	Tier        string
-	QuotaBytes  int64
+	ID             int64
+	Host           string
+	Entitlement    string
+	Tier           string
+	QuotaBytes     int64
+	MeterTokenHash string
 }
 
 // allFinalizedSpaces is the meter's sweep set: every space with a hostname.
 func (db *cloudDB) allFinalizedSpaces() ([]meterRow, error) {
 	rows, err := db.sql.Query(
-		`SELECT id, host, entitlement, tier, quota_bytes FROM spaces WHERE host IS NOT NULL ORDER BY id`)
+		`SELECT id, host, entitlement, tier, quota_bytes, meter_token_hash FROM spaces WHERE host IS NOT NULL ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -600,12 +718,82 @@ func (db *cloudDB) allFinalizedSpaces() ([]meterRow, error) {
 	var out []meterRow
 	for rows.Next() {
 		var m meterRow
-		if err := rows.Scan(&m.ID, &m.Host, &m.Entitlement, &m.Tier, &m.QuotaBytes); err != nil {
+		if err := rows.Scan(&m.ID, &m.Host, &m.Entitlement, &m.Tier, &m.QuotaBytes, &m.MeterTokenHash); err != nil {
 			return nil, err
 		}
 		out = append(out, m)
 	}
 	return out, rows.Err()
+}
+
+// migratePool adds the free-pool gauge's history table (docs/free-pool.md):
+// one row per meter sweep, enough for the control loop, the admin API, and
+// eventually the status page. Additive like every other migration here.
+func (db *cloudDB) migratePool() error {
+	_, err := db.sql.Exec(`
+CREATE TABLE IF NOT EXISTS pool_meter (
+  ts              INTEGER PRIMARY KEY,
+  free_count      INTEGER NOT NULL,
+  demo_count      INTEGER NOT NULL,
+  paid_count      INTEGER NOT NULL,
+  free_cost_day   REAL NOT NULL,
+  total_cost_day  REAL NOT NULL,
+  net_revenue_day REAL NOT NULL,
+  budget_day      REAL NOT NULL,
+  pressure        REAL NOT NULL
+);`)
+	return err
+}
+
+// poolRows is the pool gauge's sweep set: what the budget math needs to know
+// about every finalized space. NetEURYear stays zero here — the DB layer
+// doesn't know the price book; the sweep resolves it.
+func (db *cloudDB) poolRows() ([]poolRow, error) {
+	rows, err := db.sql.Query(
+		`SELECT entitlement, tier, storage_bytes FROM spaces WHERE host IS NOT NULL`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []poolRow
+	for rows.Next() {
+		var r poolRow
+		if err := rows.Scan(&r.Entitlement, &r.Tier, &r.StorageBytes); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// insertPoolMeter records one gauge reading and prunes history past ~400 days
+// (a year of context plus slack; the table stays a few thousand rows).
+func (db *cloudDB) insertPoolMeter(ts int64, r poolReading) error {
+	if _, err := db.sql.Exec(
+		`INSERT OR REPLACE INTO pool_meter
+		   (ts, free_count, demo_count, paid_count, free_cost_day, total_cost_day, net_revenue_day, budget_day, pressure)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		ts, r.FreeCount, r.DemoCount, r.PaidCount, r.FreeCostDay, r.TotalCostDay, r.NetRevenueDay, r.BudgetDay, r.Pressure,
+	); err != nil {
+		return err
+	}
+	_, err := db.sql.Exec(`DELETE FROM pool_meter WHERE ts < ?`, ts-400*24*3600)
+	return err
+}
+
+// latestPoolMeter reads the newest gauge reading (ok=false: never swept).
+func (db *cloudDB) latestPoolMeter() (ts int64, r poolReading, ok bool, err error) {
+	err = db.sql.QueryRow(
+		`SELECT ts, free_count, demo_count, paid_count, free_cost_day, total_cost_day, net_revenue_day, budget_day, pressure
+		   FROM pool_meter ORDER BY ts DESC LIMIT 1`,
+	).Scan(&ts, &r.FreeCount, &r.DemoCount, &r.PaidCount, &r.FreeCostDay, &r.TotalCostDay, &r.NetRevenueDay, &r.BudgetDay, &r.Pressure)
+	if err == sql.ErrNoRows {
+		return 0, r, false, nil
+	}
+	if err != nil {
+		return 0, r, false, err
+	}
+	return ts, r, true, nil
 }
 
 // spaceBillingByID reads the billing state a quota push needs.

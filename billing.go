@@ -10,8 +10,9 @@ package main
 //
 // Privacy invariants (see docs/cloud-provisioner.md § Billing):
 //   - We store two opaque Stripe ids, a flag, a tier key, and a period end.
-//     Never an email, name, address, or card detail — Stripe holds those;
-//     payment deanonymizes only on Stripe's side (#562's honest residual).
+//     Never an email, name, address, or card detail — Stripe holds those,
+//     and the operator can see them in Stripe's dashboard. Paying is not
+//     anonymous; the invariant is that OUR stores carry no billing identity.
 //   - Checkout Sessions are created WITHOUT customer details; the only thing we
 //     tell Stripe about a space is its numeric ledger id (client_reference_id +
 //     subscription metadata), which is what routes webhook events back to it.
@@ -48,6 +49,11 @@ type billingTier struct {
 	Name  string `json:"name"`
 	Label string `json:"label"`
 	Price string `json:"price"`
+	// NetEURYear is what one subscription nets per year after fees — the free
+	// pool's revenue input (docs/free-pool.md), keeping the standing property
+	// that the server never asks Stripe what a price costs. Optional and
+	// additive: entries without it contribute nothing to the pool budget.
+	NetEURYear float64 `json:"net_eur_year"`
 }
 
 // stripeBilling holds the cloud service's Stripe configuration. nil on a

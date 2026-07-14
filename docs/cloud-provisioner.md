@@ -384,9 +384,37 @@ sweep reconciles drift — self-healing, best-effort at every step. A
 unit-managed instance is bounced (`try-restart`, seconds) so the cap applies
 now; a hibernating one picks it up at next wake — never wake a space to limit
 it. Unset = no enforcement, and operator-run instances (not in this ledger)
-are never touched. Caps are sized to the box today (see
-`tier-economics.md`); they rise when attachments move off-box (#550).
+are never touched. Caps follow the 80/20 margin
+rule in `tier-economics.md` (an allowance is what 20% of a tier's net buys
+in storage, forever) and always match the published allowance table.
+Business's 1 TB exceeds the box's disk — honored on demand (attach a Hetzner
+volume) until attachments move off-box (#550).
 
+## The usage pipe (#857, #668 slices 2–3) — AI usage into the ledger
+
+With `LCHAT_CLOUD_USAGE_URL` set (the cloud's own public `/api/usage` URL),
+the same meter sweep mints each ledger space a **meter token** and pushes it
+into the instance env (`LCHAT_METER_URL` + `LCHAT_METER_TOKEN`, via controld
+`POST /instances/{host}/meter`, hash-only in the ledger, same self-healing
+best-effort shape as the quota push). The flow is sidecar → instance → cloud:
+
+- The **sidecar** counts model spend — it's the only place spend is visible —
+  as (day, model, dimension) quantities: `llm_requests`, the four token
+  counters (input / output / cache-write / cache-read, priced differently),
+  and `charter_runs`. It flushes every few minutes to its instance
+  (`POST /api/bot-usage`, bot-token-gated), keeping its egress surface at the
+  two destinations `docs/bots.md` promises.
+- The **instance** is a stateless relay: validate, forward with the meter
+  token, hand the response's budget state back to the sidecar. Unconfigured
+  (self-hosted, BYO key) it accepts and drops — answer `"unmetered"`, nothing
+  recorded anywhere.
+- The **cloud** upserts into `usage(space_id, day, model, dimension,
+  quantity)` — quantities only, never content, never per-member attribution
+  (#668's rule) — and answers a budget state, `"ok"` unconditionally until
+  the phase-3 allowance/budget math lands (docs/ai-provisioning.md).
+
+Unset `LCHAT_CLOUD_USAGE_URL` = the pipe is off fleet-wide: no tokens minted,
+no env pushes, instances answer sidecars `"unmetered"`.
 **Replication classes (the durability ladder).** With
 `LCHAT_CLOUD_REPLICATION_CLASSES` set
 (`free=daily,family=daily,community=batched,business=stream` — same key
@@ -404,6 +432,32 @@ durability, never away from what the member paid for. Unset = no pushes,
 every space streams (the pre-ladder status quo). What the classes mean —
 sync cadence, loss windows, and the graceful-flush guarantee — lives with
 the mechanism in `registry.go` and the ops guide.
+
+## The free-pool gauge (docs/free-pool.md slice 1)
+
+The free pool runs the free tier as a budget: free + demo spend must never
+exceed a configured share of total cost, funded by paid revenue with an
+operator floor. **Slice 1 is a gauge only** — it computes and records, gates
+nothing, and ships off by default. At the end of each meter sweep the cloud
+service estimates every ledger space's daily cost from a declared cost model
+(`LCHAT_POOL_COSTS`, defaults = the docs/free-pool.md snapshot), derives
+
+```
+budget_day = min( X% × total_cost_day, max(floor, Y% × net_revenue_day) )
+pressure   = free_cost_day / budget_day
+```
+
+and records one `pool_meter` row (pruned past ~400 days) plus a log line.
+Knobs: `LCHAT_POOL_MAX_SHARE` (X — **0/unset = gauge off**),
+`LCHAT_POOL_REVENUE_SHARE` (Y, default 30), `LCHAT_POOL_BASE_EUR_DAY`
+(default 0.20), `LCHAT_POOL_DEMO_SHARE` (default 20, reserved for the demo
+tier). Revenue comes from an additive `net_eur_year` field per tier in
+`LCHAT_STRIPE_PRICES` (entries without it fund the pool as €0 and log a
+startup warning). `GET /api/pool` (admin token) serves the latest reading —
+labelled an estimate, because it is one: derived from declared constants,
+not metered. Admission control (`free_pool_full`) and demo coupling are
+later slices, armed only after the gauge has been watched — the reaper's
+dry-run-then-arm pattern.
 
 ## Billing (Stripe) — tiers, quota exemption, no metering
 
@@ -439,8 +493,9 @@ key in both metadata blobs — that's how events route back to a space.
 **Privacy (the point):** the ledger stores two opaque Stripe ids
 (`stripe_customer_id`, `stripe_subscription_id`), the `entitlement` flag, and
 `paid_until`. **Never an email, name, address, or card detail** — Stripe holds
-those on its side; paying deanonymizes you *to Stripe*, not to the ledger
-(#562's documented residual). Checkout Sessions are created with no customer
+those on its side, and the operator can see them in Stripe's dashboard.
+Paying is not anonymous; the invariant (#562's documented residual) is that
+the *ledger* carries no billing identity. Checkout Sessions are created with no customer
 fields at all. The webhook is the one public unauthenticated-by-token endpoint;
 its gate is Stripe's HMAC signature over the raw payload (±5 min replay window).
 

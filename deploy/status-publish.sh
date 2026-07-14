@@ -105,11 +105,12 @@
 #                       (an account API token — read-only use here, never
 #                       echoed — plus the numeric account id).
 #   /opt/lchat/status-pages/ — the viewer pages, copied from web/status/
-#                       (status.css, index.html, books.html, carbon.html,
-#                       carbon.json, contributors.html, contributors.json,
-#                       security.html, security.json, prompts.html,
-#                       icon-192.png). status.css is the shared stylesheet every
-#                       page links; it uploads before the pages (see publish()).
+#                       (status.css, index.html, books.html, economics.html,
+#                       economics.json, carbon.html, carbon.json,
+#                       contributors.html, contributors.json, security.html,
+#                       security.json, prompts.html, icon-192.png). status.css
+#                       is the shared stylesheet every page links; it uploads
+#                       before the pages (see publish()).
 #   aws CLI + sqlite3 (apt install awscli sqlite3).
 set -euo pipefail
 
@@ -1219,6 +1220,11 @@ publish() {
     [ -f "$PAGES_DIR/status.css" ]   && upload "$PAGES_DIR/status.css"   status.css   "text/css; charset=utf-8" "max-age=300"
     [ -f "$PAGES_DIR/index.html" ]   && upload "$PAGES_DIR/index.html"   index.html   "text/html; charset=utf-8" "max-age=300"
     [ -f "$PAGES_DIR/books.html" ]   && upload "$PAGES_DIR/books.html"   books.html   "text/html; charset=utf-8" "max-age=300"
+    # Tier economics: page + committed snapshot JSON (web/status/economics.json,
+    # re-derived by hand when prices or input rates change — docs/status.md
+    # § Keeping the tier-economics page current). Republished as-is.
+    [ -f "$PAGES_DIR/economics.html" ] && upload "$PAGES_DIR/economics.html" economics.html "text/html; charset=utf-8" "max-age=300"
+    [ -f "$PAGES_DIR/economics.json" ] && upload "$PAGES_DIR/economics.json" economics.json "application/json" "max-age=300"
     [ -f "$PAGES_DIR/carbon.html" ]  && upload "$PAGES_DIR/carbon.html"  carbon.html  "text/html; charset=utf-8" "max-age=300"
     # The carbon tally is committed data (the built ledger) — republished as-is
     # EXCEPT for a live `run` block injected here (build_carbon). Built untouched,

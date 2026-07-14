@@ -487,7 +487,7 @@ func TestConnectChipFailureGetsSpokenExplanation(t *testing.T) {
 	t.Setenv("ANTHROPIC_BASE_URL", claude.URL)
 
 	h := newConnectHarness(t)
-	h.rt.ai = newAnthropicClient("test-key")
+	h.rt.ai = newAnthropicClient("test-key", nil)
 	h.rt.model = defaultModel
 
 	grant := h.seal(t, map[string]any{"service": "github", "token": "ghp_x", "exp": 0, "access": "read"})

@@ -12,17 +12,22 @@ Living doc: the *formulas* are the contract; the *numbers* are a snapshot
 
 ## Principles (decided in #562, held here)
 
-- **Self-hosting is free forever.** The paid thing is our hosting convenience,
-  never the software.
+- **Self-hosting is no-obligation.** The paid thing is our hosting
+  convenience, never the software. A self-hosted space owes nothing — and one
+  that leans on shared glue we run (the push relay, the signed release feed)
+  is warmly invited, never required, to contribute.
 - **We can only price what ciphertext exposes**: storage bytes, member counts,
   space counts. Never content, never analytics.
-- **Paying deanonymizes you to Stripe, not to us.** The ledger holds two opaque
-  Stripe ids, a tier key, and a period end per paid space — no email, name, or
-  card detail, ever.
+- **Paying is not anonymous.** Checkout runs on Stripe, which collects a
+  name, email, and card — and as the merchant we can see those in Stripe's
+  dashboard. Our own stores still hold only two opaque Stripe ids, a tier
+  key, and a period end per paid space, so a compromise of our systems
+  exposes no billing identity.
 - **The free tier is first-class.** Constraints (storage quotas) ratchet later
   and only for *new* spaces; existing spaces keep what they have.
-- **AI is never bundled.** Model tokens are the one marginal cost that can
-  dwarf a subscription; bot/AI usage is a metered add-on (design in #562).
+- **AI is never bundled — and off by default.** Model tokens are the one
+  marginal cost that can dwarf a subscription; bot/AI usage is always opt-in,
+  and when opted into it's a metered add-on (design in #562).
 
 ## The price book (as of 2026-07-11)
 
@@ -36,26 +41,41 @@ What paying buys today: the space stops counting toward the account's
 three-space creation limit, it is never reclaimed as unused, and it carries a
 larger storage allowance (below).
 
-## Storage allowances (as of 2026-07-11 — insurance-grade)
+## Storage allowances (as of 2026-07-14 — margin-derived)
 
 Space creation is also gated by an account quota (3 free spaces; paid spaces
 don't count) and, when the home server enables it, a hashcash proof-of-work
 per creation — the anti-Sybil cost that runs inside the create animation.
 
-| Tier | Included storage |
+Allowances are **a function of margin** (Paul's 80/20 rule, 2026-07-14): an
+allowance is the storage a space could fill *forever* with the tier still
+keeping ≥80% of gross as profit —
+
+```
+allowance_GB = (net − 0.80 × gross − compute_cost) ÷ (storage_rate × 12)
+```
+
+— computed at the tighter (monthly) billing case (Business: 1,068 GB annual
+/ 1,259 GB monthly, published as 1 TB). Two honest exceptions: the Free tier
+has no revenue (its 1 GB is pure cost containment), and Family at €5/year
+buys only ~3 GB at strict 80/20 — we hold it at 5 GB and accept a ~74%
+worst-case floor rather than shrink the family tier.
+
+| Tier | Allowance |
 |---|---|
 | Free | 1 GB |
 | Family | 5 GB |
-| Community & Friends | 10 GB |
-| Business | 25 GB |
+| Community & Friends | 20 GB |
+| Business | 1 TB |
 
-These are deliberately **conservative, box-sized caps** — the shared machine
-currently holds ~38 GB of disk, so today's allowances are insurance against
-any one space exhausting it, not the product's ambition. The steady-state
-allowances this document's break-evens support (~20 GB Family, ~100–200 GB
-C&F, ~1–2 TB Business) arrive when attachment storage moves off-box to R2
-(#550); raising a cap is one config change. Uploads past an allowance are
-refused (nothing is ever deleted, and messages always keep working).
+The allowances ARE the enforced caps (`LCHAT_CLOUD_STORAGE_CAPS`) — the
+published table and the config must always match. Business's 1 TB
+deliberately exceeds the shared machine's ~38 GB disk: the promise is
+honored **on demand** — a Business space genuinely growing toward its
+allowance gets a Hetzner volume attached (minutes, up to 10 TB per volume)
+until attachment storage moves off-box to R2 (#550), which retires that
+ceremony entirely. Uploads past an allowance are refused (nothing is ever
+deleted, and messages always keep working).
 
 ## Input rates (snapshot, 2026-07-11)
 
@@ -142,15 +162,15 @@ break_even_GB = net ÷ (storage_rate × 12)         # where a space stops coveri
 Message *text* is never material: a decade of busy family chat is ~50 MB
 (~€0.01/year). The only way a space outspends its price is stored media.
 
-## Estimates per tier (snapshot, 2026-07-11)
+## Estimates per tier (snapshot, 2026-07-14)
 
 Usage profiles are typical-case estimates, not caps:
 
 | Tier | Gross/yr | Net/yr | Profile (est.) | Cost/yr (est.) | Profit/yr (est.) | Margin | Break-even storage |
 |---|---|---|---|---|---|---|---|
 | Family €5/y | €5.00 | €4.68 | 10 members, 5 GB, mostly asleep | ~€1.00 | ~€3.70 | ~74% | ~28 GB |
-| C&F €40/y | €40.00 | €39.15 | 40 members, 25 GB, awake ~20% | ~€6.30 | ~€32.90 | ~82% | ~230 GB |
-| C&F €4/m | €48.00 | €44.28 | same | ~€6.30 | ~€38.00 | ~79% | ~265 GB |
+| C&F €40/y | €40.00 | €39.15 | 40 members, 20 GB, awake ~20% | ~€5.50 | ~€33.70 | ~84% | ~230 GB |
+| C&F €4/m | €48.00 | €44.28 | same | ~€5.50 | ~€38.80 | ~81% | ~265 GB |
 | Business €999/y | €999.00 | €983.77 | 150 members, 100 GB, awake ~50% | ~€22.00 | ~€962 | ~96% | ~5.9 TB |
 | Business €99/m | €1,188.00 | €1,167.18 | same | ~€22.00 | ~€1,145 | ~96% | ~7 TB |
 
@@ -186,7 +206,13 @@ Readings:
 ## Re-deriving
 
 Update the two snapshot tables (input rates + estimates) and the date stamps;
-the formulas don't change. Current prices live in the provisioner's price book
+the formulas don't change. **This document publishes:** the status site's
+Economics page (`web/status/economics.{html,json}`) is the public snapshot of
+these tables — update it in the same change and copy it to the box
+(`docs/status.md § Keeping the tier-economics page current`; the contract
+test pins the arithmetic). Two numbers stay out of the public copy by
+design: the per-box instance cap and the box disk size (the status site's
+capacity privacy rule — band words, never cap values). Current prices live in the provisioner's price book
 (`LCHAT_STRIPE_PRICES` on the cloud service; see
 `cloud-provisioner.md § Billing`); money truth lives in the Stripe dashboard;
 entitlement truth in the provisioner ledger. Related: #550 (architecture +

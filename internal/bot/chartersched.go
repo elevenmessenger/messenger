@@ -260,6 +260,7 @@ func (r *Runtime) charterTick(selfID string, selfKey []byte, tp *tickPayload) {
 	default:
 		r.clearCharterFails(tp.Bot)
 		r.postTaskResult(c.Thread, key, c.Title, &c.Task, res.text, res.card)
+		r.meterInc("charter_runs", 1) // completed runs only — failures cost tokens but deliver nothing
 	}
 }
 

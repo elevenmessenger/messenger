@@ -83,7 +83,7 @@ func TestResearchEndToEnd(t *testing.T) {
 		`{"content":[{"type":"text","text":"You have one repo: paul/lchat."}],"stop_reason":"end_turn"}`,
 	)
 	h := newConnectHarness(t)
-	h.rt.ai = newAnthropicClient("test-key")
+	h.rt.ai = newAnthropicClient("test-key", nil)
 
 	grant := h.seal(t, map[string]any{"service": "github", "token": "ghp_research", "exp": time.Now().Add(time.Minute).UnixMilli(), "access": "read"})
 	h.rt.handleResearch("t1", h.key, &researchPayload{
@@ -138,7 +138,7 @@ func TestResearchEndToEnd(t *testing.T) {
 func TestResearchForeignGrantStaysSilent(t *testing.T) {
 	newFakeGitHub(t, `[]`)
 	h := newConnectHarness(t)
-	h.rt.ai = newAnthropicClient("test-key")
+	h.rt.ai = newAnthropicClient("test-key", nil)
 	other, err := e2ee.GenerateUserKeypair()
 	if err != nil {
 		t.Fatal(err)
@@ -160,7 +160,7 @@ func TestResearchExpiredGrantNeverReachesProvider(t *testing.T) {
 		`{"content":[{"type":"text","text":"That look expired."}],"stop_reason":"end_turn"}`,
 	)
 	h := newConnectHarness(t)
-	h.rt.ai = newAnthropicClient("test-key")
+	h.rt.ai = newAnthropicClient("test-key", nil)
 	grant := h.seal(t, map[string]any{"service": "github", "token": "ghp_x",
 		"exp": time.Now().Add(-time.Minute).UnixMilli(), "access": "read"})
 	h.rt.handleResearch("t1", h.key, &researchPayload{
