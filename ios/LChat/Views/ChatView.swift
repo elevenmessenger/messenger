@@ -555,7 +555,9 @@ struct ChatView: View {
     private func send() {
         // The wire carries serialized markdown (== the display text for
         // unstyled drafts); the bridge stays one plain string either way.
-        let wire = composerController.serializedMarkdown()
+        // Opted out of format-as-you-type: typed markers escape, so they
+        // render as literal characters — only the WYSIWYG formats.
+        let wire = composerController.serializedMarkdown(escapeLiterals: !formatAsYouType)
         bridge.sendText(wire.isEmpty ? text : wire) { sent in
             // Only clear on success: if the socket wasn't ready, keep the text so
             // nothing is lost and the user can retry.

@@ -26,6 +26,13 @@ final class ComposerRulesTests: XCTestCase {
                        InlineCompletion(replaceRange: 0..<6, content: "code", mark: .code))
         XCTAssertEqual(inlineCompletion(lineUpToCaret: "~gone~"),
                        InlineCompletion(replaceRange: 0..<6, content: "gone", mark: .strike))
+        XCTAssertEqual(inlineCompletion(lineUpToCaret: "say _it_"),
+                       InlineCompletion(replaceRange: 4..<8, content: "it", mark: .italic))
+    }
+
+    func testUnderscoreNeverFiresIntraword() {
+        XCTAssertNil(inlineCompletion(lineUpToCaret: "snake_case_"))
+        XCTAssertNil(inlineCompletion(lineUpToCaret: "a_b_"))
     }
 
     func testStrongWinsBeforeEm() {
@@ -52,19 +59,6 @@ final class ComposerRulesTests: XCTestCase {
                        InlineCompletion(replaceRange: 3..<8, content: "x", mark: .bold))
     }
 
-    // MARK: block triggers
-
-    func testBlockTriggers() {
-        XCTAssertEqual(blockTrigger(lineUpToCaret: "- "), .bullet)
-        XCTAssertEqual(blockTrigger(lineUpToCaret: "* "), .bullet)
-        XCTAssertEqual(blockTrigger(lineUpToCaret: "3. "), .ordered(start: 3))
-        XCTAssertEqual(blockTrigger(lineUpToCaret: "> "), .quote)
-        XCTAssertEqual(blockTrigger(lineUpToCaret: "```"), .fence)
-        XCTAssertNil(blockTrigger(lineUpToCaret: "-x"))
-        XCTAssertNil(blockTrigger(lineUpToCaret: "1.5 "))
-        XCTAssertNil(blockTrigger(lineUpToCaret: "x - "))
-    }
-
     // MARK: drift gate against the web rules
 
     func testRegexLiteralsMatchComposerPmJs() throws {
@@ -74,12 +68,9 @@ final class ComposerRulesTests: XCTestCase {
         let literals = [
             #"/\*\*([^*\s](?:[^*]*[^*\s])?)\*\*$/"#,
             #"/(?<!\*)\*([^*\s](?:[^*]*[^*\s])?)\*$/"#,
+            #"/(?<![\w_])_([^_\s](?:[^_]*[^_\s])?)_$/"#,
             #"/`([^`\s](?:[^`]*[^`\s])?)`$/"#,
             #"/(?<!~)~([^~\s](?:[^~]*[^~\s])?)~$/"#,
-            #"/^\s*([-*])\s$/"#,
-            #"/^(\d+)\.\s$/"#,
-            #"/^\s*>\s$/"#,
-            #"/^```$/"#,
         ]
         for literal in literals {
             XCTAssertTrue(js.contains(literal), "composer-pm.js no longer contains \(literal) — mirror the rule change into ComposerRules.swift")

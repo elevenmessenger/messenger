@@ -297,9 +297,9 @@ final class MacComposerController {
     // The wire form of the draft — serialized markdown from the LChatCore
     // twin (vector-pinned against the web serializer). The binding stays the
     // display string; this is the getMarkdown to its getText.
-    func serializedMarkdown() -> String {
+    func serializedMarkdown(escapeLiterals: Bool = false) -> String {
         guard let tv = view, let storage = tv.textStorage else { return "" }
-        return composerMarkdown(of: storage)
+        return composerMarkdown(of: storage, escapeLiterals: escapeLiterals)
     }
 }
 

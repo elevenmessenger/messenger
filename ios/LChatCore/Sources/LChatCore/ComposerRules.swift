@@ -20,18 +20,14 @@ public struct InlineCompletion: Equatable {
     public let mark: RuleMark
 }
 
-public enum BlockTrigger: Equatable {
-    case bullet
-    case ordered(start: Int)
-    case quote
-    case fence
-}
-
 // Order matters: strong before em, so the ** closer never half-fires * (the
-// composer-pm.js comment, kept).
+// composer-pm.js comment, kept). Underscores italicize too — never intraword
+// (the lookbehind keeps snake_case whole). Block conversion was deliberately
+// removed (composers stick to the inline basics; blocks stay render-only).
 private let inlineRules: [(NSRegularExpression, RuleMark)] = [
     (try! NSRegularExpression(pattern: "\\*\\*([^*\\s](?:[^*]*[^*\\s])?)\\*\\*$"), .bold),
     (try! NSRegularExpression(pattern: "(?<!\\*)\\*([^*\\s](?:[^*]*[^*\\s])?)\\*$"), .italic),
+    (try! NSRegularExpression(pattern: "(?<![\\w_])_([^_\\s](?:[^_]*[^_\\s])?)_$"), .italic),
     (try! NSRegularExpression(pattern: "`([^`\\s](?:[^`]*[^`\\s])?)`$"), .code),
     (try! NSRegularExpression(pattern: "(?<!~)~([^~\\s](?:[^~]*[^~\\s])?)~$"), .strike),
 ]
@@ -49,19 +45,4 @@ public func inlineCompletion(lineUpToCaret line: String) -> InlineCompletion? {
     return nil
 }
 
-private let bulletRE = try! NSRegularExpression(pattern: "^\\s*([-*])\\s$")
-private let orderedRE = try! NSRegularExpression(pattern: "^(\\d+)\\.\\s$")
-private let quoteRE = try! NSRegularExpression(pattern: "^\\s*>\\s$")
-private let fenceRE = try! NSRegularExpression(pattern: "^```$")
 
-public func blockTrigger(lineUpToCaret line: String) -> BlockTrigger? {
-    let ns = line as NSString
-    let full = NSRange(location: 0, length: ns.length)
-    if bulletRE.firstMatch(in: line, range: full) != nil { return .bullet }
-    if let m = orderedRE.firstMatch(in: line, range: full) {
-        return .ordered(start: Int(ns.substring(with: m.range(at: 1))) ?? 1)
-    }
-    if quoteRE.firstMatch(in: line, range: full) != nil { return .quote }
-    if fenceRE.firstMatch(in: line, range: full) != nil { return .fence }
-    return nil
-}

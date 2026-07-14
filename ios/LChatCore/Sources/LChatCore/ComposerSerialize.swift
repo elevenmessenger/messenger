@@ -54,7 +54,36 @@ private func isWhitespace(_ s: String) -> Bool {
 
 // MARK: - Inline state machine
 
-private func renderInlines(_ nodes: [InlineNode]) -> String {
+// Literal-mode escaping for a plain run (format-as-you-type OFF): marker
+// characters everywhere, block-forming syntax at line starts — the member's
+// typed characters must RENDER as those characters in every feed.
+private func escapeLiteralRun(_ text: String, atLineStart: Bool) -> String {
+    var out = ""
+    out.reserveCapacity(text.count)
+    for ch in text {
+        if ch == "\\" || ch == "`" || ch == "*" || ch == "_" || ch == "~" { out.append("\\") }
+        out.append(ch)
+    }
+    guard atLineStart else { return out }
+    // ^(\s*)([->+])(\s) and ^(\s*\d+)\.(\s) — the web's guardLine, hand-rolled.
+    var chars = Array(out)
+    var i = 0
+    while i < chars.count, chars[i] == " " || chars[i] == "\t" { i += 1 }
+    if i < chars.count {
+        if "->+".contains(chars[i]), i + 1 < chars.count, chars[i + 1] == " " || chars[i + 1] == "\t" {
+            chars.insert("\\", at: i)
+        } else {
+            var j = i
+            while j < chars.count, chars[j].isNumber { j += 1 }
+            if j > i, j < chars.count, chars[j] == ".", j + 1 < chars.count, chars[j + 1] == " " || chars[j + 1] == "\t" {
+                chars.insert("\\", at: j)
+            }
+        }
+    }
+    return String(chars)
+}
+
+private func renderInlines(_ nodes: [InlineNode], escapeLiterals: Bool = false, openedAtLineStart: Bool = true) -> String {
     // Pass 1 — break-mark filter: a break keeps a mark only if the mark
     // continues on the next node and that node is non-whitespace text.
     var filtered: [InlineNode] = []
@@ -144,7 +173,11 @@ private func renderInlines(_ nodes: [InlineNode]) -> String {
             let desired = marks(of: run.style)
             closeDownTo(desired)
             open(desired)
-            out += escaped(run.text, style: run.style)
+            if escapeLiterals, run.style.isPlain {
+                out += escapeLiteralRun(run.text, atLineStart: out.isEmpty ? openedAtLineStart : out.hasSuffix("\n"))
+            } else {
+                out += escaped(run.text, style: run.style)
+            }
         case .brk(let style):
             closeDownTo(marks(of: style))
             out += "\n"
@@ -156,12 +189,12 @@ private func renderInlines(_ nodes: [InlineNode]) -> String {
 
 // MARK: - Blocks
 
-public func serializeComposer(_ blocks: [ComposerBlock]) -> String {
+public func serializeComposer(_ blocks: [ComposerBlock], escapeLiterals: Bool = false) -> String {
     var parts: [String] = []
     for block in blocks {
         switch block {
         case .paragraph(let nodes):
-            parts.append(renderInlines(nodes))
+            parts.append(renderInlines(nodes, escapeLiterals: escapeLiterals))
         case .quote(let nodes):
             // "> " before every emitted line — including empty ones, which
             // keep the trailing space ("> a\n> \n> b"), matching the web.

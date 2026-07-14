@@ -1448,7 +1448,9 @@ struct NativeFeedView: View {
     // draft otherwise. Commands and routing always read `draft` (the display
     // text), mirroring the web's plain/markdown split.
     private var wireDraft: String {
-        let wire = composerController.serializedMarkdown()
+        // Opted out of format-as-you-type = typed markers are literal and
+        // must render literally: escape them; only the WYSIWYG formats.
+        let wire = composerController.serializedMarkdown(escapeLiterals: !formatAsYouType)
         return wire.isEmpty ? draft : wire
     }
 
