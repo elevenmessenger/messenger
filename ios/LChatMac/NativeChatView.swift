@@ -46,9 +46,13 @@ struct NativeChatView: View {
     // very top — extend the grab area over the whole chat header and the
     // list's "Chats" row (down to the search box), like a real title bar.
     // A box (not view state): the event-monitor closure must read live values.
+    // The two grab-zone frames are LiveFrames — read lazily from a passive
+    // backing view at mouse-event time, never tracked with a per-frame
+    // `onChange(of: CGRect)` (that churned on every window resize — #899).
+    @MainActor
     private final class DragZones: ObservableObject {
-        var feed: CGRect = .zero   // the chat header row (global coords)
-        var list: CGRect = .zero   // the sidebar header row above search
+        let feed = LiveFrame()     // the chat header row
+        let list = LiveFrame()     // the sidebar header row above search
         var down: NSEvent?         // a press waiting to become a window drag
         var isActive = true
     }
@@ -69,7 +73,7 @@ struct NativeChatView: View {
             case .leftMouseDown:
                 let p = event.locationInWindow
                 let point = CGPoint(x: p.x, y: content.bounds.height - p.y)
-                guard zones.feed.contains(point) || zones.list.contains(point) else { return event }
+                guard zones.feed.rect.contains(point) || zones.list.rect.contains(point) else { return event }
                 if event.clickCount == 2 {
                     window.zoom(nil)
                     return nil
@@ -87,15 +91,6 @@ struct NativeChatView: View {
                 zones.down = nil
                 return event
             }
-        }
-    }
-
-    // Publishes a header row's window frame into the drag-zone box.
-    private func dragZoneReporter(_ assign: @escaping (CGRect) -> Void) -> some View {
-        GeometryReader { g in
-            Color.clear
-                .onAppear { assign(g.frame(in: .global)) }
-                .onChange(of: g.frame(in: .global)) { _, f in assign(f) }
         }
     }
 
@@ -640,7 +635,7 @@ struct NativeChatView: View {
         // search box's top edge.
         .frame(height: Self.headerHeight - 1)
         // The header doubles as title bar: drag here moves the window.
-        .background(dragZoneReporter { dragZones.feed = $0 })
+        .trackingFrame(into: dragZones.feed)
     }
 
     @State private var membersSheetThread: ChatThread?
@@ -907,7 +902,7 @@ struct NativeChatView: View {
             .padding(.horizontal, 12)
             .frame(height: Self.headerHeight)
             // Doubles as title bar, down to the search box's top edge.
-            .background(dragZoneReporter { dragZones.list = $0 })
+            .trackingFrame(into: dragZones.list)
             // Thread search — like the web's, closed chats surface here too,
             // so search is also how a closed chat gets found and reopened.
             // Sits right under the header's border.
@@ -1353,7 +1348,9 @@ struct NativeChatView: View {
         var onTap: ((PlatformImage, CGRect) -> Void)?
 
         @State private var image: PlatformImage?
-        @State private var globalFrame = CGRect.zero
+        // The tap-time window frame for the lightbox zoom origin, read lazily
+        // (no per-frame `onChange(of: CGRect)` churn — see LiveFrame / #899).
+        @State private var liveFrame = LiveFrame()
 
         var body: some View {
             ZStack {
@@ -1386,17 +1383,13 @@ struct NativeChatView: View {
             }
             .frame(width: size, height: size)
             .clipShape(Circle())
-            .background(GeometryReader { g in
-                Color.clear
-                    .onAppear { globalFrame = g.frame(in: .global) }
-                    .onChange(of: g.frame(in: .global)) { _, f in globalFrame = f }
-            })
+            .trackingFrame(into: liveFrame)
             // No handler → the avatar is transparent to clicks, so the row /
             // rail button underneath gets them (the gesture was swallowing
             // every tap and made the collapsed rail completely dead).
             .allowsHitTesting(onTap != nil)
             .onTapGesture {
-                if let onTap, let image { onTap(image, globalFrame) }
+                if let onTap, let image { onTap(image, liveFrame.rect) }
             }
             .task(id: source?.blobID) {
                 guard let source else { return }
