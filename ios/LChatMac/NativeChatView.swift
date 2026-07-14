@@ -14,6 +14,11 @@ struct NativeChatView: View {
     var isActive = true
     @StateObject private var store: ThreadStore
     @State private var selectedID: String?
+    // The right pane's thread id. It follows `selectedID` one runloop turn
+    // behind: swapping the pane (a feed fold or a webview build) in the same
+    // transaction as the click held the row highlight back until the pane
+    // finished building, which made every chat switch read as lag.
+    @State private var paneID: String?
     @State private var showDiscover = false
     // One instance-wide socket keeps the SIDEBAR live: the hub fans every
     // thread's frames to us anyway, so any stored-message activity just
@@ -159,6 +164,11 @@ struct NativeChatView: View {
             dragZones.isActive = isActive
             installWindowDragMonitor()
         }
+        // The hop that decouples click feedback from pane cost: selection
+        // commits (and paints) first, the pane swap lands next turn.
+        .onChange(of: selectedID) { _, id in
+            DispatchQueue.main.async { paneID = id }
+        }
         .onChange(of: isActive) { _, active in
             dragZones.isActive = active
             if active {
@@ -282,7 +292,7 @@ struct NativeChatView: View {
     }
 
     private var selectedThread: ChatThread? {
-        store.threads.first { $0.id == selectedID }
+        store.threads.first { $0.id == paneID }
     }
 
     // ---- the resize handle + collapsed rail ---------------------------------
@@ -325,12 +335,6 @@ struct NativeChatView: View {
                                             theme.sidebar.resolved(scheme), lineWidth: 2))
                                 }
                             }
-                            .overlay {
-                                if thread.id == selectedID {
-                                    Circle().strokeBorder(theme.accent.resolved(scheme), lineWidth: 2)
-                                        .padding(-3)
-                                }
-                            }
                             // The avatar itself is click-transparent (its tap
                             // gesture is lightbox-only), so the BUTTON needs
                             // its own hit shape — without one, a label made
@@ -338,7 +342,8 @@ struct NativeChatView: View {
                             // button unclickable.
                             .contentShape(Circle())
                     }
-                    .buttonStyle(NoPressDimButtonStyle())
+                    .buttonStyle(RailRowButtonStyle(selected: thread.id == selectedID,
+                                                    ring: theme.accent.resolved(scheme)))
                     .help(thread.title)
                     .contextMenu { threadMenu(thread) }
                 }
@@ -1330,11 +1335,9 @@ struct NativeChatView: View {
             }
             .padding(8)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(t.id == selectedID ? Color.accentColor.opacity(0.16) : .clear))
             .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
-        .buttonStyle(NoPressDimButtonStyle())
+        .buttonStyle(ThreadRowButtonStyle(selected: t.id == selectedID))
         .contextMenu { threadMenu(t) }
     }
 
@@ -1599,11 +1602,31 @@ private struct GroupThreadSurface: View {
     }
 }
 
-// Chat-index buttons (rows, rail avatars): selection is the only highlight.
-// The stock .plain style dims the label on mousedown, which reads as a
-// translucency flicker on every chat switch — this style just doesn't.
-struct NoPressDimButtonStyle: ButtonStyle {
+// Chat-index buttons (rows, rail avatars): the selection highlight is drawn
+// by the STYLE, not the label, because only the style sees the press — and
+// like NSTableView, a row must light up on mouse-DOWN, not when the Button's
+// action fires on release. (These also deliberately skip .plain's mousedown
+// dim, which read as a translucency flicker on every chat switch.)
+struct ThreadRowButtonStyle: ButtonStyle {
+    let selected: Bool
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
+            .background(RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(selected || configuration.isPressed
+                      ? Color.accentColor.opacity(0.16) : .clear))
+    }
+}
+
+// The rail posture's accent ring, press-lit the same way.
+struct RailRowButtonStyle: ButtonStyle {
+    let selected: Bool
+    let ring: Color
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .overlay {
+                if selected || configuration.isPressed {
+                    Circle().strokeBorder(ring, lineWidth: 2).padding(-3)
+                }
+            }
     }
 }
