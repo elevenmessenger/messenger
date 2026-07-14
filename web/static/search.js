@@ -11,7 +11,9 @@
 // session — roughly the size of the conversation itself (tens of MB only at
 // the far tail of huge, fully-backfilled spaces). Deliberately uncapped: an
 // eviction scheme would silently narrow search coverage; the tab's lifetime
-// bounds it. Revisit if a real space ever makes this hurt.
+// bounds it. Revisit if a real space ever makes this hurt — the agreed
+// upgrade (a persisted, encrypted-at-rest term index; triggers, shape, and
+// invariants) is docs/sealed-search-index.md.
 
 // Pure: does `text` match the query? Case-insensitive; every whitespace-
 // separated term must appear (AND) — the familiar chat-search behaviour.
