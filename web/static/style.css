@@ -1232,11 +1232,8 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
   25% { background: color-mix(in srgb, var(--accent) 16%, transparent); }
 }
 /* sticky highlight for the current search result, until another is picked or
-   search ends (unlike .flash, this doesn't fade on its own). A dashed ring
-   OUTSIDE the bubble, on the page background — not a fill on the bubble
-   itself — so it stays visible on "me" bubbles, whose background is often
-   the same hue as --accent (a fill there nearly disappears). */
-.msg.search-active .bubble { outline: 2px dashed var(--accent); outline-offset: 3px; }
+   search ends (unlike .flash, this doesn't fade on its own) */
+.msg.search-active { background: color-mix(in srgb, var(--accent) 16%, transparent); border-radius: var(--radius); }
 
 /* ---- reply-thread view (apps/chat.js): tap a quote or a "N Replies" tally and
    the thread lifts over the transcript, iMessage-style — the root pinned on
