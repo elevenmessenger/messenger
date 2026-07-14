@@ -1,6 +1,8 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -25,5 +27,132 @@ func TestEmbeddedUnits(t *testing.T) {
 	}
 	if !strings.Contains(unitBot, "EnvironmentFile=-/data/%i-bot.env") {
 		t.Error("bot unit missing its EnvironmentFile")
+	}
+}
+
+// TestEmbeddedCollectors guards that the status collectors ride the binary: the
+// scripts + their units are embedded non-empty and match their source (the box
+// can no longer scp them in — the whole point of this install path).
+func TestEmbeddedCollectors(t *testing.T) {
+	// A sentinel line from each source script — proves we embedded the real file,
+	// not an empty/placeholder string, and pins the /opt/lchat ExecStart path the
+	// units depend on.
+	if !strings.Contains(scriptSSHLedger, "Installed on the box at exactly /opt/lchat/ssh-ledger-collect.sh") {
+		t.Error("scriptSSHLedger missing its source sentinel line")
+	}
+	if !strings.Contains(scriptHardening, "Public fleet hardening posture — the box-side collector") {
+		t.Error("scriptHardening missing its source sentinel line")
+	}
+	// Both scripts are bash — the shebang must survive the embed so systemd can
+	// exec them.
+	for name, s := range map[string]string{"ssh-ledger": scriptSSHLedger, "hardening": scriptHardening} {
+		if !strings.HasPrefix(s, "#!/usr/bin/env bash") {
+			t.Errorf("%s script missing its shebang", name)
+		}
+	}
+	// The four units + their ExecStart / timer markers.
+	for name, u := range map[string]string{
+		"ssh-ledger.service": unitSSHLedger, "ssh-ledger.timer": unitSSHLedgerTimer,
+		"hardening.service": unitHardening, "hardening.timer": unitHardeningTimer,
+	} {
+		if strings.TrimSpace(u) == "" {
+			t.Errorf("unit %s embedded empty", name)
+		}
+	}
+	if !strings.Contains(unitSSHLedger, "ExecStart=/opt/lchat/ssh-ledger-collect.sh") {
+		t.Error("ssh-ledger unit missing its ExecStart line")
+	}
+	if !strings.Contains(unitHardening, "ExecStart=/opt/lchat/hardening-posture.sh") {
+		t.Error("hardening unit missing its ExecStart line")
+	}
+}
+
+// TestWriteCollectorFiles drives the shared install helper into temp dirs (no
+// systemctl, no /opt/lchat) and asserts every file lands at the right path with
+// the right mode: scripts executable (0755), units + pages 0644, and the viewer
+// pages written basename-only into <app-dir>/status-pages.
+func TestWriteCollectorFiles(t *testing.T) {
+	appDir := t.TempDir()
+	unitDir := t.TempDir()
+
+	writeCollectorFiles(appDir, unitDir)
+
+	// Scripts: present, executable, and byte-identical to the embedded source.
+	for _, tc := range []struct {
+		name string
+		want string
+	}{
+		{"ssh-ledger-collect.sh", scriptSSHLedger},
+		{"hardening-posture.sh", scriptHardening},
+	} {
+		p := filepath.Join(appDir, tc.name)
+		assertFileMode(t, p, 0o755)
+		got, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatalf("read %s: %v", tc.name, err)
+		}
+		if string(got) != tc.want {
+			t.Errorf("%s content differs from embedded source", tc.name)
+		}
+	}
+
+	// Units: present at 0644 in the unit dir.
+	for _, u := range []string{
+		"lchat-ssh-ledger.service", "lchat-ssh-ledger.timer",
+		"lchat-hardening.service", "lchat-hardening.timer",
+	} {
+		assertFileMode(t, filepath.Join(unitDir, u), 0o644)
+	}
+
+	// Pages: every embedded .html + status.css, basename-only, at 0644 — and
+	// nothing else (no ssh/ dir, no JSON).
+	pagesDir := filepath.Join(appDir, "status-pages")
+	for _, page := range []string{
+		"index.html", "hardening.html", "ssh.html", "status.css",
+	} {
+		assertFileMode(t, filepath.Join(pagesDir, page), 0o644)
+	}
+	for _, unexpected := range []string{"carbon.json", "ssh-operators.json", "icon-192.png"} {
+		if _, err := os.Stat(filepath.Join(pagesDir, unexpected)); err == nil {
+			t.Errorf("status-pages should not contain generated/non-embedded %s", unexpected)
+		}
+	}
+}
+
+// TestEnableCollectorTimers checks the helper enables + fires both timers.
+func TestEnableCollectorTimers(t *testing.T) {
+	oldSysctl := systemctl
+	t.Cleanup(func() { systemctl = oldSysctl })
+	var calls []string
+	systemctl = func(args ...string) error {
+		calls = append(calls, strings.Join(args, " "))
+		return nil
+	}
+
+	enableCollectorTimers()
+
+	want := []string{
+		"enable --now lchat-ssh-ledger.timer",
+		"enable --now lchat-hardening.timer",
+	}
+	if len(calls) != len(want) {
+		t.Fatalf("systemctl calls = %v, want %v", calls, want)
+	}
+	for i, w := range want {
+		if calls[i] != w {
+			t.Errorf("call %d = %q, want %q", i, calls[i], w)
+		}
+	}
+}
+
+// assertFileMode asserts a file exists with exactly the given permission bits.
+func assertFileMode(t *testing.T, path string, want os.FileMode) {
+	t.Helper()
+	fi, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("stat %s: %v", path, err)
+	}
+	if got := fi.Mode().Perm(); got != want {
+		t.Errorf("%s mode = %o, want %o", path, got, want)
 	}
 }
