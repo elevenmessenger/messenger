@@ -47,7 +47,9 @@ OUT="$OUT" ./deploy/build-linux.sh "$VER"
 # /opt/lchat/incoming is a DIRECTORY now (the auto-updater downloads into it
 # too — see updater.go); upload as a file inside it, staged then removed.
 echo "Uploading to $BOX:/opt/lchat/incoming/lchat-upload..."
-ssh "$BOX" 'sudo -n mkdir -p /opt/lchat/incoming'
+# No sudo: the dir exists group-writable (lchat-operators) after operator
+# setup, and mkdir -p on an existing dir succeeds without write access.
+ssh "$BOX" 'mkdir -p /opt/lchat/incoming'
 scp -q "$OUT" "$BOX:/opt/lchat/incoming/lchat-upload"
 
 echo "Staging on the box..."
