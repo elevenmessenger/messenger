@@ -172,6 +172,9 @@ Frontend module layout:
   retiring the original chat).
 - `format.js`, `ui.js` — **pure, framework-free helpers kept separate so they're
   unit-testable in Node** (`tokenizeText`, `formatBytes`, `shouldSend`).
+- `theme.js` — colour theme / appearance / desktop text size (local-only
+  prefs; applies them at import time). First slice of breaking `shell.js`
+  into modules — extract sections verbatim, leaf-most first.
 - `store.js` — the local message store (#457): IndexedDB cache of RAW server
   responses (ciphertext rows + wrapped keys, never plaintext) that boot and
   thread-opens hydrate from before reconciling over the network. Its pure
