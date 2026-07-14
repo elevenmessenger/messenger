@@ -55,25 +55,27 @@ keeping ≥80% of gross as profit —
 allowance_GB = (net − 0.80 × gross − compute_cost) ÷ (storage_rate × 12)
 ```
 
-— computed at the tighter (monthly) billing case. Two honest exceptions: the
-Free tier has no revenue (its 1 GB is pure cost containment), and Family at
-€5/year buys only ~3 GB at strict 80/20 — we hold it at 5 GB and accept a
-~74% worst-case floor rather than shrink the family tier.
+— computed at the tighter (monthly) billing case (Business: 1,068 GB annual
+/ 1,259 GB monthly, published as 1 TB). Two honest exceptions: the Free tier
+has no revenue (its 1 GB is pure cost containment), and Family at €5/year
+buys only ~3 GB at strict 80/20 — we hold it at 5 GB and accept a ~74%
+worst-case floor rather than shrink the family tier.
 
-| Tier | Enforced today | 80/20 target (off-box) |
-|---|---|---|
-| Free | 1 GB | 1 GB |
-| Family | 5 GB | 5 GB (price-bound, ~74% floor) |
-| Community & Friends | 20 GB | 20 GB |
-| Business | 25 GB | ~1 TB |
+| Tier | Allowance |
+|---|---|
+| Free | 1 GB |
+| Family | 5 GB |
+| Community & Friends | 20 GB |
+| Business | 1 TB |
 
-Today's *enforced* caps are still bounded by the shared machine (~38 GB of
-disk, and an awake space's whole DB lives on it), not by margin: C&F's 20 GB
-is enforceable now (comparable exposure to the long-standing Business 25),
-while Business's ~1 TB target (1,068 GB at annual billing, 1,259 at monthly)
-waits for attachment storage to move off-box to R2 (#550) — raising a cap is
-one config change (`LCHAT_CLOUD_STORAGE_CAPS`). Uploads past an allowance are
-refused (nothing is ever deleted, and messages always keep working).
+The allowances ARE the enforced caps (`LCHAT_CLOUD_STORAGE_CAPS`) — the
+published table and the config must always match. Business's 1 TB
+deliberately exceeds the shared machine's ~38 GB disk: the promise is
+honored **on demand** — a Business space genuinely growing toward its
+allowance gets a Hetzner volume attached (minutes, up to 10 TB per volume)
+until attachment storage moves off-box to R2 (#550), which retires that
+ceremony entirely. Uploads past an allowance are refused (nothing is ever
+deleted, and messages always keep working).
 
 ## Input rates (snapshot, 2026-07-11)
 

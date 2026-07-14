@@ -8,10 +8,10 @@
     { "tier": "Business", "monthly_cents": 9900, "yearly_cents": 99900 }
   ],
   "storage_allowances": [
-    { "tier": "Free", "gb": 1, "target_gb": 1 },
-    { "tier": "Family", "gb": 5, "target_gb": 5 },
-    { "tier": "Community & Friends", "gb": 20, "target_gb": 20 },
-    { "tier": "Business", "gb": 25, "target_gb": 1000 }
+    { "tier": "Free", "gb": 1 },
+    { "tier": "Family", "gb": 5 },
+    { "tier": "Community & Friends", "gb": 20 },
+    { "tier": "Business", "gb": 1000 }
   ],
   "input_rates": [
     { "input": "Stripe fee (EU consumer card)", "rate": "1.5% + €0.25 per charge", "source": "Stripe pricing; EUR settlement, no FX" },
