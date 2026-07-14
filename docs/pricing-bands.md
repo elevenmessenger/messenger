@@ -31,6 +31,10 @@ Multipliers on the existing EUR base prices, charm-rounded:
 | Business monthly | €139/m | €99/m | €49/m | €25/m |
 | Business annual | €1,399/y | €999/y | €499/y | €249/y |
 
+- **Family and C&F prices are VAT-inclusive; Business prices are
+  VAT-exclusive** (decided 2026-07-14) — the standard B2C/B2B split: a
+  consumer's €5 means €5 with VAT inside; Business is quoted ex-VAT and tax
+  is added at checkout (or reverse-charged) — § VAT below.
 - **Solidarity is annual-only**: Stripe's fixed ~€0.25/charge makes €1/m
   fee-hostile (~26% of gross), and annual matches how those buyers think
   about €10.
@@ -245,24 +249,51 @@ Touch points:
 - Telemetry that respects the ethos: band mix by month from the ledger — no
   per-user tracking — is how the US-at-×1.4 call gets checked.
 
-### VAT — Stripe Tax (decided: enable)
+### VAT — Stripe Tax (decided: enable; consumer-inclusive, Business-exclusive)
 
 Today nothing sets `automatic_tax`; the EUR figure is charged as-is and VAT
-is implicit. With bands multiplying the price book, this gets fixed properly:
+is implicit. With bands multiplying the price book, this gets fixed properly.
+**The split (decided 2026-07-14): Family and C&F prices are VAT-inclusive;
+Business prices are VAT-exclusive** — the standard B2C/B2B convention.
 
 - **Code (this repo):** set `automatic_tax[enabled]=true` on Checkout
-  Sessions; create the 20 new Prices with `tax_behavior=inclusive` (labels
-  stay the total price — €5 means €5, VAT inside, satisfying EU
-  price-indication rules); pass through to the Billing Portal configs;
-  bookkeeping notes in tier-economics gain a net-of-VAT line
-  (`net_eur_year` becomes an approximation across buyer countries — the
-  free pool tolerates that comfortably).
-- **Dashboard (operator — Paul):** activate Stripe Tax on the live account;
-  confirm the origin address; add the **EU OSS (Union scheme) registration**
-  (and any other registrations Stripe Tax flags as obligations accrue).
-  These are account-level actions the code cannot and should not do.
-- Existing subscriptions keep their current Prices; tax-inclusive behavior
-  applies as new Prices roll through checkout and reviews.
+  Sessions. **Family/C&F Prices** are created with `tax_behavior=inclusive`
+  — labels stay the total price (€5 means €5, VAT inside, satisfying EU
+  price-indication rules) and net revenue varies by buyer country (VAT
+  17–27% comes out of the sticker). **Business Prices** are created with
+  `tax_behavior=exclusive` — the sticker is ex-VAT, tax is added at
+  checkout, and Business checkout enables `tax_id_collection` so an EU
+  business with a valid VAT ID gets the **reverse charge** (no VAT
+  collected, they self-account). Picker labels for Business carry
+  "excl. VAT" wherever the price appears. Portal configs follow the same
+  behaviors.
+- **Bookkeeping:** consumer-tier `net_eur_year` figures become net-of-VAT
+  approximations across buyer countries (the free pool tolerates that
+  comfortably); Business `net_eur_year` is *more* stable than today —
+  €999 is €999 regardless of buyer country.
+- **Caveat:** ex-VAT display is standard for business-directed offers
+  (Slack/Notion-style), but EU price-indication rules technically demand
+  consumer-facing totals be inclusive — so the Business tier should present
+  as business-directed (it already does), show "excl. VAT" adjacent to
+  every price, and Checkout shows the final total before payment. Include
+  in the Phase 1 legal review.
+- **Dashboard (operator — Paul):** two places.
+  *Settings → Tax* (dashboard.stripe.com/settings/tax): origin address +
+  defaults — note the "Include tax in prices" default (Automatic/Yes/No)
+  is **superseded by our explicit per-Price `tax_behavior`**, so its value
+  doesn't matter once the 20 Prices exist; its Automatic mode
+  (currency-based: USD/CAD exclusive, EUR inclusive) is *not* our
+  inclusive/exclusive split, which is per-tier, not per-currency.
+  *Tax → Registrations* (dashboard.stripe.com/tax/registrations): **the
+  load-bearing step** — Stripe Tax only calculates where a registration is
+  added and merely monitors thresholds elsewhere. Needed: the home-country
+  VAT registration + the **EU OSS (Union scheme)**, plus others as the
+  monitoring tab flags obligations. These are account-level actions the
+  code cannot and should not do — and until the code opts in
+  (`automatic_tax[enabled]=true` per session), a configured dashboard
+  still changes nothing at checkout.
+- Existing subscriptions keep their current Prices; the new tax behaviors
+  apply as new Prices roll through checkout and reviews.
 
 ## Messaging (drafts, not final copy — lock-and-key voice)
 
