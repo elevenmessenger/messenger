@@ -1,4 +1,4 @@
-# 🤖 Public status dashboards — fleet, books, economics, security, carbon, contributors & prompts
+# 🤖 Public status dashboards — fleet, books, economics, security, carbon, contributors, prompts & SSH access
 
 World-readable pages, published every 5 minutes from the router box: the
 running half of #550 Part 11/12's transparency direction (the append-only
@@ -59,12 +59,19 @@ public *ledger* repo is still roadmap — see `docs/planet-scale.md`).
   contributor runs `tools/prompt-registry.mjs` and uploads the corpus straight
   to the bucket (see *The prompt registry* below). The page is a committed
   viewer, republished with the others.
+- **The SSH access ledger** (`ssh.html` + `ssh-sessions.json` +
+  `ssh-entries.json`) — every operator SSH session to the router box, on the
+  public record with a plain-language "why". Two halves: a standalone box-side
+  collector (`deploy/ssh-ledger-collect.sh`, its own 5-minute timer) publishes
+  session *metadata* from sshd's journal, and small PR-reviewed entry files
+  (`web/status/ssh/*.json`) carry the human reason. See *The SSH access
+  ledger* below.
 
 Pieces: generator `deploy/status-publish.sh` (box timer, mirrors
 `deploy/fleet-backup.sh`), viewer pages `web/status/`, bucket + IAM
-`infra/prod/status.tf`, contract test `test/status-contract.test.mjs`. All seven
+`infra/prod/status.tf`, contract test `test/status-contract.test.mjs`. All eight
 pages share one stylesheet, `web/status/status.css` — the design tokens, the
-brand masthead, the seven-item nav that steps through every dashboard, and the
+brand masthead, the eight-item nav that steps through every dashboard, and the
 common components (tiles, bar lists, notes, footer). Each page keeps only a
 small inline `<style>` for its own bits. It's same-origin in the status bucket
 (no third-party request — the privacy line holds), and the publish script
@@ -179,6 +186,17 @@ aggregation boundary lives in the generator and holds by construction:
   addresses. The full govulncheck report stays on the operator's terminal;
   the summarizer refuses to write an output containing an id-shaped string,
   and the contract test greps for every id grammar.
+- **The SSH access ledger: metadata only, published on close.** Who (operator
+  handle via public-key fingerprint — public key material, safe to publish),
+  when, connection count, and a wireguard-or-public source word. **Never
+  commands, command output, or session content** — the collector doesn't even
+  read them — and client IPs are read only to pick the source word, dying in
+  the collector like the capacity numbers do. Rows publish only after a
+  session has been quiet ≥20 minutes, so the page is never a live
+  "operator connected right now" beacon. The human why-entries hold the
+  prompt registry's redaction bar: what, not how; never credentials or
+  emails; security-sensitive sessions publish as `(withheld: security)`
+  rather than vanishing (see *The SSH access ledger* below).
 - Adding a field? It must be an aggregate over the whole fleet / all payers,
   or it doesn't ship (the prompt registry, a whole-transcript feed by design,
   is the one standing exception). The `--dry-run` self-check and the contract
@@ -467,6 +485,72 @@ Accruing a machine's sessions:
 4. `prompts.html` itself is a committed viewer page: copy it to the box's
    `/opt/lchat/status-pages/` like the other pages; the 5-minute publish
    re-uploads it.
+
+## The SSH access ledger
+
+Every operator SSH session to the router box, on the public record with a
+plain-language reason — the prompt registry's idea applied to hands-on-the-box
+access, prompted by the WireGuard hardening (public port 22 closed; operators
+connect over the wg admin tunnel, `172.22.22.0/24`). Two halves:
+
+- **Automatic truth — the box-side collector.** `deploy/ssh-ledger-collect.sh`
+  (installed at exactly `/opt/lchat/ssh-ledger-collect.sh`, run every 5 minutes
+  by `lchat-ssh-ledger.timer`) reads *new* sshd journal events via a persisted
+  cursor (`/data/ssh-ledger/` — survives journald rotation), parses accepted
+  publickey logins, and groups them into sessions per (user, key fingerprint):
+  a reconnect within 15 minutes joins the session, and a session publishes
+  only after 20 quiet minutes — **publish-on-close**, so the page never
+  advertises a live connection. Rows append to the cumulative
+  `ssh-sessions.json` (`{id, operator, fingerprint, start, end, connections,
+  source}`; `source` is `wireguard` or `public`), deduped on id across
+  re-runs. Operator handles come from the committed fingerprint map
+  `web/status/ssh-operators.json`; an unmapped fingerprint publishes as
+  `unknown key` — deliberately render-worthy, an unexplained key is the
+  signal the page exists to surface. The collector is **deliberately
+  standalone** from `deploy/status-publish.sh` (the box's copy of that script
+  has diverged from main and is not forced to reconcile for this): it uploads
+  its own outputs with the same status-publisher creds (`/data/status.env`).
+- **The human "why" — PR-reviewed entry files.** One JSON per entry in
+  `web/status/ssh/` (changelog-style — parallel PRs never conflict):
+  `{date, operator, window, why, refs}`. **The convention: any session,
+  Claude or human, that SSHes to the box adds an entry in the same or an
+  adjacent PR.** PR review is the redaction gate, holding the prompt
+  registry's bar: summaries are *what, not how*; never credentials or emails;
+  a security-sensitive session publishes as `"why": "(withheld: security)"`
+  rather than vanishing. Format + full convention: `web/status/ssh/README.md`.
+  The entries land on the box via the normal viewer-page scp step, and the
+  collector merges them into one `ssh-entries.json` so the page fetches
+  exactly two JSONs.
+
+`ssh.html` joins the halves client-side — same operator + same UTC date,
+preferring an overlapping (else nearest) time window; one entry may cover
+several sessions. **A session with no matching entry renders loudly as "no
+summary recorded"** — not an error, the enforcement: unexplained access should
+look unexplained. The page also carries the honest caveat in its policy card:
+the box publishes its own ledger, so this is transparency, not tamper-proof
+forensics (the versioned bucket keeps history of after-the-fact edits, but a
+root attacker could stop or falsify the collector).
+
+Deploying it (the box side; needs `jq` — `apt install jq`):
+
+1. `scp deploy/ssh-ledger-collect.sh root@<box>:/opt/lchat/` (the unit's
+   `ExecStart` expects that exact path) and
+   `scp deploy/systemd/lchat-ssh-ledger.{service,timer} root@<box>:/etc/systemd/system/`.
+2. `ssh root@<box> 'systemctl daemon-reload && systemctl enable --now lchat-ssh-ledger.timer'`.
+3. Stage the viewer + entries with the other pages:
+   `scp web/status/ssh.html web/status/ssh-operators.json root@<box>:/opt/lchat/status-pages/`
+   and `scp web/status/ssh/*.json root@<box>:/opt/lchat/status-pages/ssh/`
+   (make the `ssh/` dir first; the README stays repo-only). Re-run the entries
+   scp whenever a why-entry lands — a session published before its entry
+   arrives shows "no summary recorded" until the next collect pass after the
+   copy.
+4. **Verify**: `systemctl list-timers lchat-ssh-ledger.timer`,
+   `journalctl -u lchat-ssh-ledger -n 20`, then load `ssh.html` (rows appear
+   only once a session has closed and gone 20 minutes quiet).
+
+A new operator key = add its fingerprint to `web/status/ssh-operators.json` by
+PR *and* re-scp it, or their sessions publish as `unknown key`. Rotating the
+box's SSH setup doesn't touch the ledger — it only reads the journal.
 
 ## Install (router box)
 
