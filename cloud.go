@@ -84,6 +84,7 @@ type cloudServer struct {
 	billing      *stripeBilling   // optional space upgrades (billing.go); nil = not offered
 	storageCaps  map[string]int64 // tier key (+ "free") → storage cap pushed to instances; empty = no enforcement
 	createBudget int              // max creates fleet-wide per trailing 24h (0 = uncapped)
+	pool         poolConfig       // free-pool gauge (pool.go); maxShare 0 = off
 }
 
 func (s *cloudServer) handler() http.Handler {
@@ -102,6 +103,8 @@ func (s *cloudServer) handler() http.Handler {
 	mux.HandleFunc("POST /api/admin/tokens", s.admin(s.mintTokenHandler))
 	mux.HandleFunc("GET /api/admin/tokens", s.admin(s.listTokensHandler))
 	mux.HandleFunc("DELETE /api/admin/tokens/{id}", s.admin(s.revokeTokenHandler))
+	// The free-pool gauge (pool.go) — read-only, operator-facing.
+	mux.HandleFunc("GET /api/pool", s.admin(s.poolHandler))
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { fmt.Fprintln(w, "ok") })
 	return mux
 }
@@ -417,6 +420,10 @@ func runCloud(args []string) {
 	reapMax := fs.Int("reap-max-per-sweep", envInt("LCHAT_CLOUD_REAP_MAX_PER_SWEEP", 5), "cap reclaims per reaper sweep (blast-radius bound; 0 = unlimited)")
 	meterIntervalHours := fs.Int("meter-interval-hours", envInt("LCHAT_CLOUD_METER_INTERVAL_HOURS", 6), "how often the storage meter sweeps (0 disables)")
 	createBudget := fs.Int("max-creates-per-day", envInt("LCHAT_CLOUD_MAX_CREATES_PER_DAY", 0), "fleet-wide creation circuit breaker: max spaces per trailing 24h (0 = uncapped)")
+	poolMaxShare := fs.Int("pool-max-share", envInt("LCHAT_POOL_MAX_SHARE", 0), "free-pool ceiling as % of total cost (0 = pool gauge off)")
+	poolRevenueShare := fs.Int("pool-revenue-share", envInt("LCHAT_POOL_REVENUE_SHARE", 30), "% of net revenue that funds the free pool")
+	poolBaseEURDay := fs.Float64("pool-base-eur-day", envFloat("LCHAT_POOL_BASE_EUR_DAY", 0.20), "operator floor: pool budget in EUR/day at zero revenue")
+	poolDemoShare := fs.Int("pool-demo-share", envInt("LCHAT_POOL_DEMO_SHARE", 20), "% of the pool reserved for demo spaces")
 	_ = fs.Parse(args)
 
 	if *baseDomain == "" || !validHost("x."+*baseDomain) {
@@ -450,6 +457,10 @@ func runCloud(args []string) {
 	if billing != nil {
 		billing.portalConfig = os.Getenv("LCHAT_STRIPE_PORTAL_CONFIG")
 	}
+	poolCosts, err := parsePoolCosts(os.Getenv("LCHAT_POOL_COSTS"))
+	if err != nil {
+		die("cloud: LCHAT_POOL_COSTS: %v", err)
+	}
 
 	s := &cloudServer{
 		db:           db,
@@ -464,9 +475,27 @@ func runCloud(args []string) {
 		billing:      billing,
 		storageCaps:  storageCaps,
 		createBudget: *createBudget,
+		pool: poolConfig{
+			maxShare:     *poolMaxShare,
+			revenueShare: *poolRevenueShare,
+			baseEURDay:   *poolBaseEURDay,
+			demoShare:    *poolDemoShare,
+			costs:        poolCosts,
+		},
 	}
 	if *createBudget > 0 {
 		log.Printf("cloud: creation budget on (%d/day fleet-wide)", *createBudget)
+	}
+	if s.pool.enabled() {
+		log.Printf("cloud: free-pool gauge on (ceiling %d%% of cost, %d%% of revenue, floor €%.2f/day, demo share %d%%)",
+			s.pool.maxShare, s.pool.revenueShare, s.pool.baseEURDay, s.pool.demoShare)
+		if billing != nil {
+			for _, t := range billing.tiers {
+				if t.NetEURYear <= 0 {
+					log.Printf("cloud: pool: tier %q has no net_eur_year in LCHAT_STRIPE_PRICES — its spaces fund the pool as €0", t.Key)
+				}
+			}
+		}
 	}
 	if len(storageCaps) > 0 {
 		log.Printf("cloud: storage caps on (%d entries)", len(storageCaps))
