@@ -101,7 +101,7 @@ LCHAT_MESH_DOMAINS=11ch.example.com
 <figcaption>Run on the box being drained</figcaption>
 <pre><code>systemctl stop lchat-router   # heartbeat deleted, spaces checkpointed, leases released</code></pre>
 </figure>
-<p>The recovery numbers, verified by live tests in both directions: after a <em>graceful</em> drain, the survivor is serving the drained box&rsquo;s spaces about <strong>two seconds</strong> later; after a <em>hard kill</em> (no drain, heartbeat left to rot), within about <strong>thirty seconds</strong> — the lease lifetime — with data intact in both cases, because every write had been streaming to the bucket all along.</p>
+<p>The recovery numbers, verified by live tests in both directions: after a <em>graceful</em> drain, the survivor is serving the drained box&rsquo;s spaces about <strong>two seconds</strong> later; after a <em>hard kill</em> (no drain, heartbeat left to rot), within about <strong>the lease lifetime</strong> — thirty seconds when those tests ran, <strong>fifteen minutes</strong> since #836 stretched the lease to tame its S3 request bill — with data intact in both cases (up to the space&rsquo;s <a href="hibernation.html#replication-classes">replication class</a>&rsquo;s window), because writes had been syncing to the bucket all along.</p>
 
 <h2 id="mesh-limits">The honest limits: what stands between here and a true multi-box fleet</h2>
 <p>Three gaps, in decreasing order of consequence. None of them is speculative — each corresponds to a concrete piece of code that exists, is reserved, or was withdrawn:</p>

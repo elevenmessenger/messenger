@@ -79,6 +79,51 @@ until its flip. One deliberate permanent exception: **a space with a bot
 sidecar never sleeps** (the sidecar's WebSocket holds it awake) — one more
 reason AI usage carries its own meter instead of hiding in a flat price.
 
+## Durability per tier — the replication ladder (decided 2026-07-14)
+
+The fleet's S3 bill is ~100% Tier-1 *requests*, not data (#836), and the one
+request stream that scales with activity is litestream's change-driven WAL
+sync — worth pennies a year on a quiet space and up to ~€145/year on a
+worst-case space that writes every second around the clock. That cost profile
+is why durability is now a **per-plan replication class** on the activator's
+replica (`routes.replication`; mechanism #866, billing push #869):
+
+| Tier | Class | Awake sync cadence | Hard-crash loss window | Request cost/yr (est.) |
+|---|---|---|---|---|
+| Business | `stream` | change-driven ~1s | seconds | ~€2–20 typical; ~€145 worst case |
+| Community & Friends | `batched` | at most every 5m | minutes | ≤ ~€0.50 |
+| Free + Family | `daily` | at wake + every 24h | up to a day | pennies |
+
+Three things the ladder deliberately does **not** change:
+
+- **Every graceful path flushes in full** — idle sleep, deploy, restart,
+  shutdown all checkpoint the space to S3 regardless of class. The class only
+  bounds what a *sudden* box loss can take, and only while awake.
+- **Hibernation's parked copy is always exactly current** — sleeping on a
+  lower rung is not a weaker backup; the rung applies to awake windows only.
+- **Nothing about confidentiality** — the replica is the same ciphertext the
+  server already holds.
+
+The honest member-facing framing (held in the changelog and any plan copy):
+*backed up every time your space goes quiet, and at least nightly; a
+catastrophic server failure may cost the most recent hours on Free/Family,
+minutes on Community, seconds on Business.* One caveat priced in above: a
+space with a bot sidecar never sleeps, so for those the "at least nightly"
+floor is the real day-to-day cadence on the daily rung.
+
+**One Business plan, not a "Business Plus" (decided 2026-07-14).** The full
+resilience stack — streaming replication, the retention ladder behind
+point-in-time restore, room to tighten the crash-failover window — costs
+€2–20/year on realistic Business spaces against €999–1,188/year of revenue.
+A resilience delta that small can't carry a second paid tier: splitting it
+would add a Stripe price pair, picker copy, and a matrix cell to explain,
+to sell something we can afford to include. So Business simply *includes*
+best-available durability, and the ladder stays three legible rungs priced
+by what they actually cost. If a segment ever demands contractual RPO/RTO,
+multi-region replicas, or compliance-grade restore drills, that's a
+custom/Enterprise conversation — negotiated, not a checkbox tier — and the
+books will show its costs separately when it exists.
+
 ## The model
 
 For a tier with gross annual revenue `G` across `n` charges/year:
@@ -87,7 +132,9 @@ For a tier with gross annual revenue `G` across `n` charges/year:
 net      = G − (0.25 × n) − (0.015 × G)          # Stripe fees out
 cost     = GB_stored × storage_rate × 12          # media, the only real dial
          + slot_rate × 12 × awake_fraction        # compute while awake
-         + ~€0.10                                 # wakes, requests, push (noise)
+         + repl_requests                          # by replication class (see Durability):
+                                                  #   daily/batched ≈ €0; stream ≈ €2–20
+         + ~€0.10                                 # wakes, other requests, push (noise)
 profit   = net − cost
 break_even_GB = net ÷ (storage_rate × 12)         # where a space stops covering itself
 ```

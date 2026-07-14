@@ -39,8 +39,10 @@
   <dd>Deletes the host&rsquo;s registry row and reloads the router (traffic stops); with <code>--stop</code> also stops and disables the instance and sidecar units. <strong>Never touches data.</strong> Explained in <a href="spaces.html#removing">part 05</a>.</dd>
   <dt><code>lchat hibernate &lt;host&gt; --on | --off</code></dt>
   <dd>Moves one host between systemd management and activator management, in either direction, safely ordered so the host is never unserveable. Requires the router to be running with a hibernation bucket for <code>--on</code>. Explained in <a href="hibernation.html#host-switch">part 06</a>.</dd>
+  <dt><code>lchat replication &lt;host&gt; [stream | batched | daily]</code></dt>
+  <dd>Reads (no argument) or sets a hibernating host&rsquo;s <a href="hibernation.html#replication-classes">replication class</a> — how often awake writes sync to the bucket. A set reloads the router and applies at the host&rsquo;s next wake; on provisioned fleets billing drives this instead. Explained in <a href="hibernation.html#replication-classes">part 06</a>.</dd>
   <dt><code>lchat instances</code></dt>
-  <dd>Prints the registry: HOST, KIND, STATUS, VERSION, HIBERNATE, SOCKET, plus a <code>last error</code> line for any failed row. The first stop for &ldquo;what does this box think it is serving?&rdquo;.</dd>
+  <dd>Prints the registry: HOST, KIND, STATUS, VERSION, HIBERNATE, REPLICATION, SOCKET, plus a <code>last error</code> line for any failed row. The first stop for &ldquo;what does this box think it is serving?&rdquo;.</dd>
   <dt><code>lchat admin-link &lt;host&gt;</code> / <code>lchat setup-invite &lt;host&gt;</code></dt>
   <dd>Recover the admin link (from the environment file — the only plaintext copy of the token) / mint a fresh one-time setup invite.</dd>
 </dl>
@@ -130,6 +132,7 @@
   <tr><td><code>LCHAT_CLOUD_REAP_AFTER_DAYS</code></td><td>0 (reaper off)</td><td>Age before a never-claimed space is reclaimable. <a href="spaces.html#reaper">Part 05</a>.</td></tr>
   <tr><td><code>LCHAT_CLOUD_REAP_INTERVAL_HOURS</code> / <code>LCHAT_CLOUD_REAP_MAX_PER_SWEEP</code> / <code>LCHAT_CLOUD_REAP_DRY_RUN</code></td><td>6 / 5 / off</td><td>Reaper sweep cadence / per-sweep cap / log-only mode.</td></tr>
   <tr><td><code>LCHAT_CLOUD_STORAGE_CAPS</code>, <code>LCHAT_STRIPE_*</code></td><td>unset</td><td>Per-tier storage caps and the dormant billing rails. <span class="status partial">partially built</span></td></tr>
+  <tr><td><code>LCHAT_CLOUD_REPLICATION_CLASSES</code></td><td>unset (every space streams)</td><td>Per-tier durability rungs, e.g. <code>free=daily,family=daily,community=batched,business=stream</code>. <a href="hibernation.html#replication-classes">Part 06</a>.</td></tr>
 </table>
 </div>
 
@@ -216,7 +219,9 @@
   <dt id="gloss-litestream">Litestream</dt>
   <dd>A tool that continuously streams a SQLite database&rsquo;s changes into object storage, allowing restore to any recent moment. Used twice in this system, in two forms: a stock copy for <a href="operations.html#backups">fleet backups</a>, and embedded inside the router for <a href="hibernation.html#the-lease">hibernation</a>.</dd>
   <dt id="gloss-lease">the lease</dt>
-  <dd>The per-space lock object (<code>lock.json</code>) in the hibernation bucket, held while a process serves the space and renewed every few seconds. The system&rsquo;s single source of truth about who may write a space&rsquo;s data. <a href="hibernation.html#the-lease">Part 06</a>.</dd>
+  <dd>The per-space lock object (<code>lock.json</code>) in the hibernation bucket, held while a process serves the space and renewed every few minutes. The system&rsquo;s single source of truth about who may write a space&rsquo;s data. <a href="hibernation.html#the-lease">Part 06</a>.</dd>
+  <dt id="gloss-replication-class">replication class</dt>
+  <dd>A hibernating host&rsquo;s durability rung (<code>stream</code> / <code>batched</code> / <code>daily</code>): how often its awake writes sync to the bucket, set per plan by billing or per host by <code>lchat replication</code>. Graceful sleeps and deploys always flush in full regardless. <a href="hibernation.html#replication-classes">Part 06</a>.</dd>
   <dt id="gloss-activator">the activator</dt>
   <dd>The component inside the router that wakes sleeping spaces on demand and puts idle ones to sleep. Exists only when <code>LCHAT_HIBERNATE_BUCKET</code> is set. <a href="hibernation.html">Part 06</a>.</dd>
   <dt id="gloss-hrw">rendezvous hashing</dt>
