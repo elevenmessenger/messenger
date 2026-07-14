@@ -321,6 +321,65 @@ func (db *cloudDB) allocateSpace(callerID, requester string, quota int) (id int6
 	return id, false, tx.Commit()
 }
 
+// allocateDemoSpace reserves a demo row (docs/demo-spaces.md). Demos never
+// count against — and are never counted by — the free-space quota; their own
+// bounds are the live-demo cap (counted in cloud.go before this runs) and the
+// shared creates_log budget, which they do feed: a demo create is still a
+// create.
+func (db *cloudDB) allocateDemoSpace(callerID, requester string) (int64, error) {
+	tx, err := db.sql.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	now := time.Now().Unix()
+	res, err := tx.Exec(
+		`INSERT INTO spaces(host, caller_id, requester, created_at, entitlement) VALUES(NULL, ?, ?, ?, ?)`,
+		callerID, requester, now, entDemo,
+	)
+	if err != nil {
+		return 0, err
+	}
+	if _, err := tx.Exec(`INSERT INTO creates_log(created_at) VALUES(?)`, now); err != nil {
+		return 0, err
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		return 0, err
+	}
+	return id, tx.Commit()
+}
+
+// countDemos counts every live demo row, pending creates included — the
+// live-demo cap must see a create the moment it's reserved, not once it's up.
+func (db *cloudDB) countDemos() (int, error) {
+	var n int
+	err := db.sql.QueryRow(`SELECT COUNT(*) FROM spaces WHERE entitlement = ?`, entDemo).Scan(&n)
+	return n, err
+}
+
+// demosPastTTL lists every demo past its lifetime — finalized or pending (a
+// pending row is an allocation whose create died mid-flight; it holds a demo
+// slot and gets cleaned ledger-only).
+func (db *cloudDB) demosPastTTL(cutoff int64) ([]reapCandidate, error) {
+	rows, err := db.sql.Query(
+		`SELECT id, COALESCE(host, ''), created_at FROM spaces
+		  WHERE entitlement = ? AND created_at <= ? ORDER BY created_at`, entDemo, cutoff)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []reapCandidate
+	for rows.Next() {
+		var c reapCandidate
+		if err := rows.Scan(&c.ID, &c.Host, &c.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
 // createsSince counts allocations at/after cutoff — the global budget's meter.
 func (db *cloudDB) createsSince(cutoff int64) (int, error) {
 	var n int
@@ -470,6 +529,7 @@ func (db *cloudDB) listSpaces(callerID, requester string) ([]Space, error) {
 const (
 	entFree = "free"
 	entPaid = "paid"
+	entDemo = "demo" // 24h try-it spaces (docs/demo-spaces.md, demo.go)
 )
 
 // spaceEntitlement reads one space's entitlement flag.

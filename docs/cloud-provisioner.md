@@ -334,6 +334,34 @@ window: `LCHAT_TRASH_KEEP_DAYS` (opt-in — 0/unset keeps trash forever) removes
 `/data/trash/<host>-<unix>` entries older than that, swept daily. Keep it well
 above the reap threshold so a mistaken reap stays recoverable for a while.
 
+## Demo spaces (docs/demo-spaces.md slice 1) — 24h, discarded, no backups
+
+With `LCHAT_DEMO_TTL_HOURS` set (unset = the shipped default, demos off), a
+create may carry `kind: "demo"`: an `entitlement='demo'` ledger row that
+skips the free-space quota and is bounded instead by `LCHAT_DEMO_MAX_LIVE`
+(default 10, pending rows included — refusals answer `demo_busy`) plus the
+shared creates-per-day breaker. The create response carries `expires_at`.
+Three deliberate inversions of the free-space rules:
+
+- **Reaped unconditionally** at `created_at + TTL` by an hourly demo sweep —
+  no stats call, no guards: content protects a free space, never a demo (the
+  24h death is the disclosed contract). `LCHAT_CLOUD_REAP_DRY_RUN` is
+  honoured. The main reaper never sees demos (its candidate query is
+  free-only).
+- **Discarded, not archived**: the reap deletes via controld
+  `DELETE /instances/{host}?discard=1`, which removes the files outright
+  (blobs included) instead of renaming into `/data/trash` — the one exception
+  to archive-everything.
+- **Never activator-managed**: controld forces `Hibernate=false` for a demo
+  create even on a hibernate-by-default box, so a demo never touches S3 — no
+  lease, no litestream replica, no parked prefix. It holds a materialized
+  slot for its 24h life; the live-demo cap bounds how many.
+
+Demos take a `demo` key in `LCHAT_CLOUD_STORAGE_CAPS` (falling back to the
+`free` cap when absent). This slice ships dark — home never sends
+`kind=demo` yet; the per-IP semaphore + cooldown + adaptive proof-of-work
+gates land before any surface does.
+
 ## The storage meter (#668 slice 1)
 
 Every sweep interval (`LCHAT_CLOUD_METER_INTERVAL_HOURS`, default 6, 0

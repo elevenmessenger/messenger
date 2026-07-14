@@ -86,7 +86,9 @@ type cloudServer struct {
 	// replicationClasses maps tier keys (+ "free") to durability-ladder classes
 	// (cloudreplication.go); empty = classes never pushed, every space streams.
 	replicationClasses map[string]string
-	createBudget       int // max creates fleet-wide per trailing 24h (0 = uncapped)
+	demoTTL            time.Duration // demo lifetime (demo.go); 0 = demos not offered
+	demoMaxLive        int           // live-demo cap, pending rows included
+	createBudget       int           // max creates fleet-wide per trailing 24h (0 = uncapped)
 }
 
 func (s *cloudServer) handler() http.Handler {
@@ -142,6 +144,7 @@ func (s *cloudServer) createSpaceHandler(w http.ResponseWriter, r *http.Request)
 	callerID := r.Context().Value(callerKey{}).(string)
 	var req struct {
 		Requester string `json:"requester"`
+		Kind      string `json:"kind"` // "" = a free space (the default); "demo" = a 24h demo (demo.go)
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&req); err != nil {
 		writeControlErr(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
@@ -150,6 +153,10 @@ func (s *cloudServer) createSpaceHandler(w http.ResponseWriter, r *http.Request)
 	req.Requester = strings.TrimSpace(req.Requester)
 	if req.Requester == "" || len(req.Requester) > 128 {
 		writeControlErr(w, http.StatusBadRequest, "bad_request", "requester required (opaque id, ≤128 chars)")
+		return
+	}
+	if req.Kind != "" && req.Kind != entDemo {
+		writeControlErr(w, http.StatusBadRequest, "bad_request", "unknown kind (want empty or \"demo\")")
 		return
 	}
 
@@ -162,6 +169,13 @@ func (s *cloudServer) createSpaceHandler(w http.ResponseWriter, r *http.Request)
 			writeControlErr(w, http.StatusServiceUnavailable, "at_capacity", spaceUnavailableMsg)
 			return
 		}
+	}
+
+	// Demos branch off past the shared breaker: their own cap + TTL bound them
+	// instead of the free-space quota (demo.go).
+	if req.Kind == entDemo {
+		s.createDemoSpace(w, callerID, req.Requester)
+		return
 	}
 
 	// Reserve the id (fails closed if over quota). The row is pending (NULL host)
@@ -204,7 +218,7 @@ func (s *cloudServer) createSpaceHandler(w http.ResponseWriter, r *http.Request)
 	}
 	host := slug + "." + s.baseDomain
 
-	status, body, err := s.controlCreate(host)
+	status, body, err := s.controlCreate(host, entFree)
 	if err != nil {
 		s.db.deleteSpaceByID(id)
 		log.Printf("cloud: control call for %s: %v", host, err)
@@ -237,15 +251,16 @@ func (s *cloudServer) createSpaceHandler(w http.ResponseWriter, r *http.Request)
 	}
 }
 
-// controlCreate posts one creation request to the control daemon. Every
-// provisioned space is born free — the entitlement lands in the instance env
-// so its UI can offer Upgrade from day one; billing flips re-push via the
-// quota path. The replication class rides along so the space is born on the
-// free rung of the durability ladder (billing flips re-push via
-// pushReplicationByID).
-func (s *cloudServer) controlCreate(host string) (int, map[string]any, error) {
-	payload, _ := json.Marshal(controlCreateReq{Host: host, Entitlement: entFree,
-		Replication: s.replicationFor(entFree, "")})
+// controlCreate posts one creation request to the control daemon. The
+// entitlement ("free", or "demo" for the 24h tier) lands in the instance env
+// so its UI can gate affordances; billing flips re-push via the quota path.
+// The replication class rides along so the space is born on its plan's rung
+// of the durability ladder (billing flips re-push via pushReplicationByID);
+// a demo's class is always empty — controld keeps demos off the activator
+// entirely, so they never replicate (docs/demo-spaces.md: no backups).
+func (s *cloudServer) controlCreate(host, entitlement string) (int, map[string]any, error) {
+	payload, _ := json.Marshal(controlCreateReq{Host: host, Entitlement: entitlement,
+		Replication: s.replicationFor(entitlement, "")})
 	req, err := http.NewRequest("POST", "http://control/instances", bytes.NewReader(payload))
 	if err != nil {
 		return 0, nil, err
@@ -287,7 +302,7 @@ func (s *cloudServer) deleteSpaceHandler(w http.ResponseWriter, r *http.Request)
 		writeControlErr(w, http.StatusNotFound, "not_found", "no such space for this account")
 		return
 	}
-	status, body, err := s.controlDelete(host)
+	status, body, err := s.controlDelete(host, false)
 	if err != nil {
 		log.Printf("cloud: control delete for %s: %v", host, err)
 		writeControlErr(w, http.StatusBadGateway, "delete_failed", "the box's control daemon is unreachable")
@@ -309,8 +324,14 @@ func (s *cloudServer) deleteSpaceHandler(w http.ResponseWriter, r *http.Request)
 }
 
 // controlDelete sends one deletion to the control daemon.
-func (s *cloudServer) controlDelete(host string) (int, map[string]any, error) {
-	req, err := http.NewRequest("DELETE", "http://control/instances/"+host, nil)
+// controlDelete deprovisions one instance. discard=true skips the trash
+// archive — demo-only (docs/demo-spaces.md), never for a real space.
+func (s *cloudServer) controlDelete(host string, discard bool) (int, map[string]any, error) {
+	url := "http://control/instances/" + host
+	if discard {
+		url += "?discard=1"
+	}
+	req, err := http.NewRequest("DELETE", url, nil)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -423,6 +444,8 @@ func runCloud(args []string) {
 	reapMax := fs.Int("reap-max-per-sweep", envInt("LCHAT_CLOUD_REAP_MAX_PER_SWEEP", 5), "cap reclaims per reaper sweep (blast-radius bound; 0 = unlimited)")
 	meterIntervalHours := fs.Int("meter-interval-hours", envInt("LCHAT_CLOUD_METER_INTERVAL_HOURS", 6), "how often the storage meter sweeps (0 disables)")
 	createBudget := fs.Int("max-creates-per-day", envInt("LCHAT_CLOUD_MAX_CREATES_PER_DAY", 0), "fleet-wide creation circuit breaker: max spaces per trailing 24h (0 = uncapped)")
+	demoTTLHours := fs.Int("demo-ttl-hours", envInt("LCHAT_DEMO_TTL_HOURS", 0), "demo-space lifetime; 0 = demos not offered")
+	demoMaxLive := fs.Int("demo-max-live", envInt("LCHAT_DEMO_MAX_LIVE", 10), "max live demo spaces at once")
 	_ = fs.Parse(args)
 
 	if *baseDomain == "" || !validHost("x."+*baseDomain) {
@@ -462,22 +485,27 @@ func runCloud(args []string) {
 	}
 
 	s := &cloudServer{
-		db:           db,
-		adminHash:    hashToken(admin),
-		controlToken: controlToken,
-		control:      controlClient(*controlSocket),
-		baseDomain:   *baseDomain,
-		quota:        *quota,
-		reapAfter:    time.Duration(*reapAfterDays) * 24 * time.Hour,
-		reapDryRun:   *reapDryRun,
-		reapMax:      *reapMax,
+		db:                 db,
+		adminHash:          hashToken(admin),
+		controlToken:       controlToken,
+		control:            controlClient(*controlSocket),
+		baseDomain:         *baseDomain,
+		quota:              *quota,
+		reapAfter:          time.Duration(*reapAfterDays) * 24 * time.Hour,
+		reapDryRun:         *reapDryRun,
+		reapMax:            *reapMax,
 		billing:            billing,
 		storageCaps:        storageCaps,
 		replicationClasses: replicationClasses,
 		createBudget:       *createBudget,
+		demoTTL:            time.Duration(*demoTTLHours) * time.Hour,
+		demoMaxLive:        *demoMaxLive,
 	}
 	if *createBudget > 0 {
 		log.Printf("cloud: creation budget on (%d/day fleet-wide)", *createBudget)
+	}
+	if s.demoTTL > 0 {
+		log.Printf("cloud: demo spaces on (TTL %s, max %d live, discarded on expiry)", s.demoTTL, s.demoMaxLive)
 	}
 	if len(storageCaps) > 0 {
 		log.Printf("cloud: storage caps on (%d entries)", len(storageCaps))
@@ -489,6 +517,7 @@ func runCloud(args []string) {
 		log.Printf("cloud: billing on (%d tiers)", len(billing.tiers))
 	}
 	go s.reapLoop(time.Duration(*reapIntervalHours) * time.Hour)
+	go s.demoReapLoop()
 	go s.meterLoop(time.Duration(*meterIntervalHours) * time.Hour)
 	ln, where, err := listen(*addr, *socketPath)
 	if err != nil {

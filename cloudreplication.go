@@ -53,6 +53,9 @@ func (s *cloudServer) replicationFor(entitlement, tier string) string {
 	if len(s.replicationClasses) == 0 {
 		return ""
 	}
+	if entitlement == entDemo {
+		return "" // demos never replicate — they're never activator-managed (demo.go)
+	}
 	if entitlement == entPaid {
 		if class, ok := s.replicationClasses[tier]; ok {
 			return class
