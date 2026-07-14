@@ -60,6 +60,9 @@ type SubEvent struct {
 	AllowCreate       bool   // a genuine "new subscription" signal (checkout completed,
 	                         // or subscription.created) — the ONLY kind that may CREATE a
 	                         // membership, so a bare update/delete can't resurrect a revoked one
+	Checkout          bool   // a checkout receipt: a creation signal carrying NO lifecycle
+	                         // data (no period end, no cancel state) — must never advance the
+	                         // per-sub ordering watermark (see applySubEvent)
 }
 
 // CheckoutReq is what a member's subscribe needs from the provider.
@@ -185,7 +188,15 @@ func applySubEvent(db *DB, ev SubEvent, tierID, userID string, now int64) (activ
 		e.GraceDeadline = 0
 		active = true
 	}
-	e.EventTS = ev.Created
+	// A checkout receipt must not advance the per-sub ordering watermark: Stripe
+	// stamps checkout.session.completed AFTER customer.subscription.created but
+	// can deliver it FIRST — if the receipt claimed the watermark, the created
+	// event (the only one carrying the real period end) would be dropped as
+	// stale and paid_until stuck at 0 (blank renewal date, and the silent-lapse
+	// backstop in entitlementsDueForRevoke never applies).
+	if !ev.Checkout {
+		e.EventTS = ev.Created
+	}
 	if err := db.setEntitlement(e); err != nil {
 		return false, err
 	}
@@ -435,7 +446,7 @@ func (p *stripeConnect) ParseWebhook(sig string, body []byte) ([]SubEvent, error
 		return []SubEvent{{
 			ExtSub: o.Subscription, ExtCustomer: o.Customer,
 			UserRef: o.Metadata["user_ref"], TierRef: o.Metadata["tier_ref"],
-			Status: "active", Created: ev.Created, AllowCreate: true,
+			Status: "active", Created: ev.Created, AllowCreate: true, Checkout: true,
 		}}, nil
 	case strings.HasPrefix(ev.Type, "customer.subscription."):
 		var o struct {
