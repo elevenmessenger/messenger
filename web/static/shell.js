@@ -5337,6 +5337,17 @@ function searchableThreads() {
 let searchSeq = 0;
 let searchTimer = null;
 let searchBackfill = null; // { controller } while the deep walk runs
+let searchActiveTarget = null; // .msg element carrying the sticky .search-active highlight
+let searchActiveHitKey = null; // "tid:sid" of the currently jumped-to result, for row styling
+
+// Sticky highlight is separate from .flash (which always fades on its own):
+// it stays on the jumped-to message until another result is picked or the
+// search ends, at which point this clears it.
+function clearSearchHighlight() {
+  if (searchActiveTarget) searchActiveTarget.classList.remove("search-active");
+  searchActiveTarget = null;
+  searchActiveHitKey = null;
+}
 
 function scheduleMessageSearch(query) {
   clearTimeout(searchTimer);
@@ -5349,6 +5360,7 @@ function scheduleMessageSearch(query) {
     searchSeq++;
     box.classList.add("hidden");
     box.textContent = "";
+    clearSearchHighlight();
     return;
   }
   searchTimer = setTimeout(() => runMessageSearch(query), 250);
@@ -5414,7 +5426,13 @@ function renderSearchResults(query) {
     snip.className = "msg-result-snippet";
     snip.textContent = snippetFor(h.text, query);
     row.append(top, snip);
-    row.onclick = () => jumpToMessage(h.tid, h.id);
+    const key = `${h.tid}:${h.id}`;
+    if (key === searchActiveHitKey) row.classList.add("active");
+    row.onclick = () => {
+      searchActiveHitKey = key;
+      for (const r of s.list.children) r.classList.toggle("active", r === row);
+      jumpToMessage(h.tid, h.id);
+    };
     s.list.appendChild(row);
   }
   renderSearchFooter(query);
@@ -5514,6 +5532,9 @@ async function jumpToMessage(tid, sid) {
   // an offscreen control). The bubble itself takes it; a deleted/never-found
   // target falls back to the composer.
   const target = feed.querySelector(`.msg[data-id="${sid}"]`);
+  if (searchActiveTarget && searchActiveTarget !== target) searchActiveTarget.classList.remove("search-active");
+  searchActiveTarget = target;
+  if (target) target.classList.add("search-active");
   const focusEl = target || document.querySelector(".chatapp-root .composer .composer-input");
   if (focusEl) {
     if (target) target.tabIndex = -1;
