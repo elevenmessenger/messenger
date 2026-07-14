@@ -393,8 +393,9 @@ key in both metadata blobs — that's how events route back to a space.
 **Privacy (the point):** the ledger stores two opaque Stripe ids
 (`stripe_customer_id`, `stripe_subscription_id`), the `entitlement` flag, and
 `paid_until`. **Never an email, name, address, or card detail** — Stripe holds
-those on its side; paying deanonymizes you *to Stripe*, not to the ledger
-(#562's documented residual). Checkout Sessions are created with no customer
+those on its side, and the operator can see them in Stripe's dashboard.
+Paying is not anonymous; the invariant (#562's documented residual) is that
+the *ledger* carries no billing identity. Checkout Sessions are created with no customer
 fields at all. The webhook is the one public unauthenticated-by-token endpoint;
 its gate is Stripe's HMAC signature over the raw payload (±5 min replay window).
 

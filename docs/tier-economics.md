@@ -12,17 +12,22 @@ Living doc: the *formulas* are the contract; the *numbers* are a snapshot
 
 ## Principles (decided in #562, held here)
 
-- **Self-hosting is free forever.** The paid thing is our hosting convenience,
-  never the software.
+- **Self-hosting is no-obligation.** The paid thing is our hosting
+  convenience, never the software. A self-hosted space owes nothing — and one
+  that leans on shared glue we run (the push relay, the signed release feed)
+  is warmly invited, never required, to contribute.
 - **We can only price what ciphertext exposes**: storage bytes, member counts,
   space counts. Never content, never analytics.
-- **Paying deanonymizes you to Stripe, not to us.** The ledger holds two opaque
-  Stripe ids, a tier key, and a period end per paid space — no email, name, or
-  card detail, ever.
+- **Paying is not anonymous.** Checkout runs on Stripe, which collects a
+  name, email, and card — and as the merchant we can see those in Stripe's
+  dashboard. Our own stores still hold only two opaque Stripe ids, a tier
+  key, and a period end per paid space, so a compromise of our systems
+  exposes no billing identity.
 - **The free tier is first-class.** Constraints (storage quotas) ratchet later
   and only for *new* spaces; existing spaces keep what they have.
-- **AI is never bundled.** Model tokens are the one marginal cost that can
-  dwarf a subscription; bot/AI usage is a metered add-on (design in #562).
+- **AI is never bundled — and off by default.** Model tokens are the one
+  marginal cost that can dwarf a subscription; bot/AI usage is always opt-in,
+  and when opted into it's a metered add-on (design in #562).
 
 ## The price book (as of 2026-07-11)
 

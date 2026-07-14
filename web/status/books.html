@@ -64,9 +64,10 @@
          inside Income, and never hides Expenditure (or vice versa). -->
     <section aria-labelledby="h-income" id="s-income">
       <h2 id="h-income">Income</h2>
-      <p class="note explain"><strong>Aggregated by design:</strong> our billing
-      records hold no customer identities (Stripe does), and what appears here
-      is totals only — never a per-payer line, never an individual payment.</p>
+      <p class="note explain"><strong>Aggregated by design:</strong> our own
+      records hold no customer identities (they live in Stripe, where we can
+      see them), and what appears here is totals only — never a per-payer
+      line, never an individual payment.</p>
       <p id="unavailable" role="status">Income is unavailable right now: <span id="reason"></span>.</p>
       <div id="income-body">
         <div class="tiles">
