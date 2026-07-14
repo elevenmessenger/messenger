@@ -177,6 +177,9 @@ Frontend module layout:
 - `theme.js` — colour theme / appearance / desktop text size (local-only
   prefs; applies them at import time). First slice of breaking `shell.js`
   into modules — extract sections verbatim, leaf-most first.
+- `lightbox.js` — the shared photo lightbox (FLIP fly-in/out + gestures);
+  one copy, imported by both `shell.js` (avatar zoom) and `apps/chat.js`
+  (message photos) — they used to carry twin verbatim copies.
 - `store.js` — the local message store (#457): IndexedDB cache of RAW server
   responses (ciphertext rows + wrapped keys, never plaintext) that boot and
   thread-opens hydrate from before reconciling over the network. Its pure
