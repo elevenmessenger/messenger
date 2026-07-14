@@ -271,7 +271,7 @@ struct NativeChatView: View {
         // people/bots with no DM yet ("user:" rows create one on pick) and
         // personal apps not yet started ("app:" rows likewise).
         var items: [MacAppState.NativePaletteChat] = store.threads.map {
-            .init(id: $0.id, title: $0.title, glyph: $0.glyph, avatar: $0.avatar)
+            .init(id: $0.id, title: $0.title, glyph: $0.glyph, avatar: $0.avatar, appId: $0.appId)
         }
         let dmPartners = Set(store.threads.filter { $0.kind == "dm" }.flatMap(\.members))
         items += store.roster
@@ -282,7 +282,7 @@ struct NativeChatView: View {
         let openApps = Set(store.threads.compactMap(\.appId))
         items += ThreadStore.personalApps
             .filter { !openApps.contains($0.id) }
-            .map { .init(id: "app:" + $0.id, title: $0.title, glyph: $0.glyph, avatar: nil) }
+            .map { .init(id: "app:" + $0.id, title: $0.title, glyph: $0.glyph, avatar: nil, appId: $0.id) }
         app.nativeChats = items
     }
 
@@ -321,7 +321,7 @@ struct NativeChatView: View {
                         selectedID = thread.id
                         store.markRead(thread)
                     } label: {
-                        ThreadAvatar(title: thread.title, source: thread.avatar, photo: thread.isEleven ? ElevenBrand.icon : nil, glyph: thread.glyph)
+                        ThreadAvatar(title: thread.title, source: thread.avatar, photo: thread.isEleven ? ElevenBrand.icon : nil, glyph: thread.glyph, symbol: AppIdentity.symbol(for: thread.appId), mark: AppIdentity.mark(for: thread.appId))
                             .overlay(alignment: .topTrailing) {
                                 if thread.unread {
                                     Circle().fill(theme.accent.resolved(scheme))
@@ -574,7 +574,7 @@ struct NativeChatView: View {
 
     private func feedHeader(_ t: ChatThread) -> some View {
         HStack(spacing: 10) {
-            ThreadAvatar(title: t.title, source: t.avatar, size: 34, photo: t.isEleven ? ElevenBrand.icon : nil, glyph: t.glyph,
+            ThreadAvatar(title: t.title, source: t.avatar, size: 34, photo: t.isEleven ? ElevenBrand.icon : nil, glyph: t.glyph, symbol: AppIdentity.symbol(for: t.appId), mark: AppIdentity.mark(for: t.appId),
                          onTap: t.glyph == nil ? openAvatarLightbox(named: t.title) : nil)
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 5) {
@@ -1031,7 +1031,7 @@ struct NativeChatView: View {
                     .padding(EdgeInsets(top: 8, leading: 12, bottom: 4, trailing: 12))
                 ForEach(Array(convoMatches.enumerated()), id: \.element.id) { i, t in
                     searchRow(index: i) {
-                        ThreadAvatar(title: t.title, source: t.avatar, size: 24, photo: t.isEleven ? ElevenBrand.icon : nil, glyph: t.glyph)
+                        ThreadAvatar(title: t.title, source: t.avatar, size: 24, photo: t.isEleven ? ElevenBrand.icon : nil, glyph: t.glyph, symbol: AppIdentity.symbol(for: t.appId), mark: AppIdentity.mark(for: t.appId))
                         Text(t.title).font(.system(size: 13, weight: .medium)).lineLimit(1)
                     }
                 }
@@ -1045,7 +1045,9 @@ struct NativeChatView: View {
                 ForEach(Array(messageMatches.enumerated()), id: \.offset) { i, hit in
                     searchRow(index: convoMatches.count + i) {
                         ThreadAvatar(title: hit.thread.title, source: hit.thread.avatar,
-                                     size: 24, glyph: hit.thread.glyph)
+                                     size: 24, glyph: hit.thread.glyph,
+                                     symbol: AppIdentity.symbol(for: hit.thread.appId),
+                                     mark: AppIdentity.mark(for: hit.thread.appId))
                         VStack(alignment: .leading, spacing: 0) {
                             Text(hit.thread.title)
                                 .font(.system(size: 12, weight: .medium)).lineLimit(1)
@@ -1275,7 +1277,7 @@ struct NativeChatView: View {
             store.reopenIfHidden(t) // opening a closed chat from search reopens it
         } label: {
             HStack(spacing: 10) {
-                ThreadAvatar(title: t.title, source: t.avatar, photo: t.isEleven ? ElevenBrand.icon : nil, glyph: t.glyph)
+                ThreadAvatar(title: t.title, source: t.avatar, photo: t.isEleven ? ElevenBrand.icon : nil, glyph: t.glyph, symbol: AppIdentity.symbol(for: t.appId), mark: AppIdentity.mark(for: t.appId))
                 VStack(alignment: .leading, spacing: 1) {
                     HStack(spacing: 4) {
                         Text(t.title)
@@ -1341,6 +1343,11 @@ struct NativeChatView: View {
         /// A mini-app's emoji face — overrides photo/initials (apps have no
         /// member photo; a self-thread would show YOUR face otherwise).
         var glyph: String? = nil
+        /// The app's identity mark (docs/icons.md): an SF Symbol for
+        /// first-party apps, or a vendored brand template (GitHub, Linear, …).
+        /// Either wins over the glyph — emoji is content, never chrome.
+        var symbol: String? = nil
+        var mark: PlatformImage? = nil
         /// When set and a real photo is loaded, clicking hands (image, window
         /// frame) over — the container zooms it into the lightbox.
         var onTap: ((PlatformImage, CGRect) -> Void)?
@@ -1352,6 +1359,19 @@ struct NativeChatView: View {
             ZStack {
                 if let photo {
                     Image(platform: photo).resizable().scaledToFill()
+                } else if let mark {
+                    Circle().fill(.primary.opacity(0.08))
+                    Image(platform: mark)
+                        .renderingMode(.template)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: size * 0.5, height: size * 0.5)
+                        .foregroundStyle(.primary)
+                } else if let symbol {
+                    Circle().fill(.primary.opacity(0.08))
+                    Image(systemName: symbol)
+                        .font(.system(size: size * 0.38, weight: .medium))
+                        .foregroundStyle(.primary)
                 } else if let glyph {
                     Circle().fill(.primary.opacity(0.08))
                     Text(glyph).font(.system(size: size * 0.45))

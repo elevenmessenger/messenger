@@ -9,7 +9,14 @@ struct ThreadRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            Avatar(name: thread.title, size: 44, source: thread.avatar)
+            // The main list finally shows app identity: Eleven's own threads
+            // wear the brand tile, apps their mark (docs/icons.md), and the
+            // emoji glyph stays the fallback for anything unmapped.
+            Avatar(name: thread.title, size: 44, source: thread.avatar,
+                   photo: thread.isEleven ? ElevenBrand.icon : nil,
+                   glyph: thread.glyph,
+                   symbol: AppIdentity.symbol(for: thread.appId),
+                   mark: AppIdentity.mark(for: thread.appId))
             VStack(alignment: .leading, spacing: 2) {
                 HStack {
                     Text(thread.title).font(.headline).lineLimit(1)

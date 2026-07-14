@@ -71,7 +71,13 @@ itself (a capability, not a brand).
 
 ## Native status
 
-Chrome on iOS/Mac already leans on SF Symbols ad hoc; the owed work is
-aligning names to this table and carrying the brand marks + first-party app
-marks into the native pickers/rows (template-image assets). Track alongside
-the next native release.
+Built (`ios/LChatCore/Sources/LChatCore/AppIdentity.swift`): the appId →
+SF-Symbol map above plus the brand marks as vendored template PNGs in
+`LChatCore/Marks/` (the same SVGs as `logos.js`, rasterized
+black-on-transparent at 96px, tinted at render — regenerate with resvg,
+remembering the vendored strings need an `xmlns` added). Wired into both
+platforms' avatar ladders (photo → mark → symbol → glyph → initials): the
+iOS thread list/search/share rows, the Mac sidebar, rail, feed header,
+search, ⌘K palette, and both New-chat pickers. The old "▦" placeholder is
+gone — unmapped apps get `square.grid.2x2`. Device verify + the release
+changelog ride the next native release mint.

@@ -217,7 +217,7 @@ struct ThreadListView: View {
                         path.append(.thread(t.id))
                     } label: {
                         HStack(spacing: 10) {
-                            Avatar(name: t.title, size: 34, source: t.avatar, photo: t.isEleven ? ElevenBrand.icon : nil, glyph: t.glyph)
+                            Avatar(name: t.title, size: 34, source: t.avatar, photo: t.isEleven ? ElevenBrand.icon : nil, glyph: t.glyph, symbol: AppIdentity.symbol(for: t.appId), mark: AppIdentity.mark(for: t.appId))
                             Text(t.title).font(.body.weight(.medium)).lineLimit(1)
                             if let badge = t.badge { AgentBadge(badge) }
                         }
@@ -286,7 +286,7 @@ struct ThreadListView: View {
                             path.append(.thread(t.id))
                         } label: {
                             HStack(spacing: 10) {
-                                Avatar(name: t.title, size: 34, source: t.avatar, photo: t.isEleven ? ElevenBrand.icon : nil, glyph: t.glyph)
+                                Avatar(name: t.title, size: 34, source: t.avatar, photo: t.isEleven ? ElevenBrand.icon : nil, glyph: t.glyph, symbol: AppIdentity.symbol(for: t.appId), mark: AppIdentity.mark(for: t.appId))
                                 Text(t.title).font(.body.weight(.medium)).lineLimit(1)
                                 if let badge = t.badge { AgentBadge(badge) }
                             }
@@ -304,7 +304,9 @@ struct ThreadListView: View {
                         } label: {
                             HStack(spacing: 10) {
                                 Avatar(name: hit.thread.title, size: 34,
-                                       source: hit.thread.avatar, glyph: hit.thread.glyph)
+                                       source: hit.thread.avatar, glyph: hit.thread.glyph,
+                                       symbol: AppIdentity.symbol(for: hit.thread.appId),
+                                       mark: AppIdentity.mark(for: hit.thread.appId))
                                 VStack(alignment: .leading, spacing: 1) {
                                     Text(hit.thread.title)
                                         .font(.subheadline.weight(.medium)).lineLimit(1)

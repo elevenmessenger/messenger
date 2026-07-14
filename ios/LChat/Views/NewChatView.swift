@@ -256,8 +256,9 @@ struct NewGroupView: View {
                     ForEach(GroupApps.catalog, id: \.id) { app in
                         Button { toggleApp(app.id) } label: {
                             HStack(spacing: 12) {
-                                Text(app.glyph)
-                                    .font(.system(size: 15))
+                                Image(systemName: app.symbol)
+                                    .font(.system(size: 14, weight: .medium))
+                                    .foregroundStyle(.primary)
                                     .frame(width: 32, height: 32)
                                     .background(Circle().fill(.primary.opacity(0.06)))
                                 Text(app.title).foregroundStyle(.primary)
