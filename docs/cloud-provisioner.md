@@ -359,6 +359,24 @@ it. Unset = no enforcement, and operator-run instances (not in this ledger)
 are never touched. Caps are sized to the box today (see
 `tier-economics.md`); they rise when attachments move off-box (#550).
 
+**Replication classes (the durability ladder).** With
+`LCHAT_CLOUD_REPLICATION_CLASSES` set
+(`free=daily,family=daily,community=batched,business=stream` — same key
+convention as storage caps), the cloud maps each ledger space's billing state
+to a replication class on the activator's S3 replica and pushes it via
+controld (`POST /instances/{host}/replication` → the registry route + a router
+reload, only on actual change). Same event-driven-plus-sweep shape as caps:
+spaces are **born classed** (the create request carries the free class),
+Stripe webhooks re-push on every entitlement move (a lapse drops the space
+back to the free rung), and the meter sweep reconciles drift. The class is
+wake-time config — nothing is restarted, no sleeping space is woken, and an
+awake instance keeps its current sync tick until it next sleeps. An unknown
+**paid** tier maps to `stream` on purpose: a config typo must fail toward
+durability, never away from what the member paid for. Unset = no pushes,
+every space streams (the pre-ladder status quo). What the classes mean —
+sync cadence, loss windows, and the graceful-flush guarantee — lives with
+the mechanism in `registry.go` and the ops guide.
+
 ## Billing (Stripe) — tiers, quota exemption, no metering
 
 Optional space upgrades (`billing.go`): a person who created a space can pay a

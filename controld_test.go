@@ -155,6 +155,112 @@ func socketTripwire(t *testing.T, host string) *atomic.Int32 {
 	return &dials
 }
 
+// The replication endpoint: records the class on the registry route and
+// reloads the router exactly once per actual change — a matching class is a
+// no-op with no reload (the cloud sweep re-pushes every pass), and garbage
+// classes / unknown hosts never touch anything.
+func TestControldReplicationEndpoint(t *testing.T) {
+	reg := controlTestEnv(t)
+	if err := reg.upsert(Route{Host: "space.11ch.at", Kind: "instance", Socket: "/run/s.sock", Hibernate: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.upsert(Route{Host: "svc.11ch.at", Kind: "service", Socket: "/run/v.sock"}); err != nil {
+		t.Fatal(err)
+	}
+	srv, token := newTestControld(t, reg, 40)
+
+	var reloads int
+	systemctl = func(args ...string) error {
+		if len(args) == 2 && args[0] == "reload" {
+			reloads++
+		}
+		return nil
+	}
+
+	post := func(host, class, tok string) *http.Response {
+		t.Helper()
+		body, _ := json.Marshal(map[string]string{"class": class})
+		req, _ := http.NewRequest("POST", srv.URL+"/instances/"+host+"/replication", bytes.NewReader(body))
+		if tok != "" {
+			req.Header.Set("Authorization", "Bearer "+tok)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { resp.Body.Close() })
+		return resp
+	}
+
+	if resp := post("space.11ch.at", "daily", ""); resp.StatusCode != http.StatusUnauthorized {
+		t.Errorf("no token: status = %d, want 401", resp.StatusCode)
+	}
+	if resp := post("space.11ch.at", "hourly", token); resp.StatusCode != http.StatusBadRequest {
+		t.Errorf("bad class: status = %d, want 400", resp.StatusCode)
+	}
+	if resp := post("ghost.11ch.at", "daily", token); resp.StatusCode != http.StatusNotFound {
+		t.Errorf("unknown host: status = %d, want 404", resp.StatusCode)
+	}
+	if resp := post("svc.11ch.at", "daily", token); resp.StatusCode != http.StatusNotFound {
+		t.Errorf("service route: status = %d, want 404", resp.StatusCode)
+	}
+	if rt, _ := reg.get("space.11ch.at"); rt.Replication != "" || reloads != 0 {
+		t.Fatalf("rejected requests left marks: class=%q reloads=%d", rt.Replication, reloads)
+	}
+
+	resp := post("space.11ch.at", "daily", token)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("set: status = %d, want 200", resp.StatusCode)
+	}
+	if body := decodeBody(t, resp); body["changed"] != true {
+		t.Errorf("set: changed = %v, want true", body["changed"])
+	}
+	if rt, _ := reg.get("space.11ch.at"); rt.Replication != "daily" {
+		t.Fatalf("class not recorded: %q", rt.Replication)
+	}
+	if reloads != 1 {
+		t.Fatalf("reloads after set = %d, want 1", reloads)
+	}
+
+	// Idempotent re-push (the sweep's steady state): no change, no reload.
+	resp = post("space.11ch.at", "daily", token)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("re-push: status = %d, want 200", resp.StatusCode)
+	}
+	if body := decodeBody(t, resp); body["changed"] != false {
+		t.Errorf("re-push: changed = %v, want false", body["changed"])
+	}
+	if reloads != 1 {
+		t.Fatalf("re-push reloaded the router: %d reloads", reloads)
+	}
+}
+
+// A create request carrying a replication class produces a route born on that
+// rung (what the provisioner sends for a fresh free space).
+func TestControldCreateBornClassed(t *testing.T) {
+	reg := controlTestEnv(t)
+	srv, token := newTestControld(t, reg, 40)
+
+	body, _ := json.Marshal(map[string]string{"host": "born.11ch.at", "replication": "daily"})
+	req, _ := http.NewRequest("POST", srv.URL+"/instances", bytes.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create: status = %d, want 201", resp.StatusCode)
+	}
+	rt, err := reg.get("born.11ch.at")
+	if err != nil || rt == nil {
+		t.Fatalf("route: %+v, %v", rt, err)
+	}
+	if rt.Replication != "daily" {
+		t.Errorf("born class = %q, want daily", rt.Replication)
+	}
+}
+
 func TestControldRequiresToken(t *testing.T) {
 	reg := controlTestEnv(t)
 	srv, _ := newTestControld(t, reg, 40)
