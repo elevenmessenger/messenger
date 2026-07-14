@@ -11110,9 +11110,11 @@ async function addDevice() {
   note.className = "sub device-hint";
   note.textContent = "Open this on another device to sign in there — or save it somewhere safe (like a password manager) as your backup: it's the only way back in if you lose this device. It works once, and anyone who uses it signs in as you.";
   const qr = document.createElement("div");
-  qr.className = "qr-wrap";
+  qr.className = "qr-wrap qr-tile";
   try {
-    qr.appendChild(qrCanvas(link, { scale: 6, margin: 4 }));
+    // margin 2 (not 4): the .qr-tile frame's padding carries the rest of the
+    // quiet zone, so the code fills its chip instead of floating in white.
+    qr.appendChild(qrCanvas(link, { scale: 6, margin: 2 }));
   } catch {
     qr.textContent = "This link is too long to show as a QR code — use the link below.";
   }
