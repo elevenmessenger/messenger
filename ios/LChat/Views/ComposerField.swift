@@ -126,7 +126,7 @@ struct ComposerField: UIViewRepresentable {
             // updateUIView clobber the just-typed character.
             parent.text = tv.text
             parent.caret?.wrappedValue = tv.selectedRange.location
-            tv.placeholderLabel.isHidden = !tv.text.isEmpty
+            tv.refreshPlaceholderForKind()
         }
 
         func textViewDidChangeSelection(_ tv: UITextView) {
@@ -166,12 +166,7 @@ struct ComposerField: UIViewRepresentable {
                 growing.insertStructuralNewline()
                 return false
             }
-            // Backspace at a block line's start lifts it back to a paragraph
-            // (a fence's first line dissolves the fence) — the web's
-            // Backspace-at-block-start behaviour.
-            if replacement.isEmpty, range.length == 1, growing.liftAtLineStartIfNeeded() {
-                return false
-            }
+
             // Arm the format-as-you-type check: rules fire on single typed
             // characters only (never pastes, never IME composition).
             growing.pendingRuleCheck =
@@ -476,6 +471,28 @@ final class GrowingTextView: UITextView {
         placeholderLabel.frame = CGRect(x: 0, y: 0, width: bounds.width, height: lineHeight)
     }
 
+    override func draw(_ rect: CGRect) {
+        super.draw(rect)
+        guard textStorage.length == 0,
+              let kind = (typingAttributes[.composerLineKind] as? ComposerLineKindAttr)?.kind else { return }
+        let frag = CGRect(x: 0, y: 0, width: bounds.width, height: lineHeight)
+        guard let layout = layoutManager as? ComposerLayoutManager else { return }
+        switch kind {
+        case .bullet: layout.draw(marker: "•", in: frag)
+        case .ordered(let n): layout.draw(marker: "\(n).", in: frag)
+        case .quote:
+            let bar = UIBezierPath(roundedRect: CGRect(x: 6, y: 1, width: 3, height: frag.height - 2), cornerRadius: 1.5)
+            UIColor.label.withAlphaComponent(0.35).setFill()
+            bar.fill()
+        case .fence:
+            let box = UIBezierPath(roundedRect: CGRect(x: 2, y: 0, width: frag.width - 4, height: frag.height), cornerRadius: 3)
+            UIColor.label.withAlphaComponent(0.08).setFill()
+            box.fill()
+        case .paragraph:
+            break
+        }
+    }
+
     // Dynamic Type: refresh the base font and re-derive every styled run from
     // its semantic attribute (the reason fonts are never the style truth).
     override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
@@ -490,6 +507,16 @@ final class GrowingTextView: UITextView {
         }
         textStorage.endEditing()
         typingAttributes = renderingAttributes(for: styleAtCaret())
+    }
+
+    // Backspace at a block line's start lifts it back to a paragraph (a
+    // fence's first line dissolves the fence) — overridden here because at
+    // the DOCUMENT start there is nothing to delete, so shouldChangeTextIn
+    // never fires and the lift would be unreachable (the undeletable-bullet
+    // bug).
+    override func deleteBackward() {
+        if liftAtLineStartIfNeeded() { return }
+        super.deleteBackward()
     }
 
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
@@ -555,9 +582,34 @@ final class ComposerLayoutManager: NSLayoutManager {
                 break
             }
         }
+        if storage.length > 0, ns.hasSuffix("\n"),
+           let attr = storage.attribute(.composerLineKind, at: storage.length - 1, effectiveRange: nil) as? ComposerLineKindAttr {
+            var rect = extraLineFragmentRect
+            rect.origin.x += origin.x
+            rect.origin.y += origin.y
+            switch attr.kind {
+            case .bullet:
+                draw(marker: "•", in: rect)
+            case .ordered:
+                let prevLine = ns.lineRange(for: NSRange(location: ns.length - 1, length: 0))
+                draw(marker: "\(orderedNumber(forLineAt: prevLine.location, in: storage, ns: ns) + 1).", in: rect)
+            case .quote:
+                let bar = UIBezierPath(roundedRect: CGRect(x: rect.minX + 6, y: rect.minY + 1,
+                                                           width: 3, height: rect.height - 2), cornerRadius: 1.5)
+                UIColor.label.withAlphaComponent(0.35).setFill()
+                bar.fill()
+            case .fence:
+                let box = UIBezierPath(roundedRect: CGRect(x: rect.minX + 2, y: rect.minY,
+                                                           width: rect.width - 4, height: rect.height), cornerRadius: 3)
+                UIColor.label.withAlphaComponent(0.08).setFill()
+                box.fill()
+            case .paragraph:
+                break
+            }
+        }
     }
 
-    private func draw(marker: String, in fragRect: CGRect) {
+    func draw(marker: String, in fragRect: CGRect) {
         let attrs: [NSAttributedString.Key: Any] = [
             .font: UIFont.preferredFont(forTextStyle: .body),
             .foregroundColor: UIColor.secondaryLabel,
@@ -664,13 +716,14 @@ extension GrowingTextView {
     }
 
     func setKind(_ kind: LineKind, over lineRange: NSRange) {
-        guard lineRange.length > 0 || textStorage.length == 0 else { return }
         let range = NSRange(location: lineRange.location,
-                            length: min(lineRange.length, textStorage.length - lineRange.location))
-        let before = textStorage.attributedSubstring(from: range)
-        undoManager?.registerUndo(withTarget: self) { tv in
-            tv.textStorage.replaceCharacters(in: range, with: before)
-            tv.delegate?.textViewDidChange?(tv)
+                            length: max(0, min(lineRange.length, textStorage.length - lineRange.location)))
+        if range.length > 0 {
+            let before = textStorage.attributedSubstring(from: range)
+            undoManager?.registerUndo(withTarget: self) { tv in
+                tv.textStorage.replaceCharacters(in: range, with: before)
+                tv.delegate?.textViewDidChange?(tv)
+            }
         }
         textStorage.beginEditing()
         if kind == .paragraph {
@@ -703,8 +756,14 @@ extension GrowingTextView {
             }
         }
         typingAttributes = attrs
+        refreshPlaceholderForKind()
         setNeedsDisplay()
         delegate?.textViewDidChange?(self)
+    }
+
+    func refreshPlaceholderForKind() {
+        let kinded = (typingAttributes[.composerLineKind] as? ComposerLineKindAttr)?.kind ?? .paragraph
+        placeholderLabel.isHidden = !text.isEmpty || kinded != .paragraph
     }
 
     // ---- the Enter matrix (structural newlines) ----
@@ -825,6 +884,7 @@ extension GrowingTextView {
         selectedRange = NSRange(location: line.location, length: 0)
         setKindForCaretLine(kind)
         ruleUndoStamp = editCounter
+        setNeedsDisplay()
         return true
     }
 }
