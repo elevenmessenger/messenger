@@ -1,6 +1,6 @@
-🤖 **Back up with a passkey, right from "Add a device."** The add-a-device
-sheet now offers a one-tap **Back up with a passkey** button alongside the
-device link, so you can save your access with Eleven without hunting for the
-sidebar nudge. Already backed up? It reads **Update passkey backup** and
-refreshes your stored credentials. The button only appears where a home server
-is set up.
+🤖 **Back up your access right from "Add a device."** The add-a-device sheet
+now has a **Back up** button that saves your access to this space with a passkey
+— the same one-tap Eleven sign-in as the sidebar nudge, but always there when
+you want it, even if you dismissed the nudge or are already backed up (it just
+refreshes). The sheet also leads with the QR code and buttons now, with the
+explanation below, so what to do is clear the moment it opens.

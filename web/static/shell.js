@@ -11107,7 +11107,7 @@ async function addDevice() {
   const h = document.createElement("h2");
   h.textContent = "Add a device or back up";
   const note = document.createElement("p");
-  note.className = "sub";
+  note.className = "sub device-hint";
   note.textContent = "Open this on another device to sign in there — or save it somewhere safe (like a password manager) as your backup: it's the only way back in if you lose this device. It works once, and anyone who uses it signs in as you.";
   const qr = document.createElement("div");
   qr.className = "qr-wrap";
@@ -11139,33 +11139,37 @@ async function addDevice() {
     setTimeout(() => (copy.textContent = "Copy link"), 2000);
   };
   const done = document.createElement("button");
+  done.className = "secondary";
   done.textContent = "Done";
   done.onclick = () => backdrop.remove();
+  // One action row — Back up (featured) + Copy link + Done — each sized to its
+  // text so all three sit on a single line, wrapping only when the viewport is
+  // too narrow to hold them.
   const row = document.createElement("div");
-  row.className = "row";
-  row.appendChild(copy);
-  row.appendChild(done);
-  card.appendChild(h);
-  card.appendChild(note);
-  card.appendChild(qr);
-  card.appendChild(box);
+  row.className = "row wrap";
   // A passkey backup is the one-tap alternative to saving the link: enrol (or
   // update) this instance with the home server's passkey. Only offered when a
-  // home server is configured — launchEnrol is a no-op otherwise. Kept visible
+  // home server is configured — launchEnrol is a no-op otherwise. Present even
   // when already enrolled, since re-running refreshes the stored credentials.
   if (window.__homeOrigin) {
     const passkey = document.createElement("button");
-    passkey.textContent = isEnrolled() ? "Update passkey backup" : "Back up with a passkey";
+    passkey.textContent = "Back up";
     passkey.onclick = () => {
       backdrop.remove(); // web navigates same-tab; native/PWA opens a new context
       launchEnrol(session);
     };
-    const passkeyRow = document.createElement("div");
-    passkeyRow.className = "row";
-    passkeyRow.appendChild(passkey);
-    card.appendChild(passkeyRow);
+    row.appendChild(passkey);
   }
+  row.appendChild(copy);
+  row.appendChild(done);
+  // Actionable content first — QR, link, buttons — then the explanation last, so
+  // a short viewport opens showing there's something to do, not a wall of text
+  // with the QR and buttons hidden below the fold.
+  card.appendChild(h);
+  card.appendChild(qr);
+  card.appendChild(box);
   card.appendChild(row);
+  card.appendChild(note);
 }
 
 // ---- avatars + profile --------------------------------------------------
