@@ -634,10 +634,21 @@ else binds a unix socket and needs no capabilities (`CapabilityBoundingSet=`).
   Thereafter operators are named users over the tunnel; root capability exists
   only through the allowlist, and anything new that needs root gets a line
   added **via a reviewed PR + redeploy**, never a root shell or a hand-edit on
-  the box. The helper exists because placing secrets is the one routine
-  privileged op that doesn't fit a fixed command line:
-  `sops -d file.env | ssh <box> sudo lchat-env-install <name>`. Every operator
-  SSH session is published to the public status ledger. Be honest about what
+  the box. Two small helpers back the allowlist, because a couple of routine
+  privileged ops don't fit a fixed command line — install both alongside the
+  sudoers file (`/usr/local/sbin/…`, mode `0755`):
+    - **`deploy/lchat-env-install`** places a secret:
+      `sops -d file.env | ssh <box> sudo lchat-env-install <name>`.
+    - **`deploy/lchat-svc`** runs `systemctl` scoped to `lchat*` units. This
+      indirection is *required* on Ubuntu 26.04, whose default sudo is
+      **sudo-rs** (the Rust rewrite): sudo-rs rejects argument wildcards, so a
+      sudoers line like `systemctl restart lchat-*` is a syntax error — only a
+      whole-argument `*` is allowed. The helper takes the wildcard (`lchat-svc
+      *`) and enforces the `lchat*` unit prefix itself. Operators run
+      `sudo lchat-svc restart lchat-bot@<host>`, `sudo lchat-svc daemon-reload`,
+      etc. (Keep every other command spec in the sudoers file either
+      exact-args or `<path> *` for the same reason.)
+  Every operator SSH session is published to the public status ledger. Be honest about what
   this buys: the allowlist includes deploying binaries, so it is
   accident-proofing, attribution, and a reviewable ops surface — **not** a hard
   security boundary; the hard boundary is the WireGuard key.
