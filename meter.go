@@ -106,6 +106,11 @@ func (s *cloudServer) meterOnce() (metered int) {
 		if want := s.capFor(sp.Entitlement, sp.Tier); want > 0 && want != sp.QuotaBytes {
 			s.pushQuota(sp.ID, sp.Host, sp.Entitlement, sp.Tier)
 		}
+		// The usage pipe (#857): any space without a meter token gets one —
+		// how the fleet converges without a per-space backfill step.
+		if s.usageURL != "" && sp.MeterTokenHash == "" {
+			s.pushMeterToken(sp.ID, sp.Host)
+		}
 	}
 	if metered > 0 {
 		log.Printf("cloud: meter: refreshed %d space(s)", metered)
@@ -241,6 +246,25 @@ func setInstanceQuota(envPath string, quota int64, entitlement string) error {
 	}
 	if entitlement != "" {
 		env["LCHAT_ENTITLEMENT"] = entitlement
+	}
+	return writeEnvFile(envPath, env)
+}
+
+// setInstanceMeter upserts LCHAT_METER_URL + LCHAT_METER_TOKEN in an
+// instance's env file (both empty removes the pair — metering off),
+// preserving every other var. The controld half of the meter-token push,
+// next to its quota sibling. Pure but for the filesystem.
+func setInstanceMeter(envPath, url, token string) error {
+	env, err := readEnvFile(envPath)
+	if err != nil {
+		return err
+	}
+	if url == "" {
+		delete(env, "LCHAT_METER_URL")
+		delete(env, "LCHAT_METER_TOKEN")
+	} else {
+		env["LCHAT_METER_URL"] = url
+		env["LCHAT_METER_TOKEN"] = token
 	}
 	return writeEnvFile(envPath, env)
 }

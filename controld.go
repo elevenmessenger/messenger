@@ -103,6 +103,7 @@ func (c *controld) handler() http.Handler {
 	mux.HandleFunc("DELETE /instances/{host}", c.auth(c.deleteHandler))
 	mux.HandleFunc("GET /instances/{host}/stats", c.auth(c.statsHandler))
 	mux.HandleFunc("POST /instances/{host}/quota", c.auth(c.quotaHandler))
+	mux.HandleFunc("POST /instances/{host}/meter", c.auth(c.meterHandler))
 	mux.HandleFunc("POST /instances/{host}/materialize", c.auth(c.materializeHandler))
 	return mux
 }
@@ -207,6 +208,57 @@ func (c *controld) quotaHandler(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	log.Printf("controld: quota %s → %d bytes (restarted=%v)", host, req.Bytes, restarted)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "restarted": restarted})
+}
+
+// meterHandler hands one instance its usage-pipe credentials (#857): upsert
+// LCHAT_METER_URL + LCHAT_METER_TOKEN in the env and bounce the unit so they
+// take effect — the same shape as quotaHandler, minus the registry-quota
+// bookkeeping. Both empty clears the pair (metering off).
+func (c *controld) meterHandler(w http.ResponseWriter, r *http.Request) {
+	host := strings.ToLower(strings.TrimSpace(r.PathValue("host")))
+	if !validHost(host) {
+		writeControlErr(w, http.StatusBadRequest, "invalid_host", "not a valid hostname")
+		return
+	}
+	var req struct {
+		URL   string `json:"url"`
+		Token string `json:"token"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4<<10)).Decode(&req); err != nil ||
+		(req.URL == "") != (req.Token == "") {
+		writeControlErr(w, http.StatusBadRequest, "bad_request", "url and token required together (both empty clears)")
+		return
+	}
+	envPath := filepath.Join(instanceDataDir, host+".env")
+	if err := setInstanceMeter(envPath, req.URL, req.Token); err != nil {
+		if os.IsNotExist(err) {
+			writeControlErr(w, http.StatusNotFound, "unknown_host", "no such instance")
+			return
+		}
+		log.Printf("controld: meter %s: %v", host, err)
+		writeControlErr(w, http.StatusInternalServerError, "meter_failed", err.Error())
+		return
+	}
+	// Root just rewrote the env; the router (service user) reads it at wake.
+	if err := matchOwner(envPath, instanceDataDir); err != nil {
+		log.Printf("controld: meter %s: env ownership: %v", host, err)
+	}
+	restarted := false
+	hibernating := false
+	if c.reg != nil {
+		if rt, err := c.reg.get(host); err == nil && rt != nil && rt.Hibernate {
+			hibernating = true // picks the env up on its next wake
+		}
+	}
+	if !hibernating {
+		if err := systemctl("try-restart", "lchat@"+host); err == nil {
+			restarted = true
+		} else {
+			log.Printf("controld: meter %s: restart: %v (applies on next start)", host, err)
+		}
+	}
+	log.Printf("controld: meter %s → %v (restarted=%v)", host, req.URL != "", restarted)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "restarted": restarted})
 }
 

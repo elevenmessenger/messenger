@@ -92,6 +92,11 @@ type Server struct {
 	apns       apnsSender // nil unless APNs (direct p8 or relay) is configured
 	maxUpload  int64      // per-upload attachment cap (LCHAT_MAX_UPLOAD_BYTES)
 	blobQuota  int64      // per-instance total blob-bytes ceiling (LCHAT_BLOB_QUOTA_BYTES)
+	// The usage-pipe relay (usage.go, #857): where sidecar usage reports go
+	// and the per-space meter token that authenticates them. Pushed into the
+	// env by the provisioner; empty = unmetered (self-hosted / BYO key).
+	meterURL   string // LCHAT_METER_URL
+	meterToken string // LCHAT_METER_TOKEN
 	// Directory of sideloaded mini-app modules served at /static/apps-custom/
 	// (LCHAT_APPS_DIR); empty disables the feature. See customapps.go.
 	appsDir string
@@ -271,7 +276,9 @@ func main() {
 		entitlement: strings.TrimSpace(os.Getenv("LCHAT_ENTITLEMENT")),
 		maxUpload: envBytes("LCHAT_MAX_UPLOAD_BYTES", defaultMaxUploadBytes),
 		blobQuota: envBytes("LCHAT_BLOB_QUOTA_BYTES", defaultBlobQuotaBytes),
-		appsDir:   strings.TrimSpace(os.Getenv("LCHAT_APPS_DIR"))}
+		meterURL:   strings.TrimSpace(os.Getenv("LCHAT_METER_URL")),
+		meterToken: strings.TrimSpace(os.Getenv("LCHAT_METER_TOKEN")),
+		appsDir:    strings.TrimSpace(os.Getenv("LCHAT_APPS_DIR"))}
 	s.brakes = newModBrakes()
 
 	// Tamper evidence (checkpoint.go): by default the signing seed lives in
@@ -412,6 +419,7 @@ func (s *Server) handler() http.Handler {
 	// The charter host's wake-time report (bot-token-gated; folded into
 	// GET /api/next-due so hibernated charters still fire on time).
 	mux.HandleFunc("POST /api/charter-next-due", s.postCharterNextDue)
+	mux.HandleFunc("POST /api/bot-usage", s.postBotUsage)
 	// The sandbox frame document: an opaque-origin cage for member-app code.
 	mux.HandleFunc("GET /app-sandbox", s.serveAppSandbox)
 

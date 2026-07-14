@@ -359,6 +359,32 @@ it. Unset = no enforcement, and operator-run instances (not in this ledger)
 are never touched. Caps are sized to the box today (see
 `tier-economics.md`); they rise when attachments move off-box (#550).
 
+## The usage pipe (#857, #668 slices 2–3) — AI usage into the ledger
+
+With `LCHAT_CLOUD_USAGE_URL` set (the cloud's own public `/api/usage` URL),
+the same meter sweep mints each ledger space a **meter token** and pushes it
+into the instance env (`LCHAT_METER_URL` + `LCHAT_METER_TOKEN`, via controld
+`POST /instances/{host}/meter`, hash-only in the ledger, same self-healing
+best-effort shape as the quota push). The flow is sidecar → instance → cloud:
+
+- The **sidecar** counts model spend — it's the only place spend is visible —
+  as (day, model, dimension) quantities: `llm_requests`, the four token
+  counters (input / output / cache-write / cache-read, priced differently),
+  and `charter_runs`. It flushes every few minutes to its instance
+  (`POST /api/bot-usage`, bot-token-gated), keeping its egress surface at the
+  two destinations `docs/bots.md` promises.
+- The **instance** is a stateless relay: validate, forward with the meter
+  token, hand the response's budget state back to the sidecar. Unconfigured
+  (self-hosted, BYO key) it accepts and drops — answer `"unmetered"`, nothing
+  recorded anywhere.
+- The **cloud** upserts into `usage(space_id, day, model, dimension,
+  quantity)` — quantities only, never content, never per-member attribution
+  (#668's rule) — and answers a budget state, `"ok"` unconditionally until
+  the phase-3 allowance/budget math lands (docs/ai-provisioning.md).
+
+Unset `LCHAT_CLOUD_USAGE_URL` = the pipe is off fleet-wide: no tokens minted,
+no env pushes, instances answer sidecars `"unmetered"`.
+
 ## Billing (Stripe) — tiers, quota exemption, no metering
 
 Optional space upgrades (`billing.go`): a person who created a space can pay a
