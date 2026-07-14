@@ -781,6 +781,25 @@ func (db *cloudDB) insertPoolMeter(ts int64, r poolReading) error {
 	return err
 }
 
+// poolRevenueHistory reads trailing sweeps' instantaneous revenue readings —
+// the smoothing window's raw material (pool.go smoothRevenue).
+func (db *cloudDB) poolRevenueHistory(since int64) ([]float64, error) {
+	rows, err := db.sql.Query(`SELECT net_revenue_day FROM pool_meter WHERE ts >= ? ORDER BY ts`, since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []float64
+	for rows.Next() {
+		var v float64
+		if err := rows.Scan(&v); err != nil {
+			return nil, err
+		}
+		out = append(out, v)
+	}
+	return out, rows.Err()
+}
+
 // latestPoolMeter reads the newest gauge reading (ok=false: never swept).
 func (db *cloudDB) latestPoolMeter() (ts int64, r poolReading, ok bool, err error) {
 	err = db.sql.QueryRow(
