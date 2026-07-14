@@ -586,10 +586,21 @@ struct NativeChatView: View {
                     }
                 }
                 if let stats = memberStats(t) {
-                    Text(stats)
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                    // A fast path to the members list — the counts read as
+                    // tappable, so wire them straight to the same MembersSheet
+                    // the ⋯ menu's "View Members…" opens (which stays, as the
+                    // labelled/fallback path). Pointing-hand cursor signals it.
+                    Button { membersSheetThread = t } label: {
+                        Text(stats)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .onHover { $0 ? NSCursor.pointingHand.push() : NSCursor.pop() }
+                    .accessibilityLabel(stats.replacingOccurrences(of: " · ", with: ", "))
+                    .accessibilityHint("View members")
                 } else if t.kind == "dm" {
                     // Dot + Online/Away/Offline under the name (web parity).
                     PresenceStatusLine(t.presence)
