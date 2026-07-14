@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strconv"
 	"strings"
 	"testing"
@@ -447,5 +448,89 @@ func TestServeRestorePage(t *testing.T) {
 	body, _ := io.ReadAll(r.Body)
 	if !strings.Contains(string(body), "/static/restore.js") {
 		t.Fatalf("/restore page missing restore.js")
+	}
+}
+
+// With no LCHAT_HOME_INFRASTRUCTURE_DIR configured (the default, and every
+// existing self-hosted deployment today), /infrastructure/ must 404 — not
+// panic, not serve an empty directory listing.
+func TestInfrastructureDisabledByDefault(t *testing.T) {
+	ts, _ := newTestServer(t)
+	for _, path := range []string{"/infrastructure", "/infrastructure/", "/infrastructure/index.html"} {
+		r := do(t, "GET", ts.URL+path, "", nil, nil)
+		if r.StatusCode != http.StatusNotFound {
+			t.Fatalf("GET %s with no infrastructureDir: want 404, got %d", path, r.StatusCode)
+		}
+	}
+}
+
+// With LCHAT_HOME_INFRASTRUCTURE_DIR set, /infrastructure/ serves straight
+// from that directory — not embedded, not copied — with a strict
+// same-origin CSP and no caching.
+func TestServeInfrastructureFromDisk(t *testing.T) {
+	store, err := openSQLiteStore(t.TempDir() + "/home.db")
+	if err != nil {
+		t.Fatalf("openSQLiteStore: %v", err)
+	}
+	s, err := newServer(store, "http://localhost:1748", []byte("test-state-secret"))
+	if err != nil {
+		t.Fatalf("newServer: %v", err)
+	}
+	s.infrastructureDir = t.TempDir()
+	if err := os.WriteFile(s.infrastructureDir+"/index.html", []byte("<h1>planet-scale guide</h1>"), 0o644); err != nil {
+		t.Fatalf("write fixture guide page: %v", err)
+	}
+	ts := httptest.NewServer(s.handler())
+	t.Cleanup(ts.Close)
+
+	r := do(t, "GET", ts.URL+"/infrastructure/index.html", "", nil, nil)
+	if r.StatusCode != http.StatusOK {
+		t.Fatalf("GET /infrastructure/index.html: want 200, got %d", r.StatusCode)
+	}
+	if csp := r.Header.Get("Content-Security-Policy"); !strings.Contains(csp, "frame-ancestors 'none'") || !strings.Contains(csp, "script-src 'self'") {
+		t.Fatalf("/infrastructure CSP too loose: %q", csp)
+	}
+	if cc := r.Header.Get("Cache-Control"); cc != "no-cache" {
+		t.Fatalf("/infrastructure Cache-Control = %q, want no-cache", cc)
+	}
+	body, _ := io.ReadAll(r.Body)
+	if !strings.Contains(string(body), "planet-scale guide") {
+		t.Fatalf("/infrastructure/index.html body = %q, missing fixture content", body)
+	}
+
+	// Bare "/infrastructure" (no trailing slash) redirects rather than
+	// 404ing or silently listing the directory.
+	noRedirect := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err := noRedirect.Get(ts.URL + "/infrastructure")
+	if err != nil {
+		t.Fatalf("GET /infrastructure: %v", err)
+	}
+	if resp.StatusCode != http.StatusMovedPermanently {
+		t.Fatalf("GET /infrastructure: want 301, got %d", resp.StatusCode)
+	}
+	if loc := resp.Header.Get("Location"); loc != "/infrastructure/" {
+		t.Fatalf("GET /infrastructure Location = %q, want /infrastructure/", loc)
+	}
+}
+
+// Path traversal must not escape infrastructureDir — http.Dir/http.FileServer
+// already guard this, but it is exactly the kind of thing worth pinning with
+// a test given this route serves straight off the filesystem.
+func TestInfrastructureRejectsPathTraversal(t *testing.T) {
+	store, err := openSQLiteStore(t.TempDir() + "/home.db")
+	if err != nil {
+		t.Fatalf("openSQLiteStore: %v", err)
+	}
+	s, err := newServer(store, "http://localhost:1748", []byte("test-state-secret"))
+	if err != nil {
+		t.Fatalf("newServer: %v", err)
+	}
+	s.infrastructureDir = t.TempDir()
+	ts := httptest.NewServer(s.handler())
+	t.Cleanup(ts.Close)
+
+	r := do(t, "GET", ts.URL+"/infrastructure/../../../../etc/passwd", "", nil, nil)
+	if r.StatusCode == http.StatusOK {
+		t.Fatalf("GET /infrastructure/../../../../etc/passwd: want non-200, got 200")
 	}
 }
