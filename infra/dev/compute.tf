@@ -126,9 +126,13 @@ resource "aws_instance" "dev_box" {
     http_tokens   = "required"
   }
 
+  # encrypted forces a replacement of the original (unencrypted) volume —
+  # apply with -replace=aws_instance.dev_box; the box is a disposable pet
+  # (state parks in S3, that's the whole point of the activator proof).
   root_block_device {
     volume_size = 20
     volume_type = "gp3"
+    encrypted   = true
   }
 
   tags = {
