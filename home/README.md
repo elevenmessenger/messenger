@@ -85,9 +85,10 @@ go test ./home
 ```
 
 `LCHAT_HOME_ORIGIN` is the public origin (the WebAuthn RP identity) — pick the
-hostname once; changing it orphans existing passkeys. Deploy with
-`./deploy/miren/home.sh <instance> <hostname>` (data-safe redeploys, same rules as
-`deploy/miren.sh`: never delete the app to update it).
+hostname once; changing it orphans existing passkeys. In production it runs as
+the `lchat-home` systemd service on the router box (unix socket, fronted by the
+router): build the `home` binary, copy it up, `systemctl restart lchat-home` —
+data-safe; the DB at `/data/home.db` is never touched by a redeploy.
 
 ### Optional: serving the planet-scale guide at /infrastructure/
 
