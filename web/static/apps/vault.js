@@ -550,6 +550,22 @@ function unlockedPriv(threadId) {
 // ensureUnlocked returns the vault private key, running one passkey assertion
 // (one biometric) when it isn't already in memory. Returns null after
 // reporting the reason via say().
+// passkeyError turns a WebAuthn/ceremony failure into honest inline copy — and
+// console.errors anything that isn't the user simply backing out, so a real
+// misconfiguration never reads as "nothing happened". The commonest dev
+// gotcha: WebAuthn refuses an IP-address RP id, so the 127.0.0.1 dev server
+// throws SecurityError before any OS sheet — open it over http://localhost
+// instead. `action` is the verb for the plain-cancel case ("Lock", "Unlock").
+function passkeyError(e, action) {
+  const name = (e && e.name) || "";
+  const msg = (e && e.message) || "";
+  if (msg === "no-prf") return "This passkey manager can't protect a vault (no PRF support) — try the browser's own passkeys.";
+  if (name === "NotAllowedError") return `${action} cancelled.`; // dismissed or timed out
+  console.error("vault: passkey ceremony failed", e);
+  if (name === "SecurityError") return `Passkeys can't run on this address (${location.origin}). Open the app over https or http://localhost — not an IP like 127.0.0.1.`;
+  return `Couldn't reach a passkey here: ${name || msg || "unknown error"} (details in the console).`;
+}
+
 async function ensureUnlocked(ctx, keyring, say) {
   const cached = unlockedPriv(ctx.threadId);
   if (cached) return cached;
@@ -564,7 +580,7 @@ async function ensureUnlocked(ctx, keyring, say) {
     // whichever it holds, so "which wrap is mine" never needs guessing.
     res = await assertVaultPasskeyFull(passkeys.map((w) => w.credId));
   } catch (e) {
-    say(e && e.message === "no-prf" ? "This passkey can't protect a vault (no PRF support) — try the browser's own passkeys." : "Unlock cancelled.");
+    say(passkeyError(e, "Unlock"));
     return null;
   }
   const wrap = passkeys.find((w) => w.credId === res.credId);
@@ -607,7 +623,7 @@ async function doLock(ctx, say) {
   try {
     pk = await registerVaultPasskey(`Vault — ${ctx.meName || "me"}`);
   } catch (e) {
-    say(e && e.message === "no-prf" ? "This passkey manager can't protect a vault (no PRF support) — try the browser's own passkeys." : "Lock cancelled.");
+    say(passkeyError(e, "Lock"));
     return;
   }
   const kek = await kekFromPRF(pk.prf);
@@ -637,7 +653,7 @@ async function doRequest(ctx, say) {
   try {
     pk = await registerVaultPasskey(`Vault — ${ctx.meName || "me"}`);
   } catch (e) {
-    say(e && e.message === "no-prf" ? "This passkey manager can't protect a vault (no PRF support) — try the browser's own passkeys." : "Request cancelled.");
+    say(passkeyError(e, "Request"));
     return;
   }
   const kek = await kekFromPRF(pk.prf);
@@ -671,8 +687,8 @@ async function doFinish(ctx, req, say) {
   let res;
   try {
     res = await assertVaultPasskeyFull(req.credId ? [req.credId] : []);
-  } catch {
-    say("Finish cancelled.");
+  } catch (e) {
+    say(passkeyError(e, "Finish"));
     return;
   }
   try {
@@ -701,7 +717,7 @@ async function doEnrollHere(ctx, keyring, say) {
   try {
     pk = await registerVaultPasskey(`Vault — ${ctx.meName || "me"}`);
   } catch (e) {
-    say(e && e.message === "no-prf" ? "This passkey manager can't protect a vault (no PRF support)." : "Enrol cancelled.");
+    say(passkeyError(e, "Enrol"));
     return;
   }
   const kek = await kekFromPRF(pk.prf);
