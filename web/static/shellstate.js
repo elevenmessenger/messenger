@@ -27,6 +27,16 @@ export let threadKeyB64 = {}; // thread id -> raw key (base64url), to wrap for n
 export let unread = {}; // thread id -> bool
 export let hidden = {}; // thread id -> bool: closed (hidden from the list), synced from the server
 export let dmClosed = {}; // thread id -> bool: DM ended by either party (server-enforced)
+export let pinned = {}; // thread id -> bool: pinned to the top of the list, synced from the server
+export let muted = {}; // thread id -> bool: muted (no notifications), synced from the server
+export let sealedBranding = null; // decrypted {name, description, admin_name, admin_email, avatar_alt, avatar_mime}
+export let threadApp = {}; // thread id -> mini-app name, for a kind=="self" app-thread
+export let tiers = []; // /api/tiers rows, personalised to this user
+export let tierKeys = {}; // tier id -> CryptoKey
+export let tierKeyB64 = {}; // tier id -> raw base64url (kept to wrap for others)
+export let pendingJoinThread = null; // the DM a fresh invite created — the welcome conversation offers it at the end
+export const ACTIVE_KEY = "lchat_active"; // last-open thread id, so a refresh lands back in it
+export const MAX_UPLOAD = 25 * 1024 * 1024; // matches the default upload cap (main.go)
 
 export function setSession(v) { session = v; }
 export function setRoster(v) { roster = v; }
@@ -35,6 +45,9 @@ export function setThreads(v) { threads = v; }
 export function setThreadKeys(v) { threadKeys = v; }
 export function setActiveId(v) { activeId = v; }
 export function setWs(v) { ws = v; }
+export function setTiers(v) { tiers = v; }
+export function setPendingJoinThread(v) { pendingJoinThread = v; }
+export function setSealedBranding(v) { sealedBranding = v; }
 export function setNicknames(v) { nicknames = v; }
 export function setThreadName(v) { threadName = v; }
 export function setInstanceKey(key, b64) { instanceKey = key; instanceKeyB64 = b64; }

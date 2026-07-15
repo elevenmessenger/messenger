@@ -6,7 +6,7 @@
 import { decryptBytes } from "/static/crypto.js";
 import { session, roster, threads, threadKeys, instanceKey } from "/static/shellstate.js";
 
-const avatarURLs = {}; // user id -> decrypted profile-photo object URL (cache)
+export const avatarURLs = {}; // user id -> decrypted profile-photo object URL (cache)
 
 // A member's decrypted profile-photo object URL (instance key), or null.
 export async function avatarFor(userId) {

@@ -4,10 +4,11 @@
 // shell.js; core behaviours go through the verbs seam (docs/shell-modules.md),
 // state through shellstate.js.
 import { verbs } from "/static/shellverbs.js";
-import { session, roster, myUserId, threads, threadKeys, activeId, nicknames, threadName, instanceKey, threadKeyB64, unread, hidden, dmClosed, setNicknames, setActiveId, setThreads, embed } from "/static/shellstate.js";
+import { session, roster, myUserId, threads, threadKeys, activeId, nicknames, threadName, instanceKey, threadKeyB64, unread, hidden, dmClosed, setNicknames, setActiveId, setThreads, embed, ENABLE_BOTS, ACTIVE_KEY, MAX_UPLOAD, tiers, tierKeys, tierKeyB64, pinned, muted, sealedBranding } from "/static/shellstate.js";
 import { wrapThreadKey, decrypt, encrypt, encryptBytes } from "/static/crypto.js";
 import { processImage } from "/static/media.js";
-import { avatarFor, threadAvatarFor, paintAvatar, avatarEl } from "/static/avatars.js";
+import { avatarFor, threadAvatarFor, paintAvatar, avatarEl, avatarURLs } from "/static/avatars.js";
+import { searchIdx } from "/static/searchui.js";
 import { rosterLabel, publishedLabel, rosterMatches, rosterPresence, setPresenceLine, agentTag, pickerName, pickerSection } from "/static/rosterui.js";
 import { emitAppEvent, groupCapableApps, appGlyphInto, groupAppsFor } from "/static/apps.js";
 import { displayNameFor, presenceLabel, renameNotice } from "/static/ui.js";
