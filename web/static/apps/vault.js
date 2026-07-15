@@ -1009,8 +1009,15 @@ function buildAccess(keyring, ctx, say) {
     const who = document.createElement("span");
     who.className = "vault-access-who";
     who.textContent = r.byName || r.label || "someone";
-    li.append(who, document.createTextNode(r.granted ? " · granted — waiting for them to finish" : " · wants access"));
-    if (r.by === ctx.me && r.granted) {
+    // A CLI-kind request can only finish where its keychain key lives — the
+    // browser offers Finish solely for passkey requests.
+    const granted = r.granted
+      ? r.kind === "keychain"
+        ? " · granted — finish in the terminal (eleven vault finish)"
+        : " · granted — waiting for them to finish"
+      : " · wants access";
+    li.append(who, document.createTextNode(granted));
+    if (r.by === ctx.me && r.granted && r.kind === "passkey") {
       const finish = document.createElement("button");
       finish.type = "button";
       finish.className = "vault-btn";
