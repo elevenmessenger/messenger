@@ -72,6 +72,13 @@ export const ICON_COPY =
   'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
   '<rect x="9" y="9" width="12" height="12" rx="2"></rect>' +
   '<path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>';
+// Chain link, for the "Copy link" message-permalink action (issue #893).
+export const ICON_LINK =
+  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" ' +
+  'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+  '<path d="M9 17H7A5 5 0 0 1 7 7h2"></path>' +
+  '<path d="M15 7h2a5 5 0 1 1 0 10h-2"></path>' +
+  '<line x1="8" y1="12" x2="16" y2="12"></line></svg>';
 
 // Dropdown caret (the Views button). (Lucide: chevron-down)
 export const ICON_CHEVRON_DOWN =

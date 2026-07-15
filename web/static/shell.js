@@ -797,7 +797,7 @@ const EDIT_WINDOW_MS = 15 * 60 * 1000; // mirrors editWindow (hub.go); server en
 const TIME_SEPARATOR_GAP_MS = 15 * 60 * 1000;
 
 // The UI icon set (web/static/icons.js — Lucide idiom, docs/icons.md).
-import { ICON_REPLY, ICON_X, ICON_EDIT, ICON_REACT, ICON_TRASH, ICON_PLAY, ICON_PIN, ICON_MUTE, ICON_REPORT, ICON_COPY, ICON_CHEVRON_LEFT, ICON_MORE_VERTICAL, ICON_BRAIN, ICON_WRENCH } from "/static/icons.js";
+import { ICON_REPLY, ICON_X, ICON_EDIT, ICON_REACT, ICON_TRASH, ICON_PLAY, ICON_PIN, ICON_MUTE, ICON_REPORT, ICON_COPY, ICON_LINK, ICON_CHEVRON_LEFT, ICON_MORE_VERTICAL, ICON_BRAIN, ICON_WRENCH } from "/static/icons.js";
 
 
 const app = document.getElementById("app");
@@ -1158,6 +1158,9 @@ async function boot() {
     // A freshly-joined member gets Eleven's welcome instead (mutually exclusive
     // with admin setup — a setup claim never sets the welcome marker).
     await maybeStartWelcome();
+    // A tapped "Copy link" permalink (#l=, issue #893): resolve + jump last, so
+    // it always wins over whatever thread the normal boot flow landed in.
+    await openInitialMessageLink();
   } catch (e) {
     console.error(e);
     // A failed network boot over a successful cached paint is the OFFLINE case
@@ -2828,6 +2831,41 @@ function renderApp() {
 function initialThreadId() {
   const m = /(?:^|[#&])thread=([^&]+)/.exec(location.hash || "");
   return m ? decodeURIComponent(m[1]) : null;
+}
+
+// The opaque message-link token from a "Copy link" permalink fragment
+// (#l=<token>) — issue #893. Whether we arrived directly or via an
+// https://11ch.at/l/<host> redirect, the fragment survives (redirects with no
+// fragment of their own reattach the original), so this is the one landing
+// spot for both. Kept in the fragment for the same reason as #thread=: never
+// sent to this server, let alone 11ch.at's.
+function initialMessageLinkToken() {
+  const m = /(?:^|[#&])l=([^&]+)/.exec(location.hash || "");
+  return m ? decodeURIComponent(m[1]) : null;
+}
+
+// Consumes a pending #l= permalink fragment, if any: resolves the token via
+// this instance's own server (the only place that holds the key to open it —
+// links.go) and jumps to the message. The resolve call itself enforces CURRENT
+// thread membership, so a stale link a since-removed member held onto simply
+// stops working — nothing here trusts the fragment's contents on faith.
+async function openInitialMessageLink() {
+  const tok = initialMessageLinkToken();
+  if (!tok) return;
+  history.replaceState(null, "", location.pathname + location.search); // consume it, like #thread=
+  try {
+    const r = await fetch(`/api/resolve-link?token=${encodeURIComponent(session.token)}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token: tok }),
+    });
+    if (!r.ok) return;
+    const { thread_id, message_id } = await r.json();
+    if (thread_id && message_id) await jumpToMessage(thread_id, message_id);
+  } catch {
+    // Offline / server unreachable: the app still opens normally, just without
+    // the jump — same graceful degradation as a broken #thread= deep link.
+  }
 }
 
 // Open a thread by id, tolerating one we haven't loaded yet (e.g. a notification
@@ -4547,7 +4585,7 @@ setChatAppHost({
     }
     return null;
   },
-  icons: { reply: ICON_REPLY, edit: ICON_EDIT, react: ICON_REACT, trash: ICON_TRASH, x: ICON_X, play: ICON_PLAY, copy: ICON_COPY, mute: ICON_MUTE, report: ICON_REPORT },
+  icons: { reply: ICON_REPLY, edit: ICON_EDIT, react: ICON_REACT, trash: ICON_TRASH, x: ICON_X, play: ICON_PLAY, copy: ICON_COPY, link: ICON_LINK, mute: ICON_MUTE, report: ICON_REPORT },
   // Helper-proposed one-tap action chips ("Switch to dark" …): whitelisted,
   // labelled, and run by the host — the app just mounts the returned row.
   actionChips: (actions) => {
@@ -4576,6 +4614,33 @@ setChatAppHost({
   // Report a message (issue #578): the sheet lives in the shell — it holds
   // the roster and the keys that seal the report to each admin.
   reportMessage: (threadId, m) => openReportSheet({ uid: m.uid, threadId, message: m }),
+  // Message permalinks ("Copy link", issue #893): mints an opaque, server-
+  // sealed token (links.go — never a thread/instance key, so decoding a link
+  // always re-checks CURRENT thread membership) and returns a shareable URL,
+  // or null on failure. The app writes it to the clipboard and toasts, same
+  // as the plain-text Copy action.
+  //
+  // This instance's own origin for now (openInitialMessageLink reads #l= from
+  // the fragment regardless of how it got there). The design target is a
+  // shared https://11ch.at/l/<host>#l=<token> redirector so the link opens
+  // natively on every device via one Associated Domain instead of one per
+  // instance host (see #893) — but that redirector isn't deployed yet, so
+  // emitting it today would produce dead links. Swap the template below for
+  // it once the service exists; nothing else here changes.
+  mintMessageLink: async (threadId, messageId) => {
+    try {
+      const r = await fetch(`/api/messages/${encodeURIComponent(messageId)}/link?token=${encodeURIComponent(session.token)}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ thread_id: threadId }),
+      });
+      if (!r.ok) return null;
+      const { token } = await r.json();
+      return token ? `${location.origin}/#l=${encodeURIComponent(token)}` : null;
+    } catch {
+      return null;
+    }
+  },
   // Closed DMs (issue #578): the app swaps its composer for the closed banner
   // and offers Reopen; the server owns the state, the shell mirrors it.
   dmClosed: (threadId) => !!dmClosed[threadId],
