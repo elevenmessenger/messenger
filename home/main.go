@@ -55,6 +55,9 @@ type Server struct {
 	// pow gates space creation behind hashcash when LCHAT_POW_BITS > 0
 	// (pow.go); nil = no gate.
 	pow *powGate
+	// demo is the account-free demo-space surface and its abuse gates
+	// (demo.go); nil = demos not offered here (LCHAT_HOME_DEMO unset).
+	demo *demoGate
 	// origin is this server's public origin (also the WebAuthn RP origin) —
 	// used to build the checkout return URLs.
 	origin      string
@@ -110,6 +113,15 @@ func main() {
 	if bits, _ := strconv.Atoi(envOr("LCHAT_POW_BITS", "0")); bits > 0 {
 		s.pow = newPowGate(bits, s.keys)
 		log.Printf("space creation gated by proof of work (%d bits)", bits)
+	}
+	if os.Getenv("LCHAT_HOME_DEMO") == "1" {
+		bits, _ := strconv.Atoi(envOr("LCHAT_DEMO_POW_BITS", "18"))
+		gate, err := newDemoGate(bits, s.keys)
+		if err != nil {
+			log.Fatalf("demo gate: %v", err)
+		}
+		s.demo = gate
+		log.Printf("demo spaces on (mandatory proof of work, base %d bits, adaptive)", bits)
 	}
 	if s.infrastructureDir = os.Getenv("LCHAT_HOME_INFRASTRUCTURE_DIR"); s.infrastructureDir != "" {
 		log.Printf("planet-scale guide served from %s at /infrastructure/", s.infrastructureDir)
@@ -288,6 +300,12 @@ func (s *Server) handler() http.Handler {
 	// The proof-of-work challenge behind creation (cheap to mint; rate-limited
 	// with the same budget as the creates it gates).
 	mux.HandleFunc("POST /api/spaces/challenge", s.rateLimited(s.challengeHandler))
+	// Demo spaces (demo.go): the account-free try-it path. Deliberately
+	// unauthenticated — the demo gates (mandatory adaptive proof of work +
+	// per-connection cooldown) are the whole boundary, plus the shared
+	// per-IP rate limiter in front.
+	mux.HandleFunc("POST /api/demo/challenge", s.rateLimited(s.demoChallengeHandler))
+	mux.HandleFunc("POST /api/demo", s.rateLimited(s.demoCreateHandler))
 	// Which spaces this user provisioned (read; drives the delete affordance)…
 	mux.HandleFunc("GET /api/spaces", s.listSpacesHandler)
 	// …and permanent deletion of one — ceremony-gated like every destructive op.
