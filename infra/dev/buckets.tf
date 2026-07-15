@@ -52,3 +52,38 @@ resource "aws_s3_bucket_public_access_block" "state" {
   ignore_public_acls      = true
   restrict_public_buckets = true
 }
+
+# TLS-only: deny any request arriving over plain HTTP. Every client of these
+# buckets (Litestream, the AWS SDKs/CLI) already speaks HTTPS — this turns
+# that assumption into policy. A deny-only statement grants nothing public,
+# so it attaches fine under the full public-access block above.
+data "aws_iam_policy_document" "state_tls_only" {
+  for_each = local.buckets
+
+  statement {
+    sid     = "DenyInsecureTransport"
+    effect  = "Deny"
+    actions = ["s3:*"]
+    resources = [
+      aws_s3_bucket.state[each.key].arn,
+      "${aws_s3_bucket.state[each.key].arn}/*",
+    ]
+
+    principals {
+      type        = "*"
+      identifiers = ["*"]
+    }
+
+    condition {
+      test     = "Bool"
+      variable = "aws:SecureTransport"
+      values   = ["false"]
+    }
+  }
+}
+
+resource "aws_s3_bucket_policy" "state_tls_only" {
+  for_each = local.buckets
+  bucket   = aws_s3_bucket.state[each.key].id
+  policy   = data.aws_iam_policy_document.state_tls_only[each.key].json
+}
