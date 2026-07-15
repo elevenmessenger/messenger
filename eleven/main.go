@@ -56,6 +56,8 @@ func main() {
 		runChat(mustSpaces(*dir, *sessionPath), strings.Join(args[1:], " "))
 	case "send":
 		runSend(mustSpaces(*dir, *sessionPath), args[1:])
+	case "vault":
+		runVault(mustSpaces(*dir, *sessionPath), args[1:])
 	case "help", "-h", "--help":
 		fs.Usage()
 	default:
@@ -80,6 +82,9 @@ commands:
   chat [name]                 open a chat and talk; newest chat when no name.
                               Type to send, Ctrl-C or Ctrl-D to leave
   send <name> [text]          send one message and exit (reads stdin without text)
+  vault <command>             the Vault app from the terminal: list/get/set
+                              secrets, enroll this machine with a Touch ID key
+                              ("eleven vault" shows the full set)
 
 Chat names match by substring; prefix with a space to disambiguate
 ("family/kitchen"). Identities live in ~/.eleven — those files hold your
