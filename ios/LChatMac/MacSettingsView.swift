@@ -65,7 +65,12 @@ struct MacSettingsView: View {
                 Text("Text size")
             }
             Section {
+                // Checkboxes, not switches: the grouped form style renders
+                // Toggle as an iOS-style switch, but a Mac Settings window
+                // conventionally uses checkboxes — and the checkbox style
+                // makes the whole label clickable (Paul, 2026-07-15).
                 Toggle("Convert common Markdown formatting as you type", isOn: $formatAsYouType)
+                    .toggleStyle(.checkbox)
             } header: {
                 Text("Composer")
             } footer: {
@@ -98,6 +103,7 @@ struct MacSettingsView: View {
                 // Presence: pin your dot to away (activity won't flip it back).
                 // Applies immediately, per server, synced across your devices.
                 Toggle("Set yourself as away", isOn: $away)
+                    .toggleStyle(.checkbox)
                     .disabled(!awayLoaded)
                     .onChange(of: away) { _, next in setAway(next) }
                 if let awayNote {
