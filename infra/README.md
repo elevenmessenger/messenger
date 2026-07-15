@@ -25,7 +25,11 @@ AWS_PROFILE=eleven-dev tofu apply
 State lives in S3 (`eleven-tofu-state-427880590669`, versioned, private) with
 native lockfile locking — no DynamoDB lock table needed. That bucket is the
 one imperatively-created resource (chicken and egg); everything else is
-declared here.
+declared here. Being hand-managed, its hardening is hand-applied too: full
+Block Public Access, and a `DenyInsecureTransport` bucket policy (deny on
+`aws:SecureTransport=false`, applied 2026-07-15) matching the TLS-only
+policy every declared bucket carries — reapply both if the bucket is ever
+recreated.
 
 ## What exists (dev)
 
