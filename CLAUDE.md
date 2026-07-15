@@ -211,6 +211,9 @@ Frontend module layout:
   fragment).
 - `onboardingui.js` — one Eleven: the scripted setup/welcome conversations +
   the quick forms, bridging the flow engine into the chat app.
+- `billingui.js` — paid access levels + billing (subscriptions.go): the tier
+  list load/render, per-tier key unwrap, and member subscribe/cancel/resume/
+  change/portal calls. The verbs newchat/groupactions use stay in the seam.
 - `store.js` — the local message store (#457): IndexedDB cache of RAW server
   responses (ciphertext rows + wrapped keys, never plaintext) that boot and
   thread-opens hydrate from before reconciling over the network. Its pure
