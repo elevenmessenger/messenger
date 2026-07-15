@@ -439,6 +439,13 @@
       <button id="signin">Sign in</button>
       <div class="path-divider">New here?</div>
       <button id="create-passkey" class="secondary" type="button">Create your sign-in</button>
+      <!-- The no-account path (demo.go) — hidden until /api/features says this
+           home server offers demos. -->
+      <div id="demo-offer" class="hidden">
+        <div class="path-divider">Just looking?</div>
+        <button id="try-demo" class="secondary" type="button">Try a demo space</button>
+        <p class="demo-hint">No sign-in needed. Demo spaces disappear after 24 hours — claiming one keeps it.</p>
+      </div>
     </div>
 
     <!-- Revealed after a failed sign-in, as reinforcement. Cancelled and

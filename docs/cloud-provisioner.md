@@ -373,8 +373,14 @@ HMACs under a per-process random key — no raw IP is ever stored, nothing
 links across a restart, and a failed create never burns the bucket. The
 client IP comes from the router's `X-Forwarded-For` stamp.
 `GET /api/features` advertises `demo` so clients can show the button only
-where it works. No UI sends any of this yet — the surface (home's "Try it
-now" + the countdown/claim banner) is the next slice.
+where it works. **The home surface**: the sign-in card offers "Try a demo
+space" (feature-gated, with the honest one-liner about the 24 hours), the
+client grinds the hashcash inline — the burn is the wait — and lands in
+the fresh space's setup link same-tab. `POST /api/spaces/claim`
+(link-token) relays a claim to the cloud so a signed-in account can adopt
+a demo as its free space; folding the claimed space into the encrypted
+backup is the client's move, like a create. Still to come: the in-space
+countdown/claim banner (an instance-side surface).
 
 ## The storage meter (#668 slice 1)
 

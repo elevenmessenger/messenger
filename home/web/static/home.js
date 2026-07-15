@@ -841,6 +841,41 @@ async function solveCreateChallenge() {
   }
 }
 
+// tryDemo: the no-account path (POST /api/demo/challenge → grind → POST
+// /api/demo). The hashcash burn IS the wait, same trade as creation; every
+// outcome lands inline in #status (never a toast) — the server's messages are
+// member-facing (cooldown, demos-busy) and shown verbatim. On success we go
+// straight into the fresh space's setup link, same-tab like the create flow.
+async function tryDemo() {
+  const btn = $("try-demo");
+  btn.disabled = true;
+  setStatus("Preparing your demo space — a few seconds of math keeps the bots away…", "busy");
+  try {
+    const res = await fetch("/api/demo/challenge", { method: "POST" });
+    const c = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(c.message || "Demos aren't available right now.");
+    const enc = new TextEncoder();
+    let nonce = null;
+    for (let n = 0; ; n++) {
+      const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", enc.encode(c.challenge + ":" + n)));
+      if (leadingZeroBits(digest) >= c.bits) { nonce = String(n); break; }
+    }
+    setStatus("Building your demo space…", "busy");
+    const create = await fetch("/api/demo", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ challenge: c.challenge, nonce }),
+    });
+    const body = await create.json().catch(() => ({}));
+    if (!create.ok) throw new Error(body.message || "Couldn't create a demo space right now.");
+    location.href = body.setup_link;
+  } catch (err) {
+    setStatus(err.message, "error");
+    btn.disabled = false;
+  }
+}
+$("try-demo").addEventListener("click", tryDemo);
+
 function leadingZeroBits(bytes) {
   let bits = 0;
   for (const b of bytes) {
@@ -1330,6 +1365,8 @@ $("space-search").addEventListener("input", () => { if (vault) showVault(); });
 apiJSON("/api/features")
   .then((f) => {
     spacesEnabled = !!f.spaces;
+    // The no-account demo path (shown signed-out, where it matters).
+    $("demo-offer").classList.toggle("hidden", !f.demo);
     if (vault) $("open-create").classList.toggle("hidden", !canCreateSpace());
     // If the list rendered before this answer, re-render: the lazy ledger read
     // (Upgrade affordance) only triggers once spacesEnabled is known.
