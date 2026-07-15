@@ -1,4 +1,4 @@
-// Tests for the vault lock layer's crypto (web/static/apps/vaultcrypto.js), run
+// Tests for the vault lock layer's crypto (web/static/vaultcrypto.js), run
 // in Node (Node 22 has Web Crypto).  node test/vaultcrypto.test.mjs
 //
 // The WebAuthn ceremonies need an authenticator, so — like home's crypto tests —
@@ -22,7 +22,7 @@ import {
   acceptGrant,
   wrapVaultPrivRecovery,
   unwrapVaultPrivRecovery,
-} from "../web/static/apps/vaultcrypto.js";
+} from "../web/static/vaultcrypto.js";
 
 let failures = 0;
 async function test(name, fn) {

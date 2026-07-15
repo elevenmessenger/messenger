@@ -13,7 +13,7 @@
 // ephemeral (see buildLocalNotice). The tour reads the group name + optional
 // administrator identity via spaceInfo(), and shows the AI section only when a
 // conversational helper is present.
-import { registerFloorCommand, defaultBot, openAppThread, spaceInfo, elevenTour } from "../apps.js";
+import { registerFloorCommand, defaultBot, openAppThread, spaceInfo, elevenTour } from "./apps.js";
 
 // The tour is entered two ways — typing /tutorial, and the welcome DM's "Take the
 // tour" chip — so registration lives here and startTour is exported for the chip.

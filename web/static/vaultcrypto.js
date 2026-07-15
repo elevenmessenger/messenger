@@ -24,7 +24,7 @@ import {
   openSealed,
   wrapThreadKey,
   unwrapThreadKey,
-} from "../crypto.js";
+} from "./crypto.js";
 
 // ---- PRF -> KEK (the browser end) ------------------------------------------
 

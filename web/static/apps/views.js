@@ -10,7 +10,7 @@
 // bounded, non-https URLs dropped, item and byte caps enforced, oldest views
 // evicted past the per-thread cap.
 import { defineApp, appStateFor, openCommandPanel } from "../apps.js";
-import { schemaRender, schemaStyles } from "./schema-render.js";
+import { schemaRender, schemaStyles } from "../schema-render.js";
 
 // Caps — the fold's half of the two-sided bound (the sidecar's validator in
 // internal/bot/view.go is the other; keep them in step).

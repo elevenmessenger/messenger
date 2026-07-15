@@ -6,7 +6,7 @@
 // action chips and composer hints ride a client-only notice (they need the
 // running script's closures); on a resumed run a line already in history
 // re-arms its chips instantly, with no typing beat and no duplicate bubble.
-import { emitAppEvent, appStateFor, awaitAnswer } from "../apps.js";
+import { emitAppEvent, appStateFor, awaitAnswer } from "./apps.js";
 
 function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms));
