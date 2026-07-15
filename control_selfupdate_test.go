@@ -3,12 +3,14 @@ package main
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -18,14 +20,19 @@ import (
 // recording systemctl, and the health probe aimed at a temp socket path (which
 // a test binds via fakeControlSocket, or leaves unbound to model a refused
 // dial). deployHealthTimeout is shrunk so an unhealthy path fails in ~a beat.
+// By default isActive reports controld UP (so the live /healthz probe is the
+// authoritative gate, the pre-F2 behaviour); tests exercising the
+// inactive-controld fallback override isActive + controlBinaryReports.
 func selfUpdateEnv(t *testing.T, newBinary []byte) (self string, entry releaseEntry, calls *[]string) {
 	t.Helper()
 	oldOpt, oldSelf, oldSysctl, oldChannel := optDir, selfPath, systemctl, os.Getenv("LCHAT_CONTROL_CHANNEL")
 	oldBuild, oldSock, oldTimeout := buildVersion, controlSocketPath, deployHealthTimeout
+	oldActive, oldBinReports := isActive, controlBinaryReports
 	buildVersion = "testold1" // the dev-build guard must not fire in these tests
 	t.Cleanup(func() {
 		optDir, selfPath, systemctl, buildVersion = oldOpt, oldSelf, oldSysctl, oldBuild
 		controlSocketPath, deployHealthTimeout = oldSock, oldTimeout
+		isActive, controlBinaryReports = oldActive, oldBinReports
 		os.Setenv("LCHAT_CONTROL_CHANNEL", oldChannel)
 	})
 	optDir = t.TempDir()
@@ -41,6 +48,14 @@ func selfUpdateEnv(t *testing.T, newBinary []byte) (self string, entry releaseEn
 		return nil
 	}
 	os.Setenv("LCHAT_CONTROL_CHANNEL", "stable")
+
+	// Default seams: controld is up (the /healthz probe is the gate), and the
+	// `version` integrity check is a poisoned stub — a test that expects the
+	// inactive-controld fallback must stub both, or this loud error trips.
+	isActive = func(string) bool { return true }
+	controlBinaryReports = func(string, string) error {
+		return fmt.Errorf("controlBinaryReports not stubbed for this test")
+	}
 
 	// The health probe dials a unix socket, whose sun_path is short-limited — a
 	// dedicated short temp dir, not optDir (which can be a long macOS path).
@@ -63,15 +78,22 @@ func selfUpdateEnv(t *testing.T, newBinary []byte) (self string, entry releaseEn
 }
 
 // fakeControlSocket binds a unix socket at controlSocketPath that answers
-// GET /healthz with the given build — the same shape controld's real /healthz
-// serves — so waitControlHealthy sees a healthy new build or a stale old one.
-// A test that wants a REFUSED dial (a crash-looping binary) simply doesn't call
-// this, leaving the path unbound.
-func fakeControlSocket(t *testing.T, build string) {
+// GET /healthz with a build — the same shape controld's real /healthz serves —
+// so waitControlHealthy sees a healthy new build or a stale old one. It returns
+// a setter so a test can flip the reported build mid-run (e.g. old→new after a
+// channel moves). A test that wants a REFUSED dial (a crash-looping binary)
+// simply doesn't call this, leaving the path unbound.
+func fakeControlSocket(t *testing.T, build string) (set func(string)) {
 	t.Helper()
+	var mu sync.Mutex
+	cur := build
+	set = func(b string) { mu.Lock(); cur = b; mu.Unlock() }
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]any{"build": build})
+		mu.Lock()
+		b := cur
+		mu.Unlock()
+		writeJSON(w, http.StatusOK, map[string]any{"build": b})
 	})
 	ln, err := net.Listen("unix", controlSocketPath)
 	if err != nil {
@@ -80,6 +102,7 @@ func fakeControlSocket(t *testing.T, build string) {
 	srv := &http.Server{Handler: mux}
 	go srv.Serve(ln)
 	t.Cleanup(func() { srv.Close() })
+	return set
 }
 
 // The swap end to end: verified download, staged into the version store, atomic
@@ -94,7 +117,7 @@ func TestControlSelfUpdateSwaps(t *testing.T) {
 
 	// ignoreBake=true is the deliberate override path; the bake-hold path is
 	// pinned separately below.
-	if err := controlSelfUpdate(m, loadFirstSeen(), false, true); err != nil {
+	if err := controlSelfUpdate(m, loadFirstSeen(), nil, false, true); err != nil {
 		t.Fatalf("healthy swap returned error: %v", err)
 	}
 
@@ -127,7 +150,7 @@ func TestControlSelfUpdateHealthyCommits(t *testing.T) {
 	fakeControlSocket(t, entry.Version)
 	m := &releaseManifest{Schema: 1, GeneratedAt: time.Now(), Channels: map[string]releaseEntry{"stable": entry}}
 
-	if err := controlSelfUpdate(m, loadFirstSeen(), false, true); err != nil {
+	if err := controlSelfUpdate(m, loadFirstSeen(), nil, false, true); err != nil {
 		t.Fatalf("healthy commit returned error: %v", err)
 	}
 	if got, _ := os.ReadFile(self); string(got) != string(newBin) {
@@ -149,7 +172,7 @@ func TestControlSelfUpdateRollsBackOnUnhealthy(t *testing.T) {
 	fakeControlSocket(t, buildVersion) // stale: reports the OLD build after the swap
 	m := &releaseManifest{Schema: 1, GeneratedAt: time.Now(), Channels: map[string]releaseEntry{"stable": entry}}
 
-	err := controlSelfUpdate(m, loadFirstSeen(), false, true)
+	err := controlSelfUpdate(m, loadFirstSeen(), nil, false, true)
 	if err == nil {
 		t.Fatal("an unhealthy swap must return an error")
 	}
@@ -176,7 +199,7 @@ func TestControlSelfUpdateRollbackAlsoFailsScreams(t *testing.T) {
 	// post-swap and the post-rollback probes time out.
 	m := &releaseManifest{Schema: 1, GeneratedAt: time.Now(), Channels: map[string]releaseEntry{"stable": entry}}
 
-	err := controlSelfUpdate(m, loadFirstSeen(), false, true)
+	err := controlSelfUpdate(m, loadFirstSeen(), nil, false, true)
 	if err == nil || !strings.Contains(err.Error(), "CONTROL PLANE BRICKED") {
 		t.Fatalf("expected a distinct BRICKED error, got: %v", err)
 	}
@@ -184,6 +207,115 @@ func TestControlSelfUpdateRollbackAlsoFailsScreams(t *testing.T) {
 	// even when the box won't come back up on it.
 	if got, _ := os.ReadFile(self); string(got) != "OLD-CONTROL-BINARY" {
 		t.Fatalf("rollback rename should still restore the old binary: %q", got)
+	}
+}
+
+// F2: when lchat-control isn't running, a failed /healthz probe is NOT
+// authoritative — try-restart was a no-op and nothing could answer. A
+// genuinely good binary (it execs and self-reports the target build via the
+// `version` integrity check) must COMMIT, not be falsely rolled back, and the
+// BRICKED path must not be taken. No socket is bound (the probe refuses).
+func TestControlSelfUpdateInactiveControldCommits(t *testing.T) {
+	newBin := []byte("NEW-CONTROL-BINARY")
+	self, entry, calls := selfUpdateEnv(t, newBin)
+	isActive = func(string) bool { return false } // controld not running
+	controlBinaryReports = func(_, want string) error {
+		if want == entry.Version {
+			return nil // the new binary loads + self-reports the target build
+		}
+		return fmt.Errorf("unexpected integrity target %q", want)
+	}
+	m := &releaseManifest{Schema: 1, GeneratedAt: time.Now(), Channels: map[string]releaseEntry{"stable": entry}}
+
+	if err := controlSelfUpdate(m, loadFirstSeen(), nil, false, true); err != nil {
+		t.Fatalf("inactive controld + good binary must commit, got error: %v", err)
+	}
+	if got, _ := os.ReadFile(self); string(got) != string(newBin) {
+		t.Fatalf("good binary must stay committed, not rolled back: %q", got)
+	}
+	joined := strings.Join(*calls, ";")
+	if n := strings.Count(joined, "try-restart"); n != 2 {
+		t.Fatalf("expected exactly 2 restarts (commit, no rollback), got %d: %v", n, *calls)
+	}
+	if strings.Contains(joined, "lchat-router") {
+		t.Fatalf("router must never restart: %v", *calls)
+	}
+	if got := readFailedControlVersion(); got != "" {
+		t.Fatalf("a committed build must not be quarantined: %q", got)
+	}
+}
+
+// F3: a head that fails its health check is quarantined (persisted under
+// optDir), so the next hourly pass short-circuits it instead of reinstalling +
+// rolling it back forever — and the quarantine lifts when the channel moves to
+// a good build.
+func TestControlSelfUpdateQuarantinesFailedHead(t *testing.T) {
+	newBin := []byte("NEW-CONTROL-BINARY")
+	self, entry, calls := selfUpdateEnv(t, newBin)
+	setBuild := fakeControlSocket(t, buildVersion) // stale: reports OLD after the swap
+	m := &releaseManifest{Schema: 1, GeneratedAt: time.Now(), Channels: map[string]releaseEntry{"stable": entry}}
+
+	// First pass: the head fails its health check, is rolled back and quarantined.
+	if err := controlSelfUpdate(m, loadFirstSeen(), nil, false, true); err == nil {
+		t.Fatal("an unhealthy head must return an error")
+	}
+	if got := readFailedControlVersion(); got != entry.Version {
+		t.Fatalf("failed head not quarantined: %q", got)
+	}
+	if got, _ := os.ReadFile(self); string(got) != "OLD-CONTROL-BINARY" {
+		t.Fatalf("binary not rolled back: %q", got)
+	}
+
+	// Second pass on the SAME head: the quarantine short-circuits it — no
+	// download, no swap, no restarts.
+	before := len(*calls)
+	if err := controlSelfUpdate(m, loadFirstSeen(), nil, false, true); err != nil {
+		t.Fatalf("quarantined head should be a silent no-op, got: %v", err)
+	}
+	if len(*calls) != before {
+		t.Fatalf("quarantined head must not restart anything: %v", (*calls)[before:])
+	}
+	if got, _ := os.ReadFile(self); string(got) != "OLD-CONTROL-BINARY" {
+		t.Fatalf("quarantined head must not swap: %q", got)
+	}
+
+	// The channel moves to a DIFFERENT, healthy head: the quarantine clears and
+	// the new build commits.
+	e2 := entry
+	e2.Version = "def5678" // same download bytes + sha, new version id
+	setBuild(e2.Version)   // socket now reports the new build → healthy
+	m2 := &releaseManifest{Schema: 1, GeneratedAt: time.Now(), Channels: map[string]releaseEntry{"stable": e2}}
+	if err := controlSelfUpdate(m2, loadFirstSeen(), nil, false, true); err != nil {
+		t.Fatalf("healthy new head should commit, got: %v", err)
+	}
+	if got := readFailedControlVersion(); got != "" {
+		t.Fatalf("quarantine should be cleared after the channel moved on, still %q", got)
+	}
+	if got, _ := os.ReadFile(self); string(got) != string(newBin) {
+		t.Fatalf("new head not committed: %q", got)
+	}
+}
+
+// F4: a head that failed a health check on an INSTANCE this pass (in the
+// poisoned set) must never then become the control plane — no download, no
+// swap, no quarantine write.
+func TestControlSelfUpdateSkipsPoisonedHead(t *testing.T) {
+	newBin := []byte("NEW-CONTROL-BINARY")
+	self, entry, calls := selfUpdateEnv(t, newBin)
+	m := &releaseManifest{Schema: 1, GeneratedAt: time.Now(), Channels: map[string]releaseEntry{"stable": entry}}
+
+	poisoned := map[string]bool{entry.Version: true}
+	if err := controlSelfUpdate(m, loadFirstSeen(), poisoned, false, true); err != nil {
+		t.Fatalf("a poisoned head should be a silent no-op, got: %v", err)
+	}
+	if got, _ := os.ReadFile(self); string(got) != "OLD-CONTROL-BINARY" {
+		t.Fatalf("poisoned head must not swap: %q", got)
+	}
+	if len(*calls) != 0 {
+		t.Fatalf("poisoned head must not restart anything: %v", *calls)
+	}
+	if got := readFailedControlVersion(); got != "" {
+		t.Fatalf("skipping a poisoned head must not write a quarantine: %q", got)
 	}
 }
 
@@ -195,7 +327,7 @@ func TestControlSelfUpdateHonorsBake(t *testing.T) {
 	bake := loadFirstSeen()
 	bake.observe(m, time.Now()) // first sighting is now → inside the window
 
-	controlSelfUpdate(m, bake, false, false)
+	controlSelfUpdate(m, bake, nil, false, false)
 
 	if got, _ := os.ReadFile(self); string(got) != "OLD-CONTROL-BINARY" {
 		t.Fatalf("baking head must not install: %q", got)
@@ -212,7 +344,7 @@ func TestControlSelfUpdateNoOpsAndBadSha(t *testing.T) {
 	self, entry, _ := selfUpdateEnv(t, []byte("NEW"))
 
 	os.Setenv("LCHAT_CONTROL_CHANNEL", "off")
-	controlSelfUpdate(&releaseManifest{Channels: map[string]releaseEntry{"stable": entry}}, loadFirstSeen(), false, true)
+	controlSelfUpdate(&releaseManifest{Channels: map[string]releaseEntry{"stable": entry}}, loadFirstSeen(), nil, false, true)
 	if got, _ := os.ReadFile(self); string(got) != "OLD-CONTROL-BINARY" {
 		t.Fatal("off must be a no-op")
 	}
@@ -220,7 +352,7 @@ func TestControlSelfUpdateNoOpsAndBadSha(t *testing.T) {
 
 	same := entry
 	same.Version = buildVersion
-	controlSelfUpdate(&releaseManifest{Channels: map[string]releaseEntry{"stable": same}}, loadFirstSeen(), false, true)
+	controlSelfUpdate(&releaseManifest{Channels: map[string]releaseEntry{"stable": same}}, loadFirstSeen(), nil, false, true)
 	if got, _ := os.ReadFile(self); string(got) != "OLD-CONTROL-BINARY" {
 		t.Fatal("at-head must be a no-op")
 	}
@@ -228,7 +360,7 @@ func TestControlSelfUpdateNoOpsAndBadSha(t *testing.T) {
 	bad := entry
 	bad.SHA256 = strings.Repeat("00", 32)
 	bad.ARM64SHA256 = strings.Repeat("00", 32) // whichever arch runs the test
-	controlSelfUpdate(&releaseManifest{Channels: map[string]releaseEntry{"stable": bad}}, loadFirstSeen(), false, true)
+	controlSelfUpdate(&releaseManifest{Channels: map[string]releaseEntry{"stable": bad}}, loadFirstSeen(), nil, false, true)
 	if got, _ := os.ReadFile(self); string(got) != "OLD-CONTROL-BINARY" {
 		t.Fatal("a sha mismatch must never install")
 	}

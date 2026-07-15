@@ -555,8 +555,11 @@ func updatePass(reg *Registry, unitTmpl string, dryRun, ignoreBake bool) error {
 	// poisons a health check this pass never also becomes the control plane.
 	// A self-update failure is already logged loudly inside (it rolls itself
 	// back); surface the summary here but never fail the whole pass on it —
-	// the instances above already converged.
-	if err := controlSelfUpdate(m, bake, dryRun, ignoreBake); err != nil {
+	// the instances above already converged. Passing `poisoned` makes the
+	// "a build that poisons a health check this pass never also becomes the
+	// control plane" promise real: a head that just failed on an instance is
+	// skipped for the control binary too.
+	if err := controlSelfUpdate(m, bake, poisoned, dryRun, ignoreBake); err != nil {
 		fmt.Printf("update: control self-update: %v\n", err)
 	}
 	return nil
@@ -579,21 +582,38 @@ func updatePass(reg *Registry, unitTmpl string, dryRun, ignoreBake bool) error {
 // path), with the outgoing build kept beside it as .prev-<build>.
 //
 // The swap is NOT committed blind: after bouncing lchat-control/lchat-cloud
-// onto the new binary we dial the control daemon's /healthz and confirm it
-// reports the new build (waitControlHealthy). If it doesn't come up we restore
-// .prev and confirm the box recovered — a boot-broken control plane rolling
-// itself back is the whole point of this function, since with root SSH gone an
-// operator can't reach in to fix a bricked box by hand. lchat-control and
-// lchat-cloud are the only units bounced (backend sockets, invisible to
-// members); the ROUTER is deliberately NOT restarted here — its front door
-// should never blip on a timer's schedule, and it has no /healthz to probe, so
-// it runs the old build until an operator restarts it, loudly noted below.
+// onto the new binary we confirm the control plane reports the new build. The
+// strong gate is the control daemon's live /healthz (waitControlHealthy); when
+// lchat-control isn't running to answer it, we fall back to the weaker but
+// controld-independent `<self> version` integrity check (controlBinaryReports)
+// rather than roll back a binary the probe simply couldn't reach. If neither
+// gate passes we restore .prev and confirm the box recovered — a boot-broken
+// control plane rolling itself back is the whole point of this function, since
+// with root SSH gone an operator can't reach in to fix a bricked box by hand.
+// lchat-control and lchat-cloud are the only units bounced (backend sockets,
+// invisible to members); the ROUTER is deliberately NOT restarted here — its
+// front door should never blip on a timer's schedule, and it has no /healthz to
+// probe, so it runs the old build until an operator restarts it, noted below.
+//
+// A rolled-back head is QUARANTINED (writeFailedControlVersion, persisted under
+// optDir) so the hourly pass doesn't reinstall + roll it back forever; the
+// quarantine clears when a good build commits or the channel moves past it. A
+// head that poisoned an instance's health check THIS pass is skipped up front.
 //
 // Returns an error only when something actually went wrong (a pre-swap failure,
 // or a swap that was rolled back); every no-op path returns nil. updatePass
 // logs the summary but never fails the pass on it — the instances already
 // converged before this runs.
-func controlSelfUpdate(m *releaseManifest, bake *firstSeenState, dryRun, ignoreBake bool) error {
+//
+// RESIDUAL RISK (deliberately not addressed here): the swap → health-check
+// window is not crash-atomic. A reboot or kill in that window can leave the
+// loose /opt/lchat/lchat as the unproven NEW build with no process left to run
+// the rollback — so nothing auto-recovers until a human renames .prev back.
+// Closing it means a boot-time recovery (an ExecStartPre on lchat-router /
+// lchat-control that verifies the loose binary and reverts to .prev on doubt);
+// that's deferred because it touches the ingress start path, which we don't
+// want a timer-adjacent change to destabilise.
+func controlSelfUpdate(m *releaseManifest, bake *firstSeenState, poisoned map[string]bool, dryRun, ignoreBake bool) error {
 	if buildVersion == "dev" {
 		// An unstamped binary (local build, test binary) has no place in the
 		// channel ordering — self-updating it would clobber whatever the
@@ -606,6 +626,24 @@ func controlSelfUpdate(m *releaseManifest, bake *firstSeenState, dryRun, ignoreB
 	}
 	e, ok := m.Channels[channel]
 	if !ok || e.Version == buildVersion {
+		return nil
+	}
+	// The channel moved past a previously-quarantined head — forget the
+	// quarantine and let the new head be tried.
+	if failed := readFailedControlVersion(); failed != "" && failed != e.Version {
+		clearFailedControlVersion()
+	}
+	// A head we already swapped in, health-checked, and rolled back stays
+	// quarantined until a human pins/patches the channel or it moves on — never
+	// reinstalled + rolled back every hour.
+	if e.Version == readFailedControlVersion() {
+		fmt.Printf("update: control build %s is quarantined (failed its health check; pin or patch the channel to move)\n", e.Version)
+		return nil
+	}
+	// A build that failed a health check on an instance THIS pass must never
+	// then become the control plane (updatePass runs us after the instances).
+	if poisoned[e.Version] {
+		fmt.Printf("update: skipping control update to %s — it failed a health check on an instance this pass\n", e.Version)
 		return nil
 	}
 	if hold := bakeHold(bake, channel, e.Version, ignoreBake, time.Now()); hold != "" {
@@ -659,30 +697,79 @@ func controlSelfUpdate(m *releaseManifest, bake *firstSeenState, dryRun, ignoreB
 		return fmt.Errorf("install: %v", err)
 	}
 	// The binary is swapped; prove it comes up before walking away. Bounce the
-	// backend units onto it, then poll /healthz for the new build.
+	// backend units onto it, then confirm the control plane reports the new build.
 	restartControlUnits()
 	if herr := waitControlHealthy(e.Version, deployHealthTimeout); herr != nil {
-		// The new build won't come up. Restore the last-known-good (.prev, which
-		// still holds the build running a moment ago — see the invariant above)
-		// and confirm the box actually recovers.
-		log.Printf("update: control binary %s -> %s is UNHEALTHY (%v) — rolling back to %s", buildVersion, e.Version, herr, buildVersion)
-		if rberr := os.Rename(prev, self); rberr != nil {
-			return fmt.Errorf("CONTROL PLANE BRICKED: %s failed its health check AND restoring %s failed: %v (health error: %v)", e.Version, prev, rberr, herr)
+		// The live probe failed — but it's only AUTHORITATIVE when lchat-control
+		// is actually running to answer it. try-restart is a no-op on a box where
+		// the unit is inactive (never enabled, or intentionally stopped), so a
+		// failed probe there means "nobody answered", not "the binary is bad".
+		if isActive(controlUnit) {
+			return rollbackControl(self, prev, e.Version, herr) // authoritative failure
 		}
-		restartControlUnits()
-		if recerr := waitControlHealthy(buildVersion, deployHealthTimeout); recerr != nil {
-			// Genuine brick: neither the new build nor the restored old one is
-			// healthy. Scream, but do NOT loop — a human has to look now.
-			log.Printf("update: CONTROL PLANE BRICKED — rolled back to %s but IT is unhealthy too (%v); box needs a human NOW", buildVersion, recerr)
-			return fmt.Errorf("CONTROL PLANE BRICKED: %s unhealthy, rolled back to %s but it is unhealthy too (%v) — box needs a human NOW (original health error: %v)", e.Version, buildVersion, recerr, herr)
+		// controld isn't up to probe. Fall back to the weaker, controld-independent
+		// gate: run `<self> version` and require it names the target build. That
+		// proves the new binary loads and self-reports the right build/arch (a
+		// corrupt or wrong-arch binary fails), NOT that the service boots — hence
+		// "weaker", used only because the strong gate is unavailable. controld
+		// starts fresh from this binary when next needed.
+		if verr := controlBinaryReports(self, e.Version); verr != nil {
+			return rollbackControl(self, prev, e.Version, fmt.Errorf("lchat-control inactive and the new binary failed its integrity check: %v", verr))
 		}
-		log.Printf("update: rolled back to %s and it is healthy again — %s stays quarantined (the feed will re-offer it; pin the control channel to stop)", buildVersion, e.Version)
-		return fmt.Errorf("control binary %s failed its health check and was rolled back to %s: %v", e.Version, buildVersion, herr)
+		log.Printf("update: lchat-control inactive — committing control update to %s on the `version` integrity check (weaker gate; live probe unavailable)", e.Version)
+		// fall through to commit
+	}
+	// Committed. Any stale quarantine no longer applies.
+	clearFailedControlVersion()
+	// F5: cloud rode the same swap+restart but isn't the health gate (the router
+	// and chat are unaffected by it) — so don't roll back on it, just flag it.
+	if !isActive(cloudUnit) {
+		log.Printf("update: WARN lchat-cloud not active after control update to %s — check the provisioner", e.Version)
 	}
 	fmt.Printf("update: control binary %s -> %s (%s; healthy; rollback at %s)\n", buildVersion, e.Version, channel, prev)
 	fmt.Printf("update: lchat-router still runs %s — restart it when convenient to converge\n", buildVersion)
 	return nil
 }
+
+// rollbackControl restores the last-known-good control binary (.prev) after a
+// swapped-in build failed its health check, confirms the box came back, and
+// quarantines the bad build so the hourly pass doesn't reinstall + roll it back
+// forever. It returns a non-nil error describing the rollback — or a screaming,
+// non-looping CONTROL PLANE BRICKED error if recovery itself fails.
+func rollbackControl(self, prev, newVer string, healthErr error) error {
+	log.Printf("update: control binary %s -> %s is UNHEALTHY (%v) — rolling back to %s", buildVersion, newVer, healthErr, buildVersion)
+	if rberr := os.Rename(prev, self); rberr != nil {
+		return fmt.Errorf("CONTROL PLANE BRICKED: %s failed its health check AND restoring %s failed: %v (health error: %v)", newVer, prev, rberr, healthErr)
+	}
+	restartControlUnits()
+	// Confirm the restored binary with the same strong/weak gate: the live probe
+	// when controld runs, else the `version` integrity check.
+	var recerr error
+	if isActive(controlUnit) {
+		recerr = waitControlHealthy(buildVersion, deployHealthTimeout)
+	} else {
+		recerr = controlBinaryReports(self, buildVersion)
+	}
+	if recerr != nil {
+		// Genuine brick: neither the new build nor the restored old one is
+		// healthy. Scream, but do NOT loop — a human has to look now.
+		log.Printf("update: CONTROL PLANE BRICKED — rolled back to %s but IT is unhealthy too (%v); box needs a human NOW", buildVersion, recerr)
+		return fmt.Errorf("CONTROL PLANE BRICKED: %s unhealthy, rolled back to %s but it is unhealthy too (%v) — box needs a human NOW (original health error: %v)", newVer, buildVersion, recerr, healthErr)
+	}
+	// Persist the quarantine so the next hourly pass short-circuits this head
+	// instead of reinstalling + rolling it back again.
+	if err := writeFailedControlVersion(newVer); err != nil {
+		log.Printf("update: warning: couldn't persist control quarantine for %s: %v", newVer, err)
+	}
+	log.Printf("update: rolled back to %s and it is healthy again — %s is quarantined until a good build ships or you pin/patch the channel", buildVersion, newVer)
+	return fmt.Errorf("control binary %s failed its health check and was rolled back to %s: %v", newVer, buildVersion, healthErr)
+}
+
+// controlUnit / cloudUnit are the systemd units that exec the control binary.
+const (
+	controlUnit = "lchat-control.service"
+	cloudUnit   = "lchat-cloud.service"
+)
 
 // restartControlUnits bounces the backend units that exec the control binary —
 // lchat-control and lchat-cloud — onto whatever /opt/lchat/lchat now is. The
@@ -691,10 +778,63 @@ func controlSelfUpdate(m *releaseManifest, bake *firstSeenState, dryRun, ignoreB
 // its old inode until an operator restarts it). Restart failures only log — the
 // health probe that follows is the real gate on whether the new build is up.
 func restartControlUnits() {
-	for _, unit := range []string{"lchat-control.service", "lchat-cloud.service"} {
+	for _, unit := range []string{controlUnit, cloudUnit} {
 		if err := systemctl("try-restart", unit); err != nil {
 			fmt.Printf("update: %s restart: %v (new build applies on its next start)\n", unit, err)
 		}
+	}
+}
+
+// isActive reports whether a systemd unit is currently active (`systemctl
+// is-active --quiet` exits 0 only when active). A var so tests can fake the
+// box's unit state — it decides whether the control /healthz probe is even
+// answerable, so a failed probe on a box that simply isn't running controld
+// doesn't roll back a perfectly good binary.
+var isActive = func(unit string) bool {
+	return systemctlQuery("is-active", "--quiet", unit) == nil
+}
+
+// controlBinaryReports is the controld-independent integrity gate: run
+// `<path> version` and require its output names wantBuild. It proves the binary
+// execs and self-reports the expected build/arch, which is weaker than a live
+// /healthz (it does NOT prove the service boots) but is all we have when
+// lchat-control isn't running to answer a probe. A var so tests can fake the
+// exec without a real binary on disk.
+var controlBinaryReports = func(path, wantBuild string) error {
+	got, err := readBinaryVersion(path)
+	if err != nil {
+		return fmt.Errorf("run %s version: %v", path, err)
+	}
+	if !strings.Contains(got, wantBuild) {
+		return fmt.Errorf("%s reported build %q, want %q", path, got, wantBuild)
+	}
+	return nil
+}
+
+// controlFailedVersionPath persists the last control head that failed its health
+// check and was rolled back (mirrors manifestStampPath). It lives under optDir
+// so it survives the updater process and is read on the next hourly pass.
+func controlFailedVersionPath() string { return filepath.Join(optDir, ".control-failed-version") }
+
+// readFailedControlVersion returns the quarantined control build, or "" if none.
+func readFailedControlVersion() string {
+	raw, err := os.ReadFile(controlFailedVersionPath())
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(raw))
+}
+
+// writeFailedControlVersion records ver as quarantined.
+func writeFailedControlVersion(ver string) error {
+	return os.WriteFile(controlFailedVersionPath(), []byte(ver+"\n"), 0o644)
+}
+
+// clearFailedControlVersion lifts the quarantine (a good build committed, or the
+// channel moved on). Absent file is fine — clearing "nothing" is a no-op.
+func clearFailedControlVersion() {
+	if err := os.Remove(controlFailedVersionPath()); err != nil && !os.IsNotExist(err) {
+		log.Printf("update: warning: couldn't clear control quarantine file: %v", err)
 	}
 }
 
