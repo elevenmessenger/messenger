@@ -1,0 +1,341 @@
+<!doctype html>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Design guide — Eleven Messenger</title>
+<link rel="icon" href="icon-192.png" />
+<link rel="stylesheet" href="style.css" />
+<style>
+  /* Page-only scaffolding (dg- prefixed so nothing here collides with, or
+     could be mistaken for, a real component below). Everything INSIDE a
+     .dg-demo box is the genuine article — no dg- classes, real markup. */
+  body { padding: 0 0 80px; }
+  .dg-shell { max-width: 880px; margin: 0 auto; padding: 32px 20px 0; }
+  .dg-intro { color: var(--muted); max-width: 62ch; }
+  .dg-intro code, .dg-note code { background: var(--bubble-them); padding: 1px 5px; border-radius: 5px; font-size: 0.92em; }
+  .dg-controls { display: flex; flex-wrap: wrap; gap: 20px; align-items: flex-start; margin: 20px 0 8px; padding: 16px; background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); }
+  .dg-controls > div { flex: 1 1 220px; min-width: 200px; }
+  .dg-controls .theme-grid { grid-template-columns: repeat(3, 1fr); }
+  .dg-controls .theme-swatch { padding: 8px; font-size: 13px; gap: 8px; }
+  .dg-controls .theme-swatch .disc { width: 18px; height: 18px; }
+  .dg-section { margin-top: 56px; }
+  .dg-section h2 { font-family: var(--font-display); font-size: 21px; margin: 0 0 4px; padding-top: 16px; border-top: 1px solid var(--border); }
+  .dg-section > p { color: var(--muted); max-width: 62ch; margin-top: 4px; }
+  .dg-demo { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 20px; background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); margin-top: 14px; }
+  .dg-demo.dg-col { flex-direction: column; align-items: stretch; }
+  .dg-caption { flex-basis: 100%; font-size: 12px; color: var(--muted); margin-top: -4px; }
+  .dg-piece { display: flex; flex-direction: column; align-items: center; gap: 8px; }
+  .dg-piece span.dg-label { font-size: 11px; color: var(--muted); font-family: ui-monospace, monospace; }
+  .dg-swatches { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 12px; margin-top: 14px; }
+  .dg-swatch { border: 1px solid var(--border); border-radius: 12px; overflow: hidden; }
+  .dg-swatch-fill { height: 44px; }
+  .dg-swatch-name { padding: 6px 9px; font-size: 12px; font-family: ui-monospace, monospace; background: var(--panel); }
+  .dg-resizable { resize: horizontal; overflow: auto; max-width: 100%; min-width: 260px; width: 480px; border: 1px dashed var(--border); border-radius: 10px; background: var(--bg); padding: 0; }
+  .dg-resizable::after { content: "↘ drag to resize"; display: block; text-align: right; font-size: 10px; color: var(--muted); padding: 2px 6px; }
+  .dg-note { background: var(--panel); border: 1px solid var(--border); border-left: 3px solid var(--accent); border-radius: 8px; padding: 12px 16px; font-size: 14px; margin-top: 14px; }
+  .dg-list-demo .list-row { border-radius: 10px; border-bottom: none; }
+  .dg-list-demo .list-row + .list-row { margin-top: 2px; }
+  footer.dg-shell { color: var(--muted); font-size: 13px; padding-top: 40px; border-top: 1px solid var(--border); margin-top: 60px; }
+</style>
+
+<div class="dg-shell">
+  <h1 style="font-family: var(--font-display); margin-bottom: 4px;">Design guide</h1>
+  <p class="dg-intro">
+    Every component below is the real thing — the same class, from the same
+    <code>style.css</code>, that the app itself uses. Nothing here is a
+    mockup. Pairs with <code>docs/design-guide.md</code> in the repo, which
+    has the prose version of what to reach for and why; use this page to see
+    it rendered, in every theme, before you build.
+  </p>
+
+  <div class="dg-controls" id="dg-controls">
+    <div>
+      <label class="field-label">Appearance</label>
+      <div class="appearance-seg" id="dg-appearance"></div>
+    </div>
+    <div>
+      <label class="field-label">Theme</label>
+      <div class="theme-grid" id="dg-theme"></div>
+    </div>
+  </div>
+  <p class="dg-caption" style="margin-top: 6px;">
+    This switcher <em>is</em> the app's real Theme picker (kebab → Theme),
+    imported from <code>theme.js</code> — not a copy. It uses the same
+    local-only preference as the app itself, so nothing here is sent anywhere.
+  </p>
+
+  <section class="dg-section">
+    <h2>Foundations — tokens</h2>
+    <p>Never hardcode a colour, radius, or shadow. Style from these
+      <code>var(--…)</code> tokens and every theme + light/dark mode above
+      is handled for free.</p>
+    <div class="dg-swatches" id="dg-tokens"></div>
+  </section>
+
+  <section class="dg-section">
+    <h2>Buttons</h2>
+    <p>A bare <code>&lt;button&gt;</code> is already the filled accent pill.
+      Add a class for the other shapes.</p>
+    <div class="dg-demo">
+      <div class="dg-piece"><button>Primary</button><span class="dg-label">button</span></div>
+      <div class="dg-piece"><button class="secondary">Secondary</button><span class="dg-label">button.secondary</span></div>
+      <div class="dg-piece"><button class="danger">Remove</button><span class="dg-label">button.danger</span></div>
+      <div class="dg-piece"><button disabled>Disabled</button><span class="dg-label">button:disabled</span></div>
+      <div class="dg-piece"><button class="pill-btn">Join</button><span class="dg-label">pill-btn</span></div>
+      <div class="dg-piece"><button class="pill-btn quiet">Open</button><span class="dg-label">pill-btn.quiet</span></div>
+      <div class="dg-piece"><button class="linkish">Have an invite link?</button><span class="dg-label">linkish</span></div>
+      <div class="dg-piece"><button class="icon-btn" aria-label="More options">⋮</button><span class="dg-label">icon-btn</span></div>
+    </div>
+  </section>
+
+  <section class="dg-section">
+    <h2>Form fields</h2>
+    <p>Bare <code>input</code>/<code>textarea</code> already carry the app's
+      shape and colours. Errors render inline — occupying layout space —
+      never as a floating toast.</p>
+    <div class="dg-demo dg-col">
+      <div>
+        <label class="field-label">Display name</label>
+        <input type="text" placeholder="Goes by…" />
+        <p class="field-note">Shown to other members instead of your real name.</p>
+      </div>
+      <p class="qf-error">That name is already taken by someone in this space.</p>
+      <label class="toggle-row"><input type="checkbox" class="switch" checked /> Notify me about replies</label>
+    </div>
+  </section>
+
+  <section class="dg-section">
+    <h2>Lists and rows</h2>
+    <p><code>.list-row</code> for a plain tappable row (<code>.static</code>
+      when it isn't interactive); <code>.opt-row</code> when a choice needs
+      its consequence spelled out underneath.</p>
+    <div class="dg-demo dg-col dg-list-demo">
+      <div class="pick-section">Members</div>
+      <button class="list-row">Ada</button>
+      <button class="list-row">Grace</button>
+      <div class="list-row static">You</div>
+    </div>
+    <div class="dg-demo dg-col">
+      <label class="opt-row">
+        <input type="checkbox" checked />
+        <span>Let members invite people<span class="opt-desc">Anyone in the space can generate a new invite link.</span></span>
+      </label>
+      <label class="opt-row">
+        <input type="checkbox" />
+        <span>Require admin approval<span class="opt-desc">New joins wait for an admin before they can read the space.</span></span>
+      </label>
+    </div>
+  </section>
+
+  <section class="dg-section">
+    <h2>Cards, sheets, overlays</h2>
+    <p><code>.card</code> is the raised-surface container. Modal flows are
+      an <code>.overlay</code> backdrop around a <code>.card.sheet</code>
+      with a <code>.sheet-head</code>/<code>.sheet-foot</code> — click below
+      to open a real one.</p>
+    <div class="dg-demo">
+      <div class="card" style="max-width: 240px; padding: 18px;">
+        <h1 style="font-size: 17px;">A card</h1>
+        <p style="font-size: 14px;">Raised surface, themed border + shadow.</p>
+      </div>
+      <div class="card status" style="max-width: 240px; min-height: 120px;">
+        <div class="status-spinner"></div>
+        <p class="status-msg">Signing you in…</p>
+      </div>
+      <button id="dg-open-sheet">Open a sheet →</button>
+    </div>
+  </section>
+
+  <section class="dg-section">
+    <h2>Chips</h2>
+    <p><code>.chip-row</code> + <code>.action-chip</code> — the one-tap
+      actions a bot attaches under its reply.</p>
+    <div class="dg-demo">
+      <div class="chip-row">
+        <button class="action-chip">Show my todos</button>
+        <button class="action-chip">Snooze reminder</button>
+        <button class="action-chip action-chip--spent">Already answered ✓</button>
+      </div>
+    </div>
+  </section>
+
+  <section class="dg-section">
+    <h2>Utilities</h2>
+    <p><code>.hidden</code> is the standard way to hide/show a node from
+      JS — <code>display: none !important</code>, don't hand-roll
+      <code>style.display</code> toggling.</p>
+    <div class="dg-demo">
+      <label class="toggle-row"><input type="checkbox" id="dg-hide-toggle" /> Hide the card below</label>
+      <div class="card" id="dg-hideable" style="max-width: 200px; padding: 14px;">
+        <p style="margin: 0; font-size: 14px;">Toggle me with <code>.hidden</code>.</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="dg-section">
+    <h2>Layout: <code>.app-container</code> and <code>.app-empty</code></h2>
+    <p><code>.app-container</code> is a full-pane app's content wrapper: caps
+      line length on wide desktop, collapses to full width + a comfortable
+      gutter on a phone. Drag the corner below (or just resize this browser
+      window) — the gutter and max width hold at any size, all the way down
+      to a small phone. <code>.app-empty</code> is the matching "nothing
+      here yet" placeholder — <code>bookmarks.js</code> and
+      <code>schema-render.js</code> (todo/remind) both use these now; see
+      them for a real app built entirely from this catalogue.</p>
+    <div class="dg-resizable">
+      <div class="app-container">
+        <label class="field-label">New reminder</label>
+        <input type="text" placeholder="Water the plants…" />
+        <div class="dg-list-demo" style="margin-top: 10px;">
+          <button class="list-row">Pick up the dry cleaning</button>
+          <button class="list-row">Call the dentist</button>
+        </div>
+      </div>
+    </div>
+    <div class="dg-demo" style="margin-top: 10px;">
+      <div class="app-container" style="max-width: 320px; padding: 0;">
+        <div class="app-empty">Nothing saved yet. Add one above.</div>
+      </div>
+    </div>
+  </section>
+
+  <section class="dg-section">
+    <h2>Design for a context you might not know</h2>
+    <p>The three expectations every surface here needs to hold up under —
+      spelled out in full in <code>docs/design-guide.md</code>:</p>
+    <div class="dg-note">
+      <strong>Viewport.</strong> The same <code>render</code> runs full-pane
+      on a phone, in a desktop window, and squeezed into a narrower
+      companion split pane. Prefer fluid layout over breakpoints; if you
+      need one, match the shell's own <code>(max-width: 720px)</code>.
+    </div>
+    <div class="dg-note">
+      <strong>Reuse.</strong> Reach for a component on this page before
+      inventing a new class — most apps today hand-roll their own prefixed
+      one-offs for things that already have a shared name.
+    </div>
+    <div class="dg-note">
+      <strong>Render context.</strong> A mini-app's <code>render</code>
+      can't know whether it's mounted as a personal thread, a group-shared
+      instance, or a companion pane. Design the empty state, the
+      many-entries state, and the many-members state — not just the demo
+      case.
+    </div>
+  </section>
+
+  <footer class="dg-shell">
+    Generated to accompany <code>docs/design-guide.md</code> — see that file
+    for the full write-up and the "why" behind each of these. Served
+    straight from the repo (<code>web/static/design-guide.html</code>), no
+    build step.
+  </footer>
+</div>
+
+<script type="module">
+  import {
+    THEME_META,
+    THEME_ORDER,
+    currentTheme,
+    currentAppearance,
+    setTheme,
+    setAppearance,
+  } from "./theme.js";
+
+  // Appearance segmented control — same three values/labels as the app's
+  // real Theme sheet (shell.js showThemePicker).
+  const seg = document.getElementById("dg-appearance");
+  const appBtns = {};
+  for (const [val, label] of [["light", "Light"], ["system", "System"], ["dark", "Dark"]]) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.textContent = label;
+    b.setAttribute("aria-pressed", String(currentAppearance() === val));
+    b.onclick = () => {
+      setAppearance(val);
+      for (const [v, el] of Object.entries(appBtns)) el.setAttribute("aria-pressed", String(v === val));
+    };
+    appBtns[val] = b;
+    seg.appendChild(b);
+  }
+
+  // Theme swatch grid — same THEME_META the app's picker reads from.
+  const grid = document.getElementById("dg-theme");
+  const swatchBtns = {};
+  for (const name of THEME_ORDER) {
+    const meta = THEME_META[name];
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "theme-swatch" + (currentTheme() === name ? " active" : "");
+    const disc = document.createElement("span");
+    disc.className = "disc";
+    disc.style.background = meta.disc;
+    b.append(disc, document.createTextNode(meta.name));
+    b.onclick = () => {
+      setTheme(name);
+      for (const [n, el] of Object.entries(swatchBtns)) el.classList.toggle("active", n === name);
+    };
+    swatchBtns[name] = b;
+    grid.appendChild(b);
+  }
+
+  // "Open a sheet" — the same overlay/card.sheet/sheet-head/sheet-foot shape
+  // as the app's own modal() helper (shell.js), built inline so this page
+  // has no dependency on shell.js's private internals.
+  document.getElementById("dg-open-sheet").onclick = () => {
+    const backdrop = document.createElement("div");
+    backdrop.className = "overlay";
+    const card = document.createElement("div");
+    card.className = "card sheet";
+    card.setAttribute("role", "dialog");
+    card.setAttribute("aria-modal", "true");
+    const head = document.createElement("div");
+    head.className = "sheet-head";
+    const h2 = document.createElement("h2");
+    h2.textContent = "Remove Ada?";
+    head.appendChild(h2);
+    card.appendChild(head);
+    const p = document.createElement("p");
+    p.textContent = "They'll lose access to this space and any threads in it.";
+    card.appendChild(p);
+    const foot = document.createElement("div");
+    foot.className = "sheet-foot";
+    const cancel = document.createElement("button");
+    cancel.className = "secondary";
+    cancel.textContent = "Cancel";
+    cancel.onclick = () => backdrop.remove();
+    const confirm = document.createElement("button");
+    confirm.className = "danger";
+    confirm.textContent = "Remove";
+    confirm.onclick = () => backdrop.remove();
+    foot.append(cancel, confirm);
+    card.appendChild(foot);
+    backdrop.appendChild(card);
+    backdrop.onclick = (e) => { if (e.target === backdrop) backdrop.remove(); };
+    document.body.appendChild(backdrop);
+  };
+
+  // .hidden utility demo.
+  document.getElementById("dg-hide-toggle").onchange = (e) => {
+    document.getElementById("dg-hideable").classList.toggle("hidden", e.target.checked);
+  };
+
+  // Token swatches — read the live computed value so what's shown always
+  // matches whichever theme/appearance is currently picked above.
+  const TOKENS = [
+    "--bg", "--panel", "--sidebar", "--ink", "--muted", "--border",
+    "--accent", "--accent-ink", "--link", "--bubble-me", "--bubble-me-ink",
+    "--bubble-them", "--danger", "--warn",
+  ];
+  const tokenGrid = document.getElementById("dg-tokens");
+  for (const tok of TOKENS) {
+    const wrap = document.createElement("div");
+    wrap.className = "dg-swatch";
+    const fill = document.createElement("div");
+    fill.className = "dg-swatch-fill";
+    fill.style.background = `var(${tok})`;
+    const name = document.createElement("div");
+    name.className = "dg-swatch-name";
+    name.textContent = tok;
+    wrap.append(fill, name);
+    tokenGrid.appendChild(wrap);
+  }
+</script>

@@ -95,21 +95,13 @@ export const app = defineApp({
 
   // This app's CSS travels with it — the framework injects it once. It reads the
   // theme's CSS variables (var(--link) etc.) so it follows the chosen theme.
+  // .app-container (the pane) and .app-empty (the empty state) are the
+  // shared components from docs/design-guide.md — this app used to hand-roll
+  // both, plus its own compact input/button pair that just re-styled the
+  // bare `input`/`button` elements the rest of the app already uses.
   styles: `
-.bookmarks-pane { max-width: 640px; margin: 0 auto; padding: 16px; }
 .bookmarks-form { display: flex; gap: 6px; margin-bottom: 14px; }
-.bookmarks-input {
-  flex: 1 1 auto; min-width: 0; padding: 7px 10px; font: inherit; font-size: 14px;
-  color: var(--ink); background: var(--panel);
-  border: 1px solid var(--border); border-radius: 8px;
-}
-.bookmarks-input::placeholder { color: var(--muted); }
-.bookmarks-input:focus { outline: none; border-color: var(--accent); }
-.bookmarks-add {
-  flex: 0 0 auto; padding: 7px 14px; font: inherit; font-size: 14px; font-weight: 600;
-  color: var(--accent-ink); background: var(--accent);
-  border: none; border-radius: 8px; cursor: var(--ui-cursor, pointer);
-}
+.bookmarks-form input { flex: 1 1 auto; min-width: 0; }
 .bookmarks-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
 .bookmarks-item {
   display: flex; align-items: flex-start; gap: 8px;
@@ -131,7 +123,6 @@ export const app = defineApp({
 }
 .bookmarks-item:hover .bookmarks-remove, .bookmarks-remove:focus-visible { opacity: 1; }
 @media (pointer: coarse) { .bookmarks-remove { opacity: 1; } }
-.bookmarks-empty { color: var(--muted); font-size: 13px; text-align: center; padding: 18px 0; line-height: 1.5; }
 `,
 
   // Personal scope: el is the full thread pane. A compact add form on top, then
@@ -140,26 +131,23 @@ export const app = defineApp({
     const items = (state && state.items) || [];
 
     const pane = document.createElement("div");
-    pane.className = "bookmarks-pane";
+    pane.className = "app-container";
 
     const form = document.createElement("form");
     form.className = "bookmarks-form";
 
     const urlInput = document.createElement("input");
-    urlInput.className = "bookmarks-input";
     urlInput.type = "text";
     urlInput.placeholder = "https://…";
     urlInput.setAttribute("aria-label", "URL");
 
     const noteInput = document.createElement("input");
-    noteInput.className = "bookmarks-input";
     noteInput.type = "text";
     noteInput.placeholder = "Note (optional)";
     noteInput.setAttribute("aria-label", "Note");
 
     const add = document.createElement("button");
     add.type = "submit";
-    add.className = "bookmarks-add";
     add.textContent = "Add";
 
     form.onsubmit = (ev) => {
@@ -176,7 +164,7 @@ export const app = defineApp({
 
     if (!items.length) {
       const empty = document.createElement("div");
-      empty.className = "bookmarks-empty";
+      empty.className = "app-empty";
       // Lead with the hero interaction (save from a chat), then the manual path.
       empty.textContent = "Nothing saved yet. Long-press a message with a link and choose “Save link”, or add one above.";
       pane.appendChild(empty);

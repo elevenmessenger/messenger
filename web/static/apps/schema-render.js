@@ -70,7 +70,7 @@ function render(schema, state, el, ctx, opts) {
   const partition = schema.partition;
 
   const pane = document.createElement("div");
-  pane.className = "sapp-pane";
+  pane.className = "app-container";
   el.appendChild(pane);
 
   const io = {
@@ -90,14 +90,12 @@ function render(schema, state, el, ctx, opts) {
     const form = document.createElement("form");
     form.className = "sapp-form";
     const input = document.createElement("input");
-    input.className = "sapp-input";
     input.type = "text";
     input.placeholder = view.composer.placeholder || "";
     if (view.composer.maxLength) input.maxLength = view.composer.maxLength;
     input.setAttribute("aria-label", view.composer.placeholder || "Add");
     const add = document.createElement("button");
     add.type = "submit";
-    add.className = "sapp-add";
     add.textContent = view.composer.button || "Add";
     form.append(input, add);
     pane.appendChild(form);
@@ -191,7 +189,7 @@ function render(schema, state, el, ctx, opts) {
 
     if (model.empty) {
       const empty = document.createElement("div");
-      empty.className = "sapp-empty";
+      empty.className = "app-empty";
       empty.textContent = model.empty;
       sectionsEl.appendChild(empty);
     }
@@ -452,22 +450,14 @@ function render(schema, state, el, ctx, opts) {
 
 // ---- shared styles (injected once per app via defineApp's styles) ----------
 
+// .app-container and .app-empty below are the shared components from
+// docs/design-guide.md (todo.js and remind.js both ride this engine, so
+// converting here converts both apps at once). .sapp-form's input/button
+// used to re-style the bare elements the rest of the app already uses —
+// just the flex layout is actually app-specific.
 export const schemaStyles = `
-.sapp-pane { max-width: 560px; margin: 0 auto; padding: 16px; width: 100%; box-sizing: border-box; }
 .sapp-form { display: flex; gap: 6px; margin-bottom: 6px; }
-.sapp-input {
-  flex: 1 1 auto; min-width: 0; padding: 8px 11px; font: inherit; font-size: 14px;
-  color: var(--ink); background: var(--panel);
-  border: 1px solid var(--border); border-radius: 10px;
-}
-.sapp-input::placeholder { color: var(--muted); }
-.sapp-input:focus { outline: none; border-color: var(--accent); }
-.sapp-add {
-  flex: 0 0 auto; padding: 8px 14px; font: inherit; font-size: 14px; font-weight: 600;
-  color: var(--accent-ink); background: var(--accent);
-  border: none; border-radius: 10px; cursor: var(--ui-cursor, pointer);
-}
-.sapp-add:disabled { opacity: 0.6; cursor: default; }
+.sapp-form input { flex: 1 1 auto; min-width: 0; }
 .sapp-hint { font-size: 12px; color: var(--muted); margin: 0 2px 10px; }
 .sapp-hint.problem { color: var(--accent); }
 .sapp-summary { font-size: 12px; font-weight: 600; color: var(--muted); letter-spacing: 0.02em; margin: 2px 2px 8px; }
@@ -510,7 +500,6 @@ export const schemaStyles = `
   color: var(--muted); cursor: var(--ui-cursor, pointer);
 }
 .sapp-section-toggle:hover { color: var(--ink); }
-.sapp-empty { color: var(--muted); font-size: 13px; text-align: center; padding: 18px 0; line-height: 1.5; }
 `;
 
 // Whether the OS asks us to minimise motion — the fold-up is skipped if so.
