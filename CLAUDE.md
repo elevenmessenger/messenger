@@ -191,7 +191,20 @@ Frontend module layout:
   `onModerationChange` sink.
 - `searchui.js` — message search (#586): index wiring over the local store,
   results, the deep back-fill walk, jump-to-message. Navigation via the
-  `onSearchOpen` sink; `search.js` stays the pure index.
+  `wireSearch` hook; `search.js` stays the pure index.
+- `avatars.js` — the decrypted-photo cache + initials/photo painters
+  (`avatarFor`/`threadAvatarFor`/`paintAvatar`/`avatarEl`).
+- `shellverbs.js` — the behaviour seam: an empty registry shell.js fills at
+  boot; modules call `verbs.openThread(id)` etc. Registration only.
+- `rosterui.js` — the member-display vocabulary (labels, presence lines,
+  picker rows). `groupactions.js` — the thread kebab's whole surface (edit
+  group, members, profiles, mute/pin, leave/close), through the verbs seam.
+- `newchat.js` — the roster picker, membership view, Discover, apps
+  catalogue, and thread creation, through the verbs seam.
+- `adddevice.js` — the add-a-device sheet (key-invite + QR; secret rides the
+  fragment).
+- `onboardingui.js` — one Eleven: the scripted setup/welcome conversations +
+  the quick forms, bridging the flow engine into the chat app.
 - `store.js` — the local message store (#457): IndexedDB cache of RAW server
   responses (ciphertext rows + wrapped keys, never plaintext) that boot and
   thread-opens hydrate from before reconciling over the network. Its pure
@@ -389,9 +402,11 @@ open with the note itself) carry the 🤖 on their first line.
   status.elevenmessenger.com/carbon.html; methodology
   `docs/comparison-carbon.md`). A `SessionStart` hook runs
   `node tools/carbon-tally.mjs check` and tells the session when this
-  machine's entries are stale (>5 days) — its raw material, local Claude Code
+  machine's entries are stale (>3 days) — its raw material, local Claude Code
   transcripts, prunes after about a week, so a missed week is lost to the
-  ledger. When nudged (or before starting long work): run
+  ledger. (The same hook runs `node tools/prompt-registry.mjs check` for the
+  prompt registry — silent on machines that don't publish one; when it nags,
+  accrue per `docs/status.md § The prompt registry`.) When nudged (or before starting long work): run
   `node tools/carbon-tally.mjs --write` (per-source cutoffs — re-runs and
   other machines never double-count), commit the tally as a **tiny standalone
   PR merged promptly** (two open branches accruing the same window is the one
@@ -498,10 +513,13 @@ event schema stays in sync across platforms.
 
 ## Deploy
 
-Deployed as a single binary on a container platform. Each chat is a
-**fully-isolated instance** — its own app, disk, admin token, and subdomain.
-`deploy/miren.sh` is the committed deploy script: it templates a per-instance
-config with a unique app + disk name and sets the route.
+Deployed as a single static binary per chat. Each chat is a **fully-isolated
+instance** — its own process, DB, admin token, and subdomain — supervised by
+systemd behind the instance router (`docs/instance-router.md`); shipping is
+via the signed release channels (`deploy/release-server.sh`,
+`docs/server-releases.md`). The `Dockerfile` exists for self-hosters on
+container platforms (README § Docker); nothing in our production runs in
+Docker (the original Miren container path was retired 2026-07-15).
 
 > Environment specifics — server, platform/cluster name, the instance↔subdomain
 > map, DNS, and secret locations — live in **`CLAUDE.local.md`** (gitignored),
@@ -509,12 +527,16 @@ config with a unique app + disk name and sets the route.
 
 Principles that hold regardless of environment:
 
-- **Deploys are data-safe.** A plain redeploy (what `deploy/miren.sh` runs)
-  **preserves the disk**. **Never delete the app to update it** — that wipes the
-  disk; delete only to intentionally reset an instance. DB migrations are additive
+- **Deploys are data-safe.** `lchat deploy` repoints the instance's `live`
+  symlink and restarts — it never touches `/data/<host>.db*`. **Never delete
+  an instance's data to update it**; `lchat remove` deliberately leaves
+  `/data` behind, and deleting those files is only for intentionally
+  resetting an instance (or tearing down a canary). DB migrations are additive
   (`CREATE TABLE IF NOT EXISTS`), so new code over old data is safe.
-- **Reuse an existing instance's admin token on redeploy** — `deploy/miren.sh`
-  mints a new one if the token arg is omitted, which would invalidate saved links.
+- **Admin tokens survive redeploys** — they live in `/data/<host>.env`, which
+  deploys never touch. Only `add-instance` without `--admin-token` mints a
+  fresh one, which would invalidate saved links; reuse the existing token when
+  recreating an instance.
 - **Env contract:** the app reads `LCHAT_ADMIN_TOKEN`, `LCHAT_DB`, `ADDR`. Use the
   `LCHAT_`-prefix deliberately (a bare `ADMIN_TOKEN` can be auto-provisioned/
   overridden by the platform).

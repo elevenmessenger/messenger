@@ -69,6 +69,30 @@ data "aws_iam_policy_document" "status_public_read" {
       identifiers = ["*"]
     }
   }
+
+  # Public means anonymous, not unencrypted: deny any request over plain
+  # HTTP. The viewer pages and the publisher both use the https endpoint
+  # already; this closes the door on downgraded fetches.
+  statement {
+    sid     = "DenyInsecureTransport"
+    effect  = "Deny"
+    actions = ["s3:*"]
+    resources = [
+      aws_s3_bucket.status.arn,
+      "${aws_s3_bucket.status.arn}/*",
+    ]
+
+    principals {
+      type        = "*"
+      identifiers = ["*"]
+    }
+
+    condition {
+      test     = "Bool"
+      variable = "aws:SecureTransport"
+      values   = ["false"]
+    }
+  }
 }
 
 resource "aws_s3_bucket_policy" "status" {
