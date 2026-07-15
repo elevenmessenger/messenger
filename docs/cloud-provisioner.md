@@ -376,6 +376,18 @@ client IP comes from the router's `X-Forwarded-For` stamp.
 where it works. No UI sends any of this yet — the surface (home's "Try it
 now" + the countdown/claim banner) is the next slice.
 
+**Claiming** (`POST /api/instances/{host}/claim`, caller-token): the happy
+exit — a signed-in account adopts a demo, transferring ownership and
+flipping `entitlement` to `free` in one guarded UPDATE (a racing claim or
+reaper loses cleanly). The claim consumes the account's free-quota slot
+(same rules as a create, including the courtesy self-reclaim), refuses
+expired demos (`410 demo_expired` — past-TTL is dead by contract even
+before the sweep), and re-pushes the instance's entitlement env + free
+storage cap + replication class. Claims are never pool-gated: the space's
+spend was already counted while it was a demo. Flipping the claimed space
+onto the activator (hibernation + S3 backups) is an operator/follow-up
+step — the claim itself never restarts anything.
+
 ## The storage meter (#668 slice 1)
 
 Every sweep interval (`LCHAT_CLOUD_METER_INTERVAL_HOURS`, default 6, 0

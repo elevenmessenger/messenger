@@ -23,8 +23,12 @@ package main
 // from the first second.
 
 import (
+	"encoding/json"
+	"fmt"
+	"io"
 	"log"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -153,4 +157,87 @@ func (s *cloudServer) demoReapOnce(now time.Time) (reaped int) {
 		reaped++
 	}
 	return reaped
+}
+
+// claimDemoHandler: POST /api/instances/{host}/claim — convert a demo into
+// the claiming account's free space (docs/demo-spaces.md, the happy exit).
+// Ownership TRANSFERS: a demo belongs to a one-shot anonymous requester until
+// someone signs in and claims it; from then on it's an ordinary free space —
+// it counts against the account's quota, the demo reaper no longer sees it
+// (the entitlement flip is the TTL clear), and the free tier's rules apply.
+// No pool gate here: the space's spend was already counted while it was a
+// demo, so a claim adds no net-new cost — refusing one at red would only
+// destroy data the pool has already paid for.
+func (s *cloudServer) claimDemoHandler(w http.ResponseWriter, r *http.Request) {
+	callerID := r.Context().Value(callerKey{}).(string)
+	host := strings.ToLower(strings.TrimSpace(r.PathValue("host")))
+	var req struct {
+		Requester string `json:"requester"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&req); err != nil {
+		writeControlErr(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
+		return
+	}
+	req.Requester = strings.TrimSpace(req.Requester)
+	if req.Requester == "" || len(req.Requester) > 128 {
+		writeControlErr(w, http.StatusBadRequest, "bad_request", "requester required (opaque id, ≤128 chars)")
+		return
+	}
+
+	id, entitlement, createdAt, ok, err := s.db.spaceByHost(host)
+	if err != nil {
+		writeControlErr(w, http.StatusInternalServerError, "claim_failed", "db error")
+		return
+	}
+	if !ok {
+		writeControlErr(w, http.StatusNotFound, "not_found", "no such space")
+		return
+	}
+	if entitlement != entDemo {
+		writeControlErr(w, http.StatusConflict, "not_demo", "this space isn't a demo")
+		return
+	}
+	// Racing the reaper: a demo past its lifetime is already dead by
+	// contract, even if the sweep hasn't collected it yet.
+	if s.demoTTL > 0 && time.Now().Unix() > createdAt+int64(s.demoTTL/time.Second) {
+		writeControlErr(w, http.StatusGone, "demo_expired", "this demo's 24 hours are up — it can no longer be claimed")
+		return
+	}
+	// The claim consumes the account's free slot, same rules as a create —
+	// including the create path's courtesy reclaim of their own dead weight.
+	if n, err := s.db.countFreeSpaces(callerID, req.Requester); err != nil {
+		writeControlErr(w, http.StatusInternalServerError, "claim_failed", "db error")
+		return
+	} else if n >= s.quota {
+		if !s.reclaimOwnSpace(callerID, req.Requester) {
+			noun := "spaces"
+			if s.quota == 1 {
+				noun = "space"
+			}
+			writeControlErr(w, http.StatusConflict, "quota_exceeded",
+				fmt.Sprintf("this account already has %d free %s (the limit) — upgrading a space frees its slot, and so does deleting one you no longer use", s.quota, noun))
+			return
+		}
+	}
+
+	claimed, err := s.db.claimDemoSpace(id, callerID, req.Requester)
+	if err != nil {
+		writeControlErr(w, http.StatusInternalServerError, "claim_failed", "db error")
+		return
+	}
+	if !claimed {
+		// Lost a race — another claim or the reaper got there first.
+		writeControlErr(w, http.StatusConflict, "not_demo", "this demo was just claimed or expired")
+		return
+	}
+	log.Printf("cloud: demo %s (id %d) claimed by caller %.8s… — now a free space", host, id, callerID)
+	// Flip the instance's own view: entitlement env + the free tier's storage
+	// cap, and record the free replication class for when the space is later
+	// flipped onto the activator (hibernation/backups are an operator or
+	// follow-up concern — the claim itself never restarts anything).
+	s.pushQuota(id, host, entFree, "")
+	s.pushReplication(host, entFree, "")
+	writeJSON(w, http.StatusOK, map[string]any{
+		"host": host, "url": "https://" + host, "entitlement": entFree,
+	})
 }
