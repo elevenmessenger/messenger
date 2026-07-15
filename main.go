@@ -181,6 +181,9 @@ func main() {
 		case "hibernate":
 			runHibernate(os.Args[2:])
 			return
+		case "canary":
+			runCanary(os.Args[2:])
+			return
 		case "replication":
 			runReplication(os.Args[2:])
 			return

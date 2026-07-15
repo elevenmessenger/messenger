@@ -30,10 +30,11 @@ systemctl list-units 'lchat*' --failed
 systemctl status lchat-router lchat-control lchat-litestream --no-pager | grep -E 'Active|since'
 
 # 2. Does the registry agree — is every intended host ready?
-lchat instances                       # look for STATUS=failed rows and read their last error
+lchat instances                       # STATUS=failed rows need their last error read; CANARY=canary rows are throwaway test hosts, safe to reset/remove
 
 # 3. Is the fleet current on its release channels, and whose canaries are pinned?
 lchat update status                   # AUTO=pinned rows are someone&rsquo;s live experiment — leave them be
+                                      # (a throwaway test host is also flagged: lchat add-instance --canary, or lchat canary &lt;host&gt; --on; shows as CANARY in lchat instances)
 
 # 4. Is disk comfortable? (disk, not memory, is the binding resource on these boxes)
 df -h /data

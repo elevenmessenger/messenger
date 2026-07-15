@@ -128,6 +128,8 @@ type addInstanceOpts struct {
 	// no systemd unit is created — the router wakes it on first request. Needs
 	// the router running with LCHAT_HIBERNATE_BUCKET, or the host never answers.
 	Hibernate bool
+	// Canary flags the instance as a throwaway test host (registry.go: Route.Canary).
+	Canary bool
 	// Replication is the durability class on the activator's S3 replica
 	// (registry.go: stream/batched/daily; "" = stream) — set at birth so a
 	// provisioned space starts on its plan's rung instead of the most
@@ -205,7 +207,7 @@ func registerInstance(reg *Registry, opts addInstanceOpts) (Route, string, error
 		DBPath: filepath.Join(instanceDataDir, host+".db"), Status: "creating",
 		AppStoreURL: opts.AppStoreURL, HomeOrigin: opts.HomeOrigin, PushRelayURL: opts.PushRelayURL,
 		HomeRegion: opts.HomeRegion, Provider: opts.Provider, Hibernate: opts.Hibernate,
-		Replication: opts.Replication}
+		Canary: opts.Canary, Replication: opts.Replication}
 	if err := reg.upsert(route); err != nil {
 		return Route{}, "", fmt.Errorf("register: %v", err)
 	}
@@ -362,6 +364,7 @@ func runAddInstance(args []string) {
 	pushRelayToken := fs.String("push-relay-token", "", "per-instance LCHAT_PUSH_RELAY_TOKEN")
 	hibernate := fs.Bool("hibernate", false, "register as activator-managed (no systemd unit; the router wakes it on demand — requires the router to run with LCHAT_HIBERNATE_BUCKET)")
 	replication := fs.String("replication", "", "replication class on the activator's S3 replica: stream (default), batched, or daily — the per-plan durability ladder; inert without --hibernate")
+	canary := fs.Bool("canary", false, "mark as a throwaway test instance (a per-session canary) — a deliberate signal, never inferred from the hostname; lets fleet ops and a future scoped reset treat it as disposable")
 	_ = fs.Parse(reorderFlagsFirst(fs, args))
 
 	reg, err := openRegistry(*registryPath)
@@ -376,6 +379,7 @@ func runAddInstance(args []string) {
 		PushRelayURL:   *pushRelayURL,
 		PushRelayToken: *pushRelayToken,
 		Hibernate:      *hibernate,
+		Canary:         *canary,
 		Replication:    strings.ToLower(strings.TrimSpace(*replication)),
 		UnitTmpl:       *unitTmpl,
 		RouterUnit:     *routerUnit,
@@ -387,6 +391,9 @@ func runAddInstance(args []string) {
 	fmt.Printf("added %s\n", res.Host)
 	if *hibernate {
 		fmt.Printf("  hibernating: no systemd unit — the router wakes it per request and sleeps it when idle\n")
+	}
+	if *canary {
+		fmt.Printf("  canary: flagged as a throwaway test instance\n")
 	}
 	if res.SetupErr != nil {
 		fmt.Printf("  (setup link unavailable: %v — mint later: lchat setup-invite %s)\n", res.SetupErr, res.Host)
@@ -603,7 +610,7 @@ func runInstances(args []string) {
 		fmt.Println("(no routes)")
 		return
 	}
-	fmt.Printf("%-34s %-9s %-9s %-12s %-9s %-11s %s\n", "HOST", "KIND", "STATUS", "VERSION", "HIBERNATE", "REPLICATION", "SOCKET")
+	fmt.Printf("%-34s %-9s %-9s %-12s %-9s %-7s %-11s %s\n", "HOST", "KIND", "STATUS", "VERSION", "HIBERNATE", "CANARY", "REPLICATION", "SOCKET")
 	for _, r := range routes {
 		ver := r.Version
 		if ver == "" {
@@ -626,7 +633,11 @@ func runInstances(args []string) {
 				repl = "-"
 			}
 		}
-		fmt.Printf("%-34s %-9s %-9s %-12s %-9s %-11s %s\n", r.Host, r.Kind, r.Status, ver, hib, repl, r.Socket)
+		can := "-"
+		if r.Canary {
+			can = "canary"
+		}
+		fmt.Printf("%-34s %-9s %-9s %-12s %-9s %-7s %-11s %s\n", r.Host, r.Kind, r.Status, ver, hib, can, repl, r.Socket)
 		if r.LastError != "" {
 			fmt.Printf("  last error: %s\n", r.LastError)
 		}
@@ -709,6 +720,44 @@ func runReplication(args []string) {
 // design: a production canary can hibernate while the rest of the fleet stays
 // on its units. --on requires the router to be running with
 // LCHAT_HIBERNATE_BUCKET, or the host will sit unwakeable once its unit stops.
+func runCanary(args []string) {
+	fs := flag.NewFlagSet("canary", flag.ExitOnError)
+	registryPath := fs.String("registry", envOr("LCHAT_REGISTRY", "/data/registry.db"), "router registry SQLite path")
+	on := fs.Bool("on", false, "mark the instance as a throwaway canary")
+	off := fs.Bool("off", false, "clear the canary flag (a real, keep-its-data instance)")
+	_ = fs.Parse(reorderFlagsFirst(fs, args))
+
+	if *on == *off {
+		die("canary: pass exactly one of --on / --off")
+	}
+	host := strings.ToLower(strings.TrimSpace(fs.Arg(0)))
+	if !validHost(host) {
+		die("canary: invalid host %q", host)
+	}
+	reg, err := openRegistry(*registryPath)
+	if err != nil {
+		die("canary: open registry: %v", err)
+	}
+	rt, err := reg.get(host)
+	if err != nil {
+		die("canary: %v", err)
+	}
+	if rt == nil {
+		die("canary: unknown host %q", host)
+	}
+	if rt.Kind != "instance" {
+		die("canary: %q is a %s route, not an instance", host, rt.Kind)
+	}
+	if err := reg.setCanary(host, *on); err != nil {
+		die("canary %s: %v", host, err)
+	}
+	if *on {
+		fmt.Printf("%s is flagged as a canary (throwaway test instance)\n", host)
+	} else {
+		fmt.Printf("%s is no longer flagged as a canary\n", host)
+	}
+}
+
 func runHibernate(args []string) {
 	fs := flag.NewFlagSet("hibernate", flag.ExitOnError)
 	registryPath := fs.String("registry", envOr("LCHAT_REGISTRY", "/data/registry.db"), "router registry SQLite path")
