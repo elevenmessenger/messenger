@@ -114,25 +114,33 @@ New verbs on the existing CLI (`eleven/`), which is already a full E2EE
 member with sessions in `~/.eleven`:
 
 ```
-eleven vault list                      # names + audit lines, never values
-eleven vault get <name>                # one Touch ID → prints the value
-eleven vault set <name>                # hidden prompt (never argv/echo) → seal to pub, no unlock needed
-eleven vault set <name> --from-file f  # dotenv/binary payloads (ops envs)
-eleven vault enroll                    # create keychain KEK + post vault.request
-eleven vault approve                   # granter side: Touch ID → vault.grant
-eleven vault restore --db <file>       # offline: fold a vault out of a DB replica, no server
+eleven vault list                     # names + audit lines, never values
+eleven vault get <name>               # one Touch ID → prints the value
+eleven vault set <name>               # hidden prompt (never argv/echo) → seal to pub, no unlock needed
+eleven vault set -from-file f <name>  # dotenv payloads (ops envs; UTF-8 text)
+eleven vault enroll                   # mint the keychain KEK + post vault.request
+eleven vault approve / finish         # the grant ceremony's two ends
+eleven vault list/get -db <file>      # OFFLINE, against a raw DB replica — no server
+eleven vault -chat ops …              # a group chat's shared vault
 ```
 
-`get` reads the biometry-gated keychain KEK (the OS shows Touch ID), unwraps
-the vault private key, unseals one value, prints it, forgets everything.
-`set` needs no unlock at all. Secret values never appear in argv, shell
-history, or a Claude transcript — same contract as the sops vault's
-`add-secret.sh` (hidden prompts, operator's own terminal).
+`get` reads the keychain KEK behind a LocalAuthentication check (Touch ID,
+or the account password on Macs without it), unwraps the vault private key,
+unseals one value, prints it, forgets everything. `set` needs no unlock at
+all. Secret values never appear in argv, shell history, or a Claude
+transcript — same contract as the sops vault's `add-secret.sh` (hidden
+prompts, operator's own terminal).
 
-The biometry ACL needs a small cgo shim against `Security.framework`, gated
-`//go:build darwin && cgo` with a clean non-cgo fallback (refuse with a clear
-message rather than degrade silently), so `CGO_ENABLED=0 go build ./...` — the
-server's no-cgo rule — stays green.
+Honest scope of the macOS gate: it is LocalAuthentication **in this
+process** plus keychain encryption at rest — not a Secure-Enclave-bound
+item. Enclave binding (`kSecAccessControlBiometryCurrentSet` in the
+data-protection keychain) requires a signed binary carrying an
+application-identifier entitlement, and a CLI that only works signed would
+break the anyone-can-`go build` rule; signed release builds can upgrade to
+the enclave path later without changing the wrap format (the KEK is 32 raw
+bytes either way — #950's hardening track). The shim is cgo, gated
+`//go:build darwin && cgo` with a refuse-loudly fallback, so
+`CGO_ENABLED=0 go build ./...` — the server's no-cgo rule — stays green.
 
 ## Offline restore — the hard gate
 
@@ -141,18 +149,22 @@ The sops vault's unbeatable property is that it works with every server dead:
 real secret moves, otherwise we've stored the keys to fix the box inside the
 box.
 
-`eleven vault restore --db <file>` reads a raw sqlite replica — what the
-replication ladder streams to S3, or a copy of `/data/<host>.db` — directly:
-find the member's wrapped thread key, unwrap with the private key from
-`~/.eleven`, decrypt the thread's messages, fold the vault reducer, unseal
-values via the keychain KEK (Touch ID still required — offline doesn't skip
-the lock). Zero network, zero server processes. All the crypto is
-client-side already; this is plumbing, not new trust.
+`eleven vault list -db <file>` / `get -db <file>` read a raw sqlite replica —
+what the replication ladder streams to S3, or a copy of `/data/<host>.db` —
+directly: find the member row by the session's public key, unwrap the wrapped
+thread key with the private key from `~/.eleven`, decrypt the thread's
+messages, fold the vault reducer, unseal values via the keychain KEK (Touch
+ID still required — offline doesn't skip the lock; deliberately read-only —
+writes belong on the live thread). Zero network, zero server processes. All
+the crypto is client-side already; this is plumbing, not new trust. The
+crypto-complete version of this drill runs in CI (`vault_offline_test.go`
+seeds a real DB through db.go and reads it back with server code out of the
+loop).
 
-**Gate:** a restore drill — S3 fetch → `restore --db` → values verified —
-must pass (like the 2026-07-12 sops drill) before the operator vault becomes
-canonical. Until then sops remains the vault of record and this runs in
-parallel.
+**Gate:** the live drill — S3 fetch (litestream restore / a copied DB) →
+`vault get -db` → values verified — must pass (like the 2026-07-12 sops
+drill) before the operator vault becomes canonical. Until then sops remains
+the vault of record and this runs in parallel.
 
 ## What this does not do
 
