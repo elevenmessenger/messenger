@@ -114,6 +114,21 @@ export function validateManifest(m) {
   // `groupCapable` — see apps.js). Orthogonal to `scope`, which stays
   // "personal": the app still gets its own personal thread too.
   if (m.groupCapable !== undefined && typeof m.groupCapable !== "boolean") return "bad groupCapable flag";
+  // Optional space opt-in: the app may be installed FOR THE WHOLE SPACE — one
+  // shared instance in the hidden space thread, its commands available in
+  // every chat (same meaning as a built-in app's `spaceCapable` — see apps.js
+  // and docs/space-apps.md).
+  if (m.spaceCapable !== undefined && typeof m.spaceCapable !== "boolean") return "bad spaceCapable flag";
+  // Optional places-first declaration (docs/space-apps.md, phase 3): a subset
+  // of ["you","chat","space"] that must include "you" — a member app always
+  // has its author's personal instance. Overrides the boolean flags above.
+  if (m.places !== undefined) {
+    if (!Array.isArray(m.places) || !m.places.every((x) => x === "you" || x === "chat" || x === "space")) return "bad places list";
+    if (!m.places.includes("you")) return 'member-app places must include "you"';
+  }
+  // Optional one-line reason a place is off ("why can't I add this here?"),
+  // shown muted in the Apps sheet on unsupported places.
+  if (m.placeNote !== undefined && (typeof m.placeNote !== "string" || m.placeNote.length > 120)) return "bad placeNote";
   // Optional quiet opt-in: a command answering in place must not force this
   // app's personal thread into view (same meaning as a built-in app's `quiet`
   // — see apps.js, issue #227).
@@ -773,7 +788,13 @@ export function registerMemberApp({ id, manifest, source, author }) {
     // a trust decision, not a capability the code happens to have). Once set,
     // groupCapableApps() (apps.js) lists it in "Add apps" and the ordinary
     // groupapps.add/remove + per-thread fold machinery does the rest.
-    ...(manifest.groupCapable ? { groupCapable: true } : {}),
+    ...((manifest.places ? manifest.places.includes("chat") : manifest.groupCapable) ? { groupCapable: true } : {}),
+    // spaceCapable: the author opted this app into being installable FOR THE
+    // WHOLE SPACE (manifest.spaceCapable — same explicit-trust rule as
+    // groupCapable). spaceCapableApps() then lists it in the Apps sheet and
+    // the spaceapps.add/remove + space-thread fold machinery does the rest.
+    ...((manifest.places ? manifest.places.includes("space") : manifest.spaceCapable) ? { spaceCapable: true } : {}),
+    ...(typeof manifest.placeNote === "string" && manifest.placeNote ? { placeNote: manifest.placeNote } : {}),
     // quiet: the author opted this app into never forcing its personal thread
     // into view on mere activity (manifest.quiet — same meaning and same
     // enforcement path as a built-in app's `quiet`, see apps.js + issue #227).

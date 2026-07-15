@@ -76,7 +76,7 @@ export const app = defineApp({
   name: "linear",
   title: "Linear",
   glyph: "📐",
-  scope: "personal",
+  places: ["you"],
   // Only listed in New chat once Linear is linked (shell.js gates on this).
   requiresService: "linear",
   initialState: () => ({ teams: [], fetchedAt: 0, issues: {} }),

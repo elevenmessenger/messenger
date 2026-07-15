@@ -43,8 +43,9 @@ You also get, for free:
 ## What a member app can and can't use
 
 The sandbox now supports **slash commands** (with a **`defaultCommand`** so plain
-text captures), a **companion Chat view**, a **`groupCapable`** opt-in (see
-Group-capable apps), and the pure **`../format.js`** text helpers, in addition
+text captures), a **companion Chat view**, **`groupCapable`** and
+**`spaceCapable`** opt-ins (see Group-capable apps and Space-capable apps),
+and the pure **`../format.js`** text helpers, in addition
 to the surface + events core.
 These fields still do **nothing** in a member app — do not emit them:
 
@@ -122,6 +123,8 @@ export const app = defineApp({ /* fields below */ });
 | `defaultCommand` |   | The name of one of your `commands` (e.g. `"/add"`). In the companion Chat view, plain (non-slash) text runs it — so typing "buy milk" adds an item, just like To-do. Requires that command; omit if not wanted. |
 | `chatMessage`  |   | `(event) => { text, action? } \| string \| null`. Opting in makes the app a **companion** (Chat + Interface views); see Companion chat. |
 | `groupCapable` |   | `true` to let members ALSO add this app to a group chat, one shared instance for everyone; see Group-capable apps. |
+| `places`       |   | One-field declaration: a subset of `["you","chat","space"]` (must include `"you"`) — where copies of this app can live. Overrides the two flags below. |
+| `spaceCapable` |   | `true` to let a member install this app FOR THE WHOLE SPACE (⋮ → Apps, or `/cmd @everyone`): one shared instance in the hidden space thread, its commands usable from every chat; see Space-capable apps. |
 | `quiet`        |   | `true` if a command answering in place (a reply, a panel, or an event it emits) must never itself force your app's personal thread into view — it still exists and still receives every event, it just won't pop into the sidebar on its own. The host already adds an "Open `<title>`" chip to every command reply, so the member can still jump there with their own tap. |
 | `styles`       |   | A CSS string, injected once. Use the theme variables below. |
 | `incremental`  |   | `true` to keep the surface between renders and reconcile with `keyedList`. |
@@ -391,6 +394,33 @@ the app runs whatever code its author deployed.
   choice, not a secrecy one: use `ctx.me` in `render` to decide what to draw
   for the current viewer. The underlying state — and anyone determined enough
   to inspect it directly — sees everything regardless.
+
+## Space-capable apps — one shared instance for the whole space
+
+One scope up from `groupCapable`: set **`spaceCapable: true`** and a member
+can install the app **for everyone in the space** (⋮ → Apps → “For everyone
+in this space”, or `/yourcmd @everyone`). One shared instance runs for the
+whole space, backed by a hidden all-members thread, and the app’s commands
+work from **every** chat with nobody else installing anything — this is the
+scope for a shared library shape (stickers, links, a glossary). Design +
+trust model: `docs/space-apps.md`.
+
+```js
+export const app = defineApp({
+  name: "stickers",
+  title: "Stickers",
+  glyph: "🖼️",
+  spaceCapable: true,
+  // ...initialState, events, commands, render as normal
+});
+```
+
+Everything from the group-capable section applies, space-sized: the space
+instance has its own state (independent of personal and group copies); every
+member of the space can decrypt its events and snapshots (no per-member
+secrecy — render-time choices via `ctx.me` only); and installing or removing
+is any member’s call, attributed by name in the Apps sheet. The same reducer
+bar too: pure, idempotent, validating — the whole space now writes to one log.
 
 ## Formatting — safe rich text from `../format.js`
 

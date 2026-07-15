@@ -87,7 +87,6 @@ import {
   seedThread as seedAppThread,
   takeSnapshot,
   notifyLive,
-  renderSurfaces,
   renderApp as renderMiniApp,
   appByName,
   appIsQuiet,
@@ -98,6 +97,11 @@ import {
   appStateFor,
   groupCapableApps,
   groupAppsFor,
+  spaceAppsFor,
+  setSpaceThread,
+  setSpaceThreadResolver,
+  setSpaceInstallPolicy,
+  mentionableApps,
   emitAppEvent,
   messageActionsFor,
   renderInline as renderAppLine,
@@ -985,6 +989,93 @@ async function loadMemberAppsNow() {
   }
 }
 
+// ---- the space thread: space-wide apps (docs/space-apps.md) ----------------
+// One hidden, all-members thread backs every "installed for everyone" app: the
+// installs registry and each installed app's shared instance fold from ITS
+// encrypted log. The thread never appears in /api/threads (no membership rows
+// — membership is implicit server-side), so it has no sidebar row, no chat
+// view, no previews; the client fetches it explicitly here. Its key rides
+// open_key — encrypted under the instance key, like an open group's — so this
+// no-ops until the instance key arrives (onInstanceKeyReady retries).
+let spaceThreadId = null;
+
+// loadSpaceThread fetches + unwraps the space thread and folds its state
+// (registry + every space app), so command routing and the widget bar see the
+// space installs. Safe to call repeatedly — re-seeding + catch-up converge.
+async function loadSpaceThread() {
+  if (embed || !instanceKey) return;
+  try {
+    const r = await (await fetch(`/api/space-thread?token=${encodeURIComponent(session.token)}`)).json();
+    if (!r.id || !r.open_key) return; // no space installs yet
+    if (!threadKeys[r.id]) {
+      const b64 = (await decrypt(instanceKey, r.open_key)).k;
+      threadKeys[r.id] = await importKey(b64);
+      threadKeyB64[r.id] = b64;
+    }
+    spaceThreadId = r.id;
+    await seedAppState(r.id, { full: true }); // snapshot + catch-up → installs + app states
+    if (activeId) refreshGroupAppsUI(activeId); // installs may add widget-bar segments
+  } catch (e) {
+    console.error("space thread skipped:", e);
+  }
+}
+
+// resolveSpaceThread finds-or-creates the space thread — the first space-wide
+// install creates it: mint a fresh AES key, wrap it under the instance key
+// (the server can't open it), and POST. A racing creator wins harmlessly: the
+// server returns the stored row and we unwrap THEIR key. In-flight guard like
+// resolveAppThread, so a double-tap can't post twice.
+let spaceThreadCreating = null;
+function resolveSpaceThread() {
+  if (spaceThreadId) return Promise.resolve(spaceThreadId);
+  if (!instanceKey) return Promise.resolve(null); // keys still syncing — callers answer honestly
+  if (!spaceThreadCreating) {
+    spaceThreadCreating = (async () => {
+      try {
+        const { b64 } = await generateKey();
+        const open_key = await encrypt(instanceKey, { k: b64 });
+        const r = await (
+          await fetch("/api/space-thread", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ token: session.token, open_key }),
+          })
+        ).json();
+        if (!r.id || !r.open_key) return null;
+        // The STORED open_key is authoritative (a racing creator's key, when we
+        // lost) — never assume our candidate key was the one that stuck.
+        const stored = (await decrypt(instanceKey, r.open_key)).k;
+        threadKeys[r.id] = await importKey(stored);
+        threadKeyB64[r.id] = stored;
+        spaceThreadId = r.id;
+        await seedAppState(r.id, { full: true });
+        return r.id;
+      } catch (e) {
+        console.error("space thread create failed:", e);
+        return null;
+      } finally {
+        spaceThreadCreating = null;
+      }
+    })();
+  }
+  return spaceThreadCreating;
+}
+setSpaceThread(() => spaceThreadId);
+setSpaceThreadResolver(resolveSpaceThread);
+// The space-install policy (docs/space-apps.md § controls): a plaintext admin
+// setting — served as page meta, default "everyone" — plus roster roles. Read
+// fresh on every call: roles and the roster move under a live session. Note
+// the raw meta read (not gateMeta): this flag defaults OFF.
+setSpaceInstallPolicy(() => {
+  const adminsOnly = ((document.querySelector('meta[name="space-installs-admins"]') || {}).content || "0") === "1";
+  const roleOf = (uid) => ((roster || []).find((e) => e.user_id === uid) || {}).role || "";
+  return {
+    adminsOnly,
+    canInstall: !adminsOnly || roleOf(myUserId) === "admin",
+    adderOK: (uid) => roleOf(uid) === "admin",
+  };
+});
+
 // ---- local-store boot cache (#457) ----------------------------------------
 // The raw server responses the last boot saw, cloned at fetch time (before any
 // apply-side decryption touches them) and persisted as one snapshot. On the
@@ -1109,6 +1200,10 @@ async function boot() {
     // Before renderApp + connectWS on purpose: their threads and live events
     // need the proxies in the registry.
     await loadMemberAppsNow();
+    // The space thread (space-wide apps) unwraps via the instance key too —
+    // after the member apps, so their proxies exist before their space state
+    // folds. Before connectWS, so live space events find the key in place.
+    await loadSpaceThread();
     // Names are encrypted under the instance key, which is only ready now — decrypt
     // the roster and publish our own (new joiner, or migrating an old plaintext name).
     await decryptRosterLabels();
@@ -2546,6 +2641,8 @@ async function onInstanceKeyReady() {
   renderThreadList();
   // Member apps couldn't decrypt at boot without the key — register them now.
   await loadMemberAppsNow();
+  // Same for the space thread: its key travels under the instance key too.
+  await loadSpaceThread();
   await publishMyLabel();
   await refreshNamesUI();
   refreshAvatars();
@@ -3324,12 +3421,15 @@ function paintThreadHeader(id) {
   sub.onclick = isGroup ? () => showMembers() : null; // tap "N members" → member list
   sub.style.cursor = isGroup ? "pointer" : "";
   // The kebab is always available (every chat can be closed); the group-only
-  // items (add / edit / members / apps / leave) show only for groups.
+  // items (add / edit / members / leave) show only for groups. Apps shows for
+  // DMs too — the sheet's space-wide section applies to every conversation.
   document.getElementById("thread-menu-wrap").style.display = "";
-  for (const gid of ["thread-add", "thread-edit", "thread-members", "thread-apps", "thread-leave"]) {
+  for (const gid of ["thread-add", "thread-edit", "thread-members", "thread-leave"]) {
     const el = document.getElementById(gid);
     if (el) el.style.display = isGroup ? "" : "none";
   }
+  const appsItem = document.getElementById("thread-apps");
+  if (appsItem) appsItem.style.display = isGroup || (t && t.kind === "dm") ? "" : "none";
   document.getElementById("thread-pin").textContent = pinned[id] ? "Unpin chat" : "Pin chat";
   document.getElementById("thread-mute").textContent = muted[id] ? "Unmute chat" : "Mute chat";
   paintViewsMenu(id);
@@ -3373,7 +3473,7 @@ function paintViewToggle(id) {
   // takeover app (no chatMessage) owns the whole surface, and a chat-only app
   // (the setup conversation) has just its chat — neither gets a toggle.
   const companion = !!owner && appWantsChatView(owner) && !appChatOnly(owner);
-  const groupApps = !owner && chatAppFor(id) ? groupAppsFor(id) : [];
+  const groupApps = !owner ? chatWidgetApps(id) : [];
   if (!head || (!companion && !groupApps.length)) {
     if (toggle) toggle.remove();
     return;
@@ -3443,17 +3543,31 @@ function paintViewToggle(id) {
 function setAppThreadView(id, view) {
   const cur = appThreadView[id] || (threadApp[id] ? appDefaultView(threadApp[id]) : "chat");
   if (cur === view) return;
-  if (!threadApp[id] && !groupAppsFor(id).length) return;
+  if (!threadApp[id] && !chatWidgetApps(id).length) return;
   appThreadView[id] = view;
   applyAppThreadView(id);
   renderGroupAppPane(id);
   paintViewToggle(id);
 }
 
+// The apps a chat's widget bar offers: the group's own added apps plus every
+// SPACE-WIDE install — one shared instance, shown beside ANY conversation the
+// chat app renders (groups and DMs alike), which is what "installed for
+// everyone" means (docs/space-apps.md). Deduped — a group add of the same app
+// wins, the nearer scope — and space apps filtered to those with an Interface.
+function chatWidgetApps(id) {
+  if (!chatAppFor(id)) return [];
+  const out = [...groupAppsFor(id)];
+  for (const a of spaceAppsFor()) {
+    if (a.render && !out.some((g) => g.name === a.name)) out.push(a);
+  }
+  return out;
+}
+
 // The added app a group chat's Interface pane shows: the sticky per-session
 // choice while that app is still added, else the first added app (or null).
 function groupAppSelection(id) {
-  const added = groupAppsFor(id);
+  const added = chatWidgetApps(id);
   if (!added.length) return null;
   const pick = groupAppView[id];
   return added.some((a) => a.name === pick) ? pick : added[0].name;
@@ -3461,9 +3575,11 @@ function groupAppSelection(id) {
 
 // Render a group chat's selected added app into the Interface pane — the same
 // pane a companion app-thread uses, so the split CSS applies unchanged. ctx is
-// bound to the GROUP thread: the app's emits land in the group's encrypted log,
-// folded by every member. Cleared in the chat view so #interface-pane:empty
-// collapses it and the conversation takes the full width.
+// bound to the app's INSTANCE thread — the group thread for an app added here
+// (emits land in the group's encrypted log, folded by every member), the
+// SPACE thread for a space-wide install (one shared instance for the whole
+// space, whichever chat it's viewed beside). Cleared in the chat view so
+// #interface-pane:empty collapses it and the conversation takes the width.
 function renderGroupAppPane(id) {
   if (threadApp[id]) return; // a companion app-thread's pane isn't ours to touch
   const iface = document.getElementById("interface-pane");
@@ -3471,9 +3587,63 @@ function renderGroupAppPane(id) {
   const sel = groupAppSelection(id);
   if (!sel || (appThreadView[id] || "chat") === "chat") {
     iface.textContent = "";
+    delete iface.dataset.app;
+    delete iface.dataset.instance;
     return;
   }
-  renderMiniApp(id, sel, iface);
+  const instanceTid = groupAppsFor(id).some((a) => a.name === sel) ? id : spaceThreadId;
+  if (!instanceTid) return;
+  // The pane holds host chrome above the app's own root — the one-time
+  // "where this copy lives" orientation card (the places grammar,
+  // docs/space-apps.md) — so the app's render can never wipe the card.
+  // Rebuilt only when the (app, instance) pair changes; incremental apps
+  // (member-app iframes) keep their root across renders as before.
+  if (iface.dataset.app !== sel || iface.dataset.instance !== instanceTid) {
+    iface.textContent = "";
+    iface.dataset.app = sel;
+    iface.dataset.instance = instanceTid;
+    const orientation = buildPlaceCard(sel, instanceTid, instanceTid === id);
+    if (orientation) iface.appendChild(orientation);
+    const root = document.createElement("div");
+    root.className = "group-app-root";
+    iface.appendChild(root);
+  }
+  renderMiniApp(instanceTid, sel, iface.querySelector(".group-app-root"));
+}
+
+// buildPlaceCard: the one-time orientation line atop a shared app's Interface
+// pane — "shared with everyone in this chat, and only here" / "one copy shared
+// with everyone in this space". Once dismissed for a given copy it never comes
+// back (per app + instance, this device). Returns null when already seen.
+// Titles go through textContent — a member-built app's title is user content.
+function buildPlaceCard(appName, instanceTid, isChatCopy) {
+  const key = `lchat-place-seen:${appName}:${instanceTid}`;
+  try {
+    if (localStorage.getItem(key)) return null;
+  } catch {
+    return null;
+  }
+  const app = appByName(appName);
+  const card = document.createElement("div");
+  card.className = "place-card";
+  const who = document.createElement("b");
+  who.textContent = (app && (app.title || app.name)) || appName;
+  const what = document.createElement("span");
+  what.textContent = isChatCopy
+    ? "— shared with everyone in this chat, and only here." + (app && app.personal ? " Your own copy stays separate." : "")
+    : "— one copy shared with everyone in this space, from every chat.";
+  const done = document.createElement("button");
+  done.type = "button";
+  done.textContent = "✕";
+  done.setAttribute("aria-label", "Got it");
+  done.onclick = () => {
+    try {
+      localStorage.setItem(key, "1");
+    } catch {}
+    card.remove();
+  };
+  card.append(who, what, done);
+  return card;
 }
 
 // After a group thread's fold reveals or changes its added apps (open, live
@@ -3481,7 +3651,7 @@ function renderGroupAppPane(id) {
 // header widget bar, the split layout, and the Interface pane itself.
 function refreshGroupAppsUI(id) {
   if (id !== activeId || threadApp[id] || !chatAppFor(id)) return;
-  if (!groupAppsFor(id).length) delete appThreadView[id]; // last app removed → back to plain chat
+  if (!chatWidgetApps(id).length) delete appThreadView[id]; // last app removed → back to plain chat
   applyAppThreadView(id);
   paintViewToggle(id);
   renderGroupAppPane(id);
@@ -4811,14 +4981,22 @@ async function loadAppSnapshot(threadId) {
 // per-message-id dedup makes the overlap harmless. Called on each fresh fold
 // build (right after resetThread); seedThread itself is a no-op if the thread
 // already has live folded state.
-async function seedAppState(threadId) {
+// With no snapshot yet it normally does nothing — an ordinary thread's open
+// folds its window anyway. `opts.full` folds the whole log from 0 in that case,
+// for the SPACE thread: nobody ever "opens" it (no feed build folds for it),
+// and its first snapshot may not have been saved yet (saves debounce), so
+// without this a fresh boot would miss every install (loadSpaceThread).
+async function seedAppState(threadId, opts = {}) {
   if (!threadKeys[threadId]) return;
   const snap = await loadAppSnapshot(threadId);
-  if (!snap || !snap.states) return;
-  seedAppThread(threadId, snap.states, snap.upTo || 0);
+  if (snap && snap.states) {
+    seedAppThread(threadId, snap.states, snap.upTo || 0);
+  } else if (!opts.full) {
+    return;
+  }
   // Catch up: fold events the snapshot doesn't cover. Pages of 200, bounded —
   // a thread that somehow accrued more unfolded pages just waits for next open.
-  let after = snap.upTo || 0;
+  let after = (snap && snap.states && snap.upTo) || 0;
   for (let page = 0; page < 20; page++) {
     let msgs = [];
     try {
@@ -5345,6 +5523,8 @@ setSetupBridge({
         botsEnabled: s.bots_enabled !== false,
         appsEnabled: s.apps_enabled !== false,
         memberAppsEnabled: s.member_apps_enabled !== false,
+        // Space-install policy (default off — everyone may add space-wide).
+        spaceInstallsAdmins: s.space_installs_admins === true,
         updateAuto: !!s.update_auto,
         updateDownload: !!s.update_download,
         updateChannel: s.update_channel || "stable",
@@ -6145,7 +6325,7 @@ function applyAppThreadView(id) {
   // neither can inherit a stale one.
   if (threadApp[id] && appWantsChatView(threadApp[id]) && !appChatOnly(threadApp[id]))
     tv.dataset.appView = appThreadView[id] || appDefaultView(threadApp[id]);
-  else if (!threadApp[id] && chatAppFor(id) && groupAppsFor(id).length) tv.dataset.appView = appThreadView[id] || "chat";
+  else if (!threadApp[id] && chatWidgetApps(id).length) tv.dataset.appView = appThreadView[id] || "chat";
   else delete tv.dataset.appView;
 }
 
@@ -6175,7 +6355,9 @@ function renderActiveSurfaces() {
     // A group chat with an added app in view: its Interface pane folds off the
     // same log, so redraw it alongside the conversation.
     renderGroupAppPane(activeId);
-  } else renderSurfaces(activeId, document.getElementById("app-surface"));
+  }
+  // (The legacy ambient shared-app panel is gone — #405: chat-place apps
+  // render through the widget bar's Interface pane above.)
 }
 
 // Unsend a message (server deletes it for everyone if we're the author).
@@ -6300,6 +6482,10 @@ async function resyncActive() {
   try {
     await loadThreads();
     renderThreadList();
+    // The space thread isn't in the list above (no membership rows), so pull
+    // it separately — installs or space-app events posted while the socket was
+    // down must not leave this session's routing and widget bar stale.
+    await loadSpaceThread();
     await catchUpActiveMessages();
     // Whatever we just caught up on in the open thread, the user is looking at
     // — advance the synced watermark (only now that last_at is current).
@@ -6446,6 +6632,12 @@ function connectWS() {
         await loadThreads();
         renderThreadList();
       }
+      return;
+    }
+    if (msg.type === "space_thread") {
+      // Someone just created the space thread (their first space-wide app
+      // install). Fetch + unwrap it now so the install reaches this tab live.
+      await loadSpaceThread();
       return;
     }
     if (msg.type === "label") {
@@ -6720,6 +6912,16 @@ function connectWS() {
         foldEvent(tid, payload, { id: msg.id, ts: payload.ts });
         foldAppEventBubble(tid, owner, payload, { id: msg.id, ts: payload.ts });
         if (tid === activeId) renderActiveSurfaces();
+      } else if (spaceThreadId && tid === spaceThreadId) {
+        // A space-thread event: the install registry or a space app's shared
+        // state changed. No chat surface renders the space log — refresh the
+        // space-app surfaces instead: the widget bar (installs add/remove
+        // segments in every chat) and the open Interface pane (its state just
+        // folded). Live notices still speak via notifyLive below.
+        foldEvent(tid, payload, { id: msg.id, ts: payload.ts });
+        notifyLive(tid, payload);
+        if (activeId) refreshGroupAppsUI(activeId);
+        return;
       } else {
         foldEvent(tid, payload, { id: msg.id, ts: payload.ts });
         // A group/DM chat: the event also projects into the conversation (an
@@ -6729,7 +6931,7 @@ function connectWS() {
           renderActiveSurfaces();
           // An app was added or removed: the header widget bar (and possibly
           // the visible pane) changes for everyone, live.
-          if ((appForType(payload.type) || {}).name === "groupapps") refreshGroupAppsUI(tid);
+          if ((appForType(payload.type) || {}).name === "installs") refreshGroupAppsUI(tid);
         }
       }
       notifyLive(tid, payload);
@@ -7667,8 +7869,14 @@ function typeaheadItems(tok) {
     const hasBot = threadHasBot(activeId); // bot commands only where a bot can answer them
     // Contextual: inside an app-thread its local commands lead and its global
     // aliases drop out (commandCatalog handles both when given the thread).
+    // Rank by NEARNESS of the place the command's data lands (the places
+    // grammar): this chat's shared copy first, the space's next, then
+    // everything personal/utility, bot-answered verbs last. Stable within a
+    // rank, so registration order still breaks ties.
+    const rank = (c) => (c.bot ? 3 : c.place === "chat" ? 0 : c.place === "space" ? 1 : 2);
     return commandCatalog(activeId)
       .filter((c) => (!c.bot || hasBot) && c.name.slice(1).toLowerCase().startsWith(q))
+      .sort((a, b) => rank(a) - rank(b))
       .slice(0, 8)
       .map((c) => ({ command: c.name, desc: c.desc, args: c.args, insert: c.name + " " }));
   }
@@ -7676,9 +7884,12 @@ function typeaheadItems(tok) {
     return emojiMatches(tok.query, 8).map((m) => ({ glyph: m.emoji, code: m.code, insert: m.emoji }));
   }
   const q = tok.query.toLowerCase();
-  // Apps added to THIS chat are mentionable too — "@To-do buy milk" runs the
-  // app's default command in place (see runAppMention). They rank after people.
-  const appMatches = (activeId && !threadApp[activeId] ? groupAppsFor(activeId) : [])
+  // Apps added to THIS chat — plus space-wide installs, mentionable in every
+  // chat — are mentionable too: "@To-do buy milk" runs the app's default
+  // command in place (see runAppMention). Same list the parser resolves
+  // against (mentionableApps), so nothing is suggested that wouldn't run —
+  // or runnable but never suggested. They rank after people.
+  const appMatches = (activeId && !threadApp[activeId] ? mentionableApps(activeId) : [])
     .filter((a) => a.defaultCommand && (a.title || a.name).toLowerCase().includes(q))
     .map((a) => ({ name: a.title || a.name, glyph: a.glyph || "▦", insert: "@" + (a.title || a.name) + " " }));
   return [

@@ -47,8 +47,17 @@ import {
   groupAppsApp,
   groupAppsFor,
   groupCapableApps,
+  spaceAppsApp,
+  spaceAppsFor,
+  spaceCapableApps,
+  spaceAppInfo,
+  installSpaceApp,
+  setSpaceInstallPolicy,
+  setSpaceThread,
+  setSpaceThreadResolver,
   parseAppMention,
   parseHere,
+  parseEveryone,
   runAppMention,
   setThreadIsGroup,
   setCommandPanelHost,
@@ -371,9 +380,10 @@ await test("plain text with a time becomes a reminder; timeless text gets asked 
   setAppThreadResolver(async () => "todoThread"); // restore for later tests
 });
 
-await test("bare /add in the To-do thread shows its usage line (error replies render in-thread)", () => {
+await test("bare /add in the To-do thread shows its usage line (error replies render in-thread)", async () => {
   const replies = [];
   assert.equal(runCommand("/add", "todoThread", (r) => replies.push(r)), true);
+  await tick(); // replies land after instanceThread's (uniform) await
   assert.equal(replies.length, 1);
   assert.match(replies[0].text, /Usage: \/add/);
 });
@@ -1547,7 +1557,7 @@ await test("groupAppsFor resolves added apps, filtering unknown and non-group-ca
   resetThread("grp1");
   foldEvent("grp1", { type: "groupapps.add", app: "todo", name: "Ana" }, { id: 1 });
   foldEvent("grp1", { type: "groupapps.add", app: "flarp", name: "Ana" }, { id: 2 }); // unknown → inert
-  foldEvent("grp1", { type: "groupapps.add", app: "poll", name: "Ana" }, { id: 3 }); // not groupCapable → inert
+  foldEvent("grp1", { type: "groupapps.add", app: "connect", name: "Ana" }, { id: 3 }); // not groupCapable → inert
   assert.deepEqual(groupAppsFor("grp1").map((a) => a.name), ["todo"]);
   foldEvent("grp1", { type: "groupapps.remove", app: "todo" }, { id: 4 });
   assert.deepEqual(groupAppsFor("grp1"), []);
@@ -1560,8 +1570,8 @@ await test("the group-capable roster: shared-list apps in, credential-backed app
   // Their state derives from one member's private service credentials — sharing
   // those needs its own design, so they stay personal-only on purpose.
   for (const n of ["connect", "dnsimple"]) assert.ok(!names.includes(n), n + " stays personal-only");
-  // Poll/Whiteboard already run in every chat via the shared-panel model.
-  for (const n of ["poll", "board"]) assert.ok(!names.includes(n), n + " is scope:shared, not added");
+  // Poll/Whiteboard are chat-place apps since the ambient panel retired (#405).
+  for (const n of ["poll", "board"]) assert.ok(names.includes(n), n + " lives in chats now");
 });
 
 await test("Reminders' fire bubble drops 'you asked me' in a group", () => {
@@ -1695,13 +1705,301 @@ await test("the / catalog says where a group-capable command lands", () => {
   resetThread("grp7");
   setThreadIsGroup((id) => id === "grp7");
   const desc = (list) => list.find((c) => c.name === "/todo").desc;
-  assert.match(desc(commandCatalog("grp7")), /yours — @here to share$/);
+  assert.match(desc(commandCatalog("grp7")), /just for you — @here to share$/);
   foldEvent("grp7", { type: "groupapps.add", app: "todo", name: "Ana" }, { id: 1 });
   assert.match(desc(commandCatalog("grp7")), /shared in this chat$/);
-  // Outside a group the hint would be noise — the plain desc stands.
-  assert.equal(desc(commandCatalog("chatX")), "Add a to-do");
+  // Outside a group the @here hint would be noise — but the PLACE still
+  // shows: every app command names where its data lands (the places grammar).
+  assert.equal(desc(commandCatalog("chatX")), "Add a to-do · just for you");
   setThreadIsGroup(null);
   resetThread("grp7");
+});
+
+// ---- space-wide apps (spaceapps registry + space routing) -------------------
+// docs/space-apps.md. A synthetic app stands in for the member-built case (a
+// sticker library): personal + groupCapable + spaceCapable, so the routing
+// precedence — local → this chat's instance → the space instance → personal —
+// is exercised end to end.
+
+const stickers = defineApp({
+  name: "stickers",
+  title: "Stickers",
+  glyph: "🖼️",
+  personal: true,
+  groupCapable: true,
+  spaceCapable: true,
+  initialState: () => ({ items: [] }),
+  events: {
+    "stickers.add": (s, e) => (e.id && e.text ? { items: addItem(s.items, { id: e.id, text: e.text }) } : s),
+  },
+  commands: {
+    "/sticker": {
+      desc: "Post a sticker",
+      args: "<text>",
+      run: (args, ctx) => {
+        if (args) ctx.emit({ type: "stickers.add", id: ctx.id(), text: args });
+      },
+    },
+  },
+  defaultCommand: "/sticker",
+  render() {},
+});
+const spaceReduce = spaceAppsApp.reduce;
+
+await test("spaceapps: adds fold idempotently, removes drop, malformed no-op", () => {
+  let s = spaceReduce(undefined, { type: "spaceapps.add", app: "stickers", name: "Ana", uid: "uA", ts: 5 });
+  assert.deepEqual(s, { apps: [{ id: "stickers", by: "Ana", uid: "uA", ts: 5 }] });
+  // Re-installing (another member, a refold) is a no-op — the id IS the app name.
+  const s2 = spaceReduce(s, { type: "spaceapps.add", app: "stickers", name: "Bob", ts: 9 });
+  assert.deepEqual(s2.apps, s.apps);
+  // Unknown app names still fold (state converges across client versions).
+  s = spaceReduce(s, { type: "spaceapps.add", app: "flarp", name: "Bob", ts: 9 });
+  assert.equal(s.apps.length, 2);
+  s = spaceReduce(s, { type: "spaceapps.remove", app: "stickers" });
+  assert.deepEqual(s.apps.map((a) => a.id), ["flarp"]);
+  // Hostile / malformed events are no-ops, never a crash (Invariant #8).
+  assert.equal(spaceReduce(s, { type: "spaceapps.add" }), s);
+  assert.equal(spaceReduce(s, { type: "spaceapps.add", app: 7 }), s);
+  assert.deepEqual(spaceReduce(s, { type: "spaceapps.remove", app: "missing" }).apps, s.apps);
+});
+
+await test("parseEveryone: leading @everyone only, breaking on whitespace", () => {
+  assert.deepEqual(parseEveryone("@everyone tada"), { rest: "tada" });
+  assert.deepEqual(parseEveryone("@everyone"), { rest: "" });
+  assert.deepEqual(parseEveryone("  @everyone   tada  "), { rest: "tada" });
+  assert.equal(parseEveryone("@everyones party"), null);
+  assert.equal(parseEveryone("tada @everyone"), null);
+  assert.equal(parseEveryone(""), null);
+});
+
+await test("spaceAppsFor resolves installs against the registry, filtering unknown and non-space-capable", () => {
+  resetThread("spaceT");
+  setSpaceThread(() => "spaceT");
+  foldEvent("spaceT", { type: "spaceapps.add", app: "stickers", name: "Ana", ts: 5 }, { id: 1 });
+  foldEvent("spaceT", { type: "spaceapps.add", app: "flarp", name: "Ana" }, { id: 2 }); // unknown → inert
+  foldEvent("spaceT", { type: "spaceapps.add", app: "connect", name: "Ana" }, { id: 3 }); // not spaceCapable → inert
+  assert.deepEqual(spaceAppsFor().map((a) => a.name), ["stickers"]);
+  assert.deepEqual(spaceAppInfo("stickers"), { by: "Ana", ts: 5 });
+  assert.equal(spaceAppInfo("connect"), null, "an inert install still isn't attributed as one");
+  // No space thread known (fresh boot, key not here yet) → nothing is installed.
+  setSpaceThread(null);
+  assert.deepEqual(spaceAppsFor(), []);
+  setSpaceThread(() => "spaceT");
+  foldEvent("spaceT", { type: "spaceapps.remove", app: "stickers" }, { id: 4 });
+  assert.deepEqual(spaceAppsFor(), []);
+  setSpaceThread(null);
+  resetThread("spaceT");
+});
+
+await test("the space-capable roster: bookmarks in, credential-backed apps out", () => {
+  const names = spaceCapableApps().map((a) => a.name);
+  assert.ok(names.includes("bookmarks"), "bookmarks is the built-in reference space app");
+  assert.ok(names.includes("stickers"), "the synthetic member-app stand-in");
+  for (const n of ["connect", "dnsimple"]) assert.ok(!names.includes(n), n + " stays personal-only");
+});
+
+await test("a space-installed app's command targets the SPACE instance from any chat", async () => {
+  resetThread("spaceT");
+  setSpaceThread(() => "spaceT");
+  foldEvent("spaceT", { type: "spaceapps.add", app: "stickers", name: "Ana" }, { id: 1 });
+  const sent = [];
+  const replies = [];
+  setEmitTransport((threadId, event) => (sent.push({ threadId, event }), Promise.resolve(true)));
+  // Resolver poisoned: a space-installed app's command must NOT open a
+  // personal app-thread — the shared space instance claims the verb.
+  setAppThreadResolver(async () => {
+    throw new Error("space-scoped commands never route to the personal thread");
+  });
+  assert.equal(runCommand("/sticker high five", "chatX", (r) => replies.push(r)), true);
+  await tick();
+  setAppThreadResolver(async () => "todoThread"); // restore for later tests
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].threadId, "spaceT", "the event lands in the space thread");
+  assert.equal(sent[0].event.type, "stickers.add");
+  assert.equal(sent[0].event.text, "high five");
+  setSpaceThread(null);
+  resetThread("spaceT");
+});
+
+await test("a space install never steals the verb inside the app's OWN thread", async () => {
+  resetThread("spaceT");
+  setSpaceThread(() => "spaceT");
+  foldEvent("spaceT", { type: "spaceapps.add", app: "stickers", name: "Ana" }, { id: 1 });
+  // Typed inside the stickers app-thread itself, /sticker addresses THAT
+  // instance — the one you're looking at — not the space copy.
+  setThreadOwner((id) => (id === "stickersThread" ? "stickers" : null));
+  const sent = [];
+  setEmitTransport((threadId, event) => (sent.push({ threadId, event }), Promise.resolve(true)));
+  assert.equal(runCommand("/sticker mine", "stickersThread"), true);
+  await tick();
+  assert.equal(sent[0].threadId, "stickersThread", "the own thread wins over the space instance");
+  setThreadOwner((id) => null);
+  setSpaceThread(null);
+  resetThread("spaceT");
+});
+
+await test("a group add is the NEARER scope: it beats the space install in that chat", async () => {
+  resetThread("spaceT");
+  resetThread("grp8");
+  setSpaceThread(() => "spaceT");
+  foldEvent("spaceT", { type: "spaceapps.add", app: "stickers", name: "Ana" }, { id: 1 });
+  foldEvent("grp8", { type: "groupapps.add", app: "stickers", name: "Ana" }, { id: 1 });
+  const sent = [];
+  setEmitTransport((threadId, event) => (sent.push({ threadId, event }), Promise.resolve(true)));
+  assert.equal(runCommand("/sticker in the group", "grp8"), true);
+  await tick();
+  assert.equal(sent[0].threadId, "grp8", "the chat's own instance wins where it exists");
+  // …and elsewhere the space instance still claims the verb.
+  assert.equal(runCommand("/sticker elsewhere", "chatX"), true);
+  await tick();
+  assert.equal(sent[1].threadId, "spaceT");
+  setSpaceThread(null);
+  resetThread("spaceT");
+  resetThread("grp8");
+});
+
+await test("/sticker @everyone installs for the space AND files the trailing text there", async () => {
+  resetThread("spaceT");
+  setSpaceThread(() => "spaceT");
+  setSpaceThreadResolver(async () => "spaceT");
+  const sent = [];
+  const replies = [];
+  setEmitTransport((threadId, event) => (sent.push({ threadId, event }), Promise.resolve(true)));
+  setAppThreadResolver(async () => {
+    throw new Error("@everyone never routes to the personal thread");
+  });
+  assert.equal(runCommand("/sticker @everyone tada", "chatX", (r) => replies.push(r)), true);
+  await tick();
+  setAppThreadResolver(async () => "todoThread"); // restore for later tests
+  assert.equal(sent.length, 2);
+  assert.deepEqual([sent[0].threadId, sent[0].event.type, sent[0].event.app], ["spaceT", "spaceapps.add", "stickers"]);
+  assert.deepEqual([sent[1].threadId, sent[1].event.type, sent[1].event.text], ["spaceT", "stickers.add", "tada"]);
+  // A bare "@everyone" is JUST the install, confirmed privately (no chat
+  // surface shows the space log, so the reply is the feedback).
+  foldEvent("spaceT", { type: "spaceapps.add", app: "stickers", name: "Ana" }, { id: 1 });
+  const sent2 = [];
+  setEmitTransport((threadId, event) => (sent2.push(event), Promise.resolve(true)));
+  assert.equal(runCommand("/sticker @everyone", "chatX", (r) => replies.push(r)), true);
+  await tick();
+  assert.deepEqual(sent2, [], "already installed + no text → nothing to emit");
+  assert.match(replies[replies.length - 1].text, /added for everyone/i);
+  setSpaceThreadResolver(null);
+  setSpaceThread(null);
+  resetThread("spaceT");
+});
+
+await test("@everyone for an app that isn't space-capable explains instead of mis-filing", async () => {
+  const sent = [];
+  const replies = [];
+  setEmitTransport((threadId, event) => (sent.push(event), Promise.resolve(true)));
+  assert.equal(runCommand("/vault @everyone secret", "chatX", (r) => replies.push(r)), true);
+  await tick();
+  assert.equal(sent.length, 0, "nothing emitted — the text is not silently filed anywhere");
+  assert.match(replies[0].text, /can't be installed for the whole space/);
+});
+
+await test("installSpaceApp answers false when the space thread can't be resolved (keys syncing)", async () => {
+  setSpaceThread(null);
+  setSpaceThreadResolver(async () => null);
+  assert.equal(await installSpaceApp(stickers), false);
+  setSpaceThreadResolver(null);
+});
+
+await test("the / catalog labels a space-installed command in EVERY chat", () => {
+  resetThread("spaceT");
+  setSpaceThread(() => "spaceT");
+  const desc = (list) => list.find((c) => c.name === "/sticker").desc;
+  assert.equal(desc(commandCatalog("chatX")), "Post a sticker · just for you");
+  foldEvent("spaceT", { type: "spaceapps.add", app: "stickers", name: "Ana" }, { id: 1 });
+  assert.match(desc(commandCatalog("chatX")), /for everyone in this space$/);
+  // In a group that ALSO added it, the nearer scope's label wins.
+  resetThread("grp9");
+  setThreadIsGroup((id) => id === "grp9");
+  foldEvent("grp9", { type: "groupapps.add", app: "stickers", name: "Ana" }, { id: 1 });
+  assert.match(desc(commandCatalog("grp9")), /shared in this chat$/);
+  setThreadIsGroup(null);
+  setSpaceThread(null);
+  resetThread("spaceT");
+  resetThread("grp9");
+});
+
+await test("places: one declaration, both generations agree", () => {
+  const p = defineApp({ name: "ptest", title: "P", glyph: "▣", places: ["you", "space"], initialState: () => ({}), events: { "ptest.x": (s) => s } });
+  assert.equal(p.personal, true);
+  assert.equal(p.groupCapable, false);
+  assert.equal(p.spaceCapable, true);
+  assert.equal(p.listed, true);
+  // …and legacy flag declarations gain a derived places array.
+  assert.deepEqual(todoApp.places, ["you", "chat", "space"]);
+  assert.deepEqual(bookmarksApp.places, ["you", "chat", "space"]);
+  assert.deepEqual(emojiApp.places, [], "a utility app lives nowhere — host-mounted only");
+});
+
+await test("the catalog carries a machine-readable place for ranking", () => {
+  resetThread("spaceT");
+  setSpaceThread(() => "spaceT");
+  foldEvent("spaceT", { type: "spaceapps.add", app: "stickers", name: "Ana" }, { id: 1 });
+  const by = (list, name) => list.find((c) => c.name === name);
+  const cat = commandCatalog("chatX");
+  assert.equal(by(cat, "/sticker").place, "space");
+  assert.equal(by(cat, "/todo").place, "you");
+  assert.equal(by(cat, "/emoji").place, "", "a stateless utility command names no place");
+  resetThread("grp10");
+  foldEvent("grp10", { type: "groupapps.add", app: "stickers", name: "Ana" }, { id: 1 });
+  assert.equal(by(commandCatalog("grp10"), "/sticker").place, "chat", "the nearer copy wins the label too");
+  setSpaceThread(null);
+  resetThread("spaceT");
+  resetThread("grp10");
+});
+
+await test("admins-only policy: non-admin adds refuse with honest copy; reads filter by adder", async () => {
+  resetThread("spaceT");
+  setSpaceThread(() => "spaceT");
+  // Non-admin adds folded into the registry: uid-carrying items filter at
+  // read time while the policy holds; pre-uid items are grandfathered.
+  foldEvent("spaceT", { type: "spaceapps.add", app: "stickers", name: "Mal", uid: "uMal" }, { id: 1 });
+  foldEvent("spaceT", { type: "spaceapps.add", app: "bookmarks", name: "Old" }, { id: 2 }); // pre-uid log
+  setSpaceInstallPolicy(() => ({ adminsOnly: true, canInstall: false, adderOK: (uid) => uid === "uAdmin" }));
+  assert.deepEqual(spaceAppsFor().map((a) => a.name), ["bookmarks"], "non-admin install inert; grandfathered kept");
+  // …and @everyone from a non-admin explains instead of emitting.
+  const sent = [];
+  const replies = [];
+  setEmitTransport((threadId, event) => (sent.push(event), Promise.resolve(true)));
+  assert.equal(runCommand("/sticker @everyone tada", "chatX", (r) => replies.push(r)), true);
+  await tick();
+  assert.equal(sent.length, 0);
+  assert.match(replies[0].text, /Only admins can add apps for everyone/);
+  // Policy off again: the filtered install reappears — read-time is reversible.
+  setSpaceInstallPolicy(null);
+  assert.deepEqual(spaceAppsFor().map((a) => a.name).sort(), ["bookmarks", "stickers"]);
+  setSpaceThread(null);
+  resetThread("spaceT");
+});
+
+await test("/help teaches the routing sentence in the same words the typeahead uses", async () => {
+  const replies = [];
+  assert.equal(runCommand("/help", "chatX", (r) => replies.push(r)), true);
+  await tick();
+  assert.match(replies[0].text, /nearest copy of its app/, "the one routing sentence rides every /help");
+  assert.match(replies[0].text, /just for you/, "personal commands name their place in the list");
+});
+
+await test("@-mentioning a space-installed app works in any chat and targets the space instance", async () => {
+  resetThread("spaceT");
+  setSpaceThread(() => "spaceT");
+  foldEvent("spaceT", { type: "spaceapps.add", app: "stickers", name: "Ana" }, { id: 1 });
+  const m = parseAppMention("@Stickers party time", "chatX");
+  assert.equal(m.app.name, "stickers");
+  assert.equal(m.args, "party time");
+  const sent = [];
+  setEmitTransport((threadId, event) => (sent.push({ threadId, event }), Promise.resolve(true)));
+  assert.equal(runAppMention("@Stickers party time", "chatX", () => {}), true);
+  await tick();
+  assert.equal(sent[0].threadId, "spaceT", "the mention acts on the space instance");
+  assert.equal(sent[0].event.type, "stickers.add");
+  setSpaceThread(null);
+  assert.equal(parseAppMention("@Stickers party time", "chatX"), null, "no space thread → no space mentions");
+  resetThread("spaceT");
 });
 
 await test("runAppMention: a bare mention gets the usage reply; plain text never matches", async () => {

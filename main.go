@@ -465,6 +465,12 @@ func (s *Server) handler() http.Handler {
 	// Instance key + profile photos: a shared key for all-members content (avatars).
 	mux.HandleFunc("GET /api/instance-key", s.getInstanceKey)
 	mux.HandleFunc("POST /api/instance-key", s.postInstanceKey)
+
+	// The space thread — the hidden all-members thread backing space-wide apps
+	// (spacethread.go, docs/space-apps.md).
+	mux.HandleFunc("GET /api/space-thread", s.getSpaceThread)
+	mux.HandleFunc("POST /api/space-thread", s.postSpaceThread)
+	mux.HandleFunc("POST /api/admin/space-thread/reset", s.resetSpaceThreadHandler)
 	mux.HandleFunc("POST /api/instance-key/nudge", s.nudgeInstanceKey)
 	mux.HandleFunc("POST /api/admin/instance-key/reset", s.resetInstanceKeyHandler)
 	// Tiers: admin-curated member sets with their own keys (docs/community-and-tiers.md).
@@ -725,6 +731,8 @@ func (s *Server) servePage(name string) http.HandlerFunc {
 		page = strings.ReplaceAll(page, "__ENABLE_BOTS__", boolStr(s.db.botsEnabled()))
 		page = strings.ReplaceAll(page, "__ENABLE_APPS__", boolStr(s.db.appsEnabled()))
 		page = strings.ReplaceAll(page, "__ENABLE_MEMBER_APPS__", boolStr(s.db.memberAppsEnabled()))
+		// Space-install policy (client-enforced; see db.spaceInstallsAdmins).
+		page = strings.ReplaceAll(page, "__SPACE_INSTALLS_ADMINS__", boolStr(s.db.spaceInstallsAdmins()))
 		// The welcome page's "Get the app" destination; empty hides the button.
 		page = strings.ReplaceAll(page, "__APP_STORE_URL__", html.EscapeString(s.appStoreURL))
 		// The home server the chat page enrols into for passkey backup.
@@ -1576,6 +1584,13 @@ func (s *Server) postThreadName(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusForbidden, "not a thread member")
 		return
 	}
+	// The space thread has no name to set (no sidebar row, no chat view) —
+	// with implicit membership every member would pass the gate above, so
+	// fence the write off rather than leave a pointless scribble surface.
+	if s.db.threadKind(threadID) == "space" {
+		httpError(w, http.StatusBadRequest, "the space thread has no name")
+		return
+	}
 	if err := s.db.setThreadName(threadID, body.NameBlob); err != nil {
 		httpError(w, http.StatusInternalServerError, "db error")
 		return
@@ -2393,6 +2408,12 @@ func (s *Server) postThreadAvatar(w http.ResponseWriter, r *http.Request) {
 	threadID := r.PathValue("id")
 	if !s.db.threadMember(threadID, uid) {
 		httpError(w, http.StatusForbidden, "not a thread member")
+		return
+	}
+	// Same fence as postThreadName: the space thread renders nowhere, so a
+	// photo on it is only a scribble surface implicit membership would open.
+	if s.db.threadKind(threadID) == "space" {
+		httpError(w, http.StatusBadRequest, "the space thread has no photo")
 		return
 	}
 	if err := s.db.setThreadAvatar(threadID, body.BlobID); err != nil {
@@ -4306,21 +4327,22 @@ func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"user_invites":        s.db.usersCanInvite(),
-		"ai_enabled":          s.db.aiEnabled(),
-		"bots_enabled":        s.db.botsEnabled(),
-		"apps_enabled":        s.db.appsEnabled(),
-		"member_apps_enabled": s.db.memberAppsEnabled(),
-		"admin_name":          s.db.getAdminName(),
-		"admin_email":         s.db.getAdminEmail(),
-		"description":         s.db.getGroupDescription(),
-		"setup_complete":      s.db.setupComplete(),
-		"update_auto":         s.db.updateAuto(),
-		"update_download":     s.db.updateDownload(),
-		"update_channel":      s.db.updateChannel(),
-		"update_pin":          s.db.updatePin(),
-		"update_major":        s.db.updateMajor(),
-		"update":              s.updateInfo(),
+		"user_invites":          s.db.usersCanInvite(),
+		"ai_enabled":            s.db.aiEnabled(),
+		"bots_enabled":          s.db.botsEnabled(),
+		"apps_enabled":          s.db.appsEnabled(),
+		"member_apps_enabled":   s.db.memberAppsEnabled(),
+		"space_installs_admins": s.db.spaceInstallsAdmins(),
+		"admin_name":            s.db.getAdminName(),
+		"admin_email":           s.db.getAdminEmail(),
+		"description":           s.db.getGroupDescription(),
+		"setup_complete":        s.db.setupComplete(),
+		"update_auto":           s.db.updateAuto(),
+		"update_download":       s.db.updateDownload(),
+		"update_channel":        s.db.updateChannel(),
+		"update_pin":            s.db.updatePin(),
+		"update_major":          s.db.updateMajor(),
+		"update":                s.updateInfo(),
 	})
 }
 
@@ -4339,6 +4361,8 @@ func (s *Server) setSettings(w http.ResponseWriter, r *http.Request) {
 		BotsEnabled       *bool `json:"bots_enabled"`
 		AppsEnabled       *bool `json:"apps_enabled"`
 		MemberAppsEnabled *bool `json:"member_apps_enabled"`
+		// Space-install policy: true = only admins may add apps for everyone.
+		SpaceInstallsAdmins *bool `json:"space_installs_admins"`
 		// The setup conversation marks itself done (or the admin dismisses it).
 		SetupComplete *bool `json:"setup_complete"`
 		// The photo's alt text, editable without re-uploading the image (the
@@ -4426,6 +4450,12 @@ func (s *Server) setSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.MemberAppsEnabled != nil {
 		if err := s.db.setMemberAppsEnabled(*body.MemberAppsEnabled); err != nil {
+			httpError(w, http.StatusInternalServerError, "db error")
+			return
+		}
+	}
+	if body.SpaceInstallsAdmins != nil {
+		if err := s.db.setSpaceInstallsAdmins(*body.SpaceInstallsAdmins); err != nil {
 			httpError(w, http.StatusInternalServerError, "db error")
 			return
 		}

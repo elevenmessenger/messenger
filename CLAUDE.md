@@ -134,6 +134,13 @@ in, so deploy is one file (no cgo).
   unattended by the sidecar's charter host (`internal/bot/charter.go`,
   `botbuild.go`, `task.go`, `chartersched.go`). Design + trust model
   `docs/member-bots.md`.
+- `spacethread.go` — **space-wide apps**: the hidden, all-members "space
+  thread" backing apps installed *for the whole space* (`spaceCapable`) — one
+  shared instance per app, its commands available in every chat. Implicit
+  membership (every non-agent member; no rows), key via `open_key` under the
+  instance key, and the install registry is `spaceapps.add/remove` fold events
+  in its log — the server never learns which apps. Design + trust model
+  `docs/space-apps.md`.
 - `push.go` — Web Push (self-hosted VAPID, `SherClockHolmes/webpush-go`).
 - The **bot sidecar** (Claude / Eleven): a separate headless process
   that is just another E2EE member; holds bot private keys + the

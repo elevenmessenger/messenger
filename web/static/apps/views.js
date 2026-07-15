@@ -119,7 +119,7 @@ export const viewsApp = defineApp({
   name: "views",
   title: "Views",
   glyph: "▤",
-  scope: "system", // a registry + a panel, not a chat surface — never listed
+  places: [], // a registry + a panel, not a chat surface — never listed
   initialState: () => ({ views: [] }),
   events: {
     // Create and update share the sanitizer: an update is a full replacement

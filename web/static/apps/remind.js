@@ -159,12 +159,13 @@ export const app = defineApp({
   blurb: schema.blurb, // sidebar subtitle before first use (sync w/ native)
   glyph: schema.glyph,
   logo: ICON_ALARM_CLOCK,
-  scope: "personal",
   // Also addable to a group chat (⋮ → Add apps): shared reminders for the whole
   // group — the server delivers remind.fire into the GROUP thread, so every
   // member folds it, sees the bubble, and gets the push. Same events, same
   // folds, a different thread; /remind there scopes to the group instance.
-  groupCapable: true,
+  // Yours, a chat's, or the whole space's — the same reducer serves every
+  // copy; only the thread differs (the places model, docs/space-apps.md).
+  places: ["you", "chat", "space"],
   initialState: schemaInitialState(schema),
   events: schemaEvents(schema),
   commands: {

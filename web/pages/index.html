@@ -11,6 +11,9 @@
 <meta name="enable-bots" content="__ENABLE_BOTS__" />
 <meta name="enable-apps" content="__ENABLE_APPS__" />
 <meta name="enable-member-apps" content="__ENABLE_MEMBER_APPS__" />
+<!-- Space-install policy (admin setting, default off): "1" = only admins may
+     add apps for everyone in the space. Client-enforced — see docs/space-apps.md. -->
+<meta name="space-installs-admins" content="__SPACE_INSTALLS_ADMINS__" />
 <title>__GROUP_NAME__</title>
 <!-- Native wrapper detection: the Mac app's user agent carries "lchatMac". Tag the
      document so CSS can adopt native conventions (e.g. drop web hand cursors). -->
@@ -205,7 +208,9 @@
               <button class="menu-item" id="thread-add" role="menuitem">Add people</button>
               <button class="menu-item" id="thread-edit" role="menuitem">Edit group</button>
               <button class="menu-item" id="thread-members" role="menuitem">View members</button>
-              <button class="menu-item" id="thread-apps" role="menuitem">Add apps</button>
+              <!-- "Apps", not "Add apps": the sheet manages two scopes now (this
+                   chat + the whole space) and shows in DMs too. -->
+              <button class="menu-item" id="thread-apps" role="menuitem">Apps</button>
               <button class="menu-item" id="thread-pin" role="menuitem">Pin chat</button>
               <button class="menu-item" id="thread-mute" role="menuitem">Mute chat</button>
               <button class="menu-item" id="thread-close" role="menuitem">Close chat</button>

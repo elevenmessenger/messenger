@@ -160,8 +160,10 @@ export const app = defineApp({
   blurb: "Keep secrets safe", // sidebar subtitle before first use (sync w/ native)
   glyph: "🔒",
   logo: ICON_LOCK,
-  scope: "personal",
-  groupCapable: true, // can also be added to a group chat, one shared instance for all
+  // Deliberately NOT space-capable: a secret shared with everyone in the
+  // space has stopped being a secret — chat-sized sharing is the ceiling.
+  places: ["you", "chat"],
+  placeNote: "Secrets shared with a whole space stop being secrets — a chat is as wide as a vault gets.",
   groupChatOnly: true, // chatMessage below projects into a GROUP's chat feed only — never a Chat view of the personal thread (see apps/README.md "Companion projection")
   initialState: () => ({ items: [], log: [], keyring: null }),
   events: {

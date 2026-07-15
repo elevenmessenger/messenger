@@ -1,0 +1,181 @@
+# 🤖 Space-wide apps: install once, use everywhere
+
+The problem this solves: an app you build (or love) shouldn't need adding to
+every chat, by every person, before it's useful. If someone makes a sticker
+library, "install it for everyone in the space" should mean exactly that — its
+slash commands work in any chat, its data is one shared library, and nobody
+else installs anything.
+
+## The design in one paragraph
+
+A space-wide install is the group-app model **one level up**. Every instance
+gets (lazily, on the first install) a single hidden **space thread** — a
+`kind:"space"` thread with **implicit membership** (every member of the space,
+by construction) whose AES key rides `open_key`, i.e. encrypted under the
+**instance key** that every member already unwraps with their own private key
+(the open-group mechanism). Which apps are installed is fold state from
+`spaceapps.add` / `spaceapps.remove` events in that thread's encrypted log —
+the `groupapps` registry's twin — and each installed app runs **one shared
+instance** whose events and state snapshots live in the same thread. Commands,
+@mentions, the widget bar, scheduling, and snapshots all reuse the existing
+per-thread machinery; only the thread is new.
+
+## What the server learns (and doesn't)
+
+Nothing changes about rule one. The server stores: one thread row of kind
+`space`, one wrapped key blob it cannot open, and opaque ciphertext. It never
+learns **which** apps are installed (that's inside the log), what any app's
+data is, or who uses what. The two server-visible facts are that a space
+thread exists and its message timings/sizes — the same metadata class as any
+thread.
+
+- **No new key material class.** The user-facing question "does this mean a
+  second key per user?" has the answer *no*: members unwrap the instance key
+  with their personal key (existing path, late-joiner distribution and all),
+  and the instance key unwraps the space thread's key. The invariant "the
+  instance key never encrypts messages" holds — it only *wraps* the space
+  thread's key, exactly as it wraps every open group's.
+- **Implicit membership** (`db.threadMember` / `db.memberUserIDs`): every
+  non-agent member is a member of the space thread with no rows to backfill
+  and no join path that can drift. **Agents are excluded** — a bot reading the
+  space log must be a deliberate, disclosed choice (an explicit membership row
+  can be added later), mirroring `joinDefaultThreads`.
+- **Broadcast goes to everyone, and that's correct**: every member can decrypt
+  by design, so WS fan-out to all members leaks nothing. **Push is skipped**
+  for the space thread (`pushNewMessage` / `pushScheduled`): registry churn
+  and app traffic must not buzz every phone, and clients that don't know the
+  thread couldn't render the notification. Live WS delivery still applies, so
+  open clients stay current; a space app that wants notification-grade voice
+  is a future, deliberate design.
+- **Invisible to old clients.** `threadsForUser` joins on membership rows, so
+  the space thread never appears in `GET /api/threads` — web clients that
+  predate this, and the native apps until they learn the feature, never see
+  it. New clients fetch it explicitly (`GET /api/space-thread`).
+- **The break-glass instance-key reset deletes it.** Unlike an open group,
+  members hold no per-member wraps for the space thread — `open_key` under the
+  instance key is the *only* path to its key — so after a reset its log is
+  unreadable forever. `resetInstanceKey` deletes the thread (journaled, inside
+  the same transaction so a racing create can't slip past), its messages,
+  state, schedules, and blobs; the next install starts fresh. One residual: a
+  tab left open **across** the reset still holds the dead instance key in
+  memory and could re-mint the space thread wrapped under it (the server
+  can't tell a live wrap from a dead one). If that happens, the scoped
+  `POST /api/admin/space-thread/reset` clears it without further collateral.
+
+## Server surface
+
+| capability | endpoint | notes |
+| ---------- | -------- | ----- |
+| Fetch      | `GET /api/space-thread?token=` | `{id, open_key}`, or `{}` before first install. Member-gated; **agents get `{}`** unless explicitly made members — a sidecar holds the instance key, so handing it `open_key` would unwrap the very key it was excluded from (defence in depth on top of the message gate). |
+| Create     | `POST /api/space-thread` `{token, open_key}` | Find-or-create; idempotent under races (a partial unique index allows exactly one `kind='space'` row, and the stored `open_key` is never overwritten — the `grantInstanceKey` anti-brick rule). Broadcasts a content-free `space_thread` WS prod so online clients fetch it live. |
+| Reset      | `POST /api/admin/space-thread/reset` | Admin break-glass for a wedged space thread — chiefly a **poisoned `open_key`**: any member can create the thread and the blob is never overwritten (and can't be validated server-side), so a hostile or buggy first write would otherwise wedge space apps for good. Deletes only the space thread + its rows (journaled); the next install mints a fresh one. Scoped on purpose — recovery mustn't cost every member their sealed name/photo the way the full instance-key reset does. |
+
+Everything else — messages, state snapshots, scheduling, uploads — is the
+ordinary thread machinery, gated by the (now implicit) membership check.
+`POST /api/threads` refuses `kind:"space"`, and the rename/avatar endpoints
+refuse the space thread (it renders nowhere — implicit membership must not
+open a scribble surface). The one space thread is minted only through the
+endpoint above. Server code: `spacethread.go`; tests: `spacethread_test.go`.
+
+## Client model
+
+- **`spaceCapable: true`** on `defineApp` (or in a member-app manifest) marks
+  an app installable for the space — an explicit trust decision per app, like
+  `groupCapable`, with the same bar: a pure, idempotent, validating reducer,
+  render off `ctx.threadId`, per-user logic keyed on `e.uid`. Currently
+  flagged: Bookmarks (the reference — one shared link library for the space).
+- **ONE registry app** — `installs` (`web/static/apps.js`) — folds every
+  shared place's membership: `groupapps.*` events in a group's log,
+  `spaceapps.*` in the space thread's (the legacy wire families stay the wire
+  format forever — logs are immutable; the unification is in the fold, and
+  legacy snapshots seed the unified key via seedThread's shim). Read through
+  `spaceAppsFor()` (filtered to registered, space-capable apps, so hostile or
+  stale installs stay inert) and `spaceAppInfo(name)` (the "Installed by Ana"
+  attribution). Vectors: `test/event-vectors/spaceapps.json`.
+- **Command routing precedence** (`runCommand`): *local verbs → the app's own
+  thread → this chat's group instance → the space instance → your personal
+  thread*. A space-installed app's global command acts on the shared space
+  instance **from every chat** — that's what "installed for everyone" means —
+  while the same verb typed *inside* the app's own personal thread, or in a
+  group that added the app, keeps addressing the instance you're looking at
+  (the nearest scope). The `/` typeahead discloses the routing: " · for
+  everyone in this space".
+- **`/app @everyone [text]`** installs for the space in one gesture (the
+  space-wide sibling of `/todo @here`), creating the space thread on first
+  use; trailing text runs against the fresh shared instance. Non-space-capable
+  apps get a private explanation, never a mis-filed event.
+- **@mentions**: "@Stickers party time" works in any chat once the app is
+  space-installed; the event lands in the space log, panels and replies stay
+  where you typed.
+- **The Apps sheet** (⋮ → Apps, in DMs too) is ONE list with a place picker
+  (phase 2 of the places model): every shareable app appears once, wearing
+  badges for the places it already occupies ("This chat" / "Everyone") and an
+  "Add to…" button that expands into its available places — Just for you
+  (Open), This chat (Add/Remove; groups only), Everyone in this space
+  (Add/Remove, "Added for everyone by Ana" attribution). One verb — "Add" —
+  because the act is placement, not software installation. Groups can also
+  start life with apps: the New-group sheet's "Start with apps" picks land as
+  ordinary groupapps.add events in the fresh log (parity with native's
+  group-birth picker). The / typeahead ranks commands by the nearness of the
+  place their data lands: this chat's, the space's, then everything else.
+- **The widget bar**: space-installed apps with a `render` appear as segments
+  beside **every** conversation (groups *and* DMs), their Interface pane bound
+  to the space thread — one shared surface viewable from anywhere. The first
+  open of any shared copy shows a one-time orientation card ("one copy shared
+  with everyone in this space, from every chat" / "shared with everyone in
+  this chat, and only here"), dismissed per copy per device.
+- **Who may add for everyone** is an admin policy (Admin app → Features →
+  "Space-wide apps: admins only"; default: any member, attributed — the group
+  social contract one level up). The registry is E2EE fold state the server
+  can't referee, so enforcement is client-side and honest about it: the flag
+  is plaintext config served as page meta; the sheet and `@everyone` refuse
+  for non-admins ("Only admins can add apps for everyone in this space"),
+  registry items record the adder's `uid`, and `spaceAppsFor()` filters at
+  READ time — a non-admin's install is inert while the policy holds, and
+  reappears if it's lifted (read-time keeps folds deterministic and the
+  policy reversible; pre-uid items are grandfathered). A hostile client can
+  still emit an add event; what it cannot do is make anyone else's client
+  honor it.
+- **Boot**: `loadSpaceThread()` (after the instance key + member apps; retried
+  from `onInstanceKeyReady`) fetches, unwraps, and seeds the space thread's
+  snapshot + catch-up, so routing and the widget bar see installs before the
+  first keystroke. Live `spaceapps`/app events over WS fold and refresh the
+  visible surfaces; a `space_thread` prod announces first creation.
+
+## The sticker-library walkthrough
+
+1. A member asks a bot to build a stickers app; the bot deploys it as a member
+   app with `spaceCapable: true` in its manifest (sandboxed, instance-key
+   encrypted — nothing new).
+2. The member runs `/stickers @everyone` (or uses ⋮ → Apps → Install). The
+   space thread is created, the install event folds for every member, and
+   `/stickers` appears in everyone's `/` typeahead in every chat.
+3. Anyone, in any chat, types `/stickers` — a command panel opens right there;
+   uploads/additions emit events into the space log, so the library is one
+   shared, end-to-end-encrypted collection.
+4. Posting a sticker into the current chat is an ordinary encrypted attachment
+   in *that* chat's thread (`panel.attachFiles` — the `/gif` pattern): app
+   data lives space-wide, conversation content stays under the conversation's
+   own key.
+
+## Scope and follow-ups
+
+- **Web + server first (deliberate).** The native apps neither see the space
+  thread (it's absent from `/api/threads`) nor route commands to it yet;
+  bringing iOS (first) and Mac to parity — native `spaceapps` folding, the
+  sheet section, catalog entries, and `SpaceAppsVectorTests` twins — is the
+  next slice. The web vectors in `test/event-vectors/spaceapps.json` are the
+  contract they'll pin against.
+- **Offline-first space state**: the space thread's ciphertext isn't in the
+  local store's boot snapshot yet, so a cold offline boot — and the first
+  beat of a cached boot, before `loadSpaceThread` lands — routes commands
+  personally. The `/` typeahead label always tells the truth about where a
+  command routes *right now*, so the window is disclosed, but extending
+  store.js hydration to the space thread is the follow-up that closes it.
+- **Removal visibility**: group adds/removes show as action lines in the
+  conversation; space installs show only in the Apps sheet ("Installed by …").
+  A future "space activity" surface (or Admin-app note) could make removals
+  more visible.
+- **Bots in the space thread**: excluded by default; a deliberate opt-in flow
+  (disclosed, like adding a bot to a group) would let a bot serve space-wide
+  apps — e.g. a stickers bot that curates the shared library.

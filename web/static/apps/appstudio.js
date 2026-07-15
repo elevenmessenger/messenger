@@ -94,7 +94,8 @@ export const app = defineApp({
   blurb: "Make and manage your own apps",
   glyph: "🧩",
   logo: ICON_PUZZLE,
-  scope: "personal",
+  places: ["you"],
+  placeNote: "App Studio manages the apps YOU deploy — the apps it builds are what get shared.",
   initialState: () => ({}),
   events: {},
   snapshot: false, // a live view of the server, not an event-sourced app

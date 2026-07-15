@@ -327,6 +327,13 @@ export function manifestOf(spec) {
     // trust decision the author makes explicitly (defineApp({ groupCapable:
     // true, ... })), so we just read what they declared.
     groupCapable: !!spec.groupCapable,
+    // spaceCapable: the same explicit trust decision, one scope up — the app
+    // may be installed for the whole space (docs/space-apps.md).
+    spaceCapable: !!spec.spaceCapable,
+    // places: the one-field declaration both flags derive from (phase 3);
+    // defineApp in the cage always leaves it concrete.
+    places: Array.isArray(spec.places) ? spec.places : undefined,
+    ...(spec.placeNote ? { placeNote: String(spec.placeNote).slice(0, 120) } : {}),
     // quiet: same idea — a behavior decision the author declares explicitly
     // (defineApp({ quiet: true, ... })), not derivable from code shape.
     quiet: !!spec.quiet,

@@ -6,7 +6,7 @@ import { ICON_WRENCH } from "/static/icons.js";
 import { session, roster, myUserId, threads, threadKeys, activeId, nicknames, threadName, threadKeyB64, hidden, dmClosed, embed, setActiveId, ENABLE_BOTS, ENABLE_APPS, ENABLE_MEMBER_APPS, instanceKey, ws, tiers, tierKeys, tierKeyB64 } from "/static/shellstate.js";
 import { avatarFor, avatarEl, paintAvatar } from "/static/avatars.js";
 import { decrypt, encrypt, generateKey, importKey, wrapThreadKey } from "/static/crypto.js";
-import { appGlyphInto, personalApps } from "/static/apps.js";
+import { appGlyphInto, personalApps, groupCapableApps, emitAppEvent } from "/static/apps.js";
 import { rosterLabel, publishedLabel, rosterMatches, rosterPresence, setPresenceLine, agentTag, pickerName, pickerSection } from "/static/rosterui.js";
 
 // ---- new chat (roster picker) -------------------------------------------
@@ -338,6 +338,36 @@ const disc = document.createElement("button");
       }
     }
 
+    // Start-with-apps (group mode): pick shared apps at the group's birth —
+    // parity with native's NewGroupView, and the best teaching moment for
+    // "added here, shared here". The picks land as ordinary groupapps.add
+    // events in the fresh log, exactly like ⋮ → Apps afterwards.
+    const birthApps = new Set();
+    if (mode === "group" && ENABLE_APPS && groupCapableApps().length) {
+      const alist = document.createElement("div");
+      alist.className = "pick-list";
+      alist.appendChild(pickerSection("Start with apps"));
+      for (const app of groupCapableApps()) {
+        const row = document.createElement("label");
+        row.className = "list-row";
+        const cb = document.createElement("input");
+        cb.type = "checkbox";
+        cb.onchange = () => (cb.checked ? birthApps.add(app.name) : birthApps.delete(app.name));
+        const body = document.createElement("span");
+        body.style.cssText = "flex:1;min-width:0;display:flex;align-items:center;gap:8px;";
+        const g = document.createElement("span");
+        g.className = "avatar app-avatar";
+        g.style.cssText = "width:26px;height:26px;font-size:14px;";
+        appGlyphInto(g, app);
+        const nm = document.createElement("span");
+        nm.textContent = app.title || app.name;
+        body.append(g, nm);
+        row.append(cb, body);
+        alist.appendChild(row);
+      }
+      card.appendChild(alist);
+    }
+
     const filter = document.createElement("input");
     filter.placeholder = "Search";
     filter.className = "sheet-input";
@@ -438,13 +468,21 @@ const disc = document.createElement("button");
       updateCreate(); // pre-ticked Open (Discover's empty state) starts enabled
       create.onclick = () =>
         go(
-          createThread([...selected], {
-            group: true,
-            name: nameInput.value.trim(),
-            open: !!(openCb && openCb.checked),
-            openTier: (openCb && openCb.checked && tierSel && tierSel.value) || "",
-            default: !!(defaultCb && defaultCb.checked),
-          }),
+          (async () => {
+            const tid = await createThread([...selected], {
+              group: true,
+              name: nameInput.value.trim(),
+              open: !!(openCb && openCb.checked),
+              openTier: (openCb && openCb.checked && tierSel && tierSel.value) || "",
+              default: !!(defaultCb && defaultCb.checked),
+            });
+            // Birth apps ride the fresh log; best-effort in order — a failed
+            // add is recoverable from ⋮ → Apps, never a failed group.
+            for (const name of birthApps) {
+              await emitAppEvent(tid, { type: "groupapps.add", app: name }).catch(() => {});
+            }
+            return tid;
+          })(),
           create,
         );
       foot.appendChild(cancel);

@@ -92,7 +92,7 @@ export const app = defineApp({
   title: "Admin",
   glyph: "🛠️",
   logo: ICON_WRENCH,
-  scope: "system",
+  places: [], // host-mounted (the admin thread) — never user-instantiable
   snapshot: false,
   // A companion app that leads with its Interface: opening Admin shows the
   // settings panel (not the split), with the read-only update stream one
@@ -477,6 +477,15 @@ export const app = defineApp({
       "member_apps_enabled",
       "Members can make their own apps again.",
       "Member-made apps are off — apps already deployed keep working.",
+    );
+    // Inverted semantics on purpose: ON = restricted. The registry is E2EE
+    // fold state, so this is client-honored policy, not a server wall — the
+    // sheet, @everyone, and read-time filtering all respect it.
+    const spaceCheck = featRow(
+      "Space-wide apps: admins only",
+      "space_installs_admins",
+      "Only admins can add apps for everyone now.",
+      "Anyone can add apps for everyone again.",
     );
     const featStatus = statusLine(featSec);
 
@@ -1404,6 +1413,7 @@ export const app = defineApp({
       botsCheck.checked = info.botsEnabled !== false;
       appsCheck.checked = info.appsEnabled !== false;
       memberAppsCheck.checked = info.memberAppsEnabled !== false;
+      spaceCheck.checked = info.spaceInstallsAdmins === true;
       autoCheck.checked = !!info.updateAuto;
       dlCheck.checked = !!info.updateDownload;
       updState.channel = info.updateChannel || "stable";

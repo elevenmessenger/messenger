@@ -491,6 +491,23 @@ allVectors.groupapps.forEach((vector) => {
   });
 });
 
+// Space-apps registry fold handlers (web/static/apps.js — the spaceapps app).
+// The groupapps contract one level up, plus the adder's uid on each item —
+// the admins-only install policy filters by it at read time.
+function testSpaceAppsAddFold(state, event) {
+  if (typeof event.app !== "string" || !event.app) return state;
+  return { apps: addItem(state.apps, { id: event.app, by: event.name || "", uid: event.uid || "", ts: event.ts || 0 }) };
+}
+
+// Test space-apps registry vectors (which apps are installed for the whole space).
+allVectors.spaceapps.forEach((vector) => {
+  test(`spaceapps: ${vector.name} — folds to the expected registry state`, () => {
+    const state = { apps: (vector.initial_state && vector.initial_state.apps) || [] };
+    const result = vector.event.type === "spaceapps.remove" ? testGroupAppsRemoveFold(state, vector.event) : testSpaceAppsAddFold(state, vector.event);
+    assert.deepStrictEqual(result.apps, vector.expected_state_update.apps, "registry state should match the vector exactly");
+  });
+});
+
 // Admin app fold handlers (web/static/apps/admin.js) — the update stream.
 // `seen` is the posted-entry watermark; note folds are idempotent, baselines merge.
 function testAdminNoteFold(state, event) {

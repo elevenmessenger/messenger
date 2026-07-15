@@ -25,12 +25,13 @@ export const app = defineApp({
   blurb: schema.blurb, // sidebar subtitle before first use (sync w/ native)
   glyph: schema.glyph,
   logo: ICON_SQUARE_CHECK,
-  scope: "personal",
   // Also addable to a group chat (⋮ → Add apps): one SHARED list for the whole
   // group — the same events and folds, applied to the group thread's log
   // instead of your personal one. "@To-do buy milk" in the conversation adds
   // one (the default command, addressed by mention — see runAppMention).
-  groupCapable: true,
+  // Yours, a chat's, or the whole space's — the same reducer serves every
+  // copy; only the thread differs (the places model, docs/space-apps.md).
+  places: ["you", "chat", "space"],
   initialState: schemaInitialState(schema),
   events: schemaEvents(schema),
   commands: {

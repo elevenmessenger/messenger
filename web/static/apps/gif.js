@@ -67,8 +67,7 @@ export const app = defineApp({
   logo: ICON_FILM,
   // Command-only, like /emoji: no personal thread, nothing to instantiate —
   // the command acts in the chat you typed it in.
-  personal: false,
-  listed: false,
+  places: [], // command-only utility — acts where you type, lives nowhere
   initialState: () => ({}),
   events: {},
 

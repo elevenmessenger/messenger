@@ -36,7 +36,7 @@ defineApp({
   title: "Memory",
   glyph: "🧠",
   logo: ICON_BRAIN,
-  scope: "system", // a scratchpad panel over the current DM — never a listed app
+  places: [], // a scratchpad panel over the current DM — never a listed app
   commands: {
     "/memory": {
       desc: "See and edit what this AI remembers about you",

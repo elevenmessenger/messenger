@@ -4,13 +4,13 @@
 // shell.js; core behaviours go through the verbs seam (docs/shell-modules.md),
 // state through shellstate.js.
 import { verbs } from "/static/shellverbs.js";
-import { session, roster, myUserId, threads, threadKeys, activeId, nicknames, threadName, instanceKey, threadKeyB64, unread, hidden, dmClosed, setNicknames, setActiveId, setThreads, embed, ENABLE_BOTS, ACTIVE_KEY, MAX_UPLOAD, tiers, tierKeys, tierKeyB64, pinned, muted, sealedBranding } from "/static/shellstate.js";
+import { session, roster, myUserId, threads, threadKeys, activeId, nicknames, threadName, instanceKey, threadKeyB64, unread, hidden, dmClosed, setNicknames, setActiveId, setThreads, embed, ENABLE_BOTS, ENABLE_MEMBER_APPS, ACTIVE_KEY, MAX_UPLOAD, tiers, tierKeys, tierKeyB64, pinned, muted, sealedBranding } from "/static/shellstate.js";
 import { wrapThreadKey, decrypt, encrypt, encryptBytes } from "/static/crypto.js";
 import { processImage } from "/static/media.js";
 import { avatarFor, threadAvatarFor, paintAvatar, avatarEl, avatarURLs } from "/static/avatars.js";
 import { searchIdx } from "/static/searchui.js";
 import { rosterLabel, publishedLabel, rosterMatches, rosterPresence, setPresenceLine, agentTag, pickerName, pickerSection } from "/static/rosterui.js";
-import { emitAppEvent, groupCapableApps, appGlyphInto, groupAppsFor } from "/static/apps.js";
+import { emitAppEvent, appGlyphInto, groupAppsFor, listedApps, spaceAppsFor, spaceAppInfo, installSpaceApp, spaceThreadId } from "/static/apps.js";
 import { displayNameFor, presenceLabel, renameNotice } from "/static/ui.js";
 import { autoGroupTitle } from "/static/format.js";
 import { clearThread as storeClearThread } from "/static/store.js";
@@ -988,39 +988,87 @@ export function addPeople() {
   card.appendChild(foot);
 }
 
-// manageGroupApps adds or removes a trusted first-party app in the open group
-// (⋮ → Add apps): a sheet of the group-capable apps, each with an Add / Remove
-// action. The choice is an EVENT in the group's encrypted log (groupapps.add /
-// .remove) — every member folds it, so the header widget bar appears for the
-// whole group and the act shows as an action line in the conversation. The
-// server never learns which app was added, or that one was. Any member can add
-// or remove, like adding people.
+// manageGroupApps adds or removes shared apps (⋮ → Apps), in two scopes:
+//
+//   - IN THIS CHAT (groups only): the group-capable apps, each Add / Remove.
+//     The choice is an EVENT in the group's encrypted log (groupapps.add /
+//     .remove) — every member folds it, so the header widget bar appears for
+//     the whole group and the act shows as an action line in the conversation.
+//   - FOR EVERYONE IN THIS SPACE (any chat): the space-capable apps, each
+//     Install / Remove — one shared instance for the whole space, its commands
+//     available in every chat with no further installs (docs/space-apps.md).
+//     The choice is the same kind of event, in the hidden SPACE thread's log;
+//     the sheet's "Installed by …" line is its visible record.
+//
+// Either way the server never learns which app was chosen, or that one was.
+// Any member can add or remove, like adding people.
 export function manageGroupApps() {
   const t = threads.find((x) => x.id === activeId);
-  if (!t || t.kind !== "group") return;
+  if (!t || (t.kind !== "group" && t.kind !== "dm")) return;
+  const isGroup = t.kind === "group";
   const tid = activeId;
   const backdrop = verbs.modal();
   const card = backdrop.querySelector(".sheet");
   const h = document.createElement("h2");
   h.textContent = "Apps";
   card.appendChild(h);
-  const sub = document.createElement("p");
-  sub.className = "sub";
-  sub.textContent = "An app added here is shared — everyone in the group sees it beside the chat.";
-  card.appendChild(sub);
-  const candidates = groupCapableApps();
-  if (!candidates.length) {
+  const section = (text) => {
     const p = document.createElement("p");
     p.className = "sub";
-    p.textContent = "No apps can be added to groups yet.";
+    p.textContent = text;
     card.appendChild(p);
+  };
+  section("An app copy lives in a place — just for you, this chat, or everyone in this space. “Add to…” lists the places each app supports.");
+  // ONE list, one gesture (the places grammar, phase 2): the union of every
+  // shareable app, each row expanding into its available places with a
+  // per-place Add / Remove / Open. Which places a row offers follows from the
+  // app's declarations and where the sheet was opened (no "This chat" in a
+  // DM); the admins-only policy hides the space-wide Add rather than letting
+  // it fail.
+  // The full directory — personal-only apps included, so the sheet can also
+  // answer "why can't I add this one here?" (its placeNote, or an inferred
+  // reason for credential-backed apps). Same member-apps gate as the picker
+  // (newchat.js pickerApps): with member-made apps off, App Studio's entry
+  // point hides — deploys would 403 anyway; deployed apps stay listed.
+  const candidates = listedApps().filter((a) => ENABLE_MEMBER_APPS || a.name !== "appstudio");
+  if (!candidates.length) {
+    section("No apps yet.");
     return;
   }
-  const added = new Set(groupAppsFor(tid).map((a) => a.name));
+  const policy = { canInstall: installPolicyCanAdd() };
   const list = document.createElement("div");
   list.className = "pick-list";
   card.appendChild(list);
+  // A place sub-row: badge-styled place name + one action button. `run`
+  // resolves truthy on success — the sheet closes, the event's echo repaints.
+  const placeRow = (label, actionLabel, secondary, run) => {
+    const row = document.createElement("div");
+    row.className = "list-row static";
+    row.style.paddingLeft = "46px";
+    const nm = document.createElement("span");
+    nm.className = "place-badge";
+    nm.textContent = label;
+    const spacer = document.createElement("span");
+    spacer.style.cssText = "flex:1;min-width:0;";
+    const btn = document.createElement("button");
+    btn.textContent = actionLabel;
+    if (secondary) btn.className = "secondary";
+    btn.onclick = async () => {
+      btn.disabled = true;
+      if (await run()) {
+        backdrop.remove();
+        return;
+      }
+      btn.disabled = false;
+      btn.textContent = "Couldn't send — try again";
+    };
+    row.append(nm, spacer, btn);
+    return row;
+  };
   for (const app of candidates) {
+    const inChat = isGroup && groupAppsFor(tid).some((a) => a.name === app.name);
+    const inSpace = spaceAppsFor().some((a) => a.name === app.name);
+    const info = inSpace ? spaceAppInfo(app.name) : null;
     const row = document.createElement("div");
     row.className = "list-row static";
     const av = document.createElement("span");
@@ -1031,32 +1079,116 @@ export function manageGroupApps() {
     const nm = document.createElement("span");
     nm.textContent = app.title || app.name;
     body.appendChild(nm);
-    if (app.blurb) {
+    for (const [on, text] of [
+      [inChat, "This chat"],
+      [inSpace, "Everyone"],
+    ]) {
+      if (!on) continue;
+      const b = document.createElement("span");
+      b.className = "place-badge";
+      b.textContent = text;
+      body.appendChild(b);
+    }
+    const detail = (info && info.by && `Added for everyone by ${info.by}`) || app.blurb;
+    if (detail) {
       const bl = document.createElement("span");
       bl.className = "helper-desc";
-      bl.textContent = app.blurb;
+      bl.textContent = detail;
       body.appendChild(bl);
     }
     const btn = document.createElement("button");
-    const isAdded = added.has(app.name);
-    btn.textContent = isAdded ? "Remove" : "Add";
-    if (isAdded) btn.className = "secondary";
-    btn.onclick = async () => {
-      btn.disabled = true;
-      const ok = await emitAppEvent(tid, { type: isAdded ? "groupapps.remove" : "groupapps.add", app: app.name });
-      if (!ok) {
-        // Socket down — nothing sent; let them retry rather than lie.
-        btn.disabled = false;
-        btn.textContent = "Couldn't send — try again";
-        return;
-      }
-      // The echo folds the change for everyone (us included) and refreshes the
-      // widget bar live — the sheet's job is done.
-      backdrop.remove();
+    btn.textContent = inChat || inSpace ? "Manage" : "Add to…";
+    btn.setAttribute("aria-expanded", "false");
+    const places = [];
+    btn.onclick = () => {
+      const open = btn.getAttribute("aria-expanded") === "true";
+      btn.setAttribute("aria-expanded", String(!open));
+      for (const r of places) r.style.display = open ? "none" : "";
     };
     row.append(av, body, btn);
     list.appendChild(row);
+    // The places this app supports, nearest first — each acts in place.
+    if (app.personal) {
+      places.push(
+        placeRow("Just for you", "Open", true, async () => {
+          const id = await verbs.resolveAppThread(app.name);
+          if (!id) return false;
+          verbs.openThread(id);
+          return true;
+        }),
+      );
+    }
+    if (isGroup && app.groupCapable) {
+      places.push(
+        placeRow("This chat", inChat ? "Remove" : "Add", inChat, () =>
+          emitAppEvent(tid, { type: inChat ? "groupapps.remove" : "groupapps.add", app: app.name }),
+        ),
+      );
+    }
+    if (isGroup && !app.groupCapable) {
+      places.push(placeNoteRow(app, "This chat"));
+    }
+    if (app.spaceCapable) {
+      if (policy.canInstall) {
+        places.push(
+          placeRow("Everyone in this space", inSpace ? "Remove" : "Add", inSpace, async () => {
+            if (!inSpace) return installSpaceApp(app);
+            const stid = spaceThreadId();
+            return stid ? emitAppEvent(stid, { type: "spaceapps.remove", app: app.name }) : false;
+          }),
+        );
+      } else {
+        // Policy says admins-only: the place still shows, honestly disabled.
+        const note = document.createElement("div");
+        note.className = "list-row static";
+        note.style.paddingLeft = "46px";
+        const nt = document.createElement("span");
+        nt.className = "helper-desc";
+        nt.textContent = "Only admins can add or remove apps for everyone in this space.";
+        note.appendChild(nt);
+        places.push(note);
+      }
+    } else {
+      places.push(placeNoteRow(app, "Everyone in this space"));
+    }
+    for (const r of places) {
+      r.style.display = "none";
+      list.appendChild(r);
+    }
   }
+}
+
+// placeNoteRow: an unsupported place, with the honest WHY — the app's own
+// placeNote, an inferred reason for credential-backed apps, or the truthful
+// default. Muted, no button: an explanation, not an affordance.
+function placeNoteRow(app, placeLabel) {
+  const row = document.createElement("div");
+  row.className = "list-row static";
+  row.style.paddingLeft = "46px";
+  const nm = document.createElement("span");
+  nm.className = "place-badge";
+  nm.style.opacity = "0.55";
+  nm.textContent = placeLabel;
+  const t = document.createElement("span");
+  t.className = "helper-desc";
+  t.style.cssText = "flex:1;min-width:0;";
+  t.textContent =
+    app.placeNote ||
+    (app.requiresService
+      ? "Works through your own linked account — each person connects their own."
+      : "This app's builder hasn't enabled this place yet.");
+  row.append(nm, t);
+  return row;
+}
+
+// installPolicyCanAdd: may THIS member add/remove space-wide apps right now?
+// (The sheet's view of the same policy apps.js enforces — see
+// setSpaceInstallPolicy for the mechanism and its E2EE-honest limits.)
+function installPolicyCanAdd() {
+  const adminsOnly = ((document.querySelector('meta[name="space-installs-admins"]') || {}).content || "0") === "1";
+  if (!adminsOnly) return true;
+  const me = (roster || []).find((e) => e.user_id === myUserId);
+  return !!(me && me.role === "admin");
 }
 
 // Set a group photo: downscaled, encrypted with the THREAD key (so only members

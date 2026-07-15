@@ -61,7 +61,7 @@ export const app = defineApp({
   blurb: "Contacts & deals",
   glyph: "🧲",
   logo: LOGO_HUBSPOT,
-  scope: "personal",
+  places: ["you"],
   // Only listed in New chat once HubSpot is linked (shell.js gates on this).
   requiresService: "hubspot",
   initialState: () => ({ contacts: [], deals: [], fetchedAt: 0 }),
