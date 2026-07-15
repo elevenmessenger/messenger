@@ -758,6 +758,21 @@ managed by `keyedList` (no other children). Build any once-only skeleton
   text with `textContent`. `innerHTML` is only OK for static in-code strings.
 - Style with the theme's CSS variables (`--ink`, `--muted`, `--accent`,
   `--border`, `--panel`, `--bubble-them`, …) so the app follows light/dark.
+- **Reach for an existing component before inventing one.** Buttons, form
+  fields, list rows, cards, chips — `docs/design-guide.md` catalogues what's
+  already in `style.css` and named. Most apps today hand-roll their own
+  prefixed classes for things that already have a shared name; check the
+  guide first.
+- **Hold up at every width, not just a full desktop tab.** The same `render`
+  runs full-pane on a phone, in a desktop window, and — for a companion app
+  — squeezed into a narrower Interface split pane (see "Views" above). Prefer
+  fluid layout (`flex-wrap`, `min-width: 0`, `grid`/`clamp()`) over
+  breakpoints; if you do need one, match the shell's own `(max-width: 720px)`.
+- **Don't assume which context you're rendering in.** `personal`,
+  `groupCapable`, and `shared` (above) describe what a *thread* can be, not
+  what your render call can assume — the same app file may be folding one
+  member's private data or a whole group's. Design the empty state, the
+  many-entries state, and the many-members state, not just the demo case.
 
 ### Optional: `messageAction(msg)`
 
