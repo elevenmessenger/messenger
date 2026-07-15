@@ -398,9 +398,11 @@ open with the note itself) carry the 🤖 on their first line.
   status.elevenmessenger.com/carbon.html; methodology
   `docs/comparison-carbon.md`). A `SessionStart` hook runs
   `node tools/carbon-tally.mjs check` and tells the session when this
-  machine's entries are stale (>5 days) — its raw material, local Claude Code
+  machine's entries are stale (>3 days) — its raw material, local Claude Code
   transcripts, prunes after about a week, so a missed week is lost to the
-  ledger. When nudged (or before starting long work): run
+  ledger. (The same hook runs `node tools/prompt-registry.mjs check` for the
+  prompt registry — silent on machines that don't publish one; when it nags,
+  accrue per `docs/status.md § The prompt registry`.) When nudged (or before starting long work): run
   `node tools/carbon-tally.mjs --write` (per-source cutoffs — re-runs and
   other machines never double-count), commit the tally as a **tiny standalone
   PR merged promptly** (two open branches accruing the same window is the one
