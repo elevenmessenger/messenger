@@ -3855,6 +3855,13 @@ func (s *Server) adoptKeyInvite(w http.ResponseWriter, r *http.Request) {
 			httpError(w, http.StatusForbidden, "invite unavailable")
 			return
 		}
+		// Unlike a fresh joiner's first key (which fires "joined"), promoting an
+		// EXISTING member to admin touches no roster field a client watches for —
+		// so every other open tab kept treating this user as a non-admin (e.g.
+		// when building a report's admin-encryption list) until something else
+		// happened to trigger a reload. Tell open tabs now.
+		out, _ := json.Marshal(map[string]any{"type": "role_changed", "user_id": uid})
+		s.hub.broadcast <- outbound{data: out}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 		return
 	}

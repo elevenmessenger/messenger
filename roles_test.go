@@ -1,10 +1,14 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/coder/websocket"
 )
 
 // A setup invite (grants_admin) makes its claimer an admin; ordinary invites
@@ -57,6 +61,60 @@ func TestSetupInviteGrantsAdminRole(t *testing.T) {
 	srv.db.claimKeyInvite("plain-inv2", "", "", testClaimSecret)
 	if role := srv.db.userRole(uid); role != "member" {
 		t.Fatalf("ordinary claimer role: want member, got %q", role)
+	}
+}
+
+// Promoting an EXISTING member to admin (adopting a grants_admin invite on an
+// already-joined account, as opposed to a fresh claim) must tell open tabs
+// right away — otherwise a stale roster elsewhere (e.g. someone mid-way
+// through filing a report, building its admin-encryption list from their own
+// cached roster) silently omits the newly-promoted admin.
+func TestAdminPromotionBroadcastsRoleChanged(t *testing.T) {
+	ts, srv := newTestServer(t)
+
+	danaTok, danaID, _ := joinedMember(t, srv, "Dana")
+	erinTok, _, erinTid := joinedMember(t, srv, "Erin")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	// Erin's tab is already open, watching, when Dana gets promoted.
+	obs := dialWS(t, ctx, ts.URL, erinTok, erinTid)
+	defer obs.Close(websocket.StatusNormalClosure, "")
+
+	// Minted the way an admin would to promote an existing member.
+	r := adminPost(t, ts.URL+"/api/admin/key-invites",
+		`{"id":"promote-dana","claim_hash":"`+testClaimHash+`","grants_admin":true}`)
+	if r.StatusCode != http.StatusOK {
+		t.Fatalf("create admin invite: want 200, got %d", r.StatusCode)
+	}
+
+	resp, err := http.Post(ts.URL+"/api/key-invite/promote-dana/adopt", "application/json",
+		strings.NewReader(`{"token":"`+danaTok+`","claim_secret":"`+testClaimSecret+`"}`))
+	if err != nil {
+		t.Fatalf("adopt: %v", err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("adopt: want 200, got %d", resp.StatusCode)
+	}
+	if role := srv.db.userRole(danaID); role != "admin" {
+		t.Fatalf("role after adopt: want admin, got %q", role)
+	}
+
+	for {
+		_, data, err := obs.Read(ctx)
+		if err != nil {
+			t.Fatalf("read broadcast: %v", err)
+		}
+		var msg struct {
+			Type   string `json:"type"`
+			UserID string `json:"user_id"`
+		}
+		if json.Unmarshal(data, &msg) == nil && msg.Type == "role_changed" {
+			if msg.UserID != danaID {
+				t.Fatalf("role_changed user_id: want %q, got %q", danaID, msg.UserID)
+			}
+			return
+		}
 	}
 }
 
