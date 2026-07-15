@@ -74,23 +74,59 @@ product must own:
 > **External-API member apps require a running, model-enabled bot sidecar. A
 > space without one cannot run them.**
 
-### The grant model already does this
+### Getting the key to the sidecar: two paths, both already built
 
-Nothing new is needed to bridge the key to the sidecar. To *use* a credential,
-`shell.js:4492` seals `{service, token, exp}` to the **bot's** public key for
-one operation; the sidecar opens it with its own private key, acts once, and
-drops the token (`internal/bot/connect.go`). The external HTTP call happens **in
-the sidecar, never the browser** — which is why the page CSP never needed
-`api.github.com`.
+It would be easy to read the sandbox walls as "so the backend can't have the
+key". That is wrong, and the distinction matters because the two paths cover
+different cases.
+
+**Path A — the per-op grant (a member is present).** `shell.js:4492` seals
+`{service, token, exp}` to the **bot's** public key for one operation; the
+sidecar opens it with its own private key, acts once, and drops the token
+(`internal/bot/connect.go`). The external HTTP call happens **in the sidecar,
+never the browser** — which is why the page CSP never needed `api.github.com`.
 
 > **A credential can be used by code that never sees it.**
 
-This composes with fold state exactly as you'd hope, and neatly sidesteps a wrinkle:
-**agents are excluded from the space thread** by default (`spacethread.go:60,115`
-— a bot gets `{}` from `GET /api/space-thread` unless explicitly made a member),
-so the sidecar *cannot* read the space fold. It doesn't need to. The browser
-reads the key from fold state and seals it to the bot per-op. The bot never joins
-the space thread, and the exclusion stands.
+This composes with fold state directly: the browser reads the key from the space
+fold and seals it per-op. Nothing new. But it only works **while a member's tab
+is open** — which is fine for "someone typed a command" and useless for "every
+morning at 6am".
+
+**Path B — the sidecar reads the fold itself (nobody is present).** The bot
+already holds the **instance key**: it fetches its own wrapped copy and unwraps
+it with its own private key (`internal/bot/appbuild.go:765-777`). That is not a
+detail — it is how charters work at all, since a charter is sealed under the
+instance key (`chartersched.go` calls `r.instanceKey()` before it can list
+anything).
+
+The space thread's key rides `open_key`, wrapped under that same instance key. So
+a sidecar is **cryptographically capable** of reading the space fold. It is
+excluded by *policy*, not by a wall: `spacethread.go:60` gates on
+`isAgent(uid) && !threadMember(id, uid)` — an agent with an explicit membership
+row **passes today**, and gets `open_key` from the existing endpoint with no new
+server code. (Agents still can't *mint* the thread — `spacethread.go:115` — since
+the creator necessarily knows the key it wraps.)
+
+That is the path `docs/space-apps.md` already anticipated:
+
+> Bots in the space thread: excluded by default; a deliberate opt-in flow
+> (disclosed, like adding a bot to a group) would let a bot serve space-wide apps.
+
+So autonomous, scheduled backend work needs **no browser and no new crypto** — it
+needs a membership row and the disclosure flow around it. What's missing is the
+*flow*, not the capability.
+
+| | member present | nobody present |
+|---|---|---|
+| **Path A** — per-op grant | ✅ works today | ❌ no tab to seal it |
+| **Path B** — bot in the space thread | ✅ | ✅ needs the opt-in flow (server side already allows it) |
+
+Path B is the stronger claim and deserves the scrutiny: adding a bot to the space
+thread means that machine can decrypt **every space app's data**, not just the one
+credential it needed. That is the same bargain as adding a bot to a group — which
+is why it must be disclosed and deliberate, and why "the app needs a key at 6am"
+should not silently buy it.
 
 The remaining plumbing is one sanitized bridge RPC (a sibling of `schedule` /
 `panel-open` in `sandbox.js`'s `onFrameMessage`) forwarding `{service, op, args}`
@@ -179,6 +215,11 @@ catalogue while leaving its routing intact. Two notes:
 2. **Admin-extensible registry** — is moving the review rung from repo to admin
    acceptable? It is the crux of the use-path and the one genuinely new trust
    claim here.
-3. **Rate-limit attribution.** A shared key means one member's quota (or bill)
+3. **The bot-in-the-space-thread opt-in (Path B).** The server already permits it
+   (`spacethread.go:60`); what's missing is the disclosure flow and its blast
+   radius, since a bot in the space thread reads *every* space app's data, not
+   just the credential that motivated it. This — not key delivery — is what
+   autonomous scheduled apps actually wait on.
+4. **Rate-limit attribution.** A shared key means one member's quota (or bill)
    serves the space. Disclosure covers Giphy; a metered API deserves more thought
    — and is the case that might yet want the bot-sealed variant above.
