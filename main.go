@@ -719,6 +719,7 @@ func (s *Server) servePage(name string) http.HandlerFunc {
 		page = strings.ReplaceAll(page, "__ENABLE_AI__", boolStr(s.db.aiEnabled()))
 		page = strings.ReplaceAll(page, "__ENABLE_BOTS__", boolStr(s.db.botsEnabled()))
 		page = strings.ReplaceAll(page, "__ENABLE_APPS__", boolStr(s.db.appsEnabled()))
+		page = strings.ReplaceAll(page, "__ENABLE_MEMBER_APPS__", boolStr(s.db.memberAppsEnabled()))
 		// The welcome page's "Get the app" destination; empty hides the button.
 		page = strings.ReplaceAll(page, "__APP_STORE_URL__", html.EscapeString(s.appStoreURL))
 		// The home server the chat page enrols into for passkey backup.
@@ -847,10 +848,10 @@ func (s *Server) getAppGuide(w http.ResponseWriter, r *http.Request) {
 // endpoint, so bot and instance can never disagree on the rules), and what a
 // member points an outside LLM at. Public like /api/app-guide.
 func (s *Server) getMemberAppGuide(w http.ResponseWriter, r *http.Request) {
-	// Apps off reads as "no guide": the sidecar already treats a failed fetch
-	// as app building disabled, so a 404 switches its builder off with no new
-	// protocol between them.
-	if !s.db.appsEnabled() {
+	// Apps off — or just member-built apps off — reads as "no guide": the
+	// sidecar already treats a failed fetch as app building disabled, so a 404
+	// switches its builder off with no new protocol between them.
+	if !s.db.appsEnabled() || !s.db.memberAppsEnabled() {
 		http.NotFound(w, r)
 		return
 	}
@@ -4092,6 +4093,7 @@ func (s *Server) getGroup(w http.ResponseWriter, r *http.Request) {
 		out["ai_enabled"] = s.db.aiEnabled()
 		out["bots_enabled"] = s.db.botsEnabled()
 		out["apps_enabled"] = s.db.appsEnabled()
+		out["member_apps_enabled"] = s.db.memberAppsEnabled()
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -4292,20 +4294,21 @@ func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"user_invites":    s.db.usersCanInvite(),
-		"ai_enabled":      s.db.aiEnabled(),
-		"bots_enabled":    s.db.botsEnabled(),
-		"apps_enabled":    s.db.appsEnabled(),
-		"admin_name":      s.db.getAdminName(),
-		"admin_email":     s.db.getAdminEmail(),
-		"description":     s.db.getGroupDescription(),
-		"setup_complete":  s.db.setupComplete(),
-		"update_auto":     s.db.updateAuto(),
-		"update_download": s.db.updateDownload(),
-		"update_channel":  s.db.updateChannel(),
-		"update_pin":      s.db.updatePin(),
-		"update_major":    s.db.updateMajor(),
-		"update":          s.updateInfo(),
+		"user_invites":        s.db.usersCanInvite(),
+		"ai_enabled":          s.db.aiEnabled(),
+		"bots_enabled":        s.db.botsEnabled(),
+		"apps_enabled":        s.db.appsEnabled(),
+		"member_apps_enabled": s.db.memberAppsEnabled(),
+		"admin_name":          s.db.getAdminName(),
+		"admin_email":         s.db.getAdminEmail(),
+		"description":         s.db.getGroupDescription(),
+		"setup_complete":      s.db.setupComplete(),
+		"update_auto":         s.db.updateAuto(),
+		"update_download":     s.db.updateDownload(),
+		"update_channel":      s.db.updateChannel(),
+		"update_pin":          s.db.updatePin(),
+		"update_major":        s.db.updateMajor(),
+		"update":              s.updateInfo(),
 	})
 }
 
@@ -4318,10 +4321,12 @@ func (s *Server) setSettings(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		UserInvites *bool `json:"user_invites"`
 		// The feature gates (default on; see db.go): AI replies, bot creation,
-		// and apps. Enforcement lives at the gated endpoints.
-		AIEnabled   *bool `json:"ai_enabled"`
-		BotsEnabled *bool `json:"bots_enabled"`
-		AppsEnabled *bool `json:"apps_enabled"`
+		// apps, and members building their own apps. Enforcement lives at the
+		// gated endpoints.
+		AIEnabled         *bool `json:"ai_enabled"`
+		BotsEnabled       *bool `json:"bots_enabled"`
+		AppsEnabled       *bool `json:"apps_enabled"`
+		MemberAppsEnabled *bool `json:"member_apps_enabled"`
 		// The setup conversation marks itself done (or the admin dismisses it).
 		SetupComplete *bool `json:"setup_complete"`
 		// The photo's alt text, editable without re-uploading the image (the
@@ -4403,6 +4408,12 @@ func (s *Server) setSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.AppsEnabled != nil {
 		if err := s.db.setAppsEnabled(*body.AppsEnabled); err != nil {
+			httpError(w, http.StatusInternalServerError, "db error")
+			return
+		}
+	}
+	if body.MemberAppsEnabled != nil {
+		if err := s.db.setMemberAppsEnabled(*body.MemberAppsEnabled); err != nil {
 			httpError(w, http.StatusInternalServerError, "db error")
 			return
 		}

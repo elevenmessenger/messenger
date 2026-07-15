@@ -12,6 +12,7 @@ const gateMeta = (name) => ((document.querySelector(`meta[name="${name}"]`) || {
 export const ENABLE_AI = gateMeta("enable-ai");
 export const ENABLE_BOTS = gateMeta("enable-bots");
 export const ENABLE_APPS = gateMeta("enable-apps");
+export const ENABLE_MEMBER_APPS = gateMeta("enable-member-apps");
 export let session = null; // { token, name } — set at boot (embed or localStorage)
 export let roster = []; // [{user_id, label, public_key}]
 export let myUserId = "";

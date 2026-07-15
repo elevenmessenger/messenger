@@ -160,6 +160,19 @@ func (db *DB) appsEnabled() bool {
 }
 func (db *DB) setAppsEnabled(on bool) error { return db.setConfig("apps_enabled", boolStr(on)) }
 
+// memberAppsEnabled gates one slice of the apps feature: members building and
+// installing their OWN apps (App Studio deploys + bot builds). Narrower than
+// appsEnabled — a space can keep the built-in apps while switching off member
+// authoring. Like the others it only stops new use; apps already deployed keep
+// working.
+func (db *DB) memberAppsEnabled() bool {
+	v, ok, _ := db.getConfig("member_apps_enabled")
+	return !ok || v == "1"
+}
+func (db *DB) setMemberAppsEnabled(on bool) error {
+	return db.setConfig("member_apps_enabled", boolStr(on))
+}
+
 // Update settings: whether this instance follows its release channel (see
 // docs/server-releases.md). Unlike usersCanInvite, the booleans default ON —
 // an absent key reads true — so a fresh instance keeps itself current unless

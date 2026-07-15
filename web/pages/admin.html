@@ -92,7 +92,8 @@
         Switch off the parts of the app your space doesn't want. Existing chats
         keep working either way — turning something off just stops new use: AI off
         means helpers answer commands only, bots off stops new bots being created,
-        apps off hides them from the New-chat menu.
+        apps off hides them from the New-chat menu, member-made apps off keeps the
+        built-in apps but stops members building their own.
       </p>
       <label class="toggle-row" style="margin:0 0 8px">
         <input type="checkbox" id="aiEnabled" />
@@ -102,9 +103,13 @@
         <input type="checkbox" id="botsEnabled" />
         <span>Enable bots</span>
       </label>
-      <label class="toggle-row">
+      <label class="toggle-row" style="margin:0 0 8px">
         <input type="checkbox" id="appsEnabled" />
         <span>Enable apps</span>
+      </label>
+      <label class="toggle-row">
+        <input type="checkbox" id="memberAppsEnabled" />
+        <span>Let members make their own apps</span>
       </label>
     </section>
 

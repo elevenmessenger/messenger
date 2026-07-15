@@ -96,7 +96,6 @@ import {
   appDefaultView,
   appChatOnly,
   appStateFor,
-  personalApps,
   groupCapableApps,
   groupAppsFor,
   emitAppEvent,
@@ -137,7 +136,7 @@ import { setHost as setChatAppHost, setConnected as setChatAppConnected, appendN
 import { avatarFor, threadAvatarFor, paintAvatar, avatarEl } from "/static/avatars.js";
 import { rosterLabel, publishedLabel, rosterMatches, rosterPresence, setPresenceLine, agentTag, pickerName, pickerSection } from "/static/rosterui.js";
 import { editGroup, openOrCreateDM, showMembers, viewProfile, updateRenameBanner, showSpaceInfo, closeChat, endConversation, toggleMute, togglePin, addPeople, manageGroupApps, leaveGroup } from "/static/groupactions.js";
-import { existingDM, showNewChat, showMembership, flash, showDiscover, showApps, createThread } from "/static/newchat.js";
+import { existingDM, showNewChat, showMembership, flash, showDiscover, showApps, createThread, pickerApps } from "/static/newchat.js";
 import { addDevice } from "/static/adddevice.js";
 import { sendScriptedBubble, sendTypedPayload, scriptedSaid, liveElevenAgent, maybeStartWelcome, openSetupQuickForm } from "/static/onboardingui.js";
 import { verbs } from "/static/shellverbs.js"; // the behaviour seam (docs/shell-modules.md)
@@ -2385,7 +2384,7 @@ actions.push({ id: "discover", label: "Discover groups" });
   // Membership: only when the space sells any level, or you already subscribe.
   if (tiers.some((t) => t.price_cents > 0 || t.status)) actions.push({ id: "membership", label: "Membership" });
   if (inviteAllowed()) actions.push({ id: "invite", label: "Invite someone" });
-  if (ENABLE_APPS && personalApps().length) actions.push({ id: "apps", label: "Open apps" });
+  if (ENABLE_APPS && pickerApps().length) actions.push({ id: "apps", label: "Open apps" });
   // Deliberately outside the apps gate: Admin is how an admin would switch
   // apps back on, so it must stay reachable when they're off.
   if (isAdmin()) actions.push({ id: "admin", label: "Open admin" });
@@ -5280,6 +5279,7 @@ setSetupBridge({
         aiEnabled: s.ai_enabled !== false,
         botsEnabled: s.bots_enabled !== false,
         appsEnabled: s.apps_enabled !== false,
+        memberAppsEnabled: s.member_apps_enabled !== false,
         updateAuto: !!s.update_auto,
         updateDownload: !!s.update_download,
         updateChannel: s.update_channel || "stable",
