@@ -201,6 +201,8 @@ Frontend module layout:
   group, members, profiles, mute/pin, leave/close), through the verbs seam.
 - `newchat.js` — the roster picker, membership view, Discover, apps
   catalogue, and thread creation, through the verbs seam.
+- `adddevice.js` — the add-a-device sheet (key-invite + QR; secret rides the
+  fragment).
 - `store.js` — the local message store (#457): IndexedDB cache of RAW server
   responses (ciphertext rows + wrapped keys, never plaintext) that boot and
   thread-opens hydrate from before reconciling over the network. Its pure
