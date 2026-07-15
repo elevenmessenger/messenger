@@ -393,7 +393,7 @@ prints yours; override with `LCHAT_CARBON_SOURCE`).
 
 **The nudge is automatic.** A `SessionStart` hook in `.claude/settings.json`
 runs `node tools/carbon-tally.mjs check` (fast — no transcript sweep): when
-this machine's newest entry is older than 5 days (`LCHAT_CARBON_STALE_DAYS`),
+this machine's newest entry is older than 3 days (`LCHAT_CARBON_STALE_DAYS`),
 the session is told to accrue. The accrual itself:
 
 1. `node tools/carbon-tally.mjs --write` (from the repo root) — sweeps this
@@ -458,6 +458,17 @@ everyone), then publish their prefix one of two ways:
   set +a` for the creds). The operator never edits the corpus — the
   contributor's build is what publishes, fail-closed scan and all.
 
+**The nudge is automatic here too.** The same `SessionStart` hook runs
+`node tools/prompt-registry.mjs check` (fast — reads the last build's
+`generated_at`, no sweep or redaction): when this machine's corpus is older
+than 3 days (`LCHAT_REGISTRY_STALE_DAYS`) *and* transcripts have been touched
+since, the session is told to accrue. A machine that has never built a corpus
+at the default `--out` (`~/.cache/eleven-registry`) hears nothing — publishing
+is opt-in (see above), so the nudge follows that choice, never precedes it.
+The check can't run the accrual itself: the security sweep and the withhold
+decisions are judgment calls, so a session acts on the nudge the way it acts
+on the carbon one.
+
 Accruing a machine's sessions:
 
 1. `node tools/prompt-registry.mjs --out <dir>` (from the repo root) — sweeps
@@ -467,7 +478,20 @@ Accruing a machine's sessions:
    the same detectors and the corpus is not emitted on any hit. Publishing is
    whole-corpus-per-machine for now; per-session accrual can come later if
    two machines ever need to merge into one index.
-2. Upload the corpus straight to the status bucket (it's far too large to
+2. **Summarise new sessions before publishing — dispatch haiku subagents.**
+   A keyless build carries prior summaries/gists forward but leaves *new*
+   sessions bare (the index falls back to first prompts), so don't upload
+   straight from step 1. Fan haiku subagents out over the **redacted** build
+   output only — never the raw transcripts: one-line session summaries from
+   each new session's prompts (≤90 chars, ending with the session's most
+   relevant GitHub URL — THE SUMMARY RULE in the tool's header), and ≤80-char
+   reply gists for replies missing from `<id>.sum.json` (keys are
+   `parsedLine:block`, reconstructable from the redacted JSONL: assistant text
+   blocks >200 chars). Write the results into the out dir (`index.json`
+   `summary` fields + merged `<id>.sum.json`), then **re-run step 1**: the
+   rebuild carries them through today's redaction rules and the fail-closed
+   verifier, and hashes exactly what publishes.
+3. Upload the corpus straight to the status bucket (it's far too large to
    commit — a quarter GB and growing). The tool prints the exact commands:
    `aws s3 sync <dir>/prompts/<slug> s3://eleven-status-<account>/prompts/<slug>
    --delete --cache-control max-age=300`, then `aws s3 cp` the manifest (run
@@ -475,14 +499,14 @@ Accruing a machine's sessions:
    set +a` — or anywhere with equivalent PutObject rights). Sync **only your
    own prefix**; the manifest upload is a `cp`, never a sync with `--delete`
    at the `prompts/` root, which would erase other contributors.
-3. Commit the hash ledger entry (the tool prints the exact command): the
+4. Commit the hash ledger entry (the tool prints the exact command): the
    corpus's `manifest.sha256.json` goes to the **public**
    `elevenmessenger/releases` repo at `prompt-registry/<slug>.json` via
    `gh api -X PUT`. Its git history is the registry's tamper-evidence — a
    few KB per accrual, and any after-the-fact change to a published
    transcript shows as a dated hash change. (The manifest also uploads with
    the corpus, so the bucket is self-describing.)
-4. `prompts.html` itself is a committed viewer page: copy it to the box's
+5. `prompts.html` itself is a committed viewer page: copy it to the box's
    `/opt/lchat/status-pages/` like the other pages; the 5-minute publish
    re-uploads it.
 
