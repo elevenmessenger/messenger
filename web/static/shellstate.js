@@ -15,6 +15,8 @@ export let activeId = null; // the open thread's id, or null
 export let ws = null; // the live WebSocket, or null between connects
 export let nicknames = {}; // uid -> the name I call them (per-viewer names, #577)
 export let threadName = {}; // thread id -> decrypted display name
+export let instanceKey = null; // the all-members AES key (profile photos), or null until granted
+export let instanceKeyB64 = null;
 
 export function setSession(v) { session = v; }
 export function setRoster(v) { roster = v; }
@@ -25,3 +27,4 @@ export function setActiveId(v) { activeId = v; }
 export function setWs(v) { ws = v; }
 export function setNicknames(v) { nicknames = v; }
 export function setThreadName(v) { threadName = v; }
+export function setInstanceKey(key, b64) { instanceKey = key; instanceKeyB64 = b64; }
