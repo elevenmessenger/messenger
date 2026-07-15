@@ -46,6 +46,7 @@ import {
   renameNotice,
   translateMentions,
   capAllows,
+  appReloadMessage,
 } from "/static/ui.js";
 import { richTokens, blockTokens, firstLink, replySnippet, formatBytes, autoGroupTitle, nameList, membershipLine, emojiOnlyCount, youtubeId, relTime } from "/static/format.js";
 import { emojify, emojiMatches } from "/static/emoji.js";
@@ -3583,19 +3584,21 @@ function toast(msg) {
   toastTimer = setTimeout(() => t.classList.remove("show"), 1600);
 }
 
-// A NEW/updated app is available (a bot build, App Studio, or a custom-app
-// install). Rather than reload the page out from under someone, surface a
+// The app set changed (a bot build, App Studio, a custom-app install/update/
+// removal). Rather than reload the page out from under someone, surface a
 // subtle, dismissible offer in the sidebar — inline, never a floating toast.
 // "Later" hides it; the next apps_changed re-offers. Reloading is the reliable
 // pickup for every tier (member apps also register live, so they already work).
-function offerAppReload() {
+// `kind` ("created" / "updated" / "removed") picks more specific copy than a
+// blanket "New app available" (#406).
+function offerAppReload(kind) {
   const b = document.getElementById("app-update-banner");
   if (!b) return;
   b.textContent = "";
   b.classList.remove("hidden");
   const msg = document.createElement("div");
   msg.className = "update-banner-msg";
-  msg.textContent = "A new app is available.";
+  msg.textContent = appReloadMessage(kind);
   const row = document.createElement("div");
   row.className = "update-banner-row";
   const reload = document.createElement("button");
@@ -6605,7 +6608,7 @@ function connectWS() {
       // under someone — SUBTLY offer a reload for anything that needs a fresh
       // module load (custom apps, or a code update to an app already loaded).
       loadMemberAppsNow().then(() => activeId && renderActiveSurfaces());
-      if (!hasUnsentDraft()) offerAppReload();
+      if (!hasUnsentDraft()) offerAppReload(msg.kind);
       return;
     }
     if (msg.type === "edit") {

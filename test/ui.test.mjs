@@ -27,6 +27,7 @@ import {
   normalizeTextSize,
   TEXT_SIZES,
   DEFAULT_TEXT_SIZE,
+  appReloadMessage,
 } from "../web/static/ui.js";
 
 let failures = 0;
@@ -426,6 +427,13 @@ await test("capAllows: a connection's cap is the grant ceiling", () => {
   // …except legacy cap-less connections, which keep their old behaviour.
   assert.equal(capAllows(undefined, "write"), true);
   assert.equal(capAllows(null, "write"), true);
+});
+
+await test("appReloadMessage names what actually changed, not a blanket 'new app'", () => {
+  assert.equal(appReloadMessage("created"), "A new app is available.");
+  assert.equal(appReloadMessage("updated"), "App updated.");
+  assert.equal(appReloadMessage("removed"), "Apps changed.");
+  assert.equal(appReloadMessage(undefined), "Apps changed."); // older server, no kind sent
 });
 
 console.log(failures === 0 ? "\nALL PASSED" : `\n${failures} FAILED`);

@@ -154,7 +154,11 @@ func (s *Server) putMemberAppHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	// Same signal the admin console's installs use: connected clients reload
 	// and re-fetch both app tiers.
-	s.broadcastAppsChanged()
+	kind := "created"
+	if exists {
+		kind = "updated"
+	}
+	s.broadcastAppsChanged(kind)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": id})
 }
 
@@ -183,7 +187,7 @@ func (s *Server) deleteMemberAppHandler(w http.ResponseWriter, r *http.Request) 
 		httpError(w, http.StatusInternalServerError, "db error")
 		return
 	}
-	s.broadcastAppsChanged()
+	s.broadcastAppsChanged("removed")
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
