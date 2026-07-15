@@ -1,5 +1,6 @@
 import LChatCore
 import SwiftUI
+import UniformTypeIdentifiers
 
 // Native layout: a fixed server rail on the left, the selected instance's
 // NATIVE chat surface on the right. A plain HStack (not NavigationSplitView)
@@ -26,6 +27,9 @@ struct RootView: View {
     // NSEvent monitor, not a SwiftUI key hook: the webview behind still holds
     // first responder, so .onKeyPress/.onExitCommand never fire here.
     @State private var createEscMonitor: Any?
+
+    // A file drag is over the window — drives the "drop to send" affordance.
+    @State private var dropTargeted = false
 
     // The goes-to-eleven create flow. The WHOLE pipeline (provision → claim →
     // setup_complete) runs inside `create`, under "Building your space" — the
@@ -116,6 +120,27 @@ struct RootView: View {
                 YouTubeLightboxOverlay(item: item) { app.youtubeLightbox = nil }
             }
         }
+        // Drop-to-attach for the WHOLE window. An AppKit catcher, not a
+        // SwiftUI .onDrop: AppKit hands a drag to the deepest REGISTERED view
+        // under the cursor, so the composer's NSTextView (whose default drop
+        // pastes the file's PATH as text) and any parked pane's WKWebView beat
+        // the hosting view's region wherever they overlapped it — the "drops
+        // only catch in a strip above the composer" bug. Topmost in the view
+        // tree, this catcher wins everywhere; clicks fall straight through it.
+        .overlay {
+            if dropTargeted {
+                WindowDropHint()
+            }
+        }
+        .animation(.easeOut(duration: 0.15), value: dropTargeted)
+        .overlay {
+            WindowDropZone(
+                isTargeted: $dropTargeted,
+                // The create takeover owns the window; a drop would stage
+                // invisibly into the pane underneath it.
+                canDrop: { createModel == nil && PaneDropRouter.shared.canDrop(over: selectedPaneKey(app)) },
+                perform: { PaneDropRouter.shared.deliver($0, over: selectedPaneKey(app)) })
+        }
     }
 
     private func nativeInstance(for chat: SavedChat) -> SavedInstance? {
@@ -190,35 +215,122 @@ struct RootView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onAppear { if let s = app.selection { activated.insert(s) } }
         .onChange(of: app.selection) { _, s in if let s { activated.insert(s) } }
-        // THE drop-to-attach region — one for the whole detail area, delivered
-        // to the registered feed of the pane selected at drag time. Never
-        // per-pane: the keep-alive ZStack means overlapping regions, and drop
-        // targeting picks the topmost one regardless of opacity or
-        // allowsHitTesting, so a hidden space's region hijacks or dead-ends
-        // drops meant for the visible one.
-        .onDrop(of: NativeFeedView.droppableTypes, delegate: PaneDropDelegate(app: app))
+        // SAFETY NET only — the window-wide AppKit catcher (WindowDropZone,
+        // end of body) claims drags first everywhere it is consulted; this
+        // SwiftUI region keeps the pre-catcher behaviour alive for any drag
+        // path that never reaches it. Still ONE region, never per-pane: the
+        // keep-alive ZStack means overlapping regions, and drop targeting
+        // picks the topmost one regardless of opacity or allowsHitTesting.
+        .onDrop(of: paneDroppableTypes, delegate: PaneDropDelegate(app: app))
     }
 }
 
-// Resolves the drop's pane at DRAG time, from the live selection — never from
+// The drop's pane, resolved at DRAG time from the live selection — never from
 // view-lifecycle events (an isActive-flip claim scheme lost the owner to a
 // coalesced onChange; see PaneDropRouter). The key mirrors nativeInstance(for:):
 // a chat routes to the feed registered under its instance's origin.
+private func selectedPaneKey(_ app: MacAppState) -> String? {
+    guard let sel = app.selection,
+          let chat = app.chats.first(where: { $0.id == sel }) else { return nil }
+    return chat.origin?.absoluteString
+}
+
+// What drop-to-attach accepts: real files, promised files (how most apps vend
+// drags — screenshots, Photos), and raw image/movie data.
+private let paneDroppableTypes: [UTType] = {
+    var types: [UTType] = [.fileURL, .image, .movie]
+    types += NSFilePromiseReceiver.readableDraggedTypes.compactMap { UTType($0) }
+    return types
+}()
+
 private struct PaneDropDelegate: DropDelegate {
     let app: MacAppState
-    private var selectedPaneKey: String? {
-        guard let sel = app.selection,
-              let chat = app.chats.first(where: { $0.id == sel }) else { return nil }
-        return chat.origin?.absoluteString
-    }
     // Consulted per drag session (unlike the registered type list), so the
     // + badge tracks the live selection: no registered feed → the drag bounces.
     func validateDrop(info: DropInfo) -> Bool {
-        PaneDropRouter.shared.canDrop(over: selectedPaneKey)
+        PaneDropRouter.shared.canDrop(over: selectedPaneKey(app))
     }
     func performDrop(info: DropInfo) -> Bool {
-        PaneDropRouter.shared.deliver(info.itemProviders(for: NativeFeedView.droppableTypes),
-                                      over: selectedPaneKey)
+        // The drag pasteboard directly (DropInfo never exposes it) — the same
+        // payload the catcher delivers, so the router speaks one language.
+        PaneDropRouter.shared.deliver(NSPasteboard(name: .drag), over: selectedPaneKey(app))
+    }
+}
+
+// The invisible whole-window drag destination. Its NSView registers for the
+// droppable types and, sitting above every other view, is what AppKit's
+// deepest-registered-view search finds first — the NSTextView and WKWebView
+// interceptors underneath never see the drag. hitTest returns nil so ordinary
+// mouse events keep falling through to the real UI (drag-destination search
+// walks registered frames, not the hitTest override).
+private struct WindowDropZone: NSViewRepresentable {
+    @Binding var isTargeted: Bool
+    var canDrop: () -> Bool
+    var perform: (NSPasteboard) -> Bool
+
+    func makeNSView(context: Context) -> DropCatcherView { DropCatcherView() }
+
+    func updateNSView(_ view: DropCatcherView, context: Context) {
+        view.canDrop = canDrop
+        view.perform = perform
+        view.onTargeted = { [binding = $isTargeted] on in
+            if binding.wrappedValue != on { binding.wrappedValue = on }
+        }
+    }
+}
+
+private final class DropCatcherView: NSView {
+    var canDrop: () -> Bool = { false }
+    var perform: (NSPasteboard) -> Bool = { _ in false }
+    var onTargeted: (Bool) -> Void = { _ in }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        var types: [NSPasteboard.PasteboardType] = [.fileURL, .png, .tiff]
+        types += NSFilePromiseReceiver.readableDraggedTypes.map { NSPasteboard.PasteboardType($0) }
+        registerForDraggedTypes(types)
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        // A drag that STARTED here (an image pulled out of a bubble, a rail
+        // reorder) is leaving, not arriving — don't curtain the window with
+        // the drop hint for it.
+        guard sender.draggingSource == nil, canDrop() else { return [] }
+        onTargeted(true)
+        return .copy
+    }
+    override func draggingExited(_ sender: NSDraggingInfo?) { onTargeted(false) }
+    override func draggingEnded(_ sender: NSDraggingInfo) { onTargeted(false) }
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        onTargeted(false)
+        return perform(sender.draggingPasteboard)
+    }
+}
+
+// The web app's "Drop a photo or file to send" affordance, macOS-dressed:
+// a dashed accent border inset from the window edge with a floating label.
+// Pure drawing — the catcher above owns the drag itself.
+private struct WindowDropHint: View {
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(Color.accentColor.opacity(0.8),
+                              style: StrokeStyle(lineWidth: 2, dash: [7, 5]))
+                .padding(10)
+            Label("Drop a photo or file to send", systemImage: "paperclip")
+                .font(.system(size: 13, weight: .semibold))
+                .padding(.horizontal, 14)
+                .padding(.vertical, 9)
+                .background(Capsule().fill(.regularMaterial))
+                .overlay(Capsule().strokeBorder(.primary.opacity(0.1)))
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color.accentColor.opacity(0.06))
+        .allowsHitTesting(false)
+        .transition(.opacity)
     }
 }
 

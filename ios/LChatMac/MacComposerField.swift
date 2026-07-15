@@ -46,6 +46,11 @@ struct MacComposerField: NSViewRepresentable {
     // Stage images / file URLs from a paste; returns whether anything staged.
     // nil in a default-command thread (text-only surface, like the web).
     var onStagePaste: ((NSPasteboard) -> Bool)? = nil
+    // Stage a file/image DRAG dropped on the field; returns whether anything
+    // staged. The window-wide drop zone normally claims the drag before it
+    // reaches the text view — this is the backstop that keeps NSTextView's
+    // default (insert the file's PATH as text) from ever being the outcome.
+    var onStageDrop: ((NSPasteboard) -> Bool)? = nil
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -113,6 +118,7 @@ struct MacComposerField: NSViewRepresentable {
         guard let tv = scroll.documentView as? ComposerTextView else { return }
         controller?.view = tv
         tv.onStagePaste = onStagePaste
+        tv.onStageDrop = onStageDrop
         tv.isEditable = !isDisabled
         tv.formatAsYouType = formatAsYouType
         if tv.baseFontSize != fontSize {
@@ -308,6 +314,7 @@ final class MacComposerController {
 final class ComposerTextView: NSTextView {
     let placeholderLabel = NSTextField(labelWithString: "")
     var onStagePaste: ((NSPasteboard) -> Bool)?
+    var onStageDrop: ((NSPasteboard) -> Bool)?
     var onFocusChange: ((Bool) -> Void)?
     // Format-as-you-type bookkeeping (armed in shouldChangeText, consumed in
     // textDidChange; the stamp drives Backspace-restores-the-literal).
@@ -564,5 +571,38 @@ final class ComposerTextView: NSTextView {
             return
         }
         if !staged { super.pasteAsPlainText(sender) }
+    }
+
+    // Drags: a file/image drop on the field stages an attachment — in a chat
+    // composer that is always what the drop means; NSTextView's default
+    // (insert the file's PATH as text) never is. Text drags keep the standard
+    // behaviour. The window-wide drop zone usually claims the drag before it
+    // gets here; this backstop covers any path that still resolves to the
+    // text view.
+    private func stageableDrag(_ sender: NSDraggingInfo) -> Bool {
+        guard onStageDrop != nil else { return false }
+        let pb = sender.draggingPasteboard
+        if pb.canReadObject(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) { return true }
+        if pb.canReadObject(forClasses: [NSFilePromiseReceiver.self], options: nil) { return true }
+        return pb.availableType(from: [.png, .tiff]) != nil
+    }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        stageableDrag(sender) ? .copy : super.draggingEntered(sender)
+    }
+
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        stageableDrag(sender) ? .copy : super.draggingUpdated(sender)
+    }
+
+    override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        stageableDrag(sender) ? true : super.prepareForDragOperation(sender)
+    }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        if stageableDrag(sender), let onStageDrop {
+            return onStageDrop(sender.draggingPasteboard)
+        }
+        return super.performDragOperation(sender)
     }
 }
