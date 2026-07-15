@@ -188,5 +188,27 @@ func (r *Runtime) flushUsage() {
 	r.pendingUsage = nil
 	if resp.Budget.State != "" {
 		r.budgetState.Store(resp.Budget.State)
+		if resp.Budget.State != "exhausted" {
+			// Back within budget (a new month, a raised allowance): re-arm
+			// the one-time notice for the next exhaustion.
+			r.budgetNotified.Store(false)
+		}
 	}
+}
+
+// budgetExhausted is phase 3's enforcement gate (docs/ai-provisioning.md):
+// when the cloud's last flush response said this space's AI budget is spent,
+// every model path stands down and the deterministic command floor keeps
+// answering — the same degrade shape as ai_enabled off, plus one honest
+// notice. Unmetered, "ok", or never-flushed all read as within budget.
+func (r *Runtime) budgetExhausted() bool {
+	v, _ := r.budgetState.Load().(string)
+	return v == "exhausted"
+}
+
+// noteBudgetExhausted returns true exactly once per exhaustion (re-armed when
+// the budget recovers), so the bot explains itself without repeating. Process
+// memory only: a restart repeats the notice at most once more.
+func (r *Runtime) noteBudgetExhausted() bool {
+	return r.budgetNotified.CompareAndSwap(false, true)
 }

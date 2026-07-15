@@ -188,3 +188,36 @@ func TestFlushUsageOutboxRetriesVerbatim(t *testing.T) {
 		t.Fatalf("budget state not stored: %v", r.budgetState.Load())
 	}
 }
+
+// Phase 3's sidecar half: an "exhausted" budget state gates the model paths
+// (one honest notice, then silence) and recovery re-arms the notice.
+func TestBudgetExhaustionGate(t *testing.T) {
+	r := &Runtime{Session: &Session{Name: "Eleven"}}
+	if r.budgetExhausted() {
+		t.Fatal("never-flushed must read as within budget")
+	}
+	r.budgetState.Store("exhausted")
+	if !r.budgetExhausted() {
+		t.Fatal("exhausted state not read")
+	}
+	if !r.noteBudgetExhausted() {
+		t.Fatal("first notice must fire")
+	}
+	if r.noteBudgetExhausted() {
+		t.Fatal("the notice is once-per-exhaustion")
+	}
+	// A task run refuses without burning tokens (ai is set, budget is not).
+	r.ai = &anthropicClient{}
+	if _, _, err := r.execTaskOnce("p", &TaskSpec{Prompt: "x"}, false); err == nil {
+		t.Fatal("exhausted budget must refuse task runs")
+	}
+	// Recovery (simulated flush storing a non-exhausted state) re-arms.
+	r.budgetState.Store("ok")
+	r.budgetNotified.Store(false)
+	if r.budgetExhausted() {
+		t.Fatal("ok state must clear the gate")
+	}
+	if !r.noteBudgetExhausted() {
+		t.Fatal("notice must re-arm after recovery")
+	}
+}

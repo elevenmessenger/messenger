@@ -94,6 +94,12 @@ type cloudServer struct {
 	// sidecar usage reports can flow (#857). Empty = the usage pipe is off.
 	usageURL string
 	pool     poolConfig // free-pool gauge (pool.go); maxShare 0 = off
+	// The AI budget (cloud_budget.go, phase 3): per-model EUR rates, the
+	// per-space monthly allowance, and the fleet-wide monthly pool. All three
+	// unset = measure-only (every flush answers "ok").
+	aiRates        map[string]aiRates
+	aiAllowanceEUR float64 // LCHAT_CLOUD_AI_ALLOWANCE_EUR
+	aiPoolEUR      float64 // LCHAT_CLOUD_AI_POOL_EUR
 }
 
 func (s *cloudServer) handler() http.Handler {
@@ -538,6 +544,17 @@ func runCloud(args []string) {
 	}
 	if s.usageURL != "" {
 		log.Printf("cloud: usage pipe on — meter tokens push %s", s.usageURL)
+	}
+	aiRatesCfg, err := parseAIRates(strings.TrimSpace(os.Getenv("LCHAT_CLOUD_AI_RATES")))
+	if err != nil {
+		die("cloud: %v", err)
+	}
+	s.aiRates = aiRatesCfg
+	s.aiAllowanceEUR = envFloat("LCHAT_CLOUD_AI_ALLOWANCE_EUR", 0)
+	s.aiPoolEUR = envFloat("LCHAT_CLOUD_AI_POOL_EUR", 0)
+	if len(s.aiRates) > 0 && s.aiAllowanceEUR > 0 {
+		log.Printf("cloud: AI budget on — allowance €%.2f/space/month, pool €%.2f/month (%d models priced)",
+			s.aiAllowanceEUR, s.aiPoolEUR, len(s.aiRates))
 	}
 	if *createBudget > 0 {
 		log.Printf("cloud: creation budget on (%d/day fleet-wide)", *createBudget)

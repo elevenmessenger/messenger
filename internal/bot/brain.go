@@ -459,6 +459,16 @@ func (r *Runtime) modelReply(tc *ThreadCtx) (Reply, bool) {
 	if r.ai == nil {
 		return Reply{}, false
 	}
+	if r.budgetExhausted() {
+		// The space's AI budget is spent (phase 3, docs/ai-provisioning.md):
+		// explain once, honestly, then keep to the command floor. Per the
+		// conduct rule (knowledge.md §20) the notice describes where the
+		// admin acts — never a payment link, never a repeated upsell.
+		if r.noteBudgetExhausted() {
+			return Reply{Text: "I've used this space's included AI for now, so I'm sticking to plain commands — try /help for what still works. An admin can bring the AI back from the Admin app."}, true
+		}
+		return Reply{}, false
+	}
 	// Best-effort "…is typing", re-beaten for the whole generation: a single
 	// beat's 15s expiry lapses under a long thinking run.
 	stop := make(chan struct{})
