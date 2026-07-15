@@ -14,6 +14,11 @@ struct NativeChatView: View {
     var isActive = true
     @StateObject private var store: ThreadStore
     @State private var selectedID: String?
+    // The right pane's thread id. It follows `selectedID` one runloop turn
+    // behind: swapping the pane (a feed fold or a webview build) in the same
+    // transaction as the click held the row highlight back until the pane
+    // finished building, which made every chat switch read as lag.
+    @State private var paneID: String?
     @State private var showDiscover = false
     // One instance-wide socket keeps the SIDEBAR live: the hub fans every
     // thread's frames to us anyway, so any stored-message activity just
@@ -46,9 +51,13 @@ struct NativeChatView: View {
     // very top — extend the grab area over the whole chat header and the
     // list's "Chats" row (down to the search box), like a real title bar.
     // A box (not view state): the event-monitor closure must read live values.
+    // The two grab-zone frames are LiveFrames — read lazily from a passive
+    // backing view at mouse-event time, never tracked with a per-frame
+    // `onChange(of: CGRect)` (that churned on every window resize — #899).
+    @MainActor
     private final class DragZones: ObservableObject {
-        var feed: CGRect = .zero   // the chat header row (global coords)
-        var list: CGRect = .zero   // the sidebar header row above search
+        let feed = LiveFrame()     // the chat header row
+        let list = LiveFrame()     // the sidebar header row above search
         var down: NSEvent?         // a press waiting to become a window drag
         var isActive = true
     }
@@ -69,7 +78,7 @@ struct NativeChatView: View {
             case .leftMouseDown:
                 let p = event.locationInWindow
                 let point = CGPoint(x: p.x, y: content.bounds.height - p.y)
-                guard zones.feed.contains(point) || zones.list.contains(point) else { return event }
+                guard zones.feed.rect.contains(point) || zones.list.rect.contains(point) else { return event }
                 if event.clickCount == 2 {
                     window.zoom(nil)
                     return nil
@@ -87,15 +96,6 @@ struct NativeChatView: View {
                 zones.down = nil
                 return event
             }
-        }
-    }
-
-    // Publishes a header row's window frame into the drag-zone box.
-    private func dragZoneReporter(_ assign: @escaping (CGRect) -> Void) -> some View {
-        GeometryReader { g in
-            Color.clear
-                .onAppear { assign(g.frame(in: .global)) }
-                .onChange(of: g.frame(in: .global)) { _, f in assign(f) }
         }
     }
 
@@ -163,6 +163,11 @@ struct NativeChatView: View {
             refreshNotificationStatus()
             dragZones.isActive = isActive
             installWindowDragMonitor()
+        }
+        // The hop that decouples click feedback from pane cost: selection
+        // commits (and paints) first, the pane swap lands next turn.
+        .onChange(of: selectedID) { _, id in
+            DispatchQueue.main.async { paneID = id }
         }
         .onChange(of: isActive) { _, active in
             dragZones.isActive = active
@@ -287,7 +292,7 @@ struct NativeChatView: View {
     }
 
     private var selectedThread: ChatThread? {
-        store.threads.first { $0.id == selectedID }
+        store.threads.first { $0.id == paneID }
     }
 
     // ---- the resize handle + collapsed rail ---------------------------------
@@ -318,8 +323,7 @@ struct NativeChatView: View {
             VStack(spacing: 8) {
                 ForEach(visibleThreads) { thread in
                     Button {
-                        selectedID = thread.id
-                        store.markRead(thread)
+                        selectThread(thread)
                     } label: {
                         ThreadAvatar(title: thread.title, source: thread.avatar, photo: thread.isEleven ? ElevenBrand.icon : nil, glyph: thread.glyph, symbol: AppIdentity.symbol(for: thread.appId), mark: AppIdentity.mark(for: thread.appId))
                             .overlay(alignment: .topTrailing) {
@@ -330,12 +334,6 @@ struct NativeChatView: View {
                                             theme.sidebar.resolved(scheme), lineWidth: 2))
                                 }
                             }
-                            .overlay {
-                                if thread.id == selectedID {
-                                    Circle().strokeBorder(theme.accent.resolved(scheme), lineWidth: 2)
-                                        .padding(-3)
-                                }
-                            }
                             // The avatar itself is click-transparent (its tap
                             // gesture is lightbox-only), so the BUTTON needs
                             // its own hit shape — without one, a label made
@@ -343,7 +341,9 @@ struct NativeChatView: View {
                             // button unclickable.
                             .contentShape(Circle())
                     }
-                    .buttonStyle(NoPressDimButtonStyle())
+                    .buttonStyle(RailRowButtonStyle(selected: thread.id == selectedID,
+                                                    ring: theme.accent.resolved(scheme),
+                                                    onPress: { selectThread(thread) }))
                     .help(thread.title)
                     .contextMenu { threadMenu(thread) }
                 }
@@ -586,10 +586,21 @@ struct NativeChatView: View {
                     }
                 }
                 if let stats = memberStats(t) {
-                    Text(stats)
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                    // A fast path to the members list — the counts read as
+                    // tappable, so wire them straight to the same MembersSheet
+                    // the ⋯ menu's "View Members…" opens (which stays, as the
+                    // labelled/fallback path). Pointing-hand cursor signals it.
+                    Button { membersSheetThread = t } label: {
+                        Text(stats)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .onHover { $0 ? NSCursor.pointingHand.push() : NSCursor.pop() }
+                    .accessibilityLabel(stats.replacingOccurrences(of: " · ", with: ", "))
+                    .accessibilityHint("View members")
                 } else if t.kind == "dm" {
                     // Dot + Online/Away/Offline under the name (web parity).
                     PresenceStatusLine(t.presence)
@@ -640,7 +651,7 @@ struct NativeChatView: View {
         // search box's top edge.
         .frame(height: Self.headerHeight - 1)
         // The header doubles as title bar: drag here moves the window.
-        .background(dragZoneReporter { dragZones.feed = $0 })
+        .trackingFrame(into: dragZones.feed)
     }
 
     @State private var membersSheetThread: ChatThread?
@@ -907,7 +918,7 @@ struct NativeChatView: View {
             .padding(.horizontal, 12)
             .frame(height: Self.headerHeight)
             // Doubles as title bar, down to the search box's top edge.
-            .background(dragZoneReporter { dragZones.list = $0 })
+            .trackingFrame(into: dragZones.list)
             // Thread search — like the web's, closed chats surface here too,
             // so search is also how a closed chat gets found and reopened.
             // Sits right under the header's border.
@@ -1270,11 +1281,17 @@ struct NativeChatView: View {
         filterApps = true
     }
 
+    // Selecting is one act whether it arrives on mouse-down (the style's
+    // onPress) or on the Button's release-time action (keyboard/AX).
+    private func selectThread(_ t: ChatThread) {
+        selectedID = t.id
+        store.markRead(t)
+        store.reopenIfHidden(t) // opening a closed chat from search reopens it
+    }
+
     private func threadRow(_ t: ChatThread) -> some View {
         Button {
-            selectedID = t.id
-            store.markRead(t)
-            store.reopenIfHidden(t) // opening a closed chat from search reopens it
+            selectThread(t)
         } label: {
             HStack(spacing: 10) {
                 ThreadAvatar(title: t.title, source: t.avatar, photo: t.isEleven ? ElevenBrand.icon : nil, glyph: t.glyph, symbol: AppIdentity.symbol(for: t.appId), mark: AppIdentity.mark(for: t.appId))
@@ -1324,11 +1341,10 @@ struct NativeChatView: View {
             }
             .padding(8)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(t.id == selectedID ? Color.accentColor.opacity(0.16) : .clear))
             .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
-        .buttonStyle(NoPressDimButtonStyle())
+        .buttonStyle(ThreadRowButtonStyle(selected: t.id == selectedID,
+                                          onPress: { selectThread(t) }))
         .contextMenu { threadMenu(t) }
     }
 
@@ -1353,7 +1369,9 @@ struct NativeChatView: View {
         var onTap: ((PlatformImage, CGRect) -> Void)?
 
         @State private var image: PlatformImage?
-        @State private var globalFrame = CGRect.zero
+        // The tap-time window frame for the lightbox zoom origin, read lazily
+        // (no per-frame `onChange(of: CGRect)` churn — see LiveFrame / #899).
+        @State private var liveFrame = LiveFrame()
 
         var body: some View {
             ZStack {
@@ -1386,17 +1404,13 @@ struct NativeChatView: View {
             }
             .frame(width: size, height: size)
             .clipShape(Circle())
-            .background(GeometryReader { g in
-                Color.clear
-                    .onAppear { globalFrame = g.frame(in: .global) }
-                    .onChange(of: g.frame(in: .global)) { _, f in globalFrame = f }
-            })
+            .trackingFrame(into: liveFrame)
             // No handler → the avatar is transparent to clicks, so the row /
             // rail button underneath gets them (the gesture was swallowing
             // every tap and made the collapsed rail completely dead).
             .allowsHitTesting(onTap != nil)
             .onTapGesture {
-                if let onTap, let image { onTap(image, globalFrame) }
+                if let onTap, let image { onTap(image, liveFrame.rect) }
             }
             .task(id: source?.blobID) {
                 guard let source else { return }
@@ -1444,9 +1458,13 @@ struct NativeChatView: View {
             }
             // Any stored-message mutation anywhere in the instance refreshes
             // the sidebar (previews, ordering, unread) — debounced so a burst
-            // is one refresh.
+            // is one refresh. role_changed rides the same path: an admin
+            // promotion is server-synthesized, not a stored-message mutation,
+            // but invalidates the same roster reportableAdmins and
+            // isAdmin-gated UI read — without this a stale copy would
+            // persist until the next msg/edit/delete.
             guard frame.ephemeral != true,
-                  ["msg", "edit", "delete"].contains(frame.type) else { return }
+                  ["msg", "edit", "delete", "role_changed"].contains(frame.type) else { return }
             if frame.type == "msg" { notifyIfBackgrounded(frame) }
             scheduleRefresh()
         }
@@ -1461,47 +1479,78 @@ struct NativeChatView: View {
     private func notifyIfBackgrounded(_ frame: ChatSocket.Frame) {
         guard !NSApp.isActive,
               let tid = frame.thread_id, let blob = frame.blob,
-              let thread = store.threads.first(where: { $0.id == tid })
+              let thread = store.threads.first(where: { $0.id == tid }),
+              !thread.isMuted
         else { return }
         let myUserId = store.myUserId
         let instanceID = instance.id
         let origin = instance.origin
+        let labels = store.senderLabels
+        let mutedPeople = store.mutedPeople
         // The AES open runs detached — this fires for every message on the
         // instance socket while backgrounded; posting the banner is
         // thread-safe.
         Task.detached(priority: .utility) {
             guard let key = try? GroupKey(base64url: thread.threadKeyB64),
                   let p = try? key.decryptJSON(MessagePayload.self, blob: blob),
-                  p.uid != myUserId
+                  p.uid != myUserId,
+                  // A muted person never buzzes (#578) — their uid rides inside
+                  // the ciphertext, so only this post-decrypt point can know.
+                  // Local banners can drop outright where the iOS extension
+                  // must ship a passive entry.
+                  !(p.uid.map { mutedPeople.contains($0) } ?? false)
             else { return }
+            // Senders resolve like the iOS extension: the name THIS member
+            // shows for them (per-viewer names, #577), then the payload's
+            // snapshot. nil = no real person to show (app/system events).
+            let resolvedName: String? = {
+                if let uid = p.uid, let named = labels[uid], !named.isEmpty { return named }
+                if let n = p.name, !n.isEmpty { return n }
+                return nil
+            }()
+            let sender = resolvedName ?? "Someone"
             let content = UNMutableNotificationContent()
             content.title = thread.title
+            content.threadIdentifier = tid
             if p.isReactionEvent {
                 // Reactions notify only the reacted-to message's author — and
                 // the Mac posts local notifications, so unlike the iOS NSE it
                 // can drop the rest outright. Un-reacts and reactions to
                 // legacy uid-less messages notify no one.
                 guard p.on == true, let target = p.targetUid, target == myUserId else { return }
-                let sender = p.name ?? "Someone"
                 let emoji = p.emoji ?? ""
                 content.body = thread.kind == "group"
                     ? "\(sender) reacted \(emoji) to your message"
                     : "Reacted \(emoji) to your message"
-            } else {
-                content.body = previewText(kind: thread.kind, payload: p)
+                content.sound = .default
+                content.userInfo = ["instance": instanceID, "thread": tid]
+                try? await UNUserNotificationCenter.current().add(
+                    UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
+                return
             }
+            // The banner text mirrors the iOS extension exactly — and it must
+            // never be empty: macOS re-lays-out a communication banner with no
+            // body as "app name + sender", dropping the message entirely (a
+            // textless app event rendered as the baffling "Eleven / James").
+            var text = markdownPlainText(p.text ?? "")
+            if text.isEmpty {
+                let n = p.attachments?.count ?? 0
+                text = n > 0 ? (n == 1 ? "📎 Attachment" : "📎 \(n) attachments") : "New message"
+            }
+            // In a DM the title already names the sender; groups prefix them.
+            content.body = thread.kind == "group" ? "\(sender): \(text)" : text
             content.sound = .default
             content.userInfo = ["instance": instanceID, "thread": tid]
             // Sender's face on the banner where possible — same restyle the
             // iOS extension applies (CommunicationNotification); a build
             // without the communication entitlement just keeps the banner.
             var deliver: UNNotificationContent = content
-            if let name = p.name, !name.isEmpty,
+            if let name = resolvedName,
                let styled = CommunicationNotification.decorate(
                    content, senderName: name, senderUID: p.uid,
                    origin: origin, conversationID: tid,
                    groupName: thread.kind == "group" ? thread.title : nil,
-                   messageText: previewText(kind: "dm", payload: p)) {
+                   messageText: text) {
                 deliver = styled
             }
             try? await UNUserNotificationCenter.current().add(
@@ -1595,11 +1644,41 @@ private struct GroupThreadSurface: View {
     }
 }
 
-// Chat-index buttons (rows, rail avatars): selection is the only highlight.
-// The stock .plain style dims the label on mousedown, which reads as a
-// translucency flicker on every chat switch — this style just doesn't.
-struct NoPressDimButtonStyle: ButtonStyle {
+// Chat-index buttons (rows, rail avatars): selection COMMITS on mouse-DOWN,
+// like NSTableView — the style is the one place that sees the press, so it
+// fires `onPress` the moment isPressed flips. Moving the selection itself
+// (not just a pressed tint) keeps exactly one row highlighted: the old row
+// un-fills in the same frame the new one lights. The Button's action still
+// runs on release for keyboard/AX activation, which never sets isPressed.
+// (These also deliberately skip .plain's mousedown dim, which read as a
+// translucency flicker on every chat switch.)
+struct ThreadRowButtonStyle: ButtonStyle {
+    let selected: Bool
+    let onPress: () -> Void
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
+            .background(RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(selected ? Color.accentColor.opacity(0.16) : .clear))
+            .onChange(of: configuration.isPressed) { _, pressed in
+                if pressed { onPress() }
+            }
+    }
+}
+
+// The rail posture's accent ring, selection-committed the same way.
+struct RailRowButtonStyle: ButtonStyle {
+    let selected: Bool
+    let ring: Color
+    let onPress: () -> Void
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .overlay {
+                if selected {
+                    Circle().strokeBorder(ring, lineWidth: 2).padding(-3)
+                }
+            }
+            .onChange(of: configuration.isPressed) { _, pressed in
+                if pressed { onPress() }
+            }
     }
 }

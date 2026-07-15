@@ -4,7 +4,7 @@
 // limits) and proves the expanded schema drives the shared engine.
 import assert from "assert";
 import { viewsApp, viewSchema } from "../web/static/apps/views.js";
-import { listModel, rowModel, initialState, foldSchemaEvent } from "../web/static/apps/schema-engine.js";
+import { listModel, rowModel, initialState, foldSchemaEvent } from "../web/static/schema-engine.js";
 
 let passes = 0;
 let fails = 0;

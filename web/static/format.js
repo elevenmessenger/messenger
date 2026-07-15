@@ -357,3 +357,19 @@ export function changelogParagraphs(text) {
     .map((p) => p.replace(/[ \t]*\n[ \t]*/g, " ").trim())
     .filter(Boolean);
 }
+
+// A compact "last activity" label: time today, "Yesterday", a weekday this week,
+// else a short date.
+export function relTime(sec) {
+  if (!sec) return "";
+  const d = new Date(sec * 1000);
+  const now = new Date();
+  if (d.toDateString() === now.toDateString()) {
+    return d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  }
+  const y = new Date(now);
+  y.setDate(now.getDate() - 1);
+  if (d.toDateString() === y.toDateString()) return "Yesterday";
+  if ((now - d) / 86400000 < 7) return d.toLocaleDateString([], { weekday: "short" });
+  return d.toLocaleDateString([], { day: "2-digit", month: "2-digit" });
+}

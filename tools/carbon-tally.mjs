@@ -31,7 +31,7 @@ import { join } from "node:path";
 import os from "node:os";
 
 const mode = process.argv.includes("check") ? "check" : process.argv.includes("--write") ? "write" : "dry";
-const STALE_DAYS = Number(process.env.LCHAT_CARBON_STALE_DAYS || 5);
+const STALE_DAYS = Number(process.env.LCHAT_CARBON_STALE_DAYS || 3);
 
 const git = (args) => execSync("git " + args, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
 

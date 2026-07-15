@@ -127,11 +127,11 @@ func TestParseAppBuildReq(t *testing.T) {
 		t.Fatalf("good req rejected: %v", err)
 	}
 	bad := []map[string]any{
-		{"name": "Habits", "title": "T", "glyph": "🌱", "spec": "s"},   // uppercase name
-		{"name": "9habits", "title": "T", "glyph": "🌱", "spec": "s"},  // starts with digit
-		{"name": "habits", "title": "", "glyph": "🌱", "spec": "s"},    // empty title
-		{"name": "habits", "title": "T", "glyph": "", "spec": "s"},     // empty glyph
-		{"name": "habits", "title": "T", "glyph": "🌱", "spec": ""},    // empty spec
+		{"name": "Habits", "title": "T", "glyph": "🌱", "spec": "s"},                 // uppercase name
+		{"name": "9habits", "title": "T", "glyph": "🌱", "spec": "s"},                // starts with digit
+		{"name": "habits", "title": "", "glyph": "🌱", "spec": "s"},                  // empty title
+		{"name": "habits", "title": "T", "glyph": "", "spec": "s"},                  // empty glyph
+		{"name": "habits", "title": "T", "glyph": "🌱", "spec": ""},                  // empty spec
 		{"name": "habits", "title": "T", "glyph": "🌱", "spec": "s", "app_id": "NO"}, // bad app_id
 	}
 	for i, in := range bad {

@@ -3,7 +3,8 @@ import SwiftUI
 import AVFoundation
 import os
 
-// Routes drop-to-attach from RootView's ONE drop region to the visible feed.
+// Routes drop-to-attach from RootView's ONE drop surface (the window-wide
+// AppKit catcher, with its SwiftUI .onDrop safety net) to the visible feed.
 // Per-pane .onDrop regions can't coexist with the keep-alive ZStack: drop
 // targeting resolves to the topmost region regardless of opacity or
 // allowsHitTesting, so a hidden space's region either swallowed the drop
@@ -18,19 +19,23 @@ import os
 // return to an earlier space). Mount lifecycle is structural and can't be
 // coalesced away; selection is read live, so there is no event ordering to
 // get wrong. Main-thread only (registration comes from view lifecycle,
-// delivery from the drop delegate).
+// delivery from the drop surface).
+//
+// The payload is the drag PASTEBOARD, not [NSItemProvider]: the AppKit
+// catcher only ever has the pasteboard, and it carries every drag shape the
+// feed stages (file URLs, file promises, raw image data).
 final class PaneDropRouter {
     static let shared = PaneDropRouter()
     private struct Entry {
         let token: UUID
-        let handler: ([NSItemProvider]) -> Void
+        let handler: (NSPasteboard) -> Void
     }
     // Keyed by the pane's instance origin — hidden panes stay registered
     // (they stay mounted); selection picks between them at drop time.
     private var entries: [String: Entry] = [:]
 
     func register(_ key: String, token: UUID,
-                  handler: @escaping ([NSItemProvider]) -> Void) {
+                  handler: @escaping (NSPasteboard) -> Void) {
         Logger.identity.info("drop router: register \(key, privacy: .public)")
         entries[key] = Entry(token: token, handler: handler)
     }
@@ -41,19 +46,19 @@ final class PaneDropRouter {
         Logger.identity.info("drop router: unregister \(key, privacy: .public)")
         entries[key] = nil
     }
-    // Drives the drag's + badge via validateDrop: no registered feed for the
-    // selected pane (locked pane, default-command thread, first-run) → the
-    // detail area rejects the drag, matching the old empty-type-list gate.
+    // Drives the drag's + badge: no registered feed for the selected pane
+    // (locked pane, default-command thread, first-run) → the window rejects
+    // the drag, matching the old empty-type-list gate.
     func canDrop(over key: String?) -> Bool {
         key.flatMap { entries[$0] } != nil
     }
-    func deliver(_ providers: [NSItemProvider], over key: String?) -> Bool {
+    func deliver(_ pasteboard: NSPasteboard, over key: String?) -> Bool {
         guard let key, let entry = entries[key] else {
             Logger.identity.error("drop router: no feed for \(key ?? "<no selection>", privacy: .public) — drop bounced")
             return false
         }
-        Logger.identity.info("drop router: deliver \(providers.count) provider(s) to \(key, privacy: .public)")
-        entry.handler(providers)
+        Logger.identity.info("drop router: deliver to \(key, privacy: .public)")
+        entry.handler(pasteboard)
         return true
     }
 }
@@ -91,6 +96,17 @@ struct NativeFeedView: View {
         // only act for the pane actually on screen. A box (not view state) so
         // the monitor closure reads the live value.
         var isActive = true
+        // Debounces the scroll-position capture (the per-thread anchor): the
+        // wheel monitor fires per tick, and reading the row frames mid-fling
+        // is churn for nothing — capture once the scroll goes quiet.
+        var anchorDebounce: DispatchWorkItem?
+        // Throttle stamp for the DURING-scroll captures. The trailing
+        // debounce alone lost the race that mattered: scroll up, click
+        // another chat within a beat — teardown cancelled the pending
+        // capture and no anchor was ever saved (Paul's "state isn't being
+        // saved at all"). Capturing every ~150ms mid-scroll keeps the anchor
+        // never more than a few frames stale, whatever happens next.
+        var lastCaptureAt: TimeInterval = 0
     }
     @StateObject private var frames = FrameStore()
 
@@ -111,12 +127,15 @@ struct NativeFeedView: View {
         // The model arrives PARKED (NativeFeedModelCache) — folded messages and
         // a live socket survive leaving the chat, so re-opening never flashes.
         _model = StateObject(wrappedValue: model)
-        // A parked model shows from the FIRST frame: history is folded and
-        // .defaultScrollAnchor(.bottom) makes the first layout land at the
-        // bottom, so there's nothing to hide — holding it behind the settle
-        // verify (a ~50ms round-trip) blinked on every chat switch. Only a
-        // cold model starts hidden; the pin still verifies either way.
-        _settled = State(initialValue: model.ready)
+        // EVERY open starts hidden until its position verifiably lands —
+        // bottom pin or anchor restore alike. The first cut of this revealed
+        // parked models from the first frame ("instant"), but rows
+        // materialise with real heights after that frame, and with tall
+        // bubbles (code blocks) the correction was a visible jump on every
+        // switch — Paul's report, twice. A parked model settles in a verify
+        // round or two (~50–100ms of pane background), which reads as a fast
+        // render; a visible jump reads as broken. No jumps > instant.
+        _settled = State(initialValue: false)
         self.isGroup = isGroup
         self.isActive = isActive
         self.roster = roster
@@ -191,7 +210,18 @@ struct NativeFeedView: View {
     // the server (model.send returns false on a down socket, keeping the text).
     @State private var draft = ""
     @State private var integrityReport: String?   // /integrity read-out (tamper evidence)
-    @FocusState private var composerFocused: Bool
+    // Plain @State: MacComposerField drives first responder from it directly.
+    @State private var composerFocused = false
+    // The caret as a UTF-16 offset into `draft` — real caret tracking for the
+    // typeahead (the old TextField could only assume caret-at-end).
+    @State private var composerCaret = 0
+    // The field's measured height (1–9 lines), pushed by the field on every
+    // content/width/font change — SwiftUI never re-asks a representable.
+    @State private var composerHeight: CGFloat = 22
+    // Programmatic edits (typeahead splice, panel inserts) act on the view via
+    // the controller, so the caret survives them.
+    @State private var composerController = MacComposerController()
+    @AppStorage("formatAsYouType") private var formatAsYouType = true
     // Attachments staged on the draft: picked → uploading (spinner) → ready.
     // Several can ride one message, like the web's pending list.
     private struct Staged: Identifiable {
@@ -220,8 +250,10 @@ struct NativeFeedView: View {
     // Deliberately NOT persisted — it's a peek, not a mode.
     @State private var timesReveal: CGFloat = 0
     // The feed's window frame + the swipe monitor handle, for routing
-    // horizontal scroll events (vertical ones pass through untouched).
-    @State private var paneFrame: CGRect = .zero
+    // horizontal scroll events (vertical ones pass through untouched). The
+    // frame is a LiveFrame — read lazily at scroll-event time, never tracked
+    // with a per-frame `onChange(of: CGRect)` (window-resize churn — #899).
+    @State private var paneFrame = LiveFrame()
     @State private var swipeMonitor: Any?
     // Identifies this feed's registration on the shared drop router, so a
     // stale unregister (a thread switch's old feed disappearing after the new
@@ -281,10 +313,17 @@ struct NativeFeedView: View {
                             // (jump-without-scroll). Writes to the frame store,
                             // never to state.
                             .background(GeometryReader { g in
-                                let f = g.frame(in: .named("feed"))
+                                // Direct side-effect write on every layout pass —
+                                // NOT `.onChange(of: CGRect)`. Observing this
+                                // per-frame value fired SwiftUI's "onChange(of:
+                                // CGRect) action tried to update multiple times
+                                // per frame" churn (×every visible row) during a
+                                // window maximise/restore (#899). The store has
+                                // no @Published, so the write invalidates nothing
+                                // (see FrameStore) — this keeps `rows` just as
+                                // current, minus the observation.
+                                let _ = (frames.rows[m.id] = g.frame(in: .named("feed")))
                                 Color.clear
-                                    .onAppear { frames.rows[m.id] = f }
-                                    .onChange(of: f) { _, f in frames.rows[m.id] = f }
                                     .onDisappear { frames.rows.removeValue(forKey: m.id) }
                             })
                             // Scroll-back: the oldest row materialising means the
@@ -402,6 +441,15 @@ struct NativeFeedView: View {
                     proxy.scrollTo(Self.bottomSentinel, anchor: .bottom)
                 }
             }
+            // Staged attachments live INSIDE the input pill, so staging and
+            // unstaging resize the composer inset — keep the newest message
+            // pinned through it when the reader was at the bottom.
+            .onChange(of: staged.isEmpty) { _, _ in
+                if let last = model.messages.last?.id,
+                   let f = frames.rows[last], f.minY < frames.viewport.height + 150 {
+                    pinUntilSettled(proxy)
+                }
+            }
             // Opening a chat lands at the newest message — and STAYS there:
             // one pin isn't enough, because rows materialise with their real
             // (often taller) heights after the jump and shift the content a
@@ -409,7 +457,11 @@ struct NativeFeedView: View {
             // row is actually flush with the viewport bottom.
             .onChange(of: model.ready) { _, ready in
                 guard ready else { return }
-                pinUntilSettled(proxy)
+                if let anchor = savedAnchor() {
+                    restoreUntilSettled(proxy, anchor)
+                } else {
+                    pinUntilSettled(proxy)
+                }
                 consumeJump(proxy)
             }
             // Search hits land on their message: page history until the
@@ -435,7 +487,20 @@ struct NativeFeedView: View {
                 }
             }
             .onAppear {
-                pinUntilSettled(proxy)
+                // Switching BACK to a thread the reader had scrolled away from
+                // restores their spot instead of pinning to the bottom — the
+                // anchor lives in the model cache (the view and its scroll
+                // offset are rebuilt per thread; the cache survives). Hidden
+                // while the restore lands (one or two verify rounds) so the
+                // switch never shows the position being corrected — the jump
+                // Paul reported. No anchor = the reader left at the bottom =
+                // today's pin, still visible from the first frame.
+                if let anchor = savedAnchor() {
+                    if settled { settled = false }
+                    restoreUntilSettled(proxy, anchor)
+                } else {
+                    pinUntilSettled(proxy)
+                }
                 consumeJump(proxy)
             }
             // Anchor to the bottom BEFORE first layout — a parked/prewarmed
@@ -462,18 +527,6 @@ struct NativeFeedView: View {
             if let rootID = threadRootID {
                 threadOverlay(rootID)
                     .transition(.opacity.combined(with: .offset(y: 12)))
-            }
-        }
-        // Staged previews FLOAT over the feed, hugging the composer's top edge
-        // (this overlay is applied BEFORE the inset, so its bottom IS the
-        // composer's top) — in the inset they grew it and shoved the feed up.
-        .overlay(alignment: .bottomLeading) {
-            if !staged.isEmpty {
-                // Forced to the leading edge (the chip row's own 10pt leading
-                // then lines it up with the + button, as on the web).
-                stagedChips
-                    .padding(.bottom, 8)
-                    .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
         .safeAreaInset(edge: .bottom) {
@@ -513,24 +566,34 @@ struct NativeFeedView: View {
             if let instance { await NativeFeedModelCache.shared.pollIntegrity(for: instance) }
         }
         // Track the feed's window frame so the swipe monitor only claims
-        // scroll events that happen over it.
-        .background(GeometryReader { g in
-            Color.clear
-                .onAppear { paneFrame = g.frame(in: .global) }
-                .onChange(of: g.frame(in: .global)) { _, f in paneFrame = f }
-        })
+        // scroll events that happen over it (read lazily — see paneFrame).
+        .trackingFrame(into: paneFrame)
         .onAppear {
             model.start() // idempotent — a parked model is already live
             frames.isActive = isActive
             installSwipeMonitor()
             registerForDrops()
         }
-        .onChange(of: isActive) { _, active in frames.isActive = active }
+        .onChange(of: isActive) { _, active in
+            frames.isActive = active
+            // Release or claim the composer with the pane: a hidden pane's
+            // stale focused=true would keep async-stealing first responder
+            // from the visible pane's field (the old @FocusState dropped
+            // itself automatically; the representable's @State cannot).
+            composerFocused = active
+        }
         .onDisappear {
             // Deliberately NOT model.stop(): parked models keep their socket
             // (the FeedWebCache rule); the cache's eviction stops them.
             if let swipeMonitor { NSEvent.removeMonitor(swipeMonitor) }
             swipeMonitor = nil
+            // One last capture at teardown, belt to the throttle's braces —
+            // captureAnchor no-ops if the row frames have already been
+            // cleared by the children's own teardown (order isn't
+            // guaranteed), in which case the throttled capture stands.
+            frames.anchorDebounce?.cancel()
+            frames.anchorDebounce = nil
+            captureAnchor()
             if let key = instance?.origin {
                 PaneDropRouter.shared.unregister(key, token: dropToken)
             }
@@ -540,35 +603,136 @@ struct NativeFeedView: View {
         // topmost region regardless of opacity/allowsHitTesting — a hidden
         // pane's region either stole the drop (staging into the wrong space's
         // composer) or, gated, dead-ended the drag with no + badge at all.
-        // Instead RootView holds the ONE drop region for the whole detail
-        // area and PaneDropRouter (top of file) hands each drop to whichever
+        // Instead RootView owns the ONE drop surface for the whole window
+        // and PaneDropRouter (top of file) hands each drop to whichever
         // registered feed belongs to the pane selected at drag time.
     }
 
-    // What the feed accepts on a drop: real files, promised files (how most
-    // apps vend drags — screenshots, Photos), and raw image/movie data.
-    static let droppableTypes: [UTType] = {
-        var types: [UTType] = [.fileURL, .image, .movie]
-        types += NSFilePromiseReceiver.readableDraggedTypes.compactMap { UTType($0) }
-        return types
-    }()
-
     // Register this feed as its pane's drop receiver for as long as it is
-    // mounted — visibility is the delegate's problem, not ours. A
+    // mounted — visibility is the drop surface's problem, not ours. A
     // default-command thread (text-only surface) or an instance-less mount
     // (the Debug diff pane) registers nothing, so the drag shows no + badge
     // there — same behaviour the per-feed type-list gate used to give.
     private func registerForDrops() {
         guard defaultCommand == nil, let key = instance?.origin else { return }
-        PaneDropRouter.shared.register(key, token: dropToken) { stageProviders($0) }
+        PaneDropRouter.shared.register(key, token: dropToken) { stageDrop($0) }
     }
 
     static let bottomSentinel = "bottom-sentinel"
+
+    // ---- per-thread scroll memory -------------------------------------------
+    // The anchor is the row nearest the viewport's centre plus its fractional
+    // travel — the same reference the prepend re-anchor uses — stored in the
+    // model cache so it outlives this view's per-thread teardown. Captured on
+    // a debounce after wheel scrolling goes quiet; cleared whenever a bottom
+    // pin verifiably lands (being at the bottom IS the no-anchor state).
+
+    private func savedAnchor() -> NativeFeedModelCache.FeedScrollAnchor? {
+        guard let iid = instance?.id else { return nil }
+        return NativeFeedModelCache.shared.scrollAnchor(instance: iid, thread: threadID)
+    }
+
+    private func storeAnchor(_ anchor: NativeFeedModelCache.FeedScrollAnchor?) {
+        guard let iid = instance?.id else { return }
+        NativeFeedModelCache.shared.setScrollAnchor(anchor, instance: iid, thread: threadID)
+    }
+
+    // Read the current position out of the frame store. Near the bottom
+    // (the newest row materialised by the viewport) counts as AT the bottom —
+    // clearing the anchor — so a reader hovering a few points up isn't
+    // "restored" away from arriving messages next time.
+    private func captureAnchor() {
+        guard instance != nil, frames.viewport.height > 0, !frames.rows.isEmpty else { return }
+        if let last = model.messages.last?.id, let f = frames.rows[last],
+           f.maxY <= frames.viewport.height + 150 {
+            storeAnchor(nil)
+            return
+        }
+        let mid = frames.viewport.height / 2
+        guard let ref = frames.rows
+            .filter({ $0.value.minY >= 0 && $0.value.maxY <= frames.viewport.height })
+            .min(by: { abs($0.value.midY - mid) < abs($1.value.midY - mid) })
+        else {
+            // No fully-visible row — one taller-than-the-viewport bubble (a
+            // long code block) fills the screen. Anchor its top; scrollTo
+            // can't express "row top minus 300pt", so this is the closest
+            // honest restore.
+            if let giant = frames.rows.first(where: { $0.value.minY < mid && $0.value.maxY > mid }) {
+                storeAnchor(.init(rowID: giant.key, fraction: 0))
+            }
+            return
+        }
+        let denom = frames.viewport.height - ref.value.height
+        let fraction = denom > 0 ? max(0, min(1, ref.value.minY / denom)) : 0
+        storeAnchor(.init(rowID: ref.key, fraction: fraction))
+    }
+
+    // Put the saved anchor's row back where it was and VERIFY it landed —
+    // pinUntilSettled's shape, aimed at a row instead of the bottom. Rows
+    // materialise with real heights after the first jump, so one round is
+    // rarely enough. A vanished anchor row (evicted history, a deleted
+    // message) falls back to the ordinary bottom pin, anchor cleared.
+    private func restoreUntilSettled(_ proxy: ScrollViewProxy,
+                                     _ anchor: NativeFeedModelCache.FeedScrollAnchor,
+                                     attempts: Int = 12) {
+        guard model.ready else { return }
+        guard model.messages.contains(where: { $0.id == anchor.rowID }) else {
+            storeAnchor(nil)
+            pinUntilSettled(proxy)
+            return
+        }
+        proxy.scrollTo(anchor.rowID, anchor: UnitPoint(x: 0, y: anchor.fraction))
+        guard attempts > 0 else {
+            settled = true // close enough — reveal rather than hide forever
+            return
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+            if let f = frames.rows[anchor.rowID], frames.viewport.height > 0 {
+                let denom = frames.viewport.height - f.height
+                let want = denom > 0 ? anchor.fraction * denom : 0
+                if abs(f.minY - want) <= 2 {
+                    settled = true
+                    return
+                }
+            }
+            restoreUntilSettled(proxy, anchor, attempts: attempts - 1)
+        }
+    }
 
     // A COLD feed stays invisible until the pin is verified flush — the reader
     // should find the chat already at the bottom, never watch it snap there.
     // A parked one starts settled (see init) so switching chats is instant.
     @State private var settled: Bool
+
+    // Whether the newest row is genuinely resting at the viewport bottom (a
+    // tall chat pinned) or, for a chat too short to fill the viewport, fully
+    // visible from the top. This replaces the bare `maxY <= viewport.height + 2`
+    // verify, which ALSO matched a feed stranded ABOVE the viewport — bug #900:
+    // on an open, a layout race can leave the scroll offset past the content's
+    // end, every row with a NEGATIVE maxY (last row maxY ≈ -696), and
+    // `-696 <= 855` "revealed" empty space beyond the last message (blank until
+    // you scrolled). A genuinely-pinned last row has a POSITIVE maxY near the
+    // bottom; a stranded one is negative. (The bottom safe-area inset — the
+    // composer — means a pinned maxY lands SHORT of viewport.height, so we
+    // can't require maxY ≈ height; "in the lower half and not below the bottom
+    // edge" is the robust band for a tall chat.)
+    private func lastRowFlush() -> Bool {
+        guard let id = model.messages.last?.id, let f = frames.rows[id] else { return false }
+        let vh = frames.viewport.height
+        guard vh > 0 else { return false }
+        // Short chat: the whole log fits (content height = last.maxY -
+        // first.minY, independent of the offset), top-aligned — flush means the
+        // first row starts at/after the top and the last row's bottom isn't
+        // shoved past the viewport bottom.
+        if let firstID = model.messages.first?.id, let ff = frames.rows[firstID],
+           f.maxY - ff.minY <= vh {
+            return ff.minY >= -2 && f.maxY <= vh + 2
+        }
+        // Tall chat: the newest row's bottom must be in the lower half of the
+        // viewport and not below its bottom edge — never the negative maxY of
+        // the stranded-above wedge.
+        return f.maxY > vh * 0.5 && f.maxY <= vh + 2
+    }
 
     // Pin to the bottom sentinel and VERIFY it landed: the frame store knows
     // where the last row actually is, so re-pin (a few frames apart) until its
@@ -593,15 +757,20 @@ struct NativeFeedView: View {
         }
         proxy.scrollTo(Self.bottomSentinel, anchor: .bottom)
         guard attempts > 0 else {
-            // Out of fast retries. A scrolled-back reader has materialised
-            // rows — reveal and stop. A true wedge (nothing rendered at all)
-            // gets a slower bounded retry instead of a permanent blank.
-            if rescues > 0, frames.rows.isEmpty, !model.messages.isEmpty {
+            // Out of fast retries. If the newest row is genuinely at the
+            // bottom, reveal. Otherwise the feed is still stranded (rows above/
+            // below the viewport, or none materialised) — jolt to a valid
+            // anchor and retry on a slower cadence (bounded by `rescues`)
+            // rather than revealing a blank pane.
+            if rescues > 0, !lastRowFlush(), !model.messages.isEmpty {
+                if let first = model.messages.first?.id {
+                    proxy.scrollTo(first, anchor: .top)
+                }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
                     pinUntilSettled(proxy, attempts: 6, rescues: rescues - 1)
                 }
             } else {
-                settled = true // give up gracefully rather than hide forever
+                settled = true // flush, or out of rescues — reveal rather than hide forever
             }
             return
         }
@@ -610,26 +779,44 @@ struct NativeFeedView: View {
                 settled = true
                 return
             }
-            if let f = frames.rows[id], f.maxY <= frames.viewport.height + 2 {
-                settled = true // flush — reveal
+            if lastRowFlush() {
+                settled = true // genuinely pinned to the bottom — reveal
+                // A verified bottom IS the no-anchor state: an own-send (or
+                // arrival) pin that yanked a scrolled-back reader down makes
+                // any saved anchor stale — the next open should land here,
+                // at the newest, not back at the old spot.
+                storeAnchor(nil)
                 // Flush NOW isn't flush in a beat: a send clears the staged
                 // strip a moment after this verify passes, the composer inset
                 // shrinks, and the content shifts under the satisfied pin —
                 // an image bubble lands below the fold (Paul's screenshot).
-                // Confirm the pin HELD; if the layout moved, keep pinning.
+                // Confirm the pin HELD; if it slipped either way (pushed below
+                // OR stranded above), keep pinning.
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
-                    guard model.messages.last?.id == id,
-                          let f2 = frames.rows[id],
-                          f2.maxY > frames.viewport.height + 2 else { return }
+                    guard model.messages.last?.id == id, !lastRowFlush() else { return }
                     pinUntilSettled(proxy, attempts: max(attempts - 1, 2), rescues: rescues)
                 }
                 return
             }
-            if frames.rows.isEmpty, let first = model.messages.first?.id {
-                // Wedged: un-clamp by landing somewhere valid first.
+            // Not flush: the offset is stranded — rows above/below the viewport
+            // (the #900 blank: rows materialised but all with negative maxY), or
+            // none materialised. scrollTo(sentinel) can't pull a past-the-end
+            // offset back on its own, so jolt to a materialised anchor (the
+            // first message, at the top) to force a valid offset + real row
+            // heights, THEN — a beat later, so the top scroll actually takes —
+            // re-pin the bottom. Recursing with no gap lets the same
+            // estimated-height overshoot recur every round, which is what made
+            // the stranded open sit blank for ~a second before the slow rescue
+            // path finally landed it. (Previously gated on frames.rows.isEmpty,
+            // so a stranded-but-materialised feed never recovered at all.)
+            if let first = model.messages.first?.id {
                 proxy.scrollTo(first, anchor: .top)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                    pinUntilSettled(proxy, attempts: attempts - 1, rescues: rescues)
+                }
+            } else {
+                pinUntilSettled(proxy, attempts: attempts - 1, rescues: rescues)
             }
-            pinUntilSettled(proxy, attempts: attempts - 1, rescues: rescues)
         }
     }
 
@@ -649,7 +836,21 @@ struct NativeFeedView: View {
             // Window coords are bottom-left; SwiftUI's .global is top-left.
             let p = event.locationInWindow
             let point = CGPoint(x: p.x, y: content.bounds.height - p.y)
-            guard paneFrame.contains(point) else { return event }
+            guard paneFrame.rect.contains(point) else { return event }
+
+            // Any scroll over this pane captures the position: throttled
+            // DURING the scroll (so a switch right after a fling still has a
+            // near-current anchor — the trailing capture alone lost that
+            // race), plus a trailing debounce for the exact resting spot.
+            let now = ProcessInfo.processInfo.systemUptime
+            if now - frames.lastCaptureAt > 0.15 {
+                frames.lastCaptureAt = now
+                captureAnchor()
+            }
+            frames.anchorDebounce?.cancel()
+            let capture = DispatchWorkItem { captureAnchor() }
+            frames.anchorDebounce = capture
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: capture)
 
             // The release event arrives with ZERO deltas, so it must be
             // handled before any horizontal-dominance check — that guard
@@ -932,15 +1133,7 @@ struct NativeFeedView: View {
             .background(FrostedBand())
         }
         .onChange(of: draft) { _, text in
-            // Caret-at-end is the common case while typing; caret tracking for
-            // mid-text edits needs the NSTextView-backed field (iOS's
-            // ComposerField pattern) — container work.
-            taToken = composerToken(text)
-            taItems = taToken.map {
-                typeaheadItems($0, roster: roster, myUserId: myUserId, hasBot: hasBot,
-                               appCommands: appCommands, displayNames: model.senderNames)
-            } ?? []
-            taIndex = 0
+            refreshTypeahead()
             // The typing beats: alive while there's a draft, an immediate
             // clear when it empties (edits don't announce themselves).
             model.typingBeat(active: !text.isEmpty && editingID == nil)
@@ -948,21 +1141,52 @@ struct NativeFeedView: View {
             // by the time Enter runs the command (a cold page queues it).
             if text.first == "/", commandHost == nil { ensureCommandHost() }
         }
+        // Caret moves (clicks / arrows) can enter or leave a token with the
+        // text unchanged — re-check, like the web composer's keyup handler.
+        .onChange(of: composerCaret) { _, _ in refreshTypeahead() }
+    }
+
+    // The token under the REAL caret (MacComposerField tracks it). The field
+    // reports UTF-16, the tokenizer speaks Characters — convert at the
+    // boundary, exactly as the iOS screens do.
+    private func refreshTypeahead() {
+        let utf16 = min(max(composerCaret, 0), draft.utf16.count)
+        let idx = String.Index(utf16Offset: utf16, in: draft)
+        let charCaret = draft.distance(from: draft.startIndex, to: idx)
+        taToken = composerToken(draft, caret: charCaret)
+        taItems = taToken.map {
+            typeaheadItems($0, roster: roster, myUserId: myUserId, hasBot: hasBot,
+                           appCommands: appCommands, displayNames: model.senderNames)
+        } ?? []
+        taIndex = 0
     }
 
     // Accept a candidate: splice it over the token (trigger → caret), exactly
     // like the web's acceptTypeahead.
     private func pick(_ item: TypeaheadItem, token: ComposerToken) {
+        // Splice trigger → caret, PRESERVING the tail after the caret (the old
+        // TextField assumed caret-at-end and dropped it). Characters → UTF-16
+        // at the boundary; the field edits itself via the controller, so the
+        // caret lands right after the insert.
         let chars = Array(draft)
-        draft = String(chars[0..<token.start]) + item.insert
+        let utf16 = min(max(composerCaret, 0), draft.utf16.count)
+        let idx = String.Index(utf16Offset: utf16, in: draft)
+        let charCaret = draft.distance(from: draft.startIndex, to: idx)
+        let start = min(token.start, chars.count)
+        let end = min(max(charCaret, start), chars.count)
+        let head = String(chars[0..<start])
+        let span = String(chars[start..<end])
+        composerController.insert(item.insert, replacingUTF16: NSRange(
+            location: (head as NSString).length, length: (span as NSString).length))
         taToken = nil
         taItems = []
         composerFocused = true
     }
 
-    // The staged attachments above the field, web-style: images show a real
-    // rounded thumbnail with the ✕ overlapping its corner and the upload ring
-    // over the middle; files keep a pill. Left-aligned with the + button.
+    // The staged attachments, Messages-style: INSIDE the input pill, above
+    // the text, so the attachment and its caption visibly travel as one
+    // message. Images show a real rounded thumbnail with the ✕ overlapping
+    // its corner and the upload ring over the middle; files keep a pill.
     private var stagedChips: some View {
         HStack(alignment: .top, spacing: 8) {
             ForEach(staged) { s in
@@ -973,9 +1197,8 @@ struct NativeFeedView: View {
                 }
             }
         }
-        .padding(.leading, 10) // flush with the + button's left edge, like the web
-        .padding(.trailing, 12)
-        .padding(.top, 8)
+        .padding(.horizontal, 12)
+        .padding(.top, 10)
     }
 
     private func imageChip(_ s: Staged, preview: PlatformImage) -> some View {
@@ -983,7 +1206,7 @@ struct NativeFeedView: View {
             Image(platform: preview)
                 .resizable()
                 .scaledToFill()
-                .frame(width: 64, height: 64)
+                .frame(width: 96, height: 96)
                 .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
             if s.attachment == nil {
                 uploadRing(s.progress)
@@ -1066,112 +1289,123 @@ struct NativeFeedView: View {
                 .buttonStyle(.plain)
                 .padding(.bottom, 4)
             }
-            TextField(defaultCommand?.placeholder ?? "Message", text: $draft, axis: .vertical)
-                // Paste an image (or a copied file) straight onto the draft -
-                // it stages as an upload, like the web composer's paste. In a
-                // default-command thread the type list is empty, so ⌘V is NOT
-                // claimed here and the field's normal text paste still works.
-                .onPasteCommand(of: defaultCommand == nil ? [.png, .jpeg, .tiff, .image, .fileURL] : []) { providers in
-                    handlePaste(providers)
+            // ONE pill around attachments and text, the Messages read: what's
+            // staged and what's typed are visibly the same message.
+            VStack(alignment: .leading, spacing: 0) {
+                if !staged.isEmpty {
+                    stagedChips
                 }
-                .textFieldStyle(.plain)
-                .font(.system(size: chatFontSize)) // the feed's reading size, like the web composer
-                .lineLimit(1...9) // grows to ~9 lines, then scrolls within itself
-                .padding(.horizontal, 14)
-                .padding(.vertical, 9)
-                // The web composer: a bordered pill on the panel background,
-                // not a filled grey field.
-                .background(RoundedRectangle(cornerRadius: 19, style: .continuous)
-                    .fill(.background))
-                .overlay(RoundedRectangle(cornerRadius: 19, style: .continuous)
-                    .strokeBorder(.quaternary, lineWidth: 1))
-                .onSubmit(sendDraft)
-                // Queued behind an upload = the message is committed; editing
-                // what's about to auto-send would race it.
-                .disabled(sendQueued)
-                // Typeahead keys: ↑↓ move, Tab/Return accept, Esc dismisses —
-                // Return falls through to send when no menu is up. Up-arrow
-                // ALSO edits the last message when the box is empty (one
-                // handler — two .onKeyPress(.upArrow) on a field don't both
-                // fire, which is why the edit shortcut never worked).
-                .onKeyPress(.upArrow) {
-                    if !taItems.isEmpty {
-                        taIndex = (taIndex + taItems.count - 1) % taItems.count
-                        return .handled
-                    }
-                    if draft.isEmpty, editingID == nil,
-                       let last = model.messages.last(where: { $0.mine && !$0.action }) {
-                        startEdit(last)
-                        return .handled
-                    }
-                    return .ignored
-                }
-                .onKeyPress(.downArrow) {
-                    guard !taItems.isEmpty else { return .ignored }
-                    taIndex = (taIndex + 1) % taItems.count
-                    return .handled
-                }
-                .onKeyPress(.tab) {
-                    guard !taItems.isEmpty, let token = taToken else { return .ignored }
-                    pick(taItems[taIndex], token: token)
-                    return .handled
-                }
-                .onKeyPress(phases: .down) { press in
-                    guard press.key == .return else { return .ignored }
-                    // Desktop shouldSend: Shift/Option+Return newlines, plain
-                    // Return accepts the typeahead or sends (via onSubmit).
-                    if press.modifiers.contains(.shift) || press.modifiers.contains(.option) {
-                        draft += "\n"
-                        return .handled
-                    }
-                    if !taItems.isEmpty, let token = taToken {
+                // The NSTextView-backed field (MacComposerField): a real caret —
+                // mid-text typeahead, Shift/⌥+Return newlines AT the caret (#819),
+                // caret-preserving splices — and the base the rich stages of #890
+                // build on. Plain text at this stage. Typeahead keys route through
+                // the handlers: ↑↓ move, Tab/Return accept, Esc dismisses — Return
+                // falls through to send when no menu is up; ↑ on an empty draft
+                // edits the last message.
+                MacComposerField(
+                    text: $draft,
+                    focused: $composerFocused,
+                    height: $composerHeight,
+                    caret: $composerCaret,
+                    placeholder: defaultCommand?.placeholder ?? "Message",
+                    fontSize: chatFontSize, // the feed's reading size, like the web composer
+                    // Queued behind an upload = the message is committed; editing
+                    // what's about to auto-send would race it.
+                    isDisabled: sendQueued,
+                    formatAsYouType: formatAsYouType,
+                    controller: composerController,
+                    onSend: sendDraft,
+                    onMoveUp: {
+                        if !taItems.isEmpty {
+                            taIndex = (taIndex + taItems.count - 1) % taItems.count
+                            return true
+                        }
+                        if draft.isEmpty, editingID == nil,
+                           let last = model.messages.last(where: { $0.mine && !$0.action }) {
+                            startEdit(last)
+                            return true
+                        }
+                        return false
+                    },
+                    onMoveDown: {
+                        guard !taItems.isEmpty else { return false }
+                        taIndex = (taIndex + 1) % taItems.count
+                        return true
+                    },
+                    onAccept: {
+                        guard !taItems.isEmpty, let token = taToken else { return false }
                         pick(taItems[taIndex], token: token)
-                        return .handled
+                        return true
+                    },
+                    onEscape: {
+                        if !taItems.isEmpty {
+                            taToken = nil
+                            taItems = []
+                            return true
+                        }
+                        // An open command panel is the most recently summoned
+                        // layer — Escape peels it before reply/edit below (the
+                        // page posts {panel: null} back, which collapses the
+                        // frame, so the panel's onClose hook always runs).
+                        if panelVisible {
+                            commandHost?.dismissPanel()
+                            return true
+                        }
+                        return false
+                    },
+                    // Paste an image (or a copied file) straight onto the draft —
+                    // it stages as an upload, like the web composer's paste.
+                    // Absent in a default-command thread (text-only surface), so a
+                    // text paste there stays a plain text paste.
+                    onStagePaste: defaultCommand == nil ? { stagePasteboard($0) } : nil,
+                    // A file DRAG landing on the field stages too — the backstop
+                    // behind the window-wide drop zone, so NSTextView's default
+                    // (paste the file's PATH as text) is never the outcome.
+                    onStageDrop: defaultCommand == nil ? { stageDrop($0) } : nil
+                )
+                    // The field's height is pushed by the field itself (measured
+                    // 1–9 lines) — SwiftUI never re-asks a representable when only
+                    // its content changes.
+                    .frame(height: composerHeight)
+                    // Claim the row's full width (the + and send buttons keep
+                    // their fixed sizes) — without this the HStack centres a
+                    // short pill around the representable's measured width.
+                    .frame(maxWidth: .infinity)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 9)
+                    // Regaining the app drops the caret into the message box, the
+                    // same courtesy the webview shell extends (focusComposer) —
+                    // but ONLY from the pane actually on screen (every instance's
+                    // pane stays mounted at opacity 0, and their writes were
+                    // stealing focus from the visible composer), and never over
+                    // an open ⌘K palette (its own handler re-asserts its field).
+                    .onReceive(NotificationCenter.default.publisher(
+                        for: NSApplication.didBecomeActiveNotification)) { _ in
+                        guard isActive, !app.showPalette else { return }
+                        DispatchQueue.main.async {
+                            if !app.showPalette { composerFocused = true }
+                        }
                     }
-                    return .ignored
-                }
-                .onKeyPress(.escape) {
-                    if !taItems.isEmpty {
-                        taToken = nil
-                        taItems = []
-                        return .handled
-                    }
-                    // An open command panel is the most recently summoned
-                    // layer — Escape peels it before reply/edit below (the
-                    // page posts {panel: null} back, which collapses the
-                    // frame, so the panel's onClose hook always runs).
-                    if panelVisible {
-                        commandHost?.dismissPanel()
-                        return .handled
-                    }
-                    return .ignored
-                }
-                .focused($composerFocused)
-                // Regaining the app drops the caret into the message box, the
-                // same courtesy the webview shell extends (focusComposer) —
-                // but ONLY from the pane actually on screen (every instance's
-                // pane stays mounted at opacity 0, and their writes were
-                // stealing focus from the visible composer), and never over
-                // an open ⌘K palette (its own handler re-asserts its field).
-                .onReceive(NotificationCenter.default.publisher(
-                    for: NSApplication.didBecomeActiveNotification)) { _ in
-                    guard isActive, !app.showPalette else { return }
-                    DispatchQueue.main.async {
-                        if !app.showPalette { composerFocused = true }
-                    }
-                }
-                // Focus on open — asserted again a beat later AND when the
-                // feed reveals: a FocusState write in onAppear races the
-                // freshly-inserted (still invisible) field and loses.
-                .onAppear {
-                    composerFocused = true
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+                    // Focus on open — asserted again a beat later AND when the
+                    // feed reveals: a FocusState write in onAppear races the
+                    // freshly-inserted (still invisible) field and loses.
+                    .onAppear {
+                        guard isActive else { return }
                         composerFocused = true
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+                            if isActive { composerFocused = true }
+                        }
                     }
-                }
-                .onChange(of: settled) { _, isSettled in
-                    if isSettled { composerFocused = true }
-                }
+                    .onChange(of: settled) { _, isSettled in
+                        if isSettled, isActive { composerFocused = true }
+                    }
+            }
+            // The web composer: a bordered pill on the panel background,
+            // not a filled grey field.
+            .background(RoundedRectangle(cornerRadius: 19, style: .continuous)
+                .fill(.background))
+            .overlay(RoundedRectangle(cornerRadius: 19, style: .continuous)
+                .strokeBorder(.quaternary, lineWidth: 1))
             Button(action: sendDraft) {
                 if sendQueued {
                     // Queued behind an in-flight upload — the web's .send-waiting.
@@ -1249,10 +1483,9 @@ struct NativeFeedView: View {
                     }
                 }
             case .composerInsert(let text):
-                // A panel acting on the composer (an /emoji tap). Caret-aware
-                // splicing needs the NSTextView-backed field (the typeahead's
-                // known limitation) — append, the common caret-at-end case.
-                draft += text
+                // A panel acting on the composer (an /emoji tap) — inserted at
+                // the caret, like the web's insertAtCaret.
+                composerController.insert(text, replacingUTF16: nil)
                 composerFocused = true
             case .notice(let from, let text):
                 // A command's private "only visible to you" reply — the same
@@ -1263,12 +1496,23 @@ struct NativeFeedView: View {
         return host
     }
 
+    // The wire form of the draft: serialized markdown when the field is
+    // mounted (styled runs become markers — the vector-pinned twin), the raw
+    // draft otherwise. Commands and routing always read `draft` (the display
+    // text), mirroring the web's plain/markdown split.
+    private var wireDraft: String {
+        // Opted out of format-as-you-type = typed markers are literal and
+        // must render literally: escape them; only the WYSIWYG formats.
+        let wire = composerController.serializedMarkdown(escapeLiterals: !formatAsYouType)
+        return wire.isEmpty ? draft : wire
+    }
+
     private func sendDraft() {
         // An edit replaces the message in place — no attachments/reply staging.
         // cancelEdit (not inline clears) so an edit inside an open thread view
         // hands the composer back to the thread's staged reply.
         if let id = editingID {
-            if model.edit(id, text: draft) { cancelEdit() }
+            if model.edit(id, text: wireDraft) { cancelEdit() }
             return
         }
         guard hasContent else { return }
@@ -1353,7 +1597,7 @@ struct NativeFeedView: View {
         }
         // Only clear once the send reaches the socket — a down socket keeps the
         // draft to resend, never silently drops it (the web's rule).
-        if model.send(draft, attachments: staged.compactMap(\.attachment), replyTo: replyTo) {
+        if model.send(wireDraft, attachments: staged.compactMap(\.attachment), replyTo: replyTo) {
             draft = ""
             staged = []
             // Sending from an open thread view keeps it open and re-stages the
@@ -1603,49 +1847,78 @@ struct NativeFeedView: View {
         }
     }
 
-    // Pasted content routes through the same provider pipeline as drops.
-    private func handlePaste(_ providers: [NSItemProvider]) {
-        stageProviders(providers)
-    }
-
-    // ONE pipeline for every provider source (paste, drop): a real file URL
-    // stages directly; anything else that reads as an image or movie is
-    // materialised via loadFileRepresentation — which works whether the app
-    // vended raw data or a file promise (CleanShot, Photos: the provider
-    // fulfils the promise into the temp file it hands us). The temp URL dies
-    // when the closure returns, so the bytes are read inside it.
-    private func stageProviders(_ providers: [NSItemProvider]) {
-        for provider in providers {
-            // Verification tap (names, never content) — drags arrive in wildly
-            // different shapes per source app; this is how the next "my drag
-            // doesn't work" gets diagnosed without an instrumented build.
-            Logger.identity.info("drop provider types: \(provider.registeredTypeIdentifiers.joined(separator: ", "), privacy: .public) suggested: \(provider.suggestedName ?? "-", privacy: .public)")
-            if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
-                _ = provider.loadObject(ofClass: URL.self) { url, _ in
-                    if let url { DispatchQueue.main.async { stage(url) } }
-                }
-                continue
-            }
-            let types: [UTType] = [.png, .jpeg, .tiff, .heic, .image, .movie]
-            guard let type = types.first(where: {
-                provider.hasItemConformingToTypeIdentifier($0.identifier)
-            }) else { continue }
-            _ = provider.loadFileRepresentation(forTypeIdentifier: type.identifier) { url, error in
-                if let error {
-                    Logger.identity.error("drop fileRep failed: \(String(describing: error), privacy: .public)")
-                }
-                guard let url, let data = try? Data(contentsOf: url) else { return }
-                // Prefer the drag's human name; the temp file supplies the
-                // extension (its name is machine-generated but correctly typed).
-                let ext = url.pathExtension
-                let base = provider.suggestedName ?? url.deletingPathExtension().lastPathComponent
-                let name = ext.isEmpty || base.lowercased().hasSuffix("." + ext.lowercased())
-                    ? base : base + "." + ext
-                let staged = UTType(filenameExtension: url.pathExtension) ?? type
-                DispatchQueue.main.async { stage(data: data, name: name, type: staged) }
+    // Pasted content (from MacComposerField's paste override): file URLs stage
+    // directly; raw image data stages as a PNG (like the web composer's
+    // paste-to-upload). Returns whether anything staged, so the field knows
+    // the paste was (partly) consumed. Drops ride their own pipeline
+    // (stageDrop) — a drag can also carry file PROMISES, which a paste never does.
+    private func stagePasteboard(_ pb: NSPasteboard) -> Bool {
+        if let urls = pb.readObjects(forClasses: [NSURL.self]) as? [URL] {
+            let files = urls.filter(\.isFileURL)
+            if !files.isEmpty {
+                files.forEach { stage($0) }
+                return true
             }
         }
+        for type in [NSPasteboard.PasteboardType.png, .tiff] {
+            guard let data = pb.data(forType: type) else { continue }
+            stage(data: data, name: "pasted.png", type: type == .png ? .png : .tiff)
+            return true
+        }
+        return false
     }
+
+    // ONE pipeline for every AppKit drag (the window drop zone, the composer
+    // field's backstop): real file URLs stage directly; file promises — how
+    // most apps vend drags (CleanShot, Photos, browsers) — are received into
+    // a temp folder and staged from there; raw image data stages as a file.
+    // URLs win over promises when a drag carries both, so one item never
+    // stages twice.
+    @discardableResult
+    private func stageDrop(_ pb: NSPasteboard) -> Bool {
+        // Verification tap (types, never content) — drags arrive in wildly
+        // different shapes per source app; this is how the next "my drag
+        // doesn't work" gets diagnosed without an instrumented build.
+        Logger.identity.info("drop pasteboard types: \((pb.types ?? []).map(\.rawValue).joined(separator: ", "), privacy: .public)")
+        if let urls = pb.readObjects(forClasses: [NSURL.self],
+                                     options: [.urlReadingFileURLsOnly: true]) as? [URL],
+           !urls.isEmpty {
+            urls.forEach { stage($0) }
+            return true
+        }
+        if let receivers = pb.readObjects(forClasses: [NSFilePromiseReceiver.self]) as? [NSFilePromiseReceiver],
+           !receivers.isEmpty {
+            let dir = FileManager.default.temporaryDirectory
+                .appendingPathComponent("drop-" + UUID().uuidString, isDirectory: true)
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            for receiver in receivers {
+                receiver.receivePromisedFiles(atDestination: dir, options: [:],
+                                              operationQueue: Self.promiseQueue) { url, error in
+                    if let error {
+                        Logger.identity.error("drop promise failed: \(String(describing: error), privacy: .public)")
+                        return
+                    }
+                    DispatchQueue.main.async { stage(url) }
+                }
+            }
+            return true
+        }
+        for type in [NSPasteboard.PasteboardType.png, .tiff] {
+            guard let data = pb.data(forType: type) else { continue }
+            stage(data: data, name: type == .png ? "dropped.png" : "dropped.tiff",
+                  type: type == .png ? .png : .tiff)
+            return true
+        }
+        return false
+    }
+
+    // Promise fulfilment happens off-main (the source app writes the file);
+    // staging hops back to main.
+    private static let promiseQueue: OperationQueue = {
+        let q = OperationQueue()
+        q.qualityOfService = .userInitiated
+        return q
+    }()
 
     private func stage(_ url: URL) {
         guard let data = try? Data(contentsOf: url) else { return }

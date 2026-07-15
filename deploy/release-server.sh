@@ -16,8 +16,10 @@
 # until every un-pinned instance is current on its channel (absorbing GitHub's
 # stale-CDN window on a fresh manifest); each pass restarts the updated
 # instances' bot sidecars in lock-step (deploy/systemd/lchat-bot@.service).
-# Needs LCHAT_BOX (e.g. root@<box-ip> — environment specifics live in
-# CLAUDE.local.md, never here). `publish ... && ship` is a full deploy.
+# Needs LCHAT_BOX (e.g. <box-ip>; the operator user + WireGuard tunnel come
+# from ~/.ssh/config — root SSH is bootstrap-only, and the box commands run
+# via `sudo -n` through deploy/sudoers-operators. Environment specifics live
+# in CLAUDE.local.md, never here). `publish ... && ship` is a full deploy.
 #
 # Needs: gh (authed, write access to $LCHAT_RELEASES_REPO), jq, go, and the
 # signing key at $LCHAT_RELEASE_KEY_FILE (1Password: "Eleven Messenger server
@@ -88,7 +90,7 @@ mirror_upload() {
 sign_and_upload() {
   "$TOOL" release sign --key "$KEY" --in "$1" --out "$TMP/manifest.json"
   gh release view server -R "$REPO" >/dev/null 2>&1 || \
-    gh release create server -R "$REPO" --title "Server release feed" \
+    gh release create server -R "$REPO" --title "Server release feed" --latest=false \
       --notes "Rolling release: manifest.json is the channel feed instances update from. See the messenger repo's docs/server-releases.md."
   gh release upload server "$TMP/manifest.json" -R "$REPO" --clobber
   "$TOOL" release verify --in "$TMP/manifest.json"
@@ -117,7 +119,12 @@ publish)
   if gh release view "server-$VER" -R "$REPO" >/dev/null 2>&1; then
     echo "release-server: server-$VER already exists on $REPO (promote it, or land a new commit)" >&2; exit 1
   fi
-  gh release create "server-$VER" -R "$REPO" --title "Server $VER" --notes "$NOTES" \
+  # --latest=false: the repo's "latest" pointer belongs to the MAC app —
+  # Sparkle's baked-in SUFeedURL is releases/latest/download/appcast.xml, and
+  # GitHub hands "latest" to the newest plain release by default, so every
+  # server publish was silently 404ing every Mac's update check (found
+  # 2026-07-14: the feed pointed at server-414bdeb0, no appcast there).
+  gh release create "server-$VER" -R "$REPO" --title "Server $VER" --notes "$NOTES" --latest=false \
     "$TMP/$BIN" "$TMP/$BIN.sha256" "$TMP/$BIN_ARM" "$TMP/$BIN_ARM.sha256"
   # Binaries mirror before the manifest that points at them, so the mirror
   # never serves a feed whose mirror-side binaries don't exist yet. Keys copy
@@ -218,12 +225,12 @@ promote)
 ship)
   VER="${1:-$(git rev-parse --short HEAD)}"
   BOX="${LCHAT_BOX:-}"
-  [ -n "$BOX" ] || { echo "release-server: set LCHAT_BOX (e.g. root@<box>) to ship" >&2; exit 1; }
+  [ -n "$BOX" ] || { echo "release-server: set LCHAT_BOX (e.g. <box-ip>; user comes from ssh config) to ship" >&2; exit 1; }
   echo "ship: updating instances on $BOX until current (feed target: $VER)"
   DEADLINE=$(( $(date +%s) + 600 ))
   while :; do
-    ssh "$BOX" /opt/lchat/lchat update run || true
-    STATUS="$(ssh "$BOX" /opt/lchat/lchat update status || true)"
+    ssh "$BOX" sudo -n /opt/lchat/lchat update run || true
+    STATUS="$(ssh "$BOX" sudo -n /opt/lchat/lchat update status || true)"
     # Done when no un-pinned instance with a known channel head is behind, and
     # at least one row proves a feed landed at all. Pinned rows are someone's
     # canary: reported, never waited on. Held rows (a beta/stable head still

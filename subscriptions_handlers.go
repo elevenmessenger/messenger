@@ -339,6 +339,12 @@ func (s *Server) stripeConnectWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := time.Now().Unix()
+	// One fold at a time: the ordering decision (read the watermark, then
+	// write the row) spans separate statements, and Stripe delivers webhooks
+	// concurrently — two racing events for one sub could both pass the
+	// watermark check and fold in the wrong order.
+	s.subFold.Lock()
+	defer s.subFold.Unlock()
 	failed := false
 	for _, ev := range events {
 		if err := s.applyWebhookEvent(r.Context(), ev, now); err != nil {
@@ -372,6 +378,26 @@ func (s *Server) stripeConnectWebhook(w http.ResponseWriter, r *http.Request) {
 //     a member who has since re-subscribed), and it keeps any admin/invite grant
 //     underneath (revokeEntitlement is source-aware).
 func (s *Server) applyWebhookEvent(ctx context.Context, ev SubEvent, now int64) error {
+	// A checkout receipt carries no lifecycle data, and Stripe may deliver it
+	// before, after, or INSTEAD OF the subscription events (delivery is
+	// unordered and retries are finite). Resolve the receipt to the sub's
+	// current state, so a receipt alone can never plant a degenerate
+	// active/paid_until=0 row (invisible to every sweep), and a receipt
+	// redelivered after a cancel+revoke can't resurrect the membership.
+	if ev.Checkout && ev.ExtSub != "" && s.pay != nil {
+		cur, found, err := s.pay.SubState(ctx, ev.ExtSub)
+		if err != nil {
+			return err // transient — the webhook 500s and the provider retries
+		}
+		if !found {
+			return nil // the sub is gone at the provider; grant nothing
+		}
+		ev.Status = cur.Status
+		ev.CurrentPeriodEnd = cur.CurrentPeriodEnd
+		ev.CancelAtPeriodEnd = cur.CancelAtPeriodEnd
+		// Still Checkout=true: fetched state is out-of-band truth, not an
+		// ordered event — it must not advance the per-sub watermark.
+	}
 	tierID, userID := ev.TierRef, ev.UserRef
 	bySub, haveBySub := s.db.entitlementBySub(ev.ExtSub)
 	if tierID == "" || userID == "" {
@@ -410,6 +436,14 @@ func (s *Server) applyWebhookEvent(ctx context.Context, ev SubEvent, now int64) 
 		}
 		s.prodTiersChanged(userID)
 	}
+	return s.foldAndSettle(ev, tierID, userID, now)
+}
+
+// foldAndSettle folds a normalized event and settles access: grant + key prod
+// when the membership is active, revoke otherwise (source-aware — an
+// admin/invite grant underneath survives). Shared by the webhook path and the
+// sweep's repair pass.
+func (s *Server) foldAndSettle(ev SubEvent, tierID, userID string, now int64) error {
 	active, err := applySubEvent(s.db, ev, tierID, userID, now)
 	if err != nil {
 		return err // transient — let Stripe retry (webhook responds 500)

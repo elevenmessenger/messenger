@@ -33,6 +33,14 @@ var unitPush string
 //go:embed deploy/systemd/lchat-home.service
 var unitHome string
 
+// The links redirector (11ch.at short links, issue #905) is also a sibling
+// service, but unlike push/home it's a subcommand of this same binary, not a
+// separate one, and holds no secrets or database — so it installs everywhere
+// and is safe to enable immediately, no operator env-file step first.
+//
+//go:embed deploy/systemd/lchat-links.service
+var unitLinks string
+
 // The control daemon + cloud provisioner (self-serve space creation — see
 // docs/cloud-provisioner.md). Like push/home they install everywhere but stay
 // inert: controld needs an operator enable (its token file is minted below);
@@ -158,6 +166,7 @@ func runBootstrap(args []string) {
 	write(filepath.Join(*unitDir, "lchat-bot@.service"), unitBot)
 	write(filepath.Join(*unitDir, "lchat-push.service"), unitPush)
 	write(filepath.Join(*unitDir, "lchat-home.service"), unitHome)
+	write(filepath.Join(*unitDir, "lchat-links.service"), unitLinks)
 	write(filepath.Join(*unitDir, "lchat-control.service"), unitControl)
 	write(filepath.Join(*unitDir, "lchat-cloud.service"), unitCloud)
 	write(filepath.Join(*unitDir, "lchat-tunnel.service"), unitTunnel)

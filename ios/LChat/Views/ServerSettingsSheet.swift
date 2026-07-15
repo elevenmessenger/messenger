@@ -9,6 +9,7 @@ struct ServerSettingsSheet: View {
     let store: ThreadStore
     @Environment(\.dismiss) private var dismiss
     @AppStorage("nativeTheme") private var themeName = "classic"
+    @AppStorage("formatAsYouType") private var formatAsYouType = true
 
     @State private var name = ""
     @State private var saving = false
@@ -80,6 +81,14 @@ struct ServerSettingsSheet: View {
                     }
                     .pickerStyle(.inline)
                     .labelsHidden()
+                }
+                Section {
+                    Toggle("Convert common Markdown formatting as you type", isOn: $formatAsYouType)
+                } header: {
+                    Text("Composer")
+                } footer: {
+                    // verbatim: the hint TEACHES the syntax — the markers must show.
+                    Text(verbatim: "e.g. **bold**, *italic* (or _italic_) and ~strikethrough~")
                 }
                 Section {
                     Text("Notifications are managed in Settings ▸ Notifications ▸ Eleven.")

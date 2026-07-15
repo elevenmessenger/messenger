@@ -939,3 +939,82 @@ func TestHibernateOnRerunFinishesHandover(t *testing.T) {
 		t.Fatalf("re-run must stop the unit first, got %v", calls)
 	}
 }
+
+func TestRegistryMigratesCanaryColumn(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "reg.db")
+
+	// The schema as of the replication column — everything current EXCEPT canary.
+	old, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := old.Exec(`
+CREATE TABLE routes (
+  host             TEXT PRIMARY KEY,
+  kind             TEXT NOT NULL,
+  socket           TEXT NOT NULL,
+  status           TEXT NOT NULL DEFAULT 'ready',
+  last_error       TEXT NOT NULL DEFAULT '',
+  db_path          TEXT NOT NULL DEFAULT '',
+  version          TEXT NOT NULL DEFAULT '',
+  prev_version     TEXT NOT NULL DEFAULT '',
+  app_store_url    TEXT NOT NULL DEFAULT '',
+  home_origin      TEXT NOT NULL DEFAULT '',
+  push_relay_url   TEXT NOT NULL DEFAULT '',
+  push_relay_token TEXT NOT NULL DEFAULT '',
+  home_region      TEXT NOT NULL DEFAULT '',
+  provider         TEXT NOT NULL DEFAULT '',
+  hibernate        INTEGER NOT NULL DEFAULT 0,
+  replication      TEXT NOT NULL DEFAULT '',
+  next_due         INTEGER NOT NULL DEFAULT 0,
+  created_at       INTEGER NOT NULL
+);
+INSERT INTO routes (host, kind, socket, hibernate, created_at) VALUES ('old.example.com', 'instance', '/run/lchat/old.sock', 1, 1700000000);
+`); err != nil {
+		t.Fatal(err)
+	}
+	if err := old.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	reg, err := openRegistry(path)
+	if err != nil {
+		t.Fatalf("open over pre-canary registry: %v", err)
+	}
+	// Existing rows read as canary=false — a live instance is never a throwaway
+	// by default; the flag is only ever set deliberately.
+	rt, err := reg.get("old.example.com")
+	if err != nil || rt == nil {
+		t.Fatalf("get pre-existing row: %+v, %v", rt, err)
+	}
+	if rt.Canary {
+		t.Error("pre-existing row: canary=true, want the never-inferred default (false)")
+	}
+
+	// The flag round-trips through the narrow setter, an upsert carries it, and
+	// setCanary stays orthogonal to the rest of the route (hibernate intact).
+	if err := reg.setCanary("old.example.com", true); err != nil {
+		t.Fatalf("setCanary: %v", err)
+	}
+	if got, _ := reg.get("old.example.com"); got == nil || !got.Canary || !got.Hibernate {
+		t.Fatalf("after setCanary, route = %+v, want canary + hibernate intact", got)
+	}
+	rt, _ = reg.get("old.example.com")
+	rt.Version = "v2"
+	if err := reg.upsert(*rt); err != nil {
+		t.Fatalf("upsert rewrite: %v", err)
+	}
+	if got, _ := reg.get("old.example.com"); got == nil || !got.Canary {
+		t.Fatalf("route rewrite dropped the canary flag: %+v", got)
+	}
+	// Clearing it round-trips too, and an unknown host is a quiet no-op.
+	if err := reg.setCanary("old.example.com", false); err != nil {
+		t.Fatalf("setCanary off: %v", err)
+	}
+	if got, _ := reg.get("old.example.com"); got == nil || got.Canary {
+		t.Fatalf("setCanary off left it flagged: %+v", got)
+	}
+	if err := reg.setCanary("ghost.example.com", true); err != nil {
+		t.Fatalf("setCanary unknown host should no-op: %v", err)
+	}
+}

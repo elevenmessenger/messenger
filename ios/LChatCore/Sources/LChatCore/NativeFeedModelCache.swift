@@ -21,6 +21,33 @@ public final class NativeFeedModelCache {
     private var entries: [String: Entry] = [:] // "instanceID|threadID"
     private let maxEntries = 8
 
+    // Where the reader left each thread's feed — the scroll position's half of
+    // "parking". The model survives a thread switch but the VIEW (and its
+    // scroll offset) is rebuilt per thread, so without this every switch-back
+    // landed at the bottom regardless of where the reader was. An absent entry
+    // means "was at the bottom": the next open pins to newest, exactly the
+    // pre-anchor behaviour. Same lifetime as the parked model on purpose —
+    // an evicted or rebuilt model drops its anchor too, so a cold reload
+    // never chases a row it may no longer hold.
+    public struct FeedScrollAnchor: Equatable {
+        public let rowID: Int64      // the message row to put back on screen
+        public let fraction: CGFloat // its top's 0…1 travel within the viewport
+        public init(rowID: Int64, fraction: CGFloat) {
+            self.rowID = rowID
+            self.fraction = fraction
+        }
+    }
+
+    private var anchors: [String: FeedScrollAnchor] = [:]
+
+    public func scrollAnchor(instance instanceID: String, thread threadID: String) -> FeedScrollAnchor? {
+        anchors[instanceID + "|" + threadID]
+    }
+
+    public func setScrollAnchor(_ anchor: FeedScrollAnchor?, instance instanceID: String, thread threadID: String) {
+        anchors[instanceID + "|" + threadID] = anchor
+    }
+
     // One tamper-evidence monitor per instance (docs/tamper-evidence.md, #573),
     // shared by every thread's model so gossip from any chat feeds one chain
     // view. The app polls it (pollIntegrity) on connect/foreground and mounts
@@ -130,6 +157,7 @@ public final class NativeFeedModelCache {
             return entry.model
         }
         entries.removeValue(forKey: key)?.model.stop()
+        anchors.removeValue(forKey: key) // a rebuilt model starts at the bottom, like new
         let model = ChatFeedModel(instance: instance, thread: thread, myUserId: myUserId)
         model.senderNames = senderNames[instance.id] ?? [:]
         model.mutedPeople = mutedPeople[instance.id] ?? []
@@ -159,6 +187,7 @@ public final class NativeFeedModelCache {
         while entries.count > maxEntries,
               let oldest = entries.min(by: { $0.value.lastUsed < $1.value.lastUsed }) {
             entries.removeValue(forKey: oldest.key)?.model.stop()
+            anchors.removeValue(forKey: oldest.key)
         }
     }
 }

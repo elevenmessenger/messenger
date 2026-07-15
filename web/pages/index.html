@@ -10,6 +10,7 @@
 <meta name="enable-ai" content="__ENABLE_AI__" />
 <meta name="enable-bots" content="__ENABLE_BOTS__" />
 <meta name="enable-apps" content="__ENABLE_APPS__" />
+<meta name="enable-member-apps" content="__ENABLE_MEMBER_APPS__" />
 <title>__GROUP_NAME__</title>
 <!-- Native wrapper detection: the Mac app's user agent carries "lchatMac". Tag the
      document so CSS can adopt native conventions (e.g. drop web hand cursors). -->
@@ -126,7 +127,9 @@
         <button class="avatar-btn" id="me-btn" aria-label="Edit profile" title="Edit profile">
           <span class="avatar" id="me-avatar"></span>
         </button>
-        <div class="title">Chats</div>
+        <!-- The heading is the space's name, so the top of the sidebar says WHERE
+             you are — kept in step with document.title (sealed branding updates both). -->
+        <div class="title" id="side-space-name">__GROUP_NAME__</div>
         <div class="head-actions">
           <div class="menu-wrap">
             <button class="icon-btn" id="menu-btn" aria-label="Menu" aria-haspopup="true">⋮</button>
@@ -208,6 +211,7 @@
               <button class="menu-item" id="thread-pin" role="menuitem">Pin chat</button>
               <button class="menu-item" id="thread-mute" role="menuitem">Mute chat</button>
               <button class="menu-item" id="thread-close" role="menuitem">Close chat</button>
+              <button class="menu-item danger" id="thread-block" role="menuitem">Block</button>
               <button class="menu-item danger" id="thread-end" role="menuitem">End conversation</button>
               <button class="menu-item danger" id="thread-leave" role="menuitem">Leave group</button>
             </div>
@@ -226,32 +230,7 @@
           <div class="app-split-divider" id="app-split-divider" role="separator" aria-orientation="vertical" aria-label="Resize chat and interface panes" aria-valuemin="20" aria-valuemax="80" tabindex="0"></div>
           <div class="app-pane interface-pane" id="interface-pane"></div>
         </div>
-        <div class="feed" id="feed"></div>
         <div class="drop-overlay hidden" id="drop-overlay">Drop a photo or file to send</div>
-        <!-- Zero-height anchor at the top of the composer stack: the staged-
-             attachment chips paint upward from here, floating over the feed
-             instead of occupying their own band (see .composer-float). -->
-        <div class="composer-float">
-          <div class="composer-preview hidden" id="composer-preview"></div>
-        </div>
-        <div class="typeahead hidden" id="typeahead" role="listbox"></div>
-        <div class="composer-reply hidden" id="composer-reply"></div>
-        <div class="composer-edit hidden" id="composer-edit"></div>
-        <form class="composer" id="composer" autocomplete="off">
-          <button type="button" class="attach-btn" id="attach-btn" aria-label="Add a photo or file">＋</button>
-          <input type="file" id="file-input" multiple
-                 accept="image/*,.pdf,.txt,.md,.markdown,.csv,.json,.doc,.docx,.xls,.xlsx,.ppt,.pptx" hidden />
-          <div class="composer-field">
-            <textarea id="text" placeholder="Message" rows="1" autocomplete="off"></textarea>
-            <button type="submit" class="send-btn" id="send-btn" aria-label="Send" hidden>
-              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor"
-                   stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <line x1="12" y1="19" x2="12" y2="5"></line>
-                <polyline points="6 11 12 5 18 11"></polyline>
-              </svg>
-            </button>
-          </div>
-        </form>
       </div>
     </section>
     </div>

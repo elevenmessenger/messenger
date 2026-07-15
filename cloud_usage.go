@@ -47,10 +47,10 @@ func (s *cloudServer) usageHandler(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "ledger error"})
 		return
 	}
-	// Budget is phase 3 (docs/ai-provisioning.md): allowance and pool math
-	// land here; until then the meter measures and everything is within
-	// budget by definition.
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "budget": map[string]any{"state": "ok"}})
+	// The budget answer rides the flush response back to the sidecar — no
+	// extra channel. Unconfigured, budgetState is a constant "ok" and this is
+	// exactly phase 1's behavior (cloud_budget.go).
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "budget": map[string]any{"state": s.budgetState(spaceID)}})
 }
 
 // aiOptInHandler provisions a space's bot sidecar when its admin switches AI

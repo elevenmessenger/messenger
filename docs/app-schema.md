@@ -6,7 +6,7 @@ A mini-app's behaviour has always been specified twice: the JS app file
 large class of apps: a single JSON file that *formally describes how the app
 looks and behaves*, interpreted by both runtimes:
 
-- **JS engine + DOM renderer:** `web/static/apps/schema-engine.js` and
+- **JS engine + DOM renderer:** `web/static/schema-engine.js` and
   `schema-render.js` (the app file wires `schemaEvents`/`schemaRender` into
   defineApp and keeps only the glue a schema doesn't cover: commands, sidebar
   preview/unread, chat wording, named parsers)

@@ -5,7 +5,7 @@ app v1 — landed with this doc); later phases still proposed. Captured from
 design discussion 2026-07-06.
 Builds on `onboarding-and-home-server.md` (welcome page, home-server vault,
 fragility banner — phases 1–3a shipped) and the `/tutorial` mini-app
-(`web/static/apps/tutorial.js`), whose client-driven, in-Eleven's-voice pattern
+(`web/static/tutorial.js`), whose client-driven, in-Eleven's-voice pattern
 this design generalises.
 
 > **Follow-on: `conversation-scripts.md`.** With iOS/Mac moving to fully

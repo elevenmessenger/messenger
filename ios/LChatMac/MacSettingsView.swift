@@ -7,6 +7,7 @@ import SwiftUI
 struct MacSettingsView: View {
     @EnvironmentObject var app: MacAppState
     @AppStorage("nativeTheme") private var themeName = "classic"
+    @AppStorage("formatAsYouType") private var formatAsYouType = true
     @AppStorage(ChatTextSize.key) private var textSize = ChatTextSize.defaultSize
 
     @State private var name = ""
@@ -41,31 +42,10 @@ struct MacSettingsView: View {
 
     var body: some View {
         Form {
-            HomeSignInSection(model: homeSignIn)
-            Section("Theme") {
-                Picker("Chat theme", selection: $themeName) {
-                    ForEach(ChatTheme.presets, id: \.id) { preset in
-                        Text(preset.title).tag(preset.id)
-                    }
-                }
-                .pickerStyle(.radioGroup)
-            }
-            Section {
-                // The iMessage A——A slider: seven stops over the same ladder
-                // as the web slider and the View menu's ⌘+/⌘−.
-                HStack(spacing: 10) {
-                    Text("A").font(.system(size: 11)).foregroundStyle(.secondary)
-                    Slider(value: textSizeIndex,
-                           in: 0...Double(ChatTextSize.stops.count - 1), step: 1)
-                    Text("A").font(.system(size: 19)).foregroundStyle(.secondary)
-                }
-                .accessibilityLabel("Text size")
-            } header: {
-                Text("Text size")
-            }
-            CLIToolSection()
+            // Profile first — who you are, then your account (the sign-in
+            // state + Sign Out rows), one combined section (Paul, 2026-07-15).
             Section("Profile") {
-                Picker("Server", selection: $selectedInstanceID) {
+                Picker("Space", selection: $selectedInstanceID) {
                     ForEach(app.instances) { inst in
                         Text(inst.displayName).tag(Optional(inst.id))
                     }
@@ -89,6 +69,7 @@ struct MacSettingsView: View {
                 // Presence: pin your dot to away (activity won't flip it back).
                 // Applies immediately, per server, synced across your devices.
                 Toggle("Set yourself as away", isOn: $away)
+                    .toggleStyle(.checkbox)
                     .disabled(!awayLoaded)
                     .onChange(of: away) { _, next in setAway(next) }
                 if let awayNote {
@@ -106,6 +87,41 @@ struct MacSettingsView: View {
                 if let dmPrivacyNote {
                     Text(dmPrivacyNote).font(.footnote).foregroundStyle(.secondary)
                 }
+                HomeSignInSection(model: homeSignIn)
+            }
+            Section("Theme") {
+                Picker("Chat theme", selection: $themeName) {
+                    ForEach(ChatTheme.presets, id: \.id) { preset in
+                        Text(preset.title).tag(preset.id)
+                    }
+                }
+                .pickerStyle(.radioGroup)
+            }
+            Section {
+                // The iMessage A——A slider: seven stops over the same ladder
+                // as the web slider and the View menu's ⌘+/⌘−.
+                HStack(spacing: 10) {
+                    Text("A").font(.system(size: 11)).foregroundStyle(.secondary)
+                    Slider(value: textSizeIndex,
+                           in: 0...Double(ChatTextSize.stops.count - 1), step: 1)
+                    Text("A").font(.system(size: 19)).foregroundStyle(.secondary)
+                }
+                .accessibilityLabel("Text size")
+            } header: {
+                Text("Text size")
+            }
+            Section {
+                // Checkboxes, not switches: the grouped form style renders
+                // Toggle as an iOS-style switch, but a Mac Settings window
+                // conventionally uses checkboxes — and the checkbox style
+                // makes the whole label clickable (Paul, 2026-07-15).
+                Toggle("Convert common Markdown formatting as you type", isOn: $formatAsYouType)
+                    .toggleStyle(.checkbox)
+            } header: {
+                Text("Composer")
+            } footer: {
+                // verbatim: the hint TEACHES the syntax — the markers must show.
+                Text(verbatim: "e.g. **bold**, *italic* (or _italic_) and ~strikethrough~")
             }
             if hasPaidLevels {
                 Section("Membership") {

@@ -80,6 +80,7 @@ type Thread struct {
 	ID       string
 	Kind     string // self | dm | group
 	Name     string // decrypted display name ("" when no key or no name yet)
+	App      string // a self app-thread's app id (name_blob.app — e.g. "vault"), "" otherwise
 	LastName string // sender of the latest message ("" when none/undecryptable)
 	LastText string
 	LastAt   int64 // unix seconds of the latest message (0 when none)
@@ -384,9 +385,11 @@ func (c *Client) Threads() ([]Thread, error) {
 			var n struct {
 				Name  string `json:"name"`
 				Title string `json:"title"`
+				App   string `json:"app"`
 			}
 			if e2ee.DecryptJSON(entry.key, st.NameBlob, &n) == nil {
 				t.Name = n.Name
+				t.App = n.App
 				if t.Name == "" {
 					t.Name = n.Title
 				}

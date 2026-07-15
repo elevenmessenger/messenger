@@ -682,7 +682,7 @@ func (r *Runtime) runAppBuild(tc *ThreadCtx, req appBuildReq, requester, request
 // generateApp is the dedicated build call (+ regenerate-on-validation-failure
 // loop). Returns the validated source and its event types.
 func (r *Runtime) generateApp(req appBuildReq, prevSource string) (string, []string, error) {
-	if r.ai == nil || r.appGuide == "" {
+	if r.ai == nil || r.appGuide == "" || r.budgetExhausted() {
 		return "", nil, fmt.Errorf("app building isn't available right now.")
 	}
 	system := []anthBlock{

@@ -136,6 +136,8 @@ struct LChatMacApp: App {
                     .tabItem { Label("General", systemImage: "gearshape") }
                 UpdatesSettingsView(updater: appDelegate.updaterController.updater)
                     .tabItem { Label("Updates", systemImage: "arrow.down.circle") }
+                MacAdvancedSettingsView()
+                    .tabItem { Label("Advanced", systemImage: "wrench.and.screwdriver") }
             }
             .environmentObject(app)
             // ONE fixed frame for the whole Settings window, here on the

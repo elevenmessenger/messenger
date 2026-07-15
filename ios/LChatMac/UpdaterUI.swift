@@ -45,6 +45,7 @@ struct UpdatesSettingsView: View {
     var body: some View {
         Form {
             Toggle("Automatically download and install updates", isOn: $automaticUpdates)
+                .toggleStyle(.checkbox) // Settings-window convention — see MacSettingsView
                 .onChange(of: automaticUpdates) { _, enabled in
                     // Downloading automatically requires checking automatically;
                     // turning the switch off falls back to fully manual

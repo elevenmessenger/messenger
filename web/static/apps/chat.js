@@ -24,7 +24,20 @@
 // switch back per-device (⋮ menu → "Use original chat" — see chat.js).
 import { defineApp, keyedList, runCommand, runAppMention, messageActionsFor, renderSurfaces, commandCatalog, buildLocalNotice, renderApp, deliverAnswer, parseMeCommand, defaultCommandFor, appChatReadOnly, setCommandPanelHost, notifyCommandPanel, motionOK } from "../apps.js";
 import { replySnippet, formatBytes, emojiOnlyCount, firstLink, youtubeId, typingSummary } from "../format.js";
+import { openLightbox } from "../lightbox.js";
 import { parseMessage, renderTree } from "../markdown.js";
+import { createComposer, adoptComposer, classicComposerPref, formatAsYouTypePref } from "../composer.js";
+
+// The rich (ProseMirror) composer backend loads via a primed dynamic import —
+// fetching starts at module load, mounts long after — and never in the native
+// shells' webviews (they draw their own composer; the hidden one stays the
+// cheap textarea). If the import fails, the factory quietly falls back to the
+// plain backend: chat always works.
+let pmModule = null;
+// (typeof guard: the event-vector tests import this module under Node.)
+if (typeof document !== "undefined" && !document.documentElement.classList.contains("native")) {
+  import("../composer-pm.js").then((m) => (pmModule = m)).catch(() => null);
+}
 import { renderCard, CARD_CSS } from "../cards.js";
 import { emojify } from "../emoji.js";
 import { fileIcon, shouldSend, composerToken, ownMessage, sameSender } from "../ui.js";
@@ -1090,10 +1103,21 @@ function renderItem(m, ctx) {
       actions.appendChild(editBtn);
       setTimeout(() => editBtn.remove(), remaining); // drop it when the window lapses
     }
-    const timeEl = document.createElement("span");
-    timeEl.className = "msg-time";
-    timeEl.textContent = formatTime(m.ts);
-    actions.appendChild(timeEl);
+    // The exact-time hover affordance doubles as a "Copy link" trigger (issue
+    // #893) — the Slack/Discord convention. A <button> (not a bare span) so it's
+    // keyboard-reachable and gets a real accessible name, not just visible text
+    // that reads as a plain timestamp.
+    const timeBtn = document.createElement("button");
+    timeBtn.type = "button";
+    timeBtn.className = "msg-time";
+    timeBtn.textContent = formatTime(m.ts);
+    timeBtn.title = "Copy link to this message";
+    timeBtn.setAttribute("aria-label", `Copy link to this message, sent ${formatTime(m.ts)}`);
+    timeBtn.onclick = (e) => {
+      e.stopPropagation();
+      copyMessageLink(ctx, m);
+    };
+    actions.appendChild(timeBtn);
     content.appendChild(actions);
   }
 
@@ -1251,6 +1275,26 @@ export function scrollToMessage(near, sid) {
   target.classList.add("flash");
 }
 
+// "Copy link" (issue #893): mint the permalink through the host (it holds
+// session.token and the fetch to /api/messages/{id}/link — see shell.js
+// mintMessageLink) and write it to the clipboard. Same await-and-toast
+// pattern as the existing plain-text Copy action, just via the host for the
+// network round-trip a link mint needs that a local clipboard copy doesn't.
+async function copyMessageLink(ctx, m) {
+  if (!host || !host.mintMessageLink || !host.toast) return;
+  const url = await host.mintMessageLink(ctx.threadId, m.sid);
+  if (!url) {
+    host.toast("Couldn't copy link");
+    return;
+  }
+  try {
+    await navigator.clipboard.writeText(url);
+    host.toast("Link copied");
+  } catch {
+    host.toast("Couldn't copy link");
+  }
+}
+
 function toggleReaction(m, emoji, ctx) {
   if (!host) return;
   const sid = m.sid;
@@ -1318,6 +1362,9 @@ function openMessagePicker(m, ctx, anchor) {
       }
     });
   }
+  // Copy link (issue #893) — a shareable permalink that jumps a member
+  // straight to this message; lives right after Copy.
+  action(icon("link"), "Copy link", () => copyMessageLink(ctx, m));
   // Same uid-or-name attribution as the feed, so the Edit/Delete actions show up
   // on your own legacy (uid-less) messages too.
   const mine = ownMessage({ uid: m.uid, name: m.name }, ctx.me, ctx.meName);
@@ -1391,7 +1438,7 @@ function openMessagePicker(m, ctx, anchor) {
 }
 
 // The actions in the touch long-press sheet, in the original feed's order: Reply,
-// Copy, then app-contributed actions (Save link…), then your-own Edit (in-window)
+// Copy, Copy link, then app-contributed actions (Save link…), then your-own Edit (in-window)
 // and Delete. Each is { label, icon | glyph, danger?, run } — mirrors messageActions
 // in the original chat.js.
 function sheetActions(m, ctx) {
@@ -1422,6 +1469,8 @@ function sheetActions(m, ctx) {
       },
     });
   }
+  // Copy link (issue #893) — same permalink as the desktop picker's action.
+  acts.push({ label: "Copy link", icon: icon("link"), run: () => copyMessageLink(ctx, m) });
   // Actions other mini-apps contribute (e.g. Bookmarks' "Save link") — each an
   // emoji glyph rendered as textContent, never innerHTML.
   for (const act of messageActionsFor({ text: m.text, from: m.name })) {
@@ -2069,416 +2118,6 @@ function wireGifToggle(img, url) {
   }
 }
 
-function openLightbox(url, source) {
-  const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
-  const back = document.createElement("div");
-  back.className = "lightbox";
-  // The dark backing is a separate layer so we can dim it by animating *opacity*
-  // (composited on the GPU, no repaint) instead of recomputing its color per move.
-  const backdrop = document.createElement("div");
-  backdrop.className = "lightbox-backdrop";
-  backdrop.style.opacity = "0"; // faded in by the open animation
-  const img = document.createElement("img");
-  img.src = url;
-  img.draggable = false;
-  img.style.visibility = "hidden"; // stays hidden until laid out, so the fly-in has no flash
-  back.appendChild(backdrop);
-  back.appendChild(img);
-
-  let tapTimer = 0; // pending single-tap-to-close, cancelled by a 2nd tap or a drag/pinch
-  let closing = false;
-  const close = () => {
-    clearTimeout(tapTimer);
-    back.remove();
-    document.removeEventListener("keydown", onKey);
-  };
-  const onKey = (e) => {
-    if (e.key === "Escape") animateClose();
-  };
-  // Tapping empty space (not the photo) closes — unless a gesture just ran, whose
-  // synthesized click we swallow.
-  back.addEventListener("click", (e) => {
-    if (e.target === img) return;
-    if (suppressBackdropClick) {
-      suppressBackdropClick = false;
-      return;
-    }
-    animateClose();
-  });
-  document.addEventListener("keydown", onKey);
-  document.body.appendChild(back);
-
-  // The photo's rounding is a fixed CSS radius, but the FLIP scales it — so a naive
-  // fly-out lands on a corner radius that doesn't match the thumbnail underneath it
-  // (a message's rounded corner, or a circular avatar) and snaps at the end. We
-  // animate border-radius across the transition so the corners line up at both
-  // ends: the source's radius at the thumbnail, the CSS radius at rest. Since the
-  // transform scales the element, the CSS radius that *renders* as `r` at scale `s`
-  // is `r / s`.
-  const restRadius = parseFloat(getComputedStyle(img).borderTopLeftRadius) || 8;
-  const sourceRadius = (rect) => {
-    if (!source) return restRadius;
-    const raw = getComputedStyle(source).borderTopLeftRadius;
-    const r = raw.endsWith("%") ? (parseFloat(raw) / 100) * Math.min(rect.width, rect.height) : parseFloat(raw);
-    return r || 0;
-  };
-
-  // --- gesture state -------------------------------------------------------
-  // One transform drives everything: translate3d + rotate + scale (GPU-composited).
-  // A single finger at 1× flick-dismisses; two fingers pinch-zoom-and-rotate about
-  // their midpoint; one finger while zoomed pans; double-tap toggles zoom.
-  const MIN_SCALE = 1;
-  const MAX_SCALE = 5;
-  const TAP_MS = 280; // double-tap window / lone-tap dismiss delay
-  let scale = 1;
-  let tx = 0;
-  let ty = 0;
-  let rot = 0; // rotation °: free during a pinch (springs upright), or a 1× drag tumble
-  let mode = ""; // "drag" (1× dismiss) | "pan" (zoomed) | "pinch"
-  let pinched = false; // did this gesture involve a pinch? if so it settles, never dismisses
-  let suppressBackdropClick = false;
-  let raf = 0;
-
-  // The image's at-rest centre in screen coords — the anchor for all zoom math and
-  // the fly-in/out target. Measured whenever we sit at the identity transform.
-  let baseCX = 0;
-  let baseCY = 0;
-  let haveBase = false;
-  const setBase = () => {
-    const r = img.getBoundingClientRect();
-    baseCX = r.left + r.width / 2;
-    baseCY = r.top + r.height / 2;
-    haveBase = true;
-  };
-  const ensureBase = () => {
-    if (scale === 1 && tx === 0 && ty === 0) setBase();
-  };
-
-  const pointers = new Map(); // pointerId -> {x, y}
-  // single-finger drag/pan tracking
-  let sx = 0;
-  let sy = 0;
-  let panStartTx = 0;
-  let panStartTy = 0;
-  let lastX = 0;
-  let lastY = 0;
-  let lastT = 0;
-  let vx = 0;
-  let vy = 0;
-  let moved = false;
-  // pinch anchors (captured when the second finger lands)
-  let pinchStartDist = 0;
-  let pinchStartScale = 1;
-  let pinchStartAngle = 0;
-  let pinchStartRot = 0;
-  let pinchVX = 0;
-  let pinchVY = 0;
-  // double-tap tracking
-  let lastTapT = 0;
-  let lastTapX = 0;
-  let lastTapY = 0;
-
-  const render = () => {
-    raf = 0;
-    let t = `translate3d(${tx}px, ${ty}px, 0)`;
-    if (rot) t += ` rotate(${rot}deg)`;
-    if (scale !== 1) t += ` scale(${scale})`;
-    img.style.transform = t;
-    // The backdrop only dims while dragging a 1× image toward dismissal.
-    backdrop.style.opacity =
-      mode === "drag" && !pinched ? String(Math.max(0, 1 - Math.hypot(tx, ty) / 700)) : "1";
-  };
-  const schedule = () => {
-    if (!raf) raf = requestAnimationFrame(render);
-  };
-
-  // Fly the photo up from the thumbnail it was opened from, then ease to rest
-  // (a FLIP / shared-element transition). Runs once the image has a size.
-  let openStarted = false;
-  const runOpenAnim = () => {
-    if (openStarted) return;
-    openStarted = true;
-    img.style.visibility = "";
-    setBase();
-    const S = source && source.getBoundingClientRect();
-    if (!haveBase || !img.clientWidth || !S || !S.width || reduceMotion) {
-      backdrop.style.transition = reduceMotion ? "" : "opacity 0.2s";
-      backdrop.style.opacity = "1"; // no thumbnail to fly from — just appear
-      return;
-    }
-    const s = Math.max(S.width / img.clientWidth, S.height / img.clientHeight);
-    const fromX = S.left + S.width / 2 - baseCX;
-    const fromY = S.top + S.height / 2 - baseCY;
-    img.style.transition = "none";
-    img.style.transform = `translate3d(${fromX}px, ${fromY}px, 0) scale(${s})`;
-    img.style.borderRadius = sourceRadius(S) / s + "px"; // match the thumbnail's rounding to start
-    void img.offsetWidth; // reflow so the changes below animate from here
-    img.style.transition = "transform 0.3s cubic-bezier(0.2,0.8,0.2,1), border-radius 0.3s ease";
-    img.style.transform = "translate3d(0,0,0)";
-    img.style.borderRadius = restRadius + "px";
-    backdrop.style.transition = "opacity 0.3s";
-    backdrop.style.opacity = "1";
-  };
-  if (img.complete && img.naturalWidth) runOpenAnim();
-  else {
-    img.addEventListener("load", runOpenAnim, { once: true });
-    img.addEventListener("error", runOpenAnim, { once: true });
-  }
-
-  // Reverse of the fly-in: shrink the photo back onto its thumbnail, then remove.
-  // Used by taps / Escape / backdrop closes; a fling instead hurls it off-screen.
-  const animateClose = () => {
-    if (closing) return;
-    closing = true;
-    clearTimeout(tapTimer);
-    if (raf) {
-      cancelAnimationFrame(raf);
-      raf = 0;
-    }
-    const S = source && source.getBoundingClientRect();
-    if (!haveBase || !S || !S.width || reduceMotion) return close();
-    const s = Math.max(S.width / img.clientWidth, S.height / img.clientHeight);
-    const toX = S.left + S.width / 2 - baseCX;
-    const toY = S.top + S.height / 2 - baseCY;
-    img.style.transition = "transform 0.28s cubic-bezier(0.4,0,0.2,1), border-radius 0.28s ease";
-    img.style.transform = `translate3d(${toX}px, ${toY}px, 0) scale(${s})`;
-    img.style.borderRadius = sourceRadius(S) / s + "px"; // shrink to the thumbnail's rounding, no snap
-    backdrop.style.transition = "opacity 0.28s";
-    backdrop.style.opacity = "0";
-    setTimeout(close, 300);
-  };
-
-  // Keep the transformed image within reach of the viewport when zoomed.
-  const clampPan = () => {
-    const maxX = Math.max(0, (img.clientWidth * scale - window.innerWidth) / 2 + 20);
-    const maxY = Math.max(0, (img.clientHeight * scale - window.innerHeight) / 2 + 20);
-    tx = Math.max(-maxX, Math.min(maxX, tx));
-    ty = Math.max(-maxY, Math.min(maxY, ty));
-  };
-
-  // Animate to a target scale anchored at a screen point (double-tap). Zooming
-  // out always recentres.
-  const zoomTo = (target, cx, cy) => {
-    if (raf) {
-      cancelAnimationFrame(raf);
-      raf = 0;
-    }
-    if (target <= MIN_SCALE) {
-      scale = 1;
-      tx = 0;
-      ty = 0;
-    } else {
-      const vX = (cx - baseCX - tx) / scale;
-      const vY = (cy - baseCY - ty) / scale;
-      scale = Math.min(MAX_SCALE, target);
-      tx = cx - baseCX - scale * vX;
-      ty = cy - baseCY - scale * vY;
-      clampPan();
-    }
-    rot = 0;
-    img.style.transition = "transform 0.25s cubic-bezier(0.2,0.8,0.2,1)";
-    img.style.transform = scale === 1 ? "translate3d(0,0,0)" : `translate3d(${tx}px, ${ty}px, 0) scale(${scale})`;
-    backdrop.style.transition = "opacity 0.25s";
-    backdrop.style.opacity = "1";
-  };
-
-  // Ease back to the identity transform (1×, centred, upright).
-  const springBack = () => {
-    scale = 1;
-    tx = 0;
-    ty = 0;
-    rot = 0;
-    img.style.transition = "transform 0.28s cubic-bezier(0.2,0.9,0.2,1)";
-    img.style.transform = "translate3d(0,0,0)";
-    backdrop.style.transition = "opacity 0.28s";
-    backdrop.style.opacity = "1";
-  };
-
-  // Settle a still-zoomed image: keep the zoom, clamp into view, straighten any
-  // rotation the pinch left behind.
-  const settleZoom = () => {
-    clampPan();
-    rot = 0;
-    img.style.transition = "transform 0.28s cubic-bezier(0.2,0.9,0.2,1)";
-    img.style.transform = `translate3d(${tx}px, ${ty}px, 0) scale(${scale})`;
-    backdrop.style.transition = "opacity 0.28s";
-    backdrop.style.opacity = "1";
-  };
-
-  img.addEventListener("pointerdown", (e) => {
-    img.setPointerCapture?.(e.pointerId);
-    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    clearTimeout(tapTimer); // a new touch means this isn't a tap-and-wait dismiss
-    if (raf) {
-      cancelAnimationFrame(raf);
-      raf = 0;
-    }
-    img.style.transition = "none";
-    backdrop.style.transition = "none";
-    ensureBase();
-    if (pointers.size >= 2) {
-      // Second finger down: start a pinch, anchoring the current midpoint + angle.
-      const [a, b] = [...pointers.values()];
-      pinchStartDist = Math.hypot(a.x - b.x, a.y - b.y) || 1;
-      pinchStartScale = scale;
-      pinchStartAngle = Math.atan2(b.y - a.y, b.x - a.x);
-      pinchStartRot = rot;
-      const midX = (a.x + b.x) / 2;
-      const midY = (a.y + b.y) / 2;
-      pinchVX = (midX - baseCX - tx) / scale;
-      pinchVY = (midY - baseCY - ty) / scale;
-      mode = "pinch";
-      moved = true;
-      pinched = true;
-      suppressBackdropClick = true;
-    } else {
-      // First finger of a fresh gesture: pan if zoomed, else a candidate dismiss drag.
-      pinched = false;
-      sx = e.clientX;
-      sy = e.clientY;
-      panStartTx = tx;
-      panStartTy = ty;
-      lastX = e.clientX;
-      lastY = e.clientY;
-      lastT = e.timeStamp || performance.now();
-      vx = vy = 0;
-      moved = false;
-      rot = 0;
-      mode = scale > 1 ? "pan" : "drag";
-    }
-  });
-
-  img.addEventListener("pointermove", (e) => {
-    const p = pointers.get(e.pointerId);
-    if (!p) return;
-    p.x = e.clientX;
-    p.y = e.clientY;
-    if (mode === "pinch") {
-      const pts = [...pointers.values()];
-      if (pts.length < 2) return;
-      const dist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y) || 1;
-      const midX = (pts[0].x + pts[1].x) / 2;
-      const midY = (pts[0].y + pts[1].y) / 2;
-      scale = Math.max(MIN_SCALE, Math.min(MAX_SCALE, (pinchStartScale * dist) / pinchStartDist));
-      const ang = Math.atan2(pts[1].y - pts[0].y, pts[1].x - pts[0].x);
-      rot = pinchStartRot + (ang - pinchStartAngle) * (180 / Math.PI); // free twist
-      tx = midX - baseCX - scale * pinchVX;
-      ty = midY - baseCY - scale * pinchVY;
-      clampPan();
-      schedule();
-      return;
-    }
-    if (mode === "pan") {
-      tx = panStartTx + (e.clientX - sx);
-      ty = panStartTy + (e.clientY - sy);
-      clampPan();
-      schedule();
-      return;
-    }
-    // mode === "drag": 1× dismiss drag with velocity sampling (px/ms).
-    tx = e.clientX - sx;
-    ty = e.clientY - sy;
-    if (Math.abs(tx) > 6 || Math.abs(ty) > 6) moved = true;
-    const now = e.timeStamp || performance.now();
-    const dt = now - lastT;
-    if (dt > 0) {
-      vx = (e.clientX - lastX) / dt;
-      vy = (e.clientY - lastY) / dt;
-    }
-    lastX = e.clientX;
-    lastY = e.clientY;
-    lastT = now;
-    rot = tx / 40;
-    schedule();
-  });
-
-  const armSuppress = () => {
-    suppressBackdropClick = true;
-    setTimeout(() => (suppressBackdropClick = false), 350);
-  };
-
-  const flingOrSettle = (e) => {
-    // A tap on the photo. A second tap within the window is a double-tap (toggle
-    // zoom); otherwise a lone tap dismisses at 1× — but only after the window
-    // elapses, so it can't fire before a double-tap is ruled out.
-    if (!moved) {
-      const now = e.timeStamp || performance.now();
-      if (now - lastTapT < TAP_MS && Math.hypot(e.clientX - lastTapX, e.clientY - lastTapY) < 30) {
-        lastTapT = 0;
-        zoomTo(scale > 1 ? MIN_SCALE : 2.5, e.clientX, e.clientY);
-        armSuppress();
-        return;
-      }
-      lastTapT = now;
-      lastTapX = e.clientX;
-      lastTapY = e.clientY;
-      if (scale === 1) tapTimer = setTimeout(animateClose, TAP_MS); // lone tap → dismiss into place
-      return;
-    }
-    // Anything that involved a pinch, or ended zoomed, settles — it never dismisses,
-    // so pinching back down to 1× can't fling the photo away by accident.
-    if (pinched || mode === "pan" || scale > 1) {
-      if (scale <= 1.001) springBack();
-      else settleZoom();
-      armSuppress();
-      return;
-    }
-    // Clean 1× drag: spring back, or fling off with momentum.
-    const speed = Math.hypot(vx, vy); // px/ms
-    if (speed < 0.55 && Math.hypot(tx, ty) < 130) {
-      springBack();
-      return;
-    }
-    // Fling: continue in the release direction (fall back to the drag direction if it
-    // was a slow long drag), far enough to clear the screen, backdrop fading out.
-    let dx = vx;
-    let dy = vy;
-    if (speed < 0.05) {
-      dx = tx;
-      dy = ty;
-    }
-    const norm = Math.hypot(dx, dy) || 1;
-    const reach = Math.max(window.innerWidth, window.innerHeight) * 1.25;
-    const fx = tx + (dx / norm) * reach;
-    const fy = ty + (dy / norm) * reach;
-    const spin = Math.max(-65, Math.min(65, fx / 20)); // tumbles more as it leaves
-    closing = true;
-    img.style.transition = "transform 0.5s cubic-bezier(0.25,0.8,0.35,1)";
-    img.style.transform = `translate3d(${fx}px, ${fy}px, 0) rotate(${spin}deg)`;
-    backdrop.style.transition = "opacity 0.45s";
-    backdrop.style.opacity = "0";
-    setTimeout(close, 480);
-  };
-
-  const onUp = (e) => {
-    if (!pointers.has(e.pointerId)) return;
-    pointers.delete(e.pointerId);
-    img.releasePointerCapture?.(e.pointerId);
-    if (raf) {
-      cancelAnimationFrame(raf);
-      raf = 0;
-    }
-    if (pointers.size === 1) {
-      // Dropped from a pinch to one finger — hand off to pan/drag without a jump.
-      const [rp] = [...pointers.values()];
-      sx = rp.x;
-      sy = rp.y;
-      panStartTx = tx;
-      panStartTy = ty;
-      lastX = rp.x;
-      lastY = rp.y;
-      lastT = e.timeStamp || performance.now();
-      vx = vy = 0;
-      moved = true; // came from a pinch; not a tap
-      mode = scale > 1 ? "pan" : "drag";
-      return;
-    }
-    if (pointers.size >= 1) return;
-    flingOrSettle(e);
-  };
-  img.addEventListener("pointerup", onUp);
-  img.addEventListener("pointercancel", onUp);
-}
 
 // The original click-to-play YouTube card (.yt-card): thumbnail from the video
 // id, swapped for the privacy-friendly nocookie embed on tap.
@@ -2646,7 +2285,6 @@ function buildSkeleton(el, ctx) {
   fieldLabel.className = "composer-label";
   fieldLabel.setAttribute("aria-hidden", "true");
   fieldLabel.hidden = true;
-  const input = document.createElement("textarea");
   // When plain text runs the app's default command (typing into To-do adds a
   // to-do — see defaultCommandFor), the placeholder must SAY so: the implicit
   // routing is only honest if the composer advertises it before the first send.
@@ -2655,28 +2293,58 @@ function buildSkeleton(el, ctx) {
     const dc = defaultCmd();
     return (dc && dc.app.composerPlaceholder) || "Message";
   };
+  // The message input itself lives behind the composer facade (composer.js) —
+  // chat.js never touches an element's .value directly, so the rich backend
+  // can slot in behind the same handle. The handler bodies are function
+  // declarations further down (hoisted; they run long after the skeleton is
+  // fully built, so the consts they close over are all live by then).
+  const inEmbed = !!(host && host.embed);
+  const composerOpts = {
+    placeholder: composerHints.get(ctx.threadId) || basePlaceholder(),
+    formatAsYouType: formatAsYouTypePref(),
+    onInput: () => onComposerInput(),
+    onKeydown: (e) => onComposerKeydown(e),
+    // Caret moves (click / arrows) can enter or leave a token too — re-check.
+    onKeyup: (e) => {
+      if (["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) updateTypeahead();
+    },
+    onClick: () => updateTypeahead(),
+    // The original keyboard-inset rule (.composer.editing on coarse pointers)
+    // keys off focus — mirror it so the composer sits on the keyboard.
+    onFocus: () => compose.classList.add("editing"),
+    onBlur: () => {
+      compose.classList.remove("editing");
+      setTimeout(closeTypeahead, 100);
+    },
+    onPaste: (e) => onComposerPaste(e),
+    // Rich-backend file routes (ProseMirror owns paste/drop on its element).
+    onPasteFiles: (files) => stageFiles(files),
+    onDropFiles: (files) => stageFiles(files),
+    onOversizePaste: () => stageError("That's too long for a message — attach it as a file instead."),
+  };
+  const composer =
+    pmModule && !inEmbed && !appChatReadOnly(ctx.threadId) && !classicComposerPref()
+      ? adoptComposer(pmModule.createRichComposer(composerOpts))
+      : createComposer(composerOpts);
   const applyFieldLabel = () => {
     const label = composerLabels.get(ctx.threadId) || "";
     fieldLabel.textContent = label;
     fieldLabel.hidden = !label;
-    input.setAttribute("aria-label", label ? label.replace(/[:：]\s*$/, "") : "Message");
+    composer.setAriaLabel(label ? label.replace(/[:：]\s*$/, "") : "Message");
     if (!label) {
-      input.style.paddingLeft = "";
+      composer.setIndent(0);
       return;
     }
     // Indent the text past the pill — measured after layout so the width is real.
     requestAnimationFrame(() => {
-      if (!fieldLabel.hidden) input.style.paddingLeft = `${fieldLabel.offsetWidth + 12 + 8}px`;
+      if (!fieldLabel.hidden) composer.setIndent(fieldLabel.offsetWidth + 12 + 8);
     });
   };
-  input.placeholder = composerHints.get(ctx.threadId) || basePlaceholder();
   refreshComposerHint.set(ctx.threadId, () => {
     const attach = pending.length ? composerAttachHints.get(ctx.threadId) : "";
-    input.placeholder = attach || composerHints.get(ctx.threadId) || basePlaceholder();
+    composer.setPlaceholder(attach || composerHints.get(ctx.threadId) || basePlaceholder());
     applyFieldLabel();
   });
-  input.rows = 1;
-  input.autocomplete = "off";
   const send = document.createElement("button");
   send.type = "submit";
   send.className = "send-btn";
@@ -2684,7 +2352,7 @@ function buildSkeleton(el, ctx) {
   send.hidden = true;
   send.innerHTML =
     '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="19" x2="12" y2="5"></line><polyline points="6 11 12 5 18 11"></polyline></svg>';
-  field.append(fieldLabel, input, send);
+  field.append(fieldLabel, composer.el, send);
   compose.append(attach, fileInput, field);
   // A default-command thread takes text only — with no one to read a file, an
   // attachment is a dead end, so the affordance goes (stageFiles gates paste and
@@ -2733,6 +2401,7 @@ function buildSkeleton(el, ctx) {
   // ---- composer state (per mount; a fresh open rebuilds it clean) ----
   let replyTo = null; // { id, name, snippet } — the original payload shape
   let editing = null; // the item being edited
+  let editBaseline = ""; // getMarkdown() right after edit-load (the ↓-undo comparator)
   let pending = []; // staged attachments: { att | null (uploading), name, isImage }
   let sendQueued = false; // Enter landed mid-upload — auto-send once the uploads finish
   let staging = 0; // stageFiles batches in flight — a queued send waits for the whole batch
@@ -2784,7 +2453,6 @@ function buildSkeleton(el, ctx) {
       replyBanner.classList.remove("hidden");
     }
   };
-  const inEmbed = !!(host && host.embed);
   if (inEmbed) root.classList.add("embed"); // the native shell draws the composer
   // The owning app declared its chat a read-only stream — no composer to draw.
   if (appChatReadOnly(ctx.threadId)) root.classList.add("readonly");
@@ -2878,7 +2546,7 @@ function buildSkeleton(el, ctx) {
         refreshSend();
         // Removing a chip can resolve a queued send either way: nothing left to
         // send cancels it; removing the last still-uploading chip releases it.
-        if (sendQueued && !input.value.trim() && !pending.length) setSendQueued(false);
+        if (sendQueued && composer.isEmpty() && !pending.length) setSendQueued(false);
         else fireQueuedSend();
       };
       chip.appendChild(x);
@@ -2889,7 +2557,7 @@ function buildSkeleton(el, ctx) {
   // upload is in flight — the original rules exactly. It also greys while the
   // socket is down (a send would be dropped), mirroring the original composer.
   const refreshSend = () => {
-    send.hidden = input.value.trim() === "" && pending.length === 0;
+    send.hidden = composer.isEmpty() && pending.length === 0;
     send.disabled = pending.some((p) => !p.att) || !connected;
   };
   // Enter during an upload queues the send instead of dropping it: the button
@@ -2918,16 +2586,16 @@ function buildSkeleton(el, ctx) {
       // Embedded: the native shell draws the reply banner and focuses its own
       // composer (this one is hidden).
       if (inEmbed) host.native({ replying: { name: replyTo.name || "", snippet: replyTo.snippet || "" } });
-      else input.focus();
+      else composer.focus();
     },
     startEdit(m) {
       replyTo = null;
       editing = m;
-      input.value = m.text;
-      input.dispatchEvent(new Event("input")); // resize + reveal send
+      composer.setMarkdown(m.text, { notify: true }); // resize + reveal send
+      editBaseline = composer.getMarkdown(); // ↓-undo compares against this, not raw bytes
       refreshBanners();
       if (inEmbed) host.native({ editing: { text: m.text } });
-      if (!inEmbed) input.focus();
+      if (!inEmbed) composer.focus();
     },
   });
 
@@ -3030,12 +2698,7 @@ function buildSkeleton(el, ctx) {
         // Embedded: the native shell owns the visible composer — forward the
         // insertion (a shell that doesn't handle composerInsert ignores it).
         if (inEmbed) return host.native({ composerInsert: text });
-        const start = input.selectionStart == null ? input.value.length : input.selectionStart;
-        const end = input.selectionEnd == null ? start : input.selectionEnd;
-        input.value = input.value.slice(0, start) + text + input.value.slice(end);
-        input.selectionStart = input.selectionEnd = start + text.length;
-        input.dispatchEvent(new Event("input", { bubbles: true }));
-        input.focus();
+        composer.insertAtCaret(text);
       },
       attachFiles: (files) => stageFiles([...(files || [])]),
     };
@@ -3178,7 +2841,7 @@ function buildSkeleton(el, ctx) {
   };
   // Programmatic closes (ctx.closePanel) take the same eased path as ✕/Escape.
   cmdPanels.set(ctx.threadId, (spec) => (spec ? showPanel(spec) : hidePanel()));
-  input.addEventListener("paste", (e) => {
+  function onComposerPaste(e) {
     const files = [...((e.clipboardData && e.clipboardData.files) || [])];
     if (files.length) {
       e.preventDefault();
@@ -3187,27 +2850,22 @@ function buildSkeleton(el, ctx) {
     // Blockquote continuation: pasting multi-line text onto a bare "> " line
     // prefixes every line after the first with "> " so the whole quote stays a
     // quote — matches the original composer's paste behaviour.
-    if (!files.length) {
+    if (!files.length && composer.kind === "plain") {
       const textItem = [...(e.clipboardData?.items || [])].find((i) => i.type === "text/plain");
       if (textItem) {
-        const start = input.selectionStart;
-        const beforeCursor = input.value.substring(0, start);
+        const start = composer.getCaret();
+        const beforeCursor = composer.getText().substring(0, start);
         const currentLine = beforeCursor.split("\n").pop();
         if (/^>\s*$/.test(currentLine)) {
           e.preventDefault();
           textItem.getAsString((pastedText) => {
             const blockquoted = pastedText.split("\n").map((line, i) => i === 0 ? line : "> " + line).join("\n");
-            const end = input.selectionEnd;
-            const before = input.value.substring(0, start);
-            const after = input.value.substring(end);
-            input.value = before + blockquoted + after;
-            input.selectionStart = input.selectionEnd = start + blockquoted.length;
-            input.dispatchEvent(new Event("input", { bubbles: true }));
+            composer.replaceRange(start, composer.getSelectionEnd(), blockquoted);
           });
         }
       }
     }
-  });
+  }
   // Drag-drop overlay affordance (.drop-overlay — the same class the original
   // pane uses, so it looks identical). The overlay element exists in *both* modes;
   // only the web drop *listeners* are web-only (see below).
@@ -3285,15 +2943,12 @@ function buildSkeleton(el, ctx) {
   const acceptTypeahead = () => {
     if (!typeahead) return;
     const it = typeahead.items[typeahead.index];
-    const caret = input.selectionStart;
-    const before = input.value.slice(0, typeahead.start);
-    const after = input.value.slice(caret);
-    input.value = before + it.insert + after;
-    const pos = before.length + it.insert.length;
-    input.setSelectionRange(pos, pos);
+    const caret = composer.getCaret();
+    const start = typeahead.start;
     closeTypeahead();
-    input.dispatchEvent(new Event("input")); // resize + send-visibility + re-check token
-    input.focus();
+    // replaceRange notifies (resize + send-visibility + token re-check) and
+    // restores focus — the original splice, behind the facade.
+    composer.replaceRange(start, caret, it.insert);
   };
   const renderTa = () => {
     if (!typeahead) return;
@@ -3355,7 +3010,7 @@ function buildSkeleton(el, ctx) {
     taBox.children[typeahead.index]?.scrollIntoView({ block: "nearest" });
   };
   const updateTypeahead = () => {
-    const tok = composerToken(input.value, input.selectionStart);
+    const tok = composerToken(composer.getText(), composer.getCaret());
     if (!tok || !host || !host.typeaheadItems) return closeTypeahead();
     const items = host.typeaheadItems(tok);
     if (!items.length) return closeTypeahead();
@@ -3403,34 +3058,25 @@ function buildSkeleton(el, ctx) {
     else if (now - lastEmit >= TYPING_INTERVAL_MS) sendBeat(TYPING_EXPIRY_S); // sustain the indicator
   };
   composers.get(ctx.threadId).tickTyping = tickTyping; // render() re-arms the ticker each draw
-  input.addEventListener("input", () => {
-    input.style.height = "auto";
-    input.style.height = Math.min(input.scrollHeight, 140) + "px";
-    // The composer just grew, shrinking the flex feed. Re-pin to the newest
-    // message *here*, synchronously in the same layout — the ResizeObserver below
-    // also re-pins, but only on a later frame, which leaves one painted frame
-    // stranded a line short of the bottom (the visible "jump" on WebKit / the Mac
-    // app). Guard on feedAtBottom so typing never yanks a reader who scrolled up.
+  function onComposerInput() {
+    // (Auto-grow already ran inside the facade.) The composer just grew,
+    // shrinking the flex feed. Re-pin to the newest message *here*,
+    // synchronously in the same layout — the ResizeObserver below also
+    // re-pins, but only on a later frame, which leaves one painted frame
+    // stranded a line short of the bottom (the visible "jump" on WebKit / the
+    // Mac app). Guard on feedAtBottom so typing never yanks a reader who
+    // scrolled up.
     if (feedAtBottom) feed.scrollTop = feed.scrollHeight;
     if (sendQueued) setSendQueued(false); // still composing — don't auto-send under them
     refreshSend();
     updateTypeahead();
     // A "/command" in progress is private — never announce typing for it (and
     // clear any beat already sent if the text just became a command).
-    if (input.value && input.value[0] !== "/") beatTyping();
+    const v = composer.getText();
+    if (v && v[0] !== "/") beatTyping();
     else if (lastBeat) stopTypingBeat();
-  });
-  // The original keyboard-inset rule (.composer.editing on coarse pointers)
-  // keys off focus — mirror it so the composer sits on the keyboard while typing.
-  input.addEventListener("focus", () => compose.classList.add("editing"));
-  input.addEventListener("blur", () => compose.classList.remove("editing"));
-  // Caret moves (click / arrows) can enter or leave a token too — re-check.
-  input.addEventListener("keyup", (e) => {
-    if (["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) updateTypeahead();
-  });
-  input.addEventListener("click", updateTypeahead);
-  input.addEventListener("blur", () => setTimeout(closeTypeahead, 100));
-  input.onkeydown = (e) => {
+  }
+  function onComposerKeydown(e) {
     // The typeahead grabs the nav keys first when it's open (original order).
     if (typeahead) {
       if (e.key === "ArrowDown") return e.preventDefault(), moveTypeahead(1);
@@ -3438,8 +3084,12 @@ function buildSkeleton(el, ctx) {
       if (e.key === "Enter" || e.key === "Tab") return e.preventDefault(), acceptTypeahead();
       if (e.key === "Escape") return e.preventDefault(), closeTypeahead();
     }
-    // Desktop Enter sends (Shift+Enter newlines); touch Enter newlines.
-    if (shouldSend(e, coarse)) {
+    // Desktop Enter sends (Shift+Enter newlines); touch Enter newlines. A
+    // code fence is the one context that explicitly means "multi-line
+    // content", so Enter newlines there too. The isComposing guard stops a
+    // Japanese/Korean composition-confirm from sending early (a pre-existing
+    // textarea quirk, fixed while we're here).
+    if (shouldSend(e, coarse) && !composer.inCodeBlock() && !e.isComposing) {
       e.preventDefault();
       compose.requestSubmit();
       return;
@@ -3466,12 +3116,12 @@ function buildSkeleton(el, ctx) {
       cancelReply();
       cancelEdit();
       if (wasEditing) {
-        input.value = "";
+        composer.setText("");
         refreshSend();
       }
     }
     // ↑ on an empty composer edits your latest still-editable message.
-    if (e.key === "ArrowUp" && !input.value && !editing) {
+    if (e.key === "ArrowUp" && !composer.getText() && !editing) {
       const state = ctx.getState();
       const mine = ((state && state.msgs) || [])
         .filter((m) => ownMessage({ uid: m.uid, name: m.name }, ctx.me, ctx.meName) && m.text.trim() && Date.now() - m.ts < EDIT_WINDOW_MS)
@@ -3484,15 +3134,15 @@ function buildSkeleton(el, ctx) {
     // ↓ undoes an accidental ↑-to-edit: only while unchanged and with no line
     // below the cursor to navigate to (the original rule).
     if (e.key === "ArrowDown" && editing) {
-      const afterCursor = input.value.slice(input.selectionEnd);
-      if (input.value === editing.text && !afterCursor.includes("\n")) {
+      const afterCursor = composer.getText().slice(composer.getSelectionEnd());
+      if (composer.getMarkdown() === editBaseline && !afterCursor.includes("\n")) {
         e.preventDefault();
-        input.value = "";
+        composer.setText("");
         cancelEdit();
         refreshSend();
       }
     }
-  };
+  }
 
   compose.onsubmit = (ev) => {
     ev.preventDefault();
@@ -3500,10 +3150,13 @@ function buildSkeleton(el, ctx) {
       setSendQueued(true); // still uploading — send as soon as it lands
       return;
     }
-    const text = emojify(input.value.trim()); // :tada: → 🎉, like the original composer
+    // Two readings of the composer: commands parse the PLAIN text (a command
+    // is not prose), the wire carries the serialized markdown. On the plain
+    // backend the two are identical bytes, exactly as before.
+    const plain = emojify(composer.getText().trim());
+    const text = emojify(composer.getMarkdown().trim()); // :tada: → 🎉, like the original composer
     const resetInput = () => {
-      input.value = "";
-      input.style.height = "auto";
+      composer.clear();
       refreshSend();
       stopTypingBeat(); // command / edit / send all clear the field — end the beat now
       clearComposerHint(ctx.threadId); // the question was answered — back to "Message" now, not at the reply
@@ -3512,7 +3165,7 @@ function buildSkeleton(el, ctx) {
     // line ("Alice waves"), not a bubble — instead of answering privately, so
     // it's handled here rather than through runCommand (see parseMeCommand).
     if (!editing) {
-      const action = parseMeCommand(text);
+      const action = parseMeCommand(plain);
       if (action !== null) {
         if (!action) return resetInput(); // bare "/me" — nothing to say
         ctx.emit({ text: `${ctx.meName || "Someone"} ${action}`, action: true }).then((sent) => {
@@ -3527,7 +3180,7 @@ function buildSkeleton(el, ctx) {
     // instead of sending — it answers in place with a private "only visible to you"
     // reply that stacks in the feed and persists (addLocalNotice). Skipped while
     // editing, like the original composer.
-    if (!editing && runCommand(text, ctx.threadId, (r) => addLocalNotice(ctx, r))) {
+    if (!editing && runCommand(plain, ctx.threadId, (r) => addLocalNotice(ctx, r))) {
       resetInput();
       return;
     }
@@ -3535,7 +3188,7 @@ function buildSkeleton(el, ctx) {
     // app, the text runs its default command — an EVENT into this thread (shown
     // as an action line), not a message. Leading-@ only; a mention mid-text is
     // ordinary conversation. See runAppMention.
-    if (!editing && !replyTo && !pending.length && text && text[0] === "@" && runAppMention(text, ctx.threadId, (r) => addLocalNotice(ctx, r))) {
+    if (!editing && !replyTo && !pending.length && plain && plain[0] === "@" && runAppMention(plain, ctx.threadId, (r) => addLocalNotice(ctx, r))) {
       resetInput();
       return;
     }
@@ -3543,17 +3196,17 @@ function buildSkeleton(el, ctx) {
     // instead of sending a message nobody reads — typing "buy milk" into To-do
     // just adds it (defaultCommandFor gates this to app-threads with no bot;
     // slash text never falls through here, a "/" always means command).
-    if (!editing && !replyTo && text && text[0] !== "/" && !pending.length) {
+    if (!editing && !replyTo && plain && plain[0] !== "/" && !pending.length) {
       const dc = defaultCmd();
       if (dc) {
-        const typed = text;
+        const typed = plain;
         runCommand(dc.name + " " + typed, ctx.threadId, (r) => {
           addLocalNotice(ctx, r);
           // A reply with no `short` is the command PUSHING BACK ("when should
           // I remind you?"), not a confirmation — put the typed text back so
           // it can be fixed, not retyped (matches the native .rejected path).
-          if (r && !r.short && !input.value) {
-            input.value = typed;
+          if (r && !r.short && !composer.getText()) {
+            composer.setText(typed);
             refreshSend();
           }
         });
@@ -3598,7 +3251,7 @@ function buildSkeleton(el, ctx) {
       if (threadSid) stageThreadReply();
       else cancelReply();
       refreshStaged();
-      input.focus();
+      composer.focus();
       // A scripted conversation awaiting an answer in this thread is told what
       // was sent — text AND attachments (the setup photo step takes a picture as
       // its answer). The message itself already sent normally; it's in the
@@ -3651,7 +3304,7 @@ function buildSkeleton(el, ctx) {
       : { id: threadSid, name: (threadFallback && threadFallback.name) || "", snippet: (threadFallback && threadFallback.snippet) || "" };
     refreshBanners();
     if (inEmbed) host.native({ replying: { name: replyTo.name || "", snippet: replyTo.snippet || "" } });
-    else if (!coarse) input.focus();
+    else if (!coarse) composer.focus();
   };
 
   const closeThread = () => {
@@ -3835,48 +3488,48 @@ function buildSkeleton(el, ctx) {
   // re-attaches this parked root without rebuilding the skeleton.
   root._hotkeys = (e) => {
     if (!root.isConnected) return;
-    if ((e.metaKey || e.ctrlKey) && e.key === "t" && !input.value) {
+    if ((e.metaKey || e.ctrlKey) && e.key === "t" && !composer.getText()) {
       e.preventDefault();
       const m = latest(true);
       if (m) openMessagePicker(m, ctx, feed.querySelector(`.msg[data-id="${m.sid}"]`) || feed);
     }
-    if ((e.metaKey || e.ctrlKey) && e.key === "r" && !input.value) {
+    if ((e.metaKey || e.ctrlKey) && e.key === "r" && !composer.getText()) {
       e.preventDefault();
       const m = latest(false);
       if (m) composers.get(ctx.threadId).startReply(m);
     }
     // Escape dismisses an open command panel when the composer isn't focused
-    // (the focused case is in input.onkeydown), with the same layer checks as
+    // (the focused case is in onComposerKeydown), with the same layer checks as
     // the thread-view close below — one Escape peels one layer, never two.
-    if (e.key === "Escape" && panelOpen() && !e.defaultPrevented && document.activeElement !== input && !document.querySelector(".emoji-picker, .msg-sheet, .lightbox")) {
+    if (e.key === "Escape" && panelOpen() && !e.defaultPrevented && !composer.hasFocus() && !document.querySelector(".emoji-picker, .msg-sheet, .lightbox")) {
       e.preventDefault();
       hidePanel();
       return;
     }
     // Escape closes an open thread view when the composer isn't focused (the
-    // focused case is handled in input.onkeydown). Skipped when a layer that
+    // focused case is handled in onComposerKeydown). Skipped when a layer that
     // owns Escape is up — the picker preventDefaults before us (capture phase),
     // the sheet/lightbox are still in the DOM when we run — so one Escape peels
     // one layer, never two.
-    if (e.key === "Escape" && threadSid && !editing && !e.defaultPrevented && document.activeElement !== input && !document.querySelector(".emoji-picker, .msg-sheet, .lightbox")) {
+    if (e.key === "Escape" && threadSid && !editing && !e.defaultPrevented && !composer.hasFocus() && !document.querySelector(".emoji-picker, .msg-sheet, .lightbox")) {
       e.preventDefault();
       closeThread();
       return;
     }
-    if (e.key === "Escape" && document.activeElement !== input && (replyTo || editing) && !document.querySelector(".emoji-picker")) {
+    if (e.key === "Escape" && !composer.hasFocus() && (replyTo || editing) && !document.querySelector(".emoji-picker")) {
       e.preventDefault();
       const wasEditing = !!editing;
       cancelReply();
       cancelEdit();
       if (wasEditing) {
-        input.value = "";
+        composer.setText("");
         refreshSend();
       }
     }
   };
 
   // Desktop opens ready to type, like the original feed.
-  if (!coarse && !inEmbed) input.focus();
+  if (!coarse && !inEmbed) composer.focus();
 
   // Embedded: the native composer drives THIS composer through the shell's
   // window.lchatNative bridge (see installNativeBridge in chat.js) — text,
@@ -3891,8 +3544,8 @@ function buildSkeleton(el, ctx) {
     root._native = {
       sendText(text) {
         if (pending.some((p) => !p.att)) return false; // still uploading
-        input.value = text || "";
-        if (!input.value.trim() && !pending.length) return false;
+        composer.setText(text || "");
+        if (composer.isEmpty() && !pending.length) return false;
         compose.requestSubmit();
         stopTypingBeat();
         return true;

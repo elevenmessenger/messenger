@@ -59,6 +59,8 @@ type Runtime struct {
 	// failed flushes so the ledger can dedupe a replay whose first ack was
 	// lost. Touched only on the meterLoop goroutine.
 	pendingUsage *usageReport
+	// budgetNotified arms the once-per-exhaustion notice (meter.go).
+	budgetNotified atomic.Bool
 	// budgetState is the space's AI budget as of the last usage flush ("ok",
 	// "unmetered", …). Inert today — phase 3 (docs/ai-provisioning.md) gates
 	// the model path on it.

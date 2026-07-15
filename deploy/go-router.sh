@@ -19,7 +19,12 @@
 set -euo pipefail
 
 HOST="${1:-team.elevenmessenger.com}"
-BOX="${LCHAT_BOX:-root@89.167.122.227}"
+# No user in the default: operator SSH rides the WireGuard tunnel and the
+# username comes from ~/.ssh/config (root SSH is bootstrap-only — see
+# docs/instance-router.md § Hardening). Privileged remote commands go through
+# `sudo -n` (the committed allowlist, deploy/sudoers-operators); root can
+# sudo too, so a bootstrap-era root session still works unchanged.
+BOX="${LCHAT_BOX:-89.167.122.227}"
 SKIP_BOT="${SKIP_BOT:-}"
 ANTHROPIC_API_KEY="${ANTHROPIC_API_KEY:-}"
 
@@ -42,11 +47,13 @@ OUT="$OUT" ./deploy/build-linux.sh "$VER"
 # /opt/lchat/incoming is a DIRECTORY now (the auto-updater downloads into it
 # too — see updater.go); upload as a file inside it, staged then removed.
 echo "Uploading to $BOX:/opt/lchat/incoming/lchat-upload..."
+# No sudo: the dir exists group-writable (lchat-operators) after operator
+# setup, and mkdir -p on an existing dir succeeds without write access.
 ssh "$BOX" 'mkdir -p /opt/lchat/incoming'
 scp -q "$OUT" "$BOX:/opt/lchat/incoming/lchat-upload"
 
 echo "Staging on the box..."
-STAGE_OUT="$(ssh "$BOX" '/opt/lchat/lchat stage -file /opt/lchat/incoming/lchat-upload && rm -f /opt/lchat/incoming/lchat-upload')"
+STAGE_OUT="$(ssh "$BOX" 'sudo -n /opt/lchat/lchat stage -file /opt/lchat/incoming/lchat-upload && rm -f /opt/lchat/incoming/lchat-upload')"
 echo "  $STAGE_OUT"
 STAGED_VER="$(echo "$STAGE_OUT" | awk '{print $2}')"
 if [ "$STAGED_VER" != "$VER" ]; then
@@ -55,11 +62,11 @@ if [ "$STAGED_VER" != "$VER" ]; then
 fi
 
 echo "Deploying $STAGED_VER to $HOST (health-checked; auto-rolls back on a build mismatch)..."
-ssh "$BOX" "/opt/lchat/lchat deploy '$HOST' --version '$STAGED_VER'"
+ssh "$BOX" "sudo -n /opt/lchat/lchat deploy '$HOST' --version '$STAGED_VER'"
 
 if [ -n "$SKIP_BOT" ]; then
   echo "SKIP_BOT set — leaving the bot sidecar alone."
-elif ssh "$BOX" "test -f /data/${HOST}-bot.env"; then
+elif ssh "$BOX" "sudo -n test -f /data/${HOST}-bot.env"; then
   echo "Bot sidecar already provisioned for $HOST — leaving it alone (add-bot mints fresh, one-time invites, so re-running it would orphan the existing Claude/Eleven identities)."
 else
   echo "No bot sidecar yet for $HOST — adding one (deterministic-only unless \$ANTHROPIC_API_KEY is set)..."
@@ -71,15 +78,15 @@ else
   # Fixed upstream in 8e20692, not yet deployed to /opt/lchat/lchat's control
   # binary on the box. Pre-creating the dir with the right owner is a no-op
   # once that binary is updated, so this is safe to leave in permanently.
-  ssh "$BOX" "mkdir -p /data/${HOST}-bot && chown lchat:lchat /data/${HOST}-bot && chmod 750 /data/${HOST}-bot"
+  ssh "$BOX" "sudo -n mkdir -p /data/${HOST}-bot && sudo -n chown lchat:lchat /data/${HOST}-bot && sudo -n chmod 750 /data/${HOST}-bot"
   if [ -n "$ANTHROPIC_API_KEY" ]; then
-    ssh "$BOX" "ANTHROPIC_API_KEY='$ANTHROPIC_API_KEY' /opt/lchat/lchat add-bot '$HOST'"
+    ssh "$BOX" "sudo -n ANTHROPIC_API_KEY='$ANTHROPIC_API_KEY' /opt/lchat/lchat add-bot '$HOST'"
   else
-    ssh "$BOX" "/opt/lchat/lchat add-bot '$HOST'"
+    ssh "$BOX" "sudo -n /opt/lchat/lchat add-bot '$HOST'"
   fi
 fi
 
 echo
 echo "✅ $HOST is now running $STAGED_VER (branch '$BRANCH')"
-echo "   Recover the admin link anytime: ssh $BOX /opt/lchat/lchat admin-link $HOST"
-echo "   Step one instance back:         ssh $BOX /opt/lchat/lchat rollback $HOST"
+echo "   Recover the admin link anytime: ssh $BOX sudo -n /opt/lchat/lchat admin-link $HOST"
+echo "   Step one instance back:         ssh $BOX sudo -n /opt/lchat/lchat rollback $HOST"

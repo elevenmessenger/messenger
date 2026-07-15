@@ -41,6 +41,8 @@ struct ChatView: View {
     struct ProfileTarget: Identifiable { let id: String }
     // The native typeahead (token under the caret + ranked candidates) —
     // computed locally, no webview round-trip.
+    @State private var composerController = ComposerFieldController()
+    @AppStorage("formatAsYouType") private var formatAsYouType = true
     @State private var nativeTypeahead: (token: ComposerToken, items: [TypeaheadItem])?
     @Environment(\.scenePhase) private var scenePhase
 
@@ -413,15 +415,18 @@ struct ChatView: View {
     // moves to the end of the insert (back in the field's UTF-16 terms).
     private func pick(_ item: TypeaheadItem) {
         guard let ta = nativeTypeahead else { return }
+        // Through the controller: a binding rewrite would clobber styled runs
+        // and park the caret at the end.
         let chars = Array(text)
         let utf16 = min(max(caret, 0), text.utf16.count)
         let charCaret = text.distance(from: text.startIndex,
                                       to: String.Index(utf16Offset: utf16, in: text))
         let start = max(0, min(ta.token.start, chars.count))
         let end = max(start, min(charCaret, chars.count))
-        let head = String(chars[0..<start]) + item.insert
-        text = head + String(chars[end...])
-        caret = head.utf16.count
+        let head = String(chars[0..<start])
+        let span = String(chars[start..<end])
+        composerController.insert(item.insert, replacingUTF16: NSRange(
+            location: (head as NSString).length, length: (span as NSString).length))
         nativeTypeahead = nil
         composerFocused = true
     }
@@ -516,6 +521,8 @@ struct ChatView: View {
                     caret: $caret,
                     placeholder: defaultCommand?.placeholder ?? "Message",
                     sendOnReturn: isMac,
+                    formatAsYouType: formatAsYouType,
+                    controller: composerController,
                     onSend: { if canSend { send() } }
                 )
                 .padding(.leading, 14)
@@ -546,7 +553,12 @@ struct ChatView: View {
     // MARK: Actions
 
     private func send() {
-        bridge.sendText(text) { sent in
+        // The wire carries serialized markdown (== the display text for
+        // unstyled drafts); the bridge stays one plain string either way.
+        // Opted out of format-as-you-type: typed markers escape, so they
+        // render as literal characters — only the WYSIWYG formats.
+        let wire = composerController.serializedMarkdown(escapeLiterals: !formatAsYouType)
+        bridge.sendText(wire.isEmpty ? text : wire) { sent in
             // Only clear on success: if the socket wasn't ready, keep the text so
             // nothing is lost and the user can retry.
             if sent { text = "" }

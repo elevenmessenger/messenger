@@ -14,7 +14,7 @@
 // tests while still resolving to /static/apps.js in the browser.
 import { defineApp } from "../apps.js";
 import { ICON_SQUARE_CHECK } from "../icons.js";
-import { schemaEvents, schemaInitialState, schemaRender, schemaStyles } from "./schema-render.js";
+import { schemaEvents, schemaInitialState, schemaRender, schemaStyles } from "../schema-render.js";
 import schema from "./schemas/todo.json" with { type: "json" };
 
 // A to-do is { id, text, done, doneAt, by } — see schemas/todo.json for the

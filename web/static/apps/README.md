@@ -4,6 +4,13 @@ A **mini-app** is a small client-side program that lives alongside chats — a
 to-do list, a poll, reminders. This guide is written for both humans and LLMs:
 follow it top to bottom and you can add a new app in one self-contained file.
 
+> **This directory holds apps and nothing else.** Every `.js` file in
+> `web/static/apps/` calls `defineApp` — one app per file. Shared machinery an
+> app leans on (the schema engine + renderer, the conversation-flow engine,
+> Eleven's scripted-conversation feel, the Vault's lock crypto) is a sibling
+> module in `web/static/`, imported as `../<name>.js`. So listing this
+> directory lists the apps.
+
 ## The one idea
 
 An app has no server. It trades **typed events** over the same end-to-end
@@ -18,7 +25,7 @@ or even recognise app logic — everything happens in the browser.
 > **The app schema.** To-do and Reminders are SCHEMA-DESCRIBED: a declarative
 > JSON schema (`schemas/<name>.json`, spec: `docs/app-schema.md`) declares
 > their state, folds, actions, and views, and BOTH platforms interpret it —
-> the web via `schema-engine.js` + `schema-render.js` (their app files wire
+> the web via `../schema-engine.js` + `../schema-render.js` (their app files wire
 > `schemaEvents`/`schemaRender` into defineApp and keep only the glue:
 > commands, preview/unread, chat wording, named parsers), the native apps via
 > the Swift twin engine with SwiftUI components. To change those apps' events,
