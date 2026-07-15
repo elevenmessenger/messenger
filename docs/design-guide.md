@@ -118,15 +118,29 @@ without anyone testing every theme.
   `aria-pressed="true"`) for a small closed set of mutually-exclusive
   choices (used today for light/dark/system).
 
-## Layout: `.app-container`
+## Layout: `.app-container` and `.app-empty`
 
-`.app-container` — a full-pane app's content wrapper: caps line length on
-wide desktop (`max-width: 640px`), collapses to full width plus a
-comfortable gutter on a phone. Several apps (`bookmarks.js`, `connect.js`,
-`vault.js`, `appstudio.js`, `admin.js`, `schema-render.js`) each hand-rolled
-their own version of exactly this — same three rules, a different number
-each time — before it existed as a shared class; reach for this one instead
-of adding an app's own copy.
+- `.app-container` — a full-pane app's content wrapper: caps line length on
+  wide desktop (`max-width: 640px`), collapses to full width plus a
+  comfortable gutter on a phone. `bookmarks.js` and `schema-render.js` (the
+  shared engine behind `todo.js` and `remind.js`) use this now; `connect.js`,
+  `vault.js`, `appstudio.js`, and `admin.js` still hand-roll their own
+  near-identical version — migrate them here as they're touched, rather than
+  adding yet another copy.
+- `.app-empty` — a full-pane app's "nothing here yet" placeholder: centered,
+  muted, breathing room above and below. `bookmarks.js` and
+  `schema-render.js` had defined this identically, independently, before it
+  existed as a shared class — strong evidence it's the right default shape.
+  `dnsimple.js`/`github.js`/`hubspot.js`/`linear.js`/`stripe.js`/`memory.js`/
+  `vault.js` each have a smaller, left-aligned variant for an inline "no
+  items" line inside a connector widget — a legitimately different shape
+  (not a full-pane placeholder), not yet consolidated; a candidate for a
+  future pass, not a `.app-empty` misuse.
+
+**Bookmarks and To-do/Reminders are the exemplars.** Read `bookmarks.js` and
+`schema-render.js`'s `schemaStyles` for what an app built entirely from this
+catalogue looks like — bare `input`/`button` elements, `.app-container`,
+`.app-empty`, no reinvented one-offs for anything this guide already names.
 
 ## Utilities
 

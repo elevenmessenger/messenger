@@ -172,11 +172,15 @@
   </section>
 
   <section class="dg-section">
-    <h2>The <code>.app-container</code> width wrapper</h2>
-    <p>A full-pane app's content wrapper: caps line length on wide desktop,
-      collapses to full width + a comfortable gutter on a phone. Drag the
-      corner below (or just resize this browser window) — the gutter and
-      max width hold at any size, all the way down to a small phone.</p>
+    <h2>Layout: <code>.app-container</code> and <code>.app-empty</code></h2>
+    <p><code>.app-container</code> is a full-pane app's content wrapper: caps
+      line length on wide desktop, collapses to full width + a comfortable
+      gutter on a phone. Drag the corner below (or just resize this browser
+      window) — the gutter and max width hold at any size, all the way down
+      to a small phone. <code>.app-empty</code> is the matching "nothing
+      here yet" placeholder — <code>bookmarks.js</code> and
+      <code>schema-render.js</code> (todo/remind) both use these now; see
+      them for a real app built entirely from this catalogue.</p>
     <div class="dg-resizable">
       <div class="app-container">
         <label class="field-label">New reminder</label>
@@ -185,6 +189,11 @@
           <button class="list-row">Pick up the dry cleaning</button>
           <button class="list-row">Call the dentist</button>
         </div>
+      </div>
+    </div>
+    <div class="dg-demo" style="margin-top: 10px;">
+      <div class="app-container" style="max-width: 320px; padding: 0;">
+        <div class="app-empty">Nothing saved yet. Add one above.</div>
       </div>
     </div>
   </section>
