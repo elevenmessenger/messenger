@@ -111,11 +111,17 @@ struct NativeFeedView: View {
         // The model arrives PARKED (NativeFeedModelCache) — folded messages and
         // a live socket survive leaving the chat, so re-opening never flashes.
         _model = StateObject(wrappedValue: model)
-        // A parked model shows from the FIRST frame: history is folded and
-        // .defaultScrollAnchor(.bottom) makes the first layout land at the
-        // bottom, so there's nothing to hide — holding it behind the settle
-        // verify (a ~50ms round-trip) blinked on every chat switch. Only a
-        // cold model starts hidden; the pin still verifies either way.
+        // A parked model reveals from the FIRST frame: history is folded and
+        // .defaultScrollAnchor(.bottom) lands the first layout at the bottom.
+        // This MUST stay instant — Mac swaps the detail pane in place, so
+        // hiding a parked feed behind the pin verify blanks the pane on every
+        // chat switch (the outgoing chat shows through the gap → flashing). A
+        // cold model still starts hidden (ready == false) behind the spinner.
+        // Bug #900 (the parked feed landing stranded, blank until you scroll)
+        // is NOT fixed by hiding the feed — it's fixed by the corrected pin
+        // verify below (lastRowFlush): an early-revealed feed that lands
+        // stranded now self-corrects with a quick re-pin instead of staying
+        // blank forever.
         _settled = State(initialValue: model.ready)
         self.isGroup = isGroup
         self.isActive = isActive
@@ -358,6 +364,20 @@ struct NativeFeedView: View {
                     // height is exact, so "sentinel at the bottom" is always
                     // truly the bottom.
                     Color.clear.frame(height: 1).id(Self.bottomSentinel)
+                        // The opening pin computed its offset from ESTIMATED
+                        // row heights; the sentinel materialising means layout
+                        // is now real — one deferred, unanimated re-pin lands
+                        // the bottom exactly and reveals the feed actually
+                        // pinned (bug #900). Later bottom visits skip this:
+                        // pinningToBottom is only up during the open.
+                        .onAppear {
+                            guard pinningToBottom else { return }
+                            DispatchQueue.main.async {
+                                guard pinningToBottom else { return }
+                                proxy.scrollTo(Self.bottomSentinel, anchor: .bottom)
+                                reveal()
+                            }
+                        }
                 }
                 .padding(.vertical, 6)
                 // Short chats read from the TOP: without this the bottom
@@ -528,9 +548,20 @@ struct NativeFeedView: View {
             model.start() // idempotent — a parked model is already live
             frames.isActive = isActive
             installSwipeMonitor()
-            registerForDrops()
+            // Only the VISIBLE pane owns the drop target — with panes kept
+            // mounted (NativeChatView keep-alive), every hidden feed shares this
+            // instance's origin key, so a hidden one registering would steal the
+            // drop from the pane on screen. Register on becoming visible instead.
+            if isActive { registerForDrops() }
         }
-        .onChange(of: isActive) { _, active in frames.isActive = active }
+        .onChange(of: isActive) { _, active in
+            frames.isActive = active
+            if active {
+                registerForDrops()
+            } else if let key = instance?.origin {
+                PaneDropRouter.shared.unregister(key, token: dropToken)
+            }
+        }
         .onDisappear {
             // Deliberately NOT model.stop(): parked models keep their socket
             // (the FeedWebCache rule); the cache's eviction stops them.
@@ -570,68 +601,129 @@ struct NativeFeedView: View {
 
     static let bottomSentinel = "bottom-sentinel"
 
-    // A COLD feed stays invisible until the pin is verified flush — the reader
-    // should find the chat already at the bottom, never watch it snap there.
-    // A parked one starts settled (see init) so switching chats is instant.
+    // A COLD feed stays invisible until the pin is verified flush; a parked one
+    // starts settled (see init) so switching chats is instant, then the pin
+    // verify re-pins it if it landed stranded (#900). The reader should find
+    // the chat already at the bottom, never watch it snap there.
     @State private var settled: Bool
+    // True only while a COLD open's bottom pin is in flight (a parked model is
+    // already settled, so it never arms; never armed for a search-jump open
+    // either). The bottom sentinel's onAppear reads it to reveal a cold feed
+    // against real layout rather than a timed guess.
+    @State private var pinningToBottom = false
+
+    // Reveal the feed and end the opening pin phase — the single place both the
+    // verify path (pinUntilSettled) and the sentinel's real-layout finish flip
+    // the gate, so pinningToBottom can never linger armed past the open.
+    private func reveal() {
+        settled = true
+        pinningToBottom = false
+    }
+
+    // Whether the newest row is genuinely resting at the viewport bottom (a
+    // tall chat pinned) or, for a chat too short to fill the viewport, fully
+    // visible from the top. This replaces the old `maxY <= viewport.height + 2`
+    // verify, which ALSO matched a feed stranded ABOVE the viewport — the #900
+    // blank: after a cold-launch layout race the scroll offset sat past the
+    // content's end, every row had a NEGATIVE maxY (e.g. last row maxY ≈ -696),
+    // and `-696 <= 855` "revealed" empty space beyond the last message. A
+    // genuinely-pinned last row has a POSITIVE maxY near the bottom; a stranded
+    // one is negative. (The bottom safe-area inset — the composer — means a
+    // pinned maxY lands SHORT of viewport.height, so we can't require maxY ≈
+    // height; "in the lower half and not below the bottom edge" is the robust
+    // band for a tall chat.)
+    private func lastRowFlush() -> Bool {
+        guard let id = model.messages.last?.id, let f = frames.rows[id] else { return false }
+        let vh = frames.viewport.height
+        guard vh > 0 else { return false }
+        // Short chat: the whole log fits (content height = last.maxY -
+        // first.minY, independent of the current offset), top-aligned — flush
+        // means the first row starts at/after the top and the last row's bottom
+        // isn't shoved past the viewport bottom.
+        if let firstID = model.messages.first?.id, let ff = frames.rows[firstID],
+           f.maxY - ff.minY <= vh {
+            return ff.minY >= -2 && f.maxY <= vh + 2
+        }
+        // Tall chat: the newest row's bottom must be in the lower half of the
+        // viewport and not below its bottom edge — never the negative maxY of
+        // the stranded-above wedge.
+        return f.maxY > vh * 0.5 && f.maxY <= vh + 2
+    }
 
     // Pin to the bottom sentinel and VERIFY it landed: the frame store knows
     // where the last row actually is, so re-pin (a few frames apart) until its
     // bottom sits at the viewport's bottom or the attempts run out. Bails if
     // the last message changes underneath (the chat moved on).
     //
-    // The WEDGE needs more than retries: after a send, the composer-inset
-    // shrink can clamp the scroll offset past the content's end with ZERO rows
-    // materialised — and against a fully dematerialised lazy stack, the same
-    // scrollTo(bottom) computes against nothing every round (the blank-feed
-    // bug's stubborn form). When a verify round finds that state, jolt the
-    // offset back into range by scrolling to the FIRST message (top) — which
-    // forces materialisation — then resume pinning to the bottom. And never
-    // give up while genuinely wedged: park and retry on a slower cadence
+    // The WEDGE needs more than retries: the scroll offset can end up clamped
+    // past the content's end — after a send's composer-inset shrink with ZERO
+    // rows materialised, OR on a cold-launch open with rows materialised but
+    // all sitting ABOVE the viewport (negative maxY, #900). scrollTo(bottom)
+    // can't pull a past-the-end offset back on its own, so whenever a verify
+    // round finds the feed NOT flush (see lastRowFlush), jolt the offset into
+    // range by scrolling to the FIRST message (top) — which forces a valid
+    // offset + materialisation — then resume pinning to the bottom. And never
+    // give up while still stranded: park and retry on a slower cadence
     // (bounded) instead of leaving a blank pane until the next arrival.
     private func pinUntilSettled(_ proxy: ScrollViewProxy, attempts: Int = 12,
                                  rescues: Int = 4) {
         guard model.ready else { return } // the ready flip re-enters
         guard let id = model.messages.last?.id else {
-            settled = true // nothing to pin (empty chat)
+            reveal() // nothing to pin (empty chat)
             return
         }
+        // Arm the sentinel's real-layout reveal for the OPENING pin only — not
+        // for later re-pins (settled already), and not for a search-jump open
+        // (consumeJump lands on its own message; the verify path below still
+        // reveals). The sentinel finishing against real layout is what closes
+        // the #900 blank; this timed path is the bounded fallback.
+        if !settled, app.nativeJump?.thread != threadID { pinningToBottom = true }
         proxy.scrollTo(Self.bottomSentinel, anchor: .bottom)
         guard attempts > 0 else {
-            // Out of fast retries. A scrolled-back reader has materialised
-            // rows — reveal and stop. A true wedge (nothing rendered at all)
-            // gets a slower bounded retry instead of a permanent blank.
-            if rescues > 0, frames.rows.isEmpty, !model.messages.isEmpty {
+            // Out of fast retries. If the newest row is genuinely at the
+            // bottom, reveal. Otherwise the feed is still stranded (rows above/
+            // below the viewport, or none materialised) — jolt to a valid
+            // anchor and retry on a slower cadence (bounded by `rescues`)
+            // rather than revealing a blank pane.
+            if rescues > 0, !lastRowFlush(), !model.messages.isEmpty {
+                if let first = model.messages.first?.id {
+                    proxy.scrollTo(first, anchor: .top)
+                }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
                     pinUntilSettled(proxy, attempts: 6, rescues: rescues - 1)
                 }
             } else {
-                settled = true // give up gracefully rather than hide forever
+                reveal() // flush, or out of rescues — reveal rather than hide forever
             }
             return
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
             guard model.messages.last?.id == id else {
-                settled = true
+                reveal()
                 return
             }
-            if let f = frames.rows[id], f.maxY <= frames.viewport.height + 2 {
-                settled = true // flush — reveal
+            if lastRowFlush() {
+                reveal() // genuinely pinned to the bottom — reveal
                 // Flush NOW isn't flush in a beat: a send clears the staged
                 // strip a moment after this verify passes, the composer inset
                 // shrinks, and the content shifts under the satisfied pin —
                 // an image bubble lands below the fold (Paul's screenshot).
-                // Confirm the pin HELD; if the layout moved, keep pinning.
+                // Confirm the pin HELD; if it slipped either way (pushed below
+                // OR stranded above), keep pinning.
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
-                    guard model.messages.last?.id == id,
-                          let f2 = frames.rows[id],
-                          f2.maxY > frames.viewport.height + 2 else { return }
+                    guard model.messages.last?.id == id, !lastRowFlush() else { return }
                     pinUntilSettled(proxy, attempts: max(attempts - 1, 2), rescues: rescues)
                 }
                 return
             }
-            if frames.rows.isEmpty, let first = model.messages.first?.id {
-                // Wedged: un-clamp by landing somewhere valid first.
+            // Not flush: the offset is stranded — rows above/below the viewport
+            // (the #900 blank: 14 rows all with negative maxY), or none
+            // materialised. scrollTo(sentinel) can't pull a past-the-end offset
+            // back on its own, so jolt to a materialised anchor (the first
+            // message, at the top) to force a valid offset, then recurse to
+            // re-pin the bottom. (Previously gated on frames.rows.isEmpty,
+            // which is why a stranded-but-materialised feed never recovered.)
+            if let first = model.messages.first?.id {
                 proxy.scrollTo(first, anchor: .top)
             }
             pinUntilSettled(proxy, attempts: attempts - 1, rescues: rescues)
@@ -1167,15 +1259,27 @@ struct NativeFeedView: View {
                 }
                 // Focus on open — asserted again a beat later AND when the
                 // feed reveals: a FocusState write in onAppear races the
-                // freshly-inserted (still invisible) field and loses.
+                // freshly-inserted (still invisible) field and loses. Every
+                // write is gated on isActive: panes now stay mounted when you
+                // switch away (NativeChatView keep-alive), so an unguarded
+                // delayed/settle write from a hidden pane would yank focus off
+                // the chat you're actually looking at.
                 .onAppear {
+                    guard isActive else { return }
                     composerFocused = true
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
-                        composerFocused = true
+                        if isActive { composerFocused = true }
                     }
                 }
                 .onChange(of: settled) { _, isSettled in
-                    if isSettled { composerFocused = true }
+                    if isSettled, isActive { composerFocused = true }
+                }
+                // Switching BACK to a kept-alive pane doesn't re-fire onAppear,
+                // so re-focus the composer when this thread becomes the visible
+                // one again (unless the ⌘K palette owns the keyboard).
+                .onChange(of: isActive) { _, active in
+                    guard active, !app.showPalette else { return }
+                    DispatchQueue.main.async { composerFocused = true }
                 }
             Button(action: sendDraft) {
                 if sendQueued {

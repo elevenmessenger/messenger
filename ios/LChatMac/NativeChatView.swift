@@ -169,6 +169,8 @@ struct NativeChatView: View {
             }
         }
         .onReceive(store.$threads) { _ in publishPaletteChats() }
+        // Keep the selected thread's pane mounted (feedColumn's keep-alive).
+        .onChange(of: selectedID) { _, id in if let id { activatePane(id) } }
         .sheet(item: $membersSheetThread) { t in
             MembersSheet(store: store, thread: t)
         }
@@ -348,14 +350,46 @@ struct NativeChatView: View {
         }
     }
 
-    // The feed column: the web's chat header (avatar, title, ⋮ with pin/close)
-    // above the messages.
+    // The feed column. Every opened NATIVE-feed thread's pane stays mounted
+    // (hidden with opacity, exactly like RootView's per-INSTANCE ZStack) so
+    // switching back is instant AND the feed keeps its scroll position — no
+    // teardown, no re-pin, so the #900 blank (a rebuilt ScrollView landing
+    // stranded past its content) can't recur on a switch-back. Bounded LRU;
+    // only the selected pane is visible and interactive.
+    //
+    // App-takeover and Eleven-onboarding surfaces are webview-backed (their
+    // webviews are cached separately and don't use the native scroll pin), so
+    // they render only while selected rather than accreting hidden webviews.
     @ViewBuilder private var feedColumn: some View {
-        if let thread = selectedThread, !thread.isApp, !isCompanion(thread) {
-            // Plain chats: the header rides OVER the feed as a safe-area inset,
-            // frosted with a within-window blur, so messages visibly scroll
-            // beneath it — Messages.app's header treatment (see FrostedBand).
-            feed
+        ZStack {
+            ForEach(keptAliveThreads) { thread in
+                threadPane(thread)
+                    .opacity(thread.id == selectedID ? 1 : 0)
+                    .allowsHitTesting(thread.id == selectedID)
+            }
+            if let thread = selectedThread, !keepsAlive(thread) {
+                threadPane(thread)
+            }
+            if selectedThread == nil {
+                VStack(spacing: 10) {
+                    Text(store.loading ? "Loading chats…" : (store.loadError ?? "Pick a chat."))
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+    }
+
+    // One thread's full pane: its header above its surface. Parameterised by
+    // thread (not selectedThread) so several can stay mounted at once. Plain
+    // chats float the header OVER the feed as a frosted safe-area inset (so
+    // messages scroll beneath it — Messages.app's treatment); app/companion
+    // surfaces host webviews that don't honor safe areas, so their header is a
+    // stacked band above the pane.
+    @ViewBuilder private func threadPane(_ thread: ChatThread) -> some View {
+        if !thread.isApp, !isCompanion(thread) {
+            threadSurface(thread)
                 .safeAreaInset(edge: .top, spacing: 0) {
                     VStack(spacing: 0) {
                         feedHeader(thread)
@@ -367,17 +401,46 @@ struct NativeChatView: View {
                     .background(FrostedBand())
                 }
         } else {
-            // App/companion surfaces host webviews that fill their frame (an
-            // NSView doesn't honor safe areas), so their header stays a
-            // stacked band above the pane.
             VStack(spacing: 0) {
-                if let thread = selectedThread {
-                    feedHeader(thread)
-                    Divider()
-                    RenameBanner(store: store, thread: thread)
-                }
-                feed
+                feedHeader(thread)
+                Divider()
+                RenameBanner(store: store, thread: thread)
+                threadSurface(thread)
             }
+        }
+    }
+
+    // Whether a thread's pane is worth keeping mounted between switches: the
+    // native-feed surfaces (plain chats, companion apps, groups — all of which
+    // draw the native ScrollView and so are the ones the #900 blank hits).
+    // App takeovers and Eleven's onboarding are webviews, cached elsewhere.
+    private func keepsAlive(_ t: ChatThread) -> Bool {
+        if t.appId == "setup" || t.appId == "welcome" { return false }
+        if t.isApp, !isCompanion(t) { return false }
+        return true
+    }
+
+    // The opened threads whose panes stay mounted, in insertion order, capped.
+    @State private var activated: [String] = []
+    private static let maxPanes = 8
+
+    private var keptAliveThreads: [ChatThread] {
+        var ids = activated
+        // The just-selected thread renders even before onChange(selectedID)
+        // files it (body evaluates first).
+        if let sel = selectedID, !ids.contains(sel) { ids.append(sel) }
+        return ids.compactMap { id in store.threads.first { $0.id == id } }
+            .filter(keepsAlive)
+    }
+
+    // Mark a thread's pane live; evict the oldest off-screen pane past the cap
+    // (revisiting a dropped thread just rebuilds it, pinning once).
+    private func activatePane(_ id: String) {
+        activated.removeAll { $0 == id }
+        activated.append(id)
+        while activated.count > Self.maxPanes,
+              let victim = activated.first(where: { $0 != selectedID }) {
+            activated.removeAll { $0 == victim }
         }
     }
 
@@ -531,7 +594,11 @@ struct NativeChatView: View {
         return NativeFeedView(model: model,
                               thread: thread, myUserId: store.myUserId,
                               isGroup: thread.kind == "group" || thread.members.count > 2,
-                              isActive: isActive,
+                              // Per-thread now the panes stay mounted (feedColumn
+                              // keep-alive): only the on-screen thread's feed
+                              // runs its swipe monitor, takes composer focus, and
+                              // owns the drop target — not every hidden pane.
+                              isActive: isActive && thread.id == selectedID,
                               roster: store.roster,
                               instance: instance, instanceKeyB64: store.instanceKey(),
                               mentionAvatar: { [weak store] uid in
@@ -802,32 +869,28 @@ struct NativeChatView: View {
         }
     }
 
-    @ViewBuilder private var feed: some View {
-        if let thread = selectedThread, isCompanion(thread) {
+    // One thread's surface, chosen by its kind — the companion split, Eleven's
+    // native onboarding, an app takeover, a group, or the plain native feed.
+    // Parameterised by thread (not selectedThread) so the keep-alive ZStack can
+    // mount several. The empty "pick a chat" state lives in feedColumn.
+    @ViewBuilder private func threadSurface(_ thread: ChatThread) -> some View {
+        if isCompanion(thread) {
             companionSplit(thread)
-        } else if let thread = selectedThread,
-                  thread.appId == "setup" || thread.appId == "welcome" {
+        } else if thread.appId == "setup" || thread.appId == "welcome" {
             // Eleven's onboarding conversations run FULLY native — the
             // bundled flow interpreter + a SwiftUI chat, no webview.
             ElevenConversationPane(instance: instance, thread: thread, store: store,
                                    selectedID: $selectedID)
                 .id(thread.id + "|" + thread.threadKeyB64 + "|eleven")
-        } else if let thread = selectedThread, thread.isApp {
+        } else if thread.isApp {
             // Takeover mini-apps get the app's own interface, full pane —
             // never the raw native event-log feed. Schema-described apps
             // render it native; the rest keep their webview.
             appInterfacePane(thread)
-        } else if let thread = selectedThread, thread.kind == "group" {
+        } else if thread.kind == "group" {
             groupSurface(thread)
-        } else if let thread = selectedThread {
-            nativeFeed(thread)
         } else {
-            VStack(spacing: 10) {
-                Text(store.loading ? "Loading chats…" : (store.loadError ?? "Pick a chat."))
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            nativeFeed(thread)
         }
     }
 
