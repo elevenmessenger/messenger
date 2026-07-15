@@ -596,6 +596,7 @@ Simple command-line interface for common dev tasks. Run from anywhere in the rep
 ./tools/dev build ios              # Build native iOS app (xcodebuild)
 ./tools/dev run mac                # Launch the Mac app
 ./tools/dev run ios                # Run iOS app on simulator
+./tools/dev alt [slug]             # Build + launch a side-by-side dev alt of the Mac app
 ./tools/dev up                     # Start local dev server (persistent config)
 ./tools/dev seed-mac               # Seed Mac app with dev server credentials
 ./tools/dev link                   # Print dev server sign-in link
@@ -605,6 +606,18 @@ Simple command-line interface for common dev tasks. Run from anywhere in the rep
 ```
 
 All build and test commands are thin wrappers around the underlying toolchain (xcodebuild, go, npm). The `dev` subcommands orchestrate the dev server (`tools/lchat-dev-up.mjs`) and app seeding scripts. The `run` commands automatically build if needed, so you can skip the explicit build step. **Reuse and extend this as the single entry point for all dev workflows** — don't hand-roll xcodebuild invocations or embed them in Claude prompts. When adding new dev commands, document them here and in the script's usage header.
+
+🤖 **Dev alts (`./tools/dev alt [slug]`)** build the same LChatMac target under an
+alternate identity — bundle id `…messenger.mac.alt-<slug>`, name "Eleven Dev",
+the orange dev icon (`AppIconDev`, regenerate with `swift tools/make-dev-icon.swift`),
+Sparkle auto-checks off — so a dev build runs **beside** the Sparkle-updated app
+instead of replacing it. The keychain access group is unchanged, so an alt sees
+the signed-in spaces: **it's the real account, not a sandbox** (and while it
+runs you'll get doubled notification banners — quit it when done). One running
+app per slug; parallel sessions pick different slugs (`dev`, `dev2`, …) the way
+web canaries pick subdomains. Never install an alt (or any Debug build) to
+/Applications — that's how a stale dev build ends up masquerading as the
+released app.
 
 Typical workflow:
 
