@@ -627,10 +627,11 @@ async function bootstrapBranding() {
   paintSpaceName();
 }
 
-// paintSpaceName: the sidebar header's small "where am I" line above "Chats".
-// document.title is the one source of the space's name on this page (served
-// substituted, corrected at runtime when sealed branding decrypts), so the
-// line just mirrors it — call after every document.title update.
+// paintSpaceName: the sidebar heading IS the space's name (it ellipsizes, so
+// the sidebar width never depends on it). document.title is the one source of
+// the name on this page (served substituted, corrected at runtime when sealed
+// branding decrypts), so the heading just mirrors it — call after every
+// document.title update.
 function paintSpaceName() {
   const el = document.getElementById("side-space-name");
   if (el) el.textContent = document.title;
