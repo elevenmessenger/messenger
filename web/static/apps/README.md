@@ -361,7 +361,7 @@ Again not a new model, the same one pointed at a different thread:
   events from ITS encrypted log. Its key travels like an open group's —
   `open_key`, wrapped under the instance key — so every member, including
   late joiners, can already unwrap it; the server still can't. The thread has
-  no sidebar row, no chat view, and never pushes.
+  no chat view and never pushes.
 - **Which apps the space installed is fold state** — the `spaceapps` registry
   app owns `spaceapps.add` / `spaceapps.remove` (`{ app: "stickers" }`),
   folded from the space thread exactly like `groupapps` from a group's. Any
@@ -380,10 +380,13 @@ Again not a new model, the same one pointed at a different thread:
   trailing text against the fresh shared instance; a bare `@everyone` is just
   the install, confirmed privately. An app that isn't `spaceCapable` gets an
   explanation, never a mis-filed event.
-- **The widget bar includes space apps** (those with a `render`) beside EVERY
-  conversation — groups and DMs — with `ctx` bound to the space thread, so one
-  shared Interface is viewable from anywhere. A group's own add of the same
-  app wins in that chat (the nearer scope).
+- **Each space app gets a sidebar row — its home.** The space band (badged
+  "space", subtitle "For everyone in this space") opens your `render`
+  full-pane with `ctx` bound to the space thread; your `preview`/`unread`
+  hooks drive the row's activity line and dot, exactly as they do for chats.
+  Space apps deliberately do NOT appear in other chats' widget bars — the
+  widget bar always means "this chat's own copies" (place = location). A
+  group's own add of the same app is a separate copy, in that chat.
 - **Message actions stay personal.** "Save link" files into YOUR bookmarks
   even when Bookmarks is space-installed — saving somebody's message privately
   is the point of that gesture; the shared instances are reached by command or
@@ -671,6 +674,8 @@ server.
 | `ctx.me`                     | anywhere      | The current user's id. |
 | `ctx.getState()`             | anywhere      | The app's latest folded state for this thread. |
 | `ctx.threadId`               | anywhere      | The thread the app is acting in. |
+| `ctx.place`                  | anywhere      | Where this ctx's copy lives: `"you"` (the app's own thread), `"chat"` (a shared copy in a conversation), or `"space"` (the one space-wide instance). |
+| `ctx.open()`                 | anywhere      | Show this app **instance** — for an action chip, so leaving the current context is always the user's tap. The host picks the surface per place (the app's own thread, a chat copy's Interface pane, the space home). |
 | `ctx.interval(fn,ms)`        | render only   | A ticker the framework stops for you on redraw / reset. |
 | `ctx.onCleanup(fn)`          | render only   | Run `fn` before the next redraw or on thread reset. |
 | `ctx.panel(spec)`            | commands only | Open a transient results panel where the command was typed (see "Command panels"). Returns `false` when the thread can't draw one. |
@@ -679,6 +684,16 @@ server.
 `ctx.interval` is how `remind.js` keeps its relative labels live without leaking
 a timer — never call `setInterval` directly in a render, or you'll leak one per
 redraw.
+
+**Replies disclose their place for you.** When a command routes away from the
+thread it was typed in (a personal copy reached from a chat, or the space-wide
+instance), the framework stamps the reply with the routed place and the notice
+renders it as a muted footer, in the same words the `/` typeahead uses ("just
+for you" / "for everyone in this space"). You get this without doing anything.
+If you want to *word* the destination yourself, read `ctx.place` — `todo.js`
+("Added … to the space to-do list.") and `remind.js` ("I'll remind everyone in
+this space: …") are the reference examples — but never rely on apps doing so:
+the framework stamp is the disclosure of record.
 
 ## Time — scheduled events
 

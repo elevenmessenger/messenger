@@ -180,9 +180,13 @@ export const app = defineApp({
         // even in-thread (an error is the command's only feedback there).
         if (!p) return ctx.reply({ text: "When should I remind you? Try “call mum in 10 minutes”, “standup at 9:00”, or “renew passport | 2026-08-01”." });
         addReminder(ctx, p.text, p.when);
+        // Name who gets reminded (ctx.place): a reminder set in a shared copy
+        // fires for that whole chat or the whole space — saying so up front is
+        // the places grammar's disclosure, not a nicety.
+        const who = ctx.place === "space" ? "everyone in this space" : ctx.place === "chat" ? "everyone in this chat" : "you";
         // `short` is what the reply collapses to once it calms down (~30s): a terse
-        // "Reminders added “…”" one-liner, vs. the loud "I'll remind you: …" card.
-        ctx.reply({ text: `I'll remind you: “${p.text}”.`, short: `added “${p.text}”`, actions: [{ label: "View reminders", run: ctx.open }] });
+        // "Reminders added “…”" one-liner, vs. the loud "I'll remind …" card.
+        ctx.reply({ text: `I'll remind ${who}: “${p.text}”.`, short: `added “${p.text}”`, actions: [{ label: "View reminders", run: ctx.open }] });
       },
     },
   },

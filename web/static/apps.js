@@ -122,6 +122,10 @@ injectStyles(
   color: var(--muted); background: var(--bubble-them); border-radius: 6px;
   padding: 1px 5px; margin-left: 6px; vertical-align: middle;
 }
+/* The space band's row badge: the same pill, tinted to the accent so a space
+   home reads differently from a personal app-thread at a glance — but the
+   word "space" carries the meaning (state is never color alone). */
+.app-badge.space-badge { color: var(--accent-ink, #fff); background: var(--accent); }
 /* Place badges — where an app copy lives ("This chat" / "Everyone" / "Yours";
    the places grammar, docs/space-apps.md). Same pill as .app-badge: the words
    carry the meaning, colour identity can come with a later design pass. */
@@ -1099,6 +1103,15 @@ let openThreadFn = null;
 export function setThreadOpener(fn) {
   openThreadFn = fn;
 }
+// Show an app INSTANCE — ctx.open's implementation, injected by shell.js.
+// (appName, threadId) → reveal that copy where it legitimately lives: a
+// personal app-thread opens as a thread, a chat copy's Interface pane opens
+// beside the chat, a space copy opens its sidebar home. Never a raw thread
+// navigation — the space thread has no chat surface to land on.
+let instanceOpenFn = null;
+export function setInstanceOpener(fn) {
+  instanceOpenFn = fn;
+}
 // Privileged host capabilities an app can't perform itself because they need the
 // session keypair, roster public keys, or fetch — all of which live in shell.js.
 // Deliberately narrow. Currently just connected third-party services
@@ -1233,9 +1246,17 @@ function makeCtx(threadId, app) {
     },
     // Register any teardown to run before the next render / on thread reset.
     onCleanup: (fn) => addCleanup(threadId, app.name, fn),
-    // Navigate to this app's thread — for an action chip a command offers, so
-    // moving out of the current context is always the user's tap.
-    open: () => (openThreadFn ? openThreadFn(threadId) : undefined),
+    // Where THIS ctx's copy lives — "you" (the app's own thread), "chat" (a
+    // shared copy in a conversation), or "space" (the one space-wide
+    // instance). Apps may word replies with it (todo names the destination
+    // list); the framework stamps routed replies with the place regardless
+    // (see runCommand), so the disclosure never depends on app cooperation.
+    place: threadId === spaceThreadId() ? "space" : threadOwnerApp(threadId) === app ? "you" : "chat",
+    // Show this app instance — for an action chip a command offers, so moving
+    // out of the current context is always the user's tap. Routed per place
+    // (see setInstanceOpener); the bare thread-open is only a degraded
+    // fallback for hosts that never inject the opener.
+    open: () => (instanceOpenFn ? instanceOpenFn(app.name, threadId) : openThreadFn ? openThreadFn(threadId) : undefined),
     // Privileged host capabilities (session keypair / roster / fetch), injected
     // by shell.js — narrow by design (see setHostBridge). null in the native embed.
     host: hostBridge,
@@ -1396,7 +1417,9 @@ export function runAppMention(text, threadId, respond) {
   const ctx = makeCtx(target, m.app);
   ctx.reply = (r) => {
     if (noticeCalmsDown(r)) return; // the action line in the feed is the record
-    reply(r);
+    // A mention routed to the space instance labels its (content/error)
+    // replies like a routed slash command does — same disclosure, same words.
+    reply(target !== threadId ? { place: ctx.place, ...r } : r);
   };
   // Mentions get the same transient-panel doorway a slash command does — the
   // mention is typed in this thread, so the panel opens right here.
@@ -1642,7 +1665,12 @@ export function runCommand(text, activeThreadId, respond) {
     // "Has a short" == "is a transient confirmation" (see noticeCalmsDown).
     ctx.reply = (r) => {
       if (target === activeThreadId && r && r.short) return;
-      reply({ sender, ...r });
+      // A ROUTED reply says where it acted (the typeahead's vocabulary — see
+      // placePhrase): the reply renders where you typed, but the data landed
+      // in another place, and naming it is the whole disclosure. Stamped by
+      // the framework so it never depends on the app's own wording — member-
+      // built apps get it for free. (The app may still override `place`.)
+      reply({ sender, ...(target !== activeThreadId ? { place: ctx.place } : {}), ...r });
     };
     // ctx.panel opens a transient results surface where you TYPED (like
     // ctx.reply, it's bound to the active thread, not the routed target) —
@@ -1701,10 +1729,8 @@ export function commandCatalog(threadId) {
       else if (app.spaceCapable && spaceAppsFor().some((a) => a.name === app.name)) place = "space";
       else if (app.personal) place = "you";
       if (desc) {
-        if (place === "chat") desc += " · shared in this chat";
-        else if (place === "space") desc += " · for everyone in this space";
-        else if (place === "you" && inGroup && app.groupCapable) desc += " · just for you — @here to share";
-        else if (place === "you") desc += " · just for you";
+        if (place === "you" && inGroup && app.groupCapable) desc += " · " + placePhrase("you") + " — @here to share";
+        else if (place) desc += " · " + placePhrase(place);
       }
     }
     out.push({
@@ -1731,6 +1757,16 @@ export function commandCatalog(threadId) {
 // The registered command names (e.g. ["/todo"]).
 export function commandNames() {
   return [...commandOwner.keys()];
+}
+
+// placePhrase: the ONE vocabulary for naming a place, shared by the "/"
+// typeahead labels and reply notices — every surface teaches the same words
+// (the places grammar, docs/space-apps.md). Pure, exported for tests.
+export function placePhrase(place) {
+  if (place === "you") return "just for you";
+  if (place === "chat") return "shared in this chat";
+  if (place === "space") return "for everyone in this space";
+  return "";
 }
 
 // A CONFIRMATION reply is loud for a while, then calms down: after this long, the
@@ -1847,6 +1883,15 @@ function fillFullNotice(row, spec = {}, opts = {}) {
       q.textContent = String(spec.quote).slice(0, 600);
       bubble.appendChild(q);
     }
+    // The place footer: a routed command's reply names where the data landed
+    // (stamped by runCommand — see ctx.reply there). The reply renders where
+    // you TYPED; this line says the action happened somewhere else.
+    if (spec.place && placePhrase(spec.place)) {
+      const pl = document.createElement("div");
+      pl.className = "local-notice-place";
+      pl.textContent = placePhrase(spec.place);
+      bubble.appendChild(pl);
+    }
     // An optional preview image (spec.img). Only ever an IN-CODE same-origin URL
     // (e.g. the setup conversation previewing /api/server-avatar) — never user text.
     if (spec.img) {
@@ -1931,6 +1976,14 @@ function fillCompactNotice(row, spec = {}) {
     summary.className = "lc-summary";
     summary.textContent = what;
     row.appendChild(summary);
+  }
+  // The calmed one-liner keeps the place too — it's the durable record of the
+  // interaction, and where it acted is part of what happened.
+  if (spec.place && placePhrase(spec.place)) {
+    const pl = document.createElement("span");
+    pl.className = "lc-place";
+    pl.textContent = placePhrase(spec.place);
+    row.appendChild(pl);
   }
   if (Array.isArray(actions)) {
     for (const a of actions) {

@@ -58,6 +58,8 @@ import {
   parseAppMention,
   parseHere,
   parseEveryone,
+  placePhrase,
+  setInstanceOpener,
   runAppMention,
   setThreadIsGroup,
   setCommandPanelHost,
@@ -1921,6 +1923,59 @@ await test("the / catalog labels a space-installed command in EVERY chat", () =>
   setSpaceThread(null);
   resetThread("spaceT");
   resetThread("grp9");
+});
+
+await test("placePhrase: the one vocabulary every surface shares", () => {
+  assert.equal(placePhrase("you"), "just for you");
+  assert.equal(placePhrase("chat"), "shared in this chat");
+  assert.equal(placePhrase("space"), "for everyone in this space");
+  assert.equal(placePhrase("elsewhere"), "");
+  assert.equal(placePhrase(), "");
+});
+
+await test("a routed reply is stamped with its place — and todo words the destination", async () => {
+  resetThread("spaceT");
+  setSpaceThread(() => "spaceT");
+  foldEvent("spaceT", { type: "spaceapps.add", app: "todo", name: "Ana" }, { id: 1 });
+  const sent = [];
+  const replies = [];
+  setEmitTransport((threadId, event) => (sent.push({ threadId, event }), Promise.resolve(true)));
+  assert.equal(runCommand("/todo space milk", "chatX", (r) => replies.push(r)), true);
+  await tick();
+  assert.equal(sent[0].threadId, "spaceT");
+  assert.equal(replies.length, 1);
+  assert.equal(replies[0].place, "space", "the framework stamps the routed place — no app cooperation needed");
+  assert.match(replies[0].text, /the space to-do list/, "todo names the destination via ctx.place");
+  // Routed personally (no installs anywhere): stamped "you", worded "your".
+  // ctx.place learns "you" from the thread-owner map, so bind it here.
+  resetThread("spaceT");
+  setSpaceThread(null);
+  setThreadOwner((id) => (id === "todoThread" ? "todo" : null));
+  const replies2 = [];
+  assert.equal(runCommand("/todo my milk", "chatX", (r) => replies2.push(r)), true);
+  await tick();
+  assert.equal(replies2[0].place, "you");
+  assert.match(replies2[0].text, /your to-do list/);
+  setThreadOwner((id) => null); // the ambient state the surrounding tests expect
+});
+
+await test("ctx.open shows the INSTANCE through the host's opener — never a raw thread navigation", async () => {
+  resetThread("spaceT");
+  setSpaceThread(() => "spaceT");
+  foldEvent("spaceT", { type: "spaceapps.add", app: "todo", name: "Ana" }, { id: 1 });
+  const opened = [];
+  setInstanceOpener((appName, tid) => opened.push([appName, tid]));
+  const replies = [];
+  setEmitTransport(() => Promise.resolve(true));
+  assert.equal(runCommand("/todo view me", "chatX", (r) => replies.push(r)), true);
+  await tick();
+  const view = (replies[0].actions || []).find((a) => a.label === "View to-do");
+  assert.ok(view, "the reply offers a View chip");
+  view.run();
+  assert.deepEqual(opened, [["todo", "spaceT"]], "the chip names the app + its instance; the host picks the surface");
+  setInstanceOpener(null);
+  setSpaceThread(null);
+  resetThread("spaceT");
 });
 
 await test("places: one declaration, both generations agree", () => {

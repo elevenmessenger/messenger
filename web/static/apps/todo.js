@@ -86,7 +86,12 @@ function addTodo(args, ctx, verb) {
   const text = args.trim();
   if (!text) return ctx.reply({ text: `Usage: ${verb} <task> — e.g. ${verb} buy milk` });
   ctx.emit({ type: "todo.add", id: ctx.id(), text });
+  // Name the destination list (ctx.place): the same /todo can land in your own
+  // list, this chat's, or the space's — the reply saying WHICH is the places
+  // grammar's disclosure. (The framework also stamps a place footer on routed
+  // replies, so apps that don't word it still disclose it.)
+  const dest = ctx.place === "space" ? "the space to-do list" : ctx.place === "chat" ? "this chat's to-do list" : "your to-do list";
   // `short` is the terse one-liner the reply calms down to (~30s): "To-do
-  // added “…”", vs. the loud "Added “…” to your to-do list." card.
-  ctx.reply({ text: `Added “${text}” to your to-do list.`, short: `added “${text}”`, actions: [{ label: "View to-do", run: ctx.open }] });
+  // added “…”", vs. the loud "Added “…” to …" card.
+  ctx.reply({ text: `Added “${text}” to ${dest}.`, short: `added “${text}”`, actions: [{ label: "View to-do", run: ctx.open }] });
 }

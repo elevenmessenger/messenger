@@ -17,8 +17,8 @@ by construction) whose AES key rides `open_key`, i.e. encrypted under the
 `spaceapps.add` / `spaceapps.remove` events in that thread's encrypted log —
 the `groupapps` registry's twin — and each installed app runs **one shared
 instance** whose events and state snapshots live in the same thread. Commands,
-@mentions, the widget bar, scheduling, and snapshots all reuse the existing
-per-thread machinery; only the thread is new.
+@mentions, the sidebar's space band, scheduling, and snapshots all reuse the
+existing per-thread machinery; only the thread is new.
 
 ## What the server learns (and doesn't)
 
@@ -118,12 +118,25 @@ endpoint above. Server code: `spacethread.go`; tests: `spacethread_test.go`.
   ordinary groupapps.add events in the fresh log (parity with native's
   group-birth picker). The / typeahead ranks commands by the nearness of the
   place their data lands: this chat's, the space's, then everything else.
-- **The widget bar**: space-installed apps with a `render` appear as segments
-  beside **every** conversation (groups *and* DMs), their Interface pane bound
-  to the space thread — one shared surface viewable from anywhere. The first
-  open of any shared copy shows a one-time orientation card ("one copy shared
-  with everyone in this space, from every chat" / "shared with everyone in
-  this chat, and only here"), dismissed per copy per device.
+- **The space band**: every space-installed app with a `render` gets its own
+  SIDEBAR ROW (badged "space", subtitle "For everyone in this space"), opening
+  the app full-pane bound to the space thread — the copy's *home*, and its
+  only surface. Space apps deliberately do **not** ride other chats' widget
+  bars: the same toggle meaning "this chat's private list" in one chat and
+  "the whole space's" in another put the disambiguation burden on the reader
+  (place = privacy must also mean place = location). The row carries live
+  activity (the owning app's `preview`/`unread` hooks fold off the space log)
+  and the home's header repeats the orientation, so the one-time orientation
+  card now exists only for CHAT copies ("shared with everyone in this chat,
+  and only here").
+- **Replies name their place**: a command routed away from where you typed is
+  stamped with the place it acted in (`runCommand` → the notice's muted
+  footer, in the same words the typeahead uses — `placePhrase`). Apps can
+  additionally word it themselves via `ctx.place` ("Added … to the space
+  to-do list" / "I'll remind everyone in this space: …"); the framework stamp
+  never depends on that. `ctx.open` ("View to-do") shows the *instance* —
+  the space home, a chat copy's Interface pane, or the personal app-thread —
+  never a raw navigation to the space thread, which has no chat surface.
 - **Who may add for everyone** is an admin policy (Admin app → Features →
   "Space-wide apps: admins only"; default: any member, attributed — the group
   social contract one level up). The registry is E2EE fold state the server
@@ -138,9 +151,9 @@ endpoint above. Server code: `spacethread.go`; tests: `spacethread_test.go`.
   honor it.
 - **Boot**: `loadSpaceThread()` (after the instance key + member apps; retried
   from `onInstanceKeyReady`) fetches, unwraps, and seeds the space thread's
-  snapshot + catch-up, so routing and the widget bar see installs before the
-  first keystroke. Live `spaceapps`/app events over WS fold and refresh the
-  visible surfaces; a `space_thread` prod announces first creation.
+  snapshot + catch-up, so routing and the sidebar's space band see installs
+  before the first keystroke. Live `spaceapps`/app events over WS fold and
+  refresh the visible surfaces; a `space_thread` prod announces first creation.
 
 ## The sticker-library walkthrough
 

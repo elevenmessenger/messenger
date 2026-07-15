@@ -101,6 +101,7 @@ import {
   setSpaceThread,
   setSpaceThreadResolver,
   setSpaceInstallPolicy,
+  setInstanceOpener,
   mentionableApps,
   emitAppEvent,
   messageActionsFor,
@@ -993,15 +994,21 @@ async function loadMemberAppsNow() {
 // One hidden, all-members thread backs every "installed for everyone" app: the
 // installs registry and each installed app's shared instance fold from ITS
 // encrypted log. The thread never appears in /api/threads (no membership rows
-// — membership is implicit server-side), so it has no sidebar row, no chat
-// view, no previews; the client fetches it explicitly here. Its key rides
-// open_key — encrypted under the instance key, like an open group's — so this
-// no-ops until the instance key arrives (onInstanceKeyReady retries).
+// — membership is implicit server-side) and has no chat surface at all: each
+// space app surfaces as its own SIDEBAR ROW (the space band, renderThreadList)
+// opening the app full-pane — place = location, so the space's copies never
+// ride other chats' widget bars. Its key rides open_key — encrypted under the
+// instance key, like an open group's — so this no-ops until the instance key
+// arrives (onInstanceKeyReady retries).
 let spaceThreadId = null;
+let spaceAppOpen = null; // the space app rendered full-pane (while activeId === spaceThreadId)
+const spaceAppPreview = {}; // appName → last activity line, for its sidebar row
+const spaceAppUnread = {}; // appName → unseen activity (local, like the rows it badges)
 
 // loadSpaceThread fetches + unwraps the space thread and folds its state
-// (registry + every space app), so command routing and the widget bar see the
-// space installs. Safe to call repeatedly — re-seeding + catch-up converge.
+// (registry + every space app), so command routing and the sidebar's space
+// band see the installs. Safe to call repeatedly — re-seeding + catch-up
+// converge.
 async function loadSpaceThread() {
   if (embed || !instanceKey) return;
   try {
@@ -1014,7 +1021,8 @@ async function loadSpaceThread() {
     }
     spaceThreadId = r.id;
     await seedAppState(r.id, { full: true }); // snapshot + catch-up → installs + app states
-    if (activeId) refreshGroupAppsUI(activeId); // installs may add widget-bar segments
+    renderThreadList(); // the space band reflects the installs
+    renderSpaceAppPane(); // a reconnect while the space home is open repaints it
   } catch (e) {
     console.error("space thread skipped:", e);
   }
@@ -3014,15 +3022,67 @@ function renderThreadList() {
     });
   }
   const shown = pinnedFirst(base, (t) => pinned[t.id], recencyOf);
+  // ---- the space band: one row per space-wide install ----------------------
+  // The row IS the app's home — its interface opens full-pane from here, and
+  // only here (space copies never ride other chats' widget bars: place =
+  // location, docs/space-apps.md). Registry (install) order; filtered like
+  // chats — the search by title, the funnel's Apps category. Activity previews
+  // + the unread dot ride the owning app's own preview/unread hooks, folded
+  // live off the space thread's log.
+  let spaceRows = 0;
+  if (spaceThreadId && (!filtering || chatFilters.apps) && !chatFilters.online) {
+    for (const app of spaceAppsFor()) {
+      if (!app.render) continue; // a command-only install has no surface to open
+      if (chatFilter && !(app.title || app.name).toLowerCase().includes(chatFilter)) continue;
+      spaceRows++;
+      const row = document.createElement("button");
+      row.className = "thread-row space-row" + (activeId === spaceThreadId && spaceAppOpen === app.name ? " active" : "");
+      const av = document.createElement("span");
+      av.className = "avatar app-avatar";
+      appGlyphInto(av, app);
+      row.appendChild(av);
+      const body = document.createElement("span");
+      body.className = "thread-row-body";
+      const name = document.createElement("span");
+      name.className = "thread-row-name";
+      const nameText = document.createElement("span");
+      nameText.className = "thread-row-name-text";
+      nameText.textContent = app.title || app.name; // member-app titles are user content — textContent
+      name.appendChild(nameText);
+      const badge = document.createElement("span");
+      badge.className = "app-badge space-badge";
+      badge.textContent = "space";
+      name.appendChild(badge);
+      body.appendChild(name);
+      const prev = document.createElement("span");
+      prev.className = "thread-row-preview";
+      // The resting line is the orientation itself — the words every other
+      // surface uses for this place.
+      prev.textContent = spaceAppPreview[app.name] || "For everyone in this space";
+      body.appendChild(prev);
+      row.appendChild(body);
+      const meta = document.createElement("span");
+      meta.className = "thread-row-meta";
+      const dot = document.createElement("span");
+      dot.className = "unread-dot" + (spaceAppUnread[app.name] ? " on" : "");
+      meta.appendChild(dot);
+      row.appendChild(meta);
+      row.onclick = () => openSpaceApp(app.name);
+      list.appendChild(row);
+    }
+  }
   if (!shown.length) {
-    const empty = document.createElement("p");
-    empty.className = "thread-empty-note";
-    empty.textContent = chatFilters.online
-      ? "No one's online right now."
-      : filtering
-        ? "No chats match your filters."
-        : "No chats match your search.";
-    list.appendChild(empty);
+    // With space rows standing, an empty chat list needs no "no matches" note.
+    if (!spaceRows) {
+      const empty = document.createElement("p");
+      empty.className = "thread-empty-note";
+      empty.textContent = chatFilters.online
+        ? "No one's online right now."
+        : filtering
+          ? "No chats match your filters."
+          : "No chats match your search.";
+      list.appendChild(empty);
+    }
     return;
   }
   for (const t of shown) {
@@ -3251,10 +3311,14 @@ function paintHeaderAvatar(id) {
   const el = document.getElementById("thread-avatar");
   if (!el) return;
   const t = threads.find((x) => x.id === id);
-  const ownerApp = threadApp[id] && appByName(threadApp[id]);
-  // A logo-bearing app heads its thread with the mark itself — no photo
-  // loader, no initials fallback (paintAvatar can't draw an inline SVG).
-  if (ownerApp && !ownerApp.avatar && ownerApp.logo) {
+  // The space home heads with the OPEN space app's mark; a personal
+  // app-thread with its own app's.
+  const ownerName = spaceThreadId && id === spaceThreadId ? spaceAppOpen : threadApp[id];
+  const ownerApp = ownerName && appByName(ownerName);
+  // A logo- or glyph-bearing app heads its thread with the mark itself — no
+  // photo loader, no initials fallback (paintAvatar can't draw an inline SVG,
+  // and the space thread has no name to take initials from).
+  if (ownerApp && !ownerApp.avatar && (ownerApp.logo || ownerApp.glyph)) {
     el.classList.add("avatar", "app-avatar");
     el.classList.remove("zoomable");
     el.onclick = null;
@@ -3320,6 +3384,27 @@ function stashAppPane(id) {
   root.remove();
 }
 
+// The space home's header: the open space app's identity plus the one line
+// that IS the orientation ("For everyone in this space"). No kebab and no
+// views menu — there's nothing to mute, pin, or leave: membership is the
+// space itself — and no view toggle (the home is single-pane by design).
+function paintSpaceHeader() {
+  const app = appByName(spaceAppOpen || "") || {};
+  const title = document.getElementById("thread-title");
+  title.textContent = app.title || app.name || "Space app"; // member-app titles are user content — textContent
+  title.onclick = null;
+  title.style.cursor = "";
+  const sub = document.getElementById("thread-sub");
+  sub.textContent = "For everyone in this space";
+  sub.onclick = null;
+  sub.style.cursor = "";
+  document.getElementById("thread-menu-wrap").style.display = "none";
+  paintViewsMenu(null);
+  const toggle = document.getElementById("view-toggle");
+  if (toggle) toggle.remove();
+  paintHeaderAvatar(spaceThreadId);
+}
+
 // Paint the thread header (title, member-count subtitle, kebab). Separate from
 // openThread so membership changes (add/remove people) can refresh it in place —
 // openThread now early-returns for the already-open thread (feed cache), so it
@@ -3376,6 +3461,9 @@ function paintViewsMenu(id) {
 }
 
 function paintThreadHeader(id) {
+  // The space thread has no chat header to paint — its home paints the open
+  // app's identity instead (and every refresh path funnels through here).
+  if (spaceThreadId && id === spaceThreadId) return paintSpaceHeader();
   const t = threads.find((x) => x.id === id);
   const isGroup = t && t.kind === "group";
   const title = document.getElementById("thread-title");
@@ -3473,7 +3561,7 @@ function paintViewToggle(id) {
   // takeover app (no chatMessage) owns the whole surface, and a chat-only app
   // (the setup conversation) has just its chat — neither gets a toggle.
   const companion = !!owner && appWantsChatView(owner) && !appChatOnly(owner);
-  const groupApps = !owner ? chatWidgetApps(id) : [];
+  const groupApps = !owner && chatAppFor(id) ? groupAppsFor(id) : [];
   if (!head || (!companion && !groupApps.length)) {
     if (toggle) toggle.remove();
     return;
@@ -3543,31 +3631,19 @@ function paintViewToggle(id) {
 function setAppThreadView(id, view) {
   const cur = appThreadView[id] || (threadApp[id] ? appDefaultView(threadApp[id]) : "chat");
   if (cur === view) return;
-  if (!threadApp[id] && !chatWidgetApps(id).length) return;
+  if (!threadApp[id] && !groupAppsFor(id).length) return;
   appThreadView[id] = view;
   applyAppThreadView(id);
   renderGroupAppPane(id);
   paintViewToggle(id);
 }
 
-// The apps a chat's widget bar offers: the group's own added apps plus every
-// SPACE-WIDE install — one shared instance, shown beside ANY conversation the
-// chat app renders (groups and DMs alike), which is what "installed for
-// everyone" means (docs/space-apps.md). Deduped — a group add of the same app
-// wins, the nearer scope — and space apps filtered to those with an Interface.
-function chatWidgetApps(id) {
-  if (!chatAppFor(id)) return [];
-  const out = [...groupAppsFor(id)];
-  for (const a of spaceAppsFor()) {
-    if (a.render && !out.some((g) => g.name === a.name)) out.push(a);
-  }
-  return out;
-}
-
 // The added app a group chat's Interface pane shows: the sticky per-session
 // choice while that app is still added, else the first added app (or null).
+// (Only THIS chat's own adds — a space-wide install surfaces in the sidebar's
+// space band, never in another chat's widget bar: place = location.)
 function groupAppSelection(id) {
-  const added = chatWidgetApps(id);
+  const added = groupAppsFor(id);
   if (!added.length) return null;
   const pick = groupAppView[id];
   return added.some((a) => a.name === pick) ? pick : added[0].name;
@@ -3575,11 +3651,9 @@ function groupAppSelection(id) {
 
 // Render a group chat's selected added app into the Interface pane — the same
 // pane a companion app-thread uses, so the split CSS applies unchanged. ctx is
-// bound to the app's INSTANCE thread — the group thread for an app added here
-// (emits land in the group's encrypted log, folded by every member), the
-// SPACE thread for a space-wide install (one shared instance for the whole
-// space, whichever chat it's viewed beside). Cleared in the chat view so
-// #interface-pane:empty collapses it and the conversation takes the width.
+// bound to the GROUP thread: the app's emits land in the group's encrypted log,
+// folded by every member. Cleared in the chat view so #interface-pane:empty
+// collapses it and the conversation takes the full width.
 function renderGroupAppPane(id) {
   if (threadApp[id]) return; // a companion app-thread's pane isn't ours to touch
   const iface = document.getElementById("interface-pane");
@@ -3588,35 +3662,31 @@ function renderGroupAppPane(id) {
   if (!sel || (appThreadView[id] || "chat") === "chat") {
     iface.textContent = "";
     delete iface.dataset.app;
-    delete iface.dataset.instance;
     return;
   }
-  const instanceTid = groupAppsFor(id).some((a) => a.name === sel) ? id : spaceThreadId;
-  if (!instanceTid) return;
   // The pane holds host chrome above the app's own root — the one-time
-  // "where this copy lives" orientation card (the places grammar,
-  // docs/space-apps.md) — so the app's render can never wipe the card.
-  // Rebuilt only when the (app, instance) pair changes; incremental apps
-  // (member-app iframes) keep their root across renders as before.
-  if (iface.dataset.app !== sel || iface.dataset.instance !== instanceTid) {
+  // "shared in this chat" orientation card — so the app's render can never
+  // wipe the card. Rebuilt only when the selected app changes; incremental
+  // apps (member-app iframes) keep their root across renders as before.
+  if (iface.dataset.app !== sel) {
     iface.textContent = "";
     iface.dataset.app = sel;
-    iface.dataset.instance = instanceTid;
-    const orientation = buildPlaceCard(sel, instanceTid, instanceTid === id);
+    const orientation = buildPlaceCard(sel, id);
     if (orientation) iface.appendChild(orientation);
     const root = document.createElement("div");
     root.className = "group-app-root";
     iface.appendChild(root);
   }
-  renderMiniApp(instanceTid, sel, iface.querySelector(".group-app-root"));
+  renderMiniApp(id, sel, iface.querySelector(".group-app-root"));
 }
 
-// buildPlaceCard: the one-time orientation line atop a shared app's Interface
-// pane — "shared with everyone in this chat, and only here" / "one copy shared
-// with everyone in this space". Once dismissed for a given copy it never comes
-// back (per app + instance, this device). Returns null when already seen.
-// Titles go through textContent — a member-built app's title is user content.
-function buildPlaceCard(appName, instanceTid, isChatCopy) {
+// buildPlaceCard: the one-time orientation line atop a CHAT copy's Interface
+// pane — "shared with everyone in this chat, and only here". Once dismissed
+// for a given copy it never comes back (per app + thread, this device).
+// Returns null when already seen. Titles go through textContent — a
+// member-built app's title is user content. (Space copies need no card: the
+// sidebar row and its header say the place — the row IS the orientation.)
+function buildPlaceCard(appName, instanceTid) {
   const key = `lchat-place-seen:${appName}:${instanceTid}`;
   try {
     if (localStorage.getItem(key)) return null;
@@ -3629,9 +3699,8 @@ function buildPlaceCard(appName, instanceTid, isChatCopy) {
   const who = document.createElement("b");
   who.textContent = (app && (app.title || app.name)) || appName;
   const what = document.createElement("span");
-  what.textContent = isChatCopy
-    ? "— shared with everyone in this chat, and only here." + (app && app.personal ? " Your own copy stays separate." : "")
-    : "— one copy shared with everyone in this space, from every chat.";
+  what.textContent =
+    "— shared with everyone in this chat, and only here." + (app && app.personal ? " Your own copy stays separate." : "");
   const done = document.createElement("button");
   done.type = "button";
   done.textContent = "✕";
@@ -3651,13 +3720,18 @@ function buildPlaceCard(appName, instanceTid, isChatCopy) {
 // header widget bar, the split layout, and the Interface pane itself.
 function refreshGroupAppsUI(id) {
   if (id !== activeId || threadApp[id] || !chatAppFor(id)) return;
-  if (!chatWidgetApps(id).length) delete appThreadView[id]; // last app removed → back to plain chat
+  if (!groupAppsFor(id).length) delete appThreadView[id]; // last app removed → back to plain chat
   applyAppThreadView(id);
   paintViewToggle(id);
   renderGroupAppPane(id);
 }
 
 async function openThread(id) {
+  // The space thread has no chat surface — a stray navigation to it (an old
+  // deep link, a stale saved id) opens its home instead of a ghost chat.
+  if (spaceThreadId && id === spaceThreadId) {
+    return openSpaceApp(spaceAppOpen || (spaceAppsFor().filter((a) => a.render)[0] || {}).name);
+  }
   // Re-tapping the thread that's already open must not rebuild it — just reveal
   // the pane (mobile navigates list → thread). No flash, no wiped draft.
   if (id === activeId) {
@@ -3666,6 +3740,13 @@ async function openThread(id) {
     return;
   }
   if (activeId) stashAppPane(activeId); // park the outgoing app-thread's full-pane root
+  if (spaceAppOpen) {
+    // Leaving the space home: its pane never parks (folded state re-renders in
+    // one call), so just drop the marker — the incoming render replaces the pane.
+    spaceAppOpen = null;
+    const sp = document.getElementById("app-pane");
+    if (sp) delete sp.dataset.spaceApp;
+  }
 
   const myOpen = ++openSeq;
   setActiveId(id);
@@ -3725,6 +3806,60 @@ async function openThread(id) {
   const pane = document.getElementById("app-pane");
   if (pane) pane.textContent = "";
   setAppThreadMode(false);
+}
+
+// ---- the space home: a space app rendered full-pane -----------------------
+// A space-wide install opens from its SIDEBAR ROW in the space band — its
+// "home", and the only surface its interface has: place = location, so the
+// pane you're in always says whose data you're touching. The space thread has
+// no chat surface (no feed, no composer, no member list) — this is a
+// takeover-style render bound to the space thread's already-folded state
+// (loadSpaceThread seeds it; live WS folds keep it current).
+function openSpaceApp(appName) {
+  const app = appByName(appName || "");
+  if (!spaceThreadId || !app || !app.render) return;
+  if (activeId === spaceThreadId && spaceAppOpen === appName) {
+    document.getElementById("tt").classList.add("show-thread"); // mobile: reveal the pane
+    return;
+  }
+  if (activeId && activeId !== spaceThreadId) stashAppPane(activeId);
+  ++openSeq; // supersede any in-flight thread open so it can't repaint over us
+  spaceAppOpen = appName;
+  setActiveId(spaceThreadId);
+  // Deliberately NOT saved to ACTIVE_KEY: restoring the home on refresh would
+  // need the space thread resolved before the first paint — a refresh lands
+  // on the last real chat instead, and the row is one tap away.
+  delete spaceAppUnread[appName];
+  document.getElementById("thread-empty").classList.add("hidden");
+  document.getElementById("thread-view").classList.remove("hidden");
+  applyAppThreadView(spaceThreadId); // clears any stale split-view state
+  paintThreadHeader(spaceThreadId); // → paintSpaceHeader (guarded at the top)
+  updatePendingBanner(undefined); // clear a previous DM's waiting card
+  updateRenameBanner(undefined);
+  document.getElementById("tt").classList.add("show-thread");
+  renderThreadList(); // the row lights up as active; its unread dot clears
+  setAppThreadMode(true);
+  const pane = document.getElementById("app-pane");
+  if (pane) {
+    // Always a fresh mount on open (the pane may hold another surface);
+    // renderSpaceAppPane's dataset check then keeps live re-renders
+    // incremental (member-app iframes survive them).
+    pane.textContent = "";
+    pane.dataset.spaceApp = appName;
+  }
+  renderSpaceAppPane();
+}
+
+// Repaint the open space app — on open and on each live space-thread fold.
+function renderSpaceAppPane() {
+  if (activeId !== spaceThreadId || !spaceAppOpen) return;
+  const pane = document.getElementById("app-pane");
+  if (!pane) return;
+  if (pane.dataset.spaceApp !== spaceAppOpen) {
+    pane.textContent = "";
+    pane.dataset.spaceApp = spaceAppOpen;
+  }
+  renderMiniApp(spaceThreadId, spaceAppOpen, pane);
 }
 
 // A brief status pill (reuses the #toast element).
@@ -5999,6 +6134,31 @@ setThreadOpener((id) => {
     openThread(id);
   }
 });
+// ctx.open — show an app INSTANCE where that copy legitimately lives, per
+// place: a space copy opens its sidebar home (never the raw space thread,
+// which has no chat surface to land on), a copy added to the chat you're in
+// reveals its Interface pane right here, and a personal app-thread opens as a
+// thread (the setThreadOpener behaviour above).
+setInstanceOpener((appName, tid) => {
+  if (spaceThreadId && tid === spaceThreadId) return openSpaceApp(appName);
+  if (tid === activeId && !threadApp[tid] && chatAppFor(tid)) {
+    groupAppView[tid] = appName;
+    if ((appThreadView[tid] || "chat") === "chat") {
+      setAppThreadView(tid, matchMedia("(max-width: 720px)").matches ? "interface" : "split");
+    } else {
+      renderGroupAppPane(tid);
+      paintViewToggle(tid);
+    }
+    return;
+  }
+  if (threadApp[tid] && appWantsChatView(threadApp[tid]) && !appChatOnly(threadApp[tid]) && matchMedia("(max-width: 720px)").matches) appThreadView[tid] = "interface";
+  if (tid === activeId) {
+    applyAppThreadView(tid);
+    paintViewToggle(tid);
+  } else {
+    openThread(tid);
+  }
+});
 
 // "App mode": the app renders full-pane; the chat feed / composer / shared-app
 // panel are hidden (an app-thread has no chat feed).
@@ -6325,7 +6485,7 @@ function applyAppThreadView(id) {
   // neither can inherit a stale one.
   if (threadApp[id] && appWantsChatView(threadApp[id]) && !appChatOnly(threadApp[id]))
     tv.dataset.appView = appThreadView[id] || appDefaultView(threadApp[id]);
-  else if (!threadApp[id] && chatWidgetApps(id).length) tv.dataset.appView = appThreadView[id] || "chat";
+  else if (!threadApp[id] && chatAppFor(id) && groupAppsFor(id).length) tv.dataset.appView = appThreadView[id] || "chat";
   else delete tv.dataset.appView;
 }
 
@@ -6914,13 +7074,21 @@ function connectWS() {
         if (tid === activeId) renderActiveSurfaces();
       } else if (spaceThreadId && tid === spaceThreadId) {
         // A space-thread event: the install registry or a space app's shared
-        // state changed. No chat surface renders the space log — refresh the
-        // space-app surfaces instead: the widget bar (installs add/remove
-        // segments in every chat) and the open Interface pane (its state just
-        // folded). Live notices still speak via notifyLive below.
+        // state changed. Fold it, then repaint the space surfaces: the
+        // sidebar's space band (installs add/remove rows; activity previews +
+        // the unread dot ride the owning app's own hooks) and the open space
+        // home's pane. Live notices still speak via notifyLive.
         foldEvent(tid, payload, { id: msg.id, ts: payload.ts });
+        const owner = appForType(payload.type);
+        if (owner && owner.name !== "installs") {
+          const pv = appPreview(payload);
+          if (pv) spaceAppPreview[owner.name] = pv;
+          const seeing = activeId === spaceThreadId && spaceAppOpen === owner.name;
+          if (!seeing && appUnread(payload) && !ownMessage(payload, myUserId, session.name)) spaceAppUnread[owner.name] = true;
+          if (spaceAppOpen === owner.name) renderSpaceAppPane();
+        }
         notifyLive(tid, payload);
-        if (activeId) refreshGroupAppsUI(activeId);
+        renderThreadList();
         return;
       } else {
         foldEvent(tid, payload, { id: msg.id, ts: payload.ts });
