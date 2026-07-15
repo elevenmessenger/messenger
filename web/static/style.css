@@ -2542,7 +2542,13 @@ button.danger { background: transparent; border: 1px solid var(--danger); color:
     grid-template-rows 0.28s cubic-bezier(0.2, 0.8, 0.2, 1),
     opacity 0.2s ease, border-bottom-width 0.28s, visibility 0s linear 0.28s;
 }
+/* The between-rows divider disappears when nothing follows it — the genuine
+   last row, but also a FOCUSED entry once every row after it has collapsed
+   (a lone visible entry shouldn't underline itself). border-bottom-width is
+   already in the entry's transition list, so the divider fades out in the
+   same motion as the collapse. */
 .pick-list .app-entry:last-child { border-bottom: none; }
+.pick-list .app-entry:not(:has(~ .app-entry:not(.collapsed))) { border-bottom-width: 0; }
 /* The focused app's places drawer grows in the same motion the rows leave. */
 .app-places {
   display: grid; grid-template-rows: 0fr; opacity: 0;
