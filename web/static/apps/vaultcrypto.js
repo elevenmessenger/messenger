@@ -47,8 +47,10 @@ export async function kekFromPRF(prfOutput) {
 }
 
 // importKEK turns 32 raw KEK bytes into an AES-GCM key — the CLI/keychain path
-// (the Go side holds the same 32 bytes behind a biometry ACL). Also what tests
-// use in place of a real authenticator's PRF output.
+// (the Go side holds the same 32 bytes in the login keychain behind an
+// in-process LocalAuthentication gate; see eleven/vaultkek_darwin.go — not an
+// enclave-bound ACL). Also what tests use in place of a real authenticator's
+// PRF output.
 export async function importKEK(rawBytes) {
   return crypto.subtle.importKey("raw", rawBytes, "AES-GCM", false, ["encrypt", "decrypt"]);
 }

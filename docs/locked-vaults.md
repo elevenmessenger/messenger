@@ -68,9 +68,16 @@ one unlocker's KEK, `b64url(iv||ct)`:
   challenge (home's `backup-core.js` already does this); **no server-side
   WebAuthn endpoints, no server change at all**.
 - `kind: "keychain"` — the CLI: the KEK is 32 random bytes stored in the
-  macOS login keychain with a **biometry access control**
-  (`kSecAccessControlBiometryCurrentSet`), so every read is a Touch ID
-  prompt. `label` names the operator/machine ("paul @ mac-studio").
+  macOS login keychain, released only after an **in-process
+  LocalAuthentication check** (Touch ID, or the account password) — *not* an
+  enclave-bound `kSecAccessControlBiometryCurrentSet` ACL, which would need a
+  signed binary with an application-identifier entitlement and so break the
+  anyone-can-`go build` rule (that's the #950 hardening upgrade; the CLI's
+  `vaultkek_darwin.go` doc-comment carries the honest detail). The item is
+  encrypted at rest by the login keychain, and the LA gate is an in-process
+  check — so it raises the bar against a locked/stolen machine, but not against
+  code already running as the operator. `label` names the operator/machine
+  ("paul @ mac-studio").
 
 Locking, enrolling, and granting are ordinary vault events, folded by the
 same deterministic reducer (malformed → no-op, so hostile events stay safe
@@ -103,10 +110,14 @@ inputs, which `groupCapable` requires):
   `value` arriving at a locked vault (a stale client) folds but renders
   flagged as unsealed, so an unlocked member can re-seal it.
 
-Unlocked state is **memory only**: the web holds the imported (non-
-extractable) private key in module scope with an auto-forget timer and an
-explicit Lock control; the CLI holds it for the life of one command. Nothing
-unlocked is ever persisted.
+Unlocked state is **memory only**: the web holds the unwrapped private key in
+module scope (today as raw pkcs8 bytes, re-imported per unseal — a follow-up
+should hold it as a non-extractable `CryptoKey` so an in-page script can't
+exfiltrate it) with an auto-forget timer and an explicit Lock control; the CLI
+holds it for the life of one command. Nothing unlocked is ever persisted. The
+window is same-origin-reachable until auto-forget — an XSS on the space could
+use the live key while it's cached; the ops space is bot-less and
+operators-only precisely to keep that surface near-zero.
 
 ## The `eleven` CLI end
 
