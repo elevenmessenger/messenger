@@ -1018,3 +1018,60 @@ INSERT INTO routes (host, kind, socket, hibernate, created_at) VALUES ('old.exam
 		t.Fatalf("setCanary unknown host should no-op: %v", err)
 	}
 }
+
+func TestCanResetGatesOnTheCanaryFlag(t *testing.T) {
+	// The whole safety model: reset refuses anything not flagged a throwaway.
+	if err := canReset(nil); err == nil {
+		t.Error("canReset(nil) should refuse an unknown host")
+	}
+	if err := canReset(&Route{Host: "push.example.com", Kind: "service", Canary: true}); err == nil {
+		t.Error("canReset should refuse a non-instance route even if flagged")
+	}
+	real := &Route{Host: "family.example.com", Kind: "instance", Canary: false}
+	if err := canReset(real); err == nil {
+		t.Fatal("canReset MUST refuse a real (unflagged) instance — this is the data-safety gate")
+	}
+	canary := &Route{Host: "test-x.11ch.at", Kind: "instance", Canary: true}
+	if err := canReset(canary); err != nil {
+		t.Fatalf("canReset should allow a flagged canary instance, got: %v", err)
+	}
+}
+
+func TestArchiveInstanceDBMovesDBKeepsEnv(t *testing.T) {
+	dir := t.TempDir()
+	oldData := instanceDataDir
+	instanceDataDir = dir
+	defer func() { instanceDataDir = oldData }()
+
+	host := "test-x.11ch.at"
+	// Seed the DB set + a blob dir + the env/vapid that must SURVIVE.
+	for _, f := range []string{host + ".db", host + ".db-wal", host + ".db-shm", host + ".env", host + ".vapid"} {
+		if err := os.WriteFile(filepath.Join(dir, f), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.MkdirAll(filepath.Join(dir, host+"-blobs"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := archiveInstanceDB(host); err != nil {
+		t.Fatalf("archiveInstanceDB: %v", err)
+	}
+
+	// DB + blobs gone from /data; env + vapid kept in place.
+	for _, gone := range []string{host + ".db", host + ".db-wal", host + ".db-shm", host + "-blobs"} {
+		if _, err := os.Stat(filepath.Join(dir, gone)); !os.IsNotExist(err) {
+			t.Errorf("%s should have been archived out of the data dir", gone)
+		}
+	}
+	for _, kept := range []string{host + ".env", host + ".vapid"} {
+		if _, err := os.Stat(filepath.Join(dir, kept)); err != nil {
+			t.Errorf("%s must survive a reset (admin token + config): %v", kept, err)
+		}
+	}
+	// And the DB is recoverable under /data/trash, not destroyed.
+	trashes, _ := filepath.Glob(filepath.Join(dir, "trash", host+"-reset-*", host+".db"))
+	if len(trashes) != 1 {
+		t.Errorf("archived DB should be recoverable in /data/trash, found %d", len(trashes))
+	}
+}

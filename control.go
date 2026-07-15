@@ -593,6 +593,109 @@ func runRemove(args []string) {
 	}
 }
 
+
+// canReset reports why host may not be reset, or nil if it may. The canary gate
+// IS the safety model: reset wipes a live DB, so it refuses anything not
+// explicitly flagged throwaway (registry.go: Route.Canary) — a real member
+// instance can never be wiped by this command, whatever its hostname.
+func canReset(rt *Route) error {
+	if rt == nil {
+		return fmt.Errorf("unknown host")
+	}
+	if rt.Kind != "instance" {
+		return fmt.Errorf("%q is a %s route, not an instance", rt.Host, rt.Kind)
+	}
+	if !rt.Canary {
+		return fmt.Errorf("%q is not flagged as a canary — refusing to wipe a real instance's data. "+
+			"If it is genuinely a throwaway: lchat canary %s --on", rt.Host, rt.Host)
+	}
+	return nil
+}
+
+// archiveInstanceDB moves host's database (and blob dir) into /data/trash,
+// keeping its env/vapid so the admin token + config survive — the wipe half of
+// `lchat reset`. Recoverable, like remove/reaper (never a destroy).
+func archiveInstanceDB(host string) error {
+	trash := filepath.Join(instanceDataDir, "trash", fmt.Sprintf("%s-reset-%d", host, time.Now().Unix()))
+	if err := os.MkdirAll(trash, 0o700); err != nil {
+		return fmt.Errorf("trash dir: %v", err)
+	}
+	names := []string{host + ".db", host + ".db-wal", host + ".db-shm", host + ".db" + litestream.MetaDirSuffix, host + "-blobs"}
+	for _, name := range names {
+		src := filepath.Join(instanceDataDir, name)
+		if _, err := os.Stat(src); err == nil {
+			if err := os.Rename(src, filepath.Join(trash, name)); err != nil {
+				return fmt.Errorf("archive %s: %v", name, err)
+			}
+		}
+	}
+	return nil
+}
+
+// runReset: `lchat reset <host>` — wipe a CANARY's database in place for a fresh
+// first-run, the operator-clean answer to "reset this throwaway" (the in-place
+// `rm` an operator can't do under the hardening). Stop the unit, archive its DB
+// to trash, restart — the instance process (User=lchat) recreates an empty DB
+// with correct ownership on boot — then mint the fresh onboarding link.
+func runReset(args []string) {
+	fs := flag.NewFlagSet("reset", flag.ExitOnError)
+	registryPath := fs.String("registry", envOr("LCHAT_REGISTRY", "/data/registry.db"), "router registry SQLite path")
+	unitTmpl := fs.String("unit", envOr("LCHAT_UNIT", "lchat@"), "systemd instance unit template prefix")
+	yes := fs.Bool("yes", false, "confirm the destructive wipe (required — reset deletes the DB)")
+	_ = fs.Parse(reorderFlagsFirst(fs, args))
+
+	host := strings.ToLower(strings.TrimSpace(fs.Arg(0)))
+	if !validHost(host) {
+		die("reset: invalid host %q", host)
+	}
+	reg, err := openRegistry(*registryPath)
+	if err != nil {
+		die("reset: open registry: %v", err)
+	}
+	rt, err := reg.get(host)
+	if err != nil {
+		die("reset: %v", err)
+	}
+	if err := canReset(rt); err != nil {
+		die("reset: %v", err)
+	}
+	if !*yes {
+		die("reset: this DELETES %s's database (archived to /data/trash; env/config kept). Re-run with --yes to confirm.", host)
+	}
+
+	if err := systemctl("stop", *unitTmpl+host); err != nil {
+		die("reset: stop %s: %v", host, err)
+	}
+	if err := archiveInstanceDB(host); err != nil {
+		_ = systemctl("start", *unitTmpl+host) // never leave it stopped after a failed wipe
+		die("reset: %v", err)
+	}
+	if err := systemctl("start", *unitTmpl+host); err != nil {
+		die("reset: start %s: %v", host, err)
+	}
+
+	// The instance is booting a fresh DB; mint the onboarding link once it answers.
+	env, err := readEnvFile(filepath.Join(instanceDataDir, host+".env"))
+	if err != nil {
+		die("reset: %v (instance restarted fresh; mint later: lchat setup-invite %s)", err, host)
+	}
+	socket := filepath.Join(instanceSocketDir, host+".sock")
+	var link string
+	for i := 0; i < 20; i++ {
+		if link, err = mintSetupInvite(socketClient(socket), "http://lchat", "https://"+host, env["LCHAT_ADMIN_TOKEN"]); err == nil {
+			break
+		}
+		time.Sleep(300 * time.Millisecond)
+	}
+	if err != nil {
+		fmt.Printf("reset %s — DB wiped (archived to /data/trash), instance restarted fresh.\n"+
+			"  (setup link not ready yet: %v — mint it: lchat setup-invite %s)\n", host, err, host)
+		return
+	}
+	fmt.Printf("reset %s — DB wiped (archived to /data/trash), instance restarted fresh.\n"+
+		"  onboarding link (one-time, makes you the admin):\n  %s\n", host, link)
+}
+
 // runInstances: `lchat instances` — the route/status table.
 func runInstances(args []string) {
 	fs := flag.NewFlagSet("instances", flag.ExitOnError)

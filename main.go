@@ -191,6 +191,9 @@ func main() {
 		case "canary":
 			runCanary(os.Args[2:])
 			return
+		case "reset":
+			runReset(os.Args[2:])
+			return
 		case "replication":
 			runReplication(os.Args[2:])
 			return
