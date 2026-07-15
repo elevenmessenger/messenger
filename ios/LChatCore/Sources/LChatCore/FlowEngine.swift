@@ -1,6 +1,6 @@
 import Foundation
 
-// 🤖 The Swift twin of web/static/apps/flow.js: the interpreter for the
+// 🤖 The Swift twin of web/static/flow.js: the interpreter for the
 // conversation scripts (docs/conversation-scripts.md) — the JSON documents
 // that ARE Eleven's onboarding conversations (setup.flow.js, welcome.flow.js).
 // The docs promised "the document the server will ship to native
@@ -145,7 +145,7 @@ public final class FlowEnv {
 // original — never clean a name to nothing. Prefix lists are matched on a
 // lowercased, straight-apostrophe copy (iOS keyboards type ’), longest
 // preamble first so "i'm called" wins over "i'm".
-// Twin: cleanNameAnswer in web/static/apps/flow.js.
+// Twin: cleanNameAnswer in web/static/flow.js.
 private let nameGreetings = ["hiya", "howdy", "hello", "hey", "hi"]
 private let namePreambles = [
     "you can call me", "everyone calls me", "people call me", "they call me",

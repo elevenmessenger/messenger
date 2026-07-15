@@ -29,7 +29,7 @@
 // in Node tests while still resolving to /static/apps.js in the browser.
 import { defineApp } from "../apps.js";
 import { ICON_ALARM_CLOCK } from "../icons.js";
-import { schemaEvents, schemaInitialState, schemaRender, schemaStyles } from "./schema-render.js";
+import { schemaEvents, schemaInitialState, schemaRender, schemaStyles } from "../schema-render.js";
 import schema from "./schemas/remind.json" with { type: "json" };
 
 // ---- time parsing (pure, unit-tested) -----------------------------------

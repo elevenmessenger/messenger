@@ -11,10 +11,10 @@
 // eleven.js's feel and shell.js's setup bridge. Like setup it must work with
 // no AI and no sidecar (the sidecar's welcome DM stood down in its favour).
 import { defineApp, setupBridge, awaitAnswer, cancelAnswer, appStateFor, emitAppEvent, spaceInfo } from "../apps.js";
-import { makeSay, makeLiveSay, sayEvents, sayBubble } from "./eleven.js";
-import { runFlow } from "./flow.js";
-import WELCOME_FLOW from "./welcome.flow.js";
-import { startTour } from "./tutorial.js";
+import { makeSay, makeLiveSay, sayEvents, sayBubble } from "../eleven.js";
+import { runFlow } from "../flow.js";
+import WELCOME_FLOW from "../welcome.flow.js";
+import { startTour } from "../tutorial.js";
 
 export const app = defineApp({
   name: "welcome",

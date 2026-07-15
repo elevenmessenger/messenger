@@ -1,4 +1,4 @@
-// 🤖 Tests for the app-schema engine (web/static/apps/schema-engine.js) and the
+// 🤖 Tests for the app-schema engine (web/static/schema-engine.js) and the
 // todo/remind schema files. Three layers of proof:
 //   1. The schema fold reproduces the shared event vectors (the cross-platform
 //      spec native also tests against).
@@ -25,7 +25,7 @@ import {
   tickerRules,
   evalTemplate,
   relTime,
-} from "../web/static/apps/schema-engine.js";
+} from "../web/static/schema-engine.js";
 import { todoVectors, remindVectors } from "./event-vectors/index.js";
 import { app as todoApp } from "../web/static/apps/todo.js";
 import { app as remindApp, parseReminder } from "../web/static/apps/remind.js";

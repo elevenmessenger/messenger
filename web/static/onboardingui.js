@@ -9,7 +9,7 @@ import { session, roster, myUserId, threads, threadKeys, activeId, threadName, e
 import { encrypt } from "/static/crypto.js";
 import { appStateFor, setupBridge, spaceInfo, emitAppEvent } from "/static/apps.js";
 import { appendNotice, setNoticeTyping, feedGlideToBottom } from "/static/apps/chat.js";
-import { planQuickForm } from "/static/apps/quickform.js";
+import { planQuickForm } from "/static/quickform.js";
 import { startWelcome } from "/static/apps/welcome.js";
 import { showDiscover, createThread } from "/static/newchat.js";
 

@@ -5,9 +5,9 @@
 // fixture discipline the Swift interpreter will inherit.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { runFlow, renderText, evalCond, cleanNameAnswer } from "../web/static/apps/flow.js";
-import SETUP_FLOW from "../web/static/apps/setup.flow.js";
-import WELCOME_FLOW from "../web/static/apps/welcome.flow.js";
+import { runFlow, renderText, evalCond, cleanNameAnswer } from "../web/static/flow.js";
+import SETUP_FLOW from "../web/static/setup.flow.js";
+import WELCOME_FLOW from "../web/static/welcome.flow.js";
 
 const tick = () => new Promise((r) => setImmediate(r));
 
@@ -664,7 +664,7 @@ await test("setup: enrolment confirmed while on keys-waiting settles through", a
 // ---- native bundle drift gate ------------------------------------------------
 // The Swift interpreter (ios/.../FlowEngine.swift) runs byte-derived copies of
 // these flow documents (Flows/*.json). Regenerate after editing a flow:
-//   node -e 'import("./web/static/apps/setup.flow.js").then(async m => { (await import("fs")).writeFileSync("ios/LChatCore/Sources/LChatCore/Flows/setup.json", JSON.stringify(m.default, null, 2) + "\n"); })'
+//   node -e 'import("./web/static/setup.flow.js").then(async m => { (await import("fs")).writeFileSync("ios/LChatCore/Sources/LChatCore/Flows/setup.json", JSON.stringify(m.default, null, 2) + "\n"); })'
 // (and the welcome twin).
 import { readFileSync } from "fs";
 import { fileURLToPath } from "url";

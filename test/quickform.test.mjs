@@ -4,9 +4,9 @@
 // the planner) must change with it, or the two paths' transcripts diverge.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { planQuickForm } from "../web/static/apps/quickform.js";
-import SETUP_FLOW from "../web/static/apps/setup.flow.js";
-import WELCOME_FLOW from "../web/static/apps/welcome.flow.js";
+import { planQuickForm } from "../web/static/quickform.js";
+import SETUP_FLOW from "../web/static/setup.flow.js";
+import WELCOME_FLOW from "../web/static/welcome.flow.js";
 
 await test("welcome plan: cleaned name + the photo skip record", () => {
   // The same clean-before-cap rule as the typed answer ("I'm Dermot" → Dermot).

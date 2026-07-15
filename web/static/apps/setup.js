@@ -11,10 +11,10 @@
 // persistence) and shell.js's setup bridge (setSetupBridge). Like /tutorial it
 // must work with no AI and no bot at all (a fresh instance has neither).
 import { defineApp, setupBridge, awaitAnswer, cancelAnswer, appStateFor, emitAppEvent, spaceInfo, openAppThread } from "../apps.js";
-import { makeSay, makeLiveSay, sayEvents, sayBubble } from "./eleven.js";
-import { runFlow } from "./flow.js";
-import SETUP_FLOW from "./setup.flow.js";
-import { startTour } from "./tutorial.js";
+import { makeSay, makeLiveSay, sayEvents, sayBubble } from "../eleven.js";
+import { runFlow } from "../flow.js";
+import SETUP_FLOW from "../setup.flow.js";
+import { startTour } from "../tutorial.js";
 
 export const app = defineApp({
   name: "setup",

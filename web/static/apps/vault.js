@@ -69,7 +69,7 @@ import {
   unsealValue,
   grantVaultKey,
   acceptGrant,
-} from "./vaultcrypto.js";
+} from "../vaultcrypto.js";
 
 // How long a revealed value stays visible before it re-locks itself — short, so a
 // vault left open on screen doesn't sit unmasked. Clicking it again re-arms it.
