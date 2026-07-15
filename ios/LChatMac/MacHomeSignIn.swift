@@ -227,15 +227,18 @@ final class MacHomeSignIn: ObservableObject {
     }
 }
 
-// The Settings section (MacSettingsView mounts it above Theme): one line of
-// state and one action, matching the pane's quiet register.
+// The sign-in state + Sign Out rows (MacSettingsView mounts them at the
+// BOTTOM of the combined Profile section — Paul, 2026-07-15): one line of
+// state and one action, matching the pane's quiet register. Rows, not a
+// Section — the caller owns the section so identity and account read as one
+// piece.
 struct HomeSignInSection: View {
     @EnvironmentObject var app: MacAppState
     @ObservedObject var model: MacHomeSignIn
     @State private var confirmSignOut = false
 
     var body: some View {
-        Section("Eleven") {
+        Group {
             if model.sessionExists {
                 LabeledContent("Signed in") {
                     Button("Sign Out…") { confirmSignOut = true }
