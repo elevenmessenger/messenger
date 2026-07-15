@@ -132,9 +132,11 @@ final class FlowEngineTests: XCTestCase {
         await io.tap("Members can invite people")
         // The extras trio (mirrors the JS native run): the one-tap common path
         // records and writes no gates — defaults are already on server-side.
-        await io.tap("Keep everything on")
+        await io.tap("Keep both on")
         XCTAssertTrue(io.records.contains { $0.step == "extras" && $0.value == "all-on" })
         XCTAssertFalse(io.verbLog.contains { $0.0 == "setFeature" })
+        // The AI opt-in step (#877) runs under native too — mirror the JS twin.
+        await io.tap("Not now")
 
         // Keys: never pitched — recorded as covered by the Eleven account.
         XCTAssertFalse(io.transcript.contains { $0.text.contains("Now the most important thing of all") })
