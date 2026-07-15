@@ -102,7 +102,7 @@ func TestBlobMirrorSweep(t *testing.T) {
 	}
 }
 
-// A pre-hash row (sha256 = '') gets its hash backfilled by the sweep — the
+// A pre-hash row (sha256 = ”) gets its hash backfilled by the sweep — the
 // migration path for every blob uploaded before this feature.
 func TestBlobMirrorBackfillsHash(t *testing.T) {
 	db, _, _ := newMirroredTestDB(t)
