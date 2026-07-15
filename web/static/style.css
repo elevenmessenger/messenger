@@ -2517,6 +2517,35 @@ button.danger { background: transparent; border: 1px solid var(--danger); color:
 /* The border is a BETWEEN-rows divider — the last row's would just float under
    the list (same rule the thread list applies to its rows). */
 .pick-list .list-row:last-child { border-bottom: none; }
+/* The Apps sheet's focus-and-explain flow: › focuses one app (the other rows
+   drop away), then Open | Add to chat | Add to space over an explanation
+   panel. Dimmed options stay CLICKABLE — tapping one is how you learn why it
+   isn't available here; the panel explains, never a dead control. */
+.app-entry .list-row { border-bottom: none; }
+.app-entry { border-bottom: 1px solid var(--border); }
+.pick-list .app-entry:last-child { border-bottom: none; }
+.app-go {
+  flex: 0 0 auto; width: 32px; height: 32px; padding: 0;
+  font: inherit; font-size: 20px; line-height: 1; font-weight: 400;
+  color: var(--muted); background: transparent; border: none; border-radius: 8px;
+  cursor: var(--ui-cursor, pointer);
+}
+.app-go:hover { color: var(--ink); background: var(--bubble-them); }
+.place-options { display: flex; gap: 6px; padding: 2px 28px 0; }
+.place-option {
+  flex: 1 1 0; min-width: 0; padding: 7px 4px;
+  font: inherit; font-size: 13.5px; font-weight: 600; white-space: nowrap;
+  color: var(--ink); background: var(--bubble-them);
+  border: 1px solid var(--border); border-radius: 8px;
+  cursor: var(--ui-cursor, pointer);
+}
+.place-option[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+/* Dimmed, not disabled — the words in the panel carry the "why", never the
+   fade alone (state is never color alone). */
+.place-option.dim { opacity: 0.45; }
+.place-panel { padding: 10px 28px 14px; }
+.place-panel p { margin: 0 0 10px; font-size: 13.5px; color: var(--muted); line-height: 1.45; }
+.place-panel button { font-size: 14px; }
 /* Helpers catalog: bots sit under their own picker heading, with a one-line blurb */
 .pick-section {
   padding: 16px 28px 6px; font-size: 12px; font-weight: 700; color: var(--muted);

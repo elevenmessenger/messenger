@@ -108,13 +108,17 @@ endpoint above. Server code: `spacethread.go`; tests: `spacethread_test.go`.
   space-installed; the event lands in the space log, panels and replies stay
   where you typed.
 - **The Apps sheet** (⋮ → Apps in any chat — DMs too — and from the SPACE's
-  own sidebar menu, where it offers the personal + space-wide places and
-  points chat copies at the chat kebab) is ONE list with a place picker
-  (phase 2 of the places model): every shareable app appears once, wearing
-  badges for the places it already occupies ("This chat" / "Everyone") and an
-  "Add to…" button that expands into its available places — Just for you
-  (Open), This chat (Add/Remove; groups only), Everyone in this space
-  (Add/Remove, "Added for everyone by Ana" attribution). One verb — "Add" —
+  own sidebar menu) is ONE directory with a FOCUS-AND-EXPLAIN picker: every
+  app appears once, wearing badges for the places it already occupies ("This
+  chat" / "Everyone") and a › that focuses it — the other rows drop away, and
+  the app grows three constant place buttons (Open | Add to chat | Add to
+  space) over an explanation panel that starts on the personal place. Every
+  button always shows; a place that can't act here is dimmed but stays
+  clickable, and tapping it makes the panel say exactly WHY (the app's own
+  placeNote, an inferred reason for credential-backed apps, "no chat behind
+  this menu", the admins-only policy). Available places put the real action
+  in the panel — Open, Add, or Remove with "Added for everyone by Ana"
+  attribution — so reading and doing are one motion. One verb — "Add" —
   because the act is placement, not software installation. Groups can also
   start life with apps: the New-group sheet's "Start with apps" picks land as
   ordinary groupapps.add events in the fresh log (parity with native's
