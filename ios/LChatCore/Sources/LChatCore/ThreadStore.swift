@@ -36,6 +36,12 @@ public final class ThreadStore: ObservableObject {
     // view (my name for them → their published name) display surfaces read.
     @Published public private(set) var nicknames: [String: NicknameEntry] = [:]
     private var displayLabels: [String: String] = [:]
+
+    /// A copy of the resolved sender-name map (uid → the name THIS member
+    /// shows for them) for surfaces that resolve senders off the main actor —
+    /// the Mac's notification banners, mirroring the iOS extension's parked
+    /// `entry.names` lookup.
+    public var senderLabels: [String: String] { displayLabels }
     private var nicknamesVersion: Int64 = 0
     // Ops this device has made that the server copy may not have yet
     // (uid → entry, nil = cleared): saves re-read the server blob and replay
