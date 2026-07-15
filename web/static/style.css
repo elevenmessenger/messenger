@@ -2101,13 +2101,21 @@ input.switch:disabled { opacity: 0.5; cursor: default; }
 .update-banner-btn.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
 .backup-banner-cta { align-self: flex-start; padding: 8px 14px; font-size: 13px; }
 /* Full-width + left-aligned so the escalated "I can lose access…" label wraps
-   inside the banner instead of overflowing its right edge. */
-.backup-banner-dismiss {
+   inside the banner instead of overflowing its right edge. The combined
+   selector (not just .backup-banner-dismiss) is needed to beat .linkish's
+   padding, which comes later in the cascade at equal specificity. Once the
+   label wraps to two lines, .linkish's 6px/8px padding plus the default
+   button's 999px pill radius crowd the text against the curved corners — so
+   this widens the padding and tones the radius down to a shape that suits a
+   multi-line block. */
+.backup-banner-dismiss.linkish {
   align-self: stretch;
   text-align: left;
   font-size: 13px;
   white-space: normal;
   overflow-wrap: anywhere;
+  padding: 12px 16px;
+  border-radius: 16px;
 }
 /* Both headers share a height so the thread pane's header lines up with the
    sidebar's. Only the thread header carries a divider — the sidebar's "Chats"
