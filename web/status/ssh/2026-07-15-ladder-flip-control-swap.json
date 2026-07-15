@@ -1,0 +1,7 @@
+{
+  "date": "2026-07-15",
+  "operator": "Paul Campbell",
+  "window": "06:45–07:30 UTC (approx)",
+  "why": "Server 0.12.0 release rollout: staged the new control binary and updated the cloud service's configuration over the operator tunnel, then a rescue-console session (console-initiated, not in the collector's rows) performed the one-time control-binary install the SSH hardening required — the control plane self-updates from the signed release feed from here on. Enabled the per-plan backup-replication ladder fleet-wide.",
+  "refs": ["https://github.com/elevenmessenger/messenger/pull/977", "https://github.com/elevenmessenger/messenger/pull/981", "https://github.com/elevenmessenger/messenger/pull/869"]
+}
