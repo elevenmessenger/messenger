@@ -443,6 +443,12 @@ export const app = defineApp({
     const log = (state && state.log) || [];
     const keyring = (state && state.keyring) || null;
 
+    // A render that observes the vault becoming locked (this device locked it,
+    // or a remote lock just folded) revokes any reveal still open from before —
+    // the belt to doLock's braces, and the whole story for a remote lock.
+    if (keyring && !lockedSeen[ctx.threadId]) relockOpenReveals();
+    lockedSeen[ctx.threadId] = !!keyring;
+
     const wrap = document.createElement("div");
     wrap.className = "vault-wrap";
 
@@ -547,6 +553,24 @@ function unlockedPriv(threadId) {
   return unlockedVaults[threadId] ? unlockedVaults[threadId].priv : null;
 }
 
+// 🤖 A row showing plaintext registers a "slam shut" callback here while it's
+// revealed. Locking a vault — from this device, another device, or another
+// member — must revoke every open reveal IMMEDIATELY and deterministically: a
+// value that was on screen the instant you locked is live secret material, and
+// it can't be left to linger until an incidental re-render or a manual Hide.
+// Module scope so it survives the per-render rebuild.
+const openReveals = new Set();
+
+function relockOpenReveals() {
+  for (const close of [...openReveals]) close(); // each close() removes itself
+  openReveals.clear();
+}
+
+// lockedSeen tracks, per thread, whether the last render saw a keyring — so a
+// render that observes the unlocked→locked transition (a remote lock) can slam
+// open reveals shut, the same as the local doLock path does instantly.
+const lockedSeen = {};
+
 // ensureUnlocked returns the vault private key, running one passkey assertion
 // (one biometric) when it isn't already in memory. Returns null after
 // reporting the reason via say().
@@ -640,6 +664,10 @@ async function doLock(ctx, say) {
     wrap: { id: ctx.id(), kind: "passkey", label: ctx.meName || "", credId: pk.credId, wrapped: await wrapVaultPriv(kp.privateKey, kek) },
     sealed,
   });
+  // Slam every on-screen reveal shut the instant we lock — don't wait for the
+  // event to echo back and re-render (a value shown at lock time is live secret
+  // material). cacheUnlock keeps the locker able to re-reveal with no biometric.
+  relockOpenReveals();
   cacheUnlock(ctx.threadId, kp.privateKey);
   say("Vault locked — values now need a passkey to read.");
 }
@@ -818,6 +846,15 @@ function buildRow(item, ctx, keyring, say) {
   let shown = ""; // the plaintext while revealed — sealed items decrypt on demand
   let relock = null;
   const reveal = document.createElement("button"); // declared here so paint() can label it
+  // closeReveal masks this row now; it's what a lock (or the re-lock timer)
+  // calls. Registered in openReveals only while the row is actually showing.
+  const closeReveal = () => {
+    if (revealed) {
+      revealed = false;
+      shown = "";
+      paint();
+    }
+  };
   const paint = () => {
     if (relock) {
       clearTimeout(relock);
@@ -829,8 +866,14 @@ function buildRow(item, ctx, keyring, say) {
     val.setAttribute("aria-label", revealed ? `${item.name}: shown, click to hide` : `${item.name}: hidden, click to reveal`);
     val.title = revealed ? "Click to hide" : "Click to reveal";
     reveal.textContent = revealed ? "Hide" : "Reveal";
-    // Re-lock after a beat so a revealed secret doesn't sit on screen indefinitely.
-    if (revealed) relock = setTimeout(() => { revealed = false; shown = ""; paint(); }, RELOCK_MS);
+    // Track the live reveal so a lock can revoke it, and re-lock after a beat so
+    // a revealed secret doesn't sit on screen indefinitely.
+    if (revealed) {
+      openReveals.add(closeReveal);
+      relock = setTimeout(closeReveal, RELOCK_MS);
+    } else {
+      openReveals.delete(closeReveal);
+    }
   };
 
   // plaintextOf resolves this item's value — directly for a plain item, through
@@ -937,10 +980,12 @@ function buildRow(item, ctx, keyring, say) {
   }
   li.appendChild(meta);
 
-  // Clear the re-lock timer when the surface is torn down while a value is showing
-  // (a redraw or thread switch) so it can't fire against a detached node.
+  // Clear the re-lock timer and drop this row's reveal callback when the surface
+  // is torn down while a value is showing (a redraw or thread switch) so neither
+  // fires against a detached node.
   ctx.onCleanup(() => {
     if (relock) clearTimeout(relock);
+    openReveals.delete(closeReveal);
   });
 
   return li;
