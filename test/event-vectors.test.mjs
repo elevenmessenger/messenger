@@ -7,6 +7,10 @@ import { viewItems, replyTarget } from "../web/static/apps/chat.js";
 // Views fold against the REAL app (views.js exports it) — its whole job is
 // clamping hostile events, so a reconstruction would test the wrong thing.
 import { viewsApp } from "../web/static/apps/views.js";
+// 🤖 Vault folds against the REAL reducer too — these vectors are the
+// cross-IMPLEMENTATION contract with the Go fold (internal/vault), which reads
+// the same test/event-vectors/vault.json in its own test suite.
+import { app as vaultApp } from "../web/static/apps/vault.js";
 
 // Import chat.js fold handlers — the ones we're testing.
 // The app.hostEvents from web/static/apps/chat.js.
@@ -538,6 +542,45 @@ allVectors.views.forEach((vector) => {
     assert.strictEqual(typeof fold, "function", `views app owns ${vector.event.type}`);
     const result = fold(state, vector.event);
     assert.deepStrictEqual(result.views, vector.expected_state_update.views, "views state should match the vector exactly");
+  });
+});
+
+// 🤖 Vault vectors (docs/locked-vaults.md) — folded by the real reducer and
+// compared in CANONICAL form (every field present, ""/0 defaults, keyring null
+// when unlocked), the same normalisation the Go side applies, so web and CLI
+// pin each other through one file.
+function canonVault(state) {
+  const s = state || {};
+  const item = (i) => ({
+    id: i.id || "", name: i.name || "",
+    value: typeof i.value === "string" ? i.value : "",
+    sealed: typeof i.sealed === "string" ? i.sealed : "",
+    kind: i.kind || "text", by: i.by || "", byName: i.byName || "", at: i.at || 0,
+    updatedBy: i.updatedBy || "", updatedByName: i.updatedByName || "", updatedAt: i.updatedAt || 0,
+  });
+  const entry = (l) => ({ id: l.id || "", ref: l.ref || "", action: l.action || "", name: l.name || "", by: l.by || "", byName: l.byName || "", at: l.at || 0 });
+  const wrap = (w) => ({ id: w.id || "", kind: w.kind || "", label: w.label || "", credId: w.credId || "", wrapped: w.wrapped || "" });
+  const req = (r) => ({
+    id: r.id || "", pub: r.pub || "", ephWrapped: r.ephWrapped || "", kind: r.kind || "",
+    credId: r.credId || "", label: r.label || "", granted: r.granted || "",
+    by: r.by || "", byName: r.byName || "", at: r.at || 0,
+  });
+  return {
+    items: (s.items || []).map(item),
+    log: (s.log || []).map(entry),
+    keyring: s.keyring
+      ? { v: s.keyring.v || 0, pub: s.keyring.pub || "", wraps: (s.keyring.wraps || []).map(wrap), requests: (s.keyring.requests || []).map(req) }
+      : null,
+  };
+}
+
+allVectors.vault.forEach((vector) => {
+  test(`vault: ${vector.name} — folds to the expected state`, () => {
+    let state; // undefined — reduce seeds initialState on the first event
+    for (const event of vector.event_sequence) {
+      state = vaultApp.reduce(state, event);
+    }
+    assert.deepStrictEqual(canonVault(state), canonVault(vector.expected_state), "vault state should match the vector exactly");
   });
 });
 
