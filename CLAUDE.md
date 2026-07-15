@@ -199,6 +199,8 @@ Frontend module layout:
 - `rosterui.js` — the member-display vocabulary (labels, presence lines,
   picker rows). `groupactions.js` — the thread kebab's whole surface (edit
   group, members, profiles, mute/pin, leave/close), through the verbs seam.
+- `newchat.js` — the roster picker, membership view, Discover, apps
+  catalogue, and thread creation, through the verbs seam.
 - `store.js` — the local message store (#457): IndexedDB cache of RAW server
   responses (ciphertext rows + wrapped keys, never plaintext) that boot and
   thread-opens hydrate from before reconciling over the network. Its pure
