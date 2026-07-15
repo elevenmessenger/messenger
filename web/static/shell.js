@@ -4658,8 +4658,16 @@ setHostBridge({
     // "Here" is the HOST's to know, not the app's: /gif's ctx addresses the
     // SPACE (where its key lives), so the app has no handle on the conversation
     // — and shouldn't. It gets no say in the destination: activeId is read here,
-    // exactly as the composer would. The panel is per-thread chrome, so a member
-    // who switches chats loses the panel rather than posting to the wrong one.
+    // exactly as the composer would.
+    //
+    // Reading activeId at TAP time (rather than capturing it when the command
+    // ran) is safe because a command panel is not free-floating chrome: it is
+    // mounted INSIDE its own thread's pane (chat.js keys cmdPanels by threadId,
+    // and each pane registers its controller), and only the active thread's pane
+    // is on screen. So a panel you can tap is necessarily the active thread's,
+    // and activeId is necessarily the chat it was opened in. If panels ever
+    // become detachable from their pane, this must capture the thread at open
+    // time instead — a GIF in the wrong conversation is a leak, not a glitch.
     async post(bytes, meta = {}) {
       const threadId = activeId;
       const key = threadKeys[threadId];
