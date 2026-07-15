@@ -2522,8 +2522,37 @@ button.danger { background: transparent; border: 1px solid var(--danger); color:
    panel. Dimmed options stay CLICKABLE — tapping one is how you learn why it
    isn't available here; the panel explains, never a dead control. */
 .app-entry .list-row { border-bottom: none; }
-.app-entry { border-bottom: 1px solid var(--border); }
+/* Focusing an app EASES the others away instead of jump-cutting: each entry
+   is a one-row grid whose track collapses 1fr → 0fr (height animates without
+   measuring) while it fades, so the sheet visibly shrinks to the chosen app.
+   The inner wrapper is the clipped track child. visibility flips only after
+   the collapse (the delayed 0s transition), taking hidden rows out of the
+   tab order and accessibility tree without cutting the animation short. */
+.app-entry {
+  display: grid; grid-template-rows: 1fr;
+  border-bottom: 1px solid var(--border);
+  transition:
+    grid-template-rows 0.28s cubic-bezier(0.2, 0.8, 0.2, 1),
+    opacity 0.2s ease, border-bottom-width 0.28s, visibility 0s linear 0s;
+}
+.app-entry-inner { min-height: 0; overflow: hidden; }
+.app-entry.collapsed {
+  grid-template-rows: 0fr; opacity: 0; border-bottom-width: 0; visibility: hidden;
+  transition:
+    grid-template-rows 0.28s cubic-bezier(0.2, 0.8, 0.2, 1),
+    opacity 0.2s ease, border-bottom-width 0.28s, visibility 0s linear 0.28s;
+}
 .pick-list .app-entry:last-child { border-bottom: none; }
+/* The focused app's places drawer grows in the same motion the rows leave. */
+.app-places {
+  display: grid; grid-template-rows: 0fr; opacity: 0;
+  transition: grid-template-rows 0.28s cubic-bezier(0.2, 0.8, 0.2, 1), opacity 0.2s ease;
+}
+.app-places.open { grid-template-rows: 1fr; opacity: 1; }
+.app-places-inner { min-height: 0; overflow: hidden; }
+@media (prefers-reduced-motion: reduce) {
+  .app-entry, .app-places { transition: none; }
+}
 .app-go {
   flex: 0 0 auto; width: 32px; height: 32px; padding: 0;
   font: inherit; font-size: 20px; line-height: 1; font-weight: 400;

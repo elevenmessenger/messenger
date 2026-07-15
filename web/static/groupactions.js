@@ -1161,13 +1161,21 @@ export function manageGroupApps(opts = {}) {
     go.setAttribute("aria-expanded", "false");
     row.append(av, body, go);
     const places = document.createElement("div");
-    places.className = "app-places hidden";
-    entry.append(row, places);
+    places.className = "app-places";
+    // The grid-collapse animation (see .app-entry CSS) needs a single inner
+    // child to clip — same for the places drawer below.
+    const inner = document.createElement("div");
+    inner.className = "app-entry-inner";
+    inner.append(row, places);
+    entry.appendChild(inner);
     list.appendChild(entry);
 
     let focused = false;
     const buildPlaces = () => {
       places.textContent = "";
+      const placesInner = document.createElement("div");
+      placesInner.className = "app-places-inner";
+      places.appendChild(placesInner);
       const bar = document.createElement("div");
       bar.className = "place-options";
       bar.setAttribute("role", "group");
@@ -1218,14 +1226,17 @@ export function manageGroupApps(opts = {}) {
         btns.set(opt, b);
         bar.appendChild(b);
       }
-      places.append(bar, panel);
+      placesInner.append(bar, panel);
       select("open"); // the panel starts on the personal place
     };
+    // Collapse/restore ride CSS transitions (.collapsed / .open — the sheet
+    // shrinks to the chosen app and grows back, no jump cuts). The stale
+    // places content stays through the collapse so it animates at its real
+    // height; the next focus rebuilds it anyway.
     const restore = () => {
       focused = false;
-      entry.style.display = "";
-      places.classList.add("hidden");
-      places.textContent = "";
+      entry.classList.remove("collapsed");
+      places.classList.remove("open");
       go.textContent = "›";
       go.setAttribute("aria-label", `Choose where ${title} goes`);
       go.setAttribute("aria-expanded", "false");
@@ -1237,7 +1248,9 @@ export function manageGroupApps(opts = {}) {
       go.setAttribute("aria-label", "Back to all apps");
       go.setAttribute("aria-expanded", "true");
       buildPlaces();
-      places.classList.remove("hidden");
+      // Next frame, so the freshly-filled drawer transitions from 0fr instead
+      // of appearing at full height.
+      requestAnimationFrame(() => places.classList.add("open"));
     };
     const blurAll = () => {
       for (const e of entries) e.restore();
@@ -1250,7 +1263,7 @@ export function manageGroupApps(opts = {}) {
       if (!focused) focusThis();
     };
     row.style.cursor = "pointer";
-    entries.push({ entry, hide: () => (entry.style.display = "none"), restore });
+    entries.push({ entry, hide: () => entry.classList.add("collapsed"), restore });
   }
 }
 
