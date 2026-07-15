@@ -191,7 +191,11 @@ Frontend module layout:
   `onModerationChange` sink.
 - `searchui.js` — message search (#586): index wiring over the local store,
   results, the deep back-fill walk, jump-to-message. Navigation via the
-  `onSearchOpen` sink; `search.js` stays the pure index.
+  `wireSearch` hook; `search.js` stays the pure index.
+- `avatars.js` — the decrypted-photo cache + initials/photo painters
+  (`avatarFor`/`threadAvatarFor`/`paintAvatar`/`avatarEl`).
+- `shellverbs.js` — the behaviour seam: an empty registry shell.js fills at
+  boot; modules call `verbs.openThread(id)` etc. Registration only.
 - `store.js` — the local message store (#457): IndexedDB cache of RAW server
   responses (ciphertext rows + wrapped keys, never plaintext) that boot and
   thread-opens hydrate from before reconciling over the network. Its pure
