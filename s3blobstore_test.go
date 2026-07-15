@@ -95,7 +95,7 @@ func newTestS3Store(t *testing.T) (*s3BlobStore, *fakeS3, *diskBlobStore) {
 	store, err := newS3BlobStore(&s3BlobConfig{
 		Bucket:   "test-bucket",
 		Endpoint: srv.URL,
-	}, disk, "space.example.com")
+	}, disk.dir, disk, "space.example.com")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -288,16 +288,30 @@ func openDB(path string) (*DB, error) {
 	// The blobStore seam's switch (#550 Phase 1): LCHAT_BLOB_S3_BUCKET set
 	// puts NEW attachment bytes in the object store, with the disk dir as the
 	// fallback for pre-flip blobs and the staging spool. Unset = today's
-	// on-disk layout, byte-identical behavior.
+	// on-disk layout, byte-identical behavior. LCHAT_BLOB_S3_MIRROR_* beside
+	// it adds the second copy on a second provider (federated blobs Phase A,
+	// #992 — the mirror sweep in blobmirror.go keeps it converged).
 	var blobs blobStore = disk
 	if cfg := s3BlobConfigFromEnv(); cfg != nil {
 		host := strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
-		s3s, err := newS3BlobStore(cfg, disk, host)
+		s3s, err := newS3BlobStore(cfg, disk.dir, disk, host)
 		if err != nil {
 			return nil, err
 		}
 		blobs = s3s
 		log.Printf("blobs: s3 store on (bucket %s, prefix %s)", cfg.Bucket, s3s.prefix)
+		if mcfg := s3BlobMirrorConfigFromEnv(); mcfg != nil {
+			mirror, err := newS3BlobStore(mcfg, disk.dir, nil, host)
+			if err != nil {
+				return nil, err
+			}
+			blobs = &mirroredBlobStore{primary: s3s, mirror: mirror}
+			log.Printf("blobs: mirror store on (bucket %s, prefix %s)", mcfg.Bucket, mirror.prefix)
+		}
+	} else if s3BlobMirrorConfigFromEnv() != nil {
+		// A mirror with no primary is a config mistake, not a mode — the
+		// disk layout's second copy is the fleet backup's job.
+		return nil, errors.New("LCHAT_BLOB_S3_MIRROR_* set without LCHAT_BLOB_S3_BUCKET")
 	}
 	db := &DB{sql: d, blobs: blobs,
 		vapidPath: strings.TrimSuffix(path, filepath.Ext(path)) + ".vapid"}
@@ -769,6 +783,16 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_checkpoints_seq_from ON checkpoints(seq_fr
 		// Blobs gain a thread tag (for thread-scoped GC + quota accounting). Older
 		// blobs (branding, pre-disk photos) stay NULL and are never thread-GC'd.
 		"ALTER TABLE blobs ADD COLUMN thread_id TEXT",
+		// Federated blobs Phase A (#992): the ciphertext's sha256 (hex),
+		// recorded at upload — the integrity anchor mirror and audit sweeps
+		// verify against. '' = pre-hash row; the mirror sweep backfills it
+		// (it reads the full bytes anyway).
+		"ALTER TABLE blobs ADD COLUMN sha256 TEXT NOT NULL DEFAULT ''",
+		// When the mirror store last received this blob (unix seconds; 0 =
+		// unmirrored — what the mirror sweep selects on). Reset to 0 fleet-wide
+		// when the mirror TARGET changes (documented beside the env vars);
+		// Phase B's store registry replaces this with per-store placement.
+		"ALTER TABLE blobs ADD COLUMN mirrored_at INTEGER NOT NULL DEFAULT 0",
 		// Roles (docs/conversational-onboarding.md): 'admin' | 'moderator' |
 		// 'member'. Authorisation only — a role grants no key material. The admin
 		// bearer token remains as break-glass; role-admins reach the same admin API
@@ -3987,14 +4011,14 @@ func (db *DB) messagesAfter(threadID string, after int64, limit int) ([]Message,
 // the row exists only for quota accounting and thread-scoped GC. threadID ties
 // the blob to its thread (empty → NULL, e.g. profile-avatar uploads that aren't
 // thread-scoped and are replaced rather than message-GC'd).
-func (db *DB) recordBlob(id, threadID string, size int64) error {
+func (db *DB) recordBlob(id, threadID string, size int64, sha256Hex string) error {
 	var tid any
 	if threadID != "" {
 		tid = threadID
 	}
 	_, err := db.sql.Exec(
-		"INSERT INTO blobs(id, data, size, thread_id, created_at) VALUES(?, X'', ?, ?, ?)",
-		id, size, tid, time.Now().Unix(),
+		"INSERT INTO blobs(id, data, size, thread_id, created_at, sha256) VALUES(?, X'', ?, ?, ?, ?)",
+		id, size, tid, time.Now().Unix(), sha256Hex,
 	)
 	return err
 }
@@ -4014,7 +4038,8 @@ func (db *DB) putBlob(id, threadID string, data []byte) error {
 	if err := w.commit(id); err != nil {
 		return err
 	}
-	if err := db.recordBlob(id, threadID, int64(len(data))); err != nil {
+	sum := sha256.Sum256(data)
+	if err := db.recordBlob(id, threadID, int64(len(data)), hex.EncodeToString(sum[:])); err != nil {
 		_ = db.blobs.remove(id)
 		return err
 	}

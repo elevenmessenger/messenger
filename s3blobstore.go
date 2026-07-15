@@ -58,6 +58,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/credentials"
 	awss3 "github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/smithy-go"
 )
@@ -75,8 +76,8 @@ type s3BlobStore struct {
 	client *awss3.Client
 	bucket string
 	prefix string
-	// fallback serves blobs uploaded before the S3 flip (and absorbs removes
-	// for them). Always the instance's disk store today.
+	// fallback serves blobs the remote lacks (pre-flip disk blobs for the
+	// primary store). Nil for a mirror store — a miss there is just a miss.
 	fallback blobStore
 	// spoolDir stages in-flight uploads — the disk store's dir, so the
 	// temp-name convention ("." never appears in a valid blob id) keeps
@@ -90,27 +91,44 @@ type s3BlobConfig struct {
 	Prefix   string
 	Region   string
 	Endpoint string
+	// Static credentials for THIS store — primary and mirror are different
+	// providers with different key pairs, and the AWS default chain can only
+	// hold one. Empty = the default chain (the primary's usual shape).
+	AccessKey string
+	SecretKey string
 }
 
-func s3BlobConfigFromEnv() *s3BlobConfig {
-	bucket := strings.TrimSpace(os.Getenv("LCHAT_BLOB_S3_BUCKET"))
+// s3BlobEnv reads one store's env quartet (+ key pair) under a prefix:
+// LCHAT_BLOB_S3_* for the primary, LCHAT_BLOB_S3_MIRROR_* for the mirror.
+func s3BlobEnv(envPrefix string) *s3BlobConfig {
+	bucket := strings.TrimSpace(os.Getenv(envPrefix + "BUCKET"))
 	if bucket == "" {
 		return nil
 	}
 	return &s3BlobConfig{
-		Bucket:   bucket,
-		Prefix:   strings.Trim(strings.TrimSpace(os.Getenv("LCHAT_BLOB_S3_PREFIX")), "/"),
-		Region:   strings.TrimSpace(os.Getenv("LCHAT_BLOB_S3_REGION")),
-		Endpoint: strings.TrimSpace(os.Getenv("LCHAT_BLOB_S3_ENDPOINT")),
+		Bucket:    bucket,
+		Prefix:    strings.Trim(strings.TrimSpace(os.Getenv(envPrefix+"PREFIX")), "/"),
+		Region:    strings.TrimSpace(os.Getenv(envPrefix + "REGION")),
+		Endpoint:  strings.TrimSpace(os.Getenv(envPrefix + "ENDPOINT")),
+		AccessKey: strings.TrimSpace(os.Getenv(envPrefix + "ACCESS_KEY")),
+		SecretKey: strings.TrimSpace(os.Getenv(envPrefix + "SECRET_KEY")),
 	}
 }
 
-// newS3BlobStore builds the store over an existing disk store (the fallback +
-// spool home). defaultPrefix is the DB basename — used when the env names none.
-func newS3BlobStore(cfg *s3BlobConfig, disk *diskBlobStore, defaultPrefix string) (*s3BlobStore, error) {
+func s3BlobConfigFromEnv() *s3BlobConfig       { return s3BlobEnv("LCHAT_BLOB_S3_") }
+func s3BlobMirrorConfigFromEnv() *s3BlobConfig { return s3BlobEnv("LCHAT_BLOB_S3_MIRROR_") }
+
+// newS3BlobStore builds one remote store. fallback may be nil (a mirror);
+// spoolDir stages writes; defaultPrefix is the DB basename — used when the
+// env names none.
+func newS3BlobStore(cfg *s3BlobConfig, spoolDir string, fallback blobStore, defaultPrefix string) (*s3BlobStore, error) {
 	var opts []func(*awsconfig.LoadOptions) error
 	if cfg.Region != "" {
 		opts = append(opts, awsconfig.WithRegion(cfg.Region))
+	}
+	if cfg.AccessKey != "" {
+		opts = append(opts, awsconfig.WithCredentialsProvider(
+			credentials.NewStaticCredentialsProvider(cfg.AccessKey, cfg.SecretKey, "")))
 	}
 	awsCfg, err := awsconfig.LoadDefaultConfig(context.Background(), opts...)
 	if err != nil {
@@ -133,7 +151,7 @@ func newS3BlobStore(cfg *s3BlobConfig, disk *diskBlobStore, defaultPrefix string
 		prefix = defaultPrefix
 	}
 	return &s3BlobStore{client: client, bucket: cfg.Bucket, prefix: prefix,
-		fallback: disk, spoolDir: disk.dir}, nil
+		fallback: fallback, spoolDir: spoolDir}, nil
 }
 
 func (s *s3BlobStore) key(id string) string { return path.Join(s.prefix, id) }
@@ -166,9 +184,12 @@ func (s *s3BlobStore) open(id string) (io.ReadSeekCloser, int64, time.Time, erro
 	head, err := s.client.HeadObject(ctx, &awss3.HeadObjectInput{Bucket: &s.bucket, Key: &key})
 	if err != nil {
 		if s3NotFound(err) {
-			// Pre-flip blob (or genuinely absent — the fallback answers with
-			// fs.ErrNotExist either way, which is the contract).
-			return s.fallback.open(id)
+			if s.fallback != nil {
+				// Pre-flip blob (or genuinely absent — the fallback answers
+				// with fs.ErrNotExist either way, which is the contract).
+				return s.fallback.open(id)
+			}
+			return nil, 0, time.Time{}, fs.ErrNotExist
 		}
 		return nil, 0, time.Time{}, err
 	}
@@ -192,7 +213,10 @@ func (s *s3BlobStore) remove(id string) error {
 	}
 	// A pre-flip blob's bytes live on disk — GC must reap those too. The
 	// fallback treats a missing file as success, so this is free for S3-era ids.
-	return s.fallback.remove(id)
+	if s.fallback != nil {
+		return s.fallback.remove(id)
+	}
+	return nil
 }
 
 type s3BlobWriter struct {
