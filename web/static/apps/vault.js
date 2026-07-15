@@ -535,18 +535,31 @@ const unlockedVaults = {};
 
 function cacheUnlock(threadId, priv) {
   forgetUnlock(threadId);
+  // When the unlock window lapses, the key leaves memory AND any value still
+  // on screen must re-mask — same invariant as an explicit lock.
   unlockedVaults[threadId] = {
     priv,
-    timer: setTimeout(() => forgetUnlock(threadId), UNLOCK_TTL_MS),
+    timer: setTimeout(() => lockNow(threadId), UNLOCK_TTL_MS),
   };
 }
 
+// forgetUnlock drops the in-memory key only — the pure reset cacheUnlock reuses
+// before caching a new one (where re-masking reveals would be wrong).
 export function forgetUnlock(threadId) {
   const u = unlockedVaults[threadId];
   if (u) {
     clearTimeout(u.timer);
     delete unlockedVaults[threadId];
   }
+}
+
+// lockNow is the user-facing "the vault is locking again" action: forget the
+// key AND revoke every open reveal, so plaintext can never outlive the unlock.
+// Used by the header "lock now" toggle and the auto-expiry timer; the initial
+// lock ceremony (doLock) and a remote lock (render) revoke reveals directly.
+function lockNow(threadId) {
+  forgetUnlock(threadId);
+  relockOpenReveals();
 }
 
 function unlockedPriv(threadId) {
@@ -802,7 +815,7 @@ function buildLockChip(keyring, ctx, say) {
   };
   chip.onclick = async () => {
     if (unlockedPriv(ctx.threadId)) {
-      forgetUnlock(ctx.threadId);
+      lockNow(ctx.threadId); // drop the key AND re-mask anything still revealed
       say("Locked — the key is out of memory.");
     } else if (await ensureUnlocked(ctx, keyring, say)) {
       say("Unlocked on this device for a few minutes.");
