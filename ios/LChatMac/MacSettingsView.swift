@@ -45,7 +45,7 @@ struct MacSettingsView: View {
             // Profile first — who you are, then your account (the sign-in
             // state + Sign Out rows), one combined section (Paul, 2026-07-15).
             Section("Profile") {
-                Picker("Server", selection: $selectedInstanceID) {
+                Picker("Space", selection: $selectedInstanceID) {
                     ForEach(app.instances) { inst in
                         Text(inst.displayName).tag(Optional(inst.id))
                     }
