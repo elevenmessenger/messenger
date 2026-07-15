@@ -38,6 +38,21 @@ So the seam is `web/static/shellstate.js`:
 - Nothing else lives in shellstate.js. It is a place for shared *state*, not
   shared *behaviour*; helpers keep moving into their own modules.
 
+## The verbs seam
+
+The state seam unblocked modules that *read*; the remaining clusters also
+*act* — they open threads, reload the list, raise modals. Those verbs can't be
+imported from shell.js (it's the entry module; importing it back is a cycle),
+and injecting them per-module scales into hook soup.
+
+So the same trick again: `web/static/shellverbs.js` exports one empty
+registry object, and shell.js populates it in a single `Object.assign` at
+boot. Modules call `verbs.openThread(id)`. Registration only — no logic in
+the seam, nothing imported by it, no cycles. When a verb's implementation
+later moves into its own module, the registry entry moves with it and no
+caller churns. (searchui.js's `wireSearch` predates this seam and stays as
+is.)
+
 ## Rules for a slice
 
 1. Verbatim move — refactor in a separate PR from relocation, never both.

@@ -133,6 +133,7 @@ import "/static/apps/admin.js"; // the admin panel (admin-only; opened via /admi
 import "/static/apps/appstudio.js"; // make + manage your own member apps (docs/member-apps.md)
 import { openMemoryPanel } from "/static/apps/memory.js"; // /memory — the AI-memory scratchpad (docs/eleven-memory.md)
 import { setHost as setChatAppHost, setConnected as setChatAppConnected, appendNotice, setNoticeTyping, feedGlideToBottom, scrollToMessage } from "/static/apps/chat.js";
+import { verbs } from "/static/shellverbs.js"; // the behaviour seam (docs/shell-modules.md)
 import { scheduleMessageSearch, wireSearch, searchIdx } from "/static/searchui.js"; // message search over the local store (#586)
 import { loadMemberApps, setMemberSeeder, setSurfaceRefresh, setMemberAdmin, recentLocalDeploy, pushTheme } from "/static/sandbox.js"; // member-built apps, run sandboxed (docs/member-apps.md)
 import { THEME_META, THEME_ORDER, currentTheme, currentAppearance, setTheme, setAppearance, currentTextSize, setTextSize, onThemeApplied } from "/static/theme.js"; // applies the saved theme/text-size on import
@@ -175,6 +176,15 @@ import {
   runBackfill as storeRunBackfill,
 } from "/static/store.js";
 import { anyComposerHasText, formatAsYouTypePref, setFormatAsYouType, classicComposerPref, setClassicComposer } from "/static/composer.js";
+
+// Populate the behaviour seam: the core verbs extracted modules call through
+// (function declarations hoist, so these references are valid here).
+Object.assign(verbs, {
+  openThread, loadThreads, renderThreadList, renderActiveSurfaces,
+  paintThreadHeader, modal, toast, displayName, threadAvatarFor,
+  announceJoin, announceLeave, announceRemove, sendChatText,
+  loadBlobBytes, chatAppFor, chatAppLoadOlder, stashAppPane,
+});
 
 onThemeApplied(pushTheme); // live-retint mounted sandbox frames on theme change
 wireSearch({ openThread, chatAppFor, chatAppLoadOlder }); // navigation + thread predicate + scroll-back paging
