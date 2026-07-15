@@ -306,6 +306,9 @@ func (s *Server) handler() http.Handler {
 	// per-IP rate limiter in front.
 	mux.HandleFunc("POST /api/demo/challenge", s.rateLimited(s.demoChallengeHandler))
 	mux.HandleFunc("POST /api/demo", s.rateLimited(s.demoCreateHandler))
+	// Claiming a demo as your free space — additive, so the link token
+	// suffices (same reasoning as creation).
+	mux.HandleFunc("POST /api/spaces/claim", s.rateLimited(s.claimSpaceHandler))
 	// Which spaces this user provisioned (read; drives the delete affordance)…
 	mux.HandleFunc("GET /api/spaces", s.listSpacesHandler)
 	// …and permanent deletion of one — ceremony-gated like every destructive op.

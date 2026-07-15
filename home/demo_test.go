@@ -242,3 +242,66 @@ func TestDemoFeaturesFlag(t *testing.T) {
 		t.Fatalf("features = %v, want demo true", m)
 	}
 }
+
+// ---- the claim relay ---------------------------------------------------------
+
+func TestClaimRelay(t *testing.T) {
+	cloud, captured, capturedBody := fakeCloud(t, http.StatusOK, map[string]any{
+		"host": "8oe.11ch.at", "url": "https://8oe.11ch.at", "entitlement": "free",
+	})
+	ts, s := newDemoTestServer(t, cloud.URL)
+	uid, linkToken := seedUser(t, s)
+
+	post := func(token string, payload any) (*http.Response, map[string]any) {
+		t.Helper()
+		body, _ := json.Marshal(payload)
+		req, _ := http.NewRequest("POST", ts.URL+"/api/spaces/claim", bytes.NewReader(body))
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var m map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&m)
+		return resp, m
+	}
+
+	// Auth required; host required.
+	if resp, _ := post("", map[string]string{"host": "8oe.11ch.at"}); resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("no token: HTTP %d", resp.StatusCode)
+	}
+	if resp, body := post(linkToken, map[string]string{}); resp.StatusCode != http.StatusBadRequest || body["error"] != "bad_request" {
+		t.Fatalf("no host: HTTP %d %v", resp.StatusCode, body)
+	}
+
+	// Happy path: home forwards {requester: uid} to the cloud's claim route.
+	resp, body := post(linkToken, map[string]string{"host": "8oe.11ch.at"})
+	if resp.StatusCode != http.StatusOK || body["entitlement"] != "free" {
+		t.Fatalf("claim: HTTP %d %v", resp.StatusCode, body)
+	}
+	if (*captured).URL.Path != "/api/instances/8oe.11ch.at/claim" {
+		t.Fatalf("forwarded path = %s", (*captured).URL.Path)
+	}
+	var sent map[string]string
+	if err := json.Unmarshal(*capturedBody, &sent); err != nil {
+		t.Fatal(err)
+	}
+	if sent["requester"] != uid {
+		t.Fatalf("forwarded requester = %q, want the signed-in uid", sent["requester"])
+	}
+
+	// Stable refusals relay verbatim; the unexpected flattens.
+	gone, _, _ := fakeCloud(t, http.StatusGone, map[string]any{"error": "demo_expired", "message": "this demo's 24 hours are up"})
+	s.cloud = &cloudProvisioner{url: gone.URL, token: "caller-token", client: http.DefaultClient}
+	if resp, body := post(linkToken, map[string]string{"host": "x.11ch.at"}); resp.StatusCode != http.StatusGone || body["error"] != "demo_expired" {
+		t.Fatalf("expired relay: HTTP %d %v", resp.StatusCode, body)
+	}
+	weird, _, _ := fakeCloud(t, http.StatusTeapot, map[string]any{"error": "internal-detail"})
+	s.cloud = &cloudProvisioner{url: weird.URL, token: "caller-token", client: http.DefaultClient}
+	if resp, body := post(linkToken, map[string]string{"host": "x.11ch.at"}); resp.StatusCode != http.StatusBadGateway || body["error"] != "claim_failed" {
+		t.Fatalf("weird relay: HTTP %d %v", resp.StatusCode, body)
+	}
+}

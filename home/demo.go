@@ -36,6 +36,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -300,4 +301,57 @@ func (s *Server) demoCreateHandler(w http.ResponseWriter, r *http.Request) {
 func (c *cloudProvisioner) createDemoSpace(requester string) (int, map[string]any, error) {
 	payload, _ := json.Marshal(map[string]string{"requester": requester, "kind": "demo"})
 	return c.do("POST", "/api/instances", payload)
+}
+
+// claimSpaceHandler: POST /api/spaces/claim — adopt a demo space as the
+// signed-in account's free space (docs/demo-spaces.md, the happy exit).
+// Link-token auth: claiming is additive, like creation. The cloud does the
+// real work (ownership transfer, quota, expiry guard); home just relays its
+// stable codes. Folding the claimed space into the account's encrypted
+// backup is the CLIENT's move, exactly like a create — the blob stays
+// content-blind.
+func (s *Server) claimSpaceHandler(w http.ResponseWriter, r *http.Request) {
+	uid, ok := s.linkUser(r)
+	if !ok {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	if s.cloud == nil {
+		writeJSON(w, http.StatusNotImplemented, map[string]any{
+			"error": "unavailable", "message": "this home server does not offer space creation",
+		})
+		return
+	}
+	var req struct {
+		Host string `json:"host"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 8<<10)).Decode(&req); err != nil || strings.TrimSpace(req.Host) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{
+			"error": "bad_request", "message": "host required",
+		})
+		return
+	}
+	status, body, err := s.cloud.claimSpace(strings.TrimSpace(req.Host), uid)
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{
+			"error": "claim_failed", "message": "could not reach the space provisioner",
+		})
+		return
+	}
+	// Relay the stable codes (200 claimed; 409 quota/not-demo; 410 expired —
+	// all carry member-facing messages); flatten anything unexpected.
+	switch status {
+	case http.StatusOK, http.StatusConflict, http.StatusGone:
+		writeJSON(w, status, body)
+	default:
+		writeJSON(w, http.StatusBadGateway, map[string]any{
+			"error": "claim_failed", "message": "claiming this space failed",
+		})
+	}
+}
+
+// claimSpace forwards one claim to the provisioner.
+func (c *cloudProvisioner) claimSpace(host, requester string) (int, map[string]any, error) {
+	payload, _ := json.Marshal(map[string]string{"requester": requester})
+	return c.do("POST", "/api/instances/"+url.PathEscape(host)+"/claim", payload)
 }
