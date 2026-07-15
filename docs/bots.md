@@ -212,56 +212,41 @@ history to compose a reply (target: **mention-scoped**).
 
 ## One sidecar per instance, all bots in it
 
-Each instance runs **exactly one sidecar** — a Node worker deployed as its own
-Miren app, separate from the Go binary (that's a static distroless image with no
-Node runtime). That single sidecar drives **all of the instance's bots** (default
-+ custom): each bot is its own member identity with its own WebSocket connection,
-but one process, one host, one API key.
+Each instance runs **exactly one sidecar** — a separate headless process,
+never part of the server process. That single sidecar drives **all of the
+instance's bots** (default + custom): each bot is its own member identity with
+its own WebSocket connection, but one process, one host, one API key.
 
-- Node Dockerfile; build context includes `agent/` **and** `web/static/crypto.js`.
-- **Env:** `LCHAT_BASE` + `ANTHROPIC_API_KEY` — the sidecar's own Miren deploy
-  env, the same channel as the app's operator secrets. The lchat server never
-  sees the key. Per-bot config comes from the admin console (next section).
-- A small disk holds the sidecar's **keystore** — one keypair per bot — so a
-  redeploy doesn't re-provision. Private keys never leave the host.
+- **Env:** `LCHAT_BASE` + `ANTHROPIC_API_KEY` — the sidecar's own deploy env,
+  the same channel as the app's operator secrets. The lchat server never sees
+  the key. Per-bot config comes from the admin console (next section).
+- A small data dir holds the sidecar's **keystore** — one keypair per bot — so
+  a redeploy doesn't re-provision. Private keys never leave the host.
 - The sidecar **auto-provisions** each configured-but-new bot: generate a
   keypair, register its pubkey, mark it `is_agent`, store the private key locally.
-- If Miren won't run a routeless worker, add a trivial `200 OK` health endpoint
-  (the one thing to verify against the cluster before writing the Dockerfile).
 
-### Deploy (built and proven on `test-bots`)
+### Deploy
 
-Files: `Dockerfile.agent` (Node), `.miren/agent.app.toml` (templated per instance),
-`deploy/miren/agent.sh`. Deploy:
-
-```sh
-LCHAT_BASE=https://<host> ANTHROPIC_API_KEY=sk-ant-... LCHAT_INVITE=<T> \
-  ./deploy/miren/agent.sh <instance>      # -> app "<instance>-bot"
-```
-
-The app has a `[services.web]` with a health port (no route → no public hostname),
-a `/data` disk for the session, and self-provisions on first boot from
-`LCHAT_INVITE`. Three gotchas cost real time — worth remembering:
-
-1. **Miren launches the container with cwd `/app`, not the Dockerfile `WORKDIR`.**
-   Use an absolute `CMD` (`node /app/agent/agent.mjs`) or you get `MODULE_NOT_FOUND`.
-2. **Node's async stdout is lost when a container is killed.** Log startup lines
-   with `fs.writeSync(1, …)` or you debug blind. Also bind the health server to
-   `0.0.0.0` explicitly.
-3. **Rapid redeploys of a disk-backed app strand the disk lease** — dead sandboxes
-   hold it, so new ones fail to boot (`disk ... has an active lease`). Don't churn;
-   if you do, `miren app delete <app> -f` then deploy once (recover
-   `ANTHROPIC_API_KEY` from the app env first — it lives only there).
+On the fleet, `lchat add-bot <host>` provisions the identities and the
+`lchat-bot@<host>` systemd unit runs `lchat bot run` (the Go sidecar inside
+the instance's own versioned binary) with env in `/data/<host>-bot.env` and
+sessions in `/data/<host>-bot/`. The Node reference sidecar (`agent/`) runs
+the same way anywhere Node does: point `LCHAT_BASE` at the instance, feed it
+the agent invites, run `node agent/agent.mjs`. (The original deployment shape
+— a per-instance container app on the Miren platform, `Dockerfile.agent` —
+was retired 2026-07-15 along with that platform; the sidecar has no inbound
+ports, so any box that can dial out can host it.)
 
 ## Configuration & control
 
 Split config by what it *is*:
 
-**The Anthropic API key → the sidecar's Miren env** (`ANTHROPIC_API_KEY`), the
-same channel as the app's operator secrets (`LCHAT_ADMIN_TOKEN`, `LCHAT_DB`).
-Whoever deploys the sidecar is the operator; they set it at deploy, rotate it by
-updating env, and recover it with `miren env get`. Crucially the **lchat server
-never touches the key in any form** — no store-key endpoint, no encryption dance.
+**The Anthropic API key → the sidecar's env** (`ANTHROPIC_API_KEY`, in
+`/data/<host>-bot.env` on the fleet), the same channel as the app's operator
+secrets (`LCHAT_ADMIN_TOKEN`, `LCHAT_DB`). Whoever deploys the sidecar is the
+operator; they set it at deploy and rotate it by updating env. Crucially the
+**lchat server never touches the key in any form** — no store-key endpoint, no
+encryption dance.
 That's simpler than routing it through the console *and* strictly better for
 "server blind": the server has zero involvement with the key, rather than holding
 a wrapped blob of it. (An earlier draft put the key in the console encrypted to

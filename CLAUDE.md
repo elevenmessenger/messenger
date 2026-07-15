@@ -498,10 +498,13 @@ event schema stays in sync across platforms.
 
 ## Deploy
 
-Deployed as a single binary on a container platform. Each chat is a
-**fully-isolated instance** — its own app, disk, admin token, and subdomain.
-`deploy/miren.sh` is the committed deploy script: it templates a per-instance
-config with a unique app + disk name and sets the route.
+Deployed as a single static binary per chat. Each chat is a **fully-isolated
+instance** — its own process, DB, admin token, and subdomain — supervised by
+systemd behind the instance router (`docs/instance-router.md`); shipping is
+via the signed release channels (`deploy/release-server.sh`,
+`docs/server-releases.md`). The `Dockerfile` exists for self-hosters on
+container platforms (README § Docker); nothing in our production runs in
+Docker (the original Miren container path was retired 2026-07-15).
 
 > Environment specifics — server, platform/cluster name, the instance↔subdomain
 > map, DNS, and secret locations — live in **`CLAUDE.local.md`** (gitignored),
@@ -509,12 +512,16 @@ config with a unique app + disk name and sets the route.
 
 Principles that hold regardless of environment:
 
-- **Deploys are data-safe.** A plain redeploy (what `deploy/miren.sh` runs)
-  **preserves the disk**. **Never delete the app to update it** — that wipes the
-  disk; delete only to intentionally reset an instance. DB migrations are additive
+- **Deploys are data-safe.** `lchat deploy` repoints the instance's `live`
+  symlink and restarts — it never touches `/data/<host>.db*`. **Never delete
+  an instance's data to update it**; `lchat remove` deliberately leaves
+  `/data` behind, and deleting those files is only for intentionally
+  resetting an instance (or tearing down a canary). DB migrations are additive
   (`CREATE TABLE IF NOT EXISTS`), so new code over old data is safe.
-- **Reuse an existing instance's admin token on redeploy** — `deploy/miren.sh`
-  mints a new one if the token arg is omitted, which would invalidate saved links.
+- **Admin tokens survive redeploys** — they live in `/data/<host>.env`, which
+  deploys never touch. Only `add-instance` without `--admin-token` mints a
+  fresh one, which would invalidate saved links; reuse the existing token when
+  recreating an instance.
 - **Env contract:** the app reads `LCHAT_ADMIN_TOKEN`, `LCHAT_DB`, `ADDR`. Use the
   `LCHAT_`-prefix deliberately (a bare `ADMIN_TOKEN` can be auto-provisioned/
   overridden by the platform).
