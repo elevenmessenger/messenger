@@ -1797,6 +1797,7 @@ await test("the space-capable roster: bookmarks in, credential-backed apps out",
   const names = spaceCapableApps().map((a) => a.name);
   assert.ok(names.includes("bookmarks"), "bookmarks is the built-in reference space app");
   assert.ok(names.includes("stickers"), "the synthetic member-app stand-in");
+  assert.ok(names.includes("vault"), "a space vault is the team credential shelf — deliberately in");
   for (const n of ["connect", "dnsimple"]) assert.ok(!names.includes(n), n + " stays personal-only");
 });
 
@@ -1894,7 +1895,8 @@ await test("@everyone for an app that isn't space-capable explains instead of mi
   const sent = [];
   const replies = [];
   setEmitTransport((threadId, event) => (sent.push(event), Promise.resolve(true)));
-  assert.equal(runCommand("/vault @everyone secret", "chatX", (r) => replies.push(r)), true);
+  // Poll is chat-place-only (its placeNote says why) — the refusal example.
+  assert.equal(runCommand("/poll @everyone free pizza?", "chatX", (r) => replies.push(r)), true);
   await tick();
   assert.equal(sent.length, 0, "nothing emitted — the text is not silently filed anywhere");
   assert.match(replies[0].text, /can't be installed for the whole space/);

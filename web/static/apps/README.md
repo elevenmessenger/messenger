@@ -340,13 +340,14 @@ inputs), a `render` that works off `ctx.threadId` (never a stashed thread id),
 and per-user logic keyed on `e.uid`. If your app satisfies those, the flag is
 the whole opt-in. Vectors: `test/event-vectors/groupapps.json`.
 
-Currently flagged: To-do, Reminders, Bookmarks. Deliberately NOT flagged:
-apps whose state derives from one member's private service credentials
-(Integrations, DNSimple) — sharing those needs its own design (whose
-credentials fetch? who may see the result?), so the per-app gate is the point,
-not a limitation. Poll and Whiteboard predate this and stay `scope: "shared"`
-(the always-available panel above the feed); folding them into the added-apps
-widget bar is a candidate follow-up.
+Currently flagged: To-do, Reminders, Bookmarks, the Vault — plus Poll and
+the Whiteboard, which are chat-place-ONLY (`places: ["chat"]`, no personal
+copy): their commands auto-adopt the app into the group on first use (the
+ambient panel they used to ride is retired — #405). Deliberately NOT
+flagged: apps whose state derives from one member's private service
+credentials (Integrations, DNSimple) — sharing those needs its own design
+(whose credentials fetch? who may see the result?), so the per-app gate is
+the point, not a limitation.
 
 ### Space-wide apps: install once, use everywhere
 
@@ -397,7 +398,8 @@ pure, idempotent, validating reducer (the whole space now writes to one log),
 `render` off `ctx.threadId`, per-user logic keyed on `e.uid`. Member apps
 declare `spaceCapable: true` in their manifest (see
 `docs/building-member-apps.md`). Currently flagged: Bookmarks (the reference —
-one shared link library for the whole space).
+one shared link library for the whole space), To-do, Reminders, and the Vault
+(one shared credential shelf for everyone the space already trusts).
 
 ### Local & default commands
 

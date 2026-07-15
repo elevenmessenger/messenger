@@ -160,10 +160,13 @@ export const app = defineApp({
   blurb: "Keep secrets safe", // sidebar subtitle before first use (sync w/ native)
   glyph: "🔒",
   logo: ICON_LOCK,
-  // Deliberately NOT space-capable: a secret shared with everyone in the
-  // space has stopped being a secret — chat-sized sharing is the ceiling.
-  places: ["you", "chat"],
-  placeNote: "Secrets shared with a whole space stop being secrets — a chat is as wide as a vault gets.",
+  // Space-capable by deliberate choice (it first shipped chat-ceilinged): a
+  // space vault is the team credential shelf — one shared set of secrets for
+  // everyone the space already trusts. The trust boundary is a chat copy's
+  // drawn wider, not a new kind: every member can read it, additions are
+  // attributed, and the reducer treats every member's events as first-class
+  // inputs exactly as groupCapable already required.
+  places: ["you", "chat", "space"],
   groupChatOnly: true, // chatMessage below projects into a GROUP's chat feed only — never a Chat view of the personal thread (see apps/README.md "Companion projection")
   initialState: () => ({ items: [], log: [], keyring: null }),
   events: {
