@@ -4960,7 +4960,7 @@ setSetupBridge({
           try {
             rep.content = await openSealed(rep.blob, session.userPriv);
           } catch {
-            rep.content = null; // filed before I was admin — not sealed to me
+            rep.content = null; // wasn't sealed to me at filing time — unknown cause
           }
         }
         delete rep.blob;
@@ -6304,6 +6304,14 @@ function connectWS() {
       // the pending card directly: the joiner now has a key, so it clears and
       // the feed + composer come back.
       if (t && (t.members || []).includes(msg.user_id)) updatePendingBanner(t);
+      return;
+    }
+    if (msg.type === "role_changed") {
+      // Someone was promoted to admin: refresh the roster so isAdmin() checks
+      // (nav entry points, invite gating) and anything that builds an
+      // admin-encryption list from the roster (e.g. filing a report) see it
+      // right away — not just after this tab's next reconnect.
+      await loadRoster();
       return;
     }
     if (msg.type === "instance_key_nudge") {

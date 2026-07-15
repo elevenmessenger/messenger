@@ -1458,9 +1458,13 @@ struct NativeChatView: View {
             }
             // Any stored-message mutation anywhere in the instance refreshes
             // the sidebar (previews, ordering, unread) — debounced so a burst
-            // is one refresh.
+            // is one refresh. role_changed rides the same path: an admin
+            // promotion is server-synthesized, not a stored-message mutation,
+            // but invalidates the same roster reportableAdmins and
+            // isAdmin-gated UI read — without this a stale copy would
+            // persist until the next msg/edit/delete.
             guard frame.ephemeral != true,
-                  ["msg", "edit", "delete"].contains(frame.type) else { return }
+                  ["msg", "edit", "delete", "role_changed"].contains(frame.type) else { return }
             if frame.type == "msg" { notifyIfBackgrounded(frame) }
             scheduleRefresh()
         }
