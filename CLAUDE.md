@@ -203,6 +203,8 @@ Frontend module layout:
   catalogue, and thread creation, through the verbs seam.
 - `adddevice.js` — the add-a-device sheet (key-invite + QR; secret rides the
   fragment).
+- `onboardingui.js` — one Eleven: the scripted setup/welcome conversations +
+  the quick forms, bridging the flow engine into the chat app.
 - `store.js` — the local message store (#457): IndexedDB cache of RAW server
   responses (ciphertext rows + wrapped keys, never plaintext) that boot and
   thread-opens hydrate from before reconciling over the network. Its pure
