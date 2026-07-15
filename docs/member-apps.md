@@ -142,9 +142,11 @@ Admins can switch the whole tier off with the `member_apps_enabled` setting
 than the `apps_enabled` gate, which covers the entire apps feature. Off means:
 the `PUT` above 403s (new deploys *and* edits), the guide 404s (which flips the
 bot sidecar's `create_app` builder off — it treats a failed guide fetch as
-"building disabled"), and App Studio hides from the app pickers. Apps already
-deployed keep listing and running, and `DELETE` stays open — the gate stops new
-use, never cleanup or moderation.
+"building disabled"), and App Studio hides from the app pickers (an
+already-open App Studio thread drops its editor and says why; the deployed-apps
+list stays, minus Edit code / Revert). Apps already deployed keep listing and
+running, and `DELETE` stays open — the gate stops new use, never cleanup or
+moderation.
 
 Ownership: the server's author is whoever deployed (the bot, for bot-built
 apps). The *requester* is recorded inside the encrypted manifest (`owner`),

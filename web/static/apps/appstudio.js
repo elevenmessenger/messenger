@@ -12,6 +12,7 @@
 // is just the UI over it. The authoring rules are at GET /api/member-app-guide.
 import { defineApp } from "../apps.js";
 import { ICON_PUZZLE } from "../icons.js";
+import { ENABLE_MEMBER_APPS } from "../shellstate.js";
 import {
   listDeployedApps,
   listAppVersions,
@@ -121,7 +122,7 @@ export const app = defineApp({
 .studio .bar button { cursor: var(--ui-cursor, pointer); border-radius: var(--radius); padding: 7px 14px; font-size: 13px; border: 1px solid var(--border); background: var(--panel); color: var(--ink); }
 .studio .bar button.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
 .studio .bar button[disabled] { opacity: .5; cursor: default; }
-.studio .note { font-size: 13px; line-height: 1.5; padding: 8px 10px; border-radius: var(--radius); background: var(--bubble-them); }
+.studio .note { font-size: 13px; line-height: 1.5; margin: 10px 0 0; padding: 8px 10px; border-radius: var(--radius); background: var(--bubble-them); }
 .studio .note.err { color: var(--danger); }
 .studio .note.ok { color: var(--accent); }
 .studio .spacer { flex: 1 1 auto; }
@@ -133,8 +134,17 @@ export const app = defineApp({
     root.appendChild(wrap);
 
     wrap.appendChild(el("h2", null, "App Studio 🧩"));
+    // The member-apps gate (an admin setting; the server enforces it on every
+    // deploy). Off hides the whole authoring surface — no editor to type into
+    // only to be refused — while apps already deployed stay listed and usable.
     wrap.appendChild(
-      el("p", "sub", "Make your own apps: paste a single-file app module below, Check it, and Deploy. It runs sandboxed like any app — it can't reach your messages, keys, or the network. Prefer to just describe one? Ask a bot to build it for you."),
+      el(
+        "p",
+        "sub",
+        ENABLE_MEMBER_APPS
+          ? "Make your own apps: paste a single-file app module below, Check it, and Deploy. It runs sandboxed like any app — it can't reach your messages, keys, or the network. Prefer to just describe one? Ask a bot to build it for you."
+          : "Making your own apps is turned off for this space — an admin can turn it back on in Admin → Features. Apps already deployed keep working.",
+      ),
     );
 
     // ---- Version history (replaces the list/editor while open) --------------
@@ -168,7 +178,7 @@ export const app = defineApp({
             dl.onclick = () => downloadSource(v.source, `${historyTitle}-v${v.version}`);
             row.appendChild(dl);
           }
-          if (!v.current && v.source) {
+          if (ENABLE_MEMBER_APPS && !v.current && v.source) {
             const revert = el("button", "primary", "Revert to this");
             revert.onclick = async () => {
               if (!confirm(`Revert to version ${v.version}? It deploys as a new version (marked "based on version ${v.version}") — nothing is lost.`)) return;
@@ -208,7 +218,9 @@ export const app = defineApp({
         return;
       }
       if (!res.apps.length) {
-        listBody.appendChild(el("div", "empty", "No apps yet — deploy one below, or ask a bot to build you one."));
+        listBody.appendChild(
+          el("div", "empty", ENABLE_MEMBER_APPS ? "No apps yet — deploy one below, or ask a bot to build you one." : "No apps yet."),
+        );
         return;
       }
       for (const a of res.apps) {
@@ -248,14 +260,18 @@ export const app = defineApp({
           row.appendChild(open);
         }
         if (a.mine && a.source) {
-          const edit = el("button", null, "Edit code");
-          edit.onclick = () => {
-            draft = a.source;
-            editing = a.id;
-            editingName = m.name || "";
-            rerender();
-          };
-          row.appendChild(edit);
+          // Edit code leads to the (gated) editor — with member apps off it
+          // hides with it; History, Download, and Remove stay open.
+          if (ENABLE_MEMBER_APPS) {
+            const edit = el("button", null, "Edit code");
+            edit.onclick = () => {
+              draft = a.source;
+              editing = a.id;
+              editingName = m.name || "";
+              rerender();
+            };
+            row.appendChild(edit);
+          }
           const hist = el("button", null, "History");
           hist.onclick = () => {
             historyFor = a.id;
@@ -287,6 +303,14 @@ export const app = defineApp({
         listBody.appendChild(row);
       }
     };
+
+    // With member apps off there's no authoring surface at all — the header
+    // note above says why, and the list (Open / History / Download / Remove)
+    // is the whole page. Deploys would 403 server-side regardless.
+    if (!ENABLE_MEMBER_APPS) {
+      refreshList();
+      return;
+    }
 
     // ---- Add / edit an app --------------------------------------------------
     const editor = el("div");
