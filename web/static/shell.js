@@ -6191,7 +6191,11 @@ async function catchUpActiveMessages() {
       renderActiveSurfaces();
       refreshGroupAppsUI(id); // an app add/remove may have landed while offline
     } catch (e) {
-      console.error("catch up (lab)", e);
+      // A fetch-level TypeError is the tab waking before the network does
+      // (Safari's "Load failed") — expected, and resyncActive re-runs on the
+      // next reconnect/refocus. Anything else is a real bug: stay loud.
+      if (e instanceof TypeError) console.warn("catch up (lab): network not ready — retries on reconnect", e);
+      else console.error("catch up (lab)", e);
     }
     return;
   }
@@ -6215,7 +6219,8 @@ async function resyncActive() {
     // — advance the synced watermark (only now that last_at is current).
     if (document.hasFocus()) onSawActiveThread();
   } catch (e) {
-    console.error("resync", e);
+    if (e instanceof TypeError) console.warn("resync: network not ready — retries on reconnect", e);
+    else console.error("resync", e);
   } finally {
     resyncing = false;
   }
