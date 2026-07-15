@@ -19,6 +19,11 @@
 	<key>com.apple.developer.associated-domains</key>
 	<array>
 		<string>applinks:*.elevenmessenger.com</string>
+		<!-- Message permalinks (issue #905): 11ch.at is the one shared short
+		     domain every instance's "Copy link" can route through, since a
+		     dynamically-created instance host can't be listed here ahead of
+		     time. Server side: linkscmd.go (lchat links run). -->
+		<string>applinks:11ch.at</string>
 		<!-- "Sign in with Eleven": native passkeys bind to the home server,
 		     which serves the matching apple-app-site-association. -->
 		<string>webcredentials:home.elevenmessenger.com</string>
