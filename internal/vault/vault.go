@@ -197,15 +197,17 @@ func Fold(s State, e Event) State {
 			return s
 		}
 		gone := ""
+		goneKind := ""
 		found := false
 		for _, w := range s.Keyring.Wraps {
 			if w.ID == wrapID {
-				gone, found = w.Label, true
+				gone, goneKind, found = w.Label, w.Kind, true
 			}
 		}
-		// The LAST wrap is unrevokable — dropping it would strand the vault
-		// with no openable key, permanently.
-		if !found || len(s.Keyring.Wraps) <= 1 {
+		// The LAST wrap is unrevokable (it would strand the vault keyless), and a
+		// "recovery" wrap (#995) can NEVER be revoked — it's the escrowed
+		// break-glass, so a hostile session can't strip it and lock out DR.
+		if !found || goneKind == "recovery" || len(s.Keyring.Wraps) <= 1 {
 			return s
 		}
 		kr := *s.Keyring
@@ -268,7 +270,8 @@ func wrapShape(v any) *Wrap {
 		return nil
 	}
 	w := Wrap{ID: str(m, "id"), Kind: str(m, "kind"), Label: str(m, "label"), Wrapped: str(m, "wrapped")}
-	if w.ID == "" || w.Wrapped == "" || (w.Kind != "passkey" && w.Kind != "keychain") {
+	// "recovery" (#995) = a passphrase-derived, un-revokable break-glass wrap.
+	if w.ID == "" || w.Wrapped == "" || (w.Kind != "passkey" && w.Kind != "keychain" && w.Kind != "recovery") {
 		return nil
 	}
 	w.CredID = str(m, "credId")
