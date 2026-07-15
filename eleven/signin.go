@@ -174,7 +174,9 @@ func startLoopback() (*loopback, error) {
 		default: // a second hit after success — already handled
 		}
 	})
-	lb.srv = &http.Server{Handler: mux}
+	// Loopback-only and torn down after one hit, but cap header reads anyway —
+	// same posture as every other listener (main.go).
+	lb.srv = &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
 	go lb.srv.Serve(ln)
 	return lb, nil
 }
