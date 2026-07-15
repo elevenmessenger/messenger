@@ -5815,12 +5815,26 @@ async function createAppThread(appName) {
 }
 
 // resolveAppThread returns the user's thread for a personal app, creating it on
-// first use. The in-flight guard stops a fast double "/todo" spawning two.
+// first use. The in-flight guard stops a fast double "/todo" spawning two on
+// THIS device — it can't see another device's in-flight create. A self-thread's
+// app identity lives only in its encrypted name_blob (the server deliberately
+// can't tell a todo from a poll from plain "Notes" — see displayName), so
+// there's no server-side unique constraint to lean on the way DM creation gets
+// one (postThread's "one thread per pair" dedupe). The best a client can do is
+// narrow the window: refresh from the server right before committing to a
+// create, so a thread another device made moments ago (and this one hasn't
+// synced yet) is picked up instead of duplicated. This doesn't close a
+// genuinely simultaneous cross-device race — see issue #240 for the fuller
+// picture and what a complete fix would need.
 const appThreadInflight = {};
 async function resolveAppThread(appName) {
   for (const id in threadApp) if (threadApp[id] === appName) return id;
   if (appThreadInflight[appName]) return appThreadInflight[appName];
-  const p = createAppThread(appName).finally(() => delete appThreadInflight[appName]);
+  const p = (async () => {
+    await loadThreads();
+    for (const id in threadApp) if (threadApp[id] === appName) return id;
+    return createAppThread(appName);
+  })().finally(() => delete appThreadInflight[appName]);
   appThreadInflight[appName] = p;
   return p;
 }
