@@ -58,11 +58,11 @@ type SubEvent struct {
 	Deleted           bool   // the subscription is fully gone (revoke now)
 	Created           int64  // the provider event's `created` time (event ordering)
 	AllowCreate       bool   // a genuine "new subscription" signal (checkout completed,
-	                         // or subscription.created) — the ONLY kind that may CREATE a
-	                         // membership, so a bare update/delete can't resurrect a revoked one
-	Checkout          bool   // a checkout receipt: a creation signal carrying NO lifecycle
-	                         // data (no period end, no cancel state) — must never advance the
-	                         // per-sub ordering watermark (see applySubEvent)
+	// or subscription.created) — the ONLY kind that may CREATE a
+	// membership, so a bare update/delete can't resurrect a revoked one
+	Checkout bool // a checkout receipt: a creation signal carrying NO lifecycle
+	// data (no period end, no cancel state) — must never advance the
+	// per-sub ordering watermark (see applySubEvent)
 }
 
 // CheckoutReq is what a member's subscribe needs from the provider.
@@ -78,6 +78,11 @@ type CheckoutReq struct {
 // false) keeps billing dormant until real credentials are wired.
 type PayProvider interface {
 	Configured() bool
+	// SubState fetches a subscription's CURRENT state from the provider —
+	// found=false when the provider no longer knows it. Resolves checkout
+	// receipts (which carry no lifecycle data) and repairs rows whose
+	// lifecycle events were lost (see runBillingSweep).
+	SubState(ctx context.Context, extSub string) (SubEvent, bool, error)
 	Checkout(ctx context.Context, req CheckoutReq) (url string, err error)
 	Cancel(ctx context.Context, extSub string) error
 	// Resume un-cancels a subscription still in its paid period (clears
@@ -110,6 +115,9 @@ func (noPay) CreatePrice(context.Context, string, int, string, string) (string, 
 }
 func (noPay) PortalURL(context.Context, string, string) (string, error) { return "", errBillingOff }
 func (noPay) ParseWebhook(string, []byte) ([]SubEvent, error)           { return nil, errBillingOff }
+func (noPay) SubState(context.Context, string) (SubEvent, bool, error) {
+	return SubEvent{}, false, errBillingOff
+}
 
 // newPayProvider wires the payment backend from env. Tri-state, like
 // newStripeBilling: all-empty → dormant (noPay); a partial config → dormant
@@ -224,7 +232,47 @@ func (s *Server) runBillingSweep(now int64) int {
 		n++
 		s.prodTiersChanged(e.UserID) // their tabs learn their access ended
 	}
+	s.repairEntitlements(now)
 	return n
+}
+
+// repairEntitlements re-fetches provider truth for rows stuck ACTIVE with no
+// period end. Those rows lost their lifecycle events (e.g. only a checkout
+// receipt ever arrived — the pre-#846 watermark bug — or the instance slept
+// past the provider's webhook retry window); neither revoke clause in
+// entitlementsDueForRevoke can ever match them, so without this they'd hold
+// access forever. Capped per sweep so a bad day can't turn the sweep into a
+// provider crawl.
+func (s *Server) repairEntitlements(now int64) {
+	if s.pay == nil || !s.pay.Configured() {
+		return
+	}
+	broken, err := s.db.entitlementsNeedingRepair(20)
+	if err != nil {
+		return
+	}
+	for _, e := range broken {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		cur, found, err := s.pay.SubState(ctx, e.ExtSub)
+		cancel()
+		if err != nil {
+			continue // transient — the next sweep retries
+		}
+		s.subFold.Lock()
+		if !found {
+			if _, err := s.db.revokeEntitlement(e.TierID, e.UserID); err == nil {
+				s.prodTiersChanged(e.UserID)
+			}
+		} else {
+			// Out-of-band truth, not an ordered event: fold without advancing
+			// the per-sub watermark, exactly like a checkout receipt. The row's
+			// sub id is what we fetched by — keep it authoritative.
+			cur.ExtSub = e.ExtSub
+			cur.Checkout = true
+			s.foldAndSettle(cur, e.TierID, e.UserID, now)
+		}
+		s.subFold.Unlock()
+	}
 }
 
 // startBillingSweep runs the grace→revoke sweep hourly for the instance's life.
@@ -449,48 +497,92 @@ func (p *stripeConnect) ParseWebhook(sig string, body []byte) ([]SubEvent, error
 			Status: "active", Created: ev.Created, AllowCreate: true, Checkout: true,
 		}}, nil
 	case strings.HasPrefix(ev.Type, "customer.subscription."):
-		var o struct {
-			ID                string            `json:"id"`
-			Customer          string            `json:"customer"`
-			Status            string            `json:"status"`
-			CancelAtPeriodEnd bool              `json:"cancel_at_period_end"`
-			CurrentPeriodEnd  int64             `json:"current_period_end"`
-			Metadata          map[string]string `json:"metadata"`
-			Items             struct {
-				Data []struct {
-					CurrentPeriodEnd int64 `json:"current_period_end"`
-				} `json:"data"`
-			} `json:"items"`
-		}
+		var o subObject
 		if err := json.Unmarshal(ev.Data.Object, &o); err != nil {
 			return nil, err
 		}
-		cpe := o.CurrentPeriodEnd
-		if cpe == 0 && len(o.Items.Data) > 0 { // newer API: period end moved to the item
-			cpe = o.Items.Data[0].CurrentPeriodEnd
-		}
-		se := SubEvent{
-			ExtSub: o.ID, ExtCustomer: o.Customer,
-			UserRef: o.Metadata["user_ref"], TierRef: o.Metadata["tier_ref"],
-			CurrentPeriodEnd:  cpe,
-			CancelAtPeriodEnd: o.CancelAtPeriodEnd,
-			Deleted:           ev.Type == "customer.subscription.deleted",
-			Created:           ev.Created,
-			AllowCreate:       ev.Type == "customer.subscription.created",
-		}
-		// Stripe's active|trialing keep access; past_due keeps it too but starts
-		// the grace clock; canceled/unpaid end it.
-		switch o.Status {
-		case "active", "trialing":
-			se.Status = "active"
-		case "past_due", "unpaid":
-			se.Status = "past_due"
-		default:
-			se.Status = "canceled"
-		}
+		se := o.subEvent()
+		se.Deleted = ev.Type == "customer.subscription.deleted"
+		se.Created = ev.Created
+		se.AllowCreate = ev.Type == "customer.subscription.created"
 		return []SubEvent{se}, nil
 	}
 	return nil, nil
+}
+
+// subObject is the slice of a provider subscription we act on — the same
+// shape arrives in webhook payloads and from a SubState fetch.
+type subObject struct {
+	ID                string            `json:"id"`
+	Customer          string            `json:"customer"`
+	Status            string            `json:"status"`
+	CancelAtPeriodEnd bool              `json:"cancel_at_period_end"`
+	CurrentPeriodEnd  int64             `json:"current_period_end"`
+	Metadata          map[string]string `json:"metadata"`
+	Items             struct {
+		Data []struct {
+			CurrentPeriodEnd int64 `json:"current_period_end"`
+		} `json:"data"`
+	} `json:"items"`
+}
+
+// subEvent normalizes the object; the caller stamps the event-only fields
+// (Created, Deleted, AllowCreate).
+func (o *subObject) subEvent() SubEvent {
+	cpe := o.CurrentPeriodEnd
+	if cpe == 0 && len(o.Items.Data) > 0 { // newer API: period end moved to the item
+		cpe = o.Items.Data[0].CurrentPeriodEnd
+	}
+	// Stripe's active|trialing keep access; past_due keeps it too but starts
+	// the grace clock; canceled/unpaid end it.
+	status := "canceled"
+	switch o.Status {
+	case "active", "trialing":
+		status = "active"
+	case "past_due", "unpaid":
+		status = "past_due"
+	}
+	return SubEvent{
+		ExtSub: o.ID, ExtCustomer: o.Customer,
+		UserRef: o.Metadata["user_ref"], TierRef: o.Metadata["tier_ref"],
+		Status:            status,
+		CurrentPeriodEnd:  cpe,
+		CancelAtPeriodEnd: o.CancelAtPeriodEnd,
+	}
+}
+
+// SubState fetches the subscription's current truth from Stripe. Checkout
+// receipts are resolved through this (see applyWebhookEvent): a receipt
+// carries no lifecycle data, and trusting one blind could plant an active
+// row with no period end — invisible to every sweep — or resurrect a
+// membership whose cancellation already folded.
+func (p *stripeConnect) SubState(ctx context.Context, extSub string) (SubEvent, bool, error) {
+	acct := p.connectAccount()
+	if acct == "" {
+		return SubEvent{}, false, errBillingOff
+	}
+	req, err := http.NewRequestWithContext(ctx, "GET", p.apiBase+"/v1/subscriptions/"+url.PathEscape(extSub), nil)
+	if err != nil {
+		return SubEvent{}, false, err
+	}
+	req.Header.Set("Authorization", "Bearer "+p.key)
+	req.Header.Set("Stripe-Account", acct)
+	resp, err := p.client.Do(req)
+	if err != nil {
+		return SubEvent{}, false, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return SubEvent{}, false, nil // Stripe no longer knows this sub
+	}
+	var o subObject
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&o); err != nil {
+		return SubEvent{}, false, fmt.Errorf("stripe: HTTP %d (unparseable body)", resp.StatusCode)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return SubEvent{}, false, fmt.Errorf("stripe: HTTP %d", resp.StatusCode)
+	}
+	return o.subEvent(), true, nil
 }
 
 func (p *stripeConnect) CreatePrice(ctx context.Context, name string, cents int, currency, interval string) (string, error) {

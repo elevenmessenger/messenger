@@ -472,6 +472,12 @@ export const app = defineApp({
       "Apps are back in the New-chat menu.",
       "Apps are off — existing app chats keep working.",
     );
+    const memberAppsCheck = featRow(
+      "Let members make their own apps",
+      "member_apps_enabled",
+      "Members can make their own apps again.",
+      "Member-made apps are off — apps already deployed keep working.",
+    );
     const featStatus = statusLine(featSec);
 
     // ---- Access levels ---------------------------------------------------------
@@ -956,7 +962,12 @@ export const app = defineApp({
         const na = document.createElement("p");
         na.className = "admin-report-words";
         na.style.fontStyle = "italic";
-        na.textContent = "Filed before you became an admin — its contents are sealed to the admins of that moment.";
+        // Missing content has more than one possible cause (filed before this
+        // admin existed, or the reporter's tab had a stale roster at filing
+        // time and silently omitted them) and the server has no reliable way
+        // to tell them apart after the fact — so this stays honest rather
+        // than asserting a specific one.
+        na.textContent = "Not readable — its contents weren't sealed to you at filing time.";
         box.appendChild(na);
       }
 
@@ -1392,6 +1403,7 @@ export const app = defineApp({
       aiCheck.checked = info.aiEnabled !== false;
       botsCheck.checked = info.botsEnabled !== false;
       appsCheck.checked = info.appsEnabled !== false;
+      memberAppsCheck.checked = info.memberAppsEnabled !== false;
       autoCheck.checked = !!info.updateAuto;
       dlCheck.checked = !!info.updateDownload;
       updState.channel = info.updateChannel || "stable";

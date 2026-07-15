@@ -1,6 +1,6 @@
 import Foundation
 
-// 🤖 The Swift twin of web/static/apps/schema-engine.js: the interpreter for
+// 🤖 The Swift twin of web/static/schema-engine.js: the interpreter for
 // the declarative app schema (docs/app-schema.md) that renders To-do and
 // Reminders (and any schema-described app) with native components. The two
 // engines MUST behave identically — they are drift-gated by the shared event

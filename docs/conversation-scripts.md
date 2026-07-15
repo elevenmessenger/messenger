@@ -2,7 +2,7 @@
 
 Status: **phase 1 complete — schema v1 is frozen against reality.** Both
 shipped conversations are pure data (`setup.flow.js`, `welcome.flow.js`)
-interpreted by the engine (`web/static/apps/flow.js`); `test/flow.test.mjs`
+interpreted by the engine (`web/static/flow.js`); `test/flow.test.mjs`
 drives full transcripts of both in Node with a fake io and enforces JSON
 purity, so the flow files are shippable fixtures for the Swift interpreter.
 Next: phase 2, serving the scripts from the binary. Design captured

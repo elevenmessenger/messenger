@@ -338,9 +338,26 @@ input, textarea {
   caret-color: var(--accent); /* the typing cursor picks up the accent (à la iMessage) */
 }
 input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: transparent; }
+/* Plain <select> otherwise renders as an unstyled native control everywhere it
+   appears (profile/bot-creation forms, admin) — the Admin mini-app's
+   `.admin-row select` (apps/admin.js) is the one place it already looks
+   right, so the same rounded field (native arrow left alone) becomes the
+   default here instead of staying scoped to that one app. */
+select {
+  font: inherit;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 12px 14px;
+  background: var(--panel);
+  color: var(--ink);
+  width: 100%;
+  cursor: var(--ui-cursor, pointer);
+}
+select:focus { outline: 2px solid var(--accent); border-color: transparent; }
+select:disabled { opacity: 0.5; cursor: default; }
 /* the message box doesn't get the bright focus ring (chat-app convention) — the
    coloured caret is the cue. */
-.composer textarea:focus { outline: none; border-color: var(--border); }
+.composer .composer-input:focus { outline: none; border-color: var(--border); }
 
 /* ---- centered card layout (join / fallback) ---- */
 .center {
@@ -467,22 +484,6 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 .menu-item.danger { color: var(--danger); }
 .menu-item.disabled,
 .menu-item.disabled:hover { color: var(--muted); cursor: default; background: transparent; }
-
-#feed {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  overflow-x: hidden; /* clip messages mid swipe-to-reply; no horizontal scrollbar */
-  padding: 18px;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-/* push a few messages to the bottom (near the composer); scrolls normally when full */
-#feed::before {
-  content: "";
-  margin-top: auto;
-}
 .msg {
   display: flex;
   flex-direction: column;
@@ -1231,6 +1232,12 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
   0%, 100% { background: transparent; }
   25% { background: color-mix(in srgb, var(--accent) 16%, transparent); }
 }
+/* sticky highlight for the current search result, until another is picked or
+   search ends (unlike .flash, this doesn't fade on its own). A dashed ring
+   OUTSIDE the bubble, on the page background — not a fill on the bubble
+   itself — so it stays visible on "me" bubbles, whose background is often
+   the same hue as --accent (a fill there nearly disappears). */
+.msg.search-active .bubble { outline: 2px dashed var(--accent); outline-offset: 3px; }
 
 /* ---- reply-thread view (apps/chat.js): tap a quote or a "N Replies" tally and
    the thread lifts over the transcript, iMessage-style — the root pinned on
@@ -1551,7 +1558,7 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
      variable from the base rule; the two declarations after it restore what
      the shorthand resets. Higher-specificity sizes (.jumbo-emoji) still win. */
   .msg .bubble { font: -apple-system-body; font-family: inherit; line-height: 1.35; }
-  .composer textarea { font-size: 17px; }
+  .composer .composer-input { font-size: 17px; }
   .thread-row-name { font-size: 17px; }
   .thread-row-preview { font-size: 14px; }
 }
@@ -1567,6 +1574,10 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
    height and keeps it on line one as the box grows. */
 .composer-label {
   position: absolute;
+  /* Above the input: the rich composer's contenteditable is position:relative
+     (unlike the classic textarea), so without a z-index its opaque pill paints
+     over this label in DOM order. */
+  z-index: 1;
   left: 12px;
   top: 9px;
   padding: 1px 9px;
@@ -1590,7 +1601,7 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 @media (prefers-reduced-motion: reduce) {
   .composer-label { transition: none; }
 }
-.composer textarea {
+.composer .composer-input {
   flex: 1;
   resize: none;
   max-height: 140px;
@@ -1611,6 +1622,67 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
   overflow-y: auto;
   /* The shared lifted-panel input fill (see --input-bg / .eleven-input). */
   background: var(--input-bg);
+}
+/* The rich composer (composer-pm.js): a ProseMirror contenteditable wearing
+   the same skin. Auto-grow is pure CSS here — min/max-height + overflow — so
+   there is no JS measuring to go stale (the lesson from the reverted native
+   attempt). The textarea's implicit border comes back explicitly. */
+.composer .composer-input[contenteditable] {
+  position: relative;
+  border: 1px solid var(--border);
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+  color: var(--ink);
+  caret-color: var(--accent);
+}
+.composer .composer-input[contenteditable] p { margin: 0; }
+/* In-composer blocks: the bubble treatments at composer scale. */
+.composer .composer-input[contenteditable] ul,
+.composer .composer-input[contenteditable] ol { margin: 2px 0; padding-left: 22px; }
+.composer .composer-input[contenteditable] blockquote {
+  margin: 2px 0;
+  padding: 1px 0 1px 10px;
+  border-left: 3px solid color-mix(in srgb, var(--ink) 30%, transparent);
+  color: color-mix(in srgb, var(--ink) 72%, transparent);
+}
+.composer .composer-input[contenteditable] pre {
+  margin: 2px 0;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--ink) 8%, transparent);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.92em;
+  overflow-x: auto;
+  white-space: pre;
+}
+.composer .composer-input[contenteditable] code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.92em;
+  background: color-mix(in srgb, var(--ink) 8%, transparent);
+  padding: 1px 5px;
+  border-radius: 5px;
+}
+.composer .composer-input[contenteditable] pre code { background: none; padding: 0; font-size: 1em; }
+/* Placeholder: contenteditable has no native one — the pm-empty class is
+   maintained by the backend; float keeps the caret on the first line. */
+/* Theme-sheet composer preference rows (#531) */
+.composer-pref-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 8px 0;
+  font-size: 14px;
+  color: var(--ink);
+  cursor: pointer;
+}
+.composer-pref-row input[type="checkbox"] { accent-color: var(--accent); width: 18px; height: 18px; margin: 0; }
+.composer-pref-hint { margin: -4px 0 8px 28px; font-size: 12px; color: var(--muted); }
+.composer .composer-input.pm-empty::before {
+  content: attr(data-placeholder);
+  color: var(--muted);
+  float: left;
+  height: 0;
+  pointer-events: none;
 }
 
 /* eleven-input — the reusable text-input surface: the same lifted-panel fill the
@@ -1880,7 +1952,10 @@ input.switch:disabled { opacity: 0.5; cursor: default; }
   width: fit-content; max-width: 100%;
   margin: 0 auto 16px; text-align: left; background: var(--panel);
 }
-.pending-card .row { justify-content: center; gap: 10px; flex-wrap: wrap; }
+/* display: flex is load-bearing: this card is .pending-card, not .card, so it
+   never inherits .card .row's flex — without it the gap and centering are
+   no-ops and the buttons sit flush. */
+.pending-card .row { display: flex; justify-content: center; gap: 10px; flex-wrap: wrap; }
 .linkish.danger { color: var(--danger); }
 
 /* Per-viewer names (#577): a DM partner renamed themself while you hold your
@@ -2120,6 +2195,8 @@ input.filter-check:focus-visible { outline: 2px solid var(--accent); outline-off
 }
 .msg-result:hover { background: var(--bubble-them); }
 .msg-result:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+/* the result currently jumped to (its message carries .msg.search-active) */
+.msg-result.active { background: color-mix(in srgb, var(--accent) 16%, transparent); }
 .msg-result-top { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; }
 .msg-result-who { font-weight: 600; }
 .msg-result-where { color: var(--muted); flex: none; max-width: 55%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -2413,7 +2490,11 @@ button.danger { background: transparent; border: 1px solid var(--danger); color:
 }
 .sheet { max-width: 460px; width: 100%; max-height: 82vh; overflow-y: auto; }
 .sheet-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
+/* A sheet's title spaces the same whether or not it's wrapped in a .sheet-head:
+   most sheets write a bare <h2>, and the browser's default heading margin then
+   pushed it far off the card's top padding. Both shapes now leave 10px below. */
 .sheet-head h2 { margin: 0; }
+.sheet > h2:first-child { margin: 0 0 10px; }
 .linkish { background: transparent; color: var(--link); padding: 6px 8px; font-weight: 600; }
 .sheet-input { margin-bottom: 10px; }
 /* The quick forms ("Fill in a form instead"): labelled fields over the shared
@@ -2556,22 +2637,6 @@ html.native .thread-head {
 .native-embed .composer-reply,
 .native-embed .composer-edit {
   display: none;
-}
-/* The native shell can run this page full-bleed with floating (glass) bars over
-   it. It injects the bar+keyboard heights as --native-top/bottom-inset; pad the
-   feed with them so messages scroll UNDER the bars but rest clear of them. The
-   vars default to 0, so a shell that doesn't inject them gets the plain layout. */
-.native-embed #feed {
-  padding-top: calc(18px + var(--native-top-inset, 0px));
-  /* Bottom clearance is a real in-flow spacer (::after), NOT padding: WebKit drops
-     a scroll container's trailing padding at the scroll end, so padding-bottom here
-     let the last message slip under the floating composer once a chat scrolled. */
-  padding-bottom: 0;
-}
-.native-embed #feed::after {
-  content: "";
-  flex: none;
-  height: calc(18px + var(--native-bottom-inset, 0px));
 }
 /* Keep the attachment preview visible: it's how a staged photo shows up just above
    the native composer (drag-drop or the native + button stage into it). The composer

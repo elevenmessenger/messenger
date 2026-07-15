@@ -1984,5 +1984,130 @@ await test("/roll emits a dice.roll event and replies in place with an Open acti
   assert.equal(replies[0].actions[0].label, "Roll history");
 });
 
+// ---- 🤖 the vault lock layer (docs/locked-vaults.md) --------------------------
+
+// A well-formed keyring wrap/request for reuse below. `wrapped`/`pub`/`granted`
+// are opaque b64url blobs to the reducer — no crypto runs in a fold.
+const W = (id, extra) => ({ id, kind: "passkey", label: "Paul", credId: "cred-" + id, wrapped: "wrap-" + id, ...extra });
+const LOCK = (over = {}) => ({ type: "vault.lock", aid: "al", pub: "vaultpub", wrap: W("w1"), sealed: {}, ...over });
+const vreduce = vaultApp.reduce;
+
+await test("vault.lock installs the keyring, seals covered items, keeps uncovered plaintext", () => {
+  let s = vreduce(undefined, { type: "vault.add", id: "s1", aid: "a1", label: "WiFi", value: "hunter2" });
+  s = vreduce(s, { type: "vault.add", id: "s2", aid: "a2", label: "Door", value: "0000" });
+  s = vreduce(s, LOCK({ sealed: { s1: "sealed-s1" } }));
+  assert.equal(s.keyring.pub, "vaultpub");
+  assert.deepEqual(s.keyring.wraps.map((w) => w.id), ["w1"]);
+  const s1 = s.items.find((i) => i.id === "s1");
+  assert.equal(s1.sealed, "sealed-s1");
+  assert.equal("value" in s1, false, "sealed item drops its plaintext");
+  assert.equal(s.items.find((i) => i.id === "s2").value, "0000", "uncovered item keeps plaintext (render flags it)");
+  assert.equal(s.log.at(-1).action, "lock");
+});
+
+await test("vault.lock is one-way and malformed locks fold to no-ops", () => {
+  const locked = vreduce(undefined, LOCK());
+  const again = vreduce(locked, LOCK({ aid: "al2", pub: "otherpub", wrap: W("w9") }));
+  assert.equal(again, locked, "a second lock never replaces the keyring");
+  for (const bad of [LOCK({ pub: "" }), LOCK({ wrap: null }), LOCK({ wrap: { id: "x" } }), LOCK({ aid: "" })]) {
+    assert.deepEqual(vreduce(undefined, bad).keyring ?? null, null);
+  }
+});
+
+await test("vault.lock does not mutate the prior state (snapshot-safe)", () => {
+  const s0 = vreduce(undefined, { type: "vault.add", id: "s1", aid: "a1", label: "WiFi", value: "hunter2" });
+  const s1 = vreduce(s0, LOCK({ sealed: { s1: "sealed-s1" } }));
+  assert.equal(s0.items[0].value, "hunter2", "prior state untouched");
+  assert.equal(s1.items[0].sealed, "sealed-s1");
+});
+
+await test("vault.add accepts exactly one of value/sealed", () => {
+  let s = vreduce(undefined, LOCK());
+  s = vreduce(s, { type: "vault.add", id: "s1", aid: "a1", label: "Token", sealed: "sealed-blob" });
+  assert.equal(s.items[0].sealed, "sealed-blob");
+  // both forms, neither form, empty sealed — all fold to no-ops
+  for (const bad of [
+    { type: "vault.add", id: "x", aid: "ax", label: "B", value: "v", sealed: "s" },
+    { type: "vault.add", id: "y", aid: "ay", label: "B" },
+    { type: "vault.add", id: "z", aid: "az", label: "B", sealed: "" },
+  ]) {
+    assert.equal(vreduce(s, bad).items.length, 1);
+  }
+});
+
+await test("vault.change carrying sealed replaces a plaintext value (the Seal path) and vice versa", () => {
+  let s = vreduce(undefined, { type: "vault.add", id: "s1", aid: "a1", label: "WiFi", value: "hunter2" });
+  s = vreduce(s, LOCK()); // lock WITHOUT covering s1 — the stale-plaintext case
+  assert.equal(s.items[0].value, "hunter2");
+  s = vreduce(s, { type: "vault.change", id: "s1", aid: "a2", sealed: "sealed-now" });
+  assert.equal(s.items[0].sealed, "sealed-now");
+  assert.equal(s.items[0].value, undefined, "sealing a change drops the plaintext");
+});
+
+await test("vault.enroll adds a wrap, dedupes by id, and rid clears the pending request", () => {
+  let s = vreduce(undefined, LOCK());
+  s = vreduce(s, { type: "vault.request", aid: "a1", rid: "r1", pub: "ephpub", ephWrapped: "ephw", kind: "passkey", credId: "c2", label: "James", uid: "u2", name: "James" });
+  assert.equal(s.keyring.requests.length, 1);
+  assert.equal(s.keyring.requests[0].by, "u2");
+  s = vreduce(s, { type: "vault.grant", aid: "a2", rid: "r1", granted: "granted-blob" });
+  assert.equal(s.keyring.requests[0].granted, "granted-blob");
+  s = vreduce(s, { type: "vault.enroll", aid: "a3", rid: "r1", wrap: W("w2", { label: "James" }) });
+  assert.deepEqual(s.keyring.wraps.map((w) => w.id), ["w1", "w2"]);
+  assert.equal(s.keyring.requests.length, 0, "enroll with rid clears the request");
+  assert.equal(vreduce(s, { type: "vault.enroll", aid: "a4", wrap: W("w2") }).keyring.wraps.length, 2, "duplicate wrap id dedupes");
+  // no keyring → enroll no-ops
+  assert.equal(vreduce(undefined, { type: "vault.enroll", aid: "a5", wrap: W("w9") }).keyring ?? null, null);
+});
+
+await test("vault.grant needs a matching request; a stranger's junk folds to no-ops", () => {
+  const s = vreduce(undefined, LOCK());
+  assert.equal(vreduce(s, { type: "vault.grant", aid: "a1", rid: "ghost", granted: "blob" }), s);
+  assert.equal(vreduce(s, { type: "vault.request", aid: "a2", rid: "", pub: "p", ephWrapped: "e", kind: "passkey" }), s);
+  assert.equal(vreduce(s, { type: "vault.request", aid: "a3", rid: "r", pub: "p", ephWrapped: "e", kind: "usb-fob" }), s, "unknown wrap kind rejected");
+});
+
+await test("vault.revoke drops a wrap but never the last one", () => {
+  let s = vreduce(undefined, LOCK());
+  assert.equal(vreduce(s, { type: "vault.revoke", aid: "a1", wrapId: "w1" }), s, "the last wrap is unrevokable");
+  s = vreduce(s, { type: "vault.enroll", aid: "a2", wrap: W("w2") });
+  s = vreduce(s, { type: "vault.revoke", aid: "a3", wrapId: "w1" });
+  assert.deepEqual(s.keyring.wraps.map((w) => w.id), ["w2"]);
+  assert.equal(s.log.at(-1).action, "revoke");
+});
+
+await test("vault: a recovery wrap (#995) is accepted and is NEVER revokable", () => {
+  let s = vreduce(undefined, LOCK());
+  // enroll a passphrase-derived recovery wrap alongside the passkey wrap
+  s = vreduce(s, { type: "vault.enroll", aid: "a2", wrap: { id: "rec", kind: "recovery", label: "Recovery key (1Password)", wrapped: "recov-blob" } });
+  assert.deepEqual(s.keyring.wraps.map((w) => w.kind), ["passkey", "recovery"]);
+  // even with 2 wraps present, the recovery one can't be revoked (would strip the escrow)
+  assert.equal(vreduce(s, { type: "vault.revoke", aid: "a3", wrapId: "rec" }), s, "recovery wrap is un-revokable");
+  // …and it stays un-revokable even as the LAST wrap
+  let only = vreduce(undefined, LOCK({ wrap: { id: "rec", kind: "recovery", label: "R", wrapped: "b" } }));
+  assert.equal(vreduce(only, { type: "vault.revoke", aid: "a4", wrapId: "rec" }), only);
+  // a bogus kind is still rejected by wrapShape
+  const bad = vreduce(vreduce(undefined, LOCK()), { type: "vault.enroll", aid: "a5", wrap: { id: "x", kind: "usb-fob", wrapped: "b" } });
+  assert.equal(bad.keyring.wraps.length, 1, "unknown wrap kind never folds in");
+});
+
+await test("vault: keyring wraps are sanitised — a stranger's spare fields never fold in", () => {
+  const s = vreduce(undefined, LOCK({ wrap: { ...W("w1"), evil: "payload", credId: 42 } }));
+  const w = s.keyring.wraps[0];
+  assert.equal("evil" in w, false);
+  assert.equal("credId" in w, false, "non-string credId dropped");
+  assert.deepEqual(Object.keys(w).sort(), ["id", "kind", "label", "wrapped"]);
+});
+
+await test("vault: lock/request/grant surface in previews and the group chat projection", () => {
+  assert.equal(vaultApp.preview({ type: "vault.lock", uid: "u2", name: "Ciara" }), "🔒 Ciara locked the Vault");
+  assert.equal(vaultApp.preview({ type: "vault.request", uid: "u1", name: "me" }), "🔒 You requested access to the Vault");
+  assert.equal(vaultApp.preview({ type: "vault.grant", uid: "u2", name: "Ciara" }), "🔒 Ciara granted access to the Vault");
+  const line = vaultApp.chatMessage({ type: "vault.lock" }, { group: true });
+  assert.equal(line.action, true);
+  assert.match(line.text, /locked the Vault/);
+  // enroll/revoke stay out of the group feed — routine key housekeeping.
+  assert.equal(vaultApp.chatMessage({ type: "vault.enroll" }, { group: true }), null);
+});
+
 console.log(failures === 0 ? "\nALL PASSED" : `\n${failures} FAILED`);
 process.exit(failures === 0 ? 0 : 1);

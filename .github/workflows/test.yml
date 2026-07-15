@@ -22,6 +22,9 @@ jobs:
 
     steps:
     - uses: actions/checkout@v4
+      with:
+        # Test-only job — nothing needs the persisted git credential.
+        persist-credentials: false
 
     - name: Set up Go
       uses: actions/setup-go@v5

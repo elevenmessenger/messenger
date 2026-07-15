@@ -21,7 +21,7 @@ import Markdown
 
 // MARK: - The tree (the vector contract)
 
-public enum MDInline: Equatable {
+public enum MDInline: Equatable, Hashable {
     case text(String)
     case br
     case code(String)
@@ -31,12 +31,45 @@ public enum MDInline: Equatable {
     case strike([MDInline])
 }
 
-public enum MDBlock: Equatable {
+public enum MDBlock: Equatable, Hashable {
     case p([MDInline])
     case quote([MDBlock])
     case ul(items: [[MDBlock]])
     case ol(start: Int, items: [[MDBlock]])
     case codeBlock(text: String, lang: String)
+}
+
+// MARK: - Plain projection
+
+// Markdown-aware PLAIN projection for one-line surfaces (the sidebar's
+// last-message preview, notification bodies): escapes resolve (\* → *) and
+// the marks themselves drop — the same characters the bubbles show, minus
+// the styling. Never raw message text on those surfaces: the composer's
+// opt-out escapes leak as visible backslashes (Paul's report, 2026-07-15).
+// Twin: plainText (web/static/markdown.js); the `plain` fields in the
+// markdown vectors pin the pair.
+public func markdownPlainText(_ text: String) -> String {
+    func inline(_ children: [MDInline]) -> String {
+        children.map { node in
+            switch node {
+            case .text(let s), .code(let s): return s
+            case .br: return " "
+            case .link(_, let c), .strong(let c), .em(let c), .strike(let c): return inline(c)
+            }
+        }.joined()
+    }
+    func blocks(_ list: [MDBlock]) -> String {
+        list.map { block in
+            switch block {
+            case .p(let c): return inline(c)
+            case .quote(let c): return blocks(c)
+            case .ul(let items): return items.map(blocks).joined(separator: " ")
+            case .ol(_, let items): return items.map(blocks).joined(separator: " ")
+            case .codeBlock(let text, _): return text
+            }
+        }.joined(separator: " ")
+    }
+    return blocks(markdownTree(text))
 }
 
 // MARK: - Parse + walk

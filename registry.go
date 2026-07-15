@@ -43,6 +43,14 @@ type Route struct {
 	// hibernate while the rest of the box is untouched. Flipped by
 	// `lchat hibernate <host> --on/--off` via setHibernate.
 	Hibernate bool
+	// Canary marks a throwaway instance (a per-session test host) — the OPPOSITE
+	// of member data. It's set deliberately (add-instance --canary, or
+	// `lchat canary <host> --on`), NEVER inferred from the hostname: test.luan.chat
+	// and test-bots.luan.chat are long-lived data-holding instances despite the
+	// prefix, so name-matching would be dangerously wrong. The signal exists so a
+	// future scoped reset/wipe can refuse anything not flagged, and so fleet ops
+	// and status can treat canaries distinctly.
+	Canary bool
 	// Replication is the host's durability class on the activator's S3 replica
 	// — the per-plan ladder ("stream"/"batched"/"daily"; "" = stream, the
 	// historical behavior). It sets how often litestream's replica syncs local
@@ -140,6 +148,7 @@ CREATE TABLE IF NOT EXISTS routes (
   home_region      TEXT NOT NULL DEFAULT '',
   provider         TEXT NOT NULL DEFAULT '',
   hibernate        INTEGER NOT NULL DEFAULT 0,
+  canary           INTEGER NOT NULL DEFAULT 0,
   replication      TEXT NOT NULL DEFAULT '',
   next_due         INTEGER NOT NULL DEFAULT 0,
   created_at       INTEGER NOT NULL
@@ -156,6 +165,7 @@ CREATE TABLE IF NOT EXISTS routes (
 		`ALTER TABLE routes ADD COLUMN next_due INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE routes ADD COLUMN hibernate INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE routes ADD COLUMN replication TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE routes ADD COLUMN canary INTEGER NOT NULL DEFAULT 0`,
 	} {
 		if _, err := r.sql.Exec(stmt); err != nil && !strings.Contains(err.Error(), "duplicate column") {
 			return err
@@ -169,7 +179,7 @@ func (r *Registry) list() ([]Route, error) {
 	rows, err := r.sql.Query(`
 SELECT host, kind, socket, status, last_error, db_path, version, prev_version,
        app_store_url, home_origin, push_relay_url, push_relay_token,
-       home_region, provider, hibernate, replication, next_due, created_at
+       home_region, provider, hibernate, canary, replication, next_due, created_at
 FROM routes ORDER BY host`)
 	if err != nil {
 		return nil, err
@@ -180,7 +190,7 @@ FROM routes ORDER BY host`)
 		var t Route
 		if err := rows.Scan(&t.Host, &t.Kind, &t.Socket, &t.Status, &t.LastError,
 			&t.DBPath, &t.Version, &t.PrevVersion, &t.AppStoreURL, &t.HomeOrigin,
-			&t.PushRelayURL, &t.PushRelayToken, &t.HomeRegion, &t.Provider, &t.Hibernate, &t.Replication, &t.NextDue, &t.CreatedAt); err != nil {
+			&t.PushRelayURL, &t.PushRelayToken, &t.HomeRegion, &t.Provider, &t.Hibernate, &t.Canary, &t.Replication, &t.NextDue, &t.CreatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, t)
@@ -194,10 +204,10 @@ func (r *Registry) get(host string) (*Route, error) {
 	err := r.sql.QueryRow(`
 SELECT host, kind, socket, status, last_error, db_path, version, prev_version,
        app_store_url, home_origin, push_relay_url, push_relay_token,
-       home_region, provider, hibernate, replication, next_due, created_at
+       home_region, provider, hibernate, canary, replication, next_due, created_at
 FROM routes WHERE host = ?`, host).Scan(&t.Host, &t.Kind, &t.Socket, &t.Status,
 		&t.LastError, &t.DBPath, &t.Version, &t.PrevVersion, &t.AppStoreURL, &t.HomeOrigin,
-		&t.PushRelayURL, &t.PushRelayToken, &t.HomeRegion, &t.Provider, &t.Hibernate, &t.Replication, &t.NextDue, &t.CreatedAt)
+		&t.PushRelayURL, &t.PushRelayToken, &t.HomeRegion, &t.Provider, &t.Hibernate, &t.Canary, &t.Replication, &t.NextDue, &t.CreatedAt)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -230,8 +240,8 @@ func (r *Registry) upsert(t Route) error {
 	_, err := r.sql.Exec(`
 INSERT INTO routes (host, kind, socket, status, last_error, db_path, version, prev_version,
                     app_store_url, home_origin, push_relay_url, push_relay_token,
-                    home_region, provider, hibernate, replication, next_due, created_at)
-VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                    home_region, provider, hibernate, canary, replication, next_due, created_at)
+VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 ON CONFLICT(host) DO UPDATE SET
   kind=excluded.kind, socket=excluded.socket, status=excluded.status,
   last_error=excluded.last_error, db_path=excluded.db_path, version=excluded.version,
@@ -239,10 +249,10 @@ ON CONFLICT(host) DO UPDATE SET
   app_store_url=excluded.app_store_url, home_origin=excluded.home_origin,
   push_relay_url=excluded.push_relay_url, push_relay_token=excluded.push_relay_token,
   home_region=excluded.home_region, provider=excluded.provider,
-  hibernate=excluded.hibernate, replication=excluded.replication, next_due=excluded.next_due`,
+  hibernate=excluded.hibernate, canary=excluded.canary, replication=excluded.replication, next_due=excluded.next_due`,
 		t.Host, t.Kind, t.Socket, t.Status, t.LastError, t.DBPath, t.Version, t.PrevVersion,
 		t.AppStoreURL, t.HomeOrigin, t.PushRelayURL, t.PushRelayToken,
-		t.HomeRegion, t.Provider, t.Hibernate, t.Replication, t.NextDue, t.CreatedAt)
+		t.HomeRegion, t.Provider, t.Hibernate, t.Canary, t.Replication, t.NextDue, t.CreatedAt)
 	return err
 }
 
@@ -263,6 +273,13 @@ func (r *Registry) setHibernate(host string, on bool) error {
 // and storing it verbatim (replicationSyncInterval fail-safes unknowns to
 // stream) keeps the space's failover working through the skew, converging when
 // this box updates. An unknown host is a quiet no-op.
+// setCanary flips host's throwaway-instance marker — a narrow UPDATE like
+// setHibernate, no other field touched. An unknown host is a quiet no-op.
+func (r *Registry) setCanary(host string, on bool) error {
+	_, err := r.sql.Exec(`UPDATE routes SET canary = ? WHERE host = ?`, on, host)
+	return err
+}
+
 func (r *Registry) setReplication(host, class string) error {
 	if !validReplication(class) {
 		return fmt.Errorf("unknown replication class %q (want %s, %s or %s)",

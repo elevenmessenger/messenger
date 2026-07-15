@@ -8,6 +8,7 @@ import (
 	"database/sql"
 	"embed"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -89,9 +90,12 @@ type Server struct {
 	entitlement string
 	vapidPub    string
 	vapidPriv   string
-	apns       apnsSender // nil unless APNs (direct p8 or relay) is configured
-	maxUpload  int64      // per-upload attachment cap (LCHAT_MAX_UPLOAD_BYTES)
-	blobQuota  int64      // per-instance total blob-bytes ceiling (LCHAT_BLOB_QUOTA_BYTES)
+	apns        apnsSender // nil unless APNs (direct p8 or relay) is configured
+	maxUpload   int64      // per-upload attachment cap (LCHAT_MAX_UPLOAD_BYTES)
+	blobQuota   int64      // per-instance total blob-bytes ceiling (LCHAT_BLOB_QUOTA_BYTES)
+	// blobMirrorKick nudges the blob mirror sweep after an upload
+	// (blobmirror.go, #992). Nil unless the store is mirrored.
+	blobMirrorKick chan struct{}
 	// The usage-pipe relay (usage.go, #857): where sidecar usage reports go
 	// and the per-space meter token that authenticates them. Pushed into the
 	// env by the provisioner; empty = unmetered (self-hosted / BYO key).
@@ -126,6 +130,10 @@ type Server struct {
 	// pay is the payment provider for paid access levels (subscriptions.go).
 	// noPay unless Stripe Connect is configured — the feature is dormant then.
 	pay PayProvider
+	// subFold serializes subscription-event folds: the ordering decision
+	// (read the watermark, then write the row) spans separate statements,
+	// and webhooks arrive concurrently.
+	subFold sync.Mutex
 	// Tamper evidence (checkpoint.go): the per-instance checkpoint signing key.
 	// Empty ckptKeyPath (the default) stores the seed in the DB config so it
 	// rides restores; LCHAT_CHECKPOINT_KEY_FILE overrides to a file. ckptMu
@@ -168,6 +176,9 @@ func main() {
 		case "bot":
 			runBotCmd(os.Args[2:])
 			return
+		case "links":
+			runLinksCmd(os.Args[2:])
+			return
 		case "remove":
 			runRemove(os.Args[2:])
 			return
@@ -176,6 +187,9 @@ func main() {
 			return
 		case "hibernate":
 			runHibernate(os.Args[2:])
+			return
+		case "canary":
+			runCanary(os.Args[2:])
 			return
 		case "replication":
 			runReplication(os.Args[2:])
@@ -277,11 +291,11 @@ func main() {
 	s := &Server{db: db, hub: hub, pages: pages, changelog: loadChangelog(), version: frontendVersion(),
 		appStoreURL: strings.TrimSpace(os.Getenv("LCHAT_APP_STORE_URL")), homeOrigin: homeOrigin,
 		entitlement: strings.TrimSpace(os.Getenv("LCHAT_ENTITLEMENT")),
-		maxUpload: envBytes("LCHAT_MAX_UPLOAD_BYTES", defaultMaxUploadBytes),
-		blobQuota: envBytes("LCHAT_BLOB_QUOTA_BYTES", defaultBlobQuotaBytes),
-		meterURL:   strings.TrimSpace(os.Getenv("LCHAT_METER_URL")),
-		meterToken: strings.TrimSpace(os.Getenv("LCHAT_METER_TOKEN")),
-		appsDir:    strings.TrimSpace(os.Getenv("LCHAT_APPS_DIR"))}
+		maxUpload:   envBytes("LCHAT_MAX_UPLOAD_BYTES", defaultMaxUploadBytes),
+		blobQuota:   envBytes("LCHAT_BLOB_QUOTA_BYTES", defaultBlobQuotaBytes),
+		meterURL:    strings.TrimSpace(os.Getenv("LCHAT_METER_URL")),
+		meterToken:  strings.TrimSpace(os.Getenv("LCHAT_METER_TOKEN")),
+		appsDir:     strings.TrimSpace(os.Getenv("LCHAT_APPS_DIR"))}
 	s.brakes = newModBrakes()
 
 	// Tamper evidence (checkpoint.go): by default the signing seed lives in
@@ -309,6 +323,9 @@ func main() {
 	go s.runUpdateChecker()
 	// Presence idle sweep (presence.go). Tests call sweepPresence directly.
 	go s.runPresenceSweeper()
+	// Blob mirror + audit sweeps (blobmirror.go, #992). No-op unless the
+	// store is mirrored; tests call mirrorOnce/auditBlobsOnce directly.
+	s.startBlobMirror()
 	// Tamper evidence: fold new journal rows into signed checkpoints
 	// (checkpoint.go). Tests call sweepCheckpoint directly.
 	go s.runCheckpointer()
@@ -322,7 +339,10 @@ func main() {
 	}
 	log.Printf("lchat listening on %s (db: %s)", where, *dbPath)
 
-	srv := &http.Server{Handler: s.handler()}
+	// ReadHeaderTimeout caps how long a client may dribble request headers
+	// (Slowloris): standalone self-hosts bind this listener straight to public
+	// TCP. Same 10s the router/cloud/controld listeners use.
+	srv := &http.Server{Handler: s.handler(), ReadHeaderTimeout: 10 * time.Second}
 	go func() {
 		if err := srv.Serve(ln); err != nil && err != http.ErrServerClosed {
 			log.Fatalf("serve: %v", err)
@@ -435,6 +455,11 @@ func (s *Server) handler() http.Handler {
 	// (checkpoint.go; docs/tamper-evidence.md client sampling). Member-gated.
 	mux.HandleFunc("GET /api/checkpoint-proof", s.getCheckpointProof)
 	mux.HandleFunc("POST /api/messages", s.postMessage)
+	// Message permalinks ("Copy link", issue #893): mint an opaque, server-
+	// sealed token for a message; resolve turns it back into ids only for a
+	// caller who is currently a thread member (links.go).
+	mux.HandleFunc("POST /api/messages/{id}/link", s.mintMessageLink)
+	mux.HandleFunc("POST /api/resolve-link", s.resolveMessageLink)
 	mux.HandleFunc("GET /ws", s.handleWS)
 
 	// Threads & roster (see docs/threads-and-dms.md). The roster is the open
@@ -709,6 +734,7 @@ func (s *Server) servePage(name string) http.HandlerFunc {
 		page = strings.ReplaceAll(page, "__ENABLE_AI__", boolStr(s.db.aiEnabled()))
 		page = strings.ReplaceAll(page, "__ENABLE_BOTS__", boolStr(s.db.botsEnabled()))
 		page = strings.ReplaceAll(page, "__ENABLE_APPS__", boolStr(s.db.appsEnabled()))
+		page = strings.ReplaceAll(page, "__ENABLE_MEMBER_APPS__", boolStr(s.db.memberAppsEnabled()))
 		// The welcome page's "Get the app" destination; empty hides the button.
 		page = strings.ReplaceAll(page, "__APP_STORE_URL__", html.EscapeString(s.appStoreURL))
 		// The home server the chat page enrols into for passkey backup.
@@ -837,10 +863,10 @@ func (s *Server) getAppGuide(w http.ResponseWriter, r *http.Request) {
 // endpoint, so bot and instance can never disagree on the rules), and what a
 // member points an outside LLM at. Public like /api/app-guide.
 func (s *Server) getMemberAppGuide(w http.ResponseWriter, r *http.Request) {
-	// Apps off reads as "no guide": the sidecar already treats a failed fetch
-	// as app building disabled, so a 404 switches its builder off with no new
-	// protocol between them.
-	if !s.db.appsEnabled() {
+	// Apps off — or just member-built apps off — reads as "no guide": the
+	// sidecar already treats a failed fetch as app building disabled, so a 404
+	// switches its builder off with no new protocol between them.
+	if !s.db.appsEnabled() || !s.db.memberAppsEnabled() {
 		http.NotFound(w, r)
 		return
 	}
@@ -2889,13 +2915,15 @@ func (s *Server) uploadBlob(w http.ResponseWriter, r *http.Request) {
 	}
 	// Stream into a staged store write (never buffer a whole video in RAM);
 	// commit under the id only once it's fully written, so a partial/aborted
-	// upload is never served.
+	// upload is never served. The sha256 rides the same pass — it's the
+	// integrity anchor the blob mirror/audit sweeps verify against (#992).
 	blob, err := s.db.blobs.create()
 	if err != nil {
 		httpError(w, http.StatusInternalServerError, "storage error")
 		return
 	}
-	size, err := io.Copy(blob, r.Body)
+	hasher := sha256.New()
+	size, err := io.Copy(io.MultiWriter(blob, hasher), r.Body)
 	if err != nil {
 		blob.abort()
 		// MaxBytesReader trips here when the body exceeds the cap.
@@ -2920,11 +2948,12 @@ func (s *Server) uploadBlob(w http.ResponseWriter, r *http.Request) {
 	// Tag with the (server-known, non-secret) thread id so the blob can be GC'd
 	// with its thread / when the referencing message is deleted. Optional: avatar
 	// uploads carry no thread.
-	if err := s.db.recordBlob(id, r.URL.Query().Get("thread"), size); err != nil {
+	if err := s.db.recordBlob(id, r.URL.Query().Get("thread"), size, hex.EncodeToString(hasher.Sum(nil))); err != nil {
 		_ = s.db.blobs.remove(id)
 		httpError(w, http.StatusInternalServerError, "db error")
 		return
 	}
+	s.kickBlobMirror() // a fresh blob mirrors promptly while the space is awake
 	writeJSON(w, http.StatusOK, map[string]any{"id": id})
 }
 
@@ -3844,6 +3873,13 @@ func (s *Server) adoptKeyInvite(w http.ResponseWriter, r *http.Request) {
 			httpError(w, http.StatusForbidden, "invite unavailable")
 			return
 		}
+		// Unlike a fresh joiner's first key (which fires "joined"), promoting an
+		// EXISTING member to admin touches no roster field a client watches for —
+		// so every other open tab kept treating this user as a non-admin (e.g.
+		// when building a report's admin-encryption list) until something else
+		// happened to trigger a reload. Tell open tabs now.
+		out, _ := json.Marshal(map[string]any{"type": "role_changed", "user_id": uid})
+		s.hub.broadcast <- outbound{data: out}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 		return
 	}
@@ -4082,6 +4118,7 @@ func (s *Server) getGroup(w http.ResponseWriter, r *http.Request) {
 		out["ai_enabled"] = s.db.aiEnabled()
 		out["bots_enabled"] = s.db.botsEnabled()
 		out["apps_enabled"] = s.db.appsEnabled()
+		out["member_apps_enabled"] = s.db.memberAppsEnabled()
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -4282,20 +4319,21 @@ func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"user_invites":    s.db.usersCanInvite(),
-		"ai_enabled":      s.db.aiEnabled(),
-		"bots_enabled":    s.db.botsEnabled(),
-		"apps_enabled":    s.db.appsEnabled(),
-		"admin_name":      s.db.getAdminName(),
-		"admin_email":     s.db.getAdminEmail(),
-		"description":     s.db.getGroupDescription(),
-		"setup_complete":  s.db.setupComplete(),
-		"update_auto":     s.db.updateAuto(),
-		"update_download": s.db.updateDownload(),
-		"update_channel":  s.db.updateChannel(),
-		"update_pin":      s.db.updatePin(),
-		"update_major":    s.db.updateMajor(),
-		"update":          s.updateInfo(),
+		"user_invites":        s.db.usersCanInvite(),
+		"ai_enabled":          s.db.aiEnabled(),
+		"bots_enabled":        s.db.botsEnabled(),
+		"apps_enabled":        s.db.appsEnabled(),
+		"member_apps_enabled": s.db.memberAppsEnabled(),
+		"admin_name":          s.db.getAdminName(),
+		"admin_email":         s.db.getAdminEmail(),
+		"description":         s.db.getGroupDescription(),
+		"setup_complete":      s.db.setupComplete(),
+		"update_auto":         s.db.updateAuto(),
+		"update_download":     s.db.updateDownload(),
+		"update_channel":      s.db.updateChannel(),
+		"update_pin":          s.db.updatePin(),
+		"update_major":        s.db.updateMajor(),
+		"update":              s.updateInfo(),
 	})
 }
 
@@ -4308,10 +4346,12 @@ func (s *Server) setSettings(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		UserInvites *bool `json:"user_invites"`
 		// The feature gates (default on; see db.go): AI replies, bot creation,
-		// and apps. Enforcement lives at the gated endpoints.
-		AIEnabled   *bool `json:"ai_enabled"`
-		BotsEnabled *bool `json:"bots_enabled"`
-		AppsEnabled *bool `json:"apps_enabled"`
+		// apps, and members building their own apps. Enforcement lives at the
+		// gated endpoints.
+		AIEnabled         *bool `json:"ai_enabled"`
+		BotsEnabled       *bool `json:"bots_enabled"`
+		AppsEnabled       *bool `json:"apps_enabled"`
+		MemberAppsEnabled *bool `json:"member_apps_enabled"`
 		// The setup conversation marks itself done (or the admin dismisses it).
 		SetupComplete *bool `json:"setup_complete"`
 		// The photo's alt text, editable without re-uploading the image (the
@@ -4393,6 +4433,12 @@ func (s *Server) setSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.AppsEnabled != nil {
 		if err := s.db.setAppsEnabled(*body.AppsEnabled); err != nil {
+			httpError(w, http.StatusInternalServerError, "db error")
+			return
+		}
+	}
+	if body.MemberAppsEnabled != nil {
+		if err := s.db.setMemberAppsEnabled(*body.MemberAppsEnabled); err != nil {
 			httpError(w, http.StatusInternalServerError, "db error")
 			return
 		}

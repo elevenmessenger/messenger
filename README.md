@@ -97,8 +97,8 @@ GOOS=linux GOARCH=amd64 go build -o lchat .   # cross-compile for a Linux box
 ```
 
 See **[Deploy](#deploy)** for how to run it in production — a self-hosted router
-(the default), a single instance behind your own reverse proxy, Miren, or another
-platform.
+(the default), a single instance behind your own reverse proxy, Docker, or
+another platform.
 
 ## Native iOS & macOS app
 
@@ -214,66 +214,48 @@ LCHAT_DB=/srv/lchat/lchat.db ADDR=:1747 ./lchat     # via a systemd unit in prac
 Then proxy `https://chat.example.com` → `127.0.0.1:1747` (Caddy gets you TLS in
 two lines).
 
-### Miren
+### Docker
 
-[Miren](https://miren.dev) is a managed container platform: it builds the
-container, runs it, and handles routing + TLS, so you don't run a reverse proxy
-yourself. This repo ships a `Dockerfile` and `.miren/app.toml` ready to go.
+The repo ships a `Dockerfile`: a fully static binary in a distroless image
+(~2MB of image around the binary, no shell), running as a **non-root** user.
+Runtime config is env vars:
 
-Runtime config is via env vars, so it doesn't matter how Miren launches the
-binary:
-
-- `LCHAT_DB` — SQLite path; point it at the persistent disk (`/data/lchat.db`)
-- `LCHAT_ADMIN_TOKEN` — admin token, set with `miren ... -e LCHAT_ADMIN_TOKEN=…`
-- `ADDR` — listen address (defaults to `:1747`, matching the declared port)
+- `LCHAT_DB` — SQLite path; point it at the persistent volume (`/data/lchat.db`)
+- `LCHAT_ADMIN_TOKEN` — admin token
+- `ADDR` — listen address (defaults to `:1747`, matching the exposed port)
 
 > **Gotcha (learned the hard way):** the env var is `LCHAT_ADMIN_TOKEN`, *not*
-> `ADMIN_TOKEN`. Miren auto-provisions its own secret for a bare `ADMIN_TOKEN`
-> (it's "referenced in code") and injects that, silently overriding whatever you
-> set. The `LCHAT_` prefix dodges that. Also set it with `-e` (a plain env var) —
-> Miren stores `-s`/sensitive vars but does **not** inject them into the container.
-
-The SQLite file lives on a persistent **disk** (`.miren/app.toml` declares one
-at `/data`). Keep this service at a **single replica** — SQLite has one writer,
-which matches Miren's exclusive-lease disks.
+> `ADMIN_TOKEN`. Some container platforms auto-provision their own secret for a
+> bare `ADMIN_TOKEN` ("referenced in code") and inject that, silently overriding
+> whatever you set. The `LCHAT_` prefix dodges that.
 
 ```sh
-# 1. Point the CLI at your Miren cluster, then from the repo root:
-miren init                 # generates a schema-correct .miren/app.toml — merge
-                           # in the [[disks]] and [[env]] blocks from this repo
-miren deploy --analyze     # confirm Miren detects the build + port
-
-# 2. Generate a URL-safe admin token (it goes in a URL #fragment):
+# 1. Build, and generate a URL-safe admin token (it goes in a URL #fragment):
+docker build -t lchat .
 TOKEN=$(openssl rand -base64 32 | tr -d '\n' | tr '+/' '-_' | tr -d '=')
 
-# 3. Deploy (pass the token as a plain -e env var) and attach the domain:
-miren deploy -e LCHAT_DB=/data/lchat.db -e "LCHAT_ADMIN_TOKEN=$TOKEN"
-miren route set group.example.com lchat
+# 2. Run with a named volume for the database:
+docker run -d --name lchat --restart unless-stopped \
+  -p 127.0.0.1:1747:1747 \
+  -v lchat-data:/data \
+  -e LCHAT_DB=/data/lchat.db -e "LCHAT_ADMIN_TOKEN=$TOKEN" \
+  lchat
 # Your admin URL is then: https://group.example.com/admin#token=$TOKEN
 ```
 
-Then point DNS for `group.example.com` at the cluster (a CNAME to the
-`*.miren.systems` hostname Miren prints, or an A record to the server IP). Once
-DNS resolves, Miren provisions TLS automatically.
+Then terminate TLS in front of it exactly as in the reverse-proxy section
+above (`https://group.example.com` → `127.0.0.1:1747`; make sure the proxy
+passes the `/ws` WebSocket upgrade).
 
-**Updating later (no data loss):** just run `miren deploy` again — a normal deploy
-**preserves the disk**, so SQLite (messages, invites, push subscriptions, VAPID
-keys, group name) all survive. **Do not `miren app delete` to update** — that
-deletes the disk and wipes everything; use it only to intentionally reset.
+The container runs as uid 65532, and `/data` in the image is owned by that
+user — a **named volume** (as above) inherits the ownership on first use. If
+you'd rather **bind-mount** a host directory, chown it first
+(`chown 65532:65532 /srv/lchat-data`). Keep the service at a **single
+replica** — SQLite has one writer.
 
-**More instances from one repo:** `./deploy/miren.sh <name> <name>.example.com`
-gives each its own app + disk + token + route (re-run it to update an instance;
-it preserves that instance's data too).
-
-Your admin URL is then:
-
-```
-https://group.example.com/admin#token=<ADMIN_TOKEN>
-```
-
-> WebSockets: the live feed uses a standard HTTP upgrade on `/ws`. Miren's
-> router proxies this fine; if the feed ever shows "Reconnecting…" forever,
-> that's the first thing to check.
+**Updating later (no data loss):** rebuild and recreate the container; the
+volume (messages, invites, push subscriptions, VAPID keys, group name)
+survives. Only deleting the *volume* wipes data.
 
 ### Other platforms (Fly.io, Render, Railway, Heroku, …)
 

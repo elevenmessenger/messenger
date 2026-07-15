@@ -153,8 +153,12 @@ fi
 NOTES_ARG=(--notes "$APP_NAME $VERSION for macOS.")
 [ -n "$NOTES_MD" ] && NOTES_ARG=(--notes-file "$NOTES_MD")
 
+# --latest (explicit): Sparkle's SUFeedURL is releases/latest/download/
+# appcast.xml, so the Mac release must always hold the repo's "latest"
+# pointer — server releases publish with --latest=false for the same reason
+# (release-server.sh; the pointer theft 404'd every Mac's update check).
 gh release create "v$VERSION" -R "$RELEASES_REPO" \
-  --title "$APP_NAME $VERSION" "${NOTES_ARG[@]}" \
+  --title "$APP_NAME $VERSION" "${NOTES_ARG[@]}" --latest \
   "$APPCAST_DIR/$APP_NAME-$VERSION.dmg" "$APPCAST_DIR/appcast.xml"
 
 echo

@@ -1102,7 +1102,9 @@ public final class ChatFeedModel: ObservableObject {
                 }
             }
         case "typing":
-            // The dedicated relay frame (bots use this path) — same payload.
+            // The dedicated relay frame — legacy-client compat only; everything
+            // current (web, native, both bot sidecars) sends the chat.typing
+            // ephemeral instead. Same payload, so fold it the same way.
             if let blob = frame.blob { foldTypingBlob(blob) }
         case "edit":
             guard let id = frame.id, let blob = frame.blob, let key else { return }

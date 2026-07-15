@@ -1,6 +1,6 @@
 // Tests for Eleven's guided tour (client-side flow).  node test/tutorial.test.mjs
 import assert from "node:assert/strict";
-import { startTour } from "../web/static/apps/tutorial.js";
+import { startTour } from "../web/static/tutorial.js";
 import { runCommand, commandCatalog, setDefaultBot } from "../web/static/apps.js";
 
 let failures = 0;

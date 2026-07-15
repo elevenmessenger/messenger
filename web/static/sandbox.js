@@ -1051,8 +1051,12 @@ export async function deployMemberApp(source, opts = {}) {
     return { error: "couldn't reach the server" };
   }
   if (!res.ok) {
-    if (res.status === 403) return { error: updating ? "only the app's author can update it" : "you've reached your app limit" };
-    return { error: `deploy was rejected (${res.status})` };
+    // The server says why in httpError's {error} body — the feature gates
+    // ("making your own apps is turned off for this space"), the app caps,
+    // author-only updates. Show its words rather than guessing from the
+    // status (a guessed "app limit" on a gated 403 misleads).
+    const msg = await res.json().then((j) => (j && j.error) || "").catch(() => "");
+    return { error: msg || `deploy was rejected (${res.status})` };
   }
   // A brand-new app registers live so it's usable without a reload (and we
   // suppress this client's own apps_changed reload). An UPDATE changes code the

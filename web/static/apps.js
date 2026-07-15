@@ -92,9 +92,11 @@ injectStyles(
 .cmd-panel-title { font-weight: 600; flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cmd-panel-extra { flex: 0 0 auto; display: flex; align-items: center; }
 .cmd-panel-x {
-  flex: 0 0 auto; border: none; background: none; color: var(--muted);
-  font-size: 16px; line-height: 1; padding: 2px 4px; cursor: pointer; border-radius: 6px;
+  flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center;
+  border: none; background: none; color: var(--muted);
+  font-size: 16px; line-height: 1; padding: 4px; cursor: pointer; border-radius: 6px;
 }
+.cmd-panel-x svg { width: 16px; height: 16px; display: block; }
 .cmd-panel-x:hover { color: var(--ink); background: var(--bubble-them); }
 .cmd-panel-body { padding: 8px 14px 10px; max-height: 34vh; overflow-y: auto; }
 /* The side placement: a full-height right column — a vertical sidebar for

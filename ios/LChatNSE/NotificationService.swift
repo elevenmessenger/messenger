@@ -98,7 +98,10 @@ final class NotificationService: UNNotificationServiceExtension {
         }
 
         let sender = senderName(payload.uid, payload.name) ?? "Someone"
-        var text = payload.text ?? ""
+        // Plain projection, not raw text — a notification body shows the
+        // composer's opt-out escapes and markdown marks otherwise (same rule
+        // as the sidebar previews).
+        var text = markdownPlainText(payload.text ?? "")
         if text.isEmpty {
             let n = payload.attachments?.count ?? 0
             text = n > 0 ? (n == 1 ? "📎 Attachment" : "📎 \(n) attachments") : "New message"

@@ -254,7 +254,7 @@ func runTunnelCmd(args []string) {
 	}
 	_ = os.Chmod(*socket, 0o660)
 	fmt.Printf("tunnel gateway: %s (control %s, minting try-*.%s)\n", *socket, *host, *domain)
-	srv := &http.Server{Handler: gw}
+	srv := &http.Server{Handler: gw, ReadHeaderTimeout: 10 * time.Second}
 	if err := srv.Serve(ln); err != nil {
 		die("tunnel serve: %v", err)
 	}

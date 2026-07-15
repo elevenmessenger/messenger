@@ -17,7 +17,8 @@ type fakePay struct {
 	switched    [][2]string // (extSub, newPriceRef) pairs seen by SwitchLevel
 	cancelled   []string
 	resumed     []string
-	events      []SubEvent // returned by the next ParseWebhook
+	events      []SubEvent          // returned by the next ParseWebhook
+	subStates   map[string]SubEvent // SubState fixtures: extSub → current provider truth
 }
 
 func (f *fakePay) Configured() bool { return true }
@@ -43,6 +44,10 @@ func (f *fakePay) PortalURL(context.Context, string, string) (string, error) {
 	return "https://portal.example/x", nil
 }
 func (f *fakePay) ParseWebhook(string, []byte) ([]SubEvent, error) { return f.events, nil }
+func (f *fakePay) SubState(_ context.Context, extSub string) (SubEvent, bool, error) {
+	ev, ok := f.subStates[extSub]
+	return ev, ok, nil
+}
 
 // mkTierMember seeds a level + a keyed member; returns (tierID, uid).
 func seedTierAndMember(t *testing.T, srv *Server, level, label string) (string, string) {
@@ -399,6 +404,10 @@ func TestCheckoutFirstDeliveryKeepsPeriodEnd(t *testing.T) {
 	tid, uid := seedTierAndMember(t, srv, "Gold", "cara")
 	now := int64(2_000_000)
 	month := int64(30 * 24 * 3600)
+	// Receipts resolve to provider truth now; give the fake the sub's state.
+	srv.pay = &fakePay{subStates: map[string]SubEvent{
+		"subX": {Status: "active", CurrentPeriodEnd: now + month},
+	}}
 
 	// Delivered first: the checkout receipt, stamped now (later than the
 	// subscription.created it reports on).
@@ -482,5 +491,97 @@ func TestLevelSwitchResetsWatermark(t *testing.T) {
 		Status: "canceled", Deleted: true, Created: now + 2}, now+2))
 	if e, ok := srv.db.memberEntitlement(tidSilver, uid); ok && e.Status == "active" {
 		t.Fatalf("subA's cancel was dropped by the displaced sub's stale watermark (status=%q)", e.Status)
+	}
+}
+
+// TestCheckoutReceiptCannotResurrect pins the resurrection hole the #846
+// review confirmed: a checkout receipt redelivered after the subscription was
+// deleted and the membership revoked must not re-create it — receipts resolve
+// to provider truth before folding.
+func TestCheckoutReceiptCannotResurrect(t *testing.T) {
+	_, srv := newTestServer(t)
+	tid, uid := seedTierAndMember(t, srv, "Gold", "elif")
+	now := int64(4_000_000)
+	fake := &fakePay{subStates: map[string]SubEvent{}}
+	srv.pay = fake
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("applyWebhookEvent: %v", err)
+		}
+	}
+	// Subscribe, then the sub is deleted at the provider → revoked, row gone.
+	must(srv.applyWebhookEvent(context.Background(), SubEvent{ExtSub: "subY", ExtCustomer: "c", UserRef: uid, TierRef: tid,
+		Status: "active", CurrentPeriodEnd: now + 1000, AllowCreate: true, Created: now}, now))
+	must(srv.applyWebhookEvent(context.Background(), SubEvent{ExtSub: "subY", UserRef: uid, TierRef: tid,
+		Status: "canceled", Deleted: true, Created: now + 10}, now+10))
+	if _, ok := srv.db.memberEntitlement(tid, uid); ok {
+		t.Fatalf("membership should be revoked after the delete")
+	}
+	// Stripe retries the receipt; the provider no longer knows the sub.
+	must(srv.applyWebhookEvent(context.Background(), SubEvent{ExtSub: "subY", ExtCustomer: "c", UserRef: uid, TierRef: tid,
+		Status: "active", AllowCreate: true, Checkout: true, Created: now + 1}, now+20))
+	if _, ok := srv.db.memberEntitlement(tid, uid); ok {
+		t.Fatalf("redelivered checkout receipt resurrected a revoked membership (sub unknown at provider)")
+	}
+	// Even when the provider still knows the sub — as canceled — nothing sticks.
+	fake.subStates["subY"] = SubEvent{Status: "canceled"}
+	must(srv.applyWebhookEvent(context.Background(), SubEvent{ExtSub: "subY", ExtCustomer: "c", UserRef: uid, TierRef: tid,
+		Status: "active", AllowCreate: true, Checkout: true, Created: now + 2}, now+20))
+	if e, ok := srv.db.memberEntitlement(tid, uid); ok && e.Status == "active" {
+		t.Fatalf("canceled-at-provider receipt granted access (status=%q)", e.Status)
+	}
+}
+
+// TestCheckoutReceiptResolvesRealState: a receipt whose subscription events
+// never arrive (lost past the provider's retry window) still lands the real
+// period end — the row stays sweepable instead of immortal.
+func TestCheckoutReceiptResolvesRealState(t *testing.T) {
+	_, srv := newTestServer(t)
+	tid, uid := seedTierAndMember(t, srv, "Gold", "hana")
+	now := int64(5_000_000)
+	srv.pay = &fakePay{subStates: map[string]SubEvent{
+		"subZ": {Status: "active", CurrentPeriodEnd: now + 500},
+	}}
+	if err := srv.applyWebhookEvent(context.Background(), SubEvent{ExtSub: "subZ", ExtCustomer: "c", UserRef: uid, TierRef: tid,
+		Status: "active", AllowCreate: true, Checkout: true, Created: now}, now); err != nil {
+		t.Fatalf("applyWebhookEvent: %v", err)
+	}
+	e, ok := srv.db.memberEntitlement(tid, uid)
+	if !ok || e.Status != "active" || e.PaidUntil != now+500 {
+		t.Fatalf("receipt did not resolve to provider truth: ok=%v status=%q paid_until=%d", ok, e.Status, e.PaidUntil)
+	}
+	if e.EventTS != 0 {
+		t.Fatalf("receipt advanced the watermark (EventTS=%d)", e.EventTS)
+	}
+}
+
+// TestBillingSweepRepairsLostLifecycle: rows stuck active with no period end
+// are re-fetched from the provider and folded — or revoked when the provider
+// no longer knows the sub.
+func TestBillingSweepRepairsLostLifecycle(t *testing.T) {
+	_, srv := newTestServer(t)
+	tidA, uidA := seedTierAndMember(t, srv, "Gold", "fay")
+	tidB, uidB := seedTierAndMember(t, srv, "Silver", "gus")
+	now := int64(6_000_000)
+	// Two poisoned rows: active, sub tracked, no period end (the pre-fix state).
+	for _, r := range []struct{ sub, tid, uid string }{{"sA", tidA, uidA}, {"sB", tidB, uidB}} {
+		if _, err := applySubEvent(srv.db, SubEvent{ExtSub: r.sub, ExtCustomer: "c", Status: "active"}, r.tid, r.uid, now); err != nil {
+			t.Fatalf("seed: %v", err)
+		}
+		if err := srv.db.assignTier(r.tid, r.uid, "stripe"); err != nil {
+			t.Fatalf("assignTier: %v", err)
+		}
+	}
+	// The provider knows sA (active, real period end); sB is gone.
+	srv.pay = &fakePay{subStates: map[string]SubEvent{
+		"sA": {Status: "active", CurrentPeriodEnd: now + 900},
+	}}
+	srv.runBillingSweep(now)
+	if e, ok := srv.db.memberEntitlement(tidA, uidA); !ok || e.PaidUntil != now+900 {
+		t.Fatalf("repair did not restore sA's period end (ok=%v paid_until=%d)", ok, e.PaidUntil)
+	}
+	if _, ok := srv.db.memberEntitlement(tidB, uidB); ok {
+		t.Fatalf("repair kept a membership whose sub the provider no longer knows")
 	}
 }
