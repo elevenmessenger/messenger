@@ -2473,7 +2473,11 @@ button.danger { background: transparent; border: 1px solid var(--danger); color:
 }
 .sheet { max-width: 460px; width: 100%; max-height: 82vh; overflow-y: auto; }
 .sheet-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
+/* A sheet's title spaces the same whether or not it's wrapped in a .sheet-head:
+   most sheets write a bare <h2>, and the browser's default heading margin then
+   pushed it far off the card's top padding. Both shapes now leave 10px below. */
 .sheet-head h2 { margin: 0; }
+.sheet > h2:first-child { margin: 0 0 10px; }
 .linkish { background: transparent; color: var(--link); padding: 6px 8px; font-weight: 600; }
 .sheet-input { margin-bottom: 10px; }
 /* The quick forms ("Fill in a form instead"): labelled fields over the shared
