@@ -28,9 +28,6 @@ struct RootView: View {
     // first responder, so .onKeyPress/.onExitCommand never fire here.
     @State private var createEscMonitor: Any?
 
-    // A file drag is over the window — drives the "drop to send" affordance.
-    @State private var dropTargeted = false
-
     // The goes-to-eleven create flow. The WHOLE pipeline (provision → claim →
     // setup_complete) runs inside `create`, under "Building your space" — the
     // instance is persisted (and vault-pushed) before success is ever shown.
@@ -127,15 +124,9 @@ struct RootView: View {
         // the hosting view's region wherever they overlapped it — the "drops
         // only catch in a strip above the composer" bug. Topmost in the view
         // tree, this catcher wins everywhere; clicks fall straight through it.
-        .overlay {
-            if dropTargeted {
-                WindowDropHint()
-            }
-        }
-        .animation(.easeOut(duration: 0.15), value: dropTargeted)
+        // No hover overlay — the drag's + badge is affordance enough.
         .overlay {
             WindowDropZone(
-                isTargeted: $dropTargeted,
                 // The create takeover owns the window; a drop would stage
                 // invisibly into the pane underneath it.
                 canDrop: { createModel == nil && PaneDropRouter.shared.canDrop(over: selectedPaneKey(app)) },
@@ -264,7 +255,6 @@ private struct PaneDropDelegate: DropDelegate {
 // mouse events keep falling through to the real UI (drag-destination search
 // walks registered frames, not the hitTest override).
 private struct WindowDropZone: NSViewRepresentable {
-    @Binding var isTargeted: Bool
     var canDrop: () -> Bool
     var perform: (NSPasteboard) -> Bool
 
@@ -273,16 +263,12 @@ private struct WindowDropZone: NSViewRepresentable {
     func updateNSView(_ view: DropCatcherView, context: Context) {
         view.canDrop = canDrop
         view.perform = perform
-        view.onTargeted = { [binding = $isTargeted] on in
-            if binding.wrappedValue != on { binding.wrappedValue = on }
-        }
     }
 }
 
 private final class DropCatcherView: NSView {
     var canDrop: () -> Bool = { false }
     var perform: (NSPasteboard) -> Bool = { _ in false }
-    var onTargeted: (Bool) -> Void = { _ in }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -296,41 +282,12 @@ private final class DropCatcherView: NSView {
 
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
         // A drag that STARTED here (an image pulled out of a bubble, a rail
-        // reorder) is leaving, not arriving — don't curtain the window with
-        // the drop hint for it.
+        // reorder) is leaving, not arriving — never a drop-to-attach.
         guard sender.draggingSource == nil, canDrop() else { return [] }
-        onTargeted(true)
         return .copy
     }
-    override func draggingExited(_ sender: NSDraggingInfo?) { onTargeted(false) }
-    override func draggingEnded(_ sender: NSDraggingInfo) { onTargeted(false) }
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
-        onTargeted(false)
-        return perform(sender.draggingPasteboard)
-    }
-}
-
-// The web app's "Drop a photo or file to send" affordance, macOS-dressed:
-// a dashed accent border inset from the window edge with a floating label.
-// Pure drawing — the catcher above owns the drag itself.
-private struct WindowDropHint: View {
-    var body: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(Color.accentColor.opacity(0.8),
-                              style: StrokeStyle(lineWidth: 2, dash: [7, 5]))
-                .padding(10)
-            Label("Drop a photo or file to send", systemImage: "paperclip")
-                .font(.system(size: 13, weight: .semibold))
-                .padding(.horizontal, 14)
-                .padding(.vertical, 9)
-                .background(Capsule().fill(.regularMaterial))
-                .overlay(Capsule().strokeBorder(.primary.opacity(0.1)))
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color.accentColor.opacity(0.06))
-        .allowsHitTesting(false)
-        .transition(.opacity)
+        perform(sender.draggingPasteboard)
     }
 }
 
