@@ -102,7 +102,7 @@ func TestFoldNeverMutates(t *testing.T) {
 		{"type": "vault.add", "id": "s1", "aid": "a1", "label": "WiFi", "value": "hunter2"},
 	})
 	s1 := Fold(s0, Event{"type": "vault.lock", "aid": "a2", "pub": "p",
-		"wrap": map[string]any{"id": "w1", "kind": "passkey", "wrapped": "x"},
+		"wrap":   map[string]any{"id": "w1", "kind": "passkey", "wrapped": "x"},
 		"sealed": map[string]any{"s1": "sealed-blob"}})
 	if s0.Items[0].Value != "hunter2" || s0.Items[0].Sealed != "" {
 		t.Fatal("Fold mutated the prior state's item")
