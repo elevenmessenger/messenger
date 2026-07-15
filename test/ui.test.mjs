@@ -27,6 +27,7 @@ import {
   normalizeTextSize,
   TEXT_SIZES,
   DEFAULT_TEXT_SIZE,
+  visibleChips,
 } from "../web/static/ui.js";
 
 let failures = 0;
@@ -426,6 +427,23 @@ await test("capAllows: a connection's cap is the grant ceiling", () => {
   // …except legacy cap-less connections, which keep their old behaviour.
   assert.equal(capAllows(undefined, "write"), true);
   assert.equal(capAllows(null, "write"), true);
+});
+
+await test("visibleChips drops a chip that went stale without ever being tapped", () => {
+  const live = { label: "Continue", stale: () => false };
+  const tappedAndSpent = { label: "It didn't work — skip for now", stale: () => true, tapped: true };
+  const autoResolvedNeverTapped = { label: "It didn't work — skip for now", stale: () => true, tapped: false };
+  const visible = visibleChips([live, tappedAndSpent, autoResolvedNeverTapped]);
+  assert.deepEqual(visible, [live, tappedAndSpent]);
+});
+
+await test("visibleChips keeps everything live, and handles missing/empty input", () => {
+  const a = { label: "A", stale: () => false };
+  const b = { label: "B" }; // no stale() at all — a chip that can never go stale
+  assert.deepEqual(visibleChips([a, b]), [a, b]);
+  assert.deepEqual(visibleChips([]), []);
+  assert.deepEqual(visibleChips(null), []);
+  assert.deepEqual(visibleChips(undefined), []);
 });
 
 console.log(failures === 0 ? "\nALL PASSED" : `\n${failures} FAILED`);
