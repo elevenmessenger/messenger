@@ -8,6 +8,7 @@ import (
 	"database/sql"
 	"embed"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -92,6 +93,9 @@ type Server struct {
 	apns        apnsSender // nil unless APNs (direct p8 or relay) is configured
 	maxUpload   int64      // per-upload attachment cap (LCHAT_MAX_UPLOAD_BYTES)
 	blobQuota   int64      // per-instance total blob-bytes ceiling (LCHAT_BLOB_QUOTA_BYTES)
+	// blobMirrorKick nudges the blob mirror sweep after an upload
+	// (blobmirror.go, #992). Nil unless the store is mirrored.
+	blobMirrorKick chan struct{}
 	// The usage-pipe relay (usage.go, #857): where sidecar usage reports go
 	// and the per-space meter token that authenticates them. Pushed into the
 	// env by the provisioner; empty = unmetered (self-hosted / BYO key).
@@ -316,6 +320,9 @@ func main() {
 	go s.runUpdateChecker()
 	// Presence idle sweep (presence.go). Tests call sweepPresence directly.
 	go s.runPresenceSweeper()
+	// Blob mirror + audit sweeps (blobmirror.go, #992). No-op unless the
+	// store is mirrored; tests call mirrorOnce/auditBlobsOnce directly.
+	s.startBlobMirror()
 	// Tamper evidence: fold new journal rows into signed checkpoints
 	// (checkpoint.go). Tests call sweepCheckpoint directly.
 	go s.runCheckpointer()
@@ -2905,13 +2912,15 @@ func (s *Server) uploadBlob(w http.ResponseWriter, r *http.Request) {
 	}
 	// Stream into a staged store write (never buffer a whole video in RAM);
 	// commit under the id only once it's fully written, so a partial/aborted
-	// upload is never served.
+	// upload is never served. The sha256 rides the same pass — it's the
+	// integrity anchor the blob mirror/audit sweeps verify against (#992).
 	blob, err := s.db.blobs.create()
 	if err != nil {
 		httpError(w, http.StatusInternalServerError, "storage error")
 		return
 	}
-	size, err := io.Copy(blob, r.Body)
+	hasher := sha256.New()
+	size, err := io.Copy(io.MultiWriter(blob, hasher), r.Body)
 	if err != nil {
 		blob.abort()
 		// MaxBytesReader trips here when the body exceeds the cap.
@@ -2936,11 +2945,12 @@ func (s *Server) uploadBlob(w http.ResponseWriter, r *http.Request) {
 	// Tag with the (server-known, non-secret) thread id so the blob can be GC'd
 	// with its thread / when the referencing message is deleted. Optional: avatar
 	// uploads carry no thread.
-	if err := s.db.recordBlob(id, r.URL.Query().Get("thread"), size); err != nil {
+	if err := s.db.recordBlob(id, r.URL.Query().Get("thread"), size, hex.EncodeToString(hasher.Sum(nil))); err != nil {
 		_ = s.db.blobs.remove(id)
 		httpError(w, http.StatusInternalServerError, "db error")
 		return
 	}
+	s.kickBlobMirror() // a fresh blob mirrors promptly while the space is awake
 	writeJSON(w, http.StatusOK, map[string]any{"id": id})
 }
 
