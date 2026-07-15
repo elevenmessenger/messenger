@@ -203,6 +203,14 @@ export async function editGroup() {
   cancel.onclick = () => backdrop.remove();
   const save = document.createElement("button");
   save.textContent = "Save";
+  // Enter in the name field submits, like any rename dialog (blur first so the
+  // trimmed value is read).
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      save.click();
+    }
+  });
   save.onclick = async () => {
     const next = input.value.trim();
     const flipOpen = openCb && openCb.checked !== (t.visibility === "open");
