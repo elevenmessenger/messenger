@@ -4,14 +4,19 @@
 // state via shellstate.js; navigation to a result's thread is the injected
 // openThread hook (the one shell behaviour this needs).
 import { SearchIndex, snippetFor } from "/static/search.js";
-import { allMessages as storeAllMessages } from "/static/store.js";
+import { allMessages as storeAllMessages, getBackfillMark as storeBackfillMark, runBackfill as storeRunBackfill } from "/static/store.js";
 import { decrypt } from "/static/crypto.js";
 import { scrollToMessage } from "/static/apps/chat.js";
 import { session, threads, threadKeys, myUserId, threadName } from "/static/shellstate.js";
+import { relTime } from "/static/format.js";
 
+// The three shell behaviours search rides: navigation into a result's thread,
+// the chat-thread predicate, and scroll-back paging for the deep walk.
 let openThreadFn = () => {};
-export function onSearchOpen(fn) {
-  openThreadFn = fn;
+let chatAppFor = () => null;
+let chatAppLoadOlder = async () => {};
+export function wireSearch(deps) {
+  ({ openThread: openThreadFn, chatAppFor, chatAppLoadOlder } = deps);
 }
 
 // ---- message search (#586) -------------------------------------------------
