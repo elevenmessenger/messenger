@@ -1003,9 +1003,10 @@ export function addPeople() {
 //      STAY CLICKABLE — tapping any button explains in the panel what that
 //      place means, and a dimmed one explains exactly WHY it isn't available
 //      (the app's own placeNote, an inferred reason for credential-backed
-//      apps, no-chat-behind-this-menu, the admins-only policy…). An available
-//      option puts the real action (Open / Add / Remove) in the sheet's
-//      right-aligned footer, so reading and doing are one motion.
+//      apps, no-chat-behind-this-menu, the admins-only policy…). The sheet's
+//      right-aligned footer always shows the selected place's action (Open /
+//      Add / Remove) — live when it can act, disabled when it can't — so
+//      reading and doing are one motion and nothing just vanishes.
 //
 // Adds/removes are EVENTS in the target place's encrypted log (groupapps.* in
 // this chat's, spaceapps.* in the hidden space thread's) — every member folds
@@ -1043,9 +1044,12 @@ export function manageGroupApps(opts = {}) {
   foot.className = "sheet-foot place-foot";
   card.appendChild(foot);
 
-  // What each PLACE means for `app`, from here: { ok, text, action? }. The
+  // What each PLACE means for `app`, from here: { ok, text, action }. The
   // text ALWAYS renders — that's the panel's whole job — saying what the
-  // action does when it's available, or exactly why it isn't right now.
+  // action does when it's available, or exactly why it isn't right now. The
+  // action ALWAYS carries the would-be label too: an unavailable place still
+  // shows its button in the footer, disabled — the option exists, the panel
+  // says why it can't act, and nothing pretends otherwise.
   const optionState = (app, opt) => {
     const title = app.title || app.name;
     // The builder's own reason an app skips a place, else an inferred one for
@@ -1056,7 +1060,7 @@ export function manageGroupApps(opts = {}) {
         ? "Works through your own linked account — each person connects their own, so there's no shared copy to add."
         : "This app's builder hasn't enabled this place yet.");
     if (opt === "open") {
-      if (!app.personal) return { ok: false, text: builderWhy };
+      if (!app.personal) return { ok: false, text: builderWhy, action: { label: "Open" } };
       return {
         ok: true,
         text: `Your own private ${title} — a copy only you can see, in your sidebar.`,
@@ -1072,9 +1076,11 @@ export function manageGroupApps(opts = {}) {
       };
     }
     if (opt === "chat") {
-      if (!chat) return { ok: false, text: "There's no chat behind this menu — open the chat you want, then ⋮ → Apps there." };
-      if (!isGroup) return { ok: false, text: "Sharing into a chat works in group chats — this is a direct message." };
-      if (!app.groupCapable) return { ok: false, text: builderWhy };
+      if (!chat)
+        return { ok: false, text: "There's no chat behind this menu — open the chat you want, then ⋮ → Apps there.", action: { label: "Add to this chat" } };
+      if (!isGroup)
+        return { ok: false, text: "Sharing into a chat works in group chats — this is a direct message.", action: { label: "Add to this chat" } };
+      if (!app.groupCapable) return { ok: false, text: builderWhy, action: { label: "Add to this chat" } };
       if (groupAppsFor(tid).some((a) => a.name === app.name)) {
         return {
           ok: true,
@@ -1089,7 +1095,7 @@ export function manageGroupApps(opts = {}) {
       };
     }
     // opt === "space"
-    if (!app.spaceCapable) return { ok: false, text: builderWhy };
+    if (!app.spaceCapable) return { ok: false, text: builderWhy, action: { label: "Add for everyone" } };
     const inSpace = spaceAppsFor().some((a) => a.name === app.name);
     const info = inSpace ? spaceAppInfo(app.name) : null;
     const by = info && info.by ? ` Added for everyone by ${info.by}.` : "";
@@ -1099,6 +1105,8 @@ export function manageGroupApps(opts = {}) {
         text:
           (inSpace ? `One copy for the whole space, in everyone's sidebar.${by} ` : "") +
           "Only admins can add or remove apps for everyone in this space.",
+        // The act a non-admin is being told about — visible, just not theirs.
+        action: inSpace ? { label: "Remove for everyone", secondary: true } : { label: "Add for everyone" },
       };
     }
     if (inSpace) {
@@ -1203,12 +1211,15 @@ export function manageGroupApps(opts = {}) {
         const p = document.createElement("p");
         p.textContent = st.text;
         panel.appendChild(p);
+        // The footer always shows the selected place's action — disabled
+        // when the place can't act here, so the button never just vanishes
+        // (the panel above says why it's off).
         foot.textContent = "";
-        if (st.ok && st.action) {
-          const act = document.createElement("button");
-          act.type = "button";
-          act.textContent = st.action.label;
-          if (st.action.secondary) act.className = "secondary";
+        const act = document.createElement("button");
+        act.type = "button";
+        act.textContent = st.action.label;
+        if (st.action.secondary) act.className = "secondary";
+        if (st.ok && st.action.run) {
           act.onclick = async () => {
             act.disabled = true;
             // Truthy = the event was sent (or the thread opened) — the echo
@@ -1220,8 +1231,10 @@ export function manageGroupApps(opts = {}) {
             act.disabled = false;
             act.textContent = "Couldn't send — try again";
           };
-          foot.appendChild(act);
+        } else {
+          act.disabled = true;
         }
+        foot.appendChild(act);
       };
       for (const [opt, label] of [
         ["open", "Open"],
