@@ -69,10 +69,14 @@ public *ledger* repo is still roadmap — see `docs/planet-scale.md`).
 
 Pieces: generator `deploy/status-publish.sh` (box timer, mirrors
 `deploy/fleet-backup.sh`), viewer pages `web/status/`, bucket + IAM
-`infra/prod/status.tf`, contract test `test/status-contract.test.mjs`. All eight
+`infra/prod/status.tf`, contract test `test/status-contract.test.mjs`. All the
 pages share one stylesheet, `web/status/status.css` — the design tokens, the
 brand masthead, the eight-item nav that steps through every dashboard, and the
-common components (tiles, bar lists, notes, footer). Each page keeps only a
+common components (tiles, bar lists, notes, footer). (`milestones.html` — the
+curated timeline of key moments, each entry deep-linking its ledger session
+via `prompts.html#s=<id>` — is deliberately *not* in the nav: it's a sub-page
+of the prompt ledger, linked from the ledger's home view, hand-appended as
+moments land and never generated.) Each page keeps only a
 small inline `<style>` for its own bits. It's same-origin in the status bucket
 (no third-party request — the privacy line holds), and the publish script
 uploads it *before* the pages so a page is never served ahead of its styles.
