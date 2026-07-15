@@ -51,6 +51,7 @@ import { richTokens, blockTokens, firstLink, replySnippet, formatBytes, autoGrou
 import { emojify, emojiMatches } from "/static/emoji.js";
 import { startBootScene, finishBootScene } from "/static/bootscene.js";
 import { processImage, videoMeta } from "/static/media.js";
+import { plainText as mdPlainText } from "/static/markdown.js";
 import { createIntegrity } from "/static/integrity.js";
 import {
   registerFloorCommand,
@@ -2428,7 +2429,10 @@ window.lchatPaletteRun = (kind, id) => {
 
 // A one-line snippet for the chat list: "Name: text" in groups, just text in DMs.
 function previewText(t, data) {
-  let body = (data.text || "").replace(/\s+/g, " ").trim();
+  // Through the markdown plain projection, never raw: raw text leaks the
+  // composer's opt-out escapes as visible backslashes (\*lit\*), and shows
+  // the marks the bubble renders as styling.
+  let body = mdPlainText(data.text || "").replace(/\s+/g, " ").trim();
   // The feed shows @mentions as the viewer's own names for people (#577); the
   // plain-text preview says the same thing (also rides into native notify).
   body = translateMentions(body, nicknameRenames());

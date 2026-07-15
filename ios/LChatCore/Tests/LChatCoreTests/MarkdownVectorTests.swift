@@ -16,6 +16,7 @@ final class MarkdownVectorTests: XCTestCase {
         let name: String
         let input: String
         let tree: [MDBlock]
+        let plain: String? // pins markdownPlainText (previews/notifications) when present
         let note: String?
     }
 
@@ -48,6 +49,10 @@ final class MarkdownVectorTests: XCTestCase {
                 expected: \(json(v.tree))
                 got:      \(json(got))
                 """)
+            if let plain = v.plain {
+                XCTAssertEqual(markdownPlainText(v.input), plain,
+                               "vector '\(v.name)' plain projection diverged from the web twin")
+            }
         }
     }
 
