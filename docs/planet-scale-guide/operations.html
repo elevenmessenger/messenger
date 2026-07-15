@@ -36,6 +36,11 @@ lchat instances                       # STATUS=failed rows need their last error
 lchat update status                   # AUTO=pinned rows are someone&rsquo;s live experiment — leave them be
                                       # (a throwaway test host is also flagged: lchat add-instance --canary, or lchat canary &lt;host&gt; --on; shows as CANARY in lchat instances)
 
+# Reset a canary to a fresh first-run (the operator-clean wipe — no `rm` in /data):
+lchat reset &lt;host&gt; --yes             # CANARY-ONLY: refuses any instance not flagged (the data-safety gate).
+                                      # Stops the unit, archives its DB to /data/trash (recoverable; env/config kept),
+                                      # restarts fresh, and prints the onboarding link. A real instance can never be reset.
+
 # 4. Is disk comfortable? (disk, not memory, is the binding resource on these boxes)
 df -h /data
 
