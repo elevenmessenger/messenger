@@ -33,6 +33,20 @@ GitHub token is mine." Remove that requirement and the store's reason for
 existing goes with it. A space key is *supposed* to be readable by the space.
 Reaching for the per-member store here would be solving a problem we don't have.
 
+### Why not the Vault?
+
+The Vault is space-capable too, and "one credential shelf for the space" sounds
+like it should host this. It shouldn't, and the line is a **category** one, not a
+UX one: the Vault holds **secrets a person chose to keep** — things a member
+decides are worth storing and would recognise on a shelf. An app key is **config
+the app needs to function**: nobody wants it, the app just can't run without it.
+Filing app config on the members' secret shelf would put an implementation detail
+in a surface people curate, and make one app's data another app's dependency.
+
+Two apps landing on the same trust posture — shared fold state, every member
+reads it, additions attributed — is convergence on *how* to store a shared value,
+not evidence they should share a *store*.
+
 ### The one case the fold doesn't cover
 
 Fold state can't keep a secret from a member of the thread — the guide says so
