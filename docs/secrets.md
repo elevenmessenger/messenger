@@ -84,11 +84,13 @@ private — is `docs/secrets-vault.md`.
 
 ## Bots & integrations
 
-- **`ANTHROPIC_API_KEY`** — sidecar env only; bot code never runs in the
-  server process, so a server compromise doesn't reach it. *Blast radius*:
-  spend on the Anthropic account. *Rotate*: mint at the Anthropic console,
-  swap sidecar envs, restart sidecars (note: a server release alone never
-  restarts sidecars).
+- **`ANTHROPIC_API_KEY`** — sidecar envs, plus (since the AI opt-in, #858)
+  `/data/control.env`: controld's attach-bot step writes it into each fresh
+  sidecar env it stages, so the provisioning daemon must hold it — bot code
+  still never runs in the server process, and no *instance* env ever carries
+  it. *Blast radius*: spend on the Anthropic account. *Rotate*: mint at the
+  Anthropic console, swap sidecar envs + control.env, restart sidecars and
+  `lchat-control` (note: a server release alone never restarts sidecars).
 - **Bot identity keys** — the deliberate exception: real E2EE member keys,
   held in sidecar session state, able to decrypt exactly the threads the bot
   was added to. *Rotate*: there is no key rotation — remove the bot member

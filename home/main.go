@@ -150,8 +150,13 @@ func openStore(dbPath string) (vaultStore, string, error) {
 // it clobbers only a stale socket (nothing listening) and locks it to 0600,
 // mirroring the main binary's listen().
 func serve(addr string, h http.Handler) error {
+	// ReadHeaderTimeout caps how long a client may dribble request headers
+	// (Slowloris): the TCP branch binds straight to public TCP on a container
+	// platform. Same 10s the messenger's own listeners use (main.go).
+	srv := &http.Server{Handler: h, ReadHeaderTimeout: 10 * time.Second}
 	if !strings.HasPrefix(addr, "/") {
-		return http.ListenAndServe(addr, h)
+		srv.Addr = addr
+		return srv.ListenAndServe()
 	}
 	if c, err := net.DialTimeout("unix", addr, 200*time.Millisecond); err == nil {
 		c.Close()
@@ -168,7 +173,7 @@ func serve(addr string, h http.Handler) error {
 	if err := os.Chmod(addr, 0o600); err != nil {
 		return fmt.Errorf("chmod socket %s: %w", addr, err)
 	}
-	return http.Serve(ln, h)
+	return srv.Serve(ln)
 }
 
 // newServer builds the server. stateSecret keys the stateless ceremony/session

@@ -82,15 +82,53 @@ import os from "node:os";
 
 const args = process.argv.slice(2);
 const argAll = (flag) => args.flatMap((a, i) => (a === flag && args[i + 1] ? [args[i + 1]] : []));
-const outRoot = argAll("--out")[0] || null;
+const checkMode = args.includes("check");
+const outRoot = argAll("--out")[0] || (checkMode ? join(os.homedir(), ".cache", "eleven-registry") : null);
 const alsoRoots = argAll("--also");
 const checkOnly = args.includes("--check-only");
 if (!outRoot) {
-  console.error("usage: node tools/prompt-registry.mjs --out <dir> [--check-only] [--also <path>]… [--contributor <name>]");
+  console.error("usage: node tools/prompt-registry.mjs --out <dir> [check] [--check-only] [--also <path>]… [--contributor <name>]");
   process.exit(1);
 }
 
 const git = (a) => execSync("git " + a, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+
+// ---- `check` — the SessionStart staleness nudge ------------------------------
+// Mirrors carbon-tally.mjs `check`: no transcript sweep, no redaction — read
+// the last build's generated_at and print only when this machine is sitting on
+// unpublished sessions going stale (stdout lands in the agent's context; the
+// raw transcripts prune after ~a week). A machine with no corpus at --out
+// (default ~/.cache/eleven-registry) stays silent: publishing is opt-in
+// (docs/status.md § The prompt registry), so the nudge follows that choice,
+// never precedes it. Never fails the session.
+const STALE_DAYS = Number(process.env.LCHAT_REGISTRY_STALE_DAYS || 3);
+if (checkMode) {
+  try {
+    const promptsDir = join(outRoot, "prompts");
+    // Newest generated_at across slug corpora (plus the pre-multi flat layout).
+    const built = Math.max(...readdirSync(promptsDir, { withFileTypes: true })
+      .map((d) => (d.isDirectory() ? join(promptsDir, d.name, "index.json") : d.name === "index.json" ? join(promptsDir, d.name) : null))
+      .filter((p) => p && existsSync(p))
+      .map((p) => Date.parse(JSON.parse(readFileSync(p, "utf8")).generated_at || "")));
+    const days = (Date.now() - built) / 86400e3;
+    if (Number.isFinite(days) && days > STALE_DAYS) {
+      // Only nag over real material: any of this repo's transcripts touched
+      // since the last build (mtime scan — same dir resolution as the build).
+      const root = join(git("rev-parse --path-format=absolute --git-common-dir").trim(), "..");
+      const prefix = root.replace(/[^a-zA-Z0-9]/g, "-");
+      const projects = join(os.homedir(), ".claude", "projects");
+      const grown = readdirSync(projects).filter((d) => d.startsWith(prefix))
+        .flatMap((d) => readdirSync(join(projects, d)).filter((f) => f.endsWith(".jsonl")).map((f) => join(projects, d, f)))
+        .filter((f) => statSync(f).mtimeMs > built).length;
+      if (grown) console.log("Prompt registry is stale: this machine's last build is " + Math.floor(days) +
+        " days old and " + grown + " session transcript(s) have been touched since. Local transcripts prune " +
+        "after ~a week, so, when convenient this session, accrue it: security sweep, build, haiku-subagent " +
+        "summaries for new sessions, rebuild, publish — docs/status.md § The prompt registry (this machine's " +
+        "exact flags are in the operator's notes).");
+    }
+  } catch {} // no corpus yet, or unreadable — not a contributor machine; stay quiet
+  process.exit(0);
+}
 
 // Same public-safe machine label as the carbon tally (never a hostname).
 const NAMES = ["ada", "grace", "alan", "edsger", "radia", "hedy", "katherine", "margaret",

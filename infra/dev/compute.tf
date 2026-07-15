@@ -117,9 +117,22 @@ resource "aws_instance" "dev_box" {
   vpc_security_group_ids = [aws_security_group.dev_box.id]
   iam_instance_profile   = aws_iam_instance_profile.dev_box.name
 
+  # The instance role's credentials are served by IMDS, so require IMDSv2's
+  # session tokens: an SSRF or misconfigured proxy on the box can't read the
+  # role credentials with a bare GET. Hop limit stays at the default 1 —
+  # nothing here runs in containers.
+  metadata_options {
+    http_endpoint = "enabled"
+    http_tokens   = "required"
+  }
+
+  # encrypted forces a replacement of the original (unencrypted) volume —
+  # apply with -replace=aws_instance.dev_box; the box is a disposable pet
+  # (state parks in S3, that's the whole point of the activator proof).
   root_block_device {
     volume_size = 20
     volume_type = "gp3"
+    encrypted   = true
   }
 
   tags = {

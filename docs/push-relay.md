@@ -112,8 +112,9 @@ boot silently disabled. An empty token table is fine (mint after first deploy).
 
 ## Deploy
 
-`./deploy/miren/push.sh push push.elevenmessenger.com` (mirrors `deploy/miren/home.sh`;
-data-safe redeploys preserve the disk — never delete the app to update it). The
-`.p8` + admin token are read from the caller's env and passed with `-e`. DNS
-needs an explicit `push.elevenmessenger.com` A record (no wildcard on that zone,
-like `home`). Operator specifics live in `CLAUDE.local.md`.
+The relay runs as the `lchat-push` systemd service on the router box (unix
+socket, fronted by the router): build the `push` binary, copy it up,
+`systemctl restart lchat-push` — data-safe; the DB and the `.p8` + admin token
+env (`/data/push.env`) are never touched by a redeploy. DNS needs an explicit
+`push.elevenmessenger.com` A record (no wildcard on that zone, like `home`).
+Operator specifics live in `CLAUDE.local.md`.

@@ -41,6 +41,38 @@ resource "aws_s3_bucket_public_access_block" "prod_instances" {
   restrict_public_buckets = true
 }
 
+# TLS-only: deny any request arriving over plain HTTP. The activator's
+# embedded Litestream and the stats publisher both speak HTTPS already —
+# this turns that assumption into policy. A deny-only statement grants
+# nothing public, so it attaches fine under the full access block above.
+data "aws_iam_policy_document" "prod_instances_tls_only" {
+  statement {
+    sid     = "DenyInsecureTransport"
+    effect  = "Deny"
+    actions = ["s3:*"]
+    resources = [
+      aws_s3_bucket.prod_instances.arn,
+      "${aws_s3_bucket.prod_instances.arn}/*",
+    ]
+
+    principals {
+      type        = "*"
+      identifiers = ["*"]
+    }
+
+    condition {
+      test     = "Bool"
+      variable = "aws:SecureTransport"
+      values   = ["false"]
+    }
+  }
+}
+
+resource "aws_s3_bucket_policy" "prod_instances" {
+  bucket = aws_s3_bucket.prod_instances.id
+  policy = data.aws_iam_policy_document.prod_instances_tls_only.json
+}
+
 # The router's activator credentials: object rw + version listing (the wake
 # path restores, the lease CASes, sweepers may prune) on this bucket only.
 # Key minted by hand, lives in the router's env — never in tofu state.

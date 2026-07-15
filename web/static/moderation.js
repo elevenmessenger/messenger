@@ -6,7 +6,8 @@
 // thread / thread list after a change) is the injected `repaint` sink.
 import { openSealed, sealForPub } from "/static/crypto.js";
 import { displayNameFor } from "/static/ui.js";
-import { session, roster, myUserId, nicknames } from "/static/shellstate.js";
+import { session, roster, myUserId, nicknames, hidden, dmClosed, threadName } from "/static/shellstate.js";
+import { verbs } from "/static/shellverbs.js";
 
 let repaint = () => {};
 export function onModerationChange(fn) {
@@ -96,7 +97,7 @@ export function setPersonMuted(uid, on) {
   else mutedPeople.delete(uid);
   mutedOps.set(uid, on);
   saveModPrefs();
-  syncThreadKeysToSW(); // keep the SW's muted-people set current
+  verbs.syncThreadKeysToSW(); // keep the SW's muted-people set current
   repaint(false); // fold/unfold their bubbles in the open thread
 }
 
@@ -109,7 +110,7 @@ export function openReportSheet({ uid, threadId, message }) {
   const e = roster.find((x) => x.user_id === uid);
   if (!e) return;
   const who = displayNameFor(nicknames[uid], e.label) || "this member";
-  const backdrop = modal();
+  const backdrop = verbs.modal();
   const card = backdrop.querySelector(".sheet");
   const h = document.createElement("h2");
   h.textContent = `Report ${who}`;
@@ -309,7 +310,7 @@ export async function setPersonBlocked(uid, on) {
   if (on) {
     blockedPeople.add(uid);
     setPersonMuted(uid, true); // block implies you stop seeing them
-    const dm = existingDM(uid);
+    const dm = verbs.existingDM(uid);
     if (dm) {
       dmClosed[dm.id] = true; // the server just closed it; mirror at once
       hidden[dm.id] = true;

@@ -268,9 +268,23 @@ func openDB(path string) (*DB, error) {
 			return nil, err
 		}
 	}
-	blobs, err := newDiskBlobStore(strings.TrimSuffix(path, filepath.Ext(path)) + "-blobs")
+	disk, err := newDiskBlobStore(strings.TrimSuffix(path, filepath.Ext(path)) + "-blobs")
 	if err != nil {
 		return nil, err
+	}
+	// The blobStore seam's switch (#550 Phase 1): LCHAT_BLOB_S3_BUCKET set
+	// puts NEW attachment bytes in the object store, with the disk dir as the
+	// fallback for pre-flip blobs and the staging spool. Unset = today's
+	// on-disk layout, byte-identical behavior.
+	var blobs blobStore = disk
+	if cfg := s3BlobConfigFromEnv(); cfg != nil {
+		host := strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
+		s3s, err := newS3BlobStore(cfg, disk, host)
+		if err != nil {
+			return nil, err
+		}
+		blobs = s3s
+		log.Printf("blobs: s3 store on (bucket %s, prefix %s)", cfg.Bucket, s3s.prefix)
 	}
 	db := &DB{sql: d, blobs: blobs,
 		vapidPath: strings.TrimSuffix(path, filepath.Ext(path)) + ".vapid"}

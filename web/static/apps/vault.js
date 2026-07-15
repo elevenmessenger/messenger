@@ -443,6 +443,12 @@ export const app = defineApp({
     const log = (state && state.log) || [];
     const keyring = (state && state.keyring) || null;
 
+    // A render that observes the vault becoming locked (this device locked it,
+    // or a remote lock just folded) revokes any reveal still open from before —
+    // the belt to doLock's braces, and the whole story for a remote lock.
+    if (keyring && !lockedSeen[ctx.threadId]) relockOpenReveals();
+    lockedSeen[ctx.threadId] = !!keyring;
+
     const wrap = document.createElement("div");
     wrap.className = "vault-wrap";
 
@@ -529,12 +535,16 @@ const unlockedVaults = {};
 
 function cacheUnlock(threadId, priv) {
   forgetUnlock(threadId);
+  // When the unlock window lapses, the key leaves memory AND any value still
+  // on screen must re-mask — same invariant as an explicit lock.
   unlockedVaults[threadId] = {
     priv,
-    timer: setTimeout(() => forgetUnlock(threadId), UNLOCK_TTL_MS),
+    timer: setTimeout(() => lockNow(threadId), UNLOCK_TTL_MS),
   };
 }
 
+// forgetUnlock drops the in-memory key only — the pure reset cacheUnlock reuses
+// before caching a new one (where re-masking reveals would be wrong).
 export function forgetUnlock(threadId) {
   const u = unlockedVaults[threadId];
   if (u) {
@@ -543,13 +553,56 @@ export function forgetUnlock(threadId) {
   }
 }
 
+// lockNow is the user-facing "the vault is locking again" action: forget the
+// key AND revoke every open reveal, so plaintext can never outlive the unlock.
+// Used by the header "lock now" toggle and the auto-expiry timer; the initial
+// lock ceremony (doLock) and a remote lock (render) revoke reveals directly.
+function lockNow(threadId) {
+  forgetUnlock(threadId);
+  relockOpenReveals();
+}
+
 function unlockedPriv(threadId) {
   return unlockedVaults[threadId] ? unlockedVaults[threadId].priv : null;
 }
 
+// 🤖 A row showing plaintext registers a "slam shut" callback here while it's
+// revealed. Locking a vault — from this device, another device, or another
+// member — must revoke every open reveal IMMEDIATELY and deterministically: a
+// value that was on screen the instant you locked is live secret material, and
+// it can't be left to linger until an incidental re-render or a manual Hide.
+// Module scope so it survives the per-render rebuild.
+const openReveals = new Set();
+
+function relockOpenReveals() {
+  for (const close of [...openReveals]) close(); // each close() removes itself
+  openReveals.clear();
+}
+
+// lockedSeen tracks, per thread, whether the last render saw a keyring — so a
+// render that observes the unlocked→locked transition (a remote lock) can slam
+// open reveals shut, the same as the local doLock path does instantly.
+const lockedSeen = {};
+
 // ensureUnlocked returns the vault private key, running one passkey assertion
 // (one biometric) when it isn't already in memory. Returns null after
 // reporting the reason via say().
+// passkeyError turns a WebAuthn/ceremony failure into honest inline copy — and
+// console.errors anything that isn't the user simply backing out, so a real
+// misconfiguration never reads as "nothing happened". The commonest dev
+// gotcha: WebAuthn refuses an IP-address RP id, so the 127.0.0.1 dev server
+// throws SecurityError before any OS sheet — open it over http://localhost
+// instead. `action` is the verb for the plain-cancel case ("Lock", "Unlock").
+function passkeyError(e, action) {
+  const name = (e && e.name) || "";
+  const msg = (e && e.message) || "";
+  if (msg === "no-prf") return "This passkey manager can't protect a vault (no PRF support) — try the browser's own passkeys.";
+  if (name === "NotAllowedError") return `${action} cancelled.`; // dismissed or timed out
+  console.error("vault: passkey ceremony failed", e);
+  if (name === "SecurityError") return `Passkeys can't run on this address (${location.origin}). Open the app over https or http://localhost — not an IP like 127.0.0.1.`;
+  return `Couldn't reach a passkey here: ${name || msg || "unknown error"} (details in the console).`;
+}
+
 async function ensureUnlocked(ctx, keyring, say) {
   const cached = unlockedPriv(ctx.threadId);
   if (cached) return cached;
@@ -564,7 +617,7 @@ async function ensureUnlocked(ctx, keyring, say) {
     // whichever it holds, so "which wrap is mine" never needs guessing.
     res = await assertVaultPasskeyFull(passkeys.map((w) => w.credId));
   } catch (e) {
-    say(e && e.message === "no-prf" ? "This passkey can't protect a vault (no PRF support) — try the browser's own passkeys." : "Unlock cancelled.");
+    say(passkeyError(e, "Unlock"));
     return null;
   }
   const wrap = passkeys.find((w) => w.credId === res.credId);
@@ -607,7 +660,7 @@ async function doLock(ctx, say) {
   try {
     pk = await registerVaultPasskey(`Vault — ${ctx.meName || "me"}`);
   } catch (e) {
-    say(e && e.message === "no-prf" ? "This passkey manager can't protect a vault (no PRF support) — try the browser's own passkeys." : "Lock cancelled.");
+    say(passkeyError(e, "Lock"));
     return;
   }
   const kek = await kekFromPRF(pk.prf);
@@ -624,6 +677,10 @@ async function doLock(ctx, say) {
     wrap: { id: ctx.id(), kind: "passkey", label: ctx.meName || "", credId: pk.credId, wrapped: await wrapVaultPriv(kp.privateKey, kek) },
     sealed,
   });
+  // Slam every on-screen reveal shut the instant we lock — don't wait for the
+  // event to echo back and re-render (a value shown at lock time is live secret
+  // material). cacheUnlock keeps the locker able to re-reveal with no biometric.
+  relockOpenReveals();
   cacheUnlock(ctx.threadId, kp.privateKey);
   say("Vault locked — values now need a passkey to read.");
 }
@@ -637,7 +694,7 @@ async function doRequest(ctx, say) {
   try {
     pk = await registerVaultPasskey(`Vault — ${ctx.meName || "me"}`);
   } catch (e) {
-    say(e && e.message === "no-prf" ? "This passkey manager can't protect a vault (no PRF support) — try the browser's own passkeys." : "Request cancelled.");
+    say(passkeyError(e, "Request"));
     return;
   }
   const kek = await kekFromPRF(pk.prf);
@@ -671,8 +728,8 @@ async function doFinish(ctx, req, say) {
   let res;
   try {
     res = await assertVaultPasskeyFull(req.credId ? [req.credId] : []);
-  } catch {
-    say("Finish cancelled.");
+  } catch (e) {
+    say(passkeyError(e, "Finish"));
     return;
   }
   try {
@@ -701,7 +758,7 @@ async function doEnrollHere(ctx, keyring, say) {
   try {
     pk = await registerVaultPasskey(`Vault — ${ctx.meName || "me"}`);
   } catch (e) {
-    say(e && e.message === "no-prf" ? "This passkey manager can't protect a vault (no PRF support)." : "Enrol cancelled.");
+    say(passkeyError(e, "Enrol"));
     return;
   }
   const kek = await kekFromPRF(pk.prf);
@@ -758,7 +815,7 @@ function buildLockChip(keyring, ctx, say) {
   };
   chip.onclick = async () => {
     if (unlockedPriv(ctx.threadId)) {
-      forgetUnlock(ctx.threadId);
+      lockNow(ctx.threadId); // drop the key AND re-mask anything still revealed
       say("Locked — the key is out of memory.");
     } else if (await ensureUnlocked(ctx, keyring, say)) {
       say("Unlocked on this device for a few minutes.");
@@ -802,6 +859,15 @@ function buildRow(item, ctx, keyring, say) {
   let shown = ""; // the plaintext while revealed — sealed items decrypt on demand
   let relock = null;
   const reveal = document.createElement("button"); // declared here so paint() can label it
+  // closeReveal masks this row now; it's what a lock (or the re-lock timer)
+  // calls. Registered in openReveals only while the row is actually showing.
+  const closeReveal = () => {
+    if (revealed) {
+      revealed = false;
+      shown = "";
+      paint();
+    }
+  };
   const paint = () => {
     if (relock) {
       clearTimeout(relock);
@@ -813,8 +879,14 @@ function buildRow(item, ctx, keyring, say) {
     val.setAttribute("aria-label", revealed ? `${item.name}: shown, click to hide` : `${item.name}: hidden, click to reveal`);
     val.title = revealed ? "Click to hide" : "Click to reveal";
     reveal.textContent = revealed ? "Hide" : "Reveal";
-    // Re-lock after a beat so a revealed secret doesn't sit on screen indefinitely.
-    if (revealed) relock = setTimeout(() => { revealed = false; shown = ""; paint(); }, RELOCK_MS);
+    // Track the live reveal so a lock can revoke it, and re-lock after a beat so
+    // a revealed secret doesn't sit on screen indefinitely.
+    if (revealed) {
+      openReveals.add(closeReveal);
+      relock = setTimeout(closeReveal, RELOCK_MS);
+    } else {
+      openReveals.delete(closeReveal);
+    }
   };
 
   // plaintextOf resolves this item's value — directly for a plain item, through
@@ -921,10 +993,12 @@ function buildRow(item, ctx, keyring, say) {
   }
   li.appendChild(meta);
 
-  // Clear the re-lock timer when the surface is torn down while a value is showing
-  // (a redraw or thread switch) so it can't fire against a detached node.
+  // Clear the re-lock timer and drop this row's reveal callback when the surface
+  // is torn down while a value is showing (a redraw or thread switch) so neither
+  // fires against a detached node.
   ctx.onCleanup(() => {
     if (relock) clearTimeout(relock);
+    openReveals.delete(closeReveal);
   });
 
   return li;
@@ -1009,8 +1083,15 @@ function buildAccess(keyring, ctx, say) {
     const who = document.createElement("span");
     who.className = "vault-access-who";
     who.textContent = r.byName || r.label || "someone";
-    li.append(who, document.createTextNode(r.granted ? " · granted — waiting for them to finish" : " · wants access"));
-    if (r.by === ctx.me && r.granted) {
+    // A CLI-kind request can only finish where its keychain key lives — the
+    // browser offers Finish solely for passkey requests.
+    const granted = r.granted
+      ? r.kind === "keychain"
+        ? " · granted — finish in the terminal (eleven vault finish)"
+        : " · granted — waiting for them to finish"
+      : " · wants access";
+    li.append(who, document.createTextNode(granted));
+    if (r.by === ctx.me && r.granted && r.kind === "passkey") {
       const finish = document.createElement("button");
       finish.type = "button";
       finish.className = "vault-btn";
