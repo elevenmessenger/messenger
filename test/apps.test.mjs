@@ -47,6 +47,7 @@ import {
   groupAppsApp,
   groupAppsFor,
   groupCapableApps,
+  appGlyphInto,
   parseAppMention,
   parseHere,
   runAppMention,
@@ -2107,6 +2108,21 @@ await test("vault: lock/request/grant surface in previews and the group chat pro
   assert.match(line.text, /locked the Vault/);
   // enroll/revoke stay out of the group feed — routine key housekeeping.
   assert.equal(vaultApp.chatMessage({ type: "vault.enroll" }, { group: true }), null);
+});
+
+await test("appGlyphInto clears a leftover photo background before painting the mark", () => {
+  // The header/avatar elements are reused across thread switches: paintAvatar
+  // leaves a photo as an inline background-image (e.g. Eleven's app icon), and
+  // switching to a logo-app (Admin) must not leave it showing behind the mark.
+  const el = { style: { backgroundImage: "url(eleven.png)" }, classList: { add() {} }, innerHTML: "", textContent: "" };
+  appGlyphInto(el, { logo: "<svg><!--wrench--></svg>" });
+  assert.equal(el.style.backgroundImage, "", "logo path must clear the leftover background");
+  assert.match(el.innerHTML, /wrench/);
+  // The glyph fallback path clears it too.
+  const g = { style: { backgroundImage: "url(eleven.png)" }, classList: { add() {} }, innerHTML: "", textContent: "" };
+  appGlyphInto(g, { glyph: "🛠️" });
+  assert.equal(g.style.backgroundImage, "", "glyph path must clear the leftover background");
+  assert.equal(g.textContent, "🛠️");
 });
 
 console.log(failures === 0 ? "\nALL PASSED" : `\n${failures} FAILED`);
