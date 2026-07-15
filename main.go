@@ -209,6 +209,9 @@ func main() {
 		case "stage":
 			runStage(os.Args[2:])
 			return
+		case "install":
+			runInstall(os.Args[2:])
+			return
 		case "rollback":
 			runRollback(os.Args[2:])
 			return

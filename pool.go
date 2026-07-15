@@ -89,7 +89,8 @@ type poolConfig struct {
 	maxShare     int // X: free-spend ceiling as % of total cost; 0 = pool off
 	revenueShare int // Y: % of net revenue that funds the pool
 	baseEURDay   float64
-	demoShare    int // D: % of the pool reserved for demos
+	demoShare    int  // D: % of the pool reserved for demos
+	dryRun       bool // slice-2 rollout gate: compute + log, refuse nothing
 	costs        poolCosts
 }
 
@@ -148,14 +149,35 @@ func computePool(cfg poolConfig, rows []poolRow) poolReading {
 		}
 	}
 	r.TotalCostDay += cfg.costs.fixedDay
-	invariantCap := float64(cfg.maxShare) / 100 * r.TotalCostDay
-	revenuePool := float64(cfg.revenueShare) / 100 * r.NetRevenueDay
-	r.BudgetDay = math.Min(invariantCap, math.Max(cfg.baseEURDay, revenuePool))
-	r.DemoBudgetDay = float64(cfg.demoShare) / 100 * r.BudgetDay
-	if r.BudgetDay > 0 {
-		r.Pressure = r.FreeCostDay / r.BudgetDay
-	}
+	r.BudgetDay, r.DemoBudgetDay, r.Pressure = poolBudget(cfg, r.TotalCostDay, r.FreeCostDay, r.NetRevenueDay)
 	return r
+}
+
+// poolBudget derives the budget and pressure from a cost picture and a
+// revenue figure — split out so the sweep can re-derive with SMOOTHED revenue
+// while computePool stays pure over instantaneous inputs.
+func poolBudget(cfg poolConfig, totalCostDay, freeCostDay, revenueDay float64) (budget, demoBudget, pressure float64) {
+	invariantCap := float64(cfg.maxShare) / 100 * totalCostDay
+	revenuePool := float64(cfg.revenueShare) / 100 * revenueDay
+	budget = math.Min(invariantCap, math.Max(cfg.baseEURDay, revenuePool))
+	demoBudget = float64(cfg.demoShare) / 100 * budget
+	if budget > 0 {
+		pressure = freeCostDay / budget
+	}
+	return budget, demoBudget, pressure
+}
+
+// smoothRevenue averages the current instantaneous revenue with the trailing
+// sweeps' stored readings (~90 days at the 6h cadence), so one big customer
+// churning shrinks the budget gradually — and a shrink only ever gates
+// admissions, never existing spaces (docs/free-pool.md § the budget formula).
+func smoothRevenue(current float64, history []float64) float64 {
+	sum, n := current, 1
+	for _, v := range history {
+		sum += v
+		n++
+	}
+	return sum / float64(n)
 }
 
 // poolState names a pressure for humans. The thresholds are the pre-agreed
@@ -201,6 +223,14 @@ func (s *cloudServer) poolSweep(now time.Time) {
 		}
 	}
 	r := computePool(s.pool, rows)
+	// Budget + pressure use SMOOTHED revenue (the trailing ~90d of stored
+	// readings); the row keeps the instantaneous net_revenue_day so history
+	// stays honest raw material for future smoothing.
+	if hist, err := s.db.poolRevenueHistory(now.Add(-90 * 24 * time.Hour).Unix()); err == nil {
+		r.BudgetDay, r.DemoBudgetDay, r.Pressure = poolBudget(s.pool, r.TotalCostDay, r.FreeCostDay, smoothRevenue(r.NetRevenueDay, hist))
+	} else {
+		log.Printf("cloud: pool: revenue history: %v (using instantaneous)", err)
+	}
 	if r.BudgetDay <= 0 {
 		log.Printf("cloud: pool: budget is zero (set LCHAT_POOL_BASE_EUR_DAY or add revenue) — gauge recorded, pressure meaningless")
 	}
@@ -210,6 +240,33 @@ func (s *cloudServer) poolSweep(now time.Time) {
 	}
 	log.Printf("cloud: pool %s — free spend ~€%.3f/day of €%.3f/day budget (pressure %.2f; %d free, %d demo, %d paid; est.)",
 		poolState(r.Pressure), r.FreeCostDay, r.BudgetDay, r.Pressure, r.FreeCount, r.DemoCount, r.PaidCount)
+}
+
+// freePoolFullMsg is the honest register for a paused free create — relayed
+// verbatim by home (its 503 passthrough) and shown by clients.
+const freePoolFullMsg = "The free pool is full right now. Paying supports free spaces for those who can't — as more people upgrade, the pool grows. Check back soon, or upgrade to create a space now."
+
+// poolAdmitFree answers whether a new FREE space may be created right now —
+// the pool's only actuator (docs/free-pool.md § the control loop). Fails OPEN
+// on any uncertainty: pool off, dry-run, no reading yet, or a read error
+// never blocks a create — refusing must be a deliberate, measured state.
+// Demos are exempt (their carve-out + TTL bound them; docs/demo-spaces.md
+// wants the try-it path alive even at red); paid creates are never gated
+// (they fund the pool); existing spaces are never touched, ever.
+func (s *cloudServer) poolAdmitFree() bool {
+	if !s.pool.enabled() {
+		return true
+	}
+	_, r, ok, err := s.db.latestPoolMeter()
+	if err != nil || !ok || r.Pressure < 1 {
+		return true
+	}
+	if s.pool.dryRun {
+		log.Printf("cloud: pool: WOULD refuse a free create (pressure %.2f) — dry-run", r.Pressure)
+		return true
+	}
+	log.Printf("cloud: pool: refusing free create (pressure %.2f)", r.Pressure)
+	return false
 }
 
 // poolHandler: GET /api/pool (admin token) — the latest gauge reading, for the
@@ -249,6 +306,7 @@ func (s *cloudServer) poolHandler(w http.ResponseWriter, r *http.Request) {
 			"revenue_share": s.pool.revenueShare,
 			"base_eur_day":  s.pool.baseEURDay,
 			"demo_share":    s.pool.demoShare,
+			"dry_run":       s.pool.dryRun,
 		},
 	})
 }

@@ -111,6 +111,8 @@ func (s *cloudServer) handler() http.Handler {
 	// Billing (optional — 501 unless Stripe is configured; see billing.go). The
 	// webhook is signature-gated rather than token-gated: Stripe calls it.
 	mux.HandleFunc("POST /api/instances/{host}/checkout", s.callerAuth(s.checkoutHandler))
+	// Claiming a demo (demo.go) — additive, so caller-token gated like creation.
+	mux.HandleFunc("POST /api/instances/{host}/claim", s.callerAuth(s.claimDemoHandler))
 	mux.HandleFunc("POST /api/instances/{host}/portal", s.callerAuth(s.portalHandler))
 	mux.HandleFunc("POST /api/stripe/webhook", s.stripeWebhookHandler)
 	// Usage ingest (#857): meter-token-gated, not caller-gated — an instance
@@ -194,6 +196,15 @@ func (s *cloudServer) createSpaceHandler(w http.ResponseWriter, r *http.Request)
 	// instead of the free-space quota (demo.go).
 	if req.Kind == entDemo {
 		s.createDemoSpace(w, callerID, req.Requester)
+		return
+	}
+
+	// The free pool's admission gate (pool.go): new free creates pause while
+	// the last gauge reading shows red pressure. Fails open on any
+	// uncertainty; paid creates are never gated (they fund the pool), and
+	// existing spaces are never touched.
+	if !s.poolAdmitFree() {
+		writeControlErr(w, http.StatusServiceUnavailable, "free_pool_full", freePoolFullMsg)
 		return
 	}
 
@@ -475,6 +486,7 @@ func runCloud(args []string) {
 	poolRevenueShare := fs.Int("pool-revenue-share", envInt("LCHAT_POOL_REVENUE_SHARE", 30), "% of net revenue that funds the free pool")
 	poolBaseEURDay := fs.Float64("pool-base-eur-day", envFloat("LCHAT_POOL_BASE_EUR_DAY", 0.20), "operator floor: pool budget in EUR/day at zero revenue")
 	poolDemoShare := fs.Int("pool-demo-share", envInt("LCHAT_POOL_DEMO_SHARE", 20), "% of the pool reserved for demo spaces")
+	poolDryRun := fs.Bool("pool-dry-run", os.Getenv("LCHAT_POOL_DRY_RUN") != "", "compute and log the pool's admission decisions without refusing anything")
 	_ = fs.Parse(args)
 
 	if *baseDomain == "" || !validHost("x."+*baseDomain) {
@@ -539,6 +551,7 @@ func runCloud(args []string) {
 			revenueShare: *poolRevenueShare,
 			baseEURDay:   *poolBaseEURDay,
 			demoShare:    *poolDemoShare,
+			dryRun:       *poolDryRun,
 			costs:        poolCosts,
 		},
 	}
@@ -563,8 +576,12 @@ func runCloud(args []string) {
 		log.Printf("cloud: demo spaces on (TTL %s, max %d live, discarded on expiry)", s.demoTTL, s.demoMaxLive)
 	}
 	if s.pool.enabled() {
-		log.Printf("cloud: free-pool gauge on (ceiling %d%% of cost, %d%% of revenue, floor €%.2f/day, demo share %d%%)",
-			s.pool.maxShare, s.pool.revenueShare, s.pool.baseEURDay, s.pool.demoShare)
+		mode := "admission armed"
+		if s.pool.dryRun {
+			mode = "dry-run, gates nothing"
+		}
+		log.Printf("cloud: free pool on (%s — ceiling %d%% of cost, %d%% of revenue, floor €%.2f/day, demo share %d%%)",
+			mode, s.pool.maxShare, s.pool.revenueShare, s.pool.baseEURDay, s.pool.demoShare)
 		if billing != nil {
 			for _, t := range billing.tiers {
 				if t.NetEURYear <= 0 {

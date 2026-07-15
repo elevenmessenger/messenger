@@ -437,3 +437,74 @@ func unixHTTPClient(socket string) *http.Client {
 		},
 	}
 }
+
+// ---- sibling installs -------------------------------------------------------
+
+// siblingBinaries names the box's non-instance service binaries that `lchat
+// install` may replace, each with the unit that runs it. These are the fixed
+// ExecStart targets of their units — the door the SSH hardening deliberately
+// closed for ad-hoc root shells, reopened as one audited, allowlisted verb
+// (operators run it via `sudo -n /opt/lchat/lchat install …`). Extending the
+// set is a reviewed PR, never a box edit.
+var siblingBinaries = map[string]string{
+	"home":    "lchat-home",
+	"push":    "lchat-push",
+	"connect": "lchat-connect",
+}
+
+// installSibling swaps one sibling service's binary to a staged version:
+// back up the current binary (cp to <name>.prev-<date>, the convention the
+// box already uses), then atomically copy the staged build over the unit's
+// ExecStart path. It deliberately does NOT restart the unit — the operator
+// does that visibly via lchat-svc, so an install can be staged ahead of a
+// maintenance window. Returns the human summary to print.
+func installSibling(name, ver string) (string, error) {
+	unit, ok := siblingBinaries[name]
+	if !ok {
+		return "", fmt.Errorf("unknown sibling %q (know: home, push, connect)", name)
+	}
+	src := versionBinPath(ver)
+	if _, err := os.Stat(src); err != nil {
+		return "", fmt.Errorf("version %q is not staged — run `lchat stage --file <binary>` first", ver)
+	}
+	target := filepath.Join(optDir, name)
+	prev := ""
+	if _, err := os.Stat(target); err == nil {
+		prev = target + ".prev-" + time.Now().Format("20060102-150405")
+		if err := copyFileAtomic(target, prev, 0o755); err != nil {
+			return "", fmt.Errorf("back up current binary: %v", err)
+		}
+	}
+	if err := copyFileAtomic(src, target, 0o755); err != nil {
+		return "", fmt.Errorf("install: %v", err)
+	}
+	msg := fmt.Sprintf("installed %s %s -> %s", name, ver, target)
+	if prev != "" {
+		msg += fmt.Sprintf(" (previous at %s)", prev)
+	}
+	msg += fmt.Sprintf("\nrestart to pick it up: sudo -n /usr/local/sbin/lchat-svc restart %s", unit)
+	return msg, nil
+}
+
+// runInstall: `lchat install <name> --version <ver>` — put a staged build onto
+// a sibling service's fixed binary path. The staged version store doesn't care
+// what a binary IS (stage --file records any build under its own version), so
+// sibling binaries ride the same store the messenger versions do.
+func runInstall(args []string) {
+	fs := flag.NewFlagSet("install", flag.ExitOnError)
+	verFlag := fs.String("version", "", "staged version to install (see `lchat stage`)")
+	_ = fs.Parse(reorderFlagsFirst(fs, args))
+	name := strings.TrimSpace(fs.Arg(0))
+	ver := strings.TrimSpace(*verFlag)
+	if name == "" || ver == "" {
+		die("install: usage: lchat install <home|push|connect> --version <ver>")
+	}
+	if !validVersion(ver) {
+		die("install: invalid version %q", ver)
+	}
+	msg, err := installSibling(name, ver)
+	if err != nil {
+		die("install: %v", err)
+	}
+	fmt.Println(msg)
+}

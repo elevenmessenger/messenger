@@ -256,3 +256,101 @@ func TestPoolHandler(t *testing.T) {
 		t.Fatalf("pool off: HTTP %d body %v", resp.StatusCode, body)
 	}
 }
+
+// ---- slice 2: admission control ---------------------------------------------
+
+// seedPressure plants a gauge reading with a chosen pressure.
+func seedPressure(t *testing.T, db *cloudDB, pressure float64) {
+	t.Helper()
+	if err := db.insertPoolMeter(1_999_000_000, poolReading{BudgetDay: 1, FreeCostDay: pressure, Pressure: pressure}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSmoothRevenue(t *testing.T) {
+	near(t, "no history", smoothRevenue(10, nil), 10)
+	near(t, "averaged", smoothRevenue(0, []float64{10, 10, 10}), 7.5)
+}
+
+func TestPoolAdmissionRefusesAtRed(t *testing.T) {
+	srv, s := newTestCloud(t, okControl(t))
+	s.pool = testPoolCfg()
+	s.demoTTL, s.demoMaxLive = 24*time.Hour, 10
+	token := mintCaller(t, srv, "home")
+	seedPressure(t, s.db, 1.3)
+
+	resp := createKind(t, srv, token, "alice", "")
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("free create at red: HTTP %d, want 503", resp.StatusCode)
+	}
+	body := decodeBody(t, resp)
+	if body["error"] != "free_pool_full" {
+		t.Fatalf("error = %v", body["error"])
+	}
+	if msg, _ := body["message"].(string); msg != freePoolFullMsg {
+		t.Fatalf("message = %q", msg)
+	}
+	// Demos stay available at red (the carve-out keeps the try-it path alive).
+	if resp := createKind(t, srv, token, "alice", "demo"); resp.StatusCode != http.StatusCreated {
+		t.Fatalf("demo at red: HTTP %d, want 201", resp.StatusCode)
+	}
+	// The refusal held no quota slot: at green the same requester creates fine.
+	seedPressure(t, s.db, 0.2)
+	if resp := createKind(t, srv, token, "alice", ""); resp.StatusCode != http.StatusCreated {
+		t.Fatalf("free create at green: HTTP %d, want 201", resp.StatusCode)
+	}
+}
+
+func TestPoolAdmissionFailsOpen(t *testing.T) {
+	// Dry-run: red pressure refuses nothing.
+	srv, s := newTestCloud(t, okControl(t))
+	s.pool = testPoolCfg()
+	s.pool.dryRun = true
+	token := mintCaller(t, srv, "home")
+	seedPressure(t, s.db, 2.0)
+	if resp := createKind(t, srv, token, "bob", ""); resp.StatusCode != http.StatusCreated {
+		t.Fatalf("dry-run at red: HTTP %d, want 201", resp.StatusCode)
+	}
+
+	// No reading yet: never refuse.
+	srv2, s2 := newTestCloud(t, okControl(t))
+	s2.pool = testPoolCfg()
+	token2 := mintCaller(t, srv2, "home")
+	if resp := createKind(t, srv2, token2, "carol", ""); resp.StatusCode != http.StatusCreated {
+		t.Fatalf("no reading: HTTP %d, want 201", resp.StatusCode)
+	}
+
+	// Pool off: a stale red reading in the table gates nothing.
+	srv3, s3 := newTestCloud(t, okControl(t))
+	token3 := mintCaller(t, srv3, "home")
+	seedPressure(t, s3.db, 5.0)
+	if resp := createKind(t, srv3, token3, "dave", ""); resp.StatusCode != http.StatusCreated {
+		t.Fatalf("pool off: HTTP %d, want 201", resp.StatusCode)
+	}
+}
+
+// The sweep's budget uses smoothed revenue: with fat historical readings and
+// zero current revenue, the recorded budget sits between floor and history.
+func TestPoolSweepSmoothsRevenue(t *testing.T) {
+	db := openTestCloudDB(t)
+	insertSpaceRow(t, db, "a.example.com", 1000)
+	// Three past sweeps at €10/day revenue each.
+	for i, ts := range []int64{1_990_000_000, 1_990_100_000, 1_990_200_000} {
+		_ = i
+		if err := db.insertPoolMeter(ts, poolReading{NetRevenueDay: 10}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := &cloudServer{db: db, pool: testPoolCfg()}
+	s.poolSweep(time.Unix(1_990_300_000, 0))
+	_, r, ok, err := db.latestPoolMeter()
+	if err != nil || !ok {
+		t.Fatalf("latestPoolMeter: ok=%v err=%v", ok, err)
+	}
+	// Instantaneous revenue is 0 (no paid rows) and is what the row stores...
+	near(t, "NetRevenueDay", r.NetRevenueDay, 0)
+	// ...but the budget was derived from smoothed (0+10+10+10)/4 = 7.5€/day:
+	// revenue pool = 30% x 7.5 = 2.25, clamped by the X ceiling (25% of total).
+	wantBudget := math.Min(0.25*r.TotalCostDay, 2.25)
+	near(t, "BudgetDay", r.BudgetDay, wantBudget)
+}

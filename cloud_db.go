@@ -808,6 +808,25 @@ func (db *cloudDB) insertPoolMeter(ts int64, r poolReading) error {
 	return err
 }
 
+// poolRevenueHistory reads trailing sweeps' instantaneous revenue readings —
+// the smoothing window's raw material (pool.go smoothRevenue).
+func (db *cloudDB) poolRevenueHistory(since int64) ([]float64, error) {
+	rows, err := db.sql.Query(`SELECT net_revenue_day FROM pool_meter WHERE ts >= ? ORDER BY ts`, since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []float64
+	for rows.Next() {
+		var v float64
+		if err := rows.Scan(&v); err != nil {
+			return nil, err
+		}
+		out = append(out, v)
+	}
+	return out, rows.Err()
+}
+
 // latestPoolMeter reads the newest gauge reading (ok=false: never swept).
 func (db *cloudDB) latestPoolMeter() (ts int64, r poolReading, ok bool, err error) {
 	err = db.sql.QueryRow(
@@ -872,4 +891,44 @@ func (db *cloudDB) findSpaceBySubscription(subscriptionID string) (int64, bool, 
 		return 0, false, err
 	}
 	return id, true, nil
+}
+
+// spaceByHost reads the claim path's view of one space (demo.go). ok=false:
+// no such finalized host.
+func (db *cloudDB) spaceByHost(host string) (id int64, entitlement string, createdAt int64, ok bool, err error) {
+	err = db.sql.QueryRow(
+		`SELECT id, entitlement, created_at FROM spaces WHERE host = ?`, host,
+	).Scan(&id, &entitlement, &createdAt)
+	if err == sql.ErrNoRows {
+		return 0, "", 0, false, nil
+	}
+	if err != nil {
+		return 0, "", 0, false, err
+	}
+	return id, entitlement, createdAt, true, nil
+}
+
+// claimDemoSpace converts one demo into the claiming account's free space —
+// ownership transfer + entitlement flip in one guarded UPDATE, so a racing
+// claim (or the reaper's ledger delete) loses cleanly: rows affected 0 means
+// the row is no longer a claimable demo.
+func (db *cloudDB) claimDemoSpace(id int64, callerID, requester string) (bool, error) {
+	res, err := db.sql.Exec(
+		`UPDATE spaces SET caller_id = ?, requester = ?, entitlement = ? WHERE id = ? AND entitlement = ?`,
+		callerID, requester, entFree, id, entDemo)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
+}
+
+// countFreeSpaces counts an account's free spaces — the claim path's quota
+// check (allocateSpace runs the same count inside its own transaction).
+func (db *cloudDB) countFreeSpaces(callerID, requester string) (int, error) {
+	var n int
+	err := db.sql.QueryRow(
+		`SELECT COUNT(*) FROM spaces WHERE caller_id = ? AND requester = ? AND entitlement = 'free'`,
+		callerID, requester).Scan(&n)
+	return n, err
 }
