@@ -34,7 +34,13 @@ function scan(name) {
   const src = readFileSync(new URL(`../web/static/${name}.js`, import.meta.url), "utf8");
   let code = src.replace(/\/\/[^\n]*/g, "");
   code = code.replace(/\/\*[\s\S]*?\*\//g, "");
+  // Template literals: their ${...} interpolations are real code — extract
+  // them (one brace level) before stripping the literal text, or references
+  // hiding in interpolations vanish from the scan (the adddevice.js
+  // buildInviteFragment escape, 2026-07-15).
+  const interp = [...code.matchAll(/\$\{([^{}]*)\}/g)].map((m) => m[1]);
   code = code.replace(/`(?:[^`\\]|\\[\s\S])*`/g, "``");
+  code += "\n;" + interp.join(";\n;") + ";";
   code = code.replace(/"(?:[^"\\]|\\.)*"/g, '""');
   code = code.replace(/'(?:[^'\\]|\\.)*'/g, "''");
   code = code.replace(/\/(?:[^/\\\n[]|\\.|\[(?:[^\]\\]|\\.)*\])+\/[gimsuy]*/g, "0"); // regex literals
