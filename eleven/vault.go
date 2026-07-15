@@ -38,20 +38,36 @@ func runVault(spaces []*space, args []string) {
 	chat := fs.String("chat", "", "target a group chat's shared Vault (name substring, like `eleven chat`)")
 	fromFile := fs.String("from-file", "", "`set`: read the value from a file (e.g. an .env) instead of prompting")
 	label := fs.String("label", "", "`enroll`: how this key is listed in the vault's Access panel")
+	dbPath := fs.String("db", "", "read a raw instance DB file OFFLINE (a copy of /data/<host>.db or an S3 replica restore) — no server involved; list/get only")
 	fs.Usage = vaultUsage
 	_ = fs.Parse(rest)
 	rest = fs.Args()
 
+	// Offline mode is deliberately read-only: writes belong on the live thread.
+	if *dbPath != "" && verb != "list" && verb != "get" {
+		die("only list and get work offline (-db) — %s needs the live space", verb)
+	}
+
 	switch verb {
 	case "list":
+		if *dbPath != "" {
+			_, _, title, s := vaultOffline(spaces, *dbPath, *chat)
+			vaultList(title, s)
+			return
+		}
 		sp, tid, title := vaultTarget(spaces, *chat)
 		vaultList(title, foldVault(sp, tid))
 	case "get":
 		if len(rest) != 1 {
-			die("usage: eleven vault get [-chat c] <name>")
+			die("usage: eleven vault get [-chat c] [-db f] <name>")
+		}
+		if *dbPath != "" {
+			host, tid, _, s := vaultOffline(spaces, *dbPath, *chat)
+			vaultGet(host, tid, s, rest[0])
+			return
 		}
 		sp, tid, _ := vaultTarget(spaces, *chat)
-		vaultGet(sp, tid, foldVault(sp, tid), rest[0])
+		vaultGet(spaceHost(sp.sess), tid, foldVault(sp, tid), rest[0])
 	case "set":
 		if len(rest) != 1 {
 			die("usage: eleven vault set [-chat c] [-from-file f] <name>")
@@ -94,6 +110,9 @@ commands:
 flags:
   -chat <needle>           target a group chat's shared Vault instead of your
                            personal one (substring match, like eleven chat)
+  -db <file>               OFFLINE list/get from a raw instance DB — a copy of
+                           /data/<host>.db or an S3 replica restore. No server
+                           anywhere; your ~/.eleven key + Touch ID still apply.
 
 Your personal Vault is the default target. Values print to stdout; everything
 else goes to stderr, so VAR="$(eleven vault get name)" stays clean.
@@ -136,6 +155,79 @@ func foldVault(sp *space, threadID string) vault.State {
 		die("%v", err)
 	}
 	return vault.FoldAll(events)
+}
+
+// vaultOffline is the -db path (docs/locked-vaults.md "Offline restore — the
+// hard gate"): resolve and fold a vault from a raw instance DB file with no
+// server anywhere. The identity comes from ~/.eleven exactly as online — the
+// DB tells us which session file is a member (users.public_key); that
+// session's private key unwraps the thread key; Touch ID still gates sealed
+// values through the same keychain account the live path uses.
+func vaultOffline(spaces []*space, dbPath, chatNeedle string) (host, threadID, title string, s vault.State) {
+	o, err := vault.OpenOffline(dbPath)
+	if err != nil {
+		die("%v", err)
+	}
+	defer o.Close()
+	type hit struct {
+		sp  *space
+		uid string
+	}
+	var hits []hit
+	for _, sp := range spaces {
+		uid, err := o.UserID(sp.sess.UserPub)
+		if err != nil {
+			die("%v", err)
+		}
+		if uid != "" {
+			hits = append(hits, hit{sp, uid})
+		}
+	}
+	switch len(hits) {
+	case 1:
+		// exactly one identity opens this DB — the normal case
+	case 0:
+		die("none of this terminal's identities are members of %s — its users table has no matching public key", dbPath)
+	default:
+		die("several identities match %s — scope to one with -session", dbPath)
+	}
+	sp, uid := hits[0].sp, hits[0].uid
+	threads, err := o.Threads(uid, sp.sess.UserPriv)
+	if err != nil {
+		die("%v", err)
+	}
+	needle := strings.ToLower(strings.TrimSpace(chatNeedle))
+	var found []vault.OfflineThread
+	for _, t := range threads {
+		if needle == "" {
+			if t.Kind == "self" && t.App == "vault" {
+				found = append(found, t)
+			}
+		} else if strings.Contains(strings.ToLower(t.Name), needle) || t.ID == chatNeedle {
+			found = append(found, t)
+		}
+	}
+	switch len(found) {
+	case 1:
+		// fall through
+	case 0:
+		if needle == "" {
+			die("no personal Vault in %s — a group's vault needs -chat", dbPath)
+		}
+		die("no thread matches %q in %s", chatNeedle, dbPath)
+	default:
+		die("%q matches several threads in %s — be more specific", chatNeedle, dbPath)
+	}
+	t := found[0]
+	state, err := o.FoldVault(t.ID, t.Key)
+	if err != nil {
+		die("%v", err)
+	}
+	name := t.Name
+	if name == "" {
+		name = "Vault"
+	}
+	return spaceHost(sp.sess), t.ID, name + " (offline: " + dbPath + ")", state
 }
 
 func vaultList(title string, s vault.State) {
@@ -183,14 +275,14 @@ func vaultList(title string, s vault.State) {
 	}
 }
 
-func vaultGet(sp *space, threadID string, s vault.State, name string) {
+func vaultGet(host, threadID string, s vault.State, name string) {
 	it := s.FindItem(name)
 	if it == nil {
 		die("no secret named %q — `eleven vault list` shows what's there", name)
 	}
 	value := it.Value
 	if it.Sealed != "" {
-		priv := unlockVaultPriv(sp, threadID, s)
+		priv := unlockVaultPriv(host, threadID, s)
 		var env struct {
 			V string `json:"v"`
 		}
@@ -253,7 +345,7 @@ func vaultEnroll(sp *space, threadID string, s vault.State, label string) {
 		host, _ := os.Hostname()
 		label = strings.TrimSpace(sp.sess.Name + " — CLI @ " + host)
 	}
-	kek, err := vaultKEK(kekAccount(sp, threadID), true)
+	kek, err := vaultKEK(kekAccount(spaceHost(sp.sess), threadID), true)
 	if err != nil {
 		die("%v", err)
 	}
@@ -299,7 +391,7 @@ func vaultFinish(sp *space, threadID string, s vault.State) {
 	if req.Granted == "" {
 		die("your request hasn't been approved yet — someone who can unlock the vault has to approve it")
 	}
-	kek, err := vaultKEK(kekAccount(sp, threadID), false)
+	kek, err := vaultKEK(kekAccount(spaceHost(sp.sess), threadID), false)
 	if err != nil {
 		die("%v", err)
 	}
@@ -350,7 +442,7 @@ func vaultApprove(sp *space, threadID string, s vault.State, who string) {
 		die("several pending requests match: %s — name one", strings.Join(names, ", "))
 	}
 	req := pending[0]
-	priv := unlockVaultPriv(sp, threadID, s)
+	priv := unlockVaultPriv(spaceHost(sp.sess), threadID, s)
 	granted, err := e2ee.WrapThreadKey(priv, req.Pub)
 	if err != nil {
 		die("%v", err)
@@ -364,7 +456,7 @@ func vaultApprove(sp *space, threadID string, s vault.State, who string) {
 // unlockVaultPriv opens the vault private key with this machine's keychain KEK
 // (the Touch ID prompt) by trying it against every keychain wrap — which wrap
 // is ours needs no bookkeeping, a wrong KEK simply fails AES-GCM auth.
-func unlockVaultPriv(sp *space, threadID string, s vault.State) string {
+func unlockVaultPriv(host, threadID string, s vault.State) string {
 	if s.Keyring == nil {
 		die("this vault isn't locked — nothing to unlock")
 	}
@@ -377,7 +469,7 @@ func unlockVaultPriv(sp *space, threadID string, s vault.State) string {
 	if len(keychainWraps) == 0 {
 		die("no CLI keys are enrolled in this vault yet — `eleven vault enroll` to request one")
 	}
-	kek, err := vaultKEK(kekAccount(sp, threadID), false)
+	kek, err := vaultKEK(kekAccount(host, threadID), false)
 	if err != nil {
 		die("%v", err)
 	}
@@ -390,10 +482,11 @@ func unlockVaultPriv(sp *space, threadID string, s vault.State) string {
 	panic("unreachable")
 }
 
-// kekAccount names this vault's KEK in the keychain — per space AND per
-// thread, so two vaults never share a key.
-func kekAccount(sp *space, threadID string) string {
-	return spaceHost(sp.sess) + "/" + threadID
+// kekAccount names this vault's KEK in the keychain — per space host AND per
+// thread, so two vaults never share a key, and an OFFLINE read of the same
+// vault (same host + thread) finds the same key.
+func kekAccount(host, threadID string) string {
+	return host + "/" + threadID
 }
 
 // wrapUnderKEK/openUnderKEK carry a private key (pkcs8, base64url) under the
