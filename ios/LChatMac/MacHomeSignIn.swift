@@ -255,7 +255,7 @@ struct HomeSignInSection: View {
                     Text("\(n) space\(n == 1 ? "" : "s") restored.")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
-                Text("Your server list syncs with Eleven — stars and order follow you between devices.")
+                Text("Your space list syncs with Eleven — stars and order follow you between devices.")
                     .font(.footnote).foregroundStyle(.secondary)
             } else {
                 LabeledContent("Not signed in") {
