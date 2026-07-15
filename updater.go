@@ -553,7 +553,12 @@ func updatePass(reg *Registry, unitTmpl string, dryRun, ignoreBake bool) error {
 	// Last, the box's own trust plane: the control binary rides the same
 	// signed feed (see controlSelfUpdate) — after instances, so a build that
 	// poisons a health check this pass never also becomes the control plane.
-	controlSelfUpdate(m, bake, dryRun, ignoreBake)
+	// A self-update failure is already logged loudly inside (it rolls itself
+	// back); surface the summary here but never fail the whole pass on it —
+	// the instances above already converged.
+	if err := controlSelfUpdate(m, bake, dryRun, ignoreBake); err != nil {
+		fmt.Printf("update: control self-update: %v\n", err)
+	}
 	return nil
 }
 
@@ -571,49 +576,65 @@ func updatePass(reg *Registry, unitTmpl string, dryRun, ignoreBake bool) error {
 // box to take a new build — and "off" disables self-update entirely. The
 // swap is an atomic same-filesystem rename over the existing path (running
 // services keep their old inode until restarted; sudo never sees a missing
-// path), with the outgoing build kept beside it as .prev-<build> — the
-// rollback is one root rename, or a re-pin of the channel. lchat-control and
-// lchat-cloud are bounced to converge immediately (backend sockets, invisible
-// to members); the ROUTER is deliberately NOT restarted here — its front door
-// should never blip on a timer's schedule, so it runs the old build until an
-// operator restarts it (`lchat-svc restart lchat-router`), loudly noted below.
-func controlSelfUpdate(m *releaseManifest, bake *firstSeenState, dryRun, ignoreBake bool) {
+// path), with the outgoing build kept beside it as .prev-<build>.
+//
+// The swap is NOT committed blind: after bouncing lchat-control/lchat-cloud
+// onto the new binary we dial the control daemon's /healthz and confirm it
+// reports the new build (waitControlHealthy). If it doesn't come up we restore
+// .prev and confirm the box recovered — a boot-broken control plane rolling
+// itself back is the whole point of this function, since with root SSH gone an
+// operator can't reach in to fix a bricked box by hand. lchat-control and
+// lchat-cloud are the only units bounced (backend sockets, invisible to
+// members); the ROUTER is deliberately NOT restarted here — its front door
+// should never blip on a timer's schedule, and it has no /healthz to probe, so
+// it runs the old build until an operator restarts it, loudly noted below.
+//
+// Returns an error only when something actually went wrong (a pre-swap failure,
+// or a swap that was rolled back); every no-op path returns nil. updatePass
+// logs the summary but never fails the pass on it — the instances already
+// converged before this runs.
+func controlSelfUpdate(m *releaseManifest, bake *firstSeenState, dryRun, ignoreBake bool) error {
 	if buildVersion == "dev" {
 		// An unstamped binary (local build, test binary) has no place in the
 		// channel ordering — self-updating it would clobber whatever the
 		// operator is hand-running. Only release-stamped builds converge.
-		return
+		return nil
 	}
 	channel := envOr("LCHAT_CONTROL_CHANNEL", "stable")
 	if channel == "off" {
-		return
+		return nil
 	}
 	e, ok := m.Channels[channel]
 	if !ok || e.Version == buildVersion {
-		return
+		return nil
 	}
 	if hold := bakeHold(bake, channel, e.Version, ignoreBake, time.Now()); hold != "" {
 		fmt.Printf("update: control binary %s -> %s: %s\n", buildVersion, e.Version, hold)
-		return
+		return nil
 	}
 	if dryRun {
 		fmt.Printf("update: control binary would update %s -> %s (%s; dry run)\n", buildVersion, e.Version, channel)
-		return
+		return nil
 	}
 	self, err := selfPath()
 	if err != nil {
-		fmt.Printf("update: control self-update: %v\n", err)
-		return
+		return err
 	}
 	tmp, err := downloadReleaseBinary(e)
 	if err != nil {
-		fmt.Printf("update: control self-update: %v\n", err)
-		return
+		return err
 	}
 	defer os.Remove(tmp)
 	if err := os.Chmod(tmp, 0o755); err != nil {
-		fmt.Printf("update: control self-update: chmod: %v\n", err)
-		return
+		return fmt.Errorf("chmod: %v", err)
+	}
+	// Stage the verified build into the version store BEFORE swapping it live.
+	// gcVersions keeps every channel head, so this protects the good target from
+	// the pruner and makes it reachable to `lchat rollback`/re-deploy — the swap
+	// alone would leave the new build only as the loose /opt/lchat/lchat, a file
+	// the version store has never heard of.
+	if err := stageVersion(tmp, e.Version); err != nil {
+		return fmt.Errorf("stage %s: %v", e.Version, err)
 	}
 	// One .prev at a time: the previous previous build is already two behind
 	// and reachable from the version store anyway.
@@ -622,24 +643,100 @@ func controlSelfUpdate(m *releaseManifest, bake *firstSeenState, dryRun, ignoreB
 			os.Remove(p)
 		}
 	}
+	// .prev is written HERE, from the still-running (known-good) binary, and only
+	// ever just before a swap — so it always points at the last build that passed
+	// its health check. A rollback below restores it and returns immediately,
+	// never advancing .prev past an unproven build; the invariant is that the
+	// loose /opt/lchat/lchat is always either health-confirmed or being actively
+	// rolled back to one.
 	prev := self + ".prev-" + buildVersion
 	if err := copyFileAtomic(self, prev, 0o755); err != nil {
-		fmt.Printf("update: control self-update: keep rollback copy: %v\n", err)
-		return
+		return fmt.Errorf("keep rollback copy: %v", err)
 	}
 	// downloadReleaseBinary lands in incomingDir() — same filesystem as the
 	// control binary, so this rename atomically replaces the path.
 	if err := os.Rename(tmp, self); err != nil {
-		fmt.Printf("update: control self-update: install: %v\n", err)
-		return
+		return fmt.Errorf("install: %v", err)
 	}
-	fmt.Printf("update: control binary %s -> %s (%s; rollback at %s)\n", buildVersion, e.Version, channel, prev)
+	// The binary is swapped; prove it comes up before walking away. Bounce the
+	// backend units onto it, then poll /healthz for the new build.
+	restartControlUnits()
+	if herr := waitControlHealthy(e.Version, deployHealthTimeout); herr != nil {
+		// The new build won't come up. Restore the last-known-good (.prev, which
+		// still holds the build running a moment ago — see the invariant above)
+		// and confirm the box actually recovers.
+		log.Printf("update: control binary %s -> %s is UNHEALTHY (%v) — rolling back to %s", buildVersion, e.Version, herr, buildVersion)
+		if rberr := os.Rename(prev, self); rberr != nil {
+			return fmt.Errorf("CONTROL PLANE BRICKED: %s failed its health check AND restoring %s failed: %v (health error: %v)", e.Version, prev, rberr, herr)
+		}
+		restartControlUnits()
+		if recerr := waitControlHealthy(buildVersion, deployHealthTimeout); recerr != nil {
+			// Genuine brick: neither the new build nor the restored old one is
+			// healthy. Scream, but do NOT loop — a human has to look now.
+			log.Printf("update: CONTROL PLANE BRICKED — rolled back to %s but IT is unhealthy too (%v); box needs a human NOW", buildVersion, recerr)
+			return fmt.Errorf("CONTROL PLANE BRICKED: %s unhealthy, rolled back to %s but it is unhealthy too (%v) — box needs a human NOW (original health error: %v)", e.Version, buildVersion, recerr, herr)
+		}
+		log.Printf("update: rolled back to %s and it is healthy again — %s stays quarantined (the feed will re-offer it; pin the control channel to stop)", buildVersion, e.Version)
+		return fmt.Errorf("control binary %s failed its health check and was rolled back to %s: %v", e.Version, buildVersion, herr)
+	}
+	fmt.Printf("update: control binary %s -> %s (%s; healthy; rollback at %s)\n", buildVersion, e.Version, channel, prev)
+	fmt.Printf("update: lchat-router still runs %s — restart it when convenient to converge\n", buildVersion)
+	return nil
+}
+
+// restartControlUnits bounces the backend units that exec the control binary —
+// lchat-control and lchat-cloud — onto whatever /opt/lchat/lchat now is. The
+// ROUTER is deliberately excluded: it's the fleet's only ingress, has no
+// /healthz to probe, and must never blip on the updater's schedule (it keeps
+// its old inode until an operator restarts it). Restart failures only log — the
+// health probe that follows is the real gate on whether the new build is up.
+func restartControlUnits() {
 	for _, unit := range []string{"lchat-control.service", "lchat-cloud.service"} {
 		if err := systemctl("try-restart", unit); err != nil {
 			fmt.Printf("update: %s restart: %v (new build applies on its next start)\n", unit, err)
 		}
 	}
-	fmt.Printf("update: lchat-router still runs %s — restart it when convenient to converge\n", buildVersion)
+}
+
+// waitControlHealthy polls the control daemon's /healthz until it reports
+// wantBuild, or timeout elapses — the gate on the box's self-update. After the
+// control binary is swapped and lchat-control restarted, this confirms the NEW
+// build came up (wantBuild = the new version); on the rollback path it confirms
+// the OLD build came back (wantBuild = buildVersion, this updater process's own
+// still-running id).
+//
+// lchat-control runs Restart=always (RestartSec=1), so a crash-looping build
+// flaps between activating and active: the socket comes and goes and dials fail
+// with "connection refused" in between. A transient refusal is therefore
+// neither success nor failure — keep retrying across it until either the build
+// matches (healthy, return early) or the whole timeout expires (unhealthy). It
+// mirrors waitHealthyVersion, but against the control socket and /healthz.
+func waitControlHealthy(wantBuild string, timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	client := unixHTTPClient(controlSocketPath)
+	var last error
+	for time.Now().Before(deadline) {
+		resp, err := client.Get("http://lchat/healthz")
+		if err == nil {
+			var body struct {
+				Build string `json:"build"`
+			}
+			derr := json.NewDecoder(io.LimitReader(resp.Body, 1<<16)).Decode(&body)
+			resp.Body.Close()
+			if derr == nil && body.Build == wantBuild {
+				return nil
+			}
+			if derr != nil {
+				last = fmt.Errorf("read /healthz: %v", derr)
+			} else {
+				last = fmt.Errorf("control build %q != expected %q", body.Build, wantBuild)
+			}
+		} else {
+			last = err // often "connection refused" mid-restart — retried, not fatal
+		}
+		time.Sleep(150 * time.Millisecond)
+	}
+	return fmt.Errorf("control daemon didn't report build %q within %s: %v", wantBuild, timeout, last)
 }
 
 // gcVersions prunes version-store dirs nothing references anymore: kept are
