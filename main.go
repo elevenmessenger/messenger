@@ -172,6 +172,9 @@ func main() {
 		case "bot":
 			runBotCmd(os.Args[2:])
 			return
+		case "links":
+			runLinksCmd(os.Args[2:])
+			return
 		case "remove":
 			runRemove(os.Args[2:])
 			return

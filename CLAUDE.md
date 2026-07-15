@@ -143,6 +143,12 @@ in, so deploy is one file (no cgo).
   reference implementation, kept on purpose** (a runnable example + the wire-format
   illustration the Go tests pin against) — don't delete it or let it rot.
 - `unfurl.go` — OpenGraph link previews (SSRF-guarded fetch + cache).
+- `linkscmd.go` — `lchat links run`, the `11ch.at` short-link redirector for
+  message permalinks (issue #905): a bare apex request bounces to
+  `elevenmessenger.com`; `/l/<host>` live-checks the target (SSRF-guarded fetch
+  of its own `/api/version`, cached in memory, no database) before
+  redirecting. A subcommand of this binary, not a separate sibling service
+  like push/home — see `links.go` for the message-permalink tokens it fronts.
 - `controld.go` / `cloud.go` / `reaper.go` — self-serve space creation on a
   router box: a root-only local control daemon that executes `add-instance` (with
   a capacity cap), and the public, unprivileged provisioner in front of it (caller
