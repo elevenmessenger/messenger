@@ -17,7 +17,7 @@ import assert from "node:assert";
 const MODULES = [
   "theme", "lightbox", "media", "shellstate", "shellverbs", "moderation",
   "searchui", "avatars", "rosterui", "groupactions", "newchat", "adddevice",
-  "onboardingui",
+  "onboardingui", "billingui",
 ];
 
 const GLOBALS = new Set(`if else for while switch case default catch finally return await async new typeof delete void in of do break continue try throw this true false null undefined function const let var class extends super static get set yield export import from as
