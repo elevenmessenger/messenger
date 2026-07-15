@@ -469,9 +469,20 @@ tier). Revenue comes from an additive `net_eur_year` field per tier in
 `LCHAT_STRIPE_PRICES` (entries without it fund the pool as €0 and log a
 startup warning). `GET /api/pool` (admin token) serves the latest reading —
 labelled an estimate, because it is one: derived from declared constants,
-not metered. Admission control (`free_pool_full`) and demo coupling are
-later slices, armed only after the gauge has been watched — the reaper's
-dry-run-then-arm pattern.
+not metered.
+
+**Slice 2 — admission control.** At `pressure ≥ 1` on the latest reading,
+new FREE creates answer `503 free_pool_full` with the honest member-facing
+message (home's 503 passthrough relays it verbatim). The gate **fails
+open** on any uncertainty — pool off, no reading yet, ledger error — and
+never touches anything else: demos are exempt (their carve-out + TTL bound
+them), paid creates are never gated (they fund the pool), existing spaces
+are never touched, and deleting your own space still works at red.
+`LCHAT_POOL_DRY_RUN=1` computes and logs every would-refuse without
+refusing — arm it the reaper's way: gauge first, dry-run second, live
+third. Budget + pressure now use revenue **smoothed over the trailing ~90
+days** of stored readings (one big churn shrinks the pool gradually); each
+`pool_meter` row still records the instantaneous figure.
 
 ## Billing (Stripe) — tiers, quota exemption, no metering
 
