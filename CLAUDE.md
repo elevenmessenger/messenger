@@ -37,8 +37,14 @@ Two deliberate exceptions, both easy to gate behind a setting later:
   *client* queries Giphy directly (CSP pins `connect-src` to `*.giphy.com`),
   so Giphy sees the member's search terms and IP; the lchat server sees
   nothing — the chosen GIF is downloaded client-side, encrypted to the thread
-  key, and posted as an ordinary opaque attachment. The Giphy API key in
-  `shell.js` is a public client identifier, not a secret.
+  key, and posted as an ordinary opaque attachment. The Giphy API key is the
+  **space's**: the first member to run `/gif` supplies one and it folds into the
+  space thread's log (`docs/space-apps.md`), so every member reads it and nobody
+  is asked twice. That every member can read it is the point, not a leak — a
+  Giphy key is a public client identifier, not a secret — and the server still
+  only ever holds the ciphertext. This is the reference for the
+  **implicitly space-placed** shape (`places: ["space"]` + `listed: false`) and
+  for space-shared app config generally: `docs/app-credentials.md`.
 
 Instance **branding** is plaintext by design and doesn't count against the rule —
 it's admin-set, never user content. Three things: the **group name** (`config`

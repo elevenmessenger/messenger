@@ -300,6 +300,34 @@ bridge — so it's two pieces:
 - `panelCtx.insertText(t)` — insert text at the composer's caret (clamped;
   use it in response to a tap, never spontaneously).
 
+**The panel opens where the member typed — your `ctx` may not point there.** The
+two are answers to different questions: the panel is chrome, so it always draws
+in the chat the member is looking at, while `ctx` addresses the *place your app's
+data lives* (`docs/space-apps.md`). For a personal or group app those are usually
+the same thread and the distinction never shows. It shows for a **space-placed**
+app: `ctx.emit` / `ctx.getState()` reach the one copy shared with the whole
+space, while the panel is still in the chat. That split is deliberate — "app data
+lives space-wide, conversation content stays under the conversation's own key" —
+so don't try to `ctx.emit` a *message* into the conversation from a space-placed
+app: it would land in the space's log, which renders nowhere.
+
+**One shared setting for the whole space, asked once.** If your app needs a value
+every member should share — the classic case is an API key — declare `places:
+["space"]` and keep it in your ordinary fold state. The first member to run the
+command is asked for it; the event folds into the space's log; everyone else (and
+every later joiner) reads it and is never asked again. Adding `listed: false`
+alongside makes the app **implicitly space-placed**: it stays out of the Apps
+catalogue and needs no "add" gesture, which is right for a command-only utility
+that has no pane of its own. `web/static/apps/gif.js` is the worked example — its
+Giphy key is one value the space shares.
+
+The catch, and it is not a small one: **fold state cannot keep a secret from a
+member of the thread.** Everyone in the space decrypts every event and snapshot
+by construction, so a space-shared value is readable by every member — fine for a
+public client identifier like Giphy's, wrong for a real secret. Say so in your
+own copy when you ask for one, the way `gif.js` does. (And a log is immutable:
+replacing the value later leaves the old one readable in history.)
+
 The whole shape, from `web/static/apps-disabled/mood.js` (the working
 example — paste it into App Studio to try):
 

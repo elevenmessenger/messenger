@@ -55,6 +55,8 @@ import {
   setSpaceInstallPolicy,
   setSpaceThread,
   setSpaceThreadResolver,
+  listedApps,
+  instanceThread,
   parseAppMention,
   parseHere,
   parseEveryone,
@@ -2171,13 +2173,18 @@ await test("gif: gifItems maps a Giphy page and drops unusable results", () => {
 });
 
 await test("gif: /gif opens a panel where you typed; no host doorway → a reply", async () => {
+  resetThread("spaceT");
+  setSpaceThread(() => "spaceT");
+  setSpaceThreadResolver(async () => "spaceT");
   const opened = [];
   setCommandPanelHost((threadId, spec) => (opened.push({ threadId, spec }), true));
-  setHostBridge({ gif: { search: async () => [], bytes: async () => null, upload: async () => null } });
+  setHostBridge({ gif: { search: async () => [], bytes: async () => null, post: async () => true } });
   const replies = [];
   assert.equal(runCommand("/gif office party", "chatX", (r) => replies.push(r)), true);
   await tick();
   assert.equal(opened.length, 1);
+  // The SPLIT: ctx addresses the space (its key), but the panel opens in the
+  // chat you typed in — the two threads a space-placed command app straddles.
   assert.equal(opened[0].threadId, "chatX");
   assert.match(opened[0].spec.title, /office party/);
   assert.equal(replies.length, 0);
@@ -2189,7 +2196,76 @@ await test("gif: /gif opens a panel where you typed; no host doorway → a reply
   assert.match(replies[0].text, /isn't available/);
   assert.equal(opened.length, 1, "no panel without the doorway");
   setCommandPanelHost(null);
+  setSpaceThreadResolver(null);
+  setSpaceThread(null);
+  resetThread("spaceT");
   assert.equal(gifApp.personal, false);
+});
+
+await test("gif is implicitly space-placed: unlisted + spaceCapable routes to the space with no install", async () => {
+  resetThread("spaceT");
+  // Deliberately NO spaceapps.add for gif: an unlisted app has no Add button,
+  // so routing must not depend on an install event that can never arrive.
+  setSpaceThread(() => "spaceT");
+  setSpaceThreadResolver(async () => "spaceT");
+  assert.equal(gifApp.spaceCapable, true, "places:['space'] implies spaceCapable");
+  assert.equal(gifApp.listed, false, "explicit listed:false survives normalizePlaces");
+  assert.equal(
+    listedApps().some((a) => a.name === "gif"),
+    false,
+    "an unlisted app stays out of the Apps catalogue",
+  );
+  assert.equal(!!gifApp.render, false, "no app-level render → off the widget bar and sidebar band for free");
+  assert.equal(await instanceThread(gifApp, "chatX"), "spaceT");
+  // The whole point of the rule: WITHOUT it this falls through to the chat and
+  // the space's Giphy key folds into whatever conversation you typed in.
+  assert.notEqual(await instanceThread(gifApp, "chatX"), "chatX");
+  setSpaceThread(null);
+  setSpaceThreadResolver(null);
+  resetThread("spaceT");
+});
+
+await test("gif: the space's key mints the space thread on first use, and folds last-writer-wins", async () => {
+  resetThread("spaceT");
+  let minted = 0;
+  setSpaceThread(() => null); // not loaded/created yet — the first /gif in a space
+  setSpaceThreadResolver(async () => (minted++, "spaceT"));
+  assert.equal(await instanceThread(gifApp, "chatX"), "spaceT");
+  assert.equal(minted, 1, "resolved (minted) rather than falling through to the chat");
+  setSpaceThread(() => "spaceT");
+  // The key is ordinary fold state on the space thread — every member reads it,
+  // which is the point; the server only ever holds the ciphertext.
+  foldEvent("spaceT", { type: "gif.key", key: "  abc123  " }, { id: 1 });
+  assert.equal(appStateFor("spaceT", "gif").key, "abc123", "trimmed");
+  foldEvent("spaceT", { type: "gif.key", key: "xyz789" }, { id: 2 });
+  assert.equal(appStateFor("spaceT", "gif").key, "xyz789", "last writer wins — re-running the form just re-keys");
+  foldEvent("spaceT", { type: "gif.key" }, { id: 3 });
+  assert.equal(appStateFor("spaceT", "gif").key, "", "a malformed event folds to empty, never undefined");
+  setSpaceThread(null);
+  setSpaceThreadResolver(null);
+  resetThread("spaceT");
+});
+
+await test("an unroutable command explains itself instead of doing nothing", async () => {
+  // gif with no space thread: a native embed (bootEmbed doesn't load it) or a
+  // member whose instance key hasn't arrived. The old build would have asked for
+  // a key and stashed it on the device; the key is the space's now, so the
+  // honest answer is to say so — never to resurrect a silent per-device key, and
+  // never (as this used to) to return without a word.
+  setSpaceThread(() => null);
+  setSpaceThreadResolver(null);
+  const opened = [];
+  setCommandPanelHost((threadId, spec) => (opened.push({ threadId, spec }), true));
+  setHostBridge({ gif: { search: async () => [], bytes: async () => null, post: async () => true } });
+  const replies = [];
+  assert.equal(runCommand("/gif cats", "chatX", (r) => replies.push(r)), true);
+  await tick();
+  assert.equal(opened.length, 0, "no panel with nowhere to read the key from");
+  assert.equal(replies.length, 1);
+  assert.match(replies[0].text, /isn't available here yet/i);
+  setCommandPanelHost(null);
+  setHostBridge(null);
+  setSpaceThread(null);
 });
 
 await test("the declarative panel form: ctx.panel({data}) + a panel() hook synthesizes render", async () => {

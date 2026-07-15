@@ -483,8 +483,9 @@ still the "answer in place" doctrine: nothing navigates, nothing overlays what
 you're reading (the panel takes layout space), and leaving is always the user's
 tap. Two working references: `apps/emoji.js` (`/emoji cat` opens a picker; a
 tap drops the emoji into your message via `panel.insertText`) and
-`apps/gif.js` (`/gif high five` shows Giphy results — it asks for the member's
-own free Giphy key on first launch, stored device-side; a tap posts the GIF
+`apps/gif.js` (`/gif high five` shows Giphy results — the first member to run it
+supplies a free Giphy key, which then belongs to the space and nobody is asked
+again; a tap posts the GIF
 into the chat as an ordinary encrypted attachment and closes the panel — its
 network + upload go through the host's scoped `ctx.host.gif` doorway, because
 apps never fetch).

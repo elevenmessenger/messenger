@@ -169,7 +169,12 @@ injectStyles(
 //          idempotent, validating reducer, render off ctx.threadId, per-user
 //          logic keyed on e.uid.
 //   listed: false — NOT user-instantiable; host-mounted only (the chat feed, the
-//          setup/welcome conversations, the groupapps registry). Defaults to true.
+//          setup/welcome conversations, the groupapps registry). Defaults to
+//          true, or to `places.length > 0` for a places-first declaration.
+//          `listed:false` + `spaceCapable` is the IMPLICITLY SPACE-PLACED shape
+//          (see instanceThread): a command-only utility whose one shared copy is
+//          the space's, with no install gesture because it has no Add button —
+//          /gif, whose Giphy key is one value the whole space shares.
 //   quiet: true — a command answering in place (ctx.reply/ctx.panel, or an event
 //          it emits) must never itself force the app's PERSONAL thread into view.
 //          The thread still exists and still receives every event — it's the
@@ -686,6 +691,18 @@ export function spaceAppInfo(name) {
 export async function instanceThread(app, activeThreadId, opts = {}) {
   if (opts.local || threadOwnerApp(activeThreadId) === app) return activeThreadId;
   if (groupAppsFor(activeThreadId).some((a) => a.name === app.name)) return activeThreadId;
+  // An UNLISTED space app is IMPLICITLY space-placed. `listed:false` means it is
+  // not user-instantiable — it has no Add button — so there is no install event
+  // to gate on, and its one shared copy simply IS the space's, mirroring the
+  // space thread's own implicit membership. Resolve (minting the thread on first
+  // use) rather than falling through to `return activeThreadId` below, which
+  // would land the app's data in whatever conversation the member happened to be
+  // typing in — readable by that chat's members and in the wrong log forever.
+  // Such an app addresses the chat through the host, not ctx: ctx.panel already
+  // opens where you typed (see runCommand), and posting content there is a
+  // host doorway's job (gif's `post`) — "app data lives space-wide, conversation
+  // content stays under the conversation's own key" (docs/space-apps.md).
+  if (app.spaceCapable && !app.listed) return spaceThreadId() || (spaceThreadResolver ? await spaceThreadResolver() : null);
   if (app.spaceCapable && spaceAppsFor().some((a) => a.name === app.name)) return spaceThreadId();
   if (app.personal) return resolveAppThread ? await resolveAppThread(app.name) : null;
   return activeThreadId;
@@ -1655,7 +1672,16 @@ export function runCommand(text, activeThreadId, respond) {
       await emitAppEvent(activeThreadId, { type: "groupapps.add", app: app.name });
     }
     }
-    if (!target) return;
+    if (!target) {
+      // No copy of this app is reachable, so there is nowhere for the command to
+      // act: a personal app's thread couldn't be created, or — for an implicitly
+      // space-placed app — the space thread isn't here (a native embed never
+      // loads it; a member's instance key may still be syncing). This used to
+      // return silently, which reads as a broken command; naming it is cheap and
+      // true for every app.
+      reply({ sender, text: `${cmd.name} isn't available here yet.` });
+      return;
+    }
     const ctx = makeCtx(target, app);
     // ctx.reply is the private "only visible to you" reply, rendered where you
     // TYPED. When you're already IN the app's thread, CONFIRMATIONS are skipped

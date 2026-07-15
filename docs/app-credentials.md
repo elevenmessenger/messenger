@@ -165,53 +165,83 @@ which is the same trust rung that already vets custom apps and sets the
 space-install policy. It does **not** let a member point an app at an arbitrary
 host — that remains impossible by construction, which is the point.
 
-## `/gif` is the odd one out
+## `/gif` is the odd one out — and is SHIPPED
 
 Worth saying plainly, because it motivated this and then turns out to be
 atypical: gif's fetch is **client-side** (browser → `*.giphy.com`, CSP-pinned at
 `main.go:710`), not sidecar-side. It needs no grant, no sidecar, and no op
 manifest. It is a compiled-in trusted app reading a public client id.
 
-So gif is fixed by the fold alone: `places: ["space"]`, key in space state, copy
-that says the key is shared with everyone here. It is not the template for member
-apps — it is the one case that doesn't need the hard half at all.
+So gif was fixed by the fold alone, and that half is **built**: `places:
+["space"]` + `listed: false`, the key folding from a `gif.key` event in the space
+log, and copy that says the key is shared with everyone here. It is not the
+template for member apps — it is the one case that doesn't need the hard half at
+all.
 
-## The unlisted flag
+Two things the implementation taught, both worth knowing before the member-app
+half is attempted:
+
+- **A space-placed command app straddles two threads.** `ctx` addresses the space
+  (its data); the panel and any posted content address the chat. `ctx.panel`
+  already resolved this — it binds to `activeThreadId`, not `ctx.threadId`
+  (`apps.js` runCommand) — but *posting* did not: gif used to
+  `gifHost.upload(ctx.threadId)` + `ctx.emit`, which under space routing would
+  have uploaded the GIF under the space key and posted it into a thread that
+  renders nowhere. Posting moved into the host doorway (`gif.post`), which reads
+  `activeId` itself. An app gets no say in the destination — the host owns "here".
+  This is exactly `docs/space-apps.md`'s "app data lives space-wide, conversation
+  content stays under the conversation's own key", and any future space-placed
+  command app inherits the same split.
+- **Unroutable commands used to fail silently.** `runCommand` returned without a
+  word when `instanceThread` gave null, so `/gif` with no space thread (a native
+  embed, or an instance key still syncing) would have done nothing at all. It now
+  answers "`/gif` isn't available here yet" — true for every app, not just this
+  one.
+
+## Implicitly space-placed (the "unlisted" question) — RESOLVED
 
 Space is the right *place* for an app like gif — its data (the key) belongs to
-the space, and its commands already work in every chat. But `places: ["space"]`
-would drag it into the Apps catalogue, which is wrong for a command-only utility
-that "acts where you type, lives nowhere".
+the space, and its commands already work in every chat. But a plain `places:
+["space"]` would drag it into the Apps catalogue, which is wrong for a
+command-only utility that "acts where you type, lives nowhere".
 
-A manifest flag — `unlisted: true` — keeps a space-placed app out of the
-catalogue while leaving its routing intact. Two notes:
+**No new flag was needed.** `listed: false` already meant "not user-instantiable"
+(`apps.js`), and `normalizePlaces` only *defaults* `listed` from `places.length`
+— an explicit flag wins. So `places: ["space"] + listed: false` says it exactly.
 
-- **The widget bar needs no flag.** It only shows space-installed apps *with a
-  `render`* (`docs/space-apps.md`), and gif has none — its `render` is the
-  *panel's*, not the app's. The bar is already a non-issue.
-- **Installation needs an answer.** `spaceAppsFor()` requires a `spaceapps.add`
-  event before an app routes to the space thread (`apps.js:686`), and the space
-  thread isn't minted until the first install. An unlisted app has no Add button,
-  so it must either auto-install on first use or be treated as implicitly
-  space-placed. This interacts with the admins-only install policy, which filters
-  at read time — an auto-install by a member would go inert under that policy.
-  **Open.**
+The rule that makes it work, in `instanceThread`: **an unlisted space-capable app
+is implicitly space-placed** — it has no Add button, so there is no install event
+to gate on, and its one shared copy simply *is* the space's. That mirrors the
+space thread's own implicit membership, and it sidesteps the admins-only install
+policy entirely: there is no install to be inert. The thread is minted on first
+use by the resolver.
+
+The rule is load-bearing, not cosmetic. Without it a `spaceCapable` app that
+isn't *installed* falls through to `return activeThreadId`, and gif's key would
+fold into whatever conversation the member happened to be typing in — readable by
+that chat's members, in the wrong log, forever.
+
+The other two surfaces needed nothing: both the widget bar and the sidebar band
+filter on an app-level `render`, and gif has none (its `render` is the *panel's*).
 
 ## Scope
 
-- **Web first, native follows** — consistent with how space apps shipped.
-  `bootEmbed` never calls `loadSpaceThread`, so native would fall back to asking
-  for a device-local key until wired. Both natives already seed `instanceKey`
-  into the embed (`ios/LChat/FeedWebCache.swift:172`,
-  `ios/LChatMac/CommandPanelWebView.swift:51`), so the path is short.
-- **The gif slice is shippable alone** — fold state + `unlisted`, no sidecar, no
-  new server surface. It is the smallest thing that proves the model.
+- **Web first, native follows** — consistent with how space apps shipped, and now
+  the one loose end of the shipped half. `loadSpaceThread` bails on `embed` by
+  design, so a native `/gif` finds no space thread and answers "isn't available
+  here yet" rather than working. That is a **regression in reach** against the old
+  device-local key, taken deliberately: a per-device fallback would resurrect
+  exactly what this replaced, and silence would have been worse than either. Both
+  natives already seed `instanceKey` into the embed
+  (`ios/LChat/FeedWebCache.swift:172`, `ios/LChatMac/CommandPanelWebView.swift:51`),
+  so the fix is short — let `bootEmbed` load the space thread when it has the key.
+  **iOS first** (CLAUDE.md), and note only the Mac has a command host today.
 - **Member apps depend on the sidecar** and carry the registry question above.
 
 ## Open questions
 
-1. **Install gesture for unlisted space apps** (above) — auto-install vs implicit
-   placement, and how either sits with the admins-only policy.
+1. **Native `/gif`** (above) — the immediate follow-up, and the only thing the
+   shipped half left undone.
 2. **Admin-extensible registry** — is moving the review rung from repo to admin
    acceptable? It is the crux of the use-path and the one genuinely new trust
    claim here.
@@ -223,3 +253,9 @@ catalogue while leaving its routing intact. Two notes:
 4. **Rate-limit attribution.** A shared key means one member's quota (or bill)
    serves the space. Disclosure covers Giphy; a metered API deserves more thought
    — and is the case that might yet want the bot-sealed variant above.
+5. **Event vectors deliberately skipped.** `gif.key` is a new app event, and
+   CLAUDE.md's contract says new app features add a vector. gif has no native
+   side (and, per the scope note, won't until `bootEmbed` learns the space
+   thread), so there is no second implementation for a vector to hold in step
+   yet. It gets one when native `/gif` lands — recorded here so the omission is a
+   decision, not a miss.

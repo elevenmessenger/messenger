@@ -4599,35 +4599,17 @@ setHostBridge({
   // The /gif app's scoped Giphy doorway (apps never fetch — the host does, and
   // only to *.giphy.com, which the CSP pins). This is the client-side sibling
   // of the unfurl exception: the SERVER never sees the search, the pick, or
-  // the bytes — Giphy sees the query from the member's own client. The API
-  // key is the member's own (the panel asks on first use — free at
-  // developers.giphy.com) and lives in THIS device's localStorage: it's a
-  // public client identifier, not a secret, and it never touches the server.
+  // the bytes — Giphy sees the query from the member's own client.
+  //
+  // The doorway holds NO key and no storage: the key is the SPACE's, folded into
+  // the space thread's log, and the app reads it off its own state and hands it
+  // in. All the host does is the two things an app can't — the pinned fetch, and
+  // posting into the chat the member is actually looking at.
   gif: {
-    hasKey() {
-      try {
-        return !!localStorage.getItem(GIPHY_KEY_STORE);
-      } catch {
-        return false;
-      }
-    },
-    // Store (or clear, with "") the member's key. Returns the trimmed value.
-    setKey(k) {
-      const key = String(k || "").trim();
-      try {
-        if (key) localStorage.setItem(GIPHY_KEY_STORE, key);
-        else localStorage.removeItem(GIPHY_KEY_STORE);
-      } catch {}
-      return key;
-    },
-    // Search returns the raw data[] page — or a reason string: "key" (no key
-    // stored yet), "auth" (Giphy rejected the key), null (network/other), so
-    // the panel can ask for a key exactly when one is the problem.
-    async search(q, limit = 24) {
-      let key = "";
-      try {
-        key = localStorage.getItem(GIPHY_KEY_STORE) || "";
-      } catch {}
+    // Search returns the raw data[] page — or a reason string: "key" (the space
+    // has no key yet), "auth" (Giphy rejected it), null (network/other), so the
+    // panel can ask for a key exactly when one is the problem.
+    async search(q, key, limit = 24) {
       if (!key) return "key";
       const base = "https://api.giphy.com/v1/gifs/";
       const url = q
@@ -4669,29 +4651,35 @@ setHostBridge({
         return null;
       }
     },
-    // Encrypt + upload bytes AS-IS to the thread's blob store (no image
-    // re-encode — an animated GIF must survive; the caller already bounded the
-    // size), returning the attachment metadata that rides inside the payload.
-    async upload(threadId, bytes, meta = {}) {
+    // Encrypt + upload bytes AS-IS (no image re-encode — an animated GIF must
+    // survive; the caller already bounded the size) and post them as an ordinary
+    // message into the chat the member is looking at.
+    //
+    // "Here" is the HOST's to know, not the app's: /gif's ctx addresses the
+    // SPACE (where its key lives), so the app has no handle on the conversation
+    // — and shouldn't. It gets no say in the destination: activeId is read here,
+    // exactly as the composer would. The panel is per-thread chrome, so a member
+    // who switches chats loses the panel rather than posting to the wrong one.
+    async post(bytes, meta = {}) {
+      const threadId = activeId;
       const key = threadKeys[threadId];
-      if (!key || !bytes || !bytes.length || bytes.length > MAX_UPLOAD) return null;
+      if (!key || !bytes || !bytes.length || bytes.length > MAX_UPLOAD) return false;
       try {
         const enc = await encryptBytes(key, bytes);
         const id = await uploadEncrypted(threadId, enc);
         const att = { id, name: meta.name || "gif.gif", type: meta.type || "image/gif", size: bytes.length };
         if (meta.w) att.w = meta.w;
         if (meta.h) att.h = meta.h;
-        return att;
+        // The same transport ctx.emit uses, so the message carries the usual
+        // name/ts/uid and reads as an ordinary attachment from the member.
+        return await emitAppEvent(threadId, { text: "", attachments: [att] });
       } catch (e) {
-        console.error("gif upload failed:", e);
-        return null;
+        console.error("gif post failed:", e);
+        return false;
       }
     },
   },
 });
-
-// Where the member's own Giphy key lives (see the hostBridge.gif note above).
-const GIPHY_KEY_STORE = "lchat-giphy-key";
 
 // The OAuth popup lands on /oauth/<service>/callback, which postMessages the
 // one-time code back here; we hold the matching verifier. Complete on receipt.
