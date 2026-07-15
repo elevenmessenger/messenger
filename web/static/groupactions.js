@@ -1002,11 +1002,17 @@ export function addPeople() {
 //
 // Either way the server never learns which app was chosen, or that one was.
 // Any member can add or remove, like adding people.
-export function manageGroupApps() {
+//
+// opts.space opens the same sheet from the SPACE's own menu (sidebar ⋮ →
+// Apps) — no chat behind it, so the chat place isn't offered: personal Open
+// and space-wide Add/Remove only, with a pointer at the chat kebab for apps
+// whose only shareable place is a chat.
+export function manageGroupApps(opts = {}) {
   const t = threads.find((x) => x.id === activeId);
-  if (!t || (t.kind !== "group" && t.kind !== "dm")) return;
-  const isGroup = t.kind === "group";
-  const tid = activeId;
+  const chat = !opts.space && t && (t.kind === "group" || t.kind === "dm") ? t : null;
+  if (!opts.space && !chat) return; // a chat's kebab needs a chat behind it
+  const isGroup = !!chat && chat.kind === "group";
+  const tid = chat ? activeId : null;
   const backdrop = verbs.modal();
   const card = backdrop.querySelector(".sheet");
   const h = document.createElement("h2");
@@ -1018,7 +1024,10 @@ export function manageGroupApps() {
     p.textContent = text;
     card.appendChild(p);
   };
-  section("An app copy lives in a place — just for you, this chat, or everyone in this space. “Add to…” lists the places each app supports.");
+  // "this chat" only means something when a chat is behind the sheet.
+  section(
+    `An app copy lives in a place — just for you, ${chat ? "this chat" : "a chat"}, or everyone in this space. “Add to…” lists the places each app supports.`,
+  );
   // ONE list, one gesture (the places grammar, phase 2): the union of every
   // shareable app, each row expanding into its available places with a
   // per-place Add / Remove / Open. Which places a row offers follows from the
@@ -1128,6 +1137,11 @@ export function manageGroupApps() {
     if (isGroup && !app.groupCapable) {
       places.push(placeNoteRow(app, "This chat"));
     }
+    if (!chat && app.groupCapable) {
+      // Space-menu mode: there's no "this chat" here — point at where a chat
+      // copy is added, rather than silently offering one place fewer.
+      places.push(placeNoteRow(app, "A chat", "Add it from that chat's ⋮ → Apps — a chat copy belongs to one conversation."));
+    }
     if (app.spaceCapable) {
       if (policy.canInstall) {
         places.push(
@@ -1158,10 +1172,11 @@ export function manageGroupApps() {
   }
 }
 
-// placeNoteRow: an unsupported place, with the honest WHY — the app's own
-// placeNote, an inferred reason for credential-backed apps, or the truthful
-// default. Muted, no button: an explanation, not an affordance.
-function placeNoteRow(app, placeLabel) {
+// placeNoteRow: an unsupported (or here-unreachable) place, with the honest
+// WHY — an explicit `text` when the caller has a better sentence, else the
+// app's own placeNote, an inferred reason for credential-backed apps, or the
+// truthful default. Muted, no button: an explanation, not an affordance.
+function placeNoteRow(app, placeLabel, text) {
   const row = document.createElement("div");
   row.className = "list-row static";
   row.style.paddingLeft = "46px";
@@ -1173,6 +1188,7 @@ function placeNoteRow(app, placeLabel) {
   t.className = "helper-desc";
   t.style.cssText = "flex:1;min-width:0;";
   t.textContent =
+    text ||
     app.placeNote ||
     (app.requiresService
       ? "Works through your own linked account — each person connects their own."

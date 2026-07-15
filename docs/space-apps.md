@@ -107,7 +107,9 @@ endpoint above. Server code: `spacethread.go`; tests: `spacethread_test.go`.
 - **@mentions**: "@Stickers party time" works in any chat once the app is
   space-installed; the event lands in the space log, panels and replies stay
   where you typed.
-- **The Apps sheet** (⋮ → Apps, in DMs too) is ONE list with a place picker
+- **The Apps sheet** (⋮ → Apps in any chat — DMs too — and from the SPACE's
+  own sidebar menu, where it offers the personal + space-wide places and
+  points chat copies at the chat kebab) is ONE list with a place picker
   (phase 2 of the places model): every shareable app appears once, wearing
   badges for the places it already occupies ("This chat" / "Everyone") and an
   "Add to…" button that expands into its available places — Just for you

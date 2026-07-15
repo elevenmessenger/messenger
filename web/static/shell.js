@@ -2729,6 +2729,10 @@ function renderApp() {
       fn();
     });
   wireItem("menu-about", showSpaceInfo);
+  // The Apps directory from the SPACE's own menu — personal + space-wide
+  // places, reachable without standing in any particular chat (chat places
+  // are added from that chat's ⋮ → Apps, where "this chat" means something).
+  wireItem("menu-apps", () => manageGroupApps({ space: true }));
   wireItem("menu-theme", showThemePicker);
   wireItem("menu-add-device", addDevice);
   wireItem("menu-rename", editProfile);
