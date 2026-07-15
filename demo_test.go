@@ -318,3 +318,100 @@ func TestControldDeleteDiscard(t *testing.T) {
 		t.Fatal("default delete did not archive to trash")
 	}
 }
+
+// ---- claiming (the happy exit) ----------------------------------------------
+
+func claimHost(t *testing.T, srv *httptest.Server, token, host, requester string) (*http.Response, map[string]any) {
+	t.Helper()
+	body, _ := json.Marshal(map[string]string{"requester": requester})
+	req, _ := http.NewRequest("POST", srv.URL+"/api/instances/"+host+"/claim", bytes.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { resp.Body.Close() })
+	var m map[string]any
+	_ = json.NewDecoder(resp.Body).Decode(&m)
+	return resp, m
+}
+
+func TestClaimDemoSpace(t *testing.T) {
+	srv, s := newTestCloud(t, okControl(t))
+	s.demoTTL, s.demoMaxLive = 24*time.Hour, 10
+	token := mintCaller(t, srv, "home")
+
+	// A fresh demo, claimed: entitlement flips, ownership transfers.
+	resp := createKind(t, srv, token, "demo-oneshot", "demo")
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("demo create: HTTP %d", resp.StatusCode)
+	}
+	host, _ := decodeBody(t, resp)["host"].(string)
+	resp, body := claimHost(t, srv, token, host, "alice")
+	if resp.StatusCode != http.StatusOK || body["entitlement"] != "free" {
+		t.Fatalf("claim: HTTP %d %v", resp.StatusCode, body)
+	}
+	var ent, req string
+	if err := s.db.sql.QueryRow(`SELECT entitlement, requester FROM spaces WHERE host = ?`, host).Scan(&ent, &req); err != nil {
+		t.Fatal(err)
+	}
+	if ent != entFree || req != "alice" {
+		t.Fatalf("row after claim = %s/%s, want free/alice", ent, req)
+	}
+
+	// The claimed space left the demo lifecycle: the reaper never sees it…
+	cands, err := s.db.demosPastTTL(time.Now().Add(48 * time.Hour).Unix())
+	if err != nil || len(cands) != 0 {
+		t.Fatalf("claimed space still a reap candidate: %v %v", cands, err)
+	}
+	// …and it consumes the quota: at quota 1, alice can't create another free space.
+	s.quota = 1
+	if resp := createKind(t, srv, token, "alice", ""); resp.StatusCode != http.StatusConflict {
+		t.Fatalf("free create after claim at quota 1: HTTP %d, want 409", resp.StatusCode)
+	}
+
+	// A second claim of the same host: no longer a demo.
+	resp, body = claimHost(t, srv, token, host, "bob")
+	if resp.StatusCode != http.StatusConflict || body["error"] != "not_demo" {
+		t.Fatalf("re-claim: HTTP %d %v", resp.StatusCode, body)
+	}
+}
+
+func TestClaimRefusals(t *testing.T) {
+	srv, s := newTestCloud(t, okControl(t))
+	s.demoTTL, s.demoMaxLive = 24*time.Hour, 10
+	token := mintCaller(t, srv, "home")
+
+	// Unknown host.
+	if resp, body := claimHost(t, srv, token, "nope.example.com", "alice"); resp.StatusCode != http.StatusNotFound || body["error"] != "not_found" {
+		t.Fatalf("unknown host: HTTP %d %v", resp.StatusCode, body)
+	}
+
+	// An expired demo can't be claimed even before the sweep collects it.
+	seedDemo(t, s.db, "stale.example.com", time.Now().Add(-25*time.Hour).Unix())
+	if resp, body := claimHost(t, srv, token, "stale.example.com", "alice"); resp.StatusCode != http.StatusGone || body["error"] != "demo_expired" {
+		t.Fatalf("expired claim: HTTP %d %v", resp.StatusCode, body)
+	}
+
+	// A free space isn't claimable.
+	if resp := createKind(t, srv, token, "carol", ""); resp.StatusCode != http.StatusCreated {
+		t.Fatal("free create failed")
+	}
+	var freeHost string
+	if err := s.db.sql.QueryRow(`SELECT host FROM spaces WHERE requester = 'carol'`).Scan(&freeHost); err != nil {
+		t.Fatal(err)
+	}
+	if resp, body := claimHost(t, srv, token, freeHost, "alice"); resp.StatusCode != http.StatusConflict || body["error"] != "not_demo" {
+		t.Fatalf("claim a free space: HTTP %d %v", resp.StatusCode, body)
+	}
+
+	// A quota-full claimer is refused with the standard message.
+	s.quota = 1
+	if resp := createKind(t, srv, token, "dave", ""); resp.StatusCode != http.StatusCreated {
+		t.Fatal("dave's free create failed")
+	}
+	seedDemo(t, s.db, "fresh.example.com", time.Now().Unix())
+	if resp, body := claimHost(t, srv, token, "fresh.example.com", "dave"); resp.StatusCode != http.StatusConflict || body["error"] != "quota_exceeded" {
+		t.Fatalf("quota-full claim: HTTP %d %v", resp.StatusCode, body)
+	}
+}
