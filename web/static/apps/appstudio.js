@@ -123,6 +123,11 @@ export const app = defineApp({
 .studio .bar button.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
 .studio .bar button[disabled] { opacity: .5; cursor: default; }
 .studio .note { font-size: 13px; line-height: 1.5; margin: 10px 0 0; padding: 8px 10px; border-radius: var(--radius); background: var(--bubble-them); }
+/* The member-apps-off callout: the one notice that explains the whole page's
+   reduced state, so it gets the note surface + full-ink lead, not muted sub. */
+.studio .gate-note { display: flex; align-items: flex-start; gap: 10px; padding: 12px 14px; border-radius: var(--radius); background: var(--bubble-them); }
+.studio .gate-note .gg { font-size: 20px; line-height: 1.3; }
+.studio .gate-note .gt { font-weight: 600; font-size: 14px; line-height: 1.4; }
 .studio .note.err { color: var(--danger); }
 .studio .note.ok { color: var(--accent); }
 .studio .spacer { flex: 1 1 auto; }
@@ -137,15 +142,23 @@ export const app = defineApp({
     // The member-apps gate (an admin setting; the server enforces it on every
     // deploy). Off hides the whole authoring surface — no editor to type into
     // only to be refused — while apps already deployed stay listed and usable.
-    wrap.appendChild(
-      el(
-        "p",
-        "sub",
-        ENABLE_MEMBER_APPS
-          ? "Make your own apps: paste a single-file app module below, Check it, and Deploy. It runs sandboxed like any app — it can't reach your messages, keys, or the network. Prefer to just describe one? Ask a bot to build it for you."
-          : "Making your own apps is turned off for this space — an admin can turn it back on in Admin → Features. Apps already deployed keep working.",
-      ),
-    );
+    // The why gets a callout, not the muted intro style: it explains the whole
+    // page's reduced state, so it has to be the first thing a visitor spots.
+    if (ENABLE_MEMBER_APPS) {
+      wrap.appendChild(
+        el("p", "sub", "Make your own apps: paste a single-file app module below, Check it, and Deploy. It runs sandboxed like any app — it can't reach your messages, keys, or the network. Prefer to just describe one? Ask a bot to build it for you."),
+      );
+    } else {
+      const gate = el("div", "gate-note");
+      const gg = el("span", "gg", "🔒"); // decorative — the text carries the meaning
+      gg.setAttribute("aria-hidden", "true");
+      gate.appendChild(gg);
+      const txt = el("div");
+      txt.appendChild(el("div", "gt", "Making your own apps is turned off for this space"));
+      txt.appendChild(el("p", "sub", "An admin can turn it back on in Admin → Features. Apps already deployed keep working."));
+      gate.appendChild(txt);
+      wrap.appendChild(gate);
+    }
 
     // ---- Version history (replaces the list/editor while open) --------------
     if (historyFor) {
