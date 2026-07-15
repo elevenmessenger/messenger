@@ -182,6 +182,11 @@ injectStyles(
 // one, else its emoji glyph. The glyph stays the app's cross-surface fallback
 // (native palettes and plain-string contexts can't render an SVG).
 export function appGlyphInto(el, app) {
+  // These avatar elements are reused across thread switches, and paintAvatar
+  // may have left a photo behind as an inline background-image (e.g. Eleven's
+  // app icon). innerHTML/textContent below replace the children but NOT that
+  // style, so clear it first or the old photo shows through behind the mark.
+  el.style.backgroundImage = "";
   if (app && app.logo) {
     el.classList.add("app-logo");
     el.innerHTML = app.logo; // static in-code SVG, never user content
