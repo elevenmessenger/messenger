@@ -23,6 +23,7 @@
 
 import { BOT_COMMANDS } from "./bot-commands.js";
 import { parseMessage, renderTree } from "./markdown.js";
+import { visibleChips } from "./ui.js";
 
 const apps = [];
 const typeOwner = new Map(); // event type → owning app
@@ -1574,7 +1575,8 @@ function fillFullNotice(row, spec = {}, opts = {}) {
     row.appendChild(bubble);
   }
 
-  if (Array.isArray(actions) && actions.length) {
+  const visible = visibleChips(actions);
+  if (visible.length) {
     if (!text && !spec.img) row.classList.add("local-notice--chips"); // hugs the bubble it belongs to
     const chipRow = document.createElement("div");
     chipRow.className = "chip-row";
@@ -1594,7 +1596,7 @@ function fillFullNotice(row, spec = {}, opts = {}) {
     };
     const buttons = [];
     let trailingSeen = false;
-    for (const a of actions) {
+    for (const a of visible) {
       if (!a || !a.label) continue;
       if (a.trailing && !trailingSeen) {
         trailingSeen = true;

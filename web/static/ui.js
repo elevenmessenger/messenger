@@ -404,3 +404,14 @@ export function sanitizeActions(actions) {
   }
   return out;
 }
+
+// visibleChips drops a notice's action chips that went stale WITHOUT ever
+// being tapped — a step the person never answered, superseded by something
+// else moving the flow along on its own (e.g. a passkey ceremony completing
+// in the background). Its pre-resolution label ("It didn't work — skip for
+// now") no longer describes what happened, so it's confusing to leave sitting
+// there disabled rather than just dropped. A chip that WAS tapped stays, so
+// it can still show its past-tense label (#454).
+export function visibleChips(actions) {
+  return (actions || []).filter((a) => a && (!a.stale || !a.stale() || a.tapped));
+}
