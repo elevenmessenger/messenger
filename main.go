@@ -4402,6 +4402,11 @@ func (s *Server) setSettings(w http.ResponseWriter, r *http.Request) {
 				act = "invites.paused"
 			}
 			s.db.addAudit(s.adminActor(r), act, "", "", "", "")
+			// Every connected client baked USER_INVITES into its page at load
+			// (index.html's meta tag) — without this, the toggle's effect on
+			// the invite UI only ever showed up after a reload (issue #346).
+			out, _ := json.Marshal(map[string]any{"type": "user_invites_changed", "enabled": *body.UserInvites})
+			s.hub.broadcast <- outbound{data: out} // members:nil → everyone
 		}
 	}
 	if body.AIEnabled != nil {
