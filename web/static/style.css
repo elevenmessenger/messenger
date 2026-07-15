@@ -2126,6 +2126,15 @@ input.switch:disabled { opacity: 0.5; cursor: default; }
   white-space: normal;
   overflow-wrap: anywhere;
 }
+/* Once escalated (.danger) the label wraps to two lines, and .linkish's
+   6px/8px padding plus the default button's 999px pill radius crowd the text
+   against the curved corners. Scoped to .danger (beats .linkish's padding at
+   higher specificity) rather than .linkish itself, so the single-line
+   "Remind me later" stage keeps its original tight link-style padding. */
+.backup-banner-dismiss.danger {
+  padding: 12px 16px;
+  border-radius: 16px;
+}
 /* Both headers share a height so the thread pane's header lines up with the
    sidebar's. Only the thread header carries a divider — the sidebar's "Chats"
    header flows straight into the chat list (with the search field below it). */
