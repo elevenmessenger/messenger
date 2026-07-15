@@ -440,7 +440,9 @@ docs: `docs/instance-router.md` (the router this grew inside),
 `docs/cloud-provisioner.md` (create-a-space), `docs/server-releases.md` (the
 signed feed + mirror), `docs/secrets.md` (the key inventory),
 `infra/README.md` (the IaC skeleton), `docs/bots.md` / `docs/member-bots.md`
-(the sidecar model co-spawn inherits).
+(the sidecar model co-spawn inherits), and `docs/carlos.md` (the deferred
+plan to extract this machinery — router, deploys, hibernation, provisioner —
+as the fleet layer of a general framework, post-v1).
 
 One sentence, carried over intact because it survived contact with the build:
 **the E2EE rule did the hard part everywhere — home scales by removing the
