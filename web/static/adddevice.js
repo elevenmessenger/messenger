@@ -2,7 +2,8 @@
 // link + QR (the fragment carries the one-time secret; the server never sees
 // it). Extracted verbatim from shell.js.
 import { verbs } from "/static/shellverbs.js";
-import { session } from "/static/shellstate.js";
+import { session, brandingB } from "/static/shellstate.js";
+import { buildInviteFragment } from "/static/invite.js";
 import { deriveInvite, randomSecret, encrypt } from "/static/crypto.js";
 import { qrCanvas } from "/static/qrcode.js";
 import { launchEnrol } from "/static/backup.js";

@@ -144,7 +144,7 @@ import { verbs } from "/static/shellverbs.js"; // the behaviour seam (docs/shell
 import { scheduleMessageSearch, wireSearch, searchIdx } from "/static/searchui.js"; // message search over the local store (#586)
 import { loadMemberApps, setMemberSeeder, setSurfaceRefresh, setMemberAdmin, recentLocalDeploy, pushTheme } from "/static/sandbox.js"; // member-built apps, run sandboxed (docs/member-apps.md)
 import { THEME_META, THEME_ORDER, currentTheme, currentAppearance, setTheme, setAppearance, currentTextSize, setTextSize, onThemeApplied } from "/static/theme.js"; // applies the saved theme/text-size on import
-import { session, roster, myUserId, threads, threadKeys, activeId, ws, setSession, setRoster, setMyUserId, setThreads, setActiveId, setWs, nicknames, setNicknames, threadName, instanceKey, instanceKeyB64, setInstanceKey, threadKeyB64, unread, hidden, dmClosed, embed, ENABLE_AI, ENABLE_BOTS, ENABLE_APPS, threadApp, tiers, setTiers, tierKeys, tierKeyB64, pendingJoinThread, setPendingJoinThread, ACTIVE_KEY, MAX_UPLOAD, pinned, muted, sealedBranding, setSealedBranding } from "/static/shellstate.js"; // the shared shell state (docs/shell-modules.md)
+import { session, roster, myUserId, threads, threadKeys, activeId, ws, setSession, setRoster, setMyUserId, setThreads, setActiveId, setWs, nicknames, setNicknames, threadName, instanceKey, instanceKeyB64, setInstanceKey, threadKeyB64, unread, hidden, dmClosed, embed, ENABLE_AI, ENABLE_BOTS, ENABLE_APPS, threadApp, tiers, setTiers, tierKeys, tierKeyB64, pendingJoinThread, setPendingJoinThread, ACTIVE_KEY, MAX_UPLOAD, pinned, muted, sealedBranding, setSealedBranding, brandingB, setBrandingB } from "/static/shellstate.js"; // the shared shell state (docs/shell-modules.md)
 
 import { openLightbox } from "/static/lightbox.js";
 import { mutedPeople, blockedPeople, loadModPrefs, setPersonMuted, openReportSheet, loadBlocks, setPersonBlocked, onModerationChange } from "/static/moderation.js";
@@ -568,7 +568,6 @@ const blobURLs = {}; // blob id -> decrypted object URL (cache)
 // in one server-held ciphertext blob, opened with the link-carried branding
 // key B. Members hold B here (localStorage after a link or an instance-key
 // unwrap); every minted invite link carries it in the #fragment.
-let brandingB = null; // the short branding key (lowercase base32)
 let brandingSalt = ""; // PBKDF2 salt for deriving from B (not secret)
 let serverBrandingSealed = false;
 
@@ -586,13 +585,13 @@ async function bootstrapBranding() {
   serverBrandingSealed = true;
   brandingSalt = g.branding_salt || "";
   try {
-    brandingB = localStorage.getItem("lchat_branding_b") || null;
+    setBrandingB(localStorage.getItem("lchat_branding_b") || null);
   } catch {}
   if (!brandingB && g.branding_key_sealed && instanceKey) {
     try {
       const opened = await decrypt(instanceKey, g.branding_key_sealed);
       if (opened && opened.b) {
-        brandingB = opened.b;
+        setBrandingB(opened.b);
         try {
           localStorage.setItem("lchat_branding_b", brandingB);
         } catch {}
@@ -613,7 +612,7 @@ async function bootstrapBranding() {
       try {
         const opened = await decrypt(instanceKey, g.branding_key_sealed);
         if (opened && opened.b && opened.b !== brandingB) {
-          brandingB = opened.b;
+          setBrandingB(opened.b);
           try {
             localStorage.setItem("lchat_branding_b", brandingB);
           } catch {}
@@ -744,7 +743,7 @@ async function sealBrandingNow() {
       body: JSON.stringify(body),
     });
     if (!r.ok) return r.status === 409 ? "ok" : "error";
-    brandingB = b;
+    setBrandingB(b);
     brandingSalt = salt;
     setSealedBranding(branding);
     serverBrandingSealed = true;
@@ -777,7 +776,7 @@ async function unsealBrandingNow() {
     if (!r.ok) return "error";
     serverBrandingSealed = false;
     setSealedBranding(null);
-    brandingB = null;
+    setBrandingB(null);
     try {
       localStorage.removeItem("lchat_branding_b");
     } catch {}
