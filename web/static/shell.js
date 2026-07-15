@@ -624,6 +624,16 @@ async function bootstrapBranding() {
     }
   }
   if (sealedBranding && sealedBranding.name) document.title = sealedBranding.name;
+  paintSpaceName();
+}
+
+// paintSpaceName: the sidebar header's small "where am I" line above "Chats".
+// document.title is the one source of the space's name on this page (served
+// substituted, corrected at runtime when sealed branding decrypts), so the
+// line just mirrors it — call after every document.title update.
+function paintSpaceName() {
+  const el = document.getElementById("side-space-name");
+  if (el) el.textContent = document.title;
 }
 
 // resealBranding: the sealed counterpart of saveGroupSettings — merge the
@@ -649,7 +659,10 @@ async function resealBranding(patch) {
     });
     if (r.ok) {
       setSealedBranding(next);
-      if (next.name) document.title = next.name;
+      if (next.name) {
+        document.title = next.name;
+        paintSpaceName();
+      }
     }
     return r.ok ? "ok" : r.status === 400 ? "invalid" : "error";
   } catch {
@@ -2557,6 +2570,7 @@ async function onInstanceKeyReady() {
 function renderApp() {
   app.innerHTML = "";
   app.appendChild(tpl("app-tpl"));
+  paintSpaceName(); // the template carries the served name; sealed branding may already have corrected the title
 
   document.getElementById("new-chat").onclick = showNewChat;
   document.getElementById("back-btn").onclick = showList;
@@ -4988,7 +5002,10 @@ async function saveGroupSettings(patch) {
       ...patch,
     };
     const r = await fetch("/api/admin/group", { method: "POST", headers: adminAuth(), body: JSON.stringify(body) });
-    if (r.ok && patch.name) document.title = patch.name; // header text updates on next load
+    if (r.ok && patch.name) {
+      document.title = patch.name;
+      paintSpaceName();
+    }
     return r.ok ? "ok" : r.status === 400 ? "invalid" : "error";
   } catch {
     return "error";
