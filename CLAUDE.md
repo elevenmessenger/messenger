@@ -338,11 +338,13 @@ open with the note itself) carry the 🤖 on their first line.
   there's no separate "mobile app" to carry that weight, so test narrow
   before calling a surface done. Reuse the shell's existing tokens and
   components (buttons, fields, lists, cards, chips — catalogued in
-  `docs/design-guide.md`) instead of inventing a one-off; that guide also
-  documents the CSS-variable tokens that make a component theme-correct for
-  free. And because a mini-app's `render` can't know whether it's mounted as
-  a personal thread, a group-shared instance, or a companion pane alongside
-  chat (`web/static/apps/README.md § Instance & discovery flags`), design
+  `docs/design-guide.md`, and rendered live with a theme switcher at
+  `web/static/design-guide.html` / `/static/design-guide.html`) instead of
+  inventing a one-off; that guide also documents the CSS-variable tokens
+  that make a component theme-correct for free. And because a mini-app's
+  `render` can't know whether it's mounted as a personal thread, a
+  group-shared instance, or a companion pane alongside chat
+  (`web/static/apps/README.md § Instance & discovery flags`), design
   defensively for whichever of those its flags allow — don't assume one
   member's worth of data, a full viewport, or desktop-only chrome.
 - **Token-gate every data endpoint** with `s.tokenOK(token)` (or the equivalent

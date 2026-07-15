@@ -760,9 +760,10 @@ managed by `keyedList` (no other children). Build any once-only skeleton
   `--border`, `--panel`, `--bubble-them`, …) so the app follows light/dark.
 - **Reach for an existing component before inventing one.** Buttons, form
   fields, list rows, cards, chips — `docs/design-guide.md` catalogues what's
-  already in `style.css` and named. Most apps today hand-roll their own
-  prefixed classes for things that already have a shared name; check the
-  guide first.
+  already in `style.css` and named, and `/static/design-guide.html` renders
+  every one of them live (with a working theme switcher) so you can see it
+  before you build. Most apps today hand-roll their own prefixed classes for
+  things that already have a shared name; check the guide first.
 - **Hold up at every width, not just a full desktop tab.** The same `render`
   runs full-pane on a phone, in a desktop window, and — for a companion app
   — squeezed into a narrower Interface split pane (see "Views" above). Prefer

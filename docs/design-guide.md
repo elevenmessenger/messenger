@@ -15,6 +15,12 @@ for: a button, a list row, an empty state, a labelled field. That's not wrong
 for an existing pattern below **first**; only invent a new one when nothing
 here fits.
 
+**See it live.** `web/static/design-guide.html` (served at
+`/static/design-guide.html` on any instance) renders every component below
+with the real CSS, with a working theme + light/dark switcher — it's the
+same picker the app itself uses, imported from `theme.js`, not a copy. This
+file is the prose behind that page; read them together.
+
 ## Foundations: the tokens, not the values
 
 Never hardcode a colour, radius, or shadow. Every theme (`classic`, `litroom`,
@@ -89,9 +95,10 @@ without anyone testing every theme.
 - `.card` — the raised-surface container (join/landing pages, standalone
   panels): panel background, border, radius, shadow, capped width. `.card.status`
   centers a spinner + message for a transient in-progress state.
-- Modal flows use the existing `.overlay` (dim backdrop) + `.sheet` (the
-  panel itself) + `.sheet-head` / `.sheet-foot` (header row / trailing action
-  row) pattern — don't build a new modal shell per feature.
+- Modal flows use the existing `.overlay` (dim backdrop) around a
+  `class="card sheet"` panel (`.sheet` layers max-width/max-height/scroll
+  onto a `.card`), plus `.sheet-head` / `.sheet-foot` for the header row and
+  trailing action row — don't build a new modal shell per feature.
 
 ## Chips
 
@@ -110,6 +117,16 @@ without anyone testing every theme.
 - `.appearance-seg` — a segmented control (equal-width buttons, one
   `aria-pressed="true"`) for a small closed set of mutually-exclusive
   choices (used today for light/dark/system).
+
+## Layout: `.app-container`
+
+`.app-container` — a full-pane app's content wrapper: caps line length on
+wide desktop (`max-width: 640px`), collapses to full width plus a
+comfortable gutter on a phone. Several apps (`bookmarks.js`, `connect.js`,
+`vault.js`, `appstudio.js`, `admin.js`, `schema-render.js`) each hand-rolled
+their own version of exactly this — same three rules, a different number
+each time — before it existed as a shared class; reach for this one instead
+of adding an app's own copy.
 
 ## Utilities
 
