@@ -6,6 +6,9 @@
 // bytes, so the pipeline from PRF output to unsealed value is exercised end to
 // end, with only the authenticator itself stubbed out.
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { dirname, join } from "node:path";
 import {
   prfEvalInput,
   kekFromPRF,
@@ -17,6 +20,8 @@ import {
   unsealValue,
   grantVaultKey,
   acceptGrant,
+  wrapVaultPrivRecovery,
+  unwrapVaultPrivRecovery,
 } from "../web/static/apps/vaultcrypto.js";
 
 let failures = 0;
@@ -104,6 +109,38 @@ await test("the full grant ceremony: lock → request → grant → finish → u
   // …and a third party holding only the grant (no ephemeral key) gets nothing.
   const stranger = await generateVaultKeypair();
   await assert.rejects(() => acceptGrant(granted, stranger.privateKey));
+});
+
+// ---- 🤖 the recovery wrap (#995) — passphrase break-glass ---------------------
+
+await test("recovery wrap: passphrase round-trip (incl. unicode passphrase)", async () => {
+  const kp = await generateVaultKeypair();
+  for (const pass of ["a-strong-1password-passphrase", "pä55phräse with spaces 🔑", "x".repeat(200)]) {
+    const wrapped = await wrapVaultPrivRecovery(kp.privateKey, pass);
+    assert.equal(await unwrapVaultPrivRecovery(wrapped, pass), kp.privateKey);
+  }
+});
+
+await test("recovery wrap: a wrong passphrase throws (never a wrong-but-accepted key)", async () => {
+  const kp = await generateVaultKeypair();
+  const wrapped = await wrapVaultPrivRecovery(kp.privateKey, "the-right-passphrase-here");
+  await assert.rejects(async () => unwrapVaultPrivRecovery(wrapped, "the-wrong-passphrase"));
+});
+
+await test("recovery wrap: fresh salt each time (two wraps of the same key differ)", async () => {
+  const kp = await generateVaultKeypair();
+  const a = await wrapVaultPrivRecovery(kp.privateKey, "same-passphrase-both");
+  const b = await wrapVaultPrivRecovery(kp.privateKey, "same-passphrase-both");
+  assert.notEqual(a, b); // random salt+iv — no deterministic ciphertext
+});
+
+await test("recovery wrap: cross-impl vector — JS opens BOTH the JS- and Go-minted blobs", async () => {
+  // The same file eleven/recovery_test.go reads; opening the Go-minted blob is
+  // the Go→JS direction of the pin (JS→Go is asserted on the Go side).
+  const v = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), "recovery-vector.json"), "utf8"));
+  assert.equal(await unwrapVaultPrivRecovery(v.jsWrapped, v.passphrase), v.privateKey, "JS opens its own blob");
+  assert.notEqual(v.goWrapped, "PLACEHOLDER_FILLED_BY_GO_TEST", "goWrapped must be filled from the Go test");
+  assert.equal(await unwrapVaultPrivRecovery(v.goWrapped, v.passphrase), v.privateKey, "JS opens the Go-minted blob (Go→JS)");
 });
 
 console.log(failures === 0 ? "\nALL PASSED" : `\n${failures} FAILED`);

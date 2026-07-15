@@ -108,7 +108,9 @@ function findByName(items, name) {
 // spare fields). Return the cleaned object, or null. Pure; exported for tests.
 export function wrapShape(w) {
   if (!w || typeof w.id !== "string" || !w.id) return null;
-  if (w.kind !== "passkey" && w.kind !== "keychain") return null;
+  // "recovery" (#995) = a passphrase-derived wrap, escrowed in 1Password — the
+  // any-machine break-glass; the reducer keeps it un-revokable (see vault.revoke).
+  if (w.kind !== "passkey" && w.kind !== "keychain" && w.kind !== "recovery") return null;
   if (typeof w.wrapped !== "string" || !w.wrapped) return null;
   const out = { id: w.id, kind: w.kind, wrapped: w.wrapped, label: typeof w.label === "string" ? w.label : "" };
   if (typeof w.credId === "string" && w.credId) out.credId = w.credId;
@@ -254,7 +256,10 @@ export const app = defineApp({
     "vault.revoke": (s, e) => {
       if (!s.keyring || !e.aid || typeof e.wrapId !== "string" || !e.wrapId) return s;
       const gone = (s.keyring.wraps || []).find((w) => w.id === e.wrapId);
-      if (!gone || s.keyring.wraps.length <= 1) return s;
+      // The last wrap can't go, and a recovery wrap (#995) can NEVER be revoked:
+      // it's the escrowed break-glass, so a hostile session must not be able to
+      // strip it and lock everyone — including DR — out of the vault.
+      if (!gone || gone.kind === "recovery" || s.keyring.wraps.length <= 1) return s;
       return {
         ...s,
         log: logEntry(s.log, e, "revoke", gone.label),
@@ -1053,9 +1058,12 @@ function buildAccess(keyring, ctx, say) {
     const li = document.createElement("li");
     const who = document.createElement("span");
     who.className = "vault-access-who";
-    who.textContent = w.label || "someone";
-    li.append(who, document.createTextNode(w.kind === "keychain" ? " · CLI key" : " · passkey"));
-    if (wraps.length > 1) {
+    who.textContent = w.kind === "recovery" ? w.label || "Recovery key" : w.label || "someone";
+    const kindLabel = w.kind === "recovery" ? " · recovery key (1Password)" : w.kind === "keychain" ? " · CLI key" : " · passkey";
+    li.append(who, document.createTextNode(kindLabel));
+    // A recovery wrap is the escrowed break-glass and is un-revokable in the
+    // reducer (#995) — so never offer a Revoke that would silently no-op.
+    if (wraps.length > 1 && w.kind !== "recovery") {
       const revoke = document.createElement("button");
       revoke.type = "button";
       revoke.className = "vault-btn vault-btn--danger";
