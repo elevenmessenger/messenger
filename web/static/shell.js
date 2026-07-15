@@ -2788,6 +2788,11 @@ function renderApp() {
     closeTMenu();
     endConversation();
   };
+  document.getElementById("thread-block").onclick = (e) => {
+    closeTMenu();
+    const uid = e.currentTarget.dataset.uid;
+    if (uid) viewProfile(uid); // the profile's Block button + its consequence note
+  };
   document.getElementById("thread-leave").onclick = () => {
     closeTMenu();
     leaveGroup();
@@ -3294,6 +3299,23 @@ function paintThreadHeader(id) {
   // End conversation is a DM-only act (issue #578) — and once ended, the
   // banner's Reopen is the way back, so the item hides on a closed DM too.
   document.getElementById("thread-end").style.display = t && t.kind === "dm" && !dmClosed[id] ? "" : "none";
+  // Block lives in the DM kebab too (a person can be blocked from their profile,
+  // but the menu is where people look). DMs with a real member only — not bots,
+  // not a keyless invitee. It opens their profile, where Block carries its
+  // ends-your-DMs consequence note.
+  const blockEl = document.getElementById("thread-block");
+  if (blockEl) {
+    const dmOther = t && t.kind === "dm" ? members.find((x) => x !== myUserId) : null;
+    const pe = dmOther && roster.find((x) => x.user_id === dmOther);
+    const canBlock = !!(pe && !pe.is_agent && pe.public_key);
+    blockEl.style.display = canBlock ? "" : "none";
+    if (canBlock) {
+      blockEl.textContent = blockedPeople.has(dmOther)
+        ? `Unblock ${rosterLabel(dmOther)}`
+        : `Block ${rosterLabel(dmOther)}`;
+      blockEl.dataset.uid = dmOther;
+    }
+  }
   paintViewToggle(id);
   paintHeaderAvatar(id);
 }
