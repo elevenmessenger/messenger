@@ -10,7 +10,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { parseMessage, houseParser } from "../web/static/markdown.js";
+import { parseMessage, houseParser, plainText } from "../web/static/markdown.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -35,6 +35,9 @@ await test("vector file has substantial coverage", () => {
 for (const v of vectors) {
   await test(`vector: ${v.name}`, () => {
     assert.deepEqual(parseMessage(v.input), v.tree, v.note || "");
+    // Vectors carrying a `plain` field also pin the plain projection (the
+    // sidebar-preview / notification text) on both platforms.
+    if (v.plain !== undefined) assert.strictEqual(plainText(v.input), v.plain);
   });
 }
 

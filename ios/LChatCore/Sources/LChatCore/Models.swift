@@ -396,7 +396,10 @@ public struct ChatThread: Identifiable, Equatable, Codable {
 // A one-line snippet for the sidebar: "Name: text" in groups, just text in DMs —
 // mirrors previewText in web/static/chat.js.
 public func previewText(kind: String, payload: MessagePayload) -> String {
-    var body = (payload.text ?? "")
+    // Through the markdown plain projection, never raw: raw text leaks the
+    // composer's opt-out escapes as visible backslashes (\*lit\*), and shows
+    // the marks the bubble renders as styling.
+    var body = markdownPlainText(payload.text ?? "")
         .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
         .trimmingCharacters(in: .whitespacesAndNewlines)
     if body.isEmpty, let a = payload.attachments, !a.isEmpty {

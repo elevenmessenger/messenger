@@ -4,6 +4,7 @@
     {
       "name": "plain_text",
       "input": "hello world",
+      "plain": "hello world",
       "tree": [
         {
           "t": "p",
@@ -30,6 +31,7 @@
     {
       "name": "bold",
       "input": "**b**",
+      "plain": "b",
       "tree": [
         {
           "t": "p",
@@ -201,6 +203,7 @@
     {
       "name": "inline_code",
       "input": "`co*de*`",
+      "plain": "co*de*",
       "tree": [
         {
           "t": "p",
@@ -483,6 +486,7 @@
     {
       "name": "explicit_link",
       "input": "[docs](https://example.com/a)",
+      "plain": "docs",
       "tree": [
         {
           "t": "p",
@@ -814,6 +818,7 @@
     {
       "name": "bullet_list",
       "input": "- a\n- b",
+      "plain": "a b",
       "tree": [
         {
           "t": "ul",
@@ -1205,6 +1210,7 @@
     {
       "name": "fenced_code",
       "input": "```js\ncode **here**\n```",
+      "plain": "code **here**",
       "tree": [
         {
           "t": "codeblock",
@@ -1330,6 +1336,7 @@
     {
       "name": "backslash_escape",
       "input": "\\*lit\\*",
+      "plain": "*lit*",
       "tree": [
         {
           "t": "p",
