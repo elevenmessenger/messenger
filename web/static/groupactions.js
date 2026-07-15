@@ -995,15 +995,17 @@ export function addPeople() {
 //      occupies and a "›" go button.
 //   2. Tapping a row (or its ›) FOCUSES that app: the other rows drop away
 //      (they're a distraction now), the › becomes ✕ (back to the list), and
-//      the row grows three place buttons — Open | Add to chat | Add to space
-//      — over an explanation panel.
+//      the row grows the places sentence, three place buttons — Open |
+//      Add to chat | Add to space — and an explanation panel. The selection
+//      starts on the chat place when this chat could hold the app (that's
+//      what you most likely came for), else on Open.
 //   3. Every button always shows; ones that can't act here are dimmed but
 //      STAY CLICKABLE — tapping any button explains in the panel what that
 //      place means, and a dimmed one explains exactly WHY it isn't available
 //      (the app's own placeNote, an inferred reason for credential-backed
-//      apps, no-chat-behind-this-menu, the admins-only policy…). Available
-//      options put the real action (Open / Add / Remove) in the panel, so
-//      reading and doing are one motion. The panel starts on Open.
+//      apps, no-chat-behind-this-menu, the admins-only policy…). An available
+//      option puts the real action (Open / Add / Remove) in the sheet's
+//      right-aligned footer, so reading and doing are one motion.
 //
 // Adds/removes are EVENTS in the target place's encrypted log (groupapps.* in
 // this chat's, spaceapps.* in the hidden space thread's) — every member folds
@@ -1019,23 +1021,27 @@ export function manageGroupApps(opts = {}) {
   const h = document.createElement("h2");
   h.textContent = "Apps";
   card.appendChild(h);
-  const sub = document.createElement("p");
-  sub.className = "sub";
-  // "this chat" only means something when a chat is behind the sheet.
-  sub.textContent = `An app copy lives in a place — just for you, ${chat ? "this chat" : "a chat"}, or everyone in this space. Pick an app to choose where it goes.`;
-  card.appendChild(sub);
   // The full directory — personal-only apps included, so the sheet can also
   // answer "why can't I add this one here?". Same member-apps gate as the
   // picker (newchat.js pickerApps): with member-made apps off, App Studio's
   // entry point hides — deploys would 403 anyway; deployed apps stay listed.
   const candidates = listedApps().filter((a) => ENABLE_MEMBER_APPS || a.name !== "appstudio");
   if (!candidates.length) {
-    sub.textContent = "No apps yet.";
+    const p = document.createElement("p");
+    p.className = "sub";
+    p.textContent = "No apps yet.";
+    card.appendChild(p);
     return;
   }
   const list = document.createElement("div");
   list.className = "pick-list";
   card.appendChild(list);
+  // The one action footer, shared by whichever app is focused: the selected
+  // place's Open / Add / Remove lands here, right-aligned at the sheet's
+  // bottom — the explanation reads above, the commitment sits below.
+  const foot = document.createElement("div");
+  foot.className = "sheet-foot place-foot";
+  card.appendChild(foot);
 
   // What each PLACE means for `app`, from here: { ok, text, action? }. The
   // text ALWAYS renders — that's the panel's whole job — saying what the
@@ -1176,6 +1182,12 @@ export function manageGroupApps(opts = {}) {
       const placesInner = document.createElement("div");
       placesInner.className = "app-places-inner";
       places.appendChild(placesInner);
+      // The places sentence sits with the choice it explains — under the
+      // focused app's name, above its place buttons ("this chat" only means
+      // something when a chat is behind the sheet).
+      const grammar = document.createElement("p");
+      grammar.className = "place-grammar";
+      grammar.textContent = `An app copy lives in a place — just for you, ${chat ? "this chat" : "a chat"}, or everyone in this space.`;
       const bar = document.createElement("div");
       bar.className = "place-options";
       bar.setAttribute("role", "group");
@@ -1191,6 +1203,7 @@ export function manageGroupApps(opts = {}) {
         const p = document.createElement("p");
         p.textContent = st.text;
         panel.appendChild(p);
+        foot.textContent = "";
         if (st.ok && st.action) {
           const act = document.createElement("button");
           act.type = "button";
@@ -1207,7 +1220,7 @@ export function manageGroupApps(opts = {}) {
             act.disabled = false;
             act.textContent = "Couldn't send — try again";
           };
-          panel.appendChild(act);
+          foot.appendChild(act);
         }
       };
       for (const [opt, label] of [
@@ -1226,8 +1239,10 @@ export function manageGroupApps(opts = {}) {
         btns.set(opt, b);
         bar.appendChild(b);
       }
-      placesInner.append(bar, panel);
-      select("open"); // the panel starts on the personal place
+      placesInner.append(grammar, bar, panel);
+      // Opened from a chat that could hold this app, the chat place is what
+      // you most likely came for — start there; everywhere else, on Open.
+      select(optionState(app, "chat").ok ? "chat" : "open");
     };
     // Collapse/restore ride CSS transitions (.collapsed / .open — the sheet
     // shrinks to the chosen app and grows back, no jump cuts). The stale
@@ -1237,6 +1252,7 @@ export function manageGroupApps(opts = {}) {
       focused = false;
       entry.classList.remove("collapsed");
       places.classList.remove("open");
+      foot.textContent = ""; // the footer belongs to the focused app only
       go.textContent = "›";
       go.setAttribute("aria-label", `Choose where ${title} goes`);
       go.setAttribute("aria-expanded", "false");
