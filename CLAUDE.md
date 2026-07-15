@@ -196,6 +196,9 @@ Frontend module layout:
   (`avatarFor`/`threadAvatarFor`/`paintAvatar`/`avatarEl`).
 - `shellverbs.js` — the behaviour seam: an empty registry shell.js fills at
   boot; modules call `verbs.openThread(id)` etc. Registration only.
+- `rosterui.js` — the member-display vocabulary (labels, presence lines,
+  picker rows). `groupactions.js` — the thread kebab's whole surface (edit
+  group, members, profiles, mute/pin, leave/close), through the verbs seam.
 - `store.js` — the local message store (#457): IndexedDB cache of RAW server
   responses (ciphertext rows + wrapped keys, never plaintext) that boot and
   thread-opens hydrate from before reconciling over the network. Its pure

@@ -6,6 +6,7 @@
 // the setters are: assignment, no logic. Shared *behaviour* does not belong
 // here; helpers keep moving into their own modules.
 
+export const embed = window.__lchatEmbed || null; // native-webview embed config, or null in a browser
 export let session = null; // { token, name } — set at boot (embed or localStorage)
 export let roster = []; // [{user_id, label, public_key}]
 export let myUserId = "";
@@ -17,6 +18,10 @@ export let nicknames = {}; // uid -> the name I call them (per-viewer names, #57
 export let threadName = {}; // thread id -> decrypted display name
 export let instanceKey = null; // the all-members AES key (profile photos), or null until granted
 export let instanceKeyB64 = null;
+export let threadKeyB64 = {}; // thread id -> raw key (base64url), to wrap for new members
+export let unread = {}; // thread id -> bool
+export let hidden = {}; // thread id -> bool: closed (hidden from the list), synced from the server
+export let dmClosed = {}; // thread id -> bool: DM ended by either party (server-enforced)
 
 export function setSession(v) { session = v; }
 export function setRoster(v) { roster = v; }
