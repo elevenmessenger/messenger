@@ -2,7 +2,8 @@
 // Discover, and the apps catalogue, plus thread creation itself. Extracted
 // verbatim from shell.js; behaviours ride the verbs seam, state shellstate.
 import { verbs } from "/static/shellverbs.js";
-import { session, roster, myUserId, threads, threadKeys, activeId, nicknames, threadName, threadKeyB64, hidden, dmClosed, embed, setActiveId } from "/static/shellstate.js";
+import { ICON_WRENCH } from "/static/icons.js";
+import { session, roster, myUserId, threads, threadKeys, activeId, nicknames, threadName, threadKeyB64, hidden, dmClosed, embed, setActiveId, ENABLE_BOTS, ENABLE_APPS } from "/static/shellstate.js";
 import { avatarFor, avatarEl, paintAvatar } from "/static/avatars.js";
 import { decrypt, encrypt, generateKey, importKey, wrapThreadKey } from "/static/crypto.js";
 import { appGlyphInto, personalApps } from "/static/apps.js";
@@ -102,7 +103,7 @@ export function showNewChat(startMode) {
   // admins get its row in the Apps section all the same — the discoverable way
   // in, beyond the /admin command. Null for everyone else. Deliberately exempt
   // from the apps gate: Admin is how an admin switches apps back on.
-  const adminApp = isAdmin() ? { name: "admin", title: "Admin", glyph: "🛠️", logo: ICON_WRENCH } : null;
+  const adminApp = verbs.isAdmin() ? { name: "admin", title: "Admin", glyph: "🛠️", logo: ICON_WRENCH } : null;
   const adminMatches = (q) => !!adminApp && adminApp.title.toLowerCase().includes(q);
   const addAppRow = (listEl, app) => {
     const b = document.createElement("button");
