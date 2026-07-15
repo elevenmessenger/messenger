@@ -144,7 +144,7 @@ import { verbs } from "/static/shellverbs.js"; // the behaviour seam (docs/shell
 import { scheduleMessageSearch, wireSearch, searchIdx } from "/static/searchui.js"; // message search over the local store (#586)
 import { loadMemberApps, setMemberSeeder, setSurfaceRefresh, setMemberAdmin, recentLocalDeploy, pushTheme } from "/static/sandbox.js"; // member-built apps, run sandboxed (docs/member-apps.md)
 import { THEME_META, THEME_ORDER, currentTheme, currentAppearance, setTheme, setAppearance, currentTextSize, setTextSize, onThemeApplied } from "/static/theme.js"; // applies the saved theme/text-size on import
-import { session, roster, myUserId, threads, threadKeys, activeId, ws, setSession, setRoster, setMyUserId, setThreads, setActiveId, setWs, nicknames, setNicknames, threadName, instanceKey, instanceKeyB64, setInstanceKey, threadKeyB64, unread, hidden, dmClosed, embed } from "/static/shellstate.js"; // the shared shell state (docs/shell-modules.md)
+import { session, roster, myUserId, threads, threadKeys, activeId, ws, setSession, setRoster, setMyUserId, setThreads, setActiveId, setWs, nicknames, setNicknames, threadName, instanceKey, instanceKeyB64, setInstanceKey, threadKeyB64, unread, hidden, dmClosed, embed, ENABLE_AI, ENABLE_BOTS, ENABLE_APPS } from "/static/shellstate.js"; // the shared shell state (docs/shell-modules.md)
 
 import { openLightbox } from "/static/lightbox.js";
 import { mutedPeople, blockedPeople, loadModPrefs, setPersonMuted, openReportSheet, loadBlocks, setPersonBlocked, onModerationChange } from "/static/moderation.js";
@@ -194,7 +194,7 @@ Object.assign(verbs, {
   resolveRename, showList, paintHeaderAvatar,
   loadTiers, setNickname, syncThreadKeysToSW,
   inviteSomeone, resolveAppThread, billingDate, levelPrice, inviteAllowed,
-  decryptRosterLabels, openThreadById, seedAppState, welcomePending,
+  decryptRosterLabels, openThreadById, seedAppState, welcomePending, isAdmin,
 });
 
 onThemeApplied(pushTheme); // live-retint mounted sandbox frames on theme change
@@ -2238,10 +2238,6 @@ const USER_INVITES = ((document.querySelector('meta[name="user-invites"]') || {}
 // they only hide entry points; the server enforces each gate. ENABLE_AI has no
 // web entry point to hide (the sidecar enforces it), but rides along so copy
 // can consult it.
-const gateMeta = (name) => ((document.querySelector(`meta[name="${name}"]`) || {}).content || "") !== "0";
-const ENABLE_AI = gateMeta("enable-ai");
-const ENABLE_BOTS = gateMeta("enable-bots");
-const ENABLE_APPS = gateMeta("enable-apps");
 
 // Whether THIS member may invite: the toggle governs ordinary members, but an
 // admin always can — otherwise the person who just set the space up couldn't

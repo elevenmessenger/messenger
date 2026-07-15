@@ -7,6 +7,11 @@
 // here; helpers keep moving into their own modules.
 
 export const embed = window.__lchatEmbed || null; // native-webview embed config, or null in a browser
+// Feature gates the server stamps into the page as meta tags ("0" = off).
+const gateMeta = (name) => ((document.querySelector(`meta[name="${name}"]`) || {}).content || "") !== "0";
+export const ENABLE_AI = gateMeta("enable-ai");
+export const ENABLE_BOTS = gateMeta("enable-bots");
+export const ENABLE_APPS = gateMeta("enable-apps");
 export let session = null; // { token, name } — set at boot (embed or localStorage)
 export let roster = []; // [{user_id, label, public_key}]
 export let myUserId = "";
