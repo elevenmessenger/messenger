@@ -53,6 +53,12 @@ export const app = defineApp({
   // model; the ambient panel retired with #405). /board in a group adopts it.
   places: ["chat"],
   placeNote: "A whiteboard is for sketching together — it lives in a group chat.",
+  // Unlike poll (which just renders nothing when it has zero polls), an empty
+  // board is still the useful starting state, so it's gated behind an explicit
+  // `open` flag instead. `openEvent` tells the Add-apps flow (groupactions.js)
+  // to fire this the moment the app is added, so the canvas shows up right
+  // away rather than sitting invisible until someone remembers to run /board.
+  openEvent: "board.open",
   initialState: () => ({ open: false, strokes: [] }),
   events: {
     "board.open": (s) => (s.open ? s : { ...s, open: true }),

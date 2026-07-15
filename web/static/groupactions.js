@@ -10,7 +10,7 @@ import { processImage } from "/static/media.js";
 import { avatarFor, threadAvatarFor, paintAvatar, avatarEl, avatarURLs } from "/static/avatars.js";
 import { searchIdx } from "/static/searchui.js";
 import { rosterLabel, publishedLabel, rosterMatches, rosterPresence, setPresenceLine, agentTag, pickerName, pickerSection } from "/static/rosterui.js";
-import { emitAppEvent, appGlyphInto, groupAppsFor, listedApps, spaceAppsFor, spaceAppInfo, installSpaceApp, spaceThreadId } from "/static/apps.js";
+import { emitAppEvent, appGlyphInto, groupAppsFor, listedApps, spaceAppsFor, spaceAppInfo, installSpaceApp, installGroupApp, spaceThreadId } from "/static/apps.js";
 import { displayNameFor, presenceLabel, renameNotice } from "/static/ui.js";
 import { autoGroupTitle } from "/static/format.js";
 import { clearThread as storeClearThread } from "/static/store.js";
@@ -1045,7 +1045,8 @@ function manageChatApps(chat) {
       btn.disabled = true;
       // Truthy = the event was sent; the echo folds the change for everyone
       // (the widget bar + action line are the visible record) — done here.
-      if (await emitAppEvent(tid, { type: added ? "groupapps.remove" : "groupapps.add", app: app.name })) {
+      const ok = added ? await emitAppEvent(tid, { type: "groupapps.remove", app: app.name }) : await installGroupApp(tid, app);
+      if (ok) {
         backdrop.remove();
         return;
       }
@@ -1171,7 +1172,7 @@ export function manageGroupApps(opts = {}) {
       return {
         ok: true,
         text: `One shared ${title} for everyone in this chat — and only this chat. Everyone here sees the same copy, beside the conversation.`,
-        action: { label: "Add to this chat", run: () => emitAppEvent(tid, { type: "groupapps.add", app: app.name }) },
+        action: { label: "Add to this chat", run: () => installGroupApp(tid, app) },
       };
     }
     // opt === "space"

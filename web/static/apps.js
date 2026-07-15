@@ -741,6 +741,21 @@ export async function installSpaceApp(app) {
   return emitAppEvent(tid, { type: "spaceapps.add", app: app.name });
 }
 
+// installGroupApp emits the groupapps.add for `app` in `threadId`. Returns
+// true when the install event was sent (or the app was already added) —
+// shared by both Apps sheets (legacy + places UI) so every doorway that adds
+// a shared app to a chat behaves the same. Some apps (board) gate their own
+// visible content behind a separate "open" event rather than rendering
+// something the moment they're added (see board.js's `openEvent` doc
+// comment) — for those, fire that event too, right after the add lands, so
+// the app is actually visible instead of silently present but empty.
+export async function installGroupApp(threadId, app) {
+  if (groupAppsFor(threadId).some((a) => a.name === app.name)) return true;
+  if (!(await emitAppEvent(threadId, { type: "groupapps.add", app: app.name }))) return false;
+  if (app.openEvent) await emitAppEvent(threadId, { type: app.openEvent });
+  return true;
+}
+
 // The apps a user could add to a group — feeds the "Add apps" picker.
 export function groupCapableApps() {
   return apps.filter((a) => a.places.includes("chat") && a.render);
@@ -1687,12 +1702,9 @@ export function runCommand(text, activeThreadId, respond) {
         reply({ sender, text: `${HERE_FLAG} shares an app with a group — it only works in a group chat.` });
         return;
       }
-      if (!groupAppsFor(activeThreadId).some((a) => a.name === app.name)) {
-        const sent = await emitAppEvent(activeThreadId, { type: "groupapps.add", app: app.name });
-        if (!sent) {
-          reply({ sender, text: `Couldn't add ${app.title || app.name} — check your connection and try again.` });
-          return;
-        }
+      if (!(await installGroupApp(activeThreadId, app))) {
+        reply({ sender, text: `Couldn't add ${app.title || app.name} — check your connection and try again.` });
+        return;
       }
       if (!args) return; // just the install — the "added … to this chat" action line is the record
       // target stays THIS chat: the event goes to the shared instance.
@@ -1751,7 +1763,7 @@ export function runCommand(text, activeThreadId, respond) {
         threadIsGroupFn(activeThreadId) &&
         !groupAppsFor(activeThreadId).some((a) => a.name === app.name)
       ) {
-        await emitAppEvent(activeThreadId, { type: "groupapps.add", app: app.name });
+        await installGroupApp(activeThreadId, app);
       }
     }
     if (!target) {
