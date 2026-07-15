@@ -5,7 +5,7 @@
 // recorded steps the conversation would have produced. Extracted verbatim
 // from shell.js; behaviours ride the verbs seam.
 import { verbs } from "/static/shellverbs.js";
-import { session, roster, myUserId, threads, threadKeys, activeId, threadName, embed } from "/static/shellstate.js";
+import { session, roster, myUserId, threads, threadKeys, activeId, threadName, embed, ws, instanceKey, threadApp, pendingJoinThread } from "/static/shellstate.js";
 import { encrypt } from "/static/crypto.js";
 import { appStateFor, setupBridge, spaceInfo, emitAppEvent } from "/static/apps.js";
 import { appendNotice, setNoticeTyping, feedGlideToBottom } from "/static/apps/chat.js";

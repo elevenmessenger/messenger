@@ -3,7 +3,7 @@
 // verbatim from shell.js; behaviours ride the verbs seam, state shellstate.
 import { verbs } from "/static/shellverbs.js";
 import { ICON_WRENCH } from "/static/icons.js";
-import { session, roster, myUserId, threads, threadKeys, activeId, nicknames, threadName, threadKeyB64, hidden, dmClosed, embed, setActiveId, ENABLE_BOTS, ENABLE_APPS } from "/static/shellstate.js";
+import { session, roster, myUserId, threads, threadKeys, activeId, nicknames, threadName, threadKeyB64, hidden, dmClosed, embed, setActiveId, ENABLE_BOTS, ENABLE_APPS, instanceKey, ws, tiers, tierKeys, tierKeyB64 } from "/static/shellstate.js";
 import { avatarFor, avatarEl, paintAvatar } from "/static/avatars.js";
 import { decrypt, encrypt, generateKey, importKey, wrapThreadKey } from "/static/crypto.js";
 import { appGlyphInto, personalApps } from "/static/apps.js";

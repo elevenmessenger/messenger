@@ -144,7 +144,7 @@ import { verbs } from "/static/shellverbs.js"; // the behaviour seam (docs/shell
 import { scheduleMessageSearch, wireSearch, searchIdx } from "/static/searchui.js"; // message search over the local store (#586)
 import { loadMemberApps, setMemberSeeder, setSurfaceRefresh, setMemberAdmin, recentLocalDeploy, pushTheme } from "/static/sandbox.js"; // member-built apps, run sandboxed (docs/member-apps.md)
 import { THEME_META, THEME_ORDER, currentTheme, currentAppearance, setTheme, setAppearance, currentTextSize, setTextSize, onThemeApplied } from "/static/theme.js"; // applies the saved theme/text-size on import
-import { session, roster, myUserId, threads, threadKeys, activeId, ws, setSession, setRoster, setMyUserId, setThreads, setActiveId, setWs, nicknames, setNicknames, threadName, instanceKey, instanceKeyB64, setInstanceKey, threadKeyB64, unread, hidden, dmClosed, embed, ENABLE_AI, ENABLE_BOTS, ENABLE_APPS } from "/static/shellstate.js"; // the shared shell state (docs/shell-modules.md)
+import { session, roster, myUserId, threads, threadKeys, activeId, ws, setSession, setRoster, setMyUserId, setThreads, setActiveId, setWs, nicknames, setNicknames, threadName, instanceKey, instanceKeyB64, setInstanceKey, threadKeyB64, unread, hidden, dmClosed, embed, ENABLE_AI, ENABLE_BOTS, ENABLE_APPS, threadApp, tiers, setTiers, tierKeys, tierKeyB64, pendingJoinThread, setPendingJoinThread, ACTIVE_KEY, MAX_UPLOAD, pinned, muted, sealedBranding, setSealedBranding } from "/static/shellstate.js"; // the shared shell state (docs/shell-modules.md)
 
 import { openLightbox } from "/static/lightbox.js";
 import { mutedPeople, blockedPeople, loadModPrefs, setPersonMuted, openReportSheet, loadBlocks, setPersonBlocked, onModerationChange } from "/static/moderation.js";
@@ -221,9 +221,7 @@ onModerationChange((threadsToo) => {
 });
 
 const SESSION_KEY = "lchat_session";
-const ACTIVE_KEY = "lchat_active"; // last-open thread id, so a refresh lands back in it
 const isCoarse = matchMedia("(pointer: coarse)").matches;
-const MAX_UPLOAD = 25 * 1024 * 1024; // matches the default upload cap (main.go)
 // Video clips get a larger ceiling (Signal-style send-and-play). Matches the
 // server's default LCHAT_MAX_UPLOAD_BYTES; a lower per-instance cap just means
 // the server rejects the upload and the composer shows a "couldn't add" message.
@@ -572,7 +570,6 @@ const blobURLs = {}; // blob id -> decrypted object URL (cache)
 // unwrap); every minted invite link carries it in the #fragment.
 let brandingB = null; // the short branding key (lowercase base32)
 let brandingSalt = ""; // PBKDF2 salt for deriving from B (not secret)
-let sealedBranding = null; // decrypted {name, description, admin_name, admin_email, avatar_alt, avatar_mime}
 let serverBrandingSealed = false;
 
 // bootstrapBranding: after keys are up, learn whether this instance is sealed
@@ -605,13 +602,13 @@ async function bootstrapBranding() {
   if (!brandingB) return;
   try {
     const bKey = await deriveBrandingKey(brandingB, brandingSalt);
-    sealedBranding = await decrypt(bKey, g.branding_blob);
+    setSealedBranding(await decrypt(bKey, g.branding_blob));
   } catch {
     // Stale cached B — an unseal→re-seal mints a fresh key, and a device
     // still holding the old one would otherwise render generic forever (and
     // an admin device couldn't edit or unseal). The instance-key copy always
     // holds the CURRENT B: fall back to it and repair the cache.
-    sealedBranding = null;
+    setSealedBranding(null);
     if (g.branding_key_sealed && instanceKey) {
       try {
         const opened = await decrypt(instanceKey, g.branding_key_sealed);
@@ -621,10 +618,10 @@ async function bootstrapBranding() {
             localStorage.setItem("lchat_branding_b", brandingB);
           } catch {}
           const bKey = await deriveBrandingKey(brandingB, brandingSalt);
-          sealedBranding = await decrypt(bKey, g.branding_blob);
+          setSealedBranding(await decrypt(bKey, g.branding_blob));
         }
       } catch {
-        sealedBranding = null; // still undecryptable — surfaces stay generic
+        setSealedBranding(null); // still undecryptable — surfaces stay generic
       }
     }
   }
@@ -653,7 +650,7 @@ async function resealBranding(patch) {
       body: JSON.stringify(body),
     });
     if (r.ok) {
-      sealedBranding = next;
+      setSealedBranding(next);
       if (next.name) document.title = next.name;
     }
     return r.ok ? "ok" : r.status === 400 ? "invalid" : "error";
@@ -749,7 +746,7 @@ async function sealBrandingNow() {
     if (!r.ok) return r.status === 409 ? "ok" : "error";
     brandingB = b;
     brandingSalt = salt;
-    sealedBranding = branding;
+    setSealedBranding(branding);
     serverBrandingSealed = true;
     try {
       localStorage.setItem("lchat_branding_b", b);
@@ -779,7 +776,7 @@ async function unsealBrandingNow() {
     });
     if (!r.ok) return "error";
     serverBrandingSealed = false;
-    sealedBranding = null;
+    setSealedBranding(null);
     brandingB = null;
     try {
       localStorage.removeItem("lchat_branding_b");
@@ -791,9 +788,6 @@ async function unsealBrandingNow() {
 }
 // Tiers — "access levels" in every UI surface: admin-curated member sets,
 // each with its own key on the instance-key pattern (docs/community-and-tiers.md).
-let tiers = []; // /api/tiers rows, personalised to this user
-const tierKeys = {}; // tier id -> CryptoKey
-const tierKeyB64 = {}; // tier id -> raw base64url (kept to wrap for others)
 
 // The fixed reaction set (mirrors allowedReactions in hub.go).
 const REACTIONS = ["👍", "❤️", "😂", "😮", "😢", "🎉"];
@@ -867,7 +861,6 @@ window.__lchatMenuPick = (token, id) => {
 };
 
 // App state.
-const threadApp = {}; // thread id -> mini-app name, for a kind=="self" app-thread
 // A thread's chosen VIEW. "chat" (a DM-style conversation) is always the default
 // view; an app-thread also offers the "interface" view (its interactive UI). More
 // views (custom, per-thread) are planned — a view dropdown, not just this toggle.
@@ -888,13 +881,10 @@ const inviteLinks = {};
 // seconds). Synced from the server so "read on one device" clears the dot on
 // the others; advanced locally first so the UI never waits on the POST.
 const readMarks = {};
-const pinned = {}; // thread id -> bool: pinned to the top of the list, synced from the server
-const muted = {}; // thread id -> bool: muted (no notifications), synced from the server
 let chatFilter = ""; // lowercased substring filtering the thread list (search box)
 // The funnel menu beside search: online-only plus category checkboxes. All
 // categories on + online off = the unfiltered default (funnel unhighlighted).
 const chatFilters = { online: false, people: true, bots: true, apps: true };
-let pendingJoinThread = null; // the DM a fresh invite created — the welcome conversation offers it at the end
 let everConnected = false; // has the socket ever opened? (distinguishes reconnect from first connect)
 let wsConnected = false; // is the socket open right now? (gates the send button while reconnecting)
 let pingTimer = null; // keepalive ping interval while the socket is open
@@ -1882,7 +1872,7 @@ async function loadTiers() {
 // a cached-snapshot hydrate only unwraps keys; the real fetch that follows
 // does the network housekeeping.
 async function applyTiers(rows, live) {
-  tiers = rows;
+  setTiers(rows);
   for (const t of tiers) {
     if (!tierKeys[t.id] && t.wrapped) {
       try {
@@ -2816,7 +2806,7 @@ function renderApp() {
   // A fresh join (set by the join flow) wins — land straight in that new chat.
   const justJoined = localStorage.getItem("lchat_open_thread");
   if (justJoined) localStorage.removeItem("lchat_open_thread");
-  pendingJoinThread = justJoined || pendingJoinThread; // the welcome conversation's "Say hi" chip needs it later
+  setPendingJoinThread(justJoined || pendingJoinThread); // the welcome conversation's "Say hi" chip needs it later
   if (justJoined && threads.some((t) => t.id === justJoined)) {
     target = justJoined;
   } else if (deep && threads.some((t) => t.id === deep)) {
