@@ -245,6 +245,36 @@ export function parseMessage(text) {
 const WRAP_TAG = { strong: "strong", em: "em", strike: "s" };
 
 // hooks.plain(target, text): render a plain text run — chat.js passes its
+// Markdown-aware PLAIN projection for one-line surfaces (the sidebar's
+// last-message preview, notification bodies): escapes resolve (\* → *) and
+// the marks themselves drop — the same characters the bubbles show, minus
+// the styling. Never raw message text on those surfaces: the composer's
+// opt-out escapes leak as visible backslashes (Paul's report, 2026-07-15).
+// Twin: markdownPlainText (MarkdownTree.swift); the `plain` fields in
+// test/event-vectors/markdown.json pin the pair.
+export function plainText(text) {
+  const inline = (children) =>
+    children
+      .map((n) => {
+        if (n.t === "text" || n.t === "code") return n.text;
+        if (n.t === "br") return " ";
+        if (n.children) return inline(n.children); // link / strong / em / strike
+        return "";
+      })
+      .join("");
+  const blocks = (list) =>
+    list
+      .map((b) => {
+        if (b.t === "p") return inline(b.children);
+        if (b.t === "quote") return blocks(b.children);
+        if (b.t === "ul" || b.t === "ol") return b.items.map(blocks).join(" ");
+        if (b.t === "codeblock") return b.text;
+        return "";
+      })
+      .join(" ");
+  return blocks(parseMessage(text));
+}
+
 // mention scanner; default is a bare text node. Mentions are scanned only on
 // text runs, never inside code or links, matching the original feed.
 export function renderTree(el, blocks, hooks = {}) {

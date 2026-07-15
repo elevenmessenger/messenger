@@ -550,7 +550,96 @@ func updatePass(reg *Registry, unitTmpl string, dryRun, ignoreBake bool) error {
 	if !dryRun {
 		gcVersions(reg, m, pinnedVers)
 	}
+	// Last, the box's own trust plane: the control binary rides the same
+	// signed feed (see controlSelfUpdate) — after instances, so a build that
+	// poisons a health check this pass never also becomes the control plane.
+	controlSelfUpdate(m, bake, dryRun, ignoreBake)
 	return nil
+}
+
+// controlSelfUpdate keeps the CONTROL binary — /opt/lchat/lchat, the path
+// every privileged operation execs through (router, controld, cloud, this
+// very updater) — on its own release channel, from the same signed feed the
+// instance pass just verified. Before the operator-allowlist hardening this
+// was a manual root `cp`; with root SSH gone (docs/instance-router.md § Box
+// access), the already-root update pass is the one place the swap can live —
+// and it adds no trust the box didn't have: same signature, same sha, same
+// bake window as every instance binary.
+//
+// LCHAT_CONTROL_CHANNEL (in the unit's /data/update.env) picks the channel;
+// "stable" is the default — the trust plane should be the LAST thing on a
+// box to take a new build — and "off" disables self-update entirely. The
+// swap is an atomic same-filesystem rename over the existing path (running
+// services keep their old inode until restarted; sudo never sees a missing
+// path), with the outgoing build kept beside it as .prev-<build> — the
+// rollback is one root rename, or a re-pin of the channel. lchat-control and
+// lchat-cloud are bounced to converge immediately (backend sockets, invisible
+// to members); the ROUTER is deliberately NOT restarted here — its front door
+// should never blip on a timer's schedule, so it runs the old build until an
+// operator restarts it (`lchat-svc restart lchat-router`), loudly noted below.
+func controlSelfUpdate(m *releaseManifest, bake *firstSeenState, dryRun, ignoreBake bool) {
+	if buildVersion == "dev" {
+		// An unstamped binary (local build, test binary) has no place in the
+		// channel ordering — self-updating it would clobber whatever the
+		// operator is hand-running. Only release-stamped builds converge.
+		return
+	}
+	channel := envOr("LCHAT_CONTROL_CHANNEL", "stable")
+	if channel == "off" {
+		return
+	}
+	e, ok := m.Channels[channel]
+	if !ok || e.Version == buildVersion {
+		return
+	}
+	if hold := bakeHold(bake, channel, e.Version, ignoreBake, time.Now()); hold != "" {
+		fmt.Printf("update: control binary %s -> %s: %s\n", buildVersion, e.Version, hold)
+		return
+	}
+	if dryRun {
+		fmt.Printf("update: control binary would update %s -> %s (%s; dry run)\n", buildVersion, e.Version, channel)
+		return
+	}
+	self, err := selfPath()
+	if err != nil {
+		fmt.Printf("update: control self-update: %v\n", err)
+		return
+	}
+	tmp, err := downloadReleaseBinary(e)
+	if err != nil {
+		fmt.Printf("update: control self-update: %v\n", err)
+		return
+	}
+	defer os.Remove(tmp)
+	if err := os.Chmod(tmp, 0o755); err != nil {
+		fmt.Printf("update: control self-update: chmod: %v\n", err)
+		return
+	}
+	// One .prev at a time: the previous previous build is already two behind
+	// and reachable from the version store anyway.
+	if old, _ := filepath.Glob(self + ".prev-*"); len(old) > 0 {
+		for _, p := range old {
+			os.Remove(p)
+		}
+	}
+	prev := self + ".prev-" + buildVersion
+	if err := copyFileAtomic(self, prev, 0o755); err != nil {
+		fmt.Printf("update: control self-update: keep rollback copy: %v\n", err)
+		return
+	}
+	// downloadReleaseBinary lands in incomingDir() — same filesystem as the
+	// control binary, so this rename atomically replaces the path.
+	if err := os.Rename(tmp, self); err != nil {
+		fmt.Printf("update: control self-update: install: %v\n", err)
+		return
+	}
+	fmt.Printf("update: control binary %s -> %s (%s; rollback at %s)\n", buildVersion, e.Version, channel, prev)
+	for _, unit := range []string{"lchat-control.service", "lchat-cloud.service"} {
+		if err := systemctl("try-restart", unit); err != nil {
+			fmt.Printf("update: %s restart: %v (new build applies on its next start)\n", unit, err)
+		}
+	}
+	fmt.Printf("update: lchat-router still runs %s — restart it when convenient to converge\n", buildVersion)
 }
 
 // gcVersions prunes version-store dirs nothing references anymore: kept are

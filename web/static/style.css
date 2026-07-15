@@ -1935,7 +1935,10 @@ input.switch:disabled { opacity: 0.5; cursor: default; }
   width: fit-content; max-width: 100%;
   margin: 0 auto 16px; text-align: left; background: var(--panel);
 }
-.pending-card .row { justify-content: center; gap: 10px; flex-wrap: wrap; }
+/* display: flex is load-bearing: this card is .pending-card, not .card, so it
+   never inherits .card .row's flex — without it the gap and centering are
+   no-ops and the buttons sit flush. */
+.pending-card .row { display: flex; justify-content: center; gap: 10px; flex-wrap: wrap; }
 .linkish.danger { color: var(--danger); }
 
 /* Per-viewer names (#577): a DM partner renamed themself while you hold your

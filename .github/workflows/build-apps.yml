@@ -28,6 +28,10 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+        with:
+          # Nothing here pushes back to the repo — the release step uses the
+          # GITHUB_TOKEN via the API, not the persisted git credential.
+          persist-credentials: false
 
       - name: Install xcodegen
         run: brew install xcodegen
@@ -63,7 +67,9 @@ jobs:
 
       - name: Create release
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        uses: softprops/action-gh-release@v1
+        # Third-party action, so pinned by commit (a mutable tag could be
+        # repointed at hostile code that sees this job's contents: write).
+        uses: softprops/action-gh-release@de2c0eb89ae2a093876385947365aca7b0e5f844 # v1
         with:
           files: ios/build/Build/Products/Debug/Eleven.app.zip
           tag_name: app-build-${{ github.run_number }}

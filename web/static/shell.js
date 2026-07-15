@@ -51,6 +51,7 @@ import { richTokens, blockTokens, firstLink, replySnippet, formatBytes, autoGrou
 import { emojify, emojiMatches } from "/static/emoji.js";
 import { startBootScene, finishBootScene } from "/static/bootscene.js";
 import { processImage, videoMeta } from "/static/media.js";
+import { plainText as mdPlainText } from "/static/markdown.js";
 import { createIntegrity } from "/static/integrity.js";
 import {
   registerFloorCommand,
@@ -133,10 +134,17 @@ import "/static/apps/admin.js"; // the admin panel (admin-only; opened via /admi
 import "/static/apps/appstudio.js"; // make + manage your own member apps (docs/member-apps.md)
 import { openMemoryPanel } from "/static/apps/memory.js"; // /memory — the AI-memory scratchpad (docs/eleven-memory.md)
 import { setHost as setChatAppHost, setConnected as setChatAppConnected, appendNotice, setNoticeTyping, feedGlideToBottom, scrollToMessage } from "/static/apps/chat.js";
+import { avatarFor, threadAvatarFor, paintAvatar, avatarEl } from "/static/avatars.js";
+import { rosterLabel, publishedLabel, rosterMatches, rosterPresence, setPresenceLine, agentTag, pickerName, pickerSection } from "/static/rosterui.js";
+import { editGroup, openOrCreateDM, showMembers, viewProfile, updateRenameBanner, showSpaceInfo, closeChat, endConversation, toggleMute, togglePin, addPeople, manageGroupApps, leaveGroup } from "/static/groupactions.js";
+import { existingDM, showNewChat, showMembership, flash, showDiscover, showApps, createThread } from "/static/newchat.js";
+import { addDevice } from "/static/adddevice.js";
+import { sendScriptedBubble, sendTypedPayload, scriptedSaid, liveElevenAgent, maybeStartWelcome, openSetupQuickForm } from "/static/onboardingui.js";
+import { verbs } from "/static/shellverbs.js"; // the behaviour seam (docs/shell-modules.md)
 import { scheduleMessageSearch, wireSearch, searchIdx } from "/static/searchui.js"; // message search over the local store (#586)
 import { loadMemberApps, setMemberSeeder, setSurfaceRefresh, setMemberAdmin, recentLocalDeploy, pushTheme } from "/static/sandbox.js"; // member-built apps, run sandboxed (docs/member-apps.md)
 import { THEME_META, THEME_ORDER, currentTheme, currentAppearance, setTheme, setAppearance, currentTextSize, setTextSize, onThemeApplied } from "/static/theme.js"; // applies the saved theme/text-size on import
-import { session, roster, myUserId, threads, threadKeys, activeId, ws, setSession, setRoster, setMyUserId, setThreads, setActiveId, setWs, nicknames, setNicknames, threadName } from "/static/shellstate.js"; // the shared shell state (docs/shell-modules.md)
+import { session, roster, myUserId, threads, threadKeys, activeId, ws, setSession, setRoster, setMyUserId, setThreads, setActiveId, setWs, nicknames, setNicknames, threadName, instanceKey, instanceKeyB64, setInstanceKey, threadKeyB64, unread, hidden, dmClosed, embed, ENABLE_AI, ENABLE_BOTS, ENABLE_APPS, threadApp, tiers, setTiers, tierKeys, tierKeyB64, pendingJoinThread, setPendingJoinThread, ACTIVE_KEY, MAX_UPLOAD, pinned, muted, sealedBranding, setSealedBranding, brandingB, setBrandingB } from "/static/shellstate.js"; // the shared shell state (docs/shell-modules.md)
 
 import { openLightbox } from "/static/lightbox.js";
 import { mutedPeople, blockedPeople, loadModPrefs, setPersonMuted, openReportSheet, loadBlocks, setPersonBlocked, onModerationChange } from "/static/moderation.js";
@@ -176,6 +184,19 @@ import {
 } from "/static/store.js";
 import { anyComposerHasText, formatAsYouTypePref, setFormatAsYouType, classicComposerPref, setClassicComposer } from "/static/composer.js";
 
+// Populate the behaviour seam: the core verbs extracted modules call through
+// (function declarations hoist, so these references are valid here).
+Object.assign(verbs, {
+  openThread, loadThreads, renderThreadList, renderActiveSurfaces,
+  paintThreadHeader, modal, toast, displayName, threadAvatarFor,
+  announceJoin, announceLeave, announceRemove, sendChatText,
+  loadBlobBytes, chatAppFor, chatAppLoadOlder, stashAppPane,
+  resolveRename, showList, paintHeaderAvatar,
+  loadTiers, setNickname, syncThreadKeysToSW,
+  inviteSomeone, resolveAppThread, billingDate, levelPrice, inviteAllowed,
+  decryptRosterLabels, openThreadById, seedAppState, welcomePending, isAdmin,
+});
+
 onThemeApplied(pushTheme); // live-retint mounted sandbox frames on theme change
 wireSearch({ openThread, chatAppFor, chatAppLoadOlder }); // navigation + thread predicate + scroll-back paging
 
@@ -200,9 +221,7 @@ onModerationChange((threadsToo) => {
 });
 
 const SESSION_KEY = "lchat_session";
-const ACTIVE_KEY = "lchat_active"; // last-open thread id, so a refresh lands back in it
 const isCoarse = matchMedia("(pointer: coarse)").matches;
-const MAX_UPLOAD = 25 * 1024 * 1024; // matches the default upload cap (main.go)
 // Video clips get a larger ceiling (Signal-style send-and-play). Matches the
 // server's default LCHAT_MAX_UPLOAD_BYTES; a lower per-instance cap just means
 // the server rejects the upload and the composer shows a "couldn't add" message.
@@ -543,17 +562,13 @@ function showThemePicker() {
 
 const preMountStaged = []; // native-staged files awaiting the chat app's composer (flushed by registerNative)
 const blobURLs = {}; // blob id -> decrypted object URL (cache)
-let instanceKey = null; // shared key for all-members content (profile photos)
-let instanceKeyB64 = null;
 
 // ---- sealed branding (docs/no-plaintext.md) -------------------------------
 // On a sealed instance the space's name/description/photo/admin identity live
 // in one server-held ciphertext blob, opened with the link-carried branding
 // key B. Members hold B here (localStorage after a link or an instance-key
 // unwrap); every minted invite link carries it in the #fragment.
-let brandingB = null; // the short branding key (lowercase base32)
 let brandingSalt = ""; // PBKDF2 salt for deriving from B (not secret)
-let sealedBranding = null; // decrypted {name, description, admin_name, admin_email, avatar_alt, avatar_mime}
 let serverBrandingSealed = false;
 
 // bootstrapBranding: after keys are up, learn whether this instance is sealed
@@ -570,13 +585,13 @@ async function bootstrapBranding() {
   serverBrandingSealed = true;
   brandingSalt = g.branding_salt || "";
   try {
-    brandingB = localStorage.getItem("lchat_branding_b") || null;
+    setBrandingB(localStorage.getItem("lchat_branding_b") || null);
   } catch {}
   if (!brandingB && g.branding_key_sealed && instanceKey) {
     try {
       const opened = await decrypt(instanceKey, g.branding_key_sealed);
       if (opened && opened.b) {
-        brandingB = opened.b;
+        setBrandingB(opened.b);
         try {
           localStorage.setItem("lchat_branding_b", brandingB);
         } catch {}
@@ -586,26 +601,26 @@ async function bootstrapBranding() {
   if (!brandingB) return;
   try {
     const bKey = await deriveBrandingKey(brandingB, brandingSalt);
-    sealedBranding = await decrypt(bKey, g.branding_blob);
+    setSealedBranding(await decrypt(bKey, g.branding_blob));
   } catch {
     // Stale cached B — an unseal→re-seal mints a fresh key, and a device
     // still holding the old one would otherwise render generic forever (and
     // an admin device couldn't edit or unseal). The instance-key copy always
     // holds the CURRENT B: fall back to it and repair the cache.
-    sealedBranding = null;
+    setSealedBranding(null);
     if (g.branding_key_sealed && instanceKey) {
       try {
         const opened = await decrypt(instanceKey, g.branding_key_sealed);
         if (opened && opened.b && opened.b !== brandingB) {
-          brandingB = opened.b;
+          setBrandingB(opened.b);
           try {
             localStorage.setItem("lchat_branding_b", brandingB);
           } catch {}
           const bKey = await deriveBrandingKey(brandingB, brandingSalt);
-          sealedBranding = await decrypt(bKey, g.branding_blob);
+          setSealedBranding(await decrypt(bKey, g.branding_blob));
         }
       } catch {
-        sealedBranding = null; // still undecryptable — surfaces stay generic
+        setSealedBranding(null); // still undecryptable — surfaces stay generic
       }
     }
   }
@@ -634,7 +649,7 @@ async function resealBranding(patch) {
       body: JSON.stringify(body),
     });
     if (r.ok) {
-      sealedBranding = next;
+      setSealedBranding(next);
       if (next.name) document.title = next.name;
     }
     return r.ok ? "ok" : r.status === 400 ? "invalid" : "error";
@@ -728,9 +743,9 @@ async function sealBrandingNow() {
       body: JSON.stringify(body),
     });
     if (!r.ok) return r.status === 409 ? "ok" : "error";
-    brandingB = b;
+    setBrandingB(b);
     brandingSalt = salt;
-    sealedBranding = branding;
+    setSealedBranding(branding);
     serverBrandingSealed = true;
     try {
       localStorage.setItem("lchat_branding_b", b);
@@ -760,8 +775,8 @@ async function unsealBrandingNow() {
     });
     if (!r.ok) return "error";
     serverBrandingSealed = false;
-    sealedBranding = null;
-    brandingB = null;
+    setSealedBranding(null);
+    setBrandingB(null);
     try {
       localStorage.removeItem("lchat_branding_b");
     } catch {}
@@ -772,10 +787,6 @@ async function unsealBrandingNow() {
 }
 // Tiers — "access levels" in every UI surface: admin-curated member sets,
 // each with its own key on the instance-key pattern (docs/community-and-tiers.md).
-let tiers = []; // /api/tiers rows, personalised to this user
-const tierKeys = {}; // tier id -> CryptoKey
-const tierKeyB64 = {}; // tier id -> raw base64url (kept to wrap for others)
-const avatarURLs = {}; // user id -> decrypted profile-photo object URL (cache)
 
 // The fixed reaction set (mirrors allowedReactions in hub.go).
 const REACTIONS = ["👍", "❤️", "😂", "😮", "😢", "🎉"];
@@ -797,7 +808,6 @@ const app = document.getElementById("app");
 // app draws its own sidebar, title bar and composer. The user *private* key is
 // never handed to the webview: native unwraps the thread key and passes only it,
 // so a single thread's page can't reach any other thread's content.
-const embed = window.__lchatEmbed || null;
 setSession(embed ? { token: embed.token, name: embed.name } : loadSession());
 
 // Post a message back to the native shell's "lchat" handler (no-op in a browser).
@@ -850,8 +860,6 @@ window.__lchatMenuPick = (token, id) => {
 };
 
 // App state.
-const threadKeyB64 = {}; // thread id -> raw key (base64url), to wrap for new members
-const threadApp = {}; // thread id -> mini-app name, for a kind=="self" app-thread
 // A thread's chosen VIEW. "chat" (a DM-style conversation) is always the default
 // view; an app-thread also offers the "interface" view (its interactive UI). More
 // views (custom, per-thread) are planned — a view dropdown, not just this toggle.
@@ -868,20 +876,14 @@ const previewPayload = {};
 // session that minted them — the secret never reaches the server, so it can't be
 // recovered after a reload (the pending chat offers "re-send" to mint a fresh one).
 const inviteLinks = {};
-const unread = {}; // thread id -> bool
 // thread id -> read watermark (the newest message time we've read, in server
 // seconds). Synced from the server so "read on one device" clears the dot on
 // the others; advanced locally first so the UI never waits on the POST.
 const readMarks = {};
-const hidden = {}; // thread id -> bool: closed (hidden from the list), synced from the server
-const pinned = {}; // thread id -> bool: pinned to the top of the list, synced from the server
-const muted = {}; // thread id -> bool: muted (no notifications), synced from the server
-const dmClosed = {}; // thread id -> bool: DM ended by either party (server-enforced)
 let chatFilter = ""; // lowercased substring filtering the thread list (search box)
 // The funnel menu beside search: online-only plus category checkboxes. All
 // categories on + online off = the unfiltered default (funnel unhighlighted).
 const chatFilters = { online: false, people: true, bots: true, apps: true };
-let pendingJoinThread = null; // the DM a fresh invite created — the welcome conversation offers it at the end
 let everConnected = false; // has the socket ever opened? (distinguishes reconnect from first connect)
 let wsConnected = false; // is the socket open right now? (gates the send button while reconnecting)
 let pingTimer = null; // keepalive ping interval while the socket is open
@@ -1034,8 +1036,8 @@ async function hydrateFromCache() {
     await applyRoster(snap.roster);
     if (snap.instance && snap.instance.wrapped) {
       try {
-        instanceKeyB64 = await unwrapThreadKey(snap.instance.wrapped, session.userPriv);
-        instanceKey = await importKey(instanceKeyB64);
+        const b64 = await unwrapThreadKey(snap.instance.wrapped, session.userPriv);
+        setInstanceKey(await importKey(b64), b64);
       } catch {}
     }
     if (snap.nick) {
@@ -1206,8 +1208,7 @@ async function bootEmbed() {
     await loadRoster(); // token-only; gives sender labels + profile photos
     if (embed.instanceKey) {
       try {
-        instanceKeyB64 = embed.instanceKey;
-        instanceKey = await importKey(embed.instanceKey);
+        setInstanceKey(await importKey(embed.instanceKey), embed.instanceKey);
       } catch {}
     }
     // Per-viewer names (#577): the embed never holds userPriv, so it can't
@@ -1773,103 +1774,6 @@ async function resolveRename(uid, keep) {
 }
 
 
-function rosterLabel(userId) {
-  const e = roster.find((x) => x.user_id === userId);
-  return displayNameFor(nicknames[userId], e && e.label) || "Someone";
-}
-
-// The published label only — for anything that leaves this device inside a
-// shared payload (membership announce texts, invite pre-fills): my private
-// names for people must never ride where other members can read them.
-function publishedLabel(userId) {
-  const e = roster.find((x) => x.user_id === userId);
-  return e && e.label ? e.label : "Someone";
-}
-
-// Does a roster entry match a (lowercased) search query? Both names count:
-// what pickers display is my name for them, so searching the name you can see
-// must find them — and searching their published name must too.
-function rosterMatches(e, q) {
-  if ((e.label || "").toLowerCase().includes(q)) return true;
-  const nick = nicknames[e.user_id];
-  return !!nick && !!nick.name && nick.name.toLowerCase().includes(q);
-}
-
-// Presence ("online" | "away" | "offline" | "") rides on roster entries: seeded
-// by /api/roster, kept live by "presence" WS frames. "" = unknown (no dot).
-function rosterPresence(userId) {
-  const e = roster.find((x) => x.user_id === userId);
-  return (e && e.presence) || "";
-}
-
-// Fill `el` with a status line — a coloured dot (green/yellow/red) + the
-// Online/Away/Offline text, on an inline-flex wrapper so the dot centres
-// against the text. Empties the element when the state is unknown.
-function setPresenceLine(el, presence) {
-  el.textContent = "";
-  const label = presenceLabel(presence);
-  if (!label) return;
-  const line = document.createElement("span");
-  line.className = "presence-line";
-  const dot = document.createElement("span");
-  dot.className = "p-dot " + presence;
-  dot.setAttribute("aria-hidden", "true");
-  line.appendChild(dot);
-  line.appendChild(document.createTextNode(label));
-  el.appendChild(line);
-}
-
-// A small "BOT" tag to mark an agent in the roster picker, so it's clear before
-// you add it that it isn't a person. Self-contained styling (no CSS dependency).
-// Accent by default (a discovery cue in pickers/lists); pass muted=true inline
-// on messages, where it repeats on every reply and bright accent reads as noise.
-function agentTag(muted, kind) {
-  const t = document.createElement("span");
-  const ai = kind === "ai";
-  t.textContent = ai ? "AI" : "BOT";
-  t.title = ai
-    ? "An AI helper — what you send it is sent to an AI provider to answer"
-    : "An automated helper (bot), not a person — it runs on this server";
-  // The chip is centered by its flex parent (each name line is a flex row with
-  // align-items:center — see the call sites), so it needs no baseline nudge;
-  // flex:none keeps it from shrinking, line-height:1 keeps the box tight.
-  t.style.cssText =
-    "flex:none;margin-left:6px;font-size:0.7em;line-height:1;font-weight:600;letter-spacing:0.03em;padding:2px 5px;border-radius:6px;vertical-align:middle;" +
-    (muted ? "background:var(--border,#ddd);color:var(--muted,#666);" : "background:var(--accent,#888);color:#fff;");
-  return t;
-}
-
-// A picker row's name: the label, plus for agents the BOT tag and the admin's
-// one-line description (the Helpers catalog blurb — the "what am I adding?"
-// hint), or for a person their own "about me" line (decrypted from the roster).
-function pickerName(e) {
-  const nm = document.createElement("span");
-  // Name + badge on a centered flex line; the description (if any) sits below.
-  const line = document.createElement("span");
-  line.style.cssText = "display:flex;align-items:center;";
-  const txt = document.createElement("span");
-  txt.textContent = displayNameFor(nicknames[e.user_id], e.label);
-  line.appendChild(txt);
-  if (e.is_agent) line.appendChild(agentTag(false, e.kind));
-  nm.appendChild(line);
-  const blurb = e.is_agent ? e.description : e.about;
-  if (blurb) {
-    const d = document.createElement("span");
-    d.className = "helper-desc";
-    d.textContent = blurb;
-    nm.appendChild(d);
-  }
-  return nm;
-}
-
-// Section heading inside a pick-list (People / Helpers).
-function pickerSection(title) {
-  const s = document.createElement("div");
-  s.className = "pick-section";
-  s.textContent = title;
-  return s;
-}
-
 // The instance key is a single AES key shared by all members, used only for
 // all-members content (profile photos). It's wrapped to each member's user
 // pubkey (server-blind, reusing the thread-key wrap). On boot: adopt our copy if
@@ -1892,16 +1796,15 @@ async function setupInstanceKey() {
     bootRaw.instance = { wrapped: r.wrapped };
     scheduleStoreSnapshot();
     try {
-      instanceKeyB64 = await unwrapThreadKey(r.wrapped, session.userPriv);
-      instanceKey = await importKey(instanceKeyB64);
+      const b64 = await unwrapThreadKey(r.wrapped, session.userPriv);
+      setInstanceKey(await importKey(b64), b64);
     } catch {
       return;
     }
     await grantInstanceKeyTo(r.have || []);
   } else if (!(r.have || []).length) {
     const k = await generateKey(); // first member: bootstrap the instance key
-    instanceKey = k.key;
-    instanceKeyB64 = k.b64;
+    setInstanceKey(k.key, k.b64);
     await grantInstanceKeyTo([]);
   } else {
     // It exists but we don't hold a copy yet. Nudge any online holder to wrap it
@@ -1940,8 +1843,8 @@ async function pollForInstanceKey(tries = 24) {
     if ("holders_online" in r) keyHolderState = { online: !!r.holders_online, lastActive: r.holders_last_active || 0 };
     if (r.wrapped) {
       try {
-        instanceKeyB64 = await unwrapThreadKey(r.wrapped, session.userPriv);
-        instanceKey = await importKey(instanceKeyB64);
+        const b64 = await unwrapThreadKey(r.wrapped, session.userPriv);
+        setInstanceKey(await importKey(b64), b64);
         await onInstanceKeyReady();
       } catch {}
       return;
@@ -1968,7 +1871,7 @@ async function loadTiers() {
 // a cached-snapshot hydrate only unwraps keys; the real fetch that follows
 // does the network housekeeping.
 async function applyTiers(rows, live) {
-  tiers = rows;
+  setTiers(rows);
   for (const t of tiers) {
     if (!tierKeys[t.id] && t.wrapped) {
       try {
@@ -2055,6 +1958,9 @@ const cancelLevelSub = (id) => billingPost(`/api/tiers/${encodeURIComponent(id)}
 const resumeLevelSub = (id) => billingPost(`/api/tiers/${encodeURIComponent(id)}/resume`, {});
 const changeLevelSub = (fromId, toId) => billingPost(`/api/tiers/${encodeURIComponent(fromId)}/change`, { to_tier: toId });
 const levelPortal = (id) => billingPost(`/api/tiers/${encodeURIComponent(id)}/portal`, {});
+// The five const-arrow billing verbs can't join the boot-time assign above
+// (no hoisting); register them here, once they exist.
+Object.assign(verbs, { subscribeToLevel, cancelLevelSub, resumeLevelSub, changeLevelSub, levelPortal });
 
 // A calm, dated day like "5 February 2026" from unix seconds.
 function billingDate(unixSecs) {
@@ -2160,46 +2066,6 @@ async function grantInstanceKeyTo(have) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ token: session.token, grants }),
     });
-  }
-}
-
-// A member's decrypted profile-photo object URL (instance key), or null.
-async function avatarFor(userId) {
-  if (avatarURLs[userId]) return avatarURLs[userId];
-  const e = roster.find((x) => x.user_id === userId);
-  // The live agent Eleven is the UPGRADED built-in helper, not a stranger:
-  // until someone gives it a custom photo it wears the app icon — the same
-  // face as the scripted welcome/setup conversations (one Eleven).
-  if (e && e.is_agent && !e.avatar && /^eleven$/i.test(e.label || "")) return "/static/icon-192.png";
-  if (!e || !e.avatar || !instanceKey) return null;
-  try {
-    const buf = new Uint8Array(
-      await (await fetch(`/api/blob/${encodeURIComponent(e.avatar)}?token=${encodeURIComponent(session.token)}`)).arrayBuffer()
-    );
-    const url = URL.createObjectURL(new Blob([await decryptBytes(instanceKey, buf)]));
-    avatarURLs[userId] = url;
-    return url;
-  } catch {
-    return null;
-  }
-}
-
-// A group's decrypted photo object URL (thread key), or null.
-async function threadAvatarFor(threadId) {
-  const cacheKey = "t:" + threadId;
-  if (avatarURLs[cacheKey]) return avatarURLs[cacheKey];
-  const t = threads.find((x) => x.id === threadId);
-  const key = threadKeys[threadId];
-  if (!t || !t.avatar || !key) return null;
-  try {
-    const buf = new Uint8Array(
-      await (await fetch(`/api/blob/${encodeURIComponent(t.avatar)}?token=${encodeURIComponent(session.token)}`)).arrayBuffer()
-    );
-    const url = URL.createObjectURL(new Blob([await decryptBytes(key, buf)]));
-    avatarURLs[cacheKey] = url;
-    return url;
-  } catch {
-    return null;
   }
 }
 
@@ -2361,10 +2227,6 @@ const USER_INVITES = ((document.querySelector('meta[name="user-invites"]') || {}
 // they only hide entry points; the server enforces each gate. ENABLE_AI has no
 // web entry point to hide (the sidecar enforces it), but rides along so copy
 // can consult it.
-const gateMeta = (name) => ((document.querySelector(`meta[name="${name}"]`) || {}).content || "") !== "0";
-const ENABLE_AI = gateMeta("enable-ai");
-const ENABLE_BOTS = gateMeta("enable-bots");
-const ENABLE_APPS = gateMeta("enable-apps");
 
 // Whether THIS member may invite: the toggle governs ordinary members, but an
 // admin always can — otherwise the person who just set the space up couldn't
@@ -2558,7 +2420,10 @@ window.lchatPaletteRun = (kind, id) => {
 
 // A one-line snippet for the chat list: "Name: text" in groups, just text in DMs.
 function previewText(t, data) {
-  let body = (data.text || "").replace(/\s+/g, " ").trim();
+  // Through the markdown plain projection, never raw: raw text leaks the
+  // composer's opt-out escapes as visible backslashes (\*lit\*), and shows
+  // the marks the bubble renders as styling.
+  let body = mdPlainText(data.text || "").replace(/\s+/g, " ").trim();
   // The feed shows @mentions as the viewer's own names for people (#577); the
   // plain-text preview says the same thing (also rides into native notify).
   body = translateMentions(body, nicknameRenames());
@@ -2923,6 +2788,11 @@ function renderApp() {
     closeTMenu();
     endConversation();
   };
+  document.getElementById("thread-block").onclick = (e) => {
+    closeTMenu();
+    const uid = e.currentTarget.dataset.uid;
+    if (uid) viewProfile(uid); // the profile's Block button + its consequence note
+  };
   document.getElementById("thread-leave").onclick = () => {
     closeTMenu();
     leaveGroup();
@@ -2940,7 +2810,7 @@ function renderApp() {
   // A fresh join (set by the join flow) wins — land straight in that new chat.
   const justJoined = localStorage.getItem("lchat_open_thread");
   if (justJoined) localStorage.removeItem("lchat_open_thread");
-  pendingJoinThread = justJoined || pendingJoinThread; // the welcome conversation's "Say hi" chip needs it later
+  setPendingJoinThread(justJoined || pendingJoinThread); // the welcome conversation's "Say hi" chip needs it later
   if (justJoined && threads.some((t) => t.id === justJoined)) {
     target = justJoined;
   } else if (deep && threads.some((t) => t.id === deep)) {
@@ -3429,6 +3299,23 @@ function paintThreadHeader(id) {
   // End conversation is a DM-only act (issue #578) — and once ended, the
   // banner's Reopen is the way back, so the item hides on a closed DM too.
   document.getElementById("thread-end").style.display = t && t.kind === "dm" && !dmClosed[id] ? "" : "none";
+  // Block lives in the DM kebab too (a person can be blocked from their profile,
+  // but the menu is where people look). DMs with a real member only — not bots,
+  // not a keyless invitee. It opens their profile, where Block carries its
+  // ends-your-DMs consequence note.
+  const blockEl = document.getElementById("thread-block");
+  if (blockEl) {
+    const dmOther = t && t.kind === "dm" ? members.find((x) => x !== myUserId) : null;
+    const pe = dmOther && roster.find((x) => x.user_id === dmOther);
+    const canBlock = !!(pe && !pe.is_agent && pe.public_key);
+    blockEl.style.display = canBlock ? "" : "none";
+    if (canBlock) {
+      blockEl.textContent = blockedPeople.has(dmOther)
+        ? `Unblock ${rosterLabel(dmOther)}`
+        : `Block ${rosterLabel(dmOther)}`;
+      blockEl.dataset.uid = dmOther;
+    }
+  }
   paintViewToggle(id);
   paintHeaderAvatar(id);
 }
@@ -5683,425 +5570,6 @@ function welcomePending() {
 // A freshly-joined member's first load: open Eleven's welcome conversation
 // before the reveal (the joiner mirror of maybeStartSetup). Runs until the
 // conversation completes; each load resumes past the answered steps.
-// ---- one Eleven: the scripted flows and the live agent share a thread -------
-
-// sendScriptedBubble posts a scripted line as an ORDINARY chat message
-// authored "Eleven" — uid-less, so every client (native included) renders it
-// as the bot's bubble, and the sidecar's agent-name rule keeps the real
-// Eleven from replying to its own scripted half. `key` rides inside the
-// payload for resume dedup (scriptedSaid). Returns whether the frame sent.
-async function sendScriptedBubble(threadId, text, key) {
-  const tkey = threadKeys[threadId];
-  if (!tkey || !ws || ws.readyState !== WebSocket.OPEN) return false;
-  const blob = await encrypt(tkey, { name: "Eleven", text, ts: Date.now(), key });
-  ws.send(JSON.stringify({ type: "msg", thread_id: threadId, blob }));
-  return true;
-}
-
-// sendTypedPayload posts a typed (non-chat) protocol payload into a thread —
-// the flow.state mute handshake rides this.
-async function sendTypedPayload(threadId, payload) {
-  const tkey = threadKeys[threadId];
-  if (!tkey || !ws || ws.readyState !== WebSocket.OPEN) return false;
-  const blob = await encrypt(tkey, { ...payload, ts: Date.now() });
-  ws.send(JSON.stringify({ type: "msg", thread_id: threadId, blob }));
-  return true;
-}
-
-// scriptedSaid: is a scripted line (by dedup key) already in the thread's
-// transcript? Reads the chat app's folded state, which the open feed keeps.
-function scriptedSaid(threadId, key) {
-  const st = appStateFor(threadId, "chat");
-  return !!(st && st.msgs && st.msgs.some((m) => m.raw && m.raw.key === key && m.name === "Eleven"));
-}
-
-// liveElevenAgent: the roster's real agent Eleven, if one exists (with a key,
-// so a DM can be wrapped to it). The signal that flows should run in ITS DM.
-function liveElevenAgent() {
-  return roster.find((e) => e.is_agent && e.public_key && /^eleven$/i.test(e.label || "")) || null;
-}
-
-async function maybeStartWelcome() {
-  const pending = welcomePending();
-  if (!pending) return; // the marker is set only by a SUCCESSFUL member-invite
-  // claim (join.js clears it on failure), and cleared at stepFinish — so a stale
-  // one can't hijack an add-device sign-in (that path never sets it).
-  try {
-    // One Eleven: with a real agent Eleven on the roster, the welcome runs in
-    // ITS DM — the scripted floor and the AI ceiling in one thread. The
-    // app-thread fallback below stays for instances with no sidecar (a fresh
-    // space must onboard with no bot and no key — docs/conversation-scripts.md).
-    const agent = liveElevenAgent();
-    let live = null;
-    let id;
-    if (agent) {
-      id = await createThread([agent.user_id], { group: false }); // dedupes to the existing DM
-      if (!id) return;
-      await loadThreads();
-      await seedAppState(id); // welcome.step resume state (typed events)
-      live = {
-        said: (key) => scriptedSaid(id, key),
-        post: (text, key) => sendScriptedBubble(id, text, key),
-        // The mute handshake: the sidecar brain holds its tongue while the
-        // script has the floor (runtime.go handleTyped "flow.state").
-        flowState: (active) => sendTypedPayload(id, { type: "flow.state", active: !!active }),
-      };
-      await openThreadById(id);
-    } else {
-      id = await resolveAppThread("welcome");
-      if (!id) return;
-      await openThread(id);
-    }
-    const pinFeed = () =>
-      requestAnimationFrame(() => {
-        const feed = document.querySelector(".chatapp-feed");
-        if (feed) feedGlideToBottom(feed); // intent-aware: follow checks stay true mid-glide
-      });
-    // The greeting names who runs the space AND who invited them — both are
-    // encrypted labels, so they need the instance key: a fresh joiner's key
-    // grant usually lands within a couple of seconds of the boot-time nudge.
-    // Wait briefly rather than open with "one of its members" when we're
-    // about to know better. (Everything label-derived reads AFTER this.)
-    for (let i = 0; i < 12 && !instanceKey; i++) await new Promise((r) => setTimeout(r, 250));
-    if (instanceKey) await decryptRosterLabels();
-    // The DM the invite created (captured before renderApp consumed its
-    // marker): its other member is the inviter, for the greeting and the
-    // "Say hi" chip.
-    let inviterName = "";
-    let openPendingThread = null;
-    // The captured marker survives one load only — on a mid-welcome reload,
-    // fall back to the joiner's (sole) person-DM, which is the same thread.
-    const isAgentUid = (uid) => {
-      const e = roster.find((x) => x.user_id === uid);
-      return !!(e && e.is_agent);
-    };
-    const dm =
-      (pendingJoinThread && threads.find((t) => t.id === pendingJoinThread)) ||
-      threads.find(
-        (t) =>
-          t.kind === "dm" &&
-          !threadApp[t.id] &&
-          // The inviter is a PERSON — the live Eleven DM (one-Eleven mode)
-          // must never be mistaken for the invite's pending thread.
-          (t.members || []).some((uid) => uid !== myUserId && !isAgentUid(uid)),
-      );
-    if (dm) {
-      const other = (dm.members || []).find((uid) => uid !== myUserId);
-      const entry = other && roster.find((x) => x.user_id === other);
-      inviterName = (entry && entry.label) || "";
-      const dmId = dm.id;
-      openPendingThread = async () => {
-        await openThreadById(dmId);
-        // They tapped "Say hi" — put the cursor where the hi goes.
-        requestAnimationFrame(() => {
-          const ta = document.querySelector(".chatapp-root .composer .composer-input");
-          if (ta) ta.focus();
-        });
-      };
-    }
-    const adminEntry = roster.find((e) => !e.is_agent && e.role === "admin");
-    // Open groups: Eleven's finish mentions the directory when there's
-    // something this member could actually join — existence only, never names
-    // (a locked level's name stays sealed by design). Joined rows don't count:
-    // default-join groups are already in the sidebar.
-    let openGroups = false;
-    try {
-      const r = await (await fetch(`/api/threads/open?token=${encodeURIComponent(session.token)}`)).json();
-      openGroups = (r.threads || []).some((t) => !t.joined && (!t.open_tier || t.eligible));
-    } catch {}
-    startWelcome({
-      threadId: id,
-      live,
-      suggested: (pending.suggested || "").slice(0, 32),
-      inviterName,
-      adminName: (adminEntry && adminEntry.label) || "",
-      openPendingThread,
-      openGroups,
-      openDiscover: () => showDiscover(),
-      openQuickForm: () => openWelcomeQuickForm(id, (pending.suggested || "").slice(0, 32)),
-      typing: (on) => {
-        setNoticeTyping(id, "Eleven", on);
-        if (on) pinFeed();
-      },
-      respond: (spec) => appendNotice(id, spec),
-    });
-  } catch {}
-}
-
-// ---- the quick forms ("Fill in a form instead") ------------------------------
-// The onboarding conversations' fast path: one modal form with every question
-// at once, ending in the same Sign in. Submitting FAST-FILLS the flow's own
-// records — the same bridge verbs and the same step records (labels verbatim —
-// planQuickForm) the conversational path would produce — so the flow's resume
-// machinery does the rest: after the sign-in ceremony the run re-enters, skips
-// the answered steps, and settles through the access/keys step like any other
-// return leg. Escape/Cancel closes without touching the conversation.
-
-// One labelled text field (the shared .eleven-input surface).
-function quickFormField(parent, { id, label, value = "", hint = "", maxLength, type = "text" }) {
-  const lab = document.createElement("label");
-  lab.className = "qf-label";
-  lab.htmlFor = id;
-  lab.textContent = label;
-  const input = document.createElement("input");
-  input.id = id;
-  input.type = type;
-  input.className = "eleven-input sheet-input";
-  input.value = value;
-  if (hint) input.placeholder = hint;
-  if (maxLength) input.maxLength = maxLength;
-  parent.append(lab, input);
-  return input;
-}
-
-// One toggle row (the shared .opt-row recipe: the what, then the so-what).
-function quickFormToggle(parent, { id, label, desc = "", checked = true }) {
-  const row = document.createElement("label");
-  row.className = "opt-row";
-  const cb = document.createElement("input");
-  cb.type = "checkbox";
-  cb.id = id;
-  cb.checked = checked;
-  const txt = document.createElement("span");
-  txt.textContent = label;
-  if (desc) {
-    const d = document.createElement("span");
-    d.className = "opt-desc";
-    d.textContent = desc;
-    txt.appendChild(d);
-  }
-  row.append(cb, txt);
-  parent.appendChild(row);
-  return cb;
-}
-
-// The shared sheet skeleton: title, caller-filled body, an inline error line
-// (inline, occupying layout — never a floating toast), then Sign in / Cancel.
-function quickFormSheet(title) {
-  const backdrop = modal();
-  const card = backdrop.querySelector(".sheet");
-  const head = document.createElement("div");
-  head.className = "sheet-head";
-  const h = document.createElement("h2");
-  h.textContent = title;
-  head.appendChild(h);
-  card.appendChild(head);
-  const error = document.createElement("p");
-  error.className = "qf-error";
-  error.setAttribute("role", "alert"); // announced when the text lands
-  error.hidden = true;
-  const row = document.createElement("div");
-  row.className = "row";
-  const submit = document.createElement("button");
-  submit.textContent = "Sign in";
-  const cancel = document.createElement("button");
-  cancel.className = "secondary";
-  cancel.textContent = "Cancel";
-  cancel.onclick = () => backdrop.remove(); // the conversation stays untouched
-  row.append(submit, cancel);
-  return {
-    backdrop,
-    card,
-    submit,
-    // Appended by the caller once its fields are in, keeping field → error →
-    // buttons in reading (and tab) order.
-    finish: () => card.append(error, row),
-    setError: (msg) => {
-      error.textContent = msg;
-      error.hidden = !msg;
-    },
-  };
-}
-
-// Run the plan: verbs through the SAME setup bridge the conversation uses
-// (only the flow's own `on`-branched verbs — group name, email — can push
-// back), then the step records, then the sign-in hand-off. Returns null on
-// success or the inline error message to show.
-async function submitQuickForm(kind, threadId, values, backdrop) {
-  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-  const plan = planQuickForm(kind, values);
-  const bridge = setupBridge();
-  for (const v of plan.verbs) {
-    let r;
-    try {
-      r = await bridge[v.verb](...v.args);
-    } catch {
-      r = "error";
-    }
-    // The two verbs the conversation branches on push back here the same way
-    // (setup.flow.js `on.invalid`); the rest are fire-and-forget, as in the flow.
-    if (v.verb === "setGroupName" && r !== "ok") {
-      return r === "invalid"
-        ? "That space name didn't stick — it needs to be 1–60 characters."
-        : "Something went wrong saving the space name — try again in a moment.";
-    }
-    if (v.verb === "setContactEmail" && r !== "ok") {
-      return r === "invalid"
-        ? "That doesn't look like an email address — fix it, or leave it empty."
-        : "Something went wrong saving the email — try again in a moment.";
-    }
-  }
-  // The records, through the same emit path as io.record — skipping steps the
-  // conversation already recorded (the flow never re-records a done step).
-  const type = kind + ".step";
-  const stepDone = (step) => {
-    const st = appStateFor(threadId, kind);
-    return !!(st && st.steps && st.steps[step] && st.steps[step].done);
-  };
-  const records = plan.records.filter((r) => !stepDone(r.step));
-  for (const r of records) {
-    // Same send-retry discipline as makeSay: the socket may still be connecting.
-    let sent = false;
-    for (let i = 0; i < 12 && !sent; i++) {
-      sent = await emitAppEvent(threadId, { type, step: r.step, label: r.label, value: r.value });
-      if (!sent) await sleep(150);
-    }
-    if (!sent) return "Couldn't save that — check your connection and try again.";
-  }
-  // Records travel over the WebSocket: wait for the echoes to fold into the
-  // app state BEFORE the sign-in navigation, or a same-tab redirect can outrun
-  // them and lose the fast-fill (capped — a lost echo mustn't wedge the form).
-  for (let i = 0; i < 20 && !records.every((r) => stepDone(r.step)); i++) await sleep(100);
-  backdrop.remove();
-  // Stay-put contexts (the native wrapper, an installed PWA) run the ceremony
-  // elsewhere and keep this page alive — reload it shortly after: the live
-  // flow engine is parked mid-step (its armed ask and settle belong to the
-  // step the form just answered), so a resume over the fast-filled records is
-  // the one honest re-entry. The reloaded flow skips the answered steps and
-  // sits on the sign-in step, whose settle poll (plus the enrolment completion
-  // poller) finishes the job when the ceremony completes. Same-tab contexts
-  // navigate away inside savePasskey — the pagehide guard keeps this timer
-  // from firing under them.
-  let left = false;
-  addEventListener("pagehide", () => (left = true), { once: true });
-  setTimeout(() => {
-    if (!left && document.visibilityState === "visible") location.reload();
-  }, 1200);
-  bridge.savePasskey();
-  return null;
-}
-
-// The joiner's quick form: just the name, then Sign in.
-function openWelcomeQuickForm(threadId, suggested) {
-  const sheet = quickFormSheet("Introduce yourself");
-  const name = quickFormField(sheet.card, {
-    id: "qf-name",
-    label: "Your name",
-    value: suggested || "",
-    hint: "e.g. Finn Wolfhard",
-    maxLength: 32,
-  });
-  const note = document.createElement("p");
-  note.className = "sub qf-note";
-  note.textContent = "You'll be brought straight back here.";
-  sheet.card.appendChild(note);
-  sheet.finish();
-  sheet.submit.onclick = async () => {
-    if (!name.value.trim()) {
-      sheet.setError("Add your name to continue.");
-      name.focus();
-      return;
-    }
-    sheet.submit.disabled = true;
-    const err = await submitQuickForm("welcome", threadId, { name: name.value }, sheet.backdrop);
-    if (err) {
-      sheet.setError(err);
-      sheet.submit.disabled = false;
-    }
-  };
-}
-
-// The admin's quick form: the whole setup at once, then Sign in.
-async function openSetupQuickForm(threadId) {
-  // The current space name first (the flow's "Keep" affordance becomes a prefill).
-  const space = await spaceInfo();
-  const sheet = quickFormSheet("Set up your space");
-  const name = quickFormField(sheet.card, {
-    id: "qf-name",
-    label: "Your name",
-    value: session.name || "",
-    hint: "e.g. Finn Wolfhard",
-    maxLength: 32,
-  });
-  const spaceName = quickFormField(sheet.card, {
-    id: "qf-space",
-    label: "Space name",
-    value: space && space.nameSet ? space.name || "" : "",
-    hint: "e.g. The Book Club",
-    maxLength: 60,
-  });
-  const email = quickFormField(sheet.card, {
-    id: "qf-email",
-    label: "Contact email (optional)",
-    hint: "e.g. finn@example.com",
-    type: "email",
-  });
-  const invites = quickFormToggle(sheet.card, {
-    id: "qf-invites",
-    label: "Members can invite people",
-    desc: "Otherwise, new faces only arrive through you.",
-  });
-  const extras = document.createElement("div");
-  extras.setAttribute("role", "group");
-  extras.setAttribute("aria-labelledby", "qf-extras-label");
-  const gh = document.createElement("p");
-  gh.id = "qf-extras-label";
-  gh.className = "qf-label";
-  gh.textContent = "Extras";
-  extras.appendChild(gh);
-  const bots = quickFormToggle(extras, {
-    id: "qf-bots",
-    label: "Bots",
-    desc: "Everything essential works with these off — change your mind anytime in Admin.",
-  });
-  const apps = quickFormToggle(extras, { id: "qf-apps", label: "Apps" });
-  // AI is opt-IN — unticked by default, with the honest note (mirrors the
-  // conversation's dedicated ai-optin step; docs/ai-provisioning.md).
-  const ai = quickFormToggle(extras, {
-    id: "qf-ai",
-    label: "AI — bring Eleven in",
-    desc:
-      "Eleven's AI runs on Eleven Messenger's machines and can read the chats it's invited to — that's what lets it help. It never sees chats it isn't in.",
-    checked: false,
-  });
-  sheet.card.appendChild(extras);
-  sheet.finish();
-  sheet.submit.onclick = async () => {
-    if (!name.value.trim()) {
-      sheet.setError("Add your name to continue.");
-      name.focus();
-      return;
-    }
-    if (!spaceName.value.trim()) {
-      sheet.setError("Give your space a name to continue.");
-      spaceName.focus();
-      return;
-    }
-    sheet.submit.disabled = true;
-    const err = await submitQuickForm(
-      "setup",
-      threadId,
-      {
-        name: name.value,
-        spaceName: spaceName.value,
-        email: email.value,
-        invites: invites.checked,
-        ai: ai.checked,
-        bots: bots.checked,
-        apps: apps.checked,
-      },
-      sheet.backdrop,
-    );
-    if (err) {
-      sheet.setError(err);
-      sheet.submit.disabled = false;
-    }
-  };
-}
-
-// Send a normal chat message (name + text) into a thread, as if typed. Same
-// envelope + encryption as the composer and the app-event transport; used by the
-// tour to ask Eleven a question on the member's behalf.
 async function sendChatText(threadId, text) {
   const key = threadKeys[threadId];
   if (!key || !ws || ws.readyState !== WebSocket.OPEN) return false;
@@ -6744,7 +6212,11 @@ async function catchUpActiveMessages() {
       renderActiveSurfaces();
       refreshGroupAppsUI(id); // an app add/remove may have landed while offline
     } catch (e) {
-      console.error("catch up (lab)", e);
+      // A fetch-level TypeError is the tab waking before the network does
+      // (Safari's "Load failed") — expected, and resyncActive re-runs on the
+      // next reconnect/refocus. Anything else is a real bug: stay loud.
+      if (e instanceof TypeError) console.warn("catch up (lab): network not ready — retries on reconnect", e);
+      else console.error("catch up (lab)", e);
     }
     return;
   }
@@ -6768,7 +6240,8 @@ async function resyncActive() {
     // — advance the synced watermark (only now that last_at is current).
     if (document.hasFocus()) onSawActiveThread();
   } catch (e) {
-    console.error("resync", e);
+    if (e instanceof TypeError) console.warn("resync: network not ready — retries on reconnect", e);
+    else console.error("resync", e);
   } finally {
     resyncing = false;
   }
@@ -7261,2055 +6734,6 @@ function connectWS() {
   };
 }
 
-// ---- group actions (thread kebab) ---------------------------------------
-
-// Edit group: photo + name in one modal (mirrors editProfile). The group photo
-// rides on the thread key (member-readable, server-blind), like its messages.
-// The explicit name stored for a group (decrypted from name_blob), or "" when
-// none is set — distinct from the display title, which falls back to the member
-// names. The edit field shows THIS, so a nameless group reads as blank (and
-// keeps auto-generating) rather than looking like its members are its name.
-async function storedGroupName(t) {
-  if (t && t.kind === "group" && t.name_blob && threadKeys[t.id]) {
-    try {
-      return (await decrypt(threadKeys[t.id], t.name_blob)).name || "";
-    } catch {
-      return "";
-    }
-  }
-  return "";
-}
-
-async function editGroup() {
-  const t = threads.find((x) => x.id === activeId);
-  if (!t || t.kind !== "group") return;
-  const id = activeId;
-  // The auto-title (member names) — shown as the field's placeholder, and the
-  // display name to fall back to if the explicit name is cleared.
-  const autoName = autoGroupTitle((t.members || []).filter((x) => x !== myUserId).map(rosterLabel));
-  const stored = await storedGroupName(t);
-  const backdrop = modal();
-  const card = backdrop.querySelector(".sheet");
-  const h = document.createElement("h2");
-  h.textContent = "Edit group";
-  card.appendChild(h);
-
-  const loader = () => threadAvatarFor(id);
-  const av = avatarEl(threadName[id] || "?", loader);
-  av.classList.add("avatar-lg");
-  const photoBtn = document.createElement("button");
-  photoBtn.className = "linkish";
-  photoBtn.type = "button";
-  photoBtn.textContent = "Change photo";
-  const photoInput = document.createElement("input");
-  photoInput.type = "file";
-  photoInput.accept = "image/*";
-  photoInput.style.display = "none";
-  photoBtn.onclick = () => photoInput.click();
-  photoInput.onchange = async () => {
-    const f = photoInput.files[0];
-    photoInput.value = "";
-    if (!f) return;
-    photoBtn.disabled = true;
-    photoBtn.textContent = "Uploading…";
-    try {
-      const { bytes } = await processImage(f, 400);
-      if (bytes.length > MAX_UPLOAD) throw new Error("too big");
-      const enc = await encryptBytes(threadKeys[id], bytes);
-      const up = await fetch(`/api/upload?token=${encodeURIComponent(session.token)}`, { method: "POST", body: enc });
-      if (!up.ok) throw new Error("upload");
-      const { id: blobId } = await up.json();
-      const r = await fetch(`/api/threads/${encodeURIComponent(id)}/avatar`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ token: session.token, blob_id: blobId }),
-      });
-      if (!r.ok) throw new Error("server");
-      t.avatar = blobId;
-      delete avatarURLs["t:" + id];
-      paintAvatar(av, threadName[id] || "?", loader);
-      if (activeId === id) paintHeaderAvatar(id);
-      renderThreadList();
-      photoBtn.textContent = "Change photo";
-    } catch (e) {
-      console.error(e);
-      photoBtn.textContent = "Couldn't upload — try again";
-    } finally {
-      photoBtn.disabled = false;
-    }
-  };
-  const avWrap = document.createElement("div");
-  avWrap.style.cssText = "text-align:center;margin:6px 0 12px";
-  avWrap.appendChild(av);
-  avWrap.appendChild(document.createElement("br"));
-  avWrap.appendChild(photoBtn);
-  avWrap.appendChild(photoInput);
-  card.appendChild(avWrap);
-
-  const label = document.createElement("label");
-  label.className = "field-label";
-  label.textContent = "Group name";
-  const input = document.createElement("input");
-  input.value = stored; // the explicit name, blank if none — not the auto-title
-  input.placeholder = autoName; // ghost text previews the auto-generated name
-  input.maxLength = 60;
-  // A blank field still shows the auto-name's initial on the avatar.
-  input.addEventListener("input", () => paintAvatar(av, input.value || autoName || "?", loader));
-  card.appendChild(label);
-  card.appendChild(input);
-
-  // Open/close for discovery: any member may flip it (groups are flat, like
-  // rename). Opening ships the group key encrypted under the instance key —
-  // once; the server never overwrites a stored open_key — so the choice is
-  // only offered when this device holds both keys it needs to mint the blob.
-  let openCb = null;
-  let defaultCb = null;
-  let gateSel = null;
-  // First open needs wrap keys on this device; a reopen needs none (the
-  // server kept the blob) — so an already-opened group offers the toggle to
-  // any member.
-  if ((instanceKey && threadKeyB64[id]) || t.open_key) {
-    const optRow = (label, descText) => {
-      const row = document.createElement("label");
-      row.className = "opt-row";
-      const cb = document.createElement("input");
-      cb.type = "checkbox";
-      const txt = document.createElement("span");
-      txt.textContent = label;
-      const desc = document.createElement("span");
-      desc.className = "opt-desc";
-      desc.textContent = descText;
-      txt.appendChild(desc);
-      row.appendChild(cb);
-      row.appendChild(txt);
-      card.appendChild(row);
-      return cb;
-    };
-    openCb = optRow("Open group", "Anyone in this space can find it under Discover and join.");
-    openCb.checked = t.visibility === "open";
-    // The level gate: pickable until the group first opens (the open_key is
-    // wrapped under the chosen key), then fixed — server-enforced, so the UI
-    // states it rather than offering a dead control.
-    if (t.open_key) {
-      if (t.open_tier) {
-        const lvl = tiers.find((x) => x.id === t.open_tier);
-        const note = document.createElement("span");
-        note.className = "opt-desc";
-        note.style.margin = "0 0 6px 30px";
-        note.textContent = `Only ${lvl ? lvl.name : "one access level"} can find and join — fixed once a group has opened.`;
-        card.appendChild(note);
-      }
-    } else {
-      const myLevels = tiers.filter((x) => x.mine && tierKeyB64[x.id]);
-      if (myLevels.length) {
-        gateSel = document.createElement("select");
-        gateSel.className = "sheet-input";
-        gateSel.setAttribute("aria-label", "Who can find and join");
-        const all = document.createElement("option");
-        all.value = "";
-        all.textContent = "Everyone in this space";
-        gateSel.appendChild(all);
-        for (const x of myLevels) {
-          const o = document.createElement("option");
-          o.value = x.id;
-          o.textContent = `Only ${x.name}`;
-          gateSel.appendChild(o);
-        }
-        gateSel.style.display = openCb.checked ? "" : "none";
-        openCb.addEventListener("change", () => {
-          gateSel.style.display = openCb.checked ? "" : "none";
-        });
-        card.appendChild(gateSel);
-      }
-    }
-    // Default groups are space policy (who lands where on arrival), so the
-    // choice is admin-only — and only meaningful while the group is open.
-    const meEntry = roster.find((e) => e.user_id === myUserId);
-    if (meEntry && meEntry.role === "admin" && !t.open_tier) {
-      defaultCb = optRow(
-        "New members join automatically",
-        "Everyone who joins the space starts in this group. Nobody already here is added.",
-      );
-      defaultCb.checked = !!t.default_join;
-      const syncDefault = () => {
-        defaultCb.disabled = !openCb.checked;
-        if (!openCb.checked) defaultCb.checked = false;
-      };
-      syncDefault();
-      openCb.addEventListener("change", syncDefault);
-    }
-  }
-
-  const foot = document.createElement("div");
-  foot.className = "sheet-foot";
-  const cancel = document.createElement("button");
-  cancel.className = "secondary";
-  cancel.textContent = "Cancel";
-  cancel.onclick = () => backdrop.remove();
-  const save = document.createElement("button");
-  save.textContent = "Save";
-  save.onclick = async () => {
-    const next = input.value.trim();
-    const flipOpen = openCb && openCb.checked !== (t.visibility === "open");
-    const flipDefault = defaultCb && defaultCb.checked !== !!t.default_join;
-    if (next !== stored || flipOpen || flipDefault) {
-      save.disabled = true;
-      try {
-        if (next !== stored) {
-          // A blank name clears it (name_blob=""), so the group reverts to its
-          // auto-generated member-name title.
-          const name_blob = next ? await encrypt(threadKeys[id], { name: next }) : "";
-          const r = await fetch(`/api/threads/${encodeURIComponent(id)}/name`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ token: session.token, name_blob }),
-          });
-          if (!r.ok) throw new Error("server");
-          t.name_blob = name_blob;
-          threadName[id] = next || autoName;
-          if (activeId === id) document.getElementById("thread-title").textContent = threadName[id];
-        }
-        if (flipOpen) {
-          const body = { token: session.token, visibility: openCb.checked ? "open" : "invite" };
-          if (openCb.checked) {
-            // First open: wrap under the picked gate's key (or the instance
-            // key for everyone). Reopen: send NO key — the server kept the
-            // original open_key (never overwritten), it only wants the
-            // original gate named again. That keeps close/reopen symmetric:
-            // any member can do either, wrap keys not required.
-            const gate = t.open_key ? t.open_tier || "" : (gateSel && gateSel.value) || "";
-            if (!t.open_key) {
-              const src = gate ? tierKeys[gate] : instanceKey;
-              if (!src) throw new Error("no wrapping key");
-              body.open_key = await encrypt(src, { k: threadKeyB64[id] });
-            }
-            if (gate) body.open_tier = gate;
-          }
-          const r = await fetch(`/api/threads/${encodeURIComponent(id)}/visibility`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(body),
-          });
-          if (!r.ok) throw new Error("server");
-          t.visibility = openCb.checked ? "open" : "";
-          if (openCb.checked && !t.open_tier && gateSel && gateSel.value) t.open_tier = gateSel.value;
-          if (openCb.checked && !t.open_key) t.open_key = "set"; // gate now fixed; the real blob arrives on the next loadThreads
-        }
-        if (flipDefault) {
-          // After the visibility flip on purpose: making a group open AND
-          // default in one save must open it first (the server refuses a
-          // default flag on a closed group).
-          const r = await fetch(`/api/threads/${encodeURIComponent(id)}/default`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ token: session.token, default: defaultCb.checked }),
-          });
-          if (!r.ok) throw new Error("server");
-          t.default_join = defaultCb.checked;
-        }
-        renderThreadList();
-      } catch {
-        save.disabled = false;
-        save.textContent = "Couldn't save — try again";
-        return;
-      }
-    }
-    backdrop.remove();
-  };
-  foot.appendChild(cancel);
-  foot.appendChild(save);
-  card.appendChild(foot);
-  input.focus();
-}
-
-// Open the DM with someone, creating it on first use — the one "Message them"
-// behaviour behind the profile card, the member sheet, and the mention menu.
-async function openOrCreateDM(uid) {
-  const dm = existingDM(uid);
-  if (dm) return openThread(dm.id); // already have a DM — reopen it, don't start a second
-  try {
-    const id = await createThread([uid], { group: false });
-    await loadThreads();
-    renderThreadList();
-    openThread(id);
-  } catch (e) {
-    // Their DM door is closed (issue #578) — tell the caller so the button
-    // that asked can say so inline instead of failing silently.
-    if (String(e && e.message).includes("dms closed")) return false;
-    console.error(e);
-  }
-}
-
-function showMembers() {
-  const t = threads.find((x) => x.id === activeId);
-  if (!t) return;
-  const backdrop = modal();
-  const card = backdrop.querySelector(".sheet");
-  const h = document.createElement("h2");
-  h.textContent = "Members";
-  card.appendChild(h);
-  const isGroup = t.kind === "group";
-  const list = document.createElement("div");
-  list.className = "pick-list";
-  for (const uid of t.members || []) {
-    const name = rosterLabel(uid);
-    const me = uid === myUserId;
-    const row = document.createElement("div");
-    row.className = "list-row" + (me ? " static" : "");
-
-    // The identity area (avatar + name); tapping a member opens their profile
-    // card (the contacts-app convention) — Message lives on the card, so a
-    // stray tap no longer starts a DM you didn't want.
-    const main = document.createElement(me ? "div" : "button");
-    main.className = "member-main";
-    main.appendChild(avatarEl(name, () => avatarFor(uid)));
-    const lbl = document.createElement("span");
-    lbl.style.display = "flex"; // center the name with its badge
-    lbl.style.alignItems = "center";
-    const lblText = document.createElement("span");
-    lblText.style.minWidth = "0"; // keep ellipsis truncation inside the flex line
-    lblText.textContent = me ? `${name} (you)` : name;
-    lbl.appendChild(lblText);
-    // Transparency: a bot in the room stays visibly a bot, not just in the picker.
-    const entry = roster.find((x) => x.user_id === uid);
-    if (entry && entry.is_agent) lbl.appendChild(agentTag(false, entry.kind));
-    // Presence beside the name — this sheet is where a mixed room's status
-    // lives (the header shows only the people-online count).
-    if (entry && presenceLabel(entry.presence)) {
-      const st = document.createElement("span");
-      st.className = "member-presence";
-      setPresenceLine(st, entry.presence);
-      lbl.appendChild(st);
-    }
-    // Name (+badge +presence) with their "about me" line stacked beneath.
-    const idcol = document.createElement("span");
-    idcol.style.minWidth = "0";
-    idcol.appendChild(lbl);
-    if (entry && !entry.is_agent && entry.about) {
-      const d = document.createElement("span");
-      d.className = "helper-desc";
-      d.textContent = entry.about;
-      idcol.appendChild(d);
-    }
-    main.appendChild(idcol);
-    if (!me)
-      main.onclick = () => {
-        backdrop.remove();
-        viewProfile(uid);
-      };
-    row.appendChild(main);
-
-    // Remove-from-group (groups only, not yourself — use Leave for that).
-    if (!me && isGroup) {
-      const rm = document.createElement("button");
-      rm.className = "member-remove";
-      rm.textContent = "Remove";
-      rm.setAttribute("aria-label", `Remove ${name}`);
-      rm.onclick = () => removeMember(uid, name, backdrop);
-      row.appendChild(rm);
-    }
-    list.appendChild(row);
-  }
-  card.appendChild(list);
-}
-
-// A member's profile card: photo, name (with the BOT/AI badge for agents), and
-// their "about me" — for agents, the admin's Helpers-catalog blurb. Opened by
-// tapping a DM's header title; groups show the same lines in the member list.
-function viewProfile(uid) {
-  const e = roster.find((x) => x.user_id === uid);
-  if (!e) return;
-  const backdrop = modal();
-  const card = backdrop.querySelector(".sheet");
-  const av = avatarEl(displayNameFor(nicknames[uid], e.label) || "?", () => avatarFor(uid));
-  av.classList.add("avatar-lg");
-  const avWrap = document.createElement("div");
-  avWrap.style.cssText = "text-align:center;margin:6px 0 12px";
-  avWrap.appendChild(av);
-  card.appendChild(avWrap);
-  const name = document.createElement("h2");
-  name.style.cssText = "display:flex;align-items:center;justify-content:center";
-  const nm = document.createElement("span");
-  nm.textContent = displayNameFor(nicknames[uid], e.label) || "Someone";
-  name.appendChild(nm);
-  if (e.is_agent) name.appendChild(agentTag(false, e.kind));
-  card.appendChild(name);
-
-  // Per-viewer names (#577), people only: when I call them something of my
-  // own, their published name shows beneath; a fresh rename of theirs offers
-  // the keep/adopt choice; and "Change the name you see" edits my name for
-  // them (clearing it follows their published name again).
-  if (!e.is_agent && uid !== myUserId && e.public_key) {
-    const nickArea = document.createElement("div");
-    nickArea.className = "nick-area";
-    // The card's name/notice lines change under AT users' feet as they choose —
-    // a polite live region announces the outcome without stealing focus.
-    nickArea.setAttribute("role", "status");
-    card.appendChild(nickArea);
-    // synced=false appends an inline "still syncing" line — a failed save is
-    // applied locally and retries, but must never read as a clean success.
-    const paintNick = (focusEdit, synced = true) => {
-      nickArea.textContent = "";
-      nm.textContent = displayNameFor(nicknames[uid], e.label) || "Someone";
-      const nick = nicknames[uid];
-      const notice = renameNotice(nick, e.label);
-      if (notice) {
-        const row = document.createElement("p");
-        row.className = "rename-note";
-        row.appendChild(renameLine(notice));
-        const choose = async (keepMine) => paintNick(true, await resolveRename(uid, keepMine));
-        for (const b of renameChoices(notice, choose)) row.appendChild(b);
-        nickArea.appendChild(row);
-      } else if (nick && nick.name && e.label && e.label !== nick.name) {
-        const p = document.createElement("p");
-        p.className = "sub";
-        p.style.margin = "0";
-        p.textContent = `Goes by ${e.label}`;
-        nickArea.appendChild(p);
-      }
-      const edit = document.createElement("button");
-      edit.className = "linkish";
-      edit.textContent = "Change the name you see";
-      edit.onclick = () => {
-        nickArea.textContent = "";
-        const input = document.createElement("input");
-        input.type = "text";
-        input.maxLength = 80;
-        input.value = displayNameFor(nick, e.label);
-        input.className = "eleven-input nick-input";
-        input.placeholder = e.label || "";
-        input.setAttribute("aria-label", "Your name for them");
-        const row = document.createElement("div");
-        row.className = "row";
-        const save = document.createElement("button");
-        save.textContent = "Save";
-        save.onclick = async () => {
-          const v = input.value.trim();
-          // Typing their published name back = no override to keep.
-          paintNick(true, await setNickname(uid, v === e.label ? "" : v));
-        };
-        const cancel = document.createElement("button");
-        cancel.className = "secondary";
-        cancel.textContent = "Cancel";
-        cancel.onclick = () => paintNick(true);
-        input.onkeydown = (ev) => {
-          if (ev.key === "Enter") (ev.preventDefault(), save.onclick());
-          // stopPropagation: Escape here cancels the edit, not the whole sheet
-          // (modal() closes on a document-level Escape otherwise).
-          if (ev.key === "Escape") (ev.stopPropagation(), paintNick(true));
-        };
-        row.appendChild(save);
-        row.appendChild(cancel);
-        nickArea.appendChild(input);
-        nickArea.appendChild(row);
-        input.focus();
-        input.select();
-      };
-      nickArea.appendChild(edit);
-      if (!synced) {
-        const warn = document.createElement("p");
-        warn.className = "sub";
-        warn.style.margin = "2px 0 0";
-        warn.textContent = "Couldn't reach the server just now — saved here, still syncing.";
-        nickArea.appendChild(warn);
-      }
-      // Save/Cancel/Escape destroy the control that held focus; hand it to the
-      // edit button so keyboard focus never drops out of the sheet's Tab trap.
-      if (focusEdit) edit.focus();
-    };
-    paintNick();
-  }
-
-  const blurb = e.is_agent ? e.description : e.about;
-  if (blurb) {
-    const p = document.createElement("p");
-    p.className = "sub";
-    p.style.cssText = "text-align:center;white-space:pre-wrap;margin:8px 0 4px";
-    p.textContent = blurb;
-    card.appendChild(p);
-  }
-
-  // The person's access levels, as chips. Level names are plaintext space
-  // policy already listed to every member by /api/tiers, so this surfaces
-  // what the roster view exposes — no new disclosure. Populated from a fresh
-  // fetch (the cache can lag a just-made level); hidden until there's one.
-  if (!e.is_agent) {
-    const chips = document.createElement("div");
-    chips.className = "level-chips";
-    card.appendChild(chips);
-    loadTiers().then(() => {
-      const mine = tiers.filter((tt) => (tt.members || []).includes(uid));
-      for (const tt of mine) {
-        const chip = document.createElement("span");
-        chip.className = "level-chip";
-        chip.textContent = tt.name;
-        chips.appendChild(chip);
-      }
-    });
-  }
-
-  // Message them — the card's action when it was reached from somewhere other
-  // than their DM (the member sheet, a mention). Inside their DM it's noise —
-  // and on someone you've blocked it's a contradiction (Unblock is below).
-  const dm = existingDM(uid);
-  if (uid !== myUserId && !(dm && dm.id === activeId) && !blockedPeople.has(uid)) {
-    const row = document.createElement("div");
-    row.className = "row";
-    row.style.cssText = "justify-content:center;margin-top:14px";
-    const msg = document.createElement("button");
-    msg.textContent = `Message ${displayNameFor(nicknames[uid], e.label) || "them"}`;
-    msg.onclick = async () => {
-      // Their DM door may be closed (issue #578) — say so on the button
-      // itself instead of closing the card over a silent failure.
-      msg.disabled = true;
-      const refused = (await openOrCreateDM(uid)) === false;
-      if (refused) {
-        msg.textContent = "They're not accepting messages";
-        return;
-      }
-      backdrop.remove();
-    };
-    row.appendChild(msg);
-    card.appendChild(row);
-  }
-
-  // Mute them (issue #578) — their messages in shared chats fold to a quiet
-  // stub and never notify. Private: they don't find out, and the server can't
-  // read the muted set either. Honest copy: they stop appearing to YOU.
-  if (uid !== myUserId) {
-    const modRow = document.createElement("div");
-    modRow.className = "row";
-    modRow.style.cssText = "justify-content:center;margin-top:10px";
-    const muteBtn = document.createElement("button");
-    muteBtn.className = "secondary";
-    const paintMute = () => {
-      muteBtn.textContent = mutedPeople.has(uid)
-        ? `Unmute ${displayNameFor(nicknames[uid], e.label) || "them"}`
-        : `Mute ${displayNameFor(nicknames[uid], e.label) || "them"}`;
-    };
-    paintMute();
-    muteBtn.onclick = () => {
-      setPersonMuted(uid, !mutedPeople.has(uid));
-      paintMute();
-    };
-    modRow.appendChild(muteBtn);
-    // Report them (issue #578) — the same sheet a message long-press opens,
-    // minus the quoted message.
-    if (!e.is_agent) {
-      const reportBtn = document.createElement("button");
-      reportBtn.className = "secondary";
-      reportBtn.textContent = `Report ${displayNameFor(nicknames[uid], e.label) || "them"}`;
-      reportBtn.onclick = () => {
-        backdrop.remove();
-        openReportSheet({ uid });
-      };
-      modRow.appendChild(reportBtn);
-    }
-    card.appendChild(modRow);
-
-    // Block (issue #578): mute + end the DM + server-enforced no new contact
-    // — no new DMs, no adding each other to groups. They're never told.
-    if (!e.is_agent) {
-      const blockRow = document.createElement("div");
-      blockRow.className = "row";
-      blockRow.style.cssText = "justify-content:center;margin-top:10px;flex-direction:column;align-items:center;gap:6px";
-      const blockBtn = document.createElement("button");
-      const blockNote = document.createElement("div");
-      blockNote.className = "field-note";
-      blockNote.style.textAlign = "center";
-      const paintBlock = () => {
-        const on = blockedPeople.has(uid);
-        blockBtn.className = on ? "secondary" : "danger";
-        blockBtn.textContent = on
-          ? `Unblock ${displayNameFor(nicknames[uid], e.label) || "them"}`
-          : `Block ${displayNameFor(nicknames[uid], e.label) || "them"}`;
-        blockNote.textContent = on
-          ? "Unblocking makes contact possible again — nothing reopens by itself."
-          : "Blocking mutes them, ends your direct messages, and stops new contact both ways. They won't be told.";
-      };
-      paintBlock();
-      blockBtn.onclick = async () => {
-        blockBtn.disabled = true;
-        const ok = await setPersonBlocked(uid, !blockedPeople.has(uid));
-        blockBtn.disabled = false;
-        if (!ok) {
-          blockNote.textContent = "Couldn't save — try again.";
-          return;
-        }
-        paintBlock();
-      };
-      blockRow.append(blockBtn, blockNote);
-      card.appendChild(blockRow);
-    }
-  }
-}
-
-// A DM partner renamed themself while I hold my own name for them (#577): a
-// slim inline row between the header and the feed — occupying layout space,
-// never floating — offering the choice once. Clears itself when there's
-// nothing to ask (no nickname, acknowledged, or not a DM; the person's profile
-// card — today opened from your DM's header — shows the same choice).
-function updateRenameBanner(t) {
-  // Never inside a native webview: the rename prompt is native chrome's job
-  // there (RenameBanner.swift), and the embed can't persist a choice anyway
-  // (no userPriv — a tap would fake-succeed and desync from native).
-  if (embed) return;
-  const view = document.getElementById("thread-view");
-  if (!view) return;
-  let bar = document.getElementById("rename-banner");
-  let notice = null;
-  let other = null;
-  if (t && t.kind === "dm") {
-    other = (t.members || []).find((uid) => uid !== myUserId);
-    const e = roster.find((x) => x.user_id === other);
-    notice = renameNotice(nicknames[other], e && e.label);
-  }
-  if (!notice) {
-    if (bar) bar.remove();
-    return;
-  }
-  if (!bar) {
-    bar = document.createElement("div");
-    bar.id = "rename-banner";
-    bar.className = "rename-banner";
-    // A polite live region: the row appears mid-conversation, so AT users are
-    // told the choice exists without focus being stolen from the composer.
-    bar.setAttribute("role", "status");
-    view.insertBefore(bar, document.getElementById("app-surface"));
-  }
-  bar.textContent = "";
-  bar.appendChild(renameLine(notice));
-  // Choosing removes the bar (and the focused button with it) — hand focus to
-  // the composer so keyboard users aren't dropped onto <body>.
-  const choose = async (keepMine) => {
-    await resolveRename(other, keepMine);
-    const box = view.querySelector(".chatapp-root .composer .composer-input");
-    if (box) box.focus();
-  };
-  for (const b of renameChoices(notice, choose)) bar.appendChild(b);
-}
-
-// "<from> now goes by <to>" with the two NAMES carrying the weight — the
-// emphasis encodes which words matter; the sentence around them stays plain.
-function renameLine(notice) {
-  const msg = document.createElement("span");
-  msg.className = "rename-msg";
-  const from = document.createElement("span");
-  from.className = "rename-name";
-  from.textContent = notice.from;
-  const to = document.createElement("span");
-  to.className = "rename-name";
-  to.textContent = notice.to;
-  msg.appendChild(from);
-  msg.appendChild(document.createTextNode(" now goes by "));
-  msg.appendChild(to);
-  return msg;
-}
-
-// The keep/adopt pair, in the app's one-tap-decision shape (action chips).
-// choose(keepMine) resolves; both surfaces (banner + profile card) share this.
-function renameChoices(notice, choose) {
-  const use = document.createElement("button");
-  use.className = "action-chip";
-  use.textContent = `Use ${notice.to}`;
-  use.onclick = () => choose(false);
-  const keep = document.createElement("button");
-  keep.className = "action-chip";
-  keep.textContent = `Keep ${notice.from}`;
-  keep.onclick = () => choose(true);
-  return [use, keep];
-}
-
-// The group info incl. the space description — plaintext branding-adjacent
-// metadata like the admin name/email, member-gated on /api/group. On a sealed
-// instance the readable values come from the decrypted branding blob.
-async function fetchSpaceInfo() {
-  const g = await (await fetch(`/api/group?token=${encodeURIComponent(session.token)}`)).json();
-  if (g.sealed && sealedBranding) {
-    g.name = sealedBranding.name || "";
-    g.admin_name = sealedBranding.admin_name || "";
-    g.admin_email = sealedBranding.admin_email || "";
-    g.description = sealedBranding.description || "";
-  }
-  return { g, about: g.description || "" };
-}
-
-// "About this space": the group name, its free-text description, and who runs
-// it. The description is admin-authored, plaintext like the group name — it
-// also greets invitees on the join card. Role-admins edit it here (their
-// device token passes the admin API); it's editable from /admin too.
-async function showSpaceInfo() {
-  const backdrop = modal();
-  const card = backdrop.querySelector(".sheet");
-  const h = document.createElement("h2");
-  h.textContent = document.title; // carries the substituted group name
-  card.appendChild(h);
-
-  let info = { g: {}, about: "" };
-  try {
-    info = await fetchSpaceInfo();
-  } catch {}
-
-  const meEntry = roster.find((x) => x.user_id === myUserId);
-  const canEdit = !!(meEntry && meEntry.role === "admin");
-
-  if (canEdit) {
-    const lbl = document.createElement("label");
-    lbl.className = "field-label";
-    lbl.textContent = "Description";
-    const ta = document.createElement("textarea");
-    ta.rows = 4;
-    ta.maxLength = 500;
-    ta.placeholder = "What is this space? Members and the people they invite can read this.";
-    ta.value = info.about;
-    card.appendChild(lbl);
-    card.appendChild(ta);
-    const note = document.createElement("p");
-    note.className = "sub";
-    card.appendChild(note);
-    const foot = document.createElement("div");
-    foot.className = "sheet-foot";
-    const cancel = document.createElement("button");
-    cancel.className = "secondary";
-    cancel.textContent = "Cancel";
-    cancel.onclick = () => backdrop.remove();
-    const save = document.createElement("button");
-    save.textContent = "Save";
-    save.onclick = async () => {
-      save.disabled = true;
-      try {
-        const r = await fetch("/api/group-description", {
-          method: "POST",
-          headers: { Authorization: "Bearer " + session.token, "Content-Type": "application/json" },
-          body: JSON.stringify({ description: ta.value.trim().slice(0, 500) }),
-        });
-        if (!r.ok) throw new Error("save failed");
-        backdrop.remove();
-      } catch {
-        note.textContent = "Couldn't save — try again.";
-        save.disabled = false;
-      }
-    };
-    foot.appendChild(cancel);
-    foot.appendChild(save);
-    card.appendChild(foot);
-  } else {
-    const p = document.createElement("p");
-    p.className = "sub";
-    p.style.whiteSpace = "pre-wrap"; // the description keeps its line breaks
-    p.textContent = info.about || "No description yet.";
-    card.appendChild(p);
-  }
-
-  // Who runs the space (member-gated fields; empty until the admin sets them).
-  const who = info.g.admin_name || "";
-  const mail = info.g.admin_email || "";
-  if (who || mail) {
-    const run = document.createElement("p");
-    run.className = "sub";
-    run.textContent = "Run by " + (who || mail) + (who && mail ? ` (${mail})` : "");
-    card.appendChild(run);
-  }
-}
-
-// Remove another member from the current group (any member may; no key rotation —
-// the server just stops delivering to them, like leaving). Confirms first.
-async function removeMember(uid, name, backdrop) {
-  const id = activeId;
-  const t = threads.find((x) => x.id === id);
-  if (!t || t.kind !== "group") return;
-  if (!confirm(`Remove ${name} from the group?`)) return;
-  try {
-    const r = await fetch(`/api/threads/${encodeURIComponent(id)}/remove`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ token: session.token, user_id: uid }),
-    });
-    if (!r.ok) throw new Error("server");
-  } catch {
-    alert("Couldn't remove them. Try again.");
-    return;
-  }
-  // Announce the removal as a centered action line ("Paul removed Bob"). We stay a
-  // member, so no echo race — but send before loadThreads so it goes out while the
-  // thread state is still intact.
-  await announceRemove(id, [uid]);
-  if (backdrop) backdrop.remove();
-  await loadThreads(); // refresh members + the (possibly member-derived) name
-  renderThreadList();
-  if (activeId === id) paintThreadHeader(id); // update the member count / title
-}
-
-// Close (hide) the open chat: it drops off the list until there's new activity or
-// you find it via search. Per-user, synced across your devices.
-async function closeChat() {
-  const id = activeId;
-  if (!id) return;
-  hidden[id] = true;
-  fetch(`/api/threads/${encodeURIComponent(id)}/hidden`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ token: session.token, hidden: true }),
-  }).catch(() => {});
-  setActiveId(null);
-  localStorage.removeItem(ACTIVE_KEY); // don't reopen a closed chat on refresh
-  renderThreadList();
-  document.getElementById("thread-view").classList.add("hidden");
-  document.getElementById("thread-empty").classList.remove("hidden");
-  showList();
-}
-
-// End the open DM for both people (issue #578): it drops off both lists and
-// the server refuses new messages until someone reopens it. Stronger than
-// Close chat (which quietly returns on activity) and explicitly mutual — hence
-// the confirm.
-async function endConversation() {
-  const id = activeId;
-  const t = threads.find((x) => x.id === id);
-  if (!t || t.kind !== "dm") return;
-  if (!confirm("End this conversation? It closes for both of you, and no new messages can be sent unless someone reopens it.")) return;
-  try {
-    const r = await fetch(`/api/threads/${encodeURIComponent(id)}/close-dm`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ token: session.token }),
-    });
-    if (!r.ok) throw new Error("server");
-  } catch {
-    return; // nothing changed server-side; leave the chat as it was
-  }
-  dmClosed[id] = true;
-  hidden[id] = true;
-  setActiveId(null);
-  localStorage.removeItem(ACTIVE_KEY);
-  renderThreadList();
-  document.getElementById("thread-view").classList.add("hidden");
-  document.getElementById("thread-empty").classList.remove("hidden");
-  showList();
-}
-
-// Mute/unmute the open chat: no notifications and no unread dot while muted;
-// messages still arrive normally. Per-user, synced across your devices — the
-// server just skips pushing to you for this thread.
-function toggleMute() {
-  const id = activeId;
-  if (!id) return;
-  muted[id] = !muted[id];
-  fetch(`/api/threads/${encodeURIComponent(id)}/muted`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ token: session.token, muted: muted[id] }),
-  }).catch(() => {});
-  document.getElementById("thread-mute").textContent = muted[id] ? "Unmute chat" : "Mute chat";
-  renderThreadList();
-  syncThreadKeysToSW(); // the SW's own muted check (belt to the server's braces)
-}
-
-// Pin/unpin the open chat: pinned chats float to the top of the list. Per-user,
-// synced across your devices.
-function togglePin() {
-  const id = activeId;
-  if (!id) return;
-  pinned[id] = !pinned[id];
-  fetch(`/api/threads/${encodeURIComponent(id)}/pinned`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ token: session.token, pinned: pinned[id] }),
-  }).catch(() => {});
-  document.getElementById("thread-pin").textContent = pinned[id] ? "Unpin chat" : "Pin chat";
-  renderThreadList();
-}
-
-// addPeople adds joined instance members (not already in the group) by wrapping
-// the group key to each of their roster public keys.
-function addPeople() {
-  const t = threads.find((x) => x.id === activeId);
-  if (!t || t.kind !== "group") return;
-  const here = new Set(t.members || []);
-  // Joined connections only (keyless = pending invitee, no pubkey to wrap to).
-  const candidates = roster.filter((e) => !here.has(e.user_id) && e.public_key);
-  const backdrop = modal();
-  const card = backdrop.querySelector(".sheet");
-  const h = document.createElement("h2");
-  h.textContent = "Add people";
-  card.appendChild(h);
-  if (!candidates.length) {
-    const p = document.createElement("p");
-    p.className = "sub";
-    p.textContent = "Everyone who's joined is already in this group.";
-    card.appendChild(p);
-    return;
-  }
-
-  const filter = document.createElement("input");
-  filter.placeholder = "Search people";
-  filter.className = "sheet-input";
-  card.appendChild(filter);
-  const list = document.createElement("div");
-  list.className = "pick-list";
-  card.appendChild(list);
-
-  const selected = new Set();
-  const add = document.createElement("button");
-  const renderList = () => {
-    const q = filter.value.trim().toLowerCase();
-    list.innerHTML = "";
-    const matches = candidates.filter((x) => rosterMatches(x, q));
-    const addRow = (e) => {
-      const row = document.createElement("label");
-      row.className = "list-row";
-      const cb = document.createElement("input");
-      cb.type = "checkbox";
-      cb.checked = selected.has(e.user_id);
-      cb.onchange = () => {
-        cb.checked ? selected.add(e.user_id) : selected.delete(e.user_id);
-        add.disabled = selected.size === 0;
-      };
-      row.appendChild(cb);
-      row.appendChild(pickerName(e));
-      list.appendChild(row);
-    };
-    // Same People/Helpers split as the new-chat picker: adding a bot to a group
-    // is a distinct, visible act — never something buried among the people.
-    // And the same bots gate: off hides the helpers here too.
-    const people = matches.filter((e) => !e.is_agent);
-    const helpers = ENABLE_BOTS ? matches.filter((e) => e.is_agent) : [];
-    if (people.length && helpers.length) list.appendChild(pickerSection("People"));
-    for (const e of people) addRow(e);
-    if (helpers.length) list.appendChild(pickerSection("Helpers"));
-    for (const e of helpers) addRow(e);
-  };
-  filter.addEventListener("input", renderList);
-  renderList();
-
-  const foot = document.createElement("div");
-  foot.className = "sheet-foot";
-  const cancel = document.createElement("button");
-  cancel.className = "secondary";
-  cancel.textContent = "Cancel";
-  cancel.onclick = () => backdrop.remove();
-  add.textContent = "Add";
-  add.disabled = true;
-  add.onclick = async () => {
-    add.disabled = true;
-    try {
-      const b64 = threadKeyB64[activeId];
-      const added = [];
-      for (const uid of selected) {
-        const e = roster.find((x) => x.user_id === uid);
-        const wrapped = await wrapThreadKey(b64, e.public_key);
-        const r = await fetch(`/api/threads/${encodeURIComponent(activeId)}/members`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ token: session.token, user_id: uid, wrapped }),
-        });
-        if (!r.ok) throw new Error("server");
-        added.push(uid);
-      }
-      // Announce the additions in the thread as a centered action line. We pass
-      // user ids (not names) so each member sees it from their own view — a
-      // newcomer reads "Paul added you and Bob".
-      if (added.length) await announceJoin(activeId, added);
-      backdrop.remove();
-      await loadThreads();
-      renderThreadList();
-      if (activeId) paintThreadHeader(activeId); // refresh the member count / name
-    } catch (e) {
-      console.error(e);
-      add.disabled = false;
-      add.textContent = "Couldn't add — try again";
-    }
-  };
-  foot.appendChild(cancel);
-  foot.appendChild(add);
-  card.appendChild(foot);
-}
-
-// manageGroupApps adds or removes a trusted first-party app in the open group
-// (⋮ → Add apps): a sheet of the group-capable apps, each with an Add / Remove
-// action. The choice is an EVENT in the group's encrypted log (groupapps.add /
-// .remove) — every member folds it, so the header widget bar appears for the
-// whole group and the act shows as an action line in the conversation. The
-// server never learns which app was added, or that one was. Any member can add
-// or remove, like adding people.
-function manageGroupApps() {
-  const t = threads.find((x) => x.id === activeId);
-  if (!t || t.kind !== "group") return;
-  const tid = activeId;
-  const backdrop = modal();
-  const card = backdrop.querySelector(".sheet");
-  const h = document.createElement("h2");
-  h.textContent = "Apps";
-  card.appendChild(h);
-  const sub = document.createElement("p");
-  sub.className = "sub";
-  sub.textContent = "An app added here is shared — everyone in the group sees it beside the chat.";
-  card.appendChild(sub);
-  const candidates = groupCapableApps();
-  if (!candidates.length) {
-    const p = document.createElement("p");
-    p.className = "sub";
-    p.textContent = "No apps can be added to groups yet.";
-    card.appendChild(p);
-    return;
-  }
-  const added = new Set(groupAppsFor(tid).map((a) => a.name));
-  const list = document.createElement("div");
-  list.className = "pick-list";
-  card.appendChild(list);
-  for (const app of candidates) {
-    const row = document.createElement("div");
-    row.className = "list-row static";
-    const av = document.createElement("span");
-    av.className = "avatar app-avatar";
-    appGlyphInto(av, app);
-    const body = document.createElement("span");
-    body.style.cssText = "flex:1;min-width:0;";
-    const nm = document.createElement("span");
-    nm.textContent = app.title || app.name;
-    body.appendChild(nm);
-    if (app.blurb) {
-      const bl = document.createElement("span");
-      bl.className = "helper-desc";
-      bl.textContent = app.blurb;
-      body.appendChild(bl);
-    }
-    const btn = document.createElement("button");
-    const isAdded = added.has(app.name);
-    btn.textContent = isAdded ? "Remove" : "Add";
-    if (isAdded) btn.className = "secondary";
-    btn.onclick = async () => {
-      btn.disabled = true;
-      const ok = await emitAppEvent(tid, { type: isAdded ? "groupapps.remove" : "groupapps.add", app: app.name });
-      if (!ok) {
-        // Socket down — nothing sent; let them retry rather than lie.
-        btn.disabled = false;
-        btn.textContent = "Couldn't send — try again";
-        return;
-      }
-      // The echo folds the change for everyone (us included) and refreshes the
-      // widget bar live — the sheet's job is done.
-      backdrop.remove();
-    };
-    row.append(av, body, btn);
-    list.appendChild(row);
-  }
-}
-
-// Set a group photo: downscaled, encrypted with the THREAD key (so only members
-// can see it), uploaded, and pointed at via the thread's avatar_blob.
-async function leaveGroup() {
-  // Capture the thread up front: announceLeave awaits, and activeId is mutable
-  // module state — the user could navigate away mid-leave, so every step below
-  // must target this id, not whatever's active by the time the await resolves.
-  const id = activeId;
-  const t = threads.find((x) => x.id === id);
-  if (!t || t.kind !== "group") return;
-  if (!confirm(`Leave "${threadName[id] || "this group"}"? You won't get new messages.`)) return;
-  // Leave a parting "Paul left" action line — sent (and confirmed stored) while
-  // we're still a member, since the server drops our posts the moment we leave.
-  // Best-effort: a cosmetic line must never block or abort the actual leave.
-  await announceLeave(id).catch(() => {});
-  try {
-    const r = await fetch(`/api/threads/${encodeURIComponent(id)}/leave`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ token: session.token }),
-    });
-    if (!r.ok) throw new Error("server");
-  } catch {
-    return alert("Couldn't leave the group. Try again.");
-  }
-  setThreads(threads.filter((x) => x.id !== id));
-  delete threadKeys[id];
-  storeClearThread(id).catch(() => {}); // a left thread keeps no local rows (#457)
-  searchIdx.dropThread(id); // …and stops matching in search (#586)
-  if (activeId === id) {
-    setActiveId(null);
-    localStorage.removeItem(ACTIVE_KEY); // the thread we were in is gone
-    document.getElementById("thread-view").classList.add("hidden");
-    document.getElementById("thread-empty").classList.remove("hidden");
-    showList();
-  }
-  renderThreadList();
-}
-
-// ---- new chat (roster picker) -------------------------------------------
-
-// The existing DM thread with a person, if any. There's exactly one DM per pair
-// (the server enforces it too), so starting a chat with someone you already DM
-// should just reopen it — never spawn a second.
-function existingDM(userId) {
-  return threads.find((t) => t.kind === "dm" && (t.members || []).includes(userId));
-}
-
-// Press Enter in a sheet field to fire its primary action (create / open the top
-// match). Ignores Shift+Enter and IME composition.
-function submitOnEnter(input, action) {
-  input.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
-      e.preventDefault();
-      action();
-    }
-  });
-}
-
-// startMode ("group" | "invite") opens the sheet straight in that view — the ⌘K
-// palette's "New group" / "Invite someone" land there directly. Anything else
-// (including the click event the ＋ button passes) starts at "people".
-function showNewChat(startMode) {
-  // Only joined connections can be picked for a new DM/group. Keyless entries are
-  // pending invitees who haven't joined yet — they already have their own chat.
-  const others = roster.filter((e) => e.user_id !== myUserId && e.public_key);
-  const backdrop = modal();
-  const card = backdrop.querySelector(".sheet");
-
-  // Run a createThread promise, then close the sheet and open the new thread.
-  // A failure with one of OUR reasons (a friendly-flagged error — see
-  // friendlyError) renders it inline in the sheet, occupying layout space
-  // (#786) — the button's generic "try again" hid genuinely different
-  // problems ("still setting up" vs a network blip) behind one label.
-  const go = async (promise, btn) => {
-    btn.disabled = true;
-    const stale = card.querySelector(".sheet-error");
-    if (stale) stale.remove();
-    try {
-      const id = await promise;
-      backdrop.remove();
-      await loadThreads();
-      renderThreadList();
-      openThread(id);
-    } catch (e) {
-      console.error(e);
-      btn.disabled = false;
-      if (e && e.friendly && e.message) {
-        const note = document.createElement("p");
-        note.className = "sheet-error";
-        note.setAttribute("role", "alert");
-        note.textContent = e.message;
-        btn.closest(".sheet-foot").before(note);
-        btn.textContent = "Try again";
-      } else {
-        btn.textContent = "Couldn't start — try again";
-      }
-    }
-  };
-
-  // Apps (To-do, Reminders, …) share the ONE scrollable list with people and
-  // helpers, as their own "Apps" group. They aren't roster members you DM,
-  // though: tapping one opens (or reopens) its personal app-thread via
-  // resolveAppThread, never createThread. matchingApps filters the registry's
-  // scope:"personal" set by the same query as the people search.
-  //
-  // An app may gate on a connected service (`requiresService`): DNSimple's app
-  // only "installs" once you've linked DNSimple. We learn the linked set from
-  // /api/connected; until it arrives (or if the fetch fails) gated apps stay
-  // hidden — no flash of a not-yet-usable app — then we re-render.
-  let connectedServices = null; // null = unknown yet; a Set once loaded
-  fetch(`/api/connected?token=${encodeURIComponent(session.token)}`)
-    .then((r) => (r.ok ? r.json() : { services: [] }))
-    .then((j) => {
-      connectedServices = new Set(j.services || []);
-      render(currentMode);
-    })
-    .catch(() => (connectedServices = new Set()));
-  // The apps gate empties this (both the picker's Apps section and the
-  // no-connections fallback list go through here); existing app THREADS still
-  // open from the sidebar — only the entry point for new ones hides.
-  const matchingApps = (q) =>
-    !ENABLE_APPS
-      ? []
-      : personalApps().filter(
-          (a) =>
-            (a.title || a.name).toLowerCase().includes(q) &&
-            (!a.requiresService || (connectedServices && connectedServices.has(a.requiresService))),
-        );
-  // The Admin app is system-scope (deliberately absent from personalApps), but
-  // admins get its row in the Apps section all the same — the discoverable way
-  // in, beyond the /admin command. Null for everyone else. Deliberately exempt
-  // from the apps gate: Admin is how an admin switches apps back on.
-  const adminApp = isAdmin() ? { name: "admin", title: "Admin", glyph: "🛠️", logo: ICON_WRENCH } : null;
-  const adminMatches = (q) => !!adminApp && adminApp.title.toLowerCase().includes(q);
-  const addAppRow = (listEl, app) => {
-    const b = document.createElement("button");
-    b.className = "list-row";
-    const g = document.createElement("span");
-    g.className = "avatar app-avatar";
-    appGlyphInto(g, app);
-    const nm = document.createElement("span");
-    nm.textContent = app.title || app.name;
-    b.append(g, nm);
-    b.onclick = async () => {
-      backdrop.remove();
-      const id = await resolveAppThread(app.name);
-      if (id) openThread(id);
-    };
-    listEl.appendChild(b);
-  };
-
-  // "people": tap a name → DM. "group": multi-select + name → group.
-  let currentMode = "people"; // tracked so the async connected-fetch can re-render in place
-  const render = (mode) => {
-    currentMode = mode;
-    card.innerHTML = "";
-    const head = document.createElement("div");
-    head.className = "sheet-head";
-    const h = document.createElement("h2");
-    h.textContent = mode === "group" ? "New group" : mode === "invite" ? "Invite someone" : "New chat";
-    head.appendChild(h);
-    // Secondary actions for the default "people" view: switch to a group, and — when
-    // the admin allows it — invite someone new to the server.
-    if (mode === "people") {
-      if (others.length) {
-        const toggle = document.createElement("button");
-        toggle.className = "linkish";
-        toggle.textContent = "New group";
-        toggle.onclick = () => render("group");
-        head.appendChild(toggle);
-      }
-const disc = document.createElement("button");
-      disc.className = "linkish";
-      disc.textContent = "Discover";
-      disc.onclick = () => {
-        backdrop.remove();
-        showDiscover();
-      };
-      head.appendChild(disc);
-      if (inviteAllowed()) {
-        const inv = document.createElement("button");
-        inv.className = "linkish";
-        inv.textContent = "Invite someone";
-        inv.onclick = () => render("invite");
-        head.appendChild(inv);
-      }
-    }
-    card.appendChild(head);
-
-    // Invite a brand-new person: name them, mint a link, open the pending DM.
-    if (mode === "invite") {
-      const note = document.createElement("p");
-      note.className = "sub";
-      note.style.padding = "0 4px 6px";
-      note.textContent =
-        "They'll get a private chat with you and a link to join. Anyone with the link can read that chat, so share it directly with them.";
-      card.appendChild(note);
-      const who = document.createElement("input");
-      who.placeholder = "Their name (e.g. Grandma)";
-      who.maxLength = 60;
-      who.className = "sheet-input";
-      card.appendChild(who);
-      // Cohort invites, right where people actually invite. The select lives
-      // in the DOM from the start (keeping its place between the name field
-      // and the buttons) but populates from a FRESH fetch — the module `tiers`
-      // cache can lag a level just created in the Admin app, or another
-      // member's change this session. Hidden until it has an option.
-      const inviteTierSel = document.createElement("select");
-      inviteTierSel.className = "sheet-input";
-      inviteTierSel.setAttribute("aria-label", "Access level for this invite");
-      inviteTierSel.style.display = "none";
-      card.appendChild(inviteTierSel);
-      loadTiers().then(() => {
-        const meEntry = roster.find((e) => e.user_id === myUserId);
-        const isAdmin = !!(meEntry && meEntry.role === "admin");
-        // The flat-group rule applied to levels: you can bring someone into a
-        // level you're IN (you hold its key already); admins mint for any
-        // level. The server enforces the same line.
-        const usableLevels = tiers.filter((t) => !t.key_lost && (isAdmin || t.mine));
-        if (!usableLevels.length) return;
-        const none = document.createElement("option");
-        none.value = "";
-        none.textContent = "No access level";
-        inviteTierSel.appendChild(none);
-        for (const t of usableLevels) {
-          const o = document.createElement("option");
-          o.value = t.id;
-          o.textContent = `Add them to ${t.name}`;
-          inviteTierSel.appendChild(o);
-        }
-        inviteTierSel.style.display = "";
-      });
-      const foot = document.createElement("div");
-      foot.className = "sheet-foot";
-      const cancel = document.createElement("button");
-      cancel.className = "secondary";
-      cancel.textContent = "Cancel";
-      cancel.onclick = () => render("people");
-      const create = document.createElement("button");
-      create.textContent = "Create invite";
-      create.disabled = true;
-      who.addEventListener("input", () => (create.disabled = !who.value.trim()));
-      create.onclick = () =>
-        go(inviteSomeone(who.value.trim(), (inviteTierSel && inviteTierSel.value) || ""), create);
-      submitOnEnter(who, () => create.click());
-      foot.appendChild(cancel);
-      foot.appendChild(create);
-      card.appendChild(foot);
-      who.focus();
-      return;
-    }
-
-    if (!others.length) {
-      const p = document.createElement("p");
-      p.className = "sub";
-      if (inviteAllowed()) {
-        p.textContent = "No connections yet — invite someone to start chatting.";
-        card.appendChild(p);
-        const btn = document.createElement("button");
-        btn.textContent = "Invite someone";
-        btn.onclick = () => render("invite");
-        card.appendChild(btn);
-      } else {
-        p.textContent = "No one else to chat with yet. Ask the admin to invite people.";
-        card.appendChild(p);
-      }
-      const apps = matchingApps("");
-      if (apps.length || adminApp) {
-        const list = document.createElement("div");
-        list.className = "pick-list";
-        list.appendChild(pickerSection("Apps"));
-        for (const app of apps) addAppRow(list, app);
-        if (adminApp) addAppRow(list, adminApp);
-        card.appendChild(list);
-      }
-      return;
-    }
-
-    let nameInput, openCb, tierSel, defaultCb;
-    if (mode === "group") {
-      nameInput = document.createElement("input");
-      nameInput.placeholder = "Group name (optional)";
-      nameInput.maxLength = 60;
-      nameInput.className = "sheet-input";
-      card.appendChild(nameInput);
-      // Open community group: any member can find it in Discover and join
-      // without an invite. Needs the instance key (it carries the group key to
-      // future joiners) — until that arrives the choice simply isn't offered,
-      // matching how photos wait for the same key.
-      if (instanceKey) {
-        const row = document.createElement("label");
-        row.className = "opt-row";
-        openCb = document.createElement("input");
-        openCb.type = "checkbox";
-        if (startMode === "open-group") openCb.checked = true;
-        const txt = document.createElement("span");
-        txt.textContent = "Open group";
-        const desc = document.createElement("span");
-        desc.className = "opt-desc";
-        desc.textContent = "Anyone in this space can find it under Discover and join.";
-        txt.appendChild(desc);
-        row.appendChild(openCb);
-        row.appendChild(txt);
-        card.appendChild(row);
-        // Gate the group to an access level — offered only for levels whose
-        // key this device holds (the open_key is wrapped under it).
-        const myLevels = tiers.filter((t) => t.mine && tierKeyB64[t.id]);
-        if (myLevels.length) {
-          tierSel = document.createElement("select");
-          tierSel.className = "sheet-input";
-          tierSel.setAttribute("aria-label", "Who can find and join");
-          const all = document.createElement("option");
-          all.value = "";
-          all.textContent = "Everyone in this space";
-          tierSel.appendChild(all);
-          for (const t of myLevels) {
-            const o = document.createElement("option");
-            o.value = t.id;
-            o.textContent = `Only ${t.name}`;
-            tierSel.appendChild(o);
-          }
-          tierSel.style.display = openCb.checked ? "" : "none";
-          openCb.addEventListener("change", () => {
-            tierSel.style.display = openCb.checked ? "" : "none";
-          });
-          card.appendChild(tierSel);
-        }
-        // Admins can make an open group one that new members auto-join
-        // (a #general). Admin-only, and only while open + ungated (a gated
-        // group can't be default — the server refuses; a newcomer holds no
-        // level yet). Mirrors the Edit-group toggle.
-        const meEntry = roster.find((e) => e.user_id === myUserId);
-        if (meEntry && meEntry.role === "admin") {
-          const drow = document.createElement("label");
-          drow.className = "opt-row";
-          defaultCb = document.createElement("input");
-          defaultCb.type = "checkbox";
-          const dtxt = document.createElement("span");
-          dtxt.textContent = "New members join automatically";
-          const ddesc = document.createElement("span");
-          ddesc.className = "opt-desc";
-          ddesc.textContent = "Everyone who joins the space starts in this group.";
-          dtxt.appendChild(ddesc);
-          drow.appendChild(defaultCb);
-          drow.appendChild(dtxt);
-          card.appendChild(drow);
-          const syncDefault = () => {
-            const gated = tierSel && tierSel.value;
-            const on = openCb.checked && !gated;
-            drow.style.display = on ? "" : "none";
-            if (!on) defaultCb.checked = false;
-          };
-          syncDefault();
-          openCb.addEventListener("change", syncDefault);
-          if (tierSel) tierSel.addEventListener("change", syncDefault);
-        }
-      }
-    }
-
-    const filter = document.createElement("input");
-    filter.placeholder = "Search";
-    filter.className = "sheet-input";
-    card.appendChild(filter);
-
-    const list = document.createElement("div");
-    list.className = "pick-list";
-    card.appendChild(list);
-
-    const selected = new Set();
-    const create = document.createElement("button");
-    // An open group may start with just its creator (others join via
-    // Discover); a closed group still needs at least one other member.
-    const updateCreate = () => {
-      create.disabled = selected.size === 0 && !(openCb && openCb.checked);
-    };
-    if (openCb) openCb.onchange = updateCreate;
-
-    const renderList = () => {
-      const q = filter.value.trim().toLowerCase();
-      list.innerHTML = "";
-      const addRow = (e) => {
-        if (mode === "group") {
-          const row = document.createElement("label");
-          row.className = "list-row";
-          const cb = document.createElement("input");
-          cb.type = "checkbox";
-          cb.checked = selected.has(e.user_id);
-          cb.onchange = () => {
-            cb.checked ? selected.add(e.user_id) : selected.delete(e.user_id);
-            updateCreate();
-          };
-          row.appendChild(cb);
-          row.appendChild(pickerName(e));
-          list.appendChild(row);
-        } else {
-          const b = document.createElement("button");
-          b.className = "list-row";
-          b.appendChild(pickerName(e));
-          b.onclick = () => {
-            const dm = existingDM(e.user_id);
-            if (dm) {
-              backdrop.remove();
-              openThread(dm.id); // already chatting — just reopen it
-              return;
-            }
-            go(createThread([e.user_id], { group: false }), b);
-          };
-          list.appendChild(b);
-        }
-      };
-      // Three groups in the one scrollable list: people, then bots/AI under
-      // "Helpers", then personal apps under "Apps" (people picker only — a group's
-      // member list can't include an app). People get a heading only when another
-      // group sits alongside them (a lone people list needs no label); helpers and
-      // apps always get theirs, since each is deliberately "not a person".
-      const people = others.filter((e) => !e.is_agent && rosterMatches(e, q));
-      // Bots off empties the Helpers section — existing bot DMs stay in the
-      // sidebar; only starting new ones hides.
-      const helpers = ENABLE_BOTS ? others.filter((e) => e.is_agent && rosterMatches(e, q)) : [];
-      const apps = mode === "people" ? matchingApps(q) : [];
-      const showAdmin = mode === "people" && adminMatches(q);
-      if (!people.length && !helpers.length && !apps.length && !showAdmin) {
-        const p = document.createElement("p");
-        p.className = "sub";
-        p.style.padding = "12px 28px";
-        p.textContent = "No matches.";
-        list.appendChild(p);
-        return;
-      }
-      if (people.length && (helpers.length || apps.length || showAdmin)) list.appendChild(pickerSection("People"));
-      for (const e of people) addRow(e);
-      if (helpers.length) list.appendChild(pickerSection("Helpers"));
-      for (const e of helpers) addRow(e);
-      if (apps.length || showAdmin) list.appendChild(pickerSection("Apps"));
-      for (const app of apps) addAppRow(list, app);
-      if (showAdmin) addAppRow(list, adminApp);
-    };
-    filter.addEventListener("input", renderList);
-    renderList();
-
-    // Enter submits: in a group, create it; in the picker, open the top match.
-    submitOnEnter(filter, () => {
-      if (mode === "group") return create.click();
-      const first = list.querySelector("button.list-row");
-      if (first) first.click();
-    });
-    if (mode === "group") submitOnEnter(nameInput, () => create.click());
-
-    if (mode === "group") {
-      const foot = document.createElement("div");
-      foot.className = "sheet-foot";
-      const cancel = document.createElement("button");
-      cancel.className = "secondary";
-      cancel.textContent = "Cancel";
-      cancel.onclick = () => render("people");
-      create.textContent = "Create group";
-      updateCreate(); // pre-ticked Open (Discover's empty state) starts enabled
-      create.onclick = () =>
-        go(
-          createThread([...selected], {
-            group: true,
-            name: nameInput.value.trim(),
-            open: !!(openCb && openCb.checked),
-            openTier: (openCb && openCb.checked && tierSel && tierSel.value) || "",
-            default: !!(defaultCb && defaultCb.checked),
-          }),
-          create,
-        );
-      foot.appendChild(cancel);
-      foot.appendChild(create);
-      card.appendChild(foot);
-    }
-  };
-  // Honour a requested start view only when it's usable, else fall back.
-  let start = "people";
-  if (startMode === "group" && others.length) start = "group";
-  // "open-group" (Discover's empty state) works even with nobody else joined
-  // yet — an open group may start with just its creator.
-  if (startMode === "open-group") start = "group";
-  if (startMode === "invite" && inviteAllowed()) start = "invite";
-  render(start);
-}
-
-// Discover (⌘K → "Discover groups", or the new-chat sheet): the community
-// directory of open groups — join any of them on the spot. Each row's name
-// decrypts via its open_key + the instance key, so the whole directory is
-// readable by any member and by nobody else (the server sees only blobs).
-// Membership: the member's paid-access-levels surface. Their current
-// subscription (with the dated "renews / ends on" line — the reassuring
-// heart), plus any levels they can subscribe to. Reachable from Edit profile
-// and ⌘K when the space sells any level or the member already subscribes.
-// Anti-dark-pattern: cancel is a plain, equal-weight action and always states
-// the exact keep-until date; price + interval are shown before any commitment.
-async function showMembership() {
-  const backdrop = modal();
-  const card = backdrop.querySelector(".sheet");
-  const head = document.createElement("div");
-  head.className = "sheet-head";
-  const h = document.createElement("h2");
-  h.textContent = "Membership";
-  head.appendChild(h);
-  card.appendChild(head);
-
-  const status = statusLineEl();
-  card.appendChild(status);
-
-  const paint = async () => {
-    await loadTiers();
-    // Clear everything below the header + status line.
-    while (status.nextSibling) status.nextSibling.remove();
-
-    const sellable = tiers.filter((t) => t.price_cents > 0);
-    const subscribed = tiers.filter((t) => t.status); // active | past_due | canceled
-    if (!sellable.length && !subscribed.length) {
-      const p = document.createElement("p");
-      p.className = "membership-note";
-      p.textContent = "This space doesn't offer paid access levels.";
-      card.appendChild(p);
-      return;
-    }
-
-    const note = document.createElement("p");
-    note.className = "membership-note";
-    note.textContent = "Subscriptions are handled securely by Stripe. You can change or cancel anytime.";
-    card.appendChild(note);
-
-    const busy = (btn, fn) => async () => {
-      btn.disabled = true;
-      const prev = btn.textContent;
-      btn.textContent = "…";
-      const res = await fn();
-      if (res && res.url) {
-        location.href = res.url; // hosted checkout / billing portal
-        return;
-      }
-      btn.disabled = false;
-      btn.textContent = prev;
-      if (res) {
-        flash(status, "Done.");
-        await paint();
-      } else {
-        flash(status, "Something went wrong — try again.");
-      }
-    };
-
-    // ---- Your subscription (current state) --------------------------------
-    for (const t of subscribed) {
-      const box = document.createElement("div");
-      box.className = "plan-card current";
-      const hd = document.createElement("div");
-      hd.className = "plan-head";
-      const nm = document.createElement("span");
-      nm.className = "plan-name";
-      nm.textContent = t.name;
-      hd.appendChild(nm);
-      const pr = levelPrice(t);
-      if (pr) {
-        const price = document.createElement("span");
-        price.className = "plan-price";
-        price.textContent = pr.text;
-        const per = document.createElement("span");
-        per.className = "per";
-        per.textContent = " / " + pr.per;
-        price.appendChild(per);
-        hd.appendChild(price);
-      }
-      box.appendChild(hd);
-
-      // The dated status line — icon (shape) + words, never colour alone.
-      const st = document.createElement("div");
-      st.className = "plan-state";
-      const dot = document.createElement("span");
-      dot.className = "dot";
-      st.appendChild(dot);
-      const txt = document.createElement("span");
-      if (t.status === "active") {
-        txt.textContent = t.paid_until ? `Renews on ${billingDate(t.paid_until)}` : "Active";
-      } else if (t.status === "past_due") {
-        st.classList.add("warn");
-        dot.textContent = "";
-        const warn = document.createElement("span");
-        warn.setAttribute("aria-hidden", "true");
-        warn.textContent = "⚠ ";
-        st.replaceChild(warn, dot);
-        txt.textContent = `Payment didn't go through — access ends ${billingDate(t.grace_deadline)} unless it's fixed.`;
-      } else {
-        // canceled / ending
-        txt.textContent = `Your access ends on ${billingDate(t.grace_deadline || t.paid_until)}.`;
-      }
-      st.appendChild(txt);
-      box.appendChild(st);
-
-      const acts = document.createElement("div");
-      acts.className = "plan-actions";
-      if (t.status === "active") {
-        // Change level (to another sellable level), Cancel, Manage billing.
-        const others = sellable.filter((x) => x.id !== t.id);
-        if (others.length) {
-          const chg = pillBtn("Change level", true);
-          chg.onclick = () => showChangeLevel(t, others, paint, status);
-          acts.appendChild(chg);
-        }
-        const cancel = pillBtn("Cancel", true);
-        cancel.onclick = () => confirmCancel(t, paint, status);
-        acts.appendChild(cancel);
-      } else if (t.status === "past_due") {
-        const fix = pillBtn("Update payment", false);
-        fix.onclick = busy(fix, () => levelPortal(t.id));
-        acts.appendChild(fix);
-      } else {
-        // ending — offer to resume (un-cancels the same subscription, no new charge).
-        const resume = pillBtn("Resume", false);
-        resume.onclick = busy(resume, () => resumeLevelSub(t.id));
-        acts.appendChild(resume);
-      }
-      const manage = pillBtn("Manage billing", true);
-      manage.onclick = busy(manage, () => levelPortal(t.id));
-      acts.appendChild(manage);
-      box.appendChild(acts);
-      card.appendChild(box);
-    }
-
-    // ---- Levels you can subscribe to --------------------------------------
-    const canSubscribe = sellable.filter((t) => !t.status);
-    if (canSubscribe.length) {
-      if (subscribed.length) {
-        const sec = document.createElement("div");
-        sec.className = "membership-sec";
-        sec.textContent = "Other access levels";
-        card.appendChild(sec);
-      }
-      for (const t of canSubscribe) {
-        const box = document.createElement("div");
-        box.className = "plan-card";
-        const hd = document.createElement("div");
-        hd.className = "plan-head";
-        const nm = document.createElement("span");
-        nm.className = "plan-name";
-        nm.textContent = t.name;
-        hd.appendChild(nm);
-        const pr = levelPrice(t);
-        const price = document.createElement("span");
-        price.className = "plan-price";
-        price.textContent = pr.text;
-        const per = document.createElement("span");
-        per.className = "per";
-        per.textContent = " / " + pr.per;
-        price.appendChild(per);
-        hd.appendChild(price);
-        box.appendChild(hd);
-        const acts = document.createElement("div");
-        acts.className = "plan-actions";
-        const sub = pillBtn("Subscribe", false);
-        sub.onclick = busy(sub, () => subscribeToLevel(t.id));
-        acts.appendChild(sub);
-        box.appendChild(acts);
-        card.appendChild(box);
-      }
-    }
-  };
-  await paint();
-}
-
-// A quiet pill button; loud=accent (the one prominent action), else the quiet
-// variant. Reuses the .pill-btn vocabulary from Discover.
-function pillBtn(label, quiet) {
-  const b = document.createElement("button");
-  b.className = "pill-btn" + (quiet ? " quiet" : "");
-  b.textContent = label;
-  return b;
-}
-
-// A small inline status line (reused across the membership flows).
-function statusLineEl() {
-  const p = document.createElement("div");
-  p.className = "admin-status";
-  p.setAttribute("role", "status");
-  p.style.cssText = "min-height:18px;font-size:13px;color:var(--muted)";
-  return p;
-}
-
-// Show a transient message in an inline status element (never a floating toast).
-function flash(el, msg) {
-  if (!el) return;
-  el.textContent = msg;
-  setTimeout(() => {
-    if (el.textContent === msg) el.textContent = "";
-  }, 2500);
-}
-
-// Cancel confirmation as a DATED PROMISE, not a threat: it names the exact day
-// access continues to, so cancelling never feels like losing everything now.
-function confirmCancel(t, repaint, status) {
-  const until = billingDate(t.paid_until);
-  const msg = until
-    ? `You'll keep ${t.name} until ${until}. Cancel your subscription?`
-    : `Cancel your ${t.name} subscription?`;
-  if (!confirm(msg)) return;
-  flash(status, "Cancelling…");
-  cancelLevelSub(t.id).then((ok) => {
-    flash(status, ok ? "Cancelled — you keep access until it ends." : "Couldn't cancel — try again.");
-    repaint();
-  });
-}
-
-// Change level: pick another sellable level; switches the subscription in place
-// (Stripe prorates the difference).
-function showChangeLevel(from, others, repaint, status) {
-  const backdrop = modal();
-  const card = backdrop.querySelector(".sheet");
-  const h = document.createElement("h2");
-  h.textContent = "Change level";
-  card.appendChild(h);
-  const note = document.createElement("p");
-  note.className = "membership-note";
-  note.textContent = `You're on ${from.name}. Switching adjusts your next bill for the difference.`;
-  card.appendChild(note);
-  for (const t of others) {
-    const row = document.createElement("button");
-    row.className = "list-row";
-    const nm = document.createElement("span");
-    nm.style.flex = "1";
-    nm.textContent = t.name;
-    const pr = levelPrice(t);
-    const price = document.createElement("span");
-    price.className = "plan-price";
-    price.textContent = `${pr.text} / ${pr.per}`;
-    row.append(nm, price);
-    row.onclick = () => {
-      if (!confirm(`Switch to ${t.name} (${pr.text} / ${pr.per})?`)) return;
-      backdrop.remove();
-      flash(status, "Switching…");
-      changeLevelSub(from.id, t.id).then((ok) => {
-        flash(status, ok ? "Switched." : "Couldn't switch — try again.");
-        repaint();
-      });
-    };
-    card.appendChild(row);
-  }
-  const foot = document.createElement("div");
-  foot.className = "sheet-foot";
-  const cancel = document.createElement("button");
-  cancel.className = "secondary";
-  cancel.textContent = "Back";
-  cancel.onclick = () => backdrop.remove();
-  foot.appendChild(cancel);
-  card.appendChild(foot);
-}
-
-async function showDiscover() {
-  const backdrop = modal();
-  const card = backdrop.querySelector(".sheet");
-  const head = document.createElement("div");
-  head.className = "sheet-head";
-  const h = document.createElement("h2");
-  h.textContent = "Discover groups";
-  head.appendChild(h);
-  card.appendChild(head);
-  const note = document.createElement("p");
-  note.className = "sub";
-  note.style.padding = "0 4px 6px";
-  note.textContent = "Groups anyone in this space can join — no invite needed.";
-  card.appendChild(note);
-
-  let rows = [];
-  try {
-    const r = await (await fetch(`/api/threads/open?token=${encodeURIComponent(session.token)}`)).json();
-    rows = r.threads || [];
-  } catch (e) {
-    console.error(e);
-    note.textContent = "Couldn't load open groups — try again.";
-    return;
-  }
-  if (!rows.length) {
-    // An empty directory is an invitation: hand over the one action that
-    // fills it (the button lands in the new-group sheet with Open pre-ticked).
-    note.textContent = "No open groups here yet. Start one and it shows up for everyone in this space.";
-    const start = document.createElement("button");
-    start.textContent = "Start an open group";
-    start.onclick = () => {
-      backdrop.remove();
-      showNewChat("open-group");
-    };
-    card.appendChild(start);
-    return;
-  }
-  if (!instanceKey) {
-    // Same key-pending state as photos: the instance key hasn't reached this
-    // device yet, so the directory can't be decrypted (or joined usefully).
-    note.textContent = "Waiting for your key to arrive — try again in a moment.";
-    return;
-  }
-
-  const list = document.createElement("div");
-  list.className = "pick-list";
-  card.appendChild(list);
-  await loadTiers(); // gate keys + level names for the rows below
-  for (const row of rows) {
-    // Row states: joined always wins (membership IS access — Open must work
-    // even if we've since left the gate level); then locked to another level
-    // (an honest lock — the name STAYS sealed, that's the feature); then
-    // ours-but-the-key-hasn't-arrived.
-    const joined = !!row.joined;
-    const locked = !joined && row.open_tier && !row.eligible;
-    const keyPending = !joined && !locked && row.open_tier && !tierKeys[row.open_tier];
-    let name = row.tier_name ? `A group for ${row.tier_name}` : "Open group";
-    if (!locked && !keyPending) {
-      const src = row.open_tier ? tierKeys[row.open_tier] : instanceKey;
-      if (src) {
-        try {
-          const key = await importKey((await decrypt(src, row.open_key)).k);
-          if (row.name_blob) name = (await decrypt(key, row.name_blob)).name || name;
-        } catch (e) {
-          console.error("discover row", row.id, e);
-          if (!joined) continue; // undecryptable AND unjoinable — don't offer it
-        }
-      }
-    }
-    const item = document.createElement("div");
-    item.className = "list-row static";
-    item.appendChild(avatarEl(name));
-    const info = document.createElement("div");
-    info.className = "discover-main";
-    const title = document.createElement("div");
-    title.textContent = name;
-    const sub = document.createElement("span");
-    sub.className = "helper-desc";
-    const count = row.member_count === 1 ? "1 member" : `${row.member_count} members`;
-    if (joined && row.open_tier && !row.eligible) {
-      sub.textContent = `${count} · you're in, but no longer in ${row.tier_name || "its level"}`;
-    } else if (locked) {
-      sub.textContent = row.tier_name ? `${count} · for ${row.tier_name} only` : `${count} · limited access`;
-    } else if (keyPending) {
-      sub.textContent = `${count} · your key is on its way`;
-    } else {
-      sub.textContent = row.default_join ? `${count} · everyone starts here` : count;
-    }
-    info.appendChild(title);
-    info.appendChild(sub);
-    item.appendChild(info);
-    const btn = document.createElement("button");
-    btn.className = "pill-btn";
-    if (!joined && (locked || keyPending)) {
-      // No dead Join buttons: the state is the row's text (never color
-      // alone); a lock is information, not an error.
-      btn.classList.add("quiet");
-      btn.disabled = true;
-      btn.textContent = locked ? "Locked" : "Waiting";
-      item.appendChild(btn);
-      list.appendChild(item);
-      continue;
-    }
-    if (row.joined) {
-      // Already yours — the quiet variant keeps Join the sheet's one loud act.
-      btn.classList.add("quiet");
-      btn.textContent = "Open";
-      btn.onclick = () => {
-        backdrop.remove();
-        openThread(row.id);
-      };
-    } else {
-      btn.textContent = "Join";
-      btn.onclick = async () => {
-        btn.disabled = true;
-        try {
-          const r = await fetch(`/api/threads/${encodeURIComponent(row.id)}/join`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ token: session.token }),
-          });
-          if (!r.ok) throw new Error("join failed");
-          await loadThreads();
-          renderThreadList();
-          // Tell the room — the same action-line shape announceJoin sends,
-          // but in the joiner's own voice ("Paul joined", not "… added Paul").
-          // The join field nudges other clients to refresh their member list.
-          const key = threadKeys[row.id];
-          if (key && ws && ws.readyState === WebSocket.OPEN) {
-            const me = session.name || "New member";
-            const payload = { name: me, text: `${me} joined`, join: myUserId ? [myUserId] : [], ts: Date.now(), action: true };
-            if (myUserId) payload.uid = myUserId;
-            ws.send(JSON.stringify({ type: "msg", thread_id: row.id, blob: await encrypt(key, payload) }));
-          }
-          // The sheet stays up until we're actually in: a failure above lands
-          // in the catch with the retry button still visible (re-running the
-          // join is safe — the server treats it as idempotent).
-          backdrop.remove();
-          openThread(row.id);
-        } catch (e) {
-          console.error(e);
-          btn.disabled = false;
-          btn.textContent = "Couldn't join — try again";
-        }
-      };
-    }
-    item.appendChild(btn);
-    list.appendChild(item);
-  }
-  if (!list.childElementCount) {
-    // Every row failed to decrypt (e.g. open_keys minted against a different
-    // instance key) — say so rather than presenting a silently empty sheet.
-    const p = document.createElement("p");
-    p.className = "sub";
-    p.style.padding = "0 4px 6px";
-    p.textContent = "Couldn't read the group directory on this device — try again in a moment.";
-    card.appendChild(p);
-  }
-}
-
-// Apps directory (⌘K → "Open apps"): the personal apps as a plain pick list —
-// tap one to open (or create on first use) its app-thread. Same rows the
-// New-chat sheet shows under "Apps", including the connected-service gate: a
-// `requiresService` app only lists once its service is linked, and stays hidden
-// until /api/connected answers (no flash of a not-yet-usable app).
-function showApps() {
-  const backdrop = modal();
-  const card = backdrop.querySelector(".sheet");
-  const head = document.createElement("div");
-  head.className = "sheet-head";
-  const h = document.createElement("h2");
-  h.textContent = "Apps";
-  head.appendChild(h);
-  card.appendChild(head);
-  const list = document.createElement("div");
-  list.className = "pick-list";
-  card.appendChild(list);
-  let connectedServices = null; // null = unknown yet; a Set once loaded
-  const paint = () => {
-    list.innerHTML = "";
-    for (const app of personalApps()) {
-      if (app.requiresService && !(connectedServices && connectedServices.has(app.requiresService)))
-        continue;
-      const b = document.createElement("button");
-      b.className = "list-row";
-      const g = document.createElement("span");
-      g.className = "avatar app-avatar";
-      appGlyphInto(g, app);
-      const nm = document.createElement("span");
-      nm.textContent = app.title || app.name;
-      b.append(g, nm);
-      b.onclick = async () => {
-        backdrop.remove();
-        const id = await resolveAppThread(app.name);
-        if (id) openThread(id);
-      };
-      list.appendChild(b);
-    }
-  };
-  fetch(`/api/connected?token=${encodeURIComponent(session.token)}`)
-    .then((r) => (r.ok ? r.json() : { services: [] }))
-    .then((j) => {
-      connectedServices = new Set(j.services || []);
-      paint();
-    })
-    .catch(() => {});
-  paint();
-}
-
-// createThread generates a fresh key, wraps it to every member (me + picked),
-// and posts the thread (DM, or group with an encrypted name). Returns the id.
-async function createThread(otherIds, opts = {}) {
-  const group = !!opts.group;
-  const { key, b64 } = await generateKey();
-  const memberIds = [myUserId, ...otherIds];
-  const members = [];
-  for (const uid of memberIds) {
-    const e = roster.find((x) => x.user_id === uid);
-    members.push({ user_id: uid, wrapped: await wrapThreadKey(b64, e.public_key) });
-  }
-  const body = { token: session.token, kind: group ? "group" : "dm", members };
-  // Only store a name when one was actually given — a nameless group falls back
-  // to its member names for display (see displayName), rather than "Group".
-  if (group && opts.name) body.name_blob = await encrypt(key, { name: opts.name });
-  // An open community group also ships its key encrypted under the instance
-  // key — or under an access level's key when gated (opts.openTier), so only
-  // that level can discover and join. The server can open neither blob.
-  // Picked members still get their normal wrapped copy above.
-  if (group && opts.open) {
-    const src = opts.openTier ? tierKeys[opts.openTier] : instanceKey;
-    if (!src) throw new Error("no wrapping key yet");
-    body.visibility = "open";
-    body.open_key = await encrypt(src, { k: b64 });
-    if (opts.openTier) body.open_tier = opts.openTier;
-  }
-  const r = await (
-    await fetch("/api/threads", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    })
-  ).json();
-  // Surface the server's refusal reason ("dms closed" — the person's DM door,
-  // issue #578) so callers can answer with honest copy, not a generic failure.
-  if (!r.thread_id) throw new Error(r.error || "no thread id");
-  // The server dedupes DMs: if one already exists it returns it with existing:true.
-  // Keep that thread's real key — don't overwrite it with the throwaway key we
-  // generated for the would-be new thread (which no member could decrypt).
-  if (!r.existing) {
-    threadKeys[r.thread_id] = key;
-    threadKeyB64[r.thread_id] = b64;
-  }
-  // An open, ungated group can be marked default (new members auto-join) at
-  // creation — a separate admin-gated call after the thread exists. Ungated
-  // only: the server refuses default on a level-gated group.
-  if (opts.default && opts.open && !opts.openTier && !r.existing) {
-    await fetch(`/api/threads/${encodeURIComponent(r.thread_id)}/default`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ token: session.token, default: true }),
-    }).catch(() => {});
-  }
-  return r.thread_id;
-}
-
 // ---- inviting a new person straight into a DM ---------------------------
 
 // inviteSomeone creates a pending DM with a brand-new person plus a link they use
@@ -9547,127 +6971,9 @@ async function copyToButton(text, btn) {
   setTimeout(() => (btn.textContent = label), 2000);
 }
 
-// ---- add a device -------------------------------------------------------
-
-async function addDevice() {
-  let link;
-  try {
-    const T = randomSecret();
-    const { id, wrapKey, claimHash } = await deriveInvite(T);
-    // Ship this user's keypair (so the new device can read every thread).
-    const wrapped = await encrypt(wrapKey, { pub: session.userPub, priv: session.userPriv });
-    const res = await fetch("/api/device-invites", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ token: session.token, id, wrapped, claim_hash: claimHash }),
-    });
-    if (!res.ok) throw new Error("server");
-    // Neutral slug; the name rides in the #fragment (never sent to the server).
-    link = `${location.origin}/join/join#${buildInviteFragment(T, session.name, brandingB || "")}`;
-  } catch {
-    return alert("Couldn't create a device link. Try again.");
-  }
-  const backdrop = modal();
-  const card = backdrop.querySelector(".sheet");
-  const h = document.createElement("h2");
-  h.textContent = "Add a device or back up";
-  const note = document.createElement("p");
-  note.className = "sub";
-  note.textContent = "Open this on another device to sign in there — or save it somewhere safe (like a password manager) as your backup: it's the only way back in if you lose this device. It works once, and anyone who uses it signs in as you.";
-  const qr = document.createElement("div");
-  qr.className = "qr-wrap";
-  try {
-    qr.appendChild(qrCanvas(link, { scale: 6, margin: 4 }));
-  } catch {
-    qr.textContent = "This link is too long to show as a QR code — use the link below.";
-  }
-  const box = document.createElement("div");
-  box.className = "key-box mono";
-  box.textContent = link;
-  box.onclick = () => {
-    const range = document.createRange();
-    range.selectNodeContents(box);
-    const sel = getSelection();
-    sel.removeAllRanges();
-    sel.addRange(range);
-  };
-  const copy = document.createElement("button");
-  copy.className = "secondary";
-  copy.textContent = "Copy link";
-  copy.onclick = async () => {
-    try {
-      await navigator.clipboard.writeText(link);
-      copy.textContent = "Link copied ✓";
-    } catch {
-      copy.textContent = "Select the link above to copy";
-    }
-    setTimeout(() => (copy.textContent = "Copy link"), 2000);
-  };
-  const done = document.createElement("button");
-  done.textContent = "Done";
-  done.onclick = () => backdrop.remove();
-  const row = document.createElement("div");
-  row.className = "row";
-  row.appendChild(copy);
-  // A passkey backup is the one-tap alternative to saving the link: enrol (or
-  // update) this instance with the home server. Only shown when a home server
-  // is configured — launchEnrol is a no-op otherwise.
-  if (window.__homeOrigin) {
-    const backup = document.createElement("button");
-    backup.className = "secondary";
-    backup.textContent = "Back up";
-    backup.onclick = () => {
-      backdrop.remove(); // web navigates same-tab; native/PWA opens a new context
-      launchEnrol(session);
-    };
-    row.appendChild(backup);
-  }
-  row.appendChild(done);
-  card.appendChild(h);
-  card.appendChild(note);
-  card.appendChild(qr);
-  card.appendChild(box);
-  card.appendChild(row);
-}
-
 // ---- avatars + profile --------------------------------------------------
 
 // A stable colour from a name, so each person's initial circle is consistent.
-function avatarColor(name) {
-  let h = 0;
-  for (const ch of name || "?") h = (h * 31 + ch.charCodeAt(0)) >>> 0;
-  return `hsl(${h % 360} 55% 52%)`;
-}
-// Paint an initials circle; if a photo `loader` (() => Promise<url|null>) is given,
-// swap the photo in once it resolves.
-// Paints initials immediately, then the photo (if any) when its loader resolves.
-// Returns a promise of the photo URL (or null), so callers can react to it —
-// e.g. the header avatar wires a tap-to-zoom only when there's a real photo.
-function paintAvatar(el, name, loader, alt) {
-  // Avatars are background-image spans, invisible to screen readers without
-  // this: the member's own (encrypted) photo description wins over their name.
-  el.setAttribute("role", "img");
-  el.setAttribute("aria-label", alt || name || "");
-  el.style.backgroundImage = "";
-  el.textContent = ((name || "?").trim().charAt(0) || "?").toUpperCase();
-  el.style.background = avatarColor(name);
-  el.style.backgroundSize = "cover";
-  el.style.backgroundPosition = "center";
-  if (!loader) return Promise.resolve(null);
-  return loader().then((url) => {
-    if (url) {
-      el.textContent = "";
-      el.style.backgroundImage = `url(${url})`;
-    }
-    return url || null;
-  });
-}
-function avatarEl(name, loader) {
-  const el = document.createElement("span");
-  el.className = "avatar";
-  paintAvatar(el, name, loader);
-  return el;
-}
 
 // Edit profile: avatar (photo or initials) + screen name.
 function editProfile() {

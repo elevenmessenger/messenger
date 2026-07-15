@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-// 🤖 Settings → General → "Command-line tool": install the bundled eleven CLI
+// 🤖 Settings → Advanced → "Command-line tool": install the bundled eleven CLI
 // (Contents/Helpers/eleven, embedded by the "Embed eleven CLI" build phase —
 // see ios/project.yml and docs/eleven-cli.md) onto the user's PATH.
 //
@@ -11,6 +11,29 @@ import SwiftUI
 // even that fails — stock /usr/local/bin is root-owned — we fall back to
 // showing the one Terminal command that does it, with a Copy button. A symlink
 // (not a copy) means Sparkle updates update the CLI too.
+// The Advanced tab (Settings window, LChatMacApp): power-user machinery that
+// would crowd General — today just the CLI install (Paul, 2026-07-15).
+struct MacAdvancedSettingsView: View {
+    var body: some View {
+        Form {
+            CLIToolSection()
+            // CLIToolSection renders nothing when the helper isn't embedded
+            // (a build without Go) — a wholly blank tab would read as broken,
+            // so say the quiet part.
+            if !FileManager.default.fileExists(
+                atPath: Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/eleven").path) {
+                Section {
+                    Text("The command-line tool isn't included in this build.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+            }
+        }
+        .formStyle(.grouped)
+        // No frame — the Settings window's single fixed size lives on the
+        // TabView (LChatMacApp), same as every other pane.
+    }
+}
+
 struct CLIToolSection: View {
     @AppStorage("cliInstalledPath") private var installedPath = ""
     @State private var note: String?

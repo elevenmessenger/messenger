@@ -227,15 +227,18 @@ final class MacHomeSignIn: ObservableObject {
     }
 }
 
-// The Settings section (MacSettingsView mounts it above Theme): one line of
-// state and one action, matching the pane's quiet register.
+// The sign-in state + Sign Out rows (MacSettingsView mounts them at the
+// BOTTOM of the combined Profile section — Paul, 2026-07-15): one line of
+// state and one action, matching the pane's quiet register. Rows, not a
+// Section — the caller owns the section so identity and account read as one
+// piece.
 struct HomeSignInSection: View {
     @EnvironmentObject var app: MacAppState
     @ObservedObject var model: MacHomeSignIn
     @State private var confirmSignOut = false
 
     var body: some View {
-        Section("Eleven") {
+        Group {
             if model.sessionExists {
                 LabeledContent("Signed in") {
                     Button("Sign Out…") { confirmSignOut = true }
@@ -252,7 +255,7 @@ struct HomeSignInSection: View {
                     Text("\(n) space\(n == 1 ? "" : "s") restored.")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
-                Text("Your server list syncs with Eleven — stars and order follow you between devices.")
+                Text("Your space list syncs with Eleven — stars and order follow you between devices.")
                     .font(.footnote).foregroundStyle(.secondary)
             } else {
                 LabeledContent("Not signed in") {

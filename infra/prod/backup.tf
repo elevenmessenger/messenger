@@ -41,6 +41,38 @@ resource "aws_s3_bucket_public_access_block" "fleet_backup" {
   restrict_public_buckets = true
 }
 
+# TLS-only: deny any request arriving over plain HTTP. Litestream and the
+# vault sync both speak HTTPS already — this turns that assumption into
+# policy. A deny-only statement grants nothing public, so it attaches fine
+# under the full access block above.
+data "aws_iam_policy_document" "fleet_backup_tls_only" {
+  statement {
+    sid     = "DenyInsecureTransport"
+    effect  = "Deny"
+    actions = ["s3:*"]
+    resources = [
+      aws_s3_bucket.fleet_backup.arn,
+      "${aws_s3_bucket.fleet_backup.arn}/*",
+    ]
+
+    principals {
+      type        = "*"
+      identifiers = ["*"]
+    }
+
+    condition {
+      test     = "Bool"
+      variable = "aws:SecureTransport"
+      values   = ["false"]
+    }
+  }
+}
+
+resource "aws_s3_bucket_policy" "fleet_backup" {
+  bucket = aws_s3_bucket.fleet_backup.id
+  policy = data.aws_iam_policy_document.fleet_backup_tls_only.json
+}
+
 # The router box's credentials: object read/write/delete + list on the fleet
 # bucket, nothing else in the account. Mint the access key by hand
 # (aws iam create-access-key --user-name litestream-fleet) — keys never land
