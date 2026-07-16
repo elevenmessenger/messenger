@@ -1,0 +1,417 @@
+package main
+
+// 🤖 `jelly demo` — ingests one of Jelly's db/demo-data/*.json fixtures so the
+// two implementations can be compared side by side. Incoming demo mail flows
+// through the REAL inbound pipeline (threading via In-Reply-To chaining,
+// contact creation, the rules engine) exactly as Jelly's setup-demo.rb routes
+// its fixtures through ActionMailbox. Dates are shifted so the newest event
+// lands yesterday, preserving each event's day offset and time of day.
+//
+// The demo command mints the team keypair itself — the one bootstrap path
+// where key material exists server-side, held in memory for the run and
+// emitted only as the #fragment of the printed sign-in links (the production
+// path is browser-side generation via /setup).
+
+import (
+	"encoding/json"
+	"flag"
+	"fmt"
+	"log"
+	"os"
+	"sort"
+	"strings"
+	"time"
+)
+
+type demoFile struct {
+	Name             string `json:"name"`
+	AccountAddresses []struct {
+		Name         string `json:"name"`
+		EmailAddress string `json:"email_address"`
+	} `json:"account_addresses"`
+	TeamMembers []struct {
+		Name      string `json:"name"`
+		Email     string `json:"email"`
+		Signature string `json:"signature"`
+	} `json:"team_members"`
+	Labels   map[string]struct {
+		Color string `json:"color"`
+		Rule  string `json:"rule"`
+	} `json:"labels"`
+	Contacts map[string]struct {
+		Name string `json:"name"`
+	} `json:"contacts"`
+	Conversations []demoConversation `json:"conversations"`
+}
+
+type demoConversation struct {
+	AccountAddress string      `json:"account_address"`
+	Subject        string      `json:"subject"`
+	Events         []demoEvent `json:"events"`
+}
+
+type demoEvent struct {
+	Type          string   `json:"type"`
+	Direction     string   `json:"direction"`
+	From          string   `json:"from"`
+	To            []string `json:"to"`
+	Cc            []string `json:"cc"`
+	SentBy        string   `json:"sent_by"`
+	Body          string   `json:"body"`
+	By            string   `json:"by"`
+	AssignedTo    string   `json:"assigned_to"`
+	AssignedBy    string   `json:"assigned_by"`
+	Label         string   `json:"label"`
+	SkipSignature bool     `json:"skip_signature"`
+	Date          string   `json:"date"`
+}
+
+const demoDateLayout = "2006-01-02 15:04:05"
+
+func (e *demoEvent) time() time.Time {
+	t, err := time.ParseInLocation(demoDateLayout, e.Date, time.Local)
+	if err != nil {
+		return time.Time{}
+	}
+	return t
+}
+
+// shiftDate maps fixture dates onto the present: the latest event lands
+// yesterday, everything else keeps its day offset and time of day (Jelly's
+// shift_date).
+func shiftDate(orig, latest time.Time) time.Time {
+	dayDiff := orig.Truncate(24*time.Hour).Sub(latest.Truncate(24*time.Hour)) / (24 * time.Hour)
+	base := time.Now().Truncate(24 * time.Hour).AddDate(0, 0, -1).AddDate(0, 0, int(dayDiff))
+	sinceMidnight := orig.Sub(orig.Truncate(24 * time.Hour))
+	return base.Add(sinceMidnight)
+}
+
+func runDemo(args []string) {
+	fset := flag.NewFlagSet("demo", flag.ExitOnError)
+	file := fset.String("file", "", "path to a Jelly demo-data JSON (e.g. testdata/demo/demo-team-sample.json)")
+	dbPath := fset.String("db", "", "sqlite database to (re)create; default demo-<team>.db")
+	baseURL := fset.String("base-url", "http://localhost:2318", "URL the sign-in links point at")
+	fset.Parse(args)
+	if *file == "" {
+		log.Fatal("jelly demo --file <demo-data.json> [--db path] [--base-url url]")
+	}
+	raw, err := os.ReadFile(*file)
+	if err != nil {
+		log.Fatalf("read demo file: %v", err)
+	}
+	var d demoFile
+	if err := json.Unmarshal(raw, &d); err != nil {
+		log.Fatalf("parse demo file: %v", err)
+	}
+	if *dbPath == "" {
+		*dbPath = "demo-" + slugify(d.Name) + ".db"
+	}
+	// A demo build is a reset, like Jelly's destroy_all: the file goes away.
+	os.Remove(*dbPath)
+	os.Remove(*dbPath + "-wal")
+	os.Remove(*dbPath + "-shm")
+
+	db, err := openDB(*dbPath)
+	if err != nil {
+		log.Fatalf("open db: %v", err)
+	}
+	s := &Server{db: db, baseHost: slugify(d.Name) + ".letsjelly.test"}
+
+	priv, links, err := s.buildDemo(&d)
+	if err != nil {
+		log.Fatalf("build demo: %v", err)
+	}
+	inboundTok := randomToken()
+	s.setConfig("inbound_token_hash", hashToken(inboundTok))
+
+	fmt.Printf("\nDemo team %q built into %s\n\n", d.Name, *dbPath)
+	fmt.Printf("Serve it:   JELLY_DB=%s ./jelly\n\n", *dbPath)
+	fmt.Println("Sign-in links (the #fragment carries the member token + team private key —")
+	fmt.Println("it never reaches the server; each browser keeps it in localStorage):")
+	for _, l := range links {
+		fmt.Printf("  %-22s %s/signin#%s.%s\n", l.name+":", *baseURL, l.token, b64url(priv))
+	}
+	fmt.Printf("\nPostmark inbound webhook: %s/api/inbound/postmark?token=%s\n", *baseURL, inboundTok)
+}
+
+type demoLink struct {
+	name  string
+	token string
+}
+
+// buildDemo does all the work; split from runDemo so tests can drive it
+// against an in-memory Server and get the private key back.
+func (s *Server) buildDemo(d *demoFile) (privPKCS8 []byte, links []demoLink, err error) {
+	pub, priv, err := newTeamKeypair()
+	if err != nil {
+		return nil, nil, err
+	}
+	s.setConfig("team_pub", pub)
+	s.setConfig("team_name", d.Name)
+	s.setConfig("host", s.baseHost)
+	s.setConfig("setup_complete", "1")
+
+	if _, err := s.db.Exec(`INSERT INTO mailboxes(name,slug,is_default) VALUES('Inbox','inbox',1)`); err != nil {
+		return nil, nil, err
+	}
+	for _, a := range d.AccountAddresses {
+		s.db.Exec(`INSERT INTO account_addresses(email,name) VALUES(?,?)`, strings.ToLower(a.EmailAddress), a.Name)
+	}
+
+	memberByEmail := map[string]int64{}
+	for i, tm := range d.TeamMembers {
+		role := "member"
+		if i == 0 {
+			role = "owner" // fixture order matters: first member owns the team
+		}
+		tok := randomToken()
+		id, err := s.createMember(tm.Name, strings.ToLower(tm.Email), role, tok, now())
+		if err != nil {
+			return nil, nil, fmt.Errorf("member %s: %w", tm.Email, err)
+		}
+		if tm.Signature != "" {
+			if sealed, err := sealJSON(pub, map[string]string{"html": tm.Signature}); err == nil {
+				s.db.Exec(`UPDATE members SET signature_sealed=? WHERE id=?`, sealed, id)
+			}
+		}
+		memberByEmail[strings.ToLower(tm.Email)] = id
+		links = append(links, demoLink{name: tm.Name, token: tok})
+	}
+
+	labelByName := map[string]int64{}
+	labelNames := make([]string, 0, len(d.Labels))
+	for name := range d.Labels {
+		labelNames = append(labelNames, name)
+	}
+	sort.Strings(labelNames) // deterministic ids across runs
+	for _, name := range labelNames {
+		spec := d.Labels[name]
+		color := spec.Color
+		if !labelColors[color] {
+			color = "gray"
+		}
+		res, err := s.db.Exec(`INSERT INTO labels(name,color) VALUES(?,?)`, name, color)
+		if err != nil {
+			return nil, nil, err
+		}
+		id, _ := res.LastInsertId()
+		labelByName[name] = id
+		if spec.Rule != "" {
+			// A label "rule" in the fixture = Jelly's any_address-contains
+			// MailRule that applies the label.
+			rres, _ := s.db.Exec(`INSERT INTO rules(description,condition_operator,active,action_add_label_id,created_at)
+				VALUES(?,?,1,?,?)`, "Label "+name, "all_conditions", id, now())
+			rid, _ := rres.LastInsertId()
+			s.db.Exec(`INSERT INTO rule_conditions(rule_id,criteria_type,criteria_value,match_mode)
+				VALUES(?,?,?,?)`, rid, "any_address", spec.Rule, "contains")
+		}
+	}
+
+	// Latest event across the whole fixture anchors the date shift.
+	var latest time.Time
+	for _, c := range d.Conversations {
+		for _, e := range c.Events {
+			if t := e.time(); t.After(latest) {
+				latest = t
+			}
+		}
+	}
+
+	for ci := range d.Conversations {
+		if err := s.buildDemoConversation(&d.Conversations[ci], d, memberByEmail, labelByName, latest); err != nil {
+			return nil, nil, fmt.Errorf("conversation %q: %w", d.Conversations[ci].Subject, err)
+		}
+	}
+	s.bump()
+	return priv, links, nil
+}
+
+func (s *Server) buildDemoConversation(c *demoConversation, d *demoFile, memberByEmail map[string]int64, labelByName map[string]int64, latest time.Time) error {
+	events := make([]demoEvent, len(c.Events))
+	copy(events, c.Events)
+	sort.SliceStable(events, func(i, j int) bool { return events[i].time().Before(events[j].time()) })
+
+	var convID int64
+	var lastMessageID string // RFC id of the previous mail, for In-Reply-To chaining
+	member := func(email string) int64 { return memberByEmail[strings.ToLower(email)] }
+
+	for _, ev := range events {
+		at := shiftDate(ev.time(), latest)
+		atMs := at.UnixMilli()
+		switch ev.Type {
+		case "message":
+			if ev.Direction == "incoming" {
+				fromName := ""
+				if ct, ok := d.Contacts[ev.From]; ok {
+					fromName = ct.Name
+				}
+				to := []emailAddr{}
+				for _, t := range ev.To {
+					to = append(to, emailAddr{Email: t})
+				}
+				if len(to) == 0 {
+					to = []emailAddr{{Email: c.AccountAddress}}
+				}
+				cc := []emailAddr{}
+				for _, t := range ev.Cc {
+					cc = append(cc, emailAddr{Email: t})
+				}
+				subject := c.Subject
+				if lastMessageID != "" {
+					subject = "Re: " + subject
+				}
+				e := &inboundEmail{
+					MessageID: randomToken() + "@demo",
+					InReplyTo: lastMessageID,
+					From:      emailAddr{Email: ev.From, Name: fromName},
+					To:        to, Cc: cc,
+					Subject: subject,
+					HTML:    ev.Body,
+					Date:    at,
+				}
+				cid, _, _, err := s.ingestInbound(e)
+				if err != nil {
+					return err
+				}
+				convID = cid
+				lastMessageID = e.MessageID
+			} else { // outgoing
+				mid := member(ev.SentBy)
+				body := ev.Body
+				if !ev.SkipSignature && mid != 0 {
+					// (Jelly's importer checks a misspelled key and appends
+					// the signature unconditionally; we honour the flag.)
+					for _, tm := range d.TeamMembers {
+						if strings.EqualFold(tm.Email, ev.SentBy) && tm.Signature != "" {
+							body += "<br><br>" + tm.Signature
+						}
+					}
+				}
+				if convID == 0 {
+					subjectSealed, err := sealJSON(s.teamPub(), map[string]string{"subject": cleanSubject(c.Subject)})
+					if err != nil {
+						return err
+					}
+					res, err := s.db.Exec(`INSERT INTO conversations(subject_sealed,status,created_at) VALUES(?, 'open', ?)`,
+						subjectSealed, atMs)
+					if err != nil {
+						return err
+					}
+					convID, _ = res.LastInsertId()
+					if mb := s.defaultMailboxID(); mb != 0 {
+						s.db.Exec(`INSERT OR IGNORE INTO conversation_mailboxes(conversation_id,mailbox_id) VALUES(?,?)`, convID, mb)
+					}
+				}
+				to := []emailAddr{}
+				for _, t := range ev.To {
+					to = append(to, emailAddr{Email: t})
+				}
+				cc := []emailAddr{}
+				for _, t := range ev.Cc {
+					cc = append(cc, emailAddr{Email: t})
+				}
+				var senderName string
+				var fromAddrName string
+				s.db.QueryRow(`SELECT name FROM members WHERE id=?`, mid).Scan(&senderName)
+				s.db.QueryRow(`SELECT name FROM account_addresses WHERE email=?`, strings.ToLower(ev.From)).Scan(&fromAddrName)
+				subject := c.Subject
+				if lastMessageID != "" {
+					subject = "Re: " + subject
+				}
+				messageID := randomToken() + "@" + s.baseHost
+				var prevRowID int64
+				s.db.QueryRow(`SELECT id FROM messages WHERE conversation_id=? ORDER BY sent_at DESC, id DESC LIMIT 1`, convID).Scan(&prevRowID)
+				sealed, err := sealJSON(s.teamPub(), sealedMessage{
+					Subject: subject,
+					From:    emailAddr{Email: strings.ToLower(ev.From), Name: strings.TrimSpace(senderName + " (" + firstNonEmpty(fromAddrName, d.Name) + ")")},
+					To:      to, Cc: cc,
+					HTML: body,
+				})
+				if err != nil {
+					return err
+				}
+				if _, err := s.storeOutbound(convID, mid, messageID, prevRowID, sealed, textPreview("", body), atMs); err != nil {
+					return err
+				}
+				kind := "reply_sent"
+				if prevRowID == 0 {
+					kind = "message_sent"
+				}
+				s.logActivity(convID, kind, mid, 0, "", atMs)
+				lastMessageID = messageID
+				// Outbound recipients become contacts, as on the live path.
+				for _, a := range append(to, cc...) {
+					if a.Email != "" && !s.isTeamAddress(a.Email) {
+						name := ""
+						if ct, ok := d.Contacts[a.Email]; ok {
+							name = ct.Name
+						}
+						s.findOrCreateContact(a.Email, name)
+					}
+				}
+			}
+		case "comment":
+			if convID == 0 {
+				continue
+			}
+			sealed, err := sealJSON(s.teamPub(), map[string]string{"text": ev.Body})
+			if err != nil {
+				return err
+			}
+			s.db.Exec(`INSERT INTO comments(conversation_id,member_id,sealed,created_at) VALUES(?,?,?,?)`,
+				convID, member(ev.By), sealed, atMs)
+		case "assignment":
+			if convID == 0 {
+				continue
+			}
+			to := member(ev.AssignedTo)
+			by := member(ev.AssignedBy)
+			if by == 0 {
+				by = to // no assigner in the fixture = claimed it themselves
+			}
+			s.db.Exec(`INSERT OR IGNORE INTO assignments(conversation_id,member_id,created_at) VALUES(?,?,?)`, convID, to, atMs)
+			kind := "assigned"
+			if by == to {
+				kind = "claimed"
+			}
+			s.logActivity(convID, kind, by, to, "", atMs)
+		case "archive":
+			if convID == 0 {
+				continue
+			}
+			s.db.Exec(`UPDATE conversations SET status='archived', status_changed_at=? WHERE id=?`, atMs, convID)
+			s.logActivity(convID, "archived", member(ev.By), 0, "", atMs)
+		case "unarchive":
+			if convID == 0 {
+				continue
+			}
+			s.db.Exec(`UPDATE conversations SET status='open', status_changed_at=? WHERE id=?`, atMs, convID)
+			s.logActivity(convID, "reopened", member(ev.By), 0, "", atMs)
+		case "ignore":
+			if convID == 0 {
+				continue
+			}
+			mid := member(ev.By)
+			s.db.Exec(`INSERT OR IGNORE INTO ignores(conversation_id,member_id,created_at) VALUES(?,?,?)`, convID, mid, atMs)
+			s.db.Exec(`INSERT INTO reads(conversation_id,member_id,last_seen_at) VALUES(?,?,?)
+				ON CONFLICT(conversation_id,member_id) DO UPDATE SET last_seen_at=excluded.last_seen_at`, convID, mid, atMs)
+			s.logActivity(convID, "ignored", mid, 0, "", atMs)
+		case "label":
+			if convID == 0 {
+				continue
+			}
+			id, ok := labelByName[ev.Label]
+			if !ok {
+				res, err := s.db.Exec(`INSERT INTO labels(name,color) VALUES(?, 'gray')`, ev.Label)
+				if err != nil {
+					return err
+				}
+				id, _ = res.LastInsertId()
+				labelByName[ev.Label] = id
+			}
+			s.db.Exec(`INSERT OR IGNORE INTO conversation_labels(conversation_id,label_id) VALUES(?,?)`, convID, id)
+			s.logActivity(convID, "labeled", member(ev.By), id, "", atMs)
+		}
+	}
+	return nil
+}

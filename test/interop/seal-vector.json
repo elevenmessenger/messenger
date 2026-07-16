@@ -1,0 +1,6 @@
+{
+  "plaintext": "{\"subject\":\"Interop check ✓\",\"text\":\"sealed in Go, opened in the browser\"}",
+  "privPkcs8": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgpWXnRdztJ7sMUywwliHuJo3J-No_n3ACHd2KE-yJ0YmhRANCAASGsWGxxajCe4s_9CCetazOyy2bf7U1pM7_OU1mCLQk-VBuIrgV9Or2nexAAkywoiKhh00kTs_mkHmRf2Wz9ofX",
+  "pub": "BIaxYbHFqMJ7iz_0IJ61rM7LLZt_tTWkzv85TWYItCT5UG4iuBX06vad7EACTLCiIqGHTSROz-aQeZF_ZbP2h9c",
+  "sealed": "BN2jHvtOw1N7Q5_xtVZVKUARQn2XK2fhOZi_ztzx1L1bw9V3okR48sZziNclIbwpEmEzf5ldh4sQNHnQxM7EMbhDhxDV2GrIEF4DG0WWxfX_gkFPqh6tu677IkQMJGfE3wKidZ5j2X8xdGvlWOfXWyUNpKGNf1DOltztOwosfIcuzva-jv9a6yhEro8vbv_Dnc9O_SGajJ7X4n0mkCLnTjkM7iAHIESOFQ"
+}

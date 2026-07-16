@@ -1,0 +1,1701 @@
+{
+  "name": "ACME Tools",
+  "plan": "royal",
+  "account_addresses": [
+    { "name": "Sales", "email_address": "sales@acmetools.test" },
+    { "name": "Support", "email_address": "support@acmetools.test" },
+    { "name": "Orders", "email_address": "orders@acmetools.test" },
+    { "name": "Hello", "email_address": "hello@acmetools.test" }
+  ],
+  "team_members": [
+    {
+      "name": "Sarah Chen",
+      "email": "sarah@acmetools.test",
+      "signature": "Sarah Chen<br><em>Sales Manager</em><br>ACME Tools - Quality Tools for Every Job",
+      "avatar_set": "f"
+    },
+    {
+      "name": "Mike Rodriguez",
+      "email": "mike@acmetools.test",
+      "signature": "Mike Rodriguez<br><em>Customer Success Lead</em><br>ACME Tools",
+      "avatar_set": "m"
+    },
+    {
+      "name": "Emma Thompson",
+      "email": "emma@acmetools.test",
+      "signature": "Emma Thompson<br><em>Operations Coordinator</em><br>ACME Tools",
+      "avatar_set": "f"
+    },
+    {
+      "name": "David Park",
+      "email": "david@acmetools.test",
+      "signature": "David Park<br><em>Technical Support Specialist</em><br>ACME Tools - We Make It Work",
+      "avatar_set": "m"
+    }
+  ],
+  "contacts": {
+    "john.builder@construction.test": { "name": "John Builder" },
+    "amy@roadrunnerlogistics.test": { "name": "Amy Coyote" },
+    "bob@contractorsdepot.test": { "name": "Bob Martinez" },
+    "lisa.wong@megamart.test": { "name": "Lisa Wong" },
+    "frank@supplychainpro.test": { "name": "Frank Stevens" },
+    "helen@builderswarehouse.test": { "name": "Helen Kumar" },
+    "george@tooltime.test": { "name": "George Wilson" },
+    "nancy@hardwareplus.test": { "name": "Nancy Davis" },
+    "carlos@construccion.test": { "name": "Carlos Mendez" },
+    "jenny@diycentral.test": { "name": "Jenny Liu" },
+    "robert@contractortools.test": { "name": "Robert Johnson" },
+    "maria@toolsupply.test": { "name": "Maria Garcia" },
+    "steve@buildright.test": { "name": "Steve Anderson" },
+    "karen@homefixers.test": { "name": "Karen White" },
+    "paul@industrialtools.test": { "name": "Paul Thompson" },
+    "susan@retailchain.test": { "name": "Susan Miller" },
+    "alex@quickfix.test": { "name": "Alex Turner" },
+    "diane@probuilders.test": { "name": "Diane Foster" },
+    "tom@rubberworks.test": { "name": "Tom Bradley" },
+    "info@tradefairexpo.test": { "name": "TradeFair Expo Team" },
+    "quality@steelforge.test": { "name": "Steel Forge QA" },
+    "orders@plasticsupplier.test": { "name": "PlastiCo Orders" },
+    "shipping@globalfreight.test": { "name": "Global Freight" },
+    "accounting@megacorp.test": { "name": "MegaCorp Accounting" },
+    "james@homeworkshop.test": { "name": "James Mitchell" },
+    "linda@contractors.test": { "name": "Linda Brown" },
+    "mark@builderspro.test": { "name": "Mark Taylor" },
+    "patricia@toolrentals.test": { "name": "Patricia Moore" },
+    "richard@maintenance.test": { "name": "Richard Lee" },
+    "barbara@facilitymanage.test": { "name": "Barbara Clark" }
+  },
+  "conversations": [
+    {
+      "account_address": "sales@acmetools.test",
+      "subject": "Is there a new model coming out soon?",
+      "events": [
+        {
+          "type": "message",
+          "direction": "incoming",
+          "from": "carlos@construccion.test",
+          "to": ["sales@acmetools.test"],
+          "date": "2025-02-14 09:12:45",
+          "body": "<p>I heard that you had a new model hammer coming out in a few months. If I buy one now, can I return it and get the updated one later?</p><p>Your friend, Carlos</p>"
+        }
+      ]
+    },
+    {
+      "account_address": "support@acmetools.test",
+      "subject": "Issues with my portable hole",
+      "events": [
+        {
+          "type": "message",
+          "direction": "incoming",
+          "from": "diane@probuilders.test",
+          "to": ["support@acmetools.test"],
+          "date": "2025-02-13 09:12:45",
+          "body": "<p>I threw this hole down yesterday, and when I tried to drop something into it, the item just bounced back up and hit me</p><p>What gives?</p><p>I checked the manual and I can't figure out what I'm doing wrong.</p><p>Help!</p>"
+        },
+        {
+          "type": "ignore",
+          "by": "sarah@acmetools.test",
+          "date": "2025-02-13 09:32:52"
+        }
+      ]
+    },
+    {
+      "account_address": "support@acmetools.test",
+      "subject": "Thanks for your help!",
+      "events": [
+        {
+          "type": "message",
+          "direction": "incoming",
+          "from": "richard@maintenance.test",
+          "to": ["support@acmetools.test"],
+          "date": "2025-02-12 11:12:45",
+          "body": "<p>Just wanted to say thanks for your support last week -- my hammer is now hammering happily away!</p>"
+        }
+      ]
+    },
+    {
+      "account_address": "sales@acmetools.test",
+      "subject": "Bulk order inquiry - Rubber Hammers",
+      "events": [
+        {
+          "type": "message",
+          "direction": "incoming",
+          "from": "john.builder@construction.test",
+          "to": ["sales@acmetools.test"],
+          "date": "2025-01-15 09:30:00",
+          "body": "<p>Hi ACME Tools,</p><p>I'm interested in placing a bulk order for your famous rubber hammers. We need approximately 500 units for our construction crews.</p><p>Can you provide pricing for this quantity and estimated delivery time?</p><p>Thanks,<br>John Builder<br>Construction Manager</p>"
+        },
+        {
+          "type": "assignment",
+          "assigned_to": "sarah@acmetools.test",
+          "date": "2025-01-23 11:10:00"
+        },
+        {
+          "type": "label",
+          "label": "Major Account",
+          "by": "sarah@acmetools.test",
+          "date": "2025-01-23 11:11:00"
+        },
+        {
+          "type": "comment",
+          "by": "sarah@acmetools.test",
+          "date": "2025-01-23 11:15:00",
+          "body": "This is huge! MegaMart could become our largest retail partner. @emma can you run the numbers for this volume?"
+        },
+        {
+          "type": "comment",
+          "by": "emma@acmetools.test",
+          "date": "2025-01-23 11:30:00",
+          "body": "@sarah At wholesale rates with this volume, we're looking at roughly $142,000 in revenue. We have inventory for everything except the Instant Tunnels - only 50 in stock."
+        },
+        {
+          "type": "message",
+          "direction": "outgoing",
+          "sent_by": "sarah@acmetools.test",
+          "from": "sales@acmetools.test",
+          "to": ["lisa.wong@megamart.test"],
+          "date": "2025-01-23 14:00:00",
+          "skip_signature": true,
+          "body": "<p>Hi Lisa,</p><p>Fantastic to hear from MegaMart! Here's our wholesale pricing for the requested items:</p><ul><li>Portable Holes: $89.99 each (MSRP $149.99)</li><li>Instant Tunnels: $129.99 each (MSRP $219.99)</li><li>Giant Magnets: $1,979.99 each (MSRP $3,299.99)</li><li>Rubber Hammers: $9.99 each (MSRP $15.99)</li></ul><p>Total: $142,474.25</p><p>Terms: Net 30, 2% early payment discount, free shipping on orders over $100k</p><p>Note: We can fulfill most items immediately, but Instant Tunnels will ship in two batches.</p><br><br><p>On 25th May 2024, Someone Wrote:</p><blockquote><p>Hi ACME Tools,</p><p>I'm interested in placing a bulk order for your famous rubber hammers. We need approximately 500 units for our construction crews.</p><p>Can you provide pricing for this quantity and estimated delivery time?</p><p>Thanks,<br>John Builder<br>Construction Manager</p></blockquote>"
+        },
+        {
+          "type": "message",
+          "direction": "incoming",
+          "from": "lisa.wong@megamart.test",
+          "to": ["sales@acmetools.test"],
+          "date": "2025-01-23 16:30:00",
+          "body": "<p>These terms work for us. Please prepare the purchase agreement. We'd also like to discuss an exclusive retail arrangement for the Portable Holes in the Northwest region.</p><p>Can we schedule a call next week?</p>"
+        },
+        {
+          "type": "message",
+          "direction": "outgoing",
+          "sent_by": "sarah@acmetools.test",
+          "from": "sales@acmetools.test",
+          "to": ["lisa.wong@megamart.test"],
+          "date": "2025-01-24 09:00:00",
+          "body": "<p>Excellent! I'll have our contracts team prepare the purchase agreement today.</p><p>I'm very interested in discussing the exclusive arrangement. How about Tuesday at 2 PM PT? I'll send a calendar invite.</p><p>Looking forward to a great partnership!</p>"
+        }
+      ]
+    },
+    {
+      "account_address": "hello@acmetools.test",
+      "subject": "Quality issue with rubber compound",
+      "events": [
+        {
+          "type": "message",
+          "direction": "outgoing",
+          "sent_by": "mike@acmetools.test",
+          "from": "hello@acmetools.test",
+          "to": ["quality@steelforge.test"],
+          "date": "2025-01-24 08:00:00",
+          "body": "<p>Quality Team at Steel Forge,</p><p>We've received the latest batch of rubber compound (Batch #SF-2025-019), but our QA testing shows it's not meeting specifications:</p><ul><li>Elasticity: 72% (spec: 85-90%)</li><li>Durability: Failed 50k cycle test</li><li>Color consistency: Varies within batch</li></ul><p>This is critical as we have major orders pending. Please investigate urgently.</p>"
+        },
+        {
+          "type": "assignment",
+          "assigned_to": "mike@acmetools.test",
+          "date": "2025-01-24 08:05:00"
+        },
+        {
+          "type": "label",
+          "label": "Quality Issue",
+          "by": "mike@acmetools.test",
+          "date": "2025-01-24 08:06:00"
+        },
+        {
+          "type": "message",
+          "direction": "incoming",
+          "from": "quality@steelforge.test",
+          "to": ["hello@acmetools.test"],
+          "date": "2025-01-24 10:30:00",
+          "body": "<p>ACME Tools,</p><p>We sincerely apologize for the quality issue. Our investigation found a calibration error in mixing equipment.</p><p>Immediate actions:</p><ol><li>Full batch recall - do not use SF-2025-019</li><li>Expedited replacement batch ships tomorrow</li><li>Sending QA manager to your facility Monday</li><li>Credit memo for 25% of order value</li></ol><p>We take full responsibility and are implementing additional quality checks.</p><p>Steel Forge QA Team</p>"
+        },
+        {
+          "type": "comment",
+          "by": "mike@acmetools.test",
+          "date": "2025-01-24 10:45:00",
+          "body": "@emma Good response from Steel Forge. The replacement timing works with our production schedule if it truly ships tomorrow."
+        },
+        {
+          "type": "message",
+          "direction": "outgoing",
+          "sent_by": "mike@acmetools.test",
+          "from": "hello@acmetools.test",
+          "to": ["quality@steelforge.test"],
+          "date": "2025-01-24 11:15:00",
+          "body": "<p>Thank you for the quick response and resolution plan. We accept these terms.</p><p>Please ensure the replacement batch includes documentation of all QA tests performed. We'll have our team ready to receive your QA manager on Monday.</p><p>We value our partnership and appreciate your accountability in this matter.</p>"
+        },
+        {
+          "type": "archive",
+          "by": "mike@acmetools.test",
+          "date": "2025-01-26 14:00:00"
+        }
+      ]
+    },
+    {
+      "account_address": "support@acmetools.test",
+      "subject": "Instant Tunnel - Certificate of Safety needed",
+      "events": [
+        {
+          "type": "message",
+          "direction": "incoming",
+          "from": "frank@supplychainpro.test",
+          "to": ["support@acmetools.test"],
+          "date": "2025-01-25 09:30:00",
+          "body": "<p>We purchased 10 Instant Tunnel kits for our mining operation. Our safety inspector needs certificates of safety and operational parameters before we can deploy them.</p><p>Order #ACM-44521</p><p>Frank Stevens<br>Supply Chain Pro Inc.</p>"
+        },
+        {
+          "type": "assignment",
+          "assigned_to": "david@acmetools.test",
+          "date": "2025-01-25 09:40:00"
+        },
+        {
+          "type": "message",
+          "direction": "outgoing",
+          "sent_by": "david@acmetools.test",
+          "from": "support@acmetools.test",
+          "to": ["frank@supplychainpro.test"],
+          "date": "2025-01-25 10:15:00",
+          "body": "<p>Hi Frank,</p><p>I'll email the safety certificates within the hour. The Instant Tunnel is certified for:</p><ul><li>Maximum depth: 500 feet</li><li>Width: 8-15 feet (adjustable)</li><li>Rock hardness: Up to 8 on Mohs scale</li><li>Auto-reinforcement system rated for 50 tons/sq ft</li></ul><p>For mining operations, please ensure you're using the industrial-grade stabilizers (included in your kit).</p>"
+        },
+        {
+          "type": "archive",
+          "by": "david@acmetools.test",
+          "date": "2025-01-25 14:00:00"
+        }
+      ]
+    },
+    {
+      "account_address": "sales@acmetools.test",
+      "subject": "Demo request - various products",
+      "events": [
+        {
+          "type": "message",
+          "direction": "incoming",
+          "from": "nancy@hardwareplus.test",
+          "to": ["sales@acmetools.test"],
+          "date": "2025-01-26 11:00:00",
+          "body": "<p>Hello,</p><p>Hardware Plus is considering adding ACME tools to our inventory. Could you arrange a demo of your most popular products? We're particularly interested in items that would appeal to contractors and serious DIYers.</p><p>We have 15 locations in the Southwest.</p><p>Nancy Davis<br>Purchasing Director</p>"
+        },
+        {
+          "type": "assignment",
+          "assigned_to": "sarah@acmetools.test",
+          "date": "2025-01-26 11:15:00"
+        },
+        {
+          "type": "comment",
+          "by": "sarah@acmetools.test",
+          "date": "2025-01-26 11:20:00",
+          "body": "@david Want to join me for another demo? Hardware Plus could be a great regional partner. We should show the portable hole, rubber hammers, and instant anvil."
+        },
+        {
+          "type": "comment",
+          "by": "david@acmetools.test",
+          "date": "2025-01-26 11:35:00",
+          "body": "@sarah Yes! Let's also bring the compact bridge - contractors love those. I'll prepare the demo kit."
+        },
+        {
+          "type": "message",
+          "direction": "outgoing",
+          "sent_by": "sarah@acmetools.test",
+          "from": "sales@acmetools.test",
+          "to": ["nancy@hardwareplus.test"],
+          "date": "2025-01-26 13:00:00",
+          "body": "<p>Hi Nancy,</p><p>We'd be delighted to demo our contractor favorites! Our most popular items for your market include:</p><ul><li>Portable Holes - Perfect for quick excavation</li><li>Rubber Hammers - Our #1 seller</li><li>Instant Anvils - Mobile metalworking solution</li><li>Compact Bridges - Ideal for construction sites</li></ul><p>We can bring our demo truck to your flagship location. Does next Thursday or Friday work for your team?</p>"
+        },
+        {
+          "type": "message",
+          "direction": "incoming",
+          "from": "nancy@hardwareplus.test",
+          "to": ["sales@acmetools.test"],
+          "date": "2025-01-26 15:30:00",
+          "body": "<p>Thursday works perfectly. Let's say 10 AM at our Phoenix flagship store. I'll have our key managers there.</p><p>Looking forward to seeing these innovative tools in action!</p>"
+        },
+        {
+          "type": "label",
+          "label": "Demo Scheduled",
+          "by": "sarah@acmetools.test",
+          "date": "2025-01-26 15:35:00"
+        },
+        {
+          "type": "archive",
+          "by": "sarah@acmetools.test",
+          "date": "2025-01-28 10:00:00"
+        }
+      ]
+    },
+    {
+      "account_address": "orders@acmetools.test",
+      "subject": "Emergency order - Earthquake Detector",
+      "events": [
+        {
+          "type": "message",
+          "direction": "incoming",
+          "from": "jenny@diycentral.test",
+          "to": ["orders@acmetools.test"],
+          "date": "2025-01-27 14:00:00",
+          "body": "<p>URGENT - We need 20 Earthquake Detectors (Model ED-700) shipped overnight to our California stores. Recent seismic activity has created huge demand.</p><p>Cost is not an issue - customer safety is priority.</p><p>Jenny Liu<br>DIY Central Operations</p>"
+        },
+        {
+          "type": "assignment",
+          "assigned_to": "emma@acmetools.test",
+          "date": "2025-01-27 14:05:00"
+        },
+        {
+          "type": "label",
+          "label": "Rush Order",
+          "by": "emma@acmetools.test",
+          "date": "2025-01-27 14:06:00"
+        },
+        {
+          "type": "comment",
+          "by": "emma@acmetools.test",
+          "date": "2025-01-27 14:10:00",
+          "body": "Checking warehouse... we have 18 units ready to ship. @mike can production expedite 2 more units today?"
+        },
+        {
+          "type": "comment",
+          "by": "mike@acmetools.test",
+          "date": "2025-01-27 14:20:00",
+          "body": "@emma Production can have 2 units ready by 4 PM. I'll personally oversee the QA testing."
+        },
+        {
+          "type": "message",
+          "direction": "outgoing",
+          "sent_by": "emma@acmetools.test",
+          "from": "orders@acmetools.test",
+          "to": ["jenny@diycentral.test"],
+          "date": "2025-01-27 14:45:00",
+          "body": "<p>Jenny,</p><p>Order confirmed. All 20 Earthquake Detectors will ship today via overnight express:</p><ul><li>18 units shipping at 3 PM</li><li>2 units shipping at 5 PM</li><li>All units will arrive by 10 AM tomorrow</li></ul><p>Tracking numbers will be sent within the hour. These units detect tremors up to 7.5 magnitude within 100-mile radius.</p><p>Stay safe!</p>"
+        },
+        {
+          "type": "message",
+          "direction": "incoming",
+          "from": "jenny@diycentral.test",
+          "to": ["orders@acmetools.test"],
+          "date": "2025-01-27 16:00:00",
+          "body": "<p>Perfect! Thank you for the incredibly fast response. Our customers will be relieved to have these safety devices available.</p>"
+        },
+        {
+          "type": "archive",
+          "by": "emma@acmetools.test",
+          "date": "2025-01-28 09:00:00"
+        }
+      ]
+    },
+    {
+      "account_address": "support@acmetools.test",
+      "subject": "Jet-Powered Pogo Stick troubleshooting",
+      "events": [
+        {
+          "type": "message",
+          "direction": "incoming",
+          "from": "alex@quickfix.test",
+          "to": ["support@acmetools.test"],
+          "date": "2025-01-28 10:00:00",
+          "body": "<p>My Jet-Powered Pogo Stick (Model JPS-300) keeps veering to the left during flight. I've tried recalibrating the gyroscope but no luck. Any suggestions?</p><p>Serial: JPS-2024-7731</p><p>Alex Turner</p>"
+        },
+        {
+          "type": "assignment",
+          "assigned_to": "david@acmetools.test",
+          "date": "2025-01-28 10:10:00"
+        },
+        {
+          "type": "comment",
+          "by": "david@acmetools.test",
+          "date": "2025-01-28 10:15:00",
+          "body": "Left-veering is usually a thrust nozzle alignment issue. Common problem with the JPS-300 series after about 100 flight hours."
+        },
+        {
+          "type": "message",
+          "direction": "outgoing",
+          "sent_by": "david@acmetools.test",
+          "from": "support@acmetools.test",
+          "to": ["alex@quickfix.test"],
+          "date": "2025-01-28 10:45:00",
+          "body": "<p>Hi Alex,</p><p>The left-veering issue is typically caused by thrust nozzle misalignment. Here's the fix:</p><ol><li>Remove the rear access panel (4 screws)</li><li>Locate the thrust vectoring unit</li><li>Loosen the alignment bolts (DON'T remove completely)</li><li>Use the included alignment tool to center the nozzle</li><li>Tighten bolts in a cross pattern</li></ol><p>This should resolve the issue. If not, you may need a nozzle replacement (covered under warranty).</p><p>Fly safely!</p>"
+        },
+        {
+          "type": "label",
+          "label": "Technical Issue",
+          "by": "david@acmetools.test",
+          "date": "2025-01-28 10:50:00"
+        }
+      ]
+    },
+    {
+      "account_address": "hello@acmetools.test",
+      "subject": "Partnership proposal - Tool rental chain",
+      "events": [
+        {
+          "type": "message",
+          "direction": "incoming",
+          "from": "patricia@toolrentals.test",
+          "to": ["hello@acmetools.test"],
+          "date": "2025-01-29 09:00:00",
+          "body": "<p>Dear ACME Tools,</p><p>Tool Rentals Inc. operates 200 locations nationwide. We're interested in adding ACME products to our rental fleet.</p><p>Products of interest:</p><ul><li>Portable Holes (high demand for construction)</li><li>Instant Tunnels (mining/excavation clients)</li><li>Giant Magnets (warehouse cleaning)</li><li>Compact Bridges (event planning)</li></ul><p>Could we discuss bulk purchase with rental-specific warranties?</p><p>Patricia Moore<br>CEO, Tool Rentals Inc.</p>"
+        },
+        {
+          "type": "assignment",
+          "assigned_to": "sarah@acmetools.test",
+          "date": "2025-01-29 09:15:00"
+        },
+        {
+          "type": "label",
+          "label": "Partnership",
+          "by": "sarah@acmetools.test",
+          "date": "2025-01-29 09:16:00"
+        },
+        {
+          "type": "comment",
+          "by": "sarah@acmetools.test",
+          "date": "2025-01-29 09:20:00",
+          "body": "This is HUGE! @mike @emma we need to discuss rental warranties. This could open an entirely new market for us."
+        },
+        {
+          "type": "comment",
+          "by": "mike@acmetools.test",
+          "date": "2025-01-29 09:35:00",
+          "body": "@sarah We could offer extended warranties with higher duty cycles for rental units. I'll work up some options."
+        },
+        {
+          "type": "comment",
+          "by": "emma@acmetools.test",
+          "date": "2025-01-29 09:40:00",
+          "body": "@sarah At 200 locations, even 10 units per location would be massive. We should prepare a comprehensive proposal."
+        },
+        {
+          "type": "message",
+          "direction": "outgoing",
+          "sent_by": "sarah@acmetools.test",
+          "from": "hello@acmetools.test",
+          "to": ["patricia@toolrentals.test"],
+          "date": "2025-01-29 11:00:00",
+          "body": "<p>Dear Patricia,</p><p>We're thrilled about this partnership opportunity! ACME Tools would be honored to supply Tool Rentals Inc.</p><p>We can absolutely create a rental-specific program including:</p><ul><li>Extended warranties designed for high-usage rental environments</li><li>Bulk pricing with significant volume discounts</li><li>Dedicated support line for rental locations</li><li>Regular maintenance training for your staff</li></ul><p>I'd love to schedule a meeting to discuss details. We can also arrange demos at your headquarters.</p><p>This partnership could revolutionize tool rentals!</p>"
+        },
+        {
+          "type": "message",
+          "direction": "incoming",
+          "from": "patricia@toolrentals.test",
+          "to": ["hello@acmetools.test"],
+          "date": "2025-01-29 14:30:00",
+          "body": "<p>Excellent! Let's meet next week. I'll have my operations team join. Please prepare pricing for an initial order of 2,000 units mixed across the four products.</p><p>Very excited about this opportunity!</p>"
+        }
+      ]
+    },
+    {
+      "account_address": "support@acmetools.test",
+      "subject": "Broken spring in Boxing Glove Launcher",
+      "events": [
+        {
+          "type": "message",
+          "direction": "incoming",
+          "from": "robert@contractortools.test",
+          "to": ["support@acmetools.test"],
+          "date": "2025-01-30 08:30:00",
+          "body": "<p>The main spring in my Boxing Glove Launcher (BGL-100) snapped during normal use. It's only 2 months old. The glove now just flops out instead of launching.</p><p>Order #ACM-76234</p><p>Robert Johnson</p>"
+        },
+        {
+          "type": "assignment",
+          "assigned_to": "david@acmetools.test",
+          "date": "2025-01-30 08:40:00"
+        },
+        {
+          "type": "label",
+          "label": "Warranty",
+          "by": "david@acmetools.test",
+          "date": "2025-01-30 08:41:00"
+        },
+        {
+          "type": "message",
+          "direction": "outgoing",
+          "sent_by": "david@acmetools.test",
+          "from": "support@acmetools.test",
+          "to": ["robert@contractortools.test"],
+          "date": "2025-01-30 09:15:00",
+          "body": "<p>Hi Robert,</p><p>Sorry to hear about the spring failure! That's definitely covered under warranty.</p><p>I'm sending you our upgraded spring kit which includes:</p><ul><li>Heavy-duty main spring (3x stronger)</li><li>Secondary safety spring</li><li>Installation guide</li></ul><p>Should arrive in 2-3 days. The upgrade takes about 20 minutes to install. This new spring is rated for 50,000 launches!</p>"
+        },
+        {
+          "type": "message",
+          "direction": "incoming",
+          "from": "robert@contractortools.test",
+          "to": ["support@acmetools.test"],
+          "date": "2025-01-30 11:00:00",
+          "body": "<p>Thanks for the quick response! Great to hear about the upgraded spring. ACME support never disappoints.</p>"
+        },
+        {
+          "type": "archive",
+          "by": "david@acmetools.test",
+          "date": "2025-01-31 10:00:00"
+        }
+      ]
+    },
+    {
+      "account_address": "orders@acmetools.test",
+      "subject": "Payment terms modification request",
+      "events": [
+        {
+          "type": "message",
+          "direction": "incoming",
+          "from": "accounting@megacorp.test",
+          "to": ["orders@acmetools.test"],
+          "date": "2025-01-31 10:00:00",
+          "body": "<p>ACME Tools,</p><p>MegaCorp has been a customer for 3 years with perfect payment history. We're requesting modification of payment terms from Net 30 to Net 60 for orders over $50,000.</p><p>This aligns with our standard vendor agreements.</p><p>Accounting Department<br>MegaCorp</p>"
+        },
+        {
+          "type": "assignment",
+          "assigned_to": "emma@acmetools.test",
+          "date": "2025-01-31 10:15:00"
+        },
+        {
+          "type": "comment",
+          "by": "emma@acmetools.test",
+          "date": "2025-01-31 10:20:00",
+          "body": "@sarah MegaCorp is requesting Net 60 terms. They do about $400k annually with us. Thoughts?"
+        },
+        {
+          "type": "comment",
+          "by": "sarah@acmetools.test",
+          "date": "2025-01-31 10:35:00",
+          "body": "@emma They're a solid customer. I'm okay with Net 45 as a compromise. Can we offer that?"
+        },
+        {
+          "type": "message",
+          "direction": "outgoing",
+          "sent_by": "emma@acmetools.test",
+          "from": "orders@acmetools.test",
+          "to": ["accounting@megacorp.test"],
+          "date": "2025-01-31 11:30:00",
+          "body": "<p>Dear MegaCorp Accounting,</p><p>We value our long-standing relationship with MegaCorp. While our standard terms remain Net 30, we can offer Net 45 for orders exceeding $50,000.</p><p>This recognizes your excellent payment history while maintaining our cash flow requirements.</p><p>Would these modified terms work for MegaCorp?</p>"
+        },
+        {
+          "type": "message",
+          "direction": "incoming",
+          "from": "accounting@megacorp.test",
+          "to": ["orders@acmetools.test"],
+          "date": "2025-01-31 14:00:00",
+          "body": "<p>Net 45 is acceptable. Please update our account and send confirmation. Thank you for the accommodation.</p>"
+        },
+        {
+          "type": "label",
+          "label": "Account Update",
+          "by": "emma@acmetools.test",
+          "date": "2025-01-31 14:10:00"
+        },
+        {
+          "type": "archive",
+          "by": "emma@acmetools.test",
+          "date": "2025-01-31 15:00:00"
+        }
+      ]
+    },
+    {
+      "account_address": "sales@acmetools.test",
+      "subject": "Interested in becoming a distributor",
+      "events": [
+        {
+          "type": "message",
+          "direction": "incoming",
+          "from": "maria@toolsupply.test",
+          "to": ["sales@acmetools.test"],
+          "date": "2025-02-01 09:30:00",
+          "body": "<p>Hello ACME Tools,</p><p>Tool Supply Co. is interested in becoming an authorized distributor for ACME products in the Southeast region. We have strong relationships with contractors and industrial clients.</p><p>What are your requirements for distributors?</p><p>Maria Garcia<br>Business Development</p>"
+        },
+        {
+          "type": "assignment",
+          "assigned_to": "sarah@acmetools.test",
+          "date": "2025-02-01 09:45:00"
+        },
+        {
+          "type": "label",
+          "label": "Distributor Inquiry",
+          "by": "sarah@acmetools.test",
+          "date": "2025-02-01 09:46:00"
+        },
+        {
+          "type": "message",
+          "direction": "outgoing",
+          "sent_by": "sarah@acmetools.test",
+          "from": "sales@acmetools.test",
+          "to": ["maria@toolsupply.test"],
+          "date": "2025-02-01 11:00:00",
+          "body": "<p>Hi Maria,</p><p>We're excited about expanding our distributor network in the Southeast! Our distributor requirements include:</p><ul><li>Minimum annual purchase commitment: $500,000</li><li>Dedicated sales team for ACME products</li><li>Participation in product training programs</li><li>Showroom space for product demos</li></ul><p>Benefits include protected territory, marketing support, and 35% distributor discount.</p><p>Would you like to schedule a call to discuss further?</p>"
+        }
+      ]
+    },
+    {
+      "account_address": "support@acmetools.test",
+      "subject": "Giant Slingshot - aiming problems",
+      "events": [
+        {
+          "type": "message",
+          "direction": "incoming",
+          "from": "steve@buildright.test",
+          "to": ["support@acmetools.test"],
+          "date": "2025-02-02 13:00:00",
+          "body": "<p>Our construction crew uses the Giant Slingshot (GS-800) for placing materials on rooftops. Lately, accuracy has been terrible - missing targets by 20-30 feet. Any calibration tips?</p><p>Steve Anderson<br>BuildRight Construction</p>"
+        },
+        {
+          "type": "assignment",
+          "assigned_to": "david@acmetools.test",
+          "date": "2025-02-02 13:10:00"
+        },
+        {
+          "type": "message",
+          "direction": "outgoing",
+          "sent_by": "david@acmetools.test",
+          "from": "support@acmetools.test",
+          "to": ["steve@buildright.test"],
+          "date": "2025-02-02 13:45:00",
+          "body": "<p>Hi Steve,</p><p>Accuracy issues often stem from tension cable stretching. Try this:</p><ol><li>Check cable tension with included gauge (should read 850-900)</li><li>Adjust wind compensation dial based on conditions</li><li>Ensure the launch platform is perfectly level</li><li>Use the laser sight - batteries might need replacing</li></ol><p>Also, our new Auto-Aim attachment (sold separately) uses GPS and wind sensors for precision placement. Accurate to within 2 feet!</p>"
+        },
+        {
+          "type": "label",
+          "label": "Product Guide",
+          "by": "david@acmetools.test",
+          "date": "2025-02-02 13:50:00"
+        },
+        {
+          "type": "archive",
+          "by": "david@acmetools.test",
+          "date": "2025-02-03 09:00:00"
+        }
+      ]
+    },
+    {
+      "account_address": "hello@acmetools.test",
+      "subject": "Sponsorship opportunity - Builder's Convention",
+      "events": [
+        {
+          "type": "message",
+          "direction": "incoming",
+          "from": "info@tradefairexpo.test",
+          "to": ["hello@acmetools.test"],
+          "date": "2025-02-03 11:00:00",
+          "body": "<p>ACME Tools,</p><p>The National Builder's Convention seeks a presenting sponsor for our Power Tools Pavilion. 15,000+ attendees expected.</p><p>Sponsorship includes:</p><ul><li>Prime booth location</li><li>2 speaking slots</li><li>Logo on all marketing</li><li>Product demo theater naming rights</li></ul><p>Investment: $25,000</p><p>Interested?</p>"
+        },
+        {
+          "type": "assignment",
+          "assigned_to": "sarah@acmetools.test",
+          "date": "2025-02-03 11:15:00"
+        },
+        {
+          "type": "comment",
+          "by": "sarah@acmetools.test",
+          "date": "2025-02-03 11:20:00",
+          "body": "@emma This is expensive but could be worth it. What's our marketing budget looking like?"
+        },
+        {
+          "type": "comment",
+          "by": "emma@acmetools.test",
+          "date": "2025-02-03 11:35:00",
+          "body": "@sarah We have $30k left in Q1 marketing. This would be most of it, but the exposure could be huge."
+        },
+        {
+          "type": "message",
+          "direction": "outgoing",
+          "sent_by": "sarah@acmetools.test",
+          "from": "hello@acmetools.test",
+          "to": ["info@tradefairexpo.test"],
+          "date": "2025-02-03 14:00:00",
+          "body": "<p>We're very interested! Can you provide more details about:</p><ul><li>Attendee demographics</li><li>Other confirmed sponsors</li><li>Speaking topic requirements</li><li>Demo theater specifications</li></ul><p>Also, is there flexibility on the investment amount if we provide products for giveaways?</p>"
+        }
+      ]
+    },
+    {
+      "account_address": "support@acmetools.test",
+      "subject": "Dehydrated Boulder - won't expand",
+      "events": [
+        {
+          "type": "message",
+          "direction": "incoming",
+          "from": "karen@homefixers.test",
+          "to": ["support@acmetools.test"],
+          "date": "2025-02-04 10:30:00",
+          "body": "<p>I purchased a Dehydrated Boulder (DB-50) for landscaping. Added water as instructed but it's only growing to basketball size, not the advertised 5-foot diameter. Using regular tap water. Help?</p><p>Karen White</p>"
+        },
+        {
+          "type": "assignment",
+          "assigned_to": "david@acmetools.test",
+          "date": "2025-02-04 10:40:00"
+        },
+        {
+          "type": "comment",
+          "by": "david@acmetools.test",
+          "date": "2025-02-04 10:45:00",
+          "body": "Classic water quality issue. Dehydrated Boulders need specific mineral content to reach full size."
+        },
+        {
+          "type": "message",
+          "direction": "outgoing",
+          "sent_by": "david@acmetools.test",
+          "from": "support@acmetools.test",
+          "to": ["karen@homefixers.test"],
+          "date": "2025-02-04 11:15:00",
+          "body": "<p>Hi Karen,</p><p>The expansion issue is likely due to water mineral content. Dehydrated Boulders need:</p><ul><li>pH between 7.2-7.8</li><li>Hardness above 120 ppm</li><li>Temperature 65-75°F</li></ul><p>Try adding our Boulder Expansion Catalyst (1 packet per gallon). If your tap water is very soft, use spring water instead.</p><p>The boulder should reach full size within 4 hours of proper hydration.</p>"
+        },
+        {
+          "type": "message",
+          "direction": "incoming",
+          "from": "karen@homefixers.test",
+          "to": ["support@acmetools.test"],
+          "date": "2025-02-04 14:00:00",
+          "body": "<p>Where can I get the Expansion Catalyst? Not seeing it on your website.</p>"
+        },
+        {
+          "type": "message",
+          "direction": "outgoing",
+          "sent_by": "david@acmetools.test",
+          "from": "support@acmetools.test",
+          "to": ["karen@homefixers.test"],
+          "date": "2025-02-04 14:30:00",
+          "body": "<p>I'm sending you a complimentary catalyst pack that should arrive in 2 days. We're also adding it to our website - thanks for pointing that out!</p><p>As an apology for the confusion, I've included a 20% off coupon for your next order.</p>"
+        },
+        {
+          "type": "label",
+          "label": "Product Improvement",
+          "by": "david@acmetools.test",
+          "date": "2025-02-04 14:35:00"
+        },
+        {
+          "type": "archive",
+          "by": "david@acmetools.test",
+          "date": "2025-02-05 10:00:00"
+        }
+      ]
+    },
+    {
+      "account_address": "orders@acmetools.test",
+      "subject": "Stock check - Multiple items needed",
+      "events": [
+        {
+          "type": "message",
+          "direction": "incoming",
+          "from": "paul@industrialtools.test",
+          "to": ["orders@acmetools.test"],
+          "date": "2025-02-05 08:00:00",
+          "body": "<p>Need to check availability for a large industrial project:</p><ul><li>Portable Holes x 50</li><li>Instant Tunnels x 30</li><li>Giant Magnets x 10</li><li>Earthquake Detectors x 25</li></ul><p>Timeline: Need delivery within 2 weeks</p><p>Paul Thompson<br>Industrial Tools Ltd</p>"
+        },
+        {
+          "type": "assignment",
+          "assigned_to": "emma@acmetools.test",
+          "date": "2025-02-05 08:15:00"
+        },
+        {
+          "type": "comment",
+          "by": "emma@acmetools.test",
+          "date": "2025-02-05 08:20:00",
+          "body": "This is a massive order! Checking inventory... @mike we'll need production help on the Instant Tunnels"
+        },
+        {
+          "type": "comment",
+          "by": "mike@acmetools.test",
+          "date": "2025-02-05 08:35:00",
+          "body": "@emma We can ramp up production. Need 7 days for 30 Instant Tunnels. Everything else we have in stock."
+        },
+        {
+          "type": "message",
+          "direction": "outgoing",
+          "sent_by": "emma@acmetools.test",
+          "from": "orders@acmetools.test",
+          "to": ["paul@industrialtools.test"],
+          "date": "2025-02-05 09:30:00",
+          "body": "<p>Hi Paul,</p><p>Great news - we can fulfill your entire order:</p><ul><li>Portable Holes: In stock, ready to ship</li><li>Instant Tunnels: 7-day production, delivery by Feb 12</li><li>Giant Magnets: In stock</li><li>Earthquake Detectors: In stock</li></ul><p>Total order value: $267,420</p><p>With your account status, you qualify for 12% bulk discount. Shall I process this order?</p>"
+        },
+        {
+          "type": "label",
+          "label": "Large Order",
+          "by": "emma@acmetools.test",
+          "date": "2025-02-05 09:35:00"
+        }
+      ]
+    },
+    {
+      "account_address": "sales@acmetools.test",
+      "subject": "Spring promotion ideas",
+      "events": [
+        {
+          "type": "message",
+          "direction": "incoming",
+          "from": "susan@retailchain.test",
+          "to": ["sales@acmetools.test"],
+          "date": "2025-02-06 11:00:00",
+          "body": "<p>Sarah,</p><p>Retail Chain Stores wants to run an ACME Tools spring promotion across our 75 locations. What products do you recommend for DIY homeowners? Looking for items under $100.</p><p>Susan Miller<br>Marketing Director</p>"
+        },
+        {
+          "type": "assignment",
+          "assigned_to": "sarah@acmetools.test",
+          "date": "2025-02-06 11:15:00"
+        },
+        {
+          "type": "message",
+          "direction": "outgoing",
+          "sent_by": "sarah@acmetools.test",
+          "from": "sales@acmetools.test",
+          "to": ["susan@retailchain.test"],
+          "date": "2025-02-06 13:00:00",
+          "body": "<p>Hi Susan,</p><p>Perfect timing! Here are our top DIY-friendly products under $100:</p><ul><li>Rubber Hammers ($15.99) - Our bestseller</li><li>Portable Hole Jr. ($89.99) - Perfect for garden projects</li><li>Instant Fence Kit ($79.99) - Sets up in seconds</li><li>Mini Magnet ($49.99) - Great for garage organization</li></ul><p>We can offer special promotional pricing and provide demo videos for your stores. Also have co-op advertising funds available!</p>"
+        },
+        {
+          "type": "message",
+          "direction": "incoming",
+          "from": "susan@retailchain.test",
+          "to": ["sales@acmetools.test"],
+          "date": "2025-02-06 15:30:00",
+          "body": "<p>Love these options! Let\u2019s focus on the Portable Hole Jr. and Instant Fence Kit. Can you do $69.99 promo price on each? We\u2019ll feature them in our April circular.</p><p>Here\u2019s the kind of layout we\u2019re going for \u2014 we\u2019d slot your products into these spots:</p><img src=\"https://picsum.photos/seed/circular/600/300\" alt=\"Circular layout mockup\"><p>Can you send high-res product shots so we can drop them in?</p>"
+        },
+        {
+          "type": "message",
+          "direction": "outgoing",
+          "sent_by": "sarah@acmetools.test",
+          "from": "sales@acmetools.test",
+          "to": ["susan@retailchain.test"],
+          "date": "2025-02-06 16:15:00",
+          "body": "<p>Deal! $69.99 promo price approved for both items during April. I'll send the promotional agreement and high-res product images for your circular.</p><p>This is going to be a great spring campaign!</p>"
+        },
+        {
+          "type": "label",
+          "label": "Promotion",
+          "by": "sarah@acmetools.test",
+          "date": "2025-02-06 16:20:00"
+        },
+        {
+          "type": "label",
+          "label": "images",
+          "by": "sarah@acmetools.test",
+          "date": "2025-02-06 16:21:00"
+        },
+        {
+          "type": "archive",
+          "by": "sarah@acmetools.test",
+          "date": "2025-02-08 10:00:00"
+        }
+      ]
+    },
+    {
+      "account_address": "support@acmetools.test",
+      "subject": "Training request - new employees",
+      "events": [
+        {
+          "type": "message",
+          "direction": "incoming",
+          "from": "diane@probuilders.test",
+          "to": ["support@acmetools.test"],
+          "date": "2025-02-07 09:00:00",
+          "body": "<p>We have 5 new employees who need training on ACME tools, especially safety protocols for the Jet-Powered and Rocket-Powered equipment. Do you offer on-site training?</p><p>Diane Foster<br>ProBuilders Inc.</p>"
+        },
+        {
+          "type": "assignment",
+          "assigned_to": "david@acmetools.test",
+          "date": "2025-02-07 09:15:00"
+        },
+        {
+          "type": "message",
+          "direction": "outgoing",
+          "sent_by": "david@acmetools.test",
+          "from": "support@acmetools.test",
+          "to": ["diane@probuilders.test"],
+          "date": "2025-02-07 10:00:00",
+          "body": "<p>Hi Diane,</p><p>Yes! We offer comprehensive on-site training programs:</p><ul><li>Half-day basic safety course</li><li>Full-day advanced operator certification</li><li>Hands-on practice with all equipment</li><li>Safety manual and video resources</li></ul><p>For 5 employees, I recommend our full-day program at $500 total. Includes lunch and certification cards.</p><p>What dates work for your team?</p>"
+        },
+        {
+          "type": "label",
+          "label": "Training",
+          "by": "david@acmetools.test",
+          "date": "2025-02-07 10:05:00"
+        },
+        {
+          "type": "archive",
+          "by": "david@acmetools.test",
+          "date": "2025-02-09 14:00:00"
+        }
+      ]
+    },
+    {
+      "account_address": "hello@acmetools.test",
+      "subject": "Supplier quality audit scheduled",
+      "events": [
+        {
+          "type": "message",
+          "direction": "incoming",
+          "from": "quality@steelforge.test",
+          "to": ["hello@acmetools.test"],
+          "date": "2025-02-08 10:00:00",
+          "body": "<p>ACME Tools,</p><p>As discussed, our QA manager will visit your facility Monday, Feb 12 for the quality review. Please have available:</p><ul><li>Recent test results</li><li>Production specifications</li><li>Quality control procedures</li></ul><p>Steel Forge QA</p>"
+        },
+        {
+          "type": "assignment",
+          "assigned_to": "mike@acmetools.test",
+          "date": "2025-02-08 10:15:00"
+        },
+        {
+          "type": "comment",
+          "by": "mike@acmetools.test",
+          "date": "2025-02-08 10:20:00",
+          "body": "@emma Can you help me gather all the QA documentation? Want to make sure we're fully prepared."
+        },
+        {
+          "type": "message",
+          "direction": "outgoing",
+          "sent_by": "mike@acmetools.test",
+          "from": "hello@acmetools.test",
+          "to": ["quality@steelforge.test"],
+          "date": "2025-02-08 11:00:00",
+          "body": "<p>Confirmed for Monday. We'll have all documentation ready and our QA team available for any questions.</p><p>Looking forward to strengthening our partnership through this review.</p>"
+        },
+        {
+          "type": "assignment",
+          "assigned_to": "emma@acmetools.test",
+          "date": "2025-02-08 11:04:00"
+        },
+        {
+          "type": "archive",
+          "by": "mike@acmetools.test",
+          "date": "2025-02-12 16:00:00"
+        }
+      ]
+    },
+    {
+      "account_address": "sales@acmetools.test",
+      "subject": "Rocket Roller Skates - School order",
+      "events": [
+        {
+          "type": "message",
+          "direction": "incoming",
+          "from": "james@homeworkshop.test",
+          "to": ["sales@acmetools.test"],
+          "date": "2025-02-09 14:00:00",
+          "body": "<p>I run a stunt school and we're interested in 20 pairs of Rocket Roller Skates for our advanced class. Do you have educational discounts? Also need extra safety gear.</p><p>James Mitchell<br>Mitchell's Stunt Academy</p>"
+        },
+        {
+          "type": "assignment",
+          "assigned_to": "sarah@acmetools.test",
+          "date": "2025-02-09 14:15:00"
+        },
+        {
+          "type": "comment",
+          "by": "sarah@acmetools.test",
+          "date": "2025-02-09 14:20:00",
+          "body": "@david Should we require special certification for educational rocket skate sales? This seems like a liability question."
+        },
+        {
+          "type": "comment",
+          "by": "david@acmetools.test",
+          "date": "2025-02-09 14:35:00",
+          "body": "@sarah Good point. They'll need to sign our educational waiver and show instructor certifications. I'll join the conversation."
+        },
+        {
+          "type": "message",
+          "direction": "outgoing",
+          "sent_by": "sarah@acmetools.test",
+          "from": "sales@acmetools.test",
+          "to": ["james@homeworkshop.test"],
+          "date": "2025-02-09 15:00:00",
+          "body": "<p>Hi James,</p><p>Yes, we offer 20% educational discounts! For Rocket Roller Skates, we require:</p><ul><li>Instructor certification verification</li><li>Educational facility insurance</li><li>Signed safety waiver</li><li>Mandatory safety gear purchase</li></ul><p>Package deal: 20 skates + safety gear + training materials = $4,500 (regularly $5,625)</p><p>Our safety specialist can also provide a free training session.</p>"
+        }
+      ]
+    },
+    {
+      "account_address": "support@acmetools.test",
+      "subject": "Glue remover for Extra-Strong Glue",
+      "events": [
+        {
+          "type": "message",
+          "direction": "incoming",
+          "from": "linda@contractors.test",
+          "to": ["support@acmetools.test"],
+          "date": "2025-02-10 11:00:00",
+          "body": "<p>HELP! I accidentally glued my truck door shut with your Extra-Strong Glue. Is there a solvent that won't damage the paint?</p><p>Linda Brown</p>"
+        },
+        {
+          "type": "assignment",
+          "assigned_to": "david@acmetools.test",
+          "date": "2025-02-10 11:05:00"
+        },
+        {
+          "type": "label",
+          "label": "Urgent",
+          "by": "david@acmetools.test",
+          "date": "2025-02-10 11:06:00"
+        },
+        {
+          "type": "message",
+          "direction": "outgoing",
+          "sent_by": "david@acmetools.test",
+          "from": "support@acmetools.test",
+          "to": ["linda@contractors.test"],
+          "date": "2025-02-10 11:20:00",
+          "body": "<p>Don't worry Linda! Our Glue-B-Gone solvent will help:</p><ol><li>Apply around door edges with cotton swabs</li><li>Wait 5 minutes for penetration</li><li>Gently work door open</li><li>Clean residue with included wipes</li></ol><p>I'm shipping a bottle via same-day delivery. Should arrive by 3 PM. The solvent is paint-safe when used as directed.</p><p>Next time, keep Glue-B-Gone handy when using Extra-Strong Glue!</p>"
+        },
+        {
+          "type": "message",
+          "direction": "incoming",
+          "from": "linda@contractors.test",
+          "to": ["support@acmetools.test"],
+          "date": "2025-02-10 15:30:00",
+          "body": "<p>THANK YOU! Door is open and paint is perfect. You saved my day!</p>"
+        },
+        {
+          "type": "archive",
+          "by": "david@acmetools.test",
+          "date": "2025-02-10 16:00:00"
+        }
+      ]
+    },
+    {
+      "account_address": "orders@acmetools.test",
+      "subject": "International shipping inquiry",
+      "events": [
+        {
+          "type": "message",
+          "direction": "incoming",
+          "from": "mark@builderspro.test",
+          "to": ["orders@acmetools.test"],
+          "date": "2025-02-11 09:30:00",
+          "body": "<p>Do you ship to Canada? We need 40 Rubber Hammers and 20 Portable Holes for our Toronto branch. What are the customs considerations?</p><p>Mark Taylor<br>Builders Pro International</p>"
+        },
+        {
+          "type": "assignment",
+          "assigned_to": "emma@acmetools.test",
+          "date": "2025-02-11 09:45:00"
+        },
+        {
+          "type": "comment",
+          "by": "emma@acmetools.test",
+          "date": "2025-02-11 09:50:00",
+          "body": "@sarah Do we have the export permits for Portable Holes? I know some products have restrictions."
+        },
+        {
+          "type": "comment",
+          "by": "sarah@acmetools.test",
+          "date": "2025-02-11 10:05:00",
+          "body": "@emma Rubber Hammers are fine, but Portable Holes need special permits for depths over 5 feet. Let me check our certifications."
+        },
+        {
+          "type": "assignment",
+          "assigned_to": "sarah@acmetools.test",
+          "date": "2025-02-11 09:45:00"
+        },
+        {
+          "type": "message",
+          "direction": "outgoing",
+          "sent_by": "emma@acmetools.test",
+          "from": "orders@acmetools.test",
+          "to": ["mark@builderspro.test"],
+          "date": "2025-02-11 11:00:00",
+          "body": "<p>Hi Mark,</p><p>Yes, we ship to Canada! Here's what you need to know:</p><ul><li>Rubber Hammers: No restrictions, standard shipping</li><li>Portable Holes: Require import permit for commercial use</li><li>Duties approximately 12% on total value</li><li>Shipping time: 5-7 business days</li></ul><p>We can handle all paperwork for a $200 processing fee. Total order estimate: $11,750 USD including shipping.</p>"
+        },
+        {
+          "type": "label",
+          "label": "International",
+          "by": "emma@acmetools.test",
+          "date": "2025-02-11 11:05:00"
+        }
+      ]
+    },
+    {
+      "account_address": "support@acmetools.test",
+      "subject": "Instant Wall malfunctioning",
+      "events": [
+        {
+          "type": "message",
+          "direction": "incoming",
+          "from": "barbara@facilitymanage.test",
+          "to": ["support@acmetools.test"],
+          "date": "2025-02-12 14:00:00",
+          "body": "<p>Our Instant Wall (IW-300) keeps creating walls at 45-degree angles instead of straight up. We need straight walls for our warehouse. Model purchased last month.</p><p>Barbara Clark<br>Facility Management Plus</p>"
+        },
+        {
+          "type": "assignment",
+          "assigned_to": "david@acmetools.test",
+          "date": "2025-02-12 14:10:00"
+        },
+        {
+          "type": "message",
+          "direction": "outgoing",
+          "sent_by": "david@acmetools.test",
+          "from": "support@acmetools.test",
+          "to": ["barbara@facilitymanage.test"],
+          "date": "2025-02-12 14:45:00",
+          "body": "<p>Hi Barbara,</p><p>The 45-degree angle issue usually means the gyroscope needs calibration. Here's the fix:</p><ol><li>Place unit on perfectly level surface</li><li>Hold reset button while powering on</li><li>Wait for three beeps</li><li>Test with a small wall first</li></ol><p>If walls still appear angled, the internal level might need adjustment. I can send a tech to your location.</p>"
+        },
+        {
+          "type": "message",
+          "direction": "incoming",
+          "from": "barbara@facilitymanage.test",
+          "to": ["support@acmetools.test"],
+          "date": "2025-02-12 16:00:00",
+          "body": "<p>Tried the calibration but still getting angled walls. Please send a tech - we have a project deadline Friday.</p>"
+        },
+        {
+          "type": "comment",
+          "by": "david@acmetools.test",
+          "date": "2025-02-12 16:10:00",
+          "body": "@mike We need to dispatch a field tech to Facility Management Plus ASAP. Instant Wall gyro issue."
+        },
+        {
+          "type": "message",
+          "direction": "outgoing",
+          "sent_by": "david@acmetools.test",
+          "from": "support@acmetools.test",
+          "to": ["barbara@facilitymanage.test"],
+          "date": "2025-02-12 16:30:00",
+          "body": "<p>Tech scheduled for tomorrow morning (Wednesday). They'll bring replacement parts just in case. We'll have you building straight walls well before Friday!</p>"
+        },
+        {
+          "type": "label",
+          "label": "Field Service",
+          "by": "david@acmetools.test",
+          "date": "2025-02-12 16:35:00"
+        }
+      ]
+    },
+    {
+      "account_address": "hello@acmetools.test",
+      "subject": "New product development meeting",
+      "events": [
+        {
+          "type": "message",
+          "direction": "outgoing",
+          "sent_by": "mike@acmetools.test",
+          "from": "hello@acmetools.test",
+          "to": ["tom@rubberworks.test"],
+          "date": "2025-02-13 10:00:00",
+          "body": "<p>Tom,</p><p>Following up on our call about developing the Super Bounce Rubber compound. Can your team meet next week to discuss specifications?</p><p>We're looking for 300% more elasticity than our current formula.</p>"
+        },
+        {
+          "type": "assignment",
+          "assigned_to": "mike@acmetools.test",
+          "date": "2025-02-13 10:05:00"
+        },
+        {
+          "type": "message",
+          "direction": "incoming",
+          "from": "tom@rubberworks.test",
+          "to": ["hello@acmetools.test"],
+          "date": "2025-02-13 13:00:00",
+          "body": "<p>Mike,</p><p>300% elasticity is ambitious but achievable! My team is excited about this challenge.</p><p>Tuesday 2 PM works for us. We'll bring polymer samples and test data from our experimental batches.</p><p>Tom Bradley<br>RubberWorks R&D</p>"
+        },
+        {
+          "type": "comment",
+          "by": "mike@acmetools.test",
+          "date": "2025-02-13 13:15:00",
+          "body": "@sarah This could revolutionize our hammer line. Super Bounce Hammers would be a game-changer."
+        },
+        {
+          "type": "message",
+          "direction": "outgoing",
+          "sent_by": "mike@acmetools.test",
+          "from": "hello@acmetools.test",
+          "to": ["tom@rubberworks.test"],
+          "date": "2025-02-13 14:00:00",
+          "body": "<p>Perfect! Tuesday 2 PM confirmed. We'll have our product team and testing equipment ready.</p><p>This partnership could lead to something revolutionary!</p>"
+        },
+        {
+          "type": "label",
+          "label": "R&D",
+          "by": "mike@acmetools.test",
+          "date": "2025-02-13 14:05:00"
+        },
+        {
+          "type": "archive",
+          "by": "mike@acmetools.test",
+          "date": "2025-02-15 10:00:00"
+        }
+      ]
+    },
+    {
+      "account_address": "sales@acmetools.test",
+      "subject": "Complaint about competitor comparison",
+      "events": [
+        {
+          "type": "message",
+          "direction": "incoming",
+          "from": "richard@maintenance.test",
+          "to": ["sales@acmetools.test"],
+          "date": "2025-02-14 08:30:00",
+          "body": "<p>Your website claims ACME Portable Holes are \"3x faster than competitor holes.\" I tested against BrandX and it's only 2x faster. False advertising?</p><p>Richard Lee<br>Maintenance Solutions</p>"
+        },
+        {
+          "type": "assignment",
+          "assigned_to": "sarah@acmetools.test",
+          "date": "2025-02-14 08:45:00"
+        },
+        {
+          "type": "comment",
+          "by": "sarah@acmetools.test",
+          "date": "2025-02-14 08:50:00",
+          "body": "@david Can you pull our testing data? We need to address this carefully."
+        },
+        {
+          "type": "comment",
+          "by": "david@acmetools.test",
+          "date": "2025-02-14 09:10:00",
+          "body": "@sarah Our tests show 3.2x faster in optimal conditions (loose soil, max depth 10ft). Real world varies by soil type."
+        },
+        {
+          "type": "message",
+          "direction": "outgoing",
+          "sent_by": "sarah@acmetools.test",
+          "from": "sales@acmetools.test",
+          "to": ["richard@maintenance.test"],
+          "date": "2025-02-14 10:00:00",
+          "body": "<p>Hi Richard,</p><p>Thank you for bringing this to our attention. Our 3x claim is based on controlled testing in optimal conditions.</p><p>You're right that real-world results vary by soil type and depth. We're updating our marketing to clarify \"up to 3x faster.\"</p><p>As an apology, I'd like to send you our new TurboHole attachment that improves speed in all conditions. Would that be acceptable?</p>"
+        },
+        {
+          "type": "message",
+          "direction": "incoming",
+          "from": "richard@maintenance.test",
+          "to": ["sales@acmetools.test"],
+          "date": "2025-02-14 11:30:00",
+          "body": "<p>I appreciate the honest response and the clarification. Yes, I'd like to try the TurboH"
+        },
+        {
+          "type": "label",
+          "label": "Bulk Order",
+          "by": "sarah@acmetools.test",
+          "date": "2025-01-15 09:46:00"
+        },
+        {
+          "type": "message",
+          "direction": "outgoing",
+          "sent_by": "sarah@acmetools.test",
+          "from": "sales@acmetools.test",
+          "to": ["john.builder@construction.test"],
+          "date": "2025-01-15 10:15:00",
+          "body": "<p>Hi John,</p><p>Thank you for your interest in our rubber hammers! For 500 units, I can offer you our bulk pricing:</p><ul><li>Unit price: $12.50 (regular $15.99)</li><li>Total: $6,250</li><li>Delivery: 7-10 business days</li></ul><p>These hammers feature our patented <strong>BounceBack™</strong> technology and come with a 2-year warranty.</p><p>Would you like me to prepare a formal quote?</p>"
+        },
+        {
+          "type": "message",
+          "direction": "incoming",
+          "from": "john.builder@construction.test",
+          "to": ["sales@acmetools.test"],
+          "date": "2025-01-15 14:22:00",
+          "body": "<p>That sounds great! Yes, please send a formal quote. Also, do you offer any additional discount for repeat customers? We'll likely need more throughout the year.</p>"
+        },
+        {
+          "type": "comment",
+          "by": "sarah@acmetools.test",
+          "date": "2025-01-15 14:30:00",
+          "body": "@emma can you check if we have 500 rubber hammers in stock? This could be a great recurring customer."
+        },
+        {
+          "type": "comment",
+          "by": "emma@acmetools.test",
+          "date": "2025-01-15 14:45:00",
+          "body": "@sarah We have 350 in warehouse A and can get another 200 from warehouse B by Thursday. Go ahead with the quote!"
+        },
+        {
+          "type": "message",
+          "direction": "outgoing",
+          "sent_by": "sarah@acmetools.test",
+          "from": "sales@acmetools.test",
+          "to": ["john.builder@construction.test"],
+          "date": "2025-01-15 15:30:00",
+          "body": "<p>Hi John,</p><p>I've attached the formal quote as requested. Regarding repeat customers - yes! We offer a 5% loyalty discount on orders after your third purchase.</p><p>I've also included information about our volume agreement program, which could save you 10-15% if you commit to quarterly orders.</p><p>Let me know if you have any questions!</p>"
+        },
+        {
+          "type": "archive",
+          "by": "sarah@acmetools.test",
+          "date": "2025-01-20 16:00:00"
+        }
+      ]
+    },
+    {
+      "account_address": "support@acmetools.test",
+      "subject": "Portable Hole not working properly",
+      "events": [
+        {
+          "type": "message",
+          "direction": "incoming",
+          "from": "amy@roadrunnerlogistics.test",
+          "to": ["support@acmetools.test"],
+          "date": "2025-01-16 11:00:00",
+          "body": "<p>Hello,</p><p>I purchased a Portable Hole (Model PH-3000) last week and it's not creating holes as deep as advertised. The specs say it should create holes up to 10 feet deep, but mine only goes to about 3 feet.</p><p>Order number: #ACM-98765</p><p>Please advise.</p><p>Amy</p>"
+        },
+        {
+          "type": "assignment",
+          "assigned_to": "david@acmetools.test",
+          "date": "2025-01-16 11:10:00"
+        },
+        {
+          "type": "label",
+          "label": "Technical Issue",
+          "by": "david@acmetools.test",
+          "date": "2025-01-16 11:11:00"
+        },
+        {
+          "type": "comment",
+          "by": "david@acmetools.test",
+          "date": "2025-01-16 11:15:00",
+          "body": "Classic portable hole calibration issue. I see this about once a week. The factory settings sometimes get reset during shipping."
+        },
+        {
+          "type": "message",
+          "direction": "outgoing",
+          "sent_by": "david@acmetools.test",
+          "from": "support@acmetools.test",
+          "to": ["amy@roadrunnerlogistics.test"],
+          "date": "2025-01-16 11:45:00",
+          "body": "<p>Hi Amy,</p><p>Thank you for contacting ACME Tools support. I understand your Portable Hole isn't reaching the expected depth.</p><p>This is likely a calibration issue. Please try the following:</p><ol><li>Ensure the hole is on a flat surface</li><li>Press and hold the red button for 5 seconds</li><li>While holding, turn the depth dial to 'MAX'</li><li>Release and wait for the beep</li></ol><p>This should reset it to factory specifications. If this doesn't work, we'll arrange a replacement.</p>"
+        },
+        {
+          "type": "message",
+          "direction": "incoming",
+          "from": "amy@roadrunnerlogistics.test",
+          "to": ["support@acmetools.test"],
+          "date": "2025-01-16 15:20:00",
+          "body": "<p>That worked perfectly! Now it's creating holes exactly 10 feet deep. Thank you so much for the quick help!</p>"
+        },
+        {
+          "type": "label",
+          "label": "Resolved",
+          "by": "david@acmetools.test",
+          "date": "2025-01-16 15:25:00"
+        },
+        {
+          "type": "archive",
+          "by": "david@acmetools.test",
+          "date": "2025-01-16 15:30:00"
+        }
+      ]
+    },
+    {
+      "account_address": "orders@acmetools.test",
+      "subject": "Re: PO #45891 - Compact Bridge Order",
+      "events": [
+        {
+          "type": "message",
+          "direction": "incoming",
+          "from": "bob@contractorsdepot.test",
+          "to": ["orders@acmetools.test"],
+          "date": "2025-01-17 08:00:00",
+          "body": "<p>Good morning,</p><p>Following up on our PO #45891 for 25 Compact Bridges (Model CB-100). Our customer needs these for a project starting February 1st.</p><p>Can you confirm the order and provide tracking? I've included the original order confirmation below for reference.</p><p>Best regards,<br>Bob Martinez<br>Purchasing Manager</p><div class=\"gmail_quote\"><div class=\"gmail_attr\">On Jan 10, 2025, Emma Thompson &lt;emma@acmetools.test&gt; wrote:</div><blockquote class=\"gmail_quote\"><p>Hi Bob,</p><p>Thanks for your order! We've received PO #45891 for 25 x Compact Bridge (CB-100) at $1,200 each. Total: $30,000.</p><p>Estimated ship date: January 20th. We'll send tracking info once it ships.</p><p>Best,<br>Emma Thompson<br>Operations Coordinator, ACME Tools</p></blockquote></div>"
+        },
+        {
+          "type": "assignment",
+          "assigned_to": "emma@acmetools.test",
+          "date": "2025-01-17 08:15:00"
+        },
+        {
+          "type": "comment",
+          "by": "emma@acmetools.test",
+          "date": "2025-01-17 08:20:00",
+          "body": "@mike Do we have record of this PO? I don't see it in our system."
+        },
+        {
+          "type": "comment",
+          "by": "mike@acmetools.test",
+          "date": "2025-01-17 08:35:00",
+          "body": "@emma Found it - it came through yesterday afternoon but got stuck in processing. I'll push it through now."
+        },
+        {
+          "type": "message",
+          "direction": "outgoing",
+          "sent_by": "emma@acmetools.test",
+          "from": "orders@acmetools.test",
+          "to": ["bob@contractorsdepot.test"],
+          "date": "2025-01-17 09:00:00",
+          "body": "<p>Hi Bob,</p><p>I've located your PO and pushed it through our system. Your order for 25 Compact Bridges is confirmed:</p><ul><li>Order #: ACM-ORD-78234</li><li>Ship date: January 24th</li><li>Arrival: January 27-29th</li></ul><p>You'll receive tracking information once it ships. These will definitely arrive before your February 1st deadline.</p>"
+        },
+        {
+          "type": "label",
+          "label": "Priority Order",
+          "by": "emma@acmetools.test",
+          "date": "2025-01-17 09:05:00"
+        }
+      ]
+    },
+    {
+      "account_address": "hello@acmetools.test",
+      "subject": "Trade Show Booth - Tool Expo 2025",
+      "events": [
+        {
+          "type": "message",
+          "direction": "outgoing",
+          "sent_by": "sarah@acmetools.test",
+          "from": "hello@acmetools.test",
+          "to": ["info@tradefairexpo.test"],
+          "date": "2025-01-18 10:00:00",
+          "body": "<p>Hello TradeFair Team,</p><p>ACME Tools would like to reserve a booth for the Tool Expo 2025 in March. We're interested in a corner booth with extra space for product demonstrations.</p><p>We'll be showcasing our latest innovations including the Portable Hole 4000 and our new Instant Tunnel kit.</p><p>Please send available options and pricing.</p>"
+        },
+        {
+          "type": "message",
+          "direction": "incoming",
+          "from": "info@tradefairexpo.test",
+          "to": ["hello@acmetools.test"],
+          "date": "2025-01-18 14:30:00",
+          "body": "<p>Dear ACME Tools,</p><p>We\u2019re delighted you\u2019ll be joining us! We have several corner booth options available:</p><ul><li>Booth 201A (20x20 ft): $4,500</li><li>Booth 156B (25x25 ft): $5,800</li><li>Premium Corner 101 (30x30 ft): $7,200</li></ul><p>Here\u2019s the floor plan so you can see the locations:</p><img src=\"https://picsum.photos/seed/floorplan/800/500\" alt=\"Expo floor plan\"><p>All include power, WiFi, and basic furnishing. Demo space can be added for $500.</p><p>Please let us know your preference by January 31st.</p><img src=\"https://picsum.photos/seed/tracking-tf/1/1\" alt=\"\">"
+        },
+        {
+          "type": "assignment",
+          "assigned_to": "sarah@acmetools.test",
+          "assigned_by": "emma@acmetools.test",
+          "date": "2025-01-18 14:45:00"
+        },
+        {
+          "type": "comment",
+          "by": "sarah@acmetools.test",
+          "date": "2025-01-18 15:00:00",
+          "body": "@emma What's our trade show budget for Q1? The 25x25 seems ideal for our needs."
+        },
+        {
+          "type": "comment",
+          "by": "emma@acmetools.test",
+          "date": "2025-01-18 15:15:00",
+          "body": "@sarah We have $8,000 allocated. Go for the 25x25 with demo space - that leaves room for promotional materials."
+        },
+        {
+          "type": "message",
+          "direction": "outgoing",
+          "sent_by": "sarah@acmetools.test",
+          "from": "hello@acmetools.test",
+          "to": ["info@tradefairexpo.test"],
+          "date": "2025-01-18 16:00:00",
+          "body": "<p>Perfect! We'll take Booth 156B (25x25 ft) with the additional demo space.</p><p>Total: $6,300</p><p>Please send the contract and payment instructions. We're excited to showcase our innovative tools at the expo!</p>"
+        },
+        {
+          "type": "label",
+          "label": "Trade Show",
+          "by": "sarah@acmetools.test",
+          "date": "2025-01-18 16:05:00"
+        },
+        {
+          "type": "label",
+          "label": "images",
+          "by": "sarah@acmetools.test",
+          "date": "2025-01-18 16:06:00"
+        }
+      ]
+    },
+    {
+      "account_address": "support@acmetools.test",
+      "subject": "Warranty claim - Instant Anvil",
+      "events": [
+        {
+          "type": "message",
+          "direction": "incoming",
+          "from": "george@tooltime.test",
+          "to": ["support@acmetools.test"],
+          "date": "2025-01-19 09:00:00",
+          "body": "<p>I need to file a warranty claim for my Instant Anvil (purchased 6 months ago). It's no longer maintaining its weight when materialized - starts at 100 lbs but shrinks to about 50 lbs after an hour.</p><p>Serial number: IA-2024-8834</p><p>George Wilson</p>"
+        },
+        {
+          "type": "assignment",
+          "assigned_to": "david@acmetools.test",
+          "date": "2025-01-19 09:10:00"
+        },
+        {
+          "type": "label",
+          "label": "Warranty",
+          "by": "david@acmetools.test",
+          "date": "2025-01-19 09:11:00"
+        },
+        {
+          "type": "comment",
+          "by": "david@acmetools.test",
+          "date": "2025-01-19 09:15:00",
+          "body": "Instant Anvil weight loss is covered under warranty. This is the third one this month - might be a batch issue. @mike should we flag this with manufacturing?"
+        },
+        {
+          "type": "comment",
+          "by": "mike@acmetools.test",
+          "date": "2025-01-19 09:30:00",
+          "body": "@david Yes, please compile the serial numbers. I'll raise it with QA. For now, approve the warranty replacement."
+        },
+        {
+          "type": "message",
+          "direction": "outgoing",
+          "sent_by": "david@acmetools.test",
+          "from": "support@acmetools.test",
+          "to": ["george@tooltime.test"],
+          "date": "2025-01-19 10:00:00",
+          "body": "<p>Hi George,</p><p>Your warranty claim has been approved. The weight loss issue you're experiencing is covered under our manufacturing defect warranty.</p><p>I'm shipping a replacement Instant Anvil today via express delivery. You should receive it within 2-3 business days.</p><p>Please use the included prepaid label to return the defective unit.</p><p>RMA #: ACM-RMA-4521</p>"
+        },
+        {
+          "type": "message",
+          "direction": "incoming",
+          "from": "george@tooltime.test",
+          "to": ["support@acmetools.test"],
+          "date": "2025-01-19 11:30:00",
+          "body": "<p>Excellent service as always! Thanks for the quick response. I'll send the old one back as soon as the new one arrives.</p>"
+        },
+        {
+          "type": "archive",
+          "by": "david@acmetools.test",
+          "date": "2025-01-22 14:00:00"
+        }
+      ]
+    },
+    {
+      "account_address": "sales@acmetools.test",
+      "subject": "Giant Magnet inquiry for warehouse",
+      "events": [
+        {
+          "type": "message",
+          "direction": "incoming",
+          "from": "helen@builderswarehouse.test",
+          "to": ["sales@acmetools.test"],
+          "date": "2025-01-20 10:30:00",
+          "body": "<p>Hello ACME Tools,</p><p>We're looking for a solution to quickly collect metal debris in our warehouse. Someone mentioned your Giant Magnet (Model GM-500). Can this be ceiling-mounted? What's the coverage area?</p><p>Thanks,<br>Helen Kumar<br>Facilities Manager</p>"
+        },
+        {
+          "type": "assignment",
+          "assigned_to": "sarah@acmetools.test",
+          "date": "2025-01-20 10:45:00"
+        },
+        {
+          "type": "message",
+          "direction": "outgoing",
+          "sent_by": "sarah@acmetools.test",
+          "from": "sales@acmetools.test",
+          "to": ["helen@builderswarehouse.test"],
+          "date": "2025-01-20 11:30:00",
+          "body": "<p>Hi Helen,</p><p>The Giant Magnet GM-500 is perfect for warehouse cleanup! Key features:</p><ul><li>Coverage: 50-foot radius when ceiling-mounted</li><li>Lifting capacity: Up to 500 lbs of metal debris</li><li>Remote control with variable strength settings</li><li>Safety lock to prevent accidental activation</li></ul><p>Yes, it can be ceiling-mounted with our industrial mounting kit (included). Installation typically takes 2-3 hours.</p><p>Price: $3,299 (currently 15% off)</p><p>Would you like to schedule a demo?</p>"
+        },
+        {
+          "type": "message",
+          "direction": "incoming",
+          "from": "helen@builderswarehouse.test",
+          "to": ["sales@acmetools.test"],
+          "date": "2025-01-20 14:00:00",
+          "body": "<p>This sounds exactly what we need. Yes, I'd love to see a demo. Also, do you have any safety certifications for this product?</p>"
+        },
+        {
+          "type": "comment",
+          "by": "sarah@acmetools.test",
+          "date": "2025-01-20 14:10:00",
+          "body": "@david Can you join me for a Giant Magnet demo next week? Helen wants to see safety features especially."
+        },
+        {
+          "type": "comment",
+          "by": "david@acmetools.test",
+          "date": "2025-01-20 14:20:00",
+          "body": "@sarah Sure! I'll bring the OSHA certification docs and the safety protocol manual. Tuesday or Thursday works for me."
+        },
+        {
+          "type": "message",
+          "direction": "outgoing",
+          "sent_by": "sarah@acmetools.test",
+          "from": "sales@acmetools.test",
+          "to": ["helen@builderswarehouse.test"],
+          "date": "2025-01-20 15:00:00",
+          "body": "<p>Absolutely! The GM-500 is OSHA certified and meets all industrial safety standards. I can schedule a demo for next Tuesday or Thursday.</p><p>Our technical specialist will join to cover all safety protocols and answer any technical questions.</p><p>Which day works better for you?</p>"
+        },
+        {
+          "type": "label",
+          "label": "Demo Scheduled",
+          "by": "sarah@acmetools.test",
+          "date": "2025-01-20 15:05:00"
+        }
+      ]
+    },
+    {
+      "account_address": "orders@acmetools.test",
+      "subject": "Shipping delay notification",
+      "events": [
+        {
+          "type": "message",
+          "direction": "incoming",
+          "from": "shipping@globalfreight.test",
+          "to": ["orders@acmetools.test"],
+          "date": "2025-01-21 07:00:00",
+          "body": "<p>ACME Tools,</p><p>Container #GF-889234 containing your rubber compound shipment from Southeast Asia is delayed due to port congestion. New ETA: February 2nd (originally January 25th).</p><p>This affects your PO #ACME-1122.</p><p>Global Freight Operations</p>"
+        },
+        {
+          "type": "assignment",
+          "assigned_to": "emma@acmetools.test",
+          "date": "2025-01-21 07:15:00"
+        },
+        {
+          "type": "label",
+          "label": "Urgent",
+          "by": "emma@acmetools.test",
+          "date": "2025-01-21 07:16:00"
+        },
+        {
+          "type": "comment",
+          "by": "emma@acmetools.test",
+          "date": "2025-01-21 07:20:00",
+          "body": "This is our rubber compound for the hammer production run! @mike we need to notify production immediately."
+        },
+        {
+          "type": "comment",
+          "by": "mike@acmetools.test",
+          "date": "2025-01-21 07:35:00",
+          "body": "@emma I'll contact production. We might need to use our emergency stock. @sarah do we have any large orders pending for rubber hammers?"
+        },
+        {
+          "type": "comment",
+          "by": "sarah@acmetools.test",
+          "date": "2025-01-21 07:45:00",
+          "body": "@mike Yes! John Builder's 500 unit order ships next week. We need a solution ASAP."
+        },
+        {
+          "type": "message",
+          "direction": "outgoing",
+          "sent_by": "emma@acmetools.test",
+          "from": "orders@acmetools.test",
+          "to": ["shipping@globalfreight.test"],
+          "date": "2025-01-21 08:30:00",
+          "body": "<p>Thank you for the notification. This delay significantly impacts our production schedule.</p><p>Is there any possibility of expedited shipping once the container clears the port? We're willing to pay express fees.</p><p>Please keep us updated on any changes.</p>"
+        },
+        {
+          "type": "message",
+          "direction": "incoming",
+          "from": "shipping@globalfreight.test",
+          "to": ["orders@acmetools.test"],
+          "date": "2025-01-21 11:00:00",
+          "body": "<p>We can arrange air freight for partial shipment (approximately 40% of your order) at 3x standard shipping cost. This portion would arrive by January 28th.</p><p>Remaining 60% would follow via ocean freight as scheduled.</p><p>Please confirm if you'd like to proceed.</p>"
+        },
+        {
+          "type": "message",
+          "direction": "outgoing",
+          "sent_by": "emma@acmetools.test",
+          "from": "orders@acmetools.test",
+          "to": ["shipping@globalfreight.test"],
+          "date": "2025-01-21 11:30:00",
+          "body": "<p>Yes, please proceed with the partial air freight shipment. Send the invoice for the additional costs.</p><p>This will help us meet our critical orders while waiting for the rest.</p>"
+        }
+      ]
+    },
+    {
+      "account_address": "support@acmetools.test",
+      "subject": "Rocket Skates - speed adjustment help",
+      "events": [
+        {
+          "type": "message",
+          "direction": "incoming",
+          "from": "carlos@construccion.test",
+          "to": ["support@acmetools.test"],
+          "date": "2025-01-22 13:00:00",
+          "body": "<p>Hello support team,</p><p>I bought the Rocket Skates RS-200 model but can't figure out how to adjust the speed. The manual is not clear. Right now they only have two modes: stopped or EXTREMELY FAST.</p><p>Help!<br>Carlos</p>"
+        },
+        {
+          "type": "assignment",
+          "assigned_to": "david@acmetools.test",
+          "date": "2025-01-22 13:10:00"
+        },
+        {
+          "type": "message",
+          "direction": "outgoing",
+          "sent_by": "david@acmetools.test",
+          "from": "support@acmetools.test",
+          "to": ["carlos@construccion.test"],
+          "date": "2025-01-22 13:45:00",
+          "body": "<p>Hi Carlos,</p><p>The RS-200 speed control can be tricky! The secret is in the heel pressure:</p><ol><li>Light heel tap = 5 mph</li><li>Medium pressure = 15 mph</li><li>Full heel press = 45 mph (EXTREMELY FAST mode)</li></ol><p>Practice in an open area with protective gear. The sensitivity adjustment screw is hidden under the left heel pad.</p><p>Pro tip: Start with the sensitivity turned way down!</p>"
+        },
+        {
+          "type": "label",
+          "label": "Product Guide",
+          "by": "david@acmetools.test",
+          "date": "2025-01-22 13:50:00"
+        },
+        {
+          "type": "archive",
+          "by": "david@acmetools.test",
+          "date": "2025-01-23 09:00:00"
+        }
+      ]
+    }
+  ]
+}

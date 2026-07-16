@@ -1,0 +1,363 @@
+{
+  "name": "ACME Tools",
+  "account_addresses": [
+    { "name": "Sales", "email_address": "sales@acmetools.test" },
+    { "name": "Support", "email_address": "support@acmetools.test" },
+    { "name": "Orders", "email_address": "orders@acmetools.test" },
+    { "name": "Hello", "email_address": "hello@acmetools.test" }
+  ],
+  "team_members": [
+    {
+      "name": "Sarah Chen",
+      "email": "sarah@acmetools.test",
+      "signature": "Sarah Chen<br><em>Sales Manager</em><br>ACME Tools - Quality Tools for Every Job",
+      "avatar_set": "f"
+    },
+    {
+      "name": "Mike Rodriguez",
+      "email": "mike@acmetools.test",
+      "signature": "Mike Rodriguez<br><em>Customer Success Lead</em><br>ACME Tools",
+      "avatar_set": "m"
+    },
+    {
+      "name": "Emma Thompson",
+      "email": "emma@acmetools.test",
+      "signature": "Emma Thompson<br><em>Operations Coordinator</em><br>ACME Tools",
+      "avatar_set": "f"
+    },
+    {
+      "name": "David Park",
+      "email": "david@acmetools.test",
+      "signature": "David Park<br><em>Technical Support Specialist</em><br>ACME Tools - We Make It Work",
+      "avatar_set": "m"
+    }
+  ],
+  "contacts": {
+    "carlos@construccion.test": { "name": "Carlos Mendez" },
+    "diane@probuilders.test": { "name": "Diane Foster" },
+    "richard@maintenance.test": { "name": "Richard Lee" },
+    "john.builder@construction.test": { "name": "John Builder" },
+    "lisa.wong@megamart.test": { "name": "Lisa Wong" },
+    "quality@steelforge.test": { "name": "Steel Forge QA" },
+    "frank@supplychainpro.test": { "name": "Frank Stevens" },
+    "nancy@hardwareplus.test": { "name": "Nancy Davis" },
+    "jenny@diycentral.test": { "name": "Jenny Liu" }
+  },
+  "conversations": [
+    {
+      "account_address": "sales@acmetools.test",
+      "subject": "Is there a new model coming out soon?",
+      "events": [
+        {
+          "type": "message",
+          "direction": "incoming",
+          "from": "carlos@construccion.test",
+          "to": ["sales@acmetools.test"],
+          "date": "2025-02-14 09:12:45",
+          "body": "<p>I heard that you had a new model hammer coming out in a few months. If I buy one now, can I return it and get the updated one later?</p><p>Your friend, Carlos</p>"
+        }
+      ]
+    },
+    {
+      "account_address": "support@acmetools.test",
+      "subject": "Issues with my portable hole",
+      "events": [
+        {
+          "type": "message",
+          "direction": "incoming",
+          "from": "diane@probuilders.test",
+          "to": ["support@acmetools.test"],
+          "date": "2025-02-13 09:12:45",
+          "body": "<p>I threw this hole down yesterday, and when I tried to drop something into it, the item just bounced back up and hit me</p><p>What gives?</p><p>I checked the manual and I can't figure out what I'm doing wrong.</p><p>Help!</p>"
+        },
+        {
+          "type": "ignore",
+          "by": "sarah@acmetools.test",
+          "date": "2025-02-13 09:32:52"
+        }
+      ]
+    },
+    {
+      "account_address": "support@acmetools.test",
+      "subject": "Thanks for your help!",
+      "events": [
+        {
+          "type": "message",
+          "direction": "incoming",
+          "from": "richard@maintenance.test",
+          "to": ["support@acmetools.test"],
+          "date": "2025-02-12 11:12:45",
+          "body": "<p>Just wanted to say thanks for your support last week -- my hammer is now hammering happily away!</p>"
+        }
+      ]
+    },
+    {
+      "account_address": "sales@acmetools.test",
+      "subject": "Bulk order inquiry - Rubber Hammers",
+      "events": [
+        {
+          "type": "message",
+          "direction": "incoming",
+          "from": "john.builder@construction.test",
+          "to": ["sales@acmetools.test"],
+          "date": "2025-01-15 09:30:00",
+          "body": "<p>Hi ACME Tools,</p><p>I'm interested in placing a bulk order for your famous rubber hammers. We need approximately 500 units for our construction crews.</p><p>Can you provide pricing for this quantity and estimated delivery time?</p><p>Thanks,<br>John Builder<br>Construction Manager</p>"
+        },
+        {
+          "type": "assignment",
+          "assigned_to": "sarah@acmetools.test",
+          "date": "2025-01-23 11:10:00"
+        },
+        {
+          "type": "label",
+          "label": "Major Account",
+          "by": "sarah@acmetools.test",
+          "date": "2025-01-23 11:11:00"
+        },
+        {
+          "type": "comment",
+          "by": "sarah@acmetools.test",
+          "date": "2025-01-23 11:15:00",
+          "body": "This is huge! MegaMart could become our largest retail partner. @emma can you run the numbers for this volume?"
+        },
+        {
+          "type": "comment",
+          "by": "emma@acmetools.test",
+          "date": "2025-01-23 11:30:00",
+          "body": "@sarah At wholesale rates with this volume, we're looking at roughly $142,000 in revenue. We have inventory for everything except the Instant Tunnels - only 50 in stock."
+        },
+        {
+          "type": "message",
+          "direction": "outgoing",
+          "sent_by": "sarah@acmetools.test",
+          "from": "sales@acmetools.test",
+          "to": ["lisa.wong@megamart.test"],
+          "date": "2025-01-23 14:00:00",
+          "body": "<p>Hi Lisa,</p><p>Fantastic to hear from MegaMart! Here's our wholesale pricing for the requested items:</p><ul><li>Portable Holes: $89.99 each (MSRP $149.99)</li><li>Instant Tunnels: $129.99 each (MSRP $219.99)</li><li>Giant Magnets: $1,979.99 each (MSRP $3,299.99)</li><li>Rubber Hammers: $9.99 each (MSRP $15.99)</li></ul><p>Total: $142,474.25</p><p>Terms: Net 30, 2% early payment discount, free shipping on orders over $100k</p><p>Note: We can fulfill most items immediately, but Instant Tunnels will ship in two batches.</p>"
+        },
+        {
+          "type": "message",
+          "direction": "incoming",
+          "from": "lisa.wong@megamart.test",
+          "to": ["sales@acmetools.test"],
+          "date": "2025-01-23 16:30:00",
+          "body": "<p>These terms work for us. Please prepare the purchase agreement. We'd also like to discuss an exclusive retail arrangement for the Portable Holes in the Northwest region.</p><p>Can we schedule a call next week?</p>"
+        },
+        {
+          "type": "message",
+          "direction": "outgoing",
+          "sent_by": "sarah@acmetools.test",
+          "from": "sales@acmetools.test",
+          "to": ["lisa.wong@megamart.test"],
+          "date": "2025-01-24 09:00:00",
+          "body": "<p>Excellent! I'll have our contracts team prepare the purchase agreement today.</p><p>I'm very interested in discussing the exclusive arrangement. How about Tuesday at 2 PM PT? I'll send a calendar invite.</p><p>Looking forward to a great partnership!</p>"
+        }
+      ]
+    },
+    {
+      "account_address": "hello@acmetools.test",
+      "subject": "Quality issue with rubber compound",
+      "events": [
+        {
+          "type": "message",
+          "direction": "outgoing",
+          "sent_by": "mike@acmetools.test",
+          "from": "hello@acmetools.test",
+          "to": ["quality@steelforge.test"],
+          "date": "2025-01-24 08:00:00",
+          "body": "<p>Quality Team at Steel Forge,</p><p>We've received the latest batch of rubber compound (Batch #SF-2025-019), but our QA testing shows it's not meeting specifications:</p><ul><li>Elasticity: 72% (spec: 85-90%)</li><li>Durability: Failed 50k cycle test</li><li>Color consistency: Varies within batch</li></ul><p>This is critical as we have major orders pending. Please investigate urgently.</p>"
+        },
+        {
+          "type": "assignment",
+          "assigned_to": "mike@acmetools.test",
+          "date": "2025-01-24 08:05:00"
+        },
+        {
+          "type": "label",
+          "label": "Quality Issue",
+          "by": "mike@acmetools.test",
+          "date": "2025-01-24 08:06:00"
+        },
+        {
+          "type": "message",
+          "direction": "incoming",
+          "from": "quality@steelforge.test",
+          "to": ["hello@acmetools.test"],
+          "date": "2025-01-24 10:30:00",
+          "body": "<p>ACME Tools,</p><p>We sincerely apologize for the quality issue. Our investigation found a calibration error in mixing equipment.</p><p>Immediate actions:</p><ol><li>Full batch recall - do not use SF-2025-019</li><li>Expedited replacement batch ships tomorrow</li><li>Sending QA manager to your facility Monday</li><li>Credit memo for 25% of order value</li></ol><p>We take full responsibility and are implementing additional quality checks.</p><p>Steel Forge QA Team</p>"
+        },
+        {
+          "type": "comment",
+          "by": "mike@acmetools.test",
+          "date": "2025-01-24 10:45:00",
+          "body": "@emma Good response from Steel Forge. The replacement timing works with our production schedule if it truly ships tomorrow."
+        },
+        {
+          "type": "message",
+          "direction": "outgoing",
+          "sent_by": "mike@acmetools.test",
+          "from": "hello@acmetools.test",
+          "to": ["quality@steelforge.test"],
+          "date": "2025-01-24 11:15:00",
+          "body": "<p>Thank you for the quick response and resolution plan. We accept these terms.</p><p>Please ensure the replacement batch includes documentation of all QA tests performed. We'll have our team ready to receive your QA manager on Monday.</p><p>We value our partnership and appreciate your accountability in this matter.</p>"
+        },
+        {
+          "type": "archive",
+          "by": "mike@acmetools.test",
+          "date": "2025-01-26 14:00:00"
+        }
+      ]
+    },
+    {
+      "account_address": "support@acmetools.test",
+      "subject": "Instant Tunnel - Certificate of Safety needed",
+      "events": [
+        {
+          "type": "message",
+          "direction": "incoming",
+          "from": "frank@supplychainpro.test",
+          "to": ["support@acmetools.test"],
+          "date": "2025-01-25 09:30:00",
+          "body": "<p>We purchased 10 Instant Tunnel kits for our mining operation. Our safety inspector needs certificates of safety and operational parameters before we can deploy them.</p><p>Order #ACM-44521</p><p>Frank Stevens<br>Supply Chain Pro Inc.</p>"
+        },
+        {
+          "type": "assignment",
+          "assigned_to": "david@acmetools.test",
+          "date": "2025-01-25 09:40:00"
+        },
+        {
+          "type": "message",
+          "direction": "outgoing",
+          "sent_by": "david@acmetools.test",
+          "from": "support@acmetools.test",
+          "to": ["frank@supplychainpro.test"],
+          "date": "2025-01-25 10:15:00",
+          "body": "<p>Hi Frank,</p><p>I'll email the safety certificates within the hour. The Instant Tunnel is certified for:</p><ul><li>Maximum depth: 500 feet</li><li>Width: 8-15 feet (adjustable)</li><li>Rock hardness: Up to 8 on Mohs scale</li><li>Auto-reinforcement system rated for 50 tons/sq ft</li></ul><p>For mining operations, please ensure you're using the industrial-grade stabilizers (included in your kit).</p>"
+        },
+        {
+          "type": "archive",
+          "by": "david@acmetools.test",
+          "date": "2025-01-25 14:00:00"
+        }
+      ]
+    },
+    {
+      "account_address": "sales@acmetools.test",
+      "subject": "Demo request - various products",
+      "events": [
+        {
+          "type": "message",
+          "direction": "incoming",
+          "from": "nancy@hardwareplus.test",
+          "to": ["sales@acmetools.test"],
+          "date": "2025-01-26 11:00:00",
+          "body": "<p>Hello,</p><p>Hardware Plus is considering adding ACME tools to our inventory. Could you arrange a demo of your most popular products? We're particularly interested in items that would appeal to contractors and serious DIYers.</p><p>We have 15 locations in the Southwest.</p><p>Nancy Davis<br>Purchasing Director</p>"
+        },
+        {
+          "type": "assignment",
+          "assigned_to": "sarah@acmetools.test",
+          "date": "2025-01-26 11:15:00"
+        },
+        {
+          "type": "comment",
+          "by": "sarah@acmetools.test",
+          "date": "2025-01-26 11:20:00",
+          "body": "@david Want to join me for another demo? Hardware Plus could be a great regional partner. We should show the portable hole, rubber hammers, and instant anvil."
+        },
+        {
+          "type": "comment",
+          "by": "david@acmetools.test",
+          "date": "2025-01-26 11:35:00",
+          "body": "@sarah Yes! Let's also bring the compact bridge - contractors love those. I'll prepare the demo kit."
+        },
+        {
+          "type": "message",
+          "direction": "outgoing",
+          "sent_by": "sarah@acmetools.test",
+          "from": "sales@acmetools.test",
+          "to": ["nancy@hardwareplus.test"],
+          "date": "2025-01-26 13:00:00",
+          "body": "<p>Hi Nancy,</p><p>We'd be delighted to demo our contractor favorites! Our most popular items for your market include:</p><ul><li>Portable Holes - Perfect for quick excavation</li><li>Rubber Hammers - Our #1 seller</li><li>Instant Anvils - Mobile metalworking solution</li><li>Compact Bridges - Ideal for construction sites</li></ul><p>We can bring our demo truck to your flagship location. Does next Thursday or Friday work for your team?</p>"
+        },
+        {
+          "type": "message",
+          "direction": "incoming",
+          "from": "nancy@hardwareplus.test",
+          "to": ["sales@acmetools.test"],
+          "date": "2025-01-26 15:30:00",
+          "body": "<p>Thursday works perfectly. Let's say 10 AM at our Phoenix flagship store. I'll have our key managers there.</p><p>Looking forward to seeing these innovative tools in action!</p>"
+        },
+        {
+          "type": "label",
+          "label": "Demo Scheduled",
+          "by": "sarah@acmetools.test",
+          "date": "2025-01-26 15:35:00"
+        },
+        {
+          "type": "archive",
+          "by": "sarah@acmetools.test",
+          "date": "2025-01-28 10:00:00"
+        }
+      ]
+    },
+    {
+      "account_address": "orders@acmetools.test",
+      "subject": "Emergency order - Earthquake Detector",
+      "events": [
+        {
+          "type": "message",
+          "direction": "incoming",
+          "from": "jenny@diycentral.test",
+          "to": ["orders@acmetools.test"],
+          "date": "2025-01-27 14:00:00",
+          "body": "<p>URGENT - We need 20 Earthquake Detectors (Model ED-700) shipped overnight to our California stores. Recent seismic activity has created huge demand.</p><p>Cost is not an issue - customer safety is priority.</p><p>Jenny Liu<br>DIY Central Operations</p>"
+        },
+        {
+          "type": "assignment",
+          "assigned_to": "emma@acmetools.test",
+          "date": "2025-01-27 14:05:00"
+        },
+        {
+          "type": "label",
+          "label": "Rush Order",
+          "by": "emma@acmetools.test",
+          "date": "2025-01-27 14:06:00"
+        },
+        {
+          "type": "comment",
+          "by": "emma@acmetools.test",
+          "date": "2025-01-27 14:10:00",
+          "body": "Checking warehouse... we have 18 units ready to ship. @mike can production expedite 2 more units today?"
+        },
+        {
+          "type": "comment",
+          "by": "mike@acmetools.test",
+          "date": "2025-01-27 14:20:00",
+          "body": "@emma Production can have 2 units ready by 4 PM. I'll personally oversee the QA testing."
+        },
+        {
+          "type": "message",
+          "direction": "outgoing",
+          "sent_by": "emma@acmetools.test",
+          "from": "orders@acmetools.test",
+          "to": ["jenny@diycentral.test"],
+          "date": "2025-01-27 14:45:00",
+          "body": "<p>Jenny,</p><p>Order confirmed. All 20 Earthquake Detectors will ship today via overnight express:</p><ul><li>18 units shipping at 3 PM</li><li>2 units shipping at 5 PM</li><li>All units will arrive by 10 AM tomorrow</li></ul><p>Tracking numbers will be sent within the hour. These units detect tremors up to 7.5 magnitude within 100-mile radius.</p><p>Stay safe!</p>"
+        },
+        {
+          "type": "message",
+          "direction": "incoming",
+          "from": "jenny@diycentral.test",
+          "to": ["orders@acmetools.test"],
+          "date": "2025-01-27 16:00:00",
+          "body": "<p>Perfect! Thank you for the incredibly fast response. Our customers will be relieved to have these safety devices available.</p>"
+        },
+        {
+          "type": "archive",
+          "by": "emma@acmetools.test",
+          "date": "2025-01-28 09:00:00"
+        }
+      ]
+    }
+  ]
+}

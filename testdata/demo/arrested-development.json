@@ -1,0 +1,756 @@
+{
+  "name": "Bluth Co",
+  "password": "banana-stand-arsonist",
+  "billing_email": "billing@bluth.company",
+  "account_addresses": [
+    { "name": "Contact", "email_address": "contact@bluth.company" },
+    { "name": "Illusions", "email_address": "illusions@bluth.company" },
+    { "name": "Fraud", "email_address": "fraud@bluth.company" },
+    { "name": "Estates", "email_address": "estates@bluth.company" }
+  ],
+  "team_members": [
+    {
+      "name": "Michael Bluth",
+      "email": "michael@bluth.company",
+      "signature": "Michael Bluth<br><em>CEO</em><br>The Bluth Company<br>There's always money in the banana stand",
+      "avatar_path": "test/fixtures/files/demo/michael.jpg"
+    },
+    {
+      "name": "Lucille Bluth",
+      "email": "lucille@bluth.company",
+      "signature": "Lucille Bluth<br><em>Board Chair</em><br>The Bluth Company",
+      "avatar_path": "test/fixtures/files/demo/lucille.jpg"
+    },
+    {
+      "name": "George Bluth Sr",
+      "email": "george@bluth.company",
+      "signature": "George Bluth Sr<br><em>Founder</em><br>The Bluth Company<br>No touching!",
+      "avatar_path": "test/fixtures/files/demo/george.jpg"
+    },
+    {
+      "name": "George Michael Bluth",
+      "email": "george_michael@bluth.company",
+      "signature": "George Michael Bluth<br><em>Mr. Manager</em><br>The Bluth Company",
+      "avatar_path": "test/fixtures/files/demo/george_michael.jpg"
+    },
+    {
+      "name": "Tobias Funke",
+      "email": "tobias@bluth.company",
+      "signature": "Dr. Tobias Fünke<br><em>Chief Creative Officer</em><br>The Bluth Company<br>Actor/Analyst/Therapist",
+      "avatar_path": "test/fixtures/files/demo/tobias.jpg"
+    },
+    {
+      "name": "Gob Bluth",
+      "email": "gob@bluth.company",
+      "signature": "Gob Bluth<br><em>Executive Vice President</em><br>The Bluth Company<br>Alliance of Magicians Member",
+      "avatar_path": "test/fixtures/files/demo/gob.jpg"
+    },
+    {
+      "name": "Buster Bluth",
+      "email": "buster@bluth.company",
+      "signature": "Buster Bluth<br><em>Special Projects</em><br>The Bluth Company",
+      "avatar_path": "test/fixtures/files/demo/buster.jpg"
+    }
+  ],
+  "labels": {
+    "Legal Matter": {
+      "color": "apricot",
+      "rule": "fraud@bluth.company"
+    },
+    "Stair Car": {
+      "color": "gooseberry"
+    },
+    "Magic!": {
+      "color": "grape",
+      "rule": "illusions@bluth.company"
+    }
+  },
+  "contacts": {
+    "bob@lawfirm.test": { "name": "Bob Loblaw" },
+    "barry@zuckerkorn.test": { "name": "Barry Zuckerkorn" },
+    "stan@sitwell.test": { "name": "Stan Sitwell" },
+    "sally@sitwell.test": { "name": "Sally Sitwell" },
+    "us@securities.test": { "name": "US Securities and Exchange Commission" },
+    "gene@parmesan.test": { "name": "Gene Parmesan" },
+    "blue@man.group.test": { "name": "Blue Man Group" },
+    "cops@city.test": { "name": "City Police Department" },
+    "austero@austero.test": { "name": "Lucille Austero" },
+    "wayne@jarvislaw.test": { "name": "Wayne Jarvis" },
+    "rita@tinytown.test": { "name": "Rita Leeds" },
+    "earl222@hotmail.test": { "name": "Earl Pops" }
+  },
+  "conversations": [
+    {
+      "account_address": "illusions@bluth.company",
+      "subject": "Legal Matter: Fire at Magic Performance",
+      "events": [
+        {
+          "type": "message",
+          "direction": "incoming",
+          "from": "bob@lawfirm.test",
+          "to": ["illusions@bluth.company"],
+          "date": "2025-01-12 10:00:00",
+          "body": "<p>Dear Gob,</p><p>I hope this email finds you well. I am writing to inform you about a recent legal matter that requires our immediate attention. It appears that during your latest magic performance, an unfortunate incident occurred. Specifically, a fire broke out, causing significant damage to the venue.</p><p>The venue is now suing you for damages, and they have cited negligence as the primary cause of the fire. They allege that your act involved open flames and that proper safety precautions were not observed. Needless to say, this is a serious matter that needs to be addressed promptly.</p><p>Please provide me with a detailed account of what happened during the performance. We need to understand the events leading up to the fire to formulate a defense strategy. Additionally, if you have any witnesses who can attest to the safety measures taken, that information would be invaluable.</p><p>Best regards,</p><p>Bob Loblaw<br>Attorney at Law<br>https://bobloblawlawblog.test</p>"
+        },
+        {
+          "type": "assignment",
+          "assigned_to": "gob@bluth.company",
+          "date": "2025-01-12 10:30:00"
+        },
+        {
+          "type": "label",
+          "label": "Legal Matter",
+          "by": "gob@bluth.company",
+          "date": "2025-01-12 10:31:00"
+        },
+        {
+          "type": "message",
+          "direction": "outgoing",
+          "sent_by": "gob@bluth.company",
+          "from": "illusions@bluth.company",
+          "to": ["bob@lawfirm.test"],
+          "date": "2025-01-12 11:00:00",
+          "body": "<p>Hey Bob,</p><p>Thanks for reaching out. I gotta say, this whole fire thing is a real bummer. My performances are usually a roaring success, but not literally! Anyway, here's what went down.</p><p>So, I'm in the middle of my famous 'Phoenix Rising' trick. It's a real showstopper, involves a lot of flash and bang. I had my pyrotechnics guy, Flamey McFlameface (real name), set up the fireworks. We did a run-through, and everything was fine. But during the actual performance, something must've gone haywire. Maybe the audience's excitement generated too much energy? You know how electrifying I can be on stage!</p><p>I do remember one thing—Tobias was there, trying to squeeze into his Blue Man Group suit backstage. It's possible he knocked over some equipment in his desperate bid for attention. Can we pin this on him somehow? He's always blue, maybe he should take the blame for the fire too!</p><p>Hope this helps.</p><p>Gob</p>"
+        },
+        {
+          "type": "message",
+          "direction": "incoming",
+          "from": "bob@lawfirm.test",
+          "to": ["illusions@bluth.company"],
+          "date": "2025-01-12 14:00:00",
+          "body": "<p>Dear Gob,</p><p>Thank you for your prompt response. While I appreciate your enthusiasm, your account raises more questions than it answers. It is crucial to have a coherent and credible defense. Blaming Tobias might not be the best strategy, given his history of, well, let's just say, peculiar behavior.</p><p>First, we need to establish whether Flamey McFlameface is a certified pyrotechnician. If not, this could complicate matters. Also, mentioning that Tobias was involved could indeed muddy the waters, but we need solid evidence of his involvement.</p><p>I suggest we gather statements from other performers or crew members who witnessed the events. We must also prepare for the possibility that the venue has surveillance footage. If you have any other insights or potential evidence that could work in our favor, now is the time to share.</p><p>Please refrain from performing any more fire-related tricks until we resolve this issue. The last thing we need is another incident.</p><p>Best regards,</p><p>Bob Loblaw<br>Attorney at Law<br>https://bobloblawlawblog.test</p>"
+        },
+        {
+          "type": "message",
+          "direction": "outgoing",
+          "sent_by": "gob@bluth.company",
+          "from": "illusions@bluth.company",
+          "to": ["bob@lawfirm.test"],
+          "date": "2025-01-12 15:30:00",
+          "body": "<p>Bob,</p><p>I hear you loud and clear. No more fire tricks for now. Though, I must say, you're really putting a damper on my \"Bluth's Breathtaking Bonfires\" tour idea. But, sacrifices must be made.</p><p>As for Flamey, he's certified… I think. He has a certificate of some sort, although it might be in sandwich artistry. I'll check. I'll also gather statements from the crew. Buster was there too, practicing his mother's panic face in case she showed up. He might have seen something.</p><p>Speaking of video footage, can we say the fire was part of the act? Like an unplanned but totally planned part of the show? We could spin this as a daring new performance art piece. \"Gob Bluth's Fiery Finale\" has a nice ring to it, don't you think?</p><p>I'll get to work on those witness statements. Let's make this lawsuit disappear!</p><p>Gob</p>"
+        },
+        {
+          "type": "message",
+          "direction": "incoming",
+          "from": "bob@lawfirm.test",
+          "to": ["illusions@bluth.company"],
+          "date": "2025-01-12 16:45:00",
+          "body": "<p>Dear Gob,</p><p>While your creative approach is admirable, we need to focus on a factual and legally sound defense. Turning the fire into a part of the act could backfire (no pun intended) if there is evidence to the contrary.</p><p>Let's start by confirming Flamey's certification and gathering those witness statements. Buster's testimony could be useful, but we need to ensure he stays focused—maybe remind him this isn't a role-playing scenario. If he gets too nervous, we could tell him it's a practice for one of your tricks.</p><p>I appreciate your cooperation. Together, we'll navigate through this. Just remember, no more impromptu fire shows until we've cleared this legal hurdle.</p><p>Best regards,</p><p>Bob Loblaw<br>Attorney at Law<br>https://bobloblawlawblog.test</p><p>P.S. Please refrain from suggesting any new pyrotechnic acts until further notice. The \"Bluth's Breathtaking Bonfires\" will have to wait.</p>"
+        },
+        {
+          "type": "message",
+          "direction": "outgoing",
+          "sent_by": "gob@bluth.company",
+          "from": "illusions@bluth.company",
+          "to": ["bob@lawfirm.test"],
+          "date": "2025-01-12 17:15:00",
+          "body": "<p>Bob,</p><p>Understood. I'll keep the fire contained for now. I'll work on getting Flamey's credentials and have Buster ready for his... I mean, our big legal debut.</p><p>By the way, if this lawsuit vanishes, maybe we can celebrate with a little magic show—sans fire, of course. A lawyer like you could use some excitement, right? I'll save a front-row seat for you.</p><p>Thanks for all your help. Let's turn this lawsuit into an illusion!</p><p>Gob</p>"
+        },
+        {
+          "type": "message",
+          "direction": "incoming",
+          "from": "bob@lawfirm.test",
+          "to": ["illusions@bluth.company"],
+          "date": "2025-01-12 18:00:00",
+          "body": "<p>Dear Gob,</p><p>I appreciate your enthusiasm and willingness to cooperate. Let's stay focused on resolving this issue first. Once we have everything sorted out, I might take you up on that magic show offer—without any pyrotechnics, of course.</p><p>Keep me updated on your progress with Flamey and Buster. We'll get through this, one step at a time.</p><p>Best regards,</p><p>Bob Loblaw<br>Attorney at Law<br>https://bobloblawlawblog.test</p>"
+        },
+        {
+          "type": "comment",
+          "by": "michael@bluth.company",
+          "date": "2025-01-12 18:30:00",
+          "body": "Please please please stop"
+        },
+        {
+          "type": "comment",
+          "by": "gob@bluth.company",
+          "date": "2025-01-12 18:35:00",
+          "body": "What? This is going great!"
+        }
+      ]
+    },
+    {
+      "account_address": "contact@bluth.company",
+      "subject": "Stair car",
+      "events": [
+        {
+          "type": "message",
+          "direction": "incoming",
+          "from": "sally@sitwell.test",
+          "to": ["contact@bluth.company"],
+          "date": "2025-01-26 16:00:00",
+          "body": "<p>Hi Michael,</p><p>I hope you're well. I've been meaning to return the stair car—it's been helpful, but I think it belongs with your family.</p><p>Also, I've been having doubts about my relationship with Tony Wonder. It's complicated, and I'm starting to feel it might not be right for me. I always appreciated your straightforward advice, and I could really use some perspective.</p><p>Let me know when you'd like the stair car back, and maybe we can catch up.</p><p>Best,<br>Sally</p>"
+        },
+        {
+          "type": "label",
+          "label": "Stair Car",
+          "by": "michael@bluth.company",
+          "date": "2025-01-26 16:30:00"
+        }
+      ]
+    },
+    {
+      "account_address": "contact@bluth.company",
+      "subject": "Status Update?",
+      "events": [
+        {
+          "type": "message",
+          "direction": "incoming",
+          "from": "stan@sitwell.test",
+          "to": ["contact@bluth.company"],
+          "date": "2025-01-22 09:00:00",
+          "body": "<p>Hey team,</p><p>I was wondering if you could provide me with an update on the status of the shared property plans we discussed earlier this quarter. A brief overview would suffice.</p><p>Best,<br>Stan</p>"
+        },
+        {
+          "type": "assignment",
+          "assigned_to": "michael@bluth.company",
+          "date": "2025-01-22 09:30:00"
+        },
+        {
+          "type": "comment",
+          "by": "michael@bluth.company",
+          "date": "2025-01-22 09:35:00",
+          "body": "Do we have anything we can tell Stan?"
+        },
+        {
+          "type": "comment",
+          "by": "george@bluth.company",
+          "date": "2025-01-22 09:40:00",
+          "body": "Not yet. I'm still trying to find those documents! 😉"
+        }
+      ]
+    },
+    {
+      "account_address": "contact@bluth.company",
+      "subject": "Legal Consultation",
+      "events": [
+        {
+          "type": "message",
+          "direction": "incoming",
+          "from": "barry@zuckerkorn.test",
+          "to": ["contact@bluth.company"],
+          "date": "2025-01-17 14:00:00",
+          "body": "<p>Hey Michael,</p><p>Hope you're hanging in there. I just got a call from the courthouse, and there's been a new development in your father's case. The prosecution has somehow gotten their hands on a bunch of documents they claim show more evidence of your dad's \"creative accounting.\" We need to review these ASAP.</p><p>Also, there's a hearing scheduled for next Tuesday at 10 AM. I know it's short notice, but we need to be prepared. I've scheduled a meeting for us tomorrow at my office to go over everything. Bring any documents you think might help, and if you have any questions, write them down so we can address them all in one go.</p><p>Lastly, a little heads-up—I think the judge might be one of those \"by the book\" types, so we'll need to be on our best behavior. And by that, I mean, let's try not to mention any of your dad's more... colorful business ventures.</p><p>See you tomorrow.</p><p>Barry</p>"
+        },
+        {
+          "type": "assignment",
+          "assigned_to": "michael@bluth.company",
+          "date": "2025-01-17 14:15:00"
+        },
+        {
+          "type": "message",
+          "direction": "outgoing",
+          "sent_by": "michael@bluth.company",
+          "from": "contact@bluth.company",
+          "to": ["barry@zuckerkorn.test"],
+          "date": "2025-01-17 15:00:00",
+          "body": "<p>Barry,</p><p>Thanks for the heads-up. I'll gather any relevant documents I can find and be at your office tomorrow. I appreciate you taking this on such short notice.</p><p>Regarding the judge, I'll do my best to keep everything as straightforward as possible. And don't worry, I'll make sure not to bring up any of Dad's questionable projects—especially not the whole \"Caged Wisdom\" prison self-help tapes incident.</p><p>See you tomorrow.</p><p>Michael</p>"
+        },
+        {
+          "type": "message",
+          "direction": "incoming",
+          "from": "barry@zuckerkorn.test",
+          "to": ["contact@bluth.company"],
+          "date": "2025-01-17 16:30:00",
+          "body": "<p>Michael,</p><p>Good call on avoiding the \"Caged Wisdom\" stuff—let's keep the focus on what we can defend. Also, a quick reminder: bring any communication you've had with the board or investors. The more info we have, the better.</p><p>And hey, just so you know, I've got a new strategy up my sleeve. It's a bit unconventional, but given our track record, I think it might just work.</p><p>See you tomorrow. Let's get your dad out of this mess.</p><p>Barry</p>"
+        },
+        {
+          "type": "message",
+          "direction": "outgoing",
+          "sent_by": "michael@bluth.company",
+          "from": "contact@bluth.company",
+          "to": ["barry@zuckerkorn.test"],
+          "date": "2025-01-17 17:00:00",
+          "body": "<p>Barry,</p><p>Thanks, I'll bring everything I have. I'm curious about this new strategy of yours—unconventional might be exactly what we need at this point.</p><p>Looking forward to our meeting tomorrow. Let's get this sorted out.</p><p>Michael</p>"
+        }
+      ]
+    },
+    {
+      "account_address": "contact@bluth.company",
+      "subject": "FAO Tobias Funke -- Termination of Employment",
+      "events": [
+        {
+          "type": "message",
+          "direction": "incoming",
+          "from": "blue@man.group.test",
+          "to": ["contact@bluth.company"],
+          "date": "2025-01-07 09:00:00",
+          "body": "<p>Dear Tobias,</p><p>We regret to inform you that, effective immediately, your employment with the Blue Man Group is terminated. This decision was not made lightly, but after careful consideration, we believe it is in the best interest of the group.</p><p>While we appreciate your enthusiasm and dedication, there have been ongoing concerns about your performance and adherence to the guidelines and artistic vision of the Blue Man Group. Despite several discussions and opportunities for improvement, these issues have not been adequately addressed.</p><p>We wish you all the best in your future endeavors.</p><p>Sincerely,</p><p>The Blue Man Group</p>"
+        },
+        {
+          "type": "assignment",
+          "assigned_to": "tobias@bluth.company",
+          "date": "2025-01-07 09:30:00"
+        },
+        {
+          "type": "message",
+          "direction": "outgoing",
+          "sent_by": "tobias@bluth.company",
+          "from": "contact@bluth.company",
+          "to": ["blue@man.group.test"],
+          "date": "2025-01-07 11:00:00",
+          "body": "<p>Dear Blue Man Group,</p><p>I must say, this news comes as quite a shock. I have always considered myself a vital part of the blue family. My dedication to embodying the essence of a Blue Man has been unwavering, and I truly believed I brought a unique flair to the performance.</p><p>I understand that there may have been some... unorthodox moments in my performances, but isn't art about pushing boundaries? I recall a certain incident involving a tube of blue paint and a very confused audience member—true, it may have been a bit too avant-garde, but I was only trying to innovate!</p><p>Is there any chance we can discuss this further? Perhaps there's a way I can better align with the group's vision. I am more than willing to undergo additional training or even take on a mentorship with one of the senior Blue Men.</p><p>Please reconsider. Being a Blue Man is not just a job for me—it's a way of life.</p><p>Best regards,</p><p>Dr. Tobias Fünke</p>"
+        },
+        {
+          "type": "message",
+          "direction": "incoming",
+          "from": "blue@man.group.test",
+          "to": ["contact@bluth.company"],
+          "date": "2025-01-07 14:00:00",
+          "body": "<p>Sorry, no.</p>"
+        }
+      ]
+    },
+    {
+      "account_address": "contact@bluth.company",
+      "subject": "Notice of Impoundment – Stair Car",
+      "events": [
+        {
+          "type": "message",
+          "direction": "incoming",
+          "from": "cops@city.test",
+          "to": ["contact@bluth.company"],
+          "date": "2025-01-24 08:00:00",
+          "body": "<p>Dear Mr. Bluth,</p><p>We are writing to inform you that your vehicle, a stair car with license plate number BLU-TH01, has been impounded due to multiple violations of city parking regulations. Specifically, the stair car was found parked in a no-parking zone and obstructing pedestrian pathways on several occasions.</p><p>To retrieve your vehicle, you must visit the City Impound Lot located at 1234 Main Street, between the hours of 8:00 AM and 5:00 PM, Monday through Friday. Please bring proof of ownership and a valid photo ID. Additionally, there will be a fee for the impoundment and any accrued fines.</p><p>Failure to retrieve the vehicle within 30 days will result in it being auctioned off to cover the costs.</p><p>For any questions or to make arrangements, please contact our office at (555) 123-4567.</p><p>Sincerely,</p><p>Jane Parker<br>City Parking Enforcement</p>"
+        },
+        {
+          "type": "assignment",
+          "assigned_to": "michael@bluth.company",
+          "date": "2025-01-24 08:30:00"
+        },
+        {
+          "type": "comment",
+          "by": "michael@bluth.company",
+          "date": "2025-01-24 08:35:00",
+          "body": "Was this Gob?? Dammit. I'll take care of this."
+        },
+        {
+          "type": "label",
+          "label": "Stair Car",
+          "by": "michael@bluth.company",
+          "date": "2025-01-24 08:36:00"
+        },
+        {
+          "type": "archive",
+          "by": "michael@bluth.company",
+          "date": "2025-01-24 17:00:00"
+        }
+      ]
+    },
+    {
+      "account_address": "contact@bluth.company",
+      "subject": "My Darling",
+      "events": [
+        {
+          "type": "message",
+          "direction": "incoming",
+          "from": "austero@austero.test",
+          "to": ["contact@bluth.company"],
+          "date": "2025-01-22 11:00:00",
+          "body": "<p>Dearest Buster,</p><p>I hope this email finds you in good spirits, my sweet boy. It feels like an eternity since I last saw your adorable face. I simply cannot bear another day without your delightful company. Would you do me the great honor of joining me for lunch this week? Perhaps Thursday at noon?</p><p>Additionally, I have some thrilling news! I'm organizing a charity gala, and naturally, I cannot imagine doing it without my most cherished companion by my side. Your presence would undoubtedly make the evening unforgettable. Maybe after lunch, you could come over to my place, and we could brainstorm ideas? I've always admired your creative flair.</p><p>Please let me know if Thursday works for you. I simply cannot wait to see you.</p><p>With all my affection,</p><p>Lucille Austero (Lucille Two)</p>"
+        },
+        {
+          "type": "assignment",
+          "assigned_to": "buster@bluth.company",
+          "date": "2025-01-22 11:15:00"
+        },
+        {
+          "type": "message",
+          "direction": "outgoing",
+          "sent_by": "buster@bluth.company",
+          "from": "contact@bluth.company",
+          "to": ["austero@austero.test"],
+          "date": "2025-01-22 12:00:00",
+          "body": "<p>Dear Lucille Two,</p><p>I am beyond excited! Helping you is always such a pleasure. Perhaps we could incorporate a \"Motherboy\" theme? It's always been my favorite. And of course, I'll come over to your place afterward—what better way to spend the afternoon than with you?</p><p>Counting the moments until Thursday.</p><p>Your loving Buster</p>"
+        }
+      ]
+    },
+    {
+      "account_address": "contact@bluth.company",
+      "subject": "Remember the Ostrich?",
+      "events": [
+        {
+          "type": "message",
+          "direction": "incoming",
+          "from": "barry@zuckerkorn.test",
+          "to": ["contact@bluth.company"],
+          "date": "2025-01-24 10:00:00",
+          "body": "<p>Hey George,</p><p>You'll never guess what I ran into yesterday – an ostrich! Remember that time we tried to start an ostrich farm? Good times, even if it did end in chaos.</p><p>Anyway, it got me thinking about all our old schemes. How's life treating you? Hope you're not getting into any new animal-related businesses without me!</p><p>Let's catch up soon. Maybe we can brainstorm the next big thing – no ostriches this time, though.</p><p>Best,<br>Barry</p>"
+        },
+        {
+          "type": "assignment",
+          "assigned_to": "george@bluth.company",
+          "date": "2025-01-24 10:30:00"
+        },
+        {
+          "type": "message",
+          "direction": "outgoing",
+          "sent_by": "george@bluth.company",
+          "from": "contact@bluth.company",
+          "to": ["barry@zuckerkorn.test"],
+          "date": "2025-01-24 11:00:00",
+          "body": "<p>Barry,</p><p>Ah, the ostrich farm – those were the days! Who knew they'd be so aggressive? Life's been its usual rollercoaster. No new animal ventures, but I did have an incident with a goat last week. Don't ask.</p><p>We definitely need to catch up. How about we meet up at that petting zoo where it all began? Just kidding – tacos next Thursday at 1 PM?</p><p>Looking forward to the next crazy idea we come up with.</p><p>Cheers,<br>George</p>"
+        },
+        {
+          "type": "message",
+          "direction": "incoming",
+          "from": "barry@zuckerkorn.test",
+          "to": ["contact@bluth.company"],
+          "date": "2025-01-24 14:00:00",
+          "body": "<p>George,</p><p>Tacos next Thursday at 1 PM sounds perfect! Let's leave the petting zoo memories where they belong – in the past. Though, if you've got any new goat stories, I'm all ears.</p><p>Can't wait to see what kind of trouble we can brainstorm over lunch.</p><p>Best,<br>Barry</p>"
+        },
+        {
+          "type": "archive",
+          "by": "george_michael@bluth.company",
+          "date": "2025-01-25 09:00:00"
+        }
+      ]
+    },
+    {
+      "account_address": "contact@bluth.company",
+      "subject": "Security Update",
+      "events": [
+        {
+          "type": "message",
+          "direction": "incoming",
+          "from": "gene@parmesan.test",
+          "to": ["contact@bluth.company"],
+          "date": "2025-01-24 15:00:00",
+          "body": "<p>Mrs. Bluth,</p><p>Gene Parmesan here. I wanted to give you an update on the new security measures you asked me to implement. Everything is in place and working as expected. I also took the liberty of adding a few extra precautions given recent events.</p><p>If you have any questions or need further adjustments, don't hesitate to let me know. Always happy to help keep the Bluth family safe and sound.</p><p>Best regards,<br>Gene Parmesan</p>"
+        },
+        {
+          "type": "assignment",
+          "assigned_to": "lucille@bluth.company",
+          "date": "2025-01-24 15:15:00"
+        },
+        {
+          "type": "message",
+          "direction": "outgoing",
+          "sent_by": "lucille@bluth.company",
+          "from": "contact@bluth.company",
+          "to": ["gene@parmesan.test"],
+          "date": "2025-01-24 16:00:00",
+          "body": "<p>Gene,</p><p>Oh, Gene, you startled me! Even in an email, you're so sneaky. Thank you for the update and the extra precautions. With everything going on, it's good to know someone competent is on the job.</p><p>I'll let you know if anything else comes up. Keep up the good work.</p><p>Lucille</p>"
+        },
+        {
+          "type": "message",
+          "direction": "incoming",
+          "from": "gene@parmesan.test",
+          "to": ["contact@bluth.company"],
+          "date": "2025-01-24 16:30:00",
+          "body": "<p>Mrs. Bluth,</p><p>Glad to hear you're satisfied with the measures. I aim to please – and to surprise! Feel free to reach out anytime. Stay safe.</p><p>Best,<br>Gene Parmesan</p>"
+        },
+        {
+          "type": "archive",
+          "by": "lucille@bluth.company",
+          "date": "2025-01-25 10:00:00"
+        }
+      ]
+    },
+    {
+      "account_address": "contact@bluth.company",
+      "subject": "Inquiry Regarding Bluth Company Annual Charity Event",
+      "events": [
+        {
+          "type": "message",
+          "direction": "incoming",
+          "from": "austero@austero.test",
+          "to": ["contact@bluth.company"],
+          "date": "2025-01-24 12:00:00",
+          "body": "<p>Dear Board Members,</p><p>I hope this message finds you well. I am writing to inquire about the Bluth Company's plans for the annual charity event this year. Given our longstanding tradition of community involvement and philanthropy, I believe it is essential to begin preparations as early as possible.</p><p>Could you please provide an update on the proposed date, venue, and theme for this year's event? Additionally, I would be happy to assist with the planning and coordination if needed.</p><p>Looking forward to your prompt response.</p><p>Warm regards,</p><p>Lucille Austero<br>Vice President, Austero Bluth Company</p>"
+        },
+        {
+          "type": "assignment",
+          "assigned_to": "lucille@bluth.company",
+          "date": "2025-01-24 12:30:00"
+        },
+        {
+          "type": "message",
+          "direction": "outgoing",
+          "sent_by": "lucille@bluth.company",
+          "from": "contact@bluth.company",
+          "to": ["austero@austero.test"],
+          "date": "2025-01-24 13:00:00",
+          "body": "<p>Dear Lucille,</p><p>How nice to hear from you. I trust you're keeping well.</p><p>Regarding the annual charity event, rest assured that the Bluth Company has everything under control. As usual, the event will be nothing short of spectacular. We are currently finalizing the details, and you will be informed in due course.</p><p>While I appreciate your offer to assist with the planning, I assure you that we have a competent team handling everything.</p><p>Thank you for your continued interest in our affairs.</p><p>Best,</p><p>Lucille Bluth<br>President, Bluth Company</p>"
+        },
+        {
+          "type": "archive",
+          "by": "lucille@bluth.company",
+          "date": "2025-01-25 11:00:00"
+        }
+      ]
+    },
+    {
+      "account_address": "contact@bluth.company",
+      "subject": "Issue with Bluth Company Stair Car",
+      "events": [
+        {
+          "type": "message",
+          "direction": "incoming",
+          "from": "cops@city.test",
+          "to": ["contact@bluth.company"],
+          "date": "2025-01-21 14:00:00",
+          "body": "<p>To the Bluth Company,</p><p>We hope this message finds you well. This is to inform you of an incident involving your company's stair car.</p><p>Earlier today, officers responded to reports of the Bluth Company stair car obstructing traffic in downtown Newport Beach. The vehicle was found parked illegally, causing significant disruption and posing a safety hazard. Additionally, it was noted that the stair car was left unattended and unsecured.</p><p>We urge you to take immediate corrective actions to prevent future occurrences. Please ensure that the stair car is parked in designated areas and secured properly when not in use. Failure to comply with city parking regulations may result in fines or further legal action.</p><p>Thank you for your attention to this matter.</p><p>Sincerely,</p><p>Officer Ramirez<br>Newport Beach Police Department</p>"
+        },
+        {
+          "type": "assignment",
+          "assigned_to": "michael@bluth.company",
+          "date": "2025-01-21 14:30:00"
+        },
+        {
+          "type": "comment",
+          "by": "michael@bluth.company",
+          "date": "2025-01-21 14:35:00",
+          "body": "I've taken care of this."
+        },
+        {
+          "type": "label",
+          "label": "Stair Car",
+          "by": "michael@bluth.company",
+          "date": "2025-01-21 14:36:00"
+        },
+        {
+          "type": "archive",
+          "by": "michael@bluth.company",
+          "date": "2025-01-22 09:00:00"
+        }
+      ]
+    },
+    {
+      "account_address": "fraud@bluth.company",
+      "subject": "Urgent: Regarding an Active Legal Matter",
+      "events": [
+        {
+          "type": "message",
+          "direction": "incoming",
+          "from": "bob@lawfirm.test",
+          "to": ["fraud@bluth.company"],
+          "date": "2025-01-15 10:00:00",
+          "body": "<p>Dear Bluth Company Executives,</p><p>I hope this email finds you well. I'm reaching out to discuss an active legal matter that requires immediate attention from your team. It pertains to the recent allegations of copyright infringement related to the use of the \"Mr. Manager\" title in your marketing materials.</p><p>Please let me know a suitable time for us to discuss this further.</p><p>Best regards,</p><p>Bob Loblaw<br>Loblaw, Loblaw & Loblaw Law Firm</p>"
+        },
+        {
+          "type": "assignment",
+          "assigned_to": "michael@bluth.company",
+          "date": "2025-01-15 10:30:00"
+        },
+        {
+          "type": "message",
+          "direction": "outgoing",
+          "sent_by": "michael@bluth.company",
+          "from": "fraud@bluth.company",
+          "to": ["bob@lawfirm.test"],
+          "date": "2025-01-15 11:00:00",
+          "body": "<p>Dear Bob,</p><p>Thanks for bringing this to our attention. We take copyright issues very seriously here at the Bluth Company. I'll discuss this matter with our team and get back to you soon with a plan of action.</p><p>Best regards,</p><p>Michael Bluth<br>Bluth Company</p>"
+        },
+        {
+          "type": "message",
+          "direction": "incoming",
+          "from": "bob@lawfirm.test",
+          "to": ["fraud@bluth.company"],
+          "date": "2025-01-15 14:00:00",
+          "body": "<p>Michael,</p><p>I appreciate your prompt response. Please ensure your team understands the gravity of the situation. We wouldn't want this to escalate into a \"final countdown\" situation, if you catch my drift.</p><p>Looking forward to hearing back from you soon.</p><p>Best regards,</p><p>Bob Loblaw</p>"
+        },
+        {
+          "type": "message",
+          "direction": "outgoing",
+          "sent_by": "michael@bluth.company",
+          "from": "fraud@bluth.company",
+          "to": ["bob@lawfirm.test"],
+          "date": "2025-01-15 15:00:00",
+          "body": "<p>Bob,</p><p>Rest assured, we're taking this seriously. We'll handle it with the utmost professionalism. I'll keep you updated on our progress, though hopefully, it won't come to a \"final countdown.\" We prefer to keep our legal matters in the realm of \"minor hiccups.\"</p><p>Thanks again,</p><p>Michael Bluth</p>"
+        },
+        {
+          "type": "message",
+          "direction": "incoming",
+          "from": "bob@lawfirm.test",
+          "to": ["fraud@bluth.company"],
+          "date": "2025-01-15 16:00:00",
+          "body": "<p>Michael,</p><p>Glad to hear it. Let's keep the countdowns strictly to New Year's Eve celebrations, shall we? Looking forward to resolving this matter amicably.</p><p>Best regards,</p><p>Bob Loblaw</p>"
+        },
+        {
+          "type": "archive",
+          "by": "michael@bluth.company",
+          "date": "2025-01-16 10:00:00"
+        }
+      ]
+    },
+    {
+      "account_address": "contact@bluth.company",
+      "subject": "My Cool Idea!!",
+      "events": [
+        {
+          "type": "message",
+          "direction": "incoming",
+          "from": "rita@tinytown.test",
+          "to": ["contact@bluth.company"],
+          "date": "2025-01-10 11:00:00",
+          "body": "<p>Hi Bluths,</p><p>My name is Rita Leeds and I have a really really cool idea!! I want to make a town on the ocean where everyone can have fun and eat ice cream all day long!! It will be the best town ever!! Can you help me make it happen?</p><p>Thanks,<br>Rita 🍦🌊</p>"
+        },
+        {
+          "type": "assignment",
+          "assigned_to": "michael@bluth.company",
+          "date": "2025-01-10 11:30:00"
+        },
+        {
+          "type": "message",
+          "direction": "outgoing",
+          "sent_by": "michael@bluth.company",
+          "from": "contact@bluth.company",
+          "to": ["rita@tinytown.test"],
+          "date": "2025-01-10 12:00:00",
+          "body": "<p>Hi Rita,</p><p>Thank you for reaching out with your idea! It sounds like a fun project. Can you please provide more details about your vision for the town on the ocean? I'd love to learn more about what you have in mind.</p><p>Best regards,<br>Michael Bluth</p>"
+        },
+        {
+          "type": "message",
+          "direction": "incoming",
+          "from": "rita@tinytown.test",
+          "to": ["contact@bluth.company"],
+          "date": "2025-01-10 13:00:00",
+          "body": "<p>Hi Michael,</p><p>Yay!! I'm so excited you want to hear more about my town idea!! 🎉🎉 So, in my town, there will be big big roller coasters, and giant slides that go into the ocean!! And lots and lots of candy shops with free candy for everyone!! Isn't that super cool?</p><p>Thanks for listening!</p><p>Rita 🍭🎢🌊</p>"
+        },
+        {
+          "type": "message",
+          "direction": "outgoing",
+          "sent_by": "michael@bluth.company",
+          "from": "contact@bluth.company",
+          "to": ["rita@tinytown.test"],
+          "date": "2025-01-10 14:00:00",
+          "body": "<p>Hi Rita,</p><p>Wow, your idea sounds incredibly fun and exciting! I can see how it would attract a lot of people. Let's schedule a meeting to discuss this further and explore the feasibility of bringing your vision to life. How does that sound?</p><p>Looking forward to hearing from you,<br>Michael Bluth</p>"
+        },
+        {
+          "type": "archive",
+          "by": "michael@bluth.company",
+          "date": "2025-01-11 10:00:00"
+        }
+      ]
+    },
+    {
+      "account_address": "contact@bluth.company",
+      "subject": "The cornballer",
+      "events": [
+        {
+          "type": "message",
+          "direction": "incoming",
+          "from": "earl222@hotmail.test",
+          "to": ["contact@bluth.company"],
+          "date": "2024-12-24 13:00:00",
+          "body": "<p>I am writing to inquire about the availability of your \"Cornballer\" product. As a devoted fan of your company's innovations, I am eager to purchase one for my kitchen. Could you please provide information on where and how I can acquire one?</p><p>Thanks,<br>Earl</p>"
+        },
+        {
+          "type": "assignment",
+          "assigned_to": "george@bluth.company",
+          "date": "2024-12-24 13:30:00"
+        },
+        {
+          "type": "message",
+          "direction": "outgoing",
+          "sent_by": "george@bluth.company",
+          "from": "contact@bluth.company",
+          "to": ["earl222@hotmail.test"],
+          "date": "2024-12-24 14:00:00",
+          "body": "<p>Dear Earl,</p><p>Thank you for reaching out to us regarding the Cornballer. Unfortunately, due to safety concerns and <a href=\"https://example.com\">various legal issues</a>, we had to discontinue the production and sale of the Cornballer. We appreciate your interest, but we cannot offer it for purchase.</p><p>Is there anything else from <a href=\"https://example.com\">our product line</a> that I can assist you with?</p><p>Best regards,<br>George Bluth<br>Bluth Company</p>"
+        },
+        {
+          "type": "message",
+          "direction": "incoming",
+          "from": "earl222@hotmail.test",
+          "to": ["contact@bluth.company"],
+          "date": "2024-12-24 15:00:00",
+          "body": "<p>George,</p><p>Thank you for your prompt response. I'm disappointed to hear about the Cornballer's unavailability, but safety first, I suppose! Can you recommend any alternative kitchen gadgets from the Bluth Company that might add some excitement to my culinary adventures?</p><p>Looking forward to your suggestions,<br>Earl</p>"
+        },
+        {
+          "type": "message",
+          "direction": "outgoing",
+          "sent_by": "george@bluth.company",
+          "from": "contact@bluth.company",
+          "to": ["earl222@hotmail.test"],
+          "date": "2024-12-24 16:00:00",
+          "body": "<p>Earl,</p><p>Absolutely! While the Cornballer may be off the table, we have <a href=\"https://example.com\">a wide range of other products</a> that could spice up your kitchen. From the \"Skip's Scramble\" microwave breakfast maker to the \"Gob's Forget-Me-Now\" memory erasing blender (just kidding about that last one), we have something for every culinary enthusiast.</p><p>Let me know if anything catches your eye, and I'll be happy to assist you further.</p><p>Best regards,<br>George</p>"
+        },
+        {
+          "type": "archive",
+          "by": "george@bluth.company",
+          "date": "2024-12-25 10:00:00"
+        }
+      ]
+    },
+    {
+      "account_address": "contact@bluth.company",
+      "subject": "Proposal for Collaboration",
+      "events": [
+        {
+          "type": "message",
+          "direction": "incoming",
+          "from": "stan@sitwell.test",
+          "to": ["contact@bluth.company"],
+          "date": "2024-12-14 10:00:00",
+          "body": "<p>To the Bluth Company Board,</p><p>I hope this message finds you well. I am reaching out to propose a potential collaboration between Sitwell Enterprises and the Bluth Company. I believe that by leveraging our respective strengths, we can create a mutually beneficial partnership that will drive growth and innovation for both of our companies.</p><p>Please let me know a convenient time for a meeting to discuss this opportunity in more detail.</p><p>Best regards,</p><p>Stan Sitwell<br>CEO, Sitwell Enterprises</p>"
+        },
+        {
+          "type": "assignment",
+          "assigned_to": "george@bluth.company",
+          "date": "2024-12-14 10:30:00"
+        },
+        {
+          "type": "message",
+          "direction": "outgoing",
+          "sent_by": "george@bluth.company",
+          "from": "contact@bluth.company",
+          "to": ["stan@sitwell.test"],
+          "date": "2024-12-14 11:00:00",
+          "body": "<p>Stan,</p><p>We don't need your help or your phony partnerships. The Bluth Company is doing just fine without your \"assistance.\"</p><p>Save your proposals for someone who actually needs them.</p><p>George Sr.</p>"
+        },
+        {
+          "type": "comment",
+          "by": "george@bluth.company",
+          "date": "2024-12-14 11:05:00",
+          "body": "Can you believe the nerve of this hairless freak?"
+        },
+        {
+          "type": "archive",
+          "by": "george@bluth.company",
+          "date": "2024-12-15 09:00:00"
+        }
+      ]
+    },
+    {
+      "account_address": "fraud@bluth.company",
+      "subject": "Urgent: Pending Legal Matter Requiring Immediate Attention",
+      "events": [
+        {
+          "type": "message",
+          "direction": "incoming",
+          "from": "wayne@jarvislaw.test",
+          "to": ["fraud@bluth.company"],
+          "date": "2025-01-22 15:00:00",
+          "body": "<p>To the Bluth Company Board of Directors,</p><p>I hope this message finds you well. I am writing to address an urgent legal matter that requires our immediate and focused attention.</p><p>As you are aware, I have been appointed to handle the legal intricacies currently facing the Bluth Company. In my capacity as an extremely professional lawyer, I must stress the importance of adhering to a meticulous and efficient approach to resolve the ongoing issues. The pending legal matter pertains to recent developments in the investigation led by the SEC, which has escalated significantly in the past week.</p><p>I have outlined below the immediate actions required from each department to ensure full compliance and to facilitate a swift resolution:</p><p>- Document Submission: All relevant departments must submit the requested financial documents, including but not limited to quarterly earnings reports, tax filings, and expense records, by close of business tomorrow. Non-compliance will result in immediate legal repercussions.</p><p>- Internal Audit: An internal audit will be conducted starting Monday. Each department head must cooperate fully with the audit team and provide unrestricted access to all necessary files and information. This is non-negotiable.</p><p>- Legal Review Meeting: A mandatory meeting is scheduled for Friday at 10:00 AM in the main conference room. Attendance is compulsory for all senior management. We will review our current legal standing, address any gaps in compliance, and outline our strategy moving forward.</p><p>Communication Protocol: Effective immediately, all external communications related to this matter must be channeled through my office. Unauthorized statements or disclosures will be considered a breach of protocol and dealt with accordingly.</p><p>I trust that each of you understands the gravity of the situation and will act promptly and efficiently. Our objective is to navigate this legal challenge with the utmost professionalism and to safeguard the interests of the Bluth Company.</p><p>Please confirm receipt of this email and your compliance with the outlined actions.</p><p>Thank you for your prompt attention to this matter.</p><p>Best regards,</p><p>Wayne Jarvis<br>Professional Attorney<br>Bluth Company Legal Counsel</p><p>---</p><p>This email is intended for the designated recipient(s) and may contain privileged and confidential information. If you are not the intended recipient, please notify the sender immediately and delete this message. Any unauthorized use or dissemination of this communication is strictly prohibited.</p>"
+        },
+        {
+          "type": "assignment",
+          "assigned_to": "buster@bluth.company",
+          "date": "2025-01-22 15:30:00"
+        },
+        {
+          "type": "comment",
+          "by": "buster@bluth.company",
+          "date": "2025-01-22 15:35:00",
+          "body": "This sounds too hard."
+        },
+        {
+          "type": "archive",
+          "by": "buster@bluth.company",
+          "date": "2025-01-22 16:00:00"
+        },
+        {
+          "type": "unarchive",
+          "by": "michael@bluth.company",
+          "date": "2025-01-22 16:30:00"
+        },
+        {
+          "type": "assignment",
+          "assigned_to": "michael@bluth.company",
+          "date": "2025-01-22 16:35:00"
+        }
+      ]
+    }
+  ]
+}
