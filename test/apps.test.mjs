@@ -48,6 +48,7 @@ import {
   groupAppsFor,
   groupCapableApps,
   appGlyphInto,
+  installGroupApp,
   spaceAppsApp,
   spaceAppsFor,
   spaceCapableApps,
@@ -749,6 +750,33 @@ await test("board: close hides the panel without touching strokes; idempotent", 
   s = boardReduce(s, { type: "board.open" });
   assert.equal(s.open, true);
   assert.equal(s.strokes.length, 1);
+});
+
+await test("installGroupApp adds the app and, for openEvent apps (board), opens it too", async () => {
+  resetThread("installGroupChat1");
+  const sent = [];
+  setEmitTransport((threadId, event) => (sent.push({ threadId, event }), Promise.resolve(true)));
+  assert.equal(await installGroupApp("installGroupChat1", boardApp), true);
+  assert.deepEqual(sent.map((s) => s.event.type), ["groupapps.add", "board.open"]);
+  assert.ok(sent.every((s) => s.threadId === "installGroupChat1"));
+});
+
+await test("installGroupApp is a no-op when the app is already added — no re-add, no re-open", async () => {
+  resetThread("installGroupChat2");
+  foldEvent("installGroupChat2", { type: "groupapps.add", app: "board", name: "Ana" }, { id: 1 });
+  assert.ok(groupAppsFor("installGroupChat2").some((a) => a.name === "board"));
+  const sent = [];
+  setEmitTransport((threadId, event) => (sent.push(event), Promise.resolve(true)));
+  assert.equal(await installGroupApp("installGroupChat2", boardApp), true);
+  assert.equal(sent.length, 0, "already added — nothing re-emitted, including no re-open");
+});
+
+await test("installGroupApp doesn't fire an openEvent for apps that don't declare one (poll)", async () => {
+  resetThread("installGroupChat3");
+  const sent = [];
+  setEmitTransport((threadId, event) => (sent.push(event), Promise.resolve(true)));
+  assert.equal(await installGroupApp("installGroupChat3", pollApp), true);
+  assert.deepEqual(sent.map((e) => e.type), ["groupapps.add"]);
 });
 
 await test("board: owned types are exactly open/close/stroke/clear", () => {

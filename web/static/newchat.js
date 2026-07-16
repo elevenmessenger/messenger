@@ -6,7 +6,7 @@ import { ICON_WRENCH } from "/static/icons.js";
 import { session, roster, myUserId, threads, threadKeys, threadApp, activeId, nicknames, threadName, threadKeyB64, hidden, dmClosed, embed, setActiveId, ENABLE_BOTS, ENABLE_APPS, ENABLE_MEMBER_APPS, PLACES_UI, instanceKey, ws, tiers, tierKeys, tierKeyB64 } from "/static/shellstate.js";
 import { avatarFor, avatarEl, paintAvatar } from "/static/avatars.js";
 import { decrypt, encrypt, generateKey, importKey, wrapThreadKey } from "/static/crypto.js";
-import { appGlyphInto, personalApps, groupCapableApps, emitAppEvent } from "/static/apps.js";
+import { appGlyphInto, personalApps, groupCapableApps, appByName, installGroupApp } from "/static/apps.js";
 import { rosterLabel, publishedLabel, rosterMatches, rosterPresence, setPresenceLine, agentTag, pickerName, pickerSection } from "/static/rosterui.js";
 
 // ---- new chat (roster picker) -------------------------------------------
@@ -494,7 +494,8 @@ const disc = document.createElement("button");
             // Birth apps ride the fresh log; best-effort in order — a failed
             // add is recoverable from ⋮ → Apps, never a failed group.
             for (const name of birthApps) {
-              await emitAppEvent(tid, { type: "groupapps.add", app: name }).catch(() => {});
+              const app = appByName(name);
+              if (app) await installGroupApp(tid, app).catch(() => {});
             }
             return tid;
           })(),
