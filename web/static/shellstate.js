@@ -13,6 +13,22 @@ export const ENABLE_AI = gateMeta("enable-ai");
 export const ENABLE_BOTS = gateMeta("enable-bots");
 export const ENABLE_APPS = gateMeta("enable-apps");
 export const ENABLE_MEMBER_APPS = gateMeta("enable-member-apps");
+// The places-UI experiment gate — OFF by default, and deliberately NOT a
+// server gate: it hides the multi-place app surfaces (the focus-and-explain
+// Apps sheet, the ＋ picker's places doorway, the space menu's directory)
+// while the machinery underneath stays live for experiments. Flip it
+// per-device from the console: localStorage.lchat_places_ui = "1" (remove or
+// set anything else to turn back off, then reload). With it off, tapping an
+// app in the ＋ picker just opens/creates its personal copy, and a chat's
+// ⋮ → Apps only adds shared copies to THAT chat. See docs/space-apps.md
+// § The pullback.
+export const PLACES_UI = (() => {
+  try {
+    return localStorage.getItem("lchat_places_ui") === "1";
+  } catch {
+    return false;
+  }
+})();
 export let session = null; // { token, name } — set at boot (embed or localStorage)
 export let roster = []; // [{user_id, label, public_key}]
 export let myUserId = "";

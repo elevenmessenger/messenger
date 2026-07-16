@@ -49,12 +49,14 @@ export const app = defineApp({
   blurb: "Save a bookmark", // sidebar subtitle before first use (sync w/ native)
   glyph: "🔖",
   logo: ICON_BOOKMARK,
-  scope: "personal",
-  // Also addable to a group chat (⋮ → Add apps): a shared link list for the
-  // group, folded from the group thread's log; /save there scopes to the group
-  // instance. (The "Save link" message action still files into YOUR bookmarks —
+  // The reference places-first declaration (docs/space-apps.md, phase 3):
+  // your reading list or a group's shared link list — the same reducer
+  // serves every copy; only the thread differs. The SPACE place (one library
+  // for the whole space) is parked while the places UI is hidden (§ The
+  // pullback) — restore by adding "space" back to this line.
+  // (The "Save link" message action still files into YOUR bookmarks —
   // saving somebody's link privately is the point of that gesture.)
-  groupCapable: true,
+  places: ["you", "chat"],
   initialState: () => ({ items: [] }),
   events: {
     "bookmark.add": (s, e) => {
@@ -68,12 +70,16 @@ export const app = defineApp({
   commands: {
     // /save <url> [| note] — everything before the first "|" is the url,
     // everything after is an optional note. Silently ignores invalid urls.
-    "/save": (args, ctx) => {
-      const bar = args.indexOf("|");
-      const rawUrl = bar >= 0 ? args.slice(0, bar) : args;
-      const note = bar >= 0 ? args.slice(bar + 1).trim() : "";
-      const url = normalizeUrl(rawUrl);
-      if (url) ctx.emit({ type: "bookmark.add", id: ctx.id(), url, note });
+    "/save": {
+      desc: "Save a bookmark",
+      args: "<url> [| note]",
+      run: (args, ctx) => {
+        const bar = args.indexOf("|");
+        const rawUrl = bar >= 0 ? args.slice(0, bar) : args;
+        const note = bar >= 0 ? args.slice(bar + 1).trim() : "";
+        const url = normalizeUrl(rawUrl);
+        if (url) ctx.emit({ type: "bookmark.add", id: ctx.id(), url, note });
+      },
     },
   },
 

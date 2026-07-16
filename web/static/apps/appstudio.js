@@ -20,6 +20,7 @@ import {
   retireMemberApp,
   extractManifest,
   openMemberApp,
+  manifestIsLegacy,
 } from "../sandbox.js";
 
 // Static in-code SVG (safe for innerHTML — no user content).
@@ -94,7 +95,8 @@ export const app = defineApp({
   blurb: "Make and manage your own apps",
   glyph: "🧩",
   logo: ICON_PUZZLE,
-  scope: "personal",
+  places: ["you"],
+  placeNote: "App Studio manages the apps YOU deploy — the apps it builds are what get shared.",
   initialState: () => ({}),
   events: {},
   snapshot: false, // a live view of the server, not an event-sourced app
@@ -261,8 +263,12 @@ export const app = defineApp({
         if (a.mine) {
           const extra =
             (m.chat ? " · chat view" : "") +
-            (m.groupCapable ? " · group-capable" : "") +
-            ((m.commands || []).length ? " · " + m.commands.map((c) => c.name).join(" ") : "");
+            ((m.places ? m.places.includes("chat") : m.groupCapable) ? " · group-capable" : "") +
+            ((m.commands || []).length ? " · " + m.commands.map((c) => c.name).join(" ") : "") +
+            // The legacy-format flag (docs/member-apps.md § Legacy formats):
+            // the app still loads fine, but its stored manifest predates the
+            // places vocabulary — the Upgrade button below modernizes it.
+            (manifestIsLegacy(m) ? " · older format" : "");
           if (extra) by.appendChild(document.createTextNode(extra));
         }
         meta.appendChild(by);
@@ -273,6 +279,27 @@ export const app = defineApp({
           row.appendChild(open);
         }
         if (a.mine && a.source) {
+          // A legacy-format app (manifest predates the places vocabulary)
+          // gets a one-tap upgrade: redeploy the SAME source through the
+          // current pipeline — the re-minted manifest speaks places, the
+          // code is untouched, and History keeps the old version. Gated with
+          // the editor (deploys 403 while member apps are off).
+          if (ENABLE_MEMBER_APPS && manifestIsLegacy(m)) {
+            const up = el("button", "primary", "Upgrade");
+            up.title = "Redeploys the same code with a current-format manifest — nothing about the app changes, and History keeps the old version.";
+            up.onclick = async () => {
+              up.disabled = true;
+              const r = await deployMemberApp(a.source, { id: a.id });
+              if (r.error) {
+                up.disabled = false;
+                row.after(el("div", "note err", r.error));
+                return;
+              }
+              // apps_changed reloads to apply, same as a revert deploy.
+              up.textContent = "Upgraded ✓";
+            };
+            row.appendChild(up);
+          }
           // Edit code leads to the (gated) editor — with member apps off it
           // hides with it; History, Download, and Remove stay open.
           if (ENABLE_MEMBER_APPS) {
@@ -387,7 +414,7 @@ export const app = defineApp({
       const bits = [`${m.glyph || "▦"} ${m.title || m.name} (${m.name})`, `${(m.types || []).length} event type(s)`];
       if ((m.commands || []).length) bits.push("commands: " + m.commands.map((c) => c.name).join(" "));
       if (m.chat) bits.push("companion chat view");
-      if (m.groupCapable) bits.push("can be added to groups");
+      if (m.places ? m.places.includes("chat") : m.groupCapable) bits.push("can be added to groups");
       showNote("Looks good — " + bits.join(" · "), "ok");
     };
 

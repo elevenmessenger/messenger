@@ -45,7 +45,7 @@ export const app = defineApp({
   title: "DNSimple",
   glyph: "🌐",
   logo: LOGO_DNSIMPLE,
-  scope: "personal",
+  places: ["you"],
   // Only listed in New chat once DNSimple is linked (shell.js gates on this).
   requiresService: "dnsimple",
   initialState: () => ({ domains: [], fetchedAt: 0 }),

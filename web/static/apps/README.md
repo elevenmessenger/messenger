@@ -78,7 +78,7 @@ export const app = defineApp({
   name: "note",          // unique id, lowercase — also the event-type prefix
   title: "Notes",        // shown in the sidebar and header
   glyph: "📝",           // avatar glyph
-  personal: true,        // its own sidebar thread, rendered full-pane (also the default)
+  places: ["you"],       // where copies can live: just for you (its own sidebar thread)
 
   // The empty state. A factory (not a value) so every thread gets its own.
   initialState: () => ({ items: [] }),
@@ -139,18 +139,17 @@ That's a whole app. Everything below is reference detail and the optional hooks.
 
 ## Pick your app's shape first
 
-Before the field reference, decide **which archetype you're building** — most
-wrong turns happen here, by reaching for a scope that sounds right ("a group
-tool → shared") instead of the one that matches the *shape* you want. An app's
-shape is three independent choices, not one enum:
+Before the field reference, decide **which archetype you're building**. An
+app's shape is two independent choices — where copies can LIVE, and how each
+copy PRESENTS:
 
-1. **Does it have a personal instance?** (`personal: true`) — its own single-member
-   thread in the sidebar, opened on demand, rendered full-pane. This is the To-do
-   experience.
-2. **Can a whole group share one instance?** (`groupCapable: true`) — it can also
-   be **added to a group chat** (⋮ → Add apps), where one instance folds the group
-   thread's log so every member sees the same state. Orthogonal to #1: compose them.
-3. **Does it project into chat?** (a `chatMessage` hook) — with it, the app is a
+1. **Places** (`places: ["you", "chat", "space"]`, any subset) — where a copy
+   of this app can live: your own sidebar thread, a chat everyone in it
+   shares, one copy for the whole space. A place is a thread; place = privacy
+   (docs/space-apps.md). `[]` = host-mounted/utility, never instantiable.
+   When a place is off on purpose, say why with `placeNote` — the Apps sheet
+   shows it where the Add button would be.
+2. **Does it project into chat?** (a `chatMessage` hook) — with it, the app is a
    **companion** (a Chat view beside its Interface); without it, a **takeover**
    (its `render` IS the whole surface). See "Views" in CLAUDE.md.
 
@@ -158,19 +157,23 @@ Those compose into the archetypes you'll actually build:
 
 | You want… | declare | surface | examples |
 | --------- | ------- | ------- | -------- |
-| A private tool that IS its own thread | `personal: true` (no `chatMessage`) | full-pane takeover | `board.js` (whiteboard), a secrets vault |
-| A private tool you also chat with | `personal: true` + `chatMessage` | full-pane companion (Chat ⇄ Interface) | `todo`, `remind` |
-| …either of those, shareable to a group | add **`groupCapable: true`** | + added to a group via ⋮ Add apps, drawn in the group's Interface pane | `todo`, `remind`, `bookmarks` |
-| An interactive widget that lives *in* the conversation | `scope: "shared"` (legacy) | an ambient panel above the feed | `poll` |
-| Not user-instantiable (host mounts it) | `listed: false` | host decides | the chat feed, `setup` |
+| A private tool that IS its own thread | `places: ["you"]` (no `chatMessage`) | full-pane takeover | a secrets vault |
+| A private tool you also chat with | `places: ["you"]` + `chatMessage` | full-pane companion (Chat ⇄ Interface) | `todo`, `remind` |
+| …either of those, shared with a chat or the whole space | add `"chat"` / `"space"` to `places` | the widget bar's Interface pane, beside any conversation | `todo`, `remind`, `bookmarks` |
+| A group tool with no personal copy | `places: ["chat"]` | widget pane; its command auto-adopts it in a group | `poll`, `board` |
+| Not user-instantiable (host mounts it) | `places: []` | host decides | the chat feed, `setup`, `/emoji` |
 
-The trap to avoid: **"shared" is not "shareable."** `scope: "shared"` is the
-*ambient panel* model (Poll) — always present in every chat, no install. A tool a
-group *adds and shares* is a `personal` + `groupCapable` app (To-do), which is the
-most shared thing in the system and is **not** `scope: "shared"`. When in doubt,
-start from `personal` and add `groupCapable`; reach for `shared` only when you
-specifically want the always-on panel. (These flags are dissolving the `scope`
-enum entirely — see "Instance & discovery flags" below and issue #405.)
+The old `scope` enum and the `personal`/`groupCapable`/`spaceCapable` flags
+are COMPAT-ONLY inputs now (#405 closed): already-deployed custom and member
+apps that declare them keep working — `defineApp` normalizes either
+generation into `places` and then DELETES the old fields from the app object
+— so new apps declare `places`, and nothing else in the product can even
+read the old vocabulary. (How long "keep working" lasts, who upgrades
+legacy apps, and how the floor may eventually rise:
+`docs/member-apps.md § Legacy formats: the compat policy`.) The one legacy archetype `scope` carried, the
+always-on ambient panel above every feed, is retired: Poll and Whiteboard
+live in chats now (`places: ["chat"]`), and a legacy `scope:"shared"` custom
+app degrades to command-only.
 
 ### Layout patterns — and the example app that shows each
 
@@ -202,12 +205,16 @@ Once you've picked a shape, copy the closest working app rather than starting co
 A shape decision worth making deliberately: **a takeover secrets/notes tool should
 usually NOT implement `chatMessage`**, so its events don't spill names into the
 chat feed, previews, and push notifications. 🤖 When a group still needs to *see
-that something happened* (without becoming a companion itself), pair
-`chatMessage` with **`groupChatOnly: true`**: the personal thread stays a pure
-takeover (no Chat view ever grows on it — `appWantsChatView` ignores it), while
-a group that's added the app still gets an attributed action line via
-`foldGroupAppEventBubble`. `vault.js` uses this for add/remove, deliberately
-without naming the secret in the line.
+that something happened* (without the app becoming a companion), implement
+**`groupFeedMessage(event)`** instead: the feed-only projection hook.
+`foldGroupAppEventBubble` prefers it when folding a group's own feed — and only
+there, so the personal thread stays a pure takeover (no Chat view ever grows on
+it; `appWantsChatView` reads `chatMessage` alone). `vault.js` uses this for
+add/remove, deliberately without naming the secret in the line. Companion apps
+need no second hook — with no `groupFeedMessage`, the group fold falls back to
+`chatMessage(event, { group: true })` (that's the `{ group }` hint above); a
+companion that wants *different* group wording implements both, and returning
+`null` from `groupFeedMessage` keeps it silent in groups.
 
 ## `defineApp(spec)` — the fields
 
@@ -216,12 +223,10 @@ without naming the secret in the line.
 | `name`         | ✓ | Unique lowercase id. Also the conventional prefix for your event types. |
 | `title`        | ✓ | Human name (sidebar, header). |
 | `glyph`        | ✓ | One emoji/character used as the app's avatar. |
-| `personal`     |   | `true` if the app may have a personal, self-thread instance (Apps menu, personal-command routing, `defaultCommand`). Defaults to `true`. |
-| `groupCapable` |   | `true` if the app can ALSO be added to a group chat (⋮ → Add apps), where one shared instance runs for everyone. Orthogonal to `personal`. See "Group-scoped apps". |
-| `groupChatOnly`|   | 🤖 Pairs with a `chatMessage` hook: the app still projects into a GROUP chat's feed, but its own personal thread stays a takeover (never grows a Chat view). See "Companion projection" above; `vault.js` is the example. |
-| `listed`       |   | `false` for a host-mounted app that is never user-instantiable (the chat feed, `setup`, the `groupapps` registry). Defaults to `true`. |
+| `places`       | ✓ | WHERE copies of this app can live — the one placement declaration: any subset of `["you", "chat", "space"]`. `"you"` = a personal, self-thread instance (Apps menu, personal-command routing, `defaultCommand`); `"chat"` = addable to a group chat (⋮ → Apps), one shared instance for everyone there (see "Group-scoped apps"); `"space"` = installable for the WHOLE space, one shared instance in the hidden space thread (see "Space-wide apps" + `docs/space-apps.md`). `[]` = host-mounted/utility. (Formally optional — omitting it means `["you"]`, and the legacy flags/scope normalize into it — but every new app declares it.) |
+| `groupFeedMessage` |   | 🤖 `(event) => { text, action? } \| string \| null`. The FEED-ONLY projection: narrates the app's events in a GROUP chat's feed without opting the app into a companion Chat view (that's `chatMessage`'s meaning). Implement it *instead of* `chatMessage` for a takeover app whose group activity should still be visible (`vault.js`); alongside it for group-specific wording; absent, the group fold falls back to `chatMessage(event, { group: true })`. See "Companion projection" above. |
+| `listed`       |   | `false` for a host-mounted app that is never user-instantiable (the chat feed, `setup`, the `groupapps` registry). Defaults to `places.length > 0`. |
 | `quiet`        |   | 🤖 `true` if a command answering in place must never itself force this app's PERSONAL thread into view. The thread still exists and still gets every event — that's the only durable record of the interaction — this only governs visibility. See "Quiet apps" below and issue #227. |
-| `scope`        |   | **Deprecated** — being dissolved into the flags above (#405). Still accepted: `"personal"`/`"shared"`/`"system"` derive the flags, and vice-versa. See "Instance & discovery flags". |
 | `requiresService`| | A connected-service name (e.g. `"dnsimple"`). The app is hidden from New chat until that service is linked — how a service "installs" its companion app. See `docs/connected-services.md`. |
 | `initialState` | ✓ | `() => state`. A **factory**, called to seed each thread's empty state. |
 | `events`       | ✓ | `{ "<type>": (state, event, meta) => state }`. The fold. |
@@ -241,34 +246,29 @@ without naming the secret in the line.
 `defineApp` returns the app object (with `.types` and `.reduce` derived from
 `events` — handy in tests).
 
-### Instance & discovery flags (`personal`, `groupCapable`, `listed`)
+### Places & discovery (`places`, `listed`)
 
-`scope` used to be a single required enum, but it quietly conflated three
-different questions — where events go, what surface renders, and how the app is
-instantiated — and group-scoped apps pulled them apart (#405). So the model is
-now three orthogonal flags; `scope` is derived from them (and still accepted, so
-old app files keep working), but new apps should declare the flags directly.
+`scope` used to be a single required enum, and then three capability flags,
+but both quietly conflated the one real question — WHERE can copies of this
+app live? — with how the app is discovered (#405). The model is now exactly
+two fields:
 
-- **`personal: true`** (the default) — the app can have a **personal instance**:
-  its own single-member thread in the sidebar, rendered **full-pane** (`el` is the
-  whole thread view). A command or message action typed in *any* chat routes into
-  your app-thread. Private tools live here: to-do, reminders, bookmarks, vault.
-- **`groupCapable: true`** — it can *also* be **added to a group chat**, where one
-  shared instance runs for everyone (next section). This is what a group tool
-  actually is: not a separate scope, but a `personal` app that opts into sharing.
-- **`listed: false`** — the app is **not user-instantiable**; the host mounts it
-  explicitly (the chat feed, the `setup`/`welcome` conversations, the `groupapps`
-  registry). Never appears in the Apps menu. (This is the old `scope: "system"`.)
-- **`scope: "shared"`** — the one archetype still carried by the enum: the
-  **legacy ambient panel** above the feed (Poll). It's the "always present in
-  every chat, no install" widget model, distinct from `groupCapable` sharing, and
-  it (and `renderSurfaces`) is on the way out — see #405. Don't reach for it unless
-  you specifically want that panel.
+- **`places`** — the placement declaration (see the table above). `"you"`
+  gives the app a **personal instance**: its own single-member thread in the
+  sidebar, rendered **full-pane** (`el` is the whole thread view); a command
+  or message action typed in *any* chat routes into it. Private tools live
+  here: to-do, reminders, bookmarks, vault. Adding `"chat"` lets it *also* be
+  **added to a group chat**, one shared instance for everyone there (next
+  section) — a group tool isn't a separate archetype, just a place. `"space"`
+  is the same idea, one scope up.
+- **`listed: false`** — the app is **not user-instantiable**; the host mounts
+  it explicitly (the chat feed, the `setup`/`welcome` conversations, the
+  `groupapps` registry). Never appears in the Apps menu.
 
-How the legacy enum maps: `personal` → `{ personal: true, listed: true }`;
-`system` → `{ listed: false }`; `shared` stays the ambient panel. `defineApp`
-fills in whichever you didn't give, so both `.scope` checks and flag reads agree
-during the migration.
+The legacy inputs still normalize in (`scope: "personal"` → `["you"]`,
+`scope: "system"` → `[] + listed: false`, and each capability flag →
+its place) because stored member-app manifests carry them — but `defineApp`
+deletes them after normalizing, so no code path reads them.
 
 Not every full-pane thread surface should be an app, though — a pending (not-yet-
 joined) DM shows a waiting card instead of the chat app's pane, but that's a
@@ -277,7 +277,7 @@ host-level concern, not an app archetype. See `docs/mini-apps-architecture.html`
 
 ### Group-scoped apps: the same app, personal AND in a group
 
-A personal app marked **`groupCapable: true`** (To-do) can also be **added to a
+A personal app whose `places` include **`"chat"`** (To-do) can also be **added to a
 group chat** (⋮ → Add apps), where one shared instance runs for the whole
 group — at the same time as everyone's personal copies. This is not a new
 model; it's the existing one pointed at a different thread:
@@ -333,22 +333,94 @@ model; it's the existing one pointed at a different thread:
   or an app that can't be shared — it answers with a private explanation
   instead of mis-filing the text. The "/" typeahead makes all of this
   discoverable: a group-capable command's description says where it will
-  land — "shared in this chat" when the app is added, "yours — @here to
-  share" when it isn't.
+  land — "for this group" when the app is added, "just for you" when it
+  isn't — and in the fresh case the flags that would install it ride as
+  extra rows that say so in the same sentence shape ("/todo @here" · "Add a
+  to-do to a new To-do app for this group"; likewise "@everyone" for the
+  space, when the policy lets you), so the install is never hidden. (Since
+  the places grammar landed,
+  EVERY app command names its place — personal ones read "just for you"
+  everywhere — and /help closes with the one routing sentence: a command
+  acts on the nearest copy of its app.)
 
-What `groupCapable` asks of your app: nothing beyond the standard invariants —
+What the `"chat"` place asks of your app: nothing beyond the standard invariants —
 a pure, idempotent, validating reducer (strangers' events are now first-class
 inputs), a `render` that works off `ctx.threadId` (never a stashed thread id),
-and per-user logic keyed on `e.uid`. If your app satisfies those, the flag is
+and per-user logic keyed on `e.uid`. If your app satisfies those, the place is
 the whole opt-in. Vectors: `test/event-vectors/groupapps.json`.
 
-Currently flagged: To-do, Reminders, Bookmarks. Deliberately NOT flagged:
-apps whose state derives from one member's private service credentials
-(Integrations, DNSimple) — sharing those needs its own design (whose
-credentials fetch? who may see the result?), so the per-app gate is the point,
-not a limitation. Poll and Whiteboard predate this and stay `scope: "shared"`
-(the always-available panel above the feed); folding them into the added-apps
-widget bar is a candidate follow-up.
+Currently chat-placed: To-do, Reminders, Bookmarks, the Vault — plus Poll and
+the Whiteboard, which are chat-place-ONLY (`places: ["chat"]`, no personal
+copy): their commands auto-adopt the app into the group on first use (the
+ambient panel they used to ride is retired — #405). Deliberately NOT
+flagged: apps whose state derives from one member's private service
+credentials (Integrations, DNSimple) — sharing those needs its own design
+(whose credentials fetch? who may see the result?), so the per-app gate is
+the point, not a limitation.
+
+### Space-wide apps: install once, use everywhere
+
+The third place up: an app whose `places` include **`"space"`** can be **installed
+for the whole space** (⋮ → Apps → "For everyone in this space", or
+`/app @everyone`) — ONE shared instance, its commands available in every chat,
+nobody else installs anything. Design + trust model: `docs/space-apps.md`.
+**Currently parked for shipped apps** (`docs/space-apps.md § The pullback`):
+the built-ins declare `places: ["you", "chat"]` and the multi-place UI hides
+behind the `PLACES_UI` device flag — the machinery below stays live and
+tested, and an app rejoins by adding `"space"` to its `places` line.
+Again not a new model, the same one pointed at a different thread:
+
+- **The space thread.** Every instance gets (lazily, on first install) a
+  hidden, all-members thread; the shared instance folds the app's ordinary
+  events from ITS encrypted log. Its key travels like an open group's —
+  `open_key`, wrapped under the instance key — so every member, including
+  late joiners, can already unwrap it; the server still can't. The thread has
+  no chat view and never pushes.
+- **Which apps the space installed is fold state** — the `spaceapps` registry
+  app owns `spaceapps.add` / `spaceapps.remove` (`{ app: "stickers" }`),
+  folded from the space thread exactly like `groupapps` from a group's. Any
+  member installs or removes; the Apps sheet's "Installed for everyone by …"
+  line is the visible record. Vectors: `test/event-vectors/spaceapps.json`.
+- **Commands route to the nearest instance** (see `runCommand`): local verbs →
+  the app's OWN thread → this chat's group instance → the SPACE instance →
+  your personal thread. So a space-installed app's global verb acts on the
+  shared instance from every chat — the "/" typeahead says so ("for this
+  space") — while the same verb typed inside the app's own
+  personal thread, or in a group that added it, keeps addressing the instance
+  you're looking at. `@App text` mentions work in any chat (and the `@`
+  typeahead suggests them) and target the space instance too.
+- **`@everyone` installs and uses in one gesture** — `/stickers @everyone`
+  installs for the space (creating the space thread on first use) and runs any
+  trailing text against the fresh shared instance; a bare `@everyone` is just
+  the install, confirmed privately (`@space` is an accepted alias). An app
+  without the space place gets an explanation, never a mis-filed event.
+- **`@me` completes the flag family, pointing at privacy** — `/todo @me
+  dentist` files into YOUR copy even where a chat or space copy claims the
+  bare verb. No install side effects, ever; an app with no personal place
+  explains (its `placeNote`) instead of mis-filing. The `/` typeahead teaches
+  the flags itself: when several copies are reachable it offers the flagged
+  variants as extra rows (`/todo @me · just for you`), ranked after the
+  default route — nobody reads docs, everybody reads the menu.
+- **Each space app gets a sidebar row — its home.** The space band (badged
+  "space", subtitle "For everyone in this space") opens your `render`
+  full-pane with `ctx` bound to the space thread; your `preview`/`unread`
+  hooks drive the row's activity line and dot, exactly as they do for chats.
+  Space apps deliberately do NOT appear in other chats' widget bars — the
+  widget bar always means "this chat's own copies" (place = location). A
+  group's own add of the same app is a separate copy, in that chat.
+- **Message actions stay personal.** "Save link" files into YOUR bookmarks
+  even when Bookmarks is space-installed — saving somebody's message privately
+  is the point of that gesture; the shared instances are reached by command or
+  mention, always explicit.
+
+What the `"space"` place asks of your app: the `"chat"` bar, verbatim — a
+pure, idempotent, validating reducer (the whole space now writes to one log),
+`render` off `ctx.threadId`, per-user logic keyed on `e.uid`. Member apps opt
+in through their manifest — `places` including `"space"`, or the legacy
+`spaceCapable: true` boolean, which normalizes into it (see
+`docs/building-member-apps.md`). No shipped app currently declares the space
+place (§ The pullback); the built-ins that had it — Bookmarks, To-do,
+Reminders, the Vault — are one places-line edit from returning.
 
 ### Local & default commands
 
@@ -420,7 +492,7 @@ the hide instead of letting the server's default "new activity reopens a
 closed chat" rule apply) because the **server never learns which app owns a
 thread** (see CLAUDE.md), so only the client can make this call. See issue
 #227. `quiet` only means something for a **personal** app-thread — it has no
-effect on a `groupCapable` app's shared group instance, since that thread is
+effect on a chat-placed app's shared group instance, since that thread is
 the chat the user already has open, never one the command creates.
 
 ### Command panels — a transient results surface
@@ -432,8 +504,9 @@ still the "answer in place" doctrine: nothing navigates, nothing overlays what
 you're reading (the panel takes layout space), and leaving is always the user's
 tap. Two working references: `apps/emoji.js` (`/emoji cat` opens a picker; a
 tap drops the emoji into your message via `panel.insertText`) and
-`apps/gif.js` (`/gif high five` shows Giphy results — it asks for the member's
-own free Giphy key on first launch, stored device-side; a tap posts the GIF
+`apps/gif.js` (`/gif high five` shows Giphy results — the first member to run it
+supplies a free Giphy key, which then belongs to the space and nobody is asked
+again; a tap posts the GIF
 into the chat as an ordinary encrypted attachment and closes the panel — its
 network + upload go through the host's scoped `ctx.host.gif` doorway, because
 apps never fetch).
@@ -625,6 +698,8 @@ server.
 | `ctx.me`                     | anywhere      | The current user's id. |
 | `ctx.getState()`             | anywhere      | The app's latest folded state for this thread. |
 | `ctx.threadId`               | anywhere      | The thread the app is acting in. |
+| `ctx.place`                  | anywhere      | Where this ctx's copy lives: `"you"` (the app's own thread), `"chat"` (a shared copy in a conversation), or `"space"` (the one space-wide instance). |
+| `ctx.open()`                 | anywhere      | Show this app **instance** — for an action chip, so leaving the current context is always the user's tap. The host picks the surface per place (the app's own thread, a chat copy's Interface pane, the space home). |
 | `ctx.interval(fn,ms)`        | render only   | A ticker the framework stops for you on redraw / reset. |
 | `ctx.onCleanup(fn)`          | render only   | Run `fn` before the next redraw or on thread reset. |
 | `ctx.panel(spec)`            | commands only | Open a transient results panel where the command was typed (see "Command panels"). Returns `false` when the thread can't draw one. |
@@ -633,6 +708,17 @@ server.
 `ctx.interval` is how `remind.js` keeps its relative labels live without leaking
 a timer — never call `setInterval` directly in a render, or you'll leak one per
 redraw.
+
+**Replies disclose their place for you.** When a command routes away from the
+thread it was typed in (a personal copy reached from a chat, or the space-wide
+instance), the framework stamps the reply with the routed place and the notice
+renders it as a muted footer in the stand-alone place words ("just for you" /
+"for everyone in this space" — `placePhrase`; the `/` typeahead's row labels
+use the flowing sibling `placeRowPhrase`). You get this without doing anything.
+If you want to *word* the destination yourself, read `ctx.place` — `todo.js`
+("Added … to the space to-do list.") and `remind.js` ("I'll remind everyone in
+this space: …") are the reference examples — but never rely on apps doing so:
+the framework stamp is the disclosure of record.
 
 ## Time — scheduled events
 
@@ -970,7 +1056,8 @@ typing frame) over inventing an app-only parallel.
    Setting `ts: Date.now()` is dead code (the transport overwrites it).
 4. **Namespace event types** with your app `name`; they're globally unique.
 5. **Never `innerHTML` user content** — `textContent` / DOM nodes only.
-6. **Shared apps render nothing when empty** so their panel collapses.
+6. **Widget-pane apps render an honest empty state** (a one-line hint beats a
+   blank pane — see poll.js).
 7. **You never touch the server or keys.** State persistence, scheduling, and
    notifications all flow through `ctx` — if you find yourself reaching for
    `fetch` or a key, you've taken a wrong turn.

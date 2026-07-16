@@ -159,12 +159,15 @@ export const app = defineApp({
   blurb: schema.blurb, // sidebar subtitle before first use (sync w/ native)
   glyph: schema.glyph,
   logo: ICON_ALARM_CLOCK,
-  scope: "personal",
   // Also addable to a group chat (⋮ → Add apps): shared reminders for the whole
   // group — the server delivers remind.fire into the GROUP thread, so every
   // member folds it, sees the bubble, and gets the push. Same events, same
   // folds, a different thread; /remind there scopes to the group instance.
-  groupCapable: true,
+  // Yours or a chat's — the same reducer serves every copy; only the thread
+  // differs (the places model, docs/space-apps.md). The SPACE place is parked
+  // while the places UI is hidden (§ The pullback) — restore by adding
+  // "space" back to this line.
+  places: ["you", "chat"],
   initialState: schemaInitialState(schema),
   events: schemaEvents(schema),
   commands: {
@@ -179,9 +182,13 @@ export const app = defineApp({
         // even in-thread (an error is the command's only feedback there).
         if (!p) return ctx.reply({ text: "When should I remind you? Try “call mum in 10 minutes”, “standup at 9:00”, or “renew passport | 2026-08-01”." });
         addReminder(ctx, p.text, p.when);
+        // Name who gets reminded (ctx.place): a reminder set in a shared copy
+        // fires for that whole chat or the whole space — saying so up front is
+        // the places grammar's disclosure, not a nicety.
+        const who = ctx.place === "space" ? "everyone in this space" : ctx.place === "chat" ? "everyone in this chat" : "you";
         // `short` is what the reply collapses to once it calms down (~30s): a terse
-        // "Reminders added “…”" one-liner, vs. the loud "I'll remind you: …" card.
-        ctx.reply({ text: `I'll remind you: “${p.text}”.`, short: `added “${p.text}”`, actions: [{ label: "View reminders", run: ctx.open }] });
+        // "Reminders added “…”" one-liner, vs. the loud "I'll remind …" card.
+        ctx.reply({ text: `I'll remind ${who}: “${p.text}”.`, short: `added “${p.text}”`, actions: [{ label: "View reminders", run: ctx.open }] });
       },
     },
   },

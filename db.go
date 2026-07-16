@@ -173,6 +173,20 @@ func (db *DB) setMemberAppsEnabled(on bool) error {
 	return db.setConfig("member_apps_enabled", boolStr(on))
 }
 
+// spaceInstallsAdmins: whether adding an app FOR THE WHOLE SPACE is an
+// admin-only act (docs/space-apps.md § controls). Default OFF — any member,
+// attributed, mirroring group apps. Unlike the enable-* gates this is policy
+// the CLIENT enforces (the install registry is E2EE fold state the server
+// can't referee): served as page meta, honored by the sheet, @everyone, and
+// spaceAppsFor's read-time filter.
+func (db *DB) spaceInstallsAdmins() bool {
+	v, _, _ := db.getConfig("space_installs_admins")
+	return v == "1"
+}
+func (db *DB) setSpaceInstallsAdmins(on bool) error {
+	return db.setConfig("space_installs_admins", boolStr(on))
+}
+
 // Update settings: whether this instance follows its release channel (see
 // docs/server-releases.md). Unlike usersCanInvite, the booleans default ON —
 // an absent key reads true — so a fresh instance keeps itself current unless
@@ -695,7 +709,11 @@ CREATE TABLE IF NOT EXISTS checkpoints (
 -- Two checkpoints claiming the same journal range would fork the chain — a
 -- second writer (e.g. two processes briefly overlapping on one DB during an
 -- activator wake race) must fail loudly, not fork silently.
-CREATE UNIQUE INDEX IF NOT EXISTS idx_checkpoints_seq_from ON checkpoints(seq_from);`)
+CREATE UNIQUE INDEX IF NOT EXISTS idx_checkpoints_seq_from ON checkpoints(seq_from);
+-- There is at most ONE space thread per instance (spacethread.go): the
+-- create-if-absent transaction relies on this to make a racing second create
+-- fail loudly instead of forking the space log into two threads.
+CREATE UNIQUE INDEX IF NOT EXISTS idx_one_space_thread ON threads(kind) WHERE kind = 'space';`)
 	if err != nil {
 		return err
 	}
@@ -2228,6 +2246,10 @@ func (db *DB) lastReadActivity(userIDs []string) (int64, error) {
 //     group afterwards, which wraps its key under the NEW instance key)
 //   - member apps/bots stay as rows but skip as undecryptable — deleting
 //     user content outright is worse than leaving it inert
+//   - the space thread (spacethread.go) is deleted outright: unlike an open
+//     group, its members hold NO per-member key wraps — open_key under the
+//     dead instance key was the ONLY path to its key, so its whole log is
+//     unreadable forever. The next space-wide install mints a fresh one.
 //
 // The server never sees any key either way — this deletes wrapped blobs it
 // could never open.
@@ -2237,6 +2259,13 @@ func (db *DB) resetInstanceKey() error {
 		return err
 	}
 	defer tx.Rollback()
+	// Resolve the space thread INSIDE the transaction: a concurrent
+	// POST /api/space-thread landing between an outside read and the commit
+	// would leave a thread wrapped under the key we're about to orphan.
+	spaceID, err := deleteSpaceThreadTx(tx)
+	if err != nil {
+		return err
+	}
 	for _, q := range []string{
 		"DELETE FROM instance_keys",
 		"UPDATE users SET label_blob = NULL, avatar_blob = NULL, avatar_alt_blob = NULL, description_blob = NULL",
@@ -2246,7 +2275,71 @@ func (db *DB) resetInstanceKey() error {
 			return err
 		}
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if spaceID != "" {
+		// The thread's attachment blobs (bytes on disk) go with it.
+		return db.deleteThreadBlobs(spaceID)
+	}
+	return nil
+}
+
+// deleteSpaceThreadTx removes the space thread and its rows inside tx,
+// returning its id ("" when none existed) so the caller can reclaim its blob
+// bytes after commit. Shared by resetInstanceKey (whose reset orphans the
+// thread's only key path) and the scoped admin space-thread reset — the lever
+// for a poisoned open_key that shouldn't cost every member their name/photo.
+func deleteSpaceThreadTx(tx *sql.Tx) (string, error) {
+	var spaceID string
+	err := tx.QueryRow("SELECT id FROM threads WHERE kind = 'space'").Scan(&spaceID)
+	if err == sql.ErrNoRows {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	// Journal the message deletes like every other hard delete (tamper
+	// evidence), then drop the thread's rows — including thread_keys, which an
+	// explicitly-added bot may have (mirroring deleteThread's teardown).
+	if err := journalMessageDeletesTx(tx, "thread_id = ?", spaceID); err != nil {
+		return "", err
+	}
+	for _, q := range []string{
+		"DELETE FROM messages WHERE thread_id = ?",
+		"DELETE FROM thread_state WHERE thread_id = ?",
+		"DELETE FROM scheduled_messages WHERE thread_id = ?",
+		"DELETE FROM thread_keys WHERE thread_id = ?",
+		"DELETE FROM thread_members WHERE thread_id = ?",
+		"DELETE FROM threads WHERE id = ?",
+	} {
+		if _, err := tx.Exec(q, spaceID); err != nil {
+			return "", err
+		}
+	}
+	return spaceID, nil
+}
+
+// resetSpaceThread is the scoped teardown behind the admin space-thread
+// reset: just the space thread, nothing else — for recovering from a
+// poisoned/undecryptable open_key without the full instance-key break-glass.
+func (db *DB) resetSpaceThread() error {
+	tx, err := db.sql.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	spaceID, err := deleteSpaceThreadTx(tx)
+	if err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if spaceID != "" {
+		return db.deleteThreadBlobs(spaceID)
+	}
+	return nil
 }
 
 // grantInstanceKey wraps the instance key to a member who doesn't yet hold it.
@@ -2922,7 +3015,15 @@ func (db *DB) addThreadMember(threadID, userID, wrapped string) error {
 
 func (db *DB) threadMember(threadID, userID string) bool {
 	var x int
-	return db.sql.QueryRow("SELECT 1 FROM thread_members WHERE thread_id = ? AND user_id = ?", threadID, userID).Scan(&x) == nil
+	if db.sql.QueryRow("SELECT 1 FROM thread_members WHERE thread_id = ? AND user_id = ?", threadID, userID).Scan(&x) == nil {
+		return true
+	}
+	// The space thread (spacethread.go) has IMPLICIT membership: every member
+	// of the space is a member by construction, so there are no rows to keep in
+	// sync and no join path that can drift. Agents are excluded (mirroring
+	// joinDefaultThreads) — a bot reading the space log must be a deliberate,
+	// disclosed choice, made by adding an explicit membership row above.
+	return db.threadKind(threadID) == "space" && db.userExists(userID) && !db.isAgent(userID)
 }
 
 // messageInThread reports whether message id lives in threadID. Binds a
@@ -3200,6 +3301,48 @@ func (db *DB) setThreadVisibility(threadID, visibility, openKey, openTier string
 	}
 	_, err := db.sql.Exec("UPDATE threads SET visibility = ? WHERE id = ?", visibility, threadID)
 	return err
+}
+
+// spaceThread returns the instance's one space thread (spacethread.go), if it
+// has been created: its id and open_key (the space key wrapped under the
+// instance key — the same open-group mechanism, opaque to the server).
+func (db *DB) spaceThread() (id, openKey string, ok bool, err error) {
+	var k sql.NullString
+	err = db.sql.QueryRow("SELECT id, open_key FROM threads WHERE kind = 'space'").Scan(&id, &k)
+	if err == sql.ErrNoRows {
+		return "", "", false, nil
+	}
+	if err != nil {
+		return "", "", false, err
+	}
+	return id, k.String, true, nil
+}
+
+// createSpaceThread creates THE space thread if none exists, storing openKey.
+// Idempotent under races: the partial unique index (idx_one_space_thread)
+// makes a losing concurrent insert fail, and the loser re-reads the winner's
+// row — so there is exactly one space thread and its open_key, once stored, is
+// never overwritten (the grantInstanceKey anti-brick rule).
+func (db *DB) createSpaceThread(openKey string) (id, storedKey string, created bool, err error) {
+	if id, storedKey, ok, err := db.spaceThread(); err != nil || ok {
+		return id, storedKey, false, err
+	}
+	id, err = randToken()
+	if err != nil {
+		return "", "", false, err
+	}
+	_, err = db.sql.Exec(
+		"INSERT INTO threads(id, kind, created_at, visibility, open_key) VALUES(?, 'space', ?, 'invite', ?)",
+		id, time.Now().Unix(), openKey)
+	if err != nil {
+		// Lost the create race: the unique index rejected a second space thread.
+		// The winner's row is the space thread — return it.
+		if id2, key2, ok, err2 := db.spaceThread(); err2 == nil && ok {
+			return id2, key2, false, nil
+		}
+		return "", "", false, err
+	}
+	return id, openKey, true, nil
 }
 
 // removeThreadMember drops a user from a thread (their membership + key copy).
@@ -3599,7 +3742,13 @@ func (db *DB) setThreadAvatar(threadID, blobID string) error {
 
 // memberUserIDs returns the user ids in a thread (for fan-out / rekey).
 func (db *DB) memberUserIDs(threadID string) ([]string, error) {
-	rows, err := db.sql.Query("SELECT user_id FROM thread_members WHERE thread_id = ?", threadID)
+	q, args := "SELECT user_id FROM thread_members WHERE thread_id = ?", []any{threadID}
+	// The space thread's membership is implicit — every non-agent member, plus
+	// any explicit rows (a deliberately-added bot). Mirrors threadMember.
+	if db.threadKind(threadID) == "space" {
+		q = "SELECT id FROM users WHERE COALESCE(is_agent, 0) = 0 UNION " + q
+	}
+	rows, err := db.sql.Query(q, args...)
 	if err != nil {
 		return nil, err
 	}

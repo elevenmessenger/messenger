@@ -188,14 +188,14 @@ func TestBotBuildsAndDeploysMemberApp(t *testing.T) {
 	var doc struct {
 		Source   string `json:"source"`
 		Manifest struct {
-			V     int      `json:"v"`
-			Name  string   `json:"name"`
-			Title string   `json:"title"`
-			Glyph string   `json:"glyph"`
-			Scope string   `json:"scope"`
-			Types []string `json:"types"`
-			Owner string   `json:"owner"`
-			By    string   `json:"by"`
+			V      int      `json:"v"`
+			Name   string   `json:"name"`
+			Title  string   `json:"title"`
+			Glyph  string   `json:"glyph"`
+			Places []string `json:"places"`
+			Types  []string `json:"types"`
+			Owner  string   `json:"owner"`
+			By     string   `json:"by"`
 		} `json:"manifest"`
 	}
 	if err := e2ee.DecryptJSON(instKey, apps[0].Blob, &doc); err != nil {
@@ -205,7 +205,9 @@ func TestBotBuildsAndDeploysMemberApp(t *testing.T) {
 		t.Fatal("deployed source isn't the module")
 	}
 	m := doc.Manifest
-	if m.V != 1 || m.Name != "notes" || m.Title != "Quick Notes" || m.Glyph != "📝" || m.Scope != "personal" {
+	// The bot builds personal apps: the manifest now speaks the places
+	// vocabulary (places-first), not the retired scope enum.
+	if m.V != 1 || m.Name != "notes" || m.Title != "Quick Notes" || m.Glyph != "📝" || fmt.Sprint(m.Places) != "[you]" {
 		t.Fatalf("bad manifest: %+v", m)
 	}
 	if fmt.Sprint(m.Types) != "[notes.add notes.remove]" {

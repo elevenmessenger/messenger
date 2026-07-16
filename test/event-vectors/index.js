@@ -8,6 +8,7 @@ export const chatVectors = JSON.parse(readFileSync(join(__dirname, "chat.json"),
 export const todoVectors = JSON.parse(readFileSync(join(__dirname, "todo.json"), "utf8"));
 export const remindVectors = JSON.parse(readFileSync(join(__dirname, "remind.json"), "utf8"));
 export const groupAppsVectors = JSON.parse(readFileSync(join(__dirname, "groupapps.json"), "utf8"));
+export const spaceAppsVectors = JSON.parse(readFileSync(join(__dirname, "spaceapps.json"), "utf8"));
 export const adminVectors = JSON.parse(readFileSync(join(__dirname, "admin.json"), "utf8"));
 export const viewsVectors = JSON.parse(readFileSync(join(__dirname, "views.json"), "utf8"));
 export const vaultVectors = JSON.parse(readFileSync(join(__dirname, "vault.json"), "utf8"));
@@ -18,6 +19,7 @@ export const allVectors = {
   todo: todoVectors.vectors || [],
   remind: remindVectors.vectors || [],
   groupapps: groupAppsVectors.vectors || [],
+  spaceapps: spaceAppsVectors.vectors || [],
   admin: adminVectors.vectors || [],
   views: viewsVectors.vectors || [],
   vault: vaultVectors.vectors || [],

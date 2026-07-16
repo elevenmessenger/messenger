@@ -123,19 +123,80 @@ injectStyles(
   font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em;
   color: var(--muted); background: var(--bubble-them); border-radius: 6px;
   padding: 1px 5px; margin-left: 6px; vertical-align: middle;
-}`,
+}
+/* The space band's row badge: the same pill, tinted to the accent so a space
+   home reads differently from a personal app-thread at a glance — but the
+   word "space" carries the meaning (state is never color alone). */
+.app-badge.space-badge { color: var(--accent-ink, #fff); background: var(--accent); }
+/* A space copy's tile pairs the SPACE's photo with the app's glyph as EQUAL
+   halves — two same-sized circles, photo upper-left, glyph lower-right,
+   overlapping on the diagonal — so the space row and the personal app-thread
+   stop being visual twins, and neither identity reads as subordinate.
+   Reinforcement only: the row's title, badge, and resting line carry the
+   state in words. */
+.space-app-avatar { position: relative; background: none; }
+.space-app-photo {
+  position: absolute; top: 0; left: 0; width: 65%; height: 65%;
+  border-radius: 50%; background-size: cover; background-position: center;
+}
+.space-app-glyph {
+  position: absolute; right: 0; bottom: 0; width: 65%; height: 65%;
+  display: flex; align-items: center; justify-content: center; font-size: 12px;
+  background: var(--bubble-them); border: 1px solid var(--border); border-radius: 50%;
+}
+/* Place badges — where an app copy lives ("This chat" / "Everyone" / "Yours";
+   the places grammar, docs/space-apps.md). Same pill as .app-badge: the words
+   carry the meaning, colour identity can come with a later design pass. */
+.place-badge {
+  font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em;
+  color: var(--muted); background: var(--bubble-them); border: 1px solid var(--border);
+  border-radius: 6px; padding: 1px 5px; margin-left: 6px; vertical-align: middle; white-space: nowrap;
+}
+/* The one-time orientation card atop a shared app's Interface pane: says WHERE
+   this copy lives. In-flow (occupies layout space, never floats — CLAUDE.md),
+   dismissed once per copy. .group-app-root is the app's own container under
+   it, so an app's render can never wipe the host's card. */
+.place-card {
+  flex: 0 0 auto; display: flex; align-items: baseline; gap: 6px;
+  font-size: 12.5px; color: var(--muted); background: var(--bubble-them);
+  border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; margin-bottom: 10px;
+}
+.place-card b { color: var(--ink); font-weight: 600; white-space: nowrap; }
+.place-card span { flex: 1 1 auto; }
+.place-card button {
+  border: none; background: none; color: var(--muted); font-size: 14px; line-height: 1;
+  cursor: pointer; padding: 0 2px; border-radius: 4px; flex: 0 0 auto; align-self: center;
+}
+.place-card button:hover { color: var(--ink); }
+.group-app-root { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }`,
 );
 
 // defineApp registers a mini-app. Called at module load by each app file. Fields:
 //   name, title, glyph — identity (title/glyph shown in the sidebar + header)
-//   personal: true  — the app may have a PERSONAL instance: its own single-member
-//          app-thread, opened from the Apps menu and rendered full-pane. Drives the
-//          sidebar/Apps-menu machinery, personal-command routing, and defaultCommand.
-//   groupCapable: true — the app may ALSO be added to a group chat, where one shared
-//          instance runs for everyone (see "group-scoped apps" below). Orthogonal to
-//          `personal`: an app can be personal-only, both, or (later) group-only.
+//   places — WHERE the app can live, the one placement declaration
+//          (docs/space-apps.md): any subset of ["you", "chat", "space"].
+//          "you" — a PERSONAL instance: its own single-member app-thread,
+//          opened from the Apps menu and rendered full-pane (drives the
+//          sidebar/Apps-menu machinery, personal-command routing, and
+//          defaultCommand). "chat" — addable to a group chat, one shared
+//          instance for everyone there (see "group-scoped apps" below).
+//          "space" — installable FOR THE WHOLE SPACE: one shared instance in
+//          the hidden all-members space thread, its commands available in
+//          every chat (see "space-wide apps" below). [] = host-mounted/
+//          utility, never instantiable. Every shared place asks the same of
+//          the app: a pure, idempotent, validating reducer, render off
+//          ctx.threadId, per-user logic keyed on e.uid. (The legacy
+//          generations — personal/groupCapable/spaceCapable, and scope before
+//          them, #405 — are still accepted as INPUT because stored member-app
+//          manifests carry them, but normalizePlaces folds them into `places`
+//          and deletes them: nothing downstream reads a capability flag.)
 //   listed: false — NOT user-instantiable; host-mounted only (the chat feed, the
-//          setup/welcome conversations, the groupapps registry). Defaults to true.
+//          setup/welcome conversations, the groupapps registry). Defaults to
+//          `places.length > 0`. `listed:false` + places ["space"] is the
+//          IMPLICITLY SPACE-PLACED shape (see instanceThread): a command-only
+//          utility whose one shared copy is the space's, with no install
+//          gesture because it has no Add button — /gif, whose Giphy key is
+//          one value the whole space shares.
 //   quiet: true — a command answering in place (ctx.reply/ctx.panel, or an event
 //          it emits) must never itself force the app's PERSONAL thread into view.
 //          The thread still exists and still receives every event — it's the
@@ -144,14 +205,9 @@ injectStyles(
 //          visible → unaffected; was visible then closed → activity doesn't
 //          reopen it (the user's own tap, e.g. an action-chip ctx.open(), still
 //          does). See shell.js's createAppThread + the "msg" WS handler, and
-//          issue #227. Irrelevant to a groupCapable app's shared instance — that
+//          issue #227. Irrelevant to a chat-placed app's shared instance — that
 //          thread is the chat the user is already looking at, never created by
 //          the command.
-//   scope — DEPRECATED, kept during the #405 migration. `defineApp` derives the
-//          flags above from it (and vice-versa) so old and new declarations agree:
-//          "personal" → { personal:true, listed:true }; "system" → { listed:false };
-//          "shared" → the legacy ambient panel above the feed (Poll) — the one thing
-//          scope still uniquely encodes, until that path is retired (#405).
 //   events        — the fold, as { "<type>": (state, event) => state }
 //   initialState  — () => the empty state (seeded on the first event)
 //   commands     — slash commands the app owns, as
@@ -197,9 +253,13 @@ export function appGlyphInto(el, app) {
 
 export function defineApp(spec) {
   const app = { commands: {}, ...spec };
-  // Reconcile the legacy `scope` enum with the capability flags it's dissolving
-  // into (#405), so both old scope-checks and new flag-reads see a consistent app.
-  normalizeScope(app);
+  // The places declaration (docs/space-apps.md; the "places" model): ONE
+  // field answering one question — where can this app live? Any subset of
+  // ["you", "chat", "space"]; [] = host-mounted/utility (never instantiable).
+  // Legacy declarations still normalize into it here, then drop (see
+  // normalizePlaces) — downstream code reads `places` (+ the orthogonal
+  // `listed` and `quiet`), never a capability flag.
+  normalizePlaces(app);
   // Normalise each command to { run, desc, args } so a bare handler function and
   // the richer {run,desc,args} form both work — desc/args feed the "/" typeahead.
   app.commands = normalizeCommands(app.commands);
@@ -214,10 +274,54 @@ export function defineApp(spec) {
   for (const t of app.types) typeOwner.set(t, app);
   // Local commands stay off the global registry — they resolve per-thread, via
   // the owning app (see parseCommand), so "/add" can mean different things in
-  // different app-threads and never collides across apps.
-  for (const [name, c] of Object.entries(app.commands)) if (!c.local) commandOwner.set(name, app);
+  // different app-threads and never collides across apps. A global command
+  // NEVER overwrites an existing owner: the untrusted path (member apps)
+  // already rejects a taken name up front (commandTakenBy, sandbox.js), and
+  // this is the backstop so no future entry point can silently shadow a
+  // built-in the way the missing collision check once let a crafted blob
+  // claim "/todo". First registration wins; a clash is logged, not honoured.
+  for (const [name, c] of Object.entries(app.commands)) {
+    if (c.local) continue;
+    if (commandOwner.has(name)) {
+      console.error(`command ${name} already owned by "${(commandOwner.get(name) || {}).name}" — "${app.name}" does not override it`);
+      continue;
+    }
+    commandOwner.set(name, app);
+  }
   injectStyles(app.name, app.styles);
   return app;
+}
+
+// normalizePlaces: every app leaves here with a concrete `places` array and a
+// concrete `listed`, and with the LEGACY placement fields gone. The old
+// generations — the capability flags (personal / groupCapable / spaceCapable)
+// and the `scope` enum before them (#405) — are still ACCEPTED as input,
+// permanently: member-app manifests are stored, encrypted user content that
+// can never be migrated, so a deployed app declaring `groupCapable: true`
+// must keep working forever. But they are input-only — normalized into
+// `places` and then DELETED — so the rest of the codebase reads exactly one
+// placement vocabulary and a stale flag can never disagree with it.
+function normalizePlaces(app) {
+  if (!Array.isArray(app.places)) {
+    if (app.scope !== undefined) {
+      // The oldest generation: "personal" | "system" ("shared" — the ambient
+      // panel — died with #405; nothing can declare it anymore).
+      if (app.personal === undefined) app.personal = app.scope === "personal";
+      if (app.listed === undefined) app.listed = app.scope !== "system";
+    } else if (app.personal === undefined && app.groupCapable === undefined && app.spaceCapable === undefined && app.listed === undefined) {
+      app.personal = true; // declaring nothing has always meant the personal archetype
+    }
+    app.places = [
+      ...(app.personal ? ["you"] : []),
+      ...(app.groupCapable ? ["chat"] : []),
+      ...(app.spaceCapable ? ["space"] : []),
+    ];
+  }
+  if (app.listed === undefined) app.listed = app.places.length > 0;
+  delete app.personal;
+  delete app.groupCapable;
+  delete app.spaceCapable;
+  delete app.scope;
 }
 
 function normalizeCommands(cmds) {
@@ -229,41 +333,6 @@ function normalizeCommands(cmds) {
         : { run: v.run, desc: v.desc || "", args: v.args || "", local: !!v.local };
   }
   return out;
-}
-
-// normalizeScope reconciles the legacy `scope` enum with the orthogonal capability
-// flags it's being dissolved into (issue #405). `scope` always conflated three
-// questions; the flags split out the two that are really about the app:
-//   - `personal`: can it have a personal, self-thread instance? (Apps menu,
-//     personal-command routing, defaultCommand.) `groupCapable` — may it ALSO be
-//     added to a group — is already its own flag, so "shared into a group" and
-//     "has a personal thread" are independent, not two ends of one axis.
-//   - `listed`: is it user-instantiable, or host-mounted only? (`scope:"system"`
-//     really only ever meant `listed:false`.)
-// During the migration an app may declare EITHER `scope` (legacy) or the flags;
-// whichever it gives, we derive the rest so every `.scope` check and every flag
-// read agree. The one thing `scope` still uniquely encodes — "shared" = the ambient
-// panel above the feed (Poll) — stays keyed on scope until that path is retired.
-function normalizeScope(app) {
-  const declaredFlags = app.personal !== undefined || app.listed !== undefined;
-  if (app.scope === undefined && !declaredFlags) app.scope = "personal"; // the default archetype
-  if (app.scope !== undefined) {
-    // Legacy declaration → derive any flag not explicitly overridden (an explicit
-    // flag still wins, so an app can migrate one field at a time).
-    if (app.personal === undefined) app.personal = app.scope === "personal";
-    if (app.listed === undefined) app.listed = app.scope !== "system";
-  } else {
-    // Flag-first declaration → fill in the complementary flags (so both are always
-    // concrete booleans), then derive a canonical `scope` so every legacy check
-    // keeps working: personal → "personal"; not-listed → "system"; anything else
-    // (a group-only or panel app) → "shared". Note "shared" is overloaded here:
-    // it means "ambient panel" for a legacy panel app but just "not personal" for a
-    // group-only widget-bar app — renderSurfaces disambiguates on `groupCapable`, so
-    // a group-only app never draws a panel. That overload is exactly what #405 ends.
-    if (app.personal === undefined) app.personal = false;
-    if (app.listed === undefined) app.listed = true;
-    app.scope = app.personal ? "personal" : !app.listed ? "system" : "shared";
-  }
 }
 
 // makeReducer turns an events map + initialState factory into a fold function
@@ -408,7 +477,13 @@ export function appByName(name) {
   return apps.find((a) => a.name === name) || null;
 }
 export function personalApps() {
-  return apps.filter((a) => a.personal);
+  return apps.filter((a) => a.places.includes("you"));
+}
+// Every user-visible app, for the Apps sheet's directory view — including
+// personal-only ones, so "why can't I add X here?" has a discoverable answer
+// (the placeNote / inferred reason rendered on unsupported places).
+export function listedApps() {
+  return apps.filter((a) => a.listed);
 }
 
 // appIsQuiet: does this app opt out of forcing its thread into view on mere
@@ -429,14 +504,17 @@ export function appIsQuiet(name) {
 // full-pane model). "Wants a chat view" and "knows how to project into chat" are
 // the same fact, so companion stays opt-in and never mandatory — see CLAUDE.md.
 //
-// 🤖 `groupChatOnly: true` splits that fact in two: the app still implements
-// chatMessage (so foldGroupAppEventBubble can project its events into a GROUP
-// chat that has it added — see shell.js), but its personal thread stays a pure
-// takeover. For a personal-instance secrets/notes tool that wants group activity
-// visible without ever growing a Chat view of its own private thread (the Vault).
+// 🤖 That rule holds with NO exceptions because feed projection is its own
+// hook: an app that wants its events narrated in a GROUP chat's feed without
+// ever growing a Chat view of its own private thread (the Vault) implements
+// groupFeedMessage(event) INSTEAD of chatMessage — see foldGroupAppEventBubble
+// (shell.js), which prefers it and falls back to chatMessage(event,
+// { group: true }) so a companion app projects into groups with one hook.
+// (This replaced the old `groupChatOnly` flag, whose name pointed at the
+// group when its one effect was here, on the you-place presentation.)
 export function appWantsChatView(name) {
   const app = appByName(name);
-  return !!(app && typeof app.chatMessage === "function" && !app.groupChatOnly);
+  return !!(app && typeof app.chatMessage === "function");
 }
 
 // appDefaultView is the view a companion app-thread opens in when the user
@@ -481,24 +559,45 @@ export function appChatOnly(name) {
 // group's own log — so it syncs to every member, survives via snapshots, and
 // the server never learns which app was added (or that one was). Any member can
 // add or remove one, like adding people; both acts show as action lines.
-export const groupAppsApp = defineApp({
-  name: "groupapps",
+// ONE registry app for every shared place (phase 3 of the places model): which
+// apps a container has is fold state in THAT container's log — a group
+// thread's for "this chat", the space thread's for "everyone" — so the server
+// never learns which apps live where. The event families stay the legacy wire
+// types (`groupapps.*` in group logs, `spaceapps.*` in the space log) FOREVER:
+// logs are immutable and old clients still fold them, so the unification is in
+// the fold, not the wire. This is the one sanctioned exception to "prefix
+// event types with your app name" — the registry owns both families as
+// aliases. Item shapes stay exactly what the per-family vectors pin
+// (test/event-vectors/{groupapps,spaceapps}.json): group items {id, by, ts},
+// space items {id, by, uid, ts} — uid feeds the admins-only install policy.
+export const installsApp = defineApp({
+  name: "installs",
   title: "Apps",
   glyph: "▦",
-  scope: "system", // a registry, not a surface — never listed, never given a panel
+  places: [], // a registry, not a surface — lives nowhere, never listed, never given a panel
   initialState: () => ({ apps: [] }),
   events: {
     // The item id IS the app name, so re-adding is idempotent (addItem dedupes)
     // and a remove needs no lookup. Unknown app names fold fine — they just
     // don't surface until a client that knows the app reads the state (see
-    // groupAppsFor), so old and new clients converge on the same log.
+    // groupAppsFor / spaceAppsFor), so old and new clients converge.
     "groupapps.add": (s, e) =>
       typeof e.app === "string" && e.app ? { apps: addItem(s.apps, { id: e.app, by: e.name || "", ts: e.ts || 0 }) } : s,
     "groupapps.remove": (s, e) => ({ apps: removeItem(s.apps, e.app) }),
+    "spaceapps.add": (s, e) =>
+      typeof e.app === "string" && e.app
+        ? { apps: addItem(s.apps, { id: e.app, by: e.name || "", uid: e.uid || "", ts: e.ts || 0 }) }
+        : s,
+    "spaceapps.remove": (s, e) => ({ apps: removeItem(s.apps, e.app) }),
   },
-  // Adding or removing an app is a visible act in the conversation, like a
-  // rename — the group fold prefixes the actor ("Ciara added To-do to this chat").
-  chatMessage(e) {
+  // Adding or removing an app is a visible act in the CONVERSATION only for a
+  // chat's own copies — the group fold prefixes the actor ("Ciara added To-do
+  // to this chat"). Space events project nothing: the space thread has no chat
+  // view; the Apps sheet's "Added for everyone by …" line is their record.
+  // groupFeedMessage, not chatMessage: the registry has no thread of its own,
+  // so this hook exists ONLY to narrate group feeds — and chatMessage's
+  // meaning is "grow a Chat view" (appWantsChatView).
+  groupFeedMessage(e) {
     const title = (appByName(e.app) || {}).title || e.app || "an app";
     if (e.type === "groupapps.add") return { text: `added ${title} to this chat`, action: true };
     if (e.type === "groupapps.remove") return { text: `removed ${title} from this chat`, action: true };
@@ -512,22 +611,151 @@ export const groupAppsApp = defineApp({
     return null;
   },
 });
+// Back-compat names (tests, older call sites): both registries ARE the one app.
+export const groupAppsApp = installsApp;
+
+// ---- space-wide apps -------------------------------------------------------
+//
+// A `spaceCapable: true` app can be installed FOR THE WHOLE SPACE: one shared
+// instance whose events and state live in the hidden, all-members SPACE THREAD
+// (docs/space-apps.md), so the app — its commands, its data — is available in
+// every chat without anyone adding it anywhere. This is the groupapps model one
+// level up: which apps the space has installed is itself fold state, from wire
+// events in the space thread's log, so it syncs to every member, survives via
+// snapshots, and the server never learns which app was installed (or that one
+// was). Any member can install or remove one, attributed by name.
+export const spaceAppsApp = installsApp;
+
+// The space thread backing space-wide installs. shell.js injects a SYNC getter
+// (the thread's id, or null until it's been fetched/created and its key
+// unwrapped) plus an ASYNC find-or-create resolver used by installs — creation
+// needs the instance key and a server round-trip, which live in the host.
+let spaceThreadFn = null;
+export function setSpaceThread(fn) {
+  spaceThreadFn = fn;
+}
+export function spaceThreadId() {
+  return (spaceThreadFn && spaceThreadFn()) || null;
+}
+let spaceThreadResolver = null; // () → Promise<threadId | null>
+export function setSpaceThreadResolver(fn) {
+  spaceThreadResolver = fn;
+}
+
+// The space-install policy (docs/space-apps.md § controls): a plaintext admin
+// setting — "who may add apps for everyone: everyone (default) / admins".
+// shell.js injects { adminsOnly, canInstall, adderOK(uid) }. Enforced twice,
+// both client-side (the registry is E2EE — the server can't referee): the Add
+// affordances hide/refuse for non-admins, and spaceAppsFor filters at READ
+// time, treating installs by non-admin adders as inert while the policy says
+// admins-only. Read-time (not fold-time) keeps folds deterministic and makes
+// the policy reversible — flip it back and those installs reappear. Items
+// folded before uids were recorded are grandfathered.
+let spaceInstallPolicyFn = null;
+export function setSpaceInstallPolicy(fn) {
+  spaceInstallPolicyFn = fn;
+}
+function spaceInstallPolicy() {
+  return (spaceInstallPolicyFn && spaceInstallPolicyFn()) || { adminsOnly: false, canInstall: true, adderOK: () => true };
+}
+
+// The apps a member could install for the whole space — feeds the Apps sheet.
+export function spaceCapableApps() {
+  return apps.filter((a) => a.places.includes("space"));
+}
+
+// The apps INSTALLED for the space: the space thread's folded spaceapps state,
+// resolved against the registry and filtered to actually-space-capable apps —
+// a hostile or stale add naming anything else stays inert (groupAppsFor's rule).
+export function spaceAppsFor() {
+  const tid = spaceThreadId();
+  if (!tid) return [];
+  const s = appStateFor(tid, "installs");
+  if (!s || !Array.isArray(s.apps)) return [];
+  const policy = spaceInstallPolicy();
+  const out = [];
+  for (const it of s.apps) {
+    const a = it && appByName(it.id);
+    if (!a || !a.places.includes("space")) continue;
+    // Admins-only policy: a non-admin's install is inert while it holds.
+    if (policy.adminsOnly && it.uid && !policy.adderOK(it.uid)) continue;
+    out.push(a);
+  }
+  return out;
+}
+
+// Who installed a space app, for the sheet's attribution line ({by, ts} or
+// null). Same read-time filter as spaceAppsFor: an inert registry entry (an
+// unknown or non-space-capable name) is not an install, so it has no installer.
+export function spaceAppInfo(name) {
+  const a = appByName(name);
+  if (!a || !a.places.includes("space")) return null;
+  const tid = spaceThreadId();
+  const s = tid && appStateFor(tid, "installs");
+  const it = s && Array.isArray(s.apps) && s.apps.find((x) => x && x.id === name);
+  if (!it) return null;
+  // The same read-time policy filter spaceAppsFor applies: while installs
+  // are admins-only, a non-admin's add is inert for routing — attribution
+  // must not report "Installed by …" for an install every other surface
+  // suppresses.
+  const policy = spaceInstallPolicy();
+  if (policy.adminsOnly && it.uid && !policy.adderOK(it.uid)) return null;
+  return { by: it.by || "", ts: it.ts || 0 };
+}
+
+// instanceThread resolves THE routing sentence — "a command acts on the
+// nearest copy of its app": the app's own thread, then this chat's instance,
+// then the space's, then your personal thread (created on first use). One
+// truth for commands and mentions; the widget bar mirrors the same order
+// synchronously (shell.js renderGroupAppPane). Returns null when no copy is
+// reachable (e.g. keys still syncing).
+export async function instanceThread(app, activeThreadId, opts = {}) {
+  if (opts.local || threadOwnerApp(activeThreadId) === app) return activeThreadId;
+  if (groupAppsFor(activeThreadId).some((a) => a.name === app.name)) return activeThreadId;
+  // An UNLISTED space app is IMPLICITLY space-placed. `listed:false` means it is
+  // not user-instantiable — it has no Add button — so there is no install event
+  // to gate on, and its one shared copy simply IS the space's, mirroring the
+  // space thread's own implicit membership. Resolve (minting the thread on first
+  // use) rather than falling through to `return activeThreadId` below, which
+  // would land the app's data in whatever conversation the member happened to be
+  // typing in — readable by that chat's members and in the wrong log forever.
+  // Such an app addresses the chat through the host, not ctx: ctx.panel already
+  // opens where you typed (see runCommand), and posting content there is a
+  // host doorway's job (gif's `post`) — "app data lives space-wide, conversation
+  // content stays under the conversation's own key" (docs/space-apps.md).
+  if (app.places.includes("space") && !app.listed) return spaceThreadId() || (spaceThreadResolver ? await spaceThreadResolver() : null);
+  if (app.places.includes("space") && spaceAppsFor().some((a) => a.name === app.name)) return spaceThreadId();
+  if (app.places.includes("you")) return resolveAppThread ? await resolveAppThread(app.name) : null;
+  return activeThreadId;
+}
+
+// installSpaceApp emits the spaceapps.add for `app`, creating the space thread
+// on first use (the resolver mints its key wrapped under the instance key).
+// Returns true when the install event was sent (or the app was already
+// installed) — shared by the Apps sheet and the "@everyone" command flag.
+export async function installSpaceApp(app) {
+  if (!spaceInstallPolicy().canInstall) return false;
+  if (spaceAppsFor().some((a) => a.name === app.name)) return true;
+  const tid = spaceThreadResolver ? await spaceThreadResolver() : null;
+  if (!tid) return false;
+  return emitAppEvent(tid, { type: "spaceapps.add", app: app.name });
+}
 
 // The apps a user could add to a group — feeds the "Add apps" picker.
 export function groupCapableApps() {
-  return apps.filter((a) => a.groupCapable && a.render);
+  return apps.filter((a) => a.places.includes("chat") && a.render);
 }
 
 // The apps ADDED to a group thread: the thread's folded groupapps state,
 // resolved against the registry and filtered to apps that are actually
 // group-capable — a hostile or stale add naming anything else stays inert.
 export function groupAppsFor(threadId) {
-  const s = appStateFor(threadId, "groupapps");
+  const s = appStateFor(threadId, "installs");
   if (!s || !Array.isArray(s.apps)) return [];
   const out = [];
   for (const it of s.apps) {
     const a = it && appByName(it.id);
-    if (a && a.groupCapable && a.render) out.push(a);
+    if (a && a.places.includes("chat") && a.render) out.push(a);
   }
   return out;
 }
@@ -637,6 +865,15 @@ export function resetThread(threadId) {
 export function seedThread(threadId, states, upTo) {
   const m = new Map();
   for (const [app, state] of Object.entries(states || {})) m.set(app, state);
+  // Registry unification shim: snapshots written before the one `installs`
+  // registry hold its state under the legacy per-family keys ("groupapps" in
+  // group threads, "spaceapps" in the space thread — a thread only ever has
+  // one). Seed the unified key from them so the horizon skip stays sound; the
+  // next snapshot save writes "installs" and the legacy key ages out.
+  if (!m.has("installs")) {
+    const legacy = m.get("groupapps") || m.get("spaceapps");
+    if (legacy) m.set("installs", legacy);
+  }
   store.set(threadId, m);
   seededUpTo.set(threadId, upTo || 0);
   foldedIds.delete(threadId);
@@ -904,6 +1141,15 @@ let openThreadFn = null;
 export function setThreadOpener(fn) {
   openThreadFn = fn;
 }
+// Show an app INSTANCE — ctx.open's implementation, injected by shell.js.
+// (appName, threadId) → reveal that copy where it legitimately lives: a
+// personal app-thread opens as a thread, a chat copy's Interface pane opens
+// beside the chat, a space copy opens its sidebar home. Never a raw thread
+// navigation — the space thread has no chat surface to land on.
+let instanceOpenFn = null;
+export function setInstanceOpener(fn) {
+  instanceOpenFn = fn;
+}
 // Privileged host capabilities an app can't perform itself because they need the
 // session keypair, roster public keys, or fetch — all of which live in shell.js.
 // Deliberately narrow. Currently just connected third-party services
@@ -1038,9 +1284,17 @@ function makeCtx(threadId, app) {
     },
     // Register any teardown to run before the next render / on thread reset.
     onCleanup: (fn) => addCleanup(threadId, app.name, fn),
-    // Navigate to this app's thread — for an action chip a command offers, so
-    // moving out of the current context is always the user's tap.
-    open: () => (openThreadFn ? openThreadFn(threadId) : undefined),
+    // Where THIS ctx's copy lives — "you" (the app's own thread), "chat" (a
+    // shared copy in a conversation), or "space" (the one space-wide
+    // instance). Apps may word replies with it (todo names the destination
+    // list); the framework stamps routed replies with the place regardless
+    // (see runCommand), so the disclosure never depends on app cooperation.
+    place: threadId === spaceThreadId() ? "space" : threadOwnerApp(threadId) === app ? "you" : "chat",
+    // Show this app instance — for an action chip a command offers, so moving
+    // out of the current context is always the user's tap. Routed per place
+    // (see setInstanceOpener); the bare thread-open is only a degraded
+    // fallback for hosts that never inject the opener.
+    open: () => (instanceOpenFn ? instanceOpenFn(app.name, threadId) : openThreadFn ? openThreadFn(threadId) : undefined),
     // Privileged host capabilities (session keypair / roster / fetch), injected
     // by shell.js — narrow by design (see setHostBridge). null in the native embed.
     host: hostBridge,
@@ -1072,9 +1326,21 @@ export function registerFloorCommand(name, spec) {
 function helpNotice(threadId) {
   const hasBot = threadHasBotFn ? !!threadHasBotFn(threadId) : false;
   const lines = commandCatalog(threadId)
-    .filter((c) => !c.bot || hasBot)
+    // Alt rows (the "@me"/"@everyone" variants the typeahead offers) would
+    // triple some verbs here — the closing sentence teaches the flags once.
+    .filter((c) => (!c.bot || hasBot) && !c.alt)
     .map((c) => `${c.name}${c.args ? " " + c.args : ""} — ${c.desc}`);
-  const text = lines.length ? "Commands you can use:\n" + lines.join("\n") : "No commands are available here yet.";
+  // The one routing sentence (the "places" grammar) — /help teaches the same
+  // rule the typeahead labels disclose per keystroke, in the same words. The
+  // space clause and @everyone only teach while some listed app can actually
+  // live there: with shipped apps parked at you+chat (docs/space-apps.md
+  // § The pullback), mentioning @everyone would teach a dead end.
+  const spacey = listedApps().some((a) => a.places.includes("space"));
+  const text = lines.length
+    ? "Commands you can use:\n" +
+      lines.join("\n") +
+      `\n\nA command acts on the nearest copy of its app — this chat's${spacey ? ", then the space's" : ""}, then yours. Each line above names where it lands. Point one at a place yourself with ${ME_FLAG}${spacey ? `, ${HERE_FLAG}, or ${EVERYONE_FLAG}` : ` or ${HERE_FLAG}`} — e.g. /todo ${ME_FLAG} dentist.`
+    : "No commands are available here yet.";
   return { sender: defaultBotFn ? defaultBotFn() : null, text };
 }
 
@@ -1123,14 +1389,29 @@ export function defaultCommandFor(threadId) {
 // defaultCommand in a personal app-thread, made explicit because a group's
 // plain text is real conversation that an app must never eat (see CLAUDE.md).
 
+// mentionableApps: the apps "@App …" can address in a thread — the chat's own
+// added apps first (the nearer scope), then the space-wide installs, deduped.
+// A space-installed app is mentionable in EVERY chat; its default command acts
+// on the shared space instance (see runAppMention's target resolution).
+// Exported for the shell's "@" typeahead, so what's suggested and what
+// resolves stay one list.
+export function mentionableApps(threadId) {
+  const out = [...groupAppsFor(threadId)];
+  for (const a of spaceAppsFor()) {
+    if (!out.some((g) => g.name === a.name)) out.push(a);
+  }
+  return out;
+}
+
 // parseAppMention pulls the addressed app out of leading-@ text —
 // "@To-do buy milk" → { app, args: "buy milk" } — or null when the text doesn't
-// address an added app. Matches an ADDED app (this thread's groupapps state) by
-// title or name, case-insensitively, and requires the mention to break on
-// whitespace so "@To-dos…" never matches To-do. Pure, so it's testable in Node.
+// address an added app. Matches an ADDED app (this thread's groupapps state, or
+// a space-wide install) by title or name, case-insensitively, and requires the
+// mention to break on whitespace so "@To-dos…" never matches To-do. Pure, so
+// it's testable in Node.
 export function parseAppMention(text, threadId) {
   if (!text || text[0] !== "@") return null;
-  for (const app of groupAppsFor(threadId)) {
+  for (const app of mentionableApps(threadId)) {
     if (!app.defaultCommand) continue;
     for (const label of [app.title, app.name]) {
       if (!label) continue;
@@ -1171,10 +1452,18 @@ export function runAppMention(text, threadId, respond) {
     reply({ text: `Usage: @${label} ${spec.args}` });
     return true;
   }
-  const ctx = makeCtx(threadId, m.app);
+  // The mention acts on the NEAREST copy, mirroring instanceThread's order
+  // synchronously (runAppMention's boolean return gates the composer, so it
+  // can't await): this chat's instance when added here, else the space-wide
+  // one mentionableApps admitted. Panels and replies stay where you typed.
+  const target = groupAppsFor(threadId).some((a) => a.name === m.app.name) ? threadId : spaceThreadId();
+  if (!target) return false;
+  const ctx = makeCtx(target, m.app);
   ctx.reply = (r) => {
     if (noticeCalmsDown(r)) return; // the action line in the feed is the record
-    reply(r);
+    // A mention routed to the space instance labels its (content/error)
+    // replies like a routed slash command does — same disclosure, same words.
+    reply(target !== threadId ? { place: ctx.place, ...r } : r);
   };
   // Mentions get the same transient-panel doorway a slash command does — the
   // mention is typed in this thread, so the panel opens right here.
@@ -1184,14 +1473,51 @@ export function runAppMention(text, threadId, respond) {
   return true;
 }
 
+// ---- place flags: the @-keywords that aim a command at a place -------------
+//
+// ONE spot for the spellings, so playing with the words is a one-line change
+// (@everyone is a lot to type — @all? @space?): every surface that SHOWS a
+// flag (the typeahead's alt rows, /help's closing sentence, refusal copy)
+// reads the canonical constant, and the parsers accept it plus its aliases.
+// If a canonical spelling ever changes, move the old one into the alias list
+// so members' muscle memory keeps working.
+export const HERE_FLAG = "@here";
+export const ME_FLAG = "@me";
+export const EVERYONE_FLAG = "@everyone";
+// Accepted on parse, never shown — some people will guess the place's own name.
+export const EVERYONE_ALIASES = ["@space"];
+// Only a LEADING flag counts, and it must break on whitespace ("@heresy" is
+// just text): matched flag → the rest of the args in group 1.
+const flagRe = (...flags) => new RegExp("^(?:" + flags.join("|") + ")(?:\\s+([\\s\\S]*))?$");
+const HERE_RE = flagRe(HERE_FLAG);
+const EVERYONE_RE = flagRe(EVERYONE_FLAG, ...EVERYONE_ALIASES);
+const ME_RE = flagRe(ME_FLAG);
+
 // parseHere pulls the "@here" flag off a command's arguments — the general
 // pattern "/todo @here buy milk": the flag addresses THIS chat's shared
 // instance, installing the app first if it isn't added yet (see runCommand).
-// Only a LEADING "@here" counts, and it must break on whitespace ("@heresy"
-// is just text). Returns { rest } with the remaining args, or null when the
-// flag isn't present. Pure, so it's testable in Node.
+// Returns { rest } with the remaining args, or null when the flag isn't
+// present. Pure, so it's testable in Node.
 export function parseHere(args) {
-  const m = /^@here(?:\s+([\s\S]*))?$/.exec((args || "").trim());
+  const m = HERE_RE.exec((args || "").trim());
+  return m ? { rest: (m[1] || "").trim() } : null;
+}
+
+// parseEveryone is @here's space-wide sibling: "/stickers @everyone" installs
+// the app for the WHOLE space (a bare flag is just the install; trailing text
+// runs the command against the fresh space instance). Pure, so it's testable
+// in Node.
+export function parseEveryone(args) {
+  const m = EVERYONE_RE.exec((args || "").trim());
+  return m ? { rest: (m[1] || "").trim() } : null;
+}
+
+// parseMeFlag completes the family toward PRIVACY: "/todo @me dentist" files
+// into YOUR copy even where a chat or space copy claims the bare verb — the
+// escape hatch points at the safe place. (Named -Flag to keep clear of
+// parseMeCommand, the "/me waves" emote.) Pure, so it's testable in Node.
+export function parseMeFlag(args) {
+  const m = ME_RE.exec((args || "").trim());
   return m ? { rest: (m[1] || "").trim() } : null;
 }
 
@@ -1326,15 +1652,39 @@ export function runCommand(text, activeThreadId, respond) {
     // and the action line). A bare "/todo @here" is just the install. Only
     // meaningful for a group-capable personal app in a group — anywhere else
     // it answers with a private explanation rather than mis-filing the text.
-    const here = !cmd.local && app.personal && parseHere(args);
-    if (here) {
+    // Any chat-placeable OR personal app parses the flag: for a chat-only
+    // app (Poll) @here is redundant — its bare verb already adopts into the
+    // group — but a redundant flag must be STRIPPED, never folded into the
+    // user's content ("@here Pizza?" is not a poll title).
+    const here = !cmd.local && (app.places.includes("you") || app.places.includes("chat")) && parseHere(args);
+    // "/stickers @everyone …" — @here's space-wide sibling: install the app
+    // for the WHOLE space (creating the space thread on first use), then run
+    // any trailing text against the shared space instance. Works from any
+    // chat — that's the point — and answers with a private explanation when
+    // the app can't be space-installed or the keys aren't ready yet.
+    const everyone = !cmd.local && !here && parseEveryone(args);
+    // "/todo @me …" — the family's third member, pointing at PRIVACY: file
+    // into your own copy even where a chat or space copy claims the bare
+    // verb. No install side effects ever (the personal thread is created on
+    // demand, which is already the bare verb's behaviour when nothing nearer
+    // exists); a bare "@me" just gets the command's own usage reply.
+    const meFlag = !cmd.local && !here && !everyone && parseMeFlag(args);
+    if (meFlag) {
+      args = meFlag.rest;
+      if (!app.places.includes("you")) {
+        reply({ sender, text: app.placeNote || `${app.title || app.name} doesn't keep a just-for-you copy.` });
+        return;
+      }
+      target = resolveAppThread ? await resolveAppThread(app.name) : null;
+      if (!target) return;
+    } else if (here) {
       args = here.rest;
-      if (!app.groupCapable) {
+      if (!app.places.includes("chat")) {
         reply({ sender, text: `${app.title || app.name} can't be shared to a chat.` });
         return;
       }
       if (!(threadIsGroupFn && threadIsGroupFn(activeThreadId))) {
-        reply({ sender, text: `@here shares an app with a group — it only works in a group chat.` });
+        reply({ sender, text: `${HERE_FLAG} shares an app with a group — it only works in a group chat.` });
         return;
       }
       if (!groupAppsFor(activeThreadId).some((a) => a.name === app.name)) {
@@ -1346,20 +1696,74 @@ export function runCommand(text, activeThreadId, respond) {
       }
       if (!args) return; // just the install — the "added … to this chat" action line is the record
       // target stays THIS chat: the event goes to the shared instance.
+    } else if (everyone) {
+      args = everyone.rest;
+      if (!app.places.includes("space")) {
+        reply({ sender, text: `${app.title || app.name} can't be installed for the whole space.` });
+        return;
+      }
+      if (!spaceInstallPolicy().canInstall) {
+        reply({ sender, text: `Only admins can add apps for everyone in this space.` });
+        return;
+      }
+      if (!(await installSpaceApp(app))) {
+        reply({ sender, text: `Couldn't install ${app.title || app.name} — check your connection and try again.` });
+        return;
+      }
+      if (!args) {
+        reply({
+          sender,
+          text: `${app.title || app.name} is added for everyone in this space — its commands now work in every chat.`,
+          short: `added for everyone`,
+          // Leaving the chat stays the user's tap (commands answer in place)
+          // — but the new home is one chip away, like every "View <app>".
+          ...(app.render
+            ? { actions: [{ label: `View ${app.title || app.name}`, run: () => (instanceOpenFn ? instanceOpenFn(app.name, spaceThreadId()) : undefined) }] }
+            : {}),
+        });
+        return;
+      }
+      target = spaceThreadId(); // the trailing text acts on the space instance
     } else {
       // A LOCAL command only exists in the thread it was typed in — it targets
       // that thread directly, no routing. A global personal command routes to
-      // its own app-thread from anywhere — UNLESS the app is ADDED to the chat
-      // you're typing in (groupAppsFor): the group's shared instance is the
-      // nearer scope, so "/todo" in that chat files into the GROUP list, exactly
-      // like "@To-do". Your personal list stays reachable from its own thread
-      // (and from any chat without the app).
-      const addedHere = groupAppsFor(activeThreadId).some((a) => a.name === app.name);
-      if (!cmd.local && app.personal && !addedHere) {
-        target = resolveAppThread ? await resolveAppThread(app.name) : null;
+      // its own app-thread from anywhere — UNLESS a nearer shared instance
+      // claims the verb: the app's OWN thread wins outright (the same verb
+      // always addresses the instance you're looking at), then an app ADDED
+      // to the chat you're typing in (groupAppsFor), so "/todo" there files
+      // into the GROUP list, exactly like "@To-do"; failing those, an app
+      // INSTALLED FOR THE SPACE (spaceAppsFor) wins from every chat — one
+      // shared instance, which is what "installed for everyone" means. Your
+      // personal list stays reachable from its own thread.
+      target = await instanceThread(app, activeThreadId, { local: cmd.local });
+      // A CHAT-PLACE-ONLY app (no personal copy — poll, whiteboard) acts in
+      // the chat it was typed in, so using it IS adopting it: auto-add the
+      // app to this group's registry when missing — the same groupapps.add
+      // the sheet emits, so everyone gets the action line and the widget
+      // bar. Groups only: registry adds are a group act (the sheet's rule),
+      // and elsewhere the command still answers in place.
+      if (
+        !cmd.local &&
+        !app.places.includes("you") &&
+        app.places.includes("chat") &&
+        target === activeThreadId &&
+        threadIsGroupFn &&
+        threadIsGroupFn(activeThreadId) &&
+        !groupAppsFor(activeThreadId).some((a) => a.name === app.name)
+      ) {
+        await emitAppEvent(activeThreadId, { type: "groupapps.add", app: app.name });
       }
     }
-    if (!target) return;
+    if (!target) {
+      // No copy of this app is reachable, so there is nowhere for the command to
+      // act: a personal app's thread couldn't be created, or — for an implicitly
+      // space-placed app — the space thread isn't here (a native embed never
+      // loads it; a member's instance key may still be syncing). This used to
+      // return silently, which reads as a broken command; naming it is cheap and
+      // true for every app.
+      reply({ sender, text: `${cmd.name} isn't available here yet.` });
+      return;
+    }
     const ctx = makeCtx(target, app);
     // ctx.reply is the private "only visible to you" reply, rendered where you
     // TYPED. When you're already IN the app's thread, CONFIRMATIONS are skipped
@@ -1369,7 +1773,12 @@ export function runCommand(text, activeThreadId, respond) {
     // "Has a short" == "is a transient confirmation" (see noticeCalmsDown).
     ctx.reply = (r) => {
       if (target === activeThreadId && r && r.short) return;
-      reply({ sender, ...r });
+      // A ROUTED reply says where it acted (the typeahead's vocabulary — see
+      // placePhrase): the reply renders where you typed, but the data landed
+      // in another place, and naming it is the whole disclosure. Stamped by
+      // the framework so it never depends on the app's own wording — member-
+      // built apps get it for free. (The app may still override `place`.)
+      reply({ sender, ...(target !== activeThreadId ? { place: ctx.place } : {}), ...r });
     };
     // ctx.panel opens a transient results surface where you TYPED (like
     // ctx.reply, it's bound to the active thread, not the routed target) —
@@ -1413,18 +1822,54 @@ export function commandCatalog(threadId) {
     // globals must not repeat.
     if (owner && app === owner) continue;
     let desc = (app.commands[name] && app.commands[name].desc) || "";
-    // In a group, say WHERE a group-capable app's command will land: the chat's
-    // shared instance if the app is added here, else your personal one — with
-    // the "@here" flag as the discoverable way to share it (see runCommand).
-    if (desc && app.personal && app.groupCapable && threadId !== undefined && threadIsGroupFn && threadIsGroupFn(threadId)) {
-      desc += groupAppsFor(threadId).some((a) => a.name === app.name) ? " · shared in this chat" : " · yours — @here to share";
-    }
+    // Say WHERE the command's data will land — EVERY app command names its
+    // place, mirroring runCommand's routing exactly (the "places" grammar,
+    // docs/space-apps.md): this chat's shared copy, the space-wide copy, or
+    // just for you, worded to read on from the desc as one sentence
+    // (placeRowPhrase). Utility commands that keep no state anywhere (no
+    // personal instance, not shared here or space-wide) stay unlabelled:
+    // they act in place, so there is no place to name.
+    const baseDesc = desc;
+    let place = "";
+    const addedHere = threadId !== undefined && groupAppsFor(threadId).some((a) => a.name === app.name);
+    const inSpace = app.places.includes("space") && spaceAppsFor().some((a) => a.name === app.name);
+    const inGroup = threadId !== undefined && threadIsGroupFn && threadIsGroupFn(threadId);
+    if (addedHere) place = "chat";
+    else if (inSpace) place = "space";
+    else if (app.places.includes("you")) place = "you";
+    if (desc && place) desc += " " + placeRowPhrase(place);
+    const cmdArgs = (app.commands[name] && app.commands[name].args) || "";
     out.push({
       name,
       desc,
-      args: (app.commands[name] && app.commands[name].args) || "",
+      args: cmdArgs,
       bot: false,
+      // Where the command's data lands ("chat" | "space" | "you" | "") — the
+      // typeahead ranks nearer places first (the places grammar).
+      place,
     });
+    // Offer the same verb with a place flag as extra rows — the typeahead is
+    // where the flags are taught: nobody reads docs, everybody reads the menu.
+    // Two flavours, told apart by their phrase: a copy that already exists
+    // gets an ADDRESSING row (placeRowPhrase — where the text will land); a
+    // place the flag would INSTALL INTO says so (installRowPhrase — "to a new
+    // To-do app for this group"), so an install side effect is never hidden
+    // behind the routing wording. Alt rows carry sortPlace = the bare verb's
+    // place, so the typeahead's nearness sort keeps each alternate right
+    // behind its default instead of ranking an install offer above it.
+    const alt = (flag, phrase, altPlace) =>
+      out.push({ name: `${name} ${flag}`, desc: baseDesc ? baseDesc + " " + phrase : "", args: cmdArgs, bot: false, place: altPlace, sortPlace: place, alt: true });
+    if (place === "chat" || place === "space") {
+      if (place === "chat" && inSpace) alt(EVERYONE_FLAG, placeRowPhrase("space"), "space");
+      if (app.places.includes("you")) alt(ME_FLAG, placeRowPhrase("you"), "you");
+    } else if (place === "you") {
+      // The fresh case — nothing installed anywhere, the bare verb files
+      // personally. The flags are how you PUT the app somewhere, so the rows
+      // double as the install hint the old "— @here to share" suffix carried,
+      // now covering the whole family and selectable like any other row.
+      if (inGroup && app.places.includes("chat")) alt(HERE_FLAG, installRowPhrase(app.title || app.name, "chat"), "chat");
+      if (app.places.includes("space") && app.listed && spaceInstallPolicy().canInstall) alt(EVERYONE_FLAG, installRowPhrase(app.title || app.name, "space"), "space");
+    }
   }
   // Floor commands (e.g. /tutorial) are client-answered → shown in every thread.
   for (const [name, c] of floorCommands) out.push({ name, desc: c.desc, args: c.args, bot: false });
@@ -1440,6 +1885,64 @@ export function commandCatalog(threadId) {
 // The registered command names (e.g. ["/todo"]).
 export function commandNames() {
   return [...commandOwner.keys()];
+}
+
+// commandTakenBy: who owns a slash command right now — a registered app's
+// name, "host" for the floor/bot/composer set (/help, /me, /theme, …), or ""
+// when the name is free. The member-app gates (sandbox.js) refuse taken
+// names, mirroring the event-type collision check: without this a member
+// app could register /todo AFTER the built-in (member apps load later) and
+// silently shadow it in commandOwner — routing every member's typed
+// arguments into a log the hijacker can read.
+export function commandTakenBy(name) {
+  const owner = commandOwner.get(name);
+  if (owner) return owner.name || "an app";
+  if (BOT_COMMANDS[name] || floorCommands.has(name) || name === "/me" || name === "/help") return "host";
+  return "";
+}
+
+// placePhrase: the STAND-ALONE vocabulary for naming a place — the routed
+// reply's place footer and any surface that shows a place by itself (the
+// places grammar, docs/space-apps.md). The "/" typeahead rows word places
+// with the FLOWING forms below instead, because these don't concatenate
+// after a command's desc. Pure, exported for tests.
+export function placePhrase(place) {
+  if (place === "you") return "just for you";
+  if (place === "chat") return "shared in this chat";
+  if (place === "space") return "for everyone in this space";
+  return "";
+}
+
+// placeRowPhrase: how a "/" typeahead row words a place — flowing on from the
+// command's own desc, so the whole row reads as one sentence: "Add a to-do
+// just for you", "Add a to-do for this group". (placePhrase's stand-alone
+// "shared in this chat" would misread here — it sounds like the TO-DO is
+// shared.) Pure, exported for tests.
+export function placeRowPhrase(place) {
+  if (place === "you") return "just for you";
+  if (place === "chat") return "for this group";
+  if (place === "space") return "for this space";
+  return "";
+}
+
+// installRowPhrase: the fresh-case sibling — the row's flag would CREATE the
+// app's shared copy and file the command's action into it, and the row says
+// exactly that ("Add a to-do to a new To-do app for this group"), so picking
+// an install is never mistaken for mere routing. Pure, exported for tests.
+export function installRowPhrase(title, place) {
+  if (place !== "chat" && place !== "space") return "";
+  return `to a new ${title} app ${placeRowPhrase(place)}`;
+}
+
+// spaceRowTitle: what the sidebar calls a space copy — "<Space name> To-do" —
+// so it never reads as a twin of the personal "To-do" beside it (two
+// same-named rows confused even with the badge). The space name only brands
+// the row when it's real and short enough to leave the app title visible;
+// unset (callers pass "" for the compiled-in default) or long names fall back
+// to the plain word: "Space To-do". Pure, exported for tests.
+export function spaceRowTitle(appTitle, spaceName) {
+  const n = (spaceName || "").trim();
+  return `${n && n.length <= 20 ? n : "Space"} ${appTitle}`;
 }
 
 // A CONFIRMATION reply is loud for a while, then calms down: after this long, the
@@ -1556,6 +2059,15 @@ function fillFullNotice(row, spec = {}, opts = {}) {
       q.textContent = String(spec.quote).slice(0, 600);
       bubble.appendChild(q);
     }
+    // The place footer: a routed command's reply names where the data landed
+    // (stamped by runCommand — see ctx.reply there). The reply renders where
+    // you TYPED; this line says the action happened somewhere else.
+    if (spec.place && placePhrase(spec.place)) {
+      const pl = document.createElement("div");
+      pl.className = "local-notice-place";
+      pl.textContent = placePhrase(spec.place);
+      bubble.appendChild(pl);
+    }
     // An optional preview image (spec.img). Only ever an IN-CODE same-origin URL
     // (e.g. the setup conversation previewing /api/server-avatar) — never user text.
     if (spec.img) {
@@ -1640,6 +2152,14 @@ function fillCompactNotice(row, spec = {}) {
     summary.className = "lc-summary";
     summary.textContent = what;
     row.appendChild(summary);
+  }
+  // The calmed one-liner keeps the place too — it's the durable record of the
+  // interaction, and where it acted is part of what happened.
+  if (spec.place && placePhrase(spec.place)) {
+    const pl = document.createElement("span");
+    pl.className = "lc-place";
+    pl.textContent = placePhrase(spec.place);
+    row.appendChild(pl);
   }
   if (Array.isArray(actions)) {
     for (const a of actions) {
@@ -1755,6 +2275,10 @@ export function messageActionsFor(msg) {
       label: spec.label,
       glyph: spec.glyph,
       run: async () => {
+        // Always the PERSONAL instance — even when the app is added to this
+        // group or installed for the space. Saving somebody's message
+        // privately is the point of the gesture (see bookmarks.js); the
+        // shared instances are reached by command/mention, always explicit.
         const target = resolveAppThread ? await resolveAppThread(app.name) : null;
         if (!target) return;
         await spec.run(makeCtx(target, app));
@@ -1845,33 +2369,10 @@ export function renderInline(app, event, meta) {
   return app.renderEvent(event, meta || {});
 }
 
-// renderSurfaces (re)draws every SHARED app for a thread into `mount` (the
-// #app-surface panel above a chat feed). Each app gets its own container; an app
-// that has no state renders nothing, so the container (and surface) collapse.
-// This is the LEGACY ambient-panel path — the one thing `scope: "shared"` still
-// uniquely selects — so the gate stays keyed on `scope`, not a flag, until the
-// panel is retired by migrating its tenants to the widget bar / interactive
-// messages (#405). Don't "modernise" this to a capability flag in isolation.
-export function renderSurfaces(threadId, mount) {
-  if (!mount) return;
-  for (const app of apps) {
-    // The ambient panel is only for legacy `shared` apps (Poll). A group-capable
-    // app renders through the widget bar, never here — so it's excluded even if it
-    // derived scope "shared" (a group-only app). Behaviour-neutral today: no real
-    // `shared` app is groupCapable.
-    if (app.scope !== "shared" || app.groupCapable || !app.render) continue;
-    let el = mount.querySelector(`.app-panel[data-app="${app.name}"]`);
-    if (!el) {
-      el = document.createElement("section");
-      el.className = "app-panel";
-      el.dataset.app = app.name;
-      mount.appendChild(el);
-    }
-    runCleanups(threadId, app.name);
-    if (!app.incremental) el.textContent = "";
-    app.render(appStateFor(threadId, app.name), el, makeCtx(threadId, app));
-  }
-}
+// The legacy ambient-panel renderer (scope:"shared") is RETIRED — #405 closed:
+// Poll and Whiteboard are chat-place apps in the widget bar now, and no app
+// renders into a panel above the feed. A legacy custom app still declaring
+// scope:"shared" degrades to command-only (its commands run; nothing mounts).
 
 // renderApp draws a single (personal) app full-pane into `el` — the whole thread
 // view when you open the app from the sidebar. State is the folded event log.

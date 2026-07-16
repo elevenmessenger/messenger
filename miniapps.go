@@ -306,6 +306,9 @@ func (s *Server) sweepDueScheduled() int {
 // reminder that skipped its own author would be useless). skipActive stays on —
 // an open client receives the WS frame and the app's notify hook handles it.
 func (s *Server) pushScheduled(blob, threadID, authorID string, id, at int64) {
+	if s.db.threadKind(threadID) == "space" {
+		return // the space thread never pushes — see pushNewMessage
+	}
 	members, err := s.db.memberUserIDs(threadID)
 	if err != nil {
 		log.Println("schedule: push members:", err)

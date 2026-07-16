@@ -12,8 +12,8 @@
 //     member folds the same vault. Nothing about render() changes — the same
 //     surface, ctx bound to whichever thread it's acting in.
 //
-// It is a TAKEOVER app (`groupChatOnly: true`, not a bare `chatMessage`): the
-// vault IS the thread's surface — your personal Vault never grows a Chat view,
+// It is a TAKEOVER app (`groupFeedMessage`, never `chatMessage`): the vault
+// IS the thread's surface — your personal Vault never grows a Chat view,
 // and no secret's NAME ever spills into the conversation, a sidebar preview, or
 // push. 🤖 Two places still surface UNNAMED activity, "you"-aware (same as a
 // membership line — see `format.js`'s `membershipLine`):
@@ -159,9 +159,14 @@ export const app = defineApp({
   blurb: "Keep secrets safe", // sidebar subtitle before first use (sync w/ native)
   glyph: "🔒",
   logo: ICON_LOCK,
-  scope: "personal",
-  groupCapable: true, // can also be added to a group chat, one shared instance for all
-  groupChatOnly: true, // chatMessage below projects into a GROUP's chat feed only — never a Chat view of the personal thread (see apps/README.md "Companion projection")
+  // The SPACE place (a space vault as the team credential shelf — one shared
+  // set of secrets for everyone the space already trusts) was a deliberate
+  // choice and the reducer still supports it: every member can read it,
+  // additions are attributed, every member's events are first-class inputs
+  // exactly as groupCapable already required. It's parked while the places
+  // UI is hidden (docs/space-apps.md § The pullback) — restore by adding
+  // "space" back to this line.
+  places: ["you", "chat"],
   initialState: () => ({ items: [], log: [], keyring: null }),
   events: {
     "vault.add": (s, e) => {
@@ -308,18 +313,18 @@ export const app = defineApp({
     },
   },
 
-  // 🤖 chatMessage + `groupChatOnly: true` (above) is a GROUP-ONLY projection:
-  // `opts.group` is only set when the host folds a GROUP/DM chat's own feed
-  // (foldGroupAppEventBubble in shell.js), never for the personal thread's
-  // events — so this returns null there, same as having no chatMessage at all
-  // (see apps/README.md "Companion projection"). Deliberately unnamed and
-  // deliberately narrow: an ADD or REMOVE is worth a group noticing ("someone
-  // touched the vault"), but the secret's name stays out of the conversation,
-  // its previews, and push — and a value CHANGE (no new/gone item, same name)
-  // stays silent, since there's nothing new for a passerby to learn from it.
-  // Locking is group-visible too: reads now cost a biometric, worth noticing.
-  chatMessage(e, opts) {
-    if (!opts || !opts.group) return null;
+  // 🤖 groupFeedMessage is the FEED-ONLY projection hook: the host calls it
+  // when it folds a GROUP/DM chat's own feed (foldGroupAppEventBubble in
+  // shell.js) and for nothing else — implementing it (and NOT chatMessage)
+  // is exactly how the personal Vault stays a takeover with no Chat view
+  // (appWantsChatView; apps/README.md "Companion projection"). Deliberately
+  // unnamed and deliberately narrow: an ADD or REMOVE is worth a group
+  // noticing ("someone touched the vault"), but the secret's name stays out
+  // of the conversation, its previews, and push — and a value CHANGE (no
+  // new/gone item, same name) stays silent, since there's nothing new for a
+  // passerby to learn from it. Locking is group-visible too: reads now cost
+  // a biometric, worth noticing.
+  groupFeedMessage(e) {
     if (e.type === "vault.add") return { text: "added a secret to the Vault", action: true };
     if (e.type === "vault.remove") return { text: "removed a secret from the Vault", action: true };
     if (e.type === "vault.lock") return { text: "locked the Vault with a passkey", action: true };
@@ -327,10 +332,10 @@ export const app = defineApp({
   },
 
   // 🤖 The sidebar's "last message" line, for both a personal Vault thread and
-  // a group's — same unnamed shape as chatMessage above (never the secret's
-  // name), but always on (not `groupChatOnly`-gated: a preview line doesn't
-  // grow a Chat view, it's just text on a row you already see). "You" for your
-  // own action, same idea as the group action line's actor substitution.
+  // a group's — same unnamed shape as groupFeedMessage above (never the
+  // secret's name), and on for BOTH places: a preview line doesn't grow a
+  // Chat view, it's just text on a row you already see. "You" for your own
+  // action, same idea as the group action line's actor substitution.
   preview(e) {
     const who = e.uid && e.uid === currentUserId() ? "You" : e.name || "Someone";
     if (e.type === "vault.add") return `🔒 ${who} added a secret to the Vault`;

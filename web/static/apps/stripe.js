@@ -80,7 +80,7 @@ export const app = defineApp({
   blurb: "Balance, charges & payouts",
   glyph: "💳",
   logo: LOGO_STRIPE,
-  scope: "personal",
+  places: ["you"],
   // Only listed in New chat once Stripe is linked (shell.js gates on this).
   requiresService: "stripe",
   initialState: () => ({ balance: null, charges: [], payouts: [], subs: [], fetchedAt: 0 }),

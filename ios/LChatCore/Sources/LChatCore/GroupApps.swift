@@ -35,8 +35,8 @@ public enum GroupApps {
         }
     }
 
-    /// The apps a group can add — the web's groupCapableApps() (apps declaring
-    /// groupCapable: true). Keep in sync with web/static/apps/*.js like
+    /// The apps a group can add — the web's groupCapableApps() (apps whose
+    /// `places` include "chat"). Keep in sync with web/static/apps/*.js like
     /// ThreadStore.appTitles.
     /// `glyph` is the web's emoji face (avatars, the Mac dropdown); `symbol`
     /// is the SF-symbol twin for iOS menus, which drop any Label icon that

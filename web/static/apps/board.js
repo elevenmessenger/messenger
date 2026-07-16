@@ -49,7 +49,10 @@ export const app = defineApp({
   blurb: "Sketch on a whiteboard", // sidebar subtitle before first use (sync w/ native)
   glyph: "🎨",
   logo: ICON_PRESENTATION,
-  scope: "shared",
+  // Drawing together is the point — the whiteboard lives in a chat (places
+  // model; the ambient panel retired with #405). /board in a group adopts it.
+  places: ["chat"],
+  placeNote: "A whiteboard is for sketching together — it lives in a group chat.",
   initialState: () => ({ open: false, strokes: [] }),
   events: {
     "board.open": (s) => (s.open ? s : { ...s, open: true }),
