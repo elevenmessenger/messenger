@@ -1,6 +1,6 @@
 // Tests for the passkey-backup banner visibility rule.  node test/backup.test.mjs
 import assert from "node:assert/strict";
-import { backupBannerState, parseReturnNonce, parseRestoreReturn, REMIND_RUNGS_MS } from "../web/static/backup.js";
+import { autoRestoreRequested, backupBannerState, parseReturnNonce, parseRestoreReturn, REMIND_RUNGS_MS } from "../web/static/backup.js";
 
 let failures = 0;
 async function test(name, fn) {
@@ -15,6 +15,13 @@ async function test(name, fn) {
 
 const DAY = 24 * 60 * 60 * 1000;
 const now = 1_700_000_000_000; // a fixed "now" so snooze comparisons are deterministic
+
+await test("home space links request automatic restore by exact marker", () => {
+  assert.equal(autoRestoreRequested("?restore=1"), true);
+  assert.equal(autoRestoreRequested("?thread=7&restore=1"), true);
+  assert.equal(autoRestoreRequested("?restore=0"), false);
+  assert.equal(autoRestoreRequested("?restored=1"), false);
+});
 
 await test("not enrolled + not snoozed → show", () => {
   assert.equal(backupBannerState({ enrolled: false, dismissed: false, snoozedUntil: 0, now }), "show");

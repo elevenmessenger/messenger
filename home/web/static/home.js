@@ -23,7 +23,7 @@ import {
 } from "/static/backup-core.js";
 import { friendlyCeremonyError, formatCeremonyError } from "/static/ceremony-errors.js";
 import {
-  partitionServers, partitionArchived, setArchived,
+  partitionServers, partitionArchived, setArchived, spaceRestoreURL,
   toggleStar, moveInGroup, orderServers, filterServers, soleAdminHold,
   addTombstone, clearTombstone, mergeRemoved,
 } from "/static/serverlist.js";
@@ -483,7 +483,10 @@ function serverRow(s, sortable) {
   main.className = "srv-main";
   const name = document.createElement("a");
   name.className = "name";
-  name.href = s.url;
+  // A clean browser has no per-space local session yet. The marker asks the
+  // destination to begin its encrypted restore handoff instead of bouncing
+  // straight back here; restore.js reuses this tab's unlocked home session.
+  name.href = spaceRestoreURL(s.url);
   name.textContent = labelOf(s);
   const url = document.createElement("span");
   url.className = "url";
