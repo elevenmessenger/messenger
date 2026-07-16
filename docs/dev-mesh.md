@@ -156,6 +156,39 @@ rather than retrofitted: the single-box shortcut doesn't generalise.
    `lchat-update.timer` — from here the node self-updates like prod, including its
    control binary (#981).
 
+## Current state (2026-07-16) — nodes up, mesh is the first build task
+
+Both boxes are bootstrapped and serving, as **independent single-country nodes**
+(not yet a cross-box mesh — see below):
+
+- `one.ie.dev.11ch.at` — AWS Dublin, arm64, HTTPS 200, build `dcc83d0a`.
+- `one.fi.dev.11ch.at` — Hetzner Helsinki, amd64, HTTPS 200, build `dcc83d0a`.
+
+Each runs `lchat-router` + a test instance, per-host autocert (HTTP-01), the
+`lchat-update.timer` **disabled** (a dev box must not pull the prod feed —
+there's no dev feed yet). Hibernation and the shared bucket are staged in tofu
+but not yet wired into the boxes.
+
+**Why they're independent, not meshed yet — the finding that shaped this.** A
+correct *cross-box* mesh isn't reachable by config with today's code:
+
+1. **HRW isn't domain-scoped.** `remoteOwner` ranks owners over *all* live boxes
+   (`hrwOwner(host, liveBoxes())`), not just boxes whose `LCHAT_MESH_DOMAINS`
+   cover the host. So with per-country domains (`ie` box serves `ie.dev`, `fi`
+   box serves `fi.dev`), HRW can name the `fi` box owner of an `ie.dev` host,
+   which the `fi` box then refuses as out-of-scope — a deadlock.
+2. **HTTP-01 can't cert cross-box.** With per-country wildcards each pointing at
+   one box, a hostname's ACME challenge only ever reaches the box its DNS points
+   at — so the *owner* box can't obtain a cert for a host DNS sends elsewhere.
+   The DNS-01 wildcard escape hatch is refused on principle: that token controls
+   the whole prod `11ch.at` zone and must never live on a relaxed dev box.
+
+So **per-country placement is the first thing to build on this fleet**: scope
+HRW candidates to boxes whose domains cover the host (fixes 1), which also makes
+each box the reliable HTTP-01 authority for its own country (fixes 2). Until
+then the nodes stand alone — which is enough to iterate on everything that
+isn't cross-box routing (managed AI, provisioning, per-node behaviour).
+
 ## Rollout discipline — the load-bearing rule
 
 **Everything ships via the release feed + self-update; nothing ships via manual
