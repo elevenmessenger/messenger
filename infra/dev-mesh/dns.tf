@@ -23,3 +23,16 @@ resource "dnsimple_zone_record" "fi_wildcard" {
   value     = var.fi_node_ip
   ttl       = 60
 }
+
+# The dev home server lives on elevenmessenger.com (mirroring prod's
+# home.elevenmessenger.com), not 11ch.at — the WebAuthn RP identity, and where
+# native dev alts point HomeClient. No wildcard on this zone, so it needs its
+# own record. It runs on the Dublin (ie) box, the dev "primary" that also hosts
+# the global home + the ie cloud provisioner. Same DNSimple account (176940).
+resource "dnsimple_zone_record" "home_dev" {
+  zone_name = "elevenmessenger.com"
+  name      = "home.dev"
+  type      = "A"
+  value     = aws_eip.ie_node.public_ip
+  ttl       = 60
+}
