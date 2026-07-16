@@ -64,10 +64,15 @@ type Server struct {
 	page        []byte
 	enrollPage  []byte
 	restorePage []byte
+	linkPage    []byte
 	// enrol remembers recently-completed enrolments by nonce (enrolstatus.go)
 	// so the page that launched one can poll for the finish. In-memory: if this
 	// server ever runs replicated, move the marks into the store.
 	enrol *enrolMarks
+	// links holds outstanding sign-in-a-new-device links (devicelink.go).
+	// In-memory like enrol, and for the same reasons — plus the wrapped
+	// ciphertext never touching disk is a feature.
+	links *deviceLinks
 	// infrastructureDir is an optional on-disk directory serving the
 	// planet-scale operations guide (docs/planet-scale-guide/ in the repo) at
 	// /infrastructure/ — read from disk, not embedded: go:embed can't reach
@@ -216,16 +221,22 @@ func newServer(store vaultStore, origin string, stateSecret []byte) (*Server, er
 	if err != nil {
 		return nil, err
 	}
+	linkPage, err := webFS.ReadFile("web/pages/link.html")
+	if err != nil {
+		return nil, err
+	}
 	return &Server{
 		store:       store,
 		enrollPage:  enrollPage,
 		restorePage: restorePage,
+		linkPage:    linkPage,
 		wa:          wa,
 		keys:        keys,
 		limiter:     newRateLimiter(10, 10.0/60), // burst of 10, refills 10/minute
 		page:        page,
 		origin:      strings.TrimRight(origin, "/"),
 		enrol:       newEnrolMarks(),
+		links:       newDeviceLinks(),
 	}, nil
 }
 
@@ -246,6 +257,9 @@ func (s *Server) handler() http.Handler {
 	// The restore page: a signed-out instance opens this to sign back in from the
 	// backup. Like /enroll, the request rides in the fragment; this just serves it.
 	mux.HandleFunc("GET /restore", s.serveRestore)
+	// The sign-in-a-new-device link's landing page (devicelink.go). The secret
+	// rides the fragment; this just serves the page that explains/hands off.
+	mux.HandleFunc("GET /link", s.serveLink)
 	mux.Handle("GET /static/", noCache(http.StripPrefix("/static/", http.FileServer(http.FS(staticFS)))))
 
 	// The planet-scale operations guide — optional (see the infrastructureDir
@@ -324,6 +338,12 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("GET /api/devices", s.listDevicesHandler)
 	mux.HandleFunc("DELETE /api/devices/{id}", s.deleteDeviceHandler)
 
+	// Sign in a new device from an existing one (devicelink.go): mint takes a
+	// link token (additive — it hands over nothing the token doesn't already
+	// reach); claim is unauthenticated by nature and rate-limited.
+	mux.HandleFunc("POST /api/device-links", s.mintDeviceLinkHandler)
+	mux.HandleFunc("POST /api/device-links/claim", s.rateLimited(s.claimDeviceLinkHandler))
+
 	// Credentials: removing a passkey reduces who can ever unlock the blob, so
 	// it's ceremony-gated like the other destructive ops.
 	mux.HandleFunc("DELETE /api/credentials/{id}", s.deleteCredentialHandler)
@@ -400,6 +420,17 @@ func (s *Server) serveRestore(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-cache") // pages must never outlive a deploy
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Write(s.restorePage)
+}
+
+// serveLink serves the sign-in-link landing page (same CSP as the others).
+func (s *Server) serveLink(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Security-Policy",
+		"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "+
+			"img-src 'self' data:; connect-src 'self'; "+
+			"object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+	w.Header().Set("Cache-Control", "no-cache") // pages must never outlive a deploy
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Write(s.linkPage)
 }
 
 func noCache(next http.Handler) http.Handler {

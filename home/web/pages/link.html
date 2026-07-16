@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#f6f7fb" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#15171c" media="(prefers-color-scheme: dark)">
+<title>Sign in a new device</title>
+<link rel="stylesheet" href="/static/home.css">
+</head>
+<body>
+<main class="card">
+  <h1 id="headline">This is a sign-in link</h1>
+  <p class="sub" id="sub">It signs a new device into your Eleven account —
+    every space you've saved comes with it. Open Eleven on the new device and
+    paste this link, or if this is the new device, open it here.</p>
+
+  <div class="actions" id="actions">
+    <button id="open">Open in Eleven</button>
+    <button id="copy" class="secondary">Copy link</button>
+  </div>
+
+  <!-- A link opened with no secret (someone typed /link, or the fragment was
+       stripped by an app that mangles URLs) gets an explanation, not buttons. -->
+  <p class="sub hidden" id="nolink">This sign-in link is incomplete — ask for a
+    fresh one from a device that's signed in, and copy the whole link.</p>
+
+  <p class="sub small">Sign-in links work once and expire after 15 minutes.
+    This page never sends the link's secret anywhere — not even to this
+    server.</p>
+</main>
+<script type="module" src="/static/link.js"></script>
+</body>
+</html>

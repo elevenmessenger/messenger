@@ -157,11 +157,34 @@ PUT  /api/blob            bearer: link token (If-Match: version → 409 on race;
                           clients merge the small list client-side and retry)
 DELETE /api/devices/<id>  requires a FRESH ceremony, not a token
 DELETE /api/blob          requires a fresh ceremony
+POST /api/device-links       bearer: link token — store a wrapped sign-in payload
+POST /api/device-links/claim prove the link secret → payload + a fresh link token
 ```
 
 The asymmetry is deliberate: a link token can read and update, but anything
 that *reduces* access (revoking devices, removing passkeys, deleting the blob)
 requires a live passkey ceremony — a stolen token can't lock you out.
+
+### Sign in a new device (device links)
+
+The whole-account counterpart of a per-space add-device link — the rung for a
+device whose passkey no local provider can reach (the 1Password-on-macOS PRF
+mismatch, a passkey living in another browser profile, or no passkey at all).
+A signed-in device generates a one-time secret `T` (128-bit, carried only in
+the link's `#fragment`: `/link#h1.<T>`), derives `{id, wrapKey, claimSecret}`
+from it (HKDF, domain-separated), and hands the server `{id,
+AES-GCM(payload, wrapKey), sha256(claimSecret)}` — nothing it can open, claim,
+or forge. The new device pastes the link (or the `/link` page hands it over
+via `elevenmessenger://home-link`), proves knowledge of `T`, and receives the
+wrapped `{dek, credId}` plus a **fresh link token of its own** — so the
+devices list stays honest and revocation granularity survives. Links are
+single-use, expire in 15 minutes, and live only in the home server's memory
+(the wrapped ciphertext never touches disk). Codec + pinned cross-platform
+vector: `home/web/static/homelink.js`, `HomeLink.swift`,
+`home/test/homelink.test.mjs` ↔ `HomeLinkVectorTests.swift`. Minting surfaces:
+the home page ("Sign in a new device") and the iOS account menu; consuming
+surfaces: the Mac first-run hero and the locked-space pane ("Sign In from
+Another Device…").
 
 ### Devices & silent sync
 

@@ -50,9 +50,11 @@ struct LChatMacApp: App {
                 .frame(minWidth: 820, minHeight: 560)
                 .onAppear { appDelegate.appState = app }
                 .onOpenURL { url in
-                    // The browser sign-in handoff (elevenmessenger://
-                    // home-session#…) — the ONLY link the Mac app accepts now:
-                    // joining happens on the web, entry here is by signing in.
+                    // The two sign-in callbacks — the browser handoff
+                    // (elevenmessenger://home-session#…) and a sign-in link's
+                    // "Open in Eleven" (elevenmessenger://home-link#…) — are
+                    // the ONLY links the Mac app accepts: joining happens on
+                    // the web, entry here is by signing in.
                     if MacHomeSignIn.handleCallback(url, into: app) {
                         NSApp.activate(ignoringOtherApps: true)
                     }

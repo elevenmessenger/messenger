@@ -28,6 +28,7 @@ struct SpacesHomeView: View {
 
     @State private var showAllSpaces = false
     @State private var showProfile = false
+    @State private var showDeviceLink = false
     // The More group's disclosure, remembered across launches (Mimestream's
     // collapsible Favorites).
     @AppStorage("homeMoreExpanded") private var moreExpanded = true
@@ -100,6 +101,8 @@ struct SpacesHomeView: View {
                 ServerSettingsSheet(store: store)
             }
         }
+        // Sign in a new device — mint + show the one-time link.
+        .sheet(isPresented: $showDeviceLink) { DeviceLinkSheet() }
     }
 
     private func row(_ inst: SavedInstance) -> some View {
@@ -159,6 +162,12 @@ struct SpacesHomeView: View {
                 // affordances below that.
                 EmptyView()
             } else if signIn.sessionExists {
+                // The whole-account handoff: mint a one-time link that signs
+                // another device in (DeviceLinkSheet) — the rescue for a Mac
+                // whose usual sign-in can't run.
+                Button { showDeviceLink = true } label: {
+                    Label("Sign in a new device", systemImage: "laptopcomputer.and.iphone")
+                }
                 Button(role: .destructive, action: onSignOut) {
                     Label("Sign out", systemImage: "person.badge.key")
                 }

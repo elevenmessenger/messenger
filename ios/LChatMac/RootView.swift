@@ -23,6 +23,9 @@ struct RootView: View {
     @State private var createModel: CreateSpaceModel?
     // Spaces ▸ Add from link… (via app.addFromLinkTick).
     @State private var showAddFromLink = false
+    // The locked pane's "Sign In from Another Device…" (SignInFromDeviceSheet):
+    // the whole-account restore for a Mac whose usual sign-in can't run.
+    @State private var showSignInFromDevice = false
     // Esc-to-close for the takeover, installed only while it's up. A local
     // NSEvent monitor, not a SwiftUI key hook: the webview behind still holds
     // first responder, so .onKeyPress/.onExitCommand never fire here.
@@ -99,6 +102,11 @@ struct RootView: View {
         // Spaces ▸ Add from link… — the native paste-a-link claim.
         .onChange(of: app.addFromLinkTick) { _, _ in showAddFromLink = true }
         .sheet(isPresented: $showAddFromLink) { AddFromLinkSheet() }
+        // Sign in from another device — the locked pane's (and first-run's)
+        // whole-account restore. RootView's model receives scheme-opened
+        // sign-in links too; it lives as long as the window does.
+        .sheet(isPresented: $showSignInFromDevice) { SignInFromDeviceSheet(model: firstRunSignIn) }
+        .onAppear { MacHomeSignIn.linkReceiver = firstRunSignIn }
         // ⌘K quick-switch palette, drawn over the whole window (above the web feed).
         .overlay { if app.showPalette { CommandPalette() } }
         // The photo / video lightboxes, zooming out of their bubble over black.
@@ -148,7 +156,7 @@ struct RootView: View {
         ContentUnavailableView {
             Label(app.serverName(chat), systemImage: "lock")
         } description: {
-            Text("This space can't be unlocked on this Mac. Sign in with Eleven to bring its key back, or remove it from the rail.")
+            Text("This space can't be unlocked on this Mac. Sign in with Eleven to bring its key back — or use a device that's already signed in.")
         } actions: {
             if firstRunSignIn.phase.busy {
                 ProgressView().controlSize(.small)
@@ -158,6 +166,10 @@ struct RootView: View {
                 }
                 .buttonStyle(.borderedProminent)
             }
+            // The no-passkey-needed rung (Michael's lockout): a signed-in
+            // device mints a link, this Mac pastes it, everything restores.
+            Button("Sign In from Another Device…") { showSignInFromDevice = true }
+                .disabled(firstRunSignIn.phase.busy)
             Button("Remove from This Mac", role: .destructive) { app.remove(chat) }
             if case .failed(let msg) = firstRunSignIn.phase {
                 Text(msg).font(.footnote).foregroundStyle(.red)
