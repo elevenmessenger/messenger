@@ -133,7 +133,7 @@ import { planQuickForm } from "/static/quickform.js"; // "Fill in a form instead
 import "/static/apps/admin.js"; // the admin panel (admin-only; opened via /admin or setup's chip)
 import "/static/apps/appstudio.js"; // make + manage your own member apps (docs/member-apps.md)
 import { openMemoryPanel } from "/static/apps/memory.js"; // /memory — the AI-memory scratchpad (docs/eleven-memory.md)
-import { setHost as setChatAppHost, setConnected as setChatAppConnected, appendNotice, setNoticeTyping, feedGlideToBottom, scrollToMessage } from "/static/apps/chat.js";
+import { setHost as setChatAppHost, setConnected as setChatAppConnected, appendNotice, setNoticeTyping, feedGlideToBottom, scrollToMessage, repaintMentionsOf } from "/static/apps/chat.js";
 import { avatarFor, threadAvatarFor, paintAvatar, avatarEl } from "/static/avatars.js";
 import { rosterLabel, publishedLabel, rosterMatches, rosterPresence, setPresenceLine, agentTag, pickerName, pickerSection } from "/static/rosterui.js";
 import { editGroup, openOrCreateDM, showMembers, viewProfile, updateRenameBanner, showSpaceInfo, closeChat, endConversation, toggleMute, togglePin, addPeople, manageGroupApps, leaveGroup } from "/static/groupactions.js";
@@ -1578,6 +1578,7 @@ async function verifyInviteBindings() {
 // plaintext .label they still have as a fallback.
 async function decryptRosterLabels() {
   if (!instanceKey) return;
+  const before = new Set(roster.map((e) => e.label).filter(Boolean));
   await Promise.all(
     roster.map(async (e) => {
       if (e.label_blob) {
@@ -1598,6 +1599,17 @@ async function decryptRosterLabels() {
     }),
   );
   backfillLegacyLabels();
+  // A chat message is scanned for @mentions against host.mentionNames() only
+  // once, when it first renders (chat.js's keyedList never revisits an
+  // unchanged row) — so a message mentioning someone who wasn't yet
+  // mentionable at render time stays plain, unbolded text forever unless
+  // something repaints it. A roster label newly resolving here — a fresh
+  // joiner, or a name that just finished decrypting — is exactly that
+  // moment; hand the newly-known names to chat.js so it can repaint just the
+  // messages that actually reference one (issue #249).
+  const newNames = [];
+  for (const e of roster) if (e.label && !before.has(e.label)) newNames.push(e.label);
+  if (newNames.length) repaintMentionsOf(newNames);
 }
 
 // Seal legacy plaintext names (docs/no-plaintext.md): a person whose name

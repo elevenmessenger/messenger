@@ -729,7 +729,7 @@ export const app = defineApp({
     if (introText) items.unshift({ id: "chatapp-intro", intro: true, text: introText, vrev: "intro|" + introText });
     keyedList(feed, items, {
       key: (m) => m.id,
-      rev: (m) => m.vrev + mutedRev(m, ctx),
+      rev: (m) => m.vrev + mutedRev(m, ctx) + mentionRev(m),
       srev: (m) => m.srev,
       render: (m) => renderItem(m, ctx),
       update: (node, m) => patchBubble(node, m, ctx),
@@ -820,6 +820,45 @@ const revealedMuted = new Set();
 function mutedRev(m, ctx) {
   if (!m.uid || !ctx || m.uid === ctx.me || !host || !host.mutedPerson || !host.mutedPerson(m.uid)) return "";
   return revealedMuted.has(m.sid) ? "|m1" : "|m0";
+}
+
+// A message renders its @mentions against the roster AT RENDER TIME
+// (renderRichText reads host.mentionNames() fresh) — but keyedList only calls
+// render() once per key; an already-rendered bubble is never revisited unless
+// its rev changes. A person who joins (or is newly added to a group) after a
+// message mentioning them already rendered stays plain, unbolded text
+// forever, until something touches that row (issue #249). repaintMentionsOf
+// marks exactly the messages that need one (sids only); mentionRev reads that
+// mark so keyedList rebuilds those rows and leaves everything else alone —
+// bumping a global rev would force-rebuild the whole visible feed for a
+// change that's almost always irrelevant to it.
+const mentionDirty = new Set();
+function mentionRev(m) {
+  return mentionDirty.has(m.sid) ? "|mention" : "";
+}
+
+// repaintMentionsOf(names): one or more roster labels just became known (a
+// fresh joiner, or a label that finished decrypting) — called from shell.js's
+// decryptRosterLabels. Scans each mounted thread's last 100 messages for ones
+// that actually reference a newly-known name and marks only those dirty, then
+// asks the thread to re-render — a small, targeted repaint instead of a
+// blanket one (issue #249).
+export function repaintMentionsOf(names) {
+  if (!names || !names.length) return;
+  for (const ctx of mountedCtx.values()) {
+    const msgs = (ctx.getState() && ctx.getState().msgs) || [];
+    let touched = false;
+    for (const m of msgs.slice(-100)) {
+      if (m.text && names.some((n) => m.text.includes("@" + n))) {
+        mentionDirty.add(m.sid);
+        touched = true;
+      }
+    }
+    if (touched) {
+      const refresh = refreshFeed.get(ctx.threadId);
+      if (refresh) refresh();
+    }
+  }
 }
 
 // Swap the composer for the closed-conversation banner while the host says
@@ -3363,7 +3402,7 @@ function buildSkeleton(el, ctx) {
   const threadKeyed = (container, items) =>
     keyedList(container, items, {
       key: (m) => m.id,
-      rev: (m) => m.vrev + mutedRev(m, ctx),
+      rev: (m) => m.vrev + mutedRev(m, ctx) + mentionRev(m),
       srev: (m) => m.srev,
       render: (m) => renderItem(m, ctx),
       update: (node, m) => patchBubble(node, m, ctx),
