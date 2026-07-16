@@ -208,11 +208,15 @@ schedules:
 - **`~<name>` — in the fragment on purpose.** Member names are E2EE; a name
   in the *path* would hand it to the server (access logs included). So
   `…/invite/Paul/<secret>` as a default breaks the rule. The name can lead
-  the fragment instead — `…/invite#Paul.<secret>` — which reads nearly as
-  well and stays server-blind. (Name-in-path could be offered as an explicit
-  per-link "include my name in the address" opt-in — the space name of an
-  unsealed instance is already public branding, so *that* variant leaks
-  nothing — but the default stays blind.)
+  the fragment instead — `…/invite#Paul/<secret>` — which reads like a path
+  (the `#` is the only tell) and stays server-blind. `/` is the right
+  separator, not `.`: it's a legal, unescaped fragment character that
+  browsers/linkifiers/QRs carry verbatim, and `encodeURIComponent` escapes
+  `/` inside names (but leaves `.` alone), so the slots are collision-free
+  by construction — a raw `/` can only be our delimiter. (Name-in-path could
+  be offered as an explicit per-link "include my name in the address"
+  opt-in — the space name of an unsealed instance is already public
+  branding, so *that* variant leaks nothing — but the default stays blind.)
 - **`~<brandingKey>` — the price of sealed instances.** On a sealed instance
   nothing is public, so the link must carry the key that unlocks the welcome
   card. Unsealed instances don't need it. Unavoidable where it applies.
@@ -231,9 +235,13 @@ schedules:
 So there are two roads:
 
 1. **Cosmetic redesign (no crypto change):**
-   `https://xyz.11ch.at/invite#Paul.2vXk9QmR4pTnWb8zJcHe6f` — one path word,
-   name up front, base58 secret, branding key only where sealed. Roughly
-   half today's length, and honest about which half remains.
+   `https://xyz.11ch.at/invite#Paul/2vXk9QmR4pTnWb8zJcHe6f` — one path word,
+   name up front, base58 secret, branding key as a third slot only where
+   sealed (`#Paul/<T>/<brandingKey>`). Roughly half today's length, and
+   honest about which half remains. Grammar notes: the name slot is always
+   present (falling back to the space name) so a new link is never
+   confusable with a legacy raw-T fragment; version detection is
+   fragment-contains-`/` → this format, `e1.` prefix → current, else legacy.
 2. **Genuinely short links = the parked PAKE phase** (`invite-redesign.md`
    Phase 2). A low-entropy secret is only safe in a *live* exchange
    (Magic-Wormhole style): the server relays an exchange it can't read, the
@@ -244,7 +252,7 @@ So there are two roads:
    it holds keys, it's always on, so bot-attended spaces get instant short
    joins (and unattended ones degrade to "waiting for Paul to let you in",
    which is respectable UX in its own right). This is also where invite
-   links become *words* — `…/invite#Paul.coral-piano-42` — which is the
+   links become *words* — `…/invite#Paul/coral-piano-42` — which is the
    least scary a secret can look.
 
 ## Email (and the successor slot)
@@ -331,7 +339,7 @@ step, which is what makes this rung safe to gate on identity alone.
 0. **Sweep (no model change, this week):** the locked-space card gains its
    missing rungs — "Link from your iPhone" (add-device QR) and "Ask for a
    new invite" — and failure copy that never dead-ends at a ceremony sheet.
-   The **cosmetic invite-link redesign** (`/invite#Name.<T>`) also rides
+   The **cosmetic invite-link redesign** (`/invite#Name/<T>`) also rides
    here: no crypto change, old links parse forever.
 1. **SiwA + synced DEK** on iOS/Mac; web gains approve-from-phone.
    Identity-first onboarding lands with it — the vault becomes the handoff
