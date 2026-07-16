@@ -94,6 +94,39 @@ public struct HomeClient {
         return try JSONDecoder().decode(R.self, from: data).version.value
     }
 
+    // ---- sign-in-a-new-device links (devicelink.go; crypto in HomeLink) -----
+
+    /// Stores a wrapped sign-in payload the caller just sealed. Everything in
+    /// the body is opaque to the server; auth is the minter's device token.
+    public func mintDeviceLink(token: String, id: String, wrapped: String, claimHash: String) async throws {
+        var req = URLRequest(url: base.appending(path: "/api/device-links"))
+        req.httpMethod = "POST"
+        req.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try JSONEncoder().encode(
+            ["id": id, "wrapped": wrapped, "claim_hash": claimHash])
+        let (data, resp) = try await URLSession.shared.data(for: req)
+        try Self.ensureOK(resp, data)
+    }
+
+    public struct DeviceLinkClaim: Decodable {
+        public let wrapped: String
+        public let token: String
+    }
+
+    /// The new device's single round trip: prove knowledge of the link secret,
+    /// receive the wrapped payload and a fresh device token. 404 = the link is
+    /// unknown, already used, or expired (deliberately indistinguishable).
+    public func claimDeviceLink(id: String, claim: String) async throws -> DeviceLinkClaim {
+        var req = URLRequest(url: base.appending(path: "/api/device-links/claim"))
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try JSONEncoder().encode(["id": id, "claim": claim])
+        let (data, resp) = try await URLSession.shared.data(for: req)
+        try Self.ensureOK(resp, data)
+        return try JSONDecoder().decode(DeviceLinkClaim.self, from: data)
+    }
+
     // ---- space creation (the cloud provisioner, via home) -------------------
 
     /// GET /api/features — whether this home server offers space creation

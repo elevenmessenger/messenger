@@ -132,15 +132,68 @@ final class MacHomeSignIn: ObservableObject {
         NSWorkspace.shared.open(url)
     }
 
-    /// Routes the custom-scheme callback (LChatMacApp.onOpenURL). Returns
-    /// whether the URL was a handoff callback (claimed even when nothing is
-    /// pending, so it never falls through to the invite-link parser).
+    /// The always-alive model (RootView's) that receives sign-in links opened
+    /// via the custom scheme — there's no pending request to route those by.
+    static weak var linkReceiver: MacHomeSignIn?
+
+    /// Routes the custom-scheme callbacks (LChatMacApp.onOpenURL). Returns
+    /// whether the URL was ours (claimed even when nothing is pending, so it
+    /// never falls through to another parser).
     static func handleCallback(_ url: URL, into app: MacAppState) -> Bool {
+        if url.host == "home-link" {
+            // The /link page's "Open in Eleven": same consume as a paste.
+            guard let model = linkReceiver else { return true }
+            let raw = url.absoluteString
+            Task { await model.consumeSignInLink(raw, into: app) }
+            return true
+        }
         guard url.host == "home-session" else { return false }
         guard let (model, priv, nonce) = pendingHandoff else { return true }
         pendingHandoff = nil
         Task { await model.completeBrowserSignIn(url, priv: priv, nonce: nonce, into: app) }
         return true
+    }
+
+    // ---- sign in from another device (HomeLink; home/devicelink.go) ---------
+    // The rung for the member whose passkey no provider on this Mac can reach:
+    // a device that IS signed in mints a one-time link, this Mac consumes it,
+    // and every saved space restores at once.
+
+    func consumeSignInLink(_ raw: String, into app: MacAppState) async {
+        phase = .syncing
+        do {
+            let session = try await HomeLink.consume(raw)
+            phase = await adopt(session, into: app)
+        } catch is HomeLink.HomeLinkError {
+            phase = .failed("That doesn't look like a sign-in link — copy the whole link and try again.")
+        } catch HomeClientError.http(404, _) {
+            phase = .failed("That sign-in link has expired or was already used — make a fresh one on your signed-in device.")
+        } catch {
+            phase = .failed(error.localizedDescription)
+        }
+    }
+
+    /// The shared adoption tail: given a ready session (from the browser
+    /// handoff or a sign-in link), fetch the vault, open it, persist the
+    /// session, and fill the rail. Save-before-apply, so a crash mid-apply
+    /// still leaves the Mac signed in.
+    private func adopt(_ session: HomeSession, into app: MacAppState) async -> Phase {
+        guard let dek = session.dek else {
+            return .failed("That sign-in couldn't unlock your spaces — try again.")
+        }
+        do {
+            guard let fetch = try await HomeClient().fetchBlob(token: session.token) else {
+                return .failed("Signed in — nothing saved on this account yet.")
+            }
+            let contents = try HomeVault.open(fetch.bytes, dek: dek)
+            HomeSessionStore.save(session)
+            sessionExists = true
+            let added = app.applyVault(contents.servers, removed: contents.removed)
+            app.syncHome()
+            return added > 0 ? .restored(added) : .emptyBackup
+        } catch {
+            return .failed(error.localizedDescription)
+        }
     }
 
     private func completeBrowserSignIn(_ url: URL, priv: P256.KeyAgreement.PrivateKey,
@@ -166,17 +219,8 @@ final class MacHomeSignIn: ObservableObject {
                 phase = .failed("The browser sent an unusable session — try again.")
                 return
             }
-            let dek = SymmetricKey(data: dekRaw)
-            guard let fetch = try await HomeClient().fetchBlob(token: h.token) else {
-                phase = .failed("Signed in — nothing saved on this account yet.")
-                return
-            }
-            let contents = try HomeVault.open(fetch.bytes, dek: dek)
-            HomeSessionStore.save(HomeSession(token: h.token, credentialID: h.credId, dek: dek))
-            sessionExists = true
-            let added = app.applyVault(contents.servers, removed: contents.removed)
-            app.syncHome()
-            phase = added > 0 ? .restored(added) : .emptyBackup
+            phase = await adopt(HomeSession(token: h.token, credentialID: h.credId,
+                                            dek: SymmetricKey(data: dekRaw)), into: app)
         } catch {
             phase = .failed(error.localizedDescription)
         }
@@ -295,6 +339,7 @@ struct HomeSignInSection: View {
 struct MacFirstRun: View {
     @EnvironmentObject var app: MacAppState
     @ObservedObject var model: MacHomeSignIn
+    @State private var showFromDevice = false
 
     var body: some View {
         VStack(spacing: 10) {
@@ -340,6 +385,12 @@ struct MacFirstRun: View {
                     .controlSize(.large)
                     .disabled(model.phase.busy)
 
+                    // The no-ceremony rung: a device that's already signed in
+                    // mints a link, this Mac pastes it (SignInFromDeviceSheet).
+                    Button("Sign in from another device…") { showFromDevice = true }
+                        .buttonStyle(.link)
+                        .disabled(model.phase.busy)
+
                     // The home page's privacy pitch, word for word.
                     Text("No signup required. We don't store any personal details. We can't spam what we don't have.")
                         .font(.footnote)
@@ -351,6 +402,7 @@ struct MacFirstRun: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .sheet(isPresented: $showFromDevice) { SignInFromDeviceSheet(model: model) }
     }
 
     @ViewBuilder private var statusLine: some View {
@@ -372,5 +424,65 @@ struct MacFirstRun: View {
         case .idle, .working, .syncing:
             EmptyView()
         }
+    }
+}
+
+// 🤖 Paste a sign-in link minted on a signed-in device (HomeLink /
+// home/devicelink.go) — the rung for a Mac whose usual sign-in can't run
+// (a passkey no provider here can reach): nothing in this flow needs one.
+// Every saved space comes over in the one paste.
+struct SignInFromDeviceSheet: View {
+    @EnvironmentObject var app: MacAppState
+    @ObservedObject var model: MacHomeSignIn
+    @Environment(\.dismiss) private var dismiss
+    @State private var link = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Sign in from another device")
+                .font(.headline)
+            Text("On a device where Eleven works — your iPhone, or home.elevenmessenger.com in any browser — choose “Sign in a new device”, then paste the link it gives you here.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            TextField("https://home.elevenmessenger.com/link#…", text: $link)
+                .textFieldStyle(.roundedBorder)
+                .disabled(model.phase.busy)
+                .onSubmit(go)
+            if case .failed(let msg) = model.phase {
+                Text(msg)
+                    .font(.footnote)
+                    .foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            HStack {
+                Button("Cancel") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                    .disabled(model.phase.busy)
+                Spacer()
+                Button(action: go) {
+                    if model.phase.busy {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Text("Sign In")
+                    }
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(link.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || model.phase.busy)
+            }
+        }
+        .padding(20)
+        .frame(width: 460)
+        // Success fills the rail behind the sheet — get out of the way.
+        .onChange(of: model.phase) { _, p in
+            if case .restored = p { dismiss() }
+            if p == .emptyBackup { dismiss() }
+        }
+    }
+
+    private func go() {
+        let raw = link.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty else { return }
+        Task { await model.consumeSignInLink(raw, into: app) }
     }
 }

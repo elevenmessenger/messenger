@@ -28,6 +28,9 @@ import {
   addTombstone, clearTombstone, mergeRemoved,
 } from "/static/serverlist.js";
 import { mountFader } from "/static/fader.js";
+import {
+  randomLinkSecret, deriveDeviceLink, sealLinkPayload, buildLinkFragment, LINK_PATH,
+} from "/static/homelink.js";
 import { startHomeLoader, finishHomeLoader } from "/static/bootscene.js";
 
 // ---- session state ----------------------------------------------------------
@@ -1338,6 +1341,45 @@ if (!window.PublicKeyCredential) {
   $("signin").addEventListener("click", () => signIn().catch(onSignInError));
   $("create-passkey").addEventListener("click", () => createPasskey().catch(onCreatePasskeyError));
 }
+// Sign in a new device: wrap this session's DEK under a one-time secret and
+// hand the server only what it can't open (homelink.js / devicelink.go). The
+// secret rides the minted link's #fragment — built here, never sent anywhere.
+async function mintDeviceLink() {
+  if (!state.token || !state.dek) return;
+  const btn = $("devicelink-new");
+  btn.disabled = true;
+  try {
+    const T = randomLinkSecret();
+    const { id, wrapKey, claimHash } = await deriveDeviceLink(T);
+    const wrapped = await sealLinkPayload(wrapKey, { v: 1, dek: state.dek, credId: state.credId || "" });
+    const r = await fetch("/api/device-links", {
+      method: "POST",
+      headers: { Authorization: "Bearer " + state.token, "Content-Type": "application/json" },
+      body: JSON.stringify({ id, wrapped, claim_hash: claimHash }),
+    });
+    if (!r.ok) throw new Error();
+    $("devicelink-url").value = location.origin + LINK_PATH + "#" + buildLinkFragment(T);
+    $("devicelink").classList.remove("hidden");
+    $("devicelink-copy").textContent = "Copy link";
+    btn.textContent = "New sign-in link"; // re-minting replaces the shown one
+    vaultStatus("");
+  } catch {
+    vaultStatus("Couldn't make a sign-in link — try again.", "error");
+  } finally {
+    btn.disabled = false;
+  }
+}
+$("devicelink-new").addEventListener("click", mintDeviceLink);
+$("devicelink-copy").addEventListener("click", async () => {
+  try {
+    await navigator.clipboard.writeText($("devicelink-url").value);
+    $("devicelink-copy").textContent = "Copied";
+    setTimeout(() => ($("devicelink-copy").textContent = "Copy link"), 1500);
+  } catch {
+    $("devicelink-url").select(); // fall back to manual copy, pre-selected
+  }
+});
+
 $("signout").addEventListener("click", signOut);
 $("open-create").addEventListener("click", openCreate);
 $("create-back").addEventListener("click", closeCreate);

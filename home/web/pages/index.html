@@ -312,6 +312,16 @@
   }
   #space-search::placeholder { color: var(--muted); }
   #space-search:focus-visible { outline: none; border-color: var(--accent); background: var(--panel); }
+  /* The sign-in-a-new-device panel: inline, above the button that minted it. */
+  #devicelink { margin: 8px 0 4px; }
+  #devicelink .sub { margin: 0 0 8px; }
+  #devicelink-url {
+    width: 100%; margin: 0 0 8px; padding: 8px 12px;
+    font: inherit; font-size: .82rem;
+    color: var(--ink); background: var(--quiet);
+    border: 1px solid transparent; border-radius: 10px;
+  }
+  #devicelink-url:focus-visible { outline: none; border-color: var(--accent); background: var(--panel); }
   ul.servers { list-style: none; margin: 0; padding: 0; }
   ul.servers li {
     display: flex; align-items: center; gap: 8px;
@@ -475,6 +485,18 @@
            autocomplete="off" spellcheck="false" placeholder="Search spaces" aria-label="Search your spaces">
     <div id="spaces"></div>
     <p class="status" id="vault-status"></p>
+    <!-- Sign in a new device (homelink.js): mints a one-time link that carries
+         this account to a device whose usual sign-in can't work. The link
+         renders inline, in place — never a toast. -->
+    <div id="devicelink" class="hidden">
+      <p class="sub">This link signs a new device into your account — every
+        saved space comes with it. It works once and expires in 15 minutes,
+        so share it only with yourself.</p>
+      <input id="devicelink-url" type="text" readonly
+             aria-label="Sign-in link for a new device">
+      <button id="devicelink-copy" type="button" class="wide-quiet">Copy link</button>
+    </div>
+    <button id="devicelink-new" type="button" class="wide-quiet">Sign in a new device</button>
     <button id="signout" type="button" class="wide-quiet">Sign out</button>
   </div>
 
