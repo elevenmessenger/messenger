@@ -18,8 +18,8 @@ import {
   unwrapVaultPriv,
   sealValue,
   unsealValue,
-  grantVaultKey,
-  acceptGrant,
+  sealVaultKeyTo,
+  openVaultHandoff,
   wrapVaultPrivRecovery,
   unwrapVaultPrivRecovery,
 } from "../web/static/vaultcrypto.js";
@@ -79,36 +79,32 @@ await test("importKEK: raw 32 bytes (the CLI keychain shape) drive the same wrap
   assert.equal(await unwrapVaultPriv(wrapped, await importKEK(raw)), kp.privateKey);
 });
 
-await test("the full grant ceremony: lock → request → grant → finish → unseal", async () => {
+await test("the membership handoff: lock hands the key to a member's roster key → they self-enrol → both unseal", async () => {
   // Paul locks: vault keypair, his wrap under his (synthetic) PRF KEK.
   const paulKek = await kekFromPRF(prf());
   const vault = await generateVaultKeypair();
   const paulWrap = await wrapVaultPriv(vault.privateKey, paulKek);
   const sealed = await sealValue(vault.publicKey, "LCHAT_ADMIN_TOKEN=abc123");
 
-  // James requests: his own KEK, an ephemeral keypair, its private half sealed
-  // under HIS kek (this is `ephWrapped` riding inside the request event).
+  // The handoff: Paul seals the vault PRIVATE key to James's ROSTER public key
+  // (this is the `member` wrap's `wrapped`, ridden by vault.lock's handoffs / a
+  // vault.give). James holds a normal user keypair — his identity, not a vault key.
+  const james = await generateVaultKeypair();
+  const handoff = await sealVaultKeyTo(james.publicKey, vault.privateKey);
+
+  // James self-enrols: open the handoff with HIS session private key (no
+  // biometric — it's sealed to his identity), then wrap the vault key under his
+  // OWN passkey KEK. From here on he needs his passkey.
+  const vaultPrivForJames = await openVaultHandoff(handoff, james.privateKey);
   const jamesKek = await kekFromPRF(prf());
-  const eph = await generateVaultKeypair();
-  const ephWrapped = await wrapVaultPriv(eph.privateKey, jamesKek);
-
-  // Paul approves: unlock (his kek → vault priv), wrap the vault key to the
-  // request's ephemeral public key (this is `granted` in vault.grant).
-  const paulPriv = await unwrapVaultPriv(paulWrap, paulKek);
-  const granted = await grantVaultKey(paulPriv, eph.publicKey);
-
-  // James finishes: his kek opens ephWrapped, the ephemeral key opens the
-  // grant, and his own durable wrap goes into the keyring.
-  const ephPriv = await unwrapVaultPriv(ephWrapped, jamesKek);
-  const jamesPriv = await acceptGrant(granted, ephPriv);
-  const jamesWrap = await wrapVaultPriv(jamesPriv, jamesKek);
+  const jamesWrap = await wrapVaultPriv(vaultPrivForJames, jamesKek);
 
   // Both members now unseal the same value through their own biometric-gated wrap.
   assert.equal(await unsealValue(sealed, await unwrapVaultPriv(paulWrap, paulKek)), "LCHAT_ADMIN_TOKEN=abc123");
   assert.equal(await unsealValue(sealed, await unwrapVaultPriv(jamesWrap, jamesKek)), "LCHAT_ADMIN_TOKEN=abc123");
-  // …and a third party holding only the grant (no ephemeral key) gets nothing.
+  // …and a third party (not the handoff's recipient) can't open it.
   const stranger = await generateVaultKeypair();
-  await assert.rejects(() => acceptGrant(granted, stranger.privateKey));
+  await assert.rejects(() => openVaultHandoff(handoff, stranger.privateKey));
 });
 
 // ---- 🤖 the recovery wrap (#995) — passphrase break-glass ---------------------

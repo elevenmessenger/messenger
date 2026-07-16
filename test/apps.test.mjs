@@ -1987,10 +1987,12 @@ await test("/roll emits a dice.roll event and replies in place with an Open acti
 
 // ---- 🤖 the vault lock layer (docs/locked-vaults.md) --------------------------
 
-// A well-formed keyring wrap/request for reuse below. `wrapped`/`pub`/`granted`
-// are opaque b64url blobs to the reducer — no crypto runs in a fold.
+// Well-formed keyring wraps for reuse below. `wrapped` is an opaque b64url blob
+// to the reducer — no crypto runs in a fold. W = a durable passkey wrap; M = a
+// `member` handoff (the vault key sealed to member `uid`'s roster key).
 const W = (id, extra) => ({ id, kind: "passkey", label: "Paul", credId: "cred-" + id, wrapped: "wrap-" + id, ...extra });
-const LOCK = (over = {}) => ({ type: "vault.lock", aid: "al", pub: "vaultpub", wrap: W("w1"), sealed: {}, ...over });
+const M = (id, uid, label) => ({ id, kind: "member", uid, label: label || "", wrapped: "handoff-" + id });
+const LOCK = (over = {}) => ({ type: "vault.lock", aid: "al", pub: "vaultpub", wrap: W("w1", { uid: "u1" }), sealed: {}, ...over });
 const vreduce = vaultApp.reduce;
 
 await test("vault.lock installs the keyring, seals covered items, keeps uncovered plaintext", () => {
@@ -2045,26 +2047,38 @@ await test("vault.change carrying sealed replaces a plaintext value (the Seal pa
   assert.equal(s.items[0].value, undefined, "sealing a change drops the plaintext");
 });
 
-await test("vault.enroll adds a wrap, dedupes by id, and rid clears the pending request", () => {
-  let s = vreduce(undefined, LOCK());
-  s = vreduce(s, { type: "vault.request", aid: "a1", rid: "r1", pub: "ephpub", ephWrapped: "ephw", kind: "passkey", credId: "c2", label: "James", uid: "u2", name: "James" });
-  assert.equal(s.keyring.requests.length, 1);
-  assert.equal(s.keyring.requests[0].by, "u2");
-  s = vreduce(s, { type: "vault.grant", aid: "a2", rid: "r1", granted: "granted-blob" });
-  assert.equal(s.keyring.requests[0].granted, "granted-blob");
-  s = vreduce(s, { type: "vault.enroll", aid: "a3", rid: "r1", wrap: W("w2", { label: "James" }) });
+await test("vault.lock folds member handoffs; vault.enroll turns one into a durable wrap, dropping it by uid", () => {
+  // Lock hands James (u2) a member handoff alongside the locker's own wrap.
+  let s = vreduce(undefined, LOCK({ handoffs: [M("h2", "u2", "James")] }));
+  assert.deepEqual(s.keyring.wraps.map((w) => w.id), ["w1", "h2"]);
+  assert.equal(s.keyring.wraps.find((w) => w.id === "h2").kind, "member");
+  // James self-enrols: his member handoff drops, his durable wrap goes in.
+  s = vreduce(s, { type: "vault.enroll", aid: "a2", wrap: W("w2", { uid: "u2", label: "James" }), uid: "u2", name: "James" });
   assert.deepEqual(s.keyring.wraps.map((w) => w.id), ["w1", "w2"]);
-  assert.equal(s.keyring.requests.length, 0, "enroll with rid clears the request");
-  assert.equal(vreduce(s, { type: "vault.enroll", aid: "a4", wrap: W("w2") }).keyring.wraps.length, 2, "duplicate wrap id dedupes");
+  assert.equal(s.keyring.wraps.some((w) => w.kind === "member"), false, "the handoff is gone once enrolled");
+  assert.equal(s.log.at(-1).action, "enroll");
+  // enrolling a member's wrap NEVER touches another member's handoff (drop is by uid)
+  let two = vreduce(undefined, LOCK({ handoffs: [M("h2", "u2", "James"), M("h3", "u3", "Carol")] }));
+  two = vreduce(two, { type: "vault.enroll", aid: "b1", wrap: W("w2", { uid: "u2" }), uid: "u2", name: "James" });
+  assert.deepEqual(two.keyring.wraps.map((w) => w.id), ["w1", "h3", "w2"], "only the enroller's handoff drops");
+  // duplicate wrap id dedupes; a `member`-kind enroll is rejected (must be durable)
+  assert.equal(vreduce(s, { type: "vault.enroll", aid: "a3", wrap: W("w2", { uid: "u2" }) }).keyring.wraps.length, 2, "duplicate wrap id dedupes");
+  assert.equal(vreduce(s, { type: "vault.enroll", aid: "a4", wrap: M("w9", "u2") }).keyring.wraps.length, 2, "a member wrap can't enroll");
   // no keyring → enroll no-ops
   assert.equal(vreduce(undefined, { type: "vault.enroll", aid: "a5", wrap: W("w9") }).keyring ?? null, null);
 });
 
-await test("vault.grant needs a matching request; a stranger's junk folds to no-ops", () => {
-  const s = vreduce(undefined, LOCK());
-  assert.equal(vreduce(s, { type: "vault.grant", aid: "a1", rid: "ghost", granted: "blob" }), s);
-  assert.equal(vreduce(s, { type: "vault.request", aid: "a2", rid: "", pub: "p", ephWrapped: "e", kind: "passkey" }), s);
-  assert.equal(vreduce(s, { type: "vault.request", aid: "a3", rid: "r", pub: "p", ephWrapped: "e", kind: "usb-fob" }), s, "unknown wrap kind rejected");
+await test("vault.give hands a member a handoff; junk gives fold to no-ops", () => {
+  let s = vreduce(undefined, LOCK());
+  s = vreduce(s, { type: "vault.give", aid: "a1", wrap: M("h2", "u2", "James"), uid: "u1", name: "Paul" });
+  assert.deepEqual(s.keyring.wraps.map((w) => w.id), ["w1", "h2"]);
+  assert.equal(s.log.at(-1).action, "give");
+  assert.equal(s.log.at(-1).name, "James", "the give logs the recipient");
+  // a give without a recipient uid, or of a non-member wrap, is rejected
+  assert.equal(vreduce(s, { type: "vault.give", aid: "a2", wrap: { id: "g1", kind: "member", wrapped: "x" } }).keyring.wraps.length, 2, "give needs a uid");
+  assert.equal(vreduce(s, { type: "vault.give", aid: "a3", wrap: W("g2", { uid: "u3" }) }).keyring.wraps.length, 2, "a give must be a member wrap");
+  // no keyring → give no-ops
+  assert.equal(vreduce(undefined, { type: "vault.give", aid: "a4", wrap: M("g", "u2") }).keyring ?? null, null);
 });
 
 await test("vault.revoke drops a wrap but never the last one", () => {
@@ -2096,18 +2110,19 @@ await test("vault: keyring wraps are sanitised — a stranger's spare fields nev
   const w = s.keyring.wraps[0];
   assert.equal("evil" in w, false);
   assert.equal("credId" in w, false, "non-string credId dropped");
-  assert.deepEqual(Object.keys(w).sort(), ["id", "kind", "label", "wrapped"]);
+  assert.deepEqual(Object.keys(w).sort(), ["id", "kind", "label", "uid", "wrapped"]);
 });
 
-await test("vault: lock/request/grant surface in previews and the group chat projection", () => {
+await test("vault: lock surfaces in previews and the group chat projection; give/enroll stay quiet", () => {
   assert.equal(vaultApp.preview({ type: "vault.lock", uid: "u2", name: "Ciara" }), "🔒 Ciara locked the Vault");
-  assert.equal(vaultApp.preview({ type: "vault.request", uid: "u1", name: "me" }), "🔒 You requested access to the Vault");
-  assert.equal(vaultApp.preview({ type: "vault.grant", uid: "u2", name: "Ciara" }), "🔒 Ciara granted access to the Vault");
+  // give/enroll are routine key housekeeping — never previewed, never in the feed.
+  assert.equal(vaultApp.preview({ type: "vault.give", uid: "u1", name: "me" }), null);
+  assert.equal(vaultApp.preview({ type: "vault.enroll", uid: "u2", name: "Ciara" }), null);
   const line = vaultApp.chatMessage({ type: "vault.lock" }, { group: true });
   assert.equal(line.action, true);
   assert.match(line.text, /locked the Vault/);
-  // enroll/revoke stay out of the group feed — routine key housekeeping.
   assert.equal(vaultApp.chatMessage({ type: "vault.enroll" }, { group: true }), null);
+  assert.equal(vaultApp.chatMessage({ type: "vault.give" }, { group: true }), null);
 });
 
 await test("appGlyphInto clears a leftover photo background before painting the mark", () => {

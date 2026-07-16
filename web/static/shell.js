@@ -4136,6 +4136,43 @@ setHostBridge({
       }
     },
   },
+  // The Vault app's scoped doorway to the roster + session key (docs/locked-vaults.md).
+  // A locked vault hands its key to members by SEALING it to each member's roster
+  // public key; opening that handoff needs the session PRIVATE key. Both live
+  // here, in shell.js, never in the app — the seam stays narrow (two calls, no
+  // raw keys ever cross it).
+  vault: {
+    // The other human members of a thread, each with their roster public key —
+    // so a lock (or a give) can seal the vault key to them as a `member` handoff.
+    // Excludes ME (the locker/giver already holds a durable wrap) and BOTS
+    // (is_agent): a locked vault must NEVER hand its key to a machine member,
+    // whose private key lives on a sidecar box (CLAUDE.md). Keyless members
+    // (a pending invitee) are skipped — an insider gives them access once they
+    // join. Names are the PUBLISHED label (rides into the emitted wrap, so it
+    // must not carry my private nickname). Empty for a personal vault → the lock
+    // seals to my passkey alone. Synchronous (a plain read over in-memory state).
+    members(threadId) {
+      const t = threads.find((x) => x.id === threadId);
+      if (!t) return [];
+      return (t.members || [])
+        .filter((uid) => uid && uid !== myUserId)
+        .map((uid) => roster.find((x) => x.user_id === uid))
+        .filter((e) => e && e.public_key && !e.is_agent)
+        .map((e) => ({ uid: e.user_id, name: publishedLabel(e.user_id), pub: e.public_key }));
+    },
+    // Open a handoff (an ECIES blob sealed to MY roster public key) with my
+    // session private key — the vault key sealed to me at lock time, or by a
+    // give. Returns the decrypted JSON (the app reads the key out of `.k`), or
+    // null if it wasn't sealed to me / I have no key here (native embed).
+    async openMine(blob) {
+      if (!session.userPriv) return null;
+      try {
+        return await openSealed(blob, session.userPriv);
+      } catch {
+        return null;
+      }
+    },
+  },
   // The /gif app's scoped Giphy doorway (apps never fetch — the host does, and
   // only to *.giphy.com, which the CSP pins). This is the client-side sibling
   // of the unfurl exception: the SERVER never sees the search, the pick, or

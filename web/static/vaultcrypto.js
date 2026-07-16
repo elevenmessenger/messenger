@@ -8,9 +8,9 @@
 // key in hand, no biometric) can read names and the audit trail, and can add —
 // but never read a value.
 //
-// Everything here reuses crypto.js primitives — sealForPub/openSealed for the
-// values, wrapThreadKey/unwrapThreadKey for handing the private key around —
-// so the wire shapes stay the ones the Go sidecar and home already speak
+// Everything here reuses crypto.js primitives — sealForPub/openSealed both for
+// the values AND for handing the vault key to a member (sealed to their roster
+// key) — so the wire shapes stay the ones the Go sidecar and home already speak
 // (ephPub(65)||iv(12)||ct, b64url iv||ct). Pure functions only; the two
 // WebAuthn ceremonies touch `navigator` strictly inside their bodies so this
 // module stays importable (and the pure parts testable) in Node.
@@ -22,8 +22,6 @@ import {
   generateUserKeypair,
   sealForPub,
   openSealed,
-  wrapThreadKey,
-  unwrapThreadKey,
 } from "./crypto.js";
 
 // ---- PRF -> KEK (the browser end) ------------------------------------------
@@ -137,19 +135,32 @@ export async function unsealValue(sealedB64, vaultPrivB64) {
   return obj.v;
 }
 
-// ---- the grant ceremony (handing the private key to a new member) -----------
+// ---- the handoff (handing the vault key to a member by membership) -----------
 
-// A requester publishes an ephemeral P-256 public key (vault.request); an
-// unlocked member wraps the vault private key to it (vault.grant); the
-// requester opens the grant with the ephemeral private half — which only ever
-// existed sealed under their own KEK (ephWrapped) — then enrols a durable wrap
-// of their own. wrapThreadKey's format, because the payload IS key bytes.
-export async function grantVaultKey(vaultPrivB64, requesterEphPubB64) {
-  return wrapThreadKey(vaultPrivB64, requesterEphPubB64);
+// Access follows THREAD MEMBERSHIP now, not a request/grant dance
+// (docs/locked-vaults.md). When a vault is locked, the locker seals the vault
+// PRIVATE key to each other member's ROSTER public key — a `member` handoff —
+// so every member is entitled by being in the thread. A member opens their
+// handoff with their own session private key (no biometric — it's sealed to
+// their identity key), then re-wraps the vault key under their OWN passkey /
+// keychain (self-enrol) and the handoff is dropped. An already-unlocked insider
+// can also hand a newcomer a fresh handoff (vault.give).
+//
+// It's the same ECIES as a value seal (sealForPub/openSealed); the envelope
+// just carries key bytes under `k` (vs a value's `v`), so the two never confuse.
+export async function sealVaultKeyTo(memberPubB64, vaultPrivB64) {
+  return sealForPub(memberPubB64, { k: vaultPrivB64 });
 }
 
-export async function acceptGrant(grantedB64, ephPrivB64) {
-  return unwrapThreadKey(grantedB64, ephPrivB64);
+// openVaultHandoff recovers the vault private key from a handoff sealed to me,
+// using my session (roster) private key. Throws on a blob not sealed to me, or
+// one that isn't a handoff. The web opens handoffs through the host bridge
+// (shell.js holds the session key); this is the pure helper the CLI and tests
+// use directly.
+export async function openVaultHandoff(sealedB64, memberPrivB64) {
+  const obj = await openSealed(sealedB64, memberPrivB64);
+  if (typeof obj.k !== "string") throw new Error("bad handoff");
+  return obj.k;
 }
 
 // ---- WebAuthn ceremonies (browser only) --------------------------------------

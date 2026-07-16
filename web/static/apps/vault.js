@@ -43,10 +43,13 @@
 // thread can still ADD a secret without an unlock (encrypting to a public key
 // is free), but READING a value takes a fresh biometric. A signed-in session
 // alone — thread key in hand — sees names and the audit trail, never values.
-// Access moves by request/grant events: a member without a wrap publishes an
-// ephemeral public key; any unlocked member wraps the vault key to it; the
-// requester finishes by enrolling a durable wrap of their own. All of it is
-// ordinary events through the same reducer — malformed folds to a no-op, so
+// Access follows THREAD MEMBERSHIP, not a request dance: locking HANDS the vault
+// key to each current member (sealed to their roster key — a `member` handoff),
+// so every member is entitled by being in the thread. Each member self-enrols
+// their own passkey (vault.enroll), and their handoff drops. An already-unlocked
+// insider can give a later joiner a fresh handoff (vault.give). There is no
+// "request access" — you never ask for a key to a vault you're already in. All of
+// it is ordinary events through the same reducer — malformed folds to a no-op, so
 // hostile inputs stay safe, which `groupCapable` requires. The crypto lives in
 // vaultcrypto.js; reducers here never touch it (folds stay pure and sync).
 //
@@ -67,8 +70,7 @@ import {
   unwrapVaultPriv,
   sealValue,
   unsealValue,
-  grantVaultKey,
-  acceptGrant,
+  sealVaultKeyTo,
 } from "../vaultcrypto.js";
 
 // How long a revealed value stays visible before it re-locks itself — short, so a
@@ -102,35 +104,33 @@ function findByName(items, name) {
   return (items || []).find((it) => (it.name || "").toLowerCase() === n) || null;
 }
 
-// 🤖 wrapShape / requestShape vet keyring objects arriving in events before the
-// reducer stores them — every field a later unlock will read must be a
-// non-empty string, and anything extra is dropped (never store a stranger's
-// spare fields). Return the cleaned object, or null. Pure; exported for tests.
+// 🤖 wrapShape vets keyring objects arriving in events before the reducer stores
+// them — every field a later unlock will read must be a non-empty string, and
+// anything extra is dropped (never store a stranger's spare fields). Return the
+// cleaned object, or null. Pure; exported for tests.
+// Wrap kinds (docs/locked-vaults.md):
+//   passkey / keychain — a member's DURABLE biometric wrap (WebAuthn PRF KEK /
+//     CLI Touch ID keychain KEK). "Requires a passkey to open."
+//   recovery (#995)    — the passphrase-derived break-glass, escrowed in
+//     1Password; un-revokable.
+//   member             — a HANDOFF: the vault key sealed to a member's roster
+//     public key, so that member can SELF-ENROL a passkey without anyone
+//     approving. Soft (their session key opens it); dropped the moment they
+//     enrol their own biometric wrap. Carries `uid` = whose handoff it is.
+// Every wrap carries `uid` (the member it belongs to) so the reducer can drop a
+// member's handoff when they enrol, and the UI can tell whose key is whose.
 export function wrapShape(w) {
   if (!w || typeof w.id !== "string" || !w.id) return null;
-  // "recovery" (#995) = a passphrase-derived wrap, escrowed in 1Password — the
-  // any-machine break-glass; the reducer keeps it un-revokable (see vault.revoke).
-  if (w.kind !== "passkey" && w.kind !== "keychain" && w.kind !== "recovery") return null;
+  if (w.kind !== "passkey" && w.kind !== "keychain" && w.kind !== "recovery" && w.kind !== "member") return null;
   if (typeof w.wrapped !== "string" || !w.wrapped) return null;
-  const out = { id: w.id, kind: w.kind, wrapped: w.wrapped, label: typeof w.label === "string" ? w.label : "" };
-  if (typeof w.credId === "string" && w.credId) out.credId = w.credId;
-  return out;
-}
-
-export function requestShape(e) {
-  if (typeof e.rid !== "string" || !e.rid) return null;
-  if (typeof e.pub !== "string" || !e.pub) return null;
-  if (typeof e.ephWrapped !== "string" || !e.ephWrapped) return null;
-  if (e.kind !== "passkey" && e.kind !== "keychain") return null;
   const out = {
-    id: e.rid, // addItem/updateItem/removeItem key on `id`, so the request id IS its id
-    pub: e.pub,
-    ephWrapped: e.ephWrapped,
-    kind: e.kind,
-    label: typeof e.label === "string" ? e.label : "",
-    granted: "",
+    id: w.id,
+    kind: w.kind,
+    uid: typeof w.uid === "string" ? w.uid : "",
+    wrapped: w.wrapped,
+    label: typeof w.label === "string" ? w.label : "",
   };
-  if (typeof e.credId === "string" && e.credId) out.credId = e.credId;
+  if (typeof w.credId === "string" && w.credId) out.credId = w.credId;
   return out;
 }
 
@@ -139,10 +139,9 @@ export function requestShape(e) {
 //     — exactly one of value (plain vault) / sealed (locked vault: ECIES to the
 //       vault public key, b64url ephPub||iv||ct; see vaultcrypto.js).
 //   log:  { id (audit id), ref (item id), action, name, by, byName, at }
-//     — action: add | change | remove | lock | enroll | revoke | request | grant
-//   keyring (locked vaults only): { v: 1, pub, wraps: [wrapShape],
-//     requests: [requestShape + { by, byName, at }] } — see the lock-layer note
-//     at the top of this file and docs/locked-vaults.md.
+//     — action: add | change | remove | lock | enroll | give | revoke
+//   keyring (locked vaults only): { v: 1, pub, wraps: [wrapShape] } — see the
+//     lock-layer note at the top of this file and docs/locked-vaults.md.
 //
 // The secret's name rides in the event as `label`, NOT `name` — the emit
 // transport OVERWRITES `event.name` with the sender's screen name (that's how the
@@ -214,10 +213,13 @@ export const app = defineApp({
 
     // ---- 🤖 the lock layer (docs/locked-vaults.md) --------------------------
 
-    // vault.lock installs the keyring: the vault public key, the locker's first
-    // wrap, and a re-seal of every existing value (item id → sealed blob,
-    // produced client-side by the locker, who could read them). One-way: a
-    // vault with a keyring never accepts another lock.
+    // vault.lock turns a shared vault passkey-locked: installs the vault public
+    // key, seals every value to it, adds the LOCKER's own biometric wrap, and —
+    // so nobody has to "request" anything — HANDS the vault key to each other
+    // current member by sealing it to their roster key (`handoffs`, each a
+    // `member` wrap). Every member is entitled by membership; each self-enrols
+    // their own passkey next (vault.enroll), and their handoff drops then.
+    // One-way: a keyring is never replaced.
     "vault.lock": (s, e) => {
       if (s.keyring) return s;
       const wrap = wrapShape(e.wrap);
@@ -229,72 +231,58 @@ export const app = defineApp({
         const { value, ...rest } = it;
         return { ...rest, sealed: blob };
       });
-      return {
-        items,
-        log: logEntry(s.log, e, "lock", ""),
-        keyring: { v: 1, pub: e.pub, wraps: [wrap], requests: [] },
-      };
+      let wraps = [wrap];
+      for (const h of Array.isArray(e.handoffs) ? e.handoffs : []) {
+        const hw = wrapShape(h);
+        if (hw && hw.kind === "member") wraps = addItem(wraps, hw);
+      }
+      return { items, log: logEntry(s.log, e, "lock", ""), keyring: { v: 1, pub: e.pub, wraps } };
     },
 
-    // vault.enroll adds a wrap — a new device/passkey of an unlocked member, or
-    // a requester completing a grant (rid clears their pending request).
+    // vault.enroll installs a member's DURABLE biometric wrap (passkey/keychain)
+    // and DROPS that member's soft `member` handoff — from here on they need
+    // their passkey. `uid` says whose it is; a member self-enrols with no
+    // approval (they already hold the key by membership).
     "vault.enroll": (s, e) => {
       const wrap = wrapShape(e.wrap);
-      if (!s.keyring || !e.aid || !wrap) return s;
-      const requests = typeof e.rid === "string" && e.rid ? removeItem(s.keyring.requests, e.rid) : s.keyring.requests;
+      if (!s.keyring || !e.aid || !wrap || wrap.kind === "member") return s;
+      const uid = wrap.uid || e.uid || "";
+      const wraps = (s.keyring.wraps || []).filter((w) => !(w.kind === "member" && uid && w.uid === uid));
       return {
         ...s,
         log: logEntry(s.log, e, "enroll", wrap.label),
-        keyring: { ...s.keyring, wraps: addItem(s.keyring.wraps, wrap), requests },
+        keyring: { ...s.keyring, wraps: addItem(wraps, wrap) },
+      };
+    },
+
+    // vault.give: an already-unlocked member admits someone who wasn't present at
+    // lock time (or lost every device) — seals the vault key to that member's
+    // roster key as a `member` handoff, which they self-enrol from. The ONLY
+    // deliberate hand-off, and it's an insider GIVING access, never an outsider
+    // "requesting" it. `uid` is the recipient.
+    "vault.give": (s, e) => {
+      const wrap = wrapShape(e.wrap);
+      if (!s.keyring || !e.aid || !wrap || wrap.kind !== "member" || !wrap.uid) return s;
+      return {
+        ...s,
+        log: logEntry(s.log, e, "give", wrap.label),
+        keyring: { ...s.keyring, wraps: addItem(s.keyring.wraps, wrap) },
       };
     },
 
     // vault.revoke drops a wrap — housekeeping, NOT crypto revocation (an
     // ex-holder saw the values; rotating the real secrets is the honest move,
-    // docs/locked-vaults.md "What this does not do"). The LAST wrap can never
-    // be dropped: that would strand the vault with no openable key, forever.
+    // docs/locked-vaults.md "What this does not do"). The LAST wrap can never be
+    // dropped, and a recovery wrap (#995) is un-revokable — the escrowed
+    // break-glass a hostile session must not be able to strip.
     "vault.revoke": (s, e) => {
       if (!s.keyring || !e.aid || typeof e.wrapId !== "string" || !e.wrapId) return s;
       const gone = (s.keyring.wraps || []).find((w) => w.id === e.wrapId);
-      // The last wrap can't go, and a recovery wrap (#995) can NEVER be revoked:
-      // it's the escrowed break-glass, so a hostile session must not be able to
-      // strip it and lock everyone — including DR — out of the vault.
       if (!gone || gone.kind === "recovery" || s.keyring.wraps.length <= 1) return s;
       return {
         ...s,
         log: logEntry(s.log, e, "revoke", gone.label),
         keyring: { ...s.keyring, wraps: removeItem(s.keyring.wraps, e.wrapId) },
-      };
-    },
-
-    // vault.request: a member with no wrap asks in — an ephemeral public key to
-    // grant to, plus their own ephemeral private half sealed under their own
-    // biometric KEK (ephWrapped), so the pending request survives reloads yet
-    // only they can complete it.
-    "vault.request": (s, e) => {
-      const req = requestShape(e);
-      if (!s.keyring || !e.aid || !req) return s;
-      return {
-        ...s,
-        log: logEntry(s.log, e, "request", req.label),
-        keyring: {
-          ...s.keyring,
-          requests: addItem(s.keyring.requests, { ...req, by: e.uid || "", byName: e.name || "", at: e.ts || 0 }),
-        },
-      };
-    },
-
-    // vault.grant: an unlocked member wrapped the vault key to a request's
-    // ephemeral public key. A bogus blob just fails to open at finish time —
-    // folding it is safe, and the audit trail says who posted it.
-    "vault.grant": (s, e) => {
-      if (!s.keyring || !e.aid || typeof e.rid !== "string" || typeof e.granted !== "string" || !e.granted) return s;
-      const req = (s.keyring.requests || []).find((r) => r.id === e.rid);
-      if (!req) return s;
-      return {
-        ...s,
-        log: logEntry(s.log, e, "grant", req.label),
-        keyring: { ...s.keyring, requests: updateItem(s.keyring.requests, e.rid, { granted: e.granted }) },
       };
     },
   },
@@ -349,8 +337,6 @@ export const app = defineApp({
     if (e.type === "vault.remove") return `🔒 ${who} removed a secret from the Vault`;
     if (e.type === "vault.change") return `🔒 ${who} updated a secret in the Vault`;
     if (e.type === "vault.lock") return `🔒 ${who} locked the Vault`;
-    if (e.type === "vault.request") return `🔒 ${who} requested access to the Vault`;
-    if (e.type === "vault.grant") return `🔒 ${who} granted access to the Vault`;
     return null;
   },
 
@@ -457,7 +443,7 @@ export const app = defineApp({
     const wrap = document.createElement("div");
     wrap.className = "vault-wrap";
 
-    // One inline status line for the whole surface — the lock/unlock/grant
+    // One inline status line for the whole surface — the lock/unlock/enrol
     // ceremonies report here. In-flow (occupies layout space), never a
     // floating toast; role=status so screen readers announce it.
     const note = document.createElement("div");
@@ -487,15 +473,31 @@ export const app = defineApp({
     // leaves the handler — adding never costs an unlock.
     const form = document.createElement("form");
     form.className = "vault-add";
+    // Keep password managers OUT of the add form. A "Name" text field beside a
+    // type=password field reads to 1Password/Chrome/etc. as a username+password
+    // LOGIN, so they offer to "save" the secret you're storing — clutter, and
+    // (Paul's report) their save popup reads like a passkey prompt. These are the
+    // managers' documented opt-outs, plus declaring the whole form non-login so no
+    // credential pair is inferred. A vault secret is content, never a saved login.
+    const noPwManager = (el) => {
+      el.autocomplete = "off";
+      el.setAttribute("data-1p-ignore", ""); // 1Password
+      el.setAttribute("data-lpignore", "true"); // LastPass
+      el.setAttribute("data-bwignore", ""); // Bitwarden
+      el.setAttribute("data-form-type", "other"); // Dashlane + a 1Password hint
+    };
+    form.setAttribute("data-form-type", "other");
+    form.autocomplete = "off";
     const nameIn = document.createElement("input");
     nameIn.className = "vault-name";
     nameIn.placeholder = "Name";
     nameIn.maxLength = 80;
+    noPwManager(nameIn);
     const valIn = document.createElement("input");
     valIn.className = "vault-val";
     valIn.type = "password"; // masked while typing — this is a secret going in
     valIn.placeholder = "Secret value";
-    valIn.autocomplete = "off";
+    noPwManager(valIn);
     const add = document.createElement("button");
     add.type = "submit";
     add.className = "vault-add-btn";
@@ -525,7 +527,10 @@ export const app = defineApp({
       wrap.appendChild(list);
     }
 
-    if (keyring) wrap.appendChild(buildAccess(keyring, ctx, say));
+    if (keyring) {
+      const access = buildAccess(keyring, ctx, say);
+      if (access) wrap.appendChild(access); // null for a personal vault (no sharing surface)
+    }
     if (log.length) wrap.appendChild(buildHistory(log, ctx));
 
     el.appendChild(wrap);
@@ -613,7 +618,7 @@ async function ensureUnlocked(ctx, keyring, say) {
   if (cached) return cached;
   const passkeys = (keyring.wraps || []).filter((w) => w.kind === "passkey" && w.credId);
   if (!passkeys.length) {
-    say("Only CLI keys are enrolled in this vault — unlock isn't possible in the browser yet. Request access below.");
+    say("Only CLI keys are enrolled in this vault — unlock isn't possible in the browser yet. Set up your passkey below.");
     return null;
   }
   let res;
@@ -627,7 +632,7 @@ async function ensureUnlocked(ctx, keyring, say) {
   }
   const wrap = passkeys.find((w) => w.credId === res.credId);
   if (!wrap) {
-    say("That passkey isn't enrolled in this vault — request access below.");
+    say("That passkey isn't enrolled in this vault — set up your passkey below.");
     return null;
   }
   try {
@@ -636,7 +641,7 @@ async function ensureUnlocked(ctx, keyring, say) {
     cacheUnlock(ctx.threadId, priv);
     return priv;
   } catch {
-    say("Couldn't open the vault with that passkey — its enrolment may be stale. Request access below.");
+    say("Couldn't open the vault with that passkey — its enrolment may be stale. Set up your passkey below.");
     return null;
   }
 }
@@ -658,8 +663,10 @@ async function addOrUpdate(ctx, name, value) {
 
 // doLock runs the whole lock ceremony: mint a passkey (verifying PRF end-to-end
 // BEFORE anything posts — the no-prf lesson from home), mint the vault keypair,
-// re-seal every existing value, emit one vault.lock. The locker ends up
-// unlocked, so their next reveal is free.
+// re-seal every existing value, and HAND the vault key to every other current
+// member (sealed to their roster key — a `member` handoff), so each can set up
+// their own passkey without anyone approving. One vault.lock carries it all. The
+// locker ends up unlocked, so their next reveal is free.
 async function doLock(ctx, say) {
   let pk;
   try {
@@ -675,11 +682,19 @@ async function doLock(ctx, say) {
   for (const it of state.items || []) {
     if (typeof it.value === "string") sealed[it.id] = await sealValue(kp.publicKey, it.value);
   }
+  // A handoff per other member: the vault key sealed to their roster key. The
+  // host excludes me and bots; a personal vault has no other members → none.
+  const members = ctx.host && ctx.host.vault ? ctx.host.vault.members(ctx.threadId) : [];
+  const handoffs = [];
+  for (const m of members) {
+    handoffs.push({ id: ctx.id(), kind: "member", uid: m.uid, label: m.name || "", wrapped: await sealVaultKeyTo(m.pub, kp.privateKey) });
+  }
   ctx.emit({
     type: "vault.lock",
     aid: ctx.id(),
     pub: kp.publicKey,
-    wrap: { id: ctx.id(), kind: "passkey", label: ctx.meName || "", credId: pk.credId, wrapped: await wrapVaultPriv(kp.privateKey, kek) },
+    wrap: { id: ctx.id(), kind: "passkey", uid: ctx.me || "", label: ctx.meName || "", credId: pk.credId, wrapped: await wrapVaultPriv(kp.privateKey, kek) },
+    handoffs,
     sealed,
   });
   // Slam every on-screen reveal shut the instant we lock — don't wait for the
@@ -687,75 +702,85 @@ async function doLock(ctx, say) {
   // material). cacheUnlock keeps the locker able to re-reveal with no biometric.
   relockOpenReveals();
   cacheUnlock(ctx.threadId, kp.privateKey);
-  say("Vault locked — values now need a passkey to read.");
+  say(
+    handoffs.length
+      ? `Vault locked — values now need a passkey to read. ${handoffs.length === 1 ? "1 member" : handoffs.length.toLocaleString() + " members"} can set up their own passkey.`
+      : "Vault locked — values now need a passkey to read."
+  );
 }
 
-// doRequest: a member with no wrap mints their own passkey + an ephemeral
-// keypair and asks in. Their ephemeral private half rides the request sealed
-// under their own KEK, so only they can complete the grant — from any device
-// holding the passkey.
-async function doRequest(ctx, say) {
+// doEnrolMe: a member who holds a `member` handoff (the vault key sealed to them
+// at lock, or by a give) turns it into a durable passkey wrap. Open the handoff
+// with my session key (host.openMine), verify it actually opens the vault, mint
+// a passkey, wrap the vault key under it, emit vault.enroll — which DROPS my
+// handoff, so from here on I need my passkey. No approval: I already hold the
+// key by membership.
+async function doEnrolMe(ctx, keyring, say) {
+  const mine = (keyring.wraps || []).find((w) => w.kind === "member" && w.uid === ctx.me);
+  if (!mine) {
+    say("You don't have a key for this vault yet — ask someone already in to give you access.");
+    return;
+  }
+  if (!ctx.host || !ctx.host.vault) {
+    say("Setting up a vault passkey isn't supported here yet.");
+    return;
+  }
+  const opened = await ctx.host.vault.openMine(mine.wrapped);
+  const vaultPriv = opened && typeof opened.k === "string" ? opened.k : null;
+  if (!vaultPriv) {
+    say("Couldn't open your vault key — ask someone in the vault to give you access again.");
+    return;
+  }
+  // Integrity: the handoff key must actually open this vault. If any value is
+  // sealed, it has to decrypt — a mismatched or hostile handoff fails HERE,
+  // before it gets wrapped under a passkey. An empty vault has nothing to check.
+  const sample = ((ctx.getState() || {}).items || []).find((it) => typeof it.sealed === "string" && it.sealed);
+  if (sample) {
+    try {
+      await unsealValue(sample.sealed, vaultPriv);
+    } catch {
+      say("The key you were given doesn't match this vault — ask for access again.");
+      return;
+    }
+  }
   let pk;
   try {
     pk = await registerVaultPasskey(`Vault — ${ctx.meName || "me"}`);
   } catch (e) {
-    say(passkeyError(e, "Request"));
+    say(passkeyError(e, "Set up"));
     return;
   }
   const kek = await kekFromPRF(pk.prf);
-  const eph = await generateVaultKeypair();
   ctx.emit({
-    type: "vault.request",
+    type: "vault.enroll",
     aid: ctx.id(),
-    rid: ctx.id(),
-    pub: eph.publicKey,
-    ephWrapped: await wrapVaultPriv(eph.privateKey, kek),
-    kind: "passkey",
-    credId: pk.credId,
-    label: ctx.meName || "",
+    wrap: { id: ctx.id(), kind: "passkey", uid: ctx.me || "", label: ctx.meName || "", credId: pk.credId, wrapped: await wrapVaultPriv(vaultPriv, kek) },
   });
-  say("Access requested — anyone who can unlock the vault can approve it.");
+  cacheUnlock(ctx.threadId, vaultPriv);
+  say("You're set — this vault now opens with your passkey.");
 }
 
-// doGrant: an unlocked member approves a request — one biometric (the unlock),
-// then the vault key wraps to the request's ephemeral public key.
-async function doGrant(ctx, keyring, req, say) {
+// doGive: an unlocked member admits someone in the thread who has no key yet —
+// seal the vault key to that member's roster key as a `member` handoff, which
+// they self-enrol from. One biometric (the unlock). The deliberate hand-off, and
+// it's an insider GIVING, never an outsider requesting.
+async function doGive(ctx, keyring, member, say) {
   const priv = await ensureUnlocked(ctx, keyring, say);
   if (!priv) return;
-  ctx.emit({ type: "vault.grant", aid: ctx.id(), rid: req.id, granted: await grantVaultKey(priv, req.pub) });
-  say(`Granted — ${req.byName || "they"} can finish on their side.`);
-}
-
-// doFinish: the requester completes a grant — one biometric opens their
-// ephemeral key, which opens the grant, and a durable wrap of their own goes
-// into the keyring (rid clears the pending request).
-async function doFinish(ctx, req, say) {
-  let res;
-  try {
-    res = await assertVaultPasskeyFull(req.credId ? [req.credId] : []);
-  } catch (e) {
-    say(passkeyError(e, "Finish"));
+  if (!ctx.host || !ctx.host.vault) {
+    say("Giving access isn't supported here yet.");
     return;
   }
-  try {
-    const kek = await kekFromPRF(res.prf);
-    const ephPriv = await unwrapVaultPriv(req.ephWrapped, kek);
-    const priv = await acceptGrant(req.granted, ephPriv);
-    ctx.emit({
-      type: "vault.enroll",
-      aid: ctx.id(),
-      rid: req.id,
-      wrap: { id: ctx.id(), kind: "passkey", label: req.label, credId: req.credId, wrapped: await wrapVaultPriv(priv, kek) },
-    });
-    cacheUnlock(ctx.threadId, priv);
-    say("You're in — this vault now opens with your passkey.");
-  } catch {
-    say("Couldn't finish — the grant doesn't match this passkey's request.");
-  }
+  ctx.emit({
+    type: "vault.give",
+    aid: ctx.id(),
+    wrap: { id: ctx.id(), kind: "member", uid: member.uid, label: member.name || "", wrapped: await sealVaultKeyTo(member.pub, priv) },
+  });
+  say(`${member.name || "They"} can now set up their passkey.`);
 }
 
 // doEnrollHere: an already-enrolled member adds another passkey (a new browser
-// or device) — unlock, mint, wrap, enroll.
+// or device whose passkeys don't sync) — unlock, mint, wrap, enroll.
 async function doEnrollHere(ctx, keyring, say) {
   const priv = await ensureUnlocked(ctx, keyring, say);
   if (!priv) return;
@@ -770,7 +795,7 @@ async function doEnrollHere(ctx, keyring, say) {
   ctx.emit({
     type: "vault.enroll",
     aid: ctx.id(),
-    wrap: { id: ctx.id(), kind: "passkey", label: ctx.meName || "", credId: pk.credId, wrapped: await wrapVaultPriv(priv, kek) },
+    wrap: { id: ctx.id(), kind: "passkey", uid: ctx.me || "", label: ctx.meName || "", credId: pk.credId, wrapped: await wrapVaultPriv(priv, kek) },
   });
   say("Passkey added — this device can now unlock the vault.");
 }
@@ -1023,30 +1048,46 @@ function auditLine(item) {
 const historyOpen = {};
 const accessOpen = {};
 
-// 🤖 buildAccess renders the keyring: who can unlock (the wraps), pending
-// requests (Approve for members who can unlock, Finish setup for the
-// requester), and the self-service actions — request access / add a passkey.
-// Collapsed by default, like History; auto-opens while requests are pending so
-// an approval is never buried.
+// 🤖 buildAccess renders a SHARED locked vault's access: who can open it (the
+// durable wraps + any pending handoffs), the one action that's mine ("Set up
+// your passkey" if I hold a handoff, else "Add a passkey on this device"), and
+// "Give <name> access" for each thread member who has no key yet. There is NO
+// "request access" — membership is the entitlement. A PERSONAL vault (no other
+// members) has no sharing surface at all, so this returns null there and the
+// header lock chip is the whole story. Collapsed by default; auto-opens while I
+// have a handoff to set up, or someone's waiting to be given access.
 function buildAccess(keyring, ctx, say) {
   const tid = ctx.threadId;
+  const wraps = keyring.wraps || [];
+  const members = ctx.host && ctx.host.vault ? ctx.host.vault.members(tid) : [];
+
+  // Who I am to this vault: a durable holder, a pending handoff, or neither.
+  const iAmEnrolled = wraps.some((w) => (w.kind === "passkey" || w.kind === "keychain") && w.uid === ctx.me);
+  const myHandoff = wraps.find((w) => w.kind === "member" && w.uid === ctx.me);
+  // Thread members with no key of any kind — an insider can give them one.
+  const held = new Set(wraps.map((w) => w.uid).filter(Boolean));
+  const missing = members.filter((m) => !held.has(m.uid));
+
+  // Personal vault (no other members) with nothing of mine to set up → no
+  // sharing surface. The lock chip already handles lock/unlock; a lone vault
+  // never shows "access controls".
+  if (!members.length && !myHandoff && iAmEnrolled) return null;
+
   const wrapEl = document.createElement("div");
   wrapEl.className = "vault-access";
-  const wraps = keyring.wraps || [];
-  const requests = keyring.requests || [];
-  const open = accessOpen[tid] !== undefined ? !!accessOpen[tid] : requests.length > 0;
+  const open = accessOpen[tid] !== undefined ? !!accessOpen[tid] : (!!myHandoff || missing.length > 0);
 
   const toggle = document.createElement("button");
   toggle.type = "button";
   toggle.className = "vault-access-toggle";
   const keyCount = wraps.length === 1 ? "1 key" : `${wraps.length.toLocaleString()} keys`;
-  const reqCount = requests.length ? (requests.length === 1 ? " · 1 request" : ` · ${requests.length.toLocaleString()} requests`) : "";
-  toggle.textContent = `${open ? "▾" : "▸"} Access (${keyCount}${reqCount})`;
+  toggle.textContent = `${open ? "▾" : "▸"} Access (${keyCount})`;
   toggle.setAttribute("aria-expanded", open ? "true" : "false");
   toggle.onclick = () => {
     accessOpen[tid] = !open;
     const state = ctx.getState() || {};
-    wrapEl.replaceWith(buildAccess(state.keyring || keyring, ctx, say));
+    const next = buildAccess(state.keyring || keyring, ctx, say);
+    if (next) wrapEl.replaceWith(next);
   };
   wrapEl.appendChild(toggle);
 
@@ -1059,10 +1100,20 @@ function buildAccess(keyring, ctx, say) {
     const who = document.createElement("span");
     who.className = "vault-access-who";
     who.textContent = w.kind === "recovery" ? w.label || "Recovery key" : w.label || "someone";
-    const kindLabel = w.kind === "recovery" ? " · recovery key (1Password)" : w.kind === "keychain" ? " · CLI key" : " · passkey";
+    // A `member` wrap is a handoff not yet turned into a passkey — an invite in
+    // flight, not a key that can open the vault.
+    const kindLabel =
+      w.kind === "recovery"
+        ? " · recovery key (1Password)"
+        : w.kind === "keychain"
+          ? " · CLI key"
+          : w.kind === "member"
+            ? " · invited — waiting to set up a passkey"
+            : " · passkey";
     li.append(who, document.createTextNode(kindLabel));
-    // A recovery wrap is the escrowed break-glass and is un-revokable in the
-    // reducer (#995) — so never offer a Revoke that would silently no-op.
+    // Revoke drops a wrap (housekeeping, not crypto revocation). Never the last,
+    // never a recovery wrap (un-revokable in the reducer, #995) — so we never
+    // offer a Revoke that would silently no-op.
     if (wraps.length > 1 && w.kind !== "recovery") {
       const revoke = document.createElement("button");
       revoke.type = "button";
@@ -1085,68 +1136,47 @@ function buildAccess(keyring, ctx, say) {
     }
     list.appendChild(li);
   }
-
-  for (const r of requests) {
-    const li = document.createElement("li");
-    const who = document.createElement("span");
-    who.className = "vault-access-who";
-    who.textContent = r.byName || r.label || "someone";
-    // A CLI-kind request can only finish where its keychain key lives — the
-    // browser offers Finish solely for passkey requests.
-    const granted = r.granted
-      ? r.kind === "keychain"
-        ? " · granted — finish in the terminal (eleven vault finish)"
-        : " · granted — waiting for them to finish"
-      : " · wants access";
-    li.append(who, document.createTextNode(granted));
-    if (r.by === ctx.me && r.granted && r.kind === "passkey") {
-      const finish = document.createElement("button");
-      finish.type = "button";
-      finish.className = "vault-btn";
-      finish.textContent = "Finish setup";
-      finish.onclick = () => doFinish(ctx, r, say);
-      li.appendChild(finish);
-    } else if (!r.granted) {
-      const approve = document.createElement("button");
-      approve.type = "button";
-      approve.className = "vault-btn";
-      approve.textContent = "Approve";
-      approve.setAttribute("aria-label", `Approve vault access for ${r.byName || "this member"}`);
-      approve.onclick = () => doGrant(ctx, keyring, r, say);
-      li.appendChild(approve);
-    }
-    list.appendChild(li);
-  }
   wrapEl.appendChild(list);
 
-  // Self-service. "Is one of these passkeys mine" can't be known for sure
-  // locally (passkeys sync across a person's devices), so when passkey wraps
-  // exist the emphasis is "add a passkey" (unlock first proves membership) and
-  // "request access" stays reachable beside it; with no passkey wraps at all
-  // (CLI-only keyring), requesting is the only path.
-  const pendingMine = requests.some((r) => r.by === ctx.me);
-  if (pendingMine) {
-    const pending = document.createElement("button");
-    pending.type = "button";
-    pending.className = "vault-btn";
-    pending.textContent = "Request pending…";
-    pending.disabled = true;
-    wrapEl.appendChild(pending);
+  // My action: set up my handoff into a passkey, or add another device's
+  // passkey once I'm already in. (Only one applies at a time.)
+  if (myHandoff && !iAmEnrolled) {
+    const setup = document.createElement("button");
+    setup.type = "button";
+    setup.className = "vault-btn";
+    setup.textContent = "Set up your passkey";
+    setup.setAttribute("aria-label", "Set up your passkey to open this vault");
+    setup.onclick = () => doEnrolMe(ctx, keyring, say);
+    wrapEl.appendChild(setup);
+  } else if (iAmEnrolled) {
+    const enroll = document.createElement("button");
+    enroll.type = "button";
+    enroll.className = "vault-btn";
+    enroll.textContent = "Add a passkey on this device";
+    enroll.onclick = () => doEnrollHere(ctx, keyring, say);
+    wrapEl.appendChild(enroll);
   } else {
-    if (wraps.some((w) => w.kind === "passkey")) {
-      const enroll = document.createElement("button");
-      enroll.type = "button";
-      enroll.className = "vault-btn";
-      enroll.textContent = "Add a passkey on this device";
-      enroll.onclick = () => doEnrollHere(ctx, keyring, say);
-      wrapEl.appendChild(enroll);
+    // A member with no key and no handoff yet — the honest state is "wait to be
+    // given access", never a request button.
+    const note = document.createElement("div");
+    note.className = "vault-note";
+    note.textContent = "You don't have a key yet — ask someone already in the vault to give you access.";
+    wrapEl.appendChild(note);
+  }
+
+  // Give access to each thread member who has no key — only offered to someone
+  // who can actually unlock (doGive needs the vault key). Recovery/CLI-only
+  // holders can still give from their own end.
+  if (iAmEnrolled) {
+    for (const m of missing) {
+      const give = document.createElement("button");
+      give.type = "button";
+      give.className = "vault-btn";
+      give.textContent = `Give ${m.name || "them"} access`;
+      give.setAttribute("aria-label", `Give ${m.name || "this member"} a key to this vault`);
+      give.onclick = () => doGive(ctx, keyring, m, say);
+      wrapEl.appendChild(give);
     }
-    const req = document.createElement("button");
-    req.type = "button";
-    req.className = "vault-btn";
-    req.textContent = "Request access";
-    req.onclick = () => doRequest(ctx, say);
-    wrapEl.appendChild(req);
   }
 
   return wrapEl;
@@ -1190,9 +1220,8 @@ const LOG_VERBS = {
   change: " changed ",
   lock: " locked the vault",
   enroll: " enrolled a key",
+  give: " gave access",
   revoke: " revoked a key",
-  request: " requested access",
-  grant: " granted access",
 };
 
 function logRow(entry) {

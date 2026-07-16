@@ -17,6 +17,16 @@ built. So the bar is explicit: no real secret moves until the prerequisites
 ship AND the restore drill passes on a cold machine.** sops stays the vault of
 record, in parallel, for a full cycle after that.
 
+The access flow was subsequently simplified from the reviewed request/grant
+ceremony to the **membership/handoff** model of `docs/locked-vaults.md`: sharing
+a vault is adding the Vault app to a thread; `vault.lock` hands a sealed
+`member` handoff to every other member; each self-enrols a durable biometric
+wrap; a latecomer gets a handoff via `vault.give`. This does **not** move the
+security posture — confidentiality still rests on the same ECIES sealing and
+biometric wraps — and dropping the request/grant round-trip actually *removes*
+the grant-approval forge surface (there is no approval step to MITM). The
+analysis below reflects the membership model.
+
 ## Why move at all
 
 sops+age works and is secure, but its *sharing* is painful: each operator seals
@@ -44,18 +54,27 @@ Unlock is therefore **per-operator, per-device, and entirely local**: the
 in-memory key and the "lock now" / auto-expiry re-mask are properties of *one
 device's session*, never shared. Each operator seals new secrets to the public
 key with no unlock at all (adding is free); each reads only after their own
-biometric. **Onboarding the second operator** is the request/grant ceremony,
-built and tested end-to-end (vectors + full-ceremony crypto test + live
-round-trip test): Paul locks first (his key is the first wrap); James
-`eleven vault enroll` (mints his own keychain KEK, posts a `vault.request`);
-Paul **approves** with one biometric (out-of-band verified, §"Grant-approval");
-James `eleven vault finish` (lands his own durable wrap). The vault private key
-never transits the server in the clear at any step — only wraps and
-ephemeral-sealed grants, all opaque blobs. **Verified sound** by the crypto
-review: `ephWrapped` gates completion (only the requester finishes), the grant
-is ECIES-bound to the request's ephemeral public key (a replayed/mismatched
-grant fails to open, never misdirects the key), and a grant can only leak the
-key to a party an already-unlocked granter chose to wrap to.
+biometric. **Onboarding the operators is membership-based** — access follows
+thread membership, there is no "request access" step. Paul (or any operator)
+creates the shared ops thread with the other operators and adds the Vault app,
+then **locks** it. `vault.lock` carries, besides Paul's own durable wrap, a
+`member` handoff for every other current member: the vault private key
+ECIES-sealed to that operator's roster public key (`sealVaultKeyTo`; bots are
+excluded, though this space is bot-less anyway). Each operator then
+**self-enrols** — opens their handoff with their own session key (no biometric,
+it's sealed to their identity), verifies it opens the vault, and wraps the vault
+key under their own passkey (web) or Touch ID keychain key
+(`eleven vault enroll`), which drops the handoff so a biometric is required
+thereafter. An operator who joins later (or loses every device) gets a fresh
+handoff from any enrolled operator via `vault.give`. The vault private key never
+transits the server in the clear at any step — only wraps and identity-sealed
+handoffs, all opaque blobs. **Sound** by the crypto review's verdict on the
+same primitive it examined: a handoff is ECIES-sealed to a member's roster
+public key — the identity the roster binds and verifies via the existing
+MAC-bind mechanism, not a self-asserted name — so it can only open for that
+member, and only an already-unlocked operator can create one. There is no
+ephemeral-key grant to replay or misdirect, and no approval step to forge,
+because there is no request.
 
 ## Security analysis
 
@@ -190,19 +209,24 @@ stdout), make it the *only* form used in any Claude-adjacent or deploy context,
 and keep the bare stdout `get` for interactive human use only. The gate/DR drill
 uses `-o`.
 
-### 8. Grant-approval trust — **[verified] out-of-band verify defeats the only forge path**
+### 8. Handoff targeting — **[verified] no approval to forge; sealing binds to identity**
 
-Approving a `vault.request` hands the vault key to whoever's ephemeral public
-key is in the request. The request rides *inside* the thread-key-encrypted,
-GCM-authenticated blob, and the bot-less server holds no thread key — so it can
-neither forge a request nor substitute the ephemeral key. The only forge path is
-a **member / compromised operator session** posting a request with an
-attacker-chosen ephemeral key *and* display name. Mitigation: the approver
-confirms **out-of-band** (over the messenger, a call) that the person is really
-requesting now, before approving — the same discipline sops requires before
-adding a `.sops.yaml` recipient. The crypto review confirmed this works
-*precisely because it routes around the forgeable display name* (§8-adjacent:
-audit attribution is not authenticated — see §9).
+The membership model **removes the grant-approval round-trip entirely**, and
+with it the forge surface the old model carried. There is no `vault.request` for
+anyone to approve, so nothing takes an attacker-chosen ephemeral key *and*
+display name and waits for a human to bless it. Instead, `vault.lock` and
+`vault.give` seal the vault key **directly to a member's roster public key**
+(`sealVaultKeyTo`) — the identity key the roster already binds and verifies via
+the existing MAC-bind mechanism, not a self-asserted display name. So a handoff
+can only ever open for the member it was sealed to, and only an already-unlocked
+operator can create one. The residual insider risk is unchanged and is
+*availability*, not confidentiality: a compromised session can seal a **bogus**
+handoff to an operator (griefing), caught at self-enrol because it verifies the
+handoff opens a real sealed value before wrapping it (§9). The out-of-band
+discipline sops requires before adding a `.sops.yaml` recipient still applies —
+but to the human decision of *whom to add to the ops thread*, since there is no
+per-grant approval left to MITM. (Audit attribution is still self-asserted and
+unauthenticated — see §9.)
 
 ### 9. Insider / compromised-session abuse — **[gap] worse than "nuisance"; audit is not accountable**
 
@@ -323,10 +347,13 @@ full cycle afterward.
    specifics → RUNBOOK.md.
 2. **Streamed replication;** verify the S3 replica appears in the *correct*
    bucket (gate step 3).
-3. **Lock + enrol + escrow.** Paul locks first (§"shared"); James via
-   request → out-of-band-verified approve (§8) → finish; both enrol a CLI
-   keychain key on each recovery machine; **mint the R1 recovery wrap** and place
-   the R3 escrow in 1Password.
+3. **Share + lock + enrol + escrow.** Paul (or any operator) creates the shared
+   ops thread with the other operators and adds the Vault app, then **locks** it
+   — `vault.lock` hands a `member` handoff to each other operator automatically
+   (§"shared"). Each operator **self-enrols** from their handoff (web passkey, or
+   `eleven vault enroll` → CLI keychain key) on each recovery machine; a latecomer
+   gets a handoff via `vault.give`. **Mint the R1 recovery wrap** and place the R3
+   escrow in 1Password.
 4. **Pass the gate** (above) with throwaway secrets, cold-machine recovery
    included.
 5. **Seed for real.** For each `/data/*.env` / service token in sops **not** on

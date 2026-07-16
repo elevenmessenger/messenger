@@ -39,38 +39,28 @@ type LogEntry struct {
 	At     int64  `json:"at"`
 }
 
-// Wrap is the vault private key sealed under one unlocker's KEK — a passkey's
-// PRF-derived key in the browser, or a Touch ID-guarded keychain key here.
+// Wrap is one keyring entry (docs/locked-vaults.md). Kinds:
+//   passkey / keychain — a member's DURABLE biometric wrap: the vault private
+//     key sealed under a PRF-derived (browser) or Touch ID keychain (CLI) KEK.
+//   recovery           — the passphrase-derived, un-revokable break-glass (#995).
+//   member             — a HANDOFF: the vault key sealed to a member's ROSTER
+//     public key, opened with their session key alone; dropped once they
+//     self-enrol a durable wrap. UID says whose it is.
 type Wrap struct {
 	ID      string `json:"id"`
-	Kind    string `json:"kind"` // "passkey" | "keychain"
+	Kind    string `json:"kind"`
 	Label   string `json:"label"`
+	UID     string `json:"uid"` // the member this wrap belongs to ("" for a recovery wrap)
 	CredID  string `json:"credId"`
 	Wrapped string `json:"wrapped"`
-}
-
-// Request is a member asking in: an ephemeral public key to grant to, with the
-// ephemeral private half sealed under the requester's own KEK.
-type Request struct {
-	ID         string `json:"id"` // the request id (rid)
-	Pub        string `json:"pub"`
-	EphWrapped string `json:"ephWrapped"`
-	Kind       string `json:"kind"`
-	CredID     string `json:"credId"`
-	Label      string `json:"label"`
-	Granted    string `json:"granted"`
-	By         string `json:"by"`
-	ByName     string `json:"byName"`
-	At         int64  `json:"at"`
 }
 
 // Keyring marks a LOCKED vault: the vault public key plus every wrap of its
 // private half. Nil keyring = plain vault.
 type Keyring struct {
-	V        int       `json:"v"`
-	Pub      string    `json:"pub"`
-	Wraps    []Wrap    `json:"wraps"`
-	Requests []Request `json:"requests"`
+	V     int    `json:"v"`
+	Pub   string `json:"pub"`
+	Wraps []Wrap `json:"wraps"`
 }
 
 // State is the folded vault, exactly the web reducer's { items, log, keyring }.
@@ -175,22 +165,57 @@ func Fold(s State, e Event) State {
 			} // uncovered items keep their plaintext; surfaces flag them
 			items[i] = it
 		}
+		// Besides the locker's own wrap, fold each `member` handoff — the vault
+		// key sealed to another member's roster key, so they can self-enrol. A
+		// non-member entry in handoffs is dropped (a handoff must be a handoff).
+		wraps := []Wrap{*w}
+		if hs, ok := e["handoffs"].([]any); ok {
+			for _, h := range hs {
+				if hw := wrapShape(h); hw != nil && hw.Kind == "member" {
+					wraps = addWrap(wraps, *hw)
+				}
+			}
+		}
 		return State{
 			Items:   items,
 			Log:     addLog(s.Log, e, "lock", "", ""),
-			Keyring: &Keyring{V: 1, Pub: str(e, "pub"), Wraps: []Wrap{*w}, Requests: []Request{}},
+			Keyring: &Keyring{V: 1, Pub: str(e, "pub"), Wraps: wraps},
 		}
 	case "vault.enroll":
 		w := wrapShape(e["wrap"])
-		if s.Keyring == nil || str(e, "aid") == "" || w == nil {
+		// An enroll wrap must be DURABLE (never a `member` handoff — that would
+		// re-add the soft key the enroll is meant to replace).
+		if s.Keyring == nil || str(e, "aid") == "" || w == nil || w.Kind == "member" {
+			return s
+		}
+		uid := w.UID
+		if uid == "" {
+			uid = str(e, "uid")
+		}
+		kr := *s.Keyring
+		// Drop this member's soft `member` handoff — from here on they need their
+		// durable wrap. Then add it.
+		wraps := make([]Wrap, 0, len(kr.Wraps))
+		for _, x := range kr.Wraps {
+			if x.Kind == "member" && uid != "" && x.UID == uid {
+				continue
+			}
+			wraps = append(wraps, x)
+		}
+		kr.Wraps = addWrap(wraps, *w)
+		return State{Items: s.Items, Log: addLog(s.Log, e, "enroll", "", w.Label), Keyring: &kr}
+	case "vault.give":
+		// An already-unlocked insider hands a thread member (who has no key yet)
+		// a `member` handoff — the vault key sealed to their roster key, which
+		// they self-enrol from. The give replaces request/grant: an insider
+		// GIVING, never an outsider asking. UID (the recipient) is required.
+		w := wrapShape(e["wrap"])
+		if s.Keyring == nil || str(e, "aid") == "" || w == nil || w.Kind != "member" || w.UID == "" {
 			return s
 		}
 		kr := *s.Keyring
 		kr.Wraps = addWrap(kr.Wraps, *w)
-		if rid := str(e, "rid"); rid != "" {
-			kr.Requests = removeRequest(kr.Requests, rid)
-		}
-		return State{Items: s.Items, Log: addLog(s.Log, e, "enroll", "", w.Label), Keyring: &kr}
+		return State{Items: s.Items, Log: addLog(s.Log, e, "give", "", w.Label), Keyring: &kr}
 	case "vault.revoke":
 		wrapID := str(e, "wrapId")
 		if s.Keyring == nil || str(e, "aid") == "" || wrapID == "" {
@@ -219,33 +244,6 @@ func Fold(s State, e Event) State {
 		}
 		kr.Wraps = wraps
 		return State{Items: s.Items, Log: addLog(s.Log, e, "revoke", "", gone), Keyring: &kr}
-	case "vault.request":
-		req := requestShape(e)
-		if s.Keyring == nil || str(e, "aid") == "" || req == nil {
-			return s
-		}
-		req.By, req.ByName, req.At = str(e, "uid"), str(e, "name"), i64(e, "ts")
-		kr := *s.Keyring
-		kr.Requests = addRequest(kr.Requests, *req)
-		return State{Items: s.Items, Log: addLog(s.Log, e, "request", "", req.Label), Keyring: &kr}
-	case "vault.grant":
-		rid, granted := str(e, "rid"), str(e, "granted")
-		if s.Keyring == nil || str(e, "aid") == "" || rid == "" || granted == "" {
-			return s
-		}
-		idx := -1
-		for i, r := range s.Keyring.Requests {
-			if r.ID == rid {
-				idx = i
-			}
-		}
-		if idx < 0 {
-			return s
-		}
-		kr := *s.Keyring
-		kr.Requests = append([]Request(nil), kr.Requests...)
-		kr.Requests[idx].Granted = granted
-		return State{Items: s.Items, Log: addLog(s.Log, e, "grant", "", kr.Requests[idx].Label), Keyring: &kr}
 	}
 	return s
 }
@@ -269,22 +267,14 @@ func wrapShape(v any) *Wrap {
 	if m == nil {
 		return nil
 	}
-	w := Wrap{ID: str(m, "id"), Kind: str(m, "kind"), Label: str(m, "label"), Wrapped: str(m, "wrapped")}
-	// "recovery" (#995) = a passphrase-derived, un-revokable break-glass wrap.
-	if w.ID == "" || w.Wrapped == "" || (w.Kind != "passkey" && w.Kind != "keychain" && w.Kind != "recovery") {
+	w := Wrap{ID: str(m, "id"), Kind: str(m, "kind"), Label: str(m, "label"), UID: str(m, "uid"), Wrapped: str(m, "wrapped")}
+	// "recovery" (#995) = a passphrase-derived, un-revokable break-glass wrap;
+	// "member" = a soft handoff of the vault key to a member's roster key.
+	if w.ID == "" || w.Wrapped == "" || (w.Kind != "passkey" && w.Kind != "keychain" && w.Kind != "recovery" && w.Kind != "member") {
 		return nil
 	}
 	w.CredID = str(m, "credId")
 	return &w
-}
-
-func requestShape(e Event) *Request {
-	r := Request{ID: str(e, "rid"), Pub: str(e, "pub"), EphWrapped: str(e, "ephWrapped"), Kind: str(e, "kind"), Label: str(e, "label")}
-	if r.ID == "" || r.Pub == "" || r.EphWrapped == "" || (r.Kind != "passkey" && r.Kind != "keychain") {
-		return nil
-	}
-	r.CredID = str(e, "credId")
-	return &r
 }
 
 // ---- list helpers (apps.js addItem/updateItem/removeItem twins) --------------
@@ -312,25 +302,6 @@ func addWrap(wraps []Wrap, w Wrap) []Wrap {
 		}
 	}
 	return append(append([]Wrap(nil), wraps...), w)
-}
-
-func addRequest(reqs []Request, r Request) []Request {
-	for _, x := range reqs {
-		if x.ID == r.ID {
-			return reqs
-		}
-	}
-	return append(append([]Request(nil), reqs...), r)
-}
-
-func removeRequest(reqs []Request, id string) []Request {
-	out := make([]Request, 0, len(reqs))
-	for _, r := range reqs {
-		if r.ID != id {
-			out = append(out, r)
-		}
-	}
-	return out
 }
 
 // addLog appends one audit record, deduped by aid — a re-fold never double-logs.
