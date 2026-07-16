@@ -43,19 +43,21 @@ struct UpdatesSettingsView: View {
     }
 
     var body: some View {
-        Form {
-            Toggle("Automatically download and install updates", isOn: $automaticUpdates)
-                .toggleStyle(.checkbox) // Settings-window convention — see MacSettingsView
-                .onChange(of: automaticUpdates) { _, enabled in
-                    // Downloading automatically requires checking automatically;
-                    // turning the switch off falls back to fully manual
-                    // (menu-triggered) checks only.
-                    updater.automaticallyChecksForUpdates = enabled
-                    updater.automaticallyDownloadsUpdates = enabled
-                }
-        }
-        // Grouped like the General pane; the TabView in LChatMacApp owns the
-        // Settings window's one fixed frame, so no size is pinned here.
-        .formStyle(.grouped)
+        // A bare checkbox + clickable label, per Mac preference conventions —
+        // a grouped-form box around a single control is chrome with nothing
+        // to group. (The General pane keeps .grouped for now.) The TabView in
+        // LChatMacApp owns the Settings window's one fixed frame, so no size
+        // is pinned here.
+        Toggle("Automatically download and install updates", isOn: $automaticUpdates)
+            .toggleStyle(.checkbox) // Settings-window convention — see MacSettingsView
+            .onChange(of: automaticUpdates) { _, enabled in
+                // Downloading automatically requires checking automatically;
+                // turning the checkbox off falls back to fully manual
+                // (menu-triggered) checks only.
+                updater.automaticallyChecksForUpdates = enabled
+                updater.automaticallyDownloadsUpdates = enabled
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .padding(20)
     }
 }
