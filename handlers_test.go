@@ -1723,6 +1723,83 @@ func TestCustomAppsBroadcastsAppsChanged(t *testing.T) {
 	expectAppsChanged("delete")
 }
 
+// Flipping "users can invite people" broadcasts the new value live, so a
+// connected member's invite UI updates without a reload (issue #346).
+func TestUserInvitesBroadcastsLive(t *testing.T) {
+	ts, srv := newTestServer(t)
+	tok, _, tid := joinedMember(t, srv, "Alice")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/ws?token=" + tok
+	conn, _, err := websocket.Dial(ctx, wsURL, nil)
+	if err != nil {
+		t.Fatalf("ws dial: %v", err)
+	}
+	defer conn.CloseNow()
+	// See TestCustomAppsBroadcastsAppsChanged: a stored round-trip proves our
+	// registration landed before the admin call below.
+	if err := conn.Write(ctx, websocket.MessageText, []byte(`{"type":"msg","thread_id":"`+tid+`","blob":"warmup"}`)); err != nil {
+		t.Fatalf("warmup write: %v", err)
+	}
+	if _, _, err := conn.Read(ctx); err != nil {
+		t.Fatalf("warmup read: %v", err)
+	}
+
+	expectInvitesChanged := func(stage string, want bool) {
+		for {
+			var msg struct {
+				Type    string `json:"type"`
+				Enabled bool   `json:"enabled"`
+			}
+			_, data, err := conn.Read(ctx)
+			if err != nil {
+				t.Fatalf("%s read: %v (no user_invites_changed)", stage, err)
+			}
+			if json.Unmarshal(data, &msg) == nil && msg.Type == "user_invites_changed" {
+				if msg.Enabled != want {
+					t.Fatalf("%s: enabled = %v, want %v", stage, msg.Enabled, want)
+				}
+				return
+			}
+		}
+	}
+
+	if resp := adminPost(t, ts.URL+"/api/admin/settings", `{"user_invites":true}`); resp.StatusCode != http.StatusOK {
+		t.Fatalf("enable: want 200, got %d", resp.StatusCode)
+	}
+	expectInvitesChanged("enable", true)
+
+	if resp := adminPost(t, ts.URL+"/api/admin/settings", `{"user_invites":false}`); resp.StatusCode != http.StatusOK {
+		t.Fatalf("disable: want 200, got %d", resp.StatusCode)
+	}
+	expectInvitesChanged("disable", false)
+
+	// Re-posting the SAME value is a no-op — no audit entry, no broadcast (only
+	// a genuine flip is a moderation-relevant event). Confirm no broadcast
+	// arrives by racing a distinguishable follow-up message.
+	adminPost(t, ts.URL+"/api/admin/settings", `{"user_invites":false}`)
+	if err := conn.Write(ctx, websocket.MessageText, []byte(`{"type":"msg","thread_id":"`+tid+`","blob":"canary"}`)); err != nil {
+		t.Fatalf("canary write: %v", err)
+	}
+	for {
+		var msg struct {
+			Type string `json:"type"`
+			Blob string `json:"blob"`
+		}
+		_, data, err := conn.Read(ctx)
+		if err != nil {
+			t.Fatalf("canary read: %v", err)
+		}
+		if json.Unmarshal(data, &msg) == nil && msg.Type == "user_invites_changed" {
+			t.Fatal("re-posting the unchanged value should not broadcast")
+		}
+		if json.Unmarshal(data, &msg) == nil && msg.Type == "msg" && msg.Blob == "canary" {
+			break // canary arrived first — no stray broadcast was queued ahead of it
+		}
+	}
+}
+
 func TestNicknamesRoundTrip(t *testing.T) {
 	ts, srv := newTestServer(t)
 	tok, _, _ := joinedMember(t, srv, "viewer")

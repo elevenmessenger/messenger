@@ -2070,8 +2070,10 @@ function syncThreadKeysToSW() {
 const APP_VERSION = (document.querySelector('meta[name="app-version"]') || {}).content || "";
 
 // Whether ordinary members may invite people (server-injected admin setting). Gates
-// the invite UI only; the server enforces it regardless.
-const USER_INVITES = ((document.querySelector('meta[name="user-invites"]') || {}).content || "") === "1";
+// the invite UI only; the server enforces it regardless. Kept live by
+// "user_invites_changed" below (issue #346) — an admin flipping the toggle
+// used to only take effect for connected members after a reload.
+let USER_INVITES = ((document.querySelector('meta[name="user-invites"]') || {}).content || "") === "1";
 
 // Per-instance feature gates (server-injected admin settings). Default ON — a
 // missing meta (an older server) reads as enabled — and, like USER_INVITES,
@@ -6439,6 +6441,14 @@ function connectWS() {
           .then((blob) => ws.send(JSON.stringify({ type: "msg", thread_id: adminTid, blob })))
           .catch(() => {});
       }
+      return;
+    }
+    if (msg.type === "user_invites_changed") {
+      // The admin flipped "users can invite people" (issue #346). USER_INVITES
+      // was only ever set once, from the page's initial load — every place that
+      // reads it via inviteAllowed() computes fresh on open (the palette, the
+      // New chat sheet), so updating it here is enough; nothing to re-render.
+      USER_INVITES = !!msg.enabled;
       return;
     }
     if (msg.type === "dm_closed" || msg.type === "dm_reopened") {
