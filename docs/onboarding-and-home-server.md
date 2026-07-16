@@ -1,12 +1,18 @@
 # 🤖 Onboarding & the home server — design
 
-Status: **shipping, not proposed.** Passkey-only sign-in is a Day-1 invariant —
-no passwords, no email, no social/third-party login, and nothing on the roadmap
-changes that (see Invariants below). The home server, enrolment, and the
-signed-out-root restore flow are built (see the inline *Implemented* markers);
-silent multi-device sync (phase 3c) is the main piece still landing. This doc is
-the single place for where we landed. Builds on `invite-redesign.md` (invite
-secret `T` in the URL fragment, server-blind claim).
+Status: **shipping, not proposed** — for the machinery. The home server,
+enrolment, and the signed-out-root restore flow are built (see the inline
+*Implemented* markers); silent multi-device sync (phase 3c) is the main piece
+still landing. This doc is the single place for how that machinery works.
+Builds on `invite-redesign.md` (invite secret `T` in the URL fragment,
+server-blind claim).
+
+> **The identity invariants were revised 2026-07-16.** "Passkey-only sign-in,
+> no email, no social login, ever" was field-falsified by real lockouts within
+> a week of the native apps leaning on it. The successor design — anchored
+> ownership, anonymous membership, and the identity-vs-keys split — is
+> **`accounts-and-recovery.md`**, which supersedes the Invariants section
+> below. The invariants that survive unchanged are restated there.
 
 ## Goals
 
@@ -21,21 +27,18 @@ credentials behind it) should be restorable on a fresh device and kept in sync
 across devices. All without usernames, passwords, or weakening the one rule:
 **a compromised server yields nothing**.
 
-## Invariants (non-negotiable)
+## Invariants (revised — see `accounts-and-recovery.md`)
 
-- **No accounts.** Identity stays per-instance keypairs; membership only ever
-  enters via invites. No federation.
-- **No social or third-party login, ever.** Sign-in is a passkey (or an invite
-  link) — identity is never brokered by Facebook / Google / Apple / X / etc.
-  This is a permanent product decision, not a gap we'll fill later. Beyond
-  keeping the model accountless, it has a concrete payoff for the native app:
-  App Store guideline 4.8 (the "you must also offer an equivalent login option"
-  rule, i.e. Sign in with Apple and friends) is triggered *only* by apps that
-  use a third-party or social login service. A passkey-only app is explicitly
-  exempt — *"Your app exclusively uses your company's own account setup and
-  sign-in systems"* — and requires no email address, so there is nothing for an
-  "equivalent" login to be equivalent *to*. Adding a social login would flip
-  that requirement on; we never will.
+> **Superseded 2026-07-16.** This section originally declared "No social or
+> third-party login, ever" and "no email" as permanent decisions. The
+> replacement invariants — membership stays anonymous, ownership is anchored,
+> providers attest but are never the identity, the server never holds a
+> readable key — live in **`accounts-and-recovery.md`** together with the
+> rationale (including the updated App Store guideline 4.8 analysis). The
+> invariants below survive unchanged and remain non-negotiable:
+
+- **Membership enters via invites.** Identity stays per-instance keypairs;
+  no federation. (Joining a space still requires no identifier, ever.)
 - **The home server is strictly additive.** A client with no enrolment record
   makes **no requests to any home server, ever** — no passive pings, no
   "check for a backup" lookups. Enrolment is created only by an explicit user
@@ -145,6 +148,8 @@ concurrent reorder — acceptable until per-entry ordering earns a CRDT.
   add-device links remain the universal fallback. Losing **all** passkeys means
   the blob is cryptographically gone; that's the design working. Recovery
   paths are your other enrolled devices, add-device links, or fresh invites.
+  (The full recovery ladder — including the non-passkey key anchors that
+  soften this — is `accounts-and-recovery.md § What recovery restores`.)
 
 ### API sketch
 
