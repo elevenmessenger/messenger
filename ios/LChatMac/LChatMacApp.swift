@@ -164,6 +164,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        ClickLab.start()
         // "cmd and plus": the View menu's ⌘+ equivalent strictly needs the
         // shifted key (⌘⇧=), but people press ⌘= and expect bigger text —
         // Messages and Safari both accept it, so map it here. (⌘− needs no
