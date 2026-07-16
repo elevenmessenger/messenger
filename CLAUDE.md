@@ -520,6 +520,18 @@ Add tests as you go. Go handler tests use `newTestServer(t)` which returns
 `npm test` (web side) and EventVectorTests (native side) — they verify the
 event schema stays in sync across platforms.
 
+🤖 **Verify features against the full stack — never on localhost** (Paul,
+2026-07-16). Manual/acceptance testing happens on a per-session canary
+(`test-<slug>.11ch.at`) or the dev environment — never a hand-run local
+server (`go run ./home`, an ad-hoc localhost instance): localhost skips the
+router, real TLS, push, the home server, and every cross-service seam, so it
+validates the wrong thing. Corollary: a feature touching the singleton
+services (home, push, cloud) that can't canary today is **held for the dev
+environment**, not localhost-tested in the meantime. The automated suites
+are unaffected (`go test`'s httptest servers, `npm test`, the hermetic E2E
+rigs — those are tests, not testing). Only an explicit developer preference,
+recorded in that developer's `CLAUDE.local.md`, overrides this.
+
 ## Deploy
 
 Deployed as a single static binary per chat. Each chat is a **fully-isolated
