@@ -729,7 +729,7 @@ export const app = defineApp({
     if (introText) items.unshift({ id: "chatapp-intro", intro: true, text: introText, vrev: "intro|" + introText });
     keyedList(feed, items, {
       key: (m) => m.id,
-      rev: (m) => m.vrev + mutedRev(m, ctx),
+      rev: (m) => m.vrev + mutedRev(m, ctx) + mentionRev(),
       srev: (m) => m.srev,
       render: (m) => renderItem(m, ctx),
       update: (node, m) => patchBubble(node, m, ctx),
@@ -820,6 +820,20 @@ const revealedMuted = new Set();
 function mutedRev(m, ctx) {
   if (!m.uid || !ctx || m.uid === ctx.me || !host || !host.mutedPerson || !host.mutedPerson(m.uid)) return "";
   return revealedMuted.has(m.sid) ? "|m1" : "|m0";
+}
+
+// A message renders its @mentions against the roster AT RENDER TIME
+// (renderRichText reads host.mentionNames() fresh) — but keyedList only calls
+// render() once per key; an already-rendered bubble is never revisited unless
+// its rev changes. A person who joins (or is newly added to a group) after a
+// message mentioning them already rendered stays plain, unbolded text
+// forever, until something else happens to touch that row (issue #249). The
+// host bumps a global epoch whenever the mentionable name set grows; folding
+// it into every row's rev — not just rows that happen to contain an @mention,
+// which isn't cheap to know in advance — forces one full repaint of the
+// visible feed right when it's actually needed, and never otherwise.
+function mentionRev() {
+  return host && host.mentionEpoch ? "|e" + host.mentionEpoch() : "";
 }
 
 // Swap the composer for the closed-conversation banner while the host says
@@ -3363,7 +3377,7 @@ function buildSkeleton(el, ctx) {
   const threadKeyed = (container, items) =>
     keyedList(container, items, {
       key: (m) => m.id,
-      rev: (m) => m.vrev + mutedRev(m, ctx),
+      rev: (m) => m.vrev + mutedRev(m, ctx) + mentionRev(),
       srev: (m) => m.srev,
       render: (m) => renderItem(m, ctx),
       update: (node, m) => patchBubble(node, m, ctx),
