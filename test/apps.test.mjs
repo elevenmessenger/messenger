@@ -141,7 +141,7 @@ await test("defineApp defaults namespace to name and exposes app.ns", () => {
   // synthesised types match the wire contract the event vectors pin.
   assert.equal(todoApp.namespace, "todo");
   assert.equal(todoApp.ns.ev("add"), "todo.add");
-  assert.deepEqual([...todoApp.types].sort(), ["todo.add", "todo.done", "todo.remove", "todo.reopen"].sort());
+  assert.deepEqual([...todoApp.types].sort(), ["todo.add", "todo.done", "todo.move", "todo.remove", "todo.reopen"].sort());
   // An explicit namespace overrides the name (built-in apps only; member apps
   // are name-prefix validated by the sandbox).
   const custom = defineApp({ name: "nstest-app", namespace: "ns", initialState: () => ({}), events: { "ns.e": (s) => s } });

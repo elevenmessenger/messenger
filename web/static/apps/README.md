@@ -639,49 +639,54 @@ Each handler is `(state, event, meta) => newState`. Rules:
 ### Namespacing: one prefix, declared once
 
 Every app prefixes the same string onto two families of names: its **event
-types** (`todo.add`, joined with `.` — the wire string, part of the
+types** (`board.stroke`, joined with `.` — the wire string, part of the
 [cross-platform contract](#chat-as-an-app--the-default-chat-experience), so the
 helper only *spells* it, it never changes it) and its **CSS classes**
-(`todo-item`, joined with `-`). Writing that prefix by hand in a dozen places is
-where it drifts. So declare it once with `namespace(name)` and derive the rest:
+(`board-canvas`, joined with `-`). Writing that prefix by hand in a dozen places
+is where it drifts. So declare it once with `namespace(name)` and derive the rest:
 
 ```js
 import { defineApp, namespace, addItem } from "../apps.js";
 
-const N = namespace("todo");            // one declaration of the prefix
+const N = namespace("board");           // one declaration of the prefix
 
 export const app = defineApp({
-  name: "todo",
+  name: "board",
   events: {
-    [N.ev("add")]: (s, e) => …,         // key is "todo.add"
-    [N.ev("done")]: (s, e) => …,        // key is "todo.done"
+    [N.ev("stroke")]: (s, e) => …,      // key is "board.stroke"
+    [N.ev("clear")]: (s, e) => …,       // key is "board.clear"
   },
   render(state, el, ctx) {
-    const row = document.createElement("li");
-    row.className = ctx.cls("item");    // "todo-item"  (ctx.cls === N.cls)
-    ctx.emit({ type: ctx.ev("add"), id: ctx.id(), text }); // "todo.add"
-    if (e.type === N.ev("add")) …       // compare against the same string
+    const canvas = document.createElement("canvas");
+    canvas.className = ctx.cls("canvas"); // "board-canvas"  (ctx.cls === N.cls)
+    ctx.emit({ type: ctx.ev("stroke"), id: ctx.id(), points }); // "board.stroke"
+    if (e.type === N.ev("stroke")) …    // compare against the same string
   },
 });
 ```
 
-- **`N.ev(short)`** → `"todo.short"` — use it for the `events` map keys
-  (computed: `[N.ev("add")]`), every `ctx.emit({ type })`, and every
+- **`N.ev(short)`** → `"board.short"` — use it for the `events` map keys
+  (computed: `[N.ev("stroke")]`), every `ctx.emit({ type })`, and every
   `e.type === …` comparison.
-- **`N.cls(short)`** → `"todo-short"` — use it for `className` and selector
+- **`N.cls(short)`** → `"board-short"` — use it for `className` and selector
   strings. The `styles` blob stays a plain literal (it's static text); the helper
   keeps the *JS* references to those classes in lock-step with them.
 - Inside `render`/`commands` the same resolver is on `ctx` as **`ctx.ev`** /
   **`ctx.cls`**, bound to your app — no module-level `N` needed there.
 - `namespace` **defaults to `name`**, so it's fully opt-in: an app that never
-  calls it behaves exactly as before, and `todo.js` is the migrated reference.
+  calls it behaves exactly as before, and `board.js` is the migrated reference.
 - A name that already contains a `.` passes through untouched
   (`N.ev("chat.msg")` → `"chat.msg"`), so referencing a full or foreign type
   still works — which makes converting an existing app a safe find-and-replace.
 
-`todo.js` is the worked example. (`chat.js` deliberately does *not* namespace its
+`board.js` is the worked example. (`chat.js` deliberately does *not* namespace its
 classes — it reuses the original feed's `.msg`/`.bubble` markup on purpose; the
-helper is opt-in precisely so it can.)
+helper is opt-in precisely so it can. `todo.js`/`remind.js` are schema-described
+(docs/app-schema.md): their `events` map keys come from the JSON schema, not
+`namespace()` — but the hand-written glue around a schema app (commands,
+`chatMessage`/`preview`/`unread`) still compares against the wire type by hand,
+so it namespaces too: `const N = namespace(schema.name)`, then `N.ev("add")`
+instead of a second hardcoded `"todo.add"`.)
 
 ### Collection helpers
 

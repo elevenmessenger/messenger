@@ -27,10 +27,17 @@
 //
 // Relative import (not "/static/apps.js") so the parser + reducer are exercisable
 // in Node tests while still resolving to /static/apps.js in the browser.
-import { defineApp } from "../apps.js";
+import { defineApp, namespace } from "../apps.js";
 import { ICON_ALARM_CLOCK } from "../icons.js";
 import { schemaEvents, schemaInitialState, schemaRender, schemaStyles } from "../schema-render.js";
 import schema from "./schemas/remind.json" with { type: "json" };
+
+// The schema (schemas/remind.json) is the source of truth for the `events` map
+// keys, so there's no drift there — but the hand-written glue below (commands,
+// chatMessage/preview/unread) still compares against the wire type by hand.
+// N.ev("add") → "remind.add" keeps THOSE comparisons locked to the schema's own
+// name instead of a second hardcoded "remind" prefix.
+const N = namespace(schema.name);
 
 // ---- time parsing (pure, unit-tested) -----------------------------------
 
@@ -145,10 +152,10 @@ function absTime(when) {
 async function addReminder(ctx, text, when) {
   const id = ctx.id();
   const sid = await ctx.schedule(
-    { type: "remind.fire", id, notice: { title: "⏰ Reminder", body: text } },
+    { type: N.ev("fire"), id, notice: { title: "⏰ Reminder", body: text } },
     when,
   );
-  ctx.emit({ type: "remind.add", id, text, when, sid: sid || "" });
+  ctx.emit({ type: N.ev("add"), id, text, when, sid: sid || "" });
 }
 
 // A reminder is { id, text, when, ts, sid, fired, firedAt } — see
@@ -210,11 +217,11 @@ export const app = defineApp({
     // Firing is the bot messaging YOU (a bubble); setting one is an action you
     // took. In a GROUP the bubble speaks to everyone — the reminder may have
     // been set by another member, so "you asked me" would be wrong there.
-    if (e.type === "remind.fire") {
+    if (e.type === N.ev("fire")) {
       const body = (e.notice && e.notice.body) || "";
       return opts && opts.group ? `Reminder: “${body}”` : `You asked me to remind you: “${body}”`;
     }
-    if (e.type === "remind.add") {
+    if (e.type === N.ev("add")) {
       const at = absTime(e.when);
       return { text: `set a reminder: “${e.text}”${at ? " — " + at : ""}`, action: true };
     }
@@ -223,12 +230,12 @@ export const app = defineApp({
 
   preview(e) {
     // The reminder text rides in the scheduled event's encrypted notice.
-    if (e.type === "remind.fire") return "⏰ " + ((e.notice && e.notice.body) || "Reminder fired");
+    if (e.type === N.ev("fire")) return "⏰ " + ((e.notice && e.notice.body) || "Reminder fired");
     return null;
   },
 
   unread(e) {
-    return e.type === "remind.fire";
+    return e.type === N.ev("fire");
   },
 
   styles: schemaStyles,

@@ -12,10 +12,17 @@
 //
 // Relative import (not "/static/apps.js") so the reducer is exercisable in Node
 // tests while still resolving to /static/apps.js in the browser.
-import { defineApp } from "../apps.js";
+import { defineApp, namespace } from "../apps.js";
 import { ICON_SQUARE_CHECK } from "../icons.js";
 import { schemaEvents, schemaInitialState, schemaRender, schemaStyles } from "../schema-render.js";
 import schema from "./schemas/todo.json" with { type: "json" };
+
+// The schema (schemas/todo.json) is the source of truth for the `events` map
+// keys, so there's no drift there — but the hand-written glue below (commands,
+// chatMessage/preview/unread) still compares against the wire type by hand.
+// N.ev("add") → "todo.add" keeps THOSE comparisons locked to the schema's own
+// name instead of a second hardcoded "todo" prefix.
+const N = namespace(schema.name);
 
 // A to-do is { id, text, done, doneAt, by } — see schemas/todo.json for the
 // authoritative shape, folds (idempotent add, grace-window partition) and views.
@@ -60,7 +67,7 @@ export const app = defineApp({
   // done/reopen/remove/move happen in the Interface view and carry no text, so
   // they don't clutter the chat. In a group the host prefixes the actor's name.
   chatMessage(e) {
-    if (e.type === "todo.add" && e.text) return { text: `added “${e.text}”`, action: true };
+    if (e.type === N.ev("add") && e.text) return { text: `added “${e.text}”`, action: true };
     return null;
   },
 
@@ -88,7 +95,7 @@ export const app = defineApp({
 function addTodo(args, ctx, verb) {
   const text = args.trim();
   if (!text) return ctx.reply({ text: `Usage: ${verb} <task> — e.g. ${verb} buy milk` });
-  ctx.emit({ type: "todo.add", id: ctx.id(), text });
+  ctx.emit({ type: N.ev("add"), id: ctx.id(), text });
   // Name the destination list (ctx.place): the same /todo can land in your own
   // list, this chat's, or the space's — the reply saying WHICH is the places
   // grammar's disclosure. (The framework also stamps a place footer on routed
