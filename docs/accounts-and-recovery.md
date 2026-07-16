@@ -162,6 +162,91 @@ The seamless path for the current (Apple-heavy) user base:
   (approve-from-phone). The email/successor anchor is the ecosystem-neutral
   spine when it lands.
 
+## Handoff: onboarding that travels
+
+The goal (Paul, 2026-07-16): with identity at the *front* of onboarding, a
+person can start joining on the web and finish in the app — or the reverse —
+**without losing any fidelity**. Identity-first is what makes this nearly
+free:
+
+- **Today's order strands progress.** Claim-first-save-later means the
+  claimed credentials, chosen name, and onboarding position live in one
+  browser until the person explicitly enrols — the "Open in Eleven" jump has
+  to smuggle state across (the fragment parked in `sessionStorage`, the
+  enrolment popup dance).
+- **Identity-first inverts it.** Sign in is the first step (one Face ID via
+  SiwA on Apple devices), so every artifact of onboarding lands in the vault
+  *as it is created*: the claim writes the credential entry in the same
+  breath (the old doc's "golden path", now the default because sign-in got
+  cheap). The vault is the handoff bus.
+- **Fidelity is then free, not built.** Once keys + session cross via the
+  vault, the rest follows automatically: the onboarding conversation is
+  messages in a thread and mini-app state snapshots, both of which sync to
+  any device holding the keys. Jumping devices resumes the scripted
+  onboarding at the exact message — no state machine to serialize, no
+  "continue where you left off" feature to build. The jump itself carries
+  nothing sensitive: "Open in Eleven" / universal link → app signs in with
+  the same identity (same Apple ID: zero ceremony) → vault pull → the space
+  and the conversation are already there.
+- **Reverse direction** (native → web) is rung 3 of the ladder: the web
+  signs in with the identity anchor and an enrolled device approves it — or
+  a QR from the app, exactly the add-device mechanics.
+- **Identifier-less joiners** keep today's mechanics (fragment rides the
+  universal link; post-join nudge) — handoff fidelity is one of the things
+  an anchor *buys*, stated as such in the nudge copy.
+
+## Invite links: pretty, and how short they can get
+
+Today's link is `…/join/join#e1.<T>~<encoded name>~<brandingKey>` — and each
+ugly part exists for a different reason, so they improve on different
+schedules:
+
+- **`/join/join` — pure accident.** The path label slot is cosmetic
+  (`invite-redesign.md`) and every minter hardcodes it to `"join"`. Free to
+  fix: a single `/invite` path, doubling as the format version (old
+  `/join/join#e1.` links parse forever).
+- **`~<name>` — in the fragment on purpose.** Member names are E2EE; a name
+  in the *path* would hand it to the server (access logs included). So
+  `…/invite/Paul/<secret>` as a default breaks the rule. The name can lead
+  the fragment instead — `…/invite#Paul.<secret>` — which reads nearly as
+  well and stays server-blind. (Name-in-path could be offered as an explicit
+  per-link "include my name in the address" opt-in — the space name of an
+  unsealed instance is already public branding, so *that* variant leaks
+  nothing — but the default stays blind.)
+- **`~<brandingKey>` — the price of sealed instances.** On a sealed instance
+  nothing is public, so the link must carry the key that unlocks the welcome
+  card. Unsealed instances don't need it. Unavoidable where it applies.
+- **`<T>` (22 chars) — load-bearing, for now.** T is not a ticket; it
+  offline-wraps the group key (`wrapped = AES-GCM(groupKey, HKDF(T))` sits in
+  the server's DB). A shorter T is brute-forceable *offline* by anyone who
+  steals the DB — a 10-char secret falls to a GPU farm in days — which would
+  break "compromise the server, get nothing". 128 bits (22 chars, re-encoded
+  base58 so it at least *looks* less like line noise) is the floor **while
+  invites carry the key offline**.
+- **Redirects can't shorten the secret.** Browsers do carry a fragment
+  through a redirect (that's how a short-*domain* bouncer could work), but a
+  server can only put in a `Location` what it knows — and it must never know
+  T. The secret travels in the link the person shares, full stop.
+
+So there are two roads:
+
+1. **Cosmetic redesign (no crypto change):**
+   `https://xyz.11ch.at/invite#Paul.2vXk9QmR4pTnWb8zJcHe6f` — one path word,
+   name up front, base58 secret, branding key only where sealed. Roughly
+   half today's length, and honest about which half remains.
+2. **Genuinely short links = the parked PAKE phase** (`invite-redesign.md`
+   Phase 2). A low-entropy secret is only safe in a *live* exchange
+   (Magic-Wormhole style): the server relays an exchange it can't read, the
+   short code authenticates it against MITM, and the key travels
+   device-to-device — no offline-crackable blob, nothing a compromised
+   server can claim for itself. The historical blocker was needing a member
+   online during the join; **the sidecar bot dissolves it** — it's a member,
+   it holds keys, it's always on, so bot-attended spaces get instant short
+   joins (and unattended ones degrade to "waiting for Paul to let you in",
+   which is respectable UX in its own right). This is also where invite
+   links become *words* — `…/invite#Paul.coral-piano-42` — which is the
+   least scary a secret can look.
+
 ## Email (and the successor slot)
 
 Email is one implementation of the terminal identity anchor — **the slot is
@@ -246,11 +331,16 @@ step, which is what makes this rung safe to gate on identity alone.
 0. **Sweep (no model change, this week):** the locked-space card gains its
    missing rungs — "Link from your iPhone" (add-device QR) and "Ask for a
    new invite" — and failure copy that never dead-ends at a ceremony sheet.
+   The **cosmetic invite-link redesign** (`/invite#Name.<T>`) also rides
+   here: no crypto change, old links parse forever.
 1. **SiwA + synced DEK** on iOS/Mac; web gains approve-from-phone.
+   Identity-first onboarding lands with it — the vault becomes the handoff
+   bus and web↔native jumps stop losing fidelity.
 2. **Guardian-managed members + paper kits** (the family story).
 3. **Owner anchoring at creation** — email or the successor anchor; the
    provisioner starts requiring/nudging it.
-4. **Providers-as-attesters**, if ever.
+4. **Providers-as-attesters**, if ever. **Short/word-code invites** (the
+   PAKE phase, bot-attended) slot in whenever they earn their build.
 
 ## Open decisions
 
@@ -262,3 +352,8 @@ step, which is what makes this rung safe to gate on identity alone.
 - What identity-only recovery may show before a key anchor confirms:
   recommendation **nothing** — the space list is metadata worth the same
   protection, so rungs 3–5 reveal it only after approval/kit/re-invite.
+- Invite links: whether "include my name in the address" (name-in-path)
+  is offered as an explicit opt-in, or names stay fragment-only always.
+- When the PAKE short-invite phase earns its build — and whether the
+  sidecar bot is a *sufficient* counterparty for unattended spaces or the
+  flow always needs a human approval option too.
