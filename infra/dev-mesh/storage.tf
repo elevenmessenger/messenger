@@ -51,8 +51,12 @@ resource "aws_iam_user" "fi_node" {
 
 data "aws_iam_policy_document" "mesh_rw" {
   statement {
-    sid       = "ListMeshBucket"
-    actions   = ["s3:ListBucket", "s3:ListBucketVersions"]
+    sid = "ListMeshBucket"
+    # GetBucketLocation: the hibernation restore (embedded Litestream) resolves
+    # the bucket's region before reading replicas — without it a woken instance
+    # 503s with "cannot lookup bucket region" even though object read/write is
+    # allowed. Bucket-level, so it sits in this ARN-of-the-bucket statement.
+    actions   = ["s3:ListBucket", "s3:ListBucketVersions", "s3:GetBucketLocation"]
     resources = [aws_s3_bucket.mesh.arn]
   }
   statement {

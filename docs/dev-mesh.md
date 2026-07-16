@@ -156,38 +156,47 @@ rather than retrofitted: the single-box shortcut doesn't generalise.
    `lchat-update.timer` — from here the node self-updates like prod, including its
    control binary (#981).
 
-## Current state (2026-07-16) — nodes up, mesh is the first build task
+## Current state (2026-07-16) — mesh ENABLED, per-country placement proven live
 
-Both boxes are bootstrapped and serving, as **independent single-country nodes**
-(not yet a cross-box mesh — see below):
+Both boxes run `lchat-router` + a test instance under per-host autocert
+(HTTP-01), with `lchat-update.timer` **disabled** (a dev box must not pull the
+prod feed — there's no dev feed yet). They now form a **cross-box mesh** on the
+shared `eleven-dev-mesh-<acct>` bucket (`/data/router.env` on each carries
+`LCHAT_HIBERNATE_BUCKET` + `LCHAT_MESH_SELF` + `LCHAT_MESH_DOMAINS` +
+a shared `LCHAT_MESH_TOKEN`; Dublin's S3 creds come from its instance role,
+Helsinki's from the vault-sealed `dev-mesh-fi.env`):
 
-- `one.ie.dev.11ch.at` — AWS Dublin, arm64, HTTPS 200, build `dcc83d0a`.
-- `one.fi.dev.11ch.at` — Hetzner Helsinki, amd64, HTTPS 200, build `dcc83d0a`.
+- `one.ie.dev.11ch.at` — AWS Dublin, arm64. Router `placement scoped to [ie.dev.11ch.at]`.
+- `one.fi.dev.11ch.at` — Hetzner Helsinki, amd64. Router `placement scoped to [fi.dev.11ch.at]`.
 
-Each runs `lchat-router` + a test instance, per-host autocert (HTTP-01), the
-`lchat-update.timer` **disabled** (a dev box must not pull the prod feed —
-there's no dev feed yet). Hibernation and the shared bucket are staged in tofu
-but not yet wired into the boxes.
+**Per-country HRW placement — built and proven end-to-end** (the finding that
+shaped this fleet, now closed). The problem, fixed in the messenger PR
+(`mesh.go`/`heartbeat.go`/`meshreplicate.go`, branch `mesh-domains`):
 
-**Why they're independent, not meshed yet — the finding that shaped this.** A
-correct *cross-box* mesh isn't reachable by config with today's code:
+1. **HRW wasn't domain-scoped.** `owns`/`remoteOwner` ranked owners over *all*
+   live boxes, not just boxes whose `LCHAT_MESH_DOMAINS` cover the host — so with
+   per-country domains HRW could name the `fi` box owner of an `ie.dev` host, which
+   the `fi` box then refuses as out-of-scope: a deadlock. **Fix:** each box
+   advertises its domains via a sibling S3 object (`mesh/members-domains/`), and
+   both ownership and route replication scope to boxes whose domains cover the
+   host (`candidatesFor`). This also makes each box the reliable HTTP-01 authority
+   for its own country (point 2 below).
+2. **HTTP-01 can't cert cross-box** with per-country wildcards each pointing at one
+   box; the DNS-01 wildcard escape hatch is refused on principle (that token
+   controls the whole prod `11ch.at` zone and must never live on a relaxed dev
+   box). Domain-scoped placement means the owner box is always the box DNS points
+   at, so per-host HTTP-01 just works.
 
-1. **HRW isn't domain-scoped.** `remoteOwner` ranks owners over *all* live boxes
-   (`hrwOwner(host, liveBoxes())`), not just boxes whose `LCHAT_MESH_DOMAINS`
-   cover the host. So with per-country domains (`ie` box serves `ie.dev`, `fi`
-   box serves `fi.dev`), HRW can name the `fi` box owner of an `ie.dev` host,
-   which the `fi` box then refuses as out-of-scope — a deadlock.
-2. **HTTP-01 can't cert cross-box.** With per-country wildcards each pointing at
-   one box, a hostname's ACME challenge only ever reaches the box its DNS points
-   at — so the *owner* box can't obtain a cert for a host DNS sends elsewhere.
-   The DNS-01 wildcard escape hatch is refused on principle: that token controls
-   the whole prod `11ch.at` zone and must never live on a relaxed dev box.
+Proof on the live two-box mesh (both directions): a hibernating **adversarial**
+host — one raw HRW would assign to the *other* box — was owned, woken, and served
+`200` by its *own* country's box, never proxied across, and its route was never
+replicated to the other box. `t0.ie.dev.11ch.at` woke on Dublin; `t0.fi.dev.11ch.at`
+on Helsinki (both build `90a6dee0`). Hibernation restore also needs the bucket
+policy to allow `s3:GetBucketLocation` (embedded Litestream resolves the region on
+wake) — added to `infra/dev-mesh/storage.tf`'s `mesh_rw` policy.
 
-So **per-country placement is the first thing to build on this fleet**: scope
-HRW candidates to boxes whose domains cover the host (fixes 1), which also makes
-each box the reliable HTTP-01 authority for its own country (fixes 2). Until
-then the nodes stand alone — which is enough to iterate on everything that
-isn't cross-box routing (managed AI, provisioning, per-node behaviour).
+Still open on this fleet: a dev release feed/channel (so dev self-updates cut off
+from prod), then managed-AI on dev.
 
 ## Rollout discipline — the load-bearing rule
 
