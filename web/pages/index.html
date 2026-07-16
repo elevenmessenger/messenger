@@ -39,7 +39,8 @@
      the same check as a backstop (corrupt session, storage denied). Stays put:
      native webviews (__lchatEmbed, injected at documentStart), the installed
      Home-Screen app (paste-to-join is its only way to consume an invite
-     link), ?stay=1, restore returns from home, and unsubstituted dev pages. -->
+     link), ?stay=1, home's ?restore=1 handoff, restore returns from home, and
+     unsubstituted dev pages. -->
 <script nonce="__CSP_NONCE__">
   (function () {
     try {
@@ -47,7 +48,8 @@
       if (matchMedia("(display-mode: standalone)").matches || navigator.standalone === true) return;
       if (localStorage.getItem("lchat_session")) return;
       if (location.hash.indexOf("lchat_restore=") !== -1) return;
-      if (new URLSearchParams(location.search).has("stay")) return;
+      var params = new URLSearchParams(location.search);
+      if (params.has("stay") || params.get("restore") === "1") return;
       var home = window.__homeOrigin || "";
       if (home.indexOf("http") === 0) location.replace(home);
     } catch (e) {} /* storage denied etc.: route() decides after boot */

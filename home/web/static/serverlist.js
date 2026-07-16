@@ -10,6 +10,19 @@
 // This is the contract the native apps read too: starred spaces populate the rail,
 // the rest live behind a "more" affordance, and archived ones stay out of view.
 
+// spaceRestoreURL marks a home-list navigation as an automatic sign-in. The
+// instance consumes the marker before creating its ephemeral restore key, then
+// returns through home's encrypted handoff. Existing query parameters survive.
+export function spaceRestoreURL(raw) {
+  try {
+    const url = new URL(raw);
+    url.searchParams.set("restore", "1");
+    return url.toString();
+  } catch {
+    return raw;
+  }
+}
+
 // partitionServers splits into { starred, others }, each in array order. Callers
 // pass the ACTIVE subset (archived entries filtered out via partitionArchived).
 export function partitionServers(servers) {

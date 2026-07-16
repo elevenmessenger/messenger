@@ -12,7 +12,7 @@
 // sends us a ret we don't have in the backup gets nothing back.
 
 import {
-  b64urlToBytes, bytesToB64url, kekFromPRF, unwrapDEK, exportDEK, unpackBlob, openBlob, wrapToPublicKey,
+  b64urlToBytes, bytesToB64url, kekFromPRF, unwrapDEK, exportDEK, importDEK, unpackBlob, openBlob, wrapToPublicKey,
 } from "/static/crypto.js";
 import { beginLogin, runLogin, fetchBlob } from "/static/backup-core.js";
 import { formatCeremonyError } from "/static/ceremony-errors.js";
@@ -70,30 +70,65 @@ function prefetch() {
   return beginLogin().then((v) => { loginBegin = v; }).catch(() => { loginBegin = null; });
 }
 
+// A click in home's decrypted space list stays in the same tab, so home's
+// origin-scoped sessionStorage survives the round trip home → space → /restore.
+// Reusing its token + DEK makes that click one smooth handoff without another
+// passkey prompt. Both are still browser-only secrets; the server sees neither
+// the DEK nor any decrypted vault content. A stale session simply falls back to
+// the normal ceremony below.
+async function unlockedHomeSession() {
+  const token = sessionStorage.getItem("home_token") || "";
+  const rawDEK = sessionStorage.getItem("home_dek") || "";
+  if (!token || !rawDEK) return null;
+  try {
+    const dek = await importDEK(rawDEK);
+    const got = await fetchBlob(token);
+    if (!got) return null;
+    // Validate the saved DEK now and let the instance restore reuse the opened
+    // vault instead of decrypting it twice.
+    const opened = await openBlob(got.bytes, dek);
+    return { token, dek, got, opened };
+  } catch {
+    return null;
+  }
+}
+
 async function restore() {
   $("restore").disabled = true;
-  setStatus("Confirming it’s you…", "busy");
-  const { token, credId, prf } = await runLogin(loginBegin);
-  if (!prf) {
-    setStatus("Signed in, but this browser can't unlock your spaces here. Try another browser.", "error");
-    $("restore").disabled = false;
-    return;
+
+  let token, dek, got, opened;
+  // Only an origin-bound instance restore may reuse the unlocked list. App and
+  // CLI payloads export the whole home session, so they always retain their
+  // explicit passkey ceremony and fixed-target security boundary.
+  const unlocked = payload && payload.ret ? await unlockedHomeSession() : null;
+  if (unlocked) {
+    ({ token, dek, got, opened } = unlocked);
+    setStatus("Unlocked. Opening your chat…", "busy");
+  } else {
+    setStatus("Confirming it’s you…", "busy");
+    const login = await runLogin(loginBegin);
+    token = login.token;
+    if (!login.prf) {
+      setStatus("Signed in, but this browser can't unlock your spaces here. Try another browser.", "error");
+      $("restore").disabled = false;
+      return;
+    }
+    got = await fetchBlob(token);
+    if (!got) {
+      setStatus("Nothing saved for this sign-in yet.", "error");
+      $("restore").disabled = false;
+      return;
+    }
+    const kek = await kekFromPRF(login.prf);
+    const { keys } = unpackBlob(got.bytes);
+    const wrapped = keys[login.credId];
+    if (!wrapped) {
+      setStatus("That sign-in can't unlock these spaces.", "error");
+      $("restore").disabled = false;
+      return;
+    }
+    dek = await unwrapDEK(wrapped, kek);
   }
-  const got = await fetchBlob(token);
-  if (!got) {
-    setStatus("Nothing saved for this sign-in yet.", "error");
-    $("restore").disabled = false;
-    return;
-  }
-  const kek = await kekFromPRF(prf);
-  const { keys } = unpackBlob(got.bytes);
-  const wrapped = keys[credId];
-  if (!wrapped) {
-    setStatus("That sign-in can't unlock these spaces.", "error");
-    $("restore").disabled = false;
-    return;
-  }
-  const dek = await unwrapDEK(wrapped, kek);
 
   // App handoff: hand the SESSION (link token + blob key) to the native app,
   // ECIES-wrapped to the ephemeral public key it generated — nothing is ever
@@ -152,7 +187,7 @@ async function restore() {
     });
     return;
   }
-  const { obj } = await openBlob(got.bytes, dek);
+  const { obj } = opened || await openBlob(got.bytes, dek);
 
   // Only the entry whose origin matches the requester (ret) is ever returned.
   const host = new URL(payload.ret).host;

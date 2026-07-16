@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import {
   partitionServers,
   partitionArchived,
+  spaceRestoreURL,
   setArchived,
   toggleStar,
   moveInGroup,
@@ -31,6 +32,12 @@ async function test(name, fn) {
 }
 
 const urls = (list) => list.map((s) => s.url);
+
+await test("space links request automatic restore and preserve their query", () => {
+  assert.equal(spaceRestoreURL("https://chat.example.com"), "https://chat.example.com/?restore=1");
+  assert.equal(spaceRestoreURL("https://chat.example.com/?thread=7"), "https://chat.example.com/?thread=7&restore=1");
+  assert.equal(spaceRestoreURL("not a url"), "not a url");
+});
 
 await test("partitionServers splits starred from the rest, keeping array order", () => {
   const servers = [

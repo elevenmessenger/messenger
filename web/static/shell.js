@@ -157,7 +157,7 @@ import { openLightbox } from "/static/lightbox.js";
 import { mutedPeople, blockedPeople, loadModPrefs, setPersonMuted, openReportSheet, loadBlocks, setPersonBlocked, onModerationChange } from "/static/moderation.js";
 import { parseInviteFragment, buildInviteFragment } from "/static/invite.js";
 import { qrCanvas } from "/static/qrcode.js";
-import { initBackupBanner, canRestore, launchRestore, checkRestoreReturn, launchEnrol, isEnrolled, deferBackupNudges } from "/static/backup.js";
+import { initBackupBanner, canRestore, autoRestoreRequested, launchRestore, checkRestoreReturn, launchEnrol, isEnrolled, deferBackupNudges } from "/static/backup.js";
 import {
   needsHomeScreen,
   pushAvailable,
@@ -958,9 +958,18 @@ if (!embed && !session && location.hash.includes("lchat_restore=")) {
   route();
 }
 
+function consumeAutoRestoreMarker() {
+  const clean = new URL(location.href);
+  clean.searchParams.delete("restore");
+  history.replaceState(null, "", clean.pathname + clean.search + clean.hash);
+}
+
 function route() {
   if (embed) return bootEmbed();
   if (!session) return showNoInvite();
+  // An already-signed-in space needs no handoff, but still consumes home's
+  // one-shot marker so signing out later cannot unexpectedly trigger one.
+  if (autoRestoreRequested(location.search)) consumeAutoRestoreMarker();
   if (needsHomeScreen() && localStorage.getItem("lchat_a2hs") !== "done") {
     return showA2HS(boot);
   }
@@ -7900,7 +7909,17 @@ function showNoInvite() {
   const standalone =
     matchMedia("(display-mode: standalone)").matches || window.navigator.standalone === true;
   const home = window.__homeOrigin || "";
-  if (!standalone && home.startsWith("http") && !new URLSearchParams(location.search).has("stay")) {
+  const params = new URLSearchParams(location.search);
+  if (autoRestoreRequested(location.search) && canRestore()) {
+    // Links from an unlocked home vault land here first so this origin can
+    // generate and retain the ephemeral private key. Consume the marker before
+    // leaving; if crypto/storage fails, recursion paints the ordinary sign-in
+    // card rather than trapping the tab in an automatic retry loop.
+    consumeAutoRestoreMarker();
+    launchRestore().catch(() => showNoInvite());
+    return;
+  }
+  if (!standalone && home.startsWith("http") && !params.has("stay")) {
     return location.replace(home);
   }
   hideLoading();
