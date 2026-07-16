@@ -84,14 +84,25 @@ session as **"no summary recorded"** (that state IS the enforcement).
   accrual is a judgment call you run.
 
 ### B3. Prompt registry
-- Run `node tools/prompt-registry.mjs check`. **Silent / "no corpus at …" →
-  nothing owed** (publishing is opt-in; the nudge follows that choice). If it
-  nags (corpus >3 days old *and* transcripts touched since), accrue per
-  `docs/status.md § The prompt registry`: build (`--out <dir>`), **summarise the
-  new sessions with haiku subagents over the REDACTED build output only** (never
-  raw transcripts), re-build (fail-closed re-scan), upload the corpus, and commit
-  the hash-ledger entry. It's heavy and judgment-bound — surface it clearly and
-  do it deliberately, don't half-run it.
+**Nothing auto-publishes the registry.** The only automation is the SessionStart
+hook running `check`, which merely *nags* — building, **summarising**, and
+uploading are all manual, so the ledger drifts whenever they're skipped.
+- Run `node tools/prompt-registry.mjs check`. **Silent / "no corpus at …"** means
+  the *staleness* nag is quiet — but ⚠️ **`check` only tests corpus AGE (>3 days),
+  not whether recent sessions are SUMMARISED.** A corpus published <3 days ago
+  without the haiku step passes silently. The visible tell is rows on
+  `prompts.html` that fall back to **"FIRST PROMPT / LATEST"** instead of a
+  one-line summary — those sessions still owe the **haiku summarise** step even
+  though `check` is quiet. So don't trust `check` alone here: glance at
+  `prompts.html` (or the built `index.json`) for un-summarised rows.
+- To accrue (nagged, OR un-summarised rows exist), per `docs/status.md § The
+  prompt registry`: build (`--out <dir>`) → **summarise every new session with
+  haiku subagents over the REDACTED build output only** (never raw transcripts;
+  ≤90-char one-liners ending in the session's most relevant GitHub URL) → re-build
+  (fail-closed re-scan) → upload the corpus → commit the hash-ledger entry. It's
+  heavy, creds-bound (bucket PutObject), and judgment-bound (the security sweep) —
+  publishing is opt-in, so do it deliberately, never half-run it, and never
+  auto-publish it from this skill.
 
 ## What this skill does NOT do
 - Merge / deploy / publish without the user's OK — fleet publishes, box scps, and
