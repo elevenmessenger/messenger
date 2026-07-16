@@ -630,7 +630,11 @@ else binds a unix socket and needs no capabilities (`CapabilityBoundingSet=`).
   and the env-placement helper `deploy/lchat-env-install` at
   `/usr/local/sbin/lchat-env-install` (mode `0755`), add the WireGuard peers —
   and then disable root logins with a drop-in
-  `/etc/ssh/sshd_config.d/60-lchat-noroot.conf` (`PermitRootLogin no`).
+  `/etc/ssh/sshd_config.d/10-lchat-noroot.conf` (`PermitRootLogin no`). The
+  `10-` prefix matters: sshd_config is first-match-wins, so the drop-in must
+  sort *before* the box's `50-hardening.conf` (which sets
+  `prohibit-password`) to take effect — confirm with `sshd -T | grep
+  permitrootlogin` before trusting the flip.
   Thereafter operators are named users over the tunnel; root capability exists
   only through the allowlist, and anything new that needs root gets a line
   added **via a reviewed PR + redeploy**, never a root shell or a hand-edit on
