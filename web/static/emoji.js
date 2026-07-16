@@ -34,6 +34,7 @@ export const EMOJI = {
   wave: "👋", raised_hands: "🙌", clap: "👏", pray: "🙏", muscle: "💪", point_up: "☝️",
   point_down: "👇", point_left: "👈", point_right: "👉", v: "✌️", crossed_fingers: "🤞",
   handshake: "🤝", writing_hand: "✍️", eyes: "👀", brain: "🧠", baby: "👶",
+  shrug: "🤷", facepalm: "🤦", strong: "💪", lol: "😂",
   // animals & nature
   dog: "🐶", cat: "🐱", mouse: "🐭", fox: "🦊", bear: "🐻", panda_face: "🐼", koala: "🐨",
   tiger: "🐯", lion: "🦁", cow: "🐮", pig: "🐷", frog: "🐸", monkey_face: "🐵", chicken: "🐔",

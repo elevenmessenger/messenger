@@ -400,6 +400,13 @@ await test("emojiMatches de-dupes aliases to the same glyph", () => {
   assert.equal(new Set(glyphs).size, glyphs.length); // no repeated emoji
 });
 
+await test("emojify: shrug, facepalm, strong and lol shortcodes are known", () => {
+  assert.equal(emojify(":shrug:"), "🤷");
+  assert.equal(emojify(":facepalm:"), "🤦");
+  assert.equal(emojify(":strong:"), "💪");
+  assert.equal(emojify(":lol:"), "😂");
+});
+
 await test("youtubeId parses the common URL shapes", () => {
   assert.deepEqual(youtubeId("https://www.youtube.com/watch?v=dQw4w9WgXcQ"), { id: "dQw4w9WgXcQ", start: 0 });
   assert.deepEqual(youtubeId("https://youtu.be/dQw4w9WgXcQ"), { id: "dQw4w9WgXcQ", start: 0 });
