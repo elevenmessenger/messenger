@@ -123,8 +123,10 @@ func (s *Server) serveCustomApp(w http.ResponseWriter, r *http.Request) {
 // broadcastAppsChanged tells every connected client the installed app set
 // changed (members:nil → everyone). Modules are dynamic-imported once at boot,
 // so clients respond by reloading — see the apps_changed handler in shell.js.
-func (s *Server) broadcastAppsChanged() {
-	out, _ := json.Marshal(map[string]any{"type": "apps_changed"})
+// kind is "created" / "updated" / "removed", letting the client pick a more
+// specific reload prompt than a blanket "New app available".
+func (s *Server) broadcastAppsChanged(kind string) {
+	out, _ := json.Marshal(map[string]any{"type": "apps_changed", "kind": kind})
 	s.hub.broadcast <- outbound{data: out}
 }
 
@@ -192,11 +194,20 @@ func (s *Server) putCustomAppHandler(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusBadRequest, "missing source")
 		return
 	}
+	_, existed, err := s.db.getCustomApp(name)
+	if err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
 	if err := s.db.putCustomApp(name, body.Source); err != nil {
 		httpError(w, http.StatusInternalServerError, "db error")
 		return
 	}
-	s.broadcastAppsChanged()
+	kind := "created"
+	if existed {
+		kind = "updated"
+	}
+	s.broadcastAppsChanged(kind)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "url": "/static/apps-custom/" + name + ".js"})
 }
 
@@ -215,6 +226,6 @@ func (s *Server) deleteCustomAppHandler(w http.ResponseWriter, r *http.Request) 
 		httpError(w, http.StatusNotFound, "no such app")
 		return
 	}
-	s.broadcastAppsChanged()
+	s.broadcastAppsChanged("removed")
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }

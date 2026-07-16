@@ -131,6 +131,16 @@ export function memberCountLabel(people, bots, agents = 0) {
   return parts.join(", ");
 }
 
+// appReloadMessage picks the reload-banner copy for an apps_changed frame's
+// `kind` ("created" / "updated" / "removed", or missing on an older server).
+// A blanket "New app available" was confusing for every other kind of change
+// (a deletion, a member-app tweak) — this names what actually happened.
+export function appReloadMessage(kind) {
+  if (kind === "created") return "A new app is available.";
+  if (kind === "updated") return "App updated.";
+  return "Apps changed.";
+}
+
 // ---- presence --------------------------------------------------------------
 // Which chats the filter menu's "Show online only" keeps. `others` is roster
 // info for every member except the viewer: [{ agent, presence }]. People
