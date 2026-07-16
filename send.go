@@ -84,7 +84,7 @@ func (s *Server) handleReply(w http.ResponseWriter, r *http.Request, m *Member) 
 		Subject       string      `json:"subject"`
 		Text          string      `json:"text"`
 		HTML          string      `json:"html"`
-		Sealed        string      `json:"sealed"` // client-sealed copy for storage
+		Sealed        string      `json:"sealed"`  // client-sealed copy for storage
 		Archive       bool        `json:"archive"` // send-and-archive
 	}
 	if !readJSON(w, r, &req) {

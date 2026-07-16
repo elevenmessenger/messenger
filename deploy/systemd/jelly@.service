@@ -1,0 +1,26 @@
+# 🤖 One unit instance per team (%i = the team's host) — Eleven's lchat@.service
+# with the names swapped. The env file is written once by `jelly add-team` and
+# never touched by deploys; /data/%i.db* is the team's world.
+[Unit]
+Description=Jelly team %i
+After=network.target
+
+[Service]
+User=jelly
+EnvironmentFile=-/data/%i.env
+ExecStart=/opt/jelly/live/%i --socket /run/jelly/%i.sock --db /data/%i.db
+Restart=always
+RestartSec=1
+
+# Hardening (carried over from Eleven's per-instance unit)
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/data /run/jelly
+SystemCallFilter=@system-service
+MemoryMax=512M
+
+[Install]
+WantedBy=multi-user.target

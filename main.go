@@ -5,7 +5,7 @@ package main
 // file mirrors Eleven's main.go shape — subcommand dispatch in main(), all
 // routes wired in Server.handler() so tests drive the real router via
 // httptest, pages served with placeholder substitution, env contract
-// JELLY_ADMIN_TOKEN / JELLY_DB / ADDR (prefixtoo deliberate: a bare
+// JELLY_ADMIN_TOKEN / JELLY_DB / ADDR (the prefix is deliberate: a bare
 // ADMIN_TOKEN can be auto-provisioned by a platform).
 
 import (
@@ -390,20 +390,20 @@ func (s *Server) handleUpdates(w http.ResponseWriter, r *http.Request, m *Member
 // ---- conversations: list & detail --------------------------------------------
 
 type conversationRow struct {
-	ID                 int64    `json:"id"`
-	Status             string   `json:"status"`
-	SubjectSealed      string   `json:"subject_sealed"`
-	PreviewSealed      string   `json:"preview_sealed"`
-	LastMessageAt      int64    `json:"last_message_at"`
-	LastMessageInbound bool     `json:"last_message_inbound"`
-	MessagesCount      int      `json:"messages_count"`
-	CommentsCount      int      `json:"comments_count"`
+	ID                 int64       `json:"id"`
+	Status             string      `json:"status"`
+	SubjectSealed      string      `json:"subject_sealed"`
+	PreviewSealed      string      `json:"preview_sealed"`
+	LastMessageAt      int64       `json:"last_message_at"`
+	LastMessageInbound bool        `json:"last_message_inbound"`
+	MessagesCount      int         `json:"messages_count"`
+	CommentsCount      int         `json:"comments_count"`
 	Contact            *contactRow `json:"contact,omitempty"`
-	AssigneeIDs        []int64  `json:"assignee_ids"`
-	LabelIDs           []int64  `json:"label_ids"`
-	MailboxIDs         []int64  `json:"mailbox_ids"`
-	IgnoredByMe        bool     `json:"ignored_by_me"`
-	Unread             bool     `json:"unread"`
+	AssigneeIDs        []int64     `json:"assignee_ids"`
+	LabelIDs           []int64     `json:"label_ids"`
+	MailboxIDs         []int64     `json:"mailbox_ids"`
+	IgnoredByMe        bool        `json:"ignored_by_me"`
+	Unread             bool        `json:"unread"`
 }
 
 type contactRow struct {
@@ -553,7 +553,7 @@ func (s *Server) handleConversation(w http.ResponseWriter, r *http.Request, m *M
 		Sealed    string `json:"sealed"`
 		SentAt    int64  `json:"sent_at"`
 	}
-	var msgs []msgRow
+	msgs := []msgRow{}
 	rows, _ := s.db.Query(`SELECT id,inbound,COALESCE(contact_id,0),COALESCE(member_id,0),sealed,sent_at
 		FROM messages WHERE conversation_id=? ORDER BY sent_at, id`, id)
 	if rows != nil {
@@ -573,7 +573,7 @@ func (s *Server) handleConversation(w http.ResponseWriter, r *http.Request, m *M
 		Sealed    string `json:"sealed"`
 		CreatedAt int64  `json:"created_at"`
 	}
-	var comments []commentRow
+	comments := []commentRow{}
 	rows, _ = s.db.Query(`SELECT id,member_id,sealed,created_at FROM comments WHERE conversation_id=? ORDER BY created_at, id`, id)
 	if rows != nil {
 		for rows.Next() {
@@ -592,7 +592,7 @@ func (s *Server) handleConversation(w http.ResponseWriter, r *http.Request, m *M
 		Meta      json.RawMessage `json:"meta"`
 		CreatedAt int64           `json:"created_at"`
 	}
-	var acts []activityRow
+	acts := []activityRow{}
 	rows, _ = s.db.Query(`SELECT id,kind,COALESCE(actor_member_id,0),COALESCE(object_id,0),meta,created_at
 		FROM activities WHERE conversation_id=? ORDER BY created_at, id`, id)
 	if rows != nil {

@@ -32,7 +32,7 @@ import (
 // ("lchat-thread-wrap"). crypto.js carries the same constant.
 const sealInfo = "jelly-seal"
 
-func b64url(b []byte) string  { return base64.RawURLEncoding.EncodeToString(b) }
+func b64url(b []byte) string { return base64.RawURLEncoding.EncodeToString(b) }
 func b64urlDecode(s string) ([]byte, error) {
 	// Tolerate padded/standard alphabets the way crypto.js's b64urlToBytes does.
 	for _, enc := range []*base64.Encoding{base64.RawURLEncoding, base64.RawStdEncoding, base64.URLEncoding, base64.StdEncoding} {

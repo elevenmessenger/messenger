@@ -15,24 +15,24 @@ import (
 )
 
 type ruleCondition struct {
-	ID           int64  `json:"id"`
-	CriteriaType string `json:"criteria_type"`
+	ID            int64  `json:"id"`
+	CriteriaType  string `json:"criteria_type"`
 	CriteriaValue string `json:"criteria_value"`
-	MatchMode    string `json:"match_mode"`
+	MatchMode     string `json:"match_mode"`
 }
 
 type rule struct {
-	ID                 int64           `json:"id"`
-	Description        string          `json:"description"`
-	ConditionOperator  string          `json:"condition_operator"`
-	Active             bool            `json:"active"`
-	AddLabelID         int64           `json:"action_add_label_id,omitempty"`
-	MailboxID          int64           `json:"action_mailbox_id,omitempty"`
-	ReplaceDefault     bool            `json:"replace_default_mailbox,omitempty"`
-	AssignMemberID     int64           `json:"action_assign_member_id,omitempty"`
-	Archive            bool            `json:"action_archive,omitempty"`
-	MarkSpam           bool            `json:"action_mark_spam,omitempty"`
-	Conditions         []ruleCondition `json:"conditions"`
+	ID                int64           `json:"id"`
+	Description       string          `json:"description"`
+	ConditionOperator string          `json:"condition_operator"`
+	Active            bool            `json:"active"`
+	AddLabelID        int64           `json:"action_add_label_id,omitempty"`
+	MailboxID         int64           `json:"action_mailbox_id,omitempty"`
+	ReplaceDefault    bool            `json:"replace_default_mailbox,omitempty"`
+	AssignMemberID    int64           `json:"action_assign_member_id,omitempty"`
+	Archive           bool            `json:"action_archive,omitempty"`
+	MarkSpam          bool            `json:"action_mark_spam,omitempty"`
+	Conditions        []ruleCondition `json:"conditions"`
 }
 
 func (s *Server) loadRules(activeOnly bool) []rule {

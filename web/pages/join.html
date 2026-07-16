@@ -1,1 +1,24 @@
-<!-- stub -->
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Join · __TEAM_NAME__</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body class="card-page">
+<main class="card">
+  <h1 id="join-title">Join __TEAM_NAME__</h1>
+  <p id="join-blurb">Set up your account. The team key in this link stays in your
+  browser — the server only ever stores mail it cannot read.</p>
+  <form id="join-form">
+    <label>Your name <input id="join-name" required autocomplete="name"></label>
+    <label>Your email <input id="join-email" type="email" required autocomplete="email"></label>
+    <button type="submit" id="join-submit">Join</button>
+  </form>
+  <p id="join-status" role="status"></p>
+</main>
+<script type="module" src="/static/join.js"></script>
+</body>
+</html>

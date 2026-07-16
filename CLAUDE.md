@@ -1,0 +1,95 @@
+# 🤖 CLAUDE.md
+
+Working notes for anyone (human or agent) changing this branch — the
+**Jelly-on-Eleven exploration**. Product docs live in `README.md`; the design
+and its compromises in `docs/jelly-on-eleven.md`. The Eleven app this repo
+used to contain is in git history (`origin/main`), not on this branch.
+
+## The one rule: sealed storage is load-bearing
+
+Email can't be Eleven-grade E2EE (mail arrives and leaves in plaintext), so
+this codebase holds the strongest line email allows and MUST NOT slip from it:
+
+- The server stores only the team's **public** key. Every content column —
+  subjects, bodies, previews, attachment bytes, contact names, signatures,
+  notes — stores an ECIES blob sealed to it (`crypto.go` / `crypto.js`,
+  interop-pinned by `test/interop/seal-vector.json` from both test suites).
+- Plaintext at rest is limited to the structural set tabled in
+  `docs/jelly-on-eleven.md` (Message-IDs, contact addresses, timestamps,
+  statuses, labels, rules, roster). Adding a new plaintext column means
+  adding a row to that table with a reason — no silent additions.
+- Ingest (`inbound.go`) and relay (`send.go`) are the only two places
+  plaintext may exist, transiently, and they must not log or store it.
+  Internal notes are sealed **in the browser** and must stay that way.
+- Credentials (member tokens, admin token, webhook tokens, invite tokens) are
+  stored hash-only; secrets ride link `#fragment`s, never request bodies or
+  query strings the server logs.
+
+## Architecture
+
+Single static Go binary, pure-Go SQLite, frontend compiled in.
+
+- `main.go` — subcommand dispatch; all routes wired in `Server.handler()` so
+  tests drive the real router via `httptest`; pages served with
+  `__TEAM_NAME__` substitution. Env: `JELLY_DB`, `JELLY_ADMIN_TOKEN`, `ADDR` /
+  `JELLY_SOCKET` (unix socket when router-fronted), `JELLY_HOST`,
+  `POSTMARK_SERVER_TOKEN`.
+- `db.go` — one SQLite DB **per team**; WAL, single writer, additive
+  `CREATE TABLE IF NOT EXISTS` migrations (deploying over data is safe).
+- `crypto.go` — server-side sealing; `openSealed` exists for tests/CLI only.
+- `inbound.go` — Postmark webhook + the shared ingest pipeline (threading,
+  contacts, sealing). `rules.go` — the rules engine, ingest-time only.
+- `send.go` — outbound reply relay + threading headers.
+- `demo.go` — `jelly demo`: ingests `lazyatom/jelly`'s `db/demo-data/*.json`
+  through the real pipeline (fixtures mirrored in `testdata/demo/`).
+- `addteam.go` / `router.go` — the per-team mesh: `/data/<host>.{db,env}`,
+  registry row, Host→unix-socket reverse proxy. TLS/hibernation/releases
+  carry over from Eleven (docs kept: `instance-router.md`, `planet-scale.md`,
+  `cloud-provisioner.md`, `server-releases.md`).
+- `web/pages/*.html` + `web/static/*` — vanilla ES modules, **no build step**,
+  `go:embed`, `Cache-Control: no-cache`. `app.js` (the app), `crypto.js`,
+  `api.js` (session/fetch), `ui.js` (pure helpers, Node-tested).
+
+## Conventions (inherited from Eleven, still binding)
+
+- **Never `innerHTML` untrusted content** — build nodes via `ui.js`'s `el()`.
+  Decrypted email HTML renders only through `sanitizeEmailHTML` into a
+  sandboxed iframe (`sandbox="allow-same-origin"`, no scripts; remote images
+  stripped).
+- **Token-gate every data endpoint** (`s.auth` / `s.adminAuth`; the webhook
+  has its own token). The admin token authorises roster management only — it
+  is not a decryption key.
+- **Pull pure logic into testable modules** (`ui.js` ↔ `test/ui.test.mjs`).
+- Every displayed count pluralises and localises (`countLabel`).
+- Accessibility: keyboard-operable, labelled icon buttons, WCAG AA contrast
+  in both schemes.
+- Comment the *why*; match surrounding density. AI-authorship markers per
+  `docs/ai-markers.md` (🤖 cascades from headings; person-marked text is
+  off-limits).
+
+## Build & test
+
+```sh
+go build -o jelly .           # CGO_ENABLED=0 works (modernc.org/sqlite)
+go test ./...                 # handlers, threading, rules, demo ingest, crypto
+npm test                      # node test/*.test.mjs — interop vector + ui helpers
+node --check web/static/app.js
+```
+
+`newTestServer(t)` in `handlers_test.go` seeds a team + owner and returns the
+team private key so assertions can open sealed blobs. The crypto interop
+vector regenerates with `JELLY_WRITE_VECTOR=1 go test -run TestWriteInteropVector`
+— only when deliberately changing the wire format, and both suites must pass
+against the new committed vector.
+
+Full-stack check: `./jelly demo --file testdata/demo/demo-team-sample.json`,
+serve it, sign in with a printed link, and drive the inbox (the session that
+built this used headless Chromium via Playwright — global install, launch with
+`executablePath: '/opt/pw-browsers/chromium'`-style paths).
+
+## Comparing against Rails Jelly
+
+Same fixture, both products: `bin/setup-demo.rb <name>` over there,
+`./jelly demo --file db/demo-data/<name>.json` here. Divergences in
+threading, sections, labels, or rule effects on identical fixtures are bugs
+in this port unless `docs/jelly-on-eleven.md` names them as compromises.

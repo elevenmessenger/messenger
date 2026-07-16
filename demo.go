@@ -34,7 +34,7 @@ type demoFile struct {
 		Email     string `json:"email"`
 		Signature string `json:"signature"`
 	} `json:"team_members"`
-	Labels   map[string]struct {
+	Labels map[string]struct {
 		Color string `json:"color"`
 		Rule  string `json:"rule"`
 	} `json:"labels"`
@@ -81,7 +81,7 @@ func (e *demoEvent) time() time.Time {
 // shift_date).
 func shiftDate(orig, latest time.Time) time.Time {
 	dayDiff := orig.Truncate(24*time.Hour).Sub(latest.Truncate(24*time.Hour)) / (24 * time.Hour)
-	base := time.Now().Truncate(24 * time.Hour).AddDate(0, 0, -1).AddDate(0, 0, int(dayDiff))
+	base := time.Now().Truncate(24*time.Hour).AddDate(0, 0, -1).AddDate(0, 0, int(dayDiff))
 	sinceMidnight := orig.Sub(orig.Truncate(24 * time.Hour))
 	return base.Add(sinceMidnight)
 }

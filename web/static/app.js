@@ -1,1 +1,743 @@
-// stub
+// 🤖 The Jelly app — one vanilla ES module, no build step (the Eleven rule:
+// human-manageable over clever). Everything content-shaped arrives from the
+// server as sealed blobs and is opened here with the team private key from
+// localStorage; the server only ever supplied structure (ids, timestamps,
+// statuses, addresses).
+
+import { api, ApiError, loadSession, clearSession } from "./api.js";
+import { openSealed, openSealedBytes, sealForPub } from "./crypto.js";
+import {
+  el, relTime, fullTime, initials, hueOf, countLabel,
+  sanitizeEmailHTML, inboxSections, SECTION_TITLES, LABEL_COLORS,
+} from "./ui.js";
+
+const session = loadSession();
+if (!session) location.replace("/signin");
+
+const state = {
+  boot: null,
+  view: { kind: "inbox" }, // kind: inbox|all|sent|archived|spam|trash, label?, mailbox?
+  conversations: [],
+  openId: null,
+  detail: null,
+  seq: null,
+};
+
+const $ = (id) => document.getElementById(id);
+const opened = new Map(); // sealed-blob → Promise<object|null>
+
+function unseal(sealed) {
+  if (!sealed) return Promise.resolve(null);
+  if (!opened.has(sealed)) {
+    opened.set(sealed, openSealed(session.priv, sealed).catch(() => null));
+  }
+  return opened.get(sealed);
+}
+
+function memberById(id) {
+  return (state.boot?.members || []).find((m) => m.id === id) || null;
+}
+function memberName(id) {
+  return memberById(id)?.name || "someone";
+}
+function labelById(id) {
+  return (state.boot?.labels || []).find((l) => l.id === id) || null;
+}
+function mailboxById(id) {
+  return (state.boot?.mailboxes || []).find((m) => m.id === id) || null;
+}
+
+function die(err) {
+  if (err instanceof ApiError && err.status === 401) {
+    clearSession();
+    location.replace("/signin");
+    return;
+  }
+  console.error(err);
+}
+
+// ---- boot -------------------------------------------------------------------
+
+async function boot() {
+  try {
+    state.boot = await api.get("/api/boot");
+  } catch (err) {
+    die(err);
+    return;
+  }
+  state.seq = state.boot.seq;
+  renderSidebar();
+  await loadList();
+  setInterval(pollUpdates, 4000);
+}
+
+async function pollUpdates() {
+  try {
+    const { seq } = await api.get("/api/updates");
+    if (seq !== state.seq) {
+      state.seq = seq;
+      await loadList(true);
+      if (state.openId) await openConversation(state.openId, { silent: true });
+    }
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 401) die(err);
+  }
+}
+
+// ---- sidebar ------------------------------------------------------------------
+
+const VIEWS = [
+  ["inbox", "Inbox"], ["all", "All Mail"], ["sent", "Sent"],
+  ["archived", "Archived"], ["spam", "Spam"], ["trash", "Trash"],
+];
+
+function sideItem(label, current, onclick, extra) {
+  return el("button", { class: "side-item", "aria-current": current ? "true" : "false", onclick }, extra, el("span", { class: "label-text" }, label));
+}
+
+function renderSidebar() {
+  const views = $("views");
+  views.replaceChildren(
+    ...VIEWS.map(([kind, label]) =>
+      sideItem(label, state.view.kind === kind && !state.view.label && !state.view.mailbox, () => setView({ kind }))
+    )
+  );
+
+  const boxes = $("side-mailboxes");
+  const mailboxes = state.boot.mailboxes || [];
+  boxes.replaceChildren(
+    el("p", { class: "side-title" }, "Mailboxes"),
+    ...mailboxes.map((mb) =>
+      sideItem(mb.name, state.view.mailbox === mb.id, () => setView({ kind: "inbox", mailbox: mb.id }))
+    )
+  );
+
+  const labels = $("side-labels");
+  labels.replaceChildren(
+    el("p", { class: "side-title" }, "Labels"),
+    ...(state.boot.labels || []).map((l) =>
+      sideItem(l.name, state.view.label === l.id, () => setView({ kind: "all", label: l.id }),
+        el("span", { class: `chip label-${l.color}`, "aria-hidden": "true" }, "●"))
+    )
+  );
+
+  $("side-foot").replaceChildren(
+    sideItem("Rules", false, showRulesModal),
+    sideItem("Labels…", false, showLabelsModal),
+    sideItem("Members", false, showMembersModal),
+    sideItem(`Sign out (${state.boot.me.name})`, false, () => { clearSession(); location.replace("/signin"); })
+  );
+}
+
+function setView(v) {
+  state.view = v;
+  state.openId = null;
+  $("detail").hidden = true;
+  $("detail-empty").hidden = false;
+  renderSidebar();
+  loadList().catch(die);
+}
+
+// ---- conversation list ----------------------------------------------------------
+
+function viewQuery() {
+  const v = state.view;
+  const params = new URLSearchParams();
+  params.set("view", v.kind);
+  if (v.label) params.set("label", v.label);
+  if (v.mailbox) params.set("mailbox", v.mailbox);
+  return params.toString();
+}
+
+function viewTitle() {
+  const v = state.view;
+  if (v.label) return labelById(v.label)?.name || "Label";
+  if (v.mailbox) return mailboxById(v.mailbox)?.name || "Mailbox";
+  return VIEWS.find(([k]) => k === v.kind)?.[1] || "Inbox";
+}
+
+async function loadList() {
+  const { conversations } = await api.get("/api/conversations?" + viewQuery());
+  state.conversations = conversations;
+  $("list-title").textContent = viewTitle();
+  $("list-count").textContent = countLabel(conversations.length, "conversation");
+
+  // Open every sealed subject/preview/name up front, then render in one pass.
+  await Promise.all(conversations.map(async (c) => {
+    c._subject = (await unseal(c.subject_sealed))?.subject || "(no subject)";
+    c._preview = (await unseal(c.preview_sealed))?.text || "";
+    c._who = c.contact ? ((await unseal(c.contact.name_sealed))?.name || c.contact.email) : "";
+  }));
+
+  const list = $("list");
+  list.replaceChildren();
+  if (conversations.length === 0) {
+    list.append(el("div", { class: "empty-note" }, "Nothing here."));
+    return;
+  }
+  if (state.view.kind === "inbox") {
+    const sections = inboxSections(conversations, state.boot.me.id);
+    for (const key of ["brand_new", "yours", "unclaimed", "not_yours"]) {
+      const rows = sections[key];
+      if (!rows.length) continue;
+      list.append(el("div", { class: "section-head" }, `${SECTION_TITLES[key]} · ${rows.length.toLocaleString()}`));
+      rows.forEach((c) => list.append(renderRow(c)));
+    }
+  } else {
+    conversations.forEach((c) => list.append(renderRow(c)));
+  }
+}
+
+function renderRow(c) {
+  const chips = [];
+  for (const lid of c.label_ids || []) {
+    const l = labelById(lid);
+    if (l) chips.push(el("span", { class: `chip label-${l.color}` }, l.name));
+  }
+  for (const mid of c.assignee_ids || []) {
+    chips.push(el("span", { class: "chip assignee-chip", title: "Assigned" }, memberName(mid)));
+  }
+  const av = el("div", { class: "avatar", "aria-hidden": "true" }, initials(c._who, c.contact?.email));
+  av.style.background = `hsl(${hueOf(c.contact?.email || c._subject)} 45% 45%)`;
+  const row = el("button", {
+    class: "row" + (c.unread ? " unread" : ""),
+    role: "listitem",
+    "aria-current": state.openId === c.id ? "true" : "false",
+    onclick: () => openConversation(c.id),
+  },
+    av,
+    el("div", { class: "row-main" },
+      el("div", { class: "row-top" }, el("span", { class: "row-who" }, c._who || "—")),
+      el("div", { class: "row-subject" }, c._subject),
+      el("div", { class: "row-preview" }, c._preview),
+    ),
+    el("div", { class: "row-side" },
+      el("span", { class: "row-time" }, relTime(c.last_message_at)),
+      el("div", { class: "row-chips" }, chips),
+    ),
+  );
+  return row;
+}
+
+// ---- conversation detail ---------------------------------------------------------
+
+async function openConversation(id, opts = {}) {
+  const data = await api.get(`/api/conversations/${id}`);
+  state.openId = id;
+  state.detail = data;
+  if (!opts.silent) {
+    api.post(`/api/conversations/${id}/read`).catch(() => {});
+    const c = state.conversations.find((x) => x.id === id);
+    if (c) c.unread = false;
+    await loadList(); // repaint selection + unread state
+  }
+  await renderDetail(opts);
+}
+
+function rowSummary() {
+  return state.conversations.find((x) => x.id === state.openId) ||
+    { assignee_ids: [], label_ids: [], ignored_by_me: false };
+}
+
+async function renderDetail(opts = {}) {
+  const { conversation, messages, comments, activities, contacts } = state.detail;
+  $("detail-empty").hidden = true;
+  const detail = $("detail");
+  detail.hidden = false;
+
+  const subject = (await unseal(conversation.subject_sealed))?.subject || "(no subject)";
+  const summary = rowSummary();
+  const me = state.boot.me;
+  const assignedToMe = (summary.assignee_ids || []).includes(me.id);
+
+  const head = $("detail-head");
+  head.replaceChildren(
+    el("h2", { class: "detail-subject" }, subject),
+    el("div", { class: "detail-meta" },
+      el("span", { class: "status-badge" }, conversation.status),
+      ...(summary.label_ids || []).map((lid) => {
+        const l = labelById(lid);
+        return l ? el("span", { class: `chip label-${l.color}` }, l.name) : null;
+      }),
+      ...(summary.assignee_ids || []).map((mid) => el("span", { class: "chip assignee-chip" }, memberName(mid))),
+    ),
+    el("div", { class: "actions" },
+      el("button", {
+        class: "action", "aria-pressed": assignedToMe ? "true" : "false",
+        onclick: () => act(`assign`, { member_id: me.id, on: !assignedToMe }),
+      }, assignedToMe ? "✓ Got this" : "I got this"),
+      el("button", { class: "action", onclick: showAssignModal }, "Assign…"),
+      el("button", { class: "action", onclick: showLabelPicker }, "Label…"),
+      el("button", {
+        class: "action", "aria-pressed": summary.ignored_by_me ? "true" : "false",
+        onclick: () => act("ignore", { on: !summary.ignored_by_me }),
+      }, "Not mine"),
+      conversation.status === "open"
+        ? el("button", { class: "action", onclick: () => act("status", { status: "archived" }) }, "Archive")
+        : el("button", { class: "action", onclick: () => act("status", { status: "open" }) }, "Reopen"),
+      el("button", { class: "action", onclick: () => act("status", { status: "spam" }) }, "Spam"),
+      el("button", { class: "action", onclick: () => act("status", { status: "trash" }) }, "Trash"),
+    ),
+  );
+
+  // Timeline: messages + notes + activity lines, merged chronologically.
+  const items = [
+    ...messages.map((m) => ({ at: m.sent_at, kind: "message", m })),
+    ...comments.map((c) => ({ at: c.created_at, kind: "note", c })),
+    ...activities.filter((a) => describeActivity(a)).map((a) => ({ at: a.created_at, kind: "activity", a })),
+  ].sort((x, y) => x.at - y.at);
+
+  const timeline = $("timeline");
+  timeline.replaceChildren();
+  for (const item of items) {
+    if (item.kind === "message") timeline.append(await renderMessage(item.m, contacts));
+    else if (item.kind === "note") timeline.append(await renderNote(item.c));
+    else timeline.append(el("div", { class: "activity-line" }, describeActivity(item.a) + " · " + relTime(item.a.created_at)));
+  }
+  timeline.scrollTop = timeline.scrollHeight;
+
+  if (!opts.silent || !$("composer").hasChildNodes()) {
+    renderComposer(subject, messages, contacts);
+  }
+}
+
+async function renderMessage(m, contacts) {
+  const body = await unseal(m.sealed);
+  const who = m.inbound
+    ? ((body?.from?.name) || contacts?.[m.contact_id]?.email || "unknown sender")
+    : `${memberName(m.member_id)}`;
+  const detailLine = body
+    ? `${body.from?.email || ""}${body.to?.length ? " → " + body.to.map((t) => t.email).join(", ") : ""}`
+    : "";
+  const card = el("div", { class: "msg-card" + (m.inbound ? "" : " outbound") },
+    el("div", { class: "msg-head" },
+      el("span", { class: "msg-who" }, who),
+      el("span", { class: "msg-detail" }, detailLine),
+      el("span", { class: "msg-time", title: fullTime(m.sent_at) }, relTime(m.sent_at)),
+    ),
+  );
+  const bodyEl = el("div", { class: "msg-body" });
+  if (!body) {
+    bodyEl.append(el("em", {}, "Unable to decrypt this message with your team key."));
+  } else if (body.html) {
+    const { html, blockedImages } = sanitizeEmailHTML(body.html);
+    const iframe = el("iframe", { sandbox: "allow-same-origin", title: "Email content" });
+    iframe.srcdoc = `<!doctype html><meta charset="utf-8"><base target="_blank"><style>body{font:14px/1.45 -apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;margin:8px;color:#222}</style>${html}`;
+    iframe.addEventListener("load", () => {
+      try {
+        iframe.style.height = Math.min(1200, iframe.contentDocument.body.scrollHeight + 24) + "px";
+      } catch {}
+    });
+    bodyEl.append(iframe);
+    if (blockedImages > 0) {
+      card.append(el("div", { class: "msg-note" }, `${countLabel(blockedImages, "remote image")} blocked`));
+    }
+  } else {
+    const pre = el("div", {}, body.text || "");
+    pre.style.whiteSpace = "pre-wrap";
+    bodyEl.append(pre);
+  }
+  card.append(bodyEl);
+  if (body?.attachments?.length) {
+    card.append(el("div", { class: "attach-strip" },
+      ...body.attachments.map((a) =>
+        el("button", { class: "attach", onclick: () => downloadAttachment(a) },
+          `📎 ${a.name || "attachment"} (${Math.max(1, Math.round(a.size / 1024)).toLocaleString()} KB)`))));
+  }
+  return card;
+}
+
+async function downloadAttachment(a) {
+  const sealed = await api.bytes(`/api/attachments/${a.id}`);
+  const bytes = await openSealedBytes(session.priv, sealed);
+  const url = URL.createObjectURL(new Blob([bytes], { type: a.mime || "application/octet-stream" }));
+  const link = el("a", { href: url, download: a.name || "attachment" });
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 30_000);
+}
+
+async function renderNote(c) {
+  const body = await unseal(c.sealed);
+  return el("div", { class: "note-card" },
+    el("div", { class: "note-head" },
+      el("span", { class: "note-who" }, memberName(c.member_id)),
+      el("span", {}, "internal note"),
+      el("span", { class: "note-time", title: fullTime(c.created_at) }, relTime(c.created_at)),
+    ),
+    el("div", { class: "note-body" }, body?.text || "(unreadable)"),
+  );
+}
+
+function describeActivity(a) {
+  const meta = (() => { try { return JSON.parse(a.meta || "{}"); } catch { return {}; } })();
+  const actor = a.actor_id ? memberName(a.actor_id) : (meta.rule_id ? "A rule" : null);
+  switch (a.kind) {
+    case "claimed": return `${actor} got this`;
+    case "assigned": return `${actor} assigned this to ${memberName(a.object_id)}`;
+    case "unassigned": return `${actor} unassigned ${memberName(a.object_id)}`;
+    case "unclaimed": return `${actor} let this go`;
+    case "labeled": return `${actor} added ${labelById(a.object_id)?.name || "a label"}`;
+    case "unlabeled": return `${actor} removed ${labelById(a.object_id)?.name || "a label"}`;
+    case "archived": return `${actor} archived this`;
+    case "reopened": return actor ? `${actor} reopened this` : "Reopened by a new message";
+    case "trashed": return `${actor} moved this to trash`;
+    case "marked_spam": return `${actor} marked this as spam`;
+    case "ignored": return `${actor} said “not mine”`;
+    case "moved_mailbox": return `${actor} moved this to ${mailboxById(a.object_id)?.name || "a mailbox"}`;
+    default: return null; // message events render as cards
+  }
+}
+
+async function act(action, body) {
+  try {
+    await api.post(`/api/conversations/${state.openId}/${action}`, body);
+    await loadList();
+    await openConversation(state.openId, { silent: true });
+  } catch (err) {
+    die(err);
+  }
+}
+
+// ---- composer -----------------------------------------------------------------
+
+function textToHTML(text) {
+  const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  return text.split(/\n{2,}/).map((p) => `<p>${esc(p).replace(/\n/g, "<br>")}</p>`).join("");
+}
+
+function renderComposer(subject, messages, contacts) {
+  const composer = $("composer");
+  const lastInbound = [...messages].reverse().find((m) => m.inbound);
+  const defaultTo = lastInbound ? (contacts?.[lastInbound.contact_id]?.email || "") : "";
+  const addrs = state.boot.account_addresses || [];
+  let mode = "reply";
+
+  const tabs = el("div", { class: "compose-tabs", role: "tablist" });
+  const replyTab = el("button", { class: "action", role: "tab", "aria-selected": "true", onclick: () => setMode("reply") }, "Reply");
+  const noteTab = el("button", { class: "action", role: "tab", "aria-selected": "false", onclick: () => setMode("note") }, "Internal note");
+  tabs.append(replyTab, noteTab);
+
+  const fromSel = el("select", { "aria-label": "Send as" },
+    ...addrs.map((a) => el("option", { value: a.id }, `${a.name ? a.name + " " : ""}<${a.email}>`)));
+  const toInput = el("input", { type: "text", value: defaultTo, placeholder: "to@example.com", "aria-label": "To" });
+  const replyRows = el("div", {},
+    el("div", { class: "compose-row" }, el("label", {}, "From"), fromSel, el("label", {}, "To"), toInput));
+
+  const text = el("textarea", { placeholder: "Write a reply…", "aria-label": "Message" });
+  const sendBtn = el("button", { class: "primary" }, "Send");
+  const archiveSend = el("button", { class: "action" }, "Send + archive");
+  const hint = el("span", { class: "compose-hint" },
+    state.boot.relay ? "" : "Outbound relay is off (no Postmark token) — replies are stored, not emailed.");
+  const status = el("span", { class: "compose-hint", role: "status" });
+
+  function setMode(m2) {
+    mode = m2;
+    replyTab.setAttribute("aria-selected", mode === "reply" ? "true" : "false");
+    noteTab.setAttribute("aria-selected", mode === "note" ? "true" : "false");
+    replyRows.hidden = mode !== "reply";
+    archiveSend.hidden = mode !== "reply";
+    text.placeholder = mode === "reply" ? "Write a reply…"
+      : "Add an internal note (only your team sees this — sealed before upload)";
+    sendBtn.textContent = mode === "reply" ? "Send" : "Add note";
+  }
+
+  async function submit(archive) {
+    const value = text.value.trim();
+    if (!value) return;
+    sendBtn.disabled = true;
+    status.textContent = "";
+    try {
+      if (mode === "note") {
+        const sealed = await sealForPub(state.boot.team.pub, { text: value });
+        await api.post(`/api/conversations/${state.openId}/comments`, { sealed });
+      } else {
+        const to = toInput.value.split(",").map((s) => s.trim()).filter(Boolean).map((email) => ({ email }));
+        if (!to.length) {
+          status.textContent = "Add a recipient.";
+          sendBtn.disabled = false;
+          return;
+        }
+        const addr = addrs.find((a) => a.id === Number(fromSel.value)) || addrs[0];
+        if (!addr) {
+          status.textContent = "No account address to send from.";
+          sendBtn.disabled = false;
+          return;
+        }
+        let html = textToHTML(value);
+        const sig = (await unseal(state.boot.me.signature_sealed))?.html;
+        if (sig) html += `<p>--</p><p>${sig}</p>`;
+        const replySubject = subject.startsWith("Re:") ? subject : "Re: " + subject;
+        const payload = {
+          subject: replySubject,
+          from: { email: addr.email, name: `${state.boot.me.name} (${addr.name || state.boot.team.name})` },
+          to, text: value, html,
+        };
+        const sealed = await sealForPub(state.boot.team.pub, payload);
+        await api.post(`/api/conversations/${state.openId}/reply`, {
+          from_address_id: addr.id, to, subject: replySubject, text: value, html, sealed, archive: !!archive,
+        });
+      }
+      text.value = "";
+      await loadList();
+      await openConversation(state.openId, { silent: true });
+    } catch (err) {
+      status.textContent = "Failed: " + err.message;
+    } finally {
+      sendBtn.disabled = false;
+    }
+  }
+  sendBtn.addEventListener("click", () => submit(false));
+  archiveSend.addEventListener("click", () => submit(true));
+
+  composer.replaceChildren(tabs, replyRows, text,
+    el("div", { class: "compose-foot" }, sendBtn, archiveSend, status, hint));
+  setMode("reply");
+}
+
+// ---- modals -------------------------------------------------------------------
+
+function modal(title, ...content) {
+  const root = $("modal-root");
+  const close = () => root.replaceChildren();
+  const scrim = el("div", { class: "modal-scrim", onclick: (e) => { if (e.target === scrim) close(); } },
+    el("div", { class: "modal", role: "dialog", "aria-label": title },
+      el("button", { class: "ghost modal-close", "aria-label": "Close", onclick: close }, "✕"),
+      el("h2", {}, title),
+      ...content.filter(Boolean)));
+  root.replaceChildren(scrim);
+  scrim.querySelector(".modal-close").focus();
+  return close;
+}
+
+function showAssignModal() {
+  const summary = rowSummary();
+  const close = modal("Assign to…",
+    ...state.boot.members.filter((m) => m.active).map((m) => {
+      const on = (summary.assignee_ids || []).includes(m.id);
+      return el("div", { class: "list-row" },
+        el("span", { class: "grow" }, m.name, el("span", { class: "muted" }, `  ${m.email}`)),
+        el("button", {
+          class: "action", "aria-pressed": on ? "true" : "false", onclick: async () => {
+            await act("assign", { member_id: m.id, on: !on });
+            close();
+          },
+        }, on ? "Unassign" : "Assign"),
+      );
+    }));
+}
+
+function showLabelPicker() {
+  const summary = rowSummary();
+  const close = modal("Labels",
+    ...state.boot.labels.map((l) => {
+      const on = (summary.label_ids || []).includes(l.id);
+      return el("div", { class: "list-row" },
+        el("span", { class: `chip label-${l.color}` }, l.name),
+        el("span", { class: "grow" }),
+        el("button", {
+          class: "action", "aria-pressed": on ? "true" : "false", onclick: async () => {
+            await act("labels", { label_id: l.id, on: !on });
+            close();
+          },
+        }, on ? "Remove" : "Add"),
+      );
+    }),
+    el("p", { class: "inline-note" }, "Manage the label set from the sidebar → Labels…"));
+}
+
+function showLabelsModal() {
+  let color = "gray";
+  const name = el("input", { type: "text", placeholder: "Label name", "aria-label": "Label name" });
+  const swatches = el("div", { class: "swatches" },
+    ...LABEL_COLORS.map((c) => el("button", {
+      class: `swatch label-${c}`, "aria-label": "colour " + c, "aria-pressed": c === color ? "true" : "false",
+      onclick: (e) => {
+        color = c;
+        for (const s of swatches.children) s.setAttribute("aria-pressed", "false");
+        e.currentTarget.setAttribute("aria-pressed", "true");
+      },
+    })));
+  const status = el("p", { class: "inline-note", role: "status" });
+  modal("Labels",
+    ...state.boot.labels.map((l) =>
+      el("div", { class: "list-row" },
+        el("span", { class: `chip label-${l.color}` }, l.name),
+        el("span", { class: "grow" }),
+        el("button", {
+          class: "ghost danger", onclick: async () => {
+            await api.post(`/api/labels/${l.id}`, { deleted: true });
+            await refreshBoot();
+            showLabelsModal();
+          },
+        }, "Delete"),
+      )),
+    el("h3", {}, "New label"),
+    el("div", { class: "form-row" }, name),
+    swatches,
+    el("div", { class: "form-row" },
+      el("button", {
+        class: "primary", onclick: async () => {
+          if (!name.value.trim()) return;
+          try {
+            await api.post("/api/labels", { name: name.value.trim(), color });
+            await refreshBoot();
+            showLabelsModal();
+          } catch (err) { status.textContent = err.message; }
+        },
+      }, "Create label")),
+    status);
+}
+
+const CRITERIA = [
+  ["from_address", "From address"], ["to_address", "To address"], ["cc_bcc_address", "Cc/Bcc address"],
+  ["any_address", "Any address"], ["subject_contains", "Subject"], ["body_contains", "Body"],
+  ["anywhere_contains", "Anywhere"],
+];
+
+async function showRulesModal() {
+  const { rules } = await api.get("/api/rules");
+  const conds = [];
+  const condsBox = el("div", {});
+  function addCondRow() {
+    const type = el("select", { "aria-label": "Condition field" }, ...CRITERIA.map(([v, t]) => el("option", { value: v }, t)));
+    const mode = el("select", { "aria-label": "Match mode" },
+      el("option", { value: "contains" }, "contains"),
+      el("option", { value: "regex" }, "matches regex"));
+    const value = el("input", { type: "text", placeholder: "value", "aria-label": "Condition value" });
+    conds.push({ type, mode, value });
+    condsBox.append(el("div", { class: "cond-row" }, type, mode, value));
+  }
+  addCondRow();
+
+  const desc = el("input", { type: "text", placeholder: "Rule description", "aria-label": "Description" });
+  const operator = el("select", { "aria-label": "Condition operator" },
+    el("option", { value: "all_conditions" }, "all conditions match"),
+    el("option", { value: "any_conditions" }, "any condition matches"));
+  const labelSel = el("select", { "aria-label": "Label action" }, el("option", { value: "0" }, "— no label —"),
+    ...state.boot.labels.map((l) => el("option", { value: l.id }, "add label: " + l.name)));
+  const assignSel = el("select", { "aria-label": "Assign action" }, el("option", { value: "0" }, "— no assignment —"),
+    ...state.boot.members.filter((m) => m.active).map((m) => el("option", { value: m.id }, "assign to: " + m.name)));
+  const mailboxSel = el("select", { "aria-label": "Mailbox action" }, el("option", { value: "0" }, "— keep mailbox —"),
+    ...state.boot.mailboxes.map((mb) => el("option", { value: mb.id }, "move to: " + mb.name)));
+  const archiveCb = el("input", { type: "checkbox" });
+  const spamCb = el("input", { type: "checkbox" });
+  const status = el("p", { class: "inline-note", role: "status" });
+
+  function describeRule(r) {
+    const parts = (r.conditions || []).map((c) => `${c.criteria_type.replace(/_/g, " ")} ${c.match_mode} “${c.criteria_value}”`);
+    const actions = [];
+    if (r.action_add_label_id) actions.push("label " + (labelById(r.action_add_label_id)?.name || "?"));
+    if (r.action_assign_member_id) actions.push("assign " + memberName(r.action_assign_member_id));
+    if (r.action_mailbox_id) actions.push("move to " + (mailboxById(r.action_mailbox_id)?.name || "?"));
+    if (r.action_archive) actions.push("archive");
+    if (r.action_mark_spam) actions.push("mark spam");
+    return `${parts.join(r.condition_operator === "any_conditions" ? " OR " : " AND ")} → ${actions.join(", ")}`;
+  }
+
+  modal("Rules",
+    el("p", { class: "inline-note" },
+      "Rules run on the server as mail arrives — the one moment it can read a message — so rule definitions are the one piece of workflow the server stores in the clear."),
+    ...(rules.length ? rules.map((r) =>
+      el("div", { class: "list-row" },
+        el("span", { class: "grow" },
+          el("strong", {}, r.description || "Rule " + r.id),
+          el("div", { class: "muted" }, describeRule(r))),
+        el("button", {
+          class: "action", "aria-pressed": r.active ? "true" : "false", onclick: async () => {
+            await api.post(`/api/rules/${r.id}`, { active: !r.active });
+            showRulesModal();
+          },
+        }, r.active ? "On" : "Off"),
+        el("button", {
+          class: "ghost danger", onclick: async () => {
+            await api.del(`/api/rules/${r.id}`);
+            showRulesModal();
+          },
+        }, "Delete"),
+      )) : [el("p", { class: "muted" }, "No rules yet.")]),
+    el("h3", {}, "New rule"),
+    el("div", { class: "form-row" }, desc, operator),
+    condsBox,
+    el("div", { class: "form-row" }, el("button", { class: "ghost", onclick: addCondRow }, "+ condition")),
+    el("div", { class: "form-row" }, labelSel, assignSel),
+    el("div", { class: "form-row" }, mailboxSel,
+      el("label", {}, archiveCb, " archive"), el("label", {}, spamCb, " mark as spam")),
+    el("div", { class: "form-row" },
+      el("button", {
+        class: "primary", onclick: async () => {
+          const conditions = conds
+            .map((c) => ({ criteria_type: c.type.value, criteria_value: c.value.value.trim(), match_mode: c.mode.value }))
+            .filter((c) => c.criteria_value);
+          try {
+            await api.post("/api/rules", {
+              description: desc.value.trim(),
+              condition_operator: operator.value,
+              conditions,
+              action_add_label_id: Number(labelSel.value),
+              action_assign_member_id: Number(assignSel.value),
+              action_mailbox_id: Number(mailboxSel.value),
+              replace_default_mailbox: Number(mailboxSel.value) > 0,
+              action_archive: archiveCb.checked,
+              action_mark_spam: spamCb.checked,
+            });
+            showRulesModal();
+          } catch (err) { status.textContent = err.message; }
+        },
+      }, "Create rule")),
+    status);
+}
+
+async function showMembersModal() {
+  const me = state.boot.me;
+  const isAdmin = me.role === "admin" || me.role === "owner";
+  const email = el("input", { type: "email", placeholder: "teammate@example.com", "aria-label": "Invite email" });
+  const roleSel = el("select", { "aria-label": "Invite role" },
+    el("option", { value: "member" }, "member"),
+    el("option", { value: "admin" }, "admin"));
+  const linkBox = el("div", {});
+  const status = el("p", { class: "inline-note", role: "status" });
+
+  modal("Members",
+    ...state.boot.members.map((m) =>
+      el("div", { class: "list-row" },
+        el("span", { class: "grow" },
+          el("strong", {}, m.name), el("span", { class: "muted" }, ` ${m.email}`),
+          m.active ? null : el("span", { class: "muted" }, " · deactivated")),
+        el("span", { class: "muted" }, m.role),
+        (isAdmin && m.id !== me.id) ? el("button", {
+          class: "ghost danger", onclick: async () => {
+            await api.post(`/api/members/${m.id}`, { active: !m.active });
+            await refreshBoot();
+            showMembersModal();
+          },
+        }, m.active ? "Deactivate" : "Reactivate") : null,
+      )),
+    isAdmin ? el("h3", {}, "Invite a teammate") : null,
+    isAdmin ? el("div", { class: "form-row" }, email, roleSel,
+      el("button", {
+        class: "primary", onclick: async () => {
+          try {
+            const inv = await api.post("/api/invites", { email: email.value.trim(), role: roleSel.value });
+            // Invite link: the token in the path (the server stores only its
+            // hash), the TEAM PRIVATE KEY in the #fragment — never sent.
+            const url = `${location.origin}${inv.path}#${session.priv}`;
+            linkBox.replaceChildren(
+              el("p", { class: "inline-note" },
+                "Share this link privately — its #fragment carries the team key:"),
+              el("div", { class: "share-box" }, url));
+          } catch (err) { status.textContent = err.message; }
+        },
+      }, "Create invite")) : null,
+    linkBox, status);
+}
+
+async function refreshBoot() {
+  state.boot = await api.get("/api/boot");
+  renderSidebar();
+}
+
+$("me-menu-btn").addEventListener("click", showMembersModal);
+
+boot();

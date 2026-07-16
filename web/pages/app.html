@@ -1,1 +1,38 @@
-<!-- stub -->
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>__TEAM_NAME__ · Jelly</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<div id="app" data-team-name="__TEAM_NAME__">
+  <aside id="sidebar" aria-label="Views">
+    <header id="team-head">
+      <span id="team-name">__TEAM_NAME__</span>
+      <button id="me-menu-btn" class="ghost" aria-label="Account menu">⋯</button>
+    </header>
+    <nav id="views" aria-label="Mail views"></nav>
+    <section id="side-mailboxes" aria-label="Mailboxes"></section>
+    <section id="side-labels" aria-label="Labels"></section>
+    <footer id="side-foot"></footer>
+  </aside>
+  <main id="list-pane" aria-label="Conversations">
+    <header id="list-head"><h1 id="list-title">Inbox</h1><span id="list-count"></span></header>
+    <div id="list" role="list"></div>
+  </main>
+  <section id="detail-pane" aria-label="Conversation">
+    <div id="detail-empty">Select a conversation</div>
+    <div id="detail" hidden>
+      <header id="detail-head"></header>
+      <div id="timeline"></div>
+      <footer id="composer"></footer>
+    </div>
+  </section>
+  <div id="modal-root"></div>
+</div>
+<script type="module" src="/static/app.js"></script>
+</body>
+</html>

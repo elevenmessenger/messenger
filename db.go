@@ -243,11 +243,11 @@ func now() int64 { return time.Now().UnixMilli() }
 // ---- members & auth --------------------------------------------------------
 
 type Member struct {
-	ID             int64  `json:"id"`
-	Name           string `json:"name"`
-	Email          string `json:"email"`
-	Role           string `json:"role"`
-	Active         bool   `json:"active"`
+	ID              int64  `json:"id"`
+	Name            string `json:"name"`
+	Email           string `json:"email"`
+	Role            string `json:"role"`
+	Active          bool   `json:"active"`
 	SignatureSealed string `json:"signature_sealed,omitempty"`
 }
 
