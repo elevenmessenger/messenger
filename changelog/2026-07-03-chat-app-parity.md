@@ -1,1 +1,0 @@
-🤖 Brought the newer chat engine up to parity with a few recent improvements: photos now open in the same pinch-to-zoom, rotate, and fly-in/out lightbox everywhere; the animated typing bubble shows correctly in one-to-one chats; and editing a message from the iOS/Mac app no longer gets confused about which chat you're editing in.

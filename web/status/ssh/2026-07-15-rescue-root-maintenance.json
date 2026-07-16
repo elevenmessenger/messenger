@@ -1,7 +1,0 @@
-{
-  "date": "2026-07-15",
-  "operator": "Paul Campbell",
-  "window": "06:00–06:45 UTC (approx)",
-  "why": "Rescue-system root maintenance (console-initiated, so it won't appear in the collector's session rows): restored operator write access to this ledger's entries dir and added the new milestones page to the status publisher's upload list.",
-  "refs": ["https://github.com/elevenmessenger/messenger/pull/966", "https://github.com/elevenmessenger/messenger/pull/971"]
-}

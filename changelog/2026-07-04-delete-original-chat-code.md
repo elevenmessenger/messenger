@@ -1,1 +1,0 @@
-🤖 Housekeeping: removed the last of the old chat screen's code now that the newer chat engine handles every conversation. Nothing changes for you — messages, replies, reactions, edits, photos and typing all work exactly as before — the app is just a little leaner under the hood.

@@ -1,7 +1,0 @@
-{
-  "date": "2026-07-15",
-  "operator": "Paul Campbell",
-  "window": "07:00–10:00 UTC (approx)",
-  "why": "Managed-AI rollout (Claude session over the operator tunnel): verified box state after the WireGuard flip, staged the new release binary, installed the usage-pipe and AI env additions via lchat-env-install, and restarted the control/cloud services to pick them up.",
-  "refs": ["https://github.com/elevenmessenger/messenger/pull/867", "https://github.com/elevenmessenger/messenger/pull/877"]
-}

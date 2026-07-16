@@ -1,1 +1,0 @@
-🤖 Attachment errors are clear again: an oversized photo, an oversized file (with the 25 MB limit), and an unsupported file type each show their own message instead of one generic “couldn’t add that file” — and an unsupported file no longer flashes a loading chip before the error.

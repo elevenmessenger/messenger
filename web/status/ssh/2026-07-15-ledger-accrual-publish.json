@@ -1,7 +1,0 @@
-{
-  "date": "2026-07-15",
-  "operator": "Paul Campbell",
-  "window": "00:40–01:00 UTC (approx)",
-  "why": "Ledger accrual publish: copied the freshly accrued carbon tally, the prompt-registry viewer and the new milestones page into the status-pages dir.",
-  "refs": ["https://github.com/elevenmessenger/messenger/pull/960", "https://github.com/elevenmessenger/messenger/pull/966"]
-}

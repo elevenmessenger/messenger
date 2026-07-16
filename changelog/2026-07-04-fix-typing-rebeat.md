@@ -1,1 +1,0 @@
-🤖 Fixed the typing indicator fading out too soon: if you paused mid-message with text still in the box, the other person would stop seeing that you were typing after a few seconds. Now it stays lit through those pauses and clears the moment you send, clear the box, or truly go idle.

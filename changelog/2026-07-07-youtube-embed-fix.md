@@ -1,1 +1,0 @@
-🤖 YouTube videos play in chat again — tapping a video no longer shows YouTube's "Video player configuration error". (YouTube started requiring embeds to say which site they're playing on; we now tell it just the site's address, nothing about your conversation.)

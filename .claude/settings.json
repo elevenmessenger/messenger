@@ -1,26 +1,3 @@
 {
-  "enabledPlugins": {
-    "stripe@claude-plugins-official": true,
-    "aikido@claude-plugins-official": true
-  },
-  "hooks": {
-    "SessionStart": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node tools/carbon-tally.mjs check 2>/dev/null || true",
-            "timeout": 15,
-            "statusMessage": "Checking carbon tally freshness"
-          },
-          {
-            "type": "command",
-            "command": "node tools/prompt-registry.mjs check 2>/dev/null || true",
-            "timeout": 15,
-            "statusMessage": "Checking prompt registry freshness"
-          }
-        ]
-      }
-    ]
-  }
+  "enabledPlugins": {}
 }

@@ -1,1 +1,0 @@
-🤖 Trimmed a little wasted work when new messages arrive: the newer chat engine no longer quietly re-decrypts and redraws each incoming message a second time behind the scenes. You won't see a difference beyond things staying that bit smoother on busy threads.

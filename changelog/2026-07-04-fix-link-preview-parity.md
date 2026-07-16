@@ -1,1 +1,0 @@
-🤖 Link previews in the newer chat engine now match the classic one: a link's host line shows an explicit port when there is one, and a preview that fails to load the first time retries the next time the message is shown instead of staying blank until a full reload.

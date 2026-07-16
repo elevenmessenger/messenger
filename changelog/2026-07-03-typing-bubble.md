@@ -1,1 +1,0 @@
-🤖 In one-to-one chats you'll now see the familiar animated dots bubble while the other person writes; groups still say who's typing by name. Bots also keep the indicator going for as long as they're composing, instead of it fading out mid-thought.

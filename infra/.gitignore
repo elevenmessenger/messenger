@@ -1,6 +1,0 @@
-# 🤖 Local OpenTofu working files — the lock file IS committed; provider
-# binaries, saved plans (may embed sensitive values), and any local state are not.
-**/.terraform/
-*.tfplan
-*.tfstate
-*.tfstate.*

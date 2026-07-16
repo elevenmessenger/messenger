@@ -1,1 +1,0 @@
-🤖 Eleven now just says "Sign in". The welcome and setup conversations stopped talking about passkeys and backups — the ask is one plain thing: sign in with Eleven so your access is safe. And if you choose "Not now", Eleven gives you one honest parting reminder at the end — with a Sign in button right there — instead of leaving it unsaid.

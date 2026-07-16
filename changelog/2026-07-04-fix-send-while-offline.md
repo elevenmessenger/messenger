@@ -1,1 +1,0 @@
-🤖 Your typed message is no longer lost if you hit send while the connection is dropping — the text (and any attachment or reply you had staged) now stays in the composer so you can send it the moment you reconnect. The send button also greys out while offline, just like it did before.

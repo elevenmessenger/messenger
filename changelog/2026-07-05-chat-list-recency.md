@@ -1,1 +1,0 @@
-🤖 Your chat list now keeps the most recent conversations on top, the way you'd expect: any chat with new activity floats up — including the one you're currently in, and ones you've just sent to. (Previously a chat only moved up when a message arrived while you were looking elsewhere.) Pinned chats still sit above the rest. A reminder firing floats its Reminders chat up too.

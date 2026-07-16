@@ -1,1 +1,0 @@
-🤖 Eleven now points new members at your open groups. If your space has open groups a newcomer could join, the welcome conversation ends with a mention and a "Browse open groups" button — straight into the directory.

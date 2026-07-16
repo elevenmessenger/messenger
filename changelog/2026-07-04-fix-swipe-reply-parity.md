@@ -1,1 +1,0 @@
-🤖 Swipe-to-reply on mini-app messages now behaves like the rest of the chat: a diagonal drag scrolls the conversation instead of accidentally starting a reply, and a swipe that gets interrupted (by an incoming call or notification) snaps the message back into place instead of leaving it stuck partway across.

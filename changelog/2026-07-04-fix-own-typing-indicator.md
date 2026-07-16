@@ -1,1 +1,0 @@
-🤖 Fixed your own typing indicator briefly showing to you in a brand-new chat: when you started typing in a fresh DM or group, your relayed typing beat could flash back at you as if someone else were typing. Now your own beat is always filtered out, so the indicator only ever shows when the other person is typing.

@@ -1,1 +1,0 @@
-🤖 Pasting into a quote keeps quoting. Start a line with "> " in the message box, then paste several lines, and every line comes in as part of the quote — just like the classic chat already did.

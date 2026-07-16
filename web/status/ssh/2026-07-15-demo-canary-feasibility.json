@@ -1,7 +1,0 @@
-{
-  "date": "2026-07-15",
-  "operator": "Paul Campbell",
-  "window": "14:30–15:00 UTC (approx)",
-  "why": "Demo-spaces canary feasibility (Claude session over the operator tunnel): one read-only inspection of /opt/lchat ownership and the lchat-home unit, to determine whether operators can place sibling binaries post-hardening. They can't (root-owned fixed paths) — which motivated the `lchat install` verb shipped alongside this entry.",
-  "refs": ["https://github.com/elevenmessenger/messenger/pull/883", "https://github.com/elevenmessenger/messenger/pull/979"]
-}
