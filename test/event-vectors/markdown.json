@@ -233,6 +233,39 @@
       ]
     },
     {
+      "name": "multiple_code_spans_with_link_like_content",
+      "input": "hello `example.com` and `other.com` OK?",
+      "plain": "hello example.com and other.com OK?",
+      "tree": [
+        {
+          "t": "p",
+          "children": [
+            {
+              "t": "text",
+              "text": "hello "
+            },
+            {
+              "t": "code",
+              "text": "example.com"
+            },
+            {
+              "t": "text",
+              "text": " and "
+            },
+            {
+              "t": "code",
+              "text": "other.com"
+            },
+            {
+              "t": "text",
+              "text": " OK?"
+            }
+          ]
+        }
+      ],
+      "note": "issue #818: two SEPARATE code spans, each ending at its own nearest closing backtick — not one span greedily spanning first-backtick to last-backtick. Neither domain-looking span autolinks; code content never re-parses."
+    },
+    {
       "name": "strike_single_tilde",
       "input": "~s~",
       "tree": [
