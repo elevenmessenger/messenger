@@ -38,6 +38,12 @@ import (
 // the cloud unit by systemd, but never by anything running as the lchat user.
 const controlTokenPath = "/etc/lchat/control.token"
 
+// controlSocketPath is the control daemon's unix socket: where controld listens
+// (runControld's -socket default below) AND where the control self-update dials
+// /healthz to confirm a freshly-swapped control binary came up. One source of
+// truth for both, and a var so tests can point the health probe at a temp socket.
+var controlSocketPath = envOr("LCHAT_CONTROL_SOCKET", "/run/lchat/control.sock")
+
 // freeDiskBytes reports the free space where instance DBs live. A var so tests
 // can simulate a full disk without filling one.
 var freeDiskBytes = func(path string) (uint64, error) {
@@ -102,6 +108,15 @@ func writeControlErr(w http.ResponseWriter, status int, code, msg string) {
 
 func (c *controld) handler() http.Handler {
 	mux := http.NewServeMux()
+	// Unauthenticated, state-free liveness+build probe. The box's own control
+	// self-update (controlSelfUpdate in updater.go) swaps THIS binary in place and
+	// then dials /healthz to confirm the new build actually came up before it
+	// commits — rolling the swap back if it can't. It has to answer the instant the
+	// HTTP listener binds, so it deliberately touches no DB/registry state a
+	// half-started process might still lack; it reveals only the compiled-in build
+	// string, and only over the root-only control socket. No token: the swap probe
+	// runs in the same already-root updater and there's nothing here worth gating.
+	mux.HandleFunc("GET /healthz", c.healthzHandler)
 	mux.HandleFunc("POST /instances", c.auth(c.createHandler))
 	mux.HandleFunc("DELETE /instances/{host}", c.auth(c.deleteHandler))
 	mux.HandleFunc("GET /instances/{host}/stats", c.auth(c.statsHandler))
@@ -111,6 +126,14 @@ func (c *controld) handler() http.Handler {
 	mux.HandleFunc("POST /instances/{host}/replication", c.auth(c.replicationHandler))
 	mux.HandleFunc("POST /instances/{host}/materialize", c.auth(c.materializeHandler))
 	return mux
+}
+
+// healthzHandler answers the control self-update's health probe with the running
+// control binary's build id. It touches nothing on c (no registry, no disk) so a
+// process that has only just bound its listener still answers — see the route
+// registration in handler() for the full why, including why it's unauthenticated.
+func (c *controld) healthzHandler(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"build": buildVersion})
 }
 
 // replicationHandler records one instance's replication class on its registry
@@ -592,7 +615,7 @@ func bearerTokenHeader(r *http.Request) string {
 func runControld(args []string) {
 	fs := flag.NewFlagSet("controld", flag.ExitOnError)
 	registryPath := fs.String("registry", envOr("LCHAT_REGISTRY", "/data/registry.db"), "router registry SQLite path")
-	socketPath := fs.String("socket", envOr("LCHAT_CONTROL_SOCKET", "/run/lchat/control.sock"), "unix socket to serve the control API on")
+	socketPath := fs.String("socket", controlSocketPath, "unix socket to serve the control API on")
 	tokenFile := fs.String("token-file", envOr("LCHAT_CONTROL_TOKEN_FILE", controlTokenPath), "file holding the control bearer token")
 	maxInstances := fs.Int("max-instances", envInt("LCHAT_MAX_INSTANCES", 40), "refuse creation beyond this many instances on the box (materialized only under -hibernate-creates)")
 	minFreeGB := fs.Int("min-free-gb", envInt("LCHAT_MIN_FREE_GB", 5), "refuse creation when the data disk has less than this free (GB)")
