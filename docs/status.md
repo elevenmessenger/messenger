@@ -580,6 +580,78 @@ A new operator key = add its fingerprint to `web/status/ssh-operators.json` by
 PR *and* re-scp it, or their sessions publish as `unknown key`. Rotating the
 box's SSH setup doesn't touch the ledger — it only reads the journal.
 
+## The fleet hardening dashboard
+
+🤖 Per box in the mesh, whether SSH is locked down — on the public record
+(`hardening.html` + `hardening.json`), the access ledger's transparency idea
+one level down at the machines themselves. Prompted by the fleet growing a
+second mesh box that could still have public SSH / root login open: an
+unhardened box must be *visible*, not buried in an operator's head. Two halves,
+mirroring the ledger's automatic-truth split:
+
+- **The local self-read (authoritative).** `deploy/hardening-posture.sh`
+  (installed at exactly `/opt/lchat/hardening-posture.sh`, run every 5 minutes
+  by `lchat-hardening.timer`, as root) reads the **local** box's own posture
+  from its OS: `ufw status` → `firewall_ssh_scope` (`wireguard-only` when port
+  22 is allowed only over `wg0` and there is no bare public rule /
+  `internet-facing` the moment a bare `22/tcp … ALLOW … Anywhere` rule exists /
+  `unknown` when ufw is inactive or unreadable), `sshd -T` → `root_login` +
+  `password_auth`, `systemctl is-active unattended-upgrades` → `auto_updates`,
+  `ip link show wg0` → `wireguard`, and the ufw first line → `firewall_active`.
+  A box is the truth about *itself*.
+- **The peer `:22` probe (a vantage-dependent hint).** The same run enumerates
+  the mesh — membership objects in the hibernation bucket
+  (`LCHAT_HIBERNATE_BUCKET`/`_PREFIX`/`_REGION` from `/data/router.env`, listed
+  under `<prefix>/mesh/members/`, joined to `<prefix>/mesh/members-stats/` for
+  each box's whimsical `label` + coarse `region`, exactly as
+  `status-publish.sh`'s `mesh_peer_boxes` reads them) — and probes each **peer**
+  box's port 22 from the outside: a connect-and-banner-grab, never a login.
+  Because an external probe only sees the fleet from the probing box's vantage
+  (a firewall may admit one box and deny another), it is read conservatively:
+  only a returned `SSH-…` banner is a confident **exposed**; a clean refusal or
+  a connect timeout is **not reachable**; a completed connection with no SSH
+  banner — or anything that isn't a clean refusal — is **inconclusive**, a warn
+  state, never a pass. The self box uses its *local* read (it never self-probes
+  `:22` — that would hairpin through its own NAT).
+
+`hardening.json` is `{generated, boxes:[…]}`, boxes **sorted problems-first**
+(internet-facing, then unknown, then hardened), each `{label, region, is_self,
+ssh_internet_facing, detail, …sub-states…, source}`. **No hostnames ever** — a
+peer's real host is read only to point the probe and dies in the process; a box
+is named by the same whimsical `label` the Fleet page shows.
+
+**The contract (enforced page-wide): unknown is loud, never a guessed pass.** A
+signal the collector can't read is `"unknown"` (or a JSON `null`
+`ssh_internet_facing`) and `hardening.html` renders it as a bordered warn chip —
+an unreadable firewall or an un-self-reported peer must look *unresolved*, not
+green. **The honest caveat** (in the page's policy card, the same framing as
+`ssh.html`): the box publishes its own report, so this is transparency, not
+tamper-proof forensics; the outside `:22` probe is a best-effort hint, and the
+definitive answer for any box is that box self-reading its own ufw once it runs
+the collector. The bucket is versioned, so after-the-fact edits leave history.
+
+Deploying it (the box side; needs `jq` — `apt install jq`):
+
+1. `scp deploy/hardening-posture.sh root@<box>:/opt/lchat/` (the unit's
+   `ExecStart` expects that exact path) and
+   `scp deploy/systemd/lchat-hardening.{service,timer} root@<box>:/etc/systemd/system/`.
+2. `ssh root@<box> 'systemctl daemon-reload && systemctl enable --now lchat-hardening.timer'`.
+3. Stage the viewer page with the other status pages:
+   `scp web/status/hardening.html root@<box>:/opt/lchat/status-pages/`. The
+   collector uploads it (and `hardening.json`) to the status bucket on its next
+   pass; the shared `status.css` is already published by `status-publish.sh`.
+4. **Verify**: `systemctl list-timers lchat-hardening.timer`,
+   `journalctl -u lchat-hardening -n 20`, then load `hardening.html`. The
+   collector reads mesh membership with the same `/data/status.env` creds it
+   uploads with, so those creds need read access to the hibernation bucket — the
+   same read `status-publish.sh`'s Fleet page already relies on.
+
+Test mode is documented in the script header: point every input at a fixture
+(`HARDENING_UFW_CMD`, `HARDENING_SSHD_CMD`, `HARDENING_SYSTEMCTL_CMD`,
+`HARDENING_IP_CMD`, `HARDENING_ROUTER_ENV`, `HARDENING_MEMBERS_FILE`), pin
+`HARDENING_NOW`, set `HARDENING_NO_UPLOAD=1`, and it builds `hardening.json`
+without touching the box, S3, or the network — no `:22` probe, no upload.
+
 ## Install (router box)
 
 1. **Apply the infra** (deliberate, named — not yet applied):

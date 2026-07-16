@@ -1,8 +1,8 @@
 /* 🤖 Shared stylesheet for the public status pages (web/status/*.html): fleet,
    income & expenditure, tier economics, security, carbon, contributors, the
-   prompt ledger, and the SSH access ledger.
+   prompt ledger, the SSH access ledger, and the fleet hardening posture.
    ONE design system — the design tokens, the reset, and every component the
-   pages share (the brand masthead, the eight-item nav, tiles, the single-series
+   pages share (the brand masthead, the nine-item nav, tiles, the single-series
    bar list, notes, the "couldn't load" alert, footer). Each page <link>s this
    and keeps only a SMALL inline <style> for its own unique bits.
 
@@ -57,7 +57,7 @@ header img { width: 44px; height: 44px; border-radius: 10px; }
 header h1 { font-size: 22px; font-weight: 650; }
 header .brand { color: var(--ink-2); font-size: 14px; }
 
-/* The status nav — a horizontal stepper through the eight public dashboards,
+/* The status nav — a horizontal stepper through the nine public dashboards,
    wrapping onto more rows on narrow widths. The current page is a non-link,
    marked aria-current and bolded, so weight (not color alone) carries it. */
 nav.status-nav { display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: 14px; margin: 8px 0 14px; }
