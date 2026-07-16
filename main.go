@@ -2925,6 +2925,7 @@ func (s *Server) uploadBlob(w http.ResponseWriter, r *http.Request) {
 	// integrity anchor the blob mirror/audit sweeps verify against (#992).
 	blob, err := s.db.blobs.create()
 	if err != nil {
+		log.Printf("upload: blob create: %v", err)
 		httpError(w, http.StatusInternalServerError, "storage error")
 		return
 	}
@@ -2948,6 +2949,7 @@ func (s *Server) uploadBlob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := blob.commit(id); err != nil {
+		log.Printf("upload: blob commit %s: %v", id, err)
 		httpError(w, http.StatusInternalServerError, "storage error")
 		return
 	}
