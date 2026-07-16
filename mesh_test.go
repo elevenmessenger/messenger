@@ -34,14 +34,15 @@ import (
 // between boxes it plays the bucket; rec (optional) feeds a fakeBackend's
 // order log so drain tests can pin event ordering.
 type fakeMeshStore struct {
-	mu    sync.Mutex
-	beats map[string]time.Time
-	now   func() time.Time
-	rec   func(ev string)
+	mu      sync.Mutex
+	beats   map[string]time.Time
+	domains map[string][]string // peer → advertised domains; absent = never published (unrestricted)
+	now     func() time.Time
+	rec     func(ev string)
 }
 
 func newFakeMeshStore(now func() time.Time) *fakeMeshStore {
-	return &fakeMeshStore{beats: make(map[string]time.Time), now: now}
+	return &fakeMeshStore{beats: make(map[string]time.Time), domains: make(map[string][]string), now: now}
 }
 
 func (s *fakeMeshStore) Put(_ context.Context, peer string) error {
@@ -74,6 +75,25 @@ func (s *fakeMeshStore) Delete(_ context.Context, peer string) error {
 		rec("hb-delete")
 	}
 	return nil
+}
+
+func (s *fakeMeshStore) PutDomains(_ context.Context, peer string, domains []string) error {
+	s.mu.Lock()
+	// copy so a later mutation of the caller's slice can't reach back in
+	cp := append([]string(nil), domains...)
+	s.domains[peer] = cp
+	s.mu.Unlock()
+	return nil
+}
+
+func (s *fakeMeshStore) GetDomains(_ context.Context, peer string) ([]string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d, ok := s.domains[peer]
+	if !ok {
+		return nil, nil // never published → unrestricted, like a missing S3 object
+	}
+	return append([]string(nil), d...), nil
 }
 
 func (s *fakeMeshStore) setBeat(peer string, at time.Time) {
@@ -416,6 +436,103 @@ func TestMeshDomainScopingBypassesHRW(t *testing.T) {
 	}
 	if !m.owns(outOfScope) {
 		t.Fatalf("out-of-scope host %q: owns() = false — the due-wake gate would wrongly skip it", outOfScope)
+	}
+}
+
+// Per-country scoping — the deadlock the dev mesh surfaced. Two boxes serve
+// DIFFERENT domains (an `ie` box and an `fi` box). Raw HRW over both boxes can
+// name the fi box owner of an ie host, which the fi box then refuses as out of
+// its own scope — a blackhole. candidatesFor narrows placement to boxes whose
+// advertised domains cover the host, so the ie box keeps every ie host (it is
+// the only candidate) even when raw HRW would have handed it away. This is what
+// makes each box the reliable HTTP-01 authority for its own country.
+func TestMeshPerCountryCandidateScoping(t *testing.T) {
+	clk := &fakeClock{t: time.Unix(1_700_000_000, 0)}
+	store := newFakeMeshStore(clk.now)
+	a := newMesh("http://a", store, []string{"ie.dev.11ch.at"})
+	a.now = clk.now
+	b := newMesh("http://b", store, []string{"fi.dev.11ch.at"})
+	b.now = clk.now
+
+	// Both beat so each publishes its domains and then refreshes the other's:
+	// a's second beat is the one that reads b's now-published domains.
+	a.beat()
+	b.beat()
+	a.beat()
+	b.beat()
+
+	boxes := []string{"http://a", "http://b"}
+
+	// An ie.dev host that RAW HRW (domain-blind) hands to the fi box b — the
+	// exact deadlock case, since b would refuse it as outside its own scope.
+	var ieHost string
+	for i := 0; ; i++ {
+		h := fmt.Sprintf("space-%d.ie.dev.11ch.at", i)
+		if hrwOwner(h, boxes) == "http://b" {
+			ieHost = h
+			break
+		}
+	}
+	if got := a.candidatesFor(ieHost); len(got) != 1 || got[0] != "http://a" {
+		t.Fatalf("candidatesFor(%s) on a = %v, want just a (the only ie-serving box)", ieHost, got)
+	}
+	if !a.owns(ieHost) {
+		t.Fatalf("a does not own %s — per-country scoping failed (raw HRW picked b)", ieHost)
+	}
+	if _, remote := a.remoteOwner(ieHost); remote {
+		t.Fatalf("a proxied %s to a box that can't serve it — deadlock not fixed", ieHost)
+	}
+	// b never even hashes an ie.dev host: it's outside b's own domains, so
+	// inScope is false and b resolves it locally (never proxies it).
+	if _, remote := b.remoteOwner(ieHost); remote {
+		t.Fatalf("b proxied an out-of-its-scope host %s", ieHost)
+	}
+
+	// Symmetric: an fi.dev host raw HRW hands to a; b must keep it.
+	var fiHost string
+	for i := 0; ; i++ {
+		h := fmt.Sprintf("space-%d.fi.dev.11ch.at", i)
+		if hrwOwner(h, boxes) == "http://a" {
+			fiHost = h
+			break
+		}
+	}
+	if got := b.candidatesFor(fiHost); len(got) != 1 || got[0] != "http://b" {
+		t.Fatalf("candidatesFor(%s) on b = %v, want just b", fiHost, got)
+	}
+	if !b.owns(fiHost) {
+		t.Fatalf("b does not own %s — per-country scoping failed", fiHost)
+	}
+}
+
+// Backward compatibility: a peer that never advertises domains (an old box mid
+// rollout, or any box that predates the sibling object) reads as unrestricted —
+// a candidate for every in-scope host, exactly the pre-scoping behavior. So a
+// same-wildcard mesh where one box hasn't published yet still proxies normally.
+func TestMeshUnpublishedPeerIsUnrestricted(t *testing.T) {
+	clk := &fakeClock{t: time.Unix(1_700_000_000, 0)}
+	store := newFakeMeshStore(clk.now)
+	a := newMesh("http://a", store, []string{"11ch.at"})
+	a.now = clk.now
+
+	// An old peer b: heartbeat present, but it never PutDomains.
+	store.setBeat("http://b", clk.now())
+	a.beat() // a fetches b's domains → missing object → nil → unrestricted
+
+	boxes := []string{"http://a", "http://b"}
+	var theirs string
+	for i := 0; ; i++ {
+		h := fmt.Sprintf("space-%d.11ch.at", i)
+		if hrwOwner(h, boxes) == "http://b" {
+			theirs = h
+			break
+		}
+	}
+	if got := a.candidatesFor(theirs); len(got) != 2 {
+		t.Fatalf("candidatesFor with an unpublished peer = %v, want both boxes (unrestricted)", got)
+	}
+	if peer, remote := a.remoteOwner(theirs); !remote || peer != "http://b" {
+		t.Fatalf("remoteOwner with an unpublished peer = %q,%v; want b,true (unrestricted)", peer, remote)
 	}
 }
 

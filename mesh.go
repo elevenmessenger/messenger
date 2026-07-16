@@ -39,7 +39,21 @@ package main
 //     matching TLS cert for (typically the same domains as
 //     LCHAT_WILDCARD_DOMAINS's ACME DNS-01 cert, which — unlike per-host
 //     HTTP-01 — any box can obtain independently of which box DNS currently
-//     points at).
+//     points at). Two layers: a box only hashes hosts under ITS OWN domains
+//     (inScope), AND the HRW candidate set for such a host is narrowed to the
+//     boxes that actually serve it (candidatesFor). Each box advertises its
+//     domains via a sibling S3 object (heartbeat.go's PutDomains/GetDomains,
+//     kept off the hot List path like the stats sibling); every box learns
+//     every peer's domains and scopes placement to boxes whose domains cover
+//     the host. When the whole mesh serves one wildcard (prod today: two boxes,
+//     both *.11ch.at) this is a no-op — every box covers every host, so the
+//     candidate set is the full membership. It only bites in a per-country mesh
+//     (an `ie` box serving `ie.<...>`, an `fi` box serving `fi.<...>`): an `ie`
+//     host is placed only among `ie`-serving boxes, so the owner can obtain its
+//     cert and holds its row — no deadlock where HRW names a box that then
+//     refuses the host as outside its own scope. A peer that never advertises
+//     domains (an old box mid-rollout) reads as unrestricted — a candidate for
+//     every host, exactly the pre-scoping behavior.
 //
 // Drain (activatorSvc.shutdown) deletes the heartbeat FIRST, then checkpoints
 // and releases as today — peers take over immediately, and deploys, box
@@ -98,6 +112,11 @@ type meshStore interface {
 	Put(ctx context.Context, peer string) error
 	List(ctx context.Context) ([]activator.Heartbeat, error)
 	Delete(ctx context.Context, peer string) error
+	// PutDomains publishes this box's served domains; GetDomains reads a peer's
+	// (a missing object → (nil, nil), meaning "unrestricted"). Sibling objects
+	// off the hot List path — see candidatesFor.
+	PutDomains(ctx context.Context, peer string, domains []string) error
+	GetDomains(ctx context.Context, peer string) ([]string, error)
 }
 
 type meshSvc struct {
@@ -109,10 +128,12 @@ type meshSvc struct {
 	staleAfter time.Duration
 	now        func() time.Time // a seam for the unit tests' clock
 
-	mu      sync.Mutex
-	members []activator.Heartbeat // last LIST; staleness applied at read time
-	proxies map[string]*httputil.ReverseProxy
-	started bool
+	mu          sync.Mutex
+	members     []activator.Heartbeat // last LIST; staleness applied at read time
+	domainCache map[string][]string   // peer URL → its advertised domains (last beat); absent/nil = unrestricted. See candidatesFor.
+	published   bool                  // have we successfully PUT our own domains at least once? (retried until true)
+	proxies     map[string]*httputil.ReverseProxy
+	started     bool
 
 	stopCh chan struct{}
 	done   chan struct{}
@@ -208,6 +229,25 @@ func (m *meshSvc) beat() {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
+	// Publish our served domains BEFORE the heartbeat, once (retried until it
+	// lands): a peer that sees our heartbeat then fetches our domains must find
+	// them already present, so a genuine NoSuchKey unambiguously means "old box,
+	// never advertises" (unrestricted). Domains are static for our lifetime, so
+	// one successful PUT suffices — no per-beat write, matching the heartbeat's
+	// cost discipline. If it fails we still beat (visible, treated as
+	// unrestricted meanwhile) and retry next beat.
+	m.mu.Lock()
+	published := m.published
+	m.mu.Unlock()
+	if !published {
+		if err := m.store.PutDomains(ctx, m.self, m.domains); err != nil {
+			log.Printf("mesh: publish domains failed: %v — retrying next beat; peers treat this box as unrestricted meanwhile", err)
+		} else {
+			m.mu.Lock()
+			m.published = true
+			m.mu.Unlock()
+		}
+	}
 	if err := m.store.Put(ctx, m.self); err != nil {
 		log.Printf("mesh: heartbeat put failed: %v — peers will see this box stale after %s", err, m.staleAfter)
 	}
@@ -216,8 +256,28 @@ func (m *meshSvc) beat() {
 		log.Printf("mesh: membership list failed: %v — keeping the last known view", err)
 		return
 	}
+	// Refresh each live peer's advertised domains. This is O(boxes) — one GET
+	// per peer, never per instance — the same order as the LIST itself, so it
+	// doesn't reintroduce the per-member fetch the heartbeat design avoids. A
+	// peer with no domains object reads as nil (unrestricted). Rebuilt fresh
+	// every beat, so a peer converges within one beat of publishing (no stale
+	// "cached nil forever" trap), and a fetch error just omits that peer this
+	// beat (unrestricted until the next).
+	cache := make(map[string][]string, len(members))
+	for _, hb := range members {
+		if hb.Peer == m.self {
+			continue
+		}
+		doms, err := m.store.GetDomains(ctx, hb.Peer)
+		if err != nil {
+			log.Printf("mesh: fetch domains for %s failed: %v — treating as unrestricted this beat", hb.Peer, err)
+			continue
+		}
+		cache[hb.Peer] = doms
+	}
 	m.mu.Lock()
 	m.members = members
+	m.domainCache = cache
 	m.mu.Unlock()
 }
 
@@ -302,27 +362,56 @@ func hostInDomains(host string, domains []string) bool {
 	return false
 }
 
-// owns reports whether this box is host's HRW owner in the live member set —
-// the due-time sweeper's gate: only the owner due-wakes a host. Out-of-scope
-// hosts always report true: this box is the only one ever asked about them
-// (see inScope), so there is nothing to arbitrate.
+// candidatesFor is the live boxes eligible to OWN host — the HRW candidate set,
+// narrowed from full membership to boxes that actually serve host's domain. Self
+// counts when host is under our own domains (authoritative locally, m.domains);
+// a peer counts when its last-advertised domains cover host, OR when it has no
+// advertised domains at all (nil in the cache — an old box, or one still
+// publishing), which reads as unrestricted so pre-scoping single-domain meshes
+// behave exactly as before. hostInDomains(host, nil) is true, so an absent/nil
+// cache entry naturally admits the peer. Callers gate on inScope(host) first, so
+// self is always among the candidates and the set is never empty here.
+func (m *meshSvc) candidatesFor(host string) []string {
+	live := m.liveBoxes()
+	m.mu.Lock()
+	cache := m.domainCache
+	m.mu.Unlock()
+	out := make([]string, 0, len(live))
+	for _, box := range live {
+		if box == m.self {
+			if hostInDomains(host, m.domains) {
+				out = append(out, box)
+			}
+			continue
+		}
+		if hostInDomains(host, cache[box]) { // nil (absent) → unrestricted → admitted
+			out = append(out, box)
+		}
+	}
+	return out
+}
+
+// owns reports whether this box is host's HRW owner among the boxes that serve
+// host (candidatesFor) — the due-time sweeper's gate: only the owner due-wakes a
+// host. Out-of-scope hosts always report true: this box is the only one ever
+// asked about them (see inScope), so there is nothing to arbitrate.
 func (m *meshSvc) owns(host string) bool {
 	if !m.inScope(host) {
 		return true
 	}
-	return hrwOwner(host, m.liveBoxes()) == m.self
+	return hrwOwner(host, m.candidatesFor(host)) == m.self
 }
 
-// remoteOwner returns the peer to proxy host to when its HRW owner is another
-// live box. ok=false means serve locally: host is out of mesh scope, we are
-// the owner, or the previous owner is dead/stale (it's out of the member set,
-// so the hash has already reassigned — possibly to us — and a local wake is
-// the failover).
+// remoteOwner returns the peer to proxy host to when its HRW owner (among the
+// boxes that serve host) is another live box. ok=false means serve locally: host
+// is out of mesh scope, we are the owner, or the previous owner is dead/stale
+// (it's out of the member set, so the hash has already reassigned — possibly to
+// us — and a local wake is the failover).
 func (m *meshSvc) remoteOwner(host string) (peer string, ok bool) {
 	if !m.inScope(host) {
 		return "", false
 	}
-	if o := hrwOwner(host, m.liveBoxes()); o != m.self {
+	if o := hrwOwner(host, m.candidatesFor(host)); o != "" && o != m.self {
 		return o, true
 	}
 	return "", false

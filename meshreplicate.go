@@ -175,8 +175,12 @@ func fanOutMeshRoute(hc *hibernateConfig, route Route) {
 	if err != nil || mesh == nil || !mesh.inScope(route.Host) {
 		return
 	}
-	mesh.beat() // one synchronous PUT+LIST for a fresh membership view
-	for _, peer := range mesh.liveBoxes() {
+	mesh.beat() // one synchronous PUT+LIST(+domains) for a fresh membership view
+	// Replicate only to boxes that actually serve this host's domain — the same
+	// candidate set HRW places over. In a single-wildcard mesh this is the whole
+	// membership (unchanged); in a per-country mesh an `ie` route never lands a
+	// dead row on an `fi` box that could neither serve nor cert it.
+	for _, peer := range mesh.candidatesFor(route.Host) {
 		if peer == mesh.self {
 			continue
 		}

@@ -45,3 +45,31 @@ func TestStatsKeySibling(t *testing.T) {
 		t.Fatalf("stats key %q should live under %q", statsKey, s.prefix+"-stats/")
 	}
 }
+
+// domainsKey, like statsKey, is a SIBLING of the membership heartbeat — its own
+// prefix, never nested under the plain membership prefix, so the hot List path
+// never picks up a domains object as a phantom member. It must also be distinct
+// from the stats sibling.
+func TestDomainsKeySibling(t *testing.T) {
+	s := &HeartbeatStore{prefix: "prod"}
+	peer := "https://box-b.internal"
+
+	hbKey := s.key(peer)
+	domKey := s.domainsKey(peer)
+
+	if domKey == hbKey || domKey == s.statsKey(peer) {
+		t.Fatalf("domains key %q must differ from the heartbeat and stats keys", domKey)
+	}
+	if strings.HasPrefix(domKey, s.prefix+"/") {
+		t.Fatalf("domains key %q must not live under the plain membership prefix %q", domKey, s.prefix)
+	}
+	if !strings.HasPrefix(domKey, s.prefix+"-domains/") {
+		t.Fatalf("domains key %q should live under %q", domKey, s.prefix+"-domains/")
+	}
+	// The leaf is the same base64url(peer) encoding, so it round-trips like the
+	// heartbeat key — a domains object is unambiguously attributable to its box.
+	leaf := domKey[len(s.prefix+"-domains/"):]
+	if got, err := decodeHeartbeatKey(leaf); err != nil || got != peer {
+		t.Fatalf("domains key leaf round-trip: got %q, %v", got, err)
+	}
+}

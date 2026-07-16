@@ -23,7 +23,9 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"path"
 	"strings"
 	"time"
@@ -31,6 +33,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	awss3 "github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/smithy-go"
 )
 
 // Heartbeat is one box's liveness record in the mesh membership prefix.
@@ -184,4 +187,73 @@ func (s *HeartbeatStore) Delete(ctx context.Context, peer string) error {
 		Key:    aws.String(s.key(peer)),
 	})
 	return err
+}
+
+// domainsKey is a SIBLING object next to the heartbeat, under a separate
+// "<prefix>-domains/" path — like statsKey, kept OUT of the heartbeat body so
+// the hot membership List (one call, no per-member GETs) stays body-free. A
+// box's served domains (LCHAT_MESH_DOMAINS) are static for its lifetime, so it
+// is written once (mesh.beat's publish-once guard); peers re-read it per beat
+// but that's O(boxes), not O(instances) — the same order as the List itself.
+func (s *HeartbeatStore) domainsKey(peer string) string {
+	return path.Join(s.prefix+"-domains", encodeHeartbeatKey(peer))
+}
+
+// PutDomains publishes this box's served domains, so peers can scope HRW
+// placement to boxes that actually serve a host (mesh.go § per-country
+// placement). Called once at mesh start; domains don't change at runtime.
+func (s *HeartbeatStore) PutDomains(ctx context.Context, peer string, domains []string) error {
+	body, err := json.Marshal(domains)
+	if err != nil {
+		return err
+	}
+	_, err = s.client.PutObject(ctx, &awss3.PutObjectInput{
+		Bucket: aws.String(s.bucket),
+		Key:    aws.String(s.domainsKey(peer)),
+		Body:   bytes.NewReader(body),
+	})
+	return err
+}
+
+// GetDomains reads a peer's published domains. A MISSING object returns
+// (nil, nil) — not an error — meaning "unrestricted": a box that predates
+// domain advertisement (or hasn't published yet) is a candidate for every
+// host, exactly the pre-scoping behaviour, so a mixed-version mesh degrades
+// safely.
+func (s *HeartbeatStore) GetDomains(ctx context.Context, peer string) ([]string, error) {
+	out, err := s.client.GetObject(ctx, &awss3.GetObjectInput{
+		Bucket: aws.String(s.bucket),
+		Key:    aws.String(s.domainsKey(peer)),
+	})
+	if err != nil {
+		if s3NotFound(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	defer out.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(out.Body, 8<<10))
+	if err != nil {
+		return nil, err
+	}
+	var domains []string
+	if err := json.Unmarshal(raw, &domains); err != nil {
+		return nil, err
+	}
+	return domains, nil
+}
+
+// s3NotFound folds the shapes a missing object answers with (NoSuchKey on GET,
+// NotFound on HEAD, bare 404 from S3-compatibles) into one test — the activator
+// package's copy of the root package's helper (can't import across the boundary
+// without a cycle). A missing domains object means "unrestricted", not an error.
+func s3NotFound(err error) bool {
+	var apiErr smithy.APIError
+	if errors.As(err, &apiErr) {
+		switch apiErr.ErrorCode() {
+		case "NoSuchKey", "NotFound", "404":
+			return true
+		}
+	}
+	return false
 }
