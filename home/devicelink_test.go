@@ -130,6 +130,29 @@ func TestDeviceLinkPerUserCap(t *testing.T) {
 	}
 }
 
+func TestDeviceLinkIDNeverClobberedAcrossUsers(t *testing.T) {
+	ts, s := newTestServer(t)
+	_, tok := seedUser(t, s)
+	_, tok2 := seedUser(t, s)
+	id, wrapped, claimSecret, claimHash := linkFixture(0)
+
+	if r := do(t, "POST", ts.URL+"/api/device-links", tok, nil, mintBody(id, wrapped, claimHash)); r.StatusCode != http.StatusCreated {
+		t.Fatalf("mint: want 201, got %d", r.StatusCode)
+	}
+	// Another user re-minting the same id is refused — the original survives.
+	other := hashToken("attacker-claim")
+	if r := do(t, "POST", ts.URL+"/api/device-links", tok2, nil, mintBody(id, strings.Repeat("B", 64), other)); r.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("cross-user re-mint: want 429, got %d", r.StatusCode)
+	}
+	// The same user re-minting (an idempotent retry) is fine.
+	if r := do(t, "POST", ts.URL+"/api/device-links", tok, nil, mintBody(id, wrapped, claimHash)); r.StatusCode != http.StatusCreated {
+		t.Fatalf("same-user re-mint: want 201, got %d", r.StatusCode)
+	}
+	if r := do(t, "POST", ts.URL+"/api/device-links/claim", "", nil, claimBody(id, claimSecret)); r.StatusCode != http.StatusOK {
+		t.Fatalf("claim after retry: want 200, got %d", r.StatusCode)
+	}
+}
+
 func TestDeviceLinkPageServes(t *testing.T) {
 	ts, _ := newTestServer(t)
 	r := do(t, "GET", ts.URL+"/link", "", nil, nil)

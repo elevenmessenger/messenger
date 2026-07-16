@@ -62,11 +62,17 @@ func (d *deviceLinks) purgeLocked() {
 	}
 }
 
-// mint records a link. full=true when a cap refused it.
+// mint records a link. full=true when a cap refused it. Re-minting the same
+// id is allowed only for its own user (an idempotent client retry); another
+// user's id can't be clobbered — free insurance, since colliding a 256-bit
+// HKDF id without knowing its T shouldn't be possible anyway.
 func (d *deviceLinks) mint(userID, id, wrapped, claimHash string) (full bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.purgeLocked()
+	if existing, ok := d.byID[id]; ok && existing.userID != userID {
+		return true
+	}
 	if len(d.byID) >= deviceLinkCap {
 		return true
 	}

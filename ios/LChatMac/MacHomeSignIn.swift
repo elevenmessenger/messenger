@@ -134,7 +134,16 @@ final class MacHomeSignIn: ObservableObject {
 
     /// The always-alive model (RootView's) that receives sign-in links opened
     /// via the custom scheme — there's no pending request to route those by.
-    static weak var linkReceiver: MacHomeSignIn?
+    /// A link that arrives before RootView registers (a cold launch straight
+    /// from the /link page) parks here and is consumed at registration.
+    static weak var linkReceiver: MacHomeSignIn? {
+        didSet {
+            guard let model = linkReceiver, let (raw, app) = pendingLink else { return }
+            pendingLink = nil
+            Task { await model.consumeSignInLink(raw, into: app) }
+        }
+    }
+    private static var pendingLink: (raw: String, app: MacAppState)?
 
     /// Routes the custom-scheme callbacks (LChatMacApp.onOpenURL). Returns
     /// whether the URL was ours (claimed even when nothing is pending, so it
@@ -142,8 +151,11 @@ final class MacHomeSignIn: ObservableObject {
     static func handleCallback(_ url: URL, into app: MacAppState) -> Bool {
         if url.host == "home-link" {
             // The /link page's "Open in Eleven": same consume as a paste.
-            guard let model = linkReceiver else { return true }
             let raw = url.absoluteString
+            guard let model = linkReceiver else {
+                pendingLink = (raw, app)
+                return true
+            }
             Task { await model.consumeSignInLink(raw, into: app) }
             return true
         }
