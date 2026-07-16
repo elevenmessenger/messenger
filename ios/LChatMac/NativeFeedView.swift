@@ -286,6 +286,16 @@ struct NativeFeedView: View {
     // grace, so a cached/fast load never flashes an empty ring.
     @State private var videoDownload: (id: String, progress: Double)?
 
+    // Jump-to-latest: shown once the reader has scrolled a MODERATE distance
+    // up — much wider than the 150pt auto-pin slack used elsewhere in this
+    // file, so the button doesn't appear for merely reading the newest
+    // couple of messages. Toggled by the sentinel's geometry probe below,
+    // written only on the boolean's actual edges (not every scroll tick) so
+    // it never becomes another per-frame @Published-style re-render source
+    // (see the FrameStore comment above on why `frames` itself isn't state).
+    @State private var jumpButtonVisible = false
+    static let jumpButtonGap: CGFloat = 400
+
     var body: some View {
         ScrollViewReader { proxy in
             // A ScrollView + LazyVStack, NOT a List: List's NSTableView-backed
@@ -393,6 +403,23 @@ struct NativeFeedView: View {
                 // Short chats read from the TOP: without this the bottom
                 // anchor bottom-aligns content shorter than the viewport.
                 .frame(minHeight: max(0, viewportHeight), alignment: .top)
+                // Jump-button geometry probe: the CONTAINER's frame, not the
+                // bottom sentinel's — a leaf row gets pruned by LazyVStack
+                // once it's far enough off-screen (see the per-row probe
+                // above, which does exactly that on .onDisappear), so reading
+                // gap off the sentinel would freeze the wrong value the
+                // moment it's culled, well before a real "moderate scroll"
+                // threshold. The VStack's own extent is never culled — SwiftUI
+                // needs it for the scroll math regardless of which rows are
+                // realised — so its maxY always reflects the true content
+                // bottom. State only flips at the threshold crossing, so
+                // scrolling itself never re-renders the feed.
+                .background(GeometryReader { g in
+                    let gap = g.frame(in: .named("feed")).maxY - frames.viewport.height
+                    Color.clear
+                        .onAppear { updateJumpButtonVisible(gap: gap) }
+                        .onChange(of: gap) { _, gap in updateJumpButtonVisible(gap: gap) }
+                })
             }
             .coordinateSpace(name: "feed")
             .background(GeometryReader { g in
@@ -519,6 +546,28 @@ struct NativeFeedView: View {
                     ProgressView().controlSize(.small)
                 }
             }
+            // Jump-to-latest (web parity): bottom-right of the feed, shown
+            // once jumpButtonVisible flips (the sentinel probe above).
+            .overlay(alignment: .bottomTrailing) {
+                if model.ready && settled && jumpButtonVisible {
+                    Button {
+                        withAnimation(.easeOut(duration: 0.2)) {
+                            proxy.scrollTo(Self.bottomSentinel, anchor: .bottom)
+                        }
+                    } label: {
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 16, weight: .semibold))
+                            .frame(width: 40, height: 40)
+                            .background(.regularMaterial, in: Circle())
+                            .overlay(Circle().strokeBorder(.quaternary, lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Jump to latest")
+                    .help("Jump to latest") // mouse-hover tooltip (the web button's title=)
+                    .padding(16)
+                    .transition(.opacity)
+                }
+            }
         }
         // The thread view lifts over the FEED pane only (the web's
         // .chatapp-feedwrap overlay) — applied before the composer inset, so
@@ -606,6 +655,11 @@ struct NativeFeedView: View {
         // Instead RootView owns the ONE drop surface for the whole window
         // and PaneDropRouter (top of file) hands each drop to whichever
         // registered feed belongs to the pane selected at drag time.
+    }
+
+    private func updateJumpButtonVisible(gap: CGFloat) {
+        let show = gap > Self.jumpButtonGap
+        if show != jumpButtonVisible { jumpButtonVisible = show }
     }
 
     // Register this feed as its pane's drop receiver for as long as it is
