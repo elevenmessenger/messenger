@@ -21,13 +21,21 @@ Work through both gates, then end with the owed/clear summary at the bottom.
 2. **Working trees.** `git status` in the main checkout, and `git worktree list`
    then `git -C <wt> status` for every open worktree. Uncommitted changes →
    commit (area-prefixed: `web:`/`server:`/`docs:`…) or explain why they're left.
-3. **Unpushed commits.** `git log --branches --not --remotes --oneline` — anything
-   printed is local-only. Push it (feature branches, never straight to `main`).
-4. **Open PRs.** `gh pr list --author @me --state open` — for each, either it's
-   ready (offer to `gh pr merge <n> --squash --delete-branch`) or say what it's
-   waiting on. After a squash-merge, delete the remote branch + `git worktree
-   remove` the merged worktree (gh may fail the local step when `main` is a
-   sibling worktree — that's cosmetic; the server-side merge still lands).
+3. **Unpushed commits.** `git log --branches --not --remotes --oneline`. ⚠️ In a
+   **shared checkout this lists every session's local branches, not just yours** —
+   scope to the branches THIS session created. Anything of yours that's genuinely
+   local-only → push it (feature branches, never `main`). Note a squash-merged
+   branch leaves a **stale local ref** that shows here as "unpushed" even though
+   the work is on `main` — that's not owed work, just delete the ref
+   (`git branch -D <branch>`).
+4. **Open PRs.** `gh pr list --author @me --state open`. ⚠️ This returns **all of
+   your account's open PRs across every session** (the team commits under one
+   author here), so **scope to the PRs THIS session opened** — the rest are other
+   sessions' and not yours to touch. For each of yours: it's ready (offer to
+   `gh pr merge <n> --squash --delete-branch`) or say what it's waiting on. After a
+   squash-merge, delete the remote branch + `git worktree remove` the merged
+   worktree (gh may fail the local step when `main` is a sibling worktree — that's
+   cosmetic; the server-side merge still lands).
 5. **Leftover worktrees** from already-merged branches → `git worktree remove`.
 6. **Shared `main` checkout** is shared with other sessions — don't force-pull or
    mutate it; just report if it's behind after a merge.
