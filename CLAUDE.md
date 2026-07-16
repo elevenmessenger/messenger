@@ -520,17 +520,22 @@ Add tests as you go. Go handler tests use `newTestServer(t)` which returns
 `npm test` (web side) and EventVectorTests (native side) — they verify the
 event schema stays in sync across platforms.
 
-🤖 **Verify features against the full stack — never on localhost** (Paul,
-2026-07-16). Manual/acceptance testing happens on a per-session canary
-(`test-<slug>.11ch.at`) or the dev environment — never a hand-run local
-server (`go run ./home`, an ad-hoc localhost instance): localhost skips the
-router, real TLS, push, the home server, and every cross-service seam, so it
-validates the wrong thing. Corollary: a feature touching the singleton
-services (home, push, cloud) that can't canary today is **held for the dev
-environment**, not localhost-tested in the meantime. The automated suites
-are unaffected (`go test`'s httptest servers, `npm test`, the hermetic E2E
-rigs — those are tests, not testing). Only an explicit developer preference,
-recorded in that developer's `CLAUDE.local.md`, overrides this.
+🤖 **Where manual verification happens is a per-developer preference — ask
+if you don't know it** (Paul, 2026-07-16). Whether a session verifies
+features by hand against the full stack (a per-session `test-<slug>.11ch.at`
+canary or the dev environment) or against a hand-run local server is not a
+project mandate — it's each developer's stored preference. One developer may
+always want a live canary, another may always want localhost; the system
+doesn't care. Each developer records theirs in their own `CLAUDE.local.md`;
+if the prompter's preference isn't already recorded, **ask them** before
+manual testing starts, then save the answer there so no session asks twice.
+Know what the choice trades: localhost skips the router, real TLS, push, the
+home server, and every cross-service seam. For a full-stack developer, a
+feature touching the singleton services (home, push, cloud) that can't
+canary today is **held for the dev environment**, not localhost-tested in
+the meantime. The automated suites are unaffected either way (`go test`'s
+httptest servers, `npm test`, the hermetic E2E rigs — those are tests, not
+testing).
 
 ## Deploy
 
