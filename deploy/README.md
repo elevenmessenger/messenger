@@ -20,8 +20,19 @@ ssh root@<box> '/opt/lchat/lchat add-instance chat.example.com'
 ```
 
 `lchat bootstrap` embeds the unit files (source `deploy/systemd/`) and writes
-them, creates `/data` + `/run/lchat`, and starts the router. To install by hand
-instead: `scp deploy/systemd/*.service` to `/etc/systemd/system/`, drop a
+them, creates `/data` + `/run/lchat`, and starts the router. It also installs
+the **public status collectors** — the SSH access ledger + fleet hardening
+posture scripts (`deploy/{ssh-ledger-collect,hardening-posture}.sh`), their four
+systemd units, and the static viewer pages (`web/status/*.html` + `status.css`,
+into `/opt/lchat/status-pages/`) — and enables their 5-minute timers. These ride
+the binary because a hardened box has no root shell to scp them onto (operator
+SSH is WireGuard-only; `/opt/lchat` + `/etc/systemd/system` are root-owned). To
+refresh just the collectors + pages on a live box without touching the router,
+run `sudo -n /opt/lchat/lchat bootstrap --collectors-only` (allowlisted by
+`deploy/sudoers-operators`) — no member-facing blip. The collector-generated
+JSON (fleet/ssh/hardening/… data) stays mutable on the box; only the `.html` +
+`.css` viewer assets are embedded. To install by hand instead: `scp
+deploy/systemd/*.service` to `/etc/systemd/system/`, drop a
 `/etc/tmpfiles.d/lchat.conf` (`d /run/lchat 0710 root root -`), `daemon-reload`,
 `systemctl enable --now lchat-router`.
 
