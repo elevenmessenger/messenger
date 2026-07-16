@@ -530,12 +530,17 @@ doesn't care. Each developer records theirs in their own `CLAUDE.local.md`;
 if the prompter's preference isn't already recorded, **ask them** before
 manual testing starts, then save the answer there so no session asks twice.
 Know what the choice trades: localhost skips the router, real TLS, push, the
-home server, and every cross-service seam. For a full-stack developer, a
-feature touching the singleton services (home, push, cloud) that can't
-canary today is **held for the dev environment**, not localhost-tested in
-the meantime. The automated suites are unaffected either way (`go test`'s
-httptest servers, `npm test`, the hermetic E2E rigs — those are tests, not
-testing).
+home server, and every cross-service seam. **Local testing can close most of
+that gap by riding the relay** (`lchat try` — the tunnel gateway fronts the
+local server at a real `try-*.11relay.com` origin with real TLS;
+`docs/tunnel-try.md`): local code, reached the way the world reaches it —
+the accepted middle ground when a local-preference developer needs a real
+origin, or a full-stack developer needs to test unmerged code. For a
+full-stack developer, a feature touching the singleton services (home, push,
+cloud) that can't canary today is **held for the dev environment**, not
+localhost-tested in the meantime. The automated suites are unaffected either
+way (`go test`'s httptest servers, `npm test`, the hermetic E2E rigs — those
+are tests, not testing).
 
 ## Deploy
 
