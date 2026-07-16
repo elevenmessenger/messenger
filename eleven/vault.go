@@ -24,6 +24,7 @@ import (
 
 	"golang.org/x/term"
 
+	"lchat/internal/client"
 	"lchat/internal/e2ee"
 	"lchat/internal/vault"
 )
@@ -79,14 +80,11 @@ func runVault(spaces []*space, args []string) {
 		vaultSet(sp, tid, foldVault(sp, tid), rest[0], *fromFile)
 	case "enroll":
 		sp, tid, _ := vaultTarget(spaces, *chat)
-		vaultEnroll(sp, tid, foldVault(sp, tid), *label)
-	case "finish":
-		sp, tid, _ := vaultTarget(spaces, *chat)
-		vaultFinish(sp, tid, foldVault(sp, tid))
-	case "approve":
+		vaultEnroll(sp, tid, foldVault(sp, tid), *label, *recovery)
+	case "give":
 		who := strings.Join(rest, " ")
 		sp, tid, _ := vaultTarget(spaces, *chat)
-		vaultApprove(sp, tid, foldVault(sp, tid), who)
+		vaultGive(sp, tid, foldVault(sp, tid), who)
 	case "recovery-wrap":
 		sp, tid, _ := vaultTarget(spaces, *chat)
 		vaultRecoveryWrap(sp, tid, foldVault(sp, tid))
@@ -111,10 +109,15 @@ commands:
                            store/overwrite a value — hidden prompt, piped
                            stdin, or a file; on a locked vault it seals to the
                            vault key with no unlock needed
-  enroll [-label s]        ask for access to a locked vault from this machine
-                           (mints a Touch ID-guarded key, posts the request)
-  finish                   complete an approved enroll (one Touch ID)
-  approve [who]            approve a pending request (needs your Touch ID key)
+  enroll [-label s] [-recovery]
+                           set up THIS machine's key from your handoff — the
+                           vault key was sealed to you when the vault was locked
+                           (or given to you); mints a Touch ID-guarded key. No
+                           approval: being in the thread is the entitlement.
+                           -recovery bootstraps from the recovery passphrase
+                           instead (any machine, when you have no handoff yet).
+  give <who>               give a thread member (who has no key yet) access —
+                           seals the vault key to them (needs your Touch ID key)
   recovery-wrap            mint the vault's un-revokable recovery key: a
                            passphrase-wrapped copy of the vault key (escrow the
                            passphrase in 1Password) that opens on ANY machine
@@ -126,7 +129,8 @@ flags:
                            /data/<host>.db or an S3 replica restore. No server
                            anywhere.
   -recovery                get: open sealed values with the recovery passphrase
-                           instead of the keychain — works on a fresh Mac, a
+                           instead of the keychain; enroll: bootstrap this
+                           machine's key from it — both work on a fresh Mac, a
                            Linux box, or a CGO_ENABLED=0 build (no keychain).
   -o <file>                get: write the value to a mode-600 file, never
                            stdout — the deploy/DR-safe form (use this in any
@@ -252,15 +256,25 @@ func vaultOffline(spaces []*space, dbPath, chatNeedle string) (host, threadID, t
 func vaultList(title string, s vault.State) {
 	lock := "not locked — values are E2EE to members, with no biometric gate"
 	if s.Keyring != nil {
+		// Count durable holders separately from members still holding a handoff
+		// (invited, not yet set up) — a `member` wrap can't open the vault yet.
+		durable, pending := 0, 0
+		for _, w := range s.Keyring.Wraps {
+			if w.Kind == "member" {
+				pending++
+			} else {
+				durable++
+			}
+		}
 		keys := "1 key"
-		if n := len(s.Keyring.Wraps); n != 1 {
-			keys = fmt.Sprintf("%d keys", n)
+		if durable != 1 {
+			keys = fmt.Sprintf("%d keys", durable)
 		}
 		lock = "LOCKED · " + keys
-		if n := len(s.Keyring.Requests); n == 1 {
-			lock += " · 1 pending request"
-		} else if n > 1 {
-			lock += fmt.Sprintf(" · %d pending requests", n)
+		if pending == 1 {
+			lock += " · 1 invited, not yet set up"
+		} else if pending > 1 {
+			lock += fmt.Sprintf(" · %d invited, not yet set up", pending)
 		}
 	}
 	fmt.Fprintf(os.Stderr, "%s — %s\n", title, lock)
@@ -284,12 +298,10 @@ func vaultList(title string, s vault.State) {
 		fmt.Println(line)
 	}
 	if s.Keyring != nil {
-		for _, r := range s.Keyring.Requests {
-			state := "wants access — `eleven vault approve`, or approve in the app"
-			if r.Granted != "" {
-				state = "granted — waiting for them to finish"
+		for _, w := range s.Keyring.Wraps {
+			if w.Kind == "member" {
+				fmt.Fprintf(os.Stderr, "· %s was given access but hasn't set up a key yet\n", orSomeone(w.Label))
 			}
-			fmt.Fprintf(os.Stderr, "· request from %s: %s\n", orSomeone(r.ByName), state)
 		}
 	}
 }
@@ -443,13 +455,63 @@ func vaultSet(sp *space, threadID string, s vault.State, name, fromFile string) 
 	}
 }
 
-// vaultEnroll asks for access from this machine: mint (or reuse) the Touch
-// ID-guarded keychain KEK, publish an ephemeral public key to be granted to,
-// and keep the ephemeral private half in the request itself — sealed under the
-// KEK, so only this machine (plus a biometric) can finish.
-func vaultEnroll(sp *space, threadID string, s vault.State, label string) {
+// vaultEnroll sets up THIS machine's key. The normal path: the vault key was
+// sealed to my roster key when the vault was locked (or given to me), so I open
+// that handoff with my session private key — no biometric, it's sealed to my
+// identity — then re-wrap the vault key under this machine's Touch ID-guarded
+// keychain KEK and enrol it. That drops my `member` handoff (the reducer keys
+// the drop by uid). No approval: being in the thread is the entitlement. The
+// -recovery path instead opens the vault key with the escrowed passphrase — the
+// any-machine bootstrap for an operator who has no handoff (e.g. the locker
+// setting up their own CLI, where no one else is enrolled yet to give one).
+func vaultEnroll(sp *space, threadID string, s vault.State, label string, recovery bool) {
 	if s.Keyring == nil {
 		die("this vault isn't locked yet — lock it in the app first (the first key is a passkey ceremony)")
+	}
+	me, err := sp.c.Me()
+	if err != nil {
+		die("%v", err)
+	}
+	var handoff *vault.Wrap
+	for i := range s.Keyring.Wraps {
+		w := &s.Keyring.Wraps[i]
+		if w.Kind == "keychain" && w.UID == me {
+			die("this machine's identity already has a key here — `eleven vault get <name>` reads values")
+		}
+		if w.Kind == "member" && w.UID == me {
+			handoff = w
+		}
+	}
+	var vaultPriv string
+	if recovery {
+		vaultPriv = recoverVaultPriv(s) // the escrowed passphrase → the vault key, any machine
+	} else {
+		if handoff == nil {
+			die("you don't have a handoff for this vault yet — ask someone already in to `eleven vault give %q` (or Give access in the app), or `eleven vault enroll -recovery` to bootstrap from the recovery passphrase", orSomeone(sp.sess.Name))
+		}
+		// Open the handoff with my session (roster) private key → the vault key.
+		var env struct {
+			K string `json:"k"`
+		}
+		if err := e2ee.OpenSealed(handoff.Wrapped, sp.sess.UserPriv, &env); err != nil || env.K == "" {
+			die("couldn't open your vault key — ask someone in the vault to `give` you access again")
+		}
+		vaultPriv = env.K
+	}
+	// Integrity: the key must actually open this vault. If any value is sealed, it
+	// has to decrypt — a mismatched/hostile handoff fails HERE, before it's
+	// wrapped under the keychain. (The recovery wrap is already authenticated, so
+	// this is belt-and-braces for that path.)
+	for _, it := range s.Items {
+		if it.Sealed != "" {
+			var probe struct {
+				V string `json:"v"`
+			}
+			if err := e2ee.OpenSealed(it.Sealed, vaultPriv, &probe); err != nil {
+				die("that key doesn't match this vault — ask for access again")
+			}
+			break
+		}
 	}
 	if label == "" {
 		host, _ := os.Hostname()
@@ -459,67 +521,13 @@ func vaultEnroll(sp *space, threadID string, s vault.State, label string) {
 	if err != nil {
 		die("%v", err)
 	}
-	eph, err := e2ee.GenerateUserKeypair()
-	if err != nil {
-		die("%v", err)
-	}
-	ephWrapped, err := wrapUnderKEK(kek, eph.PrivateKey)
+	wrapped, err := wrapUnderKEK(kek, vaultPriv)
 	if err != nil {
 		die("%v", err)
 	}
 	err = sp.c.SendEvent(threadID, map[string]any{
-		"type": "vault.request", "aid": newID(), "rid": newID(),
-		"pub": eph.PublicKey, "ephWrapped": ephWrapped, "kind": "keychain", "label": label,
-	})
-	if err != nil {
-		die("%v", err)
-	}
-	fmt.Fprintln(os.Stderr, "Access requested. Anyone who can unlock the vault approves it (in the app's Access panel, or `eleven vault approve` on their machine) — then run `eleven vault finish` here.")
-}
-
-// vaultFinish completes an approved request: the keychain KEK (one Touch ID)
-// opens the request's ephemeral key, the ephemeral key opens the grant, and a
-// durable keychain wrap goes into the keyring.
-func vaultFinish(sp *space, threadID string, s vault.State) {
-	if s.Keyring == nil {
-		die("this vault isn't locked")
-	}
-	me, err := sp.c.Me()
-	if err != nil {
-		die("%v", err)
-	}
-	var req *vault.Request
-	for i := range s.Keyring.Requests {
-		r := &s.Keyring.Requests[i]
-		if r.By == me && r.Kind == "keychain" {
-			req = r
-		}
-	}
-	if req == nil {
-		die("no pending CLI request here — `eleven vault enroll` first")
-	}
-	if req.Granted == "" {
-		die("your request hasn't been approved yet — someone who can unlock the vault has to approve it")
-	}
-	kek, err := vaultKEK(kekAccount(spaceHost(sp.sess), threadID), false)
-	if err != nil {
-		die("%v", err)
-	}
-	ephPriv, err := openUnderKEK(kek, req.EphWrapped)
-	if err != nil {
-		die("couldn't open the request's key with this machine's keychain — was the request made on another machine?")
-	}
-	priv, err := e2ee.UnwrapThreadKey(req.Granted, ephPriv)
-	if err != nil {
-		die("the grant doesn't match this request — ask for a fresh approval")
-	}
-	wrapped, err := wrapUnderKEK(kek, priv)
-	if err != nil {
-		die("%v", err)
-	}
-	err = sp.c.SendEvent(threadID, map[string]any{
-		"type": "vault.enroll", "aid": newID(), "rid": req.ID,
-		"wrap": map[string]any{"id": newID(), "kind": "keychain", "label": req.Label, "wrapped": wrapped},
+		"type": "vault.enroll", "aid": newID(),
+		"wrap": map[string]any{"id": newID(), "kind": "keychain", "uid": me, "label": label, "wrapped": wrapped},
 	})
 	if err != nil {
 		die("%v", err)
@@ -527,40 +535,68 @@ func vaultFinish(sp *space, threadID string, s vault.State) {
 	fmt.Fprintln(os.Stderr, "You're in — this machine now unlocks the vault with Touch ID (`eleven vault get <name>`).")
 }
 
-// vaultApprove grants a pending request: this machine's keychain wrap opens
-// the vault key (one Touch ID), which wraps to the requester's ephemeral key.
-func vaultApprove(sp *space, threadID string, s vault.State, who string) {
+// vaultGive hands a thread member (who has no key yet) access: unlock the vault
+// key with this machine's keychain (one Touch ID), then seal it to that member's
+// roster key as a `member` handoff — which they turn into their own key with
+// `eleven vault enroll` (or Set up your passkey in the app). An insider GIVING,
+// never an outsider asking.
+func vaultGive(sp *space, threadID string, s vault.State, who string) {
 	if s.Keyring == nil {
 		die("this vault isn't locked")
 	}
-	var pending []vault.Request
-	for _, r := range s.Keyring.Requests {
-		if r.Granted == "" && (who == "" || strings.Contains(strings.ToLower(r.ByName+" "+r.Label), strings.ToLower(who))) {
-			pending = append(pending, r)
-		}
+	if strings.TrimSpace(who) == "" {
+		die("who? — `eleven vault give <name>` names a thread member to give access to")
 	}
-	switch len(pending) {
-	case 0:
-		die("no matching pending request — `eleven vault list` shows them")
-	case 1:
-		// fall through
-	default:
-		names := make([]string, len(pending))
-		for i, r := range pending {
-			names[i] = orSomeone(r.ByName) + " (" + r.Label + ")"
-		}
-		die("several pending requests match: %s — name one", strings.Join(names, ", "))
-	}
-	req := pending[0]
-	priv := unlockVaultPriv(spaceHost(sp.sess), threadID, s)
-	granted, err := e2ee.WrapThreadKey(priv, req.Pub)
+	me, err := sp.c.Me()
 	if err != nil {
 		die("%v", err)
 	}
-	if err := sp.c.SendEvent(threadID, map[string]any{"type": "vault.grant", "aid": newID(), "rid": req.ID, "granted": granted}); err != nil {
+	members, err := sp.c.Roster()
+	if err != nil {
 		die("%v", err)
 	}
-	fmt.Fprintf(os.Stderr, "Granted — %s finishes on their side (`eleven vault finish`, or Finish setup in the app).\n", orSomeone(req.ByName))
+	held := map[string]bool{}
+	for _, w := range s.Keyring.Wraps {
+		if w.UID != "" {
+			held[w.UID] = true
+		}
+	}
+	needle := strings.ToLower(strings.TrimSpace(who))
+	var match []client.RosterMember
+	for _, m := range members {
+		if m.UserID == me || m.IsAgent || m.PublicKey == "" || held[m.UserID] {
+			continue // me, a bot, keyless, or already holding a key/handoff
+		}
+		if strings.Contains(strings.ToLower(m.Name), needle) {
+			match = append(match, m)
+		}
+	}
+	switch len(match) {
+	case 0:
+		die("no thread member without a key matches %q — `eleven vault list` shows who's in", who)
+	case 1:
+		// fall through
+	default:
+		names := make([]string, len(match))
+		for i, m := range match {
+			names[i] = orSomeone(m.Name)
+		}
+		die("several members match %q: %s — be more specific", who, strings.Join(names, ", "))
+	}
+	target := match[0]
+	priv := unlockVaultPriv(spaceHost(sp.sess), threadID, s) // Touch ID → the vault key
+	wrapped, err := e2ee.SealForPub(target.PublicKey, map[string]string{"k": priv})
+	if err != nil {
+		die("%v", err)
+	}
+	err = sp.c.SendEvent(threadID, map[string]any{
+		"type": "vault.give", "aid": newID(),
+		"wrap": map[string]any{"id": newID(), "kind": "member", "uid": target.UserID, "label": target.Name, "wrapped": wrapped},
+	})
+	if err != nil {
+		die("%v", err)
+	}
+	fmt.Fprintf(os.Stderr, "%s can now set up their key (`eleven vault enroll`, or Set up your passkey in the app).\n", orSomeone(target.Name))
 }
 
 // unlockVaultPriv opens the vault private key with this machine's keychain KEK

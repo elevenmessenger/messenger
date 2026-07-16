@@ -447,6 +447,50 @@ func (c *Client) rosterLabels() map[string]string {
 	return labels
 }
 
+// RosterMember is one member of the space, with the fields the vault's `give`
+// needs: who they are (UserID), their resolved display name, their roster
+// PUBLIC key (to seal a handoff to), and whether they're a bot (IsAgent) — a
+// locked vault must never hand its key to a machine member.
+type RosterMember struct {
+	UserID    string
+	Name      string
+	PublicKey string
+	IsAgent   bool
+}
+
+// Roster returns the caller's visible roster with public keys — the CLI end of
+// the web's roster read (same /api/roster, same name resolution: a bot's
+// plaintext label, else the instance-key-encrypted label_blob). Used by
+// `eleven vault give` to seal a handoff to a member's roster key.
+func (c *Client) Roster() ([]RosterMember, error) {
+	c.init()
+	var rl struct {
+		Roster []struct {
+			UserID    string `json:"user_id"`
+			Label     string `json:"label"`
+			LabelBlob string `json:"label_blob"`
+			PublicKey string `json:"public_key"`
+			IsAgent   bool   `json:"is_agent"`
+		} `json:"roster"`
+	}
+	if err := c.get("/api/roster", &rl); err != nil {
+		return nil, err
+	}
+	instKey, _ := c.InstanceKey()
+	out := make([]RosterMember, 0, len(rl.Roster))
+	for _, e := range rl.Roster {
+		name := e.Label
+		if name == "" && e.LabelBlob != "" && instKey != nil {
+			var n string
+			if e2ee.DecryptJSON(instKey, e.LabelBlob, &n) == nil {
+				name = n
+			}
+		}
+		out = append(out, RosterMember{UserID: e.UserID, Name: name, PublicKey: e.PublicKey, IsAgent: e.IsAgent})
+	}
+	return out, nil
+}
+
 // Me returns this member's user id (cached after the first call).
 func (c *Client) Me() (string, error) {
 	if c.uid != "" {

@@ -66,16 +66,9 @@ func canonical(s State) any {
 	if s.Keyring != nil {
 		wraps := make([]any, 0, len(s.Keyring.Wraps))
 		for _, w := range s.Keyring.Wraps {
-			wraps = append(wraps, map[string]any{"id": w.ID, "kind": w.Kind, "label": w.Label, "credId": w.CredID, "wrapped": w.Wrapped})
+			wraps = append(wraps, map[string]any{"id": w.ID, "kind": w.Kind, "label": w.Label, "uid": w.UID, "credId": w.CredID, "wrapped": w.Wrapped})
 		}
-		reqs := make([]any, 0, len(s.Keyring.Requests))
-		for _, r := range s.Keyring.Requests {
-			reqs = append(reqs, map[string]any{
-				"id": r.ID, "pub": r.Pub, "ephWrapped": r.EphWrapped, "kind": r.Kind, "credId": r.CredID,
-				"label": r.Label, "granted": r.Granted, "by": r.By, "byName": r.ByName, "at": float64(r.At),
-			})
-		}
-		keyring = map[string]any{"v": float64(s.Keyring.V), "pub": s.Keyring.Pub, "wraps": wraps, "requests": reqs}
+		keyring = map[string]any{"v": float64(s.Keyring.V), "pub": s.Keyring.Pub, "wraps": wraps}
 	}
 	return map[string]any{"items": items, "log": log, "keyring": keyring}
 }

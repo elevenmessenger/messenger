@@ -51,14 +51,19 @@ Vault state (already `{ items, log }`) gains:
 keyring: {
   v: 1,
   pub: <b64url raw P-256 public key>,
-  wraps: [ { id, kind, label, credId?, wrapped, by, byName, at } ],
-  requests: [ { rid, pub, ephWrapped, kind, credId?, label, by, byName, at,
-                granted? } ],
+  wraps: [ { id, kind, uid, label, credId?, wrapped, by, byName, at } ],
 }
 ```
 
-Each **wrap** is the vault private key (pkcs8 bytes) AES-GCM-encrypted under
-one unlocker's KEK, `b64url(iv||ct)`:
+Access follows **thread membership**, not a request queue — so the keyring is
+just a flat list of `wraps`, with no pending-request state. Every wrap now
+carries a `uid` naming the member it belongs to: the reducer uses it to drop a
+member's soft handoff the instant they self-enrol a durable wrap, and the UI
+uses it to attribute keys to people.
+
+Each **wrap** is the vault private key AES-GCM-encrypted under one unlocker's
+KEK (`b64url(iv||ct)`) — *except* the `member` kind, which is the private key
+ECIES-sealed to a member's identity, not KEK-wrapped:
 
 - `kind: "passkey"` — the KEK is HKDF-derived from the passkey's **WebAuthn
   PRF output** (`kekFromPRF`, exactly home's `home/web/static/crypto.js`
@@ -78,33 +83,52 @@ one unlocker's KEK, `b64url(iv||ct)`:
   check — so it raises the bar against a locked/stolen machine, but not against
   code already running as the operator. `label` names the operator/machine
   ("paul @ mac-studio").
+- `kind: "member"` — a **soft handoff**, not a biometric wrap at all: the vault
+  private key **ECIES-sealed to a member's roster (identity) public key**
+  (`sealVaultKeyTo`), openable by that member's own signed-in session key with
+  no biometric, because it's sealed to *who they are*, not to a KEK. It exists
+  only to bootstrap a member into a locked vault — it's dropped (by `uid`) the
+  moment they self-enrol a durable `passkey`/`keychain` wrap. *Once a passkey is
+  set up, it requires the passkey thereafter.*
 
-Locking, enrolling, and granting are ordinary vault events, folded by the
-same deterministic reducer (malformed → no-op, so hostile events stay safe
+Access follows thread membership: **sharing a vault is adding the Vault app to
+a thread** (a DM or group), and everyone in that thread is entitled to the
+vault — a personal vault is just your own single-member thread. There is **no
+"request access" anywhere**; a member either already holds a handoff from lock
+time or an insider *gives* them one. (Personal vaults surface none of this: the
+header lock chip — lock / unlock / "lock now" — is the whole story.)
+
+Locking, enrolling, giving, and revoking are ordinary vault events, folded by
+the same deterministic reducer (malformed → no-op, so hostile events stay safe
 inputs, which `groupCapable` requires):
 
-- `vault.lock { aid, pub, wrap, sealed: { <itemId>: <sealedValue> } }` — the
-  locker generates the keypair, re-seals every existing value client-side,
-  and ships the keyring's first wrap. Reducer: install keyring, swap each
-  item's `value` for `sealed`. A vault with a keyring never folds plaintext
-  values back in.
-- `vault.enroll { aid, wrap }` — add a wrap. Enrolling a *new device of your
-  own* requires being unlocked on an old one (you wrap the private key you
-  hold); a member with no access uses request/grant below.
-- `vault.revoke { aid, wrapId }` — drop a wrap. Housekeeping, **not** crypto
-  revocation (see "What this does not do").
-- `vault.request { aid, rid, pub, ephWrapped, kind, credId?, label }` — a
-  member wanting access enrols their unlocker *first* (creates their KEK),
-  generates an **ephemeral P-256 keypair**, publishes the public half, and
-  stores the ephemeral private half in the event itself sealed under their
-  own KEK (`ephWrapped`) — so the pending request survives reloads and other
-  devices, yet only they can complete it.
-- `vault.grant { aid, rid, granted: <ECIES(vaultPriv → requester ephPub)> }`
-  — any *unlocked* member approves (one biometric): unwrap vault key, wrap to
-  the requester's ephemeral pub. The requester's client then (their
-  biometric) opens `ephWrapped` → ephemeral priv → `granted` → vault priv,
-  and immediately emits its own durable `vault.enroll` wrap. Requests and
-  their grants clear from state once enrolment lands.
+- `vault.lock { aid, pub, wrap, handoffs: [ <member wrap>, … ], sealed: { <itemId>: <sealedValue> } }`
+  — the locker generates the keypair, re-seals every existing value
+  client-side, ships the keyring's first (durable) wrap **and** a `handoffs`
+  array: one `member`-kind wrap for every *other* current thread member, each
+  the vault private key sealed to that member's roster public key
+  (`sealVaultKeyTo`). **Bots (`is_agent`) are excluded** — a locked vault must
+  never hand its key to a machine member, whose private key lives on a sidecar
+  box; keyless pending invitees are skipped too. Reducer: install the keyring
+  (the durable wrap + every handoff), swap each item's `value` for `sealed`. A
+  vault with a keyring never folds plaintext values back in.
+- `vault.enroll { aid, wrap }` — a member **self-enrols** a durable wrap. A
+  member holding a `member` handoff opens it with their own session (roster)
+  private key — no biometric, it's sealed to their identity — verifies it opens
+  the vault, mints their own passkey/keychain KEK, wraps the vault key under it,
+  and emits this event. The reducer **drops that member's `member` handoff**
+  (matched by `uid`) as it adds the durable wrap, so from then on they need
+  their passkey/Touch ID. Enrolling an *additional* device of your own works the
+  same way from a device that already holds the key.
+- `vault.give { aid, wrap: <member handoff> }` — an already-unlocked member
+  seals the vault key to a *thread member who has no wrap* (joined after lock
+  time, or lost every device): one biometric to unwrap the vault key, then
+  re-seal it to that member's roster public key as a fresh `member` handoff they
+  self-enrol from. This is an insider **giving** access, never an outsider
+  requesting it — it replaces the old request+grant round-trip.
+- `vault.revoke { aid, wrapId }` — drop a wrap. Never the last wrap, never a
+  recovery wrap. Housekeeping, **not** crypto revocation (see "What this does
+  not do").
 - `vault.add` / `vault.change` carry `sealed` instead of `value` once a
   keyring exists. The reducer accepts exactly one of the two; a plaintext
   `value` arriving at a locked vault (a stale client) folds but renders
@@ -129,8 +153,8 @@ eleven vault list                     # names + audit lines, never values
 eleven vault get <name>               # one Touch ID → prints the value
 eleven vault set <name>               # hidden prompt (never argv/echo) → seal to pub, no unlock needed
 eleven vault set -from-file f <name>  # dotenv payloads (ops envs; UTF-8 text)
-eleven vault enroll                   # mint the keychain KEK + post vault.request
-eleven vault approve / finish         # the grant ceremony's two ends
+eleven vault enroll                   # self-enrol: open your member handoff with your session key, wrap under a Touch ID keychain KEK, post vault.enroll
+eleven vault give <who>               # enrolled member hands a thread member their own handoff (vault.give)
 eleven vault list/get -db <file>      # OFFLINE, against a raw DB replica — no server
 eleven vault -chat ops …              # a group chat's shared vault
 ```
@@ -141,6 +165,15 @@ unseals one value, prints it, forgets everything. `set` needs no unlock at
 all. Secret values never appear in argv, shell history, or a Claude
 transcript — same contract as the sops vault's `add-secret.sh` (hidden
 prompts, operator's own terminal).
+
+`enroll` is a **self-enrol**, not a request: it finds the `member` handoff your
+own session key can already open (no biometric to read it, since it's sealed to
+your identity), verifies it opens the vault, then mints a Touch ID keychain KEK,
+wraps the vault key under it, and posts `vault.enroll` — which drops that
+handoff, so a Touch ID is required from then on. `give <who>` is the insider
+side: an already-enrolled operator seals the vault key to a thread member's
+roster key so a latecomer gets a handoff to self-enrol from. Neither verb ever
+"requests" — access is a property of thread membership.
 
 Honest scope of the macOS gate: it is LocalAuthentication **in this
 process** plus keychain encryption at rest — not a Secure-Enclave-bound
@@ -188,6 +221,26 @@ the vault of record and this runs in parallel.
 - **No hiding of names/metadata from members.** Secret *names* and the audit
   trail stay readable by all thread members without biometrics — that's the
   useful directory. Values are the protected class.
+- **The handoff window trades a biometric for no approval.** Between
+  `vault.lock`/`vault.give` and a member's self-enrol, that member's `member`
+  handoff is openable by their **session key alone** — no biometric — because
+  it's sealed to their identity, not to a KEK. So in that brief window, anything
+  that can use their signed-in session private key (a dumped `~/.eleven`,
+  malware in their logged-in browser) can open the vault key. The moment they
+  self-enrol, the handoff is dropped and a passkey/Touch ID is required
+  thereafter. This is the deliberate cost of a no-approval, membership-based
+  flow — the old request/grant model made you enrol a biometric *first*, this
+  one lets you in with your identity and biometric-gates you on the way out.
+- **Multi-device relies on passkey sync.** A durable wrap is bound to one
+  authenticator, so a member reads values on a second device only if the passkey
+  syncs (iCloud Keychain and the like) or they re-give / "Add a passkey on this
+  device" there — the same limit the old model had.
+- **A bogus handoff is griefing, not disclosure.** A member can seal a junk
+  `member` handoff to you (same risk class as the old grant); self-enrol catches
+  it, because it verifies the handoff actually opens a real sealed value before
+  wrapping it under your KEK — a bad handoff fails loudly rather than enrolling a
+  dead key. Confidentiality is never at stake, only your ability to enrol from
+  that one handoff.
 - **Rollback resistance is advisory.** A hostile server can drop or replay
   ciphertext events; key-transparency/tamper-evidence work (#573) is the
   broader answer, not this layer.
@@ -219,8 +272,8 @@ the vault of record and this runs in parallel.
 ## Native (iOS / Mac)
 
 App threads render through the webview on both native apps, so the locked
-vault's *surface* (masked rows, sealed adds, request/grant) ships to native
-with the web change. The **unlock** path is the scoped exception: WebAuthn
+vault's *surface* (masked rows, sealed adds, self-enrol from a handoff, give)
+ships to native with the web change. The **unlock** path is the scoped exception: WebAuthn
 PRF inside WKWebView isn't dependable across OS versions, so native unlock
 ships as a follow-up — a `hostBridge` biometric provider backed by a
 Secure-Enclave-resident P-256 key (the vault keypair's curve, so an enclave
@@ -232,11 +285,12 @@ deliberate and temporary, not an omission.
 ## Phasing
 
 1. **Web lock layer** (#946) — `vaultcrypto.js` (pure, Node-tested like
-   home's crypto) + `vault.js` events/UI: lock, passkey enroll/unlock, sealed
-   add/read, request/grant. Changelog entry (user-visible).
+   home's crypto) + `vault.js` events/UI: lock (with per-member handoffs),
+   passkey enroll/unlock, sealed add/read, self-enrol + give. Changelog entry
+   (user-visible).
 2. **CLI verbs** (#947) — `eleven vault list/get/set` incl. group-vault
    discovery.
-3. **CLI biometrics** (#948) — keychain KEK + `enroll`/`approve` ceremony.
+3. **CLI biometrics** (#948) — keychain KEK + self-enrol (`enroll`) / `give`.
 4. **Offline restore** (#949) — `eleven vault restore --db` + drill runbook.
 5. **Native unlock** (#950) — hostBridge + Secure Enclave (follow-up).
 6. **Ops migration** (#951) — stand up the space, seed, drill, flip.
