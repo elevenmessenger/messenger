@@ -114,7 +114,16 @@ func stageVersion(srcPath, ver string) error {
 	if !validVersion(ver) {
 		return fmt.Errorf("invalid version %q (allowed: letters, digits, . _ -)", ver)
 	}
-	if err := os.MkdirAll(filepath.Join(versionsDir(), ver), 0o755); err != nil {
+	dir := filepath.Join(versionsDir(), ver)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	// MkdirAll's mode is masked by the caller's umask, so a tight operator
+	// umask (e.g. 077 from a hardened shell) leaves the version dir 0700 —
+	// the sandboxed instance user then can't traverse in to exec its binary
+	// (203/EXEC "Permission denied", found staging a canary). Force it, like
+	// copyFileAtomic already forces the binary's +x.
+	if err := os.Chmod(dir, 0o755); err != nil {
 		return err
 	}
 	return copyFileAtomic(srcPath, versionBinPath(ver), 0o755)
