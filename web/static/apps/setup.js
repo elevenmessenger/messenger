@@ -30,7 +30,7 @@ export const app = defineApp({
   chatOnly: true,
   // System scope: never offered in the Apps menu — the host mounts it for the
   // admin on first run (maybeStartSetup in shell.js), and only for them.
-  scope: "system",
+  places: [], // host-mounted conversation
   initialState: () => ({ steps: {}, said: {} }),
   events: {
     // A completed step. `label` is the human line the chat view shows; `value`

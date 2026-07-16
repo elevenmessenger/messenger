@@ -1,12 +1,20 @@
 {
   "description": "Group-apps registry vectors: which trusted first-party apps a group chat has added. The registry is fold state from wire events in the group's own encrypted log — the server never learns which app was added. Source of truth: web/static/apps.js (the groupapps system app).",
   "app": "groupapps",
-  "source": "web/static/apps.js",
-  "state_shape": { "apps": [{ "id": "string (the added app's name, e.g. \"todo\")", "by": "string (sender name)", "ts": "number (epoch ms)" }] },
+  "source": "web/static/apps.js (installsApp — one registry for every shared place; this file pins its groupapps event family)",
+  "state_shape": {
+    "apps": [
+      {
+        "id": "string (the added app's name, e.g. \"todo\")",
+        "by": "string (sender name)",
+        "ts": "number (epoch ms)"
+      }
+    ]
+  },
   "notes": [
     "The item id IS the app name, so a duplicate add (any member, any refold) is a no-op and a remove needs no lookup.",
     "Unknown app names fold into state unchanged in shape — clients filter to registered, groupCapable apps at READ time (groupAppsFor), so old and new clients converge on the same log.",
-    "Chat projection: the group fold prefixes the actor's name onto the projection text, so the rendered action line is e.g. \"Ana added To-do to this chat\". The expected_chat_projection below is the raw chatMessage() output, pre-prefix — same convention as todo.json.",
+    "Chat projection: the group fold prefixes the actor's name onto the projection text, so the rendered action line is e.g. \"Ana added To-do to this chat\". The expected_chat_projection below is the raw groupFeedMessage() output, pre-prefix — same convention as todo.json (whose companion app projects via chatMessage instead).",
     "An app's own events posted into a group thread fold with the app's ordinary vectors (todo.json etc.) — same events, same reducer, keyed by the group thread instead of the personal one."
   ],
   "vectors": [

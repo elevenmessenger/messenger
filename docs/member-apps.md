@@ -241,11 +241,49 @@ manifest event types, and the projected/replied strings ever cross, all
 size-capped and rate-limited; keys, tokens, other threads, and the parent DOM
 never enter the frame.
 
+## Legacy formats: the compat policy
+
+Member-app blobs are instance-key-encrypted user content: the server can't
+read them, there is no census of what exists across (self-hosted, offline)
+instances, and only the OWNER's client may rewrite one. So superseded
+authoring vocabulary can't simply be dropped — but it doesn't get to sprawl
+either. The policy, in deprecation-ladder order:
+
+1. **Writers emit only the current vocabulary.** The bot's builder,
+   `manifestOf` (App Studio's extractor), and the `check-app.mjs` linter all
+   produce/teach the current form — nothing mints a legacy blob, ever.
+2. **Readers accept legacy at exactly ONE tested funnel per boundary** —
+   today: `normalizePlaces` in `defineApp` (the scope enum and the
+   personal/groupCapable/spaceCapable flags normalize into `places` and are
+   deleted) and the manifest→places derivation in `sandbox.js`. When a
+   concept is superseded, all first-party code migrates and the internal
+   reads are DELETED in the same change, so the funnel is the only place the
+   old vocabulary exists. (A concept that never reached the stored-manifest
+   boundary can be deleted outright with no funnel at all — `groupChatOnly`.)
+3. **Upgrades are opportunistic and owner-driven.** Any touch modernizes an
+   app: bot updates regenerate source against the current guide, and App
+   Studio flags legacy-format apps ("older format") with a one-tap
+   **Upgrade** — redeploying the same source re-mints a current manifest,
+   with the old version kept in History. Never rewrite a member's SOURCE
+   automatically: it's user content, and a transform bug bricks an app we
+   can't inspect.
+4. **The floor may eventually rise — but the accepted set is bounded and
+   written down, never infinite.** The full legacy set is currently:
+   manifests with `scope: "personal"` and/or the capability booleans in
+   place of `places`, and sources declaring the same fields in `defineApp`.
+   After a long, announced deprecation window (upgrade offers shipped well
+   before), `validateManifest` — the load gate — may refuse forms below the
+   floor; a refused app fails to register with a reason, exactly like any
+   invalid manifest, and its owner upgrades from App Studio. Raising the
+   floor is a deliberate, documented decision, never a side effect.
+
 ## Follow-ups (deliberately out of scope)
 
 - `messageAction` / `notify` / `preview` / `unread` for sandboxed apps.
-- Shared-scope (group) member apps — the cage generalises; the surface
-  (panel-above-feed) and abuse story need thought first.
+- ~~Shared-scope (group) member apps~~ — SHIPPED since: a member app's
+  `places` may name any non-empty subset of you/chat/space, so chat-shared,
+  space-wide, and even space-only (gif-shaped, `listed: false`) member apps
+  are all legal (`docs/building-member-apps.md`).
 - An admin-console list of member apps (App Studio lists a member's own; an
   admin can delete any via the API today).
 - In-place update of a running app without a reload (updates currently reload

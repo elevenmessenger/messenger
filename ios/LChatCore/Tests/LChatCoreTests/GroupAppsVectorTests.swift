@@ -81,7 +81,7 @@ final class GroupAppsVectorTests: XCTestCase {
     XCTAssertEqual(GroupApps.known(out), [])
   }
 
-  // The chat projection — apps.js groupAppsApp.chatMessage, word for word
+  // The chat projection — apps.js groupAppsApp.groupFeedMessage, word for word
   // (the group fold prefixes the actor's name onto action lines).
   func testChatProjection() {
     let add = AppChatProjection.project(.init(type: "groupapps.add", app: "todo"))

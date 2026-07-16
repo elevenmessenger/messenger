@@ -60,7 +60,8 @@ export const app = defineApp({
   blurb: "Connect third-party services",
   glyph: "🔌",
   logo: LOGO_PLUG,
-  scope: "personal",
+  places: ["you"],
+  placeNote: "Connections use your own account credentials — each person links their own.",
   initialState: () => ({}),
   events: {},
   commands: {

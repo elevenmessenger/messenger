@@ -31,8 +31,7 @@ export const app = defineApp({
   logo: ICON_SMILE,
   // Command-only: no personal thread to route to (the command acts where you
   // typed it) and nothing to instantiate from the Apps menu.
-  personal: false,
-  listed: false,
+  places: [], // command-only utility — acts where you type, lives nowhere
   initialState: () => ({}),
   events: {},
 

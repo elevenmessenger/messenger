@@ -228,7 +228,7 @@ test("extract mode reports a manifest derived from the real defineApp", async ()
   assert.equal(m.manifest.name, "todo");
   assert.equal(m.manifest.title, "To-do");
   assert.equal(m.manifest.glyph, "T");
-  assert.equal(m.manifest.scope, "personal");
+  assert.deepEqual(m.manifest.places, ["you"], "a minted manifest speaks places, the current vocabulary");
   assert.deepEqual(m.manifest.types.sort(), ["todo.add", "todo.done"]);
   assert.equal(m.manifest.chat, true);
   assert.deepEqual(m.manifest.commands, [{ name: "/todo", desc: "", args: "" }]);

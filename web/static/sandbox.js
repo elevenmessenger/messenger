@@ -25,7 +25,7 @@
 //   - state reports are size-capped and JSON-normalized.
 // Nothing else crosses: no keys, no tokens, no other threads' data, no DOM.
 
-import { defineApp, appByName, isAppType, installMemberAppState, memberCtx, foldHostEvent } from "./apps.js";
+import { defineApp, appByName, isAppType, commandTakenBy, installMemberAppState, memberCtx, foldHostEvent } from "./apps.js";
 import { decrypt, encrypt } from "./crypto.js";
 
 // Injected by shell.js: seed a member app's snapshot state before an off-thread
@@ -114,6 +114,29 @@ export function validateManifest(m) {
   // `groupCapable` — see apps.js). Orthogonal to `scope`, which stays
   // "personal": the app still gets its own personal thread too.
   if (m.groupCapable !== undefined && typeof m.groupCapable !== "boolean") return "bad groupCapable flag";
+  // Optional space opt-in: the app may be installed FOR THE WHOLE SPACE — one
+  // shared instance in the hidden space thread, its commands available in
+  // every chat (same meaning as a built-in app's `spaceCapable` — see apps.js
+  // and docs/space-apps.md).
+  if (m.spaceCapable !== undefined && typeof m.spaceCapable !== "boolean") return "bad spaceCapable flag";
+  // Optional places-first declaration (docs/space-apps.md): any NON-EMPTY
+  // subset of ["you","chat","space"] — a member app needs somewhere to live,
+  // but which places is the author's call: personal-only is the common shape,
+  // and a space-only app (one shared copy, gif-style) is just as legal.
+  // Overrides the boolean flags above. (Legacy manifests without places imply
+  // "you" — that generation was personal by definition.)
+  if (m.places !== undefined) {
+    if (!Array.isArray(m.places) || !m.places.every((x) => x === "you" || x === "chat" || x === "space")) return "bad places list";
+    if (!m.places.length) return "places must name at least one place";
+  }
+  // Optional listed:false — the implicitly-placed shape (the /gif model,
+  // docs/space-apps.md): the app stays out of the catalogues, and a
+  // space-only unlisted app's one copy is used on first command, no add
+  // gesture. Anything but a boolean is a malformed manifest.
+  if (m.listed !== undefined && typeof m.listed !== "boolean") return "bad listed flag";
+  // Optional one-line reason a place is off ("why can't I add this here?"),
+  // shown muted in the Apps sheet on unsupported places.
+  if (m.placeNote !== undefined && (typeof m.placeNote !== "string" || m.placeNote.length > 120)) return "bad placeNote";
   // Optional quiet opt-in: a command answering in place must not force this
   // app's personal thread into view (same meaning as a built-in app's `quiet`
   // — see apps.js, issue #227).
@@ -733,6 +756,16 @@ export function registerMemberApp({ id, manifest, source, author }) {
   for (const t of manifest.types) {
     if (isAppType(t)) return { ok: false, reason: `event type "${t}" is already owned by another app` };
   }
+  // The command twin of the type check above, and it is LOAD-TIME security,
+  // not deploy UX: member apps register after the built-ins, so without it a
+  // crafted blob claiming "/todo" (or "/help") would overwrite commandOwner
+  // on every member's client and route their typed arguments into the
+  // hijacker-readable log — worse still for a places:["space"] app, whose
+  // log every member's hijacked commands would share.
+  for (const c of manifest.commands || []) {
+    const taken = commandTakenBy(c.name);
+    if (taken) return { ok: false, reason: `command ${c.name} is already taken (${taken === "host" ? "built-in" : `by ${taken}`})` };
+  }
 
   const events = {};
   for (const t of manifest.types) events[t] = queueEvent;
@@ -753,7 +786,6 @@ export function registerMemberApp({ id, manifest, source, author }) {
     title: manifest.title,
     glyph: manifest.glyph,
     blurb: author ? `Built by ${author}` : "A member-built app",
-    scope: "personal",
     incremental: true, // the iframe must survive re-renders; we pump instead
     initialState: () => ({ v: null, vUpTo: 0, pend: [], chat: [] }),
     events,
@@ -767,13 +799,21 @@ export function registerMemberApp({ id, manifest, source, author }) {
     // above to be one of `commands`). defaultCommandFor(threadId) reads it, so a
     // member app gets the same "type to add" behaviour trusted apps have.
     ...(manifest.defaultCommand && commands[manifest.defaultCommand] ? { defaultCommand: manifest.defaultCommand } : {}),
-    // groupCapable: the author opted this app into ALSO running as one shared
-    // instance in a group thread (manifest.groupCapable, declared explicitly
-    // in the source's defineApp — never derived from code shape, since this is
-    // a trust decision, not a capability the code happens to have). Once set,
-    // groupCapableApps() (apps.js) lists it in "Add apps" and the ordinary
-    // groupapps.add/remove + per-thread fold machinery does the rest.
-    ...(manifest.groupCapable ? { groupCapable: true } : {}),
+    // The app's PLACES (the one-field declaration, docs/space-apps.md): a
+    // places-first manifest passes straight through — ANY non-empty subset,
+    // "you" included only if declared (a space-only member app is legal).
+    // The legacy groupCapable/spaceCapable booleans — stored member apps are
+    // user content, never migrated — normalize into it, with "you" fixed for
+    // that generation only (it was personal by definition). Either way this
+    // is the author's explicit trust decision (declared in the source's
+    // defineApp, never derived from code shape); the chat/space fold
+    // machinery (groupapps.*, spaceapps.*) keys off the result.
+    places: manifest.places || ["you", ...(manifest.groupCapable ? ["chat"] : []), ...(manifest.spaceCapable ? ["space"] : [])],
+    // listed: false — the implicitly-placed shape (validated above): the app
+    // stays out of the catalogues; a space-only unlisted app routes to the
+    // space's one copy on first command, no add gesture (the /gif model).
+    ...(manifest.listed === false ? { listed: false } : {}),
+    ...(typeof manifest.placeNote === "string" && manifest.placeNote ? { placeNote: manifest.placeNote } : {}),
     // quiet: the author opted this app into never forcing its personal thread
     // into view on mere activity (manifest.quiet — same meaning and same
     // enforcement path as a built-in app's `quiet`, see apps.js + issue #227).
@@ -890,6 +930,17 @@ export async function loadMemberApps({ token, instanceKey, authorName }) {
 // code and deploying it directly, no bot. Privileged (they touch the token +
 // instance key), so App Studio is a TRUSTED compiled-in app that imports these;
 // sandboxed member apps never can.
+
+// manifestIsLegacy: does a STORED manifest still speak the legacy placement
+// vocabulary — no `places` array, so loading falls back to the old
+// scope/groupCapable/spaceCapable fields? Loading such an app keeps working
+// (the one compat funnel — docs/member-apps.md § Legacy formats), but App
+// Studio flags it and offers a one-tap upgrade: redeploying the SAME source
+// re-mints a current manifest (manifestOf emits places-first), a new version
+// with the old kept in History. Pure, exported for tests.
+export function manifestIsLegacy(m) {
+  return !!m && !Array.isArray(m.places);
+}
 
 // recentLocalDeploy lets shell.js skip a full page reload on the apps_changed
 // broadcast this client just caused — it registers the new app live instead.
@@ -1029,6 +1080,16 @@ export async function deployMemberApp(source, opts = {}) {
     for (const t of manifest.types) {
       if (isAppType(t)) return { error: `event type “${t}” is already used by another app` };
     }
+  }
+  // Command names can't collide either — with a built-in verb, the host set
+  // (/help, /me, …), or another app's. An UPDATE may of course keep the
+  // commands this app itself already owns. registerMemberApp enforces the
+  // same rule at load time on every client (that one is the security gate —
+  // a blob can be crafted straight to the API); this check is the friendly
+  // deploy-time error.
+  for (const c of manifest.commands || []) {
+    const taken = commandTakenBy(c.name);
+    if (taken && taken !== manifest.name) return { error: `command ${c.name} is already taken (${taken === "host" ? "built-in" : `by ${taken}`}) — pick another name` };
   }
   const id = opts.id || mintAppId();
   const doc = { source, manifest: { ...manifest, owner: admin.uid, by: admin.name || "" } };

@@ -22,7 +22,7 @@
 //
 // This is the DEFAULT chat experience for group/DM threads; a device can
 // switch back per-device (⋮ menu → "Use original chat" — see chat.js).
-import { defineApp, keyedList, runCommand, runAppMention, messageActionsFor, renderSurfaces, commandCatalog, buildLocalNotice, renderApp, deliverAnswer, parseMeCommand, defaultCommandFor, appChatReadOnly, setCommandPanelHost, notifyCommandPanel, motionOK } from "../apps.js";
+import { defineApp, keyedList, runCommand, runAppMention, messageActionsFor, commandCatalog, buildLocalNotice, renderApp, deliverAnswer, parseMeCommand, defaultCommandFor, appChatReadOnly, setCommandPanelHost, notifyCommandPanel, motionOK } from "../apps.js";
 import { replySnippet, formatBytes, emojiOnlyCount, firstLink, youtubeId, typingSummary } from "../format.js";
 import { openLightbox } from "../lightbox.js";
 import { parseMessage, renderTree } from "../markdown.js";
@@ -211,7 +211,7 @@ function addLocalNotice(ctx, spec) {
   // `at` (creation time) drives the loud→compact collapse in buildLocalNotice: a
   // fresh reply shows the full card then calms down; one rebuilt long after it
   // landed (thread reopened) starts compact. `short` is the terse one-liner text.
-  list.push({ id: "ln" + noticeSeq, seq: maxSid + noticeSeq * 1e-6, sender: spec.sender || null, text: spec.text || "", short: spec.short || "", actions: spec.actions || null, img: spec.img || "", imgAlt: spec.imgAlt || "", at: Date.now() });
+  list.push({ id: "ln" + noticeSeq, seq: maxSid + noticeSeq * 1e-6, sender: spec.sender || null, text: spec.text || "", short: spec.short || "", place: spec.place || "", actions: spec.actions || null, img: spec.img || "", imgAlt: spec.imgAlt || "", at: Date.now() });
   localNotices.set(ctx.threadId, list);
   // A notice is always a response to something the reader just did (a command,
   // an action chip, a scripted step) — snap to it like a local send, even if
@@ -427,7 +427,7 @@ export const app = defineApp({
   name: "chat",
   title: "Chat",
   glyph: "💬",
-  scope: "system", // mounted by the host for chat threads — never in the Apps menu
+  places: [], // host-mounted for chat threads — never in the Apps menu
   snapshot: false, // state IS the message log; snapshotting would duplicate it
   incremental: true, // reconcile the pane in place — appends, not rebuilds
 
@@ -634,10 +634,6 @@ export const app = defineApp({
       const fileDropInput = document.getElementById("file-input");
       if (fileDropInput) fileDropInput.onchange = root._dropFiles;
     }
-    // Chat hosts its sibling SHARED apps (poll, …), exactly like the original
-    // feed's panel above the messages: same .app-surface mount, same framework
-    // renderer, so /poll shows the same card in the same place.
-    renderSurfaces(ctx.threadId, root.querySelector(":scope > .app-surface"));
 
     // A closed DM (issue #578): the server refuses new traffic, so the
     // composer gives way to an honest banner with the one useful action —
@@ -2267,10 +2263,6 @@ function buildSkeleton(el, ctx) {
   const root = document.createElement("div");
   root.className = "chatapp-root";
 
-  // The shared-app panel (poll etc.) sits pinned above the feed, mirroring the
-  // original #app-surface position; render() fills it via renderSurfaces.
-  const surface = document.createElement("div");
-  surface.className = "app-surface";
 
   const feed = document.createElement("div");
   feed.className = "feed chatapp-feed"; // .feed for original descendant rules; .chatapp-feed mirrors #feed's layout
@@ -2399,7 +2391,7 @@ function buildSkeleton(el, ctx) {
   attach.hidden = !!defaultCmd();
 
 
-  root.append(surface, feedWrap, float, replyBanner, editBanner, compose);
+  root.append(feedWrap, float, replyBanner, editBanner, compose);
   el.appendChild(root);
 
   // Keep the feed pinned to the newest message when the composer, its staged

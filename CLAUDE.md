@@ -37,8 +37,14 @@ Two deliberate exceptions, both easy to gate behind a setting later:
   *client* queries Giphy directly (CSP pins `connect-src` to `*.giphy.com`),
   so Giphy sees the member's search terms and IP; the lchat server sees
   nothing — the chosen GIF is downloaded client-side, encrypted to the thread
-  key, and posted as an ordinary opaque attachment. The Giphy API key in
-  `shell.js` is a public client identifier, not a secret.
+  key, and posted as an ordinary opaque attachment. The Giphy API key is the
+  **space's**: the first member to run `/gif` supplies one and it folds into the
+  space thread's log (`docs/space-apps.md`), so every member reads it and nobody
+  is asked twice. That every member can read it is the point, not a leak — a
+  Giphy key is a public client identifier, not a secret — and the server still
+  only ever holds the ciphertext. This is the reference for the
+  **implicitly space-placed** shape (`places: ["space"]` + `listed: false`) and
+  for space-shared app config generally: `docs/app-credentials.md`.
 
 Instance **branding** is plaintext by design and doesn't count against the rule —
 it's admin-set, never user content. Three things: the **group name** (`config`
@@ -134,6 +140,14 @@ in, so deploy is one file (no cgo).
   unattended by the sidecar's charter host (`internal/bot/charter.go`,
   `botbuild.go`, `task.go`, `chartersched.go`). Design + trust model
   `docs/member-bots.md`.
+- `spacethread.go` — **space-wide apps**: the hidden, all-members "space
+  thread" backing apps installed *for the whole space* (`places` including
+  `"space"`) — one shared instance per app, its commands available in every
+  chat. Implicit
+  membership (every non-agent member; no rows), key via `open_key` under the
+  instance key, and the install registry is `spaceapps.add/remove` fold events
+  in its log — the server never learns which apps. Design + trust model
+  `docs/space-apps.md`.
 - `push.go` — Web Push (self-hosted VAPID, `SherClockHolmes/webpush-go`).
 - The **bot sidecar** (Claude / Eleven): a separate headless process
   that is just another E2EE member; holds bot private keys + the
@@ -270,10 +284,15 @@ A personal app-thread is presented one of two ways, and **the app chooses** —
 An app opts into companion **simply by implementing `chatMessage(event)`** — the
 hook that projects each of its events into the Chat view (a bot bubble, or a
 `/me`-style action line via `{ text, action:true }`); its state renders in
-Interface via `render`. No `chatMessage` → takeover. So "wants a chat view" and
-"knows how to project into chat" are the same declaration, and the companion split
-is opt-in, not mandatory. The gate is `appWantsChatView(name)` in `apps.js`; the
-decision lives there, not spread through `shell.js`.
+Interface via `render`. No `chatMessage` → takeover, with no exceptions: an app
+that wants its events narrated in a *group chat's* feed without becoming a
+companion implements the feed-only hook **`groupFeedMessage(event)`** instead
+(the Vault), while a companion projects into groups through its one
+`chatMessage` (called with `{ group: true }`) unless it implements both. So
+"wants a chat view" and "knows how to project into chat" are the same
+declaration, and the companion split is opt-in, not mandatory. The gate is
+`appWantsChatView(name)` in `apps.js`; the decision lives there, not spread
+through `shell.js`.
 
 ## Who wrote this: AI vs human markers (🤖 / 👨)
 

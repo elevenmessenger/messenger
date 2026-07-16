@@ -46,7 +46,12 @@ export const app = defineApp({
   blurb: "Start a poll", // sidebar subtitle before first use (sync w/ native)
   glyph: "📊",
   logo: ICON_CHART_COLUMN,
-  scope: "shared",
+  // A poll needs an audience — it lives in a chat (the places model; the old
+  // always-on panel above every feed retired with #405). Using /poll in a
+  // group ADOPTS the app there (runCommand's chat-place auto-add), so the
+  // widget bar appears for everyone the moment the first poll exists.
+  places: ["chat"],
+  placeNote: "A poll needs an audience — it lives in a group chat.",
   initialState: () => ({ polls: [] }),
   events: {
     "poll.create": (s, e) => {
@@ -122,6 +127,21 @@ export const app = defineApp({
   // close it, exactly when they want to. board.js keeps its own DOM the same way.
   incremental: true,
   render(state, el, ctx) {
+    // In the widget pane an empty poll list deserves a hint, not a blank.
+    if (!state || !Array.isArray(state.polls) || !state.polls.length) {
+      let hint = el.querySelector(".poll-empty");
+      if (!hint) {
+        el.textContent = "";
+        hint = document.createElement("p");
+        hint.className = "poll-empty";
+        hint.style.cssText = "color:var(--muted);font-size:13px;padding:8px 2px;";
+        hint.textContent = "No polls yet — /poll question | option | option starts one.";
+        el.appendChild(hint);
+      }
+      return;
+    }
+    const stale = el.querySelector(".poll-empty");
+    if (stale) stale.remove();
     // Newest poll first (unchanged order). keyedList adds new cards, removes
     // closed ones, and reorders by id — but with no `rev` it NEVER rebuilds a
     // surviving card, so its armed Close button and focus ride through. An empty

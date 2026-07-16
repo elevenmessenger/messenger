@@ -35,7 +35,7 @@ export const app = defineApp({
   name: "note",
   title: "Notes",
   glyph: "📝",
-  scope: "personal",
+  places: ["you"],
   initialState: () => ({ items: [] }),
   events: {
     "note.add": (s, e) => (e.text ? { items: addItem(s.items, { id: e.id, text: e.text }) } : s),
@@ -78,10 +78,30 @@ await test("a missing required field fails", () => {
   assert.ok(r.out.includes('required field "glyph" missing'), r.out);
 });
 
-await test("scope must be personal or shared", () => {
-  const r = run(GOOD.replace('scope: "personal"', 'scope: "system"'));
-  assert.notEqual(r.status, 0);
-  assert.ok(r.out.includes('scope must be "personal" or "shared"'), r.out);
+await test("places must be a non-empty valid subset — any combination, you not required", () => {
+  const badEntry = run(GOOD.replace('places: ["you"]', 'places: ["you", "everywhere"]'));
+  assert.notEqual(badEntry.status, 0);
+  assert.ok(badEntry.out.includes("everywhere"), badEntry.out);
+  const empty = run(GOOD.replace('places: ["you"]', "places: []"));
+  assert.notEqual(empty.status, 0);
+  assert.ok(empty.out.includes("at least one place"), empty.out);
+  const chatToo = run(GOOD.replace('places: ["you"]', 'places: ["you", "chat"]'));
+  assert.equal(chatToo.status, 0, chatToo.out);
+  // A space-only app (one shared copy for everyone, gif-style) is legal.
+  const spaceOnly = run(GOOD.replace('places: ["you"]', 'places: ["space"]'));
+  assert.equal(spaceOnly.status, 0, spaceOnly.out);
+});
+
+await test("legacy scope: personal still passes; missing both fails; scope: shared is retired", () => {
+  const legacy = run(GOOD.replace('places: ["you"]', 'scope: "personal"'));
+  assert.equal(legacy.status, 0, legacy.out);
+  assert.ok(legacy.out.includes("legacy scope"), legacy.out);
+  const neither = run(GOOD.replace('places: ["you"],\n', ""));
+  assert.notEqual(neither.status, 0);
+  assert.ok(neither.out.includes("declare places"), neither.out);
+  const shared = run(GOOD.replace('places: ["you"]', 'scope: "shared"'));
+  assert.notEqual(shared.status, 0);
+  assert.ok(shared.out.includes("declare places"), shared.out);
 });
 
 await test("event types must carry the app-name prefix", () => {

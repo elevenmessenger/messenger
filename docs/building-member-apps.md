@@ -43,17 +43,19 @@ You also get, for free:
 ## What a member app can and can't use
 
 The sandbox now supports **slash commands** (with a **`defaultCommand`** so plain
-text captures), a **companion Chat view**, a **`groupCapable`** opt-in (see
-Group-capable apps), and the pure **`../format.js`** text helpers, in addition
+text captures), a **companion Chat view**, the **`places`** declaration for
+sharing into chats or the whole space (see Group-capable apps and
+Space-capable apps), and the pure **`../format.js`** text helpers, in addition
 to the surface + events core.
 These fields still do **nothing** in a member app — do not emit them:
 
 - `messageAction`, `renderEvent`, `preview`, `unread`, `notify`, `hostEvents`,
-  `requiresService`, `chatOnly` — host-side hooks.
-- `scope` — member apps are always `"personal"`: the member always gets their
-  own private instance, its own thread in the sidebar. Omit the field or set
-  `"personal"`. (`groupCapable` is a separate, orthogonal opt-in — it doesn't
-  change `scope`.)
+  `requiresService`, `chatOnly`, `groupFeedMessage` — host-side hooks (member
+  apps' events stay silent in a group's own feed today; the frame projects
+  into the app's Chat view only).
+- `scope`, `groupCapable`, `spaceCapable` — the LEGACY placement vocabulary.
+  Already-deployed apps that declare them keep working (they normalize into
+  `places`), but new apps declare `places` and nothing else.
 - `ctx.open`, `ctx.host` — absent in the sandbox. (`ctx.reply` **is**
   available inside a command handler; see Commands.)
 
@@ -121,7 +123,8 @@ export const app = defineApp({ /* fields below */ });
 | `commands`     |   | `{ "/cmd": (args, ctx) => void }` or `{ "/cmd": { run, desc, args } }`. `args` passed to the handler is the **raw text string** (not a parsed object); the object form's `desc`/`args` are typeahead labels. See Commands. |
 | `defaultCommand` |   | The name of one of your `commands` (e.g. `"/add"`). In the companion Chat view, plain (non-slash) text runs it — so typing "buy milk" adds an item, just like To-do. Requires that command; omit if not wanted. |
 | `chatMessage`  |   | `(event) => { text, action? } \| string \| null`. Opting in makes the app a **companion** (Chat + Interface views); see Companion chat. |
-| `groupCapable` |   | `true` to let members ALSO add this app to a group chat, one shared instance for everyone; see Group-capable apps. |
+| `places`       |   | WHERE copies of this app can live — any NON-EMPTY subset of `["you","chat","space"]`. Defaults to `["you"]` (your own private thread). Add `"chat"` to let members add it to a group chat, one shared instance for everyone (see Group-capable apps); add `"space"` to let a member install it FOR THE WHOLE SPACE (`/cmd @everyone`), one shared instance usable from every chat (see Space-capable apps). `"you"` is NOT required — `places: ["space"]` builds a gif-style space-only app. |
+| `listed`       |   | `false` to keep the app out of the Apps catalogues — with `places: ["space"]` this is the IMPLICITLY PLACED shape: the one shared copy is used on first command, no add gesture (see "One shared setting for the whole space"). |
 | `quiet`        |   | `true` if a command answering in place (a reply, a panel, or an event it emits) must never itself force your app's personal thread into view — it still exists and still receives every event, it just won't pop into the sidebar on its own. The host already adds an "Open `<title>`" chip to every command reply, so the member can still jump there with their own tap. |
 | `styles`       |   | A CSS string, injected once. Use the theme variables below. |
 | `incremental`  |   | `true` to keep the surface between renders and reconcile with `keyedList`. |
@@ -297,6 +300,34 @@ bridge — so it's two pieces:
 - `panelCtx.insertText(t)` — insert text at the composer's caret (clamped;
   use it in response to a tap, never spontaneously).
 
+**The panel opens where the member typed — your `ctx` may not point there.** The
+two are answers to different questions: the panel is chrome, so it always draws
+in the chat the member is looking at, while `ctx` addresses the *place your app's
+data lives* (`docs/space-apps.md`). For a personal or group app those are usually
+the same thread and the distinction never shows. It shows for a **space-placed**
+app: `ctx.emit` / `ctx.getState()` reach the one copy shared with the whole
+space, while the panel is still in the chat. That split is deliberate — "app data
+lives space-wide, conversation content stays under the conversation's own key" —
+so don't try to `ctx.emit` a *message* into the conversation from a space-placed
+app: it would land in the space's log, which renders nowhere.
+
+**One shared setting for the whole space, asked once.** If your app needs a value
+every member should share — the classic case is an API key — declare `places:
+["space"]` and keep it in your ordinary fold state. The first member to run the
+command is asked for it; the event folds into the space's log; everyone else (and
+every later joiner) reads it and is never asked again. Adding `listed: false`
+alongside makes the app **implicitly space-placed**: it stays out of the Apps
+catalogue and needs no "add" gesture, which is right for a command-only utility
+that has no pane of its own. `web/static/apps/gif.js` is the worked example — its
+Giphy key is one value the space shares.
+
+The catch, and it is not a small one: **fold state cannot keep a secret from a
+member of the thread.** Everyone in the space decrypts every event and snapshot
+by construction, so a space-shared value is readable by every member — fine for a
+public client identifier like Giphy's, wrong for a real secret. Say so in your
+own copy when you ask for one, the way `gif.js` does. (And a log is immutable:
+replacing the value later leaves the old one readable in history.)
+
 The whole shape, from `web/static/apps-disabled/mood.js` (the working
 example — paste it into App Studio to try):
 
@@ -353,8 +384,8 @@ conversation; use takeover (omit `chatMessage`) for boards, games, dashboards.
 ## Group-capable apps — one shared instance for a whole chat
 
 By default a member app is **personal**: only its author ever opens it, in
-their own private thread. Set **`groupCapable: true`** and a member can also
-add it to a group chat (⋮ → Add apps) — the same app, but now **one shared
+their own private thread. Add **`"chat"` to its `places`** and a member can
+also add it to a group chat (⋮ → Apps) — the same app, but now **one shared
 instance runs for everyone in that group**. Its events post into the *group
 thread's* encrypted log instead of your personal one, so every member's
 sandboxed frame folds the same events and arrives at the same state. Nothing
@@ -365,7 +396,7 @@ export const app = defineApp({
   name: "scoreboard",
   title: "Scoreboard",
   glyph: "🏆",
-  groupCapable: true,
+  places: ["you", "chat"],
   // ...initialState, events, render as normal
 });
 ```
@@ -391,6 +422,37 @@ the app runs whatever code its author deployed.
   choice, not a secrecy one: use `ctx.me` in `render` to decide what to draw
   for the current viewer. The underlying state — and anyone determined enough
   to inspect it directly — sees everything regardless.
+
+## Space-capable apps — one shared instance for the whole space
+
+One place up from `"chat"`: add **`"space"` to the app's `places`** and a
+member can install it **for everyone in the space** (`/yourcmd @everyone`).
+One shared instance runs for the whole space, backed by a hidden all-members
+thread, and the app’s commands work from **every** chat with nobody else
+installing anything — this is the place for a shared library shape
+(stickers, links, a glossary). Design + trust model: `docs/space-apps.md`.
+
+```js
+export const app = defineApp({
+  name: "stickers",
+  title: "Stickers",
+  glyph: "🖼️",
+  places: ["you", "space"],
+  // ...initialState, events, commands, render as normal
+});
+```
+
+An app doesn't have to keep a personal copy at all: `places: ["space"]`
+builds a space-ONLY app — one copy for everyone, no sidebar thread of your
+own (add `listed: false` for the implicitly-placed, command-only shape; see
+"One shared setting for the whole space" above).
+
+Everything from the group-capable section applies, space-sized: the space
+instance has its own state (independent of personal and group copies); every
+member of the space can decrypt its events and snapshots (no per-member
+secrecy — render-time choices via `ctx.me` only); and installing or removing
+is any member’s call, attributed by name in the Apps sheet. The same reducer
+bar too: pure, idempotent, validating — the whole space now writes to one log.
 
 ## Formatting — safe rich text from `../format.js`
 

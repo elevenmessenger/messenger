@@ -218,6 +218,13 @@ func (db *DB) deleteVAPIDConfig() {
 // (from their WebSocket) identifies both that device and, via its owning user,
 // all their other devices, which selectRecipients excludes.
 func (s *Server) pushNewMessage(blob, threadID, senderToken string, id, at int64) {
+	// The space thread (spacethread.go) never pushes: its traffic is app
+	// machinery (install registry + space-app events) that must not buzz every
+	// phone in the space, and clients that don't know the thread (native, old)
+	// couldn't render the notification. Live WS delivery still applies.
+	if s.db.threadKind(threadID) == "space" {
+		return
+	}
 	members, err := s.db.memberUserIDs(threadID)
 	if err != nil {
 		log.Println("push: thread members:", err)
