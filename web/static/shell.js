@@ -132,7 +132,7 @@ import { planQuickForm } from "/static/quickform.js"; // "Fill in a form instead
 import "/static/apps/admin.js"; // the admin panel (admin-only; opened via /admin or setup's chip)
 import "/static/apps/appstudio.js"; // make + manage your own member apps (docs/member-apps.md)
 import { openMemoryPanel } from "/static/apps/memory.js"; // /memory — the AI-memory scratchpad (docs/eleven-memory.md)
-import { setHost as setChatAppHost, setConnected as setChatAppConnected, appendNotice, setNoticeTyping, feedGlideToBottom, scrollToMessage } from "/static/apps/chat.js";
+import { setHost as setChatAppHost, setConnected as setChatAppConnected, appendNotice, setNoticeTyping, feedGlideToBottom, scrollToMessage, repaintMentionsOf } from "/static/apps/chat.js";
 import { avatarFor, threadAvatarFor, paintAvatar, avatarEl } from "/static/avatars.js";
 import { rosterLabel, publishedLabel, rosterMatches, rosterPresence, setPresenceLine, agentTag, pickerName, pickerSection } from "/static/rosterui.js";
 import { editGroup, openOrCreateDM, showMembers, viewProfile, updateRenameBanner, showSpaceInfo, closeChat, endConversation, toggleMute, togglePin, addPeople, manageGroupApps, leaveGroup } from "/static/groupactions.js";
@@ -1567,15 +1567,6 @@ async function verifyInviteBindings() {
 // Decrypt them into .label so the synchronous rosterLabel() can read them. Bots
 // carry a plaintext .label and no blob; a not-yet-migrated person keeps whatever
 // plaintext .label they still have as a fallback.
-// mentionEpoch bumps whenever a roster label becomes newly known — a fresh
-// joiner, or someone whose name just finished decrypting. A chat message is
-// scanned for @mentions against host.mentionNames() only once, when it first
-// renders (chat.js's keyedList never revisits an unchanged row) — so a
-// message mentioning someone who wasn't yet mentionable at render time stays
-// plain, unbolded text forever unless something forces a repaint. Bumping
-// this and folding it into chat.js's mentionRev() is that something
-// (issue #249).
-let mentionEpoch = 0;
 async function decryptRosterLabels() {
   if (!instanceKey) return;
   const before = new Set(roster.map((e) => e.label).filter(Boolean));
@@ -1599,12 +1590,17 @@ async function decryptRosterLabels() {
     }),
   );
   backfillLegacyLabels();
-  for (const e of roster) {
-    if (e.label && !before.has(e.label)) {
-      mentionEpoch++;
-      break;
-    }
-  }
+  // A chat message is scanned for @mentions against host.mentionNames() only
+  // once, when it first renders (chat.js's keyedList never revisits an
+  // unchanged row) — so a message mentioning someone who wasn't yet
+  // mentionable at render time stays plain, unbolded text forever unless
+  // something repaints it. A roster label newly resolving here — a fresh
+  // joiner, or a name that just finished decrypting — is exactly that
+  // moment; hand the newly-known names to chat.js so it can repaint just the
+  // messages that actually reference one (issue #249).
+  const newNames = [];
+  for (const e of roster) if (e.label && !before.has(e.label)) newNames.push(e.label);
+  if (newNames.length) repaintMentionsOf(newNames);
 }
 
 // Seal legacy plaintext names (docs/no-plaintext.md): a person whose name
@@ -4557,10 +4553,6 @@ setChatAppHost({
   // names, not my nicknames — a mention travels as text every member must
   // resolve, so "@Dermo" would highlight for no one else.
   mentionNames: () => roster.map((e) => e.label).filter(Boolean),
-  // Bumped whenever a roster label newly becomes known (see decryptRosterLabels)
-  // — chat.js folds it into every row's rev so an already-rendered message
-  // mentioning someone who just became mentionable gets repainted (#249).
-  mentionEpoch: () => mentionEpoch,
   mention: (label, anchor) => {
     const entry = roster.find((e) => e.label === label);
     if (entry && entry.user_id !== myUserId) openMentionMenu(entry, anchor);
