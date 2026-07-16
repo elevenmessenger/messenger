@@ -6,9 +6,11 @@
 # Downloads the latest STABLE release for this machine's architecture from the
 # public releases repo, verifies its sha256 against the published checksum,
 # installs it at /opt/lchat/lchat, and runs `lchat bootstrap` (idempotent: it
-# installs/refreshes the systemd units, creates /data, and enables the router
-# and the hourly auto-update timer). Re-running this script updates the binary
-# and refreshes the units; it never touches /data, so it's safe on a live box.
+# installs/refreshes the systemd units, creates /data, enables the router and
+# the hourly auto-update timer, and installs the public status collectors +
+# their viewer pages + 5-minute timers). Re-running this script updates the
+# binary and refreshes the units; it never touches /data, so it's safe on a
+# live box.
 #
 # After install, the box keeps itself current from the stable channel — see
 # docs/self-hosting.md in the elevenmessenger/messenger repo.
