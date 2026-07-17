@@ -540,6 +540,11 @@ async function renderDetail(opts = {}) {
   $("detail-empty").hidden = true;
   const detail = $("detail");
   detail.hidden = false;
+  // Jelly look scrolls the whole conversation as one document; classic
+  // scrolls the timeline under a pinned composer. Preserve the reading
+  // position across silent (polling) rebuilds instead of yanking to the end.
+  const scroller = document.body.classList.contains("jelly-look") ? detail : $("timeline");
+  const keepScroll = opts.silent ? scroller.scrollTop : null;
 
   const subject = (await unseal(conversation.subject_sealed))?.subject || "(no subject)";
   const summary = rowSummary();
@@ -616,8 +621,10 @@ async function renderDetail(opts = {}) {
     anchored.scrollIntoView({ block: "center" });
     anchored.classList.add("anchored");
     setTimeout(() => anchored.classList.remove("anchored"), 2500);
+  } else if (keepScroll != null) {
+    scroller.scrollTop = keepScroll;
   } else {
-    timeline.scrollTop = timeline.scrollHeight;
+    scroller.scrollTop = scroller.scrollHeight;
   }
 
   if (!opts.silent || !$("composer").hasChildNodes()) {

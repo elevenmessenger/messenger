@@ -652,6 +652,11 @@ body.jelly-look.conv-open #detail-pane {
   overflow: hidden;
 }
 body.jelly-look #detail-empty { display: none; }
+/* One scrolling document: the timeline gives up its own scrollbar and the
+   composer sits after the last message in the flow — never pinned to the
+   viewport. Classic keeps the mail-client pinned composer. */
+body.jelly-look #detail { overflow-y: auto; }
+body.jelly-look #timeline { flex: none; overflow: visible; }
 body.jelly-look .back-btn { display: inline-flex; margin-bottom: 6px; color: var(--muted); }
 body.jelly-look #detail-head { padding: 18px 8px 6px; border-bottom: none; }
 body.jelly-look .detail-subject { font-size: 24px; }
