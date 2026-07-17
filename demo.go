@@ -16,8 +16,12 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"hash/fnv"
+	"io"
 	"log"
+	"net/http"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -30,9 +34,11 @@ type demoFile struct {
 		EmailAddress string `json:"email_address"`
 	} `json:"account_addresses"`
 	TeamMembers []struct {
-		Name      string `json:"name"`
-		Email     string `json:"email"`
-		Signature string `json:"signature"`
+		Name       string `json:"name"`
+		Email      string `json:"email"`
+		Signature  string `json:"signature"`
+		AvatarPath string `json:"avatar_path"` // local portrait file (Rails-root-relative)
+		AvatarSet  string `json:"avatar_set"`  // "m"/"f" → a mockmind portrait
 	} `json:"team_members"`
 	Labels map[string]struct {
 		Color string `json:"color"`
@@ -42,6 +48,63 @@ type demoFile struct {
 		Name string `json:"name"`
 	} `json:"contacts"`
 	Conversations []demoConversation `json:"conversations"`
+
+	fixtureDir string // directory of the JSON file, for resolving avatar_path
+}
+
+// ---- demo avatars ------------------------------------------------------------
+// setup-demo.rb gives every demo member a face: an avatar_path fixture file,
+// or a mockmind-api.uifaces.co portrait picked from its m/f id sets (random
+// fallback otherwise). Same sources here, picked deterministically per member
+// so a rebuilt team keeps its faces. Everything is best-effort — a missing
+// file or dead network just leaves that member on gravatar/initials.
+
+var demoAvatarSets = map[string][]int{
+	"m": {75, 80, 85, 90, 92, 99, 100, 104, 112, 122},
+	"f": {82, 84, 93, 95, 97, 114, 116, 124, 125, 129},
+}
+
+// Nil outside `jelly demo` (runDemo sets it), so tests that call buildDemo
+// directly never touch the network.
+var demoAvatarClient *http.Client
+
+func demoAvatarBytes(fixtureDir, avatarPath, avatarSet, email string) []byte {
+	if avatarPath != "" {
+		// Rails resolves avatar_path against Rails.root; try the likely roots
+		// for both invocation styles (their repo's JSON, our mirrored one).
+		for _, p := range []string{
+			avatarPath,
+			filepath.Join(fixtureDir, "..", "..", avatarPath),
+			filepath.Join(fixtureDir, "files", filepath.Base(avatarPath)),
+		} {
+			if b, err := os.ReadFile(p); err == nil {
+				return b
+			}
+		}
+		return nil
+	}
+	if demoAvatarClient == nil {
+		return nil
+	}
+	h := fnv.New32a()
+	h.Write([]byte(strings.ToLower(email)))
+	id := 1 + int(h.Sum32())%129
+	if ids := demoAvatarSets[avatarSet]; len(ids) > 0 {
+		id = ids[int(h.Sum32())%len(ids)]
+	}
+	resp, err := demoAvatarClient.Get(fmt.Sprintf("https://mockmind-api.uifaces.co/content/human/%d.jpg", id))
+	if err != nil {
+		return nil
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return nil
+	}
+	b, err := io.ReadAll(io.LimitReader(resp.Body, 512<<10))
+	if err != nil || len(b) == 0 {
+		return nil
+	}
+	return b
 }
 
 type demoConversation struct {
@@ -125,6 +188,8 @@ func runDemo(args []string) {
 	if err := json.Unmarshal(raw, &d); err != nil {
 		log.Fatalf("parse demo file: %v", err)
 	}
+	d.fixtureDir = filepath.Dir(*file)
+	demoAvatarClient = &http.Client{Timeout: 15 * time.Second}
 	if *dbPath == "" {
 		*dbPath = "demo-" + slugify(d.Name) + ".db"
 	}
@@ -226,6 +291,15 @@ func (s *Server) buildDemo(d *demoFile) (privPKCS8 []byte, links []demoLink, err
 		if tm.Signature != "" {
 			if sealed, err := sealJSON(pub, map[string]string{"html": tm.Signature}); err == nil {
 				s.db.Exec(`UPDATE members SET signature_sealed=? WHERE id=?`, sealed, id)
+			}
+		}
+		if img := demoAvatarBytes(d.fixtureDir, tm.AvatarPath, tm.AvatarSet, tm.Email); img != nil {
+			// Stored exactly as a browser upload would be: sealed to the team
+			// public key, raw bytes in the avatars table.
+			if sealed, err := sealBytes(pub, img); err == nil {
+				if blob, err := b64urlDecode(sealed); err == nil {
+					s.db.Exec(`INSERT INTO avatars(member_id,sealed_bytes,updated_at) VALUES(?,?,?)`, id, blob, now())
+				}
 			}
 		}
 		memberByEmail[strings.ToLower(tm.Email)] = id

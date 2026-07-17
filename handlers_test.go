@@ -485,6 +485,53 @@ func TestDemoIngest(t *testing.T) {
 	}
 }
 
+// Demo members with an avatar_path get a sealed avatar, like setup-demo.rb's
+// File.open branch (avatar_set members need the network, so they're skipped
+// when demoAvatarClient is nil — as it is under test).
+func TestDemoAvatars(t *testing.T) {
+	db, err := openDB(filepath.Join(t.TempDir(), "demo.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	s := &Server{db: db, baseHost: "bluth.letsjelly.test"}
+
+	raw, err := os.ReadFile("testdata/demo/arrested-development.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var d demoFile
+	if err := json.Unmarshal(raw, &d); err != nil {
+		t.Fatal(err)
+	}
+	d.fixtureDir = "testdata/demo"
+	priv, _, err := s.buildDemo(&d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got, want int
+	for _, tm := range d.TeamMembers {
+		if tm.AvatarPath != "" {
+			want++
+		}
+	}
+	s.db.QueryRow(`SELECT COUNT(*) FROM avatars`).Scan(&got)
+	if want == 0 || got != want {
+		t.Fatalf("avatars: got %d rows, want %d (one per avatar_path member)", got, want)
+	}
+	// Stored sealed, and it opens back to the fixture image bytes.
+	var blob []byte
+	s.db.QueryRow(`SELECT a.sealed_bytes FROM avatars a JOIN members m ON m.id=a.member_id ORDER BY m.id LIMIT 1`).Scan(&blob)
+	pt, err := openSealed(priv, b64url(blob))
+	if err != nil {
+		t.Fatalf("avatar unreadable with team key: %v", err)
+	}
+	disk, _ := os.ReadFile("testdata/demo/files/" + filepath.Base(d.TeamMembers[0].AvatarPath))
+	if len(pt) == 0 || string(pt) != string(disk) {
+		t.Fatal("decrypted avatar differs from the fixture image")
+	}
+}
+
 // TestWriteInteropVector regenerates test/interop/seal-vector.json when
 // JELLY_WRITE_VECTOR=1 — the fixture both this suite (TestInteropVector) and
 // the Node suite (test/crypto-interop.test.mjs) pin the ECIES wire format
