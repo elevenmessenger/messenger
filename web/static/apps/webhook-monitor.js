@@ -22,7 +22,7 @@ export const app = defineApp({
   events: {
     "webhooks.test": (s, e) => ({
       events: addItem(s.events, {
-        id: e.hook?.id || e.name + "-" + e.ts,
+        id: (e.hook?.id || e.name) + "-" + e.ts,
         type: e.type,
         name: e.name,
         request: e.req,
@@ -35,7 +35,7 @@ export const app = defineApp({
     // Add more webhook namespaces here as needed, e.g.:
     // "webhooks.github": (s, e) => ({
     //   events: addItem(s.events, {
-    //     id: e.hook?.id || e.name + "-" + e.ts,
+    //     id: (e.hook?.id || e.name) + "-" + e.ts,
     //     type: e.type,
     //     name: e.name,
     //     request: e.req,
