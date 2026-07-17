@@ -319,7 +319,6 @@ final class ComposerTextView: NSTextView {
     // Messages accepts its composer's first mouse; so do we.
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
-    let placeholderLabel = NSTextField(labelWithString: "")
 
     // The placeholder is decoration, and decoration must be click-through
     // (the FrostedBand rule): a plain NSTextField label hit-tests but its
