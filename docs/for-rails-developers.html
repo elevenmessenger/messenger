@@ -1,0 +1,764 @@
+<!doctype html>
+<!-- 🤖 This document is AI-written (see docs/ai-markers.md). -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Jelly on the Eleven foundation — a guide for Rails Jelly developers</title>
+<style>
+:root {
+  --bg: #faf9f7; --pane: #fff; --ink: #26221f; --muted: #7a746c; --line: #e8e4de;
+  --accent: #c2418f; --code-bg: #f3efe9; --note-bg: #fbeaf3; --warn-bg: #fff3d6;
+  --good: #1b7a45; --bad: #a33b2e;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #191715; --pane: #211e1b; --ink: #ece8e3; --muted: #9b948b; --line: #363029;
+    --code-bg: #2a2622; --note-bg: #3a2331; --warn-bg: #3a3220;
+    --good: #5fbf8a; --bad: #e08575;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0; background: var(--bg); color: var(--ink);
+  font: 16px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+}
+main { max-width: 880px; margin: 0 auto; padding: 40px 24px 120px; }
+h1 { font-size: 30px; line-height: 1.2; margin: 0 0 6px; }
+h2 { font-size: 22px; margin: 56px 0 12px; padding-top: 16px; border-top: 1px solid var(--line); }
+h3 { font-size: 17px; margin: 28px 0 8px; }
+p, li { max-width: 76ch; }
+.subtitle { color: var(--muted); font-size: 17px; margin-bottom: 28px; }
+code, pre {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 13.5px;
+}
+code { background: var(--code-bg); padding: 1px 5px; border-radius: 5px; }
+pre {
+  background: var(--code-bg); border: 1px solid var(--line); border-radius: 10px;
+  padding: 14px 16px; overflow-x: auto; line-height: 1.5;
+}
+pre code { background: none; padding: 0; }
+table { border-collapse: collapse; width: 100%; margin: 14px 0; font-size: 14.5px; }
+th, td { border: 1px solid var(--line); padding: 7px 10px; text-align: left; vertical-align: top; }
+th { background: var(--code-bg); }
+.wide { overflow-x: auto; }
+.note, .warn {
+  border-radius: 10px; padding: 12px 16px; margin: 16px 0; max-width: 76ch;
+}
+.note { background: var(--note-bg); }
+.warn { background: var(--warn-bg); }
+.yes { color: var(--good); font-weight: 600; }
+.no { color: var(--bad); font-weight: 600; }
+.partial { color: var(--muted); font-weight: 600; }
+nav.toc { background: var(--pane); border: 1px solid var(--line); border-radius: 12px; padding: 16px 22px; margin: 24px 0; }
+nav.toc ol { margin: 6px 0 0; padding-left: 22px; columns: 2; }
+nav.toc li { margin: 3px 0; }
+a { color: var(--accent); }
+.flow { background: var(--pane); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; overflow-x: auto; }
+.flow pre { background: none; border: 0; padding: 0; margin: 0; }
+.muted { color: var(--muted); }
+footer { margin-top: 64px; color: var(--muted); font-size: 13.5px; border-top: 1px solid var(--line); padding-top: 16px; }
+</style>
+</head>
+<body>
+<main>
+
+<h1>🤖 Jelly on the Eleven foundation</h1>
+<p class="subtitle">How the Go/SQLite/sealed-storage version works — written for someone who
+develops the Rails version. Branch: <code>claude/jelly-eleven-principles-c6qhpw</code> of
+<code>elevenmessenger/messenger</code>.</p>
+
+<p>This is the same product you work on — shared team inboxes over Postmark, conversations,
+assignment, labels, rules — rebuilt on the principles the Eleven messenger is built on:
+<strong>one static Go binary, one SQLite database per team, one process per team behind a
+subdomain router, and content the server stores but cannot read</strong>. It ingests your
+<code>db/demo-data/*.json</code> fixtures unchanged, so you can build the same team in both
+products and diff the experience.</p>
+
+<p>Two rules of thumb while reading: <em>where Rails has a model callback, this has an
+explicit function call in one pipeline</em>; and <em>where Rails renders content
+server-side, this ships ciphertext and the browser decrypts</em>. Everything else follows
+from those two.</p>
+
+<nav class="toc">
+<strong>Contents</strong>
+<ol>
+  <li><a href="#shift">The mental-model shift</a></li>
+  <li><a href="#crypto">The encryption model</a></li>
+  <li><a href="#keys">Keys, sign-in, invites</a></li>
+  <li><a href="#inbound">Life of an inbound email</a></li>
+  <li><a href="#reading">Reading mail: the client decrypts</a></li>
+  <li><a href="#outbound">Outbound: replies, compose, drafts</a></li>
+  <li><a href="#rules">The rules engine</a></li>
+  <li><a href="#search">Search without a readable server</a></li>
+  <li><a href="#parity">Feature parity table</a></li>
+  <li><a href="#data">Data model reference</a></li>
+  <li><a href="#api">HTTP API sketch</a></li>
+  <li><a href="#ops">Ops: provisioning, router, deploys</a></li>
+  <li><a href="#run">Running it & comparing</a></li>
+  <li><a href="#tests">Testing</a></li>
+  <li><a href="#tradeoffs">Honest trade-offs</a></li>
+  <li><a href="#map">File map</a></li>
+</ol>
+</nav>
+
+<h2 id="shift">1. The mental-model shift</h2>
+
+<div class="wide"><table>
+<tr><th>In the Rails app</th><th>Here</th></tr>
+<tr><td>One Rails monolith serves every team; every query is scoped
+  <code>current_team.conversations…</code></td>
+<td>One <em>process</em> per team, one SQLite file per team
+  (<code>/data/&lt;host&gt;.db</code>). There is no <code>team_id</code> column anywhere —
+  the database <em>is</em> the team. Tenant isolation is the filesystem.</td></tr>
+<tr><td>Subdomain → <code>current_team</code> resolution in controllers</td>
+<td>A tiny reverse proxy (<code>jelly router</code>) maps <code>Host:</code> to that team's
+  unix socket. By the time a request reaches app code, tenancy is already decided.</td></tr>
+<tr><td>PostgreSQL + 291 migrations + citext/pg_trgm</td>
+<td>Pure-Go SQLite (<code>modernc.org/sqlite</code> — no cgo, so the binary is static).
+  Migrations are additive <code>CREATE TABLE IF NOT EXISTS</code> +
+  <code>ALTER TABLE ADD COLUMN</code> run at open; deploying new code over an old
+  database is always safe, and there are no down-migrations.</td></tr>
+<tr><td>71 GoodJob background jobs</td>
+<td>None. Ingest work (threading, contacts, rules, autoresponse, forwarding) runs inline
+  in the webhook request; the only asynchronous thing in the whole app is a 30-second
+  goroutine that wakes lapsed snoozes. This is viable because each process serves exactly
+  one team's traffic.</td></tr>
+<tr><td><code>encrypts :subject, :to, :text_body…</code> — ActiveRecord encryption, where
+  the <em>application</em> holds the keys and can always decrypt</td>
+<td>ECIES sealing to a <strong>team public key</strong>. The server never holds the private
+  half, so it cannot decrypt what it stores — not for rendering, not for search, not for a
+  subpoena. Members' browsers decrypt. (§2)</td></tr>
+<tr><td>Devise-style password sessions, 2FA</td>
+<td>No passwords. Bearer tokens (SHA-256 hash stored, like an API token), delivered via
+  links whose <code>#fragment</code> carries secrets the server never receives. (§3)</td></tr>
+<tr><td>Hotwire: Turbo Streams broadcast, Stimulus controllers, SCSS, import maps</td>
+<td>Vanilla ES modules, zero build step, embedded in the binary via <code>go:embed</code>.
+  Live updates are a 4-second poll of a change counter (<code>GET /api/updates</code> →
+  <code>{seq}</code>); when it moves, the client refetches the current view.</td></tr>
+<tr><td>ActionMailbox + <code>InboundAddressMailbox</code> routing by
+  <code>inbound_addresses</code> lookup across all teams</td>
+<td>Each team's Postmark server stream posts to that team's own subdomain —
+  <code>https://acme-tools.letsjelly.com/api/inbound/postmark?token=…</code> — so
+  <em>arrival at the process is the team routing</em>. The cross-team
+  <code>InboundAddress</code> lookup dissolves. (§4)</td></tr>
+</table></div>
+
+<h2 id="crypto">2. The encryption model — and its honest limits</h2>
+
+<p>Eleven's rule is "if the server is compromised, the attacker gets nothing." Email cannot
+fully have that, and this codebase does not pretend otherwise: <strong>mail arrives at the
+Postmark webhook in plaintext and leaves through the Postmark relay in plaintext</strong>.
+The counterparty is an arbitrary SMTP sender, not a key-holding member — no client-side
+design changes that. So the model is:</p>
+
+<div class="note"><strong>Sealed storage, transient plaintext in the process.</strong>
+Every team has an ECDH P-256 keypair. The server stores only the <em>public</em> half and
+seals content to it the moment ingest processing is done (ephemeral ECDH → HKDF-SHA256 →
+AES-256-GCM; wire shape <code>ephPub(65)&nbsp;‖&nbsp;iv(12)&nbsp;‖&nbsp;ct</code>,
+base64url). A stolen database — or the whole box, for everything already at rest — yields
+ciphertext. A <em>live, compromised process</em> can read mail as it flows through. That
+residual risk is real and named, not papered over.</div>
+
+<p>Compare with what you have: ActiveRecord encryption protects against database-only
+exfiltration, but <code>Rails.application.credentials</code> holds the keys, so the
+application (and anyone who owns it) can decrypt every historical row. Here the serving
+path has no decrypt capability at all — <code>crypto.go</code>'s <code>openSealed</code>
+exists only for tests and the demo CLI.</p>
+
+<h3>What's sealed vs what's readable</h3>
+
+<div class="wide"><table>
+<tr><th>Sealed (server cannot read back)</th><th>Plaintext structure — each with a reason</th></tr>
+<tr>
+<td>
+Message bodies (HTML + text) · subjects · list previews · full addressing inside each
+message payload · attachment bytes <em>and their filenames/MIME types</em> (metadata rides
+inside the owning message's sealed payload) · contact display names · member signatures ·
+internal notes and drafts (these two are sealed <em>in the browser</em> — they never
+transit the server in plaintext at all)
+</td>
+<td>
+Message-IDs / reply chains (threading <em>is</em> server work at ingest) · contact email
+addresses (the find-or-create key; the To of replies) · timestamps, statuses, counts ·
+assignments, ignores, read marks (ids only) · label names + colours (the rules engine
+applies them) · rule definitions (evaluated at ingest — hiding them would be theatre) ·
+autoresponder template + spam threshold (the server acts on them unattended) · contact
+blocked flags, snooze times · member names/emails/roles, mailbox and account-address
+names · the team name (must render pre-key on join pages)
+</td>
+</tr>
+</table></div>
+
+<p>That right-hand column is <strong>normative</strong>: it's tabled in
+<code>docs/jelly-on-eleven.md</code>, and the repo rule (see its <code>CLAUDE.md</code>)
+is that adding a plaintext column means adding a row to that table with a reason. The two
+places transient plaintext may exist are <code>inbound.go</code> (webhook ingest) and
+<code>send.go</code> (Postmark relay), and they must not log or store it.</p>
+
+<h3>The mechanics, in one screen</h3>
+
+<pre><code>// crypto.go — the sealing side the server runs at ingest
+sealed, _ := sealJSON(s.teamPub(), sealedMessage{
+    Subject: e.Subject, From: e.From, To: e.To, Cc: e.Cc,
+    Text: e.Text, HTML: e.HTML, Attachments: refs,
+})
+// → base64url( ephemeralPubKey(65) || iv(12) || AES-256-GCM ciphertext )
+
+// crypto.js — the opening side the browser runs at render
+const payload = await openSealed(session.priv, row.sealed);
+// session.priv is the team private key (PKCS#8), from the sign-in link's #fragment</code></pre>
+
+<p>The wire format is pinned <em>cross-language</em> by a committed vector
+(<code>test/interop/seal-vector.json</code>): the Go suite seals and opens it, the Node
+suite opens the same blob with the browser module. Change either side's curve, KDF info
+string, or blob layout and one of the two suites fails.</p>
+
+<h2 id="keys">3. Keys, sign-in, invites — no passwords anywhere</h2>
+
+<p>The credential story will feel alien coming from Devise, so here it is end to end.
+The trick used throughout: <strong>secrets ride URL <code>#fragment</code>s</strong>,
+which browsers never send to the server.</p>
+
+<div class="wide"><table>
+<tr><th>Link</th><th>Path part (server sees)</th><th>#fragment (server never sees)</th></tr>
+<tr><td>Owner setup<br><code>/setup#&lt;setupToken&gt;</code></td>
+  <td>— (the token is in the fragment too; it's presented once in the POST body)</td>
+  <td>One-time setup token. The <em>browser</em> generates the team keypair on this page
+  and POSTs only the public half to <code>/api/setup</code>.</td></tr>
+<tr><td>Sign-in<br><code>/signin#&lt;memberToken&gt;.&lt;teamPriv&gt;</code></td>
+  <td>—</td><td>Member bearer token + team private key (PKCS#8). Stored in
+  <code>localStorage</code> as <code>jelly_session</code>; URL immediately scrubbed.</td></tr>
+<tr><td>Invite<br><code>/join/&lt;inviteToken&gt;#&lt;teamPriv&gt;</code></td>
+  <td>Invite token (server stores only its SHA-256 hash; single-use)</td>
+  <td>The team private key, appended by the <em>inviting member's browser</em> when it
+  renders the link. Key distribution is member-to-member; the server just mints the
+  auth token.</td></tr>
+</table></div>
+
+<p>Every credential the server does store — member tokens, the admin token
+(<code>JELLY_ADMIN_TOKEN</code>, roster management only, deliberately <em>not</em> a
+decryption key), invite tokens, the Postmark webhook token — is stored hash-only, the way
+you'd store an API token. Roles are your <code>member / admin / owner</code>; the invite +
+join flow replaces <code>PendingTeamMembership</code> + acceptance emails with a link you
+hand over on whatever channel you trust.</p>
+
+<div class="warn"><strong>Named simplification:</strong> the team private key itself rides
+the links, so removing a member revokes their <em>access</em> (token) but not the
+<em>key</em> they once held. Eleven's production answer — per-member keypairs with the team
+key wrapped to each member (ECIES), enabling re-wrap on removal — drops in without schema
+upheaval, since the wire format is already the same. It's the first hardening item on the
+list, not built yet.</div>
+
+<h2 id="inbound">4. Life of an inbound email</h2>
+
+<p>This is <code>InboundAddressMailbox</code> + the <code>IncomingEmailProcessing</code>
+concern, ported behaviour-for-behaviour into one function:
+<code>ingestInbound()</code> in <code>inbound.go</code>. Side by side:</p>
+
+<div class="flow"><pre>
+Rails                                          Go
+─────                                          ──
+Postmark POSTs to one shared endpoint          Postmark posts to the TEAM's subdomain
+  ActionMailbox routes by rules                  /api/inbound/postmark?token=…
+  InboundAddressMailbox#process                  (webhook token hash-checked; that's
+  matching_inbound_addresses (cross-team         the whole routing decision)
+  lookup: To/Cc/Delivered-To/X-Forwarded-To)
+                                               parse Postmark JSON → inboundEmail struct
+mail_should_be_ignored? (X-Jelly-Ignore)       X-Jelly-Ignore → 200, drop silently
+
+find/create Contact by from address            findOrCreateContact(email, name)
+(name in the clear)                            (email plaintext = lookup key;
+                                                NAME sealed to the team key)
+
+meets_spam_criteria? →  skip threading,        blocked contact OR X-Spam-Status score
+  conversation status :spam                      ≥ team threshold → same: no threading,
+                                                 fresh conversation, status 'spam'
+
+threading (advisory lock + dedupe):            threading (same semantics):
+  1. dedupe by messages.message_id               1. dedupe by message_id (silent no-op)
+  2. In-Reply-To → previous message              2. same
+  3. References → newest match                   3. same
+  (NO subject fallback)                          (NO subject fallback)
+  discarded? (trash/spam) → start fresh          same
+  archived + new mail → conversation.open!       same (logs "reopened")
+
+message.create! → after_create callbacks:      explicit, in order:
+  update_conversation → open! + rules            seal payload → insert message row
+  SendAutoresponderJob (maybe)                   update conversation (sealed preview,
+  create_contacts_for_other_recipients            counts, last_message_at)
+  NewMessageNotifier / broadcast_refresh!        contacts for other recipients
+                                                 applyRules(...)          (§7)
+                                                 maybeAutorespond(...)    (inline)
+                                                 bump()  ← the "broadcast"
+</pre></div>
+
+<p>Details a Rails-side developer will care about:</p>
+<ul>
+<li><strong>Threading is exactly yours.</strong> Bare Message-IDs (angle brackets
+stripped), In-Reply-To first, then the newest stored message whose id appears in
+References. Searching "does subject threading exist" — no, same as yours. The
+idempotency your advisory lock provides comes from SQLite's single-writer connection +
+a dedupe check.</li>
+<li><strong>Spam short-circuit is yours.</strong> <code>meets_spam_criteria?</code> →
+here <code>blocked contact || score ≥ threshold</code>, checked <em>before</em>
+threading, forcing a fresh <code>spam</code> conversation. A spam-scored reply can never
+pollute a real thread.</li>
+<li><strong>The autoresponder is <code>SendAutoresponderJob</code> inline</strong>: new
+conversations only, never to auto-submitted mail (<code>Auto-Submitted</code>,
+<code>Precedence: auto_reply/bulk/list</code>, <code>X-Jelly-Autoresponse</code>), once
+per contact per 24h, and it sends with your exact header set
+(<code>Auto-Submitted: auto-replied</code>, <code>Precedence: auto_reply</code>,
+<code>X-Auto-Response-Suppress: All</code>, <code>X-Jelly-Autoresponse: true</code>).
+The stored copy is sealed and flagged <code>autoresponse</code>.</li>
+<li><strong>Attachments</strong> come out of the webhook JSON, get sealed as raw bytes
+into an <code>attachments</code> table, and their names/sizes/MIME types live only inside
+the message's sealed payload — the server can't even list filenames.</li>
+<li><strong>What did not port:</strong> DMARC/SPF evaluation
+(<code>EmailAuthentication</code>) — the spam gate trusts the upstream filter's
+<code>X-Spam-Status</code> score instead; plus-tag stripping and
+forwarded-source detection; bounce generation for unknown recipients (there is no
+"unknown recipient" — the subdomain is the team).</li>
+</ul>
+
+<h2 id="reading">5. Reading mail: the client decrypts</h2>
+
+<p>This is the deepest difference. In Rails, ERB renders decrypted content server-side.
+Here the server <em>can't</em> — so every content-bearing response returns structure in
+the clear plus sealed blobs, and <code>app.js</code> opens them with the team key before
+painting. There are no server-rendered views of user content at all.</p>
+
+<pre><code>GET /api/conversations?view=inbox        (Authorization: Bearer &lt;memberToken&gt;)
+→ { "conversations": [ {
+      "id": 14, "status": "open",
+      "subject_sealed":  "BFYko…",     ← client decrypts → {"subject": "Stair car"}
+      "preview_sealed":  "BGm2p…",     ← client decrypts → {"text": "I threw this hole…"}
+      "last_message_at": 1784231…,
+      "contact": { "id": 3, "email": "sally@sitwell.test", "name_sealed": "BM1…" },
+      "assignee_ids": [2], "label_ids": [1], "mailbox_ids": [1],
+      "ignored_by_me": false, "unread": true, "messages_count": 4, …
+} ] }</code></pre>
+
+<p>Consequences you'd trip on:</p>
+<ul>
+<li><strong>Inbox sections are computed client-side</strong>, but they are your
+<code>Inbox</code> model verbatim — <code>inboxSections()</code> in
+<code>web/static/ui.js</code> partitions into <em>Brand new</em> (unassigned, not ignored
+by me), <em>Mine</em>, <em>Unassigned</em> (unassigned + ignored by me), <em>Assigned to
+someone else</em>. It's a pure function with Node tests, so the partition rules are
+pinned the way your model specs pin them.</li>
+<li><strong>Unread is <code>acts_as_readable</code> semantics</strong> — a
+<code>reads(conversation_id, member_id, last_seen_at)</code> table compared against
+<code>last_message_at</code>, computed in SQL per row.</li>
+<li><strong>Email HTML rendering</strong>: your <code>sanitized_email_body</code> becomes
+<code>sanitizeEmailHTML()</code> (DOM-walk allowlist: scripts/styles/forms/handlers/
+<code>javascript:</code> URLs stripped) rendered into a
+<code>&lt;iframe sandbox="allow-same-origin"&gt;</code> — no script execution possible.
+Remote images are stripped and counted ("2 remote images blocked"), which is your
+<code>block_remote_images</code> default, permanently on.</li>
+<li><strong>The activity trail</strong> (your <code>team.log</code> /
+<code>Activity</code>) is an <code>activities</code> table of
+<code>kind + actor_member_id + object_id + meta</code> — ids only, no content — rendered
+into lines like "Michael Bluth added Stair Car" by the client, which owns all the names.
+Rule-driven actions carry <code>{"rule_id": N}</code> in meta and render as "A rule …",
+your <code>MailRule#robot?</code> actor.</li>
+<li><strong>Live updates</strong>: every mutating handler calls <code>bump()</code>
+(a config-row counter). Clients poll it every 4s and refetch the active view + open
+conversation on change. Cruder than Turbo Streams; entirely sufficient at team scale, and
+zero moving parts.</li>
+</ul>
+
+<h2 id="outbound">6. Outbound: replies, compose, drafts, send-and-archive</h2>
+
+<p>Your path is draft <code>Message</code> → <code>start_sending!</code> →
+<code>SendMessageJob</code> → <code>MessageMailer.reply</code> → Postmark, with state
+transitions (<code>draft/sending/sent/scheduled</code>) and delivery tracking. Here the
+composer posts once, the handler relays <em>first</em> and stores only on success:</p>
+
+<pre><code>POST /api/conversations/14/reply
+{ "from_address_id": 2,               ← your AccountAddress (sales@, support@…)
+  "to": [{"email": "…"}], "subject": "Re: …",
+  "text": "…", "html": "…",           ← transit plaintext, relayed to Postmark, forgotten
+  "sealed": "BL0…",                   ← the browser sealed the storage copy BEFORE posting
+  "archive": true }                   ← your default_to_send_and_archive</code></pre>
+
+<ul>
+<li><strong>Threading headers are <code>MessageMailer#reply</code>'s</strong>:
+<code>In-Reply-To</code> = the previous message, <code>References</code> = the whole
+prior chain oldest-first, rebuilt by walking <code>previous_message_id</code> links (your
+<code>all_previous_messages</code> CTE, as a loop). Our Message-IDs are
+<code>&lt;random&gt;@&lt;team-host&gt;</code>; if a recipient's client replies referencing
+Postmark's rewritten id instead, the References chain still lands the reply in the right
+conversation.</li>
+<li><strong>No message state machine.</strong> A failed relay stores nothing and returns
+502 — the composer keeps the text. With no <code>POSTMARK_SERVER_TOKEN</code> the server
+runs store-only (what demo teams use), your <code>perform_deliveries = false</code>.</li>
+<li><strong>Drafts exist but are not draft <em>Messages</em>.</strong> One draft per
+member per conversation, <em>sealed in the browser before autosave</em> (1.2s debounce),
+restored on open, deleted by a successful send. Because the server can't read them,
+your shared-drafts/draft-locking machinery (<code>DraftLocking</code>,
+<code>draft_lock_token</code>…) has no equivalent — drafts are private per member. That's
+a posture consequence, not an oversight.</li>
+<li><strong>New conversations</strong>: <code>POST /api/conversations</code> — relay
+first, create conversation + first message, contacts for recipients, lands in Sent.
+Scheduled sends: not built.</li>
+<li>Signatures are sealed per member and appended by the composer client-side.
+(The demo importer honours the fixtures' <code>skip_signature</code> — note your
+importer checks the misspelled <code>skip_signaure</code> key, so Rails demos always
+append; a deliberate, tiny divergence.)</li>
+</ul>
+
+<h2 id="rules">7. The rules engine</h2>
+
+<p><code>MailRule</code> + <code>MailRuleCondition</code>, same vocabulary, same
+evaluation moment (inbound only), in <code>rules.go</code>:</p>
+
+<div class="wide"><table>
+<tr><th></th><th>Rails</th><th>Here</th></tr>
+<tr><td>Condition fields</td>
+<td colspan="2"><code>from_address · to_address · cc_bcc_address · any_address ·
+subject_contains · body_contains · anywhere_contains</code> (both). Your
+<code>inbound_address</code> type is the one omission — with one webhook per team there's
+no <code>InboundAddress</code> row to point at.</td></tr>
+<tr><td>Match modes</td>
+<td><code>contains</code> (case-insensitive) / <code>regex</code> with a 1s timeout and
+backreference ban</td>
+<td>Same two; regex is Go's RE2, which cannot backtrack catastrophically, so the timeout
+and backreference guards have nothing to defend against</td></tr>
+<tr><td>Combination</td><td colspan="2"><code>all_conditions</code> /
+<code>any_conditions</code> (both)</td></tr>
+<tr><td>Actions</td>
+<td>label · move to mailbox (± replace default) · assign · archive · mark spam
+(± block contact) · forward · send autoresponse</td>
+<td>All of those except <code>action_send_autoresponse</code> (the autoresponder is
+team-level, not per-rule). Forwarded copies carry <code>X-Jelly-Forwarded</code> and are
+never re-forwarded on loop-back; applied in your action order.</td></tr>
+</table></div>
+
+<div class="warn"><strong>The one capability you lose:</strong> retroactive rule
+application. Your <code>apply_to_conversation_for_message(…, retroactive: true)</code>
+re-reads stored mail; this server cannot read its archive, so rules act at ingest only.
+Honest cost of sealing — documented, not fixable without weakening the model.</div>
+
+<p>Why are rule definitions plaintext at all? Because the server must evaluate them at
+the exact moment it holds transient plaintext. Encrypting them would change nothing an
+attacker with a live process could see, and would break ingest. Same reasoning covers the
+autoresponder template and the spam threshold.</p>
+
+<h2 id="search">8. Search without a readable server</h2>
+
+<p>Your search is PostgreSQL over server-readable rows. Here that's impossible by
+construction, and the replacement is the most architecturally interesting part of the
+port: Eleven's <strong>sealed search index</strong> design
+(<code>docs/sealed-search-index.md</code>), which was designed-not-built over there and
+is <em>built</em> here.</p>
+
+<ul>
+<li>The server grows exactly one surface: <code>GET /api/index-feed</code> — a
+rowid-paged bulk feed of the <em>same ciphertext rows</em> other endpoints already serve.
+Serving blobs in bulk teaches the server nothing.</li>
+<li>The browser walks the feed (after boot, and on every poll bump), caches the
+ciphertext rows in IndexedDB, decrypts locally, tokenizes
+(<code>Intl.Segmenter</code>), and folds terms into prefix-bucketed shards.</li>
+<li>Shards persist <strong>only as AES-GCM ciphertext under a device-local,
+non-extractable WebCrypto key</strong>. A disk image of the browser profile reads like
+the server's database: blobs. Sign-out deletes the whole store.</li>
+<li>Queries are <strong>word-prefix AND</strong> ("ana" finds "analysis", never
+"banana" — FTS5-style semantics, not your trigram-ish <code>ILIKE</code> feel), decrypt
+only the shards the terms land in, and treat postings as <em>hints</em>: every hit
+re-decrypts its row and re-verifies before display, so stale entries fall out silently.</li>
+<li>The query never leaves the device. Results render grouped by conversation with
+highlighted snippets and a coverage footer ("Searched 52 indexed items, all decrypted on
+this device").</li>
+</ul>
+
+<p>Module split: <code>searchcore.js</code> (pure logic, Node-tested),
+<code>search.js</code> (IndexedDB + crypto + feed), <code>search.go</code> (the feed,
+pinned by <code>TestIndexFeed</code>). The repo rule: <em>never add a server-readable
+search path</em> — that includes "clever" searchable-encryption schemes, which leak query
+and access patterns to exactly the party the model excludes.</p>
+
+<h2 id="parity">9. Feature parity table</h2>
+
+<div class="wide"><table>
+<tr><th>Feature</th><th>Status</th><th>Notes for the Rails developer</th></tr>
+<tr><td>Conversation threading</td><td class="yes">ported</td>
+<td>Your exact semantics (§4); pinned by <code>TestInboundThreading</code></td></tr>
+<tr><td>Inbox sections</td><td class="yes">ported</td>
+<td><code>Inbox</code> model partitions, client-side, Node-tested</td></tr>
+<tr><td>"I got this" / assignment / unassign</td><td class="yes">ported</td>
+<td>Multi-assignee like yours; logs <code>claimed</code> vs <code>assigned</code></td></tr>
+<tr><td>Ignore ("not mine")</td><td class="yes">ported</td>
+<td>Moves a thread to <em>Unassigned</em> for that member; marks read, like
+<code>ignore!</code></td></tr>
+<tr><td>Labels</td><td class="yes">ported</td>
+<td><code>Label::COLORS</code> palette verbatim; soft delete; label views</td></tr>
+<tr><td>Rules</td><td class="yes">ported</td><td>§7; no retroactive runs</td></tr>
+<tr><td>Mailboxes</td><td class="partial">partial</td>
+<td>Model + rule-driven moves + membership table exist; UI manages little beyond viewing.
+Demo fixtures only exercise the default mailbox (same as <code>setup-demo.rb</code>)</td></tr>
+<tr><td>All Mail / Sent / Archived / Spam / Trash / Snoozed views</td><td class="yes">ported</td>
+<td>Same exclusions (All Mail hides trash+spam)</td></tr>
+<tr><td>Internal notes (comments)</td><td class="yes">ported, stronger</td>
+<td>Sealed in the browser — never plaintext on the wire, unlike everything in Rails</td></tr>
+<tr><td>Drafts</td><td class="partial">different by design</td>
+<td>Sealed, private per member; no shared drafts / locking (§6)</td></tr>
+<tr><td>Snooze</td><td class="yes">ported</td>
+<td>Status + <code>snoozed_until</code> + waker; replies reopen early</td></tr>
+<tr><td>Autoresponder</td><td class="yes">ported</td>
+<td><code>SendAutoresponderJob</code> semantics inline (§4); team-level, not per-rule</td></tr>
+<tr><td>Forward rules</td><td class="yes">ported</td><td>Loop-protected (§7)</td></tr>
+<tr><td>Spam scoring / blocked contacts</td><td class="yes">ported</td>
+<td>Upstream filter score vs team threshold; no DMARC evaluation of our own</td></tr>
+<tr><td>Search</td><td class="yes">replaced</td><td>Sealed client index (§8)</td></tr>
+<tr><td>Membership, invites, roles</td><td class="yes">ported</td>
+<td>Link-based, passwordless (§3); deactivate/reactivate; no email delivery of invites</td></tr>
+<tr><td>Demo data</td><td class="yes">ported</td>
+<td>All nine fixtures import through the real pipeline; dates shift like
+<code>shift_date</code> (latest event = yesterday)</td></tr>
+<tr><td>Attachments</td><td class="partial">partial</td>
+<td>Inbound stored sealed + download/decrypt in client; no compose-side uploads yet</td></tr>
+<tr><td>Gmail sync / IMAP store-sent</td><td class="no">not built</td><td>Scope cut</td></tr>
+<tr><td>Bounce handling / suppressed addresses</td><td class="no">not built</td><td>Scope cut</td></tr>
+<tr><td>API tokens / public API</td><td class="no">not built</td><td>Scope cut</td></tr>
+<tr><td>Billing / plans / signup funnel</td><td class="no">not built</td>
+<td>Different economics anyway — see Eleven's <code>tier-economics</code> thinking</td></tr>
+<tr><td>Saved replies, bookmarks, webhooks, Slack/Discord</td><td class="no">not built</td>
+<td>Nothing structural in the way; content-bearing ones would be sealed like notes</td></tr>
+</table></div>
+
+<h2 id="data">10. Data model reference</h2>
+
+<p>Every table lives in each team's own SQLite file. Column names will feel familiar;
+the <code>*_sealed</code> suffix marks ciphertext.</p>
+
+<div class="wide"><table>
+<tr><th>Table</th><th>≈ Rails model</th><th>Shape / notable columns</th></tr>
+<tr><td><code>config</code></td><td>credentials + team settings scattered across models</td>
+<td>Key/value: team name, <code>team_pub</code>, webhook/setup token hashes,
+autoresponder template, spam threshold, the <code>seq</code> change counter</td></tr>
+<tr><td><code>members</code></td><td>User + TeamMembership merged</td>
+<td><code>name, email, role, token_hash, signature_sealed, active</code>. One team per DB
+⇒ no join table needed</td></tr>
+<tr><td><code>invites</code></td><td>PendingTeamMembership</td>
+<td><code>token_hash, email, role, claimed_at</code> — single-use</td></tr>
+<tr><td><code>account_addresses</code></td><td>AccountAddress</td>
+<td><code>email, name</code> — From identities; no domain-verification machinery</td></tr>
+<tr><td><code>mailboxes</code> / <code>mailbox_memberships</code> /
+<code>conversation_mailboxes</code></td><td>same three</td>
+<td>One default per team; conversations always in ≥1 mailbox</td></tr>
+<tr><td><code>contacts</code></td><td>Contact</td>
+<td><code>email</code> (plaintext, the ingest key), <code>name_sealed</code>,
+<code>blocked</code>, <code>last_autoresponse_at</code></td></tr>
+<tr><td><code>conversations</code></td><td>Conversation</td>
+<td><code>subject_sealed, preview_sealed, status(open|archived|trash|spam|snoozed),
+snoozed_until, last_message_at, messages_count</code>. No slug (ids are per-team), no
+<code>participants</code> column (derivable client-side)</td></tr>
+<tr><td><code>messages</code></td><td>Message</td>
+<td><code>inbound, message_id, previous_message_id, contact_id | member_id,
+autoresponse, sealed, sent_at</code>. The <code>sealed</code> payload carries subject,
+from/to/cc, text, html, attachment metadata — i.e. most of your encrypted columns,
+in one blob</td></tr>
+<tr><td><code>comments</code></td><td>Note</td><td><code>member_id, sealed{text}</code> —
+browser-sealed</td></tr>
+<tr><td><code>drafts</code></td><td>draft Messages (loosely)</td>
+<td>PK <code>(conversation_id, member_id)</code>; browser-sealed</td></tr>
+<tr><td><code>assignments</code> / <code>ignores</code> / <code>reads</code></td>
+<td>Assignment / Ignore / read marks</td><td>Bare id+timestamp joins</td></tr>
+<tr><td><code>labels</code> / <code>conversation_labels</code></td><td>Label /
+ConversationLabel</td><td>Names + palette colour in the clear (rules act on them)</td></tr>
+<tr><td><code>rules</code> / <code>rule_conditions</code></td><td>MailRule /
+MailRuleCondition</td><td>§7; plaintext by necessity</td></tr>
+<tr><td><code>activities</code></td><td>Activity (<code>team.log</code>)</td>
+<td><code>kind, actor_member_id, object_id, meta</code> — ids only</td></tr>
+<tr><td><code>attachments</code></td><td>ActiveStorage blobs</td>
+<td><code>sealed_bytes</code> in-DB (team scale; a blobstore seam exists in Eleven if
+ever needed)</td></tr>
+</table></div>
+
+<h2 id="api">11. HTTP API sketch</h2>
+
+<p>All JSON, all routed in <code>Server.handler()</code> (so <code>httptest</code> drives
+the real router — the equivalent of request specs against real routes). Member endpoints
+take <code>Authorization: Bearer</code>; admin ones accept an admin/owner member or the
+env admin token.</p>
+
+<pre><code>Pages     GET /            /signin       /join/{token}       /setup
+Public    GET /api/version         POST /api/join   /api/setup   GET /api/join/{token}
+Webhook   POST /api/inbound/postmark?token=…
+
+Member    GET  /api/boot                     team, me, members, mailboxes, labels,
+                                             account addresses, relay flag, seq
+          GET  /api/updates                  {seq} — the 4s poll
+          GET  /api/conversations?view=inbox|all|sent|snoozed|archived|spam|trash
+                                             &label=&mailbox=
+          POST /api/conversations            compose new (relay-first)
+          GET  /api/conversations/{id}       messages + comments + activities + contacts
+          POST /api/conversations/{id}/read|assign|ignore|status|labels|snooze
+          POST /api/conversations/{id}/comments        (sealed client-side)
+          GET|POST /api/conversations/{id}/draft       (sealed client-side)
+          POST /api/conversations/{id}/reply           (relay-first)
+          GET  /api/attachments/{id}         sealed bytes; client decrypts
+          GET  /api/index-feed               ciphertext feed for the search index
+          GET|POST /api/labels…  /api/rules…  /api/mailboxes   GET|POST /api/settings
+
+Admin     POST /api/invites   GET /api/invites   DELETE /api/invites/{id}
+          POST /api/members/{id}             role / deactivate</code></pre>
+
+<h2 id="ops">12. Ops: provisioning, router, deploys</h2>
+
+<p>This is the part borrowed most directly from Eleven's planet-scale machinery (the
+docs kept on this branch: <code>instance-router.md</code>, <code>planet-scale.md</code>,
+<code>cloud-provisioner.md</code>, <code>server-releases.md</code>).</p>
+
+<pre><code>$ jelly add-team acme-tools.letsjelly.com
+  → /data/acme-tools.letsjelly.com.db      the team's world
+  → /data/acme-tools.letsjelly.com.env     JELLY_ADMIN_TOKEN, JELLY_DB, JELLY_SOCKET,
+                                           JELLY_HOST (0600; the one plaintext token copy)
+  → registry row (registry.db)             host → unix socket, status
+  → prints: owner /setup link + the Postmark webhook URL for the team's inbound stream
+
+$ jelly router                             Host header → per-team unix socket reverse
+                                           proxy; 2s registry poll + SIGHUP; dial-retry
+                                           masks instance restarts
+$ systemctl enable jelly@acme-tools.letsjelly.com     (deploy/systemd/, hardened units)</code></pre>
+
+<ul>
+<li><strong>Postmark setup per team</strong> is what you already do — a server per team,
+inbound stream webhook — except the webhook URL is the team's own subdomain, and the
+outbound token rides the env file, not a shared credential.</li>
+<li><strong>Deploys are data-safe by construction</strong>: migrations are additive and
+run at open, so new binary over old <code>/data/*.db</code> is always fine. No
+<code>db:migrate</code> step, no schema.rb. Removal deliberately leaves
+<code>/data</code> behind.</li>
+<li><strong>Carried over from Eleven as designs, not yet wired</strong>: TLS termination
+(autocert + the DNS-01 wildcard so <code>*.letsjelly.com</code> needs no per-team
+issuance), instance hibernation (Litestream to S3, wake on demand — interesting for idle
+teams), the multi-box mesh, versioned release channels. None of that machinery depends on
+what app sits behind the socket; two seams are already satisfied here (health checks probe
+<code>GET /api/version</code>; provisioning needs a first-user bootstrap →
+<code>/setup</code>).</li>
+</ul>
+
+<h2 id="run">13. Running it & comparing against your app</h2>
+
+<pre><code>$ go build -o jelly .                 # static binary; CGO_ENABLED=0 works
+$ ./jelly demo --file testdata/demo/arrested-development.json
+$ JELLY_DB=demo-bluth-co.db ./jelly   # serve on :2318</code></pre>
+
+<p><code>demo</code> prints one sign-in link per fixture member (fragment = member token
++ team key) and the webhook URL with its token, so you can <code>curl</code> Postmark
+payloads at a running demo. The importer is your <code>setup-demo.rb</code>: events
+sorted by date, dates shifted so the latest lands yesterday, first
+<code>team_members</code> entry becomes owner, label <code>rule:</code> entries become
+any-address-contains rules, <em>incoming</em> events flow through the real webhook
+pipeline with In-Reply-To chaining. The comparison protocol (also in the pointer doc
+committed to your repo, <code>doc/jelly-on-eleven-exploration.md</code>): build the same
+fixture in both products; any divergence in threading, sections, labels, or rule effects
+is a bug in this port unless <code>docs/jelly-on-eleven.md</code> names it as a
+compromise.</p>
+
+<h2 id="tests">14. Testing</h2>
+
+<div class="wide"><table>
+<tr><th>Your world</th><th>Here</th></tr>
+<tr><td>Minitest + fixtures + WebMock; system tests via Capybara/Cuprite</td>
+<td><code>go test ./...</code> — 22 tests driving the <em>real router</em> via
+<code>httptest</code>. <code>newTestServer(t)</code> seeds a team + owner and returns the
+team <em>private</em> key so assertions can open sealed blobs (the test suite is the one
+legitimate holder of a server-side private key). Postmark is faked by swapping the
+<code>postmarkAPI</code> URL — your WebMock. <code>npm test</code> — 14 Node tests: the
+crypto interop vector, the inbox partition rules, the search core.</td></tr>
+<tr><td>"Write the failing test first" for bugs</td>
+<td>Same convention; the behavioural spec of the port <em>is</em>
+<code>handlers_test.go</code> + <code>features_test.go</code> — threading, dedupe,
+trash-vs-archived reopen, rules, spam gate, autoresponder suppression set, forward loop
+protection, snooze wake, draft privacy, invite single-use, auth walls.</td></tr>
+</table></div>
+
+<p>End-to-end verification during development was headless Chromium (Playwright) against
+a demo team: sign-in via fragment, decrypted inbox, claim, sealed notes, replies, search
+(including an at-rest audit asserting IndexedDB holds only ciphertext), snooze, drafts
+surviving reload, compose, settings.</p>
+
+<h2 id="tradeoffs">15. Honest trade-offs</h2>
+
+<h3>What you lose coming from Rails</h3>
+<ul>
+<li><strong>Server-side content access, permanently.</strong> No admin console peeking at
+conversations, no server-rendered digests/notification emails containing message text, no
+retroactive content rules, no server-side analytics over bodies. Every such feature must
+either move client-side or not exist. This is the point, but it is a real tax.</li>
+<li><strong>Cross-team anything.</strong> Reporting, migrations-with-data-fixes, support
+tooling — each team is a separate database on possibly a separate box. Fleet-wide
+operations become "run a thing per instance" (Eleven's tooling shape).</li>
+<li><strong>Shared drafts, scheduled sends, delivery-state UX</strong> — the
+relay-first/no-state-machine simplification and per-member sealing rule some of these
+out and make others just not-built-yet (scheduled sends would need the server to hold
+plaintext until send time — a design decision to make deliberately).</li>
+<li><strong>The Rails toolbox</strong>: no console into live data (it's ciphertext), no
+ActiveRecord, no Hotwire ecosystem. The whole app is ~3,800 lines of Go + ~1,800 of
+JS/CSS/HTML, which is also the compensation: it reads in a sitting.</li>
+</ul>
+
+<h3>What you gain</h3>
+<ul>
+<li><strong>The breach story.</strong> Database stolen → ciphertext. Box imaged →
+ciphertext plus the current day's transit exposure. That's a categorically different
+posture than key-holding ActiveRecord encryption.</li>
+<li><strong>Radical tenant isolation</strong> — noisy neighbours, per-team backup/restore
+(copy one file), per-team versions/canaries, and "delete a team" = delete files.</li>
+<li><strong>Operational flatness</strong>: one binary, no Redis/Postgres/job-runner
+fleet, deploys that can't eat data, a dev setup that is <code>go build</code>.</li>
+<li><strong>The Eleven machinery on tap</strong>: wildcard TLS, hibernation for idle
+teams, self-serve provisioning, mesh — already designed and documented for exactly this
+process-per-tenant shape.</li>
+</ul>
+
+<h2 id="map">16. File map</h2>
+
+<div class="wide"><table>
+<tr><th>File</th><th>Lines</th><th>What it is (your nearest analogue)</th></tr>
+<tr><td><code>main.go</code></td><td>~1,370</td><td>Routes + HTTP handlers + subcommand
+dispatch (routes.rb + most controllers)</td></tr>
+<tr><td><code>db.go</code></td><td>~400</td><td>Schema + query helpers (schema.rb +
+scopes)</td></tr>
+<tr><td><code>crypto.go</code></td><td>~200</td><td>ECIES sealing; token hashing</td></tr>
+<tr><td><code>inbound.go</code></td><td>~430</td><td>Webhook + ingest pipeline
+(ActionMailbox + IncomingEmailProcessing + InboundEmailParser)</td></tr>
+<tr><td><code>rules.go</code></td><td>~215</td><td>MailRule/MailRuleCondition +
+forwarding</td></tr>
+<tr><td><code>autorespond.go</code></td><td>~85</td><td>SendAutoresponderJob</td></tr>
+<tr><td><code>send.go</code></td><td>~300</td><td>Reply + compose relay
+(MessageMailer + SendMessageJob)</td></tr>
+<tr><td><code>search.go</code></td><td>~105</td><td>The index feed (no Rails
+analogue — replaces pg_search's role)</td></tr>
+<tr><td><code>demo.go</code></td><td>~420</td><td>setup-demo.rb</td></tr>
+<tr><td><code>addteam.go</code> / <code>router.go</code></td><td>~270</td>
+<td>Provisioning + the subdomain router (no analogue — infra)</td></tr>
+<tr><td><code>web/static/app.js</code></td><td>~1,010</td><td>The entire UI (views +
+controllers + Stimulus, as one module)</td></tr>
+<tr><td><code>web/static/crypto.js · search.js · searchcore.js · ui.js · api.js</code></td>
+<td>~700</td><td>Browser crypto, sealed search, pure helpers (Node-tested), fetch/session</td></tr>
+<tr><td><code>*_test.go · test/*.test.mjs</code></td><td>~1,200</td>
+<td>The behavioural spec, both languages</td></tr>
+<tr><td><code>docs/jelly-on-eleven.md</code></td><td></td><td>The design doc — the
+normative plaintext table and compromise list live there</td></tr>
+<tr><td><code>docs/sealed-search-index.md</code></td><td></td><td>The search design as
+implemented here</td></tr>
+</table></div>
+
+<footer>
+🤖 Written for the Jelly-on-Eleven exploration branch
+(<code>claude/jelly-eleven-principles-c6qhpw</code>), July 2026. Companion docs:
+<code>docs/jelly-on-eleven.md</code> (design + compromises),
+<code>docs/sealed-search-index.md</code> (search),
+<code>CLAUDE.md</code> (working rules). The Rails behaviours cited here were extracted
+from the <code>lazyatom/jelly</code> codebase as of this branch date; if the Rails side
+moves, this document does not move with it.
+</footer>
+
+</main>
+</body>
+</html>
