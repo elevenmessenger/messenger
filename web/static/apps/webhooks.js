@@ -178,6 +178,25 @@ function hookCard(hk, el, ctx) {
 
   const actions = document.createElement("div");
   actions.className = N.cls("row");
+
+  const logs = document.createElement("button");
+  logs.type = "button";
+  logs.textContent = "View events";
+  logs.setAttribute("aria-label", `View recent events for ${hk.name}`);
+  logs.onclick = () => {
+    showEventLog(hk, card, el, ctx);
+  };
+  actions.appendChild(logs);
+
+  const changeThread = document.createElement("button");
+  changeThread.type = "button";
+  changeThread.textContent = "Change thread";
+  changeThread.setAttribute("aria-label", `Change target thread for ${hk.name}`);
+  changeThread.onclick = async () => {
+    showThreadPicker(hk, card, el, ctx);
+  };
+  actions.appendChild(changeThread);
+
   const remove = document.createElement("button");
   remove.type = "button";
   remove.textContent = "Remove";
@@ -294,4 +313,95 @@ function show(elm, text, isErr) {
   elm.hidden = false;
   elm.textContent = text;
   elm.className = N.cls("note") + " " + (isErr ? N.cls("note-err") : N.cls("note-ok"));
+}
+
+function showEventLog(hk, card, el, ctx) {
+  const log = document.createElement("div");
+  log.className = N.cls("card");
+  log.style.marginTop = "8px";
+
+  const title = document.createElement("h3");
+  title.textContent = `Recent events: webhooks.${hk.ns}`;
+  log.appendChild(title);
+
+  const info = document.createElement("p");
+  info.className = N.cls("meta");
+  info.textContent = "The 5 most recent webhook events are shown below. Open the webhook-monitor app for a complete history.";
+  log.appendChild(info);
+
+  const list = document.createElement("ul");
+  list.style.listStyle = "none";
+  list.style.margin = "8px 0 0 0";
+  list.style.padding = "0";
+
+  const events = JSON.parse(sessionStorage.getItem(`webhook-events-${hk.id}`) || "[]");
+  if (!events.length) {
+    const empty = document.createElement("p");
+    empty.className = N.cls("meta");
+    empty.textContent = "No events yet. When the webhook receives a request, it will appear here.";
+    list.appendChild(empty);
+  } else {
+    const recent = events.slice(0, 5);
+    for (const evt of recent) {
+      const item = document.createElement("li");
+      item.style.padding = "6px 0";
+      item.style.borderBottom = "1px solid var(--border)";
+
+      const time = new Date(evt.ts).toLocaleTimeString();
+      const method = evt.request?.method || "?";
+      const path = evt.request?.path || "/";
+
+      const text = document.createElement("div");
+      text.style.fontSize = "0.9em";
+      text.textContent = `${time} — ${method} ${path}`;
+
+      const body = document.createElement("div");
+      body.style.fontSize = "0.8em";
+      body.style.color = "var(--muted)";
+      body.style.marginTop = "2px";
+      const bodyPreview = evt.request?.body ? evt.request.body.substring(0, 50) : "(no body)";
+      body.textContent = bodyPreview.length < 50 ? bodyPreview : bodyPreview + "…";
+
+      item.append(text, body);
+      list.appendChild(item);
+    }
+  }
+
+  log.appendChild(list);
+  card.appendChild(log);
+
+  const close = document.createElement("button");
+  close.type = "button";
+  close.textContent = "Close";
+  close.onclick = () => log.remove();
+  close.style.marginTop = "8px";
+  log.appendChild(close);
+}
+
+function showThreadPicker(hk, card, el, ctx) {
+  const picker = document.createElement("div");
+  picker.className = N.cls("card");
+  picker.style.marginTop = "8px";
+
+  const title = document.createElement("h3");
+  title.textContent = "Change target thread";
+  picker.appendChild(title);
+
+  const info = document.createElement("p");
+  info.className = N.cls("meta");
+  info.textContent = `Current thread: ${hk.target || "space thread"}`;
+  picker.appendChild(info);
+
+  const msg = document.createElement("p");
+  msg.className = N.cls("note") + " " + N.cls("note-err");
+  msg.textContent = "Changing the target thread requires removing and recreating this webhook (the server doesn't support updates yet). You can remove this webhook and create a new one with a different target.";
+  picker.appendChild(msg);
+
+  const closeBtn = document.createElement("button");
+  closeBtn.type = "button";
+  closeBtn.textContent = "Close";
+  closeBtn.onclick = () => picker.remove();
+  picker.appendChild(closeBtn);
+
+  card.appendChild(picker);
 }
