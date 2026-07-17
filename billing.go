@@ -33,6 +33,7 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -54,7 +55,36 @@ type billingTier struct {
 	// that the server never asks Stripe what a price costs. Optional and
 	// additive: entries without it contribute nothing to the pool budget.
 	NetEURYear float64 `json:"net_eur_year"`
+	// EUR is the sticker amount as a number (the label repeated, machine-
+	// readably) — the picker's local-currency ≈ display converts it client-side
+	// (docs/pricing-bands.md § Local-currency display). Optional: entries
+	// without it simply show no ≈ figure.
+	EUR float64 `json:"eur,omitempty"`
+	// Business marks a business-directed tier: its prices are quoted ex-VAT
+	// (created with tax_behavior=exclusive) and its checkout collects a VAT ID
+	// so EU businesses get the reverse charge (docs/pricing-bands.md § VAT).
+	Business bool `json:"business,omitempty"`
+	// Bands are the honor prices for this tier (docs/pricing-bands.md): the
+	// same product at supporter/reduced/solidarity multipliers, each its own
+	// Stripe Price. The tier's own label/price IS the base band. Optional and
+	// backward-compatible: a tier without bands behaves exactly as before.
+	Bands map[string]billingBand `json:"bands,omitempty"`
 }
+
+// billingBand is one non-base honor price of a tier.
+type billingBand struct {
+	Label      string  `json:"label"`
+	Price      string  `json:"price"`
+	NetEURYear float64 `json:"net_eur_year"`
+	EUR        float64 `json:"eur,omitempty"`
+}
+
+// bandBase names the band every tier has implicitly (its top-level price);
+// bandKeys are the only non-base bands the book may define — a fixed, small
+// vocabulary keeps ledger rows and telemetry legible.
+const bandBase = "base"
+
+var bandKeys = []string{"supporter", "reduced", "solidarity"}
 
 // stripeBilling holds the cloud service's Stripe configuration. nil on a
 // deployment that doesn't offer upgrades — billing stays strictly additive.
@@ -64,7 +94,18 @@ type stripeBilling struct {
 	webhookSecret string        // signing secret for the webhook endpoint
 	tiers         []billingTier // the price book, in display order
 	portalConfig  string        // optional Billing Portal configuration id
-	client        *http.Client
+	// portalConfigs optionally picks a Billing Portal configuration per band
+	// (LCHAT_STRIPE_PORTAL_CONFIGS, JSON {band: id}) — band changes go through
+	// the home surface, never the portal, so each band's portal only offers
+	// switches inside that band. Falls back to portalConfig.
+	portalConfigs map[string]string
+	// automaticTax opts Checkout Sessions into Stripe Tax
+	// (LCHAT_STRIPE_AUTOMATIC_TAX=1). An operator knob rather than always-on:
+	// it requires every live Price to resolve a tax_behavior, so it flips on
+	// with the band-price rollout, not with a code deploy
+	// (docs/pricing-bands.md § VAT).
+	automaticTax bool
+	client       *http.Client
 }
 
 // tier looks a purchasable tier up by key.
@@ -77,24 +118,63 @@ func (b *stripeBilling) tier(key string) (billingTier, bool) {
 	return billingTier{}, false
 }
 
-// tierByPrice maps a Stripe price id back to its tier — how a Billing Portal
-// plan switch reaches the ledger (the subscription's PRICE is the truth; its
-// metadata still carries the tier bought at the original checkout).
-func (b *stripeBilling) tierByPrice(priceID string) (billingTier, bool) {
+// tierBandByPrice maps a Stripe price id back to its (tier, band) — how a
+// Billing Portal plan switch reaches the ledger (the subscription's PRICE is
+// the truth; its metadata still carries what the original checkout bought).
+// Still a flat scan over a few dozen rows.
+func (b *stripeBilling) tierBandByPrice(priceID string) (billingTier, string, bool) {
 	for _, t := range b.tiers {
 		if t.Price == priceID {
-			return t, true
+			return t, bandBase, true
+		}
+		for band, bd := range t.Bands {
+			if bd.Price == priceID {
+				return t, band, true
+			}
 		}
 	}
-	return billingTier{}, false
+	return billingTier{}, "", false
+}
+
+// bandPrice resolves the Stripe price id + net revenue for one band of a tier.
+// The empty band means base. ok=false: the tier doesn't offer that band.
+func bandPrice(t billingTier, band string) (price string, net float64, ok bool) {
+	if band == "" || band == bandBase {
+		return t.Price, t.NetEURYear, true
+	}
+	bd, ok := t.Bands[band]
+	if !ok {
+		return "", 0, false
+	}
+	return bd.Price, bd.NetEURYear, true
 }
 
 // publicTiers is what listings expose: everything a picker needs. (Price ids
 // aren't secret, but clients have no use for them — keys route instead.)
-func (b *stripeBilling) publicTiers() []map[string]string {
-	out := make([]map[string]string, 0, len(b.tiers))
+// Bands ride along as {band: {label, eur}} so the picker can render the honor
+// row without ever seeing a price id.
+func (b *stripeBilling) publicTiers() []map[string]any {
+	out := make([]map[string]any, 0, len(b.tiers))
 	for _, t := range b.tiers {
-		out = append(out, map[string]string{"key": t.Key, "name": t.Name, "label": t.Label})
+		entry := map[string]any{"key": t.Key, "name": t.Name, "label": t.Label}
+		if t.EUR > 0 {
+			entry["eur"] = t.EUR
+		}
+		if t.Business {
+			entry["business"] = true
+		}
+		if len(t.Bands) > 0 {
+			bands := map[string]any{}
+			for band, bd := range t.Bands {
+				be := map[string]any{"label": bd.Label}
+				if bd.EUR > 0 {
+					be["eur"] = bd.EUR
+				}
+				bands[band] = be
+			}
+			entry["bands"] = bands
+		}
+		out = append(out, entry)
 	}
 	return out
 }
@@ -117,6 +197,7 @@ func newStripeBilling(key, webhookSecret, pricesJSON, apiBase string) (*stripeBi
 		return nil, fmt.Errorf("LCHAT_STRIPE_PRICES: no tiers configured")
 	}
 	seen := map[string]bool{}
+	seenPrice := map[string]bool{}
 	for _, t := range tiers {
 		if t.Key == "" || t.Name == "" || t.Label == "" || t.Price == "" {
 			return nil, fmt.Errorf("LCHAT_STRIPE_PRICES: tier %+v is missing a field (need key, name, label, price)", t)
@@ -125,6 +206,24 @@ func newStripeBilling(key, webhookSecret, pricesJSON, apiBase string) (*stripeBi
 			return nil, fmt.Errorf("LCHAT_STRIPE_PRICES: duplicate tier key %q", t.Key)
 		}
 		seen[t.Key] = true
+		// A price id may appear once in the whole book — tierBandByPrice is how
+		// webhooks attribute a subscription, so ambiguity here would misledger.
+		if seenPrice[t.Price] {
+			return nil, fmt.Errorf("LCHAT_STRIPE_PRICES: price %q appears twice", t.Price)
+		}
+		seenPrice[t.Price] = true
+		for band, bd := range t.Bands {
+			if band == bandBase || !slices.Contains(bandKeys, band) {
+				return nil, fmt.Errorf("LCHAT_STRIPE_PRICES: tier %q: unknown band %q (want %v; base is the tier's own price)", t.Key, band, bandKeys)
+			}
+			if bd.Label == "" || bd.Price == "" {
+				return nil, fmt.Errorf("LCHAT_STRIPE_PRICES: tier %q band %q needs label and price", t.Key, band)
+			}
+			if seenPrice[bd.Price] {
+				return nil, fmt.Errorf("LCHAT_STRIPE_PRICES: price %q appears twice", bd.Price)
+			}
+			seenPrice[bd.Price] = true
+		}
 	}
 	return &stripeBilling{
 		apiBase:       strings.TrimRight(apiBase, "/"),
@@ -149,6 +248,7 @@ func (s *cloudServer) checkoutHandler(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Requester  string `json:"requester"`
 		Tier       string `json:"tier"`
+		Band       string `json:"band"`
 		SuccessURL string `json:"success_url"`
 		CancelURL  string `json:"cancel_url"`
 	}
@@ -164,6 +264,19 @@ func (s *cloudServer) checkoutHandler(w http.ResponseWriter, r *http.Request) {
 	tier, ok := s.billing.tier(req.Tier)
 	if !ok {
 		writeControlErr(w, http.StatusBadRequest, "bad_request", "unknown tier")
+		return
+	}
+	// The honor band (docs/pricing-bands.md): whatever band arrives is
+	// honoured, no eligibility test, ever. Default base; a band the book
+	// doesn't offer for this tier is a client error, not a fallback — silently
+	// charging base against a reduced-price link would betray the promise.
+	band := strings.ToLower(strings.TrimSpace(req.Band))
+	if band == "" {
+		band = bandBase
+	}
+	price, _, ok := bandPrice(tier, band)
+	if !ok {
+		writeControlErr(w, http.StatusBadRequest, "bad_request", "unknown band for this tier")
 		return
 	}
 	id, owned, err := s.db.spaceOwned(callerID, req.Requester, host)
@@ -182,9 +295,9 @@ func (s *cloudServer) checkoutHandler(w http.ResponseWriter, r *http.Request) {
 		writeControlErr(w, http.StatusConflict, "already_upgraded", "this space is already upgraded")
 		return
 	}
-	checkoutURL, err := s.billing.createCheckoutSession(id, tier, req.SuccessURL, req.CancelURL)
+	checkoutURL, err := s.billing.createCheckoutSession(id, tier, band, price, req.SuccessURL, req.CancelURL)
 	if err != nil {
-		log.Printf("cloud: checkout for %s (id %d, tier %s): %v", host, id, tier.Key, err)
+		log.Printf("cloud: checkout for %s (id %d, tier %s, band %s): %v", host, id, tier.Key, band, err)
 		writeControlErr(w, http.StatusBadGateway, "checkout_failed", "couldn't start the checkout — please try again")
 		return
 	}
@@ -226,7 +339,7 @@ func (s *cloudServer) portalHandler(w http.ResponseWriter, r *http.Request) {
 		writeControlErr(w, http.StatusNotFound, "not_found", "no such space for this account")
 		return
 	}
-	customer, err := s.db.spaceCustomer(id)
+	customer, band, err := s.db.spaceCustomer(id)
 	if err != nil {
 		writeControlErr(w, http.StatusInternalServerError, "portal_failed", "db error")
 		return
@@ -235,7 +348,7 @@ func (s *cloudServer) portalHandler(w http.ResponseWriter, r *http.Request) {
 		writeControlErr(w, http.StatusConflict, "not_subscribed", "this space has no subscription to manage")
 		return
 	}
-	portalURL, err := s.billing.createPortalSession(customer, req.ReturnURL)
+	portalURL, err := s.billing.createPortalSession(customer, band, req.ReturnURL)
 	if err != nil {
 		log.Printf("cloud: portal for %s (id %d): %v", host, id, err)
 		writeControlErr(w, http.StatusBadGateway, "portal_failed", "couldn't open the billing page — please try again")
@@ -247,11 +360,16 @@ func (s *cloudServer) portalHandler(w http.ResponseWriter, r *http.Request) {
 // createPortalSession asks Stripe for a hosted Billing Portal page. The
 // optional portal configuration id (LCHAT_STRIPE_PORTAL_CONFIG) pins which
 // dashboard-defined feature set the portal shows; unset uses Stripe's default.
-func (b *stripeBilling) createPortalSession(customer, returnURL string) (string, error) {
+// With bands, LCHAT_STRIPE_PORTAL_CONFIGS picks per-band (a portal only ever
+// offers plan switches inside the customer's own band — band changes are the
+// home surface's job, where they can be messaged).
+func (b *stripeBilling) createPortalSession(customer, band, returnURL string) (string, error) {
 	form := url.Values{}
 	form.Set("customer", customer)
 	form.Set("return_url", returnURL)
-	if b.portalConfig != "" {
+	if cfg, ok := b.portalConfigs[band]; ok && cfg != "" {
+		form.Set("configuration", cfg)
+	} else if b.portalConfig != "" {
 		form.Set("configuration", b.portalConfig)
 	}
 	req, err := http.NewRequest("POST", b.apiBase+"/v1/billing_portal/sessions", strings.NewReader(form.Encode()))
@@ -290,20 +408,32 @@ func validRedirectURL(raw string) bool {
 // createCheckoutSession asks Stripe for a hosted Checkout page. The space's
 // ledger id rides in client_reference_id (routes checkout.session.completed)
 // and in the subscription's metadata (routes every later subscription event);
-// the tier key rides in the session metadata so completion records what was
-// bought.
-func (b *stripeBilling) createCheckoutSession(spaceID int64, tier billingTier, successURL, cancelURL string) (string, error) {
+// the tier + band keys ride in the session metadata so completion records what
+// was bought. price is the band-resolved Stripe price id.
+func (b *stripeBilling) createCheckoutSession(spaceID int64, tier billingTier, band, price, successURL, cancelURL string) (string, error) {
 	id := strconv.FormatInt(spaceID, 10)
 	form := url.Values{}
 	form.Set("mode", "subscription")
-	form.Set("line_items[0][price]", tier.Price)
+	form.Set("line_items[0][price]", price)
 	form.Set("line_items[0][quantity]", "1")
 	form.Set("client_reference_id", id)
 	form.Set("metadata[tier]", tier.Key)
+	form.Set("metadata[band]", band)
 	form.Set("subscription_data[metadata][space_id]", id)
 	form.Set("subscription_data[metadata][tier]", tier.Key)
+	form.Set("subscription_data[metadata][band]", band)
 	form.Set("success_url", successURL)
 	form.Set("cancel_url", cancelURL)
+	// Stripe Tax (docs/pricing-bands.md § VAT): consumer Prices are created
+	// tax-inclusive (the sticker is the total), Business tiers ex-VAT — so a
+	// Business checkout also collects an optional VAT ID for the EU reverse
+	// charge. Off until the operator flips the knob alongside the band Prices.
+	if b.automaticTax {
+		form.Set("automatic_tax[enabled]", "true")
+		if tier.Business {
+			form.Set("tax_id_collection[enabled]", "true")
+		}
+	}
 
 	req, err := http.NewRequest("POST", b.apiBase+"/v1/checkout/sessions", strings.NewReader(form.Encode()))
 	if err != nil {
@@ -408,9 +538,9 @@ func (s *cloudServer) handleCheckoutCompleted(raw json.RawMessage) error {
 		log.Printf("cloud: webhook checkout.session.completed without a space reference (%q) — ignoring", obj.ClientReferenceID)
 		return nil
 	}
-	switch err := s.db.markSpacePaid(id, obj.Customer, obj.Subscription, obj.Metadata["tier"]); err {
+	switch err := s.db.markSpacePaid(id, obj.Customer, obj.Subscription, obj.Metadata["tier"], obj.Metadata["band"]); err {
 	case nil:
-		log.Printf("cloud: space id %d upgraded (checkout complete, tier %s)", id, obj.Metadata["tier"])
+		log.Printf("cloud: space id %d upgraded (checkout complete, tier %s, band %s)", id, obj.Metadata["tier"], obj.Metadata["band"])
 		s.pushQuotaByID(id)       // raise the space's storage cap to its new tier
 		s.pushReplicationByID(id) // move it onto its tier's durability rung
 		return nil
@@ -470,22 +600,23 @@ func (s *cloudServer) handleSubscriptionEvent(evType string, raw json.RawMessage
 		}
 	}
 	paidUntil := obj.CurrentPeriodEnd
-	// The subscription's current PRICE names the tier — a Billing Portal plan
-	// switch changes the price but never the checkout-time metadata, so the
-	// price is the truth and metadata only ever seeded the first value.
-	tier := ""
+	// The subscription's current PRICE names the tier and band — a Billing
+	// Portal plan switch changes the price but never the checkout-time
+	// metadata, so the price is the truth and metadata only ever seeded the
+	// first value.
+	tier, band := "", ""
 	for _, item := range obj.Items.Data {
 		if item.CurrentPeriodEnd > paidUntil {
 			paidUntil = item.CurrentPeriodEnd
 		}
-		if t, ok := s.billing.tierByPrice(item.Price.ID); ok {
-			tier = t.Key
+		if t, b, ok := s.billing.tierBandByPrice(item.Price.ID); ok {
+			tier, band = t.Key, b
 		}
 	}
 
-	switch err := s.db.setEntitlementTier(id, ent, tier, paidUntil, obj.CancelAtPeriodEnd); err {
+	switch err := s.db.setEntitlementTier(id, ent, tier, band, paidUntil, obj.CancelAtPeriodEnd); err {
 	case nil:
-		log.Printf("cloud: space id %d entitlement → %s (tier %s, subscription %s, cancelling=%v)", id, ent, tier, obj.Status, obj.CancelAtPeriodEnd)
+		log.Printf("cloud: space id %d entitlement → %s (tier %s, band %s, subscription %s, cancelling=%v)", id, ent, tier, band, obj.Status, obj.CancelAtPeriodEnd)
 		s.pushQuotaByID(id)       // entitlement/tier moved — re-apply the matching cap
 		s.pushReplicationByID(id) // and the matching durability rung (lapse = back to free's)
 		return nil

@@ -223,7 +223,7 @@ func TestCheckoutSpaceProxies(t *testing.T) {
 
 	post := func(tok string) *http.Response {
 		req, _ := http.NewRequest("POST", ts.URL+"/api/spaces/a4f.example.com/checkout",
-			strings.NewReader(`{"tier":"friends"}`))
+			strings.NewReader(`{"tier":"friends","band":"reduced"}`))
 		if tok != "" {
 			req.Header.Set("Authorization", "Bearer "+tok)
 		}
@@ -270,6 +270,10 @@ func TestCheckoutSpaceProxies(t *testing.T) {
 	}
 	if sent["tier"] != "friends" {
 		t.Errorf("tier = %q, want friends", sent["tier"])
+	}
+	// The honor band rides through verbatim — the provisioner's book validates.
+	if sent["band"] != "reduced" {
+		t.Errorf("band = %q, want reduced", sent["band"])
 	}
 	// A missing tier is rejected before the provisioner is ever called.
 	noTier, _ := http.NewRequest("POST", ts.URL+"/api/spaces/a4f.example.com/checkout", nil)

@@ -10,6 +10,7 @@ import {
   appStateFor,
   resetThread,
   defineApp,
+  namespace,
   setEmitTransport,
   setScheduleTransport,
   setEphemeralTransport,
@@ -88,7 +89,7 @@ import { app as dnsimpleApp } from "../web/static/apps/dnsimple.js"; // register
 import { app as setupApp } from "../web/static/apps/setup.js"; // the first-run setup conversation's app
 import { app as welcomeApp } from "../web/static/apps/welcome.js"; // the joiner welcome conversation's app
 import { app as adminApp } from "../web/static/apps/admin.js"; // the admin panel (registers /admin)
-import { app as chatApp, viewItems, threadItems } from "../web/static/apps/chat.js"; // the chat app
+import { app as chatApp, viewItems, threadItems, newlyDirtyMentionSids } from "../web/static/apps/chat.js"; // the chat app
 import { app as vaultApp } from "../web/static/apps/vault.js"; // the Vault app (registers /vault)
 import { app as emojiApp, searchEmoji } from "../web/static/apps/emoji.js"; // registers /emoji (the command-panel reference app)
 import { app as gifApp, pickRendition, renditionCandidates, gifItems, GIF_MAX_BYTES } from "../web/static/apps/gif.js"; // registers /gif
@@ -118,6 +119,35 @@ async function test(name, fn) {
     failures++;
   }
 }
+
+// ---- namespace helper ---------------------------------------------------
+
+await test("namespace() resolves event types with '.' and CSS classes with '-'", () => {
+  const N = namespace("todo");
+  assert.equal(N.ns, "todo");
+  assert.equal(N.ev("add"), "todo.add");
+  assert.equal(N.cls("item"), "todo-item");
+  assert.equal(N.cls("list--done"), "todo-list--done"); // modifier suffix rides along
+  // A name already carrying a "." passes through untouched — a full type or
+  // another app's type still resolves, so migration is a safe find-and-replace.
+  assert.equal(N.ev("chat.msg"), "chat.msg");
+  // Tolerant of a missing/empty base and a nullish name (never throws).
+  assert.equal(namespace("").ev("x"), ".x");
+  assert.equal(N.ev(null), "todo.null");
+});
+
+await test("defineApp defaults namespace to name and exposes app.ns", () => {
+  // todo declared no explicit namespace → it defaults to its name, and the
+  // synthesised types match the wire contract the event vectors pin.
+  assert.equal(todoApp.namespace, "todo");
+  assert.equal(todoApp.ns.ev("add"), "todo.add");
+  assert.deepEqual([...todoApp.types].sort(), ["todo.add", "todo.done", "todo.move", "todo.remove", "todo.reopen"].sort());
+  // An explicit namespace overrides the name (built-in apps only; member apps
+  // are name-prefix validated by the sandbox).
+  const custom = defineApp({ name: "nstest-app", namespace: "ns", initialState: () => ({}), events: { "ns.e": (s) => s } });
+  assert.equal(custom.namespace, "ns");
+  assert.equal(custom.ns.cls("box"), "ns-box");
+});
 
 // ---- command parsing ----------------------------------------------------
 
@@ -2809,6 +2839,34 @@ await test("appGlyphInto clears a leftover photo background before painting the 
   appGlyphInto(g, { glyph: "🛠️" });
   assert.equal(g.style.backgroundImage, "", "glyph path must clear the leftover background");
   assert.equal(g.textContent, "🛠️");
+});
+
+await test("newlyDirtyMentionSids: matches, cap, and the already-dirty gate (the boot-freeze regression)", () => {
+  const msgs = [
+    { sid: 1, text: "hello @Ana" },
+    { sid: 2, text: "no mention here" },
+    { sid: 3 }, // deleted/attachment-only row: no text
+    { sid: 4, text: "ping @Bob and @Ana" },
+  ];
+  // Only rows whose text references a given name are marked.
+  assert.deepEqual(newlyDirtyMentionSids(msgs, ["Ana"], new Set()), [1, 4]);
+  assert.deepEqual(newlyDirtyMentionSids(msgs, ["Bob"], new Set()), [4]);
+  assert.deepEqual(newlyDirtyMentionSids(msgs, ["Zoe"], new Set()), []);
+  // Already-dirty rows are never re-reported: a repeat call over the same feed
+  // finds nothing, so repaintMentionsOf triggers no re-render — the guarantee
+  // (with the mountedCtx snapshot) that the repaint loop always terminates.
+  // (Nothing is lost: a dirty row's rev is the fixed "|mention" tag, so a
+  // second resolving name couldn't rebuild it anyway.)
+  const dirty = new Set(newlyDirtyMentionSids(msgs, ["Ana"], new Set()));
+  assert.deepEqual(newlyDirtyMentionSids(msgs, ["Ana"], dirty), []);
+  // …even when a DIFFERENT name resolves in an already-dirty row (sid 4 has both).
+  assert.deepEqual(newlyDirtyMentionSids(msgs, ["Bob"], dirty), []);
+  // Only the most recent 100 messages are ever considered.
+  const long = Array.from({ length: 250 }, (_, i) => ({ sid: i + 1, text: "@Ana" }));
+  const marked = newlyDirtyMentionSids(long, ["Ana"], new Set());
+  assert.equal(marked.length, 100);
+  assert.equal(marked[0], 151); // the cap keeps the newest, drops the oldest
+  assert.equal(marked[99], 250);
 });
 
 console.log(failures === 0 ? "\nALL PASSED" : `\n${failures} FAILED`);

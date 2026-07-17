@@ -76,7 +76,15 @@ type controld struct {
 	// a resource cap (hibernating rows hold no process). <=0 defaults to
 	// 10x maxInstances.
 	maxRegistered int
-	mu            sync.Mutex
+	// homeOrigin (env LCHAT_CONTROL_HOME_ORIGIN) is the box's default
+	// LCHAT_HOME_ORIGIN for provisioner creates that don't name one. The home
+	// origin is an environment property (which home server fronts this fleet),
+	// not per-space policy — without this, a non-production box's spaces point
+	// at the compiled production default, so their backup nudges and the demo
+	// banner's live status read ask the wrong home. Empty = keep the compiled
+	// default (production boxes need nothing).
+	homeOrigin string
+	mu         sync.Mutex
 }
 
 // controlCreateReq mirrors addInstanceOpts across the socket. AdminToken is the
@@ -555,11 +563,17 @@ func (c *controld) createHandler(w http.ResponseWriter, r *http.Request) {
 	if strings.EqualFold(strings.TrimSpace(req.Entitlement), "demo") {
 		hibernate = false
 	}
+	// The box default fills a create that names no home origin (see the
+	// controld.homeOrigin comment); an explicit request value still wins.
+	homeOrigin := req.HomeOrigin
+	if homeOrigin == "" {
+		homeOrigin = c.homeOrigin
+	}
 	res, err := addInstance(c.reg, addInstanceOpts{
 		Host:           req.Host,
 		AdminToken:     req.AdminToken,
 		AppStoreURL:    req.AppStoreURL,
-		HomeOrigin:     req.HomeOrigin,
+		HomeOrigin:     homeOrigin,
 		PushRelayURL:   req.PushRelayURL,
 		PushRelayToken: req.PushRelayToken,
 		Entitlement:    req.Entitlement,
@@ -622,6 +636,7 @@ func runControld(args []string) {
 	trashKeepDays := fs.Int("trash-keep-days", envInt("LCHAT_TRASH_KEEP_DAYS", 0), "purge archived (deleted) spaces from /data/trash after this many days; 0 keeps them forever")
 	hibernateCreates := fs.Bool("hibernate-creates", os.Getenv("LCHAT_CONTROL_HIBERNATE_CREATES") == "1", "create provisioner spaces as hibernating (activator-managed, no systemd unit) — requires the router to run with LCHAT_HIBERNATE_BUCKET")
 	maxRegistered := fs.Int("max-registered", envInt("LCHAT_MAX_REGISTERED", 0), "with -hibernate-creates: refuse registration beyond this many total spaces, hibernating included (0 = 10x -max-instances)")
+	homeOrigin := fs.String("home-origin", os.Getenv("LCHAT_CONTROL_HOME_ORIGIN"), "default LCHAT_HOME_ORIGIN for provisioner creates that don't name one (empty = the compiled production default)")
 	_ = fs.Parse(args)
 
 	tok, err := os.ReadFile(*tokenFile)
@@ -639,6 +654,7 @@ func runControld(args []string) {
 		minFreeGB:        *minFreeGB,
 		hibernateCreates: *hibernateCreates,
 		maxRegistered:    *maxRegistered,
+		homeOrigin:       strings.TrimSpace(*homeOrigin),
 	}
 
 	if err := os.Remove(*socketPath); err != nil && !os.IsNotExist(err) {

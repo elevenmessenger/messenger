@@ -10,11 +10,14 @@
 // the flow may name) and the io wiring the engine to eleven.js's feel (pacing,
 // persistence) and shell.js's setup bridge (setSetupBridge). Like /tutorial it
 // must work with no AI and no bot at all (a fresh instance has neither).
-import { defineApp, setupBridge, awaitAnswer, cancelAnswer, appStateFor, emitAppEvent, spaceInfo, openAppThread } from "../apps.js";
+import { defineApp, namespace, setupBridge, awaitAnswer, cancelAnswer, appStateFor, emitAppEvent, spaceInfo, openAppThread } from "../apps.js";
 import { makeSay, makeLiveSay, sayEvents, sayBubble } from "../eleven.js";
 import { runFlow } from "../flow.js";
 import SETUP_FLOW from "../setup.flow.js";
 import { startTour } from "../tutorial.js";
+
+// One declaration of the app's prefix — N.ev("step") → the "setup.step" wire type.
+const N = namespace("setup");
 
 export const app = defineApp({
   name: "setup",
@@ -35,15 +38,15 @@ export const app = defineApp({
   events: {
     // A completed step. `label` is the human line the chat view shows; `value`
     // (optional) remembers the answer, for steps that resume on it.
-    "setup.step": (s, e) => (e.step ? { ...s, steps: { ...s.steps, [e.step]: { done: true, value: e.value || "" } } } : s),
+    [N.ev("step")]: (s, e) => (e.step ? { ...s, steps: { ...s.steps, [e.step]: { done: true, value: e.value || "" } } } : s),
     // Eleven's own lines persist too (via makeSay), so the conversation is
     // real history after a reload, not just the ✓ action lines.
-    ...sayEvents("setup.say"),
+    ...sayEvents(N.ev("say")),
   },
   chatMessage(e) {
-    const line = sayBubble(e, "setup.say");
+    const line = sayBubble(e, N.ev("say"));
     if (line) return line;
-    if (e.type !== "setup.step" || !e.label) return null;
+    if (e.type !== N.ev("step") || !e.label) return null;
     return { text: e.label, action: true };
   },
 });
@@ -53,7 +56,7 @@ export const app = defineApp({
 // One live run per thread (a reload starts a fresh one; the engine's step
 // guards and say-dedupe handle everything within).
 const running = new Set();
-const say = makeSay("setup", "setup.say");
+const say = makeSay("setup", N.ev("say"));
 
 // The bridge-verb table: the CLOSED set of side effects the setup flow may
 // name (docs/conversation-scripts.md § interpreter contract). A flow is data —
@@ -123,7 +126,7 @@ export function startSetup(env) {
     ask: awaitAnswer,
     cancelAnswer,
     verb,
-    record: (step, label, value) => emitAppEvent(env.threadId, { type: "setup.step", step, label, value: value || "" }),
+    record: (step, label, value) => emitAppEvent(env.threadId, { type: N.ev("step"), step, label, value: value || "" }),
     done: (step) => {
       const st = appStateFor(env.threadId, "setup");
       return !!(st && st.steps && st.steps[step] && st.steps[step].done);

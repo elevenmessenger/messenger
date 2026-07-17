@@ -4,7 +4,7 @@
 // a fetched page translate to store writes, and which cached threads must be
 // pruned against a live thread list.
 import assert from "assert";
-import { SNAP_VERSION, snapshotUsable, partitionRows, staleThreadIds, backfillCursor } from "../web/static/store.js";
+import { SNAP_VERSION, snapshotUsable, partitionRows, staleThreadIds, backfillCursor, runBackfill } from "../web/static/store.js";
 
 function test(name, fn) {
   try {
@@ -83,5 +83,31 @@ test("backfillCursor: a completed thread is never re-walked", () => {
   assert.strictEqual(backfillCursor({ oldest: 1, complete: true }, 900), -1);
   assert.strictEqual(backfillCursor({ oldest: 0, complete: true }, 0), -1, "empty-thread completion holds too");
 });
+
+// runBackfill is async but runs here: in Node the IDB plumbing degrades to its
+// best-effort fallbacks (no mark, no stored rows, writes no-op), which is
+// exactly the fresh-walk shape the stall guard needs.
+await (async () => {
+  const name = "runBackfill: a page that fails to advance the cursor stops the walk (never spins)";
+  try {
+    // A buggy server ignores `before` and replays the same non-empty page
+    // forever. The walk's only termination used to be an empty page — this
+    // would loop for good; the monotonic-cursor guard must bail instead.
+    let calls = 0;
+    const page = [{ id: 500, created_at: 1, blob: "x" }, { id: 501, created_at: 2, blob: "y" }];
+    const r = await runBackfill("t1", async () => {
+      calls++;
+      assert.ok(calls < 10, "walk did not stop on a non-advancing page");
+      return page;
+    });
+    assert.deepStrictEqual(r, { complete: false }, "a stalled walk reports incomplete, not complete");
+    assert.strictEqual(calls, 2, "one seed page + one non-advancing page, then stop");
+    console.log(`PASS  ${name}`);
+  } catch (e) {
+    console.error(`FAIL  ${name}`);
+    console.error(e);
+    process.exit(1);
+  }
+})();
 
 console.log("\nALL PASSED");

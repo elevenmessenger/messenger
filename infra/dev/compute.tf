@@ -26,7 +26,7 @@ resource "aws_key_pair" "dev_box" {
 variable "ssh_ingress_cidr" {
   description = "Where SSH is allowed from (the operator's current IP/32)"
   type        = string
-  default     = "109.255.91.23/32"
+  default     = "109.255.206.133/32"
 }
 
 resource "aws_security_group" "dev_box" {

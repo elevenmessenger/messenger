@@ -203,6 +203,22 @@ POST /api/spaces/{host}/portal     bearer: device link token
   → relays cloud's 200 {url} / 404 / 409 / 501 (Manage on a paid space's row)
 ```
 
+🤖 **Per-country provisioning (optional, `LCHAT_CLOUD_REGIONS`).** By default
+home talks to one provisioner (`LCHAT_CLOUD_URL` + `LCHAT_CLOUD_TOKEN`). Setting
+`LCHAT_CLOUD_REGIONS` — a JSON array of `{code,name,url,token}` — plus
+`LCHAT_CLOUD_DEFAULT_REGION` lets a signed-in user's space be placed in one of
+several country provisioners (the dev mesh runs `ie` + `fi`; see
+`docs/dev-mesh.md`). It supersedes the single `LCHAT_CLOUD_URL`; the default
+region's provisioner also backs demo and every host-agnostic fallback. Routing:
+`POST /api/spaces` takes an optional **`region`** (empty = auto-assign to the
+default; an unknown code quietly auto-assigns rather than failing); `GET
+/api/spaces` fans out across every region and merges, so a user sees spaces they
+hold anywhere; host-specific calls (delete, checkout, portal) route by the region
+label the host encodes (`<sqid>.<code>.…`). `GET /api/features` advertises the
+regions — `code` + `name` only, never a url or token — so the create UI can offer
+the choice; single-region home omits the key. (The create-page region control is
+a follow-on; today the choice rides the `region` field.)
+
 Creation and listing are link-token-authed (additive/reads) and creation is
 rate-limited per IP; the real abuse bound is the provisioner's quota. **With
 `LCHAT_POW_BITS` set on home (default off), creation also demands hashcash**:
@@ -552,7 +568,19 @@ LCHAT_STRIPE_PRICES          the price book: a JSON array of tiers, e.g.
                              (display strings live here verbatim — the server never
                              asks Stripe what a price costs, so a Stripe outage can't
                              block a cloud restart; the checkout charges the real price)
+                             Optional per-tier: "eur" (numeric sticker, feeds the
+                             picker's ≈ local-currency display), "business": true
+                             (ex-VAT tier: checkout collects a VAT ID), and "bands"
+                             — the honor prices of docs/pricing-bands.md:
+                             {"supporter"|"reduced"|"solidarity":
+                               {"label","price","eur","net_eur_year"}}.
+                             A tier without bands behaves exactly as before; a
+                             price id may appear only once in the whole book.
 LCHAT_STRIPE_API_BASE        default https://api.stripe.com (tests point it at a stub)
+LCHAT_STRIPE_AUTOMATIC_TAX   "1" opts Checkout Sessions into Stripe Tax
+                             (docs/pricing-bands.md § VAT). Flip it WITH the
+                             band-price rollout — every live Price must carry a
+                             tax_behavior (or an account default) first.
 ```
 
 Unset = billing off: checkout answers 501, listings say `billing: false`, the
@@ -575,7 +603,11 @@ construction — every space is a separate Stripe customer, deliberately (no
 cross-space identity exists to merge). `LCHAT_STRIPE_PORTAL_CONFIG` optionally
 pins a portal configuration id; unset uses the account's default (which must
 exist — save the portal settings once in the Stripe dashboard, or create a
-configuration via the API).
+configuration via the API). With bands, `LCHAT_STRIPE_PORTAL_CONFIGS`
+(JSON `{band: configuration id}`) picks a per-band configuration — each
+band's portal offers plan switches inside that band only; band changes go
+through the home surface, where they can be messaged. Bands without an entry
+fall back to `LCHAT_STRIPE_PORTAL_CONFIG`.
 
 ## Enabling it on a box
 

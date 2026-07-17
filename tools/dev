@@ -8,6 +8,7 @@
 //   ./tools/dev alt [slug]         Build + launch a side-by-side dev alt of the Mac app
 //   ./tools/dev run ios            Run the iOS app on simulator (see instructions)
 //   ./tools/dev up                 Start the local dev server (persistent, reusable config)
+//                                  + the webhook-ingest sidecar (skip with --no-hooks)
 //   ./tools/dev seed-mac           Seed the Mac app with dev server credentials
 //   ./tools/dev seed-ios           Seed the iOS app with dev server credentials
 //   ./tools/dev link               Print the sign-in link for the dev server
@@ -119,7 +120,8 @@ const commands = {
 
   "up": async () => {
     console.log("Starting dev server (lchat-dev-up)...");
-    await runAsync("node", ["tools/lchat-dev-up.mjs"]);
+    // Pass flags through (--clean, --onboarding, --no-hooks, --port N, …).
+    await runAsync("node", ["tools/lchat-dev-up.mjs", ...process.argv.slice(3)]);
   },
 
   "down": () => {

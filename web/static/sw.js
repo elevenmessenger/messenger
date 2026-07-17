@@ -18,17 +18,28 @@ function b64urlToBytes(s) {
 }
 
 // Read a value from the "lchat" IndexedDB (shared with the page; see push.js).
+// Close-after-read + versionchange handler for the same reason as idbSet there:
+// a held connection would block a future schema upgrade in a page tab forever.
 function idbGet(key) {
   return new Promise((resolve, reject) => {
     const req = indexedDB.open("lchat", 1);
     req.onupgradeneeded = () => req.result.createObjectStore("kv");
     req.onsuccess = () => {
-      const tx = req.result.transaction("kv", "readonly");
+      const db = req.result;
+      db.onversionchange = () => db.close();
+      const tx = db.transaction("kv", "readonly");
       const g = tx.objectStore("kv").get(key);
-      g.onsuccess = () => resolve(g.result);
-      g.onerror = () => reject(g.error);
+      g.onsuccess = () => {
+        db.close();
+        resolve(g.result);
+      };
+      g.onerror = () => {
+        db.close();
+        reject(g.error);
+      };
     };
     req.onerror = () => reject(req.error);
+    req.onblocked = () => reject(new Error("blocked"));
   });
 }
 
@@ -82,14 +93,23 @@ function storePushedRow(threadID, id, at, blob) {
       if (!db.objectStoreNames.contains("msgs")) db.createObjectStore("msgs", { keyPath: ["t", "id"] });
     };
     req.onsuccess = () => {
-      try {
-        const t = req.result.transaction("msgs", "readwrite");
-        t.objectStore("msgs").put({ id, created_at: at, blob, t: threadID });
-        t.oncomplete = () => resolve();
-        t.onabort = () => resolve();
-        t.onerror = () => resolve();
-      } catch {
+      const db = req.result;
+      // Same door as idbGet above: close when done, step aside for upgrades.
+      db.onversionchange = () => db.close();
+      const settle = () => {
+        try {
+          db.close();
+        } catch {}
         resolve();
+      };
+      try {
+        const t = db.transaction("msgs", "readwrite");
+        t.objectStore("msgs").put({ id, created_at: at, blob, t: threadID });
+        t.oncomplete = settle;
+        t.onabort = settle;
+        t.onerror = settle;
+      } catch {
+        settle();
       }
     };
     req.onerror = () => resolve();

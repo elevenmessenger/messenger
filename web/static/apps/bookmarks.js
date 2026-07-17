@@ -9,9 +9,15 @@
 //
 // Relative imports (not "/static/…") so the reducer + link detection are
 // exercisable in Node tests while still resolving under /static/ in the browser.
-import { defineApp, addItem, removeItem } from "../apps.js";
+import { defineApp, namespace, addItem, removeItem } from "../apps.js";
 import { ICON_BOOKMARK } from "../icons.js";
 import { firstLink } from "../format.js";
+
+// One declaration of the app's event prefix, reused everywhere: N.ev("add") → the
+// "bookmark.add" wire type (used as the `events` keys and in every emit). Note the
+// event prefix is the SINGULAR "bookmark" while the app name + CSS classes are the
+// plural "bookmarks-", so N drives only event types; the classes stay literal below.
+const N = namespace("bookmark");
 
 // A URL is accepted as-is when it already has an http(s) scheme; a bare domain
 // (has a dot, no spaces) gets https:// prepended; anything else is rejected.
@@ -59,13 +65,13 @@ export const app = defineApp({
   places: ["you", "chat"],
   initialState: () => ({ items: [] }),
   events: {
-    "bookmark.add": (s, e) => {
+    [N.ev("add")]: (s, e) => {
       if (!e.id || !e.url) return s;
       const items = addItem(s.items, { id: e.id, url: e.url, note: e.note || "", from: e.from || "", ts: e.ts || 0 });
       items.sort((a, b) => b.ts - a.ts);
       return { items };
     },
-    "bookmark.remove": (s, e) => ({ items: removeItem(s.items, e.id) }),
+    [N.ev("remove")]: (s, e) => ({ items: removeItem(s.items, e.id) }),
   },
   commands: {
     // /save <url> [| note] — everything before the first "|" is the url,
@@ -78,7 +84,7 @@ export const app = defineApp({
         const rawUrl = bar >= 0 ? args.slice(0, bar) : args;
         const note = bar >= 0 ? args.slice(bar + 1).trim() : "";
         const url = normalizeUrl(rawUrl);
-        if (url) ctx.emit({ type: "bookmark.add", id: ctx.id(), url, note });
+        if (url) ctx.emit({ type: N.ev("add"), id: ctx.id(), url, note });
       },
     },
   },
@@ -94,7 +100,7 @@ export const app = defineApp({
       label: "Save link",
       glyph: "🔖",
       run(ctx) {
-        ctx.emit({ type: "bookmark.add", id: ctx.id(), url, note: "", from: msg.from || "" });
+        ctx.emit({ type: N.ev("add"), id: ctx.id(), url, note: "", from: msg.from || "" });
       },
     };
   },
@@ -172,7 +178,7 @@ export const app = defineApp({
       ev.preventDefault();
       const url = normalizeUrl(urlInput.value);
       if (!url) return;
-      ctx.emit({ type: "bookmark.add", id: ctx.id(), url, note: noteInput.value.trim() });
+      ctx.emit({ type: N.ev("add"), id: ctx.id(), url, note: noteInput.value.trim() });
       urlInput.value = "";
       noteInput.value = "";
     };
@@ -223,7 +229,7 @@ export const app = defineApp({
         rm.className = "bookmarks-remove";
         rm.setAttribute("aria-label", "Remove bookmark");
         rm.textContent = "×";
-        rm.onclick = () => ctx.emit({ type: "bookmark.remove", id: item.id });
+        rm.onclick = () => ctx.emit({ type: N.ev("remove"), id: item.id });
 
         li.append(main, rm);
         list.appendChild(li);

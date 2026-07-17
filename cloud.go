@@ -113,6 +113,9 @@ func (s *cloudServer) handler() http.Handler {
 	mux.HandleFunc("POST /api/instances/{host}/checkout", s.callerAuth(s.checkoutHandler))
 	// Claiming a demo (demo.go) — additive, so caller-token gated like creation.
 	mux.HandleFunc("POST /api/instances/{host}/claim", s.callerAuth(s.claimDemoHandler))
+	// The countdown banner's live "still a demo?" check (demo.go) — read-only,
+	// relayed to browsers by home, so it discloses demo-ness and nothing else.
+	mux.HandleFunc("GET /api/instances/{host}/demo-status", s.callerAuth(s.demoStatusHandler))
 	mux.HandleFunc("POST /api/instances/{host}/portal", s.callerAuth(s.portalHandler))
 	mux.HandleFunc("POST /api/stripe/webhook", s.stripeWebhookHandler)
 	// Usage ingest (#857): meter-token-gated, not caller-gated — an instance
@@ -523,6 +526,16 @@ func runCloud(args []string) {
 	}
 	if billing != nil {
 		billing.portalConfig = os.Getenv("LCHAT_STRIPE_PORTAL_CONFIG")
+		// Per-band portal configurations (docs/pricing-bands.md § Stripe
+		// implementation) — optional JSON {band: configuration id}.
+		if raw := os.Getenv("LCHAT_STRIPE_PORTAL_CONFIGS"); raw != "" {
+			if err := json.Unmarshal([]byte(raw), &billing.portalConfigs); err != nil {
+				die("cloud: LCHAT_STRIPE_PORTAL_CONFIGS: %v (want JSON {band: id})", err)
+			}
+		}
+		// Stripe Tax rides an operator knob, flipped with the band-price
+		// rollout (every live Price must resolve a tax_behavior first).
+		billing.automaticTax = os.Getenv("LCHAT_STRIPE_AUTOMATIC_TAX") == "1"
 	}
 	poolCosts, err := parsePoolCosts(os.Getenv("LCHAT_POOL_COSTS"))
 	if err != nil {

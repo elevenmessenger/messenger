@@ -678,6 +678,22 @@ CREATE TABLE IF NOT EXISTS member_bots (
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );
+-- Incoming webhooks (docs/webhooks.md, #610): each row is one webhook — an
+-- agent identity that turns inbound HTTP into encrypted typed events. Both
+-- blobs are opaque here: def_blob is sealed to the hooks sidecar's service
+-- identity (it alone can read the webhook's private key, member token, and
+-- URL secret); meta_blob is instance-key-encrypted (the admin app's list
+-- view). The server learns only (id, which agent user, sizes, times) — never
+-- a secret, a key, or which external service feeds it. deployed_at is the
+-- sidecar's plaintext "route is live" ack, 0 until the first poll picks it up.
+CREATE TABLE IF NOT EXISTS webhooks (
+  id          TEXT PRIMARY KEY,
+  user_id     TEXT NOT NULL,
+  def_blob    TEXT NOT NULL DEFAULT '',
+  meta_blob   TEXT NOT NULL DEFAULT '',
+  deployed_at INTEGER NOT NULL DEFAULT 0,
+  created_at  INTEGER NOT NULL
+);
 -- Tamper evidence (docs/tamper-evidence.md, #573): the append-only event
 -- journal. The messages table mutates on purpose (edits UPDATE, unsend hard-
 -- DELETEs), so checkpoints commit to this journal instead: every message
@@ -1217,6 +1233,24 @@ func (db *DB) createUser(label string) (string, error) {
 	}
 	_, err = db.sql.Exec("INSERT INTO users(id, label, created_at) VALUES(?, ?, ?)", id, label, time.Now().Unix())
 	return id, err
+}
+
+// createDeviceToken mints a device token for an existing user outside the
+// invite-claim path — used for webhook identities (hooks.go), whose creator
+// receives the token once and seals it into the sidecar's definition blob.
+// Same storage discipline as claimKeyInvite: only the hash is kept.
+func (db *DB) createDeviceToken(userID, label string) (string, error) {
+	tok, err := randToken()
+	if err != nil {
+		return "", err
+	}
+	_, err = db.sql.Exec(
+		"INSERT INTO device_tokens(token_hash, user_id, label, created_at) VALUES(?, ?, ?, ?)",
+		hashToken(tok), userID, label, time.Now().Unix())
+	if err != nil {
+		return "", err
+	}
+	return tok, nil
 }
 
 func (db *DB) listUsers() ([]User, error) {
@@ -4921,6 +4955,114 @@ func (db *DB) deleteMemberBot(id string) (bool, error) {
 	}
 	n, _ := res.RowsAffected()
 	return n > 0, nil
+}
+
+// ---- incoming webhooks (hooks.go, docs/webhooks.md) ----------------------
+
+// Webhook is one incoming-webhook row. The server can open neither blob: def
+// is sealed to the hooks sidecar's service identity, meta to the instance key.
+type Webhook struct {
+	ID         string `json:"id"`
+	UserID     string `json:"user_id"`
+	DefBlob    string `json:"def_blob,omitempty"`
+	MetaBlob   string `json:"meta_blob,omitempty"`
+	DeployedAt int64  `json:"deployed_at"`
+	CreatedAt  int64  `json:"created_at"`
+}
+
+func (db *DB) createWebhook(id, userID string) error {
+	_, err := db.sql.Exec(
+		"INSERT INTO webhooks(id, user_id, created_at) VALUES(?, ?, ?)",
+		id, userID, time.Now().Unix())
+	return err
+}
+
+// setWebhookBlobs stores both encrypted blobs (the create flow's second step —
+// the definition can only be sealed once the create response has minted the
+// webhook's device token).
+func (db *DB) setWebhookBlobs(id, defBlob, metaBlob string) (bool, error) {
+	res, err := db.sql.Exec("UPDATE webhooks SET def_blob = ?, meta_blob = ? WHERE id = ?", defBlob, metaBlob, id)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
+}
+
+func (db *DB) getWebhook(id string) (Webhook, bool, error) {
+	var h Webhook
+	err := db.sql.QueryRow(
+		"SELECT id, user_id, def_blob, meta_blob, deployed_at, created_at FROM webhooks WHERE id = ?", id,
+	).Scan(&h.ID, &h.UserID, &h.DefBlob, &h.MetaBlob, &h.DeployedAt, &h.CreatedAt)
+	if err == sql.ErrNoRows {
+		return Webhook{}, false, nil
+	}
+	if err != nil {
+		return Webhook{}, false, err
+	}
+	return h, true, nil
+}
+
+// listWebhooks returns every webhook, oldest first, meta blobs included (the
+// admin app's list view; def blobs stay out — the console never needs them).
+func (db *DB) listWebhooks() ([]Webhook, error) {
+	rows, err := db.sql.Query(
+		"SELECT id, user_id, meta_blob, deployed_at, created_at FROM webhooks ORDER BY created_at, id")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Webhook{}
+	for rows.Next() {
+		var h Webhook
+		if err := rows.Scan(&h.ID, &h.UserID, &h.MetaBlob, &h.DeployedAt, &h.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, h)
+	}
+	return out, rows.Err()
+}
+
+// listWebhookDefs returns the rows the hooks sidecar polls: only webhooks whose
+// definition has landed (the create flow's second step may still be in flight).
+func (db *DB) listWebhookDefs() ([]Webhook, error) {
+	rows, err := db.sql.Query(
+		"SELECT id, user_id, def_blob, deployed_at, created_at FROM webhooks WHERE def_blob != '' ORDER BY created_at, id")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Webhook{}
+	for rows.Next() {
+		var h Webhook
+		if err := rows.Scan(&h.ID, &h.UserID, &h.DefBlob, &h.DeployedAt, &h.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, h)
+	}
+	return out, rows.Err()
+}
+
+// setWebhookDeployed records the sidecar's "route is live" ack (first ack wins;
+// re-acks on later polls are no-ops so the timestamp stays the first go-live).
+func (db *DB) setWebhookDeployed(id string) error {
+	_, err := db.sql.Exec("UPDATE webhooks SET deployed_at = ? WHERE id = ? AND deployed_at = 0", time.Now().Unix(), id)
+	return err
+}
+
+func (db *DB) deleteWebhook(id string) (bool, error) {
+	res, err := db.sql.Exec("DELETE FROM webhooks WHERE id = ?", id)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
+}
+
+func (db *DB) countWebhooks() (int, error) {
+	var n int
+	err := db.sql.QueryRow("SELECT COUNT(*) FROM webhooks").Scan(&n)
+	return n, err
 }
 
 // ---- event journal + checkpoints (tamper evidence, checkpoint.go) --------
