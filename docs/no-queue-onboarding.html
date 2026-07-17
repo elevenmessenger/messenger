@@ -153,12 +153,15 @@ uses receives its nudge on next wake. For onboarding specifically, the second is
 arguably correct behaviour — nudging an abandoned team is spam.</li>
 </ul>
 
-<div class="note"><strong>Sealed-storage note.</strong> Drip <em>content</em> is
-vendor-authored template text, like the autoresponder's — server-readable by necessity
-and by precedent (it must compose mail unattended). What the drip <em>sends</em> is
-sealed at store time like any outbound mail. <code>schedules</code> holds structure
-only (kinds, ids, timestamps) and needs a row in the plaintext table of
-<code>docs/jelly-on-eleven.md</code> when built.</div>
+<div class="note"><strong>Storage note.</strong> Under the current stance (server-key
+mode — the E2EE posture was removed, see the evaluation doc's postscript) this is a
+non-issue: the server composes and reads freely, and drips are just features. The
+original sealed-mode reasoning still holds for teams running that posture: drip
+<em>content</em> is vendor-authored template text, like the autoresponder's —
+server-readable by necessity and by precedent (it must compose mail unattended); what
+the drip <em>sends</em> is sealed at store time like any outbound mail; and
+<code>schedules</code> holds structure only (kinds, ids, timestamps), needing a row in
+the plaintext table of <code>docs/jelly-on-eleven.md</code> when built.</div>
 
 <h2>Migration path from Rails</h2>
 

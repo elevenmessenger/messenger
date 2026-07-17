@@ -98,6 +98,7 @@ sell, not on architecture taste. Section 7 lays out the four dial positions.
   <li><a href="#steal">Worth stealing regardless</a></li>
   <li><a href="#togo">What making it real would take</a></li>
   <li><a href="#limits">What this experiment did <em>not</em> test</a></li>
+  <li><a href="#postscript">Postscript: where this landed</a></li>
 </ol>
 </nav>
 
@@ -491,15 +492,16 @@ the Rails original.</p>
 
 <p>The experiment's clearest output is that this is a dial, not a binary:</p>
 
-<div class="note"><strong>Position (c) is now runnable, not hypothetical.</strong>
+<div class="note"><strong>Position (c) is now built — and it is the adopted stance.</strong>
 Set <code>JELLY_TEAM_KEY</code> in a team's environment and that team flips to
 server-key mode: same schema and ciphertext-at-rest (the key lives beside the
 process, never in a column), but the live server can read — sign-in goes
 token-only and <code>GET /api/search</code> greps everything server-side
 (measured: 3,000 × ~1.8&nbsp;KB messages, ~630&nbsp;ms cold, ~300&nbsp;ms from the
 in-process cache, no derived plaintext on disk). One binary, per-team choice —
-which makes the dial a <em>product</em> decision, not an architecture rewrite.
-See <code>docs/jelly-on-eleven.md</code> "Server-key mode".</div>
+which made the dial a <em>product</em> decision, and the product decided: see the
+<a href="#postscript">postscript</a>. Design in <code>docs/jelly-on-eleven.md</code>
+"Server-key mode".</div>
 
 <div class="wide"><table>
 <tr><th></th><th>(a) Full posture<br><span class="muted">this branch</span></th>
@@ -601,6 +603,42 @@ velocity here versus Rails over a year.</li>
 (P-256 + HKDF + AES-GCM, pinned by interop vectors) but nobody adversarial has looked at
 it. The claims in §3 are architectural, not audited.</li>
 </ul>
+
+<h2 id="postscript">Postscript: where this landed (July 2026)</h2>
+
+<p>The question in this document's subtitle got its answer in practice. After building
+both ends of the dial, <strong>the E2EE stance was removed as the product direction</strong>.
+The deciding argument was §3's central finding turned around: the paranoid posture's one
+irreplaceable buyer-visible win ("even we can't read your mail") was judged not to serve
+Jelly's core product, while its taxes were paid daily — no server-side search over
+thousands of large messages, a key ceremony in every sign-in and invite, no admin
+console, and every content feature forced client-side. The adopted posture is
+<strong>server-key mode</strong> — position (c): sealed columns, per-team key in the
+environment, live server decrypts.</p>
+
+<p>Scored honestly, what the removal keeps and gives up:</p>
+
+<ul>
+<li><span class="good">Kept</span> — encryption at rest with real key hygiene (per-team
+keys, never in a database column, ciphertext backups); the chassis unchanged (per-team
+SQLite, process-per-team, the mesh); the wire format and clients unchanged.</li>
+<li><span class="good">Regained</span> — server-side search (~630&nbsp;ms cold /
+~300&nbsp;ms warm over 3,000 × 1.8&nbsp;KB messages, instant on any device), token-only
+sign-in, admin/support parity, plaintext APIs as an option, digests and scheduled sends
+as ordinary features.</li>
+<li><span class="bad">Given up</span> — the marketing sentence. A live compromise or the
+vendor can read mail; the trust model is ActiveRecord-encryption-with-better-hygiene,
+and the copy has to say so.</li>
+</ul>
+
+<p>Three artifacts of the E2EE round outlive the stance, which is worth noticing: the
+<em>ciphertext-at-rest schema</em> (the mode flip cost one env var, not a migration
+— building sealed-first made the storage layer honest by default); the <em>sealed
+search index and support-grant designs</em>, which remain in the tree as the optional
+sealed mode for a team that wants the full posture; and the <em>password sign-in and
+keyring designs</em>, which work identically in both modes. The experiment's real
+yield wasn't the posture — it was that building to the strictest constraint first made
+every later relaxation a choice instead of an accident.</p>
 
 <h2>Closing opinion</h2>
 
