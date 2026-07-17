@@ -16,6 +16,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -44,14 +45,141 @@ func newCloudProvisioner(url, token string) *cloudProvisioner {
 	}
 }
 
+// cloudRegion is one provisioner home can place a space in, keyed by a short
+// code that also appears as the second DNS label of the hosts it serves
+// (e.g. "ie" in "8oe.ie.dev.11ch.at"). A home configured with more than one
+// (LCHAT_CLOUD_REGIONS) provisions per country; with none, the single
+// LCHAT_CLOUD_URL provisioner (s.cloud) is the only region.
+type cloudRegion struct {
+	Code string // "ie" — matches the host's region label and the API `region`
+	Name string // "Ireland" — the only user-facing string (shown in the picker)
+	prov *cloudProvisioner
+}
+
+// regionConfig is the JSON shape of one LCHAT_CLOUD_REGIONS entry. token stays
+// server-side; only Code/Name are ever exposed (featuresHandler).
+type regionConfig struct {
+	Code  string `json:"code"`
+	Name  string `json:"name"`
+	URL   string `json:"url"`
+	Token string `json:"token"`
+}
+
+// parseCloudRegions reads LCHAT_CLOUD_REGIONS (a JSON array of regionConfig) and
+// LCHAT_CLOUD_DEFAULT_REGION. Empty JSON → no regions (single-region mode, the
+// caller keeps its LCHAT_CLOUD_URL provisioner). The default code must name one
+// of the configured regions; empty defaults to the first.
+func parseCloudRegions(regionsJSON, defaultCode string) ([]cloudRegion, string, error) {
+	regionsJSON = strings.TrimSpace(regionsJSON)
+	if regionsJSON == "" {
+		return nil, "", nil
+	}
+	var cfgs []regionConfig
+	if err := json.Unmarshal([]byte(regionsJSON), &cfgs); err != nil {
+		return nil, "", fmt.Errorf("parse LCHAT_CLOUD_REGIONS: %w", err)
+	}
+	regions := make([]cloudRegion, 0, len(cfgs))
+	seen := map[string]bool{}
+	for _, c := range cfgs {
+		if c.Code == "" {
+			return nil, "", fmt.Errorf("a region is missing its code")
+		}
+		if seen[c.Code] {
+			return nil, "", fmt.Errorf("region %q is listed twice", c.Code)
+		}
+		seen[c.Code] = true
+		prov := newCloudProvisioner(c.URL, c.Token)
+		if prov == nil {
+			return nil, "", fmt.Errorf("region %q needs both url and token", c.Code)
+		}
+		name := c.Name
+		if name == "" {
+			name = c.Code
+		}
+		regions = append(regions, cloudRegion{Code: c.Code, Name: name, prov: prov})
+	}
+	if defaultCode == "" {
+		defaultCode = regions[0].Code
+	} else if !seen[defaultCode] {
+		return nil, "", fmt.Errorf("LCHAT_CLOUD_DEFAULT_REGION %q is not one of the configured regions", defaultCode)
+	}
+	return regions, defaultCode, nil
+}
+
+// cloudForRegion returns the provisioner for a region code, falling back to the
+// default provisioner (s.cloud) when the code is empty, unknown, or when home is
+// running single-region. So an unrecognised owner choice quietly auto-assigns
+// rather than failing.
+func (s *Server) cloudForRegion(code string) *cloudProvisioner {
+	for i := range s.regions {
+		if s.regions[i].Code == code {
+			return s.regions[i].prov
+		}
+	}
+	return s.cloud
+}
+
+// regionCodeForHost extracts the region a host lives in from its name — the
+// label after the leftmost (space-id) label, e.g. "8oe.ie.dev.11ch.at" → "ie" —
+// but only when that names a configured region. Single-region / prod hosts
+// ("8oe.11ch.at") carry no region label, so this returns "" and callers use the
+// default provisioner.
+func (s *Server) regionCodeForHost(host string) string {
+	labels := strings.Split(host, ".")
+	if len(labels) < 2 {
+		return ""
+	}
+	for i := range s.regions {
+		if s.regions[i].Code == labels[1] {
+			return labels[1]
+		}
+	}
+	return ""
+}
+
+// cloudForHost routes a host-specific operation (delete, checkout, portal) to
+// the provisioner of the region the host lives in, defaulting to s.cloud.
+func (s *Server) cloudForHost(host string) *cloudProvisioner {
+	return s.cloudForRegion(s.regionCodeForHost(host))
+}
+
+// allClouds is every distinct provisioner home can reach — all regions, or just
+// the single default when unpartitioned — used to fan a listing out so a user
+// sees the spaces they hold in every region.
+func (s *Server) allClouds() []*cloudProvisioner {
+	if len(s.regions) == 0 {
+		if s.cloud == nil {
+			return nil
+		}
+		return []*cloudProvisioner{s.cloud}
+	}
+	out := make([]*cloudProvisioner, 0, len(s.regions))
+	for i := range s.regions {
+		out = append(out, s.regions[i].prov)
+	}
+	return out
+}
+
 // featuresHandler advertises which optional features this home server offers,
 // so the page can hide UI it can't serve. Public: it reveals only a boolean,
 // never a token or endpoint that would work without one.
 func (s *Server) featuresHandler(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{
+	out := map[string]any{
 		"spaces": s.cloud != nil,
 		"demo":   s.demo != nil && s.cloud != nil,
-	})
+	}
+	// When home provisions per country, advertise the regions — code + name
+	// only, never a url or token — and the default, so the create UI can offer
+	// the choice. Absent → the client shows no region control (single-region).
+	if len(s.regions) > 0 {
+		regs := make([]map[string]string, len(s.regions))
+		for i, rg := range s.regions {
+			regs[i] = map[string]string{"code": rg.Code, "name": rg.Name}
+		}
+		out["regions"] = regs
+		out["default_region"] = s.defaultRegion
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 // challengeHandler: POST /api/spaces/challenge — mint a proof-of-work
@@ -108,15 +236,21 @@ func (s *Server) createSpaceHandler(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	// One read of the (optional) body: the region choice and, when the gate is
+	// on, the solved proof of work ride together. A missing or empty body
+	// decodes to the zero value — auto-assign the region, and (pow on) fall to
+	// pow_required below.
+	var req struct {
+		Region    string `json:"region"`
+		Challenge string `json:"challenge"`
+		Nonce     string `json:"nonce"`
+	}
+	_ = json.NewDecoder(io.LimitReader(r.Body, 8<<10)).Decode(&req)
 	// The proof-of-work gate (pow.go): when enabled, creation carries a solved
 	// challenge. Checked AFTER the cheap gates so an ineligible caller never
 	// burns CPU for a refusal, and before the provisioner is ever dialed.
 	if s.pow != nil {
-		var req struct {
-			Challenge string `json:"challenge"`
-			Nonce     string `json:"nonce"`
-		}
-		if err := json.NewDecoder(io.LimitReader(r.Body, 8<<10)).Decode(&req); err != nil || req.Challenge == "" {
+		if req.Challenge == "" {
 			writeJSON(w, http.StatusForbidden, map[string]any{
 				"error": "pow_required", "message": "This home server asks for a little proof of work first — try again.",
 			})
@@ -129,7 +263,10 @@ func (s *Server) createSpaceHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	status, body, err := s.cloud.createSpace(uid)
+	// Owner override: an explicit region places the space there; empty
+	// auto-assigns to the default region. An unknown code quietly falls back to
+	// the default (cloudForRegion) rather than failing the create.
+	status, body, err := s.cloudForRegion(req.Region).createSpace(uid)
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{
 			"error": "create_failed", "message": "could not reach the space provisioner",
@@ -158,16 +295,35 @@ func (s *Server) listSpacesHandler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
-	if s.cloud == nil {
+	clouds := s.allClouds()
+	if len(clouds) == 0 {
 		writeJSON(w, http.StatusOK, map[string]any{"spaces": []any{}})
 		return
 	}
-	status, body, err := s.cloud.do("GET", "/api/instances?requester="+url.QueryEscape(uid), nil)
-	if err != nil || status != http.StatusOK {
+	// Fan the read out across every region and merge — a user's spaces may live
+	// in more than one. Each host encodes its own region, so the client needs no
+	// hint back; management calls route by host (cloudForHost). Best-effort per
+	// region: one region being unreachable must not blank the list, but if every
+	// region we tried failed, surface the gateway error rather than an empty list
+	// that would read as "you have no spaces".
+	path := "/api/instances?requester=" + url.QueryEscape(uid)
+	spaces, gotOne, sawErr := []any{}, false, false
+	for _, c := range clouds {
+		status, body, err := c.do("GET", path, nil)
+		if err != nil || status != http.StatusOK {
+			sawErr = true
+			continue
+		}
+		gotOne = true
+		if arr, ok := body["spaces"].([]any); ok {
+			spaces = append(spaces, arr...)
+		}
+	}
+	if !gotOne && sawErr {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": "list_failed"})
 		return
 	}
-	writeJSON(w, http.StatusOK, body)
+	writeJSON(w, http.StatusOK, map[string]any{"spaces": spaces})
 }
 
 // deleteSpaceHandler: DELETE /api/spaces/{host} — permanently deprovision a
@@ -188,7 +344,7 @@ func (s *Server) deleteSpaceHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	host := r.PathValue("host")
-	status, body, err := s.cloud.do("DELETE",
+	status, body, err := s.cloudForHost(host).do("DELETE",
 		"/api/instances/"+url.PathEscape(host)+"?requester="+url.QueryEscape(uid), nil)
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{
@@ -245,7 +401,7 @@ func (s *Server) checkoutSpaceHandler(w http.ResponseWriter, r *http.Request) {
 		"success_url": s.origin + "/?upgraded=" + url.QueryEscape(host),
 		"cancel_url":  s.origin + "/",
 	})
-	status, body, err := s.cloud.do("POST", "/api/instances/"+url.PathEscape(host)+"/checkout", payload)
+	status, body, err := s.cloudForHost(host).do("POST", "/api/instances/"+url.PathEscape(host)+"/checkout", payload)
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{
 			"error": "checkout_failed", "message": "could not reach the space provisioner",
@@ -285,7 +441,7 @@ func (s *Server) portalSpaceHandler(w http.ResponseWriter, r *http.Request) {
 		"requester":  uid,
 		"return_url": s.origin + "/",
 	})
-	status, body, err := s.cloud.do("POST", "/api/instances/"+url.PathEscape(host)+"/portal", payload)
+	status, body, err := s.cloudForHost(host).do("POST", "/api/instances/"+url.PathEscape(host)+"/portal", payload)
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{
 			"error": "portal_failed", "message": "could not reach the space provisioner",

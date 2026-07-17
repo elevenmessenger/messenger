@@ -203,6 +203,22 @@ POST /api/spaces/{host}/portal     bearer: device link token
   → relays cloud's 200 {url} / 404 / 409 / 501 (Manage on a paid space's row)
 ```
 
+🤖 **Per-country provisioning (optional, `LCHAT_CLOUD_REGIONS`).** By default
+home talks to one provisioner (`LCHAT_CLOUD_URL` + `LCHAT_CLOUD_TOKEN`). Setting
+`LCHAT_CLOUD_REGIONS` — a JSON array of `{code,name,url,token}` — plus
+`LCHAT_CLOUD_DEFAULT_REGION` lets a signed-in user's space be placed in one of
+several country provisioners (the dev mesh runs `ie` + `fi`; see
+`docs/dev-mesh.md`). It supersedes the single `LCHAT_CLOUD_URL`; the default
+region's provisioner also backs demo and every host-agnostic fallback. Routing:
+`POST /api/spaces` takes an optional **`region`** (empty = auto-assign to the
+default; an unknown code quietly auto-assigns rather than failing); `GET
+/api/spaces` fans out across every region and merges, so a user sees spaces they
+hold anywhere; host-specific calls (delete, checkout, portal) route by the region
+label the host encodes (`<sqid>.<code>.…`). `GET /api/features` advertises the
+regions — `code` + `name` only, never a url or token — so the create UI can offer
+the choice; single-region home omits the key. (The create-page region control is
+a follow-on; today the choice rides the `region` field.)
+
 Creation and listing are link-token-authed (additive/reads) and creation is
 rate-limited per IP; the real abuse bound is the provisioner's quota. **With
 `LCHAT_POW_BITS` set on home (default off), creation also demands hashcash**:

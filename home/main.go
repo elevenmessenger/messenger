@@ -50,8 +50,16 @@ type Server struct {
 	// surface of an open, anonymous registration endpoint.
 	limiter *rateLimiter
 	// cloud is the optional space provisioner client (see provision.go); nil
-	// means this home server doesn't offer space creation.
+	// means this home server doesn't offer space creation. When regions is
+	// non-empty (per-country provisioning), this points at the DEFAULT region's
+	// provisioner, so demo and every host-agnostic fallback keep working.
 	cloud *cloudProvisioner
+	// regions, when LCHAT_CLOUD_REGIONS names more than one provisioner, lets a
+	// signed-in user's new space be placed per country (docs/dev-mesh.md). Empty
+	// means single-region: s.cloud is the only provisioner. defaultRegion is the
+	// region code a create with no explicit choice lands in.
+	regions       []cloudRegion
+	defaultRegion string
 	// pow gates space creation behind hashcash when LCHAT_POW_BITS > 0
 	// (pow.go); nil = no gate.
 	pow *powGate
@@ -115,6 +123,17 @@ func main() {
 	}
 	if s.cloud = newCloudProvisioner(*cloudURL, *cloudToken); s.cloud != nil {
 		log.Printf("space provisioning via %s", s.cloud.url)
+	}
+	// Per-country provisioning: LCHAT_CLOUD_REGIONS (a JSON array of
+	// {code,name,url,token}) plus LCHAT_CLOUD_DEFAULT_REGION. When set it
+	// supersedes the single LCHAT_CLOUD_URL — s.cloud becomes the default
+	// region's provisioner so demo and fallbacks are unchanged.
+	if regions, defaultCode, err := parseCloudRegions(os.Getenv("LCHAT_CLOUD_REGIONS"), os.Getenv("LCHAT_CLOUD_DEFAULT_REGION")); err != nil {
+		log.Fatalf("cloud regions: %v", err)
+	} else if len(regions) > 0 {
+		s.regions, s.defaultRegion = regions, defaultCode
+		s.cloud = s.cloudForRegion(defaultCode)
+		log.Printf("space provisioning across %d regions (default %s)", len(regions), defaultCode)
 	}
 	if bits, _ := strconv.Atoi(envOr("LCHAT_POW_BITS", "0")); bits > 0 {
 		s.pow = newPowGate(bits, s.keys)
