@@ -87,13 +87,6 @@
     line-height: 1.2; letter-spacing: -0.015em; margin: 20px 0 4px;
   }
   .create-sub { color: var(--muted); font-size: 14px; margin: 0 0 24px; }
-  /* Region picker (only shown for a multi-region home server) — a quiet inline
-     control, not a headline: "Region [ Ireland ]". */
-  .create-region { display: inline-flex; align-items: center; gap: 8px; margin: -8px 0 24px; font-size: 13px; color: var(--muted); }
-  .create-region select {
-    font: inherit; font-size: 13px; color: var(--ink); background: transparent;
-    border: 1px solid var(--border); border-radius: 6px; padding: 3px 8px; cursor: pointer;
-  }
   /* The stage: dust + confetti behind the card, full-viewport. */
   #stage-dust { position: fixed; inset: 0; width: 100vw; height: 100vh; pointer-events: none; }
   main.card { position: relative; z-index: 1; will-change: transform; }
@@ -512,13 +505,6 @@
     <div id="create-pitch">
       <h2 class="create-title">Slide to create</h2>
       <p class="create-sub">Your new space will be created immediately.</p>
-      <!-- Region picker: only shown when this home server provisions per country
-           (GET /api/features → regions). One region (or none) auto-assigns and
-           this stays hidden. -->
-      <p id="create-region" class="create-region hidden">
-        <label for="region-select">Region</label>
-        <select id="region-select"></select>
-      </p>
       <!-- The goes-to-eleven fader (fader.js): slide 1→10, hold the pull for a
            beat and it snaps to eleven — which fires the real create. -->
       <div class="strip">
