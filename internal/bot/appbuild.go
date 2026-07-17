@@ -123,11 +123,17 @@ type manifestCommand struct {
 // the client proxy needs to register the app without running its code. It
 // rides INSIDE the encrypted blob, so none of it is server-visible.
 type memberAppManifest struct {
-	V        int               `json:"v"`
-	Name     string            `json:"name"`
-	Title    string            `json:"title"`
-	Glyph    string            `json:"glyph"`
-	Scope    string            `json:"scope"`
+	V     int    `json:"v"`
+	Name  string `json:"name"`
+	Title string `json:"title"`
+	Glyph string `json:"glyph"`
+	// Places is where copies of the app can live — the one placement
+	// declaration (docs/space-apps.md); bot-built apps are personal, ["you"].
+	// Scope is its LEGACY spelling, kept so manifests written before the
+	// places model still unmarshal (the client accepts either forever) —
+	// never written by new builds.
+	Places   []string          `json:"places,omitempty"`
+	Scope    string            `json:"scope,omitempty"`
 	Types    []string          `json:"types"`
 	Commands []manifestCommand `json:"commands,omitempty"`
 	// Chat marks a companion app (its source implements chatMessage): the thread
@@ -641,7 +647,7 @@ func (r *Runtime) runAppBuild(tc *ThreadCtx, req appBuildReq, requester, request
 	// the declared metadata; generateApp verified each has a handler.
 	manifest := memberAppManifest{
 		V: 1, Name: req.Name, Title: req.Title, Glyph: req.Glyph,
-		Scope: "personal", Types: types, Commands: req.Commands, Chat: sourceHasChatMessage(source),
+		Places: []string{"you"}, Types: types, Commands: req.Commands, Chat: sourceHasChatMessage(source),
 		DefaultCommand: sourceDefaultCommand(source),
 		Owner:          requesterUID, By: requester, BuiltBy: r.Session.Name,
 	}

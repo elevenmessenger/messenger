@@ -445,7 +445,7 @@ func TestCheckpointColumnsMatchPayload(t *testing.T) {
 // write site, update the expected counts here.
 func TestMessageWritesAreJournaled(t *testing.T) {
 	want := map[string]int{ // file → number of messages-table write statements
-		"db.go": 8, // insertMessage, editMessage, deleteMessage (delete + tombstone insert), removeUser ×3 (purge tombstone insert #765 + delete ×2), deliverScheduledMessage
+		"db.go": 9, // insertMessage, editMessage, deleteMessage (delete + tombstone insert), removeUser ×3 (purge tombstone insert #765 + delete ×2), deliverScheduledMessage, resetInstanceKey (space-thread purge, journaled via journalMessageDeletesTx)
 	}
 	re := regexp.MustCompile(`INSERT INTO messages|UPDATE messages|DELETE FROM messages`)
 	files, err := filepath.Glob("*.go")

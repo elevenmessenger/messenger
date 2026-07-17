@@ -28,7 +28,7 @@ export const app = defineApp({
   chatOnly: true,
   // System scope: never offered in the Apps menu — the host mounts it for a
   // freshly-joined member (maybeStartWelcome in shell.js), exactly once.
-  scope: "system",
+  places: [], // host-mounted conversation
   initialState: () => ({ steps: {}, said: {} }),
   events: {
     "welcome.step": (s, e) => (e.step ? { ...s, steps: { ...s.steps, [e.step]: { done: true, value: e.value || "" } } } : s),

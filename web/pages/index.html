@@ -11,6 +11,9 @@
 <meta name="enable-bots" content="__ENABLE_BOTS__" />
 <meta name="enable-apps" content="__ENABLE_APPS__" />
 <meta name="enable-member-apps" content="__ENABLE_MEMBER_APPS__" />
+<!-- Space-install policy (admin setting, default off): "1" = only admins may
+     add apps for everyone in the space. Client-enforced — see docs/space-apps.md. -->
+<meta name="space-installs-admins" content="__SPACE_INSTALLS_ADMINS__" />
 <title>__GROUP_NAME__</title>
 <!-- Native wrapper detection: the Mac app's user agent carries "lchatMac". Tag the
      document so CSS can adopt native conventions (e.g. drop web hand cursors). -->
@@ -36,7 +39,8 @@
      the same check as a backstop (corrupt session, storage denied). Stays put:
      native webviews (__lchatEmbed, injected at documentStart), the installed
      Home-Screen app (paste-to-join is its only way to consume an invite
-     link), ?stay=1, restore returns from home, and unsubstituted dev pages. -->
+     link), ?stay=1, home's ?restore=1 handoff, restore returns from home, and
+     unsubstituted dev pages. -->
 <script nonce="__CSP_NONCE__">
   (function () {
     try {
@@ -44,7 +48,8 @@
       if (matchMedia("(display-mode: standalone)").matches || navigator.standalone === true) return;
       if (localStorage.getItem("lchat_session")) return;
       if (location.hash.indexOf("lchat_restore=") !== -1) return;
-      if (new URLSearchParams(location.search).has("stay")) return;
+      var params = new URLSearchParams(location.search);
+      if (params.has("stay") || params.get("restore") === "1") return;
       var home = window.__homeOrigin || "";
       if (home.indexOf("http") === 0) location.replace(home);
     } catch (e) {} /* storage denied etc.: route() decides after boot */
@@ -135,6 +140,7 @@
             <button class="icon-btn" id="menu-btn" aria-label="Menu" aria-haspopup="true">⋮</button>
             <div class="menu hidden" id="menu" role="menu">
               <button class="menu-item" id="menu-about" role="menuitem">About this space</button>
+              <button class="menu-item" id="menu-apps" role="menuitem">Apps</button>
               <button class="menu-item" id="menu-notif" role="menuitem">Notifications</button>
               <button class="menu-item" id="menu-theme" role="menuitem">Theme</button>
               <button class="menu-item" id="menu-add-device" role="menuitem">Add a device / back up</button>
@@ -207,7 +213,9 @@
               <button class="menu-item" id="thread-add" role="menuitem">Add people</button>
               <button class="menu-item" id="thread-edit" role="menuitem">Edit group</button>
               <button class="menu-item" id="thread-members" role="menuitem">View members</button>
-              <button class="menu-item" id="thread-apps" role="menuitem">Add apps</button>
+              <!-- "Apps", not "Add apps": the sheet manages two scopes now (this
+                   chat + the whole space) and shows in DMs too. -->
+              <button class="menu-item" id="thread-apps" role="menuitem">Apps</button>
               <button class="menu-item" id="thread-pin" role="menuitem">Pin chat</button>
               <button class="menu-item" id="thread-mute" role="menuitem">Mute chat</button>
               <button class="menu-item" id="thread-close" role="menuitem">Close chat</button>

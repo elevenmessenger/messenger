@@ -289,7 +289,7 @@ export function evalMemberApp(source, expectedName) {
     defineApp(spec) {
       if (captured) throw new Error("defineApp called more than once");
       if (!spec || typeof spec !== "object") throw new Error("defineApp needs a spec object");
-      captured = { scope: "personal", ...spec };
+      captured = { ...spec };
       captured.types = Object.keys(captured.events || {});
       captured.reduce = makeSandboxReducer(captured.events || {}, captured.initialState);
       return captured;
@@ -307,15 +307,14 @@ export function evalMemberApp(source, expectedName) {
 
 // manifestOf derives the deploy manifest from an evaluated app spec — the
 // authoritative extractor App Studio uses (it runs the real defineApp in the
-// cage, so name/title/glyph/types/commands/chat/groupCapable are exactly what
-// the app declares). Mirrors the shape validateManifest (sandbox.js) checks.
+// cage, so name/title/glyph/types/commands/chat/places are exactly what the
+// app declares). Mirrors the shape validateManifest (sandbox.js) checks.
 export function manifestOf(spec) {
   const m = {
     v: 1,
     name: spec.name,
     title: spec.title,
     glyph: spec.glyph,
-    scope: "personal",
     types: spec.types || [],
     commands: Object.entries(spec.commands || {}).map(([name, c]) => ({
       name,
@@ -323,10 +322,21 @@ export function manifestOf(spec) {
       args: (c && c.args) || "",
     })),
     chat: typeof spec.chatMessage === "function",
-    // groupCapable, unlike chat, can't be derived from code shape — it's a
-    // trust decision the author makes explicitly (defineApp({ groupCapable:
-    // true, ... })), so we just read what they declared.
-    groupCapable: !!spec.groupCapable,
+    // places: WHERE copies of the app can live — unlike `chat` it can't be
+    // derived from code shape; it's a trust decision the author declares
+    // explicitly in the source's defineApp. A places-first source passes
+    // through verbatim (the deploy validator holds it to the member-app
+    // rules, "you" included); a source written in the legacy vocabulary
+    // (groupCapable/spaceCapable booleans) normalizes into it — so a minted
+    // manifest always speaks the current vocabulary, whichever generation
+    // the source was written in.
+    places: Array.isArray(spec.places) ? spec.places : ["you", ...(spec.groupCapable ? ["chat"] : []), ...(spec.spaceCapable ? ["space"] : [])],
+    // listed: false — the implicitly-placed shape (declared, like places):
+    // the app stays out of the catalogues; with places ["space"] its one
+    // copy is the space's, used on first command with no add gesture (the
+    // /gif shape — docs/space-apps.md).
+    ...(spec.listed === false ? { listed: false } : {}),
+    ...(spec.placeNote ? { placeNote: String(spec.placeNote).slice(0, 120) } : {}),
     // quiet: same idea — a behavior decision the author declares explicitly
     // (defineApp({ quiet: true, ... })), not derivable from code shape.
     quiet: !!spec.quiet,

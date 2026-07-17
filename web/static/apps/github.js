@@ -85,7 +85,7 @@ export const app = defineApp({
   title: "GitHub",
   glyph: "🐙",
   logo: LOGO_GITHUB,
-  scope: "personal",
+  places: ["you"],
   // Only listed in New chat once GitHub is linked (shell.js gates on this).
   requiresService: "github",
   initialState: () => ({ repos: [], fetchedAt: 0, issues: {} }),

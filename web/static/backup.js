@@ -396,6 +396,12 @@ export function checkEnrolReturn() {
 
 // ---- restore (get back in on a fresh browser) --------------------------------
 
+// autoRestoreRequested recognises links from home's unlocked space list. Keep
+// this exact-value check in sync with the tiny pre-paint gate in index.html.
+export function autoRestoreRequested(search) {
+  return new URLSearchParams(search || "").get("restore") === "1";
+}
+
 // canRestore: offer restore only when a home server is configured and we're in a
 // real browser. In the native wrapper the passkey ceremony can't run in the
 // webview (native restore is a separate, later flow), so we don't offer it there.

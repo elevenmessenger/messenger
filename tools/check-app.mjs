@@ -108,19 +108,32 @@ if (defineCalls === 1) pass("exactly one defineApp( call");
 else fail(`expected exactly one defineApp( call, found ${defineCalls}`);
 
 // ---- 3. required fields -----------------------------------------------------
-for (const field of ["name", "title", "glyph", "scope", "initialState", "events"]) {
+for (const field of ["name", "title", "glyph", "initialState", "events"]) {
   if (new RegExp(`\\b${field}\\s*:`).test(code)) pass(`required field "${field}" present`);
   else fail(`required field "${field}" missing`);
 }
 
-// ---- 4. scope is personal|shared --------------------------------------------
+// ---- 4. places declares where the app lives ----------------------------------
+// The ONE placement declaration (docs/space-apps.md): a literal array, any
+// NON-EMPTY subset of "you"/"chat"/"space" — personal-only (["you"]) is the
+// common shape; a space-only app (one shared copy for everyone, gif-style)
+// is just as legal. The legacy `scope: "personal"` is still accepted for
+// already-written apps — defineApp normalizes it into places: ["you"] — but
+// new apps declare places. (`scope: "shared"`, the old ambient panel, is
+// retired: such an app degrades to command-only, so it fails here rather
+// than passing as something it can no longer be.)
+const placesM = code.match(/\bplaces\s*:\s*\[([^\]]*)\]/);
 const scopeM = code.match(/\bscope\s*:\s*["'`]([^"'`]*)["'`]/);
-if (!scopeM) {
-  fail('scope must be a string literal: "personal" or "shared"');
-} else if (scopeM[1] === "personal" || scopeM[1] === "shared") {
-  pass(`scope is "${scopeM[1]}"`);
+if (placesM) {
+  const entries = [...placesM[1].matchAll(/["'`]([^"'`]*)["'`]/g)].map((m) => m[1]);
+  const badPlaces = entries.filter((p) => p !== "you" && p !== "chat" && p !== "space");
+  if (!entries.length) fail('places must name at least one place, e.g. places: ["you"]');
+  else if (badPlaces.length) fail(`places entries must be "you", "chat", or "space" — got: ${badPlaces.join(", ")}`);
+  else pass(`places is [${entries.map((p) => `"${p}"`).join(", ")}]`);
+} else if (scopeM && scopeM[1] === "personal") {
+  pass('legacy scope: "personal" accepted (normalizes to places: ["you"] — new apps declare places)');
 } else {
-  fail(`scope must be "personal" or "shared", got "${scopeM[1]}"`);
+  fail('declare places: a literal non-empty subset of ["you", "chat", "space"], e.g. places: ["you"]');
 }
 
 // ---- 5. event types prefixed with the app name -------------------------------

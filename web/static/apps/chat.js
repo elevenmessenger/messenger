@@ -22,7 +22,7 @@
 //
 // This is the DEFAULT chat experience for group/DM threads; a device can
 // switch back per-device (⋮ menu → "Use original chat" — see chat.js).
-import { defineApp, keyedList, runCommand, runAppMention, messageActionsFor, renderSurfaces, commandCatalog, buildLocalNotice, renderApp, deliverAnswer, parseMeCommand, defaultCommandFor, appChatReadOnly, setCommandPanelHost, notifyCommandPanel, motionOK } from "../apps.js";
+import { defineApp, keyedList, runCommand, runAppMention, messageActionsFor, commandCatalog, buildLocalNotice, renderApp, deliverAnswer, parseMeCommand, defaultCommandFor, appChatReadOnly, setCommandPanelHost, notifyCommandPanel, motionOK } from "../apps.js";
 import { replySnippet, formatBytes, emojiOnlyCount, firstLink, youtubeId, typingSummary } from "../format.js";
 import { openLightbox } from "../lightbox.js";
 import { parseMessage, renderTree } from "../markdown.js";
@@ -153,6 +153,10 @@ const feedGlideCancels = new WeakSet();
 export function feedNearBottom(feed, slack = 80) {
   return feedGlides.has(feed) || feed.scrollHeight - feed.scrollTop - feed.clientHeight < slack;
 }
+// How far the reader has to scroll up before the "jump to latest" button
+// appears — deliberately much wider than feedNearBottom's 60px auto-pin
+// slack, so the button doesn't show for merely reading the newest message.
+const JUMP_BUTTON_GAP = 400;
 export function feedGlideToBottom(feed, jump) {
   if (!feedGlideCancels.has(feed)) {
     feedGlideCancels.add(feed);
@@ -211,7 +215,7 @@ function addLocalNotice(ctx, spec) {
   // `at` (creation time) drives the loud→compact collapse in buildLocalNotice: a
   // fresh reply shows the full card then calms down; one rebuilt long after it
   // landed (thread reopened) starts compact. `short` is the terse one-liner text.
-  list.push({ id: "ln" + noticeSeq, seq: maxSid + noticeSeq * 1e-6, sender: spec.sender || null, text: spec.text || "", short: spec.short || "", actions: spec.actions || null, img: spec.img || "", imgAlt: spec.imgAlt || "", at: Date.now() });
+  list.push({ id: "ln" + noticeSeq, seq: maxSid + noticeSeq * 1e-6, sender: spec.sender || null, text: spec.text || "", short: spec.short || "", place: spec.place || "", actions: spec.actions || null, img: spec.img || "", imgAlt: spec.imgAlt || "", at: Date.now() });
   localNotices.set(ctx.threadId, list);
   // A notice is always a response to something the reader just did (a command,
   // an action chip, a scripted step) — snap to it like a local send, even if
@@ -427,7 +431,7 @@ export const app = defineApp({
   name: "chat",
   title: "Chat",
   glyph: "💬",
-  scope: "system", // mounted by the host for chat threads — never in the Apps menu
+  places: [], // host-mounted for chat threads — never in the Apps menu
   snapshot: false, // state IS the message log; snapshotting would duplicate it
   incremental: true, // reconcile the pane in place — appends, not rebuilds
 
@@ -582,6 +586,7 @@ export const app = defineApp({
   padding-top: calc(18px + var(--native-top-inset, 0px));
   padding-bottom: calc(18px + var(--native-bottom-inset, 0px));
 }
+.native-embed .feed-jump-btn { bottom: calc(18px + var(--native-bottom-inset, 0px)); }
 .chatapp-feed {
   flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden;
   padding: 18px; display: flex; flex-direction: column; gap: 4px;
@@ -594,6 +599,20 @@ export const app = defineApp({
   flex: 1 1 auto; min-height: 0; min-width: 0; position: relative;
   display: flex; flex-direction: column;
 }
+/* Jump-to-latest: bottom-right of the feed, shown once the reader has
+   scrolled a moderate distance up (see JUMP_BUTTON_GAP). Sits below the
+   reply-thread overlay's z-index (30) so that view still covers it. */
+.feed-jump-btn {
+  position: absolute; right: 18px; bottom: 18px; z-index: 20;
+  width: 40px; height: 40px; padding: 0; border-radius: 50%;
+  display: inline-flex; align-items: center; justify-content: center;
+  background: var(--bubble-them); color: var(--ink);
+  box-shadow: 0 6px 20px var(--shadow);
+  transition: opacity 0.15s ease, transform 0.15s ease;
+}
+.feed-jump-btn svg { width: 20px; height: 20px; }
+.feed-jump-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) { .feed-jump-btn { transition: none; } }
 ` + CARD_CSS,
 
   // Incremental render: the skeleton (feed / banners / composer) is built once
@@ -634,10 +653,6 @@ export const app = defineApp({
       const fileDropInput = document.getElementById("file-input");
       if (fileDropInput) fileDropInput.onchange = root._dropFiles;
     }
-    // Chat hosts its sibling SHARED apps (poll, …), exactly like the original
-    // feed's panel above the messages: same .app-surface mount, same framework
-    // renderer, so /poll shows the same card in the same place.
-    renderSurfaces(ctx.threadId, root.querySelector(":scope > .app-surface"));
 
     // A closed DM (issue #578): the server refuses new traffic, so the
     // composer gives way to an honest banner with the one useful action —
@@ -729,7 +744,7 @@ export const app = defineApp({
     if (introText) items.unshift({ id: "chatapp-intro", intro: true, text: introText, vrev: "intro|" + introText });
     keyedList(feed, items, {
       key: (m) => m.id,
-      rev: (m) => m.vrev + mutedRev(m, ctx),
+      rev: (m) => m.vrev + mutedRev(m, ctx) + mentionRev(m),
       srev: (m) => m.srev,
       render: (m) => renderItem(m, ctx),
       update: (node, m) => patchBubble(node, m, ctx),
@@ -741,6 +756,7 @@ export const app = defineApp({
       // history so it lands instantly on your message, not after a long scroll.
       feedGlideToBottom(feed, firstBuild || forcePin);
     }
+    if (root._updateJumpBtn) root._updateJumpBtn();
 
     // An open reply-thread view folds from this same state — re-derive and
     // re-render it every state change so new replies/reactions/edits land live
@@ -820,6 +836,45 @@ const revealedMuted = new Set();
 function mutedRev(m, ctx) {
   if (!m.uid || !ctx || m.uid === ctx.me || !host || !host.mutedPerson || !host.mutedPerson(m.uid)) return "";
   return revealedMuted.has(m.sid) ? "|m1" : "|m0";
+}
+
+// A message renders its @mentions against the roster AT RENDER TIME
+// (renderRichText reads host.mentionNames() fresh) — but keyedList only calls
+// render() once per key; an already-rendered bubble is never revisited unless
+// its rev changes. A person who joins (or is newly added to a group) after a
+// message mentioning them already rendered stays plain, unbolded text
+// forever, until something touches that row (issue #249). repaintMentionsOf
+// marks exactly the messages that need one (sids only); mentionRev reads that
+// mark so keyedList rebuilds those rows and leaves everything else alone —
+// bumping a global rev would force-rebuild the whole visible feed for a
+// change that's almost always irrelevant to it.
+const mentionDirty = new Set();
+function mentionRev(m) {
+  return mentionDirty.has(m.sid) ? "|mention" : "";
+}
+
+// repaintMentionsOf(names): one or more roster labels just became known (a
+// fresh joiner, or a label that finished decrypting) — called from shell.js's
+// decryptRosterLabels. Scans each mounted thread's last 100 messages for ones
+// that actually reference a newly-known name and marks only those dirty, then
+// asks the thread to re-render — a small, targeted repaint instead of a
+// blanket one (issue #249).
+export function repaintMentionsOf(names) {
+  if (!names || !names.length) return;
+  for (const ctx of mountedCtx.values()) {
+    const msgs = (ctx.getState() && ctx.getState().msgs) || [];
+    let touched = false;
+    for (const m of msgs.slice(-100)) {
+      if (m.text && names.some((n) => m.text.includes("@" + n))) {
+        mentionDirty.add(m.sid);
+        touched = true;
+      }
+    }
+    if (touched) {
+      const refresh = refreshFeed.get(ctx.threadId);
+      if (refresh) refresh();
+    }
+  }
 }
 
 // Swap the composer for the closed-conversation banner while the host says
@@ -2228,10 +2283,6 @@ function buildSkeleton(el, ctx) {
   const root = document.createElement("div");
   root.className = "chatapp-root";
 
-  // The shared-app panel (poll etc.) sits pinned above the feed, mirroring the
-  // original #app-surface position; render() fills it via renderSurfaces.
-  const surface = document.createElement("div");
-  surface.className = "app-surface";
 
   const feed = document.createElement("div");
   feed.className = "feed chatapp-feed"; // .feed for original descendant rules; .chatapp-feed mirrors #feed's layout
@@ -2242,6 +2293,21 @@ function buildSkeleton(el, ctx) {
   const feedWrap = document.createElement("div");
   feedWrap.className = "chatapp-feedwrap";
   feedWrap.appendChild(feed);
+
+  // Jump-to-latest: the classic chat affordance for getting back to the
+  // newest message without hunting for it — shown/hidden by the feed's
+  // "scroll" listener below (and re-checked after each render, since new
+  // messages can widen the gap without a scroll event).
+  const jumpBtn = document.createElement("button");
+  jumpBtn.type = "button";
+  jumpBtn.className = "feed-jump-btn hidden";
+  // aria-label carries the accessible name; title mirrors it as a mouse-hover
+  // tooltip (icon-only button — see docs/accessibility.md's icon-label rule).
+  jumpBtn.setAttribute("aria-label", "Jump to latest");
+  jumpBtn.title = "Jump to latest";
+  jumpBtn.innerHTML = icon("chevronDown");
+  jumpBtn.onclick = () => feedGlideToBottom(feed, false);
+  feedWrap.appendChild(jumpBtn);
 
   const float = document.createElement("div");
   float.className = "composer-float";
@@ -2360,7 +2426,7 @@ function buildSkeleton(el, ctx) {
   attach.hidden = !!defaultCmd();
 
 
-  root.append(surface, feedWrap, float, replyBanner, editBanner, compose);
+  root.append(feedWrap, float, replyBanner, editBanner, compose);
   el.appendChild(root);
 
   // Keep the feed pinned to the newest message when the composer, its staged
@@ -2372,13 +2438,15 @@ function buildSkeleton(el, ctx) {
   // callback would already show it past the threshold and wrongly bail. The
   // `< 60` matches render()'s pin check.
   let feedAtBottom = true;
-  feed.addEventListener(
-    "scroll",
-    () => {
-      feedAtBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 60;
-    },
-    { passive: true },
-  );
+  const updateFeedScrollState = () => {
+    const gap = feed.scrollHeight - feed.scrollTop - feed.clientHeight;
+    feedAtBottom = gap < 60;
+    jumpBtn.classList.toggle("hidden", gap < JUMP_BUTTON_GAP);
+  };
+  feed.addEventListener("scroll", updateFeedScrollState, { passive: true });
+  // render() re-checks after every message-list update too — new messages
+  // widen the gap (or a glide-to-bottom closes it) without firing "scroll".
+  root._updateJumpBtn = updateFeedScrollState;
   new ResizeObserver(() => {
     if (!feedAtBottom) return;
     // WebKit restores the pre-resize scrollTop at *layout* time — which lands
@@ -3363,7 +3431,7 @@ function buildSkeleton(el, ctx) {
   const threadKeyed = (container, items) =>
     keyedList(container, items, {
       key: (m) => m.id,
-      rev: (m) => m.vrev + mutedRev(m, ctx),
+      rev: (m) => m.vrev + mutedRev(m, ctx) + mentionRev(m),
       srev: (m) => m.srev,
       render: (m) => renderItem(m, ctx),
       update: (node, m) => patchBubble(node, m, ctx),

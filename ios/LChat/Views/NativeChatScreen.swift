@@ -169,6 +169,14 @@ struct NativeChatScreen: View {
     }
     // Whether the bottom sentinel is on screen — gates the scroll pins.
     @State private var bottomVisible = false
+    // Jump-to-latest: true once the reader has scrolled a MODERATE distance
+    // up (see jumpButtonGap) — much wider than the pin logic's near-bottom
+    // checks above, so the button doesn't appear for merely reading the
+    // newest couple of messages. Set only at the threshold crossing (see the
+    // sentinel's geometry probe in `feed`), so scrolling itself doesn't
+    // trigger extra re-renders.
+    @State private var jumpButtonVisible = false
+    static let jumpButtonGap: CGFloat = 400
     // The composer inset's measured height — its growth re-pins the feed (see
     // the onChange in `feed`): the inset resolves a frame or two AFTER the
     // opening pin, which left the newest message hiding under the composer.
@@ -678,6 +686,11 @@ struct NativeChatScreen: View {
         settled = true
     }
 
+    private func updateJumpButtonVisible(gap: CGFloat) {
+        let show = gap > Self.jumpButtonGap
+        if show != jumpButtonVisible { jumpButtonVisible = show }
+    }
+
     private var feed: some View {
         GeometryReader { geo in
         ScrollViewReader { proxy in
@@ -755,6 +768,22 @@ struct NativeChatScreen: View {
                 // Short chats read from the TOP: without this the bottom
                 // anchor bottom-aligns content shorter than the viewport.
                 .frame(minHeight: geo.size.height, alignment: .top)
+                // Jump-button geometry probe: the CONTAINER's frame, not the
+                // bottom sentinel's — a leaf row can be pruned by LazyVStack
+                // once it's far enough off-screen, so reading gap off the
+                // sentinel would freeze the wrong value the moment it's
+                // culled, well before a real "moderate scroll" threshold. The
+                // LazyVStack's own extent is never culled — SwiftUI needs it
+                // for the scroll math regardless of which rows are realised —
+                // so its maxY always reflects the true content bottom. State
+                // only flips at the threshold crossing, so scrolling itself
+                // never re-renders the feed.
+                .background(GeometryReader { g in
+                    let gap = g.frame(in: .named("chatFeed")).maxY - geo.size.height
+                    Color.clear
+                        .onAppear { updateJumpButtonVisible(gap: gap) }
+                        .onChange(of: gap) { _, gap in updateJumpButtonVisible(gap: gap) }
+                })
                 // Keyed on the LAST id: new arrivals animate, history prepends
                 // (which change the first id, not the last) don't.
                 .animation(landed ? .spring(response: 0.42, dampingFraction: 0.8) : nil,
@@ -765,6 +794,7 @@ struct NativeChatScreen: View {
                     scroll.keyboardDismissMode = .interactive
                 })
             }
+            .coordinateSpace(name: "chatFeed")
             // Anchor to the bottom BEFORE first layout — a prewarmed model
             // arrives with its messages already folded, and a scrollTo in
             // onAppear races layout and loses (the land-at-top bug). The
@@ -876,6 +906,26 @@ struct NativeChatScreen: View {
                 }
             }
             .animation(.easeOut(duration: 0.12), value: model.ready && settled)
+            // Jump-to-latest (web parity): bottom-right of the feed, shown
+            // once jumpButtonVisible flips (the sentinel probe above).
+            .overlay(alignment: .bottomTrailing) {
+                if model.ready && settled && jumpButtonVisible {
+                    Button {
+                        withAnimation(.easeOut(duration: 0.2)) {
+                            proxy.scrollTo(Self.bottomSentinel, anchor: .bottom)
+                        }
+                    } label: {
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 16, weight: .semibold))
+                            .frame(width: 40, height: 40)
+                            .floatingGlass(in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Jump to latest")
+                    .padding(16)
+                    .transition(.opacity)
+                }
+            }
         }
         }
     }

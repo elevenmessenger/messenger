@@ -21,6 +21,7 @@ import {
   appByName,
   groupCapableApps,
   appIsQuiet,
+  commandTakenBy,
 } from "../web/static/apps.js";
 import {
   addItem,
@@ -36,7 +37,7 @@ import {
   normalizeCommands,
   manifestOf,
 } from "../web/static/sandbox-frame.js";
-import { validateManifest, cleanJSON, sanitizeAppEvent, sanitizeChat, sanitizePanelSpec, registerMemberApp, resolveDark } from "../web/static/sandbox.js";
+import { validateManifest, cleanJSON, sanitizeAppEvent, sanitizeChat, sanitizePanelSpec, registerMemberApp, resolveDark, manifestIsLegacy } from "../web/static/sandbox.js";
 import { tokenizeText as realTokenize, formatBytes as realBytes } from "../web/static/format.js";
 
 // ---- SDK drift pins: the sandbox copies must behave exactly like apps.js ----
@@ -210,11 +211,10 @@ test("manifestOf derives a valid manifest from an evaluated spec", () => {
   );
   const m = manifestOf(spec);
   assert.equal(validateManifest(m), null); // the derived manifest is valid
-  assert.equal(m.scope, "personal");
+  assert.deepEqual(m.places, ["you"], "nothing declared → the personal place, in the current vocabulary");
   assert.deepEqual(m.types.sort(), ["mx.a", "mx.b"]);
   assert.deepEqual(m.commands, [{ name: "/mx", desc: "do", args: "<x>" }]);
   assert.equal(m.chat, true);
-  assert.equal(m.groupCapable, false); // not declared → false, not just absent
   assert.equal(m.defaultCommand, undefined); // none declared
 
   // defaultCommand is derived and must name a declared command.
@@ -243,8 +243,10 @@ test("manifestOf derives a valid manifest from an evaluated spec", () => {
   assert.equal(manifestOf(plain).chat, false);
   assert.deepEqual(manifestOf(plain).commands, []);
 
-  // groupCapable is read verbatim from what the source declares — it can't be
-  // derived from code shape the way chat is, since it's a trust decision.
+  // Placement is read from what the source declares — it can't be derived
+  // from code shape the way chat is, since it's a trust decision. A legacy
+  // groupCapable source normalizes into places; a places-first source passes
+  // through — either way the minted manifest speaks the current vocabulary.
   const grouped = evalMemberApp(
     `import { defineApp } from "../apps.js";
      const app = defineApp({
@@ -253,7 +255,16 @@ test("manifestOf derives a valid manifest from an evaluated spec", () => {
      });`,
     "gx",
   );
-  assert.equal(manifestOf(grouped).groupCapable, true);
+  assert.deepEqual(manifestOf(grouped).places, ["you", "chat"]);
+  const placed = evalMemberApp(
+    `import { defineApp } from "../apps.js";
+     const app = defineApp({
+       name: "plx", title: "PLX", glyph: "P", places: ["you", "chat"],
+       initialState: () => ({}), events: { "plx.a": (s) => s }, render() {},
+     });`,
+    "plx",
+  );
+  assert.deepEqual(manifestOf(placed).places, ["you", "chat"]);
 
   // quiet is read verbatim too (issue #227), same as groupCapable — a trust/
   // behavior decision the author declares, not derivable from code shape.
@@ -443,15 +454,82 @@ test("a groupCapable member app registers as group-capable; a personal one doesn
   const res = registerMemberApp({ id: "app-group1", manifest: grouped, source: NOTES_APP.replace(/notes/g, "gscore"), author: "Ana" });
   assert.equal(res.ok, true, res.reason);
   const app = appByName("gscore");
-  assert.equal(app.groupCapable, true);
-  assert.equal(app.scope, "personal"); // still gets its own personal thread too
+  // The stored manifest's legacy groupCapable boolean normalizes into places
+  // — "you" is fixed (member apps are always personal, so it still gets its
+  // own personal thread too), "chat" is the author's opt-in.
+  assert.deepEqual(app.places, ["you", "chat"]);
   assert.ok(groupCapableApps().some((a) => a.name === "gscore"));
 
   const personal = { v: 1, name: "gplain", title: "Plain", glyph: "P", types: ["gplain.set"] };
   const res2 = registerMemberApp({ id: "app-group2", manifest: personal, source: NOTES_APP.replace(/notes/g, "gplain") });
   assert.equal(res2.ok, true, res2.reason);
-  assert.equal(appByName("gplain").groupCapable, undefined);
+  assert.deepEqual(appByName("gplain").places, ["you"], "a plain member app stays personal-only");
   assert.ok(!groupCapableApps().some((a) => a.name === "gplain"));
+});
+
+// Members can build gif-shaped apps: one shared copy for the whole space and
+// no personal thread at all. Which places an app lives in is the author's
+// call — the only rule is that it lives somewhere.
+test("a space-only member app is legal — places pass through, no personal copy forced", () => {
+  const spacey = { v: 1, name: "gspace", title: "Space Lib", glyph: "🎞️", types: ["gspace.set"], places: ["space"] };
+  assert.equal(validateManifest(spacey), null);
+  const res = registerMemberApp({ id: "app-space1", manifest: spacey, source: NOTES_APP.replace(/notes/g, "gspace"), author: "Ana" });
+  assert.equal(res.ok, true, res.reason);
+  assert.deepEqual(appByName("gspace").places, ["space"]);
+  assert.ok(!groupCapableApps().some((a) => a.name === "gspace"));
+  // Somewhere is still required: an empty places list has nowhere to live.
+  assert.equal(validateManifest({ ...spacey, places: [] }), "places must name at least one place");
+});
+
+// The command-collision gate: a member app must not shadow an existing slash
+// command — the built-ins register first, member apps later, so without this
+// a crafted blob claiming "/todo" (or "/help") would overwrite commandOwner
+// on every client and route members' typed arguments into a log the
+// hijacker can read. LOAD-time security, mirroring the event-type check.
+test("registerMemberApp refuses a command name an existing app or the host already owns", () => {
+  const mk = (name, cmd) => ({ v: 1, name, title: name, glyph: "×", types: [`${name}.set`], places: ["you"], commands: [{ name: cmd, desc: "", args: "" }] });
+  // First app claims /clash — succeeds and registers the command.
+  const first = registerMemberApp({ id: "app-cmd0", manifest: mk("cmdown", "/clash"), source: NOTES_APP.replace(/notes/g, "cmdown") });
+  assert.equal(first.ok, true, first.reason);
+  // A second app claiming the SAME command is refused (app collision) — and
+  // the ORIGINAL owner is untouched (the reject returns before defineApp).
+  const hijack = registerMemberApp({ id: "app-cmd1", manifest: mk("cmdhij", "/clash"), source: NOTES_APP.replace(/notes/g, "cmdhij") });
+  assert.equal(hijack.ok, false);
+  assert.match(hijack.reason, /already taken.*cmdown/);
+  assert.equal(commandTakenBy("/clash"), "cmdown", "the hijack never mutated commandOwner");
+  // A host command (/help) can't be shadowed either.
+  const host = registerMemberApp({ id: "app-cmd2", manifest: mk("cmdhij2", "/help"), source: NOTES_APP.replace(/notes/g, "cmdhij2") });
+  assert.equal(host.ok, false);
+  assert.match(host.reason, /already taken.*built-in/);
+  // A free command name registers fine.
+  const fine = registerMemberApp({ id: "app-cmd3", manifest: mk("cmdok", "/cmdok"), source: NOTES_APP.replace(/notes/g, "cmdok") });
+  assert.equal(fine.ok, true, fine.reason);
+});
+
+// manifestIsLegacy powers App Studio's "older format" flag + Upgrade offer
+// (docs/member-apps.md § Legacy formats): legacy = the stored manifest has no
+// places array, so loading falls back to the old scope/flag fields.
+test("manifestIsLegacy: no places array = legacy; a places manifest is current", () => {
+  assert.equal(manifestIsLegacy({ v: 1, name: "x", scope: "personal" }), true);
+  assert.equal(manifestIsLegacy({ v: 1, name: "x", scope: "personal", groupCapable: true }), true);
+  assert.equal(manifestIsLegacy({ v: 1, name: "x", places: ["you"] }), false);
+  // Leftover legacy fields BESIDE places don't count — places wins at load.
+  assert.equal(manifestIsLegacy({ v: 1, name: "x", places: ["you"], groupCapable: true }), false);
+  assert.equal(manifestIsLegacy(null), false);
+});
+
+// The full /gif shape: places ["space"] + listed:false — implicitly placed,
+// out of the catalogues, the one shared copy used on first command with no
+// add gesture (docs/space-apps.md). A member app can declare it too.
+test("an unlisted space-only member app registers implicitly placed", () => {
+  const implicit = { v: 1, name: "gimp", title: "Implicit", glyph: "✨", types: ["gimp.set"], places: ["space"], listed: false };
+  assert.equal(validateManifest(implicit), null);
+  assert.equal(validateManifest({ ...implicit, listed: "no" }), "bad listed flag");
+  const res = registerMemberApp({ id: "app-space2", manifest: implicit, source: NOTES_APP.replace(/notes/g, "gimp"), author: "Ana" });
+  assert.equal(res.ok, true, res.reason);
+  const app = appByName("gimp");
+  assert.deepEqual(app.places, ["space"]);
+  assert.equal(app.listed, false, "stays out of the Apps catalogue");
 });
 
 // A member app opts into `quiet` (issue #227) exactly like groupCapable — a
@@ -482,9 +560,8 @@ test("a member app can be both groupCapable and quiet at once", () => {
   const res = registerMemberApp({ id: "app-quiet3", manifest: both, source: NOTES_APP.replace(/notes/g, "qgroup") });
   assert.equal(res.ok, true, res.reason);
   const app = appByName("qgroup");
-  assert.equal(app.groupCapable, true);
+  assert.deepEqual(app.places, ["you", "chat"]);
   assert.equal(app.quiet, true);
-  assert.equal(app.scope, "personal");
   assert.ok(groupCapableApps().some((a) => a.name === "qgroup"));
 });
 
