@@ -29,6 +29,14 @@ enum ClickLab {
         return logs.appendingPathComponent("ClickLab.log")
     }()
 
+    // The heartbeat: rewritten from the MAIN thread every ~1s, so an outside
+    // watcher can `sample` the process while a wedge is still in progress
+    // (the in-log watchdog only reports a stall after it drains — too late
+    // to capture the blocked stack).
+    private static let beatURL = logURL.deletingLastPathComponent()
+        .appendingPathComponent("ClickLab.heartbeat")
+    private static var beatCounter = 0
+
     private static let timeFmt: DateFormatter = {
         let f = DateFormatter()
         f.dateFormat = "HH:mm:ss.SSS"
@@ -120,9 +128,40 @@ enum ClickLab {
         } else {
             log("mouseDown \(at) w#\(window.windowNumber)\(notKey) → hitTest nil (falls to the window)")
         }
+        composerAudit(in: root, click: event.locationInWindow, hit: hit)
+    }
+
+    // Capture 1 (2026-07-17 10:14) showed clicks in the composer region
+    // reaching only NSHostingView — the field's host absent from hit-testing
+    // entirely. This audit answers "where WAS the composer then": for every
+    // mounted ComposerTextView, was it visible, where was its clickable
+    // frame, and did a click inside that frame nonetheless miss it.
+    private static func composerAudit(in root: NSView, click: NSPoint, hit: NSView?) {
+        var composers: [ComposerTextView] = []
+        func walk(_ v: NSView) {
+            if let c = v as? ComposerTextView { composers.append(c) }
+            for s in v.subviews { walk(s) }
+        }
+        walk(root)
+        var visible = 0
+        for c in composers {
+            guard let scroll = c.enclosingScrollView else { continue }
+            let shown = !scroll.isHiddenOrHasHiddenAncestor && scroll.alphaValue > 0.05
+            if shown { visible += 1 }
+            let f = scroll.convert(scroll.bounds, to: nil)
+            if f.contains(click), !(hit?.isDescendant(of: scroll) ?? false) {
+                log(String(format: "⚠️ click inside a composer frame (%.0f,%.0f %.0f×%.0f shown=%@ alpha=%.2f) but the hit chain missed it",
+                           f.origin.x, f.origin.y, f.width, f.height, shown ? "yes" : "NO", scroll.alphaValue))
+            }
+        }
+        if visible != 1 {
+            log("composer census: \(composers.count) mounted, \(visible) visible")
+        }
     }
 
     private static func pollFirstResponder() {
+        beatCounter += 1
+        if beatCounter % 4 == 0 { try? Data("♥".utf8).write(to: beatURL) }
         let window = NSApp.keyWindow
         let fr = window?.firstResponder
         let desc: String
