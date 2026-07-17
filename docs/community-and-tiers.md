@@ -251,9 +251,16 @@ the hub; a self-hosted instance simply doesn't offer it.
 > set and a space links a connected account. The **member** Membership surface
 > ships on all three clients — web (`showMembership` in shell.js) and native
 > (`MembershipView` in `LChatCore`, wired into iOS Settings + the Mac Settings
-> window). Deferred: moving the Stripe platform secret onto the *broker* (the
-> hub is instance-env for now — a provider swap), the Stripe-hosted Connect
-> *onboarding link* (the admin pastes their `acct_…` today), **native admin
+> window). **Account linking is OAuth** (decided 2026-07-15 — no pasted
+> `acct_…` ids): the admin's "Connect Stripe account" button rides the connect
+> broker's consent trip with a `billing.`-marked state; the broker exchanges
+> the code itself, keeps nothing, and forwards only the `stripe_user_id`,
+> which the admin's own browser session links via the tierAdmin-gated
+> `POST /api/admin/billing/account`. No token ever reaches the browser, the
+> instance, or rests on the broker — direct charges need only the platform
+> key + the account id. Deferred: moving the Stripe platform secret onto the
+> *broker* (the hub is instance-env for now — a provider swap), Stripe-hosted
+> Connect onboarding for admins without a Stripe account, **native admin
 > level management** (create/price/link — web-only for now; the native app
 > tracks no admin role), and (6) app-store IAP.
 

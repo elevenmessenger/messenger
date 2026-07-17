@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -409,4 +410,88 @@ func TestCallbackWithoutStateIsFriendly(t *testing.T) {
 	if !strings.Contains(string(body[:n]), "All set") {
 		t.Fatalf("page: %q", body[:n])
 	}
+}
+
+// TestBillingCallback: a "billing." state asks the broker to finish the
+// exchange itself and forward ONLY the connected-account id — never the code,
+// never a token. Errors (provider failure, denied consent, missing account id)
+// come back as ?error with nothing else.
+func TestBillingCallback(t *testing.T) {
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.ParseForm()
+		switch r.Form.Get("code") {
+		case "GOODCODE":
+			json.NewEncoder(w).Encode(map[string]any{
+				"access_token": "sk_should_never_travel", "stripe_user_id": "acct_123LINKED", "livemode": true,
+			})
+		case "NOACCT": // token but no account id (a non-Connect app misconfig)
+			json.NewEncoder(w).Encode(map[string]any{"access_token": "tok"})
+		default:
+			w.WriteHeader(http.StatusBadRequest)
+			json.NewEncoder(w).Encode(map[string]any{"error": "invalid_grant"})
+		}
+	}))
+	defer provider.Close()
+	ts := newTestBroker(t, provider.URL)
+	if _, _, err := testDB.mintToken("https://space.example.com"); err != nil {
+		t.Fatalf("mint: %v", err)
+	}
+	noRedirect := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	state := base64.RawURLEncoding.EncodeToString([]byte("https://space.example.com")) + ".billing.n0nce"
+
+	get := func(qs string) *url.URL {
+		t.Helper()
+		resp, err := noRedirect.Get(ts.URL + "/oauth/stripe/callback?" + qs)
+		if err != nil {
+			t.Fatalf("callback: %v", err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusFound {
+			t.Fatalf("callback: got %d want 302", resp.StatusCode)
+		}
+		u, err := url.Parse(resp.Header.Get("Location"))
+		if err != nil {
+			t.Fatalf("bad Location: %v", err)
+		}
+		return u
+	}
+
+	// Happy path: account id + livemode forwarded; code and token absent.
+	u := get("code=GOODCODE&state=" + state)
+	if u.Host != "space.example.com" || u.Path != "/oauth/stripe/callback" {
+		t.Fatalf("redirect target = %s", u)
+	}
+	q := u.Query()
+	if q.Get("billing_account") != "acct_123LINKED" || q.Get("billing_livemode") != "true" {
+		t.Fatalf("billing params = %v", q)
+	}
+	if q.Get("code") != "" || strings.Contains(u.RawQuery, "sk_should_never_travel") {
+		t.Fatalf("secret material leaked into redirect: %s", u.RawQuery)
+	}
+
+	// Provider rejects the code → generic error, no account.
+	q = get("code=BADCODE&state=" + state).Query()
+	if q.Get("error") != "exchange failed" || q.Get("billing_account") != "" {
+		t.Fatalf("provider-failure params = %v", q)
+	}
+
+	// Token without an account id → explicit error.
+	q = get("code=NOACCT&state=" + state).Query()
+	if q.Get("error") == "" || q.Get("billing_account") != "" {
+		t.Fatalf("no-account params = %v", q)
+	}
+
+	// The member hit Cancel at the consent page → denial relayed, no exchange.
+	q = get("error=access_denied&state=" + state).Query()
+	if q.Get("error") != "access_denied" || q.Get("billing_account") != "" {
+		t.Fatalf("denied params = %v", q)
+	}
+
+	// Unregistered origin: refused outright, billing or not.
+	bad := base64.RawURLEncoding.EncodeToString([]byte("https://evil.example")) + ".billing.n"
+	resp, _ := noRedirect.Get(ts.URL + "/oauth/stripe/callback?code=GOODCODE&state=" + bad)
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("unregistered origin: got %d want 400", resp.StatusCode)
+	}
+	resp.Body.Close()
 }
