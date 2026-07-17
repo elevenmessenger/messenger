@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 // fakePostmark points the relay at a capture server for the duration of a
@@ -363,5 +364,68 @@ func TestSpamScoringAndBlockedContacts(t *testing.T) {
 	s.db.QueryRow(`SELECT c.status FROM conversations c JOIN messages m ON m.conversation_id=c.id WHERE m.message_id='sp6@ext'`).Scan(&status)
 	if status != "spam" {
 		t.Fatalf("lowered threshold not honoured: %q", status)
+	}
+}
+
+func TestUndoSendWindow(t *testing.T) {
+	ts, s, tok, _ := newTestServer(t)
+	captured := fakePostmark(t, s)
+	postWebhook(t, ts, postmarkPayload("u1@ext", "", "", "carlos@construccion.test", "Undo me", "hello"))
+	var convID int64
+	s.db.QueryRow(`SELECT id FROM conversations`).Scan(&convID)
+
+	sealed, _ := sealJSON(s.teamPub(), sealedMessage{Subject: "Re: Undo me", Text: "oops", From: emailAddr{Email: "support@acme.test"}})
+	reply := func(undoMs int64) (pendingID int64) {
+		resp := postJSON(t, fmt.Sprintf("%s/api/conversations/%d/reply", ts.URL, convID), tok, map[string]any{
+			"from_address_id": 1,
+			"to":              []emailAddr{{Email: "carlos@construccion.test"}},
+			"subject":         "Re: Undo me",
+			"text":            "oops",
+			"sealed":          sealed,
+			"undo_ms":         undoMs,
+		})
+		defer resp.Body.Close()
+		if resp.StatusCode != 200 {
+			t.Fatalf("reply: %d", resp.StatusCode)
+		}
+		var out struct {
+			PendingID int64 `json:"pending_id"`
+		}
+		json.NewDecoder(resp.Body).Decode(&out)
+		return out.PendingID
+	}
+	outboundCount := func() (n int) {
+		s.db.QueryRow(`SELECT COUNT(*) FROM messages WHERE inbound=0`).Scan(&n)
+		return
+	}
+
+	// Cancelled inside the window: never relayed, never stored.
+	id := reply(5_000)
+	if id == 0 {
+		t.Fatal("delayed reply returned no pending_id")
+	}
+	resp := postJSON(t, fmt.Sprintf("%s/api/pending/%d/unsend", ts.URL, id), tok, map[string]any{})
+	if resp.StatusCode != 200 {
+		t.Fatalf("unsend: %d", resp.StatusCode)
+	}
+	resp.Body.Close()
+	if len(*captured) != 0 || outboundCount() != 0 {
+		t.Fatalf("cancelled send leaked: %d relayed, %d stored", len(*captured), outboundCount())
+	}
+	// A second unsend of the same id is too late.
+	resp = postJSON(t, fmt.Sprintf("%s/api/pending/%d/unsend", ts.URL, id), tok, map[string]any{})
+	if resp.StatusCode != http.StatusGone {
+		t.Fatalf("re-unsend should be 410, got %d", resp.StatusCode)
+	}
+	resp.Body.Close()
+
+	// Window lapses: the send fires exactly as an immediate one would.
+	reply(50)
+	deadline := time.Now().Add(5 * time.Second)
+	for outboundCount() == 0 && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if len(*captured) != 1 || outboundCount() != 1 {
+		t.Fatalf("lapsed window did not send: %d relayed, %d stored", len(*captured), outboundCount())
 	}
 }

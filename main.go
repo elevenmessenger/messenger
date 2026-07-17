@@ -24,6 +24,8 @@ import (
 	"os/signal"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -38,6 +40,12 @@ type Server struct {
 	postmarkToken  string // outbound relay credential; empty = store-only mode
 	baseHost       string // this team's host, e.g. acme-tools.letsjelly.com
 	devLoginsPath  string // set only under JELLY_DEV_LOGINS=1: the demo's one-click login file
+
+	// Undo-send: replies waiting out their undo window (in memory only; see
+	// send.go — the draft survives on the server until a send succeeds).
+	pendMu     sync.Mutex
+	pending    map[int64]*pendingSend
+	pendingSeq atomic.Int64
 }
 
 // devLoginsFile is written by `jelly demo` and served (dev-gated) by
@@ -326,6 +334,7 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("POST /api/conversations/{id}/labels", s.auth(s.handleConversationLabel))
 	mux.HandleFunc("POST /api/conversations/{id}/comments", s.auth(s.handleComment))
 	mux.HandleFunc("POST /api/conversations/{id}/reply", s.auth(s.handleReply))
+	mux.HandleFunc("POST /api/pending/{id}/unsend", s.auth(s.handleUnsend))
 	mux.HandleFunc("POST /api/conversations/{id}/share-support", s.auth(s.handleSupportShareCreate))
 	mux.HandleFunc("GET /api/conversations/{id}/shares", s.auth(s.handleSupportSharesList))
 	mux.HandleFunc("DELETE /api/support/shares/{id}", s.auth(s.handleSupportShareRevoke))

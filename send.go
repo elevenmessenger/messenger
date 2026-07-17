@@ -17,6 +17,48 @@ import (
 	"time"
 )
 
+// pendingSend holds everything needed to fire a delayed reply when its undo
+// window lapses.
+type pendingSend struct {
+	timer *time.Timer
+	conv  int64
+	who   int64
+}
+
+func (s *Server) addPending(id int64, p *pendingSend) {
+	s.pendMu.Lock()
+	defer s.pendMu.Unlock()
+	if s.pending == nil {
+		s.pending = map[int64]*pendingSend{}
+	}
+	s.pending[id] = p
+}
+
+func (s *Server) takePending(id int64, who int64) *pendingSend {
+	s.pendMu.Lock()
+	defer s.pendMu.Unlock()
+	p := s.pending[id]
+	if p == nil || p.who != who {
+		return nil
+	}
+	delete(s.pending, id)
+	return p
+}
+
+// handleUnsend cancels a reply inside its undo window. The message was never
+// relayed or stored; the composer still holds the text and the draft is still
+// on the server.
+func (s *Server) handleUnsend(w http.ResponseWriter, r *http.Request, m *Member) {
+	id := pathID(r)
+	p := s.takePending(id, m.ID)
+	if p == nil {
+		http.Error(w, "too late — already sent (or not yours)", http.StatusGone)
+		return
+	}
+	p.timer.Stop()
+	writeJSON(w, map[string]bool{"ok": true})
+}
+
 // referencesChain walks previous_message_id links up from a message row,
 // returning Message-IDs oldest-first (Jelly's all_previous_messages CTE).
 func (s *Server) referencesChain(msgRowID int64) []string {
@@ -86,6 +128,7 @@ func (s *Server) handleReply(w http.ResponseWriter, r *http.Request, m *Member) 
 		HTML          string      `json:"html"`
 		Sealed        string      `json:"sealed"`  // client-sealed copy for storage
 		Archive       bool        `json:"archive"` // send-and-archive
+		UndoMs        int64       `json:"undo_ms"` // >0: hold the send for an undo window
 	}
 	if !readJSON(w, r, &req) {
 		return
@@ -110,65 +153,97 @@ func (s *Server) handleReply(w http.ResponseWriter, r *http.Request, m *Member) 
 		return
 	}
 
-	at := now()
-	messageID := randomToken() + "@" + firstNonEmpty(s.baseHost, "jelly.local")
-	var prevRowID int64
-	var prevMessageID string
-	s.db.QueryRow(`SELECT id, message_id FROM messages WHERE conversation_id=? ORDER BY sent_at DESC, id DESC LIMIT 1`,
-		convID).Scan(&prevRowID, &prevMessageID)
+	// fire performs the actual send: relay, store, bookkeeping. Runs inline
+	// for immediate sends, or from the undo timer for delayed ones.
+	fire := func() error {
+		at := now()
+		messageID := randomToken() + "@" + firstNonEmpty(s.baseHost, "jelly.local")
+		var prevRowID int64
+		var prevMessageID string
+		s.db.QueryRow(`SELECT id, message_id FROM messages WHERE conversation_id=? ORDER BY sent_at DESC, id DESC LIMIT 1`,
+			convID).Scan(&prevRowID, &prevMessageID)
 
-	// Relay first: a failed send stores nothing (no drafts in this prototype;
-	// the composer keeps the text).
-	if s.postmarkToken != "" {
-		p := &postmarkOutbound{
-			From:     fmt.Sprintf("%s (%s) <%s>", m.Name, firstNonEmpty(fromName, s.teamName()), fromEmail),
-			To:       formatAddrs(req.To),
-			Cc:       formatAddrs(req.Cc),
-			Subject:  req.Subject,
-			HtmlBody: req.HTML,
-			TextBody: req.Text,
-		}
-		if prevMessageID != "" {
-			addHeader(p, "In-Reply-To", "<"+prevMessageID+">")
-			refs := s.referencesChain(prevRowID)
-			for i, ref := range refs {
-				refs[i] = "<" + ref + ">"
+		if s.postmarkToken != "" {
+			p := &postmarkOutbound{
+				From:     fmt.Sprintf("%s (%s) <%s>", m.Name, firstNonEmpty(fromName, s.teamName()), fromEmail),
+				To:       formatAddrs(req.To),
+				Cc:       formatAddrs(req.Cc),
+				Subject:  req.Subject,
+				HtmlBody: req.HTML,
+				TextBody: req.Text,
 			}
-			addHeader(p, "References", strings.Join(refs, " "))
+			if prevMessageID != "" {
+				addHeader(p, "In-Reply-To", "<"+prevMessageID+">")
+				refs := s.referencesChain(prevRowID)
+				for i, ref := range refs {
+					refs[i] = "<" + ref + ">"
+				}
+				addHeader(p, "References", strings.Join(refs, " "))
+			}
+			if err := s.relayPostmark(p); err != nil {
+				return err
+			}
 		}
-		if err := s.relayPostmark(p); err != nil {
-			http.Error(w, "relay failed: "+err.Error(), http.StatusBadGateway)
+
+		msgID, err := s.storeOutbound(convID, m.ID, messageID, prevRowID, req.Sealed, textPreview(req.Text, req.HTML), at)
+		if err != nil {
+			return err
+		}
+		_ = msgID
+		// Outbound recipients become contacts too (Jelly's
+		// CreateContactsForOutboundRecipientsJob).
+		for _, a := range append(append([]emailAddr{}, req.To...), req.Cc...) {
+			if a.Email != "" && !s.isTeamAddress(a.Email) {
+				s.findOrCreateContact(a.Email, a.Name)
+			}
+		}
+		kind := "reply_sent"
+		if prevRowID == 0 {
+			kind = "message_sent"
+		}
+		s.logActivity(convID, kind, m.ID, 0, "", at)
+		if req.Archive {
+			s.db.Exec(`UPDATE conversations SET status='archived', status_changed_at=? WHERE id=? AND status='open'`, at, convID)
+			s.logActivity(convID, "archived", m.ID, 0, `{"cause":"send_and_archive"}`, at)
+		}
+		// Success consumes the draft and marks it read for the sender.
+		s.db.Exec(`INSERT INTO reads(conversation_id,member_id,last_seen_at) VALUES(?,?,?)
+			ON CONFLICT(conversation_id,member_id) DO UPDATE SET last_seen_at=excluded.last_seen_at`, convID, m.ID, at+1)
+		s.db.Exec(`DELETE FROM drafts WHERE conversation_id=? AND member_id=?`, convID, m.ID)
+		s.bumpConv(convID)
+		return nil
+	}
+
+	if req.UndoMs <= 0 {
+		if err := fire(); err != nil {
+			http.Error(w, "send failed: "+err.Error(), http.StatusBadGateway)
 			return
 		}
-	}
-
-	msgID, err := s.storeOutbound(convID, m.ID, messageID, prevRowID, req.Sealed, textPreview(req.Text, req.HTML), at)
-	if err != nil {
-		http.Error(w, "store failed", http.StatusInternalServerError)
+		writeJSON(w, map[string]any{"relayed": s.postmarkToken != ""})
 		return
 	}
-	// Outbound recipients become contacts too (Jelly's
-	// CreateContactsForOutboundRecipientsJob).
-	for _, a := range append(append([]emailAddr{}, req.To...), req.Cc...) {
-		if a.Email != "" && !s.isTeamAddress(a.Email) {
-			s.findOrCreateContact(a.Email, a.Name)
+	if req.UndoMs > 30_000 {
+		req.UndoMs = 30_000
+	}
+	// Delayed send: nothing is relayed or stored until the window lapses. The
+	// plaintext lives only in this process's memory for the window (a restart
+	// drops the send — the member's draft is still on the server), and the
+	// undo endpoint can cancel it entirely.
+	pendingID := s.pendingSeq.Add(1)
+	p := &pendingSend{conv: convID, who: m.ID}
+	p.timer = time.AfterFunc(time.Duration(req.UndoMs)*time.Millisecond, func() {
+		if s.takePending(pendingID, m.ID) == nil {
+			return // undone in the nick of time
 		}
-	}
-	kind := "reply_sent"
-	if prevRowID == 0 {
-		kind = "message_sent"
-	}
-	s.logActivity(convID, kind, m.ID, 0, "", at)
-	if req.Archive {
-		s.db.Exec(`UPDATE conversations SET status='archived', status_changed_at=? WHERE id=? AND status='open'`, at, convID)
-		s.logActivity(convID, "archived", m.ID, 0, `{"cause":"send_and_archive"}`, at)
-	}
-	// Sending marks it read for the sender and consumes their draft.
-	s.db.Exec(`INSERT INTO reads(conversation_id,member_id,last_seen_at) VALUES(?,?,?)
-		ON CONFLICT(conversation_id,member_id) DO UPDATE SET last_seen_at=excluded.last_seen_at`, convID, m.ID, at+1)
-	s.db.Exec(`DELETE FROM drafts WHERE conversation_id=? AND member_id=?`, convID, m.ID)
-	s.bumpConv(convID)
-	writeJSON(w, map[string]any{"id": msgID, "relayed": s.postmarkToken != ""})
+		if err := fire(); err != nil {
+			// The reply never happened; say so in the trail. The draft is
+			// still on the server, so nothing is lost.
+			s.logActivity(convID, "send_failed", m.ID, 0, `{"error":"relay"}`, now())
+			s.bumpConv(convID)
+		}
+	})
+	s.addPending(pendingID, p)
+	writeJSON(w, map[string]any{"pending_id": pendingID, "send_at": now() + req.UndoMs})
 }
 
 // handleCompose starts a brand-new outbound conversation (Jelly's "new
