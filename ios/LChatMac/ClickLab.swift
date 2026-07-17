@@ -17,6 +17,8 @@ enum ClickLab {
 #if DEBUG
     private static var mouseMonitor: Any?
     private static var pollTimer: Timer?
+    private static var observers: [NSObjectProtocol] = []
+    private static var watchdog: DispatchSourceTimer?
     private static var lastResponder = ""
     private static var handle: FileHandle?
 
@@ -57,6 +59,41 @@ enum ClickLab {
             pollFirstResponder()
         }
         RunLoop.main.add(pollTimer!, forMode: .common)
+
+        // The activation timeline — "dead right after loading into the
+        // window" implicates the focus gauntlet (app-activate → pullHome,
+        // window-key → the composer focus binding re-asserts), so stamp
+        // every transition the dead spell can be correlated against.
+        let nc = NotificationCenter.default
+        let acts: [(Notification.Name, String)] = [
+            (NSApplication.didBecomeActiveNotification, "app ACTIVE"),
+            (NSApplication.didResignActiveNotification, "app inactive"),
+            (NSWindow.didBecomeKeyNotification, "window KEY"),
+            (NSWindow.didResignKeyNotification, "window unkey"),
+        ]
+        for (name, label) in acts {
+            observers.append(nc.addObserver(forName: name, object: nil, queue: .main) { note in
+                let w = (note.object as? NSWindow).map { " w#\($0.windowNumber)" } ?? ""
+                log("\(label)\(w)")
+            })
+        }
+
+        // The stall watchdog — distinguishes "clicks are being eaten" (main
+        // thread fine, hit-test chain wrong) from "the app is hung" (main
+        // thread blocked, nothing responds). A background ticker pings main
+        // every 200ms; any ping serviced >400ms late is a stall, and the
+        // printed lag ≈ how long main was wedged.
+        let ticker = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "clicklab.watchdog"))
+        ticker.schedule(deadline: .now() + 1, repeating: .milliseconds(200))
+        ticker.setEventHandler {
+            let sent = Date()
+            DispatchQueue.main.async {
+                let lag = -sent.timeIntervalSinceNow
+                if lag > 0.4 { log(String(format: "⏳ main-thread stall: ping serviced %.2fs late", lag)) }
+            }
+        }
+        ticker.resume()
+        watchdog = ticker
     }
 
     private static func logMouseDown(_ event: NSEvent) {
@@ -76,11 +113,12 @@ enum ClickLab {
             v = cur.superview
         }
         let at = "(\(Int(event.locationInWindow.x)),\(Int(event.locationInWindow.y)))"
+        let notKey = window.isKeyWindow ? "" : " [window NOT key]"
         if let hit {
             let eater = hit is NSVisualEffectView ? "  ⚠️ decorative view took the click" : ""
-            log("mouseDown \(at) w#\(window.windowNumber) → \(chain.joined(separator: " < "))\(eater)")
+            log("mouseDown \(at) w#\(window.windowNumber)\(notKey) → \(chain.joined(separator: " < "))\(eater)")
         } else {
-            log("mouseDown \(at) w#\(window.windowNumber) → hitTest nil (falls to the window)")
+            log("mouseDown \(at) w#\(window.windowNumber)\(notKey) → hitTest nil (falls to the window)")
         }
     }
 
