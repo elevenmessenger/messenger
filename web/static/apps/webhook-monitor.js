@@ -195,14 +195,25 @@ export const app = defineApp({
 
         const payloadDiv = document.createElement("div");
         payloadDiv.className = "webhook-monitor-item-payload";
+
+        // Organize display into event metadata and request details
         const reqData = item.request || {};
         const display = {
-          method: reqData.method,
-          path: reqData.path,
-          query: reqData.query,
-          headers: reqData.headers,
-          body: reqData.body,
+          event: {
+            type: item.type,
+            name: item.name,
+          },
+          request: {
+            method: reqData.method,
+            path: reqData.path,
+            query: reqData.query,
+            headers: reqData.headers,
+            body: reqData.body,
+          },
         };
+        if (reqData.body_b64) {
+          display.request.body_b64 = true;
+        }
         payloadDiv.textContent = JSON.stringify(display, null, 2);
 
         li.append(itemHeader, payloadDiv);
