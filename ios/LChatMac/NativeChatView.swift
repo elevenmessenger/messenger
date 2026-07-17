@@ -1226,7 +1226,7 @@ struct NativeChatView: View {
                     ThreadRowCell(key: ThreadRowKey(thread: thread,
                                                     selected: thread.id == selectedID,
                                                     timeLabel: thread.lastAt > 0 ? relTime(thread.lastAt) : ""),
-                                  content: AnyView(threadRow(thread)))
+                                  content: { AnyView(threadRow(thread)) })
                         .equatable()
                 }
                 // The funnel emptied the list — say so instead of presenting
@@ -1310,9 +1310,11 @@ struct NativeChatView: View {
 
     private struct ThreadRowCell: View, Equatable {
         let key: ThreadRowKey
-        let content: AnyView
+        // Lazy for the same reason as FeedRow: a skipped row must construct
+        // nothing, not just skip its body.
+        let content: () -> AnyView
         static func == (a: Self, b: Self) -> Bool { a.key == b.key }
-        var body: some View { content }
+        var body: some View { content() }
     }
 
     private func threadRow(_ t: ChatThread) -> some View {
