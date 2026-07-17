@@ -10,6 +10,7 @@ import {
   appStateFor,
   resetThread,
   defineApp,
+  namespace,
   setEmitTransport,
   setScheduleTransport,
   setEphemeralTransport,
@@ -118,6 +119,35 @@ async function test(name, fn) {
     failures++;
   }
 }
+
+// ---- namespace helper ---------------------------------------------------
+
+await test("namespace() resolves event types with '.' and CSS classes with '-'", () => {
+  const N = namespace("todo");
+  assert.equal(N.ns, "todo");
+  assert.equal(N.ev("add"), "todo.add");
+  assert.equal(N.cls("item"), "todo-item");
+  assert.equal(N.cls("list--done"), "todo-list--done"); // modifier suffix rides along
+  // A name already carrying a "." passes through untouched — a full type or
+  // another app's type still resolves, so migration is a safe find-and-replace.
+  assert.equal(N.ev("chat.msg"), "chat.msg");
+  // Tolerant of a missing/empty base and a nullish name (never throws).
+  assert.equal(namespace("").ev("x"), ".x");
+  assert.equal(N.ev(null), "todo.null");
+});
+
+await test("defineApp defaults namespace to name and exposes app.ns", () => {
+  // todo declared no explicit namespace → it defaults to its name, and the
+  // synthesised types match the wire contract the event vectors pin.
+  assert.equal(todoApp.namespace, "todo");
+  assert.equal(todoApp.ns.ev("add"), "todo.add");
+  assert.deepEqual([...todoApp.types].sort(), ["todo.add", "todo.done", "todo.move", "todo.remove", "todo.reopen"].sort());
+  // An explicit namespace overrides the name (built-in apps only; member apps
+  // are name-prefix validated by the sandbox).
+  const custom = defineApp({ name: "nstest-app", namespace: "ns", initialState: () => ({}), events: { "ns.e": (s) => s } });
+  assert.equal(custom.namespace, "ns");
+  assert.equal(custom.ns.cls("box"), "ns-box");
+});
 
 // ---- command parsing ----------------------------------------------------
 

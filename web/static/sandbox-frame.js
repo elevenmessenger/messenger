@@ -113,6 +113,17 @@ export function partitionByGrace(items, doneAtOf, now, graceMs = DONE_GRACE_MS) 
   return { active, grace, archived };
 }
 
+// namespace(ns) — verbatim copy of apps.js's helper (pinned by test/sandbox.test.mjs):
+// N.ev("add") → "todo.add" (event type), N.cls("item") → "todo-item" (CSS class).
+export function namespace(ns) {
+  const base = String(ns || "");
+  return {
+    ns: base,
+    ev: (name) => (name != null && String(name).includes(".") ? String(name) : base + "." + name),
+    cls: (name) => base + "-" + name,
+  };
+}
+
 export function keyedList(el, items, opts) {
   const { key, render, rev = () => "", srev = () => "", update } = opts;
   const existing = new Map();
@@ -154,6 +165,7 @@ export function keyedList(el, items, opts) {
 // the sandbox yet; the runtime must stay a single self-contained script.)
 export const ALLOWED_IMPORTS = [
   "defineApp",
+  "namespace",
   "addItem",
   "updateItem",
   "removeItem",
@@ -280,6 +292,7 @@ export function makeSandboxReducer(events, initialState) {
 export function evalMemberApp(source, expectedName) {
   let captured = null;
   const sdk = {
+    namespace,
     addItem,
     updateItem,
     removeItem,
@@ -290,6 +303,9 @@ export function evalMemberApp(source, expectedName) {
       if (captured) throw new Error("defineApp called more than once");
       if (!spec || typeof spec !== "object") throw new Error("defineApp needs a spec object");
       captured = { ...spec };
+      // Mirror apps.js: namespace defaults to name, and app.ns is the resolver.
+      captured.namespace = captured.namespace || captured.name;
+      captured.ns = namespace(captured.namespace);
       captured.types = Object.keys(captured.events || {});
       captured.reduce = makeSandboxReducer(captured.events || {}, captured.initialState);
       return captured;
@@ -446,6 +462,11 @@ function bootFrame() {
     me: null,
     meName: null,
     id: uuid,
+    // Namespace resolvers bound to this app (see apps.js makeCtx). `spec` is
+    // assigned during init, so read it lazily; before then a bare name is
+    // returned so an early call never throws.
+    ev: (name) => (spec && spec.ns ? spec.ns.ev(name) : String(name)),
+    cls: (name) => (spec && spec.ns ? spec.ns.cls(name) : String(name)),
     getState: () => state,
     emit(event) {
       send({ type: "emit", event });

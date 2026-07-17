@@ -10,6 +10,7 @@ import {
   removeItem as hostRemoveItem,
   partitionByGrace as hostPartition,
   DONE_GRACE_MS as HOST_GRACE,
+  namespace as hostNamespace,
   defineApp,
   foldEvent,
   appStateFor,
@@ -29,6 +30,7 @@ import {
   removeItem,
   partitionByGrace,
   DONE_GRACE_MS,
+  namespace,
   ALLOWED_IMPORTS,
   ALLOWED_FMT,
   stripCode,
@@ -62,6 +64,36 @@ test("sandbox SDK helpers match apps.js behaviour", () => {
     partitionByGrace(items, (i) => i.d, 1000, 500),
     hostPartition(items, (i) => i.d, 1000, 500),
   );
+  // namespace() must behave identically to the in-page one (same wire types + classes).
+  const s = namespace("todo");
+  const h = hostNamespace("todo");
+  assert.deepEqual([s.ns, s.ev("add"), s.cls("item"), s.ev("chat.msg")], [h.ns, h.ev("add"), h.cls("item"), h.ev("chat.msg")]);
+});
+
+test("namespace is an allowed import and works inside a member app", () => {
+  assert.ok(ALLOWED_IMPORTS.includes("namespace"), "namespace must be importable by a member app");
+  // A member app declaring its types via namespace() gets the same owned types as
+  // one that spells them out — the wire strings are identical either way.
+  const src = `
+    import { defineApp, namespace, addItem } from "../apps.js";
+    const N = namespace("habit");
+    const app = defineApp({
+      name: "habit", title: "Habit", glyph: "H",
+      initialState: () => ({ items: [] }),
+      events: {
+        [N.ev("add")]: (s, e) => ({ items: addItem(s.items, { id: e.id, text: e.text }) }),
+        [N.ev("tick")]: (s) => s,
+      },
+      render() {},
+    });
+  `;
+  const spec = evalMemberApp(src, "habit");
+  assert.deepEqual(spec.types.sort(), ["habit.add", "habit.tick"].sort());
+  assert.equal(spec.ns.ev("add"), "habit.add");
+  assert.equal(spec.ns.cls("row"), "habit-row");
+  // The derived manifest still validates — its types are name-prefixed, as the
+  // sandbox requires (namespace defaults to name).
+  assert.equal(validateManifest(manifestOf(spec)), null);
 });
 
 // ---- module transform -------------------------------------------------------
