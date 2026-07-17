@@ -1223,7 +1223,11 @@ struct NativeChatView: View {
                 // one-click way back to everything.
                 if filtering { filterChip }
                 ForEach(visibleThreads) { thread in
-                    threadRow(thread)
+                    ThreadRowCell(key: ThreadRowKey(thread: thread,
+                                                    selected: thread.id == selectedID,
+                                                    timeLabel: thread.lastAt > 0 ? relTime(thread.lastAt) : ""),
+                                  content: { AnyView(threadRow(thread)) })
+                        .equatable()
                 }
                 // The funnel emptied the list — say so instead of presenting
                 // a silently blank pane. (Search's empty case is the panel's.)
@@ -1287,6 +1291,30 @@ struct NativeChatView: View {
         selectedID = t.id
         store.markRead(t)
         store.reopenIfHidden(t) // opening a closed chat from search reopens it
+    }
+
+    // The sidebar's half of issue #1071 (the ClickLab wedge samples split
+    // between MessageBubble and threadList → ThreadAvatar): every store tick
+    // re-ran every thread row's body, because the per-pass Button/menu
+    // closures make rows unprovable-as-unchanged. The Equatable key lists
+    // exactly what a row draws — the thread itself, the selection highlight,
+    // and the rendered time label (so timestamps refresh exactly as often as
+    // the list re-evaluates, same as before the gate).
+    // ⚠️ Every render input must be listed — a field missing from the key
+    // means its changes stop repainting rows.
+    private struct ThreadRowKey: Equatable {
+        let thread: ChatThread
+        let selected: Bool
+        let timeLabel: String
+    }
+
+    private struct ThreadRowCell: View, Equatable {
+        let key: ThreadRowKey
+        // Lazy for the same reason as FeedRow: a skipped row must construct
+        // nothing, not just skip its body.
+        let content: () -> AnyView
+        static func == (a: Self, b: Self) -> Bool { a.key == b.key }
+        var body: some View { content() }
     }
 
     private func threadRow(_ t: ChatThread) -> some View {
