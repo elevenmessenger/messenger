@@ -227,6 +227,7 @@ func (s *Server) checkoutSpaceHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	var req struct {
 		Tier string `json:"tier"`
+		Band string `json:"band"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 4<<10)).Decode(&req); err != nil || req.Tier == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]any{
@@ -235,9 +236,12 @@ func (s *Server) checkoutSpaceHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	host := r.PathValue("host")
+	// The honor band (docs/pricing-bands.md) rides through verbatim; the
+	// provisioner's price book is the validator. Empty = base, downstream.
 	payload, _ := json.Marshal(map[string]string{
 		"requester":   uid,
 		"tier":        req.Tier,
+		"band":        req.Band,
 		"success_url": s.origin + "/?upgraded=" + url.QueryEscape(host),
 		"cancel_url":  s.origin + "/",
 	})

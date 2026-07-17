@@ -58,6 +58,9 @@ type Server struct {
 	// demo is the account-free demo-space surface and its abuse gates
 	// (demo.go); nil = demos not offered here (LCHAT_HOME_DEMO unset).
 	demo *demoGate
+	// fx caches the ECB reference rates behind the picker's ≈ display
+	// (fx.go) — zero value ready (empty until the loop's first fetch).
+	fx fxCache
 	// demoStatus caches the countdown banner's live status reads (demo.go) —
 	// zero value ready.
 	demoStatus demoStatusCache
@@ -128,6 +131,11 @@ func main() {
 	}
 	if s.infrastructureDir = os.Getenv("LCHAT_HOME_INFRASTRUCTURE_DIR"); s.infrastructureDir != "" {
 		log.Printf("planet-scale guide served from %s at /infrastructure/", s.infrastructureDir)
+	}
+	// The ≈ local-currency display's rate snapshot (fx.go) — only worth
+	// fetching where a price picker exists, i.e. where provisioning is wired.
+	if s.cloud != nil {
+		go s.fxLoop(envOr("LCHAT_HOME_FX_URL", ecbRatesURL))
 	}
 	log.Printf("home listening on %s (store: %s, origin: %s)", *addr, storeDesc, *origin)
 	if err := serve(*addr, s.handler()); err != nil {
@@ -327,6 +335,8 @@ func (s *Server) handler() http.Handler {
 	// Upgrading a space (a Stripe Checkout round trip) is additive, so it takes
 	// the link token; rate-limited because each call mints a checkout session.
 	mux.HandleFunc("POST /api/spaces/{host}/checkout", s.rateLimited(s.checkoutSpaceHandler))
+	// The picker's ≈ local-currency rates (fx.go) — public, cached, tiny.
+	mux.HandleFunc("GET /api/fx", s.fxHandler)
 	// Managing an existing subscription (Stripe's hosted Billing Portal).
 	mux.HandleFunc("POST /api/spaces/{host}/portal", s.rateLimited(s.portalSpaceHandler))
 

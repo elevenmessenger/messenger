@@ -29,6 +29,7 @@ import {
 } from "/static/serverlist.js";
 import { mountFader } from "/static/fader.js";
 import { startHomeLoader, finishHomeLoader } from "/static/bootscene.js";
+import { BANDS, bandName, bandsOffered, tierForBand, regionCurrency, approxLocal, capNote } from "/static/fx.js";
 
 // ---- session state ----------------------------------------------------------
 // Session-only on purpose (the design doc's web default): closing the tab
@@ -99,7 +100,18 @@ let upgradedHost = new URLSearchParams(location.search).get("upgraded") || "";
 if (upgradedHost) history.replaceState(null, "", location.pathname + location.hash);
 // A space's own menu deep-links here as #upgrade=<host>; consumed once the
 // provisioner ledger is in hand (before sign-in it just waits in the fragment).
-let upgradeLinkHost = ((location.hash.match(/^#upgrade=([A-Za-z0-9.-]+)$/) || [])[1] || "").toLowerCase();
+// An optional &band=<band> rides along (the space menu doesn't send one, but
+// shared links may).
+let upgradeLinkHost = ((location.hash.match(/^#upgrade=([A-Za-z0-9.-]+)(?:&band=[a-z]+)?$/) || [])[1] || "").toLowerCase();
+// A shared link pre-selects an honor band (docs/pricing-bands.md § The
+// picker — "click a link, get the lower price, instantly"): #band=reduced,
+// ?band=reduced, or riding an #upgrade fragment. The server honours whatever
+// band arrives; this only pre-selects the picker. Unknown names are ignored.
+let bandLink = (() => {
+  const m = location.hash.match(/[#&]band=([a-z]+)/) || location.search.match(/[?&]band=([a-z]+)/);
+  const b = m ? m[1] : "";
+  return BANDS.some((x) => x.key === b) ? b : "";
+})();
 // A demo space's countdown banner deep-links here as #claim=<host>; waits in
 // the fragment through sign-in — a demo needs no account, so its claimant
 // often has to create their sign-in first, and the claim resumes after.
@@ -724,6 +736,13 @@ function tierName(key) {
   return (t && t.name) || "Supporter";
 }
 
+// The picker's band + ≈ state. The band resets to base (or a deep link) per
+// open; the currency override is session-only — nothing about the buyer is
+// stored, matching the honor design (docs/pricing-bands.md).
+let selectedBand = "base";
+let approxCurrency = ""; // "" = follow the browser locale; "EUR" = hide ≈
+let fxSnapshot = null; // {date, rates} once /api/fx answers; null before
+
 // openUpgrade shows the plan picker for one space. The payment itself is
 // Stripe's hosted page; this screen only chooses the plan and hands off.
 function openUpgrade(s) {
@@ -731,9 +750,62 @@ function openUpgrade(s) {
   $("upgrade").classList.remove("hidden");
   $("upgrade-host").textContent = hostOf(s.url);
   upgradeStatus("");
+  if (bandLink) {
+    selectedBand = bandLink;
+    bandLink = "";
+    history.replaceState(null, "", location.pathname + location.search);
+  }
+  // The ≈ rates: one fetch per page life, rendered in when they land. The
+  // picker is complete without them — an absent estimate beats a wrong one.
+  if (!fxSnapshot) {
+    fxSnapshot = { date: "", rates: null };
+    apiJSON("/api/fx")
+      .then((b) => {
+        fxSnapshot = { date: b.date || "", rates: b.rates || null };
+        if (!$("upgrade").classList.contains("hidden")) renderUpgrade(s);
+      })
+      .catch(() => { /* no rates — the EUR stickers stand alone */ });
+  }
+  renderUpgrade(s);
+}
+
+// renderUpgrade paints the whole picker for the selected band: the band row
+// (only when the price book actually offers bands), each tier at that band's
+// price with its ≈ local figure, the honor line, and the +15% review promise.
+function renderUpgrade(s) {
+  const offered = bandsOffered(billingTiers);
+  const banded = offered.length > 1;
+  if (!offered.includes(selectedBand)) selectedBand = "base";
+
+  const row = $("upgrade-bands");
+  row.textContent = "";
+  row.classList.toggle("hidden", !banded);
+  if (banded) {
+    for (const key of offered) {
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = "band-chip" + (key === selectedBand ? " selected" : "");
+      chip.setAttribute("aria-pressed", key === selectedBand ? "true" : "false");
+      chip.textContent = bandName(key);
+      chip.addEventListener("click", () => {
+        selectedBand = key;
+        renderUpgrade(s);
+      });
+      row.append(chip);
+    }
+  }
+  const note = $("upgrade-band-note");
+  note.textContent = banded
+    ? BANDS.find((b) => b.key === selectedBand).line + " Pick the price that's right for you — no questions asked."
+    : "";
+
+  const currency = approxCurrency || regionCurrency(navigator.language);
+  const rates = fxSnapshot && fxSnapshot.rates;
   const box = $("upgrade-tiers");
   box.textContent = "";
+  let anyApprox = false;
   for (const t of billingTiers) {
+    const view = tierForBand(t, selectedBand);
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = "tier-btn";
@@ -742,11 +814,67 @@ function openUpgrade(s) {
     name.textContent = t.name;
     const price = document.createElement("span");
     price.className = "tier-price";
-    price.textContent = t.label;
+    // Business stickers are ex-VAT wherever they appear (docs/pricing-bands.md § VAT).
+    price.textContent = view.label + (t.business ? " excl. VAT" : "");
     btn.append(name, price);
-    btn.addEventListener("click", () => startUpgrade(hostOf(s.url), t.key, box));
+    const approx = currency === "EUR" ? "" : approxLocal(view.eur, currency, rates, navigator.language);
+    if (approx) {
+      anyApprox = true;
+      const a = document.createElement("span");
+      a.className = "tier-approx";
+      a.textContent = approx;
+      btn.append(a);
+    }
+    // A tier without the selected band sells at its standard price — said
+    // plainly, never implied to be reduced.
+    if (banded && !view.offered) {
+      const std = document.createElement("span");
+      std.className = "tier-band-std";
+      std.textContent = "standard price";
+      btn.append(std);
+    }
+    btn.addEventListener("click", () => startUpgrade(hostOf(s.url), t.key, view.band, box));
     box.append(btn);
   }
+
+  // The ≈ attribution + currency override. Shown whenever rates exist and a
+  // display currency is in play — including "EUR" (≈ hidden), or picking EUR
+  // would make the override itself vanish with no way back. Euro-area locales
+  // with no override see none of this: they're billed in their own currency.
+  const fxNote = $("upgrade-fx");
+  fxNote.textContent = "";
+  const showFx = !!rates && !!currency;
+  fxNote.classList.toggle("hidden", !showFx);
+  if (showFx) {
+    const span = document.createElement("span");
+    span.textContent = anyApprox ? "Billed in euros — ≈ is an estimate in " : "Billed in euros — show ≈ in ";
+    const sel = document.createElement("select");
+    sel.className = "fx-currency";
+    sel.setAttribute("aria-label", "Currency for the approximate figures");
+    for (const c of [...Object.keys(rates), "EUR"].sort()) {
+      const opt = document.createElement("option");
+      opt.value = c;
+      opt.textContent = c;
+      if (c === currency) opt.selected = true;
+      sel.append(opt);
+    }
+    sel.addEventListener("change", () => {
+      approxCurrency = sel.value;
+      renderUpgrade(s);
+    });
+    const tail = document.createElement("span");
+    tail.textContent = anyApprox && fxSnapshot.date ? " at the ECB rate of " + fxSnapshot.date + "." : ".";
+    fxNote.append(span, sel, tail);
+  }
+
+  // The +15% annual-review promise, in money (never a bare percent): the
+  // first tier at the selected band is the concrete example.
+  const cap = $("upgrade-cap");
+  const first = billingTiers[0] && tierForBand(billingTiers[0], selectedBand);
+  const example = first && first.eur ? capNote(first.eur, navigator.language) : "";
+  cap.textContent = "Every price is reviewed once a year" +
+    (example ? " — " + billingTiers[0].name + ": " + example : "") +
+    ". Rises above 15% only ever happen with your explicit yes; decreases happen by themselves.";
 }
 
 function closeUpgrade() {
@@ -754,18 +882,18 @@ function closeUpgrade() {
   showVault();
 }
 
-// startUpgrade begins the checkout round trip for the chosen plan: home mints a
-// Stripe Checkout link (ownership enforced by the provisioner's ledger) and we
-// follow it in the same tab — Stripe brings you back here with ?upgraded=<host>
-// when it's done, and Cancel comes straight back too.
-async function startUpgrade(host, tier, box) {
+// startUpgrade begins the checkout round trip for the chosen plan + band:
+// home mints a Stripe Checkout link (ownership enforced by the provisioner's
+// ledger) and we follow it in the same tab — Stripe brings you back here with
+// ?upgraded=<host> when it's done, and Cancel comes straight back too.
+async function startUpgrade(host, tier, band, box) {
   for (const b of box.querySelectorAll("button")) b.disabled = true;
   upgradeStatus("Opening checkout…", "busy");
   try {
     const res = await fetch("/api/spaces/" + encodeURIComponent(host) + "/checkout", {
       method: "POST",
       headers: { Authorization: "Bearer " + state.token, "Content-Type": "application/json" },
-      body: JSON.stringify({ tier }),
+      body: JSON.stringify({ tier, band }),
     });
     const body = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(body.message || body.error || `Couldn't start the upgrade (HTTP ${res.status}).`);
