@@ -5337,24 +5337,31 @@ setSetupBridge({
     threads
       .filter((t) => t.kind === "group" && threadKeyB64[t.id])
       .map((t) => ({ id: t.id, name: threadName[t.id] || "Unnamed group" })),
-  hooksCreate: async ({ name, ns, threadId, space }) => {
+  hooksCreate: async ({ name, ns }) => {
     try {
       const svc = await fetchHooksService();
       if (!svc || !svc.public_key) return { error: "Webhooks aren't set up on this space yet." };
       if (!instanceKey) return { error: "Your keys are still syncing — try again in a moment." };
-      let tid = threadId;
-      if (space) {
-        tid = await resolveSpaceThread();
-        if (!tid) return { error: "The space thread isn't ready yet — try again in a moment." };
+      // Webhooks always post to the space thread
+      const tid = await resolveSpaceThread();
+      if (!tid) return { error: "The space thread isn't ready yet — try again in a moment." };
+      // Ensure space thread key is loaded
+      let keyB64 = threadKeyB64[tid];
+      if (!keyB64) {
+        const r = await (await fetch(`/api/space-thread?token=${encodeURIComponent(session.token)}`)).json();
+        if (r.open_key) {
+          keyB64 = (await decrypt(instanceKey, r.open_key)).k;
+          threadKeys[tid] = await importKey(keyB64);
+          threadKeyB64[tid] = keyB64;
+        }
       }
-      const keyB64 = threadKeyB64[tid];
-      if (!keyB64) return { error: "You need that chat's key loaded to point a webhook at it — open the chat once first." };
+      if (!keyB64) return { error: "Couldn't load the space thread key — try again in a moment." };
       const kp = await generateUserKeypair();
       const wrapped = await wrapThreadKey(keyB64, kp.publicKey);
       const r = await fetch("/api/hooks", {
         method: "POST",
         headers: adminAuth(),
-        body: JSON.stringify({ name, public_key: kp.publicKey, thread_id: tid, wrapped }),
+        body: JSON.stringify({ name, public_key: kp.publicKey, wrapped }),
       });
       if (!r.ok) return { error: `The server refused the webhook (status ${r.status}).` };
       const created = await r.json();
