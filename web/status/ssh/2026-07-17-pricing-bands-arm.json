@@ -1,0 +1,7 @@
+{
+  "date": "2026-07-17",
+  "operator": "Paul Campbell",
+  "window": "20:30–21:30 UTC (approx)",
+  "why": "Armed the pricing-bands rollout (docs/pricing-bands.md Phase 0): placed the updated cloud service configuration — the new price book and the Stripe Tax flag — and restarted the service. Deliberately inert under the currently deployed build; the visible flip waits on the next stable promote.",
+  "refs": ["https://github.com/elevenmessenger/messenger/pull/1075", "https://github.com/elevenmessenger/messenger/pull/1077"]
+}
