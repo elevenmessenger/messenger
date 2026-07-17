@@ -138,9 +138,10 @@ await test("text size default sits one from the top of the ladder", () => {
   for (let i = 1; i < TEXT_SIZES.length; i++) assert.ok(TEXT_SIZES[i] > TEXT_SIZES[i - 1]);
 });
 
-await test("composerToken: detects an emoji shortcode in progress", () => {
-  const t = composerToken("hey :tad", 8);
-  assert.equal(t?.kind, "emoji");
+await test("composerToken: ':' is an ordinary registered app trigger", () => {
+  const t = composerToken("hey :tad", 8, ":");
+  assert.equal(t?.kind, "app");
+  assert.equal(t.trigger, ":");
   assert.equal(t.query, "tad");
   assert.equal(t.start, 4); // index of the ":"
 });
@@ -153,16 +154,16 @@ await test("composerToken: detects a mention (and @-only opens it)", () => {
 });
 
 await test("composerToken: ignores non-boundary and closed tokens", () => {
-  assert.equal(composerToken("10:30", 5), null); // time, not an emoji
+  assert.equal(composerToken("10:30", 5, ":"), null); // time, not a completion
   assert.equal(composerToken("email@host", 10), null); // email, not a mention
-  assert.equal(composerToken("see https://x", 13), null); // URL scheme colon
-  assert.equal(composerToken(":tada:", 6), null); // completed shortcode
-  assert.equal(composerToken("hi :", 4), null); // a bare ":" is punctuation
+  assert.equal(composerToken("see https://x", 13, ":"), null); // URL scheme colon
+  assert.equal(composerToken(":tada:", 6, ":"), null); // completed shortcode
+  assert.equal(composerToken("hi :", 4, ":")?.query, "", "provider decides whether bare punctuation has rows");
 });
 
 await test("composerToken: only the token before the caret counts", () => {
-  const t = composerToken(":tada: and :par", 15);
-  assert.equal(t?.kind, "emoji");
+  const t = composerToken(":tada: and :par", 15, ":");
+  assert.equal(t?.kind, "app");
   assert.equal(t.query, "par");
 });
 
@@ -199,9 +200,9 @@ await test("composerToken: app triggers hold the same boundary rules", () => {
   assert.equal(t?.trigger, "#");
 });
 
-await test("composerToken: app triggers never shadow the built-ins", () => {
+await test("composerToken: app triggers never shadow slash commands or addressing", () => {
   assert.equal(composerToken("hi @so", 6, "@")?.kind, "mention");
-  assert.equal(composerToken("hey :tad", 8, ":")?.kind, "emoji");
+  assert.equal(composerToken("hey :tad", 8, ":")?.kind, "app");
   assert.equal(composerToken("/tod", 4, "/")?.kind, "command");
   assert.equal(composerToken("hey /x", 6, "/"), null); // "/" mid-line stays inert even if registered
 });

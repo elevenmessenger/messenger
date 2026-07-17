@@ -4883,8 +4883,8 @@ setChatAppHost({
     const chips = sanitizeActions(actions);
     return chips.length ? buildActionChips(chips) : null;
   },
-  // Typeahead: the original candidate ranking (emoji + roster mentions) and the
-  // original avatar element for mention rows — one source, identical results.
+  // Typeahead: app completions plus the original command/@ ranking and avatar
+  // element for mention rows — one source, identical web/native results.
   // typeaheadTriggers is the extra app-registered trigger characters for the
   // active thread (defineApp `completions`), handed to composerToken.
   typeaheadItems: (tok) => typeaheadItems(tok),
@@ -8088,21 +8088,12 @@ function typeaheadItems(tok) {
       .slice(0, 8)
       .map((c) => ({ command: c.name, desc: c.desc, args: c.args, insert: c.name + " " }));
   }
-  if (tok.kind === "emoji") {
-    // `:` is a shared completion trigger. The built-in catalogue comes from
-    // the place-less Emoji app, and any nearest chat/space/personal app may
-    // contribute through the same generic provider contract. Unicode inserts
-    // directly, preserving the original no-trailing-space emoji behaviour.
-    return completionItemsFor(activeId, ":", tok.query)
-      .map((c) => ({ name: c.name, detail: c.detail, glyph: c.glyph, insert: c.content }));
-  }
   if (tok.kind === "app") {
-    // App-supplied completions (defineApp `completions`): each app reads its
-    // nearest already-loaded instance (chat → space → personal). `content` is
-    // what accepting inserts — a trailing space keeps it token-like, matching
-    // mentions and commands.
+    // Every app trigger — including `:` from the place-less Emoji app — takes
+    // this one path. Each app reads its nearest already-loaded instance
+    // (chat → space → personal), and `content` is the exact insertion.
     return completionItemsFor(activeId, tok.trigger, tok.query)
-      .map((c) => ({ name: c.name, detail: c.detail, glyph: c.glyph, insert: c.content + " " }));
+      .map((c) => ({ name: c.name, detail: c.detail, glyph: c.glyph, insert: c.content }));
   }
   const q = tok.query.toLowerCase();
   // Apps added to THIS chat — plus space-wide installs, mentionable in every

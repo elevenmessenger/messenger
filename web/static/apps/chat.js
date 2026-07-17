@@ -3002,7 +3002,7 @@ function buildSkeleton(el, ctx) {
     if (files.length) stageFiles(files);
   };
 
-  // ---- :emoji / @mention typeahead — the original menu, verbatim ----
+  // ---- composer completions / @mention typeahead — one shared menu ----
   // composerToken (pure) detects the in-progress token at the caret; the host
   // ranks the candidates (host.typeaheadItems — the same function that feeds
   // the original menu and the native strip, so all three rank identically).
@@ -3042,16 +3042,15 @@ function buildSkeleton(el, ctx) {
           d.textContent = it.desc;
           row.appendChild(d);
         }
-      } else if (typeahead.kind === "emoji" || typeahead.kind === "app") {
-        // One presentation path for generic completion candidates. `:` rows
-        // use the candidate's Unicode glyph; other triggers fall back to the
-        // supplying app's glyph in completionItemsFor.
-        const emoji = typeahead.kind === "emoji";
+      } else if (typeahead.kind === "app") {
+        // One presentation path for every app completion, including `:` rows
+        // supplied by Emoji. Candidate glyphs and app fallbacks are already
+        // normalized by completionItemsFor.
         const g = document.createElement("span");
-        g.className = emoji ? "ta-emoji" : "avatar app-avatar";
+        g.className = "ta-emoji";
         g.textContent = it.glyph || "▦";
         const n = document.createElement("span");
-        n.className = emoji ? "ta-code" : "ta-name";
+        n.className = "ta-name";
         n.textContent = it.name;
         row.append(g, n);
         if (it.detail) {
@@ -3092,8 +3091,8 @@ function buildSkeleton(el, ctx) {
     taBox.children[typeahead.index]?.scrollIntoView({ block: "nearest" });
   };
   const updateTypeahead = () => {
-    // The host also supplies the app-registered trigger characters for this
-    // thread (defineApp `completions`), alongside the built-in "/" ":" "@".
+    // The host supplies app-registered triggers for this thread (including
+    // Emoji's ":"); slash commands and @ addressing remain host-recognized.
     const triggers = host && host.typeaheadTriggers ? host.typeaheadTriggers() : "";
     const tok = composerToken(composer.getText(), composer.getCaret(), triggers);
     if (!tok || !host || !host.typeaheadItems) return closeTypeahead();

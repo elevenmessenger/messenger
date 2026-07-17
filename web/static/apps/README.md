@@ -627,9 +627,9 @@ Rules that keep panels honest:
 ### Composer completions — feeding the typeahead
 
 The composer completes `/command`, `:emoji`, and `@mention` through one shared
-menu. `completions` lets an app register another trigger, or contribute rows to
-the existing shared `:` trigger, through the same candidate contract (issue
-#616):
+menu. Slash commands and addressing remain host mechanisms; every insertion-only
+trigger — including `:`, supplied by the Emoji app — comes from `completions`
+(issue #616):
 
 ```js
 completions: {
@@ -637,25 +637,25 @@ completions: {
   items(state, query) {
     return state.items
       .filter((it) => !it.done && it.text.toLowerCase().includes(query.toLowerCase()))
-      .map((it) => ({ name: it.text, detail: "to-do", content: it.text }));
+      .map((it) => ({ name: it.text, detail: "to-do", content: it.text + " " }));
   },
 },
 ```
 
 - **`trigger`** — one character, and never a letter/digit, whitespace, a token
   character (`_ + -`), `/`, or `@`. Slash commands and addressing stay
-  host-owned; `:` is deliberately shared. Several apps may share any allowed
-  trigger and their candidates merge. A bare `:` remains ordinary punctuation,
-  so its providers run only after a query begins; other app triggers browse from
-  the bare character.
+  host-owned; `:` is an ordinary shared app trigger. Several apps may share any
+  allowed trigger and their candidates merge. A bare trigger is passed to its
+  providers; the Emoji app returns no rows for an empty query, so a lone `:`
+  remains ordinary punctuation without tokenizer or host special-casing.
 - **`items(state, query)`** — called on each keystroke inside the token, with
   the app's **folded state for its selected instance** and the query typed after
   the trigger. Return `[{ name, content, detail?, glyph? }]`: `name` is the row
-  label, `content` what accepting inserts, `detail` an optional muted second
-  line, and `glyph` an optional candidate-specific mark. Non-`:` app completions
-  gain a trailing space on insertion; `:` inserts `content` directly. The list
-  is capped at 8; return your own best ranking. Matching is yours too — filter
-  against `query` however suits the data.
+  label, `content` the exact text accepting inserts, `detail` an optional muted
+  second line, and `glyph` an optional candidate-specific mark. Include any
+  trailing space you want in `content`; Emoji inserts only its Unicode value.
+  The list is capped at 8; return your own best ranking. Matching is yours too —
+  filter against `query` however suits the data.
 - **Places choose the source.** Each provider follows the same nearest-copy
   hierarchy as commands: the app's copy in this chat, then its space-wide copy,
   then its personal copy. Only the nearest copy of a given app contributes. This

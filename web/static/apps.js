@@ -253,8 +253,9 @@ export function namespace(ns) {
 //          it to answer (see defaultCommandFor).
 //   completions — extra composer completions the app supplies (the "#"-style
 //          typeahead; see README § Composer completions), as { trigger: "#",
-//          items: (state, query) => [{ name, content, detail? }] } or an array.
-//          For each app, the provider reads the NEAREST already-loaded instance:
+//          items: (state, query) => [{ name, content, detail?, glyph? }] } or an
+//          array. `content` is the exact insertion. For each app, the provider
+//          reads the NEAREST already-loaded instance:
 //          this chat's copy, then the space's, then the member's personal copy.
 //   render, styles (styles injected once → self-contained)
 //   snapshot: false — opt out of state snapshots (for an app whose state IS the
