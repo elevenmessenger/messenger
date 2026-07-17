@@ -2,14 +2,15 @@
   "description": "Incoming-webhook events (issue #610, docs/webhooks.md): the shape the hooks sidecar emits, and the platform contract that UNCLAIMED typed events are silently ignored on every client.",
   "app": "webhooks",
   "source": "internal/hooks/hooks.go buildEvent (emitter); web/static/apps.js foldEvent/isAppType (web ignore gate); ios MessagePayload.isRenderableChat (native ignore gate)",
-  "state_shape": "none — the webhooks management app deliberately claims NO wire types; webhooks.<ns> events belong to future CONSUMER apps (e.g. a CI dashboard claiming webhooks.github)",
+  "state_shape": "none — the webhooks management app deliberately claims NO wire types; webhooks.<ns> events belong to the CONSUMER apps that render them. web/static/apps/deploys.js is the shipped reference consumer and claims exactly 'webhooks.deploys'; every OTHER namespace (including webhooks.github below) stays unclaimed and must be ignored. Note a consumer folds only the log of the thread it lives in, so a webhook must target the same thread its consumer is added to.",
   "notes": [
     "The sidecar posts one event per inbound HTTP request, encrypted to the target thread's key: { type: 'webhooks.<ns>', name, uid, ts, hook: {id, ns}, req: {method, path, query, headers, body[, body_b64]} }.",
     "name/uid are the webhook's roster identity — the same attribution fields as chat messages, so mute-by-person and roster labels apply.",
     "req.headers carries only the sidecar's allowlisted subset (Content-Type, User-Agent, provider event/signature headers); Authorization and other sender credentials never enter the log.",
     "req.body is the raw body string; body_b64: true marks a non-UTF-8 body carried base64url-encoded. req.path is the sub-path AFTER the secret segment — the secret itself never rides inside an event.",
     "CONTRACT — unclaimed types are ignored: until some app registers the exact type string in its events map, web's foldEvent returns null / isAppType is false (the message renders nothing, notifies nothing), and native's MessagePayload.isRenderableChat is false (no bubble, no notification). Old clients degrade to exactly this behaviour.",
-    "Space-thread deliveries additionally never push (push.go skips kind='space' entirely)."
+    "The ignore contract is per-PLATFORM, which is why no vector here claims 'webhooks.deploys': web ships a consumer for it (deploys.js) while native ships none, so the same event folds on web and is correctly ignored on native. A vector asserting one 'expected' for both would be a lie, not a spec. If native ever grows a Deploys app, add the vector then — to BOTH suites, in the same PR.",
+    "Space-thread deliveries additionally never push (push.go skips kind='space' entirely) — so a webhook pointed at the space is silent by construction, and only one pointed at a chat can notify."
   ],
   "vectors": [
     {

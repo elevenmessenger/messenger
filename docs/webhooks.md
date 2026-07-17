@@ -89,6 +89,25 @@ instance key, the very thing this design keeps away from it.)
 identity (`removeUser`: token, memberships, roster row); the sidecar's next
 poll drops the route and the URL dies.
 
+**Recent deliveries** ("View events" on a webhook's card) has no server-side log
+to read — the server holds only ciphertext and the sidecar is write-only, so
+neither can answer "what arrived?". The only honest source is the **target
+thread's own log**, which the app reads through `hooksEvents` in the shell
+bridge: fetch the newest page, decrypt with the thread key the admin already
+holds, keep the rows whose `type` is this webhook's. Three consequences fall out
+of that, and the UI states each rather than papering over it:
+
+- **Membership is the gate.** Keys for every thread you're in are already in
+  memory (`loadThreads` unwraps them at boot), so nothing needs opening first —
+  but a webhook aimed at a chat you're *not* in is unreadable **by
+  construction**, and the panel says so instead of showing an empty list. The
+  admin who created it can always read it: `createWebhookHandler` requires a
+  member-admin to be in the target thread.
+- **It scans the newest page only** (200 messages), so in a busy chat a quiet
+  webhook can read as empty; the panel names the bound it scanned.
+- **The break-glass console token can't read deliveries at all** — it holds no
+  keys. This is a member-admin surface.
+
 The **service identity** is provisioned once per instance by
 `lchat add-hooks <host>` (box-side, mirrors `add-bot`): it mints an agent
 invite flagged `hooks_service` — recorded in config as `hooks_service_user`,
@@ -129,7 +148,16 @@ re-ingesting.
   `MessagePayload.isRenderableChat` (typed non-chat → not rendered, not
   notified), the service worker via its typed-events-stay-silent rule. Old
   clients degrade to exactly this. The management app itself claims **no**
-  types.
+  types. The shipped reference consumer is **`web/static/apps/deploys.js`**
+  (claims `webhooks.deploys`) — copy it to write your own.
+- **A consumer only ever sees its own thread.** An app folds the log of the
+  thread it lives in, and nothing bridges one thread's log to another. So a
+  webhook must point at the **same thread its consumer app is added to**: a
+  `places: ["chat"]` app in #ops reacts only to a webhook targeting #ops, and a
+  webhook targeting the space thread can only reach a space-placed app. This is
+  the single most common "my app sees nothing" — it is a routing mistake, not a
+  bug. Pointing every webhook at the space instead *sounds* tidier (one
+  readable log) but silently makes group-placed consumers impossible.
 - **Headers are allowlisted** (`Content-Type`, `User-Agent`, provider
   event/signature headers). Full headers routinely carry sender credentials
   (`Authorization`, cookies) that must never enter the log — even encrypted,

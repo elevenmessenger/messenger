@@ -129,8 +129,7 @@ import "/static/apps/stripe.js";
 import "/static/apps/hubspot.js";
 import "/static/apps/github.js";
 import "/static/apps/linear.js";
-import "/static/apps/webhooks.js";
-import "/static/apps/webhook-monitor.js";
+import "/static/apps/deploys.js"; // example webhook CONSUMER: folds webhooks.<ns> in the chat it's added to
 import { openThreadView } from "/static/apps/views.js"; // views: bot-created data surfaces (docs/views.md); also registers the app
 import "/static/apps/emoji.js"; // /emoji — the command-panel reference app
 import "/static/apps/gif.js"; // /gif — Giphy search in a command panel (bring-your-own key; posts via ctx.host.gif)
@@ -5337,39 +5336,35 @@ setSetupBridge({
     threads
       .filter((t) => t.kind === "group" && threadKeyB64[t.id])
       .map((t) => ({ id: t.id, name: threadName[t.id] || "Unnamed group" })),
-  hooksCreate: async ({ name, ns }) => {
+  hooksCreate: async ({ name, ns, threadId, space }) => {
     try {
       const svc = await fetchHooksService();
       if (!svc || !svc.public_key) return { error: "Webhooks aren't set up on this space yet." };
       if (!instanceKey) return { error: "Your keys are still syncing — try again in a moment." };
-      // Webhooks always post to the space thread
-      const tid = await resolveSpaceThread();
-      if (!tid) return { error: "The space thread isn't ready yet — try again in a moment." };
-      // Ensure space thread key is loaded
-      let keyB64 = threadKeyB64[tid];
-      if (!keyB64) {
-        const r = await (await fetch(`/api/space-thread?token=${encodeURIComponent(session.token)}`)).json();
-        if (r.open_key) {
-          keyB64 = (await decrypt(instanceKey, r.open_key)).k;
-          threadKeys[tid] = await importKey(keyB64);
-          threadKeyB64[tid] = keyB64;
-        }
+      let tid = threadId;
+      if (space) {
+        // resolveSpaceThread finds-or-CREATES it (the server can't: open_key is
+        // the space key wrapped under the instance key) and loads its key.
+        tid = await resolveSpaceThread();
+        if (!tid) return { error: "The space thread isn't ready yet — try again in a moment." };
       }
-      if (!keyB64) return { error: "Couldn't load the space thread key — try again in a moment." };
+      const keyB64 = threadKeyB64[tid];
+      if (!keyB64) return { error: "You need that chat's key loaded to point a webhook at it — open the chat once first." };
       const kp = await generateUserKeypair();
       const wrapped = await wrapThreadKey(keyB64, kp.publicKey);
       const r = await fetch("/api/hooks", {
         method: "POST",
         headers: adminAuth(),
-        body: JSON.stringify({ name, public_key: kp.publicKey, wrapped }),
+        body: JSON.stringify({ name, public_key: kp.publicKey, thread_id: tid, wrapped }),
       });
+      // Surface the server's own refusal text — it names the actual cause
+      // (thread kind, membership, the 50-webhook cap) far better than the status.
       if (!r.ok) {
+        let why = "";
         try {
-          const errBody = await r.text();
-          return { error: errBody || `The server refused the webhook (status ${r.status}).` };
-        } catch {
-          return { error: `The server refused the webhook (status ${r.status}).` };
-        }
+          why = ((await r.json()) || {}).error || "";
+        } catch {}
+        return { error: why || `The server refused the webhook (status ${r.status}).` };
       }
       const created = await r.json();
       const secret = randomSecret();
@@ -5416,6 +5411,11 @@ setSetupBridge({
             row.ns = meta.ns;
             row.url = hookIngestURL(meta.secret);
             row.target = meta.space ? "the whole space" : threadName[meta.thread_id] || "a group chat";
+            // The target thread id + whether I hold its key: hooksEvents needs
+            // the id to read the log, and the app needs `readable` to say
+            // honestly why a webhook aimed at a chat I'm not in shows nothing.
+            row.threadId = meta.thread_id;
+            row.readable = !!(meta.thread_id && threadKeyB64[meta.thread_id]);
           } catch {
             row.name = "(unreadable webhook)";
           }
@@ -5426,6 +5426,44 @@ setSetupBridge({
     } catch {
       return null;
     }
+  },
+  // One webhook's recent deliveries: read its TARGET thread's log and keep only
+  // this webhook's own type. There is no server-side webhook log to read (the
+  // server holds ciphertext, and the sidecar is write-only) — the encrypted
+  // thread log IS the log, so this is the only honest source.
+  //
+  // Every thread I'm a member of already has its key in memory (loadThreads
+  // unwraps them all at boot), so nothing needs opening first. A webhook aimed
+  // at a chat I'm NOT in is unreadable by construction; that returns
+  // `unreadable` so the app can say why instead of implying "never fired".
+  //
+  // Scans only the newest page (after=0 → the most recent 200 messages), so in
+  // a busy chat a quiet webhook can read as empty. `scanned` is returned so the
+  // app can disclose the bound rather than silently truncate.
+  hooksEvents: async ({ threadId, ns, limit = 5 }) => {
+    if (!threadId) return { unreadable: true };
+    if (!threadKeys[threadId]) return { unreadable: true };
+    const type = "webhooks." + ns;
+    let msgs = [];
+    try {
+      const r = await (
+        await fetch(
+          `/api/messages?token=${encodeURIComponent(session.token)}&thread=${encodeURIComponent(threadId)}&after=0&limit=200`,
+        )
+      ).json();
+      msgs = r.messages || [];
+    } catch {
+      return { error: "Couldn't read that chat's history — try again in a moment." };
+    }
+    const events = [];
+    for (const m of msgs) {
+      try {
+        const data = takeGossip(await decrypt(threadKeys[threadId], m.blob), false);
+        if (data && data.type === type) events.push({ id: m.id, ts: data.ts || 0, req: data.req || {} });
+      } catch {} // a message we can't open isn't ours to show
+    }
+    events.reverse(); // newest first
+    return { events: events.slice(0, limit), scanned: msgs.length };
   },
   hooksRemove: async (id) => {
     try {

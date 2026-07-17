@@ -163,7 +163,10 @@ in, so deploy is one file (no cgo).
   HTTP into encrypted `webhooks.<ns>` events posted into one thread; it is
   strictly write-only (no websocket, no message reads, no instance key).
   Stood up per instance by `lchat add-hooks`. Design + trust model:
-  `docs/webhooks.md`; management UI `web/static/apps/webhooks.js` (admin-only).
+  `docs/webhooks.md`; management UI `web/static/apps/webhooks.js` (admin-only),
+  reference consumer `web/static/apps/deploys.js` (claims `webhooks.deploys`).
+  A consumer folds only its OWN thread's log, so a webhook must target the same
+  thread its consumer app is added to.
 - `unfurl.go` — OpenGraph link previews (SSRF-guarded fetch + cache).
 - `linkscmd.go` — `lchat links run`, the `11ch.at` short-link redirector for
   message permalinks (issue #905): a bare apex request bounces to

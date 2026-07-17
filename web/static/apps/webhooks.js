@@ -67,6 +67,19 @@ export const app = defineApp({
     .${N.cls("note")} { font-size: 0.85em; margin: 8px 0 0; }
     .${N.cls("note-err")} { color: #c62828; }
     .${N.cls("note-ok")} { color: #2e7d32; }
+    .${N.cls("log")} { margin: 10px 0 0; padding: 10px 0 0; border-top: 1px solid var(--border, #ccc3); }
+    .${N.cls("log")} h4 { margin: 0 0 4px; font-size: 0.92em; }
+    .${N.cls("log-list")} { list-style: none; margin: 8px 0 0; padding: 0; }
+    .${N.cls("log-list")} li { padding: 6px 0; border-top: 1px solid var(--border, #ccc3); }
+    .${N.cls("log-head")} { display: flex; gap: 8px; align-items: baseline; justify-content: space-between; font-size: 0.82em; color: var(--muted, #777); }
+    .${N.cls("log-head")} code { font-size: 0.95em; }
+    /* A delivery body is arbitrary text from an outside service: never let it
+       widen the pane — wrap it and cap the height, scrolling inside. */
+    .${N.cls("log-body")} {
+      margin: 4px 0 0; padding: 6px 8px; border-radius: 6px; background: var(--bubble, #8881);
+      font-size: 0.8em; max-height: 160px; overflow: auto;
+      white-space: pre-wrap; overflow-wrap: anywhere;
+    }
   `,
 });
 
@@ -150,7 +163,7 @@ function hookCard(hk, el, ctx) {
 
   const meta = document.createElement("p");
   meta.className = N.cls("meta");
-  meta.textContent = `Event type: webhooks.${hk.ns || "?"} (posts to space thread)`;
+  meta.textContent = `Events: webhooks.${hk.ns || "?"} → ${hk.target || "a chat"}`;
 
   card.append(title, meta);
 
@@ -182,10 +195,8 @@ function hookCard(hk, el, ctx) {
   const logs = document.createElement("button");
   logs.type = "button";
   logs.textContent = "View events";
-  logs.setAttribute("aria-label", `View recent events for ${hk.name}`);
-  logs.onclick = () => {
-    showEventLog(hk, card, el, ctx);
-  };
+  logs.setAttribute("aria-label", `View recent deliveries for ${hk.name}`);
+  logs.onclick = () => showEventLog(hk, card);
   actions.appendChild(logs);
 
   const remove = document.createElement("button");
@@ -248,9 +259,31 @@ function createForm(el, ctx, bridge) {
   ns.placeholder = "github";
   ns.required = true;
 
+  const targetLabel = document.createElement("label");
+  targetLabel.textContent = "Post into";
+  targetLabel.htmlFor = N.cls("target");
+  const target = document.createElement("select");
+  target.id = N.cls("target");
+  const spaceOpt = document.createElement("option");
+  spaceOpt.value = "space";
+  spaceOpt.textContent = "The whole space (space thread)";
+  target.appendChild(spaceOpt);
+  bridge.hooksTargets().then((targets) => {
+    for (const t of targets) {
+      const o = document.createElement("option");
+      o.value = t.id;
+      o.textContent = t.name;
+      target.appendChild(o);
+    }
+  });
+
+  // The place choice IS the design choice, so name the trade-off here rather
+  // than leaving it to be discovered: an app folds only its OWN thread's log,
+  // so a consumer app can react only where the events actually land.
   const note = document.createElement("p");
   note.className = N.cls("meta");
-  note.textContent = "Webhooks always post events to the space thread. Add the webhook-monitor app to any chat to see relevant events there.";
+  note.textContent =
+    "The space thread is readable by everyone here, so its deliveries are the easiest to check. Pick a chat instead when you want an app in that chat to act on the events — an app only ever sees the thread it lives in.";
 
   const submit = document.createElement("button");
   submit.type = "submit";
@@ -259,7 +292,7 @@ function createForm(el, ctx, bridge) {
   feedback.className = N.cls("note");
   feedback.hidden = true;
 
-  form.append(nameLabel, name, nsLabel, ns, note, submit, feedback);
+  form.append(nameLabel, name, nsLabel, ns, targetLabel, target, note, submit, feedback);
 
   form.onsubmit = async (e) => {
     e.preventDefault();
@@ -273,6 +306,8 @@ function createForm(el, ctx, bridge) {
     const r = await bridge.hooksCreate({
       name: name.value.trim(),
       ns: nsVal,
+      threadId: target.value === "space" ? null : target.value,
+      space: target.value === "space",
     });
     if (r && r.ok) {
       paint(el, ctx); // the fresh list shows the new webhook + its URL
@@ -290,93 +325,75 @@ function show(elm, text, isErr) {
   elm.className = N.cls("note") + " " + (isErr ? N.cls("note-err") : N.cls("note-ok"));
 }
 
-function showEventLog(hk, card, el, ctx) {
-  const log = document.createElement("div");
-  log.className = N.cls("card");
-  log.style.marginTop = "8px";
+// The deliveries panel, opened from a card's "View events". There is no
+// server-side webhook log to read — the server holds ciphertext and the sidecar
+// is write-only — so the source is the TARGET THREAD'S OWN LOG, decrypted by the
+// bridge with a key this admin already holds. Which means a webhook aimed at a
+// chat this admin isn't in genuinely cannot be shown, and says so.
+const LOG_LIMIT = 5;
 
-  const title = document.createElement("h3");
-  title.textContent = `Recent events: webhooks.${hk.ns}`;
-  log.appendChild(title);
-
-  const info = document.createElement("p");
-  info.className = N.cls("meta");
-  info.textContent = "The 5 most recent webhook events are shown below. Open the webhook-monitor app for a complete history.";
-  log.appendChild(info);
-
-  const list = document.createElement("ul");
-  list.style.listStyle = "none";
-  list.style.margin = "8px 0 0 0";
-  list.style.padding = "0";
-
-  const events = JSON.parse(sessionStorage.getItem(`webhook-events-${hk.id}`) || "[]");
-  if (!events.length) {
-    const empty = document.createElement("p");
-    empty.className = N.cls("meta");
-    empty.textContent = "No events yet. When the webhook receives a request, it will appear here.";
-    list.appendChild(empty);
-  } else {
-    const recent = events.slice(0, 5);
-    for (const evt of recent) {
-      const item = document.createElement("li");
-      item.style.padding = "6px 0";
-      item.style.borderBottom = "1px solid var(--border)";
-
-      const time = new Date(evt.ts).toLocaleTimeString();
-      const method = evt.request?.method || "?";
-      const path = evt.request?.path || "/";
-
-      const text = document.createElement("div");
-      text.style.fontSize = "0.9em";
-      text.textContent = `${time} — ${method} ${path}`;
-
-      const body = document.createElement("div");
-      body.style.fontSize = "0.8em";
-      body.style.color = "var(--muted)";
-      body.style.marginTop = "2px";
-      const bodyPreview = evt.request?.body ? evt.request.body.substring(0, 50) : "(no body)";
-      body.textContent = bodyPreview.length < 50 ? bodyPreview : bodyPreview + "…";
-
-      item.append(text, body);
-      list.appendChild(item);
-    }
+async function showEventLog(hk, card) {
+  const existing = card.querySelector("." + N.cls("log"));
+  if (existing) {
+    existing.remove(); // the button toggles
+    return;
   }
 
-  log.appendChild(list);
+  const log = document.createElement("div");
+  log.className = N.cls("log");
+
+  const title = document.createElement("h4");
+  title.textContent = `Recent deliveries — webhooks.${hk.ns}`;
+  const status = para("Reading…");
+  log.append(title, status);
   card.appendChild(log);
 
-  const close = document.createElement("button");
-  close.type = "button";
-  close.textContent = "Close";
-  close.onclick = () => log.remove();
-  close.style.marginTop = "8px";
-  log.appendChild(close);
+  const r = await setupBridge().hooksEvents({ threadId: hk.threadId, ns: hk.ns, limit: LOG_LIMIT });
+
+  if (!r || r.unreadable) {
+    // Honest, not a shrug: name why, and what would fix it.
+    status.textContent = `Deliveries land in ${hk.target}, which you're not in — so they're encrypted to a key you don't hold. Join that chat to see them.`;
+    return;
+  }
+  if (r.error) {
+    status.textContent = r.error;
+    return;
+  }
+  if (!r.events.length) {
+    status.textContent = `Nothing yet in the last ${r.scanned.toLocaleString()} ${r.scanned === 1 ? "message" : "messages"} of ${hk.target}. Send a request to the URL above and reopen this.`;
+    return;
+  }
+
+  status.textContent = `The ${r.events.length === 1 ? "only delivery" : `${r.events.length} most recent deliveries`} in the last ${r.scanned.toLocaleString()} ${r.scanned === 1 ? "message" : "messages"} of ${hk.target}.`;
+
+  const list = document.createElement("ul");
+  list.className = N.cls("log-list");
+  for (const evt of r.events) list.appendChild(deliveryRow(evt));
+  log.appendChild(list);
 }
 
-function showThreadPicker(hk, card, el, ctx) {
-  const picker = document.createElement("div");
-  picker.className = N.cls("card");
-  picker.style.marginTop = "8px";
+// One delivery: when, what came in, and the body — the three things you check
+// when a webhook "isn't working".
+function deliveryRow(evt) {
+  const li = document.createElement("li");
 
-  const title = document.createElement("h3");
-  title.textContent = "Change target thread";
-  picker.appendChild(title);
+  const head = document.createElement("div");
+  head.className = N.cls("log-head");
+  const when = document.createElement("span");
+  when.textContent = evt.ts ? new Date(evt.ts).toLocaleString() : "(no timestamp)";
+  const what = document.createElement("code");
+  what.textContent = `${evt.req.method || "?"} ${evt.req.path || "/"}`;
+  head.append(when, what);
 
-  const info = document.createElement("p");
-  info.className = N.cls("meta");
-  info.textContent = `Current thread: ${hk.target || "space thread"}`;
-  picker.appendChild(info);
+  const body = document.createElement("pre");
+  body.className = N.cls("log-body");
+  body.textContent = evt.req.body_b64
+    ? "(binary body, base64url-encoded)"
+    : evt.req.body
+      ? evt.req.body
+      : "(empty body)";
 
-  const msg = document.createElement("p");
-  msg.className = N.cls("note") + " " + N.cls("note-err");
-  msg.textContent = "Changing the target thread requires removing and recreating this webhook (the server doesn't support updates yet). You can remove this webhook and create a new one with a different target.";
-  picker.appendChild(msg);
-
-  const closeBtn = document.createElement("button");
-  closeBtn.type = "button";
-  closeBtn.textContent = "Close";
-  closeBtn.onclick = () => picker.remove();
-  picker.appendChild(closeBtn);
-
-  card.appendChild(picker);
+  li.append(head, body);
+  return li;
 }
+
