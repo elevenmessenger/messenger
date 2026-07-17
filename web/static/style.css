@@ -520,3 +520,157 @@ button.dev-login span { color: var(--muted); font-size: 12.5px; }
   #app { grid-template-columns: 64px minmax(240px, 1fr) 1.4fr; }
   #sidebar .side-item span.label-text, #team-name, .side-title { display: none; }
 }
+
+/* ---- the Jelly look --------------------------------------------------------------
+   The Rails app's skin: a top bar, one full-page centered column, the view
+   switcher hanging off the list title, hover quick-actions on rows, and
+   comment bubbles inline in the thread. Same DOM as the classic three-pane
+   view — body.jelly-look flips the layout, app.js adds the few behaviours. */
+
+#topbar { display: none; }
+.back-btn, .follow-note, .row-actions { display: none; }
+.head-av .avatar { width: 20px; height: 20px; font-size: 9px; }
+.msg-head .head-av, .note-head .head-av { align-self: center; }
+.count-chip { background: var(--hover); border-color: var(--line); color: var(--muted); }
+
+body.jelly-look #app {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+}
+body.jelly-look #topbar {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 8px 20px;
+  border-bottom: 1px solid var(--line);
+  background: var(--pane);
+  flex: none;
+}
+#brand { display: inline-flex; align-items: center; gap: 8px; border: 0; background: transparent; cursor: pointer; font-size: 15px; }
+#brand-mark { font-size: 20px; }
+body.jelly-look #topbar-search {
+  flex: 1;
+  max-width: 540px;
+  margin: 0 auto;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 7px 16px;
+  background: var(--bg);
+}
+#topbar-actions { display: flex; gap: 4px; }
+#topbar-actions .ghost { border: 1px solid var(--line); border-radius: 8px; padding: 5px 10px; }
+
+body.jelly-look #sidebar { display: none; }
+body.jelly-look #list-pane {
+  width: 100%;
+  max-width: 920px;
+  margin: 0 auto;
+  border-right: none;
+  background: transparent;
+  padding: 10px 24px 48px;
+}
+body.jelly-look #search-bar { display: none; }
+body.jelly-look #list-head {
+  position: static;
+  border-bottom: none;
+  background: transparent;
+  padding: 14px 2px 10px;
+}
+body.jelly-look #list-title { cursor: pointer; font-size: 26px; }
+body.jelly-look #list-title::after { content: " ▾"; font-size: 15px; color: var(--muted); }
+body.jelly-look #list {
+  background: var(--pane);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+body.jelly-look .section-head { background: var(--bg); border-bottom: 1px solid var(--line); padding: 10px 16px 8px; }
+body.jelly-look .row { position: relative; padding: 12px 16px; }
+body.jelly-look .row:last-child { border-bottom: none; }
+body.jelly-look .row:hover .row-actions, body.jelly-look .row:focus-within .row-actions { display: flex; }
+body.jelly-look .row-actions {
+  position: absolute;
+  right: 12px;
+  top: 50%;
+  transform: translateY(-50%);
+  gap: 6px;
+  background: var(--pane);
+  box-shadow: -12px 0 12px var(--pane);
+  padding: 4px;
+  border-radius: 8px;
+}
+
+/* The view-switcher dropdown under the list title. */
+#list-head { position: relative; }
+.view-menu {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  z-index: 30;
+  min-width: 240px;
+  max-height: 60vh;
+  overflow-y: auto;
+  background: var(--pane);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, .18);
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+}
+.view-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  text-align: left;
+  border: 0;
+  background: transparent;
+  border-radius: 7px;
+  padding: 8px 10px;
+  cursor: pointer;
+}
+.view-menu-item:hover { background: var(--hover); }
+.view-menu-item.active { background: var(--selected); font-weight: 600; }
+.view-menu-title {
+  font-size: 11px;
+  letter-spacing: .08em;
+  text-transform: uppercase;
+  color: var(--muted);
+  padding: 10px 10px 4px;
+}
+
+/* Full-page conversation: list gives way, the thread takes the column. */
+body.jelly-look #detail-pane { display: none; }
+body.jelly-look.conv-open #list-pane { display: none; }
+body.jelly-look.conv-open #detail-pane {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-width: 880px;
+  margin: 0 auto;
+  overflow: hidden;
+}
+body.jelly-look #detail-empty { display: none; }
+body.jelly-look .back-btn { display: inline-flex; margin-bottom: 6px; color: var(--muted); }
+body.jelly-look #detail-head { padding: 18px 8px 6px; border-bottom: none; }
+body.jelly-look .detail-subject { font-size: 24px; }
+body.jelly-look .actions button.action { border-radius: 999px; padding: 6px 14px; }
+body.jelly-look #timeline { padding: 16px 8px; }
+body.jelly-look .follow-note {
+  display: block;
+  text-align: center;
+  color: var(--muted);
+  font-size: 13px;
+  padding: 14px 0 4px;
+}
+body.jelly-look #composer { border-top: none; background: transparent; padding: 8px 8px 28px; }
+
+/* Comments as bubbles in the thread, like Jelly. */
+body.jelly-look .note-card {
+  border: 1px solid var(--note-line);
+  border-radius: 14px;
+  max-width: 78%;
+  align-self: flex-start;
+}
+body.jelly-look .msg-card { border-radius: 12px; }

@@ -9,6 +9,16 @@
 </head>
 <body>
 <div id="app" data-team-name="__TEAM_NAME__">
+  <header id="topbar" aria-label="Top bar">
+    <button id="brand" class="ghost" title="Inbox"><span id="brand-mark" aria-hidden="true">🪼</span> <strong>__TEAM_NAME__</strong></button>
+    <input id="topbar-search" type="search" placeholder="Search mail…" aria-label="Search mail"
+           autocomplete="off" spellcheck="false">
+    <span id="topbar-actions">
+      <button id="topbar-compose" class="ghost" title="New conversation" aria-label="New conversation">✏️</button>
+      <button id="topbar-help" class="ghost" title="Keyboard shortcuts" aria-label="Keyboard shortcuts">?</button>
+      <button id="topbar-classic" class="ghost" title="Switch to classic look">Classic</button>
+    </span>
+  </header>
   <aside id="sidebar" aria-label="Views">
     <header id="team-head">
       <span id="team-name">__TEAM_NAME__</span>

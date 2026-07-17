@@ -347,6 +347,7 @@ function renderSidebar() {
     sideItem("Labels…", false, showLabelsModal),
     sideItem("Members", false, showMembersModal),
     sideItem("Profile", false, showProfileModal),
+    sideItem("✨ Jelly look", false, () => setLook("jelly")),
     sideItem(`Sign out (${state.boot.me.name})`, false, signOut)
   );
 }
@@ -356,8 +357,10 @@ function setView(v, opts = {}) {
   state.openId = null;
   state.composer = null;
   state.search = null;
+  document.body.classList.remove("conv-open");
   if (!opts.noPush) syncURL(viewPath(v));
   $("search-input").value = "";
+  $("topbar-search").value = "";
   $("search-foot").hidden = true;
   $("detail").hidden = true;
   $("detail-empty").hidden = false;
@@ -418,6 +421,7 @@ async function loadList() {
 }
 
 function renderRow(c) {
+  const me = state.boot.me.id;
   const chips = [];
   for (const lid of c.label_ids || []) {
     const l = labelById(lid);
@@ -426,13 +430,32 @@ function renderRow(c) {
   for (const mid of c.assignee_ids || []) {
     chips.push(el("span", { class: "chip assignee-chip", title: "Assigned" }, memberName(mid)));
   }
+  if (c.messages_count > 1) {
+    chips.push(el("span", { class: "chip count-chip", title: countLabel(c.messages_count - 1, "reply", "replies") },
+      `💬 ${(c.messages_count - 1).toLocaleString()}`));
+  }
+  const quickAct = (fn) => (e) => { e.stopPropagation(); fn().then(loadList).catch(die); };
+  const quick = el("div", { class: "row-actions", "aria-label": "Quick actions" },
+    (c.assignee_ids || []).includes(me) ? null
+      : el("button", { class: "action", onclick: quickAct(() => api.post(`/api/conversations/${c.id}/assign`, { member_id: me, on: true })) }, "I got this"),
+    el("button", { class: "action", onclick: quickAct(() => api.post(`/api/conversations/${c.id}/status`, { status: "archived" })) }, "Archive"),
+  );
   const av = avatarEl("c", c.contact?.id, c._who, c.contact?.email);
-  const row = el("button", {
+  // A div, not a button: the quick actions nest real buttons inside it.
+  const row = el("div", {
     class: "row" + (c.unread ? " unread" : ""),
     role: "listitem",
+    tabindex: "0",
     dataset: { id: c.id }, // keyboard cursor (j/k) walks these
     "aria-current": state.openId === c.id ? "true" : "false",
-    onclick: () => openConversation(c.id),
+    onclick: () => openConversation(c.id).catch(die),
+    onkeydown: (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        e.stopPropagation();
+        openConversation(c.id).catch(die);
+      }
+    },
   },
     av,
     el("div", { class: "row-main" },
@@ -444,6 +467,7 @@ function renderRow(c) {
       el("span", { class: "row-time" }, relTime(c.last_message_at)),
       el("div", { class: "row-chips" }, chips),
     ),
+    quick,
   );
   return row;
 }
@@ -454,6 +478,7 @@ async function openConversation(id, opts = {}) {
   const data = await api.get(`/api/conversations/${id}`);
   state.openId = id;
   state.detail = data;
+  document.body.classList.add("conv-open");
   if (!opts.silent) {
     if (!opts.noPush) syncURL(`/conversations/${id}`);
     api.post(`/api/conversations/${id}/read`).catch(() => {});
@@ -482,6 +507,7 @@ async function renderDetail(opts = {}) {
 
   const head = $("detail-head");
   head.replaceChildren(
+    el("button", { class: "ghost back-btn", onclick: closeDetail }, "← Back"),
     el("h2", { class: "detail-subject" }, subject),
     el("div", { class: "detail-meta" },
       el("span", { class: "status-badge" },
@@ -536,6 +562,10 @@ async function renderDetail(opts = {}) {
     else if (item.kind === "note") timeline.append(await renderNote(item.c));
     else timeline.append(el("div", { class: "activity-line" }, describeActivity(item.a) + " · " + relTime(item.a.created_at)));
   }
+  // Jelly's quiet reassurance line under the thread.
+  timeline.append(el("div", { class: "follow-note" },
+    assignedToMe ? "This one’s yours — replies land back here." : "You’re following along."));
+
   // A #message-N / #note-N deep link lands on its card; otherwise, newest last.
   const anchored = /^#(message|note)-\d+$/.test(location.hash) && !opts.silent
     ? timeline.querySelector(location.hash) : null;
@@ -560,8 +590,12 @@ async function renderMessage(m, contacts) {
   const detailLine = body
     ? `${body.from?.email || ""}${body.to?.length ? " → " + body.to.map((t) => t.email).join(", ") : ""}`
     : "";
+  const headAv = m.inbound
+    ? (m.contact_id ? avatarEl("c", m.contact_id, who, contacts?.[m.contact_id]?.email) : null)
+    : (m.member_id ? avatarEl("m", m.member_id, who, memberById(m.member_id)?.email) : null);
   const card = el("div", { class: "msg-card" + (m.inbound ? "" : " outbound"), id: `message-${m.id}` },
     el("div", { class: "msg-head" },
+      headAv ? el("span", { class: "head-av" }, headAv) : null,
       el("span", { class: "msg-who" }, who),
       m.autoresponse ? el("span", { class: "chip assignee-chip" }, "auto") : null,
       el("span", { class: "msg-detail" }, detailLine),
@@ -615,6 +649,7 @@ async function renderNote(c) {
   const body = await unseal(c.sealed);
   return el("div", { class: "note-card", id: `note-${c.id}` },
     el("div", { class: "note-head" },
+      el("span", { class: "head-av" }, avatarEl("m", c.member_id, memberName(c.member_id), memberById(c.member_id)?.email)),
       el("span", { class: "note-who" }, memberName(c.member_id)),
       el("span", {}, "internal note"),
       el("span", { class: "note-time", title: fullTime(c.created_at) }, relTime(c.created_at)),
@@ -1544,6 +1579,76 @@ async function refreshBoot() {
   renderSidebar();
 }
 
+// ---- the Jelly look ---------------------------------------------------------------
+// Two skins over one DOM: the classic three-pane mail client, and the Rails
+// app's full-page centered look (top bar, view switcher on the list title,
+// one thing on screen at a time). The switch is a body class + localStorage
+// preference; style.css carries the differences, these are the behavioural
+// extras.
+
+function jellyLook() {
+  return (localStorage.getItem("jelly_look") || "jelly") === "jelly";
+}
+
+function setLook(look) {
+  localStorage.setItem("jelly_look", look);
+  applyLook();
+  renderSidebar();
+}
+
+function applyLook() {
+  document.body.classList.toggle("jelly-look", jellyLook());
+}
+
+function showViewMenu() {
+  const menu = el("div", { class: "view-menu", role: "menu" });
+  const item = (label, active, go, extra) =>
+    el("button", {
+      class: "view-menu-item" + (active ? " active" : ""), role: "menuitem",
+      onclick: () => { menu.remove(); go(); },
+    }, extra, label);
+  menu.append(
+    ...VIEWS.map(([kind, label]) =>
+      item(label, state.view.kind === kind && !state.view.label && !state.view.mailbox, () => setView({ kind }))),
+    (state.boot.mailboxes || []).length ? el("div", { class: "view-menu-title" }, "Mailboxes") : null,
+    ...(state.boot.mailboxes || []).map((mb) =>
+      item(mb.name, state.view.mailbox === mb.id, () => setView({ kind: "inbox", mailbox: mb.id }))),
+    (state.boot.labels || []).length ? el("div", { class: "view-menu-title" }, "Labels") : null,
+    ...(state.boot.labels || []).map((l) =>
+      item(l.name, state.view.label === l.id, () => setView({ kind: "all", label: l.id }),
+        el("span", { class: `chip label-${l.color}`, "aria-hidden": "true" }, "●"))),
+  );
+  $("list-head").append(menu);
+  const dismiss = (e) => {
+    if (!menu.contains(e.target)) { menu.remove(); document.removeEventListener("click", dismiss, true); }
+  };
+  setTimeout(() => document.addEventListener("click", dismiss, true), 0);
+  menu.querySelector("button")?.focus();
+}
+
+$("brand").addEventListener("click", () => setView({ kind: "inbox" }));
+$("topbar-compose").addEventListener("click", () => showComposeModal());
+$("topbar-help").addEventListener("click", () => showShortcutHelp());
+$("topbar-classic").addEventListener("click", () => setLook("classic"));
+$("list-title").addEventListener("click", () => {
+  if (document.body.classList.contains("jelly-look")) showViewMenu();
+});
+// The top-bar search proxies the (hidden) list-pane search so one code path
+// owns querying, highlighting, and the sealed index.
+$("topbar-search").addEventListener("input", () => {
+  $("search-input").value = $("topbar-search").value;
+  $("search-input").dispatchEvent(new Event("input"));
+});
+$("topbar-search").addEventListener("keydown", (e) => {
+  if (e.key === "Escape") {
+    e.stopPropagation();
+    $("topbar-search").value = "";
+    $("search-input").value = "";
+    clearSearch();
+  }
+});
+applyLook();
+
 // ---- keyboard shortcuts ---------------------------------------------------------
 // Jelly's set, verbatim where the feature exists here: j/k move the list
 // cursor, o/Enter opens, u/Esc goes back, e archives, ! spams, r replies,
@@ -1581,6 +1686,7 @@ function moveCursor(delta) {
 function closeDetail() {
   state.openId = null;
   state.composer = null;
+  document.body.classList.remove("conv-open");
   syncURL(viewPath());
   $("detail").hidden = true;
   $("detail-empty").hidden = false;
@@ -1656,7 +1762,10 @@ document.addEventListener("keydown", (e) => {
       else showComposeModal();
       break;
     case "z": undoSend(); break;
-    case "/": e.preventDefault(); $("search-input").focus(); break;
+    case "/":
+      e.preventDefault();
+      (document.body.classList.contains("jelly-look") ? $("topbar-search") : $("search-input")).focus();
+      break;
     case "?": showShortcutHelp(); break;
   }
 });
