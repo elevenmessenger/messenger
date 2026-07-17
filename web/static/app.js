@@ -89,14 +89,24 @@ function searchCtx() {
 
 async function pollUpdates() {
   try {
-    const { seq } = await api.get("/api/updates");
-    if (seq !== state.seq) {
-      state.seq = seq;
-      ensureIndex(searchCtx()).then(() => {
-        if (state.search) return doSearch(state.search);
-      }).catch(() => {});
-      if (!state.search) await loadList();
-      if (state.openId) await openConversation(state.openId, { silent: true });
+    const upd = await api.get("/api/updates?since=" + encodeURIComponent(state.seq || 0));
+    const convs = upd.conversations || [];
+    if (upd.seq === state.seq || (!convs.length && !upd.boot)) {
+      state.seq = upd.seq;
+      return;
+    }
+    state.seq = upd.seq;
+    if (upd.boot) await refreshBoot(); // roster/labels/mailboxes/settings moved
+    ensureIndex(searchCtx()).then(() => {
+      if (state.search) return doSearch(state.search);
+    }).catch(() => {});
+    if (!state.search) {
+      if (state.view.kind === "activity") await loadActivity();
+      else if (convs.length) await loadList();
+    }
+    // The open conversation reloads ONLY if it is one of the changed ones.
+    if (state.openId && convs.includes(state.openId)) {
+      await openConversation(state.openId, { silent: true });
     }
   } catch (err) {
     if (err instanceof ApiError && err.status === 401) die(err);
@@ -185,7 +195,7 @@ function renderSearchGroup(g, terms) {
 
 const VIEWS = [
   ["inbox", "Inbox"], ["all", "All Mail"], ["sent", "Sent"], ["snoozed", "Snoozed"],
-  ["archived", "Archived"], ["spam", "Spam"], ["trash", "Trash"],
+  ["archived", "Archived"], ["spam", "Spam"], ["trash", "Trash"], ["activity", "Activity"],
 ];
 
 function sideItem(label, current, onclick, extra) {
@@ -293,6 +303,7 @@ function viewTitle() {
 
 async function loadList() {
   if (state.search) return; // an active search owns the list pane
+  if (state.view.kind === "activity") return loadActivity();
   const { conversations } = await api.get("/api/conversations?" + viewQuery());
   state.conversations = conversations;
   $("list-title").textContent = viewTitle();
@@ -543,6 +554,57 @@ function describeActivity(a) {
     case "shared_with_support": return `${actor} shared this conversation with support${meta.expires_at ? " until " + fullTime(meta.expires_at) : ""}`;
     case "support_share_revoked": return `${actor} revoked a support share`;
     default: return null; // message events render as cards
+  }
+}
+
+const FEED_ONLY_KINDS = {
+  received_new_message: () => "New conversation received",
+  received_reply: () => "New reply received",
+  message_sent: (a) => `${memberName(a.actor_id)} started a conversation`,
+  reply_sent: (a) => `${memberName(a.actor_id)} replied`,
+  comment_added: (a) => `${memberName(a.actor_id)} commented`,
+};
+
+async function loadActivity() {
+  const { activities, conversations } = await api.get("/api/activity?limit=150");
+  $("list-title").textContent = "Activity";
+  $("list-count").textContent = countLabel(activities.length, "event");
+  // Decrypt the touched conversations' subjects up front.
+  const subjects = {};
+  await Promise.all(Object.entries(conversations).map(async ([id, sealed]) => {
+    subjects[id] = (await unseal(sealed))?.subject || "(no subject)";
+  }));
+  const list = $("list");
+  list.replaceChildren();
+  if (!activities.length) {
+    list.append(el("div", { class: "empty-note" }, "Nothing has happened yet."));
+    return;
+  }
+  let lastDay = "";
+  for (const a of activities) {
+    const day = new Date(a.created_at).toLocaleDateString(undefined, { weekday: "long", month: "short", day: "numeric" });
+    if (day !== lastDay) {
+      lastDay = day;
+      list.append(el("div", { class: "section-head" }, day));
+    }
+    const text = describeActivity(a) || FEED_ONLY_KINDS[a.kind]?.(a) || a.kind.replace(/_/g, " ");
+    const who = a.actor_id ? memberName(a.actor_id) : "Jelly";
+    const av = el("div", { class: "avatar", "aria-hidden": "true" }, initials(who, ""));
+    av.style.background = `hsl(${hueOf(who)} 45% 45%)`;
+    list.append(el("button", {
+      class: "row activity-row",
+      role: "listitem",
+      onclick: () => openConversation(a.conversation_id),
+    },
+      av,
+      el("div", { class: "row-main" },
+        el("div", { class: "row-subject" }, text),
+        el("div", { class: "row-preview" }, subjects[a.conversation_id] || ""),
+      ),
+      el("div", { class: "row-side" },
+        el("span", { class: "row-time", title: fullTime(a.created_at) }, relTime(a.created_at)),
+      ),
+    ));
   }
 }
 

@@ -312,6 +312,7 @@ func (s *Server) handler() http.Handler {
 	// Member API.
 	mux.HandleFunc("GET /api/boot", s.auth(s.handleBoot))
 	mux.HandleFunc("GET /api/updates", s.auth(s.handleUpdates))
+	mux.HandleFunc("GET /api/activity", s.auth(s.handleActivityFeed))
 	mux.HandleFunc("GET /api/conversations", s.auth(s.handleConversations))
 	mux.HandleFunc("POST /api/conversations", s.auth(s.handleCompose))
 	mux.HandleFunc("GET /api/conversations/{id}", s.auth(s.handleConversation))
@@ -521,12 +522,101 @@ func (s *Server) handleBoot(w http.ResponseWriter, r *http.Request, m *Member) {
 		"account_addresses": addrs,
 		"relay":             s.postmarkToken != "",
 		"dev":               s.devLoginsPath != "",
-		"seq":               s.getConfig("seq"),
+		"seq":               s.changeSeq(),
 	})
 }
 
+// handleUpdates tells a polling client what moved since its last seq: which
+// conversations, and whether team structure (roster/labels/mailboxes/
+// settings) changed — so an open, unrelated conversation never reloads.
 func (s *Server) handleUpdates(w http.ResponseWriter, r *http.Request, m *Member) {
-	writeJSON(w, map[string]string{"seq": s.getConfig("seq")})
+	since, _ := strconv.ParseInt(r.URL.Query().Get("since"), 10, 64)
+	seq := since
+	convs := []int64{}
+	boot := false
+	rows, err := s.db.Query(`SELECT seq, scope, COALESCE(conversation_id,0) FROM changes WHERE seq>? ORDER BY seq`, since)
+	if err == nil {
+		seen := map[int64]bool{}
+		for rows.Next() {
+			var sq, convID int64
+			var scope string
+			rows.Scan(&sq, &scope, &convID)
+			seq = sq
+			if scope == "boot" {
+				boot = true
+			} else if convID != 0 && !seen[convID] {
+				seen[convID] = true
+				convs = append(convs, convID)
+			}
+		}
+		rows.Close()
+	}
+	writeJSON(w, map[string]any{"seq": seq, "conversations": convs, "boot": boot})
+}
+
+// handleActivityFeed is the team-wide activity view: every logged event
+// across all conversations, newest first, with sealed subjects for display.
+func (s *Server) handleActivityFeed(w http.ResponseWriter, r *http.Request, m *Member) {
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	if limit <= 0 || limit > 300 {
+		limit = 100
+	}
+	before, _ := strconv.ParseInt(r.URL.Query().Get("before"), 10, 64)
+	q := `SELECT id,conversation_id,kind,COALESCE(actor_member_id,0),COALESCE(object_id,0),meta,created_at FROM activities`
+	args := []any{}
+	if before > 0 {
+		q += ` WHERE id<?`
+		args = append(args, before)
+	}
+	q += ` ORDER BY id DESC LIMIT ?`
+	args = append(args, limit)
+
+	type feedRow struct {
+		ID             int64           `json:"id"`
+		ConversationID int64           `json:"conversation_id"`
+		Kind           string          `json:"kind"`
+		ActorID        int64           `json:"actor_id,omitempty"`
+		ObjectID       int64           `json:"object_id,omitempty"`
+		Meta           json.RawMessage `json:"meta"`
+		CreatedAt      int64           `json:"created_at"`
+	}
+	out := []feedRow{}
+	convIDs := map[int64]bool{}
+	rows, err := s.db.Query(q, args...)
+	if err != nil {
+		http.Error(w, "query failed", http.StatusInternalServerError)
+		return
+	}
+	for rows.Next() {
+		var fr feedRow
+		var meta string
+		rows.Scan(&fr.ID, &fr.ConversationID, &fr.Kind, &fr.ActorID, &fr.ObjectID, &meta, &fr.CreatedAt)
+		fr.Meta = json.RawMessage(meta)
+		out = append(out, fr)
+		convIDs[fr.ConversationID] = true
+	}
+	rows.Close()
+
+	subjects := map[int64]string{}
+	if len(convIDs) > 0 {
+		ids := make([]any, 0, len(convIDs))
+		ph := make([]string, 0, len(convIDs))
+		for id := range convIDs {
+			ids = append(ids, id)
+			ph = append(ph, "?")
+		}
+		srows, _ := s.db.Query(`SELECT id, subject_sealed FROM conversations WHERE id IN (`+strings.Join(ph, ",")+`)`, ids...)
+		if srows != nil {
+			for srows.Next() {
+				var id int64
+				var sealed string
+				srows.Scan(&id, &sealed)
+				subjects[id] = sealed
+			}
+			srows.Close()
+		}
+	}
+	writeJSON(w, map[string]any{"activities": out, "conversations": subjects})
 }
 
 // ---- conversations: list & detail --------------------------------------------
@@ -820,7 +910,7 @@ func (s *Server) handleAssign(w http.ResponseWriter, r *http.Request, m *Member)
 			s.logActivity(id, kind, m.ID, req.MemberID, "", at)
 		}
 	}
-	s.bump()
+	s.bumpConv(id)
 	writeJSON(w, map[string]bool{"ok": true})
 }
 
@@ -842,7 +932,7 @@ func (s *Server) handleIgnore(w http.ResponseWriter, r *http.Request, m *Member)
 	} else {
 		s.db.Exec(`DELETE FROM ignores WHERE conversation_id=? AND member_id=?`, id, m.ID)
 	}
-	s.bump()
+	s.bumpConv(id)
 	writeJSON(w, map[string]bool{"ok": true})
 }
 
@@ -878,7 +968,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request, m *Member)
 				s.logActivity(id, "contact_blocked", m.ID, contactID, "", at)
 			}
 		}
-		s.bump()
+		s.bumpConv(id)
 	}
 	writeJSON(w, map[string]bool{"ok": true})
 }
@@ -903,7 +993,7 @@ func (s *Server) handleSnooze(w http.ResponseWriter, r *http.Request, m *Member)
 	if n, _ := res.RowsAffected(); n > 0 {
 		meta, _ := json.Marshal(map[string]int64{"until": req.Until})
 		s.logActivity(id, "snoozed", m.ID, 0, string(meta), at)
-		s.bump()
+		s.bumpConv(id)
 	}
 	writeJSON(w, map[string]bool{"ok": true})
 }
@@ -927,8 +1017,8 @@ func (s *Server) wakeSnoozed() int {
 		s.db.Exec(`UPDATE conversations SET status='open', snoozed_until=NULL, status_changed_at=? WHERE id=?`, at, id)
 		s.logActivity(id, "unsnoozed", 0, 0, `{"cause":"timer"}`, at)
 	}
-	if len(ids) > 0 {
-		s.bump()
+	for _, id := range ids {
+		s.bumpConv(id)
 	}
 	return len(ids)
 }
@@ -1037,7 +1127,7 @@ func (s *Server) handleConversationLabel(w http.ResponseWriter, r *http.Request,
 			s.logActivity(id, "unlabeled", m.ID, req.LabelID, "", at)
 		}
 	}
-	s.bump()
+	s.bumpConv(id)
 	writeJSON(w, map[string]bool{"ok": true})
 }
 
@@ -1062,7 +1152,8 @@ func (s *Server) handleComment(w http.ResponseWriter, r *http.Request, m *Member
 	}
 	at := now()
 	s.db.Exec(`INSERT INTO comments(conversation_id,member_id,sealed,created_at) VALUES(?,?,?,?)`, id, m.ID, req.Sealed, at)
-	s.bump()
+	s.logActivity(id, "comment_added", m.ID, 0, "", at)
+	s.bumpConv(id)
 	writeJSON(w, map[string]bool{"ok": true})
 }
 

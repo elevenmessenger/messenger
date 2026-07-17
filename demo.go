@@ -414,6 +414,7 @@ func (s *Server) buildDemoConversation(c *demoConversation, d *demoFile, memberB
 			}
 			s.db.Exec(`INSERT INTO comments(conversation_id,member_id,sealed,created_at) VALUES(?,?,?,?)`,
 				convID, member(ev.By), sealed, atMs)
+			s.logActivity(convID, "comment_added", member(ev.By), 0, "", atMs)
 		case "assignment":
 			if convID == 0 {
 				continue

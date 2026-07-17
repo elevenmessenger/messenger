@@ -218,6 +218,15 @@ func migrate(db *sql.DB) error {
 			updated_at INTEGER NOT NULL,
 			PRIMARY KEY (conversation_id, member_id)
 		)`,
+		// The change log the client polls: each mutation records its scope so
+		// clients reload only what moved (a conversation id, or 'boot' for
+		// roster/labels/mailboxes/settings shifts) instead of everything.
+		`CREATE TABLE IF NOT EXISTS changes (
+			seq INTEGER PRIMARY KEY AUTOINCREMENT,
+			scope TEXT NOT NULL,           -- 'conv' | 'boot'
+			conversation_id INTEGER,
+			at INTEGER NOT NULL
+		)`,
 		// Support share grants (support.go): one conversation's messages,
 		// re-sealed IN THE BROWSER to the vendor's support public key. Opaque
 		// to this server like everything else; the expiry is duplicated inside
@@ -266,11 +275,32 @@ func (s *Server) setConfig(key, value string) error {
 	return err
 }
 
-// bump advances the team-wide change counter the web client long-polls
-// against; every mutating handler calls it once.
-func (s *Server) bump() {
-	s.db.Exec(`INSERT INTO config(key,value) VALUES('seq','1')
-		ON CONFLICT(key) DO UPDATE SET value=CAST(CAST(value AS INTEGER)+1 AS TEXT)`)
+// bumpConv records that one conversation changed; bumpBoot that team-level
+// structure (roster, labels, mailboxes, settings) did. Clients poll
+// /api/updates?since= and reload only the scopes that moved. bump() is the
+// legacy coarse form, kept for call sites where no better scope exists.
+func (s *Server) bumpConv(convID int64) {
+	s.db.Exec(`INSERT INTO changes(scope,conversation_id,at) VALUES('conv',?,?)`, convID, now())
+	s.pruneChanges()
+}
+
+func (s *Server) bumpBoot() {
+	s.db.Exec(`INSERT INTO changes(scope,at) VALUES('boot',?)`, now())
+	s.pruneChanges()
+}
+
+func (s *Server) bump() { s.bumpBoot() }
+
+func (s *Server) pruneChanges() {
+	s.db.Exec(`DELETE FROM changes WHERE seq < (SELECT COALESCE(MAX(seq),0) FROM changes) - 500`)
+}
+
+// changeSeq is the newest change id — what /api/boot hands the client to poll
+// from.
+func (s *Server) changeSeq() int64 {
+	var seq int64
+	s.db.QueryRow(`SELECT COALESCE(MAX(seq),0) FROM changes`).Scan(&seq)
+	return seq
 }
 
 func now() int64 { return time.Now().UnixMilli() }

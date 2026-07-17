@@ -167,7 +167,7 @@ func (s *Server) handleReply(w http.ResponseWriter, r *http.Request, m *Member) 
 	s.db.Exec(`INSERT INTO reads(conversation_id,member_id,last_seen_at) VALUES(?,?,?)
 		ON CONFLICT(conversation_id,member_id) DO UPDATE SET last_seen_at=excluded.last_seen_at`, convID, m.ID, at+1)
 	s.db.Exec(`DELETE FROM drafts WHERE conversation_id=? AND member_id=?`, convID, m.ID)
-	s.bump()
+	s.bumpConv(convID)
 	writeJSON(w, map[string]any{"id": msgID, "relayed": s.postmarkToken != ""})
 }
 
@@ -256,7 +256,7 @@ func (s *Server) handleCompose(w http.ResponseWriter, r *http.Request, m *Member
 	}
 	s.logActivity(convID, "message_sent", m.ID, 0, "", at)
 	s.db.Exec(`INSERT INTO reads(conversation_id,member_id,last_seen_at) VALUES(?,?,?)`, convID, m.ID, at+1)
-	s.bump()
+	s.bumpConv(convID)
 	writeJSON(w, map[string]any{"id": convID, "relayed": s.postmarkToken != ""})
 }
 

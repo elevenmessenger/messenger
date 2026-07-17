@@ -278,7 +278,7 @@ func (s *Server) ingestInbound(e *inboundEmail) (convID, msgID int64, isNew bool
 	if isNew && !spam && !e.AutoSubmitted {
 		s.maybeAutorespond(convID, msgID, contactID, e, at)
 	}
-	s.bump()
+	s.bumpConv(convID)
 	return convID, msgID, isNew, nil
 }
 

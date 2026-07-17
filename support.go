@@ -69,7 +69,7 @@ func (s *Server) handleSupportShareCreate(w http.ResponseWriter, r *http.Request
 	id, _ := res.LastInsertId()
 	meta, _ := json.Marshal(map[string]int64{"share_id": id, "expires_at": req.ExpiresAt})
 	s.logActivity(convID, "shared_with_support", m.ID, id, string(meta), at)
-	s.bump()
+	s.bumpConv(convID)
 	writeJSON(w, map[string]int64{"id": id})
 }
 
@@ -109,7 +109,7 @@ func (s *Server) handleSupportShareRevoke(w http.ResponseWriter, r *http.Request
 	}
 	s.db.Exec(`DELETE FROM support_shares WHERE id=?`, id)
 	s.logActivity(convID, "support_share_revoked", m.ID, id, "", now())
-	s.bump()
+	s.bumpConv(convID)
 	writeJSON(w, map[string]bool{"ok": true})
 }
 
