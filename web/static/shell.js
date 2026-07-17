@@ -49,7 +49,7 @@ import {
   appReloadMessage,
 } from "/static/ui.js";
 import { richTokens, blockTokens, firstLink, replySnippet, formatBytes, autoGroupTitle, nameList, membershipLine, emojiOnlyCount, youtubeId, relTime } from "/static/format.js";
-import { emojify, emojiMatches } from "/static/emoji.js";
+import { emojify } from "/static/emoji.js";
 import { startBootScene, finishBootScene } from "/static/bootscene.js";
 import { processImage, videoMeta } from "/static/media.js";
 import { plainText as mdPlainText } from "/static/markdown.js";
@@ -103,7 +103,10 @@ import {
   setSpaceThreadResolver,
   setSpaceInstallPolicy,
   setInstanceOpener,
+  setAppThreadLookup,
   mentionableApps,
+  completionTriggersFor,
+  completionItemsFor,
   emitAppEvent,
   messageActionsFor,
   renderInline as renderAppLine,
@@ -1516,10 +1519,14 @@ function installNativeBridge() {
     // as the web menu (composerToken + typeaheadItems). caret is a UTF-16
     // offset, matching JS string indexing. Returns {start, items} or null.
     typeahead(text, caret) {
-      const tok = composerToken(text, caret);
+      const tok = composerToken(text, caret, completionTriggersFor(activeId));
       if (!tok) return null;
       const items = typeaheadItems(tok).map((it) => ({
-        label: it.glyph ? `${it.glyph} :${it.code}:` : it.name,
+        // Generic completion rows (including `:` emoji) carry glyph + name;
+        // commands retain their command+args label, mentions their plain name.
+        label: it.command
+          ? it.command + (it.args ? ` ${it.args}` : "")
+          : it.glyph ? `${it.glyph} ${it.name}` : it.name,
         insert: it.insert,
       }));
       return items.length ? { start: tok.start, items } : null;
@@ -4876,9 +4883,12 @@ setChatAppHost({
     const chips = sanitizeActions(actions);
     return chips.length ? buildActionChips(chips) : null;
   },
-  // Typeahead: the original candidate ranking (emoji + roster mentions) and the
-  // original avatar element for mention rows — one source, identical results.
+  // Typeahead: app completions plus the original command/@ ranking and avatar
+  // element for mention rows — one source, identical web/native results.
+  // typeaheadTriggers is the extra app-registered trigger characters for the
+  // active thread (defineApp `completions`), handed to composerToken.
   typeaheadItems: (tok) => typeaheadItems(tok),
+  typeaheadTriggers: () => completionTriggersFor(activeId),
   taAvatar: (name, userId) => avatarEl(name, () => avatarFor(userId)),
   // Native shell (iOS/macOS webview) integration: whether we're embedded, the
   // channel back to the shell (reply banner / staged / error state), and the
@@ -5210,6 +5220,9 @@ setDefaultBot(() => {
 // as the "/" typeahead).
 setThreadHasBot((id) => threadHasBot(id));
 setThreadOwner((id) => threadApp[id] || null); // scopes local + default commands to an app's own thread
+// Completions may fall back through the places hierarchy to an EXISTING
+// personal copy, but a keystroke must never invoke resolveAppThread/create one.
+setAppThreadLookup((name) => Object.keys(threadApp).find((id) => threadApp[id] === name) || null);
 // Which threads can host shared app instances — gates "@here" and the typeahead's
 // shared/personal hints to group chats.
 setThreadIsGroup((id) => {
@@ -8075,8 +8088,12 @@ function typeaheadItems(tok) {
       .slice(0, 8)
       .map((c) => ({ command: c.name, desc: c.desc, args: c.args, insert: c.name + " " }));
   }
-  if (tok.kind === "emoji") {
-    return emojiMatches(tok.query, 8).map((m) => ({ glyph: m.emoji, code: m.code, insert: m.emoji }));
+  if (tok.kind === "app") {
+    // Every app trigger — including `:` from the place-less Emoji app — takes
+    // this one path. Each app reads its nearest already-loaded instance
+    // (chat → space → personal), and `content` is the exact insertion.
+    return completionItemsFor(activeId, tok.trigger, tok.query)
+      .map((c) => ({ name: c.name, detail: c.detail, glyph: c.glyph, insert: c.content }));
   }
   const q = tok.query.toLowerCase();
   // Apps added to THIS chat — plus space-wide installs, mentionable in every

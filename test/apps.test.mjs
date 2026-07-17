@@ -19,6 +19,9 @@ import {
   setCurrentUser,
   setThreadHasBot,
   setThreadOwner,
+  setAppThreadLookup,
+  completionTriggersFor,
+  completionItemsFor,
   defaultCommandFor,
   setToast,
   messageActionsFor,
@@ -1806,6 +1809,83 @@ await test("@here on a chat-only app is stripped, never folded into the command'
   assert.equal(create.event.q, "Pizza?", "@here stripped from the poll question");
   setThreadIsGroup(null);
   resetThread("grpHere");
+});
+
+// Completion candidates follow the same nearest-copy hierarchy as commands.
+// One all-places fixture lets each source carry a distinct folded value.
+const customEmojiFixture = defineApp({
+  name: "custom-emoji-fixture",
+  title: "Custom emoji fixture",
+  glyph: "🙂",
+  places: ["chat"],
+  initialState: () => ({}),
+  events: {},
+  completions: {
+    trigger: ":",
+    items: (state, query) => {
+      void state;
+      return "party_pack".includes((query || "").toLowerCase())
+        ? [{ name: ":party_pack:", content: "🪩", glyph: "🪩", detail: "This chat" }]
+        : [];
+    },
+  },
+  render() {},
+});
+
+const completionFixture = defineApp({
+  name: "completion-fixture",
+  title: "Completion fixture",
+  glyph: "#",
+  places: ["you", "chat", "space"],
+  initialState: () => ({ value: "empty" }),
+  events: {
+    "completion-fixture.set": (s, e) => ({ value: e.value }),
+  },
+  completions: {
+    trigger: "#",
+    items: (state) => [{ name: state?.value || "empty", content: state?.value || "empty" }],
+  },
+  render() {},
+});
+
+await test("completion candidates use this chat, then space, then personal — one nearest copy per app", () => {
+  resetThread("completion-chat");
+  resetThread("completion-other");
+  resetThread("completion-space");
+  resetThread("completion-personal");
+  foldEvent("completion-chat", { type: "groupapps.add", app: completionFixture.name }, { id: 30001, ts: 1 });
+  foldEvent("completion-chat", { type: "completion-fixture.set", value: "chat" }, { id: 30002, ts: 2 });
+  foldEvent("completion-space", { type: "spaceapps.add", app: completionFixture.name }, { id: 30003, ts: 3 });
+  foldEvent("completion-space", { type: "completion-fixture.set", value: "space" }, { id: 30004, ts: 4 });
+  foldEvent("completion-personal", { type: "completion-fixture.set", value: "personal" }, { id: 30005, ts: 5 });
+  setSpaceThread(() => "completion-space");
+  setAppThreadLookup((name) => name === completionFixture.name ? "completion-personal" : null);
+  setThreadOwner((id) => id === "completion-personal" ? completionFixture.name : null);
+
+  assert.ok(completionTriggersFor("completion-chat").includes("#"));
+  assert.equal(completionItemsFor("completion-chat", "#", "")[0].content, "chat", "chat copy is nearest");
+  assert.equal(completionItemsFor("completion-other", "#", "")[0].content, "space", "space copy beats personal elsewhere");
+  assert.equal(completionItemsFor("completion-personal", "#", "")[0].content, "personal", "owning app-thread is current");
+
+  setSpaceThread(null);
+  assert.equal(completionItemsFor("completion-other", "#", "")[0].content, "personal", "loaded personal copy is the fallback");
+  setAppThreadLookup(null);
+  assert.equal(completionTriggersFor("completion-other"), ":", "only the global Emoji utility remains; typing never creates a missing fallback instance");
+
+  setThreadOwner((id) => (id === "todoThread" ? "todo" : id === "remindThread" ? "remind" : null));
+  setSpaceThread(null);
+});
+
+await test("apps share ':' with the built-in Emoji app; nearer custom Unicode leads", () => {
+  resetThread("emoji-completion-chat");
+  foldEvent("emoji-completion-chat", { type: "groupapps.add", app: customEmojiFixture.name }, { id: 30006, ts: 6 });
+  const items = completionItemsFor("emoji-completion-chat", ":", "party");
+  assert.equal(items[0].name, ":party_pack:");
+  assert.equal(items[0].content, "🪩");
+  assert.equal(items[0].glyph, "🪩", "candidate glyph wins over the supplying app glyph");
+  assert.ok(items.some((it) => it.name === ":partying_face:" && it.content === "🥳"),
+    "the built-in catalogue is an ordinary fallback provider on the same trigger");
+  resetThread("emoji-completion-chat");
 });
 
 // A synthetic all-places fixture (you+chat+space) for the flag/alternate and

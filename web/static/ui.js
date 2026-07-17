@@ -54,20 +54,26 @@ export function shouldSend(e, coarse) {
 }
 
 // ---- composer typeahead -------------------------------------------------
-// Detect an in-progress ":emoji" or "@mention" token immediately before the
-// caret, for the composer autocomplete. Returns { kind: "emoji"|"mention",
-// query, start } (start = index of the trigger char, so the caller can replace
-// text.slice(start, caret)), or null when the caret isn't in such a token.
+// Detect an in-progress app completion or "@mention" token immediately before
+// the caret, for the composer autocomplete. Returns { kind: "app"|"mention",
+// query, start, trigger? } (start = index of the trigger char, so the caller can
+// replace text.slice(start, caret)), or null when the caret isn't in a token.
 //
 // The trigger must sit at a boundary — start of text or just after whitespace —
-// so "10:30", "http://…", and "email@host" don't pop the menu. Emoji needs at
-// least one character after ":" (a lone ":" is common punctuation); "@" opens on
-// its own so you can browse everyone. A leading "/" opens the command menu — a
+// so "10:30", "http://…", and "email@host" don't pop the menu. "@" opens on its
+// own so you can browse everyone. A leading "/" opens the command menu — a
 // command is the whole first token, so "/" only triggers at the very start of
 // the input (and closes once you type past the command name into its args).
+//
+// `appTriggers` (optional) is the trigger characters registered by apps in the
+// current thread (defineApp `completions` — see apps.js), including ":" from the
+// Emoji utility app. A hit returns { kind: "app", trigger, query, start }. A
+// bare trigger is offered to providers; returning no candidates keeps it inert
+// (Emoji does this for a lone ":"). Slash commands and @ addressing stay
+// host-owned and can never be shadowed.
 // Pure, so it's unit-tested in Node.
 const TOKEN_CHAR = /[a-z0-9_+-]/i;
-export function composerToken(text, caret) {
+export function composerToken(text, caret, appTriggers) {
   text = text == null ? "" : String(text);
   if (caret == null || caret > text.length) caret = text.length;
   if (text[0] === "/") {
@@ -78,15 +84,40 @@ export function composerToken(text, caret) {
   let i = caret;
   while (i > 0 && TOKEN_CHAR.test(text[i - 1])) i--;
   const trigger = text[i - 1];
-  if (trigger !== "@" && trigger !== ":") return null;
+  const isApp =
+    trigger !== undefined && trigger !== "@" && trigger !== "/" && !!appTriggers && appTriggers.includes(trigger);
+  if (trigger !== "@" && !isApp) return null;
   const before = text[i - 2]; // char before the trigger (undefined at start)
   if (before !== undefined && !/\s/.test(before)) return null;
   const query = text.slice(i, caret);
-  if (trigger === ":") {
-    if (!query) return null; // a bare ":" is punctuation, not an emoji search
-    return { kind: "emoji", query, start: i - 1 };
-  }
+  if (isApp) return { kind: "app", trigger, query, start: i - 1 };
   return { kind: "mention", query, start: i - 1 };
+}
+
+// App-supplied completion items (defineApp `completions` — the provider's
+// items() return value) coerced to the renderable shape: `name` is what the
+// typeahead row shows, `content` what accepting inserts, `detail` an optional
+// muted second line, and `glyph` an optional candidate mark (custom `:` emoji
+// use their Unicode value; otherwise the framework supplies the app glyph).
+// Providers are first-party apps, but this is the one
+// choke point between app code and the composer, so bound everything anyway:
+// drop malformed entries, trim, cap the count and the field sizes. Pure, so
+// it's unit-tested in Node.
+export function sanitizeCompletions(items, cap = 8) {
+  if (!Array.isArray(items)) return [];
+  const out = [];
+  for (const it of items) {
+    if (out.length === cap) break;
+    if (!it || typeof it !== "object") continue;
+    const name = typeof it.name === "string" ? it.name.trim() : "";
+    const content = typeof it.content === "string" ? it.content.trim() : "";
+    if (!name || !content) continue;
+    const c = { name: name.slice(0, 120), content: content.slice(0, 2048) };
+    if (typeof it.detail === "string" && it.detail.trim()) c.detail = it.detail.trim().slice(0, 120);
+    if (typeof it.glyph === "string" && it.glyph.trim()) c.glyph = it.glyph.trim().slice(0, 32);
+    out.push(c);
+  }
+  return out;
 }
 
 // ---- message attribution --------------------------------------------------

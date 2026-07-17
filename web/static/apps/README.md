@@ -239,6 +239,7 @@ companion that wants *different* group wording implements both, and returning
 | `commands`     |   | `{ "/cmd": (args, ctx) => void }`. Slash commands. The richer form `{ run, desc, args, local }` feeds the `/` typeahead; `local: true` scopes a command to the app's **own thread** (see "Local & default commands"). |
 | `defaultCommand` |  | The name of one of the app's commands that plain, non-slash text typed into the app's thread runs — a local verb (To-do's `"/add"`) or, when the global verb IS the in-thread grammar, that global (Reminders' `"/remind"`). Only honoured while no bot member is in the thread. |
 | `composerPlaceholder` | | The composer placeholder shown in the app's thread while `defaultCommand` is active (e.g. `"Add a to-do…"`) — it's how the implicit routing announces itself; set it whenever you set `defaultCommand`. |
+| `completions`  |   | `{ trigger: "#", items: (state, query) => [{ name, content, detail?, glyph? }] }` (or an array). Extra composer completions supplied by the app's nearest already-loaded instance — this chat's, then the space's, then yours. `:` is shared with the built-in Emoji app; `/` and `@` stay host-owned. See "Composer completions". |
 | `render`       |   | `(state, el, ctx) => void`. Draws the surface. |
 | `messageAction`|   | `(msg) => spec \| null`. Adds an item to the chat message menu. |
 | `renderEvent`  |   | `(event, meta) => Node \| null`. An inline line in the message feed. |
@@ -622,6 +623,55 @@ Rules that keep panels honest:
   one animation, from the same flag.
 - The usual surface rules apply: build DOM nodes, `textContent` for user
   content, theme variables for styling (ship the CSS in your app's `styles`).
+
+### Composer completions — feeding the typeahead
+
+The composer completes `/command`, `:emoji`, and `@mention` through one shared
+menu. Slash commands and addressing remain host mechanisms; every insertion-only
+trigger — including `:`, supplied by the Emoji app — comes from `completions`
+(issue #616):
+
+```js
+completions: {
+  trigger: "#",
+  items(state, query) {
+    return state.items
+      .filter((it) => !it.done && it.text.toLowerCase().includes(query.toLowerCase()))
+      .map((it) => ({ name: it.text, detail: "to-do", content: it.text + " " }));
+  },
+},
+```
+
+- **`trigger`** — one character, and never a letter/digit, whitespace, a token
+  character (`_ + -`), `/`, or `@`. Slash commands and addressing stay
+  host-owned; `:` is an ordinary shared app trigger. Several apps may share any
+  allowed trigger and their candidates merge. A bare trigger is passed to its
+  providers; the Emoji app returns no rows for an empty query, so a lone `:`
+  remains ordinary punctuation without tokenizer or host special-casing.
+- **`items(state, query)`** — called on each keystroke inside the token, with
+  the app's **folded state for its selected instance** and the query typed after
+  the trigger. Return `[{ name, content, detail?, glyph? }]`: `name` is the row
+  label, `content` the exact text accepting inserts, `detail` an optional muted
+  second line, and `glyph` an optional candidate-specific mark. Include any
+  trailing space you want in `content`; Emoji inserts only its Unicode value.
+  The list is capped at 8; return your own best ranking. Matching is yours too —
+  filter against `query` however suits the data.
+- **Places choose the source.** Each provider follows the same nearest-copy
+  hierarchy as commands: the app's copy in this chat, then its space-wide copy,
+  then its personal copy. Only the nearest copy of a given app contributes. This
+  means a group's shared list wins while typing there; elsewhere a space install
+  wins over your personal list. Providers from nearer places consume the shared
+  eight-row budget first.
+- **Loaded state only, never a fetch.** A candidate source must already exist and
+  have folded state in the client. Typing a trigger never creates a personal or
+  space thread, fetches history, makes a network call, or asks for a grant. If
+  the nearest copy is not loaded, the next already-loaded place may contribute;
+  if no copy is loaded, that app's trigger/provider stays inert. A place-less
+  utility app is the exception because it has no instance or state to load: its
+  provider is global and receives `undefined` state. The built-in Emoji app uses
+  exactly this shape to contribute the curated catalogue to `:` — custom Unicode
+  emoji need no special app API. Refreshing dynamic data (for example a
+  connected-service cache) is the app surface's job, not the typeahead's.
 
 ## The events map & the reducer
 
