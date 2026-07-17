@@ -560,7 +560,9 @@ async function renderDetail(opts = {}) {
   for (const item of items) {
     if (item.kind === "message") timeline.append(await renderMessage(item.m, contacts));
     else if (item.kind === "note") timeline.append(await renderNote(item.c));
-    else timeline.append(el("div", { class: "activity-line" }, describeActivity(item.a) + " · " + relTime(item.a.created_at)));
+    else timeline.append(el("div", { class: "activity-line" },
+      el("span", { class: "tl-icon", "aria-hidden": "true" }, ACTIVITY_ICONS[item.a.kind] || "•"),
+      describeActivity(item.a) + " · " + relTime(item.a.created_at)));
   }
   // Jelly's quiet reassurance line under the thread.
   timeline.append(el("div", { class: "follow-note" },
@@ -678,6 +680,16 @@ function copyLinkButton(anchor) {
   return btn;
 }
 
+// Rail glyphs for the timeline's activity events (Jelly's little icons).
+const ACTIVITY_ICONS = {
+  claimed: "✋", unclaimed: "🫳", assigned: "👤", unassigned: "👤",
+  labeled: "🏷️", unlabeled: "🏷️", archived: "🗄", reopened: "↩",
+  trashed: "🗑", marked_spam: "🚫", ignored: "🙈", moved_mailbox: "📦",
+  snoozed: "💤", unsnoozed: "⏰", autoresponse_sent: "🤖",
+  message_auto_forwarded: "➡", contact_blocked: "⛔", send_failed: "⚠️",
+  shared_with_support: "🛟", support_share_revoked: "🛟",
+};
+
 function describeActivity(a) {
   const meta = (() => { try { return JSON.parse(a.meta || "{}"); } catch { return {}; } })();
   // Actorless events come from ingest-time machinery (rules, imports).
@@ -777,17 +789,25 @@ function textToHTML(text) {
 
 function renderComposer(subject, messages, contacts) {
   const composer = $("composer");
-  composer.classList.remove("note-mode");
+  composer.classList.remove("note-mode", "reply-mode", "expanded");
   const lastInbound = [...messages].reverse().find((m) => m.inbound);
   const defaultTo = lastInbound ? (contacts?.[lastInbound.contact_id]?.email || "") : "";
   const addrs = state.boot.account_addresses || [];
   const convID = state.openId;
   let draftTimer;
 
+  // In the Jelly look the expanded composer joins the thread as a peer: your
+  // avatar on the rail, the form in a bubble. Classic hides the avatar and
+  // renders the bubble flat.
+  const meAv = () => el("span", { class: "composer-av", "aria-hidden": "true" },
+    avatarEl("m", state.boot.me.id, state.boot.me.name, state.boot.me.email));
+  const discardBtn = (collapse) =>
+    el("button", { class: "ghost discard", onclick: collapse }, "Discard ", el("kbd", {}, "Esc"));
+
   // Collapsed state — Jelly's two affordances: the muted "chat with your
   // team" pill and the primary Reply pill, each with its hotkey badge.
   function collapse() {
-    composer.classList.remove("note-mode");
+    composer.classList.remove("note-mode", "reply-mode", "expanded");
     composer.replaceChildren(el("div", { class: "composer-collapsed" },
       el("button", { class: "pill comment-pill", onclick: expandComment },
         "💬 Chat with your team…", el("kbd", {}, "C")),
@@ -797,13 +817,14 @@ function renderComposer(subject, messages, contacts) {
   }
 
   function expandComment() {
-    composer.classList.add("note-mode");
+    composer.classList.remove("reply-mode");
+    composer.classList.add("note-mode", "expanded");
     const text = el("textarea", {
-      placeholder: "Add an internal note — only your team sees this (sealed before upload)",
-      "aria-label": "Internal note",
+      placeholder: "Add an internal comment — only your team sees this (sealed before upload)",
+      "aria-label": "Internal comment",
     });
     const status = el("span", { class: "compose-hint", role: "status" });
-    const addBtn = el("button", { class: "primary" }, "Add note");
+    const addBtn = el("button", { class: "primary" }, "💬 Add internal comment");
     addBtn.addEventListener("click", async () => {
       const value = text.value.trim();
       if (!value) return;
@@ -820,18 +841,19 @@ function renderComposer(subject, messages, contacts) {
       }
     });
     text.addEventListener("keydown", (e) => { if (e.key === "Escape") { e.stopPropagation(); collapse(); } });
-    composer.replaceChildren(
+    composer.replaceChildren(meAv(), el("div", { class: "composer-bubble" },
       el("div", { class: "composer-head" },
-        el("strong", {}, "Internal note"),
+        el("strong", {}, "Internal comment"),
         el("span", { class: "compose-hint" }, "sealed in this browser — never plaintext on the wire"),
         el("button", { class: "ghost", onclick: collapse, "aria-label": "Cancel" }, "✕")),
       text,
-      el("div", { class: "compose-foot" }, addBtn, status));
+      el("div", { class: "compose-foot" }, addBtn, status, discardBtn(collapse))));
     text.focus();
   }
 
   function expandReply(prefill) {
     composer.classList.remove("note-mode");
+    composer.classList.add("reply-mode", "expanded");
     const fromSel = el("select", { "aria-label": "Send as" },
       ...addrs.map((a) => el("option", { value: a.id }, `${a.name ? a.name + " " : ""}<${a.email}>`)));
     const toInput = el("input", { type: "text", value: prefill?.to ?? defaultTo, placeholder: "to@example.com", "aria-label": "To" });
@@ -904,14 +926,14 @@ function renderComposer(subject, messages, contacts) {
     sendBtn.addEventListener("click", () => submit(false));
     archiveSend.addEventListener("click", () => submit(true));
 
-    composer.replaceChildren(
+    composer.replaceChildren(meAv(), el("div", { class: "composer-bubble" },
       el("div", { class: "composer-head" },
         el("strong", {}, "Reply"),
         el("button", { class: "ghost", onclick: collapse, "aria-label": "Cancel reply" }, "✕")),
       el("div", { class: "compose-row" },
         el("label", {}, "From"), fromSel, el("label", {}, "To"), toInput),
       text,
-      el("div", { class: "compose-foot" }, sendBtn, archiveSend, status, hint));
+      el("div", { class: "compose-foot" }, sendBtn, archiveSend, status, hint, discardBtn(collapse))));
     text.focus();
   }
 

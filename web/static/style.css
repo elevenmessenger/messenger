@@ -572,7 +572,7 @@ body.jelly-look #list-pane {
 }
 body.jelly-look #search-bar { display: none; }
 body.jelly-look #list-head {
-  position: static;
+  position: relative; /* NOT static — the view menu anchors to this box */
   border-bottom: none;
   background: transparent;
   padding: 14px 2px 10px;
@@ -656,21 +656,107 @@ body.jelly-look .back-btn { display: inline-flex; margin-bottom: 6px; color: var
 body.jelly-look #detail-head { padding: 18px 8px 6px; border-bottom: none; }
 body.jelly-look .detail-subject { font-size: 24px; }
 body.jelly-look .actions button.action { border-radius: 999px; padding: 6px 14px; }
-body.jelly-look #timeline { padding: 16px 8px; }
+/* The timeline rail: one vertical line the whole thread hangs off. Message
+   cards span the full width and cover it; comments and activity lines sit to
+   its right with their avatar/icon ON the line — Jelly's "peers on a rail"
+   reading. Drawn as a background (attachment: local) so it scrolls with the
+   content and spans the full scroll height, which a pseudo-element can't. */
+body.jelly-look #timeline {
+  padding: 16px 0;
+  gap: 14px;
+  background: linear-gradient(var(--line), var(--line)) 25px 0 / 2px 100% no-repeat;
+  background-attachment: local;
+}
 body.jelly-look .follow-note {
   display: block;
   text-align: center;
   color: var(--muted);
   font-size: 13px;
   padding: 14px 0 4px;
+  background: var(--bg); /* covers the rail where it ends */
 }
-body.jelly-look #composer { border-top: none; background: transparent; padding: 8px 8px 28px; }
+body.jelly-look .msg-card { border-radius: 12px; background: var(--pane); }
 
-/* Comments as bubbles in the thread, like Jelly. */
+/* Comments as bubbles beside the rail, avatar sitting on it. */
 body.jelly-look .note-card {
+  position: relative;
   border: 1px solid var(--note-line);
   border-radius: 14px;
   max-width: 78%;
   align-self: flex-start;
+  margin-left: 60px;
+  overflow: visible;
 }
-body.jelly-look .msg-card { border-radius: 12px; }
+body.jelly-look .note-card .head-av {
+  position: absolute;
+  left: -51px;
+  top: 4px;
+}
+body.jelly-look .note-card .head-av .avatar {
+  width: 34px;
+  height: 34px;
+  font-size: 13px;
+  border: 2px solid var(--bg);
+}
+
+/* Activity lines as rail events with an icon dot. */
+.activity-line .tl-icon { margin-right: 6px; }
+body.jelly-look .activity-line {
+  position: relative;
+  margin-left: 60px;
+  padding: 2px 0;
+  text-align: left;
+}
+body.jelly-look .activity-line .tl-icon {
+  position: absolute;
+  left: -47px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 26px;
+  height: 26px;
+  display: grid;
+  place-items: center;
+  margin: 0;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  font-size: 12px;
+}
+
+/* The expanded composer joins the thread as a peer: your avatar on the rail,
+   the form in a bubble that matches the cards. */
+.composer-av { display: none; }
+.compose-foot .discard { margin-left: auto; }
+body.jelly-look #composer { border-top: none; background: transparent; padding: 0 0 28px; }
+body.jelly-look #composer .composer-collapsed { padding: 8px 8px 0; }
+body.jelly-look #composer.expanded {
+  position: relative;
+  background: linear-gradient(var(--line), var(--line)) 25px 0 / 2px 26px no-repeat;
+}
+body.jelly-look #composer.expanded .composer-av {
+  display: block;
+  position: absolute;
+  left: 9px;
+  top: 12px;
+}
+body.jelly-look #composer.expanded .composer-av .avatar {
+  width: 34px;
+  height: 34px;
+  border: 2px solid var(--bg);
+}
+body.jelly-look #composer.expanded .composer-bubble {
+  margin-left: 60px;
+  margin-right: 8px;
+  border-radius: 14px;
+  padding: 12px 14px;
+}
+body.jelly-look #composer.note-mode { background-color: transparent; }
+body.jelly-look #composer.note-mode .composer-bubble {
+  background: var(--note-bg);
+  border: 1px solid var(--note-line);
+}
+body.jelly-look #composer.note-mode .composer-bubble textarea { background: var(--pane); }
+body.jelly-look #composer.reply-mode .composer-bubble {
+  background: var(--pane);
+  border: 1px solid var(--line);
+}
