@@ -194,7 +194,7 @@ func TestQuotaPushOnUpgradeAndSweep(t *testing.T) {
 	}
 
 	// The upgrade path (what the checkout webhook calls).
-	if err := db.markSpacePaid(paidID, "cus", "sub", "family"); err != nil {
+	if err := db.markSpacePaid(paidID, "cus", "sub", "family", ""); err != nil {
 		t.Fatal(err)
 	}
 	s.pushQuotaByID(paidID)

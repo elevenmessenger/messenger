@@ -110,7 +110,7 @@ func TestReplicationPushOnUpgradeAndSweep(t *testing.T) {
 	}
 
 	// The upgrade path (what the checkout webhook calls).
-	if err := db.markSpacePaid(paidID, "cus", "sub", "business"); err != nil {
+	if err := db.markSpacePaid(paidID, "cus", "sub", "business", ""); err != nil {
 		t.Fatal(err)
 	}
 	s.pushReplicationByID(paidID)

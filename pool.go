@@ -98,10 +98,12 @@ func (c poolConfig) enabled() bool { return c.maxShare > 0 }
 
 // poolRow is one ledger space as the budget math sees it. NetEURYear is
 // resolved from the price book by the caller (0 for free/demo rows and for
-// tiers whose price-book entry carries no net_eur_year).
+// tiers whose price-book entry carries no net_eur_year); Band picks which of
+// the tier's honor prices the subscription actually pays.
 type poolRow struct {
 	Entitlement  string
 	Tier         string
+	Band         string
 	StorageBytes int64
 	NetEURYear   float64
 }
@@ -198,14 +200,21 @@ func poolState(pressure float64) string {
 
 // netForTier resolves a paid space's net revenue from the price book's
 // additive net_eur_year field (0 when billing is off or the entry has none).
-func (s *cloudServer) netForTier(tier string) float64 {
+// The band picks the honor price actually paid — a Reduced subscription must
+// feed the pool budget its real net, not base's (docs/pricing-bands.md).
+func (s *cloudServer) netForTier(tier, band string) float64 {
 	if s.billing == nil {
 		return 0
 	}
-	if t, ok := s.billing.tier(tier); ok {
-		return t.NetEURYear
+	t, ok := s.billing.tier(tier)
+	if !ok {
+		return 0
 	}
-	return 0
+	if _, net, ok := bandPrice(t, band); ok {
+		return net
+	}
+	// A recorded band the book no longer names: base's figure beats zero.
+	return t.NetEURYear
 }
 
 // poolSweep computes and records one gauge reading from the ledger. Called at
@@ -219,7 +228,7 @@ func (s *cloudServer) poolSweep(now time.Time) {
 	}
 	for i := range rows {
 		if rows[i].Entitlement == entPaid {
-			rows[i].NetEURYear = s.netForTier(rows[i].Tier)
+			rows[i].NetEURYear = s.netForTier(rows[i].Tier, rows[i].Band)
 		}
 	}
 	r := computePool(s.pool, rows)
