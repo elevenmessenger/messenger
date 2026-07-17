@@ -318,6 +318,15 @@ ALTER TABLE spaces ADD COLUMN paid_until INTEGER NOT NULL DEFAULT 0;`); err != n
 			return err
 		}
 	}
+	// band: which honor price the subscription is on (docs/pricing-bands.md) —
+	// base/supporter/reduced/solidarity. '' on pre-band rows reads as base.
+	if has, err := db.spacesHasColumn("band"); err != nil {
+		return err
+	} else if !has {
+		if _, err := db.sql.Exec(`ALTER TABLE spaces ADD COLUMN band TEXT NOT NULL DEFAULT ''`); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -687,10 +696,10 @@ func (db *cloudDB) spaceEntitlement(id int64) (string, error) {
 // bought, plus the paid flag (and a fresh subscription is by definition not
 // cancelling). paid_until is left alone — the subscription event that follows
 // the checkout carries the period end (see handleSubscriptionEvent).
-func (db *cloudDB) markSpacePaid(id int64, customerID, subscriptionID, tier string) error {
+func (db *cloudDB) markSpacePaid(id int64, customerID, subscriptionID, tier, band string) error {
 	res, err := db.sql.Exec(
-		`UPDATE spaces SET stripe_customer_id = ?, stripe_subscription_id = ?, tier = ?, entitlement = ?, cancel_at_period_end = 0 WHERE id = ?`,
-		customerID, subscriptionID, tier, entPaid, id,
+		`UPDATE spaces SET stripe_customer_id = ?, stripe_subscription_id = ?, tier = ?, band = ?, entitlement = ?, cancel_at_period_end = 0 WHERE id = ?`,
+		customerID, subscriptionID, tier, band, entPaid, id,
 	)
 	if err != nil {
 		return err
@@ -703,16 +712,16 @@ func (db *cloudDB) markSpacePaid(id int64, customerID, subscriptionID, tier stri
 
 // setEntitlement flips a space's entitlement + subscription period end.
 func (db *cloudDB) setEntitlement(id int64, ent string, paidUntil int64) error {
-	return db.setEntitlementTier(id, ent, "", paidUntil, false)
+	return db.setEntitlementTier(id, ent, "", "", paidUntil, false)
 }
 
-// setEntitlementTier additionally moves the tier when one is known ("" keeps
-// the recorded tier — e.g. an event without price data) and records whether
+// setEntitlementTier additionally moves the tier + band when known ("" keeps
+// the recorded value — e.g. an event without price data) and records whether
 // the subscription is set to run out at paid_until.
-func (db *cloudDB) setEntitlementTier(id int64, ent, tier string, paidUntil int64, cancelAtEnd bool) error {
+func (db *cloudDB) setEntitlementTier(id int64, ent, tier, band string, paidUntil int64, cancelAtEnd bool) error {
 	res, err := db.sql.Exec(
-		`UPDATE spaces SET entitlement = ?, paid_until = ?, tier = COALESCE(NULLIF(?, ''), tier), cancel_at_period_end = ? WHERE id = ?`,
-		ent, paidUntil, tier, cancelAtEnd, id,
+		`UPDATE spaces SET entitlement = ?, paid_until = ?, tier = COALESCE(NULLIF(?, ''), tier), band = COALESCE(NULLIF(?, ''), band), cancel_at_period_end = ? WHERE id = ?`,
+		ent, paidUntil, tier, band, cancelAtEnd, id,
 	)
 	if err != nil {
 		return err
@@ -777,7 +786,7 @@ CREATE TABLE IF NOT EXISTS pool_meter (
 // doesn't know the price book; the sweep resolves it.
 func (db *cloudDB) poolRows() ([]poolRow, error) {
 	rows, err := db.sql.Query(
-		`SELECT entitlement, tier, storage_bytes FROM spaces WHERE host IS NOT NULL`)
+		`SELECT entitlement, tier, band, storage_bytes FROM spaces WHERE host IS NOT NULL`)
 	if err != nil {
 		return nil, err
 	}
@@ -785,7 +794,7 @@ func (db *cloudDB) poolRows() ([]poolRow, error) {
 	var out []poolRow
 	for rows.Next() {
 		var r poolRow
-		if err := rows.Scan(&r.Entitlement, &r.Tier, &r.StorageBytes); err != nil {
+		if err := rows.Scan(&r.Entitlement, &r.Tier, &r.Band, &r.StorageBytes); err != nil {
 			return nil, err
 		}
 		out = append(out, r)
@@ -851,16 +860,17 @@ func (db *cloudDB) spaceBillingByID(id int64) (m meterRow, err error) {
 	return m, err
 }
 
-// spaceCustomer reads a space's opaque Stripe customer id ("" = never paid).
-func (db *cloudDB) spaceCustomer(id int64) (string, error) {
+// spaceCustomer reads a space's opaque Stripe customer id ("" = never paid)
+// plus its recorded band — the portal path picks a per-band configuration.
+func (db *cloudDB) spaceCustomer(id int64) (customer, band string, err error) {
 	var c *string
-	if err := db.sql.QueryRow(`SELECT stripe_customer_id FROM spaces WHERE id = ?`, id).Scan(&c); err != nil {
-		return "", err
+	if err := db.sql.QueryRow(`SELECT stripe_customer_id, band FROM spaces WHERE id = ?`, id).Scan(&c, &band); err != nil {
+		return "", "", err
 	}
 	if c == nil {
-		return "", nil
+		return "", band, nil
 	}
-	return *c, nil
+	return *c, band, nil
 }
 
 // setQuotaBytes records what the cloud last pushed into an instance's env.
