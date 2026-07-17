@@ -46,6 +46,10 @@ type Server struct {
 	pendMu     sync.Mutex
 	pending    map[int64]*pendingSend
 	pendingSeq atomic.Int64
+
+	// Password-lookup rate limiting (team.go handlePasswordLookup).
+	pwMu   sync.Mutex
+	pwHits map[string][]int64
 }
 
 // devLoginsFile is written by `jelly demo` and served (dev-gated) by
@@ -319,6 +323,9 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("POST /api/setup", s.handleSetup)
 	mux.HandleFunc("GET /api/join/{token}", s.handleJoinInfo)
 	mux.HandleFunc("GET /api/dev/logins", s.handleDevLogins)
+	// Password sign-in: unauthenticated by nature (it IS the sign-in); serves
+	// only ciphertext the password unwraps in the browser.
+	mux.HandleFunc("POST /api/signin/password", s.handlePasswordLookup)
 	mux.HandleFunc("POST /api/dev/deliver", s.auth(s.handleDevDeliver))
 
 	// The Postmark inbound webhook (its own token, in the URL).
@@ -360,6 +367,7 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("POST /api/account-addresses", s.adminAuth(s.handleAccountAddressCreate))
 	mux.HandleFunc("POST /api/account-addresses/{id}", s.adminAuth(s.handleAccountAddressUpdate))
 	mux.HandleFunc("POST /api/profile", s.auth(s.handleProfileUpdate))
+	mux.HandleFunc("POST /api/profile/password", s.auth(s.handlePasswordSet))
 	mux.HandleFunc("POST /api/profile/avatar", s.auth(s.handleAvatarUpload))
 	mux.HandleFunc("GET /api/avatars/{kind}/{id}", s.auth(s.handleAvatar))
 	mux.HandleFunc("GET /api/settings", s.auth(s.handleSettingsGet))

@@ -268,6 +268,10 @@ func migrate(db *sql.DB) error {
 		`ALTER TABLE rules ADD COLUMN forward_to TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE rules ADD COLUMN block_contact INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE messages ADD COLUMN autoresponse INTEGER NOT NULL DEFAULT 0`,
+		// Password sign-in: the member's {token, key} wrapped in their browser
+		// under a password-derived key (crypto.js wrapWithPassword). Ciphertext
+		// to the server — it never sees the password.
+		`ALTER TABLE members ADD COLUMN password_wrapped TEXT NOT NULL DEFAULT ''`,
 	} {
 		db.Exec(a)
 	}

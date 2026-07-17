@@ -12,6 +12,16 @@
   <h1>__TEAM_NAME__</h1>
   <p id="signin-status">Signing you in…</p>
   <div id="dev-logins" hidden></div>
+  <form id="pw-form" hidden>
+    <h2>Sign in with a password</h2>
+    <input id="pw-email" type="email" placeholder="you@example.com" autocomplete="email"
+           aria-label="Email" required>
+    <input id="pw-password" type="password" placeholder="Password" autocomplete="current-password"
+           aria-label="Password" required>
+    <button class="primary" type="submit">Sign in</button>
+    <p class="fine">Your password never leaves this browser: it unwraps credentials
+    the server stores but cannot read. Set one under Profile once you're in.</p>
+  </form>
   <p class="fine">Sign-in links carry your credentials in the part of the URL the
   server never sees (the <code>#fragment</code>); this browser keeps them locally.
   If you landed here without a link, ask a teammate or admin for one.</p>

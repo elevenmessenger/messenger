@@ -5,7 +5,7 @@
 // statuses, addresses).
 
 import { api, ApiError, loadSession, clearSession } from "./api.js";
-import { openSealed, openSealedBytes, sealForPub, sealBytesForPub } from "./crypto.js";
+import { openSealed, openSealedBytes, sealForPub, sealBytesForPub, wrapWithPassword } from "./crypto.js";
 import {
   el, relTime, fullTime, initials, hueOf, countLabel,
   sanitizeEmailHTML, inboxSections, SECTION_TITLES, LABEL_COLORS,
@@ -1502,6 +1502,34 @@ async function showProfileModal() {
           } catch (err) { status.textContent = "Failed: " + err.message; }
         },
       }, "Save profile")),
+    el("h3", {}, "Password sign-in"),
+    el("p", { class: "inline-note" },
+      "Sets an email + password sign-in for /signin. The password wraps your credentials in this browser — the server stores only the wrapped blob and can't read it."),
+    (() => {
+      const pw = el("input", { type: "password", placeholder: "New password (12+ characters)", autocomplete: "new-password", "aria-label": "New password" });
+      const pw2 = el("input", { type: "password", placeholder: "Repeat it", autocomplete: "new-password", "aria-label": "Repeat password" });
+      return el("div", { class: "form-row" }, pw, pw2,
+        el("button", {
+          class: "action", onclick: async () => {
+            if (pw.value.length < 12) { status.textContent = "Use at least 12 characters."; return; }
+            if (pw.value !== pw2.value) { status.textContent = "Passwords don't match."; return; }
+            try {
+              const wrapped = await wrapWithPassword(pw.value, { token: session.token, priv: session.priv });
+              await api.post("/api/profile/password", { wrapped });
+              pw.value = pw2.value = "";
+              status.textContent = "Password set — you can sign in with email + password now.";
+            } catch (err) { status.textContent = "Failed: " + err.message; }
+          },
+        }, "Set password"),
+        el("button", {
+          class: "ghost", onclick: async () => {
+            try {
+              await api.post("/api/profile/password", { wrapped: "" });
+              status.textContent = "Password sign-in turned off.";
+            } catch (err) { status.textContent = "Failed: " + err.message; }
+          },
+        }, "Turn off"));
+    })(),
     status);
 }
 

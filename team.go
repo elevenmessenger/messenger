@@ -258,3 +258,74 @@ func (s *Server) handleAvatar(w http.ResponseWriter, r *http.Request, m *Member)
 }
 
 func itoa64(n int64) string { return fmt.Sprintf("%d", n) }
+
+// ---- password sign-in ----------------------------------------------------------
+// The wrapped blob is {token, priv} encrypted in the member's browser under a
+// password-derived key (crypto.js wrapWithPassword) — the server stores and
+// serves ciphertext it cannot open and never sees the password. The honest
+// limit: anyone who can name a member's email gets one fetch of the blob to
+// brute-force offline, so the KDF (PBKDF2 310k) carries the weight and the
+// lookup is rate-limited to keep the endpoint from being a free oracle.
+
+func (s *Server) handlePasswordSet(w http.ResponseWriter, r *http.Request, m *Member) {
+	var req struct {
+		Wrapped string `json:"wrapped"` // empty = turn password sign-in off
+	}
+	if !readJSON(w, r, &req) {
+		return
+	}
+	if len(req.Wrapped) > 8192 {
+		http.Error(w, "wrapped blob too large", http.StatusBadRequest)
+		return
+	}
+	s.db.Exec(`UPDATE members SET password_wrapped=? WHERE id=?`, req.Wrapped, m.ID)
+	writeJSON(w, map[string]bool{"enabled": req.Wrapped != ""})
+}
+
+const pwWindowMs, pwWindowMax = int64(60_000), 10
+
+func (s *Server) allowPasswordAttempt(key string) bool {
+	s.pwMu.Lock()
+	defer s.pwMu.Unlock()
+	if s.pwHits == nil {
+		s.pwHits = map[string][]int64{}
+	}
+	cutoff := now() - pwWindowMs
+	kept := s.pwHits[key][:0]
+	for _, t := range s.pwHits[key] {
+		if t > cutoff {
+			kept = append(kept, t)
+		}
+	}
+	if len(kept) >= pwWindowMax {
+		s.pwHits[key] = kept
+		return false
+	}
+	s.pwHits[key] = append(kept, now())
+	return true
+}
+
+func (s *Server) handlePasswordLookup(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Email string `json:"email"`
+	}
+	if !readJSON(w, r, &req) {
+		return
+	}
+	email := strings.ToLower(strings.TrimSpace(req.Email))
+	if email == "" {
+		http.Error(w, "email required", http.StatusBadRequest)
+		return
+	}
+	if !s.allowPasswordAttempt(email) {
+		http.Error(w, "too many attempts — wait a minute", http.StatusTooManyRequests)
+		return
+	}
+	var wrapped string
+	s.db.QueryRow(`SELECT password_wrapped FROM members WHERE email=? AND active=1`, email).Scan(&wrapped)
+	if wrapped == "" {
+		http.Error(w, "no password sign-in for that address", http.StatusNotFound)
+		return
+	}
+	writeJSON(w, map[string]string{"wrapped": wrapped})
+}

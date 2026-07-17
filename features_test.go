@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -427,5 +428,57 @@ func TestUndoSendWindow(t *testing.T) {
 	}
 	if len(*captured) != 1 || outboundCount() != 1 {
 		t.Fatalf("lapsed window did not send: %d relayed, %d stored", len(*captured), outboundCount())
+	}
+}
+
+func TestPasswordSignin(t *testing.T) {
+	ts, _, tok, _ := newTestServer(t)
+
+	// The browser stores a wrapped blob; the server can only echo it back.
+	blob := "AAAA-opaque-ciphertext-BBBB"
+	resp := postJSON(t, ts.URL+"/api/profile/password", tok, map[string]string{"wrapped": blob})
+	if resp.StatusCode != 200 {
+		t.Fatalf("set password: %d", resp.StatusCode)
+	}
+	resp.Body.Close()
+
+	lookup := func(email string) (int, string) {
+		body, _ := json.Marshal(map[string]string{"email": email})
+		r, err := http.Post(ts.URL+"/api/signin/password", "application/json", bytes.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.Body.Close()
+		var out struct {
+			Wrapped string `json:"wrapped"`
+		}
+		json.NewDecoder(r.Body).Decode(&out)
+		return r.StatusCode, out.Wrapped
+	}
+
+	if code, wrapped := lookup("sarah@acme.test"); code != 200 || wrapped != blob {
+		t.Fatalf("lookup: %d %q", code, wrapped)
+	}
+	if code, _ := lookup("nobody@nowhere.test"); code != http.StatusNotFound {
+		t.Fatalf("unknown email should 404, got %d", code)
+	}
+
+	// Clearing turns the sign-in off.
+	postJSON(t, ts.URL+"/api/profile/password", tok, map[string]string{"wrapped": ""}).Body.Close()
+	if code, _ := lookup("sarah@acme.test"); code != http.StatusNotFound {
+		t.Fatalf("cleared password should 404, got %d", code)
+	}
+
+	// The lookup is rate-limited per address inside a minute window.
+	postJSON(t, ts.URL+"/api/profile/password", tok, map[string]string{"wrapped": blob}).Body.Close()
+	tooMany := false
+	for i := 0; i < pwWindowMax+2; i++ {
+		if code, _ := lookup("sarah@acme.test"); code == http.StatusTooManyRequests {
+			tooMany = true
+			break
+		}
+	}
+	if !tooMany {
+		t.Fatal("lookup never rate-limited")
 	}
 }

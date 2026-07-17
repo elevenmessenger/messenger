@@ -97,6 +97,43 @@ export async function openSealedBytes(privKeyB64, bytes) {
   return new Uint8Array(await openAes(privKeyB64, bytes));
 }
 
+// ---- password-wrapped credentials -------------------------------------------
+// Email+password sign-in without giving the server anything it can read: the
+// browser wraps { token, priv } under a PBKDF2-derived AES-GCM key and the
+// server stores only that blob. Unwrapping happens here at sign-in; a wrong
+// password just fails the GCM tag. Wire: b64url( salt(16) || iv(12) || ct ),
+// PBKDF2-SHA256 with PW_ITERATIONS.
+
+export const PW_ITERATIONS = 310_000;
+
+async function passwordKey(password, salt) {
+  const raw = await crypto.subtle.importKey("raw", new TextEncoder().encode(password), "PBKDF2", false, ["deriveKey"]);
+  return crypto.subtle.deriveKey(
+    { name: "PBKDF2", hash: "SHA-256", salt, iterations: PW_ITERATIONS },
+    raw, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]
+  );
+}
+
+export async function wrapWithPassword(password, obj) {
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const key = await passwordKey(password, salt);
+  const pt = new TextEncoder().encode(JSON.stringify(obj));
+  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, pt));
+  const out = new Uint8Array(salt.length + iv.length + ct.length);
+  out.set(salt, 0);
+  out.set(iv, salt.length);
+  out.set(ct, salt.length + iv.length);
+  return bytesToB64url(out);
+}
+
+export async function openWithPassword(password, blobB64) {
+  const buf = b64urlToBytes(blobB64);
+  const key = await passwordKey(password, buf.slice(0, 16));
+  const pt = await crypto.subtle.decrypt({ name: "AES-GCM", iv: buf.slice(16, 28) }, key, buf.slice(28));
+  return JSON.parse(new TextDecoder().decode(pt));
+}
+
 // ---- device-local sealing (the search index) -------------------------------
 // The sealed search index (docs/sealed-search-index.md) is derived plaintext —
 // a term list is readable content — so its shards persist in IndexedDB only
