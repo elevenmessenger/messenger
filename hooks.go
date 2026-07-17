@@ -89,7 +89,6 @@ func (s *Server) createWebhookHandler(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Name      string `json:"name"`
 		PublicKey string `json:"public_key"`
-		ThreadID  string `json:"thread_id"`
 		Wrapped   string `json:"wrapped"`
 	}
 	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 16*1024)).Decode(&body) != nil {
@@ -105,22 +104,15 @@ func (s *Server) createWebhookHandler(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusBadRequest, "bad key material")
 		return
 	}
-	switch s.db.threadKind(body.ThreadID) {
-	case "group", "space":
-	default:
-		// DM/self threads keep their one-thread-per-pair invariants; a webhook
-		// feeds a group or the space thread.
-		httpError(w, http.StatusBadRequest, "webhooks post into a group or the space thread")
+	// Webhooks always post to the space thread
+	threadID, _, ok, err := s.db.spaceThread()
+	if err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
 		return
 	}
-	// When the caller is an admin MEMBER (not the break-glass console token),
-	// they must be in the target thread — that's whose browser wrapped the
-	// thread key, so it's also the only honest case.
-	if uid, ok := s.db.deviceTokenUser(strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))); ok {
-		if !s.db.threadMember(body.ThreadID, uid) {
-			httpError(w, http.StatusForbidden, "not a member of that thread")
-			return
-		}
+	if !ok || threadID == "" {
+		httpError(w, http.StatusBadRequest, "space thread not found")
+		return
 	}
 	if n, err := s.db.countWebhooks(); err != nil {
 		httpError(w, http.StatusInternalServerError, "db error")
@@ -170,7 +162,7 @@ func (s *Server) createWebhookHandler(w http.ResponseWriter, r *http.Request) {
 	// Membership = routing. For the space thread this is the explicit
 	// membership row that opts an agent in (threadMember checks rows first);
 	// for groups it's the ordinary add-member write.
-	if err := s.db.addThreadMember(body.ThreadID, userID, body.Wrapped); err != nil {
+	if err := s.db.addThreadMember(threadID, userID, body.Wrapped); err != nil {
 		fail()
 		return
 	}

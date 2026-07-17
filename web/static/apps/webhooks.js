@@ -150,7 +150,7 @@ function hookCard(hk, el, ctx) {
 
   const meta = document.createElement("p");
   meta.className = N.cls("meta");
-  meta.textContent = `Events: webhooks.${hk.ns || "?"} → ${hk.target || "a chat"}`;
+  meta.textContent = `Event type: webhooks.${hk.ns || "?"} (posts to space thread)`;
 
   card.append(title, meta);
 
@@ -187,15 +187,6 @@ function hookCard(hk, el, ctx) {
     showEventLog(hk, card, el, ctx);
   };
   actions.appendChild(logs);
-
-  const changeThread = document.createElement("button");
-  changeThread.type = "button";
-  changeThread.textContent = "Change thread";
-  changeThread.setAttribute("aria-label", `Change target thread for ${hk.name}`);
-  changeThread.onclick = async () => {
-    showThreadPicker(hk, card, el, ctx);
-  };
-  actions.appendChild(changeThread);
 
   const remove = document.createElement("button");
   remove.type = "button";
@@ -257,23 +248,9 @@ function createForm(el, ctx, bridge) {
   ns.placeholder = "github";
   ns.required = true;
 
-  const targetLabel = document.createElement("label");
-  targetLabel.textContent = "Post into";
-  targetLabel.htmlFor = N.cls("target");
-  const target = document.createElement("select");
-  target.id = N.cls("target");
-  const spaceOpt = document.createElement("option");
-  spaceOpt.value = "space";
-  spaceOpt.textContent = "The whole space (space thread)";
-  target.appendChild(spaceOpt);
-  bridge.hooksTargets().then((targets) => {
-    for (const t of targets) {
-      const o = document.createElement("option");
-      o.value = t.id;
-      o.textContent = t.name;
-      target.appendChild(o);
-    }
-  });
+  const note = document.createElement("p");
+  note.className = N.cls("meta");
+  note.textContent = "Webhooks always post events to the space thread. Add the webhook-monitor app to any chat to see relevant events there.";
 
   const submit = document.createElement("button");
   submit.type = "submit";
@@ -282,7 +259,7 @@ function createForm(el, ctx, bridge) {
   feedback.className = N.cls("note");
   feedback.hidden = true;
 
-  form.append(nameLabel, name, nsLabel, ns, targetLabel, target, submit, feedback);
+  form.append(nameLabel, name, nsLabel, ns, note, submit, feedback);
 
   form.onsubmit = async (e) => {
     e.preventDefault();
@@ -296,8 +273,6 @@ function createForm(el, ctx, bridge) {
     const r = await bridge.hooksCreate({
       name: name.value.trim(),
       ns: nsVal,
-      threadId: target.value === "space" ? null : target.value,
-      space: target.value === "space",
     });
     if (r && r.ok) {
       paint(el, ctx); // the fresh list shows the new webhook + its URL
