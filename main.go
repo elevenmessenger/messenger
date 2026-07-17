@@ -372,6 +372,9 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("GET /api/avatars/{kind}/{id}", s.auth(s.handleAvatar))
 	mux.HandleFunc("GET /api/settings", s.auth(s.handleSettingsGet))
 	mux.HandleFunc("POST /api/settings", s.adminAuth(s.handleSettingsSet))
+	mux.HandleFunc("GET /api/tokens", s.adminAuth(s.handleAPITokenList))
+	mux.HandleFunc("POST /api/tokens", s.adminAuth(s.handleAPITokenCreate))
+	mux.HandleFunc("DELETE /api/tokens/{id}", s.adminAuth(s.handleAPITokenRevoke))
 
 	// Membership management (admin/owner members, or the env admin token).
 	mux.HandleFunc("POST /api/invites", s.adminAuth(s.handleInviteCreate))

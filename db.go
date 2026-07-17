@@ -272,6 +272,9 @@ func migrate(db *sql.DB) error {
 		// under a password-derived key (crypto.js wrapWithPassword). Ciphertext
 		// to the server — it never sees the password.
 		`ALTER TABLE members ADD COLUMN password_wrapped TEXT NOT NULL DEFAULT ''`,
+		// API tokens are member rows with kind='api': same auth path, same
+		// member-grade access, hidden from rosters and assignment pickers.
+		`ALTER TABLE members ADD COLUMN kind TEXT NOT NULL DEFAULT 'person'`,
 	} {
 		db.Exec(a)
 	}
@@ -329,6 +332,7 @@ type Member struct {
 	Name            string `json:"name"`
 	Email           string `json:"email"`
 	Role            string `json:"role"`
+	Kind            string `json:"kind"` // person | api
 	Active          bool   `json:"active"`
 	SignatureSealed string `json:"signature_sealed,omitempty"`
 }
@@ -339,8 +343,8 @@ func (s *Server) memberByToken(tok string) (*Member, bool) {
 	}
 	m := &Member{}
 	var active int
-	err := s.db.QueryRow(`SELECT id,name,email,role,active,signature_sealed FROM members WHERE token_hash=?`,
-		hashToken(tok)).Scan(&m.ID, &m.Name, &m.Email, &m.Role, &active, &m.SignatureSealed)
+	err := s.db.QueryRow(`SELECT id,name,email,role,kind,active,signature_sealed FROM members WHERE token_hash=?`,
+		hashToken(tok)).Scan(&m.ID, &m.Name, &m.Email, &m.Role, &m.Kind, &active, &m.SignatureSealed)
 	if err != nil || active == 0 {
 		return nil, false
 	}
@@ -358,7 +362,7 @@ func (s *Server) createMember(name, email, role, token string, createdAt int64) 
 }
 
 func (s *Server) members() []Member {
-	rows, err := s.db.Query(`SELECT id,name,email,role,active,signature_sealed FROM members ORDER BY id`)
+	rows, err := s.db.Query(`SELECT id,name,email,role,kind,active,signature_sealed FROM members ORDER BY id`)
 	if err != nil {
 		return nil
 	}
@@ -367,7 +371,7 @@ func (s *Server) members() []Member {
 	for rows.Next() {
 		var m Member
 		var active int
-		rows.Scan(&m.ID, &m.Name, &m.Email, &m.Role, &active, &m.SignatureSealed)
+		rows.Scan(&m.ID, &m.Name, &m.Email, &m.Role, &m.Kind, &active, &m.SignatureSealed)
 		m.Active = active == 1
 		out = append(out, m)
 	}

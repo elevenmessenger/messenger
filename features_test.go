@@ -482,3 +482,71 @@ func TestPasswordSignin(t *testing.T) {
 		t.Fatal("lookup never rate-limited")
 	}
 }
+
+func TestAPITokens(t *testing.T) {
+	ts, _, ownerTok, _ := newTestServer(t)
+
+	resp := postJSON(t, ts.URL+"/api/tokens", ownerTok, map[string]string{"name": "reporting"})
+	if resp.StatusCode != 200 {
+		t.Fatalf("create: %d", resp.StatusCode)
+	}
+	var made struct {
+		ID    int64  `json:"id"`
+		Token string `json:"token"`
+	}
+	json.NewDecoder(resp.Body).Decode(&made)
+	resp.Body.Close()
+	if made.Token == "" {
+		t.Fatal("no token returned")
+	}
+
+	// Member-grade access works…
+	var out struct {
+		Conversations []json.RawMessage `json:"conversations"`
+	}
+	getJSON(t, ts.URL+"/api/conversations?view=inbox", made.Token, &out)
+
+	// …but the row is kind=api, so pickers can hide it.
+	var boot struct {
+		Members []struct {
+			ID   int64  `json:"id"`
+			Kind string `json:"kind"`
+		} `json:"members"`
+	}
+	getJSON(t, ts.URL+"/api/boot", ownerTok, &boot)
+	kinds := map[int64]string{}
+	for _, m := range boot.Members {
+		kinds[m.ID] = m.Kind
+	}
+	if kinds[made.ID] != "api" {
+		t.Fatalf("token member kind = %q", kinds[made.ID])
+	}
+
+	// A plain member can't mint tokens.
+	if code := postJSONStatus(t, ts.URL+"/api/tokens", made.Token, map[string]string{"name": "sneaky"}); code != http.StatusUnauthorized {
+		t.Fatalf("member-grade create should 401, got %d", code)
+	}
+
+	// Revocation cuts access immediately.
+	req, _ := http.NewRequest("DELETE", ts.URL+"/api/tokens/"+itoa64(made.ID), nil)
+	req.Header.Set("Authorization", "Bearer "+ownerTok)
+	dresp, err := http.DefaultClient.Do(req)
+	if err != nil || dresp.StatusCode != 200 {
+		t.Fatalf("revoke: %v %d", err, dresp.StatusCode)
+	}
+	dresp.Body.Close()
+	r2, _ := http.NewRequest("GET", ts.URL+"/api/conversations?view=inbox", nil)
+	r2.Header.Set("Authorization", "Bearer "+made.Token)
+	got, _ := http.DefaultClient.Do(r2)
+	if got.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("revoked token still works: %d", got.StatusCode)
+	}
+	got.Body.Close()
+}
+
+func postJSONStatus(t *testing.T, url, token string, body any) int {
+	t.Helper()
+	resp := postJSON(t, url, token, body)
+	defer resp.Body.Close()
+	return resp.StatusCode
+}

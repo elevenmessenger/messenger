@@ -329,3 +329,69 @@ func (s *Server) handlePasswordLookup(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, map[string]string{"wrapped": wrapped})
 }
+
+// ---- API tokens ----------------------------------------------------------------
+// An API token is a member row with kind='api': the same bearer auth, the
+// same member-grade access, absent from rosters and pickers. The credential
+// a consumer needs is the pair {token, team private key} — the token comes
+// from here (shown once), the key from the creating admin's browser, which
+// is the only place it exists. The server can hand out neither retroactively.
+
+func (s *Server) handleAPITokenList(w http.ResponseWriter, r *http.Request, m *Member) {
+	type row struct {
+		ID        int64  `json:"id"`
+		Name      string `json:"name"`
+		Active    bool   `json:"active"`
+		CreatedAt int64  `json:"created_at"`
+	}
+	out := []row{}
+	rows, err := s.db.Query(`SELECT id,name,active,created_at FROM members WHERE kind='api' ORDER BY id`)
+	if err == nil {
+		defer rows.Close()
+		for rows.Next() {
+			var t row
+			var active int
+			rows.Scan(&t.ID, &t.Name, &active, &t.CreatedAt)
+			t.Active = active == 1
+			out = append(out, t)
+		}
+	}
+	writeJSON(w, map[string]any{"tokens": out})
+}
+
+func (s *Server) handleAPITokenCreate(w http.ResponseWriter, r *http.Request, m *Member) {
+	var req struct {
+		Name string `json:"name"`
+	}
+	if !readJSON(w, r, &req) {
+		return
+	}
+	name := strings.TrimSpace(req.Name)
+	if name == "" {
+		http.Error(w, "name required", http.StatusBadRequest)
+		return
+	}
+	tok := randomToken()
+	// The synthetic address only satisfies the roster's UNIQUE email column.
+	email := "api-" + randomToken()[:12] + "@tokens.invalid"
+	res, err := s.db.Exec(`INSERT INTO members(name,email,role,kind,token_hash,created_at) VALUES(?,?,'member','api',?,?)`,
+		name, email, hashToken(tok), now())
+	if err != nil {
+		http.Error(w, "store failed", http.StatusInternalServerError)
+		return
+	}
+	id, _ := res.LastInsertId()
+	s.bumpBoot()
+	// The plaintext token appears exactly once, in this response.
+	writeJSON(w, map[string]any{"id": id, "name": name, "token": tok})
+}
+
+func (s *Server) handleAPITokenRevoke(w http.ResponseWriter, r *http.Request, m *Member) {
+	res, _ := s.db.Exec(`UPDATE members SET active=0 WHERE id=? AND kind='api'`, pathID(r))
+	if n, _ := res.RowsAffected(); n == 0 {
+		http.Error(w, "not found", http.StatusNotFound)
+		return
+	}
+	s.bumpBoot()
+	writeJSON(w, map[string]bool{"ok": true})
+}

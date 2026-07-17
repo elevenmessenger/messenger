@@ -995,7 +995,7 @@ function modal(title, ...content) {
 function showAssignModal() {
   const summary = rowSummary();
   const close = modal("Assign to…",
-    ...state.boot.members.filter((m) => m.active).map((m) => {
+    ...state.boot.members.filter((m) => m.active && m.kind !== "api").map((m) => {
       const on = (summary.assignee_ids || []).includes(m.id);
       return el("div", { class: "list-row" },
         el("span", { class: "grow" }, m.name, el("span", { class: "muted" }, `  ${m.email}`)),
@@ -1099,7 +1099,7 @@ async function showRulesModal() {
   const labelSel = el("select", { "aria-label": "Label action" }, el("option", { value: "0" }, "— no label —"),
     ...state.boot.labels.map((l) => el("option", { value: l.id }, "add label: " + l.name)));
   const assignSel = el("select", { "aria-label": "Assign action" }, el("option", { value: "0" }, "— no assignment —"),
-    ...state.boot.members.filter((m) => m.active).map((m) => el("option", { value: m.id }, "assign to: " + m.name)));
+    ...state.boot.members.filter((m) => m.active && m.kind !== "api").map((m) => el("option", { value: m.id }, "assign to: " + m.name)));
   const mailboxSel = el("select", { "aria-label": "Mailbox action" }, el("option", { value: "0" }, "— keep mailbox —"),
     ...state.boot.mailboxes.map((mb) => el("option", { value: mb.id }, "move to: " + mb.name)));
   const archiveCb = el("input", { type: "checkbox" });
@@ -1310,6 +1310,10 @@ async function showSettingsModal() {
     el("h3", {}, "Spam"),
     el("div", { class: "form-row" },
       el("label", {}, "Mark as spam when the upstream filter score reaches "), threshold),
+    el("h3", {}, "API tokens"),
+    el("p", { class: "inline-note" },
+      "An API credential is two halves: a bearer token (member-grade access, shown once below) and the team private key, which only this browser can provide — the server never has it. Client libraries for Go/JS/Python/Ruby live in the repo's clients/ directory."),
+    await apiTokensSection(),
     el("div", { class: "form-row" },
       el("button", { class: "primary", onclick: async () => {
         try {
@@ -1327,6 +1331,55 @@ async function showSettingsModal() {
       } }, "Save settings")),
     status);
   subject.style.flex = "1";
+}
+
+// apiTokensSection — the API-token block inside team settings: list, create
+// (the one moment the bearer token is visible), revoke. Non-admins get the
+// 401 as a hint instead of the list.
+async function apiTokensSection() {
+  const box = el("div", {});
+  let tokens = [];
+  try {
+    tokens = (await api.get("/api/tokens")).tokens || [];
+  } catch (err) {
+    return el("p", { class: "inline-note" }, "Only admins can manage API tokens.");
+  }
+  const status = el("p", { class: "inline-note", role: "status" });
+  const revealBox = el("div", {});
+  for (const t of tokens) {
+    box.append(el("div", { class: "list-row" },
+      el("span", { class: "grow" },
+        el("strong", {}, t.name),
+        el("span", { class: "muted" }, t.active ? `  created ${relTime(t.created_at)}` : "  revoked")),
+      t.active ? el("button", {
+        class: "ghost danger", onclick: async () => {
+          await api.del(`/api/tokens/${t.id}`);
+          await refreshBoot();
+          showSettingsModal();
+        },
+      }, "Revoke") : null));
+  }
+  const nameInput = el("input", { type: "text", placeholder: "What's this token for? (e.g. reporting)" });
+  nameInput.style.flex = "1";
+  box.append(el("div", { class: "form-row" }, nameInput,
+    el("button", {
+      class: "action", onclick: async () => {
+        const name = nameInput.value.trim();
+        if (!name) return;
+        try {
+          const made = await api.post("/api/tokens", { name });
+          nameInput.value = "";
+          // Pair the server's half (token) with this browser's half (key).
+          revealBox.replaceChildren(
+            el("p", { class: "inline-note" },
+              `Credential for “${made.name}” — copy it now, it won't be shown again:`),
+            el("div", { class: "share-box" }, `JELLY_TOKEN=${made.token}`),
+            el("div", { class: "share-box" }, `JELLY_TEAM_KEY=${session.priv}`));
+          await refreshBoot();
+        } catch (err) { status.textContent = "Failed: " + err.message; }
+      },
+    }, "Create token")), revealBox, status);
+  return box;
 }
 
 async function showSupportShareModal(subject) {
@@ -1406,7 +1459,7 @@ async function showSupportShareModal(subject) {
 
 function showMailboxesModal() {
   const mailboxes = state.boot.mailboxes || [];
-  const members = (state.boot.members || []).filter((m) => m.active);
+  const members = (state.boot.members || []).filter((m) => m.active && m.kind !== "api");
   const name = el("input", { type: "text", placeholder: "New mailbox name", "aria-label": "New mailbox name" });
   const status = el("p", { class: "inline-note", role: "status" });
   modal("Mailboxes",
@@ -1557,7 +1610,7 @@ async function showMembersModal() {
   const status = el("p", { class: "inline-note", role: "status" });
 
   modal("Members",
-    ...state.boot.members.map((m) =>
+    ...state.boot.members.filter((m) => m.kind !== "api").map((m) =>
       el("div", { class: "list-row" },
         avatarEl("m", m.id, m.name, m.email),
         el("span", { class: "grow" },
