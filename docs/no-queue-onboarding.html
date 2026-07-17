@@ -1,0 +1,178 @@
+<!doctype html>
+<!-- 🤖 This document is AI-written (see docs/ai-markers.md). -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Slow-drip onboarding without a job queue — a proposal</title>
+<style>
+:root {
+  --bg: #faf9f7; --pane: #fff; --ink: #26221f; --muted: #7a746c; --line: #e8e4de;
+  --accent: #c2418f; --code-bg: #f3efe9; --note-bg: #fbeaf3; --warn-bg: #fff3d6;
+  --good: #1b7a45; --bad: #a33b2e;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #191715; --pane: #211e1b; --ink: #ece8e3; --muted: #9b948b; --line: #363029;
+    --code-bg: #2a2622; --note-bg: #3a2331; --warn-bg: #3a3220;
+    --good: #5fbf8a; --bad: #e08575;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink);
+  font: 16px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+main { max-width: 880px; margin: 0 auto; padding: 40px 24px 120px; }
+h1 { font-size: 30px; line-height: 1.2; margin: 0 0 6px; }
+h2 { font-size: 22px; margin: 56px 0 12px; padding-top: 16px; border-top: 1px solid var(--line); }
+h3 { font-size: 17px; margin: 28px 0 8px; }
+p, li { max-width: 76ch; }
+.subtitle { color: var(--muted); font-size: 17px; margin-bottom: 28px; }
+code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13.5px; }
+code { background: var(--code-bg); padding: 1px 5px; border-radius: 5px; }
+pre { background: var(--code-bg); border: 1px solid var(--line); border-radius: 10px;
+  padding: 14px 16px; overflow-x: auto; line-height: 1.5; }
+table { border-collapse: collapse; width: 100%; margin: 14px 0; font-size: 14.5px; }
+th, td { border: 1px solid var(--line); padding: 7px 10px; text-align: left; vertical-align: top; }
+th { background: var(--code-bg); }
+.wide { overflow-x: auto; }
+.note, .warn { border-radius: 10px; padding: 12px 16px; margin: 16px 0; max-width: 76ch; }
+.note { background: var(--note-bg); }
+.warn { background: var(--warn-bg); }
+.good { color: var(--good); font-weight: 600; }
+a { color: var(--accent); }
+.muted { color: var(--muted); }
+footer { margin-top: 64px; color: var(--muted); font-size: 13.5px; border-top: 1px solid var(--line); padding-top: 16px; }
+</style>
+</head>
+<body>
+<main>
+
+<h1>🤖 Slow-drip onboarding without a job queue</h1>
+<p class="subtitle">A proposal for scheduled, spread-over-days work — welcome sequences,
+nudges, digests — in a single-process, SQLite-per-team world with no GoodJob, no Redis,
+and no cron daemon. Companion to <code>docs/jelly-on-eleven.md</code>.</p>
+
+<h2>The question</h2>
+
+<p>Rails Jelly leans on GoodJob for anything time-shifted: onboarding drips ("day 2:
+have you set up your inbound address?"), reminders, retries. The Go port deliberately
+has no queue — one process per team, one database, everything synchronous at the point
+of user action. So where does "send this in three days" live?</p>
+
+<p>The answer is already running in this repo, in miniature. Snoozed conversations wake
+via <code>wakeSnoozed()</code>: a <strong>state table plus a sweep</strong>. Snooze
+writes <code>snoozed_until</code> into the row; a goroutine wakes every thirty seconds,
+asks one indexed query "what's due?", and acts. No job objects, no queue, no locks
+beyond SQLite's single writer. This proposal is that pattern, generalised once.</p>
+
+<h2>The design: a schedules table and one sweeper</h2>
+
+<pre>CREATE TABLE IF NOT EXISTS schedules (
+  id         INTEGER PRIMARY KEY,
+  kind       TEXT NOT NULL,      -- 'onboarding_step', 'digest', 'retry_relay', …
+  subject_id INTEGER,            -- what it's about (member, conversation, …)
+  step       TEXT NOT NULL DEFAULT '',   -- which drip step, for idempotence
+  due_at     INTEGER NOT NULL,
+  done_at    INTEGER,            -- NULL = pending; set = the receipt
+  meta       TEXT NOT NULL DEFAULT '{}'
+);
+CREATE INDEX IF NOT EXISTS idx_schedules_due ON schedules(done_at, due_at);</pre>
+
+<p>One sweeper goroutine per process (it already exists for snooze; the proposal folds
+both into one loop):</p>
+
+<pre>for range time.Tick(30 * time.Second) {
+    s.wakeSnoozed()
+    s.runDue()   // SELECT * FROM schedules WHERE done_at IS NULL AND due_at &lt;= now()
+}</pre>
+
+<p><code>runDue</code> dispatches on <code>kind</code> to plain Go functions and stamps
+<code>done_at</code> in the same transaction as the work's own writes. Because SQLite
+has a single writer and the process is the only writer, "claim then execute" needs no
+row locking ceremony: the sweep is the only claimant.</p>
+
+<h3>Onboarding as data, not code</h3>
+
+<p>The drip sequence itself is a literal slice, versioned in the binary:</p>
+
+<pre>var onboardingDrip = []struct {
+    step  string
+    after time.Duration
+}{
+    {"welcome",        0},
+    {"connect_email",  24 * time.Hour},   // skipped if Postmark/Gmail already connected
+    {"invite_team",    3 * 24 * time.Hour}, // skipped if members > 1
+    {"try_rules",      7 * 24 * time.Hour}, // skipped if any rule exists
+}</pre>
+
+<p>Team setup inserts all steps at once with their <code>due_at</code> precomputed.
+Each step's runner checks its skip condition <em>at fire time</em> (the team that
+already invited three people never gets "invite your team"), does its work, and stamps
+the receipt. Steps deliver as <strong>conversations in the team's own inbox</strong> —
+the /setup welcome conversation already works this way — so onboarding mail flows
+through the same sealed pipeline as everything else, and replies land somewhere useful
+(a support share away from the vendor actually seeing them).</p>
+
+<h2>Why this holds up</h2>
+
+<div class="wide"><table>
+<tr><th>Queue property</th><th>How the sweep gets it</th></tr>
+<tr><td>Durability</td><td>Rows in the team database, WAL-protected, part of the same
+backup story as the mail itself. A crash loses nothing; the next sweep re-reads.</td></tr>
+<tr><td>At-least-once</td><td>The sweep re-fires anything not stamped
+<code>done_at</code>. Work and receipt commit together, so redelivery is bounded to
+"crashed mid-step".</td></tr>
+<tr><td>Idempotence</td><td><code>(kind, subject_id, step)</code> is the natural key;
+runners check it (and their skip conditions) before acting. Drips are naturally
+idempotent — "send step N once" is the whole contract.</td></tr>
+<tr><td>Retry with backoff</td><td>A failed runner bumps <code>due_at</code>
+(e.g. +1h, doubling in <code>meta</code>) instead of stamping — the Gmail relay's
+retry taxonomy already models this.</td></tr>
+<tr><td>Observability</td><td><code>SELECT kind, COUNT(*) FROM schedules WHERE done_at
+IS NULL GROUP BY kind</code> — and because it's per-team, "is onboarding stuck for
+acme?" is a one-team question, answerable by structural fleet tooling
+(<code>jelly support status</code> posture: no content, no keys).</td></tr>
+</table></div>
+
+<h2>What it deliberately does not give you</h2>
+
+<ul>
+<li><strong>Sub-second latency.</strong> The sweep runs on a 30s tick. Onboarding is
+measured in days; nothing in this class cares. (Undo-send, which does care, correctly
+uses an in-process timer instead — different tool, already shipped.)</li>
+<li><strong>Cross-team fan-out.</strong> "Email every team about the incident" is a
+fleet-tool loop over registries, not a job — and that's the model working, not failing:
+cross-team anything is supposed to be explicit and vendor-side.</li>
+<li><strong>Parallelism.</strong> One worker per team. A team database's write lane is
+serial anyway; a drip step that needs minutes of work would be the design smell, not
+the sweep.</li>
+<li><strong>Hibernation wrinkle, named honestly:</strong> if the fleet hibernates idle
+instances (Eleven's activator), a sleeping team doesn't sweep. Options: let the router
+wake instances with pending schedules on a coarse timer, or accept that a team nobody
+uses receives its nudge on next wake. For onboarding specifically, the second is
+arguably correct behaviour — nudging an abandoned team is spam.</li>
+</ul>
+
+<div class="note"><strong>Sealed-storage note.</strong> Drip <em>content</em> is
+vendor-authored template text, like the autoresponder's — server-readable by necessity
+and by precedent (it must compose mail unattended). What the drip <em>sends</em> is
+sealed at store time like any outbound mail. <code>schedules</code> holds structure
+only (kinds, ids, timestamps) and needs a row in the plaintext table of
+<code>docs/jelly-on-eleven.md</code> when built.</div>
+
+<h2>Migration path from Rails</h2>
+
+<p>Each GoodJob usage maps to one of three buckets: <strong>(1) do it inline</strong>
+(most of Jelly's jobs exist to keep the request fast; a single-team SQLite write is
+already fast), <strong>(2) schedules row</strong> (anything time-shifted: drips,
+digests, reminders, watch renewals), <strong>(3) in-process timer</strong> (undo
+windows, debounces — things that die with the process by design). The 71 jobs in
+Rails Jelly look like roughly 50× bucket 1, 15× bucket 2, 6× bucket 3 on a first
+pass — worth an audit table when this gets built.</p>
+
+<footer>Jelly-on-Eleven exploration · proposal, not yet built · the snooze waker in
+<code>main.go</code> is the living precedent.</footer>
+
+</main>
+</body>
+</html>

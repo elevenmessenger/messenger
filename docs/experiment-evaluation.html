@@ -93,6 +93,7 @@ sell, not on architecture taste. Section 7 lays out the four dial positions.
   <li><a href="#constraints">Constraint-by-constraint audit</a></li>
   <li><a href="#product">Product-strategy consequences</a></li>
   <li><a href="#support">Case study: cross-team support</a></li>
+  <li><a href="#identity">Case study: one human, many teams, one bill</a></li>
   <li><a href="#dial">The four dial positions</a></li>
   <li><a href="#steal">Worth stealing regardless</a></li>
   <li><a href="#togo">What making it real would take</a></li>
@@ -423,11 +424,70 @@ stating as a finding, not spin: <strong>support changes character from a capabil
 vendor has to a capability customers grant per incident, visible in their own activity
 trail</strong>. Slower for white-glove; but "even our support team can't see your mail
 unless you show them" is the sentence that makes the marketing claim believable — the
-support story isn't collateral damage to the model, it's the proof of it. (And per §8:
+support story isn't collateral damage to the model, it's the proof of it. (And per §9:
 at dial position (c), the whole admin console ports as plain fleet tooling with full
 parity — this trade is priced entirely by the crypto.)</p>
 
-<h2 id="dial">8. The four dial positions</h2>
+
+<h2 id="identity">8. Case study: one human, many teams, one bill</h2>
+
+<p>Rails Jelly leans on two global tables this world refuses to have: <code>users</code>
+(one identity, many <code>team_memberships</code>) and <code>accounts</code> (teams hang
+off one billing entity, Stripe via the <code>pay</code> gem). In the port, a "user" is a
+per-team membership row in a per-team database, and nothing anywhere links Michael on
+team A to Michael on team B. That refusal is where several sealed-storage guarantees
+come from — and it deletes two product facts users actually feel: <em>switch teams
+without signing in again</em>, and <em>one subscription for all my teams</em>. Recovering
+them is a good test of whether the architecture generalises or just relocates pain.</p>
+
+<h3>Team switching: the missing table is a keyring, not a join</h3>
+
+<p>Everything needed already exists in pieces. Credentials cross origins as
+<code>#fragment</code>s the server never reads (the invite-link mechanism); a browser
+holds one team's <code>{token, key}</code> per origin; and the password sign-in work
+added a server-stored blob the server cannot open (<code>wrapWithPassword</code>:
+PBKDF2 → AES-GCM). The multi-team answer is those three composed: a
+<strong>switchboard</strong> page at the apex domain storing, per email address, a
+password-wrapped <em>ring</em> of <code>{host, token, teamKey}</code> entries. The team
+switcher in the top bar lists the ring; switching is a navigation to
+<code>https://team-b.letsjelly.com/signin#token.key</code> — the same hand-off as an
+invite, one hop, no new trust granted to any team server. A new device unwraps the whole
+ring with one password. WebAuthn's PRF extension slots in for passkeys, wrapping the
+identical blob.</p>
+
+<p>What it costs, said plainly: the switchboard <em>is</em> a global user table — just
+one whose value column the operator can't read. It still learns the linkage (this
+address belongs to these teams) and sees arrival patterns live. A purely device-local
+ring avoids even that, at the price of per-device setup. That's a dial again, and the
+honest position is that most products would take the switchboard: linkage metadata for
+sign-in-once is the same trade every SSO system makes, made here with the blob sealed.</p>
+
+<h3>Billing: the Account table was never a team concern</h3>
+
+<p>Billing spans teams by definition and is operated by the vendor, so it never belonged
+<em>inside</em> a team database — in Rails it lives there because everything lives there.
+The port already has a layer above teams (<code>add-team</code>, the router registry,
+the provisioner docs); an <strong>account registry</strong> there — account →
+team hosts, Stripe customer, subscription, seats — is Jelly's <code>Account</code>
+relocated, and it needs nothing sealed: every fact it stores is structural. Seat counts
+come from the same posture as <code>jelly support status</code> (structural reads, no
+content, no keys): walk the account's teams nightly, sum active members, set the Stripe
+quantity. Enforcement on lapse is registry state too — flip the team read-only via the
+admin token (roster-grade, never a decryption key) or let the router hibernate the
+instance. Creating a second team under the account is <code>add-team</code> plus the
+existing <code>/setup</code> key mint in the creator's browser, whose keyring gains one
+entry.</p>
+
+<p>The scorecard, then: <span class="good">billing ports with full parity</span> —
+arguably <em>cleaner</em> than Rails, because the account layer stops pretending to be
+team data; <span class="good">switching ports with one honest metadata cost</span>,
+priced and dial-adjustable; and the refusal that caused both holds — no team database
+grew a cross-team row, and the vendor still can't read anyone's mail. The pattern from
+the support case study repeats: what the model deletes, it forces you to rebuild
+<em>above</em> the sealed layer as structure, and the rebuild is usually smaller than
+the Rails original.</p>
+
+<h2 id="dial">9. The four dial positions</h2>
 
 <p>The experiment's clearest output is that this is a dial, not a binary:</p>
 
@@ -472,7 +532,7 @@ the sleeper finding: most of what made this build <em>pleasant</em> — the isol
 ops flatness, the deleted job fleet, the demo harness — survives with the paranoia
 turned off entirely.</p>
 
-<h2 id="steal">9. Worth stealing regardless of any of the above</h2>
+<h2 id="steal">10. Worth stealing regardless of any of the above</h2>
 
 <p>Things this experiment validated that don't require adopting either bet:</p>
 
@@ -492,7 +552,7 @@ tests in two codebases; drift between them is detectable.</li>
 substring matching regardless of where the index lives.</li>
 </ul>
 
-<h2 id="togo">10. If this went further: the gap list, ordered</h2>
+<h2 id="togo">11. If this went further: the gap list, ordered</h2>
 
 <ol>
 <li><strong>Seal label and mailbox names</strong> (§4 — an identified over-exposure;
@@ -513,7 +573,7 @@ index and boot-decrypt behaviour on mid-range phones — the model's real perf
 exposure.</li>
 </ol>
 
-<h2 id="limits">11. What this experiment did not test — read before believing it</h2>
+<h2 id="limits">12. What this experiment did not test — read before believing it</h2>
 
 <ul>
 <li><strong>No real users, no real mail.</strong> Demo fixtures are polite; production

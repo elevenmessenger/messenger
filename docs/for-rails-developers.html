@@ -758,6 +758,44 @@ normative plaintext table and compromise list live there</td></tr>
 implemented here</td></tr>
 </table></div>
 
+<h2 id="since">17. Added since this document was first written</h2>
+
+<p>Later rounds of the exploration added, all following the rules above (each has
+tests, and anything touching storage has a row in the plaintext table):</p>
+
+<ul>
+<li><strong>Gmail integration</strong> (<code>google.go</code>, ~ your
+<code>GoogleTokens</code> + ActionMailbox Google path): MX-based detection, OAuth
+connect, watch + Pub/Sub push → history sync → the same ingest pipeline; outbound via
+the Gmail API with the Rails error taxonomy (refresh-on-401, <code>needs_reauth</code>,
+backoff, history-gap halts). "Email setup" in the app drives it.</li>
+<li><strong>Undo send</strong>: replies hold in process memory for ≤30s
+(<code>send.go</code>'s pending map — nothing relayed <em>or stored</em> during the
+window), with a countdown toast and <kbd>Z</kbd>.</li>
+<li><strong>Deep links</strong>: <code>/conversations/17#message-93</code>, view paths,
+back/forward, a copy-link hover on every message/note — URLs carry no secrets.</li>
+<li><strong>Keyboard shortcuts</strong>: your full set (<kbd>j</kbd>/<kbd>k</kbd>,
+<kbd>e</kbd>, <kbd>!</kbd>, <kbd>r</kbd>/<kbd>c</kbd>, <kbd>g</kbd>+letter,
+<kbd>?</kbd> for the sheet).</li>
+<li><strong>The Jelly look</strong>: a switchable skin matching the Rails app (top bar,
+centered column, view dropdown, hover row-actions, comment bubbles); the classic
+three-pane stays one click away.</li>
+<li><strong>Email + password sign-in</strong>: the password wraps
+<code>{token, team key}</code> in the browser (PBKDF2→AES-GCM); the server stores only
+the wrapped blob. Sign-in links still work; passkeys can wrap the same blob later.</li>
+<li><strong>API tokens</strong> (~ your API tokens beta): member-grade roster rows
+(<code>kind='api'</code>); the credential is the once-shown bearer token <em>plus</em>
+the team key from the creating admin's browser. Client libraries with the decryption
+half built in: <code>clients/</code> (Go, JS, Python, Ruby, cross-pinned to the interop
+vector).</li>
+<li><strong>Demo avatars</strong> (<code>setup-demo.rb</code> parity): fixture portraits
+and mockmind sets, sealed like any upload.</li>
+<li><strong>Proposals</strong>: multi-team switching + account billing
+(<code>docs/jelly-on-eleven.md</code> §one-human-many-teams and the evaluation doc's
+case study 8), and slow-drip onboarding without a queue
+(<code>docs/no-queue-onboarding.html</code>).</li>
+</ul>
+
 <footer>
 🤖 Written for the Jelly-on-Eleven exploration branch
 (<code>claude/jelly-eleven-principles-c6qhpw</code>), July 2026. Companion docs:

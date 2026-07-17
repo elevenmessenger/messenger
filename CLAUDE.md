@@ -39,11 +39,27 @@ Single static Go binary, pure-Go SQLite, frontend compiled in.
 - `crypto.go` — server-side sealing; `openSealed` exists for tests/CLI only.
 - `inbound.go` — Postmark webhook + the shared ingest pipeline (threading,
   contacts, sealing). `rules.go` — the rules engine, ingest-time only.
-- `send.go` — outbound reply relay, new-conversation compose + threading
-  headers. `autorespond.go` — the autoresponder (its template is deliberately
-  server-readable — it sends unattended at ingest — like rule definitions).
-  Drafts and snooze live in `main.go` beside the other conversation actions;
-  drafts are sealed in the browser and never plaintext on the wire.
+- `send.go` — outbound reply relay (`relayEmail`: Gmail API when connected,
+  Postmark otherwise), new-conversation compose + threading headers, and the
+  undo window (`pendingSend`: held in memory, nothing relayed or stored until
+  it lapses; the draft survives server-side). `autorespond.go` — the
+  autoresponder (its template is deliberately server-readable — it sends
+  unattended at ingest — like rule definitions). Drafts and snooze live in
+  `main.go` beside the other conversation actions; drafts are sealed in the
+  browser and never plaintext on the wire.
+- `google.go` — the Gmail integration: MX detection, OAuth connect
+  (hash-stored single-use state), watch + Pub/Sub push → history sync →
+  full MIME parse → `ingestInbound`, API relay with Jelly's error taxonomy
+  (refresh-on-401, needs_reauth, backoff, history-gap stops the cursor).
+  OAuth tokens are config plaintext by necessity — transport, not decryption
+  (rowed in the docs table). UI: `web/static/emailsetup.js`.
+- `team.go` — mailboxes/addresses/profile/avatars (sealed upload → gravatar
+  proxy cache → initials), password sign-in (`password_wrapped`: {token, key}
+  wrapped browser-side under PBKDF2→AES-GCM; the server never sees the
+  password; lookup rate-limited), and API tokens (member rows with
+  `kind='api'`, hash-only; the browser pairs the once-shown token with the
+  team key it alone holds). Consumer libraries: `clients/` (Go/JS/Python/
+  Ruby, interop-pinned by the same vector; `clients/test.sh` runs the mesh).
 - `demo.go` — `jelly demo`: ingests `lazyatom/jelly`'s `db/demo-data/*.json`
   through the real pipeline (fixtures mirrored in `testdata/demo/`).
 - `support.go` — cross-team support without content access: consentful share
@@ -64,7 +80,13 @@ Single static Go binary, pure-Go SQLite, frontend compiled in.
   `cloud-provisioner.md`, `server-releases.md`).
 - `web/pages/*.html` + `web/static/*` — vanilla ES modules, **no build step**,
   `go:embed`, `Cache-Control: no-cache`. `app.js` (the app), `crypto.js`,
-  `api.js` (session/fetch), `ui.js` (pure helpers, Node-tested).
+  `api.js` (session/fetch), `ui.js` (pure helpers, Node-tested). Two skins
+  over one DOM: the default **Jelly look** (top bar, centered column, view
+  switcher on the list title) and the classic three-pane, toggled by
+  `body.jelly-look` + a localStorage pref. Deep links (`/conversations/N`,
+  `#message-N`/`#note-N`, view paths) are parsed/pushed by app.js and served
+  as the app shell by main.go; Jelly's keyboard set works throughout
+  (`?` shows the sheet). Replies ride a 10s undo toast.
 
 ## Conventions (inherited from Eleven, still binding)
 

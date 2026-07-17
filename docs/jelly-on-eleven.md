@@ -128,6 +128,8 @@ Plaintext structure (each with a reason):
 | member names/emails/roles, mailbox + account address names | roster & routing; same tier as Eleven's plaintext branding |
 | team name | branding, must render pre-key (Eleven's `group_name` precedent) |
 | `google_*` config: OAuth refresh + access tokens, watch state, history cursor, last error | the server must present these to Google unattended (relay, Pub/Sub sync) — same reasoning as the autoresponder template; they grant *transport*, not decryption. State/push tokens are hash-only |
+| `members.password_wrapped` | ciphertext, not plaintext — {token, key} wrapped under the member's password in their browser (PBKDF2→AES-GCM); stored server-side so /signin can serve it, unwrappable only by the password holder |
+| API-token roster rows (`members.kind='api'`) | structural like any member row; the bearer token is hash-only and the team key half never reaches the server |
 
 Deliberate simplification vs Eleven: **no per-member keypairs yet.** The team
 private key itself rides invite/sign-in fragments and localStorage. Eleven's
@@ -154,6 +156,60 @@ Consequences accepted rather than solved (the edges):
   skipped to keep the exploration focused, not blockers discovered. (Drafts,
   snooze, new-conversation compose, autoresponders, forward rules, and
   spam scoring started on this list and have since been built — see below.)
+
+## One human, many teams — and one bill (design sketch)
+
+Rails Jelly has a global `User` (memberships across teams) and a global
+`Account` (teams hang off it; Stripe billing sits on it). This world
+deliberately has neither — a "user" is a per-team membership row, a team is a
+sovereign database, and nothing links them. Two product facts have to be
+recovered without a global user table: **switching teams with minimal
+friction**, and **one subscription covering several teams**.
+
+**Switching teams.** The primitive already exists: credentials move between
+origins as `#fragment`s the server never sees, and a browser holds one team's
+`{token, key}` in that origin's localStorage. What's missing is only a *ring*
+of them. The sketch:
+
+- A tiny **switchboard** at the apex (`letsjelly.com`, served by the router,
+  which already fronts every team subdomain). It stores, per email address,
+  a single blob: the list of `{host, token, teamKey}` — **wrapped in the
+  browser under the member's password/passkey**, exactly the
+  `wrapWithPassword` blob `/api/signin/password` serves today, one level up.
+- Switching = the switchboard page opens
+  `https://<team>.letsjelly.com/signin#token.key` — the same fragment
+  hand-off as an invite link, so the team server learns nothing new. A team
+  switcher in the top bar renders the ring; the hop is one navigation.
+- Joining a new team appends to the ring client-side and re-wraps; a new
+  device pulls the whole ring with one password. Sign in once, every team
+  follows.
+- The honest cost, stated: the switchboard *sees the linkage* — that address
+  X belongs to teams A, B, C is metadata it holds (as ciphertext, but
+  arrival patterns leak it live). Keeping the ring purely device-local
+  avoids even that at the price of per-device setup. That's the whole dial.
+
+**Accounts and billing.** Billing never belonged inside a team database — it
+spans teams by definition, and the vendor operates it. The natural home is
+the provisioning layer that *already* exists above teams (`add-team`, the
+router registry, Eleven's cloud-provisioner docs): an **account registry**
+one level up — `account → [team hosts], Stripe customer, subscription,
+seat count` — all structural, no content, no team keys.
+
+- Seats: each team already exposes structural facts without content access
+  (`jelly support status` is the precedent); a nightly walk of the
+  registry's own databases counts active members per team. One
+  subscription, quantity = seats across the account's teams — Jelly's
+  `Account` semantics, relocated.
+- Enforcement: lapse → the registry flips the team to read-only via the
+  admin token (roster-grade, never a decryption key) or lets the router
+  hibernate it. Grace periods are registry state, not team state.
+- New team under an account: the registry runs `add-team`, hands the
+  creating browser the `/setup` link; the browser mints the new team's
+  keypair and appends it to its ring. The vendor never touches a key.
+
+Net: Rails Jelly's `User` becomes a client-side keyring blob the server
+can't open; its `Account` becomes a registry row beside the router's. Both
+live *above* the team databases, which stay sovereign and sealed.
 
 ## The foundation, mapped
 
