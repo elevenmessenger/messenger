@@ -80,3 +80,28 @@ export async function openSealed(privKeyB64, sealedB64) {
 export async function openSealedBytes(privKeyB64, bytes) {
   return new Uint8Array(await openAes(privKeyB64, bytes));
 }
+
+// ---- device-local sealing (the search index) -------------------------------
+// The sealed search index (docs/sealed-search-index.md) is derived plaintext —
+// a term list is readable content — so its shards persist in IndexedDB only
+// as AES-GCM ciphertext under a NON-EXTRACTABLE device-local key that never
+// leaves this browser. Wire shape matches Eleven's encryptBytes: iv(12)||ct.
+
+export async function newLocalKey() {
+  return crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+}
+
+export async function localSealBytes(key, bytes) {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, bytes));
+  const out = new Uint8Array(iv.length + ct.length);
+  out.set(iv, 0);
+  out.set(ct, iv.length);
+  return out;
+}
+
+export async function localOpenBytes(key, bytes) {
+  const iv = bytes.slice(0, 12);
+  const ct = bytes.slice(12);
+  return new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv }, key, ct));
+}

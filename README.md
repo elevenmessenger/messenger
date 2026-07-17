@@ -36,6 +36,10 @@ side on identical data.
 - **Jelly's behaviour, ported not reinvented.** Threading (In-Reply-To →
   References, no subject fallback), the rules vocabulary, the four inbox
   sections, "I got this", labels and their colour palette, membership roles.
+- **Search without a server surface.** The browser builds a word-prefix index
+  from the ciphertext it syncs, persists it only as sealed shards under a
+  device-local key, and re-verifies every hit before display — queries never
+  leave the device (`docs/sealed-search-index.md`).
 
 ## Inbound / outbound email
 

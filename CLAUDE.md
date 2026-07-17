@@ -42,6 +42,12 @@ Single static Go binary, pure-Go SQLite, frontend compiled in.
 - `send.go` — outbound reply relay + threading headers.
 - `demo.go` — `jelly demo`: ingests `lazyatom/jelly`'s `db/demo-data/*.json`
   through the real pipeline (fixtures mirrored in `testdata/demo/`).
+- `search.go` — the sealed search index's one server surface: a rowid-paged
+  bulk feed of ciphertext rows. The index itself is client-side
+  (`searchcore.js` pure + Node-tested, `search.js` IndexedDB/crypto/feed):
+  sealed shards under a device-local non-extractable key, word-prefix AND,
+  hits re-verified before display. Design: `docs/sealed-search-index.md`.
+  Never add a server-readable search path.
 - `addteam.go` / `router.go` — the per-team mesh: `/data/<host>.{db,env}`,
   registry row, Host→unix-socket reverse proxy. TLS/hibernation/releases
   carry over from Eleven (docs kept: `instance-router.md`, `planet-scale.md`,

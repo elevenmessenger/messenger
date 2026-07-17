@@ -53,6 +53,9 @@ jelly router                               # Host → per-team unix socket rever
   mailboxes, All Mail / Sent / Archived / Spam / Trash views, internal notes,
   reply composer with send-and-archive, membership management with invite
   links, activity trail. Vanilla JS, no build step, served via `go:embed`.
+- **Sealed client-side search**: word-prefix AND across messages, subjects,
+  correspondents, and internal notes, from an index that persists only as
+  ciphertext (docs/sealed-search-index.md).
 - **Outbound** relayed through Postmark's API with Jelly's threading headers
   (In-Reply-To = previous message, References = the whole prior chain); with
   no `POSTMARK_SERVER_TOKEN` the server runs store-only (what the demo uses).
@@ -115,10 +118,14 @@ tooling around it.
 
 Consequences accepted rather than solved (the edges):
 
-- **Server-side search is gone.** Lists decrypt client-side (fine at demo
-  scale; ~500-row cap in the list API). The real answer is Eleven's
-  `sealed-search-index.md` design (client-built encrypted index) — in git
-  history, not on this branch.
+- **Server-side search is gone — permanently — and replaced.** Search runs
+  entirely client-side over a **sealed search index**: Eleven's
+  `sealed-search-index.md` design, implemented on this branch
+  (`docs/sealed-search-index.md` here documents the adaptation). The browser
+  derives a word-prefix index from the ciphertext it syncs via
+  `/api/index-feed`, persists it in IndexedDB sealed under a device-local
+  non-extractable key, and re-verifies every hit against the real row before
+  display. The server serves blobs in bulk and never sees a term or a query.
 - **Retroactive rule application is gone** for content conditions — the server
   can't re-read the archive. Rules act at ingest only.
 - **No drafts** (compose lives in the browser until send), no snooze, no
@@ -140,6 +147,7 @@ Consequences accepted rather than solved (the edges):
 | systemd units + hardening | `deploy/systemd/jelly@.service`, `jelly-router.service` | adapted |
 | releases/channels (`server-releases.md`), hibernation (`activator.go` + Litestream), mesh (`mesh.go`), cloud provisioner (`controld.go`/`cloud.go`/`reaper.go`) | — | not ported; app-agnostic per the docs kept on this branch, minus two seams: health checks probe `GET /api/version` (already answered here) and the provisioner's setup-invite mint + `reaper`'s never-claimed signal need Jelly's `/setup` + `setup_complete` equivalents (both exist) |
 | crypto.js — b64url, ECIES `sealForPub`/`openSealed`, pkcs8 private keys, fragment-carried secrets, localStorage session | `web/static/crypto.js` + `crypto.go`, interop-pinned by `test/interop/seal-vector.json` from both suites | ported |
+| sealed search index (`sealed-search-index.md`, designed not built there) | `search.go` + `searchcore.js`/`search.js` — see this branch's `docs/sealed-search-index.md` | built |
 | no-build-step vanilla JS, pure helpers Node-tested, `el()`-not-innerHTML | `web/static/*` | ported |
 
 Postmark stays exactly as Jelly uses it — inbound server streams per team

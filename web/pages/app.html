@@ -21,7 +21,12 @@
   </aside>
   <main id="list-pane" aria-label="Conversations">
     <header id="list-head"><h1 id="list-title">Inbox</h1><span id="list-count"></span></header>
+    <div id="search-bar">
+      <input id="search-input" type="search" placeholder="Search mail…" aria-label="Search mail"
+             autocomplete="off" spellcheck="false">
+    </div>
     <div id="list" role="list"></div>
+    <div id="search-foot" hidden></div>
   </main>
   <section id="detail-pane" aria-label="Conversation">
     <div id="detail-empty">Select a conversation</div>

@@ -10,6 +10,7 @@ import {
   el, relTime, fullTime, initials, hueOf, countLabel,
   sanitizeEmailHTML, inboxSections, SECTION_TITLES, LABEL_COLORS,
 } from "./ui.js";
+import { ensureIndex, runSearch, deleteLocalStore, status as indexStatus } from "./search.js";
 
 const session = loadSession();
 if (!session) location.replace("/signin");
@@ -21,6 +22,7 @@ const state = {
   openId: null,
   detail: null,
   seq: null,
+  search: null, // active query string, or null when browsing a view
 };
 
 const $ = (id) => document.getElementById(id);
@@ -49,11 +51,18 @@ function mailboxById(id) {
 
 function die(err) {
   if (err instanceof ApiError && err.status === 401) {
-    clearSession();
-    location.replace("/signin");
+    signOut();
     return;
   }
   console.error(err);
+}
+
+// Sign-out deletes the local ciphertext store and sealed index along with the
+// session — the index is a cache that dies with the credentials beside it.
+async function signOut() {
+  clearSession();
+  await deleteLocalStore();
+  location.replace("/signin");
 }
 
 // ---- boot -------------------------------------------------------------------
@@ -67,8 +76,15 @@ async function boot() {
   }
   state.seq = state.boot.seq;
   renderSidebar();
+  wireSearch();
   await loadList();
   setInterval(pollUpdates, 4000);
+  // Build/extend the sealed search index once the inbox is on screen.
+  setTimeout(() => ensureIndex(searchCtx()).catch(() => {}), 600);
+}
+
+function searchCtx() {
+  return { session, boot: state.boot };
 }
 
 async function pollUpdates() {
@@ -76,12 +92,93 @@ async function pollUpdates() {
     const { seq } = await api.get("/api/updates");
     if (seq !== state.seq) {
       state.seq = seq;
-      await loadList(true);
+      ensureIndex(searchCtx()).then(() => {
+        if (state.search) return doSearch(state.search);
+      }).catch(() => {});
+      if (!state.search) await loadList();
       if (state.openId) await openConversation(state.openId, { silent: true });
     }
   } catch (err) {
     if (err instanceof ApiError && err.status === 401) die(err);
   }
+}
+
+// ---- search -------------------------------------------------------------------
+
+function wireSearch() {
+  const input = $("search-input");
+  let timer;
+  input.addEventListener("input", () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      const q = input.value.trim();
+      if (q.length >= 2) doSearch(q).catch(die);
+      else if (state.search) clearSearch();
+    }, 250);
+  });
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      input.value = "";
+      clearSearch();
+    }
+  });
+}
+
+function clearSearch() {
+  state.search = null;
+  $("search-foot").hidden = true;
+  loadList().catch(die);
+}
+
+async function doSearch(query) {
+  state.search = query;
+  const { groups, terms } = await runSearch(searchCtx(), query);
+  if (state.search !== query) return; // superseded while decrypting
+  $("list-title").textContent = "Search";
+  $("list-count").textContent = countLabel(groups.length, "conversation");
+  const list = $("list");
+  list.replaceChildren();
+  if (groups.length === 0) {
+    list.append(el("div", { class: "empty-note" },
+      indexStatus.busy ? "No matches yet — the index is still building…" : "No matches."));
+  }
+  for (const g of groups) list.append(renderSearchGroup(g, terms));
+  const foot = $("search-foot");
+  foot.hidden = false;
+  foot.textContent = indexStatus.busy
+    ? `Searched ${countLabel(indexStatus.indexed, "indexed item")} — still indexing…`
+    : `Searched ${countLabel(indexStatus.indexed, "indexed item")}, all decrypted on this device.`;
+}
+
+function renderSearchGroup(g, terms) {
+  const top = g.hits[0];
+  const snip = el("div", { class: "row-preview" });
+  if (top.snippet.match) {
+    snip.append(top.snippet.before, el("mark", {}, top.snippet.match), top.snippet.after);
+  } else {
+    snip.append(top.snippet.before);
+  }
+  const av = el("div", { class: "avatar", "aria-hidden": "true" }, initials(top.who, ""));
+  av.style.background = `hsl(${hueOf(top.who || g.subject)} 45% 45%)`;
+  const chips = [];
+  if (top.isNote) chips.push(el("span", { class: "chip assignee-chip" }, "note"));
+  if (g.hits.length > 1) chips.push(el("span", { class: "chip assignee-chip" }, countLabel(g.hits.length, "match", "matches")));
+  return el("button", {
+    class: "row",
+    role: "listitem",
+    onclick: () => openConversation(g.convId),
+  },
+    av,
+    el("div", { class: "row-main" },
+      el("div", { class: "row-top" }, el("span", { class: "row-who" }, top.who || "—")),
+      el("div", { class: "row-subject" }, g.subject),
+      snip,
+    ),
+    el("div", { class: "row-side" },
+      el("span", { class: "row-time" }, relTime(g.at)),
+      el("div", { class: "row-chips" }, chips),
+    ),
+  );
 }
 
 // ---- sidebar ------------------------------------------------------------------
@@ -125,13 +222,16 @@ function renderSidebar() {
     sideItem("Rules", false, showRulesModal),
     sideItem("Labels…", false, showLabelsModal),
     sideItem("Members", false, showMembersModal),
-    sideItem(`Sign out (${state.boot.me.name})`, false, () => { clearSession(); location.replace("/signin"); })
+    sideItem(`Sign out (${state.boot.me.name})`, false, signOut)
   );
 }
 
 function setView(v) {
   state.view = v;
   state.openId = null;
+  state.search = null;
+  $("search-input").value = "";
+  $("search-foot").hidden = true;
   $("detail").hidden = true;
   $("detail-empty").hidden = false;
   renderSidebar();
@@ -157,6 +257,7 @@ function viewTitle() {
 }
 
 async function loadList() {
+  if (state.search) return; // an active search owns the list pane
   const { conversations } = await api.get("/api/conversations?" + viewQuery());
   state.conversations = conversations;
   $("list-title").textContent = viewTitle();

@@ -108,6 +108,34 @@ input, select, textarea { font: inherit; color: var(--ink); }
 }
 #list-head h1 { font-size: 17px; margin: 0; }
 #list-count { color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
+#search-bar {
+  position: sticky;
+  top: 47px; /* sits under #list-head */
+  z-index: 2;
+  background: var(--pane);
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--line);
+}
+#search-input {
+  width: 100%;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 6px 10px;
+  background: var(--bg);
+}
+#search-foot {
+  padding: 10px 16px 16px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.row-preview mark {
+  background: var(--selected);
+  color: inherit;
+  border-radius: 3px;
+  padding: 0 1px;
+  font-weight: 600;
+}
+
 .section-head {
   padding: 12px 16px 4px;
   font-size: 12px;

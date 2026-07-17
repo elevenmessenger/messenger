@@ -192,6 +192,7 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("POST /api/conversations/{id}/comments", s.auth(s.handleComment))
 	mux.HandleFunc("POST /api/conversations/{id}/reply", s.auth(s.handleReply))
 	mux.HandleFunc("GET /api/attachments/{id}", s.auth(s.handleAttachment))
+	mux.HandleFunc("GET /api/index-feed", s.auth(s.handleIndexFeed))
 
 	mux.HandleFunc("POST /api/labels", s.auth(s.handleLabelCreate))
 	mux.HandleFunc("POST /api/labels/{id}", s.auth(s.handleLabelUpdate))
