@@ -857,6 +857,20 @@ function mentionRev(m) {
   return mentionDirty.has(m.sid) ? "|mention" : "";
 }
 
+// Pure: which of the last `cap` messages newly reference one of `names` —
+// "newly" meaning not already in `alreadyDirty`, so a repeat call over the
+// same feed finds nothing and triggers nothing. (An already-dirty row's rev
+// is the fixed "|mention" tag, so a second name resolving in the same message
+// couldn't rebuild it anyway — skipping it loses no repaint.) Exported for
+// the Node tests.
+export function newlyDirtyMentionSids(msgs, names, alreadyDirty, cap = 100) {
+  const out = [];
+  for (const m of (msgs || []).slice(-cap)) {
+    if (m.text && !alreadyDirty.has(m.sid) && names.some((n) => m.text.includes("@" + n))) out.push(m.sid);
+  }
+  return out;
+}
+
 // repaintMentionsOf(names): one or more roster labels just became known (a
 // fresh joiner, or a label that finished decrypting) — called from shell.js's
 // decryptRosterLabels. Scans each mounted thread's last 100 messages for ones
@@ -865,19 +879,19 @@ function mentionRev(m) {
 // blanket one (issue #249).
 export function repaintMentionsOf(names) {
   if (!names || !names.length) return;
-  for (const ctx of mountedCtx.values()) {
+  // Iterate a SNAPSHOT: refresh() re-renders, and a re-render tears down the
+  // old mount (deleting its mountedCtx entry) before the new one re-adds it.
+  // A delete + re-add lands at the end of the Map's iteration order, so a
+  // live iterator here would visit the same thread again — and, with the
+  // same @name still in its feed, again forever: the 2026-07-17 hard freeze
+  // on web boot. The newly-dirty gate below is the second lock on that door.
+  for (const ctx of [...mountedCtx.values()]) {
     const msgs = (ctx.getState() && ctx.getState().msgs) || [];
-    let touched = false;
-    for (const m of msgs.slice(-100)) {
-      if (m.text && names.some((n) => m.text.includes("@" + n))) {
-        mentionDirty.add(m.sid);
-        touched = true;
-      }
-    }
-    if (touched) {
-      const refresh = refreshFeed.get(ctx.threadId);
-      if (refresh) refresh();
-    }
+    const fresh = newlyDirtyMentionSids(msgs, names, mentionDirty);
+    if (!fresh.length) continue;
+    for (const sid of fresh) mentionDirty.add(sid);
+    const refresh = refreshFeed.get(ctx.threadId);
+    if (refresh) refresh();
   }
 }
 
