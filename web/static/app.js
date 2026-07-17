@@ -192,6 +192,38 @@ function sideItem(label, current, onclick, extra) {
   return el("button", { class: "side-item", "aria-current": current ? "true" : "false", onclick }, extra, el("span", { class: "label-text" }, label));
 }
 
+function replaceChildrenClean(node, ...children) {
+  node.replaceChildren(...children.filter(Boolean));
+}
+
+async function devDeliver() {
+  // With a conversation open, offer a threaded reply into it.
+  if (state.openId) {
+    const convID = state.openId;
+    const close = modal("Deliver a test email",
+      el("div", { class: "list-row" },
+        el("span", { class: "grow" }, "Reply into the open conversation"),
+        el("button", { class: "action", onclick: async () => {
+          await api.post("/api/dev/deliver", { conversation_id: convID });
+          close();
+          await openConversation(convID, { silent: true });
+          await loadList();
+        } }, "Deliver")),
+      el("div", { class: "list-row" },
+        el("span", { class: "grow" }, "Brand-new conversation from a random sender"),
+        el("button", { class: "action", onclick: async () => {
+          const res = await api.post("/api/dev/deliver", {});
+          close();
+          await loadList();
+          await openConversation(res.conversation_id);
+        } }, "Deliver")));
+    return;
+  }
+  const res = await api.post("/api/dev/deliver", {});
+  await loadList();
+  await openConversation(res.conversation_id);
+}
+
 function renderSidebar() {
   const views = $("views");
   views.replaceChildren(
@@ -218,7 +250,8 @@ function renderSidebar() {
     )
   );
 
-  $("side-foot").replaceChildren(
+  replaceChildrenClean($("side-foot"),
+    state.boot.dev ? sideItem("⚡ Deliver test email", false, devDeliver) : null,
     sideItem("New conversation", false, showComposeModal),
     sideItem("Rules", false, showRulesModal),
     sideItem("Settings", false, showSettingsModal),
@@ -374,10 +407,13 @@ async function renderDetail(opts = {}) {
       }, assignedToMe ? "✓ Got this" : "I got this"),
       el("button", { class: "action", onclick: showAssignModal }, "Assign…"),
       el("button", { class: "action", onclick: showLabelPicker }, "Label…"),
-      el("button", {
-        class: "action", "aria-pressed": summary.ignored_by_me ? "true" : "false",
-        onclick: () => act("ignore", { on: !summary.ignored_by_me }),
-      }, "Not mine"),
+      ((summary.assignee_ids || []).length === 0 || summary.ignored_by_me)
+        ? el("button", {
+            class: "action", "aria-pressed": summary.ignored_by_me ? "true" : "false",
+            title: "File this under Unassigned for you instead of Brand new — someone else's to pick up",
+            onclick: () => act("ignore", { on: !summary.ignored_by_me }),
+          }, "Not mine")
+        : null,
       conversation.status === "open"
         ? el("button", { class: "action", onclick: () => act("status", { status: "archived" }) }, "Archive")
         : el("button", { class: "action", onclick: () => act("status", { status: "open" }) }, "Reopen"),
@@ -529,89 +565,100 @@ function textToHTML(text) {
 
 function renderComposer(subject, messages, contacts) {
   const composer = $("composer");
+  composer.classList.remove("note-mode");
   const lastInbound = [...messages].reverse().find((m) => m.inbound);
   const defaultTo = lastInbound ? (contacts?.[lastInbound.contact_id]?.email || "") : "";
   const addrs = state.boot.account_addresses || [];
-  let mode = "reply";
+  const convID = state.openId;
+  let draftTimer;
 
-  const tabs = el("div", { class: "compose-tabs", role: "tablist" });
-  const replyTab = el("button", { class: "action", role: "tab", "aria-selected": "true", onclick: () => setMode("reply") }, "Reply");
-  const noteTab = el("button", { class: "action", role: "tab", "aria-selected": "false", onclick: () => setMode("note") }, "Internal note");
-  tabs.append(replyTab, noteTab);
-
-  const fromSel = el("select", { "aria-label": "Send as" },
-    ...addrs.map((a) => el("option", { value: a.id }, `${a.name ? a.name + " " : ""}<${a.email}>`)));
-  const toInput = el("input", { type: "text", value: defaultTo, placeholder: "to@example.com", "aria-label": "To" });
-  const replyRows = el("div", {},
-    el("div", { class: "compose-row" }, el("label", {}, "From"), fromSel, el("label", {}, "To"), toInput));
-
-  const text = el("textarea", { placeholder: "Write a reply…", "aria-label": "Message" });
-  const sendBtn = el("button", { class: "primary" }, "Send");
-  const archiveSend = el("button", { class: "action" }, "Send + archive");
-  const hint = el("span", { class: "compose-hint" },
-    state.boot.relay ? "" : "Outbound relay is off (no Postmark token) — replies are stored, not emailed.");
-  const status = el("span", { class: "compose-hint", role: "status" });
-
-  function setMode(m2) {
-    mode = m2;
-    replyTab.setAttribute("aria-selected", mode === "reply" ? "true" : "false");
-    noteTab.setAttribute("aria-selected", mode === "note" ? "true" : "false");
-    replyRows.hidden = mode !== "reply";
-    archiveSend.hidden = mode !== "reply";
-    text.placeholder = mode === "reply" ? "Write a reply…"
-      : "Add an internal note (only your team sees this — sealed before upload)";
-    sendBtn.textContent = mode === "reply" ? "Send" : "Add note";
+  // Collapsed state — Jelly's two affordances: the muted "chat with your
+  // team" pill and the primary Reply pill, each with its hotkey badge.
+  function collapse() {
+    composer.classList.remove("note-mode");
+    composer.replaceChildren(el("div", { class: "composer-collapsed" },
+      el("button", { class: "pill comment-pill", onclick: expandComment },
+        "💬 Chat with your team…", el("kbd", {}, "C")),
+      el("button", { class: "pill reply-pill", onclick: expandReply },
+        "↩ Reply", el("kbd", {}, "R")),
+    ));
   }
 
-  // Drafts: sealed in this browser before upload, one per member per
-  // conversation, restored here and consumed by a successful send.
-  const draftConvID = state.openId;
-  let draftTimer;
-  let draftRestored = false;
-  api.get(`/api/conversations/${draftConvID}/draft`).then(async (d) => {
-    if (!d.sealed || state.openId !== draftConvID || text.value) return;
-    const draft = await unseal(d.sealed);
-    if (!draft) return;
-    if (draft.to) toInput.value = draft.to;
-    text.value = draft.text || "";
-    draftRestored = true;
-    status.textContent = "Draft restored.";
-  }).catch(() => {});
-  text.addEventListener("input", () => {
-    if (mode !== "reply") return;
-    clearTimeout(draftTimer);
-    draftTimer = setTimeout(async () => {
+  function expandComment() {
+    composer.classList.add("note-mode");
+    const text = el("textarea", {
+      placeholder: "Add an internal note — only your team sees this (sealed before upload)",
+      "aria-label": "Internal note",
+    });
+    const status = el("span", { class: "compose-hint", role: "status" });
+    const addBtn = el("button", { class: "primary" }, "Add note");
+    addBtn.addEventListener("click", async () => {
+      const value = text.value.trim();
+      if (!value) return;
+      addBtn.disabled = true;
       try {
-        const value = text.value.trim();
-        const sealed = value ? await sealForPub(state.boot.team.pub, { to: toInput.value, text: text.value }) : "";
-        await api.post(`/api/conversations/${draftConvID}/draft`, { sealed });
-        if (draftRestored && !value) draftRestored = false;
-      } catch {}
-    }, 1200);
-  });
-
-  async function submit(archive) {
-    const value = text.value.trim();
-    if (!value) return;
-    sendBtn.disabled = true;
-    status.textContent = "";
-    try {
-      if (mode === "note") {
         const sealed = await sealForPub(state.boot.team.pub, { text: value });
-        await api.post(`/api/conversations/${state.openId}/comments`, { sealed });
-      } else {
-        const to = toInput.value.split(",").map((s) => s.trim()).filter(Boolean).map((email) => ({ email }));
-        if (!to.length) {
-          status.textContent = "Add a recipient.";
-          sendBtn.disabled = false;
-          return;
-        }
-        const addr = addrs.find((a) => a.id === Number(fromSel.value)) || addrs[0];
-        if (!addr) {
-          status.textContent = "No account address to send from.";
-          sendBtn.disabled = false;
-          return;
-        }
+        await api.post(`/api/conversations/${convID}/comments`, { sealed });
+        await openConversation(convID, { silent: true });
+        collapse();
+        await loadList();
+      } catch (err) {
+        status.textContent = "Failed: " + err.message;
+        addBtn.disabled = false;
+      }
+    });
+    text.addEventListener("keydown", (e) => { if (e.key === "Escape") { e.stopPropagation(); collapse(); } });
+    composer.replaceChildren(
+      el("div", { class: "composer-head" },
+        el("strong", {}, "Internal note"),
+        el("span", { class: "compose-hint" }, "sealed in this browser — never plaintext on the wire"),
+        el("button", { class: "ghost", onclick: collapse, "aria-label": "Cancel" }, "✕")),
+      text,
+      el("div", { class: "compose-foot" }, addBtn, status));
+    text.focus();
+  }
+
+  function expandReply(prefill) {
+    composer.classList.remove("note-mode");
+    const fromSel = el("select", { "aria-label": "Send as" },
+      ...addrs.map((a) => el("option", { value: a.id }, `${a.name ? a.name + " " : ""}<${a.email}>`)));
+    const toInput = el("input", { type: "text", value: prefill?.to ?? defaultTo, placeholder: "to@example.com", "aria-label": "To" });
+    const text = el("textarea", { placeholder: "Write a reply…", "aria-label": "Reply" });
+    if (prefill?.text) text.value = prefill.text;
+    const sendBtn = el("button", { class: "primary" }, "Send");
+    const archiveSend = el("button", { class: "action" }, "Send + archive");
+    const status = el("span", { class: "compose-hint", role: "status" });
+    const hint = el("span", { class: "compose-hint" },
+      state.boot.relay ? "" : "Outbound relay is off (no Postmark token) — replies are stored, not emailed.");
+
+    text.addEventListener("input", () => {
+      clearTimeout(draftTimer);
+      draftTimer = setTimeout(async () => {
+        try {
+          const value = text.value.trim();
+          const sealed = value ? await sealForPub(state.boot.team.pub, { to: toInput.value, text: text.value }) : "";
+          await api.post(`/api/conversations/${convID}/draft`, { sealed });
+        } catch {}
+      }, 1200);
+    });
+    text.addEventListener("keydown", (e) => { if (e.key === "Escape") { e.stopPropagation(); collapse(); } });
+
+    async function submit(archive) {
+      const value = text.value.trim();
+      if (!value) return;
+      const to = toInput.value.split(",").map((s) => s.trim()).filter(Boolean).map((email) => ({ email }));
+      if (!to.length) {
+        status.textContent = "Add a recipient.";
+        return;
+      }
+      const addr = addrs.find((a) => a.id === Number(fromSel.value)) || addrs[0];
+      if (!addr) {
+        status.textContent = "No account address to send from.";
+        return;
+      }
+      sendBtn.disabled = archiveSend.disabled = true;
+      status.textContent = "";
+      try {
         let html = textToHTML(value);
         const sig = (await unseal(state.boot.me.signature_sealed))?.html;
         if (sig) html += `<p>--</p><p>${sig}</p>`;
@@ -622,26 +669,42 @@ function renderComposer(subject, messages, contacts) {
           to, text: value, html,
         };
         const sealed = await sealForPub(state.boot.team.pub, payload);
-        await api.post(`/api/conversations/${state.openId}/reply`, {
+        clearTimeout(draftTimer);
+        await api.post(`/api/conversations/${convID}/reply`, {
           from_address_id: addr.id, to, subject: replySubject, text: value, html, sealed, archive: !!archive,
         });
+        await loadList();
+        await openConversation(convID, { silent: true });
+        collapse();
+      } catch (err) {
+        status.textContent = "Failed: " + err.message;
+        sendBtn.disabled = archiveSend.disabled = false;
       }
-      text.value = "";
-      clearTimeout(draftTimer);
-      await loadList();
-      await openConversation(state.openId, { silent: true });
-    } catch (err) {
-      status.textContent = "Failed: " + err.message;
-    } finally {
-      sendBtn.disabled = false;
     }
-  }
-  sendBtn.addEventListener("click", () => submit(false));
-  archiveSend.addEventListener("click", () => submit(true));
+    sendBtn.addEventListener("click", () => submit(false));
+    archiveSend.addEventListener("click", () => submit(true));
 
-  composer.replaceChildren(tabs, replyRows, text,
-    el("div", { class: "compose-foot" }, sendBtn, archiveSend, status, hint));
-  setMode("reply");
+    composer.replaceChildren(
+      el("div", { class: "composer-head" },
+        el("strong", {}, "Reply"),
+        el("button", { class: "ghost", onclick: collapse, "aria-label": "Cancel reply" }, "✕")),
+      el("div", { class: "compose-row" },
+        el("label", {}, "From"), fromSel, el("label", {}, "To"), toInput),
+      text,
+      el("div", { class: "compose-foot" }, sendBtn, archiveSend, status, hint));
+    text.focus();
+  }
+
+  // Hooks for keyboard shortcuts (R / C) and draft restore.
+  state.composer = { expandReply, expandComment, collapse };
+
+  collapse();
+  // A saved draft reopens the reply composer where you left it.
+  api.get(`/api/conversations/${convID}/draft`).then(async (d) => {
+    if (!d.sealed || state.openId !== convID) return;
+    const draft = await unseal(d.sealed);
+    if (draft?.text) expandReply({ to: draft.to, text: draft.text });
+  }).catch(() => {});
 }
 
 // ---- modals -------------------------------------------------------------------

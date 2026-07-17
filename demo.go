@@ -68,6 +68,28 @@ type demoEvent struct {
 
 const demoDateLayout = "2006-01-02 15:04:05"
 
+// demoLabelColor picks a colour from Jelly's palette for fixture labels that
+// don't name one — deterministic per team+label (Rails seeds rand with the
+// team slug for the same reason: stable across rebuilds).
+var demoPalette = []string{
+	"cherry", "apricot", "pineapple", "gooseberry", "mint", "juniper",
+	"blueberry", "huckleberry", "grape", "plum", "rhubarb", "strawberry",
+	"cherry-dark", "apricot-dark", "pineapple-dark", "gooseberry-dark",
+	"mint-dark", "juniper-dark", "blueberry-dark", "huckleberry-dark",
+	"grape-dark", "plum-dark", "rhubarb-dark", "strawberry-dark",
+}
+
+func demoLabelColor(team, name string) string {
+	h := 0
+	for _, r := range team + "/" + name {
+		h = h*31 + int(r)
+	}
+	if h < 0 {
+		h = -h
+	}
+	return demoPalette[h%len(demoPalette)]
+}
+
 func (e *demoEvent) time() time.Time {
 	t, err := time.ParseInLocation(demoDateLayout, e.Date, time.Local)
 	if err != nil {
@@ -220,7 +242,7 @@ func (s *Server) buildDemo(d *demoFile) (privPKCS8 []byte, links []demoLink, err
 		spec := d.Labels[name]
 		color := spec.Color
 		if !labelColors[color] {
-			color = "gray"
+			color = demoLabelColor(d.Name, name)
 		}
 		res, err := s.db.Exec(`INSERT INTO labels(name,color) VALUES(?,?)`, name, color)
 		if err != nil {
@@ -434,7 +456,7 @@ func (s *Server) buildDemoConversation(c *demoConversation, d *demoFile, memberB
 			}
 			id, ok := labelByName[ev.Label]
 			if !ok {
-				res, err := s.db.Exec(`INSERT INTO labels(name,color) VALUES(?, 'gray')`, ev.Label)
+				res, err := s.db.Exec(`INSERT INTO labels(name,color) VALUES(?,?)`, ev.Label, demoLabelColor(d.Name, ev.Label))
 				if err != nil {
 					return err
 				}

@@ -54,6 +54,92 @@ type devLogin struct {
 	Fragment string `json:"fragment"` // memberToken.teamPriv — what /signin# expects
 }
 
+// Canned material for the dev deliver-an-email button.
+var devSenders = []emailAddr{
+	{Email: "gene.parmesan@detectives.test", Name: "Gene Parmesan"},
+	{Email: "lucille2@balboa-towers.test", Name: "Lucille Austero"},
+	{Email: "sitwell@sitwellenterprises.test", Name: "Stan Sitwell"},
+	{Email: "annyong@milford-academy.test", Name: "Annyong Bluth"},
+	{Email: "carl.weathers@stews.test", Name: "Carl Weathers"},
+}
+
+var devSubjects = []string{
+	"Quick question about my order",
+	"Banana stand availability?",
+	"Invoice #%d overdue",
+	"Following up on our call",
+	"There's always money in the banana stand",
+}
+
+var devBodies = []string{
+	"<p>Hi there,</p><p>Just checking in on this — any update on your side?</p><p>Thanks!</p>",
+	"<p>Hello,</p><p>I tried the steps you suggested and I'm still seeing the same problem. Could someone take another look?</p>",
+	"<p>Hey team,</p><p>Loving the product so far, but I have a question about billing. Who's the right person to talk to?</p>",
+	"<p>Hi,</p><p>You can get a whole meal out of one of these things. Baby, you got a stew going!</p>",
+}
+
+// handleDevDeliver synthesizes an inbound email through the REAL pipeline —
+// the dev "send me a test email" button. With a conversation_id it delivers a
+// threaded reply (In-Reply-To the conversation's last message); without one,
+// a fresh conversation from a canned sender. Dev-gated like the logins.
+func (s *Server) handleDevDeliver(w http.ResponseWriter, r *http.Request, m *Member) {
+	if s.devLoginsPath == "" {
+		http.Error(w, "not found", http.StatusNotFound)
+		return
+	}
+	var req struct {
+		ConversationID int64 `json:"conversation_id"`
+	}
+	if !readJSON(w, r, &req) {
+		return
+	}
+	n := int(time.Now().UnixNano())
+	subject := devSubjects[n%len(devSubjects)]
+	if strings.Contains(subject, "%d") {
+		subject = fmt.Sprintf(subject, n%9000+1000)
+	}
+	var toAddr string
+	s.db.QueryRow(`SELECT email FROM account_addresses ORDER BY id LIMIT 1`).Scan(&toAddr)
+	e := &inboundEmail{
+		MessageID: randomToken() + "@dev-deliver",
+		From:      devSenders[n%len(devSenders)],
+		To:        []emailAddr{{Email: firstNonEmpty(toAddr, "hello@"+s.baseHost)}},
+		Subject:   subject,
+		HTML:      devBodies[n%len(devBodies)],
+		Date:      time.Now(),
+	}
+	if req.ConversationID != 0 {
+		var lastMsgID string
+		var contactID int64
+		s.db.QueryRow(`SELECT message_id, COALESCE(contact_id,0) FROM messages
+			WHERE conversation_id=? ORDER BY sent_at DESC, id DESC LIMIT 1`, req.ConversationID).Scan(&lastMsgID, &contactID)
+		if lastMsgID == "" {
+			http.Error(w, "conversation has no messages to reply to", http.StatusBadRequest)
+			return
+		}
+		e.InReplyTo = lastMsgID
+		e.Subject = "Re: (dev test reply)"
+		e.HTML = "<p>Dev-delivered reply at " + time.Now().Format("15:04:05") + ".</p>" + devBodies[n%len(devBodies)]
+		// Prefer replying as someone already on the thread.
+		var email, nameSealed string
+		if contactID != 0 {
+			s.db.QueryRow(`SELECT email, name_sealed FROM contacts WHERE id=?`, contactID).Scan(&email, &nameSealed)
+		} else {
+			s.db.QueryRow(`SELECT ct.email FROM contacts ct JOIN messages ms ON ms.contact_id=ct.id
+				WHERE ms.conversation_id=? LIMIT 1`, req.ConversationID).Scan(&email)
+		}
+		if email != "" {
+			e.From = emailAddr{Email: email}
+		}
+	}
+	convID, msgID, isNew, err := s.ingestInbound(e)
+	if err != nil || msgID == 0 {
+		http.Error(w, "ingest failed", http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, map[string]any{"conversation_id": convID, "new": isNew})
+}
+
 // handleDevLogins hands the sign-in page its one-click member list. Enabled
 // only when the process was started with JELLY_DEV_LOGINS=1 AND the demo
 // wrote a logins file beside the DB; production teams have neither.
@@ -218,6 +304,7 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("POST /api/setup", s.handleSetup)
 	mux.HandleFunc("GET /api/join/{token}", s.handleJoinInfo)
 	mux.HandleFunc("GET /api/dev/logins", s.handleDevLogins)
+	mux.HandleFunc("POST /api/dev/deliver", s.auth(s.handleDevDeliver))
 
 	// The Postmark inbound webhook (its own token, in the URL).
 	mux.HandleFunc("POST /api/inbound/postmark", s.handleInboundWebhook)
@@ -433,6 +520,7 @@ func (s *Server) handleBoot(w http.ResponseWriter, r *http.Request, m *Member) {
 		"labels":            s.labels(false),
 		"account_addresses": addrs,
 		"relay":             s.postmarkToken != "",
+		"dev":               s.devLoginsPath != "",
 		"seq":               s.getConfig("seq"),
 	})
 }
