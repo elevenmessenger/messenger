@@ -44,10 +44,10 @@ export const app = defineApp({
     // }),
   },
 
-  // Display the received events
-  chatMessage(e) {
+  // Show webhook events in group feed (only if app is installed in that group)
+  groupFeedMessage(e) {
     if (e.type === "webhooks.test") {
-      return { text: `📡 Received webhook event`, action: false };
+      return { text: `📡 Webhook event received`, action: true };
     }
     return null;
   },
