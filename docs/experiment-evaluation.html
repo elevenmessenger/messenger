@@ -1,0 +1,490 @@
+<!doctype html>
+<!-- 🤖 This document is AI-written (see docs/ai-markers.md). -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Was it worth it? — evaluating the Jelly-on-Eleven experiment</title>
+<style>
+:root {
+  --bg: #faf9f7; --pane: #fff; --ink: #26221f; --muted: #7a746c; --line: #e8e4de;
+  --accent: #c2418f; --code-bg: #f3efe9; --note-bg: #fbeaf3; --warn-bg: #fff3d6;
+  --good: #1b7a45; --bad: #a33b2e; --mixed: #8a6d1a;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #191715; --pane: #211e1b; --ink: #ece8e3; --muted: #9b948b; --line: #363029;
+    --code-bg: #2a2622; --note-bg: #3a2331; --warn-bg: #3a3220;
+    --good: #5fbf8a; --bad: #e08575; --mixed: #d4b45a;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink);
+  font: 16px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+main { max-width: 880px; margin: 0 auto; padding: 40px 24px 120px; }
+h1 { font-size: 30px; line-height: 1.2; margin: 0 0 6px; }
+h2 { font-size: 22px; margin: 56px 0 12px; padding-top: 16px; border-top: 1px solid var(--line); }
+h3 { font-size: 17px; margin: 28px 0 8px; }
+p, li { max-width: 76ch; }
+.subtitle { color: var(--muted); font-size: 17px; margin-bottom: 28px; }
+code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13.5px; }
+code { background: var(--code-bg); padding: 1px 5px; border-radius: 5px; }
+pre { background: var(--code-bg); border: 1px solid var(--line); border-radius: 10px;
+  padding: 14px 16px; overflow-x: auto; line-height: 1.5; }
+table { border-collapse: collapse; width: 100%; margin: 14px 0; font-size: 14.5px; }
+th, td { border: 1px solid var(--line); padding: 7px 10px; text-align: left; vertical-align: top; }
+th { background: var(--code-bg); }
+.wide { overflow-x: auto; }
+.note, .warn, .verdict { border-radius: 10px; padding: 12px 16px; margin: 16px 0; max-width: 76ch; }
+.note { background: var(--note-bg); }
+.warn { background: var(--warn-bg); }
+.verdict { background: var(--pane); border: 2px solid var(--accent); }
+.good { color: var(--good); font-weight: 600; }
+.bad { color: var(--bad); font-weight: 600; }
+.mixed { color: var(--mixed); font-weight: 600; }
+nav.toc { background: var(--pane); border: 1px solid var(--line); border-radius: 12px; padding: 16px 22px; margin: 24px 0; }
+nav.toc ol { margin: 6px 0 0; padding-left: 22px; columns: 2; }
+nav.toc li { margin: 3px 0; }
+a { color: var(--accent); }
+.muted { color: var(--muted); }
+footer { margin-top: 64px; color: var(--muted); font-size: 13.5px; border-top: 1px solid var(--line); padding-top: 16px; }
+blockquote { border-left: 3px solid var(--accent); margin: 16px 0; padding: 2px 16px; color: var(--muted); }
+</style>
+</head>
+<body>
+<main>
+
+<h1>🤖 Was it worth it?</h1>
+<p class="subtitle">An evaluation of the Jelly-on-Eleven experiment: is this foundation
+useful for this kind of application, is it overly constraining, and does the paranoid
+level of encryption actually provide anything? Companion to
+<code>docs/for-rails-developers.html</code> (how it works) and
+<code>docs/jelly-on-eleven.md</code> (what was built).</p>
+
+<div class="verdict">
+<strong>Summary verdict.</strong> The experiment splits cleanly into two separable bets,
+and they deserve separate answers.
+<ul>
+<li><strong>The chassis</strong> — one binary, one SQLite database per team, one process
+per team behind a subdomain router — is a <span class="good">clear win for this product
+shape</span>. It fit Jelly unusually well (Jelly already provisions a Postmark server per
+team), it deleted whole categories of work and bugs, and nothing in the build fought it.</li>
+<li><strong>The sealing</strong> — content encrypted to a key the server can't use — is
+<span class="mixed">real but narrower than it sounds</span>. It buys breach containment
+and enforced operator abstinence at surprisingly low code cost, but it is not
+end-to-end encryption, it cannot be for email, and its price is a permanent ceiling on
+every feature that needs the server to understand content — search (solved, expensively),
+notifications, digests, retroactive rules, scheduled sends, and notably any future
+server-side AI features.</li>
+</ul>
+The most actionable single finding: <strong>these two bets are independent</strong>. You
+could take the chassis without the sealing, take both, or take neither — and the right
+choice depends on whether "we cannot read your mail" is a differentiator Jelly wants to
+sell, not on architecture taste. Section 7 lays out the four dial positions.
+</div>
+
+<nav class="toc">
+<strong>Contents</strong>
+<ol>
+  <li><a href="#evidence">What the experiment actually established</a></li>
+  <li><a href="#chassis">Evaluating the chassis</a></li>
+  <li><a href="#crypto">Evaluating the paranoia</a></li>
+  <li><a href="#leaks">Where the model leaked in practice</a></li>
+  <li><a href="#constraints">Constraint-by-constraint audit</a></li>
+  <li><a href="#product">Product-strategy consequences</a></li>
+  <li><a href="#dial">The four dial positions</a></li>
+  <li><a href="#steal">Worth stealing regardless</a></li>
+  <li><a href="#togo">What making it real would take</a></li>
+  <li><a href="#limits">What this experiment did <em>not</em> test</a></li>
+</ol>
+</nav>
+
+<h2 id="evidence">1. What the experiment actually established</h2>
+
+<p>Facts first, opinions after. Starting from the Eleven repo stripped to its foundation
+docs, the exploration produced, in one (AI-assisted) working session:</p>
+
+<ul>
+<li>A working product core: inbound pipeline with Jelly's exact threading semantics,
+contacts, the full rules vocabulary, the four inbox sections, assignment/ignore, labels
+with your palette, mailboxes, all the list views, internal notes, replies with correct
+threading headers, membership with roles and invites.</li>
+<li>The second wave: snooze, new-conversation compose, per-member drafts, autoresponder,
+forward rules, spam scoring + blocked contacts — i.e. the features initially cut for
+scope went in without structural resistance.</li>
+<li>Client-side search over sealed storage — the hardest consequence of the model —
+implemented to Eleven's design, verified down to an at-rest audit of the browser store.</li>
+<li>All nine of your <code>db/demo-data/*.json</code> fixtures ingesting through the real
+pipeline, giving a like-for-like comparison harness against the Rails app.</li>
+<li>~3,800 lines of Go, ~1,800 of JS/HTML/CSS, ~1,200 of tests (22 Go + 14 Node,
+including a cross-language crypto vector). For calibration, the Rails app is 85+
+controllers, 75+ models, 71 jobs, 291+ migrations — a decade-shaped codebase serving a
+much longer feature list, so the comparison is unfair in both directions; the honest
+claim is only that <em>the core of this product fits comfortably in a small,
+one-sitting-readable codebase on this foundation</em>.</li>
+</ul>
+
+<p>Equally important is what the build did <em>not</em> hit: no point where the
+foundation made a core mail-product behaviour impossible or grotesque. Every cut feature
+was cut by the <em>sealing</em>, not the chassis — that asymmetry runs through this whole
+evaluation.</p>
+
+<h2 id="chassis">2. Evaluating the chassis: process-per-team, SQLite-per-team</h2>
+
+<h3>What it deleted</h3>
+<ul>
+<li><strong>An entire vulnerability class.</strong> Every Rails Jelly query carries an
+implicit invariant: <em>did you scope this to <code>current_team</code>?</em> One missed
+scope is a cross-tenant data leak. Here the invariant is enforced by the filesystem —
+there is no other team's data in the process's universe. You cannot write the bug.</li>
+<li><strong>The jobs fleet.</strong> 71 GoodJob classes exist substantially because one
+Rails process serves everyone and can't afford to do work inline. A process serving one
+team's mail volume can. The whole ingest pipeline — threading, contacts, rules,
+autoresponse, forwarding — runs synchronously in the webhook request and this is
+<em>fine</em>, which was genuinely surprising to watch. The app has exactly one
+background concern (the snooze waker, 8 lines).</li>
+<li><strong>Operational surface.</strong> No Postgres, no Redis, no job runner, no asset
+pipeline. Deploys cannot eat data (additive migrations at open). A team's backup is one
+file; a team's deletion is <code>rm</code>; a per-team canary or version pin is a
+symlink, machinery Eleven already runs.</li>
+</ul>
+
+<h3>What it costs</h3>
+<ul>
+<li><strong>Cross-tenant operations get harder.</strong> Product analytics, support
+tooling, billing state, "run this data fix for everyone" — each becomes fleet tooling
+(iterate the instances) instead of one SQL statement. Eleven has patterns for this, but
+it is real friction, and it lands exactly on the people who operate the product.</li>
+<li><strong>Resource-per-tenant.</strong> An idle Go process is ~15–30&nbsp;MB, so
+thousands of teams on a box is plausible, and Eleven's hibernation design (park idle
+instances in S3, wake on demand) exists precisely for the long tail. But a
+free-trial funnel that creates thousands of dead teams needs that machinery (plus the
+reaper) wired, where Postgres rows cost nothing.</li>
+<li><strong>SQLite's single writer</strong> never hurt at team-mail volume — a busy
+shared inbox is tens of messages a minute at the wild extreme — but it does mean one
+pathological team can't be fixed by "add read replicas". The escape hatches are per-team,
+which is at least the right blast radius.</li>
+</ul>
+
+<div class="note"><strong>Why Jelly specifically fits:</strong> the awkward part of
+process-per-tenant email would be inbound routing — except Jelly <em>already</em>
+provisions a Postmark server per team. The Rails app then funnels every team's webhook
+into one endpoint and fans back out with a cross-team <code>InboundAddress</code> lookup;
+the mesh just… stops doing that. The subdomain-per-team, webhook-per-team shape is
+arguably more natural for this product than the monolith is. That's a stronger
+fit than Eleven's own chat product has any right to expect from a transplant.</div>
+
+<p><strong>Chassis verdict: <span class="good">useful, not constraining.</span></strong>
+Nothing in the product fought it; several things got structurally better. Its costs are
+operational and land later (fleet tooling, hibernation) — real, known, and already
+designed for upstream.</p>
+
+<h2 id="crypto">3. Evaluating the paranoia: what does sealing actually buy?</h2>
+
+<p>This deserves the most skeptical treatment, so here is the threat-model ledger with no
+marketing in it.</p>
+
+<div class="wide"><table>
+<tr><th>Scenario</th><th>Rails + ActiveRecord encryption</th><th>This build</th></tr>
+<tr><td>Database backup stolen / exfiltrated</td>
+<td class="mixed">Protected only if the keys aren't nearby — and they live in
+<code>credentials</code>, deployed adjacent to everything</td>
+<td class="good">Ciphertext, unconditionally. There is no key to find server-side</td></tr>
+<tr><td>Server compromised, attacker present for a day</td>
+<td class="bad">Everything: ten years of archive decrypts on demand</td>
+<td class="mixed">That day's mail flow in plaintext + all metadata + the ability to serve
+malicious JS to members (which could then exfiltrate keys). The <em>archive at rest</em>
+stays sealed. Call it <strong>temporal containment</strong>: exposure scales with
+compromise duration, not archive depth</td></tr>
+<tr><td>Insider / operator curiosity, support tooling, acquirer due diligence,
+legal process against the vendor</td>
+<td class="bad">Full read access is a console command away; restraint is policy</td>
+<td class="good">Structurally impossible against stored content. A subpoena yields
+ciphertext plus metadata. Support cannot read customer mail even when that would be
+convenient</td></tr>
+<tr><td>Member's browser compromised (XSS, malicious extension, stolen laptop)</td>
+<td class="mixed">Session-scoped damage</td>
+<td class="bad">Worse here: the team key is in localStorage, so a client compromise is a
+full-archive compromise for that team. Sealing <em>concentrates</em> risk client-side</td></tr>
+<tr><td>The counterparty's mail provider (Gmail, Outlook…)</td>
+<td class="bad" colspan="2">Identical and unfixable: every conversation already exists in
+plaintext on the other side's servers. Nothing either build does changes the
+<em>correspondence's</em> privacy — only who holds <em>your</em> copy readable</td></tr>
+</table></div>
+
+<p>Three honest conclusions fall out:</p>
+
+<ol>
+<li><strong>This is vendor-risk engineering, not communication privacy.</strong> The
+right pitch is not "your mail is private" (it isn't; email isn't) but "<em>our breach is
+not your catastrophe, and we are physically incapable of reading your inbox</em>". For a
+shared-inbox product whose contents are customer support threads, HR complaints, legal
+correspondence — the stuff subpoenas and breach-notification laws are made of — that is
+a real, sellable property. Front, Help Scout, Missive and the rest read everything; none
+can make this claim.</li>
+<li><strong>The claim must be worded carefully or it curdles.</strong> "E2EE email" would
+be false. The defensible sentence is: <em>stored sealed to keys only your team holds;
+processed transiently to route, apply your rules, and relay</em>. The transit window is
+inherent to email. If the marketing can't live with that nuance, the engineering isn't
+worth doing.</li>
+<li><strong>The cheapest attack moved, it didn't disappear.</strong> Against a motivated
+attacker who owns the serving box, the model delays rather than denies (wait for mail to
+flow; poison the served JS). What it <em>denies outright</em> is everything lazier than
+that: bulk exfiltration, insider browsing, "just query the archive" legal/acquisition
+access. Most real-world data incidents are the lazy kind. Whether that's "enough" is a
+product judgment, not a technical one.</li>
+</ol>
+
+<h3>And what did it cost?</h3>
+
+<p>Less than expected in code, more than expected in product ceiling. The sealing itself
+is ~200 lines of Go and ~100 of JS, pinned by one interop vector — trivial. Notes and
+drafts came out <em>stronger</em> than Rails (browser-sealed, never plaintext on the
+wire) essentially for free. The bill arrives elsewhere:</p>
+
+<ul>
+<li><strong>Search</strong> had to be rebuilt client-side (~500 lines + a design doc +
+an IndexedDB store). It works, and the semantics are arguably better (FTS-style
+word-prefix), but it's per-device, build-on-first-use, and it will need care on
+mobile-scale corpora. This was the single most expensive consequence.</li>
+<li><strong>Anything the server must do unattended fights the model, permanently.</strong>
+This is the deep pattern the build exposed. Rules, the autoresponder template, the spam
+threshold — all had to stay plaintext because the server acts on them at ingest.
+Scheduled sends would require holding <em>message content</em> plaintext at rest until
+send time. Notification emails can't quote the message. Digests can't be composed
+server-side. Retroactive rules can't read the archive. Each one is solvable-ish
+(client-composed pings, bot-style sidecars) but every automation feature will have this
+argument, forever.</li>
+<li><strong>Server-side AI is off the table</strong>, and that deserves emphasis in 2026:
+summarize-this-thread, draft-a-reply, triage-my-inbox are the features every competitor
+is shipping, and they require content access. Under this model they must run client-side
+(costly, capability-limited) or via Eleven's bot pattern — a key-holding member process
+the <em>team</em> operates, outside the serving trust boundary. That's a coherent
+answer, but it's a harder, stranger product to build than "call the API from the
+job queue".</li>
+</ul>
+
+<p><strong>Sealing verdict: <span class="mixed">it provides something real — breach
+containment and enforced abstinence — at low direct cost and a high, permanent
+opportunity cost.</span></strong> It is rational if and only if the product intends to
+<em>sell</em> the property. As a default posture adopted for its own sake, it would be
+self-harm: you'd pay the feature ceiling and never collect the differentiation.</p>
+
+<h2 id="leaks">4. Where the model leaked in practice — build-diary evidence</h2>
+
+<p>An evaluation should report where the clean story got dented while actually building.
+Four dents, in increasing order of interest:</p>
+
+<ol>
+<li><strong>Bootstrap kept wanting key custody.</strong> The demo importer mints the team
+keypair server-side (transiently) because fixtures must be sealed before any browser
+exists. Reasonable — but it shows the constant, gentle pressure toward "let the server
+hold the key just this once". A production codebase needs the <code>CLAUDE.md</code>
+bright-line rule precisely because each individual exception looks harmless.</li>
+<li><strong>Metadata is richer than the word suggests.</strong> Contact addresses,
+volumes, timing, assignment patterns — the social graph of a company's external
+relationships is fully visible. For some prospective customers that graph <em>is</em> the
+sensitive part. The pitch must say "content sealed", not "data sealed".</li>
+<li><strong>Label names are an unforced over-exposure in this build.</strong> The design
+table justifies plaintext labels with "the rules engine acts on them" — but the engine
+acts on label <em>ids</em>. Names like <code>Acme Lawsuit</code> or
+<code>Layoffs&nbsp;Q3</code> are user content and could be sealed with modest UI work
+(client-decrypted chips). Same for mailbox names. That this slipped through under a
+plausible-sounding reason is itself a finding: <em>the plaintext table needs adversarial
+review, not just good intentions</em>. Filed as the first fix if this goes anywhere.</li>
+<li><strong>Rule definitions narrate the business.</strong> A rule "from *@lawfirm.test →
+label Legal Matter, assign Michael" is plaintext by necessity and tells a reader quite a
+lot. Unavoidable under server-side rules; worth stating in any trust documentation.</li>
+</ol>
+
+<h2 id="constraints">5. Constraint-by-constraint audit</h2>
+
+<p>The Eleven inheritance is more than crypto. How each standing constraint held up when
+pointed at a mail product:</p>
+
+<div class="wide"><table>
+<tr><th>Constraint</th><th>How binding?</th><th>Notes</th></tr>
+<tr><td>One SQLite DB per team, additive migrations</td><td class="good">not binding</td>
+<td>Fit perfectly; migrations-at-open removed a whole deploy step. See §2 costs for the
+fleet-ops flip side.</td></tr>
+<tr><td>No build step, vanilla ES modules</td><td class="mixed">fine at this size,
+watch it</td>
+<td>~1,000-line <code>app.js</code> is at the comfortable limit. The Rails app's full
+surface (85 controllers' worth of UI) would need Eleven's module-seam discipline
+(<code>shell.js</code> → many files) or it would rot. Hotwire is genuinely faster for
+form-heavy CRUD; the vanilla approach pays that back in zero toolchain and total
+legibility. A wash, leaning positive at prototype scale.</td></tr>
+<tr><td>No background job system</td><td class="good">not binding (yet)</td>
+<td>Inline ingest was fine. First feature to force a queue: scheduled sends or bulk
+retroactive operations.</td></tr>
+<tr><td>Polling instead of push (4s seq counter)</td><td class="good">not binding</td>
+<td>Nobody would notice vs Turbo Streams at team scale. WebSockets are sitting in
+Eleven's <code>hub.go</code> if ever wanted.</td></tr>
+<tr><td>Sealed content columns</td><td class="bad">deeply binding</td>
+<td>The entire §3 story. The one constraint that shapes the product, not just the
+code.</td></tr>
+<tr><td>Token-gate everything, hash-only credentials, fragment links</td>
+<td class="good">not binding</td>
+<td>Passwordless link auth was <em>less</em> code than Devise-equivalents and pleasant to
+use. Enterprise buyers will eventually demand SSO, which coexists fine.</td></tr>
+<tr><td>"Built to outlive AI" legibility rules</td><td class="good">not binding</td>
+<td>Whatever one thinks of the doctrine, the artifact is a codebase a new dev can read
+end-to-end in an afternoon. For an experiment meant to be <em>evaluated</em>, that
+property paid for itself.</td></tr>
+</table></div>
+
+<h2 id="product">6. Product-strategy consequences</h2>
+
+<p>If this shipped, the product would differ from Rails Jelly in ways that are strategic,
+not cosmetic:</p>
+
+<ul>
+<li><strong>It has a moat competitors can't casually copy</strong> — not the crypto
+(that's easy) but the <em>discipline</em>: an incumbent with server-side search,
+AI features, and content-based notifications cannot adopt sealing without amputating
+shipped features. Privacy-as-architecture is a one-way door, which is what makes it a
+moat and also what makes it scary.</li>
+<li><strong>It forecloses the current AI feature meta</strong> unless the bot-sidecar
+pattern is embraced (§3). If Jelly's roadmap says "AI triage next year", pick position
+(b) or (c) on the dial below, not (a).</li>
+<li><strong>Pricing changes shape.</strong> Per-team processes make marginal cost
+per-team visible and tiny (one idle process, one file), and Eleven's tier/hibernation
+economics apply directly. Free tiers become cheap; enormous single teams become the
+thing to watch.</li>
+<li><strong>Support changes culture.</strong> "We literally cannot see your inbox" is a
+trust win and a support cost: no impersonate-and-look debugging. Everything becomes
+client logs, structural metadata, and the customer's own screen. Eleven lives this
+already; it is livable, and it is slower.</li>
+</ul>
+
+<h2 id="dial">7. The four dial positions</h2>
+
+<p>The experiment's clearest output is that this is a dial, not a binary:</p>
+
+<div class="wide"><table>
+<tr><th></th><th>(a) Full posture<br><span class="muted">this branch</span></th>
+<th>(b) Sealed bodies only<br><span class="muted">subjects/previews readable</span></th>
+<th>(c) Chassis, no sealing<br><span class="muted">plaintext SQLite per team</span></th>
+<th>(d) Status quo<br><span class="muted">Rails as-is</span></th></tr>
+<tr><td>Breach story</td>
+<td class="good">archive sealed; transit window only</td>
+<td class="mixed">bodies sealed; subjects/graph readable</td>
+<td class="mixed">per-team isolation only</td>
+<td class="bad">keys next to data</td></tr>
+<tr><td>Server search / notifications / digests</td>
+<td class="bad">client-side only (built, works)</td>
+<td class="good">subject-level server-side; body search client-side</td>
+<td class="good">full</td><td class="good">full</td></tr>
+<tr><td>Server-side AI features</td>
+<td class="bad">bot-sidecar or client only</td>
+<td class="mixed">subject/metadata-level only</td>
+<td class="good">full</td><td class="good">full</td></tr>
+<tr><td>Ops model</td>
+<td colspan="2" class="mixed">fleet-of-instances (Eleven machinery)</td>
+<td class="mixed">fleet-of-instances</td>
+<td class="good">one app, known devil</td></tr>
+<tr><td>Marketing claim</td>
+<td class="good">"we cannot read your mail"</td>
+<td class="mixed">"we cannot read your messages"</td>
+<td class="mixed">"your team's data lives in its own vault"</td>
+<td class="bad">—</td></tr>
+<tr><td>Migration effort from today</td>
+<td class="bad">large</td><td class="bad">large</td><td class="mixed">moderate</td>
+<td class="good">zero</td></tr>
+</table></div>
+
+<p>Position <strong>(b)</strong> was not built but deserves note as the pragmatic
+compromise: seal bodies + attachments + notes, keep subjects/previews/participants
+readable. It restores server notifications, subject search, and digests while keeping
+the archive's <em>content</em> sealed — at the cost of a much softer claim (subjects are
+frequently the sensitive part: "Re: your termination"). Position <strong>(c)</strong> is
+the sleeper finding: most of what made this build <em>pleasant</em> — the isolation, the
+ops flatness, the deleted job fleet, the demo harness — survives with the paranoia
+turned off entirely.</p>
+
+<h2 id="steal">8. Worth stealing regardless of any of the above</h2>
+
+<p>Things this experiment validated that don't require adopting either bet:</p>
+
+<ul>
+<li><strong>The demo-fixture parity harness.</strong> Same JSON through both products,
+diff the result. It found real behavioural questions within hours and would keep any
+rewrite honest. Cheap to keep alive.</li>
+<li><strong>Hash-only credential storage and fragment-carried secrets</strong> for invite
+links — applicable to the Rails app tomorrow.</li>
+<li><strong>Activity trails as ids-only rows</strong> rendered by the client that owns
+the names — cleaner than string-formatted log lines even without crypto.</li>
+<li><strong>Additive-only migrations as a deploy-safety doctrine.</strong></li>
+<li><strong>Pure-logic modules with Node tests</strong> (<code>inboxSections</code>,
+the search core) — the partition rules of your <code>Inbox</code> model are now pinned by
+tests in two codebases; drift between them is detectable.</li>
+<li><strong>Word-prefix search semantics</strong> — arguably a better default than
+substring matching regardless of where the index lives.</li>
+</ul>
+
+<h2 id="togo">9. If this went further: the gap list, ordered</h2>
+
+<ol>
+<li><strong>Seal label and mailbox names</strong> (§4 — an identified over-exposure;
+small).</li>
+<li><strong>Per-member keypairs</strong> with the team key wrapped per member — removes
+the key-rides-every-invite-link weakness, enables revocation-by-rewrap. The wire format
+already matches; this is days, not weeks.</li>
+<li><strong>Postmark webhook signature verification</strong>, request logging audit
+(assert nothing content-bearing is ever logged), and a formal "transient plaintext"
+code-path review.</li>
+<li><strong>Wire the carried-over Eleven machinery</strong>: wildcard TLS on the router,
+hibernation for idle teams, the reaper, release channels.</li>
+<li><strong>Attachment compose, notification pings</strong> (metadata-only: "3 new in
+Support — open Jelly"), <strong>import from Rails Jelly</strong> (a per-team export →
+seal-on-ingest pipeline; the ingest door already exists).</li>
+<li><strong>Scale trial</strong>: a synthetic 100k-message team to exercise the sealed
+index and boot-decrypt behaviour on mid-range phones — the model's real perf
+exposure.</li>
+</ol>
+
+<h2 id="limits">10. What this experiment did not test — read before believing it</h2>
+
+<ul>
+<li><strong>No real users, no real mail.</strong> Demo fixtures are polite; production
+email is MIME horror, bounces, DMARC edge cases, 40&nbsp;MB attachments, and spam at
+volume. The parser here is Postmark-JSON-shaped and has met none of that weather.</li>
+<li><strong>No scale.</strong> Largest team tested: dozens of conversations. The sealed
+index is <em>designed</em> for 100k+ rows (the math is in the design doc) but was not
+<em>exercised</em> there.</li>
+<li><strong>No operational time.</strong> Zero weeks of fleet operation, backup drills,
+or on-call. The chassis's costs (§2) are precisely the ones that only show up there.</li>
+<li><strong>Productivity numbers are AI-assisted and singular.</strong> The build speed
+says "the foundation doesn't resist this product"; it does not say a team maintains
+velocity here versus Rails over a year.</li>
+<li><strong>No security review.</strong> The crypto composition is textbook
+(P-256 + HKDF + AES-GCM, pinned by interop vectors) but nobody adversarial has looked at
+it. The claims in §3 are architectural, not audited.</li>
+</ul>
+
+<h2>Closing opinion</h2>
+
+<p>Asked plainly: <em>useful?</em> The chassis, yes, without much hedging — for
+team-shaped products with light cross-tenant needs it is simpler, safer, and cheaper than
+the default stack, and Jelly fits it unusually well. <em>Overly constraining?</em> The
+chassis, no; the sealing, deliberately — it is a constraint you would adopt <em>as the
+product</em>, and it held up better than expected everywhere except the (large, growing)
+class of features that need a server to read content. <em>Does the paranoia provide
+anything?</em> Yes: temporal breach containment, structural operator abstinence, and a
+marketing claim no incumbent can copy — provided the claim is worded honestly and the
+company actually wants to compete on it. If it doesn't, position (c) — Carlos without
+the crypto — quietly captured most of what made this experiment feel good, and that may
+be the most useful sentence in this document.</p>
+
+<footer>
+🤖 Written on the exploration branch
+(<code>claude/jelly-eleven-principles-c6qhpw</code>), July 2026, after the build it
+evaluates. Sources: the build itself (5 commits), <code>docs/jelly-on-eleven.md</code>,
+<code>docs/sealed-search-index.md</code>, the Eleven foundation docs kept on this branch,
+and the <code>lazyatom/jelly</code> codebase as of this date. Opinions are the
+author's-of-the-branch; the numbers are checkable in the repo.
+</footer>
+
+</main>
+</body>
+</html>
