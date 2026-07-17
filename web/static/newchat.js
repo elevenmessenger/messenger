@@ -109,10 +109,17 @@ export function showNewChat(startMode) {
         );
   // The Admin app is system-scope (deliberately absent from personalApps), but
   // admins get its row in the Apps section all the same — the discoverable way
-  // in, beyond the /admin command. Null for everyone else. Deliberately exempt
-  // from the apps gate: Admin is how an admin switches apps back on.
-  const adminApp = verbs.isAdmin() ? { name: "admin", title: "Admin", glyph: "🛠️", logo: ICON_WRENCH } : null;
-  const adminMatches = (q) => !!adminApp && adminApp.title.toLowerCase().includes(q);
+  // in, beyond the /admin command. Empty for everyone else. Deliberately exempt
+  // from the apps gate: Admin is how an admin switches apps back on. Webhooks
+  // (also system-scope, also admin-only — docs/webhooks.md) rides the same row
+  // logic.
+  const adminApps = verbs.isAdmin()
+    ? [
+        { name: "admin", title: "Admin", glyph: "🛠️", logo: ICON_WRENCH },
+        { name: "webhooks", title: "Webhooks", glyph: "📥" },
+      ]
+    : [];
+  const adminMatching = (q) => adminApps.filter((a) => a.title.toLowerCase().includes(q));
   const addAppRow = (listEl, app) => {
     const b = document.createElement("button");
     b.className = "list-row";
@@ -261,12 +268,12 @@ const disc = document.createElement("button");
         card.appendChild(p);
       }
       const apps = matchingApps("");
-      if (apps.length || adminApp) {
+      if (apps.length || adminApps.length) {
         const list = document.createElement("div");
         list.className = "pick-list";
         list.appendChild(pickerSection("Apps"));
         for (const app of apps) addAppRow(list, app);
-        if (adminApp) addAppRow(list, adminApp);
+        for (const app of adminApps) addAppRow(list, app);
         card.appendChild(list);
       }
       return;
@@ -444,8 +451,8 @@ const disc = document.createElement("button");
       // sidebar; only starting new ones hides.
       const helpers = ENABLE_BOTS ? others.filter((e) => e.is_agent && rosterMatches(e, q)) : [];
       const apps = mode === "people" ? matchingApps(q) : [];
-      const showAdmin = mode === "people" && adminMatches(q);
-      if (!people.length && !helpers.length && !apps.length && !showAdmin) {
+      const adminHits = mode === "people" ? adminMatching(q) : [];
+      if (!people.length && !helpers.length && !apps.length && !adminHits.length) {
         const p = document.createElement("p");
         p.className = "sub";
         p.style.padding = "12px 28px";
@@ -453,13 +460,13 @@ const disc = document.createElement("button");
         list.appendChild(p);
         return;
       }
-      if (people.length && (helpers.length || apps.length || showAdmin)) list.appendChild(pickerSection("People"));
+      if (people.length && (helpers.length || apps.length || adminHits.length)) list.appendChild(pickerSection("People"));
       for (const e of people) addRow(e);
       if (helpers.length) list.appendChild(pickerSection("Helpers"));
       for (const e of helpers) addRow(e);
-      if (apps.length || showAdmin) list.appendChild(pickerSection("Apps"));
+      if (apps.length || adminHits.length) list.appendChild(pickerSection("Apps"));
       for (const app of apps) addAppRow(list, app);
-      if (showAdmin) addAppRow(list, adminApp);
+      for (const app of adminHits) addAppRow(list, app);
     };
     filter.addEventListener("input", renderList);
     renderList();

@@ -12,6 +12,7 @@ export const spaceAppsVectors = JSON.parse(readFileSync(join(__dirname, "spaceap
 export const adminVectors = JSON.parse(readFileSync(join(__dirname, "admin.json"), "utf8"));
 export const viewsVectors = JSON.parse(readFileSync(join(__dirname, "views.json"), "utf8"));
 export const vaultVectors = JSON.parse(readFileSync(join(__dirname, "vault.json"), "utf8"));
+export const webhooksVectors = JSON.parse(readFileSync(join(__dirname, "webhooks.json"), "utf8"));
 
 // Flatten all vectors for easy iteration in tests
 export const allVectors = {
@@ -23,4 +24,5 @@ export const allVectors = {
   admin: adminVectors.vectors || [],
   views: viewsVectors.vectors || [],
   vault: vaultVectors.vectors || [],
+  webhooks: webhooksVectors.vectors || [],
 };
