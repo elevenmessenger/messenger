@@ -101,8 +101,10 @@ export function composerToken(text, caret, appTriggers) {
 // use their Unicode value; otherwise the framework supplies the app glyph).
 // Providers are first-party apps, but this is the one
 // choke point between app code and the composer, so bound everything anyway:
-// drop malformed entries, trim, cap the count and the field sizes. Pure, so
-// it's unit-tested in Node.
+// drop malformed entries, trim the display fields, cap the count and the field
+// sizes. `content` is the EXACT insertion — providers include any spacing they
+// want (README's `it.text + " "`) — so it is only bounded, never trimmed;
+// whitespace-only content still drops. Pure, so it's unit-tested in Node.
 export function sanitizeCompletions(items, cap = 8) {
   if (!Array.isArray(items)) return [];
   const out = [];
@@ -110,7 +112,7 @@ export function sanitizeCompletions(items, cap = 8) {
     if (out.length === cap) break;
     if (!it || typeof it !== "object") continue;
     const name = typeof it.name === "string" ? it.name.trim() : "";
-    const content = typeof it.content === "string" ? it.content.trim() : "";
+    const content = typeof it.content === "string" && it.content.trim() ? it.content : "";
     if (!name || !content) continue;
     const c = { name: name.slice(0, 120), content: content.slice(0, 2048) };
     if (typeof it.detail === "string" && it.detail.trim()) c.detail = it.detail.trim().slice(0, 120);
