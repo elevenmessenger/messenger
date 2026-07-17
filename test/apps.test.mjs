@@ -89,7 +89,7 @@ import { app as dnsimpleApp } from "../web/static/apps/dnsimple.js"; // register
 import { app as setupApp } from "../web/static/apps/setup.js"; // the first-run setup conversation's app
 import { app as welcomeApp } from "../web/static/apps/welcome.js"; // the joiner welcome conversation's app
 import { app as adminApp } from "../web/static/apps/admin.js"; // the admin panel (registers /admin)
-import { app as chatApp, viewItems, threadItems } from "../web/static/apps/chat.js"; // the chat app
+import { app as chatApp, viewItems, threadItems, newlyDirtyMentionSids } from "../web/static/apps/chat.js"; // the chat app
 import { app as vaultApp } from "../web/static/apps/vault.js"; // the Vault app (registers /vault)
 import { app as emojiApp, searchEmoji } from "../web/static/apps/emoji.js"; // registers /emoji (the command-panel reference app)
 import { app as gifApp, pickRendition, renditionCandidates, gifItems, GIF_MAX_BYTES } from "../web/static/apps/gif.js"; // registers /gif
@@ -2839,6 +2839,34 @@ await test("appGlyphInto clears a leftover photo background before painting the 
   appGlyphInto(g, { glyph: "🛠️" });
   assert.equal(g.style.backgroundImage, "", "glyph path must clear the leftover background");
   assert.equal(g.textContent, "🛠️");
+});
+
+await test("newlyDirtyMentionSids: matches, cap, and the already-dirty gate (the boot-freeze regression)", () => {
+  const msgs = [
+    { sid: 1, text: "hello @Ana" },
+    { sid: 2, text: "no mention here" },
+    { sid: 3 }, // deleted/attachment-only row: no text
+    { sid: 4, text: "ping @Bob and @Ana" },
+  ];
+  // Only rows whose text references a given name are marked.
+  assert.deepEqual(newlyDirtyMentionSids(msgs, ["Ana"], new Set()), [1, 4]);
+  assert.deepEqual(newlyDirtyMentionSids(msgs, ["Bob"], new Set()), [4]);
+  assert.deepEqual(newlyDirtyMentionSids(msgs, ["Zoe"], new Set()), []);
+  // Already-dirty rows are never re-reported: a repeat call over the same feed
+  // finds nothing, so repaintMentionsOf triggers no re-render — the guarantee
+  // (with the mountedCtx snapshot) that the repaint loop always terminates.
+  // (Nothing is lost: a dirty row's rev is the fixed "|mention" tag, so a
+  // second resolving name couldn't rebuild it anyway.)
+  const dirty = new Set(newlyDirtyMentionSids(msgs, ["Ana"], new Set()));
+  assert.deepEqual(newlyDirtyMentionSids(msgs, ["Ana"], dirty), []);
+  // …even when a DIFFERENT name resolves in an already-dirty row (sid 4 has both).
+  assert.deepEqual(newlyDirtyMentionSids(msgs, ["Bob"], dirty), []);
+  // Only the most recent 100 messages are ever considered.
+  const long = Array.from({ length: 250 }, (_, i) => ({ sid: i + 1, text: "@Ana" }));
+  const marked = newlyDirtyMentionSids(long, ["Ana"], new Set());
+  assert.equal(marked.length, 100);
+  assert.equal(marked[0], 151); // the cap keeps the newest, drops the oldest
+  assert.equal(marked[99], 250);
 });
 
 console.log(failures === 0 ? "\nALL PASSED" : `\n${failures} FAILED`);

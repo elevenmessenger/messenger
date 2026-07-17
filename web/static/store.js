@@ -300,8 +300,16 @@ export async function runBackfill(threadId, fetchPage, { onPage, signal } = {}) 
       await setBackfillMark(threadId, { oldest: cursor, complete: true });
       return { complete: true };
     }
+    const next = rows[0].id; // pages come ascending; the first row is the oldest
+    if (!(next < cursor)) {
+      // The walk only terminates because each page's oldest id is strictly
+      // older than the cursor. A page that fails to advance (duplicate or
+      // non-descending ids — a server bug) would replay forever; stop
+      // honestly instead. The mark is untouched, so a later run retries.
+      return { complete: false };
+    }
     await putMessages(threadId, rows);
-    cursor = rows[0].id; // pages come ascending; the first row is the oldest
+    cursor = next;
     await setBackfillMark(threadId, { oldest: cursor, complete: false });
     // Hand the page's rows over for incremental indexing, and AWAIT: a slow
     // consumer backpressures the walk rather than racing it.

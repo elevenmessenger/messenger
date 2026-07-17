@@ -5,12 +5,25 @@ export function idbSet(key, value) {
     const req = indexedDB.open("lchat", 1);
     req.onupgradeneeded = () => req.result.createObjectStore("kv");
     req.onsuccess = () => {
-      const tx = req.result.transaction("kv", "readwrite");
+      const db = req.result;
+      // Close as soon as the write lands, and yield to a schema upgrade from
+      // elsewhere: a connection held open with no versionchange handler would
+      // block any future version bump in another tab forever (its open would
+      // stall pre-paint). Pinned at v1 today, so this is armour, not a fix.
+      db.onversionchange = () => db.close();
+      const tx = db.transaction("kv", "readwrite");
       tx.objectStore("kv").put(value, key);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
+      tx.oncomplete = () => {
+        db.close();
+        resolve();
+      };
+      tx.onerror = () => {
+        db.close();
+        reject(tx.error);
+      };
     };
     req.onerror = () => reject(req.error);
+    req.onblocked = () => reject(new Error("blocked"));
   });
 }
 
