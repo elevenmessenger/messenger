@@ -132,10 +132,14 @@ enum ClickLab {
     }
 
     // Capture 1 (2026-07-17 10:14) showed clicks in the composer region
-    // reaching only NSHostingView — the field's host absent from hit-testing
-    // entirely. This audit answers "where WAS the composer then": for every
-    // mounted ComposerTextView, was it visible, where was its clickable
-    // frame, and did a click inside that frame nonetheless miss it.
+    // reaching only NSHostingView — no composer took them, while programmatic
+    // focus still worked. With several spaces mounted, parked panes overlap
+    // the active one (their AppKit alpha/hidden are untouched by SwiftUI's
+    // opacity — only the .allowsHitTesting gate hides them from clicks), so
+    // "some OTHER composer's frame contains the click" is the NORMAL case.
+    // The one true anomaly: a click inside a composer frame that reaches NO
+    // composer at all — and then the blame walk names the ancestor whose
+    // hitTest kills it.
     private static func composerAudit(in root: NSView, click: NSPoint, hit: NSView?) {
         var composers: [ComposerTextView] = []
         func walk(_ v: NSView) {
@@ -143,19 +147,49 @@ enum ClickLab {
             for s in v.subviews { walk(s) }
         }
         walk(root)
-        var visible = 0
-        for c in composers {
-            guard let scroll = c.enclosingScrollView else { continue }
-            let shown = !scroll.isHiddenOrHasHiddenAncestor && scroll.alphaValue > 0.05
-            if shown { visible += 1 }
-            let f = scroll.convert(scroll.bounds, to: nil)
-            if f.contains(click), !(hit?.isDescendant(of: scroll) ?? false) {
-                log(String(format: "⚠️ click inside a composer frame (%.0f,%.0f %.0f×%.0f shown=%@ alpha=%.2f) but the hit chain missed it",
-                           f.origin.x, f.origin.y, f.width, f.height, shown ? "yes" : "NO", scroll.alphaValue))
-            }
+        if let taken = composers.first(where: { c in
+            guard let s = c.enclosingScrollView else { return false }
+            return hit?.isDescendant(of: s) ?? false
+        }) {
+            // Tag which instance took the click — a caret that lands in a
+            // tag the responder timeline never shows as the working composer
+            // is a ghost (a parked pane's field swallowing input).
+            log("  → composer #\(tag(taken))")
+            return
         }
-        if visible != 1 {
-            log("composer census: \(composers.count) mounted, \(visible) visible")
+        let containing = composers.filter { c in
+            guard let s = c.enclosingScrollView else { return false }
+            return s.convert(s.bounds, to: nil).contains(click)
+        }
+        for c in containing {
+            guard let scroll = c.enclosingScrollView else { continue }
+            let f = scroll.convert(scroll.bounds, to: nil)
+            log(String(format: "⚠️ click (%.0f,%.0f) inside composer #%@'s frame (%.0f,%.0f %.0f×%.0f) hit NO composer — blame walk:",
+                       click.x, click.y, tag(c), f.origin.x, f.origin.y, f.width, f.height))
+            blameWalk(from: scroll, click: click)
+        }
+    }
+
+    private static func tag(_ v: AnyObject) -> String {
+        String(UInt(bitPattern: ObjectIdentifier(v).hashValue) & 0xFFFF, radix: 16)
+    }
+
+    // Hit-test every ancestor of the field's scroll view directly at the
+    // click point: the first level that geometrically contains the point but
+    // hit-tests to nil (or outside itself) is the view gating the click —
+    // a stale SwiftUI allowsHitTesting on a PlatformViewHost, a mis-framed
+    // container, whatever it is, this prints its name.
+    private static func blameWalk(from scroll: NSView, click: NSPoint) {
+        var v: NSView? = scroll
+        while let cur = v, let sup = cur.superview {
+            let p = sup.convert(click, from: nil)
+            let ht = cur.hitTest(p)
+            log(String(format: "   %@#%@ frameContains=%@ hitTest=%@ alpha=%.2f hidden=%@",
+                       "\(type(of: cur))", tag(cur),
+                       cur.frame.contains(p) ? "yes" : "NO",
+                       ht.map { "\(type(of: $0))" } ?? "nil",
+                       cur.alphaValue, cur.isHidden ? "YES" : "no"))
+            v = sup
         }
     }
 
