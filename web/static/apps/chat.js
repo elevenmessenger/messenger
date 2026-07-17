@@ -3042,22 +3042,16 @@ function buildSkeleton(el, ctx) {
           d.textContent = it.desc;
           row.appendChild(d);
         }
-      } else if (typeahead.kind === "emoji") {
+      } else if (typeahead.kind === "emoji" || typeahead.kind === "app") {
+        // One presentation path for generic completion candidates. `:` rows
+        // use the candidate's Unicode glyph; other triggers fall back to the
+        // supplying app's glyph in completionItemsFor.
+        const emoji = typeahead.kind === "emoji";
         const g = document.createElement("span");
-        g.className = "ta-emoji";
-        g.textContent = it.glyph;
-        const c = document.createElement("span");
-        c.className = "ta-code";
-        c.textContent = ":" + it.code + ":";
-        row.append(g, c);
-      } else if (typeahead.kind === "app") {
-        // An app-supplied completion: the supplying app's glyph as the row
-        // avatar, the item name, and an optional muted detail line.
-        const g = document.createElement("span");
-        g.className = "avatar app-avatar";
+        g.className = emoji ? "ta-emoji" : "avatar app-avatar";
         g.textContent = it.glyph || "▦";
         const n = document.createElement("span");
-        n.className = "ta-name";
+        n.className = emoji ? "ta-code" : "ta-name";
         n.textContent = it.name;
         row.append(g, n);
         if (it.detail) {

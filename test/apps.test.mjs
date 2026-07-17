@@ -1813,6 +1813,25 @@ await test("@here on a chat-only app is stripped, never folded into the command'
 
 // Completion candidates follow the same nearest-copy hierarchy as commands.
 // One all-places fixture lets each source carry a distinct folded value.
+const customEmojiFixture = defineApp({
+  name: "custom-emoji-fixture",
+  title: "Custom emoji fixture",
+  glyph: "🙂",
+  places: ["chat"],
+  initialState: () => ({}),
+  events: {},
+  completions: {
+    trigger: ":",
+    items: (state, query) => {
+      void state;
+      return "party_pack".includes((query || "").toLowerCase())
+        ? [{ name: ":party_pack:", content: "🪩", glyph: "🪩", detail: "This chat" }]
+        : [];
+    },
+  },
+  render() {},
+});
+
 const completionFixture = defineApp({
   name: "completion-fixture",
   title: "Completion fixture",
@@ -1843,7 +1862,7 @@ await test("completion candidates use this chat, then space, then personal — o
   setAppThreadLookup((name) => name === completionFixture.name ? "completion-personal" : null);
   setThreadOwner((id) => id === "completion-personal" ? completionFixture.name : null);
 
-  assert.equal(completionTriggersFor("completion-chat"), "#");
+  assert.ok(completionTriggersFor("completion-chat").includes("#"));
   assert.equal(completionItemsFor("completion-chat", "#", "")[0].content, "chat", "chat copy is nearest");
   assert.equal(completionItemsFor("completion-other", "#", "")[0].content, "space", "space copy beats personal elsewhere");
   assert.equal(completionItemsFor("completion-personal", "#", "")[0].content, "personal", "owning app-thread is current");
@@ -1851,10 +1870,22 @@ await test("completion candidates use this chat, then space, then personal — o
   setSpaceThread(null);
   assert.equal(completionItemsFor("completion-other", "#", "")[0].content, "personal", "loaded personal copy is the fallback");
   setAppThreadLookup(null);
-  assert.equal(completionTriggersFor("completion-other"), "", "typing never creates a missing fallback instance");
+  assert.equal(completionTriggersFor("completion-other"), ":", "only the global Emoji utility remains; typing never creates a missing fallback instance");
 
   setThreadOwner((id) => (id === "todoThread" ? "todo" : id === "remindThread" ? "remind" : null));
   setSpaceThread(null);
+});
+
+await test("apps share ':' with the built-in Emoji app; nearer custom Unicode leads", () => {
+  resetThread("emoji-completion-chat");
+  foldEvent("emoji-completion-chat", { type: "groupapps.add", app: customEmojiFixture.name }, { id: 30006, ts: 6 });
+  const items = completionItemsFor("emoji-completion-chat", ":", "party");
+  assert.equal(items[0].name, ":party_pack:");
+  assert.equal(items[0].content, "🪩");
+  assert.equal(items[0].glyph, "🪩", "candidate glyph wins over the supplying app glyph");
+  assert.ok(items.some((it) => it.name === ":partying_face:" && it.content === "🥳"),
+    "the built-in catalogue is an ordinary fallback provider on the same trigger");
+  resetThread("emoji-completion-chat");
 });
 
 // A synthetic all-places fixture (you+chat+space) for the flag/alternate and

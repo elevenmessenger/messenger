@@ -239,7 +239,7 @@ companion that wants *different* group wording implements both, and returning
 | `commands`     |   | `{ "/cmd": (args, ctx) => void }`. Slash commands. The richer form `{ run, desc, args, local }` feeds the `/` typeahead; `local: true` scopes a command to the app's **own thread** (see "Local & default commands"). |
 | `defaultCommand` |  | The name of one of the app's commands that plain, non-slash text typed into the app's thread runs — a local verb (To-do's `"/add"`) or, when the global verb IS the in-thread grammar, that global (Reminders' `"/remind"`). Only honoured while no bot member is in the thread. |
 | `composerPlaceholder` | | The composer placeholder shown in the app's thread while `defaultCommand` is active (e.g. `"Add a to-do…"`) — it's how the implicit routing announces itself; set it whenever you set `defaultCommand`. |
-| `completions`  |   | `{ trigger: "#", items: (state, query) => [{ name, content, detail? }] }` (or an array). Extra composer completions supplied by the app's nearest already-loaded instance — this chat's, then the space's, then yours. See "Composer completions". |
+| `completions`  |   | `{ trigger: "#", items: (state, query) => [{ name, content, detail?, glyph? }] }` (or an array). Extra composer completions supplied by the app's nearest already-loaded instance — this chat's, then the space's, then yours. `:` is shared with the built-in Emoji app; `/` and `@` stay host-owned. See "Composer completions". |
 | `render`       |   | `(state, el, ctx) => void`. Draws the surface. |
 | `messageAction`|   | `(msg) => spec \| null`. Adds an item to the chat message menu. |
 | `renderEvent`  |   | `(event, meta) => Node \| null`. An inline line in the message feed. |
@@ -626,9 +626,10 @@ Rules that keep panels honest:
 
 ### Composer completions — feeding the typeahead
 
-The composer already completes three token kinds — `/command`, `:emoji`,
-`@mention` — through one shared menu. `completions` lets an app register a
-**fourth trigger character** and supply the candidates (issue #616):
+The composer completes `/command`, `:emoji`, and `@mention` through one shared
+menu. `completions` lets an app register another trigger, or contribute rows to
+the existing shared `:` trigger, through the same candidate contract (issue
+#616):
 
 ```js
 completions: {
@@ -641,16 +642,20 @@ completions: {
 },
 ```
 
-- **`trigger`** — one character, and never a letter/digit, whitespace, a
-  token character (`_ + -`), or a built-in (`/ : @`). An invalid trigger
-  registers nothing. Several apps may share a trigger; their candidates merge.
+- **`trigger`** — one character, and never a letter/digit, whitespace, a token
+  character (`_ + -`), `/`, or `@`. Slash commands and addressing stay
+  host-owned; `:` is deliberately shared. Several apps may share any allowed
+  trigger and their candidates merge. A bare `:` remains ordinary punctuation,
+  so its providers run only after a query begins; other app triggers browse from
+  the bare character.
 - **`items(state, query)`** — called on each keystroke inside the token, with
   the app's **folded state for its selected instance** and the query typed after
-  the trigger (may be `""` — a bare trigger opens the menu to browse, like `@`).
-  Return `[{ name, content, detail? }]`: `name` is the row label, `content` what
-  accepting inserts (plus a trailing space), `detail` an optional muted second
-  line. The list is capped at 8; return your own best ranking. Matching is yours
-  too — filter against `query` however suits the data.
+  the trigger. Return `[{ name, content, detail?, glyph? }]`: `name` is the row
+  label, `content` what accepting inserts, `detail` an optional muted second
+  line, and `glyph` an optional candidate-specific mark. Non-`:` app completions
+  gain a trailing space on insertion; `:` inserts `content` directly. The list
+  is capped at 8; return your own best ranking. Matching is yours too — filter
+  against `query` however suits the data.
 - **Places choose the source.** Each provider follows the same nearest-copy
   hierarchy as commands: the app's copy in this chat, then its space-wide copy,
   then its personal copy. Only the nearest copy of a given app contributes. This
@@ -661,8 +666,12 @@ completions: {
   have folded state in the client. Typing a trigger never creates a personal or
   space thread, fetches history, makes a network call, or asks for a grant. If
   the nearest copy is not loaded, the next already-loaded place may contribute;
-  if no copy is loaded, that app's trigger/provider stays inert. Refreshing data
-  (e.g. GitHub's cached issues) is the app surface's job, not the typeahead's.
+  if no copy is loaded, that app's trigger/provider stays inert. A place-less
+  utility app is the exception because it has no instance or state to load: its
+  provider is global and receives `undefined` state. The built-in Emoji app uses
+  exactly this shape to contribute the curated catalogue to `:` — custom Unicode
+  emoji need no special app API. Refreshing dynamic data (e.g. GitHub's cached
+  issues) is the app surface's job, not the typeahead's.
 
 ## The events map & the reducer
 

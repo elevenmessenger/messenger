@@ -377,12 +377,14 @@ function normalizeCommands(cmds) {
 }
 
 // A completion trigger is one punctuation character that cannot be part of a
-// token and cannot shadow the built-in /, :, or @ providers. Invalid declarations
-// fail closed rather than becoming half-registered.
+// token. Slash commands and @ addressing stay host-owned; ":" is deliberately
+// shared, so apps can contribute ordinary Unicode emoji/aliases beside the
+// built-in Emoji app without a special emoji API. Invalid declarations fail
+// closed rather than becoming half-registered.
 function normalizeCompletions(decl) {
   const list = Array.isArray(decl) ? decl : decl ? [decl] : [];
   return list.filter(
-    (p) => p && typeof p.items === "function" && typeof p.trigger === "string" && p.trigger.length === 1 && !/[a-z0-9_+\s/@:-]/i.test(p.trigger),
+    (p) => p && typeof p.items === "function" && typeof p.trigger === "string" && p.trigger.length === 1 && !/[a-z0-9_+\s/@-]/i.test(p.trigger),
   );
 }
 
@@ -851,6 +853,12 @@ function completionInstancesFor(threadId) {
       rank = 1;
     } else if (app.places.includes("you") && appThreadLookupFn) {
       source = appThreadLookupFn(app.name);
+    } else if (!app.places.length) {
+      // Place-less utility apps have no instance to load: their provider is
+      // global and receives undefined state. Emoji is the reference — its
+      // curated catalogue now reaches ":" through this exact app doorway.
+      source = threadId;
+      rank = 3;
     }
     if (source) out.push({ app, threadId: source, rank });
   }
@@ -881,7 +889,7 @@ export function completionItemsFor(threadId, trigger, query) {
       } catch {
         items = null;
       }
-      for (const c of sanitizeCompletions(items, 8 - out.length)) out.push({ ...c, glyph: app.glyph || "▦" });
+      for (const c of sanitizeCompletions(items, 8 - out.length)) out.push({ ...c, glyph: c.glyph || app.glyph || "▦" });
       if (out.length >= 8) return out;
     }
   }

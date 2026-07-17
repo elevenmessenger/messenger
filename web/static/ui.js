@@ -101,7 +101,9 @@ export function composerToken(text, caret, appTriggers) {
 // App-supplied completion items (defineApp `completions` — the provider's
 // items() return value) coerced to the renderable shape: `name` is what the
 // typeahead row shows, `content` what accepting inserts, `detail` an optional
-// muted second line. Providers are first-party apps, but this is the one
+// muted second line, and `glyph` an optional candidate mark (custom `:` emoji
+// use their Unicode value; otherwise the framework supplies the app glyph).
+// Providers are first-party apps, but this is the one
 // choke point between app code and the composer, so bound everything anyway:
 // drop malformed entries, trim, cap the count and the field sizes. Pure, so
 // it's unit-tested in Node.
@@ -116,6 +118,7 @@ export function sanitizeCompletions(items, cap = 8) {
     if (!name || !content) continue;
     const c = { name: name.slice(0, 120), content: content.slice(0, 2048) };
     if (typeof it.detail === "string" && it.detail.trim()) c.detail = it.detail.trim().slice(0, 120);
+    if (typeof it.glyph === "string" && it.glyph.trim()) c.glyph = it.glyph.trim().slice(0, 32);
     out.push(c);
   }
   return out;

@@ -1,12 +1,11 @@
-// Emoji browser: `/emoji [search]` opens a COMMAND PANEL (the transient
-// results surface above the composer — see apps.js) with the matching emoji
-// from the curated shortcode set; tapping one drops it into your message and
-// dismisses the panel. The reference implementation for panels: no events, no
-// state, no thread of its own — the command and its temporary surface are the
-// whole app.
+// Emoji browser + composer completion provider. `/emoji [search]` opens a
+// COMMAND PANEL; the same place-less utility app contributes the built-in
+// catalogue to the shared `:` completion trigger. That deliberately proves
+// emoji needs no privileged typeahead path: another app can register `:` and
+// contribute ordinary Unicode through the exact same completion contract.
 import { defineApp } from "../apps.js";
 import { ICON_SMILE } from "../icons.js";
-import { EMOJI } from "../emoji.js";
+import { EMOJI, emojiMatches } from "../emoji.js";
 
 // searchEmoji filters the shortcode set by a substring of the name and
 // collapses aliases (laughing/satisfied are one glyph) to one tile each,
@@ -34,6 +33,18 @@ export const app = defineApp({
   places: [], // command-only utility — acts where you type, lives nowhere
   initialState: () => ({}),
   events: {},
+
+  completions: {
+    trigger: ":",
+    items(state, query) {
+      void state; // place-less utility provider: the catalogue is static
+      return emojiMatches(query, 8).map((m) => ({
+        name: `:${m.code}:`,
+        content: m.emoji,
+        glyph: m.emoji,
+      }));
+    },
+  },
 
   commands: {
     "/emoji": {

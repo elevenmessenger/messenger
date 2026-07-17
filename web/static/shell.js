@@ -49,7 +49,7 @@ import {
   appReloadMessage,
 } from "/static/ui.js";
 import { richTokens, blockTokens, firstLink, replySnippet, formatBytes, autoGroupTitle, nameList, membershipLine, emojiOnlyCount, youtubeId, relTime } from "/static/format.js";
-import { emojify, emojiMatches } from "/static/emoji.js";
+import { emojify } from "/static/emoji.js";
 import { startBootScene, finishBootScene } from "/static/bootscene.js";
 import { processImage, videoMeta } from "/static/media.js";
 import { plainText as mdPlainText } from "/static/markdown.js";
@@ -1522,9 +1522,11 @@ function installNativeBridge() {
       const tok = composerToken(text, caret, completionTriggersFor(activeId));
       if (!tok) return null;
       const items = typeaheadItems(tok).map((it) => ({
-        // Emoji rows label as "🎉 :tada:"; app-completion rows as "🐙 name";
-        // command/mention rows keep their plain name.
-        label: it.code ? `${it.glyph} :${it.code}:` : it.glyph ? `${it.glyph} ${it.name}` : it.name,
+        // Generic completion rows (including `:` emoji) carry glyph + name;
+        // commands retain their command+args label, mentions their plain name.
+        label: it.command
+          ? it.command + (it.args ? ` ${it.args}` : "")
+          : it.glyph ? `${it.glyph} ${it.name}` : it.name,
         insert: it.insert,
       }));
       return items.length ? { start: tok.start, items } : null;
@@ -8087,14 +8089,20 @@ function typeaheadItems(tok) {
       .map((c) => ({ command: c.name, desc: c.desc, args: c.args, insert: c.name + " " }));
   }
   if (tok.kind === "emoji") {
-    return emojiMatches(tok.query, 8).map((m) => ({ glyph: m.emoji, code: m.code, insert: m.emoji }));
+    // `:` is a shared completion trigger. The built-in catalogue comes from
+    // the place-less Emoji app, and any nearest chat/space/personal app may
+    // contribute through the same generic provider contract. Unicode inserts
+    // directly, preserving the original no-trailing-space emoji behaviour.
+    return completionItemsFor(activeId, ":", tok.query)
+      .map((c) => ({ name: c.name, detail: c.detail, glyph: c.glyph, insert: c.content }));
   }
   if (tok.kind === "app") {
     // App-supplied completions (defineApp `completions`): each app reads its
     // nearest already-loaded instance (chat → space → personal). `content` is
     // what accepting inserts — a trailing space keeps it token-like, matching
     // mentions and commands.
-    return completionItemsFor(activeId, tok.trigger, tok.query).map((c) => ({ name: c.name, detail: c.detail, glyph: c.glyph, insert: c.content + " " }));
+    return completionItemsFor(activeId, tok.trigger, tok.query)
+      .map((c) => ({ name: c.name, detail: c.detail, glyph: c.glyph, insert: c.content + " " }));
   }
   const q = tok.query.toLowerCase();
   // Apps added to THIS chat — plus space-wide installs, mentionable in every

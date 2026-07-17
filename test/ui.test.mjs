@@ -212,14 +212,17 @@ await test("sanitizeCompletions: bounds app-supplied completion items", () => {
   // name and content are required strings; junk entries drop, detail is optional
   assert.deepEqual(sanitizeCompletions([{ name: "x" }, { content: "y" }, null, "z", { name: " ", content: "y" }]), []);
   assert.deepEqual(sanitizeCompletions([{ name: "a", content: "b", detail: 3 }]), [{ name: "a", content: "b" }]);
+  assert.deepEqual(sanitizeCompletions([{ name: ":shipit:", content: "🚀", glyph: "🚀" }]),
+    [{ name: ":shipit:", content: "🚀", glyph: "🚀" }], "candidate-specific Unicode glyph survives");
   assert.deepEqual(sanitizeCompletions("nope"), []);
   // the cap holds, and long fields are trimmed to their bounds
   assert.equal(sanitizeCompletions(Array(20).fill(good)).length, 8);
   assert.equal(sanitizeCompletions(Array(20).fill(good), 3).length, 3);
-  const long = sanitizeCompletions([{ name: "n".repeat(200), content: "c".repeat(5000), detail: "d".repeat(200) }])[0];
+  const long = sanitizeCompletions([{ name: "n".repeat(200), content: "c".repeat(5000), detail: "d".repeat(200), glyph: "g".repeat(100) }])[0];
   assert.equal(long.name.length, 120);
   assert.equal(long.content.length, 2048);
   assert.equal(long.detail.length, 120);
+  assert.equal(long.glyph.length, 32);
 });
 
 await test("pinnedFirst: floats pinned chats, keeping order within each band", () => {
