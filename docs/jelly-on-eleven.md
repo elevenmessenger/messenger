@@ -67,6 +67,14 @@ jelly router                               # Host → per-team unix socket rever
   protection), and **spam scoring** (X-Spam-Status/X-Spam-Score against a
   team-tunable threshold + blocked contacts; spam never threads, exactly
   like `meets_spam_criteria?`).
+- **Cross-team support without content access** (`support.go`, the case
+  study in docs/experiment-evaluation.html): a member can grant support one
+  conversation by re-sealing it *in the browser* to the vendor's support
+  public key — expiry sealed inside the bundle, grant + revocation in the
+  activity trail, internal notes never included; `jelly support open`
+  decrypts it vendor-side. Plus a welcome conversation ingested through the
+  real pipeline at /setup, and `jelly support status`, the read-only
+  structural fleet console.
 - **Outbound** relayed through Postmark's API with Jelly's threading headers
   (In-Reply-To = previous message, References = the whole prior chain); with
   no `POSTMARK_SERVER_TOKEN` the server runs store-only (what the demo uses).

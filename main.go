@@ -51,6 +51,9 @@ func main() {
 		case "router":
 			runRouter(os.Args[2:])
 			return
+		case "support":
+			runSupport(os.Args[2:])
+			return
 		case "version":
 			fmt.Println(buildVersion)
 			return
@@ -62,6 +65,7 @@ usage:
   jelly demo            build a demo team from a Jelly demo-data JSON (--file, --db, --base-url)
   jelly add-team HOST   provision a team on this box (env file, DB, registry row, setup link)
   jelly router          subdomain router: proxies Host → per-team unix sockets (registry.db)
+  jelly support         vendor support tooling (keygen / status / shares / open)
   jelly version         print build version`)
 			return
 		}
@@ -196,6 +200,9 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("POST /api/conversations/{id}/labels", s.auth(s.handleConversationLabel))
 	mux.HandleFunc("POST /api/conversations/{id}/comments", s.auth(s.handleComment))
 	mux.HandleFunc("POST /api/conversations/{id}/reply", s.auth(s.handleReply))
+	mux.HandleFunc("POST /api/conversations/{id}/share-support", s.auth(s.handleSupportShareCreate))
+	mux.HandleFunc("GET /api/conversations/{id}/shares", s.auth(s.handleSupportSharesList))
+	mux.HandleFunc("DELETE /api/support/shares/{id}", s.auth(s.handleSupportShareRevoke))
 	mux.HandleFunc("GET /api/attachments/{id}", s.auth(s.handleAttachment))
 	mux.HandleFunc("GET /api/index-feed", s.auth(s.handleIndexFeed))
 
@@ -377,9 +384,10 @@ func (s *Server) handleBoot(w http.ResponseWriter, r *http.Request, m *Member) {
 	}
 	writeJSON(w, map[string]any{
 		"team": map[string]any{
-			"name": s.teamName(),
-			"pub":  s.teamPub(),
-			"host": s.baseHost,
+			"name":        s.teamName(),
+			"pub":         s.teamPub(),
+			"host":        s.baseHost,
+			"support_pub": s.getConfig("support_pub"),
 		},
 		"me":                m,
 		"members":           s.members(),
@@ -1342,6 +1350,8 @@ func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 	}
 	s.setConfig("team_pub", req.TeamPub)
 	s.setConfig("setup_complete", "1")
+	// The earliest sealable moment: greet the team through the real pipeline.
+	s.ingestWelcome()
 	s.bump()
 	writeJSON(w, map[string]string{"member_token": memberTok})
 }

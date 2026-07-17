@@ -124,6 +124,15 @@ func runDemo(args []string) {
 	inboundTok := randomToken()
 	s.setConfig("inbound_token_hash", hashToken(inboundTok))
 
+	// A vendor support keypair for exercising the share-with-support flow
+	// end-to-end against the demo (production mints ONE of these fleet-wide
+	// with `jelly support keygen`; the demo gets its own throwaway).
+	supportKeyPath := strings.TrimSuffix(*dbPath, ".db") + "-support.key"
+	if supportPub, supportPriv, err := newTeamKeypair(); err == nil {
+		s.setConfig("support_pub", supportPub)
+		os.WriteFile(supportKeyPath, supportPriv, 0o600)
+	}
+
 	fmt.Printf("\nDemo team %q built into %s\n\n", d.Name, *dbPath)
 	fmt.Printf("Serve it:   JELLY_DB=%s ./jelly\n\n", *dbPath)
 	fmt.Println("Sign-in links (the #fragment carries the member token + team private key —")
@@ -132,6 +141,9 @@ func runDemo(args []string) {
 		fmt.Printf("  %-22s %s/signin#%s.%s\n", l.name+":", *baseURL, l.token, b64url(priv))
 	}
 	fmt.Printf("\nPostmark inbound webhook: %s/api/inbound/postmark?token=%s\n", *baseURL, inboundTok)
+	fmt.Printf("\nVendor support key (for the share-with-support flow): %s\n", supportKeyPath)
+	fmt.Printf("  read a grant:  ./jelly support shares --db %s\n", *dbPath)
+	fmt.Printf("                 ./jelly support open --db %s --share <id> --key %s\n", *dbPath, supportKeyPath)
 }
 
 type demoLink struct {

@@ -46,6 +46,12 @@ Single static Go binary, pure-Go SQLite, frontend compiled in.
   drafts are sealed in the browser and never plaintext on the wire.
 - `demo.go` — `jelly demo`: ingests `lazyatom/jelly`'s `db/demo-data/*.json`
   through the real pipeline (fixtures mirrored in `testdata/demo/`).
+- `support.go` — cross-team support without content access: consentful share
+  grants (a member's browser re-seals ONE conversation to the vendor support
+  key; expiry sealed inside the bundle; grant/revoke in the activity trail),
+  the /setup welcome conversation, and the `jelly support` CLI
+  (keygen/status/shares/open). `support status` must stay structural-only —
+  never SELECT a sealed column into vendor tooling.
 - `search.go` — the sealed search index's one server surface: a rowid-paged
   bulk feed of ciphertext rows. The index itself is client-side
   (`searchcore.js` pure + Node-tested, `search.js` IndexedDB/crypto/feed):

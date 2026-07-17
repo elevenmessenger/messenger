@@ -519,6 +519,12 @@ Demo fixtures only exercise the default mailbox (same as <code>setup-demo.rb</co
 <code>shift_date</code> (latest event = yesterday)</td></tr>
 <tr><td>Attachments</td><td class="partial">partial</td>
 <td>Inbound stored sealed + download/decrypt in client; no compose-side uploads yet</td></tr>
+<tr><td>Cross-team admin/support (your <code>admin/</code> namespace)</td><td class="partial">reshaped</td>
+<td>Structural console → <code>jelly support status</code> (fleet CLI, metadata only);
+content access → consent grants: a member re-seals one conversation to the vendor's
+support key (<code>share-support</code> endpoints + <code>jelly support open</code>),
+welcome conversation ingested at /setup. Full analysis: the evaluation doc's support
+case study</td></tr>
 <tr><td>Gmail sync / IMAP store-sent</td><td class="no">not built</td><td>Scope cut</td></tr>
 <tr><td>Bounce handling / suppressed addresses</td><td class="no">not built</td><td>Scope cut</td></tr>
 <tr><td>API tokens / public API</td><td class="no">not built</td><td>Scope cut</td></tr>
@@ -599,6 +605,9 @@ Member    GET  /api/boot                     team, me, members, mailboxes, label
           POST /api/conversations/{id}/comments        (sealed client-side)
           GET|POST /api/conversations/{id}/draft       (sealed client-side)
           POST /api/conversations/{id}/reply           (relay-first)
+          POST /api/conversations/{id}/share-support   (sealed to the VENDOR key,
+          GET  /api/conversations/{id}/shares           client-side; see the support
+          DELETE /api/support/shares/{id}               case study in the evaluation doc)
           GET  /api/attachments/{id}         sealed bytes; client decrypts
           GET  /api/index-feed               ciphertext feed for the search index
           GET|POST /api/labels…  /api/rules…  /api/mailboxes   GET|POST /api/settings

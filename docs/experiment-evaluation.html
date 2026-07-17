@@ -92,6 +92,7 @@ sell, not on architecture taste. Section 7 lays out the four dial positions.
   <li><a href="#leaks">Where the model leaked in practice</a></li>
   <li><a href="#constraints">Constraint-by-constraint audit</a></li>
   <li><a href="#product">Product-strategy consequences</a></li>
+  <li><a href="#support">Case study: cross-team support</a></li>
   <li><a href="#dial">The four dial positions</a></li>
   <li><a href="#steal">Worth stealing regardless</a></li>
   <li><a href="#togo">What making it real would take</a></li>
@@ -357,7 +358,76 @@ client logs, structural metadata, and the customer's own screen. Eleven lives th
 already; it is livable, and it is slower.</li>
 </ul>
 
-<h2 id="dial">7. The four dial positions</h2>
+<h2 id="support">7. Case study: cross-team support</h2>
+
+<p>Rails Jelly's admin namespace lets the vendor provide in-app support across every
+team — a concrete, daily capability, so it makes a good stress test of the model. Break
+it into the jobs it actually does and score each:</p>
+
+<div class="wide"><table>
+<tr><th>Job (Rails admin surface)</th><th>Fate here</th><th>Mechanism</th></tr>
+<tr><td>Operational console: <code>failed_inbound_emails</code>,
+<code>sending_suspensions</code>, <code>inbound_domains</code>/<code>dns_providers</code>,
+<code>usage_reports</code>, <code>suspicions</code>, billing…</td>
+<td class="good">ports almost entirely</td>
+<td>Nearly all of it is <em>structural</em>, and structure is deliberately plaintext.
+It becomes fleet tooling — walk the registry, query each team database read-only
+(<code>jelly support status</code>) — instead of one Postgres query. Clunkier; same
+information. The operator owns the boxes anyway; sealing never claimed to stop
+structural administration, only content reading.</td></tr>
+<tr><td>Talking to customers in-app (FTUX welcome conversations, replies landing in the
+vendor's own Jelly)</td>
+<td class="good">ports beautifully</td>
+<td>The product is email: <code>support@letsjelly.com</code> is just a correspondent.
+The welcome conversation is ingested through the <em>real</em> pipeline at team setup;
+replies land in the vendor's own Jelly team. Zero privileged machinery. The vendor keeps
+its own copy of its side and can read nothing else.</td></tr>
+<tr><td>Broadcast: changelog, bulletins</td>
+<td class="good">ports</td>
+<td>Eleven's changelog/announce pattern (vendor content, plaintext by design, embedded in
+the binary) — or the same email path.</td></tr>
+<tr><td>Content-level debugging: viewing a team's conversations
+(<code>_jelly_conversations</code>), <code>message_issue_reports</code>,
+impersonation</td>
+<td class="bad">structurally gone —<br>replaced by consent</td>
+<td>Three escalating, customer-granted mechanisms (below). Silent proactive content
+debugging and content-grep across teams do not survive at any price; that is the property
+being sold.</td></tr>
+</table></div>
+
+<h3>The consent ladder that replaces ambient access</h3>
+
+<ol>
+<li><strong>Share-a-diagnostic</strong> — <code>message_issue_reports</code> inverted:
+the member's client decrypts the problem message and explicitly submits what they can
+see.</li>
+<li><strong>Share-a-conversation</strong> — the mechanism Rails Jelly has no equivalent
+of, and the one this branch spikes (<code>support.go</code>): the vendor holds a support
+keypair; a member clicks "Share with support", and their browser <em>re-seals that
+conversation's messages to the support public key</em>. The server stores the resulting
+bundle — still opaque to it — with an expiry sealed <em>inside</em> the blob (so the
+server can't extend it), logs the grant in the team's activity trail, and the member can
+revoke it. Support decrypts with its own key (<code>jelly support open</code>) and can
+prove it saw exactly that thread and nothing else. Internal notes and drafts are
+excluded by construction.</li>
+<li><strong>Support-as-member</strong> — for white-glove onboarding, the customer invites
+<code>support@</code> as an actual roster member: full access, fully visible,
+deactivatable. Eleven's "disclosed exception-by-membership" (its bot model) applied to
+humans. Needs no new code; the invite flow is the feature.</li>
+</ol>
+
+<p>One task genuinely degrades: rule debugging. The rule is plaintext but the mail it
+failed to match isn't, so "your rule missed because the subject had a trailing space"
+requires either a client-side rule-tester or a share grant. And the net effect deserves
+stating as a finding, not spin: <strong>support changes character from a capability the
+vendor has to a capability customers grant per incident, visible in their own activity
+trail</strong>. Slower for white-glove; but "even our support team can't see your mail
+unless you show them" is the sentence that makes the marketing claim believable — the
+support story isn't collateral damage to the model, it's the proof of it. (And per §8:
+at dial position (c), the whole admin console ports as plain fleet tooling with full
+parity — this trade is priced entirely by the crypto.)</p>
+
+<h2 id="dial">8. The four dial positions</h2>
 
 <p>The experiment's clearest output is that this is a dial, not a binary:</p>
 
@@ -402,7 +472,7 @@ the sleeper finding: most of what made this build <em>pleasant</em> — the isol
 ops flatness, the deleted job fleet, the demo harness — survives with the paranoia
 turned off entirely.</p>
 
-<h2 id="steal">8. Worth stealing regardless of any of the above</h2>
+<h2 id="steal">9. Worth stealing regardless of any of the above</h2>
 
 <p>Things this experiment validated that don't require adopting either bet:</p>
 
@@ -422,7 +492,7 @@ tests in two codebases; drift between them is detectable.</li>
 substring matching regardless of where the index lives.</li>
 </ul>
 
-<h2 id="togo">9. If this went further: the gap list, ordered</h2>
+<h2 id="togo">10. If this went further: the gap list, ordered</h2>
 
 <ol>
 <li><strong>Seal label and mailbox names</strong> (§4 — an identified over-exposure;
@@ -443,7 +513,7 @@ index and boot-decrypt behaviour on mid-range phones — the model's real perf
 exposure.</li>
 </ol>
 
-<h2 id="limits">10. What this experiment did not test — read before believing it</h2>
+<h2 id="limits">11. What this experiment did not test — read before believing it</h2>
 
 <ul>
 <li><strong>No real users, no real mail.</strong> Demo fixtures are polite; production

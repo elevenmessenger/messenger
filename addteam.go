@@ -23,6 +23,7 @@ var validHostRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9](
 func runAddTeam(args []string) {
 	fset := flag.NewFlagSet("add-team", flag.ExitOnError)
 	name := fset.String("name", "", "team display name (default: derived from host)")
+	supportPub := fset.String("support-pub", os.Getenv("JELLY_SUPPORT_PUB"), "vendor support public key (enables share-with-support)")
 	dataDir := fset.String("data-dir", envOr("JELLY_DATA_DIR", "/data"), "per-team data directory")
 	socketDir := fset.String("socket-dir", envOr("JELLY_SOCKET_DIR", "/run/jelly"), "unix socket directory")
 	registry := fset.String("registry", envOr("JELLY_REGISTRY", "/data/registry.db"), "router registry database")
@@ -58,6 +59,9 @@ func runAddTeam(args []string) {
 	s.setConfig("host", host)
 	s.setConfig("setup_token_hash", hashToken(setupTok))
 	s.setConfig("inbound_token_hash", hashToken(inboundTok))
+	if *supportPub != "" {
+		s.setConfig("support_pub", *supportPub)
+	}
 	if _, err := db.Exec(`INSERT INTO mailboxes(name,slug,is_default) VALUES('Inbox','inbox',1)`); err != nil {
 		log.Fatalf("seed mailbox: %v", err)
 	}

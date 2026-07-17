@@ -218,6 +218,18 @@ func migrate(db *sql.DB) error {
 			updated_at INTEGER NOT NULL,
 			PRIMARY KEY (conversation_id, member_id)
 		)`,
+		// Support share grants (support.go): one conversation's messages,
+		// re-sealed IN THE BROWSER to the vendor's support public key. Opaque
+		// to this server like everything else; the expiry is duplicated inside
+		// the sealed bundle so the server can't extend a grant.
+		`CREATE TABLE IF NOT EXISTS support_shares (
+			id INTEGER PRIMARY KEY,
+			conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+			member_id INTEGER NOT NULL REFERENCES members(id),
+			sealed TEXT NOT NULL,
+			created_at INTEGER NOT NULL,
+			expires_at INTEGER NOT NULL
+		)`,
 	}
 	for _, s := range stmts {
 		if _, err := db.Exec(s); err != nil {

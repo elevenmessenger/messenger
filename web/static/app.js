@@ -384,6 +384,9 @@ async function renderDetail(opts = {}) {
       conversation.status === "open"
         ? el("button", { class: "action", onclick: showSnoozeModal }, "Snooze…")
         : null,
+      state.boot.team.support_pub
+        ? el("button", { class: "action", onclick: () => showSupportShareModal(subject) }, "Share with support…")
+        : null,
       el("button", { class: "action", onclick: () => act("status", { status: "spam" }) }, "Spam"),
       el("button", { class: "action", onclick: () => act("status", { status: "trash" }) }, "Trash"),
     ),
@@ -501,6 +504,8 @@ function describeActivity(a) {
     case "autoresponse_sent": return "Autoresponse sent";
     case "message_auto_forwarded": return `A rule forwarded this to ${meta.forward_to || "an address"}`;
     case "contact_blocked": return `${actor} blocked the sender`;
+    case "shared_with_support": return `${actor} shared this conversation with support${meta.expires_at ? " until " + fullTime(meta.expires_at) : ""}`;
+    case "support_share_revoked": return `${actor} revoked a support share`;
     default: return null; // message events render as cards
   }
 }
@@ -957,6 +962,81 @@ async function showSettingsModal() {
       } }, "Save settings")),
     status);
   subject.style.flex = "1";
+}
+
+async function showSupportShareModal(subject) {
+  const convID = state.openId;
+  const { shares } = await api.get(`/api/conversations/${convID}/shares`);
+  const note = el("input", { type: "text", placeholder: "Optional note for support (what should they look at?)" });
+  note.style.flex = "1";
+  const expirySel = el("select", { "aria-label": "Grant expires" },
+    el("option", { value: String(24 * 3600_000) }, "expires in 24 hours"),
+    el("option", { value: String(7 * 24 * 3600_000) }, "expires in 7 days"));
+  const status = el("p", { class: "inline-note", role: "status" });
+  const shareBtn = el("button", { class: "primary" }, "Share this conversation");
+
+  shareBtn.addEventListener("click", async () => {
+    shareBtn.disabled = true;
+    status.textContent = "Sealing to the support key…";
+    try {
+      // Build the bundle CLIENT-SIDE from already-decrypted messages, then
+      // seal it to the vendor's support public key. The server stores a blob
+      // it cannot read; the expiry inside the seal is the authoritative one.
+      const exp = Date.now() + Number(expirySel.value);
+      const messages = [];
+      for (const m of state.detail.messages) {
+        const body = await unseal(m.sealed);
+        if (!body) continue;
+        messages.push({
+          inbound: m.inbound,
+          who: m.inbound
+            ? (body.from?.name || body.from?.email || "sender")
+            : (m.autoresponse ? "Autoresponder" : memberName(m.member_id)),
+          at: m.sent_at,
+          text: body.text || "",
+          html: body.text ? "" : (body.html || ""),
+        });
+      }
+      const bundle = {
+        v: 1,
+        team: state.boot.team.name,
+        conversation_id: convID,
+        shared_by: { name: state.boot.me.name, email: state.boot.me.email },
+        exp,
+        subject,
+        note: note.value.trim() || undefined,
+        messages,
+      };
+      const sealed = await sealForPub(state.boot.team.support_pub, bundle);
+      await api.post(`/api/conversations/${convID}/share-support`, { sealed, expires_at: exp });
+      await openConversation(convID, { silent: true });
+      showSupportShareModal(subject); // repaint with the new grant listed
+    } catch (err) {
+      status.textContent = "Failed: " + err.message;
+      shareBtn.disabled = false;
+    }
+  });
+
+  modal("Share with support",
+    el("p", { class: "inline-note" },
+      "This re-seals the conversation's messages and subject to the support team's key and records the grant in the activity trail. ",
+      el("strong", {}, "Internal notes and drafts are never included."),
+      " Support can open exactly this conversation, until the grant expires or you revoke it."),
+    ...(shares || []).map((sh) =>
+      el("div", { class: "list-row" },
+        el("span", { class: "grow" },
+          `Granted by ${memberName(sh.member_id)} · ${fullTime(sh.created_at)}`,
+          el("span", { class: "muted" }, sh.expired ? " · expired" : ` · expires ${fullTime(sh.expires_at)}`)),
+        el("button", { class: "ghost danger", onclick: async () => {
+          await api.del(`/api/support/shares/${sh.id}`);
+          await openConversation(convID, { silent: true });
+          showSupportShareModal(subject);
+        } }, "Revoke"),
+      )),
+    el("h3", {}, "New grant"),
+    el("div", { class: "form-row" }, note),
+    el("div", { class: "form-row" }, expirySel, shareBtn),
+    status);
 }
 
 async function showMembersModal() {
