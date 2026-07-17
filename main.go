@@ -37,6 +37,39 @@ type Server struct {
 	adminTokenHash string
 	postmarkToken  string // outbound relay credential; empty = store-only mode
 	baseHost       string // this team's host, e.g. acme-tools.letsjelly.com
+	devLoginsPath  string // set only under JELLY_DEV_LOGINS=1: the demo's one-click login file
+}
+
+// devLoginsFile is written by `jelly demo` and served (dev-gated) by
+// handleDevLogins — the Rails app's sessions/_dev_logins affordance.
+type devLoginsFile struct {
+	Team   string     `json:"team"`
+	Logins []devLogin `json:"logins"`
+}
+
+type devLogin struct {
+	Name     string `json:"name"`
+	Email    string `json:"email"`
+	Role     string `json:"role"`
+	Fragment string `json:"fragment"` // memberToken.teamPriv — what /signin# expects
+}
+
+// handleDevLogins hands the sign-in page its one-click member list. Enabled
+// only when the process was started with JELLY_DEV_LOGINS=1 AND the demo
+// wrote a logins file beside the DB; production teams have neither.
+func (s *Server) handleDevLogins(w http.ResponseWriter, r *http.Request) {
+	if s.devLoginsPath == "" {
+		http.Error(w, "not found", http.StatusNotFound)
+		return
+	}
+	raw, err := os.ReadFile(s.devLoginsPath)
+	if err != nil {
+		http.Error(w, "not found", http.StatusNotFound)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Write(raw)
 }
 
 func main() {
@@ -87,6 +120,10 @@ func serve() {
 		log.Fatalf("open db: %v", err)
 	}
 	s := newServer(db)
+	if os.Getenv("JELLY_DEV_LOGINS") == "1" {
+		s.devLoginsPath = *dbPath + ".devlogins.json"
+		log.Printf("dev logins ENABLED (%s) — never set JELLY_DEV_LOGINS on a real team", s.devLoginsPath)
+	}
 
 	ln, where, err := listen(*addr, *socket)
 	if err != nil {
@@ -180,6 +217,7 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("POST /api/join", s.handleJoin)
 	mux.HandleFunc("POST /api/setup", s.handleSetup)
 	mux.HandleFunc("GET /api/join/{token}", s.handleJoinInfo)
+	mux.HandleFunc("GET /api/dev/logins", s.handleDevLogins)
 
 	// The Postmark inbound webhook (its own token, in the URL).
 	mux.HandleFunc("POST /api/inbound/postmark", s.handleInboundWebhook)

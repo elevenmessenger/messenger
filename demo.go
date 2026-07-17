@@ -133,8 +133,26 @@ func runDemo(args []string) {
 		os.WriteFile(supportKeyPath, supportPriv, 0o600)
 	}
 
+	// The Rails app's sessions/_dev_logins affordance: one-click sign-in on
+	// /signin, for demo teams only. The fragments (member token + team key)
+	// land in a 0600 file next to the DB — the one deliberate dev-only breach
+	// of "secrets never touch server-readable storage" — and the server only
+	// serves it when started with JELLY_DEV_LOGINS=1.
+	devLogins := devLoginsFile{Team: d.Name}
+	for _, l := range links {
+		devLogins.Logins = append(devLogins.Logins, devLogin{
+			Name: l.name, Email: l.email, Role: l.role,
+			Fragment: l.token + "." + b64url(priv),
+		})
+	}
+	if blob, err := json.MarshalIndent(devLogins, "", "  "); err == nil {
+		os.WriteFile(*dbPath+".devlogins.json", blob, 0o600)
+	}
+
 	fmt.Printf("\nDemo team %q built into %s\n\n", d.Name, *dbPath)
-	fmt.Printf("Serve it:   JELLY_DB=%s ./jelly\n\n", *dbPath)
+	fmt.Printf("Serve it:   JELLY_DEV_LOGINS=1 JELLY_DB=%s ./jelly\n", *dbPath)
+	fmt.Printf("            then open %s/signin — one-click dev logins, like the Rails\n", *baseURL)
+	fmt.Printf("            sign-in page (drop JELLY_DEV_LOGINS to turn the picker off)\n\n")
 	fmt.Println("Sign-in links (the #fragment carries the member token + team private key —")
 	fmt.Println("it never reaches the server; each browser keeps it in localStorage):")
 	for _, l := range links {
@@ -148,6 +166,8 @@ func runDemo(args []string) {
 
 type demoLink struct {
 	name  string
+	email string
+	role  string
 	token string
 }
 
@@ -187,7 +207,7 @@ func (s *Server) buildDemo(d *demoFile) (privPKCS8 []byte, links []demoLink, err
 			}
 		}
 		memberByEmail[strings.ToLower(tm.Email)] = id
-		links = append(links, demoLink{name: tm.Name, token: tok})
+		links = append(links, demoLink{name: tm.Name, email: strings.ToLower(tm.Email), role: role, token: tok})
 	}
 
 	labelByName := map[string]int64{}

@@ -99,9 +99,14 @@ vector regenerates with `JELLY_WRITE_VECTOR=1 go test -run TestWriteInteropVecto
 against the new committed vector.
 
 Full-stack check: `./jelly demo --file testdata/demo/demo-team-sample.json`,
-serve it, sign in with a printed link, and drive the inbox (the session that
-built this used headless Chromium via Playwright — global install, launch with
-`executablePath: '/opt/pw-browsers/chromium'`-style paths).
+then `JELLY_DEV_LOGINS=1 JELLY_DB=<demo db> ./jelly` and open `/signin` — the
+demo writes `<db>.devlogins.json` (0600) and the sign-in page shows the Rails
+app's one-click dev-logins picker. That file holds real fragments (member
+token + team key): the one deliberate dev-only exception to "secrets never
+touch server-readable storage", served only under `JELLY_DEV_LOGINS=1` and
+never written outside `jelly demo`. Browser driving: headless Chromium via
+Playwright (global install, `executablePath: '/opt/pw-browsers/chromium'`-style
+paths).
 
 ## Comparing against Rails Jelly
 
