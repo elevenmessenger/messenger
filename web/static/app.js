@@ -309,6 +309,7 @@ function renderSidebar() {
 function setView(v) {
   state.view = v;
   state.openId = null;
+  state.composer = null;
   state.search = null;
   $("search-input").value = "";
   $("search-foot").hidden = true;
@@ -383,6 +384,7 @@ function renderRow(c) {
   const row = el("button", {
     class: "row" + (c.unread ? " unread" : ""),
     role: "listitem",
+    dataset: { id: c.id }, // keyboard cursor (j/k) walks these
     "aria-current": state.openId === c.id ? "true" : "false",
     onclick: () => openConversation(c.id),
   },
@@ -767,12 +769,20 @@ function renderComposer(subject, messages, contacts) {
         };
         const sealed = await sealForPub(state.boot.team.pub, payload);
         clearTimeout(draftTimer);
-        await api.post(`/api/conversations/${convID}/reply`, {
+        const resp = await api.post(`/api/conversations/${convID}/reply`, {
           from_address_id: addr.id, to, subject: replySubject, text: value, html, sealed, archive: !!archive,
+          undo_ms: UNDO_WINDOW_MS,
         });
-        await loadList();
-        await openConversation(convID, { silent: true });
-        collapse();
+        if (resp.pending_id) {
+          // Held on the server for the undo window; nothing stored yet.
+          showUndoBar({ id: resp.pending_id, sendAt: resp.send_at, convID,
+            restore: { to: toInput.value, text: value } });
+          collapse();
+        } else {
+          await loadList();
+          await openConversation(convID, { silent: true });
+          collapse();
+        }
       } catch (err) {
         status.textContent = "Failed: " + err.message;
         sendBtn.disabled = archiveSend.disabled = false;
@@ -802,6 +812,57 @@ function renderComposer(subject, messages, contacts) {
     const draft = await unseal(d.sealed);
     if (draft?.text) expandReply({ to: draft.to, text: draft.text });
   }).catch(() => {});
+}
+
+// ---- undo send ------------------------------------------------------------------
+// Replies are held server-side for a short window (send.go's pending map);
+// this toast counts it down and can cancel it, restoring the text into the
+// composer. Z is the shortcut, like Jelly.
+
+const UNDO_WINDOW_MS = 10_000;
+let undoState = null; // { id, convID, restore, bar, timer }
+
+function dismissUndoBar() {
+  if (!undoState) return;
+  clearTimeout(undoState.timer);
+  undoState.bar.remove();
+  undoState = null;
+}
+
+function showUndoBar({ id, sendAt, convID, restore }) {
+  dismissUndoBar();
+  const label = el("span", { role: "status" }, "Sending…");
+  const bar = el("div", { class: "undo-bar" }, label,
+    el("button", { class: "primary", onclick: undoSend }, "Undo ", el("kbd", {}, "Z")));
+  document.body.append(bar);
+  undoState = { id, convID, restore, bar, timer: 0 };
+  (function tick() {
+    if (!undoState || undoState.id !== id) return;
+    const left = Math.ceil((sendAt - Date.now()) / 1000);
+    if (left <= 0) {
+      // The window lapsed; the server has relayed and stored it by now.
+      dismissUndoBar();
+      loadList().catch(() => {});
+      if (state.openId === convID) openConversation(convID, { silent: true }).catch(() => {});
+      return;
+    }
+    label.textContent = `Sending in ${countLabel(left, "second")}…`;
+    undoState.timer = setTimeout(tick, 250);
+  })();
+}
+
+async function undoSend() {
+  if (!undoState) return;
+  const { id, convID, restore } = undoState;
+  dismissUndoBar();
+  try {
+    await api.post(`/api/pending/${id}/unsend`);
+    if (state.openId === convID) state.composer?.expandReply(restore);
+  } catch {
+    // Too late — it already went; show the sent message instead.
+    loadList().catch(() => {});
+    if (state.openId === convID) openConversation(convID, { silent: true }).catch(() => {});
+  }
 }
 
 // ---- modals -------------------------------------------------------------------
@@ -1405,6 +1466,122 @@ async function refreshBoot() {
   state.boot = await api.get("/api/boot");
   renderSidebar();
 }
+
+// ---- keyboard shortcuts ---------------------------------------------------------
+// Jelly's set, verbatim where the feature exists here: j/k move the list
+// cursor, o/Enter opens, u/Esc goes back, e archives, ! spams, r replies,
+// c comments (or composes from the list), z undoes a pending send, / searches,
+// g+letter jumps to a view, gg jumps to the top, ? shows the sheet.
+
+const GOTO_VIEWS = { i: "inbox", a: "all", s: "sent", z: "snoozed", d: "archived", t: "trash", "!": "spam", v: "activity" };
+let gotoArmedAt = 0; // g pressed, waiting ≤1.5s for its second key
+
+function listRows() {
+  return [...$("list").querySelectorAll(".row[data-id]")];
+}
+
+function cursorId() {
+  const r = $("list").querySelector(".row.cursor");
+  return r ? Number(r.dataset.id) : null;
+}
+
+function setCursor(rows, idx) {
+  rows.forEach((r) => r.classList.remove("cursor"));
+  if (rows[idx]) {
+    rows[idx].classList.add("cursor");
+    rows[idx].scrollIntoView({ block: "nearest" });
+  }
+}
+
+function moveCursor(delta) {
+  const rows = listRows();
+  if (!rows.length) return;
+  const at = rows.findIndex((r) => r.classList.contains("cursor"));
+  setCursor(rows, at === -1 ? (delta > 0 ? 0 : rows.length - 1)
+    : Math.min(rows.length - 1, Math.max(0, at + delta)));
+}
+
+function closeDetail() {
+  state.openId = null;
+  state.composer = null;
+  $("detail").hidden = true;
+  $("detail-empty").hidden = false;
+  loadList().catch(die);
+}
+
+// Archive/spam apply to the open conversation, else the cursor row.
+async function actOnFocused(body) {
+  const id = state.openId || cursorId();
+  if (!id) return;
+  if (id === state.openId) return act("status", body);
+  await api.post(`/api/conversations/${id}/status`, body);
+  await loadList();
+}
+
+function showShortcutHelp() {
+  const row = (what, ...keys) => el("div", { class: "list-row" },
+    el("span", { class: "grow" }, what),
+    ...keys.map((k) => el("kbd", {}, k)));
+  modal("Keyboard shortcuts",
+    row("Move through the list", "J", "K"),
+    row("Open the selected conversation", "O", "↵"),
+    row("Back to the list", "U", "Esc"),
+    row("Archive", "E"),
+    row("Report spam", "!"),
+    row("Reply", "R"),
+    row("Comment — compose from the list", "C"),
+    row("Undo a send in its window", "Z"),
+    row("Search", "/"),
+    row("Go to Inbox / All / Sent / snoo(Z)ed / Done / Trash / spam(!)", "G", "then", "I·A·S·Z·D·T·!"),
+    row("Top of the list", "G", "G"),
+    row("This sheet", "?"));
+}
+
+function isTyping(e) {
+  const t = e.target;
+  return t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable);
+}
+
+document.addEventListener("keydown", (e) => {
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.key === "Escape") {
+    if ($("modal-root").hasChildNodes()) $("modal-root").replaceChildren();
+    else if (state.openId) closeDetail();
+    return;
+  }
+  if (isTyping(e) || $("modal-root").hasChildNodes()) return;
+
+  if (gotoArmedAt && Date.now() - gotoArmedAt < 1500) {
+    gotoArmedAt = 0;
+    if (e.key === "g") { setCursor(listRows(), 0); $("list").scrollTop = 0; return; }
+    const kind = GOTO_VIEWS[e.key];
+    if (kind) setView({ kind });
+    return;
+  }
+  if (e.key === "g") { gotoArmedAt = Date.now(); return; }
+
+  switch (e.key) {
+    case "j": moveCursor(1); break;
+    case "k": moveCursor(-1); break;
+    case "o": case "Enter": {
+      const id = cursorId();
+      if (id) openConversation(id).catch(die);
+      break;
+    }
+    case "u": if (state.openId) closeDetail(); break;
+    case "e": actOnFocused({ status: "archived" }).catch(die); break;
+    case "!": actOnFocused({ status: "spam" }).catch(die); break;
+    case "r": if (state.openId && state.composer) { e.preventDefault(); state.composer.expandReply(); } break;
+    case "c":
+      e.preventDefault();
+      if (state.openId && state.composer) state.composer.expandComment();
+      else showComposeModal();
+      break;
+    case "z": undoSend(); break;
+    case "/": e.preventDefault(); $("search-input").focus(); break;
+    case "?": showShortcutHelp(); break;
+  }
+});
 
 $("me-menu-btn").addEventListener("click", showMembersModal);
 
