@@ -11,6 +11,7 @@ import {
   sanitizeEmailHTML, inboxSections, SECTION_TITLES, LABEL_COLORS,
 } from "./ui.js";
 import { ensureIndex, runSearch, deleteLocalStore, status as indexStatus } from "./search.js";
+import { showEmailSetupModal } from "./emailsetup.js";
 
 const session = loadSession();
 if (!session) {
@@ -341,6 +342,7 @@ function renderSidebar() {
     state.boot.dev ? sideItem("⚡ Deliver test email", false, devDeliver) : null,
     sideItem("New conversation", false, showComposeModal),
     sideItem("Rules", false, showRulesModal),
+    sideItem("Email setup", false, showEmailSetupModal),
     sideItem("Settings", false, showSettingsModal),
     sideItem("Labels…", false, showLabelsModal),
     sideItem("Members", false, showMembersModal),

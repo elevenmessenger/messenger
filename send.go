@@ -163,7 +163,7 @@ func (s *Server) handleReply(w http.ResponseWriter, r *http.Request, m *Member) 
 		s.db.QueryRow(`SELECT id, message_id FROM messages WHERE conversation_id=? ORDER BY sent_at DESC, id DESC LIMIT 1`,
 			convID).Scan(&prevRowID, &prevMessageID)
 
-		if s.postmarkToken != "" {
+		if s.relayConfigured() {
 			p := &postmarkOutbound{
 				From:     fmt.Sprintf("%s (%s) <%s>", m.Name, firstNonEmpty(fromName, s.teamName()), fromEmail),
 				To:       formatAddrs(req.To),
@@ -180,7 +180,7 @@ func (s *Server) handleReply(w http.ResponseWriter, r *http.Request, m *Member) 
 				}
 				addHeader(p, "References", strings.Join(refs, " "))
 			}
-			if err := s.relayPostmark(p); err != nil {
+			if err := s.relayEmail(p); err != nil {
 				return err
 			}
 		}
@@ -219,7 +219,7 @@ func (s *Server) handleReply(w http.ResponseWriter, r *http.Request, m *Member) 
 			http.Error(w, "send failed: "+err.Error(), http.StatusBadGateway)
 			return
 		}
-		writeJSON(w, map[string]any{"relayed": s.postmarkToken != ""})
+		writeJSON(w, map[string]any{"relayed": s.relayConfigured()})
 		return
 	}
 	if req.UndoMs > 30_000 {
@@ -286,7 +286,7 @@ func (s *Server) handleCompose(w http.ResponseWriter, r *http.Request, m *Member
 
 	at := now()
 	messageID := randomToken() + "@" + firstNonEmpty(s.baseHost, "jelly.local")
-	if s.postmarkToken != "" {
+	if s.relayConfigured() {
 		p := &postmarkOutbound{
 			From:     fmt.Sprintf("%s (%s) <%s>", m.Name, firstNonEmpty(fromName, s.teamName()), fromEmail),
 			To:       formatAddrs(req.To),
@@ -295,7 +295,7 @@ func (s *Server) handleCompose(w http.ResponseWriter, r *http.Request, m *Member
 			HtmlBody: req.HTML,
 			TextBody: req.Text,
 		}
-		if err := s.relayPostmark(p); err != nil {
+		if err := s.relayEmail(p); err != nil {
 			http.Error(w, "relay failed: "+err.Error(), http.StatusBadGateway)
 			return
 		}
@@ -332,7 +332,7 @@ func (s *Server) handleCompose(w http.ResponseWriter, r *http.Request, m *Member
 	s.logActivity(convID, "message_sent", m.ID, 0, "", at)
 	s.db.Exec(`INSERT INTO reads(conversation_id,member_id,last_seen_at) VALUES(?,?,?)`, convID, m.ID, at+1)
 	s.bumpConv(convID)
-	writeJSON(w, map[string]any{"id": convID, "relayed": s.postmarkToken != ""})
+	writeJSON(w, map[string]any{"id": convID, "relayed": s.relayConfigured()})
 }
 
 // storeOutbound writes an outbound message row + conversation bookkeeping.

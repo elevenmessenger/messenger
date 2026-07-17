@@ -127,6 +127,7 @@ Plaintext structure (each with a reason):
 | contact blocked flags, snooze times | workflow structure the server acts on (spam routing, the snooze waker) |
 | member names/emails/roles, mailbox + account address names | roster & routing; same tier as Eleven's plaintext branding |
 | team name | branding, must render pre-key (Eleven's `group_name` precedent) |
+| `google_*` config: OAuth refresh + access tokens, watch state, history cursor, last error | the server must present these to Google unattended (relay, Pub/Sub sync) — same reasoning as the autoresponder template; they grant *transport*, not decryption. State/push tokens are hash-only |
 
 Deliberate simplification vs Eleven: **no per-member keypairs yet.** The team
 private key itself rides invite/sign-in fragments and localStorage. Eleven's

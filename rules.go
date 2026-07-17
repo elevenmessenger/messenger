@@ -190,7 +190,7 @@ func (s *Server) applyRules(convID, msgID, contactID int64, e *inboundEmail, at 
 // Store-only mode (no Postmark token) skips it — there is nothing to relay
 // with.
 func (s *Server) forwardMessage(convID int64, r rule, e *inboundEmail, at int64) {
-	if s.postmarkToken == "" {
+	if !s.relayConfigured() {
 		return
 	}
 	var fromEmail, fromName string
@@ -207,7 +207,7 @@ func (s *Server) forwardMessage(convID int64, r rule, e *inboundEmail, at int64)
 	}
 	addHeader(p, "X-Jelly-Forwarded", "true")
 	addHeader(p, "Auto-Submitted", "auto-forwarded")
-	if err := s.relayPostmark(p); err != nil {
+	if err := s.relayEmail(p); err != nil {
 		return // forwarding is best-effort; the message itself already landed
 	}
 	fmeta, _ := json.Marshal(map[string]any{"rule_id": r.ID, "forward_to": r.ForwardTo})

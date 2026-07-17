@@ -371,6 +371,10 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("DELETE /api/invites/{id}", s.adminAuth(s.handleInviteDelete))
 	mux.HandleFunc("POST /api/members/{id}", s.adminAuth(s.handleMemberUpdate))
 
+	// Gmail email setup: MX detection, OAuth connect, Pub/Sub inbound, status
+	// (google.go — the Postmark-alternative relay + ingest pair).
+	s.registerGoogleRoutes(mux)
+
 	return securityHeaders(mux)
 }
 
@@ -551,7 +555,7 @@ func (s *Server) handleBoot(w http.ResponseWriter, r *http.Request, m *Member) {
 		"mailboxes":         s.mailboxes(),
 		"labels":            s.labels(false),
 		"account_addresses": addrs,
-		"relay":             s.postmarkToken != "",
+		"relay":             s.relayConfigured(),
 		"dev":               s.devLoginsPath != "",
 		"seq":               s.changeSeq(),
 	})
@@ -1117,7 +1121,7 @@ func (s *Server) handleSettingsGet(w http.ResponseWriter, r *http.Request, m *Me
 		"autoresponder_subject": s.getConfig("autoresponder_subject"),
 		"autoresponder_body":    s.getConfig("autoresponder_body"),
 		"spam_threshold":        s.spamThreshold(),
-		"relay":                 s.postmarkToken != "",
+		"relay":                 s.relayConfigured(),
 	})
 }
 

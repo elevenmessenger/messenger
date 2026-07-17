@@ -19,7 +19,7 @@ import (
 const autoresponseCooldown = int64(24 * 60 * 60 * 1000)
 
 func (s *Server) maybeAutorespond(convID, inboundMsgID, contactID int64, e *inboundEmail, at int64) {
-	if s.getConfig("autoresponder_enabled") != "1" || s.postmarkToken == "" {
+	if s.getConfig("autoresponder_enabled") != "1" || !s.relayConfigured() {
 		return
 	}
 	body := s.getConfig("autoresponder_body")
@@ -59,7 +59,7 @@ func (s *Server) maybeAutorespond(convID, inboundMsgID, contactID int64, e *inbo
 	if e.MessageID != "" {
 		addHeader(p, "In-Reply-To", "<"+e.MessageID+">")
 	}
-	if err := s.relayPostmark(p); err != nil {
+	if err := s.relayEmail(p); err != nil {
 		return // best-effort: the inbound message itself already landed
 	}
 
