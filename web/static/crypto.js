@@ -60,6 +60,22 @@ export async function sealForPub(teamPubB64, obj) {
   return bytesToB64url(out);
 }
 
+// sealBytesForPub seals raw bytes (avatar images) to the team public key —
+// same wire shape as sealForPub, payload bytes instead of JSON.
+export async function sealBytesForPub(teamPubB64, bytes) {
+  const pub = await crypto.subtle.importKey("raw", b64urlToBytes(teamPubB64), EC, false, []);
+  const eph = await crypto.subtle.generateKey(EC, true, ["deriveBits"]);
+  const aes = await eciesKey(eph.privateKey, pub);
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, aes, bytes));
+  const ephPub = new Uint8Array(await crypto.subtle.exportKey("raw", eph.publicKey));
+  const out = new Uint8Array(ephPub.length + iv.length + ct.length);
+  out.set(ephPub, 0);
+  out.set(iv, ephPub.length);
+  out.set(ct, ephPub.length + iv.length);
+  return out;
+}
+
 async function openAes(privKeyB64, buf) {
   const ephPub = await crypto.subtle.importKey("raw", buf.slice(0, 65), EC, false, []);
   const priv = await crypto.subtle.importKey("pkcs8", b64urlToBytes(privKeyB64), EC, false, ["deriveBits"]);

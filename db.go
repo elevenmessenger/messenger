@@ -218,6 +218,19 @@ func migrate(db *sql.DB) error {
 			updated_at INTEGER NOT NULL,
 			PRIMARY KEY (conversation_id, member_id)
 		)`,
+		// Member avatars, sealed in the browser like any content; and the
+		// gravatar check cache (image NULL = known miss, so we don't re-ask
+		// gravatar on every paint).
+		`CREATE TABLE IF NOT EXISTS avatars (
+			member_id INTEGER PRIMARY KEY REFERENCES members(id) ON DELETE CASCADE,
+			sealed_bytes BLOB NOT NULL,
+			updated_at INTEGER NOT NULL
+		)`,
+		`CREATE TABLE IF NOT EXISTS gravatar_cache (
+			email TEXT PRIMARY KEY COLLATE NOCASE,
+			image BLOB,
+			checked_at INTEGER NOT NULL
+		)`,
 		// The change log the client polls: each mutation records its scope so
 		// clients reload only what moved (a conversation id, or 'boot' for
 		// roster/labels/mailboxes/settings shifts) instead of everything.

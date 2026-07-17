@@ -339,6 +339,13 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("POST /api/rules/{id}", s.auth(s.handleRuleUpdate))
 	mux.HandleFunc("DELETE /api/rules/{id}", s.auth(s.handleRuleDelete))
 	mux.HandleFunc("POST /api/mailboxes", s.auth(s.handleMailboxCreate))
+	mux.HandleFunc("POST /api/mailboxes/{id}", s.adminAuth(s.handleMailboxUpdate))
+	mux.HandleFunc("POST /api/mailboxes/{id}/members", s.adminAuth(s.handleMailboxMember))
+	mux.HandleFunc("POST /api/account-addresses", s.adminAuth(s.handleAccountAddressCreate))
+	mux.HandleFunc("POST /api/account-addresses/{id}", s.adminAuth(s.handleAccountAddressUpdate))
+	mux.HandleFunc("POST /api/profile", s.auth(s.handleProfileUpdate))
+	mux.HandleFunc("POST /api/profile/avatar", s.auth(s.handleAvatarUpload))
+	mux.HandleFunc("GET /api/avatars/{kind}/{id}", s.auth(s.handleAvatar))
 	mux.HandleFunc("GET /api/settings", s.auth(s.handleSettingsGet))
 	mux.HandleFunc("POST /api/settings", s.adminAuth(s.handleSettingsSet))
 
@@ -441,10 +448,11 @@ func pathID(r *http.Request) int64 {
 // ---- boot & polling -----------------------------------------------------------
 
 type mailboxRow struct {
-	ID      int64  `json:"id"`
-	Name    string `json:"name"`
-	Slug    string `json:"slug"`
-	Default bool   `json:"default"`
+	ID        int64   `json:"id"`
+	Name      string  `json:"name"`
+	Slug      string  `json:"slug"`
+	Default   bool    `json:"default"`
+	MemberIDs []int64 `json:"member_ids"`
 }
 
 type labelRow struct {
@@ -466,7 +474,14 @@ func (s *Server) mailboxes() []mailboxRow {
 		var def int
 		rows.Scan(&m.ID, &m.Name, &m.Slug, &def)
 		m.Default = def == 1
+		m.MemberIDs = []int64{}
 		out = append(out, m)
+	}
+	members := groupIDs(s.db, `SELECT mailbox_id, member_id FROM mailbox_memberships`)
+	for i := range out {
+		if v := members[out[i].ID]; v != nil {
+			out[i].MemberIDs = v
+		}
 	}
 	return out
 }
@@ -685,6 +700,19 @@ func (s *Server) handleConversations(w http.ResponseWriter, r *http.Request, m *
 	if mb := q.Get("mailbox"); mb != "" {
 		where = append(where, `EXISTS (SELECT 1 FROM conversation_mailboxes cm WHERE cm.conversation_id=c.id AND cm.mailbox_id=?)`)
 		args = append(args, mb)
+	} else if m.Role != "admin" && m.Role != "owner" {
+		// Jelly's mailbox scoping: plain members see conversations in the
+		// mailboxes they belong to.
+		access := s.accessibleMailboxIDs(m)
+		if len(access) == 0 {
+			writeJSON(w, map[string]any{"conversations": []*conversationRow{}})
+			return
+		}
+		ph := strings.TrimSuffix(strings.Repeat("?,", len(access)), ",")
+		where = append(where, `EXISTS (SELECT 1 FROM conversation_mailboxes cm WHERE cm.conversation_id=c.id AND cm.mailbox_id IN (`+ph+`))`)
+		for _, id := range access {
+			args = append(args, id)
+		}
 	}
 
 	rows, err := s.db.Query(`SELECT c.id, c.status, COALESCE(c.snoozed_until,0), c.subject_sealed, c.preview_sealed,
@@ -1068,6 +1096,7 @@ func (s *Server) handleDraftPut(w http.ResponseWriter, r *http.Request, m *Membe
 
 func (s *Server) handleSettingsGet(w http.ResponseWriter, r *http.Request, m *Member) {
 	writeJSON(w, map[string]any{
+		"team_name":             s.teamName(),
 		"autoresponder_enabled": s.getConfig("autoresponder_enabled") == "1",
 		"autoresponder_subject": s.getConfig("autoresponder_subject"),
 		"autoresponder_body":    s.getConfig("autoresponder_body"),
@@ -1078,6 +1107,7 @@ func (s *Server) handleSettingsGet(w http.ResponseWriter, r *http.Request, m *Me
 
 func (s *Server) handleSettingsSet(w http.ResponseWriter, r *http.Request, m *Member) {
 	var req struct {
+		TeamName             *string  `json:"team_name"`
 		AutoresponderEnabled *bool    `json:"autoresponder_enabled"`
 		AutoresponderSubject *string  `json:"autoresponder_subject"`
 		AutoresponderBody    *string  `json:"autoresponder_body"`
@@ -1085,6 +1115,9 @@ func (s *Server) handleSettingsSet(w http.ResponseWriter, r *http.Request, m *Me
 	}
 	if !readJSON(w, r, &req) {
 		return
+	}
+	if req.TeamName != nil && strings.TrimSpace(*req.TeamName) != "" {
+		s.setConfig("team_name", strings.TrimSpace(*req.TeamName))
 	}
 	if req.AutoresponderEnabled != nil {
 		v := "0"
@@ -1522,10 +1555,12 @@ func (s *Server) handleJoin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	memberTok := randomToken()
-	if _, err := s.createMember(req.Name, req.Email, role, memberTok, now()); err != nil {
+	memberID, err := s.createMember(req.Name, req.Email, role, memberTok, now())
+	if err != nil {
 		http.Error(w, "member exists?", http.StatusBadRequest)
 		return
 	}
+	s.addMemberToDefaultMailbox(memberID)
 	s.db.Exec(`UPDATE invites SET claimed_at=? WHERE id=?`, now(), inviteID)
 	s.bump()
 	writeJSON(w, map[string]string{"member_token": memberTok})
@@ -1561,10 +1596,12 @@ func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	memberTok := randomToken()
-	if _, err := s.createMember(req.Name, req.Email, "owner", memberTok, now()); err != nil {
+	ownerID, err := s.createMember(req.Name, req.Email, "owner", memberTok, now())
+	if err != nil {
 		http.Error(w, "owner exists?", http.StatusBadRequest)
 		return
 	}
+	s.addMemberToDefaultMailbox(ownerID)
 	s.setConfig("team_pub", req.TeamPub)
 	s.setConfig("setup_complete", "1")
 	// The earliest sealable moment: greet the team through the real pipeline.

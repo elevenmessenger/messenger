@@ -70,7 +70,12 @@ input, select, textarea { font: inherit; color: var(--ink); }
   text-transform: uppercase;
   color: var(--muted);
   margin: 0 8px 4px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
 }
+.side-manage { padding: 0 6px; min-height: 20px; }
+.activity-row .row-subject { font-weight: 500; font-size: 14px; }
 .side-item {
   display: flex;
   align-items: center;

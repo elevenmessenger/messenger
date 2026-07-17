@@ -1,0 +1,260 @@
+package main
+
+// 🤖 Team management surfaces — everything an admin points and clicks at:
+// mailboxes (create/rename/default/membership, and the inbox scoping they
+// exist for), account addresses, member profiles (name + sealed signature +
+// sealed avatar), and the gravatar fallback proxy. The proxy exists because
+// the app's CSP pins images to 'self': the server fetches gravatar once per
+// address per day (it already knows every address — no new knowledge), caches
+// the answer including misses, and the browser falls back to initials on 404.
+
+import (
+	"crypto/md5"
+	"encoding/hex"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"time"
+)
+
+// ---- mailboxes -----------------------------------------------------------------
+
+// accessibleMailboxIDs is Jelly's accessible_mailboxes: admins and owners see
+// every mailbox; members see the ones they belong to.
+func (s *Server) accessibleMailboxIDs(m *Member) []int64 {
+	ids := []int64{}
+	if m.Role == "admin" || m.Role == "owner" {
+		r, err := s.db.Query(`SELECT id FROM mailboxes`)
+		if err != nil {
+			return ids
+		}
+		defer r.Close()
+		for r.Next() {
+			var id int64
+			r.Scan(&id)
+			ids = append(ids, id)
+		}
+		return ids
+	}
+	r, err := s.db.Query(`SELECT mailbox_id FROM mailbox_memberships WHERE member_id=?`, m.ID)
+	if err != nil {
+		return ids
+	}
+	defer r.Close()
+	for r.Next() {
+		var id int64
+		r.Scan(&id)
+		ids = append(ids, id)
+	}
+	return ids
+}
+
+func (s *Server) handleMailboxUpdate(w http.ResponseWriter, r *http.Request, m *Member) {
+	var req struct {
+		Name    *string `json:"name"`
+		Default *bool   `json:"default"`
+	}
+	if !readJSON(w, r, &req) {
+		return
+	}
+	id := pathID(r)
+	var exists int
+	s.db.QueryRow(`SELECT COUNT(*) FROM mailboxes WHERE id=?`, id).Scan(&exists)
+	if exists == 0 {
+		http.Error(w, "not found", http.StatusNotFound)
+		return
+	}
+	if req.Name != nil && strings.TrimSpace(*req.Name) != "" {
+		s.db.Exec(`UPDATE mailboxes SET name=?, slug=? WHERE id=?`, strings.TrimSpace(*req.Name), slugify(*req.Name)+"-"+itoa64(id), id)
+	}
+	if req.Default != nil && *req.Default {
+		// One default per team, like Jelly's partial-unique index.
+		s.db.Exec(`UPDATE mailboxes SET is_default=0`)
+		s.db.Exec(`UPDATE mailboxes SET is_default=1 WHERE id=?`, id)
+	}
+	s.bumpBoot()
+	writeJSON(w, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleMailboxMember(w http.ResponseWriter, r *http.Request, m *Member) {
+	var req struct {
+		MemberID int64 `json:"member_id"`
+		On       bool  `json:"on"`
+	}
+	if !readJSON(w, r, &req) {
+		return
+	}
+	id := pathID(r)
+	if req.On {
+		s.db.Exec(`INSERT OR IGNORE INTO mailbox_memberships(mailbox_id,member_id) VALUES(?,?)`, id, req.MemberID)
+	} else {
+		s.db.Exec(`DELETE FROM mailbox_memberships WHERE mailbox_id=? AND member_id=?`, id, req.MemberID)
+	}
+	s.bumpBoot()
+	writeJSON(w, map[string]bool{"ok": true})
+}
+
+// addMemberToDefaultMailbox is Jelly's add_to_initial_mailboxes — every new
+// member starts in the team default.
+func (s *Server) addMemberToDefaultMailbox(memberID int64) {
+	if mb := s.defaultMailboxID(); mb != 0 {
+		s.db.Exec(`INSERT OR IGNORE INTO mailbox_memberships(mailbox_id,member_id) VALUES(?,?)`, mb, memberID)
+	}
+}
+
+// ---- account addresses ------------------------------------------------------------
+
+func (s *Server) handleAccountAddressCreate(w http.ResponseWriter, r *http.Request, m *Member) {
+	var req struct {
+		Email string `json:"email"`
+		Name  string `json:"name"`
+	}
+	if !readJSON(w, r, &req) {
+		return
+	}
+	req.Email = strings.ToLower(strings.TrimSpace(req.Email))
+	if !strings.Contains(req.Email, "@") {
+		http.Error(w, "a valid address is required", http.StatusBadRequest)
+		return
+	}
+	res, err := s.db.Exec(`INSERT INTO account_addresses(email,name) VALUES(?,?)`, req.Email, strings.TrimSpace(req.Name))
+	if err != nil {
+		http.Error(w, "create failed (address exists?)", http.StatusBadRequest)
+		return
+	}
+	id, _ := res.LastInsertId()
+	s.bumpBoot()
+	writeJSON(w, map[string]int64{"id": id})
+}
+
+func (s *Server) handleAccountAddressUpdate(w http.ResponseWriter, r *http.Request, m *Member) {
+	var req struct {
+		Name   *string `json:"name"`
+		Delete bool    `json:"delete"`
+	}
+	if !readJSON(w, r, &req) {
+		return
+	}
+	id := pathID(r)
+	if req.Delete {
+		var n int
+		s.db.QueryRow(`SELECT COUNT(*) FROM account_addresses`).Scan(&n)
+		if n <= 1 {
+			http.Error(w, "a team needs at least one address", http.StatusBadRequest)
+			return
+		}
+		s.db.Exec(`DELETE FROM account_addresses WHERE id=?`, id)
+	} else if req.Name != nil {
+		s.db.Exec(`UPDATE account_addresses SET name=? WHERE id=?`, strings.TrimSpace(*req.Name), id)
+	}
+	s.bumpBoot()
+	writeJSON(w, map[string]bool{"ok": true})
+}
+
+// ---- profile: name, sealed signature, sealed avatar ---------------------------------
+
+func (s *Server) handleProfileUpdate(w http.ResponseWriter, r *http.Request, m *Member) {
+	var req struct {
+		Name            *string `json:"name"`
+		SignatureSealed *string `json:"signature_sealed"`
+	}
+	if !readJSON(w, r, &req) {
+		return
+	}
+	if req.Name != nil && strings.TrimSpace(*req.Name) != "" {
+		s.db.Exec(`UPDATE members SET name=? WHERE id=?`, strings.TrimSpace(*req.Name), m.ID)
+	}
+	if req.SignatureSealed != nil {
+		s.db.Exec(`UPDATE members SET signature_sealed=? WHERE id=?`, *req.SignatureSealed, m.ID)
+	}
+	s.bumpBoot()
+	writeJSON(w, map[string]bool{"ok": true})
+}
+
+// handleAvatarUpload stores the member's avatar exactly as the browser sealed
+// it — the server can render initials for nobody.
+func (s *Server) handleAvatarUpload(w http.ResponseWriter, r *http.Request, m *Member) {
+	sealed, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 512<<10))
+	if err != nil {
+		http.Error(w, "avatar too large (512 KB sealed max)", http.StatusBadRequest)
+		return
+	}
+	if len(sealed) == 0 {
+		s.db.Exec(`DELETE FROM avatars WHERE member_id=?`, m.ID)
+	} else {
+		s.db.Exec(`INSERT INTO avatars(member_id,sealed_bytes,updated_at) VALUES(?,?,?)
+			ON CONFLICT(member_id) DO UPDATE SET sealed_bytes=excluded.sealed_bytes, updated_at=excluded.updated_at`,
+			m.ID, sealed, now())
+	}
+	s.bumpBoot()
+	writeJSON(w, map[string]bool{"ok": true})
+}
+
+var gravatarBase = "https://www.gravatar.com/avatar/" // swapped by tests
+const gravatarTTL = int64(24 * 60 * 60 * 1000)
+
+// gravatarFor returns cached gravatar bytes for an address, consulting
+// gravatar at most once per TTL — including remembering misses.
+func (s *Server) gravatarFor(email string) []byte {
+	email = strings.ToLower(strings.TrimSpace(email))
+	var img []byte
+	var checkedAt int64
+	err := s.db.QueryRow(`SELECT image, checked_at FROM gravatar_cache WHERE email=?`, email).Scan(&img, &checkedAt)
+	if err == nil && now()-checkedAt < gravatarTTL {
+		return img // may be nil: a cached miss
+	}
+	sum := md5.Sum([]byte(email))
+	url := gravatarBase + hex.EncodeToString(sum[:]) + "?d=404&s=96"
+	client := &http.Client{Timeout: 5 * time.Second}
+	resp, ferr := client.Get(url)
+	var fresh []byte
+	if ferr == nil {
+		if resp.StatusCode == 200 {
+			fresh, _ = io.ReadAll(io.LimitReader(resp.Body, 256<<10))
+		}
+		resp.Body.Close()
+	} else if err == nil {
+		return img // network trouble: serve the stale cache rather than thrash
+	}
+	s.db.Exec(`INSERT INTO gravatar_cache(email,image,checked_at) VALUES(?,?,?)
+		ON CONFLICT(email) DO UPDATE SET image=excluded.image, checked_at=excluded.checked_at`,
+		email, fresh, now())
+	return fresh
+}
+
+// handleAvatar serves the avatar fallback chain for members ("m") and
+// contacts ("c"): sealed upload (members only) → gravatar proxy → 404 (the
+// client draws initials). Sealed responses carry X-Avatar-Sealed so the
+// client knows to decrypt.
+func (s *Server) handleAvatar(w http.ResponseWriter, r *http.Request, m *Member) {
+	kind := r.PathValue("kind")
+	id := pathID(r)
+	var email string
+	if kind == "m" {
+		var sealed []byte
+		if err := s.db.QueryRow(`SELECT sealed_bytes FROM avatars WHERE member_id=?`, id).Scan(&sealed); err == nil {
+			w.Header().Set("Content-Type", "application/octet-stream")
+			w.Header().Set("X-Avatar-Sealed", "1")
+			w.Header().Set("Cache-Control", "private, max-age=300")
+			w.Write(sealed)
+			return
+		}
+		s.db.QueryRow(`SELECT email FROM members WHERE id=?`, id).Scan(&email)
+	} else {
+		s.db.QueryRow(`SELECT email FROM contacts WHERE id=?`, id).Scan(&email)
+	}
+	if email == "" {
+		http.Error(w, "not found", http.StatusNotFound)
+		return
+	}
+	if img := s.gravatarFor(email); len(img) > 0 {
+		w.Header().Set("Content-Type", "image/png")
+		w.Header().Set("Cache-Control", "private, max-age=3600")
+		w.Write(img)
+		return
+	}
+	http.Error(w, "not found", http.StatusNotFound)
+}
+
+func itoa64(n int64) string { return fmt.Sprintf("%d", n) }

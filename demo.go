@@ -229,6 +229,7 @@ func (s *Server) buildDemo(d *demoFile) (privPKCS8 []byte, links []demoLink, err
 			}
 		}
 		memberByEmail[strings.ToLower(tm.Email)] = id
+		s.addMemberToDefaultMailbox(id)
 		links = append(links, demoLink{name: tm.Name, email: strings.ToLower(tm.Email), role: role, token: tok})
 	}
 

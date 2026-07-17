@@ -5,7 +5,7 @@
 // statuses, addresses).
 
 import { api, ApiError, loadSession, clearSession } from "./api.js";
-import { openSealed, openSealedBytes, sealForPub } from "./crypto.js";
+import { openSealed, openSealedBytes, sealForPub, sealBytesForPub } from "./crypto.js";
 import {
   el, relTime, fullTime, initials, hueOf, countLabel,
   sanitizeEmailHTML, inboxSections, SECTION_TITLES, LABEL_COLORS,
@@ -47,6 +47,38 @@ function labelById(id) {
 }
 function mailboxById(id) {
   return (state.boot?.mailboxes || []).find((m) => m.id === id) || null;
+}
+
+const avatarCache = new Map(); // "m:1"/"c:3" → Promise<objectURL|null>
+
+// avatarEl paints initials immediately and swaps in the real avatar (sealed
+// upload for members, gravatar proxy for anyone) when it resolves.
+function avatarEl(kind, id, name, email) {
+  const av = el("div", { class: "avatar", "aria-hidden": "true" }, initials(name, email));
+  av.style.background = `hsl(${hueOf(email || name || String(id))} 45% 45%)`;
+  if (!id) return av;
+  const key = `${kind}:${id}`;
+  if (!avatarCache.has(key)) {
+    avatarCache.set(key, (async () => {
+      const resp = await fetch(`/api/avatars/${kind}/${id}`, {
+        headers: { Authorization: "Bearer " + session.token },
+      });
+      if (!resp.ok) return null;
+      let bytes = new Uint8Array(await resp.arrayBuffer());
+      if (resp.headers.get("X-Avatar-Sealed") === "1") {
+        bytes = await openSealedBytes(session.priv, bytes);
+      }
+      return URL.createObjectURL(new Blob([bytes]));
+    })().catch(() => null));
+  }
+  avatarCache.get(key).then((url) => {
+    if (!url) return;
+    const img = el("img", { src: url, alt: "" });
+    img.style.cssText = "width:100%;height:100%;border-radius:50%;object-fit:cover";
+    av.replaceChildren(img);
+    av.style.background = "transparent";
+  });
+  return av;
 }
 
 function die(err) {
@@ -242,10 +274,12 @@ function renderSidebar() {
     )
   );
 
+  const isAdmin = state.boot.me.role === "admin" || state.boot.me.role === "owner";
   const boxes = $("side-mailboxes");
   const mailboxes = state.boot.mailboxes || [];
   boxes.replaceChildren(
-    el("p", { class: "side-title" }, "Mailboxes"),
+    el("p", { class: "side-title" }, "Mailboxes",
+      isAdmin ? el("button", { class: "ghost side-manage", "aria-label": "Manage mailboxes", onclick: showMailboxesModal }, "＋") : ""),
     ...mailboxes.map((mb) =>
       sideItem(mb.name, state.view.mailbox === mb.id, () => setView({ kind: "inbox", mailbox: mb.id }))
     )
@@ -267,6 +301,7 @@ function renderSidebar() {
     sideItem("Settings", false, showSettingsModal),
     sideItem("Labels…", false, showLabelsModal),
     sideItem("Members", false, showMembersModal),
+    sideItem("Profile", false, showProfileModal),
     sideItem(`Sign out (${state.boot.me.name})`, false, signOut)
   );
 }
@@ -344,8 +379,7 @@ function renderRow(c) {
   for (const mid of c.assignee_ids || []) {
     chips.push(el("span", { class: "chip assignee-chip", title: "Assigned" }, memberName(mid)));
   }
-  const av = el("div", { class: "avatar", "aria-hidden": "true" }, initials(c._who, c.contact?.email));
-  av.style.background = `hsl(${hueOf(c.contact?.email || c._subject)} 45% 45%)`;
+  const av = avatarEl("c", c.contact?.id, c._who, c.contact?.email);
   const row = el("button", {
     class: "row" + (c.unread ? " unread" : ""),
     role: "listitem",
@@ -589,8 +623,9 @@ async function loadActivity() {
     }
     const text = describeActivity(a) || FEED_ONLY_KINDS[a.kind]?.(a) || a.kind.replace(/_/g, " ");
     const who = a.actor_id ? memberName(a.actor_id) : "Jelly";
-    const av = el("div", { class: "avatar", "aria-hidden": "true" }, initials(who, ""));
-    av.style.background = `hsl(${hueOf(who)} 45% 45%)`;
+    const av = a.actor_id
+      ? avatarEl("m", a.actor_id, who, memberById(a.actor_id)?.email)
+      : el("div", { class: "avatar", "aria-hidden": "true" }, "J");
     list.append(el("button", {
       class: "row activity-row",
       role: "listitem",
@@ -1052,6 +1087,9 @@ function showComposeModal() {
 
 async function showSettingsModal() {
   const settings = await api.get("/api/settings");
+  const teamName = el("input", { type: "text", value: settings.team_name || state.boot.team.name, "aria-label": "Team name" });
+  const newAddrEmail = el("input", { type: "email", placeholder: "orders@yourteam.com" });
+  const newAddrName = el("input", { type: "text", placeholder: "Display name (Orders)" });
   const enabled = el("input", { type: "checkbox" });
   enabled.checked = settings.autoresponder_enabled;
   const subject = el("input", { type: "text", placeholder: "Autoresponse subject (default: Re: their subject)", value: settings.autoresponder_subject || "" });
@@ -1062,6 +1100,34 @@ async function showSettingsModal() {
   threshold.style.width = "5em";
   const status = el("p", { class: "inline-note", role: "status" });
   modal("Team settings",
+    el("h3", {}, "Team"),
+    el("div", { class: "form-row" }, el("span", { class: "muted" }, "Name"), teamName),
+    el("h3", {}, "Account addresses"),
+    el("p", { class: "inline-note" }, "The From identities replies can send as."),
+    ...(state.boot.account_addresses || []).map((a) => {
+      const rename = el("input", { type: "text", value: a.name, "aria-label": `Display name for ${a.email}` });
+      rename.addEventListener("change", async () => {
+        await api.post(`/api/account-addresses/${a.id}`, { name: rename.value });
+        await refreshBoot();
+      });
+      return el("div", { class: "list-row" },
+        el("span", { class: "grow" }, a.email),
+        rename,
+        el("button", { class: "ghost danger", "aria-label": `Delete ${a.email}`, onclick: async () => {
+          try {
+            await api.post(`/api/account-addresses/${a.id}`, { delete: true });
+            await refreshBoot();
+            showSettingsModal();
+          } catch (err) { alert(err.message); }
+        } }, "Delete"));
+    }),
+    el("div", { class: "form-row" }, newAddrEmail, newAddrName,
+      el("button", { class: "action", onclick: async () => {
+        if (!newAddrEmail.value.includes("@")) return;
+        await api.post("/api/account-addresses", { email: newAddrEmail.value.trim(), name: newAddrName.value.trim() });
+        await refreshBoot();
+        showSettingsModal();
+      } }, "Add address")),
     el("h3", {}, "Autoresponder"),
     el("p", { class: "inline-note" },
       "The template is one of the few things the server stores readable: it has to compose and send the reply on its own when mail arrives. Sent autoresponses are sealed like any other message."),
@@ -1075,6 +1141,7 @@ async function showSettingsModal() {
       el("button", { class: "primary", onclick: async () => {
         try {
           await api.post("/api/settings", {
+            team_name: teamName.value.trim(),
             autoresponder_enabled: enabled.checked,
             autoresponder_subject: subject.value,
             autoresponder_body: body.value,
@@ -1164,6 +1231,120 @@ async function showSupportShareModal(subject) {
     status);
 }
 
+function showMailboxesModal() {
+  const mailboxes = state.boot.mailboxes || [];
+  const members = (state.boot.members || []).filter((m) => m.active);
+  const name = el("input", { type: "text", placeholder: "New mailbox name", "aria-label": "New mailbox name" });
+  const status = el("p", { class: "inline-note", role: "status" });
+  modal("Mailboxes",
+    el("p", { class: "inline-note" },
+      "Conversations always live in at least one mailbox; rules can move them. Members see only the mailboxes they belong to — admins and owners see everything."),
+    ...mailboxes.map((mb) => {
+      const rename = el("input", { type: "text", value: mb.name, "aria-label": `Rename ${mb.name}` });
+      rename.addEventListener("change", async () => {
+        await api.post(`/api/mailboxes/${mb.id}`, { name: rename.value });
+        await refreshBoot();
+      });
+      return el("div", { class: "list-row" },
+        el("span", { class: "grow" },
+          rename,
+          el("div", { class: "muted" },
+            `${countLabel(mb.member_ids.length, "member")}`,
+            mb.default ? " · default" : ""),
+          el("div", { class: "cond-row" },
+            ...members.map((m) => {
+              const cb = el("input", { type: "checkbox" });
+              cb.checked = mb.member_ids.includes(m.id);
+              cb.addEventListener("change", async () => {
+                await api.post(`/api/mailboxes/${mb.id}/members`, { member_id: m.id, on: cb.checked });
+                await refreshBoot();
+              });
+              return el("label", {}, cb, " " + m.name);
+            }))),
+        mb.default ? null : el("button", {
+          class: "action", onclick: async () => {
+            await api.post(`/api/mailboxes/${mb.id}`, { default: true });
+            await refreshBoot();
+            showMailboxesModal();
+          },
+        }, "Make default"),
+      );
+    }),
+    el("h3", {}, "New mailbox"),
+    el("div", { class: "form-row" }, name,
+      el("button", {
+        class: "primary", onclick: async () => {
+          if (!name.value.trim()) return;
+          try {
+            await api.post("/api/mailboxes", { name: name.value.trim() });
+            await refreshBoot();
+            showMailboxesModal();
+          } catch (err) { status.textContent = err.message; }
+        },
+      }, "Create")),
+    status);
+}
+
+async function showProfileModal() {
+  const me = state.boot.me;
+  const name = el("input", { type: "text", value: me.name, "aria-label": "Your name" });
+  const signature = el("textarea", { rows: "3", placeholder: "Your signature (appended to replies; stored sealed)" });
+  signature.style.width = "100%";
+  signature.value = (await unseal(me.signature_sealed))?.html?.replace(/<br\s*\/?>/g, "\n").replace(/<[^>]+>/g, "") || "";
+  const file = el("input", { type: "file", accept: "image/*", "aria-label": "Avatar image" });
+  const status = el("p", { class: "inline-note", role: "status" });
+  const preview = avatarEl("m", me.id, me.name, me.email);
+  modal("Your profile",
+    el("div", { class: "list-row" }, preview,
+      el("span", { class: "grow" }, el("strong", {}, me.name), el("div", { class: "muted" }, me.email + " · " + me.role)),
+    ),
+    el("div", { class: "form-row" }, el("span", { class: "muted" }, "Name"), name),
+    el("h3", {}, "Signature"),
+    signature,
+    el("h3", {}, "Avatar"),
+    el("p", { class: "inline-note" },
+      "Uploads are sealed to the team key like everything else. Without one we check gravatar for your address (the server caches the check), then fall back to initials."),
+    el("div", { class: "form-row" }, file),
+    el("div", { class: "form-row" },
+      el("button", {
+        class: "primary", onclick: async () => {
+          try {
+            const sigText = signature.value.trim();
+            const sigSealed = sigText
+              ? await sealForPub(state.boot.team.pub, { html: sigText.replace(/\n/g, "<br>") })
+              : "";
+            await api.post("/api/profile", { name: name.value.trim(), signature_sealed: sigSealed });
+            if (file.files[0]) {
+              const bytes = await downscaleImage(file.files[0], 128);
+              const sealed = await sealBytesForPub(state.boot.team.pub, bytes);
+              await fetch("/api/profile/avatar", {
+                method: "POST",
+                headers: { Authorization: "Bearer " + session.token },
+                body: sealed,
+              });
+              avatarCache.delete(`m:${me.id}`);
+            }
+            await refreshBoot();
+            status.textContent = "Saved.";
+          } catch (err) { status.textContent = "Failed: " + err.message; }
+        },
+      }, "Save profile")),
+    status);
+}
+
+// downscaleImage: canvas-resize to a square thumbnail, JPEG bytes out. Also
+// strips EXIF by re-encoding (the Eleven convention for uploads).
+async function downscaleImage(fileObj, size) {
+  const bitmap = await createImageBitmap(fileObj);
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = size;
+  const ctx = canvas.getContext("2d");
+  const side = Math.min(bitmap.width, bitmap.height);
+  ctx.drawImage(bitmap, (bitmap.width - side) / 2, (bitmap.height - side) / 2, side, side, 0, 0, size, size);
+  const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.85));
+  return new Uint8Array(await blob.arrayBuffer());
+}
+
 async function showMembersModal() {
   const me = state.boot.me;
   const isAdmin = me.role === "admin" || me.role === "owner";
@@ -1177,10 +1358,22 @@ async function showMembersModal() {
   modal("Members",
     ...state.boot.members.map((m) =>
       el("div", { class: "list-row" },
+        avatarEl("m", m.id, m.name, m.email),
         el("span", { class: "grow" },
           el("strong", {}, m.name), el("span", { class: "muted" }, ` ${m.email}`),
           m.active ? null : el("span", { class: "muted" }, " · deactivated")),
-        el("span", { class: "muted" }, m.role),
+        (isAdmin && m.id !== me.id)
+          ? (() => {
+              const roleSelect = el("select", { "aria-label": `Role for ${m.name}` },
+                ...["member", "admin", "owner"].map((r) =>
+                  el("option", { value: r, ...(m.role === r ? { selected: "" } : {}) }, r)));
+              roleSelect.addEventListener("change", async () => {
+                await api.post(`/api/members/${m.id}`, { role: roleSelect.value });
+                await refreshBoot();
+              });
+              return roleSelect;
+            })()
+          : el("span", { class: "muted" }, m.role),
         (isAdmin && m.id !== me.id) ? el("button", {
           class: "ghost danger", onclick: async () => {
             await api.post(`/api/members/${m.id}`, { active: !m.active });
