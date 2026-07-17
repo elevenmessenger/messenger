@@ -88,5 +88,45 @@ await test("monthsBetween counts whole calendar months", () => {
   assert.equal(monthsBetween("2026-01-31", "2026-02-28"), 0);
 });
 
+// The implementation lives in web/status/waterfall.js (served by the public
+// Investing page, which imports and runs it); tools/waterfall.mjs is the
+// documented Node-side path. The shim must expose the full surface — this
+// file imports through it, and here we pin that nothing is lost.
+await test("tools/waterfall.mjs re-exports the served module's whole surface", async () => {
+  const served = await import("../web/status/waterfall.js");
+  const shim = await import("../tools/waterfall.mjs");
+  assert.deepEqual(Object.keys(shim).sort(), Object.keys(served).sort());
+});
+
+// The committed public ledger (docs/funding.md § The ledger): the Investing
+// page renders whatever this holds, so its shape is a contract.
+await test("web/status/funding.json holds the ledger shape the page reads", () => {
+  const d = JSON.parse(readFileSync(new URL("../web/status/funding.json", import.meta.url), "utf8"));
+  assert.equal(typeof d.as_of, "string");
+  assert.equal(typeof d.adopted, "boolean");
+  for (const k of ["series", "notes", "quarters"]) assert.ok(Array.isArray(d[k]), k);
+  // Until adoption, the ledger must stay empty — no notes may exist before
+  // the model passes review and a series deliberately opens.
+  if (!d.adopted) for (const k of ["series", "notes", "quarters"]) assert.equal(d[k].length, 0, k);
+});
+
+// The Investing page must run the served module and read the committed
+// ledger — never carry a copy of either.
+await test("funding.html imports ./waterfall.js and fetches ./funding.json", () => {
+  const html = readFileSync(new URL("../web/status/funding.html", import.meta.url), "utf8");
+  assert.ok(html.includes('from "./waterfall.js"'));
+  assert.ok(html.includes('fetch("./funding.json"'));
+  assert.ok(html.includes('<span aria-current="page">Investing</span>'));
+});
+
+// Every status page links the Investing tab (the ten-item nav stays in step).
+await test("all status pages carry the Investing nav link", () => {
+  for (const page of ["index", "books", "economics", "carbon", "contributors",
+    "security", "prompts", "ssh", "hardening", "milestones"]) {
+    const html = readFileSync(new URL("../web/status/" + page + ".html", import.meta.url), "utf8");
+    assert.ok(html.includes('"./funding.html"'), page);
+  }
+});
+
 console.log(failures === 0 ? "\nALL PASSED" : `\n${failures} FAILED`);
 process.exit(failures === 0 ? 0 : 1);

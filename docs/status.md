@@ -1,4 +1,4 @@
-# 🤖 Public status dashboards — fleet, books, economics, security, carbon, contributors, prompts & SSH access
+# 🤖 Public status dashboards — fleet, books, economics, investing, security, carbon, contributors, prompts & SSH access
 
 World-readable pages, published every 5 minutes from the router box: the
 running half of #550 Part 11/12's transparency direction (the append-only
@@ -25,6 +25,17 @@ public *ledger* repo is still roadmap — see `docs/planet-scale.md`).
   hand-derived snapshot of `docs/tier-economics.md` (the repo is private;
   this page is what makes the doc actually public), republished as-is. See
   *Keeping the tier-economics page current* below.
+- **Investing** (`funding.html` + `funding.json` + `waterfall.js`) — the
+  funding model (`docs/funding.md` — the repo is private; this page is what
+  makes the model public) and its open ledger. The JSON is **committed data**
+  like economics — empty (`adopted: false`) until the model passes legal +
+  tax review and a series deliberately opens; thereafter every series, note
+  (pseudonymous ids only), and quarterly waterfall computation publishes
+  here. `waterfall.js` is the algorithm's **normative reference
+  implementation**, served from the same directory so the page's interactive
+  simulator imports and runs the very file it publishes — an audit is a
+  re-execution (Node-side consumers use the `tools/waterfall.mjs` re-export;
+  vectors `test/waterfall-vectors.json`).
 - **The carbon tally** (`carbon.html` + `carbon.json`) — the running estimate
   of the CO₂e cost of the LLM tokens spent *building* Eleven, as a cumulative
   chart + ledger with everyday equivalents. Unlike the other two feeds, the

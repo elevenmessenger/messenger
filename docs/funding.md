@@ -187,7 +187,9 @@ The money's public record, in the committed-data pattern the status pages
 already use (`docs/status.md` — carbon, economics, contributors):
 
 - **`web/status/funding.json`** — committed data, republished as-is by the
-  box's status timer alongside `funding.html`. Three arrays:
+  box's status timer alongside `funding.html` (the **Investing** tab of the
+  status pages, which also carries an interactive simulator that imports and
+  runs the served algorithm module over a chosen scenario). Three arrays:
   - `series[]` — id, opened/closed dates, size, cap multiple, seasoning,
     algorithm version (git commit).
   - `notes[]` — **pseudonymous** note ids with principal, remaining cap,
@@ -199,12 +201,15 @@ already use (`docs/status.md` — carbon, economics, contributors):
 - **All ledger amounts are integer cents** — no floats near money, and every
   computation is deterministic to the cent (remainder cents are assigned by
   largest fractional remainder, ties broken by note id).
-- **The algorithm ships as code**: `tools/waterfall.mjs`, a pure function
+- **The algorithm ships as code**: `web/status/waterfall.js`, a pure function
   from `funding.json` to the quarter's payments, Node-tested against pinned
   vectors (`test/waterfall.test.mjs` + `test/waterfall-vectors.json`) in the
-  same style as `format.js`. Anyone can re-run it: **an audit is a
-  re-execution**. Legally the pinned prose governs; a divergence between
-  prose and code is a defect fixed in code, in public.
+  same style as `format.js` (`tools/waterfall.mjs` re-exports it for
+  Node-side use). It lives in the published status directory on purpose: the
+  Investing page serves it *and* imports it, so the public simulator runs the
+  normative module rather than describing a copy. Anyone can re-run it: **an
+  audit is a re-execution**. Legally the pinned prose governs; a divergence
+  between prose and code is a defect fixed in code, in public.
 
 ## Events of default — the teeth
 
