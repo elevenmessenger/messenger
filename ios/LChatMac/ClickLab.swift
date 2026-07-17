@@ -14,7 +14,7 @@ import AppKit
 // A launch rotates the previous session's log to ClickLab.prev.log.
 // Opt out with `defaults write <bundle id> clickLab -bool NO`.
 enum ClickLab {
-#if DEBUG
+#if DEBUG || CLICKLAB
     private static var mouseMonitor: Any?
     private static var pollTimer: Timer?
     private static var observers: [NSObjectProtocol] = []
