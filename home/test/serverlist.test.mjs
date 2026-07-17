@@ -18,6 +18,9 @@ import {
   tombstonedAt,
   mergeRemoved,
   pruneTombstones,
+  refreshableServers,
+  applyGroupName,
+  setCustomName,
 } from "../web/static/serverlist.js";
 
 let failures = 0;
@@ -226,6 +229,51 @@ await test("filterServers keeps fuzzy matches over name + host, order preserved"
   assert.deepEqual(urls(filterServers(servers, "11ch")), ["https://a4f.11ch.at"], "matches the host");
   assert.deepEqual(urls(filterServers(servers, "")), urls(servers), "empty query = everything");
   assert.deepEqual(filterServers(servers, "zzzz"), [], "no matches");
+});
+
+await test("refreshableServers keeps only entries without a custom override", () => {
+  const servers = [{ url: "a" }, { url: "b", custom: true }, { url: "c" }];
+  assert.deepEqual(urls(refreshableServers(servers)), ["a", "c"]);
+  assert.deepEqual(refreshableServers(null), []);
+});
+
+await test("applyGroupName sets the fetched name and doesn't mutate the input", () => {
+  const servers = [{ url: "a", name: "Old" }];
+  const next = applyGroupName(servers, "a", "New");
+  assert.equal(next[0].name, "New");
+  assert.equal(servers[0].name, "Old", "input untouched");
+});
+
+await test("applyGroupName is a no-op for an unknown url, an empty name, or an unchanged name", () => {
+  const servers = [{ url: "a", name: "Same" }];
+  assert.equal(applyGroupName(servers, "zzz", "New"), servers, "unknown url");
+  assert.equal(applyGroupName(servers, "a", ""), servers, "empty name");
+  assert.equal(applyGroupName(servers, "a", "Same"), servers, "unchanged name");
+});
+
+await test("applyGroupName never overwrites a custom (manually renamed) entry", () => {
+  const servers = [{ url: "a", name: "Mine", custom: true }];
+  assert.equal(applyGroupName(servers, "a", "Their name"), servers);
+});
+
+await test("setCustomName renames an entry and marks it custom", () => {
+  const servers = [{ url: "a", name: "Auto" }];
+  const next = setCustomName(servers, "a", "  My Nickname  ");
+  assert.equal(next[0].name, "My Nickname", "trims whitespace");
+  assert.equal(next[0].custom, true);
+  assert.equal(servers[0].name, "Auto", "input untouched");
+});
+
+await test("setCustomName with a blank name clears the override but keeps the current name", () => {
+  const servers = [{ url: "a", name: "My Nickname", custom: true }];
+  const next = setCustomName(servers, "a", "   ");
+  assert.equal(next[0].name, "My Nickname", "name kept until next refresh replaces it");
+  assert.equal("custom" in next[0], false, "override flag cleared");
+});
+
+await test("setCustomName leaves unknown urls unchanged", () => {
+  const servers = [{ url: "a", name: "A" }];
+  assert.equal(setCustomName(servers, "zzz", "New"), servers);
 });
 
 await test("soleAdminHold engages only on an explicit sole-admin answer (fail-open)", () => {

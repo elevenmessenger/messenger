@@ -26,6 +26,7 @@ import {
   partitionServers, partitionArchived, setArchived, spaceRestoreURL,
   toggleStar, moveInGroup, orderServers, filterServers, soleAdminHold,
   addTombstone, clearTombstone, mergeRemoved,
+  refreshableServers, applyGroupName, setCustomName,
 } from "/static/serverlist.js";
 import { mountFader } from "/static/fader.js";
 import { startHomeLoader, finishHomeLoader } from "/static/bootscene.js";
@@ -188,6 +189,7 @@ async function signIn() {
   vault = { obj: opened.obj, keys: opened.keys, version: got.version };
   setStatus(""); // "Signed in" is obvious — the list appearing says it
   showVault();
+  refreshServerNames();
 }
 
 // ---- create a sign-in (the up-front "Create your sign-in" action) --------------
@@ -399,6 +401,21 @@ const ARCHIVE_SVG =
   '<path d="M3 5.5v7a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-7"/>' +
   '<path d="M6.3 8.3h3.4"/></svg>';
 
+// A quiet pencil glyph (rename) and its confirm/cancel pair — all 14x14 to
+// match the archive icon's footprint.
+const PENCIL_SVG =
+  '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" fill="none" ' +
+  'stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">' +
+  '<path d="M11.4 2.3a1.5 1.5 0 0 1 2.1 2.1L5.6 12.3l-3 .8.8-3Z"/><path d="M9.9 3.8l2.1 2.1"/></svg>';
+const TICK_SVG =
+  '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" fill="none" ' +
+  'stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' +
+  '<path d="M3 8.5l3.2 3.2L13 4.5"/></svg>';
+const XMARK_SVG =
+  '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" fill="none" ' +
+  'stroke="currentColor" stroke-width="2" stroke-linecap="round">' +
+  '<path d="M4 4l8 8M12 4l-8 8"/></svg>';
+
 // The foot-of-list button that opens the archive; shown only when something's in
 // it. The count keeps the archive discoverable without cluttering the main list.
 function archivedButton(n) {
@@ -463,10 +480,94 @@ const GRIP_SVG =
   '<circle cx="2" cy="8" r="1.25"/><circle cx="8" cy="8" r="1.25"/>' +
   '<circle cx="2" cy="13" r="1.25"/><circle cx="8" cy="13" r="1.25"/></svg>';
 
-function serverRow(s, sortable) {
-  const li = document.createElement("li");
-  li.dataset.url = s.url;
+// ---- per-row inline rename ------------------------------------------------
+// renamingUrl marks the one row (if any) currently showing its rename input
+// in place of the name link — checked by refreshServerNames so a background
+// name sync can never blow away an edit the member is mid-typing.
+let renamingUrl = null;
+// closeActiveRename cancels whatever row is currently mid-edit (if any) —
+// called before opening a new one, so only one row edits at a time.
+let closeActiveRename = null;
 
+// enterRenameMode swaps ONE row's own DOM (never the whole #spaces list) into
+// an inline edit — critical because closeActiveRename (below) must be able to
+// close a PREVIOUS row's edit without invalidating the `li` the member just
+// clicked into. A full showVault() re-render here would detach that `li` out
+// from under the click handler still running on it.
+function enterRenameMode(li, s, sortable) {
+  closeActiveRename?.();
+  renamingUrl = s.url;
+
+  li.replaceChildren();
+  const star = renderRowStar(s);
+  li.append(star);
+
+  const main = document.createElement("div");
+  main.className = "srv-main";
+  const input = document.createElement("input");
+  input.type = "text";
+  input.className = "rename-field";
+  input.maxLength = 60;
+  input.autocomplete = "off";
+  input.autocapitalize = "words";
+  input.spellcheck = false;
+  input.value = labelOf(s);
+  input.setAttribute("aria-label", "Rename this space");
+  main.append(input);
+  li.append(main);
+
+  const confirm = document.createElement("button");
+  confirm.type = "button";
+  confirm.className = "row-rename-confirm";
+  confirm.setAttribute("aria-label", "Save name");
+  confirm.innerHTML = TICK_SVG;
+  const cancel = document.createElement("button");
+  cancel.type = "button";
+  cancel.className = "row-rename-cancel";
+  cancel.setAttribute("aria-label", "Cancel rename");
+  cancel.innerHTML = XMARK_SVG;
+  li.append(confirm, cancel);
+
+  const finish = (commit) => {
+    renamingUrl = null;
+    closeActiveRename = null;
+    if (commit) commitRename(li, s, sortable, input.value);
+    else renderRowNormal(li, s, sortable); // revert THIS row only
+  };
+  closeActiveRename = () => finish(false);
+  confirm.addEventListener("click", () => finish(true));
+  cancel.addEventListener("click", () => finish(false));
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") { e.preventDefault(); finish(true); }
+    else if (e.key === "Escape") { e.preventDefault(); finish(false); }
+  });
+  // Synchronous, in the same click gesture that opened this — no await, no
+  // re-render in between — so mobile Safari still treats this as user-
+  // initiated and raises the keyboard (see the WebAuthn user-activation notes
+  // elsewhere in this file for why that ordering matters).
+  input.focus();
+  input.select();
+}
+
+// commitRename saves a manual name override (sticky — see setCustomName)
+// unless the trimmed value is empty or unchanged, in which case it's a no-op
+// that just restores the normal row. Updates only THIS row's DOM (see
+// enterRenameMode) — renaming never changes sort/group, so nothing else on
+// the list needs to move.
+async function commitRename(li, s, sortable, value) {
+  const trimmed = (value || "").trim();
+  if (!trimmed || trimmed === labelOf(s)) { renderRowNormal(li, s, sortable); return; }
+  vault.obj.servers = setCustomName(vault.obj.servers, s.url, trimmed);
+  const updated = vault.obj.servers.find((x) => x.url === s.url) || { ...s, name: trimmed, custom: true };
+  renderRowNormal(li, updated, sortable);
+  try {
+    await saveVault();
+  } catch (e) {
+    vaultStatus(e.message || "Couldn't save the name.", "error");
+  }
+}
+
+function renderRowStar(s) {
   const star = document.createElement("button");
   star.type = "button";
   star.className = "star" + (s.starred ? " on" : "");
@@ -478,6 +579,15 @@ function serverRow(s, sortable) {
     const { active, archived } = partitionArchived(vault.obj.servers);
     applyServers([...toggleStar(active, s.url), ...archived]);
   });
+  return star;
+}
+
+// renderRowNormal (re)builds one row's standard display — star, name+url,
+// rename, archive, drag handle — replacing whatever the `li` currently holds
+// (used both for the first render and to revert a row out of edit mode).
+function renderRowNormal(li, s, sortable) {
+  li.replaceChildren();
+  li.append(renderRowStar(s));
 
   const main = document.createElement("div");
   main.className = "srv-main";
@@ -492,6 +602,7 @@ function serverRow(s, sortable) {
   url.className = "url";
   url.textContent = s.url;
   main.append(name, url);
+  li.append(main);
 
   // Billing state, for spaces this account created (the provisioner's ledger):
   // upgraded rows carry a quiet Supporter badge; free ones offer Upgrade.
@@ -534,7 +645,15 @@ function serverRow(s, sortable) {
     main.append(usage);
   }
 
-  li.append(star, main);
+  // Rename: a quiet pencil that reveals on hover (like the grip/archive icon).
+  // Swaps this row's own name for an inline input, in place — no screen change.
+  const rename = document.createElement("button");
+  rename.type = "button";
+  rename.className = "row-rename";
+  rename.setAttribute("aria-label", "Rename " + labelOf(s));
+  rename.innerHTML = PENCIL_SVG;
+  rename.addEventListener("click", () => enterRenameMode(li, s, sortable));
+  li.append(rename);
 
   if (ledger && ledger.entitlement !== "paid") {
     const up = document.createElement("button");
@@ -577,7 +696,12 @@ function serverRow(s, sortable) {
     });
     li.append(handle);
   }
+}
 
+function serverRow(s, sortable) {
+  const li = document.createElement("li");
+  li.dataset.url = s.url;
+  renderRowNormal(li, s, sortable);
   return li;
 }
 
@@ -697,6 +821,49 @@ async function persistVault(status = vaultStatus) {
     status("Saved.", "ok");
   } catch (e) {
     status(e.message || "Couldn't save your changes.", "error");
+  }
+}
+
+// ---- keeping saved names in sync with the space's own name ---------------------
+
+// refreshServerNames is a best-effort background sync, fired once each time the
+// vault opens: for every saved space, ask the space itself (its own GET
+// /api/group — public, unauthenticated branding, same data the join cards show)
+// what it's currently called, and adopt it if it's changed. Silent throughout —
+// an unreachable/offline/older-build space just keeps whatever name is already
+// stored; there's nothing here worth surfacing as an error.
+async function refreshServerNames() {
+  if (!vault) return;
+  const targets = refreshableServers(vault.obj.servers);
+  if (!targets.length) return;
+  const names = await Promise.all(targets.map((s) => fetchGroupName(s.url)));
+  let next = vault.obj.servers;
+  targets.forEach((s, i) => { next = applyGroupName(next, s.url, names[i]); });
+  if (next === vault.obj.servers) return;
+  vault.obj.servers = next;
+  // Don't yank whatever screen is showing out from under the member — only
+  // re-render if the vault list is still on screen AND nobody's mid-rename
+  // (fetches here can take up to 5s; a re-render mid-edit would wipe the
+  // in-progress input the member is typing into).
+  if (!renamingUrl && !$("vault").classList.contains("hidden")) showVault();
+  try { await saveVault(); } catch { /* best-effort; the next vault open retries */ }
+}
+
+// fetchGroupName reads one space's current display name, or null on any
+// failure (offline, network error, an older build with no CORS header, or a
+// slow instance — capped at 5s so one dead space can't stall the others).
+async function fetchGroupName(url) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 5000);
+  try {
+    const res = await fetch(url.replace(/\/+$/, "") + "/api/group", { signal: ctrl.signal });
+    if (!res.ok) return null;
+    const body = await res.json();
+    return typeof body.name === "string" ? body.name : null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -1397,6 +1564,7 @@ if (state.token && state.dek) {
         vault = { obj: opened.obj, keys: opened.keys, version: got.version };
         setStatus("");
         showVault();
+        refreshServerNames();
       }
     } catch { /* token or DEK went stale; the button still works */ }
     finally { finishHomeLoader(); }
