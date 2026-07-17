@@ -156,6 +156,14 @@ in, so deploy is one file (no cgo).
   (`botcmd.go`, `internal/bot/`), no Node runtime. `agent/` is the **Node
   reference implementation, kept on purpose** (a runnable example + the wire-format
   illustration the Go tests pin against) — don't delete it or let it rot.
+- `hooks.go` — **incoming webhooks** (#610): the admin-managed registry of
+  webhook definition blobs (opaque to the server) behind the webhook-ingest
+  sidecar — the bot sidecar's inverse. `lchat hooks run` (`hookscmd.go`,
+  `internal/hooks/`) serves `in.<host>` behind the router and turns inbound
+  HTTP into encrypted `webhooks.<ns>` events posted into one thread; it is
+  strictly write-only (no websocket, no message reads, no instance key).
+  Stood up per instance by `lchat add-hooks`. Design + trust model:
+  `docs/webhooks.md`; management UI `web/static/apps/webhooks.js` (admin-only).
 - `unfurl.go` — OpenGraph link previews (SSRF-guarded fetch + cache).
 - `linkscmd.go` — `lchat links run`, the `11ch.at` short-link redirector for
   message permalinks (issue #905): a bare apex request bounces to
@@ -639,6 +647,7 @@ Simple command-line interface for common dev tasks. Run from anywhere in the rep
 ./tools/dev run ios                # Run iOS app on simulator
 ./tools/dev alt [slug]             # Build + launch a side-by-side dev alt of the Mac app
 ./tools/dev up                     # Start local dev server (persistent config)
+                                   #  + the webhook-ingest sidecar (--no-hooks skips)
 ./tools/dev seed-mac               # Seed Mac app with dev server credentials
 ./tools/dev link                   # Print dev server sign-in link
 ./tools/dev test                   # Run full test suite (Go + Node)

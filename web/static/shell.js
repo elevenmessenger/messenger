@@ -129,6 +129,7 @@ import "/static/apps/stripe.js";
 import "/static/apps/hubspot.js";
 import "/static/apps/github.js";
 import "/static/apps/linear.js";
+import "/static/apps/webhook-monitor.js";
 import { openThreadView } from "/static/apps/views.js"; // views: bot-created data surfaces (docs/views.md); also registers the app
 import "/static/apps/emoji.js"; // /emoji — the command-panel reference app
 import "/static/apps/gif.js"; // /gif — Giphy search in a command panel (bring-your-own key; posts via ctx.host.gif)
@@ -137,6 +138,7 @@ import { startSetup } from "/static/apps/setup.js"; // the first-run setup conve
 import { startWelcome } from "/static/apps/welcome.js"; // the joiner welcome conversation (also registers its app)
 import { planQuickForm } from "/static/quickform.js"; // "Fill in a form instead" — values → verbs+records
 import "/static/apps/admin.js"; // the admin panel (admin-only; opened via /admin or setup's chip)
+import "/static/apps/webhooks.js"; // incoming-webhooks management (admin-only; /webhooks — docs/webhooks.md)
 import "/static/apps/appstudio.js"; // make + manage your own member apps (docs/member-apps.md)
 import { openMemoryPanel } from "/static/apps/memory.js"; // /memory — the AI-memory scratchpad (docs/eleven-memory.md)
 import { setHost as setChatAppHost, setConnected as setChatAppConnected, appendNotice, setNoticeTyping, feedGlideToBottom, scrollToMessage, repaintMentionsOf } from "/static/apps/chat.js";
@@ -5333,6 +5335,28 @@ setElevenTour(async () => {
 // capabilities it drives. Admin writes authenticate with the member's own device
 // token — the server accepts it because their user holds the admin role.
 const adminAuth = () => ({ Authorization: "Bearer " + session.token, "Content-Type": "application/json" });
+// hookIngestURL: where a webhook's requests land — the in.<host> ingest origin
+// (docs/webhooks.md), derived from the page host so custom domains follow.
+// The server can override the derivation via ingest_base on /api/hooks/service
+// (LCHAT_HOOKS_BASE — local dev runs the sidecar on a bare port, no router),
+// cached here by fetchHooksService, which every webhook surface calls first.
+let hooksIngestBase = "";
+let hooksServiceFetched = false;
+const hookIngestURL = (secret) => `${hooksIngestBase || `https://in.${location.host}`}/h/${secret}`;
+// fetchHooksService: the hooks sidecar's service identity ({user_id, public_key},
+// {} when none is provisioned) — the seal target for webhook definitions.
+async function fetchHooksService() {
+  try {
+    const r = await fetch(`/api/hooks/service?token=${encodeURIComponent(session.token)}`);
+    if (!r.ok) return null;
+    const svc = await r.json();
+    if (svc && typeof svc.ingest_base === "string") hooksIngestBase = svc.ingest_base;
+    hooksServiceFetched = true;
+    return svc;
+  } catch {
+    return null;
+  }
+}
 // setGroup clears any field it isn't sent, so writes always carry the full
 // current trio (name + admin name + contact email) with one field changed.
 // Returns "ok" | "invalid" (the server rejected the value) | "error" (auth /
@@ -5368,6 +5392,103 @@ setSetupBridge({
     const me = document.getElementById("me-avatar");
     if (me) paintAvatar(me, session.name, () => avatarFor(myUserId));
     await publishMyLabel();
+  },
+  // ---- Incoming webhooks (#610, docs/webhooks.md) ----
+  // The Webhooks app is pure UI; everything key-shaped happens here. Creation
+  // is the whole client half of the design: mint the webhook's keypair, wrap
+  // the target thread's key to it, register it, then seal its private key +
+  // token + URL secret to the SIDECAR's service identity — the server stores
+  // only ciphertext, and the URL is known (and shown) instantly.
+  hooksService: fetchHooksService,
+  // The threads a webhook can feed: groups I'm in whose key I hold (I must
+  // wrap it), with the space thread offered separately by the app.
+  hooksTargets: async () =>
+    threads
+      .filter((t) => t.kind === "group" && threadKeyB64[t.id])
+      .map((t) => ({ id: t.id, name: threadName[t.id] || "Unnamed group" })),
+  hooksCreate: async ({ name, ns, threadId, space }) => {
+    try {
+      const svc = await fetchHooksService();
+      if (!svc || !svc.public_key) return { error: "Webhooks aren't set up on this space yet." };
+      if (!instanceKey) return { error: "Your keys are still syncing — try again in a moment." };
+      let tid = threadId;
+      if (space) {
+        tid = await resolveSpaceThread();
+        if (!tid) return { error: "The space thread isn't ready yet — try again in a moment." };
+      }
+      const keyB64 = threadKeyB64[tid];
+      if (!keyB64) return { error: "You need that chat's key loaded to point a webhook at it — open the chat once first." };
+      const kp = await generateUserKeypair();
+      const wrapped = await wrapThreadKey(keyB64, kp.publicKey);
+      const r = await fetch("/api/hooks", {
+        method: "POST",
+        headers: adminAuth(),
+        body: JSON.stringify({ name, public_key: kp.publicKey, thread_id: tid, wrapped }),
+      });
+      if (!r.ok) return { error: `The server refused the webhook (status ${r.status}).` };
+      const created = await r.json();
+      const secret = randomSecret();
+      // Field names are wire format with the Go sidecar (internal/hooks
+      // Definition) — change them only together.
+      const def_blob = await sealForPub(svc.public_key, {
+        v: 1,
+        id: created.id,
+        user_id: created.user_id,
+        name,
+        ns,
+        thread_id: tid,
+        secret,
+        token: created.token,
+        priv: kp.privateKey,
+      });
+      const meta_blob = await encrypt(instanceKey, { v: 1, name, ns, thread_id: tid, secret, space: !!space });
+      const r2 = await fetch(`/api/hooks/${encodeURIComponent(created.id)}/blobs`, {
+        method: "PUT",
+        headers: adminAuth(),
+        body: JSON.stringify({ def_blob, meta_blob }),
+      });
+      if (!r2.ok) return { error: "Created, but storing its definition failed — remove it and try again." };
+      return { ok: true, url: hookIngestURL(secret) };
+    } catch (e) {
+      console.error("webhook create failed:", e);
+      return { error: "Couldn't create the webhook." };
+    }
+  },
+  hooksList: async () => {
+    try {
+      // URLs below need the (possibly overridden) ingest base — warm it once.
+      if (!hooksServiceFetched) await fetchHooksService();
+      const r = await fetch("/api/hooks", { headers: adminAuth() });
+      if (!r.ok) return null;
+      const { hooks } = await r.json();
+      const out = [];
+      for (const h of hooks || []) {
+        const row = { id: h.id, deployed: (h.deployed_at || 0) > 0 };
+        if (h.meta_blob && instanceKey) {
+          try {
+            const meta = await decrypt(instanceKey, h.meta_blob);
+            row.name = meta.name;
+            row.ns = meta.ns;
+            row.url = hookIngestURL(meta.secret);
+            row.target = meta.space ? "the whole space" : threadName[meta.thread_id] || "a group chat";
+          } catch {
+            row.name = "(unreadable webhook)";
+          }
+        }
+        out.push(row);
+      }
+      return out;
+    } catch {
+      return null;
+    }
+  },
+  hooksRemove: async (id) => {
+    try {
+      const r = await fetch(`/api/hooks/${encodeURIComponent(id)}`, { method: "DELETE", headers: adminAuth() });
+      return r.ok;
+    } catch {
+      return false;
+    }
   },
   // ---- Moderation (issue #578): report queue + audit log ----
   // The Admin app is pure UI; everything key- or name-shaped happens here.

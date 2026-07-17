@@ -22,7 +22,7 @@
 //
 // This is the DEFAULT chat experience for group/DM threads; a device can
 // switch back per-device (⋮ menu → "Use original chat" — see chat.js).
-import { defineApp, keyedList, runCommand, runAppMention, messageActionsFor, commandCatalog, buildLocalNotice, renderApp, deliverAnswer, parseMeCommand, defaultCommandFor, appChatReadOnly, setCommandPanelHost, notifyCommandPanel, motionOK } from "../apps.js";
+import { defineApp, namespace, keyedList, runCommand, runAppMention, messageActionsFor, commandCatalog, buildLocalNotice, renderApp, deliverAnswer, parseMeCommand, defaultCommandFor, appChatReadOnly, setCommandPanelHost, notifyCommandPanel, motionOK } from "../apps.js";
 import { replySnippet, formatBytes, emojiOnlyCount, firstLink, youtubeId, typingSummary } from "../format.js";
 import { openLightbox } from "../lightbox.js";
 import { parseMessage, renderTree } from "../markdown.js";
@@ -70,6 +70,10 @@ const TIME_SEPARATOR_GAP_MS = 15 * 60 * 1000; // mirrors the original feed's sep
 const TYPING_INTERVAL_MS = 10000;
 const TYPING_EXPIRY_S = 15;
 const coarse = typeof matchMedia !== "undefined" && matchMedia("(pointer: coarse)").matches;
+
+// Event TYPES only: N.ev("msg") → "chat.msg", etc. (chat reuses the original
+// feed's shared CSS classes — .msg/.bubble/.feed/… — which stay literal.)
+const N = namespace("chat");
 
 // Per-thread presence: name → epoch ms until which they count as typing.
 // Ephemeral events never fold, so this lives outside reducer state — it's
@@ -441,7 +445,7 @@ export const app = defineApp({
   // ephemeral hook below). The no-op fold claims the type; if a hostile client
   // stores one as a real message, it folds to nothing.
   events: {
-    "chat.typing": (s) => s,
+    [N.ev("typing")]: (s) => s,
   },
 
   // Host-only folds: the existing protocol, translated. Messages key on the
@@ -454,7 +458,7 @@ export const app = defineApp({
   // reactions ride viewItems' soft rev and patch the row in place (see patchBubble),
   // so reacting never recreates the bubble's photo or its playing YouTube embed.
   hostEvents: {
-    "chat.msg": (s, e, meta) => {
+    [N.ev("msg")]: (s, e, meta) => {
       const text = typeof e.text === "string" ? e.text : "";
       const atts = Array.isArray(e.attachments) ? e.attachments.filter((a) => a && a.id) : [];
       const sid = (meta && meta.id) || 0;
@@ -496,7 +500,7 @@ export const app = defineApp({
       msgs.sort((a, b) => a.sid - b.sid);
       return { msgs };
     },
-    "chat.reaction": (s, e, meta, ctx) => {
+    [N.ev("reaction")]: (s, e, meta, ctx) => {
       if (e.targetSid === undefined || e.emoji === undefined || e.uid === undefined || e.on === undefined) return s;
       const me = ctx && ctx.me;
       const msgs = s.msgs.map((m) => {
@@ -530,14 +534,14 @@ export const app = defineApp({
       });
       return { msgs };
     },
-    "chat.edit": (s, e) => ({
+    [N.ev("edit")]: (s, e) => ({
       msgs: s.msgs.map((m) => {
         if (m.sid !== e.msgId) return m;
         const text = typeof e.text === "string" ? e.text : m.text;
         return { ...m, text, raw: { ...m.raw, text }, edited: true, rev: m.rev + 1 };
       }),
     }),
-    "chat.delete": (s, e) => ({ msgs: s.msgs.filter((m) => m.sid !== e.msgId) }),
+    [N.ev("delete")]: (s, e) => ({ msgs: s.msgs.filter((m) => m.sid !== e.msgId) }),
   },
 
   // Typing: relay-only, never stored or folded. The server echoes your own beat
@@ -546,7 +550,7 @@ export const app = defineApp({
   // messages folds into view. A uid-less legacy beat falls back to the screen
   // name, mirroring the original feed's `payload.name === session.name` guard.
   ephemeral(e, ctx) {
-    if (e.type !== "chat.typing" || !e.name) return;
+    if (e.type !== N.ev("typing") || !e.name) return;
     if (e.uid ? e.uid === ctx.me : e.name === ctx.meName) return;
     let m = typing.get(ctx.threadId);
     if (!m) typing.set(ctx.threadId, (m = new Map()));
@@ -853,6 +857,20 @@ function mentionRev(m) {
   return mentionDirty.has(m.sid) ? "|mention" : "";
 }
 
+// Pure: which of the last `cap` messages newly reference one of `names` —
+// "newly" meaning not already in `alreadyDirty`, so a repeat call over the
+// same feed finds nothing and triggers nothing. (An already-dirty row's rev
+// is the fixed "|mention" tag, so a second name resolving in the same message
+// couldn't rebuild it anyway — skipping it loses no repaint.) Exported for
+// the Node tests.
+export function newlyDirtyMentionSids(msgs, names, alreadyDirty, cap = 100) {
+  const out = [];
+  for (const m of (msgs || []).slice(-cap)) {
+    if (m.text && !alreadyDirty.has(m.sid) && names.some((n) => m.text.includes("@" + n))) out.push(m.sid);
+  }
+  return out;
+}
+
 // repaintMentionsOf(names): one or more roster labels just became known (a
 // fresh joiner, or a label that finished decrypting) — called from shell.js's
 // decryptRosterLabels. Scans each mounted thread's last 100 messages for ones
@@ -861,19 +879,19 @@ function mentionRev(m) {
 // blanket one (issue #249).
 export function repaintMentionsOf(names) {
   if (!names || !names.length) return;
-  for (const ctx of mountedCtx.values()) {
+  // Iterate a SNAPSHOT: refresh() re-renders, and a re-render tears down the
+  // old mount (deleting its mountedCtx entry) before the new one re-adds it.
+  // A delete + re-add lands at the end of the Map's iteration order, so a
+  // live iterator here would visit the same thread again — and, with the
+  // same @name still in its feed, again forever: the 2026-07-17 hard freeze
+  // on web boot. The newly-dirty gate below is the second lock on that door.
+  for (const ctx of [...mountedCtx.values()]) {
     const msgs = (ctx.getState() && ctx.getState().msgs) || [];
-    let touched = false;
-    for (const m of msgs.slice(-100)) {
-      if (m.text && names.some((n) => m.text.includes("@" + n))) {
-        mentionDirty.add(m.sid);
-        touched = true;
-      }
-    }
-    if (touched) {
-      const refresh = refreshFeed.get(ctx.threadId);
-      if (refresh) refresh();
-    }
+    const fresh = newlyDirtyMentionSids(msgs, names, mentionDirty);
+    if (!fresh.length) continue;
+    for (const sid of fresh) mentionDirty.add(sid);
+    const refresh = refreshFeed.get(ctx.threadId);
+    if (refresh) refresh();
   }
 }
 
@@ -3099,7 +3117,7 @@ function buildSkeleton(el, ctx) {
   let beating = false; // a beat receivers are currently showing
   const sendBeat = (expiry) => {
     lastEmit = Date.now();
-    ctx.emitEphemeral({ type: "chat.typing", expiry });
+    ctx.emitEphemeral({ type: N.ev("typing"), expiry });
   };
   const beatTyping = () => {
     lastBeat = Date.now();

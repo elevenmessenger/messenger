@@ -11,6 +11,10 @@ import { viewsApp } from "../web/static/apps/views.js";
 // cross-IMPLEMENTATION contract with the Go fold (internal/vault), which reads
 // the same test/event-vectors/vault.json in its own test suite.
 import { app as vaultApp } from "../web/static/apps/vault.js";
+// 🤖 Webhooks: the ignore-unclaimed-types contract runs against the REAL
+// dispatch gate, with the shipped webhooks app loaded (it must claim nothing).
+import { isAppType, foldEvent } from "../web/static/apps.js";
+import "../web/static/apps/webhooks.js";
 
 // Import chat.js fold handlers — the ones we're testing.
 // The app.hostEvents from web/static/apps/chat.js.
@@ -559,6 +563,22 @@ allVectors.views.forEach((vector) => {
     assert.strictEqual(typeof fold, "function", `views app owns ${vector.event.type}`);
     const result = fold(state, vector.event);
     assert.deepStrictEqual(result.views, vector.expected_state_update.views, "views state should match the vector exactly");
+  });
+});
+
+// 🤖 Webhook vectors (docs/webhooks.md, #610) — the contract here is the
+// ABSENCE of handling: webhooks.<ns> events are unclaimed until a consumer app
+// registers the exact type, and unclaimed typed events must be silently
+// ignored. Tested against the REAL dispatch gate (isAppType/foldEvent from
+// apps.js) with the shipped webhooks management app loaded, so a future change
+// that accidentally claims (or crashes on) these types fails here. Native pins
+// the same contract in WebhooksVectorTests.swift (MessagePayload.isRenderableChat).
+allVectors.webhooks.forEach((vector) => {
+  test(`webhooks: ${vector.name} — unclaimed type is silently ignored`, () => {
+    assert.strictEqual(vector.expected, "ignored", "webhook vectors document the ignore contract");
+    assert.strictEqual(isAppType(vector.event.type), false, `${vector.event.type} must be unclaimed (no shipped app owns webhooks.* types)`);
+    const folded = foldEvent("thread-1", vector.event, { id: 1, ts: vector.event.ts });
+    assert.strictEqual(folded, null, "foldEvent must drop an unclaimed type without error");
   });
 });
 

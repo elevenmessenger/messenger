@@ -90,11 +90,17 @@ type Server struct {
 	// nothing. Display only — a claim flips the ledger without restarting this
 	// process, so the band verifies against home's live status before showing.
 	entitlement string
-	vapidPub    string
-	vapidPriv   string
-	apns        apnsSender // nil unless APNs (direct p8 or relay) is configured
-	maxUpload   int64      // per-upload attachment cap (LCHAT_MAX_UPLOAD_BYTES)
-	blobQuota   int64      // per-instance total blob-bytes ceiling (LCHAT_BLOB_QUOTA_BYTES)
+	// Where this instance's webhook-ingest sidecar is reachable from outside
+	// (LCHAT_HOOKS_BASE, e.g. "http://127.0.0.1:8090" in dev). Empty — the
+	// production default — lets clients derive https://in.<host>; set only
+	// where that derivation is wrong (local dev, unusual fronting). Served as
+	// ingest_base on GET /api/hooks/service; see hooks.go / docs/webhooks.md.
+	hooksBase string
+	vapidPub  string
+	vapidPriv string
+	apns      apnsSender // nil unless APNs (direct p8 or relay) is configured
+	maxUpload int64      // per-upload attachment cap (LCHAT_MAX_UPLOAD_BYTES)
+	blobQuota int64      // per-instance total blob-bytes ceiling (LCHAT_BLOB_QUOTA_BYTES)
 	// blobMirrorKick nudges the blob mirror sweep after an upload
 	// (blobmirror.go, #992). Nil unless the store is mirrored.
 	blobMirrorKick chan struct{}
@@ -177,6 +183,12 @@ func main() {
 			return
 		case "bot":
 			runBotCmd(os.Args[2:])
+			return
+		case "add-hooks":
+			runAddHooks(os.Args[2:])
+			return
+		case "hooks":
+			runHooksCmd(os.Args[2:])
 			return
 		case "links":
 			runLinksCmd(os.Args[2:])
@@ -303,6 +315,7 @@ func main() {
 		blobQuota:   envBytes("LCHAT_BLOB_QUOTA_BYTES", defaultBlobQuotaBytes),
 		meterURL:    strings.TrimSpace(os.Getenv("LCHAT_METER_URL")),
 		meterToken:  strings.TrimSpace(os.Getenv("LCHAT_METER_TOKEN")),
+		hooksBase:   strings.TrimRight(strings.TrimSpace(os.Getenv("LCHAT_HOOKS_BASE")), "/"),
 		appsDir:     strings.TrimSpace(os.Getenv("LCHAT_APPS_DIR"))}
 	s.brakes = newModBrakes()
 
@@ -451,6 +464,16 @@ func (s *Server) handler() http.Handler {
 	// GET /api/next-due so hibernated charters still fire on time).
 	mux.HandleFunc("POST /api/charter-next-due", s.postCharterNextDue)
 	mux.HandleFunc("POST /api/bot-usage", s.postBotUsage)
+	// Incoming webhooks (hooks.go, docs/webhooks.md): admin-managed registry of
+	// opaque definition blobs the hooks sidecar polls; deployed is the sidecar's
+	// plaintext go-live ack.
+	mux.HandleFunc("GET /api/hooks/service", s.getHooksService)
+	mux.HandleFunc("POST /api/hooks", s.createWebhookHandler)
+	mux.HandleFunc("PUT /api/hooks/{id}/blobs", s.putWebhookBlobsHandler)
+	mux.HandleFunc("GET /api/hooks", s.listWebhooksHandler)
+	mux.HandleFunc("GET /api/hooks/defs", s.listWebhookDefsHandler)
+	mux.HandleFunc("POST /api/hooks/{id}/deployed", s.webhookDeployedHandler)
+	mux.HandleFunc("DELETE /api/hooks/{id}", s.deleteWebhookHandler)
 	// The sandbox frame document: an opaque-origin cage for member-app code.
 	mux.HandleFunc("GET /app-sandbox", s.serveAppSandbox)
 
@@ -3166,6 +3189,11 @@ func (s *Server) createKeyInvite(w http.ResponseWriter, r *http.Request) {
 		// add-instance for a fresh instance's first user (and available to admins
 		// for promoting someone at invite time). See docs/conversational-onboarding.md.
 		GrantsAdmin bool `json:"grants_admin"`
+		// HooksService marks the hooks sidecar's service identity invite
+		// (add-hooks mints it — hooks.go, docs/webhooks.md): the claimer is
+		// recorded in config so webhook creation knows which pubkey to seal
+		// definitions to. Not an AI bot, so it bypasses the bots gate.
+		HooksService bool `json:"hooks_service"`
 		// TierID makes this a COHORT invite: the claimer is assigned that
 		// access level on first-device claim ('invite' source). Admin-minted
 		// only, which is what keeps level assignment an admin power.
@@ -3185,8 +3213,10 @@ func (s *Server) createKeyInvite(w http.ResponseWriter, r *http.Request) {
 	}
 	// The bots gate stops NEW bot identities being minted (checked before the
 	// user row exists, so a rejected mint leaves nothing behind); bots already
-	// on the roster keep running — the admin retires those by removal.
-	if body.Agent && !s.db.botsEnabled() {
+	// on the roster keep running — the admin retires those by removal. The
+	// hooks service identity is exempt: it's integration plumbing (no AI, no
+	// conversations), gated instead by webhooks being admin-only.
+	if body.Agent && !body.HooksService && !s.db.botsEnabled() {
 		httpError(w, http.StatusForbidden, "bots are turned off for this space")
 		return
 	}
@@ -3221,6 +3251,20 @@ func (s *Server) createKeyInvite(w http.ResponseWriter, r *http.Request) {
 		if err := s.db.setBotConfig(userID, body.Model, body.SystemPrompt, body.Docs, body.Listen, strings.TrimSpace(body.Description), body.Available); err != nil {
 			httpError(w, http.StatusInternalServerError, "db error")
 			return
+		}
+		if body.HooksService {
+			// Record which identity webhook definitions seal to, and badge it
+			// distinctly from conversational bots. Last mint wins — re-running
+			// add-hooks after a lost session repoints creation at the fresh
+			// identity (stale defs sealed to the old key simply stop deploying).
+			if err := s.db.setConfig(hooksServiceUserKey, userID); err != nil {
+				httpError(w, http.StatusInternalServerError, "db error")
+				return
+			}
+			if err := s.db.setBotKind(userID, "webhook"); err != nil {
+				httpError(w, http.StatusInternalServerError, "db error")
+				return
+			}
 		}
 	}
 	if body.TierID != "" && !s.db.tierExists(body.TierID) {

@@ -23,6 +23,12 @@ export const DEFAULT_DB_PATH = path.join(REPO_ROOT, ".lchat-dev.db");
 // fresh start, and lchat-dev-bot --clean drops it to re-provision.
 export const BOT_SESSION_PATH = path.join(REPO_ROOT, ".lchat-dev-bot.json");
 
+// Where the dev hooks sidecar (lchat hooks run, spawned by lchat-dev-up)
+// persists its service-identity session. Tied to the db exactly like the bot
+// session: a fresh instance invalidates it, so lchat-dev-up clears it on any
+// fresh start and re-mints the service invite.
+export const HOOKS_SESSION_PATH = path.join(REPO_ROOT, ".lchat-dev-hooks.json");
+
 // The three files SQLite writes for one WAL-mode database, so callers can clean
 // them all in one sweep.
 export function dbFiles(dbPath) {
@@ -48,4 +54,8 @@ export function clearConfig() {
 
 export function clearBotSession() {
   fs.rmSync(BOT_SESSION_PATH, { force: true });
+}
+
+export function clearHooksSession() {
+  fs.rmSync(HOOKS_SESSION_PATH, { force: true });
 }
