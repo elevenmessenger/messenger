@@ -104,15 +104,33 @@ func (s *Server) createWebhookHandler(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusBadRequest, "bad key material")
 		return
 	}
-	// Webhooks always post to the space thread
+	// Webhooks always post to the space thread — create it if it doesn't exist
 	threadID, _, ok, err := s.db.spaceThread()
 	if err != nil {
 		httpError(w, http.StatusInternalServerError, "db error")
 		return
 	}
 	if !ok || threadID == "" {
-		httpError(w, http.StatusBadRequest, "space thread not found")
-		return
+		// Space thread doesn't exist yet; create it with a fresh key wrapped under the instance key
+		key, err := s.e2ee.generateKey()
+		if err != nil {
+			httpError(w, http.StatusInternalServerError, "key generation failed")
+			return
+		}
+		openKey, err := s.e2ee.encrypt(s.db.instanceKey(), map[string]string{"k": key})
+		if err != nil {
+			httpError(w, http.StatusInternalServerError, "encryption failed")
+			return
+		}
+		threadID, _, _, err = s.db.createSpaceThread(openKey)
+		if err != nil {
+			httpError(w, http.StatusInternalServerError, "db error")
+			return
+		}
+		if threadID == "" {
+			httpError(w, http.StatusInternalServerError, "space thread creation failed")
+			return
+		}
 	}
 	if n, err := s.db.countWebhooks(); err != nil {
 		httpError(w, http.StatusInternalServerError, "db error")
