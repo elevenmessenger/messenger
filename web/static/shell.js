@@ -48,7 +48,7 @@ import {
   capAllows,
   appReloadMessage,
 } from "/static/ui.js";
-import { richTokens, blockTokens, firstLink, replySnippet, formatBytes, autoGroupTitle, nameList, membershipLine, emojiOnlyCount, youtubeId, relTime } from "/static/format.js";
+import { richTokens, blockTokens, firstLink, replySnippet, formatBytes, autoGroupTitle, nameList, membershipLine, emojiOnlyCount, youtubeId, relTime, formatCountdown } from "/static/format.js";
 import { emojify, emojiMatches } from "/static/emoji.js";
 import { startBootScene, finishBootScene } from "/static/bootscene.js";
 import { processImage, videoMeta } from "/static/media.js";
@@ -2655,6 +2655,76 @@ function renderApp() {
     wireItem("menu-upgrade", () =>
       window.open(window.__homeOrigin + "/#upgrade=" + encodeURIComponent(location.host), "_blank"),
     );
+  }
+
+  // Demo countdown band (docs/demo-spaces.md): a demo space wears its 24-hour
+  // death across the top — disclosed from the first second, with the one happy
+  // exit (claim it into an account, on the home page) a tap away. The boot-time
+  // flag only says "born a demo": a claim flips the ledger WITHOUT restarting
+  // this instance, so the HOME server's live status decides whether the band
+  // shows at all, and hides it when the user comes back from claiming.
+  if (window.__entitlement === "demo" && window.__homeOrigin && !embed) {
+    const banner = document.getElementById("demo-banner");
+    const text = document.createElement("span");
+    text.className = "demo-banner-text";
+    let ticker = 0;
+    const dismiss = () => {
+      banner.classList.add("hidden");
+      if (ticker) clearInterval(ticker);
+      ticker = 0;
+    };
+    const paint = (expiresAt) => {
+      const left = expiresAt ? expiresAt * 1000 - Date.now() : NaN;
+      if (Number.isNaN(left)) {
+        text.textContent = "This is a demo space — it disappears 24 hours after it was created.";
+      } else if (left <= 0) {
+        text.textContent = "This demo has ended — the space will disappear shortly.";
+        banner.classList.add("demo-over");
+      } else {
+        text.textContent = "This is a demo space — it disappears in " + formatCountdown(left) + ".";
+      }
+    };
+    const check = async () => {
+      let expiresAt = 0; // unix seconds; 0 = status unreachable (generic copy)
+      try {
+        const res = await fetch(
+          window.__homeOrigin + "/api/spaces/demo-status?host=" + encodeURIComponent(location.host),
+        );
+        if (!res.ok) throw new Error();
+        const body = await res.json();
+        if (!body.demo) return dismiss(); // claimed — the space is safe now
+        expiresAt = body.expires_at || 0;
+      } catch {
+        /* home unreachable — the death is still the contract; show the band */
+      }
+      if (!banner.contains(text)) {
+        banner.append(text);
+        // Claiming is free (not a purchase), but the native wrappers keep all
+        // account plumbing out-of-app for now — same posture as Upgrade above.
+        if (!inNativeWrapper) {
+          const keep = document.createElement("a");
+          keep.className = "demo-banner-keep";
+          keep.textContent = "Keep this space";
+          keep.href = window.__homeOrigin + "/#claim=" + encodeURIComponent(location.host);
+          keep.target = "_blank";
+          keep.rel = "noopener";
+          banner.append(keep);
+        }
+      }
+      paint(expiresAt);
+      banner.classList.remove("hidden");
+      if (ticker) clearInterval(ticker);
+      if (expiresAt) ticker = setInterval(() => paint(expiresAt), 30_000);
+    };
+    check();
+    // The claim happens in another tab; re-check when this one comes back into
+    // view so the band vanishes the moment the space is actually theirs.
+    // (renderApp can re-mount the template — a listener over a replaced band
+    // retires itself via isConnected.)
+    document.addEventListener("visibilitychange", () => {
+      if (!banner.isConnected) return;
+      if (document.visibilityState === "visible" && !banner.classList.contains("hidden")) check();
+    });
   }
 
   // Notifications toggle (hidden where push isn't usable, e.g. iOS before install).

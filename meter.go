@@ -276,8 +276,9 @@ func updateInstanceEnv(envPath string, mutate func(env map[string]string)) error
 
 // setInstanceQuota upserts LCHAT_BLOB_QUOTA_BYTES in an instance's env file
 // (0 removes it — back to the compiled default) and, when entitlement is
-// non-empty, mirrors LCHAT_ENTITLEMENT ("free"/"paid" — the UI's billing-
-// affordance gate) in the same write, preserving every other var.
+// non-empty, mirrors LCHAT_ENTITLEMENT ("free"/"paid"/"demo" — the UI's
+// billing-affordance / demo-band gate) in the same write, preserving every
+// other var.
 func setInstanceQuota(envPath string, quota int64, entitlement string) error {
 	return updateInstanceEnv(envPath, func(env map[string]string) {
 		if quota <= 0 {

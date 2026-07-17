@@ -519,6 +519,23 @@
     <p class="status" id="upgrade-status"></p>
   </div>
 
+  <!-- Keep a demo space: the in-space countdown banner deep-links here as
+       #claim=<host>. One confirm, one call — the provisioner does the real
+       work (ownership, quota, expiry guard); success folds the space into
+       this account's list exactly like a create. -->
+  <div id="claim" class="hidden screen">
+    <button id="claim-back" class="icon-back" type="button" aria-label="Back to your spaces"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M10 3 5 8l5 5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+    <h2 class="create-title">Keep <span id="claim-host"></span></h2>
+    <p class="create-sub">Claiming stops this demo space's 24-hour countdown —
+       it becomes one of your free spaces, saved to your list, and everything
+       in it stays.</p>
+    <div class="actions">
+      <button id="claim-go" type="button">Keep this space</button>
+      <a id="claim-open" class="btn-link hidden" href="#">Open your space</a>
+    </div>
+    <p class="status" id="claim-status"></p>
+  </div>
+
   <!-- The archive: spaces you've set aside, hidden from the main list. Bring one
        back (unarchive), or delete it forever behind a stern typed-confirmation —
        "delete your access" (held while the space reports this is its ONLY admin

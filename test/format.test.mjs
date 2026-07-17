@@ -1,6 +1,6 @@
 // Tests for text formatting (link detection, file sizes).  node test/format.test.mjs
 import assert from "node:assert/strict";
-import { tokenizeText, richTokens, blockTokens, firstLink, formatBytes, replySnippet, emojiOnlyCount, typingSummary, autoGroupTitle, nameList, membershipLine, youtubeId, changelogParagraphs } from "../web/static/format.js";
+import { tokenizeText, richTokens, blockTokens, firstLink, formatBytes, replySnippet, emojiOnlyCount, typingSummary, autoGroupTitle, nameList, membershipLine, youtubeId, changelogParagraphs, formatCountdown } from "../web/static/format.js";
 import { emojify, emojiMatches } from "../web/static/emoji.js";
 
 let failures = 0;
@@ -471,6 +471,21 @@ await test("emphasis markers around a URL never ride into the href", () => {
   const link2 = toks2.find((t) => t.href);
   assert.equal(link2.text, "https://docs.github.com/rest/issues#list");
   assert.ok(!link2.href.endsWith("*"));
+});
+
+await test("formatCountdown: whole units, ceiled, never optimistic", () => {
+  const MIN = 60000;
+  assert.equal(formatCountdown(0), "under a minute");
+  assert.equal(formatCountdown(30 * 1000), "under a minute");
+  assert.equal(formatCountdown(MIN), "under a minute");
+  assert.equal(formatCountdown(MIN + 1), "2m"); // ceil: the label outlives the space, not vice versa
+  assert.equal(formatCountdown(45 * MIN), "45m");
+  assert.equal(formatCountdown(59 * MIN), "59m");
+  assert.equal(formatCountdown(59 * MIN + 1), "1h"); // 59m + a tick ceils to the hour
+  assert.equal(formatCountdown(60 * MIN), "1h");
+  assert.equal(formatCountdown(60 * MIN + 1), "1h 1m");
+  assert.equal(formatCountdown(23 * 60 * MIN + 40 * MIN), "23h 40m");
+  assert.equal(formatCountdown(24 * 60 * MIN), "24h");
 });
 
 console.log(failures === 0 ? "\nALL PASSED" : `\n${failures} FAILED`);

@@ -84,9 +84,11 @@ type Server struct {
 	// the enrolment cross-origin contract); set LCHAT_HOME_ORIGIN per deployment.
 	homeOrigin string
 	// The cloud ledger's plan flag, mirrored into this instance's env by the
-	// provisioner (LCHAT_ENTITLEMENT, "free"/"paid"). Gates the space menu's
-	// Upgrade entry; empty on self-hosted/operator instances, which have no
-	// billing surface and show nothing.
+	// provisioner (LCHAT_ENTITLEMENT, "free"/"paid"/"demo"). Gates the space
+	// menu's Upgrade entry (free) and the demo countdown band (demo); empty on
+	// self-hosted/operator instances, which have no billing surface and show
+	// nothing. Display only — a claim flips the ledger without restarting this
+	// process, so the band verifies against home's live status before showing.
 	entitlement string
 	vapidPub    string
 	vapidPriv   string

@@ -100,6 +100,10 @@ if (upgradedHost) history.replaceState(null, "", location.pathname + location.ha
 // A space's own menu deep-links here as #upgrade=<host>; consumed once the
 // provisioner ledger is in hand (before sign-in it just waits in the fragment).
 let upgradeLinkHost = ((location.hash.match(/^#upgrade=([A-Za-z0-9.-]+)$/) || [])[1] || "").toLowerCase();
+// A demo space's countdown banner deep-links here as #claim=<host>; waits in
+// the fragment through sign-in — a demo needs no account, so its claimant
+// often has to create their sign-in first, and the claim resumes after.
+let claimLinkHost = ((location.hash.match(/^#claim=([A-Za-z0-9.-]+)$/) || [])[1] || "").toLowerCase();
 
 // Ceremony options are pre-fetched so the button click reaches
 // navigator.credentials.* synchronously — Safari drops the user activation
@@ -249,6 +253,7 @@ function signOut() {
   $("vault").classList.add("hidden");
   $("create").classList.add("hidden");
   $("upgrade").classList.add("hidden");
+  $("claim").classList.add("hidden");
   $("archive").classList.add("hidden");
   archiving = null;
   clearUndo();
@@ -330,6 +335,10 @@ function showVault() {
     upgradedHost = "";
     setTimeout(() => { provisioned = null; if (vault && !$("vault").classList.contains("hidden")) showVault(); }, 5000);
   }
+
+  // A pending #claim=<host> deep link resumes here, the first vault render
+  // after sign-in — it needs only the account, not the provisioner ledger.
+  consumeClaimLink();
 }
 
 // refreshProvisioned learns which spaces this account created and their
@@ -765,6 +774,81 @@ async function startUpgrade(host, tier, box) {
   } catch (e) {
     upgradeStatus(e.message || "Couldn't start the upgrade.", "error");
     for (const b of box.querySelectorAll("button")) b.disabled = false;
+  }
+}
+
+// ---- keep (claim) a demo space --------------------------------------------------
+
+function claimStatus(msg, kind) {
+  const el = $("claim-status");
+  el.textContent = msg || "";
+  el.className = "status" + (kind ? " " + kind : "");
+}
+
+// consumeClaimLink honours a #claim=<host> deep link (the demo banner's "Keep
+// this space") once signed in: opens the claim screen for that host. Cleared
+// either way, so a stale fragment can't re-fire the screen on later renders.
+function consumeClaimLink() {
+  if (!claimLinkHost || !vault) return;
+  const host = claimLinkHost;
+  claimLinkHost = "";
+  history.replaceState(null, "", location.pathname + location.search);
+  openClaim(host);
+}
+
+// openClaim shows the one-confirm claim screen. No pre-checks here — the
+// provisioner's answers (quota, not-a-demo, expired) are member-facing and
+// shown verbatim, so asking twice would only add a failure mode.
+function openClaim(host) {
+  $("vault").classList.add("hidden");
+  $("claim").classList.remove("hidden");
+  $("claim-host").textContent = host;
+  claimStatus("");
+  const go = $("claim-go");
+  go.hidden = false;
+  go.disabled = false;
+  go.onclick = () => doClaim(host, go);
+  $("claim-open").classList.add("hidden");
+}
+
+function closeClaim() {
+  $("claim").classList.add("hidden");
+  showVault();
+}
+
+// doClaim is the real call: home relays to the provisioner (ownership
+// transfer, quota, expiry guard), then the space folds into this account's
+// encrypted list exactly like a create — sign-in always finds the way back.
+async function doClaim(host, btn) {
+  btn.disabled = true;
+  claimStatus("Claiming " + host + "…", "busy");
+  try {
+    const res = await fetch("/api/spaces/claim", {
+      method: "POST",
+      headers: { Authorization: "Bearer " + state.token, "Content-Type": "application/json" },
+      body: JSON.stringify({ host }),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(body.message || body.error || `Couldn't claim this space (HTTP ${res.status}).`);
+    const url = body.url || "https://" + host;
+    vault.obj.servers = (vault.obj.servers || []).filter((s) => s.url !== url);
+    vault.obj.servers.push({ url, name: host });
+    vault.obj.removed = clearTombstone(vault.obj.removed, url); // a deliberate add wins
+    try {
+      await saveVault();
+    } catch {
+      // The claim stuck even if the vault save raced; the entry lands on the
+      // next successful save.
+    }
+    provisioned = null; // the ledger now lists this space as this account's
+    claimStatus("This space is yours now — the countdown is off, and it's saved to your list.", "ok");
+    btn.hidden = true;
+    const open = $("claim-open");
+    open.href = url;
+    open.classList.remove("hidden");
+  } catch (e) {
+    claimStatus(e.message || "Couldn't claim this space.", "error");
+    btn.disabled = false;
   }
 }
 
@@ -1330,6 +1414,13 @@ const onCreatePasskeyError = (err) => {
   setSignedOutBusy(false);
 };
 
+// Arriving from a demo banner's "Keep this space" while signed out: say why
+// you're looking at a sign-in page. The fragment waits; the claim screen
+// opens on the first vault render after sign-in (or after creating one).
+if (claimLinkHost && !(state.token && state.dek)) {
+  setStatus("Sign in — or create your sign-in — to keep your demo space.", "");
+}
+
 if (!window.PublicKeyCredential) {
   setStatus("This browser can't sign you in — try another browser.", "error");
   setSignedOutBusy(true);
@@ -1348,6 +1439,7 @@ $("create-done").addEventListener("click", closeCreate);
 // (Creating a space is the fader now — mounted in openCreate; see fader.js.)
 $("archive-back").addEventListener("click", closeArchive);
 $("upgrade-back").addEventListener("click", closeUpgrade);
+$("claim-back").addEventListener("click", closeClaim);
 $("archive-cancel").addEventListener("click", closeArchiveStern);
 $("delete-access").addEventListener("click", deleteAccess);
 $("destroy-forever").addEventListener("click", destroyForEveryone);

@@ -113,6 +113,9 @@ func (s *cloudServer) handler() http.Handler {
 	mux.HandleFunc("POST /api/instances/{host}/checkout", s.callerAuth(s.checkoutHandler))
 	// Claiming a demo (demo.go) — additive, so caller-token gated like creation.
 	mux.HandleFunc("POST /api/instances/{host}/claim", s.callerAuth(s.claimDemoHandler))
+	// The countdown banner's live "still a demo?" check (demo.go) — read-only,
+	// relayed to browsers by home, so it discloses demo-ness and nothing else.
+	mux.HandleFunc("GET /api/instances/{host}/demo-status", s.callerAuth(s.demoStatusHandler))
 	mux.HandleFunc("POST /api/instances/{host}/portal", s.callerAuth(s.portalHandler))
 	mux.HandleFunc("POST /api/stripe/webhook", s.stripeWebhookHandler)
 	// Usage ingest (#857): meter-token-gated, not caller-gated — an instance

@@ -305,3 +305,96 @@ func TestClaimRelay(t *testing.T) {
 		t.Fatalf("weird relay: HTTP %d %v", resp.StatusCode, body)
 	}
 }
+
+// ---- the countdown banner's live status read -----------------------------------
+
+func TestDemoStatusRelay(t *testing.T) {
+	cloud, captured, _ := fakeCloud(t, http.StatusOK, map[string]any{
+		"demo": true, "expires_at": 1999999999, "internal": "never-relayed",
+	})
+	ts, _ := newDemoTestServer(t, cloud.URL)
+
+	get := func(query string) (*http.Response, map[string]any) {
+		t.Helper()
+		resp, err := http.Get(ts.URL + "/api/spaces/demo-status" + query)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var m map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&m)
+		return resp, m
+	}
+
+	// No auth needed; host required.
+	if resp, body := get(""); resp.StatusCode != http.StatusBadRequest || body["error"] != "bad_request" {
+		t.Fatalf("no host: HTTP %d %v", resp.StatusCode, body)
+	}
+
+	// Happy path: re-shaped to exactly the banner's two fields, CORS-open (the
+	// banner fetches from the demo space's own origin), forwarded to the
+	// cloud's per-host route.
+	resp, body := get("?host=8OE.11ch.at")
+	if resp.StatusCode != http.StatusOK || body["demo"] != true {
+		t.Fatalf("status: HTTP %d %v", resp.StatusCode, body)
+	}
+	if exp, _ := body["expires_at"].(float64); int64(exp) != 1999999999 {
+		t.Fatalf("expires_at = %v", body["expires_at"])
+	}
+	if _, leaked := body["internal"]; leaked {
+		t.Fatalf("relayed a field beyond the banner's two: %v", body)
+	}
+	if resp.Header.Get("Access-Control-Allow-Origin") != "*" {
+		t.Fatal("missing CORS header — the banner's cross-origin fetch would fail")
+	}
+	if (*captured).URL.Path != "/api/instances/8oe.11ch.at/demo-status" {
+		t.Fatalf("forwarded path = %s (host not lowercased?)", (*captured).URL.Path)
+	}
+
+	// Repeats inside the cache window never re-hit the provisioner (the read
+	// auto-fires per tab load/refocus) — and the endpoint sits outside the
+	// shared ceremony limiter, so a burst can't 429 (drained tokens would
+	// starve sign-in, since the router funnels every caller into one bucket).
+	ts4, s := newDemoTestServer(t, cloud.URL)
+	s.limiter = newRateLimiter(0, 0) // every rateLimited endpoint would 429
+	for i := 0; i < 3; i++ {
+		if resp, body := getFrom(t, ts4, "/api/spaces/demo-status?host=cached.11ch.at"); resp.StatusCode != http.StatusOK || body["demo"] != true {
+			t.Fatalf("read %d: HTTP %d %v", i, resp.StatusCode, body)
+		}
+	}
+	cloud.Close() // cached answers must not need the upstream at all
+	if resp, body := getFrom(t, ts4, "/api/spaces/demo-status?host=cached.11ch.at"); resp.StatusCode != http.StatusOK || body["demo"] != true {
+		t.Fatalf("cached read after upstream gone: HTTP %d %v", resp.StatusCode, body)
+	}
+
+	// A non-demo answer carries no expiry even if the upstream sent one.
+	claimed, _, _ := fakeCloud(t, http.StatusOK, map[string]any{"demo": false, "expires_at": 123})
+	ts2, _ := newDemoTestServer(t, claimed.URL)
+	resp, body = getFrom(t, ts2, "/api/spaces/demo-status?host=x.11ch.at")
+	if resp.StatusCode != http.StatusOK || body["demo"] != false {
+		t.Fatalf("claimed status: HTTP %d %v", resp.StatusCode, body)
+	}
+	if _, present := body["expires_at"]; present {
+		t.Fatalf("claimed status leaked an expiry: %v", body)
+	}
+
+	// No provisioner wired = no demos, quietly.
+	ts3, _ := newDemoTestServer(t, "")
+	resp, body = getFrom(t, ts3, "/api/spaces/demo-status?host=x.11ch.at")
+	if resp.StatusCode != http.StatusOK || body["demo"] != false {
+		t.Fatalf("no-cloud status: HTTP %d %v", resp.StatusCode, body)
+	}
+}
+
+// getFrom fetches a JSON GET off one of the harness servers.
+func getFrom(t *testing.T, ts *httptest.Server, path string) (*http.Response, map[string]any) {
+	t.Helper()
+	resp, err := http.Get(ts.URL + path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var m map[string]any
+	_ = json.NewDecoder(resp.Body).Decode(&m)
+	return resp, m
+}

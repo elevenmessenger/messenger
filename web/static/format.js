@@ -373,3 +373,16 @@ export function relTime(sec) {
   if ((now - d) / 86400000 < 7) return d.toLocaleDateString([], { weekday: "short" });
   return d.toLocaleDateString([], { day: "2-digit", month: "2-digit" });
 }
+
+// formatCountdown renders a remaining duration as a compact whole-unit
+// countdown for the demo banner: "23h 40m" above an hour, "40m" under one,
+// "under a minute" at the end. Minutes are ceiled so the promise is never
+// optimistic — the space outlives the label, not the other way round.
+export function formatCountdown(ms) {
+  const mins = Math.ceil(ms / 60000);
+  if (mins <= 1) return "under a minute";
+  if (mins < 60) return mins + "m";
+  const h = Math.floor(mins / 60);
+  const m = mins % 60;
+  return m ? h + "h " + m + "m" : h + "h";
+}
