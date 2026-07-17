@@ -316,7 +316,7 @@ struct NativeFeedView: View {
                     ForEach(Array(model.messages.enumerated()), id: \.element.id) { i, m in
                         let previous = i > 0 ? model.messages[i - 1] : nil
                         FeedRow(key: rowKey(m, previous: previous),
-                                content: AnyView(row(m, previous: previous, proxy: proxy)))
+                                content: { AnyView(row(m, previous: previous, proxy: proxy)) })
                             .equatable()
                             .id(m.id)
                             // Deleted messages implode — a quick shrink-and-
@@ -964,9 +964,13 @@ struct NativeFeedView: View {
 
     private struct FeedRow: View, Equatable {
         let key: FeedRowKey
-        let content: AnyView
+        // A CLOSURE, not an eager AnyView: building the row value (bubble +
+        // nine closures + actions) per pass costs real time at -Onone even
+        // when == then skips the body — lazy content means a skipped row
+        // constructs nothing at all.
+        let content: () -> AnyView
         static func == (a: Self, b: Self) -> Bool { a.key == b.key }
-        var body: some View { content }
+        var body: some View { content() }
     }
 
     private func rowKey(_ m: ChatFeedModel.Message,
