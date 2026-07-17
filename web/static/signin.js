@@ -21,7 +21,13 @@ function enter(session) {
 
 function signInWith(frag) {
   const dot = frag.indexOf(".");
-  if (dot < 1) return false;
+  if (dot < 1) {
+    // Token-only link: server-key mode, where /api/boot hands authenticated
+    // members the team key instead of the fragment carrying it.
+    if (frag.length < 16) return false;
+    enter({ token: frag, priv: "" });
+    return true;
+  }
   enter({ token: frag.slice(0, dot), priv: frag.slice(dot + 1) });
   return true;
 }

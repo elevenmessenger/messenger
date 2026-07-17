@@ -157,6 +157,44 @@ Consequences accepted rather than solved (the edges):
   snooze, new-conversation compose, autoresponders, forward rules, and
   spam scoring started on this list and have since been built — see below.)
 
+## Server-key mode — encryption at rest without client E2EE
+
+The sealed posture above is one end of a dial. The other position worth
+having exists as a **runtime mode**: set `JELLY_TEAM_KEY` (base64url PKCS#8,
+in the team's `.env` beside its database — `jelly demo` prints the line) and
+the server holds the team private key.
+
+What stays: every content column is still ciphertext on disk, so a stolen
+database file or backup still yields nothing — this is the
+"sensitive-data-encrypted-at-rest" guarantee, with the key living beside the
+process like Rails' `master.key`, **never in a database column**. The wire
+format, the schema, the clients — all unchanged; the two modes are one
+codebase.
+
+What changes: the *live* server can read. Sign-in becomes token-only
+(`/api/boot` hands authenticated members the key — no key ceremony, no
+fragment discipline), and `GET /api/search?q=` answers **server-side**:
+decrypt-and-match over every message and note, word-prefix AND, same
+semantics as the client index. Measured on 3,000 × ~1.8 KB messages: ~630 ms
+cold (the once-ever full decrypt), ~300 ms warm from the in-process cache —
+no index on disk, nothing derived-plaintext at rest. The browser skips
+building its local index entirely.
+
+What it costs, plainly: the vendor (and anyone who compromises a live
+process or reads its memory) can read all mail, all the time — the trust
+model becomes Rails-Jelly-plus-at-rest-encryption, and "even we can't read
+your mail" stops being true. In exchange: instant search on first use and on
+shared/new devices, no lost-key lockout, plaintext APIs become possible (the
+`clients/` decryption half turns optional), and the whole vendor support/admin
+console story ports with full parity. A production build of this mode would
+go further than the spike: a per-team symmetric data key (AES-only, ~10×
+faster cold decrypt than ECIES) or plain SQLite FTS5 if derived plaintext at
+rest is acceptable under full-disk encryption.
+
+Per-team choice is the interesting product shape: teams that want the sealed
+posture keep it; teams that want fast search and no key ceremony flip the
+mode — same binary, same mesh, priced honestly in the marketing copy.
+
 ## One human, many teams — and one bill (design sketch)
 
 Rails Jelly has a global `User` (memberships across teams) and a global

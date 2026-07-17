@@ -245,6 +245,9 @@ func runDemo(args []string) {
 	for _, l := range links {
 		fmt.Printf("  %-22s %s/signin#%s.%s\n", l.name+":", *baseURL, l.token, b64url(priv))
 	}
+	fmt.Printf("\nServer-key mode (encrypted at rest, server can read, server-side search):\n")
+	fmt.Printf("  JELLY_TEAM_KEY=%s JELLY_DB=%s ./jelly\n", b64url(priv), *dbPath)
+	fmt.Printf("  then sign-in links need only the token before the dot.\n")
 	fmt.Printf("\nPostmark inbound webhook: %s/api/inbound/postmark?token=%s\n", *baseURL, inboundTok)
 	fmt.Printf("\nVendor support key (for the share-with-support flow): %s\n", supportKeyPath)
 	fmt.Printf("  read a grant:  ./jelly support shares --db %s\n", *dbPath)

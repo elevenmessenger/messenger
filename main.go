@@ -50,6 +50,16 @@ type Server struct {
 	// Password-lookup rate limiting (team.go handlePasswordLookup).
 	pwMu   sync.Mutex
 	pwHits map[string][]int64
+
+	// Server-key mode: the team private key, from JELLY_TEAM_KEY (env, never
+	// a DB column). nil = sealed mode, the server cannot read content.
+	teamPriv []byte
+
+	// Server-side search cache: sealed blob → extracted plaintext. Blobs are
+	// immutable once written, so entries never invalidate; cap + reset keeps
+	// it bounded (search.go).
+	openMu    sync.Mutex
+	openCache map[string]string
 }
 
 // devLoginsFile is written by `jelly demo` and served (dev-gated) by
@@ -248,6 +258,18 @@ func newServer(db *sql.DB) *Server {
 	if t := strings.TrimSpace(os.Getenv("JELLY_ADMIN_TOKEN")); t != "" {
 		s.adminTokenHash = hashToken(t)
 	}
+	// Server-key mode (docs/jelly-on-eleven.md "Server-key mode"): the team
+	// private key in the ENVIRONMENT — the .env beside the database, never a
+	// database column, so the file at rest stays ciphertext. When set, the
+	// server can read content: sign-in is token-only (boot hands the key to
+	// authenticated members) and /api/search answers server-side.
+	if k := strings.TrimSpace(os.Getenv("JELLY_TEAM_KEY")); k != "" {
+		if priv, err := b64urlDecode(k); err == nil {
+			s.teamPriv = priv
+		} else {
+			log.Fatalf("JELLY_TEAM_KEY is not base64url PKCS#8: %v", err)
+		}
+	}
 	if s.baseHost == "" {
 		s.baseHost = s.getConfig("host")
 	}
@@ -354,6 +376,7 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("DELETE /api/support/shares/{id}", s.auth(s.handleSupportShareRevoke))
 	mux.HandleFunc("GET /api/attachments/{id}", s.auth(s.handleAttachment))
 	mux.HandleFunc("GET /api/index-feed", s.auth(s.handleIndexFeed))
+	mux.HandleFunc("GET /api/search", s.auth(s.handleServerSearch)) // server-key mode only (404 otherwise)
 
 	mux.HandleFunc("POST /api/labels", s.auth(s.handleLabelCreate))
 	mux.HandleFunc("POST /api/labels/{id}", s.auth(s.handleLabelUpdate))
@@ -554,13 +577,19 @@ func (s *Server) handleBoot(w http.ResponseWriter, r *http.Request, m *Member) {
 		}
 		rows.Close()
 	}
+	team := map[string]any{
+		"name":        s.teamName(),
+		"pub":         s.teamPub(),
+		"host":        s.baseHost,
+		"support_pub": s.getConfig("support_pub"),
+	}
+	// Server-key mode: authenticated members get the key from here instead
+	// of a link fragment — sign-in is token-only, the server can read too.
+	if s.teamPriv != nil {
+		team["priv"] = b64url(s.teamPriv)
+	}
 	writeJSON(w, map[string]any{
-		"team": map[string]any{
-			"name":        s.teamName(),
-			"pub":         s.teamPub(),
-			"host":        s.baseHost,
-			"support_pub": s.getConfig("support_pub"),
-		},
+		"team":              team,
 		"me":                m,
 		"members":           s.members(),
 		"mailboxes":         s.mailboxes(),
@@ -568,6 +597,7 @@ func (s *Server) handleBoot(w http.ResponseWriter, r *http.Request, m *Member) {
 		"account_addresses": addrs,
 		"relay":             s.relayConfigured(),
 		"dev":               s.devLoginsPath != "",
+		"server_key":        s.teamPriv != nil,
 		"seq":               s.changeSeq(),
 	})
 }

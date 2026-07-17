@@ -4,7 +4,7 @@
 // localStorage; the server only ever supplied structure (ids, timestamps,
 // statuses, addresses).
 
-import { api, ApiError, loadSession, clearSession } from "./api.js";
+import { api, ApiError, loadSession, saveSession, clearSession } from "./api.js";
 import { openSealed, openSealedBytes, sealForPub, sealBytesForPub, wrapWithPassword } from "./crypto.js";
 import {
   el, relTime, fullTime, initials, hueOf, countLabel,
@@ -111,6 +111,15 @@ async function boot() {
     die(err);
     return;
   }
+  // Server-key mode: a token-only sign-in gets the team key from boot.
+  if (!session.priv && state.boot.team.priv) {
+    session.priv = state.boot.team.priv;
+    saveSession(session);
+  }
+  if (!session.priv) {
+    die(new ApiError(401, "sign-in link is missing the team key"));
+    return;
+  }
   state.seq = state.boot.seq;
   const route = parseRoute();
   if (route.view) state.view = route.view;
@@ -119,8 +128,11 @@ async function boot() {
   await loadList();
   if (route.conv) await openConversation(route.conv, { noPush: true }).catch(() => closeDetail());
   setInterval(pollUpdates, 4000);
-  // Build/extend the sealed search index once the inbox is on screen.
-  setTimeout(() => ensureIndex(searchCtx()).catch(() => {}), 600);
+  // Build/extend the sealed search index once the inbox is on screen —
+  // unless the server can search for us (server-key mode).
+  if (!state.boot.server_key) {
+    setTimeout(() => ensureIndex(searchCtx()).catch(() => {}), 600);
+  }
 }
 
 // ---- URL routing -----------------------------------------------------------------
@@ -173,9 +185,13 @@ async function pollUpdates() {
     }
     state.seq = upd.seq;
     if (upd.boot) await refreshBoot(); // roster/labels/mailboxes/settings moved
-    ensureIndex(searchCtx()).then(() => {
-      if (state.search) return doSearch(state.search);
-    }).catch(() => {});
+    if (state.boot.server_key) {
+      if (state.search) doSearch(state.search).catch(() => {});
+    } else {
+      ensureIndex(searchCtx()).then(() => {
+        if (state.search) return doSearch(state.search);
+      }).catch(() => {});
+    }
     if (!state.search) {
       if (state.view.kind === "activity") await loadActivity();
       else if (convs.length) await loadList();
@@ -218,22 +234,47 @@ function clearSearch() {
 
 async function doSearch(query) {
   state.search = query;
+
+  // Server-key mode: the server holds the key, so it greps everything for
+  // us — no local index to build or keep warm.
+  if (state.boot.server_key) {
+    const res = await api.get("/api/search?q=" + encodeURIComponent(query));
+    if (state.search !== query) return; // superseded while in flight
+    const groups = (res.groups || []).map((g) => ({
+      convId: g.conversation_id,
+      subject: g.subject,
+      at: g.at,
+      hits: g.hits.map((h) => ({
+        snippet: { before: h.before, match: h.match, after: h.after },
+        who: h.who,
+        isNote: h.kind === "note",
+      })),
+    }));
+    renderSearchResults(groups, [],
+      `Searched ${countLabel(res.scanned, "item")} server-side in ${res.ms.toLocaleString()} ms.`);
+    return;
+  }
+
   const { groups, terms } = await runSearch(searchCtx(), query);
   if (state.search !== query) return; // superseded while decrypting
+  renderSearchResults(groups, terms, indexStatus.busy
+    ? `Searched ${countLabel(indexStatus.indexed, "indexed item")} — still indexing…`
+    : `Searched ${countLabel(indexStatus.indexed, "indexed item")}, all decrypted on this device.`);
+}
+
+function renderSearchResults(groups, terms, footText) {
   $("list-title").textContent = "Search";
   $("list-count").textContent = countLabel(groups.length, "conversation");
   const list = $("list");
   list.replaceChildren();
   if (groups.length === 0) {
     list.append(el("div", { class: "empty-note" },
-      indexStatus.busy ? "No matches yet — the index is still building…" : "No matches."));
+      !state.boot.server_key && indexStatus.busy ? "No matches yet — the index is still building…" : "No matches."));
   }
   for (const g of groups) list.append(renderSearchGroup(g, terms));
   const foot = $("search-foot");
   foot.hidden = false;
-  foot.textContent = indexStatus.busy
-    ? `Searched ${countLabel(indexStatus.indexed, "indexed item")} — still indexing…`
-    : `Searched ${countLabel(indexStatus.indexed, "indexed item")}, all decrypted on this device.`;
+  foot.textContent = footText;
 }
 
 function renderSearchGroup(g, terms) {

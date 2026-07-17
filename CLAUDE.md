@@ -24,6 +24,13 @@ this codebase holds the strongest line email allows and MUST NOT slip from it:
 - Credentials (member tokens, admin token, webhook tokens, invite tokens) are
   stored hash-only; secrets ride link `#fragment`s, never request bodies or
   query strings the server logs.
+- **Server-key mode** (`JELLY_TEAM_KEY` in the env) relaxes the read rule for
+  a team that chooses it: the server holds the key, sign-in is token-only
+  (boot delivers the key), `/api/search` answers server-side. Two invariants
+  survive the mode: the key NEVER lands in a database column (env/.env only —
+  the DB at rest stays ciphertext), and decrypted text lives only in the
+  in-process cache, never written to disk. See `docs/jelly-on-eleven.md`
+  "Server-key mode".
 
 ## Architecture
 

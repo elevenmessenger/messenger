@@ -491,6 +491,16 @@ the Rails original.</p>
 
 <p>The experiment's clearest output is that this is a dial, not a binary:</p>
 
+<div class="note"><strong>Position (c) is now runnable, not hypothetical.</strong>
+Set <code>JELLY_TEAM_KEY</code> in a team's environment and that team flips to
+server-key mode: same schema and ciphertext-at-rest (the key lives beside the
+process, never in a column), but the live server can read — sign-in goes
+token-only and <code>GET /api/search</code> greps everything server-side
+(measured: 3,000 × ~1.8&nbsp;KB messages, ~630&nbsp;ms cold, ~300&nbsp;ms from the
+in-process cache, no derived plaintext on disk). One binary, per-team choice —
+which makes the dial a <em>product</em> decision, not an architecture rewrite.
+See <code>docs/jelly-on-eleven.md</code> "Server-key mode".</div>
+
 <div class="wide"><table>
 <tr><th></th><th>(a) Full posture<br><span class="muted">this branch</span></th>
 <th>(b) Sealed bodies only<br><span class="muted">subjects/previews readable</span></th>

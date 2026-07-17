@@ -7,7 +7,9 @@ const SESSION_KEY = "jelly_session";
 export function loadSession() {
   try {
     const s = JSON.parse(localStorage.getItem(SESSION_KEY));
-    if (s && s.token && s.priv) return s;
+    // priv may be "" for a token-only sign-in (server-key mode) — /api/boot
+    // fills it in; app.js dies cleanly if it can't.
+    if (s && s.token && typeof s.priv === "string") return s;
   } catch {}
   return null;
 }

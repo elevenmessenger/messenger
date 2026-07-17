@@ -550,3 +550,121 @@ func postJSONStatus(t *testing.T, url, token string, body any) int {
 	defer resp.Body.Close()
 	return resp.StatusCode
 }
+
+func TestServerKeyMode(t *testing.T) {
+	ts, s, tok, priv := newTestServer(t)
+	postWebhook(t, ts, postmarkPayload("sk1@ext", "", "", "carlos@construccion.test", "Hammer time", "the portable hammer arrived broken"))
+	postWebhook(t, ts, postmarkPayload("sk2@ext", "", "", "ana@construccion.test", "Invoice", "please resend the march invoice"))
+
+	// Sealed posture: no key in boot, no server search.
+	var boot struct {
+		Team struct {
+			Priv string `json:"priv"`
+		} `json:"team"`
+		ServerKey bool `json:"server_key"`
+	}
+	getJSON(t, ts.URL+"/api/boot", tok, &boot)
+	if boot.Team.Priv != "" || boot.ServerKey {
+		t.Fatalf("sealed mode leaked a key: %+v", boot)
+	}
+	req, _ := http.NewRequest("GET", ts.URL+"/api/search?q=hammer", nil)
+	req.Header.Set("Authorization", "Bearer "+tok)
+	resp, _ := http.DefaultClient.Do(req)
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("sealed-mode search should 404, got %d", resp.StatusCode)
+	}
+	resp.Body.Close()
+
+	// Flip to server-key mode: the same server, now holding the key.
+	s.teamPriv = priv
+	getJSON(t, ts.URL+"/api/boot", tok, &boot)
+	if boot.Team.Priv != b64url(priv) || !boot.ServerKey {
+		t.Fatal("server-key mode should hand authenticated members the key")
+	}
+
+	search := func(q string) (groups []struct {
+		ConversationID int64  `json:"conversation_id"`
+		Subject        string `json:"subject"`
+		Hits           []struct {
+			Match string `json:"match"`
+			Who   string `json:"who"`
+		} `json:"hits"`
+	}) {
+		var out struct {
+			Groups []struct {
+				ConversationID int64  `json:"conversation_id"`
+				Subject        string `json:"subject"`
+				Hits           []struct {
+					Match string `json:"match"`
+					Who   string `json:"who"`
+				} `json:"hits"`
+			} `json:"groups"`
+		}
+		getJSON(t, ts.URL+"/api/search?q="+q, tok, &out)
+		return out.Groups
+	}
+
+	// Word-prefix AND over decrypted content, subjects included.
+	if g := search("hammer"); len(g) != 1 || g[0].Subject != "Hammer time" || g[0].Hits[0].Match == "" {
+		t.Fatalf("hammer search: %+v", g)
+	}
+	if g := search("marc"); len(g) != 1 || g[0].Subject != "Invoice" {
+		t.Fatalf("prefix search: %+v", g)
+	}
+	if g := search("hammer+invoice"); len(g) != 0 {
+		t.Fatalf("AND across conversations should miss: %+v", g)
+	}
+	if g := search("hammer+broken"); len(g) != 1 {
+		t.Fatalf("AND within one message should hit: %+v", g)
+	}
+	// The cache warms on first search; a repeat still answers correctly.
+	if g := search("hammer"); len(g) != 1 {
+		t.Fatalf("cached search: %+v", g)
+	}
+}
+
+// The motivating case for server-key mode: search over thousands of large
+// messages, server-side. Logs cold (decrypt everything once) and warm
+// (cache) timings; asserts only sane bounds so CI stays calm.
+func TestServerSearchScale(t *testing.T) {
+	if testing.Short() {
+		t.Skip("scale test")
+	}
+	ts, s, tok, priv := newTestServer(t)
+	s.teamPriv = priv
+
+	body := strings.Repeat("quarterly report attached with the usual figures and a long discussion of soil conditions. ", 20) // ~1.8KB
+	at := now()
+	for i := 0; i < 3000; i++ {
+		text := body
+		if i == 1500 {
+			text += " the xylophone shipment is delayed"
+		}
+		sealed, _ := sealJSON(s.teamPub(), sealedMessage{Subject: "Report " + itoa(int64(i)), Text: text, From: emailAddr{Email: "a@b.test"}})
+		s.db.Exec(`INSERT INTO conversations(subject_sealed,status,created_at) VALUES(?, 'open', ?)`, sealed, at)
+		s.db.Exec(`INSERT INTO messages(conversation_id,inbound,message_id,sealed,sent_at,created_at) VALUES(?,1,?,?,?,?)`,
+			int64(i+1), "scale-"+itoa(int64(i))+"@ext", sealed, at, at)
+	}
+
+	timed := func(q string) (int64, int) {
+		start := time.Now()
+		var out struct {
+			Groups  []struct{ ConversationID int64 } `json:"groups"`
+			Scanned int                              `json:"scanned"`
+		}
+		getJSON(t, ts.URL+"/api/search?q="+q, tok, &out)
+		_ = out.Scanned
+		return time.Since(start).Milliseconds(), len(out.Groups)
+	}
+
+	cold, hits := timed("xylophone")
+	if hits != 1 {
+		t.Fatalf("needle not found: %d groups", hits)
+	}
+	warm, _ := timed("xylophone")
+	broad, broadHits := timed("soil")
+	t.Logf("3000 × ~1.8KB messages: cold %dms, warm %dms, broad match (%d convs) %dms", cold, warm, broadHits, broad)
+	if warm > 2000 || cold > 60000 {
+		t.Fatalf("server search too slow: cold %dms warm %dms", cold, warm)
+	}
+}
