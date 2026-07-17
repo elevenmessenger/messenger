@@ -298,6 +298,13 @@ func (s *Server) handler() http.Handler {
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("GET /{$}", s.servePage("app.html"))
+	// Deep links — the app routes client-side (app.js parseRoute), but a pasted
+	// URL has to land on the app first. Auth stays client-side too: the page is
+	// public, the content behind it is not.
+	mux.HandleFunc("GET /conversations/{id}", s.servePage("app.html"))
+	for _, view := range []string{"inbox", "all", "sent", "snoozed", "archived", "spam", "trash", "activity"} {
+		mux.HandleFunc("GET /"+view, s.servePage("app.html"))
+	}
 	mux.HandleFunc("GET /signin", s.servePage("signin.html"))
 	mux.HandleFunc("GET /join/{token}", s.servePage("join.html"))
 	mux.HandleFunc("GET /setup", s.servePage("join.html"))

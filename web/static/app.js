@@ -13,7 +13,11 @@ import {
 import { ensureIndex, runSearch, deleteLocalStore, status as indexStatus } from "./search.js";
 
 const session = loadSession();
-if (!session) location.replace("/signin");
+if (!session) {
+  // Remember the deep link so /signin can bring us back to it.
+  sessionStorage.setItem("jelly_next", location.pathname + location.search + location.hash);
+  location.replace("/signin");
+}
 
 const state = {
   boot: null,
@@ -107,13 +111,52 @@ async function boot() {
     return;
   }
   state.seq = state.boot.seq;
+  const route = parseRoute();
+  if (route.view) state.view = route.view;
   renderSidebar();
   wireSearch();
   await loadList();
+  if (route.conv) await openConversation(route.conv, { noPush: true }).catch(() => closeDetail());
   setInterval(pollUpdates, 4000);
   // Build/extend the sealed search index once the inbox is on screen.
   setTimeout(() => ensureIndex(searchCtx()).catch(() => {}), 600);
 }
+
+// ---- URL routing -----------------------------------------------------------------
+// Every view and conversation has a shareable address: /inbox, /all?label=2,
+// /conversations/17#message-93 … The server serves the app shell for all of
+// them (main.go); this parses and pushes them as you move around.
+
+function viewPath(v = state.view) {
+  const params = new URLSearchParams();
+  if (v.label) params.set("label", v.label);
+  if (v.mailbox) params.set("mailbox", v.mailbox);
+  const q = params.toString();
+  return (v.kind === "inbox" && !q ? "/" : "/" + v.kind) + (q ? "?" + q : "");
+}
+
+function parseRoute() {
+  const conv = location.pathname.match(/^\/conversations\/(\d+)$/);
+  if (conv) return { conv: Number(conv[1]) };
+  const kind = location.pathname.replace(/^\//, "") || "inbox";
+  if (!VIEWS.some(([k]) => k === kind)) return { view: { kind: "inbox" } };
+  const params = new URLSearchParams(location.search);
+  const view = { kind };
+  if (params.get("label")) view.label = Number(params.get("label"));
+  if (params.get("mailbox")) view.mailbox = Number(params.get("mailbox"));
+  return { view };
+}
+
+function syncURL(path, { replace } = {}) {
+  if (location.pathname + location.search === path) return;
+  history[replace ? "replaceState" : "pushState"]({}, "", path);
+}
+
+window.addEventListener("popstate", () => {
+  const route = parseRoute();
+  if (route.conv) openConversation(route.conv, { noPush: true }).catch(die);
+  else setView(route.view, { noPush: true });
+});
 
 function searchCtx() {
   return { session, boot: state.boot };
@@ -306,11 +349,12 @@ function renderSidebar() {
   );
 }
 
-function setView(v) {
+function setView(v, opts = {}) {
   state.view = v;
   state.openId = null;
   state.composer = null;
   state.search = null;
+  if (!opts.noPush) syncURL(viewPath(v));
   $("search-input").value = "";
   $("search-foot").hidden = true;
   $("detail").hidden = true;
@@ -409,6 +453,7 @@ async function openConversation(id, opts = {}) {
   state.openId = id;
   state.detail = data;
   if (!opts.silent) {
+    if (!opts.noPush) syncURL(`/conversations/${id}`);
     api.post(`/api/conversations/${id}/read`).catch(() => {});
     const c = state.conversations.find((x) => x.id === id);
     if (c) c.unread = false;
@@ -489,7 +534,16 @@ async function renderDetail(opts = {}) {
     else if (item.kind === "note") timeline.append(await renderNote(item.c));
     else timeline.append(el("div", { class: "activity-line" }, describeActivity(item.a) + " · " + relTime(item.a.created_at)));
   }
-  timeline.scrollTop = timeline.scrollHeight;
+  // A #message-N / #note-N deep link lands on its card; otherwise, newest last.
+  const anchored = /^#(message|note)-\d+$/.test(location.hash) && !opts.silent
+    ? timeline.querySelector(location.hash) : null;
+  if (anchored) {
+    anchored.scrollIntoView({ block: "center" });
+    anchored.classList.add("anchored");
+    setTimeout(() => anchored.classList.remove("anchored"), 2500);
+  } else {
+    timeline.scrollTop = timeline.scrollHeight;
+  }
 
   if (!opts.silent || !$("composer").hasChildNodes()) {
     renderComposer(subject, messages, contacts);
@@ -504,12 +558,13 @@ async function renderMessage(m, contacts) {
   const detailLine = body
     ? `${body.from?.email || ""}${body.to?.length ? " → " + body.to.map((t) => t.email).join(", ") : ""}`
     : "";
-  const card = el("div", { class: "msg-card" + (m.inbound ? "" : " outbound") },
+  const card = el("div", { class: "msg-card" + (m.inbound ? "" : " outbound"), id: `message-${m.id}` },
     el("div", { class: "msg-head" },
       el("span", { class: "msg-who" }, who),
       m.autoresponse ? el("span", { class: "chip assignee-chip" }, "auto") : null,
       el("span", { class: "msg-detail" }, detailLine),
       el("span", { class: "msg-time", title: fullTime(m.sent_at) }, relTime(m.sent_at)),
+      copyLinkButton(`message-${m.id}`),
     ),
   );
   const bodyEl = el("div", { class: "msg-body" });
@@ -556,14 +611,34 @@ async function downloadAttachment(a) {
 
 async function renderNote(c) {
   const body = await unseal(c.sealed);
-  return el("div", { class: "note-card" },
+  return el("div", { class: "note-card", id: `note-${c.id}` },
     el("div", { class: "note-head" },
       el("span", { class: "note-who" }, memberName(c.member_id)),
       el("span", {}, "internal note"),
       el("span", { class: "note-time", title: fullTime(c.created_at) }, relTime(c.created_at)),
+      copyLinkButton(`note-${c.id}`),
     ),
     el("div", { class: "note-body" }, body?.text || "(unreadable)"),
   );
+}
+
+// copyLinkButton — an out-of-band-shareable address for one message or note.
+// The link carries no secrets: whoever follows it still needs a session.
+function copyLinkButton(anchor) {
+  const btn = el("button", { class: "ghost copy-link", title: "Copy link", "aria-label": "Copy link" }, "🔗");
+  btn.addEventListener("click", async () => {
+    const url = `${location.origin}/conversations/${state.openId}#${anchor}`;
+    try {
+      await navigator.clipboard.writeText(url);
+      btn.textContent = "✓";
+    } catch {
+      prompt("Copy this link:", url); // clipboard blocked (http, permissions)
+      btn.textContent = "🔗";
+      return;
+    }
+    setTimeout(() => { btn.textContent = "🔗"; }, 1200);
+  });
+  return btn;
 }
 
 function describeActivity(a) {
@@ -1504,6 +1579,7 @@ function moveCursor(delta) {
 function closeDetail() {
   state.openId = null;
   state.composer = null;
+  syncURL(viewPath());
   $("detail").hidden = true;
   $("detail-empty").hidden = false;
   loadList().catch(die);

@@ -14,7 +14,10 @@ function signInWith(frag) {
   if (dot < 1) return false;
   saveSession({ token: frag.slice(0, dot), priv: frag.slice(dot + 1) });
   history.replaceState(null, "", "/signin"); // drop the fragment before navigating
-  location.replace("/");
+  // Return to the deep link that bounced us here, if any.
+  const next = sessionStorage.getItem("jelly_next") || "/";
+  sessionStorage.removeItem("jelly_next");
+  location.replace(next.startsWith("/") && !next.startsWith("//") ? next : "/");
   return true;
 }
 
