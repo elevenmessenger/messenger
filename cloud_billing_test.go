@@ -171,7 +171,7 @@ func TestCheckoutGates(t *testing.T) {
 	// Already upgraded → 409.
 	label, _, _ := strings.Cut(host, ".")
 	id, _ := spaceID(label)
-	if err := s.db.markSpacePaid(id, "cus_x", "sub_x", "friends"); err != nil {
+	if err := s.db.markSpacePaid(id, "cus_x", "sub_x", "friends", ""); err != nil {
 		t.Fatal(err)
 	}
 	if r := postCheckout(t, srv, tok, host, "user-1", "friends"); r.StatusCode != http.StatusConflict {
@@ -354,7 +354,7 @@ func TestReaperNeverSeesPaidSpaces(t *testing.T) {
 	old := now.Add(-20 * 24 * time.Hour).Unix()
 	paidID := insertSpaceRow(t, db, "paid.11ch.at", old)
 	freeID := insertSpaceRow(t, db, "free.11ch.at", old)
-	if err := db.markSpacePaid(paidID, "cus_1", "sub_1", "friends"); err != nil {
+	if err := db.markSpacePaid(paidID, "cus_1", "sub_1", "friends", ""); err != nil {
 		t.Fatal(err)
 	}
 
@@ -447,7 +447,7 @@ func TestQuotaExemptsPaidSpaces(t *testing.T) {
 	// Upgrade the first space → its slot frees → creation works again.
 	label, _, _ := strings.Cut(firstHost, ".")
 	id, _ := spaceID(label)
-	if err := s.db.markSpacePaid(id, "cus_1", "sub_1", "friends"); err != nil {
+	if err := s.db.markSpacePaid(id, "cus_1", "sub_1", "friends", ""); err != nil {
 		t.Fatal(err)
 	}
 	if resp := createSpace(t, srv, tok, "user-1"); resp.StatusCode != http.StatusCreated {
@@ -541,7 +541,7 @@ func TestPortalSession(t *testing.T) {
 	// Upgrade it, then the portal link mints against its customer.
 	label, _, _ := strings.Cut(host, ".")
 	id, _ := spaceID(label)
-	if err := s.db.markSpacePaid(id, "cus_9", "sub_9", "family"); err != nil {
+	if err := s.db.markSpacePaid(id, "cus_9", "sub_9", "family", ""); err != nil {
 		t.Fatal(err)
 	}
 	resp := post("user-1")
