@@ -680,7 +680,8 @@ function copyLinkButton(anchor) {
 
 function describeActivity(a) {
   const meta = (() => { try { return JSON.parse(a.meta || "{}"); } catch { return {}; } })();
-  const actor = a.actor_id ? memberName(a.actor_id) : (meta.rule_id ? "A rule" : null);
+  // Actorless events come from ingest-time machinery (rules, imports).
+  const actor = a.actor_id ? memberName(a.actor_id) : (meta.rule_id ? "A rule" : "Jelly");
   switch (a.kind) {
     case "claimed": return `${actor} got this`;
     case "assigned": return `${actor} assigned this to ${memberName(a.object_id)}`;
