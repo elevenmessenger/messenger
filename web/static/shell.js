@@ -5363,7 +5363,14 @@ setSetupBridge({
         headers: adminAuth(),
         body: JSON.stringify({ name, public_key: kp.publicKey, wrapped }),
       });
-      if (!r.ok) return { error: `The server refused the webhook (status ${r.status}).` };
+      if (!r.ok) {
+        try {
+          const errBody = await r.text();
+          return { error: errBody || `The server refused the webhook (status ${r.status}).` };
+        } catch {
+          return { error: `The server refused the webhook (status ${r.status}).` };
+        }
+      }
       const created = await r.json();
       const secret = randomSecret();
       // Field names are wire format with the Go sidecar (internal/hooks
