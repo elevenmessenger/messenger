@@ -23,6 +23,13 @@ var unitInstance string
 //go:embed deploy/systemd/lchat-bot@.service
 var unitBot string
 
+// The webhook-ingest sidecar (incoming webhooks, docs/webhooks.md). Installs
+// everywhere like the bot template; a host only runs one after `add-hooks`
+// stages its /data/<host>-hooks.env and enables the unit.
+//
+//go:embed deploy/systemd/lchat-hooks@.service
+var unitHooks string
+
 // The push relay + home server are optional sibling services (one each per box).
 // Their units install alongside the rest but stay inert until enabled with a
 // /data/{push,home}.env present, so a box that runs neither is unaffected.
@@ -164,6 +171,7 @@ func runBootstrap(args []string) {
 	write(filepath.Join(*unitDir, "lchat-router.service"), unitRouter)
 	write(filepath.Join(*unitDir, "lchat@.service"), unitInstance)
 	write(filepath.Join(*unitDir, "lchat-bot@.service"), unitBot)
+	write(filepath.Join(*unitDir, "lchat-hooks@.service"), unitHooks)
 	write(filepath.Join(*unitDir, "lchat-push.service"), unitPush)
 	write(filepath.Join(*unitDir, "lchat-home.service"), unitHome)
 	write(filepath.Join(*unitDir, "lchat-links.service"), unitLinks)

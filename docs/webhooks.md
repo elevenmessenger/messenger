@@ -157,10 +157,21 @@ re-ingesting.
 
 ## Dev story
 
-No router locally: `lchat hooks run --addr :8090 --base http://localhost:1747`
-listens on TCP directly (`LCHAT_INVITE` from a hand-minted agent invite). The
-webhooks app displays `in.<page-host>` URLs regardless; point the sender at
-the dev listener.
+`./tools/dev up` runs the whole loop locally, no router: it mints the service
+invite, spawns `lchat hooks run` on a sticky local TCP port (the sidecar's
+identity persists in `.lchat-dev-hooks.json`, exactly like the dev bot's), and
+passes the server `LCHAT_HOOKS_BASE=http://127.0.0.1:<port>` — which the
+service endpoint echoes as `ingest_base`, so the Webhooks app displays URLs
+that actually work on your machine. Dev-you is seeded as an admin member, so
+the app is right there under Apps → Webhooks; create one, wait for the
+"Active" chip (~10s poll), and `curl` the URL — the event lands encrypted in
+the chosen thread. `--no-hooks` opts out.
+
+Hand-run equivalent (any server): `lchat hooks run --addr :8090 --base
+http://localhost:1747` with `LCHAT_INVITE` from an agent invite minted with
+`hooks_service: true`, and `LCHAT_HOOKS_BASE=http://127.0.0.1:8090` on the
+server so displayed URLs match. In production leave `LCHAT_HOOKS_BASE` unset —
+clients derive `https://in.<host>`.
 
 ## Later (deliberately not in v1)
 

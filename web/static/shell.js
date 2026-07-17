@@ -5266,13 +5266,22 @@ setElevenTour(async () => {
 const adminAuth = () => ({ Authorization: "Bearer " + session.token, "Content-Type": "application/json" });
 // hookIngestURL: where a webhook's requests land — the in.<host> ingest origin
 // (docs/webhooks.md), derived from the page host so custom domains follow.
-const hookIngestURL = (secret) => `https://in.${location.host}/h/${secret}`;
+// The server can override the derivation via ingest_base on /api/hooks/service
+// (LCHAT_HOOKS_BASE — local dev runs the sidecar on a bare port, no router),
+// cached here by fetchHooksService, which every webhook surface calls first.
+let hooksIngestBase = "";
+let hooksServiceFetched = false;
+const hookIngestURL = (secret) => `${hooksIngestBase || `https://in.${location.host}`}/h/${secret}`;
 // fetchHooksService: the hooks sidecar's service identity ({user_id, public_key},
 // {} when none is provisioned) — the seal target for webhook definitions.
 async function fetchHooksService() {
   try {
     const r = await fetch(`/api/hooks/service?token=${encodeURIComponent(session.token)}`);
-    return r.ok ? await r.json() : null;
+    if (!r.ok) return null;
+    const svc = await r.json();
+    if (svc && typeof svc.ingest_base === "string") hooksIngestBase = svc.ingest_base;
+    hooksServiceFetched = true;
+    return svc;
   } catch {
     return null;
   }
@@ -5376,6 +5385,8 @@ setSetupBridge({
   },
   hooksList: async () => {
     try {
+      // URLs below need the (possibly overridden) ingest base — warm it once.
+      if (!hooksServiceFetched) await fetchHooksService();
       const r = await fetch("/api/hooks", { headers: adminAuth() });
       if (!r.ok) return null;
       const { hooks } = await r.json();

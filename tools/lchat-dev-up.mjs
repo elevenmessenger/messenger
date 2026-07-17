@@ -44,6 +44,16 @@
 // The binary is always rebuilt from the current checkout so code changes take
 // effect on restart. Ctrl-C stops the server but KEEPS the db + config (use
 // --clean to wipe them).
+//
+// It also runs the webhook-ingest sidecar (`lchat hooks run`, docs/webhooks.md)
+// on its own sticky local port — same binary, real provision/encrypt/post path,
+// no router — so the Webhooks app works end-to-end locally: the server is told
+// the port via LCHAT_HOOKS_BASE, making the app display URLs you can curl. The
+// sidecar's service identity persists in .lchat-dev-hooks.json (cleared on any
+// fresh instance, like the dev bot's). --no-hooks skips all of it. Dev-you is
+// seeded as an ADMIN member (grants_admin on the invite + a best-effort role
+// patch for pre-existing instances) so the in-app admin surfaces — Admin,
+// Webhooks — work without the console.
 
 import { spawn, execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, existsSync } from "node:fs";
@@ -65,11 +75,13 @@ import {
   CONFIG_PATH,
   DEFAULT_DB_PATH,
   BOT_SESSION_PATH,
+  HOOKS_SESSION_PATH,
   dbFiles,
   readConfig,
   writeConfig,
   clearConfig,
   clearBotSession,
+  clearHooksSession,
 } from "./dev-config.mjs";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -92,7 +104,9 @@ if (process.argv.includes("-h") || process.argv.includes("--help")) {
       "  --clean         delete .lchat-dev.json + its db files and start fresh\n" +
       "  --onboarding    fresh instance with no buddies or chats (default: Dev Buddy + group chat)\n" +
       "  --port N        override the stored/auto port (changes origin — may drop your browser session)\n" +
-      "  --buddy-name / --group-name  labels used only on a fresh seed\n",
+      "  --buddy-name / --group-name  labels used only on a fresh seed\n" +
+      "  --no-hooks      skip the webhook-ingest sidecar (default: runs it, so the\n" +
+      "                  Webhooks app works end-to-end — curl its printed URL locally)\n",
   );
   process.exit(0);
 }
@@ -102,6 +116,7 @@ const GROUP_NAME = arg("group-name", "Dev chat");
 const explicitPort = arg("port");
 const isOnboarding = process.argv.includes("--onboarding");
 const isClean = process.argv.includes("--clean");
+const wantHooks = !process.argv.includes("--no-hooks");
 
 function log(msg) {
   process.stderr.write(`lchat-dev-up: ${msg}\n`);
@@ -188,14 +203,16 @@ async function seed(base, adminToken) {
   // the same shape shell.js's addDevice() builds — so opening the link signs
   // the browser straight in as this already-provisioned member. We keep the
   // keypair in the config so later runs can re-issue a fresh add-device link
-  // for the same account without re-seeding.
+  // for the same account without re-seeding. grants_admin makes dev-you an
+  // ADMIN member (belt: patchAdminRole braces it) — the in-app admin surfaces
+  // (Admin, Webhooks) all work without the console token.
   const youKp = await generateUserKeypair();
   const youT = randomSecret();
   const youDerived = await deriveInvite(youT);
   const youWrapped = await encrypt(youDerived.wrapKey, { pub: youKp.publicKey, priv: youKp.privateKey });
   const youCreate = await postJSON(
     `${base}/api/admin/key-invites`,
-    { id: youDerived.id, wrapped: youWrapped, claim_hash: youDerived.claimHash },
+    { id: youDerived.id, wrapped: youWrapped, claim_hash: youDerived.claimHash, grants_admin: true },
     admin,
   );
 
@@ -269,12 +286,70 @@ function patchInviteThread(dbPath, inviteId, threadId) {
   }
 }
 
+// Best-effort, idempotent: make dev-you an admin MEMBER (role, not the console
+// token) — the in-app admin surfaces (Admin, Webhooks) gate on it. Fresh seeds
+// get it via the invite's grants_admin; this patch also promotes a "you" from
+// an instance seeded before that existed. Same throwaway-dev-DB caveat as
+// patchInviteThread.
+function patchAdminRole(dbPath, userId) {
+  if (!userId || !SAFE_ID.test(userId)) return;
+  try {
+    execFileSync("sqlite3", [dbPath, `UPDATE users SET role = 'admin' WHERE id = '${userId}';`]);
+  } catch (e) {
+    log(`couldn't grant the admin role (${e.message}) — in-app admin surfaces won't show`);
+  }
+}
+
+// Mint the hooks service-identity invite (only when no session is stored — the
+// sidecar persists its identity like the dev bot does) and spawn
+// `lchat hooks run` on its own local TCP port: the same binary, the real
+// provision → poll → encrypt → post path, just with no router in front. The
+// server is told the port via LCHAT_HOOKS_BASE so the Webhooks app displays
+// URLs that actually work on this machine.
+async function startHooksSidecar(binPath, base, adminToken, hooksPort) {
+  let invite = "";
+  if (!existsSync(HOOKS_SESSION_PATH)) {
+    const T = randomSecret();
+    const derived = await deriveInvite(T);
+    await postJSON(
+      `${base}/api/admin/key-invites`,
+      { label: "Webhooks", id: derived.id, wrapped: "", claim_hash: derived.claimHash, agent: true, hooks_service: true },
+      { "Content-Type": "application/json", Authorization: `Bearer ${adminToken}` },
+    );
+    invite = T;
+    log("minted a hooks service invite (the sidecar claims it on first boot)");
+  }
+  const child = spawn(binPath, ["hooks", "run"], {
+    env: {
+      ...process.env,
+      LCHAT_BASE: base,
+      LCHAT_SESSION: HOOKS_SESSION_PATH,
+      LCHAT_INVITE: invite,
+      LCHAT_SOCKET: "", // never inherit a socket path from the ambient env
+      ADDR: `127.0.0.1:${hooksPort}`,
+    },
+  });
+  child.stdout.pipe(process.stderr);
+  child.stderr.pipe(process.stderr);
+  const deadline = Date.now() + 10_000;
+  while (Date.now() < deadline) {
+    if (child.exitCode !== null) throw new Error(`hooks sidecar exited early (code ${child.exitCode})`);
+    try {
+      if ((await fetch(`http://127.0.0.1:${hooksPort}/healthz`)).ok) return child;
+    } catch {}
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  child.kill();
+  throw new Error("hooks sidecar didn't become ready in time");
+}
+
 async function main() {
   if (isClean) {
     const stale = readConfig();
     const staleDb = stale?.dbPath || DEFAULT_DB_PATH;
     for (const f of dbFiles(staleDb)) rmSync(f, { force: true });
     clearConfig();
+    clearHooksSession();
     log(`cleaned ${path.basename(CONFIG_PATH)} + its db — starting fresh`);
   }
 
@@ -291,20 +366,30 @@ async function main() {
     clearBotSession();
     log("fresh instance — cleared the stored dev-bot session (it'll re-provision)");
   }
+  // Same for the hooks sidecar's service identity.
+  if (!reusing && existsSync(HOOKS_SESSION_PATH)) {
+    clearHooksSession();
+    log("fresh instance — cleared the stored hooks-sidecar session (it'll re-provision)");
+  }
 
   const onboarding = reusing ? existing.mode === "onboarding" : isOnboarding;
   const adminToken = reusing ? existing.adminToken : randomBytes(16).toString("hex");
   const port = explicitPort ? Number(explicitPort) : reusing ? existing.port : await freePort();
   const base = `http://127.0.0.1:${port}`;
+  // The hooks sidecar's port is as sticky as the server's, so webhook URLs
+  // already handed to outside senders keep working across restarts.
+  const hooksPort = wantHooks ? (reusing && existing.hooksPort) || (await freePort()) : null;
 
   const buildDir = mkdtempSync(path.join(tmpdir(), "lchat-dev-"));
   const binPath = path.join(buildDir, "lchat");
 
   let cleaned = false;
   let server;
+  let hooksSidecar;
   const cleanup = () => {
     if (cleaned) return;
     cleaned = true;
+    hooksSidecar?.kill();
     server?.kill();
     // Keep the db + config on purpose — that's what makes restarts reuse them.
     rmSync(buildDir, { recursive: true, force: true });
@@ -319,7 +404,16 @@ async function main() {
   log(`starting server on ${base} (db ${path.basename(dbPath)})...`);
   server = spawn(binPath, [], {
     cwd: buildDir,
-    env: { ...process.env, LCHAT_DB: dbPath, LCHAT_ADMIN_TOKEN: adminToken, ADDR: `127.0.0.1:${port}` },
+    env: {
+      ...process.env,
+      LCHAT_DB: dbPath,
+      LCHAT_ADMIN_TOKEN: adminToken,
+      ADDR: `127.0.0.1:${port}`,
+      // With the sidecar on a bare local port (no router, no in.<host> DNS),
+      // the server tells clients the real ingest base so the Webhooks app
+      // displays URLs that work on this machine.
+      ...(hooksPort ? { LCHAT_HOOKS_BASE: `http://127.0.0.1:${hooksPort}` } : {}),
+    },
   });
   server.stdout.pipe(process.stderr);
   server.stderr.pipe(process.stderr);
@@ -369,12 +463,30 @@ async function main() {
     inviteType = "Regular (user invite)";
   }
 
+  // Dev-you is an admin member (fresh seeds via the invite's grants_admin;
+  // this idempotent patch also promotes a "you" seeded before that existed),
+  // so the in-app admin surfaces — Admin, Webhooks — work out of the box.
+  if (cfg.you?.userId) patchAdminRole(dbPath, cfg.you.userId);
+
+  if (hooksPort) cfg.hooksPort = hooksPort;
   writeConfig(cfg);
+
+  if (hooksPort) {
+    try {
+      hooksSidecar = await startHooksSidecar(binPath, base, adminToken, hooksPort);
+    } catch (e) {
+      // The chat server is still useful without ingest — degrade, loudly.
+      log(`hooks sidecar failed to start (${e.message}) — continuing without webhook ingest`);
+    }
+  }
 
   console.log("");
   console.log(`Server:    ${base}   ${reusing ? "(reused)" : "(fresh)"}`);
   console.log(`Admin:     ${cfg.adminURL}`);
   console.log(`Config:    ${CONFIG_PATH}  (lchat-dev-bot reads this)`);
+  if (hooksSidecar) {
+    console.log(`Webhooks:  http://127.0.0.1:${hooksPort}  (ingest — create one in the app: Apps → Webhooks)`);
+  }
   console.log(`Type:      ${inviteType}`);
   if (cfg.inviteURL) {
     console.log(`Invite ID: ${cfg.inviteId}`);
@@ -392,6 +504,12 @@ async function main() {
     if (reusing) console.log("   (Already signed in from before? Just reload — the link is only if you need it.)");
   }
   console.log("");
+  if (hooksSidecar) {
+    console.log("🪝 Webhook round-trip: open Apps → Webhooks, create one (it deploys within ~10s),");
+    console.log("   then:  curl -X POST -d '{\"hello\":\"world\"}' '<the URL the app shows>'");
+    console.log("   The event lands encrypted in the chosen thread (typed events render only once");
+    console.log("   an app claims them — check the sidecar log lines above to watch delivery).");
+  }
   console.log("Ctrl-C stops the server; the db + config are kept (use --clean to wipe them).");
   console.log("");
 

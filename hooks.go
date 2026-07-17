@@ -66,7 +66,14 @@ func (s *Server) getHooksService(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"user_id": uid, "public_key": s.db.userPublicKey(uid)})
+	resp := map[string]any{"user_id": uid, "public_key": s.db.userPublicKey(uid)}
+	// ingest_base overrides the client's https://in.<host> derivation — set
+	// only where that derivation is wrong (LCHAT_HOOKS_BASE; local dev runs
+	// the sidecar on a bare port with no router in front).
+	if s.hooksBase != "" {
+		resp["ingest_base"] = s.hooksBase
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 // createWebhookHandler mints a webhook: the agent user row (plaintext label,

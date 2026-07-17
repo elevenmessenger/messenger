@@ -647,6 +647,7 @@ Simple command-line interface for common dev tasks. Run from anywhere in the rep
 ./tools/dev run ios                # Run iOS app on simulator
 ./tools/dev alt [slug]             # Build + launch a side-by-side dev alt of the Mac app
 ./tools/dev up                     # Start local dev server (persistent config)
+                                   #  + the webhook-ingest sidecar (--no-hooks skips)
 ./tools/dev seed-mac               # Seed Mac app with dev server credentials
 ./tools/dev link                   # Print dev server sign-in link
 ./tools/dev test                   # Run full test suite (Go + Node)

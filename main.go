@@ -88,11 +88,17 @@ type Server struct {
 	// Upgrade entry; empty on self-hosted/operator instances, which have no
 	// billing surface and show nothing.
 	entitlement string
-	vapidPub    string
-	vapidPriv   string
-	apns        apnsSender // nil unless APNs (direct p8 or relay) is configured
-	maxUpload   int64      // per-upload attachment cap (LCHAT_MAX_UPLOAD_BYTES)
-	blobQuota   int64      // per-instance total blob-bytes ceiling (LCHAT_BLOB_QUOTA_BYTES)
+	// Where this instance's webhook-ingest sidecar is reachable from outside
+	// (LCHAT_HOOKS_BASE, e.g. "http://127.0.0.1:8090" in dev). Empty — the
+	// production default — lets clients derive https://in.<host>; set only
+	// where that derivation is wrong (local dev, unusual fronting). Served as
+	// ingest_base on GET /api/hooks/service; see hooks.go / docs/webhooks.md.
+	hooksBase string
+	vapidPub  string
+	vapidPriv string
+	apns      apnsSender // nil unless APNs (direct p8 or relay) is configured
+	maxUpload int64      // per-upload attachment cap (LCHAT_MAX_UPLOAD_BYTES)
+	blobQuota int64      // per-instance total blob-bytes ceiling (LCHAT_BLOB_QUOTA_BYTES)
 	// blobMirrorKick nudges the blob mirror sweep after an upload
 	// (blobmirror.go, #992). Nil unless the store is mirrored.
 	blobMirrorKick chan struct{}
@@ -307,6 +313,7 @@ func main() {
 		blobQuota:   envBytes("LCHAT_BLOB_QUOTA_BYTES", defaultBlobQuotaBytes),
 		meterURL:    strings.TrimSpace(os.Getenv("LCHAT_METER_URL")),
 		meterToken:  strings.TrimSpace(os.Getenv("LCHAT_METER_TOKEN")),
+		hooksBase:   strings.TrimRight(strings.TrimSpace(os.Getenv("LCHAT_HOOKS_BASE")), "/"),
 		appsDir:     strings.TrimSpace(os.Getenv("LCHAT_APPS_DIR"))}
 	s.brakes = newModBrakes()
 

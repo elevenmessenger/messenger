@@ -380,6 +380,36 @@ func TestWebhookGates(t *testing.T) {
 	}
 }
 
+// TestWebhookIngestBaseOverride: LCHAT_HOOKS_BASE (dev: the sidecar on a bare
+// local port) is echoed as ingest_base on the service endpoint; unset — the
+// production default — omits it so clients derive https://in.<host>.
+func TestWebhookIngestBaseOverride(t *testing.T) {
+	ts, s := newTestServer(t)
+	sess := provisionHooksService(t, ts.URL)
+
+	get := func() map[string]any {
+		t.Helper()
+		resp, err := http.Get(ts.URL + "/api/hooks/service?token=" + sess.Token)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var out map[string]any
+		if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+
+	if out := get(); out["ingest_base"] != nil {
+		t.Errorf("ingest_base = %v with no override, want absent", out["ingest_base"])
+	}
+	s.hooksBase = "http://127.0.0.1:9999"
+	if out := get(); out["ingest_base"] != "http://127.0.0.1:9999" {
+		t.Errorf("ingest_base = %v, want the override", out["ingest_base"])
+	}
+}
+
 // TestWebhookRateLimit drains one webhook's bucket and expects 429 — the
 // sidecar-side dial; the server's message brake backstops it independently.
 func TestWebhookRateLimit(t *testing.T) {
