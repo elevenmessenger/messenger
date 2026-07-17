@@ -56,6 +56,17 @@ jelly router                               # Host → per-team unix socket rever
 - **Sealed client-side search**: word-prefix AND across messages, subjects,
   correspondents, and internal notes, from an index that persists only as
   ciphertext (docs/sealed-search-index.md).
+- **Snooze** (status + `snoozed_until`, a 30s waker reopens lapsed snoozes,
+  Snoozed view, reply-reopens like archived), **new-conversation compose**,
+  and **sealed drafts** — one per member per conversation, sealed in the
+  browser before autosave, restored on open, consumed by send.
+- **Autoresponder** (Jelly's SendAutoresponderJob semantics: new
+  conversations only, full machine-mail header set, never to auto-submitted
+  mail, once per contact per 24h; the sent copy stored sealed and flagged),
+  **forward rules** (`forward_to` action with X-Jelly-Forwarded loop
+  protection), and **spam scoring** (X-Spam-Status/X-Spam-Score against a
+  team-tunable threshold + blocked contacts; spam never threads, exactly
+  like `meets_spam_criteria?`).
 - **Outbound** relayed through Postmark's API with Jelly's threading headers
   (In-Reply-To = previous message, References = the whole prior chain); with
   no `POSTMARK_SERVER_TOKEN` the server runs store-only (what the demo uses).
@@ -104,6 +115,8 @@ Plaintext structure (each with a reason):
 | assignments, ignores, reads | per-member workflow state, ids only |
 | label names + colours | the rules engine applies them server-side |
 | rule definitions | evaluated at ingest — hiding them would be theatre |
+| autoresponder template + spam threshold | the server composes/sends the autoresponse and scores mail unattended at ingest |
+| contact blocked flags, snooze times | workflow structure the server acts on (spam routing, the snooze waker) |
 | member names/emails/roles, mailbox + account address names | roster & routing; same tier as Eleven's plaintext branding |
 | team name | branding, must render pre-key (Eleven's `group_name` precedent) |
 
@@ -128,10 +141,10 @@ Consequences accepted rather than solved (the edges):
   display. The server serves blobs in bulk and never sees a term or a query.
 - **Retroactive rule application is gone** for content conditions — the server
   can't re-read the archive. Rules act at ingest only.
-- **No drafts** (compose lives in the browser until send), no snooze, no
-  autoresponders/forward-rules/spam-scoring (DMARC), no Gmail sync, no
-  bounce handling, no API tokens. All are Jelly features skipped to keep the
-  exploration focused, not blockers discovered.
+- **No Gmail sync, no bounce handling, no API tokens** — Jelly features
+  skipped to keep the exploration focused, not blockers discovered. (Drafts,
+  snooze, new-conversation compose, autoresponders, forward rules, and
+  spam scoring started on this list and have since been built — see below.)
 
 ## The foundation, mapped
 

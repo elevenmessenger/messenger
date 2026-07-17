@@ -88,6 +88,7 @@ func serve() {
 	if err != nil {
 		log.Fatalf("listen: %v", err)
 	}
+	go s.runSnoozeWaker()
 	log.Printf("jelly serving %s on %s (db %s)", s.teamName(), where, *dbPath)
 	srv := &http.Server{Handler: s.handler(), ReadHeaderTimeout: 10 * time.Second}
 	go srv.Serve(ln)
@@ -183,8 +184,12 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("GET /api/boot", s.auth(s.handleBoot))
 	mux.HandleFunc("GET /api/updates", s.auth(s.handleUpdates))
 	mux.HandleFunc("GET /api/conversations", s.auth(s.handleConversations))
+	mux.HandleFunc("POST /api/conversations", s.auth(s.handleCompose))
 	mux.HandleFunc("GET /api/conversations/{id}", s.auth(s.handleConversation))
 	mux.HandleFunc("POST /api/conversations/{id}/read", s.auth(s.handleRead))
+	mux.HandleFunc("POST /api/conversations/{id}/snooze", s.auth(s.handleSnooze))
+	mux.HandleFunc("GET /api/conversations/{id}/draft", s.auth(s.handleDraftGet))
+	mux.HandleFunc("POST /api/conversations/{id}/draft", s.auth(s.handleDraftPut))
 	mux.HandleFunc("POST /api/conversations/{id}/assign", s.auth(s.handleAssign))
 	mux.HandleFunc("POST /api/conversations/{id}/ignore", s.auth(s.handleIgnore))
 	mux.HandleFunc("POST /api/conversations/{id}/status", s.auth(s.handleStatus))
@@ -201,6 +206,8 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("POST /api/rules/{id}", s.auth(s.handleRuleUpdate))
 	mux.HandleFunc("DELETE /api/rules/{id}", s.auth(s.handleRuleDelete))
 	mux.HandleFunc("POST /api/mailboxes", s.auth(s.handleMailboxCreate))
+	mux.HandleFunc("GET /api/settings", s.auth(s.handleSettingsGet))
+	mux.HandleFunc("POST /api/settings", s.adminAuth(s.handleSettingsSet))
 
 	// Membership management (admin/owner members, or the env admin token).
 	mux.HandleFunc("POST /api/invites", s.adminAuth(s.handleInviteCreate))
@@ -393,6 +400,7 @@ func (s *Server) handleUpdates(w http.ResponseWriter, r *http.Request, m *Member
 type conversationRow struct {
 	ID                 int64       `json:"id"`
 	Status             string      `json:"status"`
+	SnoozedUntil       int64       `json:"snoozed_until,omitempty"`
 	SubjectSealed      string      `json:"subject_sealed"`
 	PreviewSealed      string      `json:"preview_sealed"`
 	LastMessageAt      int64       `json:"last_message_at"`
@@ -437,7 +445,7 @@ func (s *Server) handleConversations(w http.ResponseWriter, r *http.Request, m *
 		where = append(where, `c.status='open'`)
 	case "all":
 		where = append(where, `c.status NOT IN ('trash','spam')`)
-	case "archived", "spam", "trash":
+	case "archived", "spam", "trash", "snoozed":
 		where = append(where, `c.status=?`)
 		args = append(args, view)
 	case "sent":
@@ -455,7 +463,7 @@ func (s *Server) handleConversations(w http.ResponseWriter, r *http.Request, m *
 		args = append(args, mb)
 	}
 
-	rows, err := s.db.Query(`SELECT c.id, c.status, c.subject_sealed, c.preview_sealed,
+	rows, err := s.db.Query(`SELECT c.id, c.status, COALESCE(c.snoozed_until,0), c.subject_sealed, c.preview_sealed,
 			COALESCE(c.last_message_at,c.created_at), c.last_message_inbound, c.messages_count,
 			(SELECT COUNT(*) FROM comments cm WHERE cm.conversation_id=c.id),
 			COALESCE((SELECT last_seen_at FROM reads rd WHERE rd.conversation_id=c.id AND rd.member_id=?),0),
@@ -477,7 +485,7 @@ func (s *Server) handleConversations(w http.ResponseWriter, r *http.Request, m *
 		var inbound int
 		var seen int64
 		var contactID int64
-		rows.Scan(&c.ID, &c.Status, &c.SubjectSealed, &c.PreviewSealed, &c.LastMessageAt, &inbound,
+		rows.Scan(&c.ID, &c.Status, &c.SnoozedUntil, &c.SubjectSealed, &c.PreviewSealed, &c.LastMessageAt, &inbound,
 			&c.MessagesCount, &c.CommentsCount, &seen, &contactID)
 		c.LastMessageInbound = inbound == 1
 		c.Unread = c.LastMessageAt > seen
@@ -536,33 +544,36 @@ func (s *Server) handleConversation(w http.ResponseWriter, r *http.Request, m *M
 	var conv struct {
 		ID            int64  `json:"id"`
 		Status        string `json:"status"`
+		SnoozedUntil  int64  `json:"snoozed_until,omitempty"`
 		SubjectSealed string `json:"subject_sealed"`
 		CreatedAt     int64  `json:"created_at"`
 	}
-	err := s.db.QueryRow(`SELECT id,status,subject_sealed,created_at FROM conversations WHERE id=?`, id).
-		Scan(&conv.ID, &conv.Status, &conv.SubjectSealed, &conv.CreatedAt)
+	err := s.db.QueryRow(`SELECT id,status,COALESCE(snoozed_until,0),subject_sealed,created_at FROM conversations WHERE id=?`, id).
+		Scan(&conv.ID, &conv.Status, &conv.SnoozedUntil, &conv.SubjectSealed, &conv.CreatedAt)
 	if err != nil {
 		http.Error(w, "not found", http.StatusNotFound)
 		return
 	}
 
 	type msgRow struct {
-		ID        int64  `json:"id"`
-		Inbound   bool   `json:"inbound"`
-		ContactID int64  `json:"contact_id,omitempty"`
-		MemberID  int64  `json:"member_id,omitempty"`
-		Sealed    string `json:"sealed"`
-		SentAt    int64  `json:"sent_at"`
+		ID           int64  `json:"id"`
+		Inbound      bool   `json:"inbound"`
+		ContactID    int64  `json:"contact_id,omitempty"`
+		MemberID     int64  `json:"member_id,omitempty"`
+		Autoresponse bool   `json:"autoresponse,omitempty"`
+		Sealed       string `json:"sealed"`
+		SentAt       int64  `json:"sent_at"`
 	}
 	msgs := []msgRow{}
-	rows, _ := s.db.Query(`SELECT id,inbound,COALESCE(contact_id,0),COALESCE(member_id,0),sealed,sent_at
+	rows, _ := s.db.Query(`SELECT id,inbound,COALESCE(contact_id,0),COALESCE(member_id,0),autoresponse,sealed,sent_at
 		FROM messages WHERE conversation_id=? ORDER BY sent_at, id`, id)
 	if rows != nil {
 		for rows.Next() {
 			var mr msgRow
-			var inbound int
-			rows.Scan(&mr.ID, &inbound, &mr.ContactID, &mr.MemberID, &mr.Sealed, &mr.SentAt)
+			var inbound, auto int
+			rows.Scan(&mr.ID, &inbound, &mr.ContactID, &mr.MemberID, &auto, &mr.Sealed, &mr.SentAt)
 			mr.Inbound = inbound == 1
+			mr.Autoresponse = auto == 1
 			msgs = append(msgs, mr)
 		}
 		rows.Close()
@@ -707,7 +718,8 @@ var validStatus = map[string]string{
 
 func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request, m *Member) {
 	var req struct {
-		Status string `json:"status"`
+		Status       string `json:"status"`
+		BlockContact bool   `json:"block_contact"` // with status=spam: also block the sender
 	}
 	if !readJSON(w, r, &req) {
 		return
@@ -719,11 +731,154 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request, m *Member)
 	}
 	id := pathID(r)
 	at := now()
-	res, _ := s.db.Exec(`UPDATE conversations SET status=?, status_changed_at=? WHERE id=? AND status != ?`, req.Status, at, id, req.Status)
+	res, _ := s.db.Exec(`UPDATE conversations SET status=?, status_changed_at=?, snoozed_until=NULL WHERE id=? AND status != ?`,
+		req.Status, at, id, req.Status)
 	if n, _ := res.RowsAffected(); n > 0 {
 		s.logActivity(id, kind, m.ID, 0, "", at)
+		if req.Status == "spam" && req.BlockContact {
+			var contactID int64
+			s.db.QueryRow(`SELECT contact_id FROM messages WHERE conversation_id=? AND inbound=1 ORDER BY sent_at DESC LIMIT 1`,
+				id).Scan(&contactID)
+			if contactID != 0 {
+				s.db.Exec(`UPDATE contacts SET blocked=1 WHERE id=?`, contactID)
+				s.logActivity(id, "contact_blocked", m.ID, contactID, "", at)
+			}
+		}
 		s.bump()
 	}
+	writeJSON(w, map[string]bool{"ok": true})
+}
+
+// handleSnooze parks a conversation until a member-chosen time; the waker
+// reopens it (Jelly's snoozed status + ConversationSnooze).
+func (s *Server) handleSnooze(w http.ResponseWriter, r *http.Request, m *Member) {
+	var req struct {
+		Until int64 `json:"until"` // epoch ms
+	}
+	if !readJSON(w, r, &req) {
+		return
+	}
+	at := now()
+	if req.Until <= at {
+		http.Error(w, "snooze time must be in the future", http.StatusBadRequest)
+		return
+	}
+	id := pathID(r)
+	res, _ := s.db.Exec(`UPDATE conversations SET status='snoozed', snoozed_until=?, status_changed_at=? WHERE id=?`,
+		req.Until, at, id)
+	if n, _ := res.RowsAffected(); n > 0 {
+		meta, _ := json.Marshal(map[string]int64{"until": req.Until})
+		s.logActivity(id, "snoozed", m.ID, 0, string(meta), at)
+		s.bump()
+	}
+	writeJSON(w, map[string]bool{"ok": true})
+}
+
+// wakeSnoozed reopens every conversation whose snooze has lapsed; returns how
+// many woke. Called by the sweep goroutine and directly by tests.
+func (s *Server) wakeSnoozed() int {
+	at := now()
+	rows, err := s.db.Query(`SELECT id FROM conversations WHERE status='snoozed' AND snoozed_until IS NOT NULL AND snoozed_until<=?`, at)
+	if err != nil {
+		return 0
+	}
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		rows.Scan(&id)
+		ids = append(ids, id)
+	}
+	rows.Close()
+	for _, id := range ids {
+		s.db.Exec(`UPDATE conversations SET status='open', snoozed_until=NULL, status_changed_at=? WHERE id=?`, at, id)
+		s.logActivity(id, "unsnoozed", 0, 0, `{"cause":"timer"}`, at)
+	}
+	if len(ids) > 0 {
+		s.bump()
+	}
+	return len(ids)
+}
+
+func (s *Server) runSnoozeWaker() {
+	s.wakeSnoozed() // catch up on anything that lapsed while stopped
+	for range time.Tick(30 * time.Second) {
+		s.wakeSnoozed()
+	}
+}
+
+// ---- drafts: sealed in the browser, one per member per conversation ----------
+
+func (s *Server) handleDraftGet(w http.ResponseWriter, r *http.Request, m *Member) {
+	var sealed string
+	var updatedAt int64
+	s.db.QueryRow(`SELECT sealed, updated_at FROM drafts WHERE conversation_id=? AND member_id=?`,
+		pathID(r), m.ID).Scan(&sealed, &updatedAt)
+	writeJSON(w, map[string]any{"sealed": sealed, "updated_at": updatedAt})
+}
+
+func (s *Server) handleDraftPut(w http.ResponseWriter, r *http.Request, m *Member) {
+	var req struct {
+		Sealed string `json:"sealed"` // empty = discard
+	}
+	if !readJSON(w, r, &req) {
+		return
+	}
+	id := pathID(r)
+	if req.Sealed == "" {
+		s.db.Exec(`DELETE FROM drafts WHERE conversation_id=? AND member_id=?`, id, m.ID)
+	} else {
+		if !s.conversationExists(id) {
+			http.Error(w, "not found", http.StatusNotFound)
+			return
+		}
+		s.db.Exec(`INSERT INTO drafts(conversation_id,member_id,sealed,updated_at) VALUES(?,?,?,?)
+			ON CONFLICT(conversation_id,member_id) DO UPDATE SET sealed=excluded.sealed, updated_at=excluded.updated_at`,
+			id, m.ID, req.Sealed, now())
+	}
+	// No bump: a draft is the one piece of state that's private to a member,
+	// and autosave shouldn't make every other client refetch.
+	writeJSON(w, map[string]bool{"ok": true})
+}
+
+// ---- team settings (autoresponder, spam threshold) -----------------------------
+
+func (s *Server) handleSettingsGet(w http.ResponseWriter, r *http.Request, m *Member) {
+	writeJSON(w, map[string]any{
+		"autoresponder_enabled": s.getConfig("autoresponder_enabled") == "1",
+		"autoresponder_subject": s.getConfig("autoresponder_subject"),
+		"autoresponder_body":    s.getConfig("autoresponder_body"),
+		"spam_threshold":        s.spamThreshold(),
+		"relay":                 s.postmarkToken != "",
+	})
+}
+
+func (s *Server) handleSettingsSet(w http.ResponseWriter, r *http.Request, m *Member) {
+	var req struct {
+		AutoresponderEnabled *bool    `json:"autoresponder_enabled"`
+		AutoresponderSubject *string  `json:"autoresponder_subject"`
+		AutoresponderBody    *string  `json:"autoresponder_body"`
+		SpamThreshold        *float64 `json:"spam_threshold"`
+	}
+	if !readJSON(w, r, &req) {
+		return
+	}
+	if req.AutoresponderEnabled != nil {
+		v := "0"
+		if *req.AutoresponderEnabled {
+			v = "1"
+		}
+		s.setConfig("autoresponder_enabled", v)
+	}
+	if req.AutoresponderSubject != nil {
+		s.setConfig("autoresponder_subject", strings.TrimSpace(*req.AutoresponderSubject))
+	}
+	if req.AutoresponderBody != nil {
+		s.setConfig("autoresponder_body", strings.TrimSpace(*req.AutoresponderBody))
+	}
+	if req.SpamThreshold != nil && *req.SpamThreshold > 0 {
+		s.setConfig("spam_threshold", strconv.FormatFloat(*req.SpamThreshold, 'f', -1, 64))
+	}
+	s.bump()
 	writeJSON(w, map[string]bool{"ok": true})
 }
 
@@ -877,6 +1032,8 @@ type ruleReq struct {
 	AssignMemberID    int64  `json:"action_assign_member_id"`
 	Archive           bool   `json:"action_archive"`
 	MarkSpam          bool   `json:"action_mark_spam"`
+	BlockContact      bool   `json:"block_contact"`
+	ForwardTo         string `json:"forward_to"`
 	Conditions        []struct {
 		CriteriaType  string `json:"criteria_type"`
 		CriteriaValue string `json:"criteria_value"`
@@ -908,7 +1065,11 @@ func (r *ruleReq) validate() string {
 			return "condition value required"
 		}
 	}
-	if r.AddLabelID == 0 && r.MailboxID == 0 && r.AssignMemberID == 0 && !r.Archive && !r.MarkSpam {
+	r.ForwardTo = strings.TrimSpace(r.ForwardTo)
+	if r.ForwardTo != "" && !strings.Contains(r.ForwardTo, "@") {
+		return "forward address must be an email address"
+	}
+	if r.AddLabelID == 0 && r.MailboxID == 0 && r.AssignMemberID == 0 && !r.Archive && !r.MarkSpam && r.ForwardTo == "" {
 		return "a rule needs at least one action"
 	}
 	return ""
@@ -931,10 +1092,10 @@ func (s *Server) handleRuleCreate(w http.ResponseWriter, r *http.Request, m *Mem
 		return
 	}
 	res, err := s.db.Exec(`INSERT INTO rules(description,condition_operator,active,action_add_label_id,action_mailbox_id,
-		replace_default_mailbox,action_assign_member_id,action_archive,action_mark_spam,created_at)
-		VALUES(?,?,1,?,?,?,?,?,?,?)`,
+		replace_default_mailbox,action_assign_member_id,action_archive,action_mark_spam,block_contact,forward_to,created_at)
+		VALUES(?,?,1,?,?,?,?,?,?,?,?,?)`,
 		req.Description, req.ConditionOperator, nz(req.AddLabelID), nz(req.MailboxID), b2i(req.ReplaceDefault),
-		nz(req.AssignMemberID), b2i(req.Archive), b2i(req.MarkSpam), now())
+		nz(req.AssignMemberID), b2i(req.Archive), b2i(req.MarkSpam), b2i(req.BlockContact), req.ForwardTo, now())
 	if err != nil {
 		http.Error(w, "create failed", http.StatusBadRequest)
 		return
@@ -976,9 +1137,9 @@ func (s *Server) handleRuleUpdate(w http.ResponseWriter, r *http.Request, m *Mem
 		active = b2i(*req.Active)
 	}
 	s.db.Exec(`UPDATE rules SET description=?, condition_operator=?, active=?, action_add_label_id=?, action_mailbox_id=?,
-		replace_default_mailbox=?, action_assign_member_id=?, action_archive=?, action_mark_spam=? WHERE id=?`,
+		replace_default_mailbox=?, action_assign_member_id=?, action_archive=?, action_mark_spam=?, block_contact=?, forward_to=? WHERE id=?`,
 		req.Description, req.ConditionOperator, active, nz(req.AddLabelID), nz(req.MailboxID), b2i(req.ReplaceDefault),
-		nz(req.AssignMemberID), b2i(req.Archive), b2i(req.MarkSpam), id)
+		nz(req.AssignMemberID), b2i(req.Archive), b2i(req.MarkSpam), b2i(req.BlockContact), req.ForwardTo, id)
 	s.db.Exec(`DELETE FROM rule_conditions WHERE rule_id=?`, id)
 	for _, c := range req.Conditions {
 		s.db.Exec(`INSERT INTO rule_conditions(rule_id,criteria_type,criteria_value,match_mode) VALUES(?,?,?,?)`,

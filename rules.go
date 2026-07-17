@@ -10,6 +10,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"regexp"
 	"strings"
 )
@@ -32,13 +33,15 @@ type rule struct {
 	AssignMemberID    int64           `json:"action_assign_member_id,omitempty"`
 	Archive           bool            `json:"action_archive,omitempty"`
 	MarkSpam          bool            `json:"action_mark_spam,omitempty"`
+	BlockContact      bool            `json:"block_contact,omitempty"`
+	ForwardTo         string          `json:"forward_to,omitempty"`
 	Conditions        []ruleCondition `json:"conditions"`
 }
 
 func (s *Server) loadRules(activeOnly bool) []rule {
 	q := `SELECT id,description,condition_operator,active,
 		COALESCE(action_add_label_id,0),COALESCE(action_mailbox_id,0),replace_default_mailbox,
-		COALESCE(action_assign_member_id,0),action_archive,action_mark_spam FROM rules`
+		COALESCE(action_assign_member_id,0),action_archive,action_mark_spam,block_contact,forward_to FROM rules`
 	if activeOnly {
 		q += ` WHERE active=1`
 	}
@@ -50,10 +53,10 @@ func (s *Server) loadRules(activeOnly bool) []rule {
 	var out []rule
 	for rows.Next() {
 		var r rule
-		var active, replace, archive, spam int
+		var active, replace, archive, spam, block int
 		rows.Scan(&r.ID, &r.Description, &r.ConditionOperator, &active, &r.AddLabelID, &r.MailboxID,
-			&replace, &r.AssignMemberID, &archive, &spam)
-		r.Active, r.ReplaceDefault, r.Archive, r.MarkSpam = active == 1, replace == 1, archive == 1, spam == 1
+			&replace, &r.AssignMemberID, &archive, &spam, &block, &r.ForwardTo)
+		r.Active, r.ReplaceDefault, r.Archive, r.MarkSpam, r.BlockContact = active == 1, replace == 1, archive == 1, spam == 1, block == 1
 		out = append(out, r)
 	}
 	for i := range out {
@@ -132,9 +135,10 @@ func ruleMatches(r rule, e *inboundEmail) bool {
 }
 
 // applyRules runs every active rule against a just-ingested inbound message,
-// in Jelly's action order: mailbox move, assign, label, archive, spam.
-// Activities carry {"rule_id":N} so the trail shows "Jelly (rule)" as actor.
-func (s *Server) applyRules(convID, msgID int64, e *inboundEmail, at int64) {
+// in Jelly's action order: mailbox move, assign, label, archive, forward,
+// spam (± block the sender). Activities carry {"rule_id":N} so the trail
+// shows the rule as actor.
+func (s *Server) applyRules(convID, msgID, contactID int64, e *inboundEmail, at int64) {
 	for _, r := range s.loadRules(true) {
 		if !ruleMatches(r, e) {
 			continue
@@ -165,9 +169,47 @@ func (s *Server) applyRules(convID, msgID int64, e *inboundEmail, at int64) {
 			s.db.Exec(`UPDATE conversations SET status='archived', status_changed_at=? WHERE id=? AND status='open'`, at, convID)
 			s.logActivity(convID, "archived", 0, 0, string(meta), at)
 		}
+		if r.ForwardTo != "" && !e.Forwarded {
+			s.forwardMessage(convID, r, e, at)
+		}
 		if r.MarkSpam {
 			s.db.Exec(`UPDATE conversations SET status='spam', status_changed_at=? WHERE id=?`, at, convID)
 			s.logActivity(convID, "marked_spam", 0, 0, string(meta), at)
+			if r.BlockContact && contactID != 0 {
+				s.db.Exec(`UPDATE contacts SET blocked=1 WHERE id=?`, contactID)
+				s.logActivity(convID, "contact_blocked", 0, contactID, string(meta), at)
+			}
 		}
 	}
+}
+
+// forwardMessage relays a copy of a just-ingested message to an external
+// address (Jelly's action_forward/ForwardMessageJob). The relayed copy
+// carries X-Jelly-Forwarded so a copy that loops back is never re-forwarded,
+// plus auto-submitted markers so the far side doesn't autorespond to it.
+// Store-only mode (no Postmark token) skips it — there is nothing to relay
+// with.
+func (s *Server) forwardMessage(convID int64, r rule, e *inboundEmail, at int64) {
+	if s.postmarkToken == "" {
+		return
+	}
+	var fromEmail, fromName string
+	s.db.QueryRow(`SELECT email,name FROM account_addresses ORDER BY id LIMIT 1`).Scan(&fromEmail, &fromName)
+	if fromEmail == "" {
+		return
+	}
+	p := &postmarkOutbound{
+		From:     fmt.Sprintf("%s <%s>", firstNonEmpty(fromName, s.teamName()), fromEmail),
+		To:       r.ForwardTo,
+		Subject:  "Fwd: " + cleanSubject(e.Subject),
+		HtmlBody: e.HTML,
+		TextBody: e.Text,
+	}
+	addHeader(p, "X-Jelly-Forwarded", "true")
+	addHeader(p, "Auto-Submitted", "auto-forwarded")
+	if err := s.relayPostmark(p); err != nil {
+		return // forwarding is best-effort; the message itself already landed
+	}
+	fmeta, _ := json.Marshal(map[string]any{"rule_id": r.ID, "forward_to": r.ForwardTo})
+	s.logActivity(convID, "message_auto_forwarded", 0, 0, string(fmeta), at)
 }

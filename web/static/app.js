@@ -184,7 +184,7 @@ function renderSearchGroup(g, terms) {
 // ---- sidebar ------------------------------------------------------------------
 
 const VIEWS = [
-  ["inbox", "Inbox"], ["all", "All Mail"], ["sent", "Sent"],
+  ["inbox", "Inbox"], ["all", "All Mail"], ["sent", "Sent"], ["snoozed", "Snoozed"],
   ["archived", "Archived"], ["spam", "Spam"], ["trash", "Trash"],
 ];
 
@@ -219,7 +219,9 @@ function renderSidebar() {
   );
 
   $("side-foot").replaceChildren(
+    sideItem("New conversation", false, showComposeModal),
     sideItem("Rules", false, showRulesModal),
+    sideItem("Settings", false, showSettingsModal),
     sideItem("Labels…", false, showLabelsModal),
     sideItem("Members", false, showMembersModal),
     sideItem(`Sign out (${state.boot.me.name})`, false, signOut)
@@ -355,7 +357,10 @@ async function renderDetail(opts = {}) {
   head.replaceChildren(
     el("h2", { class: "detail-subject" }, subject),
     el("div", { class: "detail-meta" },
-      el("span", { class: "status-badge" }, conversation.status),
+      el("span", { class: "status-badge" },
+        conversation.status === "snoozed" && conversation.snoozed_until
+          ? `snoozed until ${fullTime(conversation.snoozed_until)}`
+          : conversation.status),
       ...(summary.label_ids || []).map((lid) => {
         const l = labelById(lid);
         return l ? el("span", { class: `chip label-${l.color}` }, l.name) : null;
@@ -376,6 +381,9 @@ async function renderDetail(opts = {}) {
       conversation.status === "open"
         ? el("button", { class: "action", onclick: () => act("status", { status: "archived" }) }, "Archive")
         : el("button", { class: "action", onclick: () => act("status", { status: "open" }) }, "Reopen"),
+      conversation.status === "open"
+        ? el("button", { class: "action", onclick: showSnoozeModal }, "Snooze…")
+        : null,
       el("button", { class: "action", onclick: () => act("status", { status: "spam" }) }, "Spam"),
       el("button", { class: "action", onclick: () => act("status", { status: "trash" }) }, "Trash"),
     ),
@@ -406,13 +414,14 @@ async function renderMessage(m, contacts) {
   const body = await unseal(m.sealed);
   const who = m.inbound
     ? ((body?.from?.name) || contacts?.[m.contact_id]?.email || "unknown sender")
-    : `${memberName(m.member_id)}`;
+    : (m.autoresponse ? "Autoresponder" : `${memberName(m.member_id)}`);
   const detailLine = body
     ? `${body.from?.email || ""}${body.to?.length ? " → " + body.to.map((t) => t.email).join(", ") : ""}`
     : "";
   const card = el("div", { class: "msg-card" + (m.inbound ? "" : " outbound") },
     el("div", { class: "msg-head" },
       el("span", { class: "msg-who" }, who),
+      m.autoresponse ? el("span", { class: "chip assignee-chip" }, "auto") : null,
       el("span", { class: "msg-detail" }, detailLine),
       el("span", { class: "msg-time", title: fullTime(m.sent_at) }, relTime(m.sent_at)),
     ),
@@ -487,6 +496,11 @@ function describeActivity(a) {
     case "marked_spam": return `${actor} marked this as spam`;
     case "ignored": return `${actor} said “not mine”`;
     case "moved_mailbox": return `${actor} moved this to ${mailboxById(a.object_id)?.name || "a mailbox"}`;
+    case "snoozed": return `${actor} snoozed this${meta.until ? " until " + fullTime(meta.until) : ""}`;
+    case "unsnoozed": return "Snooze ended";
+    case "autoresponse_sent": return "Autoresponse sent";
+    case "message_auto_forwarded": return `A rule forwarded this to ${meta.forward_to || "an address"}`;
+    case "contact_blocked": return `${actor} blocked the sender`;
     default: return null; // message events render as cards
   }
 }
@@ -544,6 +558,33 @@ function renderComposer(subject, messages, contacts) {
     sendBtn.textContent = mode === "reply" ? "Send" : "Add note";
   }
 
+  // Drafts: sealed in this browser before upload, one per member per
+  // conversation, restored here and consumed by a successful send.
+  const draftConvID = state.openId;
+  let draftTimer;
+  let draftRestored = false;
+  api.get(`/api/conversations/${draftConvID}/draft`).then(async (d) => {
+    if (!d.sealed || state.openId !== draftConvID || text.value) return;
+    const draft = await unseal(d.sealed);
+    if (!draft) return;
+    if (draft.to) toInput.value = draft.to;
+    text.value = draft.text || "";
+    draftRestored = true;
+    status.textContent = "Draft restored.";
+  }).catch(() => {});
+  text.addEventListener("input", () => {
+    if (mode !== "reply") return;
+    clearTimeout(draftTimer);
+    draftTimer = setTimeout(async () => {
+      try {
+        const value = text.value.trim();
+        const sealed = value ? await sealForPub(state.boot.team.pub, { to: toInput.value, text: text.value }) : "";
+        await api.post(`/api/conversations/${draftConvID}/draft`, { sealed });
+        if (draftRestored && !value) draftRestored = false;
+      } catch {}
+    }, 1200);
+  });
+
   async function submit(archive) {
     const value = text.value.trim();
     if (!value) return;
@@ -581,6 +622,7 @@ function renderComposer(subject, messages, contacts) {
         });
       }
       text.value = "";
+      clearTimeout(draftTimer);
       await loadList();
       await openConversation(state.openId, { silent: true });
     } catch (err) {
@@ -724,6 +766,8 @@ async function showRulesModal() {
     ...state.boot.mailboxes.map((mb) => el("option", { value: mb.id }, "move to: " + mb.name)));
   const archiveCb = el("input", { type: "checkbox" });
   const spamCb = el("input", { type: "checkbox" });
+  const blockCb = el("input", { type: "checkbox" });
+  const forwardTo = el("input", { type: "text", placeholder: "forward to address (optional)", "aria-label": "Forward to" });
   const status = el("p", { class: "inline-note", role: "status" });
 
   function describeRule(r) {
@@ -733,7 +777,8 @@ async function showRulesModal() {
     if (r.action_assign_member_id) actions.push("assign " + memberName(r.action_assign_member_id));
     if (r.action_mailbox_id) actions.push("move to " + (mailboxById(r.action_mailbox_id)?.name || "?"));
     if (r.action_archive) actions.push("archive");
-    if (r.action_mark_spam) actions.push("mark spam");
+    if (r.forward_to) actions.push("forward to " + r.forward_to);
+    if (r.action_mark_spam) actions.push("mark spam" + (r.block_contact ? " + block sender" : ""));
     return `${parts.join(r.condition_operator === "any_conditions" ? " OR " : " AND ")} → ${actions.join(", ")}`;
   }
 
@@ -764,7 +809,9 @@ async function showRulesModal() {
     el("div", { class: "form-row" }, el("button", { class: "ghost", onclick: addCondRow }, "+ condition")),
     el("div", { class: "form-row" }, labelSel, assignSel),
     el("div", { class: "form-row" }, mailboxSel,
-      el("label", {}, archiveCb, " archive"), el("label", {}, spamCb, " mark as spam")),
+      el("label", {}, archiveCb, " archive"), el("label", {}, spamCb, " mark as spam"),
+      el("label", {}, blockCb, " block sender")),
+    el("div", { class: "form-row" }, forwardTo),
     el("div", { class: "form-row" },
       el("button", {
         class: "primary", onclick: async () => {
@@ -782,12 +829,134 @@ async function showRulesModal() {
               replace_default_mailbox: Number(mailboxSel.value) > 0,
               action_archive: archiveCb.checked,
               action_mark_spam: spamCb.checked,
+              block_contact: blockCb.checked,
+              forward_to: forwardTo.value.trim(),
             });
             showRulesModal();
           } catch (err) { status.textContent = err.message; }
         },
       }, "Create rule")),
     status);
+}
+
+function showSnoozeModal() {
+  const nineAM = (daysAhead) => {
+    const d = new Date();
+    d.setDate(d.getDate() + daysAhead);
+    d.setHours(9, 0, 0, 0);
+    return d.getTime();
+  };
+  const nextMonday = () => {
+    const d = new Date();
+    const days = ((8 - d.getDay()) % 7) || 7;
+    return nineAM(days);
+  };
+  const options = [
+    ["Later today", Date.now() + 3 * 3_600_000],
+    ["Tomorrow morning", nineAM(1)],
+    ["Next week", nextMonday()],
+  ];
+  const close = modal("Snooze until…",
+    ...options.map(([label, until]) =>
+      el("div", { class: "list-row" },
+        el("span", { class: "grow" }, label),
+        el("span", { class: "muted" }, fullTime(until)),
+        el("button", { class: "action", onclick: async () => {
+          await act("snooze", { until });
+          close();
+        } }, "Snooze"),
+      )),
+    el("p", { class: "inline-note" }, "Snoozed conversations leave the inbox and come back on their own — or sooner, if the contact replies."));
+}
+
+function showComposeModal() {
+  const addrs = state.boot.account_addresses || [];
+  const fromSel = el("select", { "aria-label": "Send as" },
+    ...addrs.map((a) => el("option", { value: a.id }, `${a.name ? a.name + " " : ""}<${a.email}>`)));
+  const toInput = el("input", { type: "text", placeholder: "to@example.com", "aria-label": "To" });
+  const subjectInput = el("input", { type: "text", placeholder: "Subject", "aria-label": "Subject" });
+  const text = el("textarea", { placeholder: "Write your message…", "aria-label": "Message", rows: "8" });
+  text.style.width = "100%";
+  const status = el("p", { class: "inline-note", role: "status" });
+  const send = el("button", { class: "primary" }, "Send");
+  send.addEventListener("click", async () => {
+    const to = toInput.value.split(",").map((s) => s.trim()).filter(Boolean).map((email) => ({ email }));
+    const subject = subjectInput.value.trim();
+    const value = text.value.trim();
+    const addr = addrs.find((a) => a.id === Number(fromSel.value)) || addrs[0];
+    if (!to.length || !subject || !value || !addr) {
+      status.textContent = "Recipient, subject, and message are all required.";
+      return;
+    }
+    send.disabled = true;
+    try {
+      let html = textToHTML(value);
+      const sig = (await unseal(state.boot.me.signature_sealed))?.html;
+      if (sig) html += `<p>--</p><p>${sig}</p>`;
+      const sealed = await sealForPub(state.boot.team.pub, {
+        subject,
+        from: { email: addr.email, name: `${state.boot.me.name} (${addr.name || state.boot.team.name})` },
+        to, text: value, html,
+      });
+      const res = await api.post("/api/conversations", {
+        from_address_id: addr.id, to, subject, text: value, html, sealed,
+      });
+      close();
+      await loadList();
+      await openConversation(res.id);
+    } catch (err) {
+      status.textContent = "Failed: " + err.message;
+      send.disabled = false;
+    }
+  });
+  const close = modal("New conversation",
+    el("div", { class: "form-row" }, el("span", { class: "muted" }, "From"), fromSel),
+    el("div", { class: "form-row" }, el("span", { class: "muted" }, "To"), toInput),
+    el("div", { class: "form-row" }, subjectInput),
+    text,
+    el("div", { class: "form-row" }, send,
+      state.boot.relay ? null : el("span", { class: "muted" }, "Relay is off — this will be stored, not emailed.")),
+    status);
+  subjectInput.style.flex = toInput.style.flex = "1";
+}
+
+async function showSettingsModal() {
+  const settings = await api.get("/api/settings");
+  const enabled = el("input", { type: "checkbox" });
+  enabled.checked = settings.autoresponder_enabled;
+  const subject = el("input", { type: "text", placeholder: "Autoresponse subject (default: Re: their subject)", value: settings.autoresponder_subject || "" });
+  const body = el("textarea", { rows: "4", placeholder: "Thanks for getting in touch — we'll reply within a day." });
+  body.value = settings.autoresponder_body || "";
+  body.style.width = "100%";
+  const threshold = el("input", { type: "number", step: "0.5", min: "0.5", value: String(settings.spam_threshold) });
+  threshold.style.width = "5em";
+  const status = el("p", { class: "inline-note", role: "status" });
+  modal("Team settings",
+    el("h3", {}, "Autoresponder"),
+    el("p", { class: "inline-note" },
+      "The template is one of the few things the server stores readable: it has to compose and send the reply on its own when mail arrives. Sent autoresponses are sealed like any other message."),
+    el("div", { class: "form-row" }, el("label", {}, enabled, " reply automatically to new conversations")),
+    el("div", { class: "form-row" }, subject),
+    body,
+    el("h3", {}, "Spam"),
+    el("div", { class: "form-row" },
+      el("label", {}, "Mark as spam when the upstream filter score reaches "), threshold),
+    el("div", { class: "form-row" },
+      el("button", { class: "primary", onclick: async () => {
+        try {
+          await api.post("/api/settings", {
+            autoresponder_enabled: enabled.checked,
+            autoresponder_subject: subject.value,
+            autoresponder_body: body.value,
+            spam_threshold: Number(threshold.value) || undefined,
+          });
+          status.textContent = "Saved.";
+        } catch (err) {
+          status.textContent = err.status === 401 ? "Only admins can change team settings." : "Failed: " + err.message;
+        }
+      } }, "Save settings")),
+    status);
+  subject.style.flex = "1";
 }
 
 async function showMembersModal() {

@@ -39,7 +39,11 @@ Single static Go binary, pure-Go SQLite, frontend compiled in.
 - `crypto.go` — server-side sealing; `openSealed` exists for tests/CLI only.
 - `inbound.go` — Postmark webhook + the shared ingest pipeline (threading,
   contacts, sealing). `rules.go` — the rules engine, ingest-time only.
-- `send.go` — outbound reply relay + threading headers.
+- `send.go` — outbound reply relay, new-conversation compose + threading
+  headers. `autorespond.go` — the autoresponder (its template is deliberately
+  server-readable — it sends unattended at ingest — like rule definitions).
+  Drafts and snooze live in `main.go` beside the other conversation actions;
+  drafts are sealed in the browser and never plaintext on the wire.
 - `demo.go` — `jelly demo`: ingests `lazyatom/jelly`'s `db/demo-data/*.json`
   through the real pipeline (fixtures mirrored in `testdata/demo/`).
 - `search.go` — the sealed search index's one server surface: a rowid-paged

@@ -208,11 +208,34 @@ func migrate(db *sql.DB) error {
 			sealed_bytes BLOB NOT NULL,
 			created_at INTEGER NOT NULL
 		)`,
+		// One private draft per member per conversation, sealed IN THE BROWSER
+		// before upload — like internal notes, draft text never transits the
+		// server in plaintext. Cleared on send.
+		`CREATE TABLE IF NOT EXISTS drafts (
+			conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+			member_id INTEGER NOT NULL REFERENCES members(id) ON DELETE CASCADE,
+			sealed TEXT NOT NULL,
+			updated_at INTEGER NOT NULL,
+			PRIMARY KEY (conversation_id, member_id)
+		)`,
 	}
 	for _, s := range stmts {
 		if _, err := db.Exec(s); err != nil {
 			return fmt.Errorf("migrate: %w\n%s", err, s)
 		}
+	}
+	// Additive column migrations, Eleven's pattern: run after the CREATE set
+	// so new code deploys safely over an existing team database. A duplicate-
+	// column error just means the column already landed — ignored.
+	for _, a := range []string{
+		`ALTER TABLE conversations ADD COLUMN snoozed_until INTEGER`,
+		`ALTER TABLE contacts ADD COLUMN blocked INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE contacts ADD COLUMN last_autoresponse_at INTEGER`,
+		`ALTER TABLE rules ADD COLUMN forward_to TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE rules ADD COLUMN block_contact INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE messages ADD COLUMN autoresponse INTEGER NOT NULL DEFAULT 0`,
+	} {
+		db.Exec(a)
 	}
 	return nil
 }

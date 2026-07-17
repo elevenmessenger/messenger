@@ -1,0 +1,367 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
+
+// fakePostmark points the relay at a capture server for the duration of a
+// test and hands the Server a token so relay paths are live.
+func fakePostmark(t *testing.T, s *Server) *[]postmarkOutbound {
+	t.Helper()
+	var captured []postmarkOutbound
+	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var p postmarkOutbound
+		json.NewDecoder(r.Body).Decode(&p)
+		captured = append(captured, p)
+		w.Write([]byte(`{"MessageID":"x"}`))
+	}))
+	t.Cleanup(fake.Close)
+	old := postmarkAPI
+	postmarkAPI = fake.URL
+	t.Cleanup(func() { postmarkAPI = old })
+	s.postmarkToken = "fake-token"
+	return &captured
+}
+
+func header(p postmarkOutbound, name string) string {
+	for _, h := range p.Headers {
+		if h.Name == name {
+			return h.Value
+		}
+	}
+	return ""
+}
+
+func webhookWithHeaders(t *testing.T, ts *httptest.Server, messageID, from, subject, text string, extra map[string]string) {
+	t.Helper()
+	headers := fmt.Sprintf(`[{"Name":"Message-ID","Value":"<%s>"}`, messageID)
+	for k, v := range extra {
+		headers += fmt.Sprintf(`,{"Name":%q,"Value":%q}`, k, v)
+	}
+	headers += "]"
+	payload := fmt.Sprintf(`{
+		"FromFull":{"Email":"%s","Name":"Sender Name"},
+		"ToFull":[{"Email":"support@acme.test"}],
+		"Subject":"%s",
+		"MessageID":"pm-%s",
+		"Date":"Mon, 2 Jun 2025 09:12:45 +0000",
+		"TextBody":"%s",
+		"Headers":%s
+	}`, from, subject, messageID, text, headers)
+	if code := postWebhook(t, ts, payload); code != 200 {
+		t.Fatalf("webhook: %d", code)
+	}
+}
+
+func TestSnoozeAndWake(t *testing.T) {
+	ts, s, tok, _ := newTestServer(t)
+	postWebhook(t, ts, postmarkPayload("sn1@ext", "", "", "carlos@construccion.test", "Snooze me", "later please"))
+	var convID int64
+	s.db.QueryRow(`SELECT id FROM conversations`).Scan(&convID)
+
+	until := now() + 3600_000
+	resp := postJSON(t, fmt.Sprintf("%s/api/conversations/%d/snooze", ts.URL, convID), tok, map[string]int64{"until": until})
+	if resp.StatusCode != 200 {
+		t.Fatalf("snooze: %d", resp.StatusCode)
+	}
+	resp.Body.Close()
+
+	var out struct {
+		Conversations []conversationRow `json:"conversations"`
+	}
+	getJSON(t, ts.URL+"/api/conversations?view=inbox", tok, &out)
+	if len(out.Conversations) != 0 {
+		t.Fatal("snoozed conversation still in inbox")
+	}
+	getJSON(t, ts.URL+"/api/conversations?view=snoozed", tok, &out)
+	if len(out.Conversations) != 1 || out.Conversations[0].SnoozedUntil != until {
+		t.Fatalf("snoozed view: %+v", out.Conversations)
+	}
+
+	// Past snoozes must be rejected.
+	resp = postJSON(t, fmt.Sprintf("%s/api/conversations/%d/snooze", ts.URL, convID), tok, map[string]int64{"until": now() - 1000})
+	if resp.StatusCode != 400 {
+		t.Fatalf("past snooze accepted: %d", resp.StatusCode)
+	}
+	resp.Body.Close()
+
+	// Lapse the snooze and let the waker reopen it.
+	s.db.Exec(`UPDATE conversations SET snoozed_until=? WHERE id=?`, now()-1, convID)
+	if n := s.wakeSnoozed(); n != 1 {
+		t.Fatalf("wakeSnoozed woke %d", n)
+	}
+	var status string
+	s.db.QueryRow(`SELECT status FROM conversations WHERE id=?`, convID).Scan(&status)
+	if status != "open" {
+		t.Fatalf("after wake: %q", status)
+	}
+	var kind string
+	s.db.QueryRow(`SELECT kind FROM activities WHERE conversation_id=? AND kind='unsnoozed'`, convID).Scan(&kind)
+	if kind != "unsnoozed" {
+		t.Fatal("wake did not log unsnoozed")
+	}
+
+	// A new inbound reply also reopens a snoozed conversation (archived-path
+	// behaviour extends to snoozed: it isn't discarded, so it threads).
+	postJSON(t, fmt.Sprintf("%s/api/conversations/%d/snooze", ts.URL, convID), tok, map[string]int64{"until": now() + 3600_000}).Body.Close()
+	postWebhook(t, ts, postmarkPayload("sn2@ext", "sn1@ext", "", "carlos@construccion.test", "Re: Snooze me", "hello again"))
+	var convCount int
+	s.db.QueryRow(`SELECT COUNT(*) FROM conversations`).Scan(&convCount)
+	if convCount != 1 {
+		t.Fatalf("reply to snoozed did not thread: %d conversations", convCount)
+	}
+}
+
+func TestComposeNewConversation(t *testing.T) {
+	ts, s, tok, priv := newTestServer(t)
+	captured := fakePostmark(t, s)
+
+	sealed, _ := sealJSON(s.teamPub(), sealedMessage{Subject: "Outreach", HTML: "<p>Hello!</p>", From: emailAddr{Email: "support@acme.test"}})
+	resp := postJSON(t, ts.URL+"/api/conversations", tok, map[string]any{
+		"from_address_id": 1,
+		"to":              []emailAddr{{Email: "new.lead@example.test", Name: "New Lead"}},
+		"subject":         "Outreach",
+		"text":            "Hello!",
+		"html":            "<p>Hello!</p>",
+		"sealed":          sealed,
+	})
+	if resp.StatusCode != 200 {
+		t.Fatalf("compose: %d", resp.StatusCode)
+	}
+	var res struct {
+		ID int64 `json:"id"`
+	}
+	json.NewDecoder(resp.Body).Decode(&res)
+	resp.Body.Close()
+
+	if len(*captured) != 1 || (*captured)[0].To != "New Lead <new.lead@example.test>" {
+		t.Fatalf("relay payload: %+v", *captured)
+	}
+	var subjectSealed string
+	s.db.QueryRow(`SELECT subject_sealed FROM conversations WHERE id=?`, res.ID).Scan(&subjectSealed)
+	pt, err := openSealed(priv, subjectSealed)
+	if err != nil || !strings.Contains(string(pt), "Outreach") {
+		t.Fatalf("subject not sealed round-trippable: %v %s", err, pt)
+	}
+	var n int
+	s.db.QueryRow(`SELECT COUNT(*) FROM contacts WHERE email='new.lead@example.test'`).Scan(&n)
+	if n != 1 {
+		t.Fatal("outbound recipient did not become a contact")
+	}
+	// The new conversation appears in Sent and threads a reply back in.
+	var out struct {
+		Conversations []conversationRow `json:"conversations"`
+	}
+	getJSON(t, ts.URL+"/api/conversations?view=sent", tok, &out)
+	if len(out.Conversations) != 1 {
+		t.Fatalf("sent view: %d rows", len(out.Conversations))
+	}
+	var outboundMsgID string
+	s.db.QueryRow(`SELECT message_id FROM messages WHERE conversation_id=?`, res.ID).Scan(&outboundMsgID)
+	postWebhook(t, ts, postmarkPayload("cr1@ext", outboundMsgID, "", "new.lead@example.test", "Re: Outreach", "tell me more"))
+	var convCount int
+	s.db.QueryRow(`SELECT COUNT(*) FROM conversations`).Scan(&convCount)
+	if convCount != 1 {
+		t.Fatal("reply to composed conversation did not thread")
+	}
+}
+
+func TestDraftsSealedRoundTrip(t *testing.T) {
+	ts, s, tok, _ := newTestServer(t)
+	postWebhook(t, ts, postmarkPayload("d1@ext", "", "", "carlos@construccion.test", "Draft target", "hi"))
+	var convID int64
+	s.db.QueryRow(`SELECT id FROM conversations`).Scan(&convID)
+
+	sealed, _ := sealJSON(s.teamPub(), map[string]string{"to": "carlos@construccion.test", "text": "half-written"})
+	postJSON(t, fmt.Sprintf("%s/api/conversations/%d/draft", ts.URL, convID), tok, map[string]string{"sealed": sealed}).Body.Close()
+
+	var d struct {
+		Sealed string `json:"sealed"`
+	}
+	getJSON(t, fmt.Sprintf("%s/api/conversations/%d/draft", ts.URL, convID), tok, &d)
+	if d.Sealed != sealed {
+		t.Fatal("draft did not round-trip verbatim")
+	}
+	if strings.Contains(d.Sealed, "half-written") {
+		t.Fatal("draft stored in plaintext")
+	}
+
+	// A second member has no draft here — drafts are private per member.
+	resp := postJSON(t, ts.URL+"/api/invites", tok, map[string]string{"email": "mike@acme.test"})
+	var inv struct {
+		Token string `json:"token"`
+	}
+	json.NewDecoder(resp.Body).Decode(&inv)
+	resp.Body.Close()
+	resp = postJSON(t, ts.URL+"/api/join", "", map[string]string{"token": inv.Token, "name": "Mike", "email": "mike@acme.test"})
+	var joined struct {
+		MemberToken string `json:"member_token"`
+	}
+	json.NewDecoder(resp.Body).Decode(&joined)
+	resp.Body.Close()
+	getJSON(t, fmt.Sprintf("%s/api/conversations/%d/draft", ts.URL, convID), joined.MemberToken, &d)
+	if d.Sealed != "" {
+		t.Fatal("draft leaked across members")
+	}
+
+	// Sending a reply consumes the sender's draft.
+	replySealed, _ := sealJSON(s.teamPub(), sealedMessage{HTML: "<p>done</p>"})
+	postJSON(t, fmt.Sprintf("%s/api/conversations/%d/reply", ts.URL, convID), tok, map[string]any{
+		"from_address_id": 1,
+		"to":              []emailAddr{{Email: "carlos@construccion.test"}},
+		"subject":         "Re: Draft target",
+		"html":            "<p>done</p>",
+		"sealed":          replySealed,
+	}).Body.Close()
+	getJSON(t, fmt.Sprintf("%s/api/conversations/%d/draft", ts.URL, convID), tok, &d)
+	if d.Sealed != "" {
+		t.Fatal("send did not consume the draft")
+	}
+}
+
+func TestAutoresponder(t *testing.T) {
+	ts, s, _, priv := newTestServer(t)
+	captured := fakePostmark(t, s)
+	s.setConfig("autoresponder_enabled", "1")
+	s.setConfig("autoresponder_body", "Thanks — we'll get back to you within a day.")
+
+	webhookWithHeaders(t, ts, "ar1@ext", "diane@probuilders.test", "Broken hinge", "it squeaks", nil)
+	if len(*captured) != 1 {
+		t.Fatalf("expected 1 autoresponse relay, got %d", len(*captured))
+	}
+	ar := (*captured)[0]
+	if header(ar, "Auto-Submitted") != "auto-replied" || header(ar, "X-Jelly-Autoresponse") != "true" {
+		t.Fatalf("autoresponse missing machine-mail headers: %+v", ar.Headers)
+	}
+	if header(ar, "In-Reply-To") != "<ar1@ext>" {
+		t.Fatalf("autoresponse not threaded: %q", header(ar, "In-Reply-To"))
+	}
+	// Stored sealed, flagged, threaded into the conversation.
+	var sealed string
+	var auto int
+	s.db.QueryRow(`SELECT sealed, autoresponse FROM messages WHERE inbound=0`).Scan(&sealed, &auto)
+	if auto != 1 {
+		t.Fatal("stored autoresponse not flagged")
+	}
+	if pt, err := openSealed(priv, sealed); err != nil || !strings.Contains(string(pt), "within a day") {
+		t.Fatalf("autoresponse not sealed properly: %v", err)
+	}
+
+	// Cooldown: a second fresh conversation from the same contact within 24h
+	// gets no second autoresponse.
+	webhookWithHeaders(t, ts, "ar2@ext", "diane@probuilders.test", "Another thing", "also this", nil)
+	if len(*captured) != 1 {
+		t.Fatalf("cooldown violated: %d relays", len(*captured))
+	}
+	// A reply into the same conversation isn't a new conversation → none.
+	webhookWithHeaders(t, ts, "ar3@ext", "richard@maintenance.test", "Re: hi", "reply", map[string]string{"In-Reply-To": "<ar1@ext>"})
+	if len(*captured) != 1 {
+		t.Fatalf("autoresponded to a threaded reply: %d relays", len(*captured))
+	}
+	// Auto-submitted mail never gets one (loop breaker).
+	webhookWithHeaders(t, ts, "ar4@ext", "noreply@robot.test", "Out of office", "away", map[string]string{"Auto-Submitted": "auto-replied"})
+	if len(*captured) != 1 {
+		t.Fatalf("autoresponded to auto-submitted mail: %d relays", len(*captured))
+	}
+}
+
+func TestForwardRule(t *testing.T) {
+	ts, s, _, _ := newTestServer(t)
+	captured := fakePostmark(t, s)
+	res, _ := s.db.Exec(`INSERT INTO rules(description,condition_operator,active,forward_to,created_at)
+		VALUES('escalate','all_conditions',1,'boss@elsewhere.test',?)`, now())
+	ruleID, _ := res.LastInsertId()
+	s.db.Exec(`INSERT INTO rule_conditions(rule_id,criteria_type,criteria_value,match_mode) VALUES(?,?,?,?)`,
+		ruleID, "subject_contains", "urgent", "contains")
+
+	webhookWithHeaders(t, ts, "fw1@ext", "carlos@construccion.test", "URGENT: hammer", "help", nil)
+	if len(*captured) != 1 {
+		t.Fatalf("forward rule relayed %d times", len(*captured))
+	}
+	fw := (*captured)[0]
+	if fw.To != "boss@elsewhere.test" || !strings.HasPrefix(fw.Subject, "Fwd: ") || header(fw, "X-Jelly-Forwarded") != "true" {
+		t.Fatalf("forward payload wrong: %+v", fw)
+	}
+	var kind string
+	s.db.QueryRow(`SELECT kind FROM activities WHERE kind='message_auto_forwarded'`).Scan(&kind)
+	if kind == "" {
+		t.Fatal("forward not logged")
+	}
+
+	// A forwarded copy that loops back is never re-forwarded.
+	webhookWithHeaders(t, ts, "fw2@ext", "someone@else.test", "URGENT: loop", "loop", map[string]string{"X-Jelly-Forwarded": "true"})
+	if len(*captured) != 1 {
+		t.Fatalf("forward loop: %d relays", len(*captured))
+	}
+	// Non-matching mail is not forwarded.
+	webhookWithHeaders(t, ts, "fw3@ext", "someone@else.test", "calm question", "hi", nil)
+	if len(*captured) != 1 {
+		t.Fatalf("forwarded non-matching mail: %d relays", len(*captured))
+	}
+}
+
+func TestSpamScoringAndBlockedContacts(t *testing.T) {
+	ts, s, tok, _ := newTestServer(t)
+
+	// Over-threshold filter score → fresh conversation lands in spam, unthreaded.
+	webhookWithHeaders(t, ts, "sp1@ext", "carlos@construccion.test", "Totally legit", "first mail", nil)
+	webhookWithHeaders(t, ts, "sp2@ext", "spammy@spam.test", "WIN BIG", "prize inside",
+		map[string]string{"X-Spam-Status": "Yes, score=7.5 required=5.0"})
+	var status string
+	s.db.QueryRow(`SELECT c.status FROM conversations c JOIN messages m ON m.conversation_id=c.id WHERE m.message_id='sp2@ext'`).Scan(&status)
+	if status != "spam" {
+		t.Fatalf("high score not spammed: %q", status)
+	}
+	// Under threshold stays open.
+	webhookWithHeaders(t, ts, "sp3@ext", "fine@ok.test", "Mild", "hello",
+		map[string]string{"X-Spam-Status": "No, score=1.2 required=5.0"})
+	s.db.QueryRow(`SELECT c.status FROM conversations c JOIN messages m ON m.conversation_id=c.id WHERE m.message_id='sp3@ext'`).Scan(&status)
+	if status != "open" {
+		t.Fatalf("low score spammed: %q", status)
+	}
+	// A spam-scored reply to a real thread must NOT thread into it.
+	webhookWithHeaders(t, ts, "sp4@ext", "spammy2@spam.test", "Re: Totally legit", "gotcha",
+		map[string]string{"In-Reply-To": "<sp1@ext>", "X-Spam-Status": "Yes, score=9.0"})
+	var convCount int
+	s.db.QueryRow(`SELECT COUNT(*) FROM conversations`).Scan(&convCount)
+	if convCount != 4 {
+		t.Fatalf("spam threaded into a conversation: %d conversations", convCount)
+	}
+
+	// Manual spam + block: the sender's next mail goes straight to spam.
+	var legitConv int64
+	s.db.QueryRow(`SELECT conversation_id FROM messages WHERE message_id='sp1@ext'`).Scan(&legitConv)
+	postJSON(t, fmt.Sprintf("%s/api/conversations/%d/status", ts.URL, legitConv), tok,
+		map[string]any{"status": "spam", "block_contact": true}).Body.Close()
+	var blocked int
+	s.db.QueryRow(`SELECT blocked FROM contacts WHERE email='carlos@construccion.test'`).Scan(&blocked)
+	if blocked != 1 {
+		t.Fatal("manual block did not mark the contact")
+	}
+	webhookWithHeaders(t, ts, "sp5@ext", "carlos@construccion.test", "One more thing", "please", nil)
+	s.db.QueryRow(`SELECT c.status FROM conversations c JOIN messages m ON m.conversation_id=c.id WHERE m.message_id='sp5@ext'`).Scan(&status)
+	if status != "spam" {
+		t.Fatalf("blocked contact's mail not spammed: %q", status)
+	}
+
+	// Settings: threshold is team-tunable and gated to admins.
+	resp := postJSON(t, ts.URL+"/api/settings", tok, map[string]any{"spam_threshold": 2.0})
+	if resp.StatusCode != 200 {
+		t.Fatalf("owner couldn't set settings: %d", resp.StatusCode)
+	}
+	resp.Body.Close()
+	if s.spamThreshold() != 2.0 {
+		t.Fatalf("threshold not applied: %v", s.spamThreshold())
+	}
+	webhookWithHeaders(t, ts, "sp6@ext", "borderline@x.test", "Meh", "hmm",
+		map[string]string{"X-Spam-Status": "No, score=3.0"})
+	s.db.QueryRow(`SELECT c.status FROM conversations c JOIN messages m ON m.conversation_id=c.id WHERE m.message_id='sp6@ext'`).Scan(&status)
+	if status != "spam" {
+		t.Fatalf("lowered threshold not honoured: %q", status)
+	}
+}

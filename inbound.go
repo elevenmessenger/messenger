@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -47,6 +48,10 @@ type inboundEmail struct {
 	HTML        string
 	Date        time.Time
 	Attachments []inAttachment
+
+	AutoSubmitted bool     // Auto-Submitted / Precedence / X-Jelly-Autoresponse — never autorespond back
+	Forwarded     bool     // X-Jelly-Forwarded — a forward rule's own output; never re-forward
+	SpamScore     *float64 // parsed from X-Spam-Status/X-Spam-Score when the upstream filter set one
 }
 
 // sealedMessage is the shape inside every messages.sealed blob — the contract
@@ -69,6 +74,7 @@ type attachmentRef struct {
 }
 
 var reFwdPrefix = regexp.MustCompile(`(?i)^\s*((re|fwd?|aw)\s*:\s*)+`)
+var reSpamScore = regexp.MustCompile(`score=(-?[0-9.]+)`)
 
 // cleanSubject collapses stacked reply/forward prefixes the way Jelly's
 // remove_redundant_prefix_modifiers does: "RE: Re: Fwd: Hi" → "Re: Hi".
@@ -151,45 +157,56 @@ func (s *Server) ingestInbound(e *inboundEmail) (convID, msgID int64, isNew bool
 		at = now()
 	}
 
+	// Spam short-circuits threading, exactly as Jelly's meets_spam_criteria?
+	// does: a blocked sender or an over-threshold filter score forces a fresh
+	// conversation created straight into the spam view.
+	spam := s.contactBlocked(contactID) || (e.SpamScore != nil && *e.SpamScore >= s.spamThreshold())
+
 	// Threading: In-Reply-To first, then the newest stored message whose
-	// Message-ID appears in References.
+	// Message-ID appears in References. Spam never threads.
 	var prevRowID int64
 	var status string
-	if e.InReplyTo != "" {
-		s.db.QueryRow(`SELECT id, conversation_id FROM messages WHERE message_id=? ORDER BY created_at DESC LIMIT 1`,
-			e.InReplyTo).Scan(&prevRowID, &convID)
-	}
-	if convID == 0 && len(e.References) > 0 {
-		refs := make([]string, 0, len(e.References))
-		args := make([]any, 0, len(e.References))
-		for _, r := range e.References {
-			if r = normalizeMessageID(r); r != "" {
-				refs = append(refs, "?")
-				args = append(args, r)
+	if !spam {
+		if e.InReplyTo != "" {
+			s.db.QueryRow(`SELECT id, conversation_id FROM messages WHERE message_id=? ORDER BY created_at DESC LIMIT 1`,
+				e.InReplyTo).Scan(&prevRowID, &convID)
+		}
+		if convID == 0 && len(e.References) > 0 {
+			refs := make([]string, 0, len(e.References))
+			args := make([]any, 0, len(e.References))
+			for _, r := range e.References {
+				if r = normalizeMessageID(r); r != "" {
+					refs = append(refs, "?")
+					args = append(args, r)
+				}
+			}
+			if len(refs) > 0 {
+				s.db.QueryRow(`SELECT id, conversation_id FROM messages WHERE message_id IN (`+strings.Join(refs, ",")+
+					`) ORDER BY created_at DESC LIMIT 1`, args...).Scan(&prevRowID, &convID)
 			}
 		}
-		if len(refs) > 0 {
-			s.db.QueryRow(`SELECT id, conversation_id FROM messages WHERE message_id IN (`+strings.Join(refs, ",")+
-				`) ORDER BY created_at DESC LIMIT 1`, args...).Scan(&prevRowID, &convID)
-		}
-	}
-	if convID != 0 {
-		s.db.QueryRow(`SELECT status FROM conversations WHERE id=?`, convID).Scan(&status)
-		if status == "trash" || status == "spam" {
-			// A reply into a discarded conversation starts fresh (Jelly's
-			// discarded? check) rather than resurrecting the trash.
-			convID, prevRowID = 0, 0
+		if convID != 0 {
+			s.db.QueryRow(`SELECT status FROM conversations WHERE id=?`, convID).Scan(&status)
+			if status == "trash" || status == "spam" {
+				// A reply into a discarded conversation starts fresh (Jelly's
+				// discarded? check) rather than resurrecting the trash.
+				convID, prevRowID = 0, 0
+			}
 		}
 	}
 
 	if convID == 0 {
 		isNew = true
+		newStatus := "open"
+		if spam {
+			newStatus = "spam"
+		}
 		subjectSealed, serr := sealJSON(s.teamPub(), map[string]string{"subject": cleanSubject(e.Subject)})
 		if serr != nil {
 			return 0, 0, false, serr
 		}
-		res, ierr := s.db.Exec(`INSERT INTO conversations(subject_sealed,status,created_at) VALUES(?, 'open', ?)`,
-			subjectSealed, at)
+		res, ierr := s.db.Exec(`INSERT INTO conversations(subject_sealed,status,created_at) VALUES(?, ?, ?)`,
+			subjectSealed, newStatus, at)
 		if ierr != nil {
 			return 0, 0, false, ierr
 		}
@@ -257,9 +274,27 @@ func (s *Server) ingestInbound(e *inboundEmail) (convID, msgID int64, isNew bool
 	}
 	s.logActivity(convID, kind, 0, 0, "", at)
 
-	s.applyRules(convID, msgID, e, at)
+	s.applyRules(convID, msgID, contactID, e, at)
+	if isNew && !spam && !e.AutoSubmitted {
+		s.maybeAutorespond(convID, msgID, contactID, e, at)
+	}
 	s.bump()
 	return convID, msgID, isNew, nil
+}
+
+func (s *Server) contactBlocked(contactID int64) bool {
+	var blocked int
+	s.db.QueryRow(`SELECT blocked FROM contacts WHERE id=?`, contactID).Scan(&blocked)
+	return blocked == 1
+}
+
+// spamThreshold: filter scores at or above this mark a fresh conversation as
+// spam (Jelly's default_spam_score_threshold). Team-tunable in settings.
+func (s *Server) spamThreshold() float64 {
+	if v, err := strconv.ParseFloat(s.getConfig("spam_threshold"), 64); err == nil && v > 0 {
+		return v
+	}
+	return 5.0
 }
 
 // ---- Postmark inbound webhook ----------------------------------------------
@@ -330,6 +365,34 @@ func (p *postmarkInbound) toInboundEmail() *inboundEmail {
 		e.Date = t
 	} else {
 		e.Date = time.Now()
+	}
+	// Loop-breakers and machine-mail markers (Jelly's SendAutoresponderJob
+	// suppression set): anything auto-submitted never gets an autoresponse.
+	if v := strings.ToLower(p.header("Auto-Submitted")); v != "" && v != "no" {
+		e.AutoSubmitted = true
+	}
+	switch strings.ToLower(p.header("Precedence")) {
+	case "auto_reply", "bulk", "list", "junk":
+		e.AutoSubmitted = true
+	}
+	if p.header("X-Jelly-Autoresponse") != "" || p.header("X-Autoreply") != "" {
+		e.AutoSubmitted = true
+	}
+	if p.header("X-Jelly-Forwarded") != "" {
+		e.Forwarded = true
+	}
+	// Upstream spam filter verdicts: "X-Spam-Status: Yes, score=7.2 ..." or a
+	// bare "X-Spam-Score: 7.2".
+	if v := p.header("X-Spam-Status"); v != "" {
+		if m := reSpamScore.FindStringSubmatch(v); m != nil {
+			if f, err := strconv.ParseFloat(m[1], 64); err == nil {
+				e.SpamScore = &f
+			}
+		}
+	} else if v := p.header("X-Spam-Score"); v != "" {
+		if f, err := strconv.ParseFloat(strings.TrimSpace(v), 64); err == nil {
+			e.SpamScore = &f
+		}
 	}
 	for _, a := range p.Attachments {
 		content, err := base64.StdEncoding.DecodeString(a.Content)
