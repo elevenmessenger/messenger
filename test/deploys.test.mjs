@@ -65,23 +65,16 @@ test("GitHub's `conclusion` and a bare `state` are understood too", () => {
   assert.equal(b.items[0].status, "passed");
 });
 
-test("a failure speaks up in the feed; a success stays a quiet action line", () => {
-  const fail = app.groupFeedMessage(delivery('{"status":"failed","project":"api"}'));
-  assert.match(fail.text, /api failed to deploy/);
-  assert.ok(!fail.action, "a red build should be a real message, not a /me line");
-
-  const ok = app.groupFeedMessage(delivery('{"status":"success","project":"api"}'));
-  assert.match(ok.text, /deployed api/);
-  assert.equal(ok.action, true, "a green build should not interrupt the conversation");
-});
-
-test("only a failure previews + lights the unread dot", () => {
-  const red = delivery('{"status":"failed","project":"api"}');
-  const green = delivery('{"status":"success","project":"api"}');
-  assert.match(app.preview(red), /failed/);
-  assert.equal(app.preview(green), null);
-  assert.equal(app.unread(red), true);
-  assert.equal(app.unread(green), false);
+test("silent in the chat by default — no feed line, no preview, no unread dot", () => {
+  // The app acts on events by updating its own board (render), never by
+  // touching the conversation. Because the shell resolves these hooks by GLOBAL
+  // type ownership — not by whether the app was added to a thread — implementing
+  // any of them would leak Deploys' voice into every group a webhooks.deploys
+  // event reaches. Their ABSENCE is the contract; assert it stays absent.
+  assert.equal(typeof app.groupFeedMessage, "undefined");
+  assert.equal(typeof app.chatMessage, "undefined");
+  assert.equal(typeof app.preview, "undefined");
+  assert.equal(typeof app.unread, "undefined");
 });
 
 test("an unrecognised payload is still recorded, just without a verdict", () => {
@@ -89,7 +82,6 @@ test("an unrecognised payload is still recorded, just without a verdict", () => 
   const s = fold(undefined, delivery('{"weird":"shape"}'));
   assert.equal(s.items.length, 1);
   assert.equal(s.items[0].status, "");
-  assert.equal(app.unread(delivery('{"weird":"shape"}')), false);
 });
 
 test("a non-JSON body doesn't throw — it just gets no verdict", () => {
@@ -141,7 +133,6 @@ test("the board stays bounded, keeping the newest", () => {
 
 test("someone else's webhook namespace is not ours to fold", () => {
   const other = { ...delivery('{"status":"failed"}'), type: "webhooks.github" };
-  assert.equal(app.groupFeedMessage(other), null);
   const s = fold({ items: [] }, other);
   assert.equal(s.items.length, 0, "an unclaimed type must leave state untouched");
 });

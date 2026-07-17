@@ -88,6 +88,7 @@ async function paint(el, ctx) {
     clearTimeout(refreshTimer);
     refreshTimer = null;
   }
+  stopAllLogTimers(); // a repaint rebuilds the cards, so any open log panels go with them
   el.textContent = "";
   const root = document.createElement("div");
   root.className = N.cls("root");
@@ -124,6 +125,7 @@ async function paint(el, ctx) {
   ctx.onCleanup(() => {
     if (refreshTimer) clearTimeout(refreshTimer);
     refreshTimer = null;
+    stopAllLogTimers();
   });
   if (rows === null) {
     list.appendChild(para("Couldn't load webhooks — try again in a moment."));
@@ -196,7 +198,7 @@ function hookCard(hk, el, ctx) {
   logs.type = "button";
   logs.textContent = "View events";
   logs.setAttribute("aria-label", `View recent deliveries for ${hk.name}`);
-  logs.onclick = () => showEventLog(hk, card);
+  logs.onclick = () => showEventLog(hk, card, ctx);
   actions.appendChild(logs);
 
   const remove = document.createElement("button");
@@ -331,45 +333,87 @@ function show(elm, text, isErr) {
 // bridge with a key this admin already holds. Which means a webhook aimed at a
 // chat this admin isn't in genuinely cannot be shown, and says so.
 const LOG_LIMIT = 5;
+// Poll cadence for an open deliveries panel. A webhook fires on human/CI time,
+// not machine time, so a few seconds is plenty to feel live without hammering
+// the thread read. Each open panel owns one interval, tracked so it's cancelled
+// when the panel closes OR the whole pane unmounts (registered in paint).
+const LOG_POLL_MS = 4000;
+const logTimers = new Set();
 
-async function showEventLog(hk, card) {
+function stopAllLogTimers() {
+  for (const t of logTimers) clearInterval(t);
+  logTimers.clear();
+}
+
+function stopLogPolling(log) {
+  if (log && log._timer) {
+    clearInterval(log._timer);
+    logTimers.delete(log._timer);
+    log._timer = null;
+  }
+}
+
+async function showEventLog(hk, card, ctx) {
   const existing = card.querySelector("." + N.cls("log"));
   if (existing) {
-    existing.remove(); // the button toggles
+    stopLogPolling(existing);
+    existing.remove(); // the button toggles the panel shut
     return;
   }
 
   const log = document.createElement("div");
   log.className = N.cls("log");
-
   const title = document.createElement("h4");
   title.textContent = `Recent deliveries — webhooks.${hk.ns}`;
   const status = para("Reading…");
-  log.append(title, status);
-  card.appendChild(log);
-
-  const r = await setupBridge().hooksEvents({ threadId: hk.threadId, ns: hk.ns, limit: LOG_LIMIT });
-
-  if (!r || r.unreadable) {
-    // Honest, not a shrug: name why, and what would fix it.
-    status.textContent = `Deliveries land in ${hk.target}, which you're not in — so they're encrypted to a key you don't hold. Join that chat to see them.`;
-    return;
-  }
-  if (r.error) {
-    status.textContent = r.error;
-    return;
-  }
-  if (!r.events.length) {
-    status.textContent = `Nothing yet in the last ${r.scanned.toLocaleString()} ${r.scanned === 1 ? "message" : "messages"} of ${hk.target}. Send a request to the URL above and reopen this.`;
-    return;
-  }
-
-  status.textContent = `The ${r.events.length === 1 ? "only delivery" : `${r.events.length} most recent deliveries`} in the last ${r.scanned.toLocaleString()} ${r.scanned === 1 ? "message" : "messages"} of ${hk.target}.`;
-
   const list = document.createElement("ul");
   list.className = N.cls("log-list");
-  for (const evt of r.events) list.appendChild(deliveryRow(evt));
-  log.appendChild(list);
+  log.append(title, status, list);
+  card.appendChild(log);
+
+  // Highest delivery id currently drawn — so a poll that finds nothing new is a
+  // no-op instead of a rebuild (no flicker, scroll position kept).
+  let drawnNewest = null;
+
+  // One read + repaint. Returns whether it's worth polling again: an unreadable
+  // webhook (a chat this admin isn't in) never will be, so we stop.
+  const refresh = async () => {
+    const r = await setupBridge().hooksEvents({ threadId: hk.threadId, ns: hk.ns, limit: LOG_LIMIT });
+    if (!log.isConnected) return false; // panel closed while the read was in flight
+    if (!r || r.unreadable) {
+      status.textContent = `Deliveries land in ${hk.target}, which you're not in — so they're encrypted to a key you don't hold. Join that chat to see them.`;
+      return false;
+    }
+    if (r.error) {
+      status.textContent = r.error; // transient (network) — keep polling
+      return true;
+    }
+    const scanned = `last ${r.scanned.toLocaleString()} ${r.scanned === 1 ? "message" : "messages"} of ${hk.target}`;
+    if (!r.events.length) {
+      status.textContent = `Nothing yet in the ${scanned}. Send a request to the URL above — new deliveries show up here on their own.`;
+      list.textContent = "";
+      drawnNewest = null;
+      return true;
+    }
+    status.textContent = `The ${r.events.length === 1 ? "only delivery" : `${r.events.length} most recent deliveries`} in the ${scanned} — updating live.`;
+    const newest = r.events.reduce((m, e) => Math.max(m, e.id || 0), 0);
+    if (newest !== drawnNewest) {
+      drawnNewest = newest;
+      list.textContent = "";
+      for (const evt of r.events) list.appendChild(deliveryRow(evt));
+    }
+    return true;
+  };
+
+  if (!(await refresh()) || !log.isConnected) return; // unreadable or already closed — no timer
+  const timer = setInterval(async () => {
+    if (!log.isConnected || !(await refresh())) stopLogPolling(log);
+  }, LOG_POLL_MS);
+  log._timer = timer;
+  logTimers.add(timer);
+  // Belt-and-braces: paint() also clears these, but register here too so a pane
+  // that unmounts between paints can't leak an interval.
+  if (ctx && ctx.onCleanup) ctx.onCleanup(() => stopLogPolling(log));
 }
 
 // One delivery: when, what came in, and the body — the three things you check

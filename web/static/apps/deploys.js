@@ -85,21 +85,19 @@ export const app = defineApp({
   // /me-style action line), and an unrecognised payload stays quiet but honest.
   // This hook — NOT chatMessage — is what keeps the app a takeover with a feed
   // voice, instead of growing a whole Chat view (apps/README.md § Companion).
-  groupFeedMessage(e) {
-    if (e.type !== HOOK_TYPE) return null;
-    const d = readDelivery(e);
-    if (verdict(d) === "fail") return { text: `🚨 ${subject(d)} failed to deploy` };
-    if (verdict(d) === "ok") return { text: `deployed ${subject(d)}`, action: true };
-    return { text: `got a ${d.method} from ${d.from || "a webhook"}`, action: true };
-  },
-
-  // A failed deploy should light the chat list; a green one shouldn't nag.
-  preview(e) {
-    if (e.type !== HOOK_TYPE) return null;
-    const d = readDelivery(e);
-    return verdict(d) === "fail" ? `🚨 ${subject(d)} failed to deploy` : null;
-  },
-  unread: (e) => e.type === HOOK_TYPE && verdict(readDelivery(e)) === "fail",
+  // Deliberately SILENT in the chat by default — no groupFeedMessage, no
+  // preview, no unread. A webhook can be chatty (many deliveries), and this is a
+  // status board, not a firehose in the conversation: it "acts" on each event by
+  // updating its own Interface view (render below), which repaints live as
+  // events fold. Nothing touches the group's feed, preview line, or unread dot.
+  //
+  // This matters at the FRAMEWORK level, not just as taste: the shell resolves
+  // preview/unread/feed hooks by GLOBAL type ownership (apps.js appPreview /
+  // appUnread / foldGroupAppEventBubble → typeOwner.get(type)), NOT by whether
+  // this app was added to the thread. So a groupFeedMessage here would fire in
+  // EVERY group any webhooks.deploys event reaches, even ones that never added
+  // Deploys. Staying silent is the only way to keep "no output unless you opened
+  // the board" true. An app that genuinely wants a feed line opts in knowingly.
 
   styles: `
 .${N.cls("pane")} { padding: 12px 14px; }
