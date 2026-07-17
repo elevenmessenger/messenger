@@ -670,8 +670,8 @@ completions: {
   utility app is the exception because it has no instance or state to load: its
   provider is global and receives `undefined` state. The built-in Emoji app uses
   exactly this shape to contribute the curated catalogue to `:` — custom Unicode
-  emoji need no special app API. Refreshing dynamic data (e.g. GitHub's cached
-  issues) is the app surface's job, not the typeahead's.
+  emoji need no special app API. Refreshing dynamic data (for example a
+  connected-service cache) is the app surface's job, not the typeahead's.
 
 ## The events map & the reducer
 

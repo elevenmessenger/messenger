@@ -80,70 +80,15 @@ let filterText = "";
 let busy = false;
 let autoLoading = false;
 
-// TEMP (#616 prototype testing) — canned completion candidates, shaped like
-// folded state, so "#" can be tried without a GitHub connection. DELETE this
-// and the two TEMP lines in the spec below before merging.
-const DUMMY_GH = {
-  fetchedAt: 1,
-  repos: [
-    { full_name: "elevenmessenger/messenger", description: "The app", html_url: "https://github.com/elevenmessenger/messenger" },
-    { full_name: "elevenmessenger/integrations", description: "Integration manifests", html_url: "https://github.com/elevenmessenger/integrations" },
-    { full_name: "elevenmessenger/releases", description: "Mac releases + appcast", html_url: "https://github.com/elevenmessenger/releases" },
-  ],
-  issues: {
-    "elevenmessenger/messenger": {
-      fetchedAt: 2,
-      items: [
-        { number: 616, title: "App custom completions", html_url: "https://github.com/elevenmessenger/messenger/issues/616" },
-        { number: 405, title: "Dissolve the scope enum into capability flags", html_url: "https://github.com/elevenmessenger/messenger/issues/405" },
-        { number: 227, title: "Quiet apps — commands answer in place", html_url: "https://github.com/elevenmessenger/messenger/issues/227" },
-      ],
-    },
-    "elevenmessenger/integrations": {
-      fetchedAt: 1,
-      items: [{ number: 12, title: "Add a Linear manifest", html_url: "https://github.com/elevenmessenger/integrations/issues/12" }],
-    },
-  },
-};
-
 export const app = defineApp({
   name: "github",
   title: "GitHub",
   glyph: "🐙",
   logo: LOGO_GITHUB,
-  places: ["you", "chat"], // TEMP (#616 prototype testing): lets GitHub be added to a group so "#" has a composer to appear in — restore ["you"] with DUMMY_GH.
+  places: ["you"],
   // Only listed in New chat once GitHub is linked (shell.js gates on this).
   requiresService: "github",
   initialState: () => ({ repos: [], fetchedAt: 0, issues: {} }),
-
-  // "#" composer completions: reference a cached issue/PR ("#123", "#fix the")
-  // or repository ("#messenger") from the thread's already-fetched state —
-  // never a live call, so candidates are as fresh as the last Refresh (the
-  // refresh strategy is deliberately pinned for now, issue #616). Inserts the
-  // html_url, which reads as a link and unfurls into a preview card. Issues
-  // lead (most recently fetched repo first), repos follow.
-  completions: {
-    trigger: "#",
-    items(state, query) {
-      const q = (query || "").toLowerCase();
-      const s = DUMMY_GH; // TEMP (#616 prototype testing): was `state || {}` — restore before merging.
-      void state;
-      const out = [];
-      const issues = s.issues || {};
-      const repoKeys = Object.keys(issues).sort((a, b) => (issues[b].fetchedAt || 0) - (issues[a].fetchedAt || 0));
-      for (const repo of repoKeys) {
-        for (const it of issues[repo].items || []) {
-          if (!it.html_url || !`${it.number} ${it.title} ${repo}`.toLowerCase().includes(q)) continue;
-          out.push({ name: `#${it.number} ${it.title}`, detail: repo, content: it.html_url });
-        }
-      }
-      for (const r of normalizeRepos(s.repos)) {
-        if (!r.html_url || !r.full_name.toLowerCase().includes(q)) continue;
-        out.push({ name: r.full_name, detail: r.description, content: r.html_url });
-      }
-      return out;
-    },
-  },
 
   // Two events: the fetched repo list (latest refresh replaces), and one
   // repo's fetched open issues (keyed by full_name, trimmed to a handful).
