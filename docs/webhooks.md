@@ -148,8 +148,13 @@ re-ingesting.
   `MessagePayload.isRenderableChat` (typed non-chat → not rendered, not
   notified), the service worker via its typed-events-stay-silent rule. Old
   clients degrade to exactly this. The management app itself claims **no**
-  types. The shipped reference consumer is **`web/static/apps/deploys.js`**
-  (claims `webhooks.deploys`) — copy it to write your own.
+  types. Two shipped reference consumers, one per axis:
+  **`web/static/apps/deploys.js`** (group-local — `places:["chat"]`, claims
+  `webhooks.deploys`; add it to a chat and point a `deploys` webhook at that
+  same chat) and **`web/static/apps/statusboard.js`** (space-wide —
+  `places:["space"]` + `listed:false`, claims `webhooks.status`; `/status`
+  opens a live board folding a `status` webhook aimed at the whole space).
+  Copy whichever axis fits.
 - **A consumer only ever sees its own thread.** An app folds the log of the
   thread it lives in, and nothing bridges one thread's log to another. So a
   webhook must point at the **same thread its consumer app is added to**: a
@@ -158,6 +163,15 @@ re-ingesting.
   the single most common "my app sees nothing" — it is a routing mistake, not a
   bug. Pointing every webhook at the space instead *sounds* tidier (one
   readable log) but silently makes group-placed consumers impossible.
+  - **Space-wide reachability caveat.** A space consumer's persistent sidebar
+    "band" row appears only once the app is space-INSTALLED, and that install
+    doorway (the space Apps sheet) is gated behind `PLACES_UI`
+    (`shellstate.js`, default off) while the places UI is parked. `statusboard`
+    dodges this the way `gif` does — `listed:false` + a `/status` command that
+    resolves the space thread implicitly — so **`/status` works today**, even
+    though the always-visible board awaits the places UI shipping. A listed
+    space app would instead flip `/help`'s `@everyone` clause on (apps.js
+    `spacey`), which is why both shipped space apps stay unlisted.
 - **Headers are allowlisted** (`Content-Type`, `User-Agent`, provider
   event/signature headers). Full headers routinely carry sender credentials
   (`Authorization`, cookies) that must never enter the log — even encrypted,

@@ -129,7 +129,8 @@ import "/static/apps/stripe.js";
 import "/static/apps/hubspot.js";
 import "/static/apps/github.js";
 import "/static/apps/linear.js";
-import "/static/apps/deploys.js"; // example webhook CONSUMER: folds webhooks.<ns> in the chat it's added to
+import "/static/apps/deploys.js"; // example webhook CONSUMER (group-local): folds webhooks.deploys in the chat it's added to
+import "/static/apps/statusboard.js"; // example webhook CONSUMER (space-wide): /status board folding webhooks.status
 import { openThreadView } from "/static/apps/views.js"; // views: bot-created data surfaces (docs/views.md); also registers the app
 import "/static/apps/emoji.js"; // /emoji — the command-panel reference app
 import "/static/apps/gif.js"; // /gif — Giphy search in a command panel (bring-your-own key; posts via ctx.host.gif)
