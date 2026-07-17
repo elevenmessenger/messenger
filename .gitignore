@@ -1,4 +1,5 @@
 # Compiled binary
+/jelly
 /lchat
 /eleven/eleven
 # Linux deploy build artifact (deploy/build-linux.sh output)
