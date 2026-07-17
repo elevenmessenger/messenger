@@ -312,6 +312,14 @@ final class MacComposerController {
 // The NSTextView itself: hand-assembled TextKit stack, placeholder, guarded
 // pastes. Plain text at this stage — the rich toggles return in a later PR.
 final class ComposerTextView: NSTextView {
+    // The click that brings the app forward should LAND, not just activate:
+    // without this, entering the app by clicking the composer eats the click
+    // (macOS's activation-click swallow), which reads as a dead composer —
+    // especially when the post-activation re-render hitch delays the caret.
+    // Messages accepts its composer's first mouse; so do we.
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+
     // The placeholder is decoration, and decoration must be click-through
     // (the FrostedBand rule): a plain NSTextField label hit-tests but its
     // mouseDown neither focuses anything nor forwards up the chain — and the
