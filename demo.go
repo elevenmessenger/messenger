@@ -241,3 +241,31 @@ func (s *cloudServer) claimDemoHandler(w http.ResponseWriter, r *http.Request) {
 		"host": host, "url": "https://" + host, "entitlement": entFree,
 	})
 }
+
+// demoStatusHandler: GET /api/instances/{host}/demo-status — the countdown
+// banner's live truth. A claim flips the ledger WITHOUT restarting the
+// instance (deliberate — see claimDemoHandler), so the instance's boot-time
+// LCHAT_ENTITLEMENT can read stale-demo for a space that's already safe; the
+// banner asks here (via home's public relay) before promising anyone a death.
+// One shape for claimed, ordinary, and never-existed hosts — the answer is
+// only ever "still a demo, and until when", so the endpoint can't be used to
+// probe which hosts exist or what anyone pays.
+func (s *cloudServer) demoStatusHandler(w http.ResponseWriter, r *http.Request) {
+	host := strings.ToLower(strings.TrimSpace(r.PathValue("host")))
+	_, entitlement, createdAt, ok, err := s.db.spaceByHost(host)
+	if err != nil {
+		writeControlErr(w, http.StatusInternalServerError, "status_failed", "db error")
+		return
+	}
+	if !ok || entitlement != entDemo {
+		writeJSON(w, http.StatusOK, map[string]any{"demo": false})
+		return
+	}
+	out := map[string]any{"demo": true}
+	// TTL unset (demos since turned off, row predates that) leaves the expiry
+	// unknown rather than inventing one; the banner falls back to generic copy.
+	if s.demoTTL > 0 {
+		out["expires_at"] = createdAt + int64(s.demoTTL/time.Second)
+	}
+	writeJSON(w, http.StatusOK, out)
+}

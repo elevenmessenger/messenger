@@ -26,9 +26,10 @@
      is public, so exposing it here is fine. -->
 <script nonce="__CSP_NONCE__">
   window.__homeOrigin = "__HOME_ORIGIN__";
-  // The provisioner-pushed plan flag ("free"/"paid"; empty when self-hosted).
-  // shell.js reveals the menu's Upgrade entry from it — display only, nothing
-  // here enforces billing.
+  // The provisioner-pushed plan flag ("free"/"paid"/"demo"; empty when
+  // self-hosted). shell.js reveals the menu's Upgrade entry (free) or the
+  // demo countdown band (demo) from it — display only, nothing here enforces
+  // billing or the demo TTL.
   window.__entitlement = "__ENTITLEMENT__";
 </script>
 <!-- Pre-paint bounce: a signed-out browser visit belongs on home's sign-in
@@ -126,6 +127,11 @@
          top band shown ONLY when this space fails an integrity check. Inline
          (occupies layout, never overlays); contents built in shell.js. -->
     <div class="integrity-banner hidden" id="integrity-banner" role="alert"></div>
+    <!-- Demo countdown band (docs/demo-spaces.md): shown only on a demo space.
+         Inline (occupies layout, never overlays); contents built in shell.js
+         from the HOME server's live status — the boot-time entitlement can go
+         stale the moment someone claims the space. -->
+    <div class="demo-banner hidden" id="demo-banner"></div>
     <div class="tt-body">
     <aside class="sidebar">
       <header class="side-head">

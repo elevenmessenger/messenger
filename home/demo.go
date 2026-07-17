@@ -355,3 +355,103 @@ func (c *cloudProvisioner) claimSpace(host, requester string) (int, map[string]a
 	payload, _ := json.Marshal(map[string]string{"requester": requester})
 	return c.do("POST", "/api/instances/"+url.PathEscape(host)+"/claim", payload)
 }
+
+// demoStatusCache collapses the banner's repeated status reads (one per page
+// load and per tab refocus, on every open demo tab) into at most one
+// provisioner round trip per host per window. It exists so this public,
+// auto-fired read can stay OUT of the shared ceremony rate limiter without
+// becoming a relay amplifier at the cloud. Size-bounded: a flood of made-up
+// hosts degrades to uncached reads, never to unbounded memory.
+type demoStatusCache struct {
+	mu      sync.Mutex
+	entries map[string]demoStatusEntry
+}
+
+type demoStatusEntry struct {
+	demo      bool
+	expiresAt int64 // unix seconds; 0 = none reported
+	until     time.Time
+}
+
+const demoStatusTTL = 10 * time.Second
+const demoStatusCacheMax = 4096
+
+func (c *demoStatusCache) get(host string, now time.Time) (demoStatusEntry, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	e, ok := c.entries[host]
+	if !ok || now.After(e.until) {
+		return demoStatusEntry{}, false
+	}
+	return e, true
+}
+
+func (c *demoStatusCache) put(host string, e demoStatusEntry, now time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.entries == nil {
+		c.entries = map[string]demoStatusEntry{}
+	}
+	if len(c.entries) >= demoStatusCacheMax {
+		for h, old := range c.entries {
+			if now.After(old.until) {
+				delete(c.entries, h)
+			}
+		}
+		if len(c.entries) >= demoStatusCacheMax {
+			return // still full of live entries — skip caching this one
+		}
+	}
+	e.until = now.Add(demoStatusTTL)
+	c.entries[host] = e
+}
+
+// demoStatusHandler: GET /api/spaces/demo-status?host=… — the in-space
+// countdown banner's live check. Public and CORS-open on purpose: the banner
+// renders on the demo space's own origin before any account exists, and a
+// claim flips the cloud ledger without restarting the instance, so this is
+// the only truth the banner can trust. It answers "still a demo, and until
+// when" and nothing else — claimed, ordinary, and never-existed hosts all
+// come back {demo:false}, so it can't probe what exists or who pays. Gated on
+// s.cloud only (NOT s.demo): live demos must keep their countdown even if the
+// create gate is later switched off.
+func (s *Server) demoStatusHandler(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Access-Control-Allow-Origin", "*")
+	if s.cloud == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"demo": false})
+		return
+	}
+	host := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("host")))
+	if host == "" || len(host) > 255 {
+		writeJSON(w, http.StatusBadRequest, map[string]any{
+			"error": "bad_request", "message": "host required",
+		})
+		return
+	}
+	now := time.Now()
+	e, hit := s.demoStatus.get(host, now)
+	if !hit {
+		status, body, err := s.cloud.demoStatus(host)
+		if err != nil || status != http.StatusOK {
+			writeJSON(w, http.StatusBadGateway, map[string]any{"error": "status_failed"})
+			return
+		}
+		e.demo, _ = body["demo"].(bool)
+		if exp, ok := body["expires_at"].(float64); ok && e.demo {
+			e.expiresAt = int64(exp)
+		}
+		s.demoStatus.put(host, e, now)
+	}
+	// Re-shape rather than relay: only the two fields the banner needs cross
+	// the public boundary, whatever the provisioner adds later.
+	out := map[string]any{"demo": e.demo}
+	if e.demo && e.expiresAt > 0 {
+		out["expires_at"] = e.expiresAt
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// demoStatus forwards one status read to the provisioner.
+func (c *cloudProvisioner) demoStatus(host string) (int, map[string]any, error) {
+	return c.do("GET", "/api/instances/"+url.PathEscape(host)+"/demo-status", nil)
+}

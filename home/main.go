@@ -58,6 +58,9 @@ type Server struct {
 	// demo is the account-free demo-space surface and its abuse gates
 	// (demo.go); nil = demos not offered here (LCHAT_HOME_DEMO unset).
 	demo *demoGate
+	// demoStatus caches the countdown banner's live status reads (demo.go) —
+	// zero value ready.
+	demoStatus demoStatusCache
 	// origin is this server's public origin (also the WebAuthn RP origin) —
 	// used to build the checkout return URLs.
 	origin      string
@@ -309,6 +312,14 @@ func (s *Server) handler() http.Handler {
 	// Claiming a demo as your free space — additive, so the link token
 	// suffices (same reasoning as creation).
 	mux.HandleFunc("POST /api/spaces/claim", s.rateLimited(s.claimSpaceHandler))
+	// The countdown banner's live "still a demo?" read — public + CORS-open
+	// (it renders on the demo space's origin, pre-account); discloses only
+	// demo-ness + expiry, never existence or ownership. Deliberately OUTSIDE
+	// the shared ceremony limiter: this read auto-fires on every demo-tab load
+	// and refocus, and behind the router every caller shares one RemoteAddr
+	// bucket — it would drain the tokens sign-in ceremonies need. A short
+	// per-host cache bounds the load instead (demoStatusCache).
+	mux.HandleFunc("GET /api/spaces/demo-status", s.demoStatusHandler)
 	// Which spaces this user provisioned (read; drives the delete affordance)…
 	mux.HandleFunc("GET /api/spaces", s.listSpacesHandler)
 	// …and permanent deletion of one — ceremony-gated like every destructive op.

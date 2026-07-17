@@ -134,7 +134,14 @@ cloud service, physics in root controld, IP-adjacent checks in home.
 2. **PR 2 — the gates.** IP-bucket semaphore + cooldown in home, adaptive PoW
    difficulty, demo caps in cloud.
 3. **PR 3 — the surface.** Home "Try it now", the countdown banner, the claim
-   flow (including the quota-blocked variants).
+   flow (including the quota-blocked variants). *Built:* the home offer + create
+   path shipped first; the banner + claim landed next as the in-space band
+   ("Keep this space" → home's `#claim=<host>` screen). The banner trusts the
+   HOME server's live status (`GET /api/spaces/demo-status`, relaying the
+   cloud's per-host read), not the boot-time entitlement env — a claim flips
+   the ledger without restarting the instance, so only the live read can hide
+   the band. Native apps don't show the band yet (a demo reaching a native app
+   is an add-device edge case; deliberate web-first scope).
 4. **PR 4 — pool coupling.** TTL and live-cap become pressure-tunable once
    `docs/free-pool.md` PR 3 lands.
 

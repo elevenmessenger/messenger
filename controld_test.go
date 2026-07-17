@@ -765,3 +765,46 @@ func TestControldMaterializeIdempotent(t *testing.T) {
 		}
 	}
 }
+
+// A box-level default home origin fills provisioner creates that name none
+// (LCHAT_CONTROL_HOME_ORIGIN — non-production fleets front a different home);
+// an explicit request value still wins.
+func TestControldHomeOriginDefault(t *testing.T) {
+	reg := controlTestEnv(t)
+	c := &controld{reg: reg, tokenHash: hashToken("test-control-token"), maxInstances: 10, minFreeGB: 5,
+		homeOrigin: "https://home.ie.dev.example"}
+	srv := httptest.NewServer(c.handler())
+	defer srv.Close()
+
+	create := func(payload map[string]string) {
+		t.Helper()
+		body, _ := json.Marshal(payload)
+		req, _ := http.NewRequest("POST", srv.URL+"/instances", bytes.NewReader(body))
+		req.Header.Set("Authorization", "Bearer test-control-token")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusCreated {
+			t.Fatalf("create %v: HTTP %d", payload, resp.StatusCode)
+		}
+	}
+	envOrigin := func(host string) string {
+		t.Helper()
+		env, err := readEnvFile(filepath.Join(instanceDataDir, host+".env"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return env["LCHAT_HOME_ORIGIN"]
+	}
+
+	create(map[string]string{"host": "defaulted.example.com"})
+	if got := envOrigin("defaulted.example.com"); got != "https://home.ie.dev.example" {
+		t.Fatalf("defaulted create's LCHAT_HOME_ORIGIN = %q", got)
+	}
+	create(map[string]string{"host": "explicit.example.com", "home_origin": "https://home.other.example"})
+	if got := envOrigin("explicit.example.com"); got != "https://home.other.example" {
+		t.Fatalf("explicit create's LCHAT_HOME_ORIGIN = %q, want the request's own", got)
+	}
+}
