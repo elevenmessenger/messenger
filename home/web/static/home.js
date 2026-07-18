@@ -307,11 +307,30 @@ async function finishSiwa(idToken) {
 
 // The email door (email.go): type your address, get a 6-digit code, type it —
 // find-or-create like Apple. The address goes only into the two request
-// bodies; nothing here stores it.
-function openEmailFlow() {
-  $("email-signin").classList.add("hidden");
-  $("email-flow").classList.remove("hidden");
+// bodies; nothing here stores it. It's a card step of its own — the doors
+// swap out for it, same screen-swap pattern as the signed-in screens.
+function openEmailDoor() {
+  $("signed-out").classList.add("hidden");
+  $("reassure").classList.add("hidden");
+  $("email-door").classList.remove("hidden");
+  setStatus("");
   $("email-addr").focus();
+}
+
+// resetEmailDoor folds the door back to its address step (shared with
+// signOut, so the next visitor never sees a half-finished code round trip).
+function resetEmailDoor() {
+  $("email-door").classList.add("hidden");
+  $("email-code-form").classList.add("hidden");
+  $("email-addr").value = "";
+  $("email-code").value = "";
+}
+
+function closeEmailDoor() {
+  resetEmailDoor();
+  setStatus("");
+  $("signed-out").classList.remove("hidden");
+  $("reassure").classList.remove("hidden");
 }
 
 async function sendEmailCode(e) {
@@ -386,6 +405,7 @@ async function enterAnchorSession(res) {
 function showSealedVault() {
   $("signed-out").classList.add("hidden");
   $("reassure").classList.add("hidden");
+  resetEmailDoor(); // arriving from the email door hides it
   $("vault").classList.remove("hidden");
   $("open-create").classList.add("hidden");
   $("space-search").classList.add("hidden");
@@ -417,12 +437,7 @@ function signOut() {
   $("vault-sealed").classList.add("hidden");
   $("signed-out").classList.remove("hidden");
   $("newhere").classList.add("hidden"); // fresh signed-out state, no stale explainer
-  // The email door folds back to its one button for the next visitor.
-  $("email-flow").classList.add("hidden");
-  $("email-code-form").classList.add("hidden");
-  $("email-signin").classList.remove("hidden");
-  $("email-addr").value = "";
-  $("email-code").value = "";
+  resetEmailDoor(); // back to the doors, address step ready for next time
   $("reassure").classList.remove("hidden");
   setSignedOutBusy(false);
   setStatus("Signed out.", "");
@@ -443,6 +458,7 @@ function canCreateSpace() {
 function showVault() {
   $("signed-out").classList.add("hidden");
   $("reassure").classList.add("hidden");
+  resetEmailDoor(); // arriving from the email door hides it
   $("create").classList.add("hidden");
   $("archive").classList.add("hidden");
   $("vault-sealed").classList.add("hidden");
@@ -1713,7 +1729,8 @@ $("signin").addEventListener("click", () => signIn().catch(onSignInError));
 $("create-passkey").addEventListener("click", () => createPasskey().catch(onCreatePasskeyError));
 $("unlock-passkey").addEventListener("click", () => signIn().catch(onSignInError));
 $("apple-signin").addEventListener("click", startAppleSignIn);
-$("email-signin").addEventListener("click", openEmailFlow);
+$("email-signin").addEventListener("click", openEmailDoor);
+$("email-back").addEventListener("click", closeEmailDoor);
 $("email-form").addEventListener("submit", sendEmailCode);
 $("email-code-form").addEventListener("submit", verifyEmailCode);
 
