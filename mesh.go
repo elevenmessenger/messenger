@@ -40,6 +40,18 @@ package main
 //     LCHAT_WILDCARD_DOMAINS's ACME DNS-01 cert, which — unlike per-host
 //     HTTP-01 — any box can obtain independently of which box DNS currently
 //     points at).
+//  6. Region placement (LCHAT_MESH_REGION + a space's home_region) — the
+//     multi-edge foundation (docs/multi-edge.md, Phase 1). Within the in-scope
+//     set, HRW picks the owner from only the live boxes whose region matches
+//     the space's home_region (candidatesFor), so a space lives on a box in its
+//     region and relocating it is just a home_region flip (the hash re-homes it
+//     onto the destination box, the lease still guaranteeing one writer). A
+//     space with no home_region, OR whose region currently has no live box,
+//     falls back to hashing across the WHOLE live set — byte-identical to
+//     pre-region placement, which is what keeps today's single-region fleet
+//     (and every self-hoster) unchanged. Boxes learn each other's region from
+//     the heartbeat body (heartbeat.go's Regions); the home_region itself is
+//     replicated into every box's registry alongside the route (meshreplicate.go).
 //
 // Drain (activatorSvc.shutdown) deletes the heartbeat FIRST, then checkpoints
 // and releases as today — peers take over immediately, and deploys, box
@@ -75,9 +87,11 @@ const meshForwardedHeader = "X-Lchat-Mesh-Forwarded"
 
 const (
 	// meshHeartbeatInterval paces the PUT + LIST beat. Membership changes are
-	// rare events; this is liveness, not coordination — and each beat is two
-	// S3 Tier-1 requests, so 15s cost ~11.5k requests/day per box (~$21/yr)
-	// for nothing membership-shaped in return. Slower still would work, but
+	// rare events; this is liveness, not coordination — and each beat is a PUT
+	// plus a membership LIST, and now a region refresh (heartbeat.go's Regions:
+	// a second LIST plus one small GET per live peer — a handful of requests at
+	// fleet scale), so it stays cheap for nothing membership-shaped in return.
+	// Slower still would work, but
 	// staleness (3 beats) rides on this, and 3m dead-box detection already
 	// sits well inside the lease expiry that actually gates takeover.
 	meshHeartbeatInterval = 60 * time.Second
@@ -95,8 +109,12 @@ const (
 // production), an interface so the mesh's unit tests share an in-memory
 // "bucket" between boxes.
 type meshStore interface {
-	Put(ctx context.Context, peer string) error
+	Put(ctx context.Context, peer, region string) error
 	List(ctx context.Context) ([]activator.Heartbeat, error)
+	// Regions returns each peer's advertised placement region (peer URL ->
+	// region); a peer absent from the map advertises none (agnostic). Read off
+	// the hot path, on the beat — see heartbeat.go's Regions.
+	Regions(ctx context.Context) (map[string]string, error)
 	Delete(ctx context.Context, peer string) error
 }
 
@@ -105,12 +123,15 @@ type meshSvc struct {
 	store      meshStore
 	domains    []string // LCHAT_MESH_DOMAINS, lowercased — see inScope. Empty = unrestricted (test convenience only; meshFromEnv always supplies a non-empty list)
 	token      string   // LCHAT_MESH_TOKEN — shared secret authenticating box-to-box route replication (meshreplicate.go); empty = unrestricted (test convenience only)
+	region     string   // LCHAT_MESH_REGION — this box's placement region (e.g. "ie"); "" = region-agnostic (today's behaviour). Advertised in the heartbeat body; peers read it via Regions. See candidatesFor.
+	reg        *Registry // local registry handle, for reading a host's replicated home_region (candidatesFor). nil = no lookup (direct-newMesh unit tests) = every space region-agnostic.
 	interval   time.Duration
 	staleAfter time.Duration
 	now        func() time.Time // a seam for the unit tests' clock
 
 	mu      sync.Mutex
 	members []activator.Heartbeat // last LIST; staleness applied at read time
+	regions map[string]string     // last Regions view: peer URL -> advertised region (self excluded — known locally via m.region)
 	proxies map[string]*httputil.ReverseProxy
 	started bool
 
@@ -126,6 +147,7 @@ func newMesh(self string, store meshStore, domains []string) *meshSvc {
 		interval:   meshHeartbeatInterval,
 		staleAfter: meshStaleAfter,
 		now:        time.Now,
+		regions:    make(map[string]string),
 		proxies:    make(map[string]*httputil.ReverseProxy),
 		stopCh:     make(chan struct{}),
 		done:       make(chan struct{}),
@@ -145,6 +167,10 @@ func newMesh(self string, store meshStore, domains []string) *meshSvc {
 // LCHAT_MESH_TOKEN, the shared secret every mesh member authenticates
 // box-to-box route replication with (meshreplicate.go) — without it any box
 // could hand any other box arbitrary routes.
+//
+// LCHAT_MESH_REGION is optional: this box's placement region (e.g. "ie"). Set,
+// it opts the box into region-scoped placement (candidatesFor); unset, the box
+// is region-agnostic and everything behaves exactly as before regions existed.
 func meshFromEnv(hc *hibernateConfig) (*meshSvc, error) {
 	self := strings.TrimSpace(os.Getenv("LCHAT_MESH_SELF"))
 	if self == "" {
@@ -172,6 +198,7 @@ func meshFromEnv(hc *hibernateConfig) (*meshSvc, error) {
 	}
 	m := newMesh(self, store, domains)
 	m.token = token
+	m.region = strings.TrimSpace(os.Getenv("LCHAT_MESH_REGION"))
 	return m, nil
 }
 
@@ -197,10 +224,12 @@ func (m *meshSvc) start() {
 	}()
 }
 
-// beat PUTs our heartbeat and refreshes the member view. Both failures are
-// soft by design: a missed PUT makes peers see us stale (they take over; the
-// lease arbitrates), a failed LIST keeps the last known view (a stale view
-// misroutes at worst — same arbitration).
+// beat PUTs our heartbeat (with our region) and refreshes the member + region
+// views. Every failure is soft by design: a missed PUT makes peers see us stale
+// (they take over; the lease arbitrates), a failed LIST keeps the last known
+// membership (a stale view misroutes at worst — same arbitration), and a failed
+// region refresh keeps the last regions (at worst a space scopes to the whole
+// fleet for one beat, never wrong — candidatesFor's fallback IS all-boxes).
 func (m *meshSvc) beat() {
 	timeout := m.interval
 	if timeout < 5*time.Second {
@@ -208,7 +237,7 @@ func (m *meshSvc) beat() {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	if err := m.store.Put(ctx, m.self); err != nil {
+	if err := m.store.Put(ctx, m.self, m.region); err != nil {
 		log.Printf("mesh: heartbeat put failed: %v — peers will see this box stale after %s", err, m.staleAfter)
 	}
 	members, err := m.store.List(ctx)
@@ -218,6 +247,14 @@ func (m *meshSvc) beat() {
 	}
 	m.mu.Lock()
 	m.members = members
+	m.mu.Unlock()
+	regions, err := m.store.Regions(ctx)
+	if err != nil {
+		log.Printf("mesh: region refresh failed: %v — keeping the last known regions", err)
+		return
+	}
+	m.mu.Lock()
+	m.regions = regions
 	m.mu.Unlock()
 }
 
@@ -273,6 +310,60 @@ func (m *meshSvc) liveBoxes() []string {
 	return boxes
 }
 
+// candidatesFor returns the live boxes eligible to own host — the member set
+// hrwOwner picks from. Placement keys on the space's home_region (registry.go,
+// replicated to every in-scope box by meshreplicate.go), so a space pinned to a
+// region is owned by a live box IN that region; relocation is a home_region flip
+// and the hash re-homes it onto the destination box (docs/multi-edge.md).
+//
+// The fallback to ALL live boxes is load-bearing: a space with no home_region
+// (every space today), or one whose region has no live box right now, hashes
+// across the whole fleet exactly as before regions existed. So with no
+// LCHAT_MESH_REGION set anywhere and empty home_region everywhere, this returns
+// liveBoxes() and owns/remoteOwner are byte-identical to pre-region placement.
+func (m *meshSvc) candidatesFor(host string) []string {
+	live := m.liveBoxes()
+	home := m.homeRegionOf(host)
+	if home == "" {
+		return live // region-agnostic space — the whole fleet, as before regions
+	}
+	m.mu.Lock()
+	regions := m.regions
+	m.mu.Unlock()
+	var matched []string
+	for _, b := range live {
+		region := regions[b]
+		if b == m.self {
+			region = m.region // our own region is known locally, never via S3
+		}
+		if region == home {
+			matched = append(matched, b)
+		}
+	}
+	if len(matched) == 0 {
+		// No live box advertises the space's region (none configured for it yet,
+		// or that region's box is down): fall back to the whole fleet so the
+		// space is still served somewhere — availability, and exact back-compat.
+		return live
+	}
+	return matched
+}
+
+// homeRegionOf reads host's replicated home_region from the LOCAL registry
+// (meshreplicate.go copies it onto every in-scope box, so no network). "" when
+// the mesh has no registry handle (direct-newMesh unit tests), the host has no
+// row, or its region is unset — all of which candidatesFor treats as agnostic.
+func (m *meshSvc) homeRegionOf(host string) string {
+	if m.reg == nil {
+		return ""
+	}
+	r, err := m.reg.get(host)
+	if err != nil || r == nil {
+		return ""
+	}
+	return r.HomeRegion
+}
+
 // inScope reports whether host participates in HRW placement at all. Only
 // hosts under a configured LCHAT_MESH_DOMAINS domain are ever hashed across
 // boxes; everything else always resolves to whichever box is asked — correct
@@ -310,7 +401,7 @@ func (m *meshSvc) owns(host string) bool {
 	if !m.inScope(host) {
 		return true
 	}
-	return hrwOwner(host, m.liveBoxes()) == m.self
+	return hrwOwner(host, m.candidatesFor(host)) == m.self
 }
 
 // remoteOwner returns the peer to proxy host to when its HRW owner is another
@@ -322,7 +413,7 @@ func (m *meshSvc) remoteOwner(host string) (peer string, ok bool) {
 	if !m.inScope(host) {
 		return "", false
 	}
-	if o := hrwOwner(host, m.liveBoxes()); o != m.self {
+	if o := hrwOwner(host, m.candidatesFor(host)); o != m.self {
 		return o, true
 	}
 	return "", false
