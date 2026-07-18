@@ -300,11 +300,11 @@ function cardHold(on) {
 }
 
 function startAppleSignIn() {
-  // The whole card holds its breath: Safari keeps this page visible under
-  // Apple's overlay, so the card must already be in its loading state while
-  // the person scans — and stay there through the return reload (Paul: no
-  // clean-state flash between scan and spaces list).
-  cardHold(true);
+  // Tap = the BUTTON spins while Apple's overlay is up (the card behind it
+  // stays normal — Paul's call). The whole-card hold starts only when the
+  // confirmation proceeds: pagehide (the navigation away) and the return
+  // reload both hold the card, so post-scan it goes loading → spaces with
+  // no clean-state flash.
   const appleBtn = $("apple-signin");
   appleBtn.disabled = true;
   appleBtn.classList.add("loading");
@@ -1778,6 +1778,9 @@ $("signin").addEventListener("click", () => signIn().catch(onSignInError));
 $("create-passkey").addEventListener("click", () => createPasskey().catch(onCreatePasskeyError));
 $("unlock-passkey").addEventListener("click", () => signIn().catch(onSignInError));
 $("apple-signin").addEventListener("click", startAppleSignIn);
+// The instant the Apple confirmation proceeds, this page navigates away —
+// hold the card for whatever frames remain (bfcache return releases it).
+window.addEventListener("pagehide", () => cardHold(true));
 // Coming BACK from Apple (bfcache restore) must not strand a spinning button.
 window.addEventListener("pageshow", (e) => {
   if (!e.persisted) return;
