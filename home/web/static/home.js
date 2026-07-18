@@ -295,17 +295,25 @@ async function createPasskey() {
 // state is minted here, "web."-prefixed so the /siwa/return trampoline
 // bounces back to this page instead of the native apps' custom scheme, and
 // parked in sessionStorage for the return check.
-function cardHold(on) {
-  document.querySelector("main.card").classList.toggle("holding", on);
+// The Apple round trip's waiting face: the ambient smoke (already running
+// behind the page) comes to full and a ring holds the lockup's spot — no
+// brand yet; this is the wait, not the arrival. A pure opacity crossfade
+// over the boot cover's classes: nothing heavy starts at tap time. The same
+// face goes up pre-paint on the return leg (the #siwa= gate in index.html).
+function engageSiwaCover() {
+  document.documentElement.classList.add("booting", "siwa-wait");
+}
+function releaseSiwaCover() {
+  document.documentElement.classList.remove("booting", "siwa-wait");
 }
 
-// The Apple tap's staged wait: stage-clear → (timer) full hold. A cancelled
-// sheet never navigates, so any later input — or a bfcache return — releases
-// the whole arrangement.
+// The Apple tap's staged wait: stage-clear → (timer) the waiting face. A
+// cancelled sheet never navigates, so any later input — or a bfcache
+// return — releases the whole arrangement, cover included.
 let applePendingTimer = 0;
 function releaseApplePending() {
   clearTimeout(applePendingTimer);
-  cardHold(false);
+  releaseSiwaCover();
   document.querySelector("main.card").classList.remove("apple-pending");
   const b = $("apple-signin");
   b.disabled = false;
@@ -317,14 +325,14 @@ function releaseApplePending() {
 function startAppleSignIn() {
   // Tap: the button spins and the REST of the form fades away — the wait
   // for Apple's sheet is just the button at work. By 1.6s the sheet is up,
-  // so the full card hold takes over then; post-fingerprint there is nothing
+  // so the smoke cover takes over then; post-fingerprint there is nothing
   // left to flash. pagehide backstops fast confirms; pointer/key input or a
   // bfcache return releases a cancelled arrangement.
   const appleBtn = $("apple-signin");
   appleBtn.disabled = true;
   appleBtn.classList.add("loading");
   document.querySelector("main.card").classList.add("apple-pending");
-  applePendingTimer = setTimeout(() => cardHold(true), 1600);
+  applePendingTimer = setTimeout(engageSiwaCover, 1600);
   window.addEventListener("pointerdown", releaseApplePending, true);
   window.addEventListener("keydown", releaseApplePending, true);
   const rand = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
@@ -340,7 +348,10 @@ function startAppleSignIn() {
 
 // finishSiwa completes the round trip: the id_token from the return fragment
 // goes to the one verifier (/api/siwa/verify), which answers exactly like a
-// passkey ceremony — then the anchor-session landing sorts the outcomes.
+// passkey ceremony — then the anchor-session landing sorts the outcomes. The
+// pre-paint waiting face (smoke + ring, html.siwa-wait) is up the whole time;
+// verify success earns the arrival: ring gives way to the Eleven lockup,
+// a beat to land, then the cover lifts as the spaces screen slides up.
 async function finishSiwa(idToken) {
   setStatus("Confirming it’s you…", "busy");
   try {
@@ -350,18 +361,26 @@ async function finishSiwa(idToken) {
       body: JSON.stringify({ identity_token: idToken }),
     });
     markSignedIn("apple");
-    await enterAnchorSession(res);
+    await enterAnchorSession(res); // renders the landing beneath the cover
   } catch {
+    // No brand moment for a sign-in that didn't happen: lift straight to
+    // the signed-out card and say what went wrong.
     setStatus("That Apple sign-in couldn’t be confirmed — try again.", "error");
-  } finally {
-    // Release only after the landing screen has painted AND finished its
-    // screen-in fade beneath the hold — the visible swap is then loader →
-    // fully-formed spaces, with no empty-card frame between (Paul's flash).
-    setTimeout(() => {
-      cardHold(false);
-      finishHomeLoader(); // the return leg engages the pre-paint cover too
-    }, 240);
+    finishHomeLoader({ immediate: true });
+    return;
   }
+  // Phase two, arrival: the lockup fades in over the ring's spot (~400ms),
+  // dwells (~450ms), then the cover lifts while the spaces screen slides up
+  // into place beneath it. Reduced motion: no dwell, no slide — plain fades
+  // (brand-in and arrive are inert under the reduce query).
+  const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  document.documentElement.classList.remove("siwa-wait"); // ring → lockup
+  $("app-loading").classList.add("brand-in");
+  setTimeout(() => {
+    $("vault").classList.add("arrive");
+    setTimeout(() => $("vault").classList.remove("arrive"), 600); // one-shot — reopens don't replay it
+    finishHomeLoader({ immediate: true });
+  }, reduced ? 0 : 850); // 400ms brand fade + 450ms dwell
 }
 
 // The email door (email.go): type your address, get a 6-digit code, type it —
@@ -1804,8 +1823,8 @@ $("create-passkey").addEventListener("click", () => createPasskey().catch(onCrea
 $("unlock-passkey").addEventListener("click", () => signIn().catch(onSignInError));
 $("apple-signin").addEventListener("click", startAppleSignIn);
 // The instant the Apple confirmation proceeds, this page navigates away —
-// hold the card for whatever frames remain (bfcache return releases it).
-window.addEventListener("pagehide", () => cardHold(true));
+// the waiting face covers whatever frames remain (bfcache return releases it).
+window.addEventListener("pagehide", engageSiwaCover);
 // Coming BACK from Apple (bfcache restore) must not strand a spinning button.
 window.addEventListener("pageshow", (e) => {
   if (!e.persisted) return;
@@ -1828,15 +1847,16 @@ $("email-code-form").addEventListener("submit", verifyEmailCode);
 {
   const m = location.hash.match(/^#siwa=([^&]*)&state=([^&]*)$/);
   if (m) {
-    cardHold(true); // before first paint settles — the clean card never shows
+    // The pre-paint gate already put the waiting face up (html.siwa-wait) —
+    // the clean card never shows.
     history.replaceState(null, "", location.pathname + location.search);
     const minted = sessionStorage.getItem("home_siwa_state") || "";
     sessionStorage.removeItem("home_siwa_state");
     if (minted && decodeURIComponent(m[2]) === minted) {
       finishSiwa(decodeURIComponent(m[1]));
     } else {
-      cardHold(false);
-      finishHomeLoader();
+      // A state that didn't start here: straight to the signed-out card.
+      finishHomeLoader({ immediate: true });
       setStatus("That Apple sign-in didn’t start here — try again.", "error");
     }
   }

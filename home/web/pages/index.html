@@ -52,22 +52,10 @@
   }
   @keyframes btn-spin { to { transform: rotate(360deg); } }
   @media (prefers-reduced-motion: reduce) { button.loading::after { animation: none; } }
-  /* The whole card holds its breath: applied while the Apple overlay is up
-     (the page stays visible beneath it) and again on the return reload,
-     so sign-in goes tap → loading → spaces with no clean-card flash between.
-     visibility keeps layout, so the card never changes size. */
-  main.card.holding > * { visibility: hidden; }
-  main.card.holding::after {
-    content: ""; position: absolute; inset: 0; margin: auto;
-    width: 26px; height: 26px; border-radius: 50%;
-    border: 3px solid color-mix(in srgb, var(--accent) 30%, transparent);
-    border-top-color: var(--accent);
-    animation: btn-spin .8s linear infinite;
-  }
-  main.card { position: relative; }
   /* Tapping Apple clears the stage: everything but the spinning button fades
-     away, so the wait for the sheet is just the button at work. The full
-     hold follows on a timer (we can't hear the overlay appear). */
+     away, so the wait for the sheet is just the button at work. The smoke
+     cover (html.siwa-wait, below with the loading chrome) follows on a
+     timer — we can't hear the overlay appear. */
   #signed-out .actions > *, #newhere { transition: opacity .3s ease, transform .3s ease; }
   main.card.apple-pending #signed-out .actions > :not(#apple-signin),
   main.card.apple-pending #newhere {
@@ -79,7 +67,6 @@
   @media (prefers-reduced-motion: reduce) {
     #signed-out .actions > *, #newhere { transition: none; }
   }
-  @media (prefers-reduced-motion: reduce) { main.card.holding::after { animation: none; } }
   .apple-btn svg { display: block; flex: none; }
   .passkey-link {
     background: none; border: none; padding: 6px 0; font: inherit;
@@ -567,21 +554,47 @@
      booting drops. */
   html.booting main.card, html.booting .reassure, html.booting .demo-card, html.booting .cookie-ask { opacity: 0; }
   main.card, .reassure, .demo-card, .cookie-ask { transition: opacity .5s ease; }
-  .app-loading.cover-out { opacity: 0; pointer-events: none; }
+  /* cover-out keeps the chrome displayed (booting has already dropped) so the
+     fade actually plays; the timeout in finishHomeLoader then parks it. */
+  .app-loading.cover-out { display: grid; opacity: 0; pointer-events: none; }
   .boot-brand { display: flex; flex-direction: column; align-items: center; gap: 10px; }
   .boot-goesto {
     position: absolute; left: 0; right: 0; bottom: 18px; margin: 0;
     text-align: center; color: var(--muted); font-size: 13px; letter-spacing: .02em;
+  }
+  /* The Apple round trip's waiting face (html.siwa-wait, both legs of the
+     trip): the same cover, but a ring where the lockup sits — no Eleven
+     brand until the sign-in has actually confirmed. Verify success drops
+     siwa-wait and stamps .brand-in: the lockup fades in (~400ms), dwells a
+     beat, then the cover lifts while the spaces screen slides up beneath it
+     (#vault.arrive). Reduced motion: instant swaps, no slide — the ring's
+     own static-under-reduce rule is .build-spin's. */
+  .boot-ring { display: none; }
+  html.siwa-wait .app-loading .boot-ring { display: block; }
+  html.siwa-wait .app-loading .boot-brand,
+  html.siwa-wait .app-loading .boot-goesto { display: none; }
+  .app-loading.brand-in .boot-brand,
+  .app-loading.brand-in .boot-goesto { animation: brand-in .4s ease both; }
+  @keyframes brand-in { from { opacity: 0; } }
+  #vault.arrive { animation: vault-arrive .35s ease-out; }
+  @keyframes vault-arrive { from { opacity: 0; transform: translateY(14px); } }
+  @media (prefers-reduced-motion: reduce) {
+    .app-loading.brand-in .boot-brand,
+    .app-loading.brand-in .boot-goesto { animation: none; }
+    #vault.arrive { animation: none; }
   }
 </style>
 <script>
   // Pre-paint gate: if this browser holds a live session — or is landing
   // back from Apple's sign-in (#siwa= fragment) — show the loading cover
   // from the very first frame, so neither a refresh nor the Apple return
-  // ever flashes the Sign-in screen. Signed-out visitors skip it.
+  // ever flashes the Sign-in screen. The Apple return gets the WAITING face
+  // (smoke + ring, no lockup — siwa-wait): the brand only lands once the
+  // sign-in has confirmed. Signed-out visitors skip it all.
   try {
-    if ((sessionStorage.getItem("home_token") && sessionStorage.getItem("home_dek")) ||
-        location.hash.indexOf("#siwa=") === 0)
+    if (location.hash.indexOf("#siwa=") === 0)
+      document.documentElement.classList.add("booting", "siwa-wait");
+    else if (sessionStorage.getItem("home_token") && sessionStorage.getItem("home_dek"))
       document.documentElement.classList.add("booting");
   } catch (e) {}
 </script>
@@ -605,6 +618,9 @@
     <img class="brand-mark" src="/static/icon-512.png" width="64" height="64" alt="Eleven" />
     <div class="brand-word">Eleven</div>
   </div>
+  <!-- The Apple wait face (html.siwa-wait): a ring where the lockup sits —
+       the brand only lands once the sign-in has confirmed. -->
+  <div class="build-spin boot-ring" aria-hidden="true"></div>
   <p class="boot-goesto">The group chat of dreams</p>
 </div>
 <main class="card">
