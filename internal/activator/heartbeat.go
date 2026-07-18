@@ -24,6 +24,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"path"
 	"strings"
 	"time"
@@ -133,9 +134,19 @@ func (s *HeartbeatStore) PutStats(ctx context.Context, peer string, stats BoxSta
 }
 
 // Put writes (or refreshes) this box's heartbeat. The write itself is the
-// timestamp — LastModified advances on every beat.
-func (s *HeartbeatStore) Put(ctx context.Context, peer string) error {
-	body, err := json.Marshal(map[string]string{"peer": peer})
+// timestamp — LastModified advances on every beat. The body also carries the
+// box's placement region (LCHAT_MESH_REGION), so peers can learn it via Regions
+// and scope placement to a region (mesh.go's candidatesFor). region is omitted
+// when empty, so a region-agnostic box's body stays byte-identical to before
+// regions existed. The KEY is unchanged either way (base64url(peer)), so
+// membership/List and every operator tool that decodes the key
+// (deploy/*-posture.sh) are untouched — region rides the body, never the key.
+func (s *HeartbeatStore) Put(ctx context.Context, peer, region string) error {
+	rec := map[string]string{"peer": peer}
+	if region != "" {
+		rec["region"] = region
+	}
+	body, err := json.Marshal(rec)
 	if err != nil {
 		return err
 	}
@@ -174,6 +185,64 @@ func (s *HeartbeatStore) List(ctx context.Context) ([]Heartbeat, error) {
 		}
 	}
 	return out, nil
+}
+
+// Regions returns each peer's advertised placement region (the "region" field
+// its heartbeat body carries — see Put), keyed by peer URL. Deliberately
+// SEPARATE from List: List reads membership + liveness from keys + LastModified
+// alone (no per-member GET — the property the whole membership design rests
+// on), whereas region lives in the body, so this GETs each small object. The
+// mesh calls it off the hot request path, on its beat, into an in-memory cache
+// — region changes rarely (only on relocation) and a box only needs peers'
+// regions to scope placement. Best-effort per object: a body that won't GET or
+// decode, or that advertises no region (an older box, or a region-agnostic
+// one), is simply absent from the map, which the caller treats as agnostic.
+func (s *HeartbeatStore) Regions(ctx context.Context) (map[string]string, error) {
+	out := map[string]string{}
+	p := awss3.NewListObjectsV2Paginator(s.client, &awss3.ListObjectsV2Input{
+		Bucket: aws.String(s.bucket),
+		Prefix: aws.String(s.prefix + "/"),
+	})
+	for p.HasMorePages() {
+		page, err := p.NextPage(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, obj := range page.Contents {
+			key := aws.ToString(obj.Key)
+			peer, err := decodeHeartbeatKey(path.Base(key))
+			if err != nil {
+				continue // a foreign object must never poison the region view
+			}
+			region := s.getRegion(ctx, key)
+			if region == "" {
+				continue // no region advertised — leave the peer agnostic
+			}
+			out[peer] = region
+		}
+	}
+	return out, nil
+}
+
+// getRegion GETs one heartbeat object and pulls its advertised region from the
+// body, "" on any error — a soft miss, never fatal to the region refresh (a
+// stale region view at worst scopes a space to the whole fleet for one beat).
+func (s *HeartbeatStore) getRegion(ctx context.Context, key string) string {
+	obj, err := s.client.GetObject(ctx, &awss3.GetObjectInput{
+		Bucket: aws.String(s.bucket),
+		Key:    aws.String(key),
+	})
+	if err != nil {
+		return ""
+	}
+	defer obj.Body.Close()
+	var rec struct {
+		Region string `json:"region"`
+	}
+	if err := json.NewDecoder(io.LimitReader(obj.Body, 1<<12)).Decode(&rec); err != nil {
+		return ""
+	}
+	return rec.Region
 }
 
 // Delete removes this box's heartbeat — the FIRST step of a drain, before any
