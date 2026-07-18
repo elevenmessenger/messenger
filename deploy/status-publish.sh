@@ -1253,6 +1253,10 @@ publish() {
     # a contributor accrues + syncs it straight to the bucket — far too large
     # for a 5-minute republish (docs/status.md § The prompt registry).
     [ -f "$PAGES_DIR/prompts.html" ] && upload "$PAGES_DIR/prompts.html" prompts.html "text/html; charset=utf-8" "max-age=300"
+    # Milestones: reconciled from the box's running copy 2026-07-18 — the line
+    # was hand-added there (pre-dating this file's funding additions) and the
+    # repo owed it back.
+    [ -f "$PAGES_DIR/milestones.html" ] && upload "$PAGES_DIR/milestones.html" milestones.html "text/html; charset=utf-8" "max-age=300"
     [ -f "$PAGES_DIR/icon-192.png" ] && upload "$PAGES_DIR/icon-192.png" icon-192.png "image/png" "max-age=86400"
   else
     echo "warning: $PAGES_DIR missing — JSONs published, pages skipped (copy web/status/* there)" >&2
