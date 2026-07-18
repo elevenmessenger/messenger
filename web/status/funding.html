@@ -1,0 +1,677 @@
+<!-- 🤖 Public Investing page: the funding model (docs/funding.md — the repo is
+     private; this page is what makes the model public) and its open ledger.
+     The JSON is COMMITTED data (web/status/funding.json — empty until the
+     model is adopted and a series opens), republished as-is by
+     deploy/status-publish.sh. The simulator imports ./waterfall.js — the
+     normative reference implementation, served from this same directory — so
+     the page RUNS the published algorithm rather than describing a copy of
+     it. Self-contained otherwise: inline CSS/JS; the only requests are
+     ./funding.json and ./waterfall.js (relative, same origin).
+     Chart palette (violet/yellow/aqua + a dashed neutral reference line) is
+     dataviz-validated for both modes; the light-mode contrast WARN on
+     yellow/aqua is covered by the relief rule: legend, right-edge direct
+     labels, and the table view below the chart. -->
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="color-scheme" content="light dark" />
+<title>Eleven — investing</title>
+<link rel="icon" type="image/png" href="./icon-192.png" />
+<link rel="stylesheet" href="./status.css" />
+<style>
+  /* Investing-only: the status callout, simulator controls, chart figure, and
+     ledger tables. Everything shared lives in status.css. */
+  .callout { background: var(--surface); border: 1px solid var(--border); border-left: 4px solid var(--warn); border-radius: 12px; padding: 14px 16px; margin-bottom: 28px; }
+  .callout .head { font-weight: 650; }
+  .callout p { margin-top: 6px; font-size: 15px; }
+  .callout.adopted { border-left-color: var(--good-mark); }
+
+  ul.prose { padding-left: 20px; display: grid; gap: 8px; font-size: 15px; }
+  ul.prose .lead-in { font-weight: 650; }
+
+  /* The three pool hues — validated for light and dark against the status
+     surfaces. The remaining-cap reference line is neutral ink, dashed: it is
+     a bound, not a stream, so it never takes a categorical slot. */
+  :root { --pool-investors: #4a3aa7; --pool-team: #eda100; --pool-commons: #1baf7a; }
+  @media (prefers-color-scheme: dark) {
+    :root { --pool-investors: #9085e9; --pool-team: #c98500; --pool-commons: #199e70; }
+  }
+
+  .controls { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 14px 18px; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; margin-bottom: 14px; }
+  .ctl { display: grid; gap: 2px; }
+  .ctl label { font-size: 13px; color: var(--ink-2); }
+  .ctl output { font-weight: 600; font-variant-numeric: tabular-nums; }
+  .ctl input[type="range"] { width: 100%; margin: 6px 0 0; accent-color: var(--series); }
+  .ctl input[type="range"]:focus-visible { outline: 2px solid var(--series); outline-offset: 2px; border-radius: 4px; }
+
+  .legend { display: flex; flex-wrap: wrap; gap: 6px 18px; font-size: 14px; margin: 0 0 8px; list-style: none; padding: 0; }
+  .legend .chip { display: inline-block; width: 12px; height: 12px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; }
+  .legend .chip.dash { height: 0; width: 16px; border-top: 3px dashed var(--ink-2); border-radius: 0; vertical-align: 3px; background: none; }
+
+  figure { position: relative; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 12px; margin: 0 0 8px; }
+  figure svg { display: block; width: 100%; height: auto; }
+  figure svg:focus-visible { outline: 2px solid var(--series); outline-offset: 2px; border-radius: 8px; }
+  figcaption { color: var(--ink-2); font-size: 13px; padding: 4px 8px 8px; }
+  #tip {
+    display: none; position: absolute; z-index: 1; pointer-events: none;
+    background: var(--surface); border: 1px solid var(--border); border-radius: 8px;
+    padding: 8px 10px; font-size: 13px; max-width: 260px; box-shadow: 0 2px 8px rgba(0,0,0,0.12);
+  }
+  #tip .big { font-size: 15px; font-weight: 650; }
+  #tip .sub { color: var(--ink-2); font-variant-numeric: tabular-nums; }
+
+  .tablewrap { overflow-x: auto; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; }
+  table { border-collapse: collapse; width: 100%; font-size: 14px; }
+  caption { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  th, td { text-align: left; padding: 10px 14px; border-bottom: 1px solid var(--grid); }
+  thead th { font-size: 13px; color: var(--ink-2); font-weight: 650; white-space: nowrap; }
+  tbody tr:last-child th, tbody tr:last-child td { border-bottom: none; }
+  tbody th { font-weight: 600; white-space: nowrap; }
+  .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+  details.tableview { margin-top: 8px; }
+  details.tableview summary { cursor: pointer; font-size: 14px; font-weight: 600; padding: 4px 0; }
+  details.tableview summary:focus-visible { outline: 2px solid var(--series); outline-offset: 2px; border-radius: 4px; }
+  details.tableview .tablewrap { margin-top: 8px; }
+
+  .empty { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; color: var(--ink-2); font-size: 14px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <img src="./icon-192.png" alt="" />
+    <div>
+      <p class="brand">Eleven Messenger</p>
+      <h1>Investing</h1>
+    </div>
+  </header>
+  <nav class="status-nav" aria-label="Status">
+    <a href="./index.html">Fleet</a>
+    <a href="./books.html">Income &amp; Expenditure</a>
+    <a href="./economics.html">Economics</a>
+    <span aria-current="page">Investing</span>
+    <a href="./security.html">Security</a>
+    <a href="./carbon.html">Carbon use</a>
+    <a href="./contributors.html">Contributors</a>
+    <a href="./prompts.html">Prompt Ledger</a>
+    <a href="./ssh.html">Access Ledger</a>
+    <a href="./hardening.html">Fleet hardening</a>
+  </nav>
+  <p class="lede">How money can fund Eleven without owning it. Eleven takes no
+  venture capital: investment buys a position in a published algorithm — capped
+  returns, no shares, no votes, no board seats — and every parameter, input,
+  and payment lands on this page. The simulator below runs the actual published
+  algorithm in your browser.</p>
+  <p class="asof">Ledger dated <time id="asof" datetime="">—</time></p>
+
+  <p id="error" role="alert">Couldn’t load the funding ledger. It may be
+  mid-publish — this page retries every minute.</p>
+
+  <div class="callout" id="status-callout">
+    <p class="head" id="status-head">Status: designed, not adopted</p>
+    <p id="status-body">No notes exist and no money has been taken. The model
+    below is a published design — open so it can be argued with — and becomes
+    live only after independent legal and tax review, and only then by a
+    deliberately opened series. Nothing on this page is an offer.</p>
+  </div>
+
+  <section aria-labelledby="h-model">
+    <h2 id="h-model">The model in one minute</h2>
+    <ul class="prose">
+      <li><span class="lead-in">Notes, not shares.</span> Investors buy
+      profit-participating notes in named series — principal plus a fixed cap
+      multiple, and the cap is the whole return. No interest, no maturity date,
+      no equity, no exit.</li>
+      <li><span class="lead-in">Money has no control.</span> Notes carry no
+      votes, no board seats, no vetoes. The only enforceable investor rights
+      are transparency promises: this ledger publishes, the independent
+      verification panel stays funded, and distributions follow the published
+      algorithm. Breach makes unreturned principal repayable — investors can
+      force the money back out; they can never take the wheel.</li>
+      <li><span class="lead-in">Money sits before it streams.</span> No
+      distributions until a series has seasoned and the treasury holds a
+      reserve floor of forward operating costs — new money builds first.</li>
+      <li><span class="lead-in">An open algorithm decides the rest.</span>
+      Each quarter, distributable surplus streams out by a fixed split —
+      noteholders pro-rata until each cap fills and the note extinguishes,
+      alongside the team pool and the commons (price cuts, free-tier subsidy,
+      aligned grants).</li>
+      <li><span class="lead-in">Verification is funded first.</span> An
+      independent panel — funded as an operating cost, senior to every
+      distribution — audits the claims: the encryption architecture, the
+      published economics, this ledger against bank records, and whether each
+      quarter’s payments were the algorithm’s outputs.</li>
+      <li><span class="lead-in">The algorithm is versioned.</span> A note pins
+      the version it was sold under, forever. Changes apply to future series
+      only.</li>
+    </ul>
+  </section>
+
+  <section aria-labelledby="h-params">
+    <h2 id="h-params">The algorithm’s parameters</h2>
+    <p class="note explain">Read live from <a href="./waterfall.js">waterfall.js</a> —
+    the reference implementation this page serves and runs. Changing any of
+    these is a new algorithm version, applied to future series only.</p>
+    <div class="tiles" id="param-tiles"></div>
+  </section>
+
+  <section aria-labelledby="h-sim">
+    <h2 id="h-sim">Run the waterfall</h2>
+    <p class="note explain">Pick a scenario; the page runs the published
+    algorithm over it, quarter by quarter. An illustration, not a forecast —
+    and not an offer.</p>
+    <div class="controls">
+      <div class="ctl">
+        <label for="c-raise">Series raise</label>
+        <output id="o-raise" for="c-raise">—</output>
+        <input type="range" id="c-raise" min="50000" max="1000000" step="25000" value="300000" />
+      </div>
+      <div class="ctl">
+        <label for="c-cap">Cap multiple</label>
+        <output id="o-cap" for="c-cap">—</output>
+        <input type="range" id="c-cap" min="1.5" max="3" step="0.1" value="2" />
+      </div>
+      <div class="ctl">
+        <label for="c-rev">Quarterly revenue (starting)</label>
+        <output id="o-rev" for="c-rev">—</output>
+        <input type="range" id="c-rev" min="0" max="150000" step="2500" value="40000" />
+      </div>
+      <div class="ctl">
+        <label for="c-growth">Revenue growth per quarter</label>
+        <output id="o-growth" for="c-growth">—</output>
+        <input type="range" id="c-growth" min="0" max="15" step="0.5" value="4" />
+      </div>
+      <div class="ctl">
+        <label for="c-costs">Quarterly operating costs</label>
+        <output id="o-costs" for="c-costs">—</output>
+        <input type="range" id="c-costs" min="5000" max="150000" step="1000" value="28000" />
+      </div>
+    </div>
+
+    <div class="tiles">
+      <div class="tile"><div class="label">First distribution</div><div class="value" id="t-first" style="font-size:22px">—</div><div class="sub" id="t-first-sub"></div></div>
+      <div class="tile"><div class="label">Noteholders fully repaid</div><div class="value" id="t-repaid" style="font-size:22px">—</div><div class="sub" id="t-repaid-sub"></div></div>
+      <div class="tile"><div class="label">To the commons by then</div><div class="value" id="t-commons" style="font-size:22px">—</div><div class="sub" id="t-commons-sub"></div></div>
+    </div>
+
+    <ul class="legend" id="legend">
+      <li><span class="chip" style="background:var(--pool-investors)"></span>Noteholders (cumulative)</li>
+      <li><span class="chip" style="background:var(--pool-team)"></span>Team (cumulative)</li>
+      <li><span class="chip" style="background:var(--pool-commons)"></span>Commons (cumulative)</li>
+      <li><span class="chip dash"></span>Remaining cap</li>
+    </ul>
+    <figure aria-labelledby="h-sim">
+      <svg id="chart" viewBox="0 0 720 260" role="img" aria-label="" tabindex="0"></svg>
+      <div id="tip"></div>
+      <figcaption id="chart-cap">Cumulative euros streamed to each pool over
+      the scenario, against the falling remaining cap. Hover, or focus the
+      chart and use the arrow keys, to read any quarter; the table view below
+      carries the same numbers.<span id="chart-window-note"></span></figcaption>
+    </figure>
+    <details class="tableview">
+      <summary>Table view (yearly)</summary>
+      <div class="tablewrap">
+        <table id="sim-table">
+          <caption>Simulated yearly totals for the chosen scenario</caption>
+          <thead><tr>
+            <th scope="col">Year end</th>
+            <th scope="col" class="num">Revenue / quarter</th>
+            <th scope="col" class="num">Noteholders (cum.)</th>
+            <th scope="col" class="num">Team (cum.)</th>
+            <th scope="col" class="num">Commons (cum.)</th>
+            <th scope="col" class="num">Remaining cap</th>
+          </tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </details>
+    <p class="note" id="sim-note"></p>
+  </section>
+
+  <section aria-labelledby="h-series">
+    <h2 id="h-series">Series</h2>
+    <div id="series-out"></div>
+  </section>
+
+  <section aria-labelledby="h-notes">
+    <h2 id="h-notes">Notes</h2>
+    <p class="note explain">Pseudonymous by design: amounts and movements are
+    public; identities never are. A note id buys no influence — there is
+    nothing to buy.</p>
+    <div id="notes-out"></div>
+  </section>
+
+  <section aria-labelledby="h-quarters">
+    <h2 id="h-quarters">Quarterly distributions</h2>
+    <div id="quarters-out"></div>
+  </section>
+
+  <footer>
+    <p><strong>Check this page yourself.</strong> The algorithm is
+    <a href="./waterfall.js">waterfall.js</a> (served here, imported by this
+    page — the simulator runs it, not a copy); the ledger is
+    <a href="./funding.json">funding.json</a>. All ledger amounts are integer
+    cents, and every computation is deterministic — re-running the algorithm
+    over the ledger must reproduce every published payment. An audit is a
+    re-execution.</p>
+  </footer>
+</div>
+
+<script type="module">
+import { applyQuarter, SPLIT, DEFAULT_SEASONING_MONTHS, RESERVE_MONTHS,
+         CAP_RANGE, DEFAULT_CAP_MULTIPLE } from "./waterfall.js";
+
+const $ = (id) => document.getElementById(id);
+const NS = "http://www.w3.org/2000/svg";
+const eur = new Intl.NumberFormat("en-IE", { style: "currency", currency: "EUR", maximumFractionDigits: 0 });
+const eurCents = (c) => eur.format(Math.round(c / 100));
+const plur = (n, w) => n.toLocaleString() + " " + w + (n === 1 ? "" : "s");
+
+// ---- Parameters (from the algorithm module — one source, no copy) ----------
+{
+  const tiles = $("param-tiles");
+  const tile = (label, value, sub) => {
+    const d = document.createElement("div");
+    d.className = "tile";
+    const l = document.createElement("div"); l.className = "label"; l.textContent = label;
+    const v = document.createElement("div"); v.className = "value"; v.style.fontSize = "22px"; v.textContent = value;
+    d.append(l, v);
+    if (sub) { const s = document.createElement("div"); s.className = "sub"; s.textContent = sub; d.append(s); }
+    tiles.append(d);
+  };
+  tile("Noteholders", SPLIT.investors + "%", "of distributable surplus, pro-rata by remaining cap");
+  tile("Team", SPLIT.team + "%", "the profit-share pool");
+  tile("Commons", SPLIT.commons + "%", "price cuts, free-tier subsidy, grants — plus every rounding cent");
+  tile("Seasoning", plur(DEFAULT_SEASONING_MONTHS, "month"), "before a series can receive anything");
+  tile("Reserve floor", plur(RESERVE_MONTHS, "month"), "of forward costs held before anything is distributable");
+  tile("Cap multiple", CAP_RANGE[0].toLocaleString() + "–" + CAP_RANGE[1].toLocaleString() + "×", "fixed per series; the whole return, then the note ends");
+}
+
+// ---- Scenario simulator -----------------------------------------------------
+// The waterfall is the imported published algorithm; only the scenario AROUND
+// it is modelled here (one series, flat costs, compounding revenue). Kept
+// deliberately simple: the point is to show how the algorithm behaves, not to
+// predict anything.
+const HORIZON_QUARTERS = 60; // 15 years
+const QENDS = ["03-31", "06-30", "09-30", "12-31"];
+
+function simulate(p) {
+  const cents = (e) => Math.round(e * 100);
+  let ledger = {
+    series: [{ id: "S1", closedAt: "2027-01-01", capMultiple: p.capMultiple, seasoningMonths: DEFAULT_SEASONING_MONTHS }],
+    notes: [{ id: "S1-001", series: "S1", principal: cents(p.raise), remainingCap: Math.round(cents(p.raise) * p.capMultiple) }],
+    quarters: [],
+  };
+  // The raise sits in the treasury; the floor is RESERVE_MONTHS of the cost
+  // base. Retained pools and residue stay in the treasury (their destination
+  // is a published decision, so the scenario just holds them).
+  let treasury = cents(p.raise);
+  const floor = Math.round(cents(p.costs) * (RESERVE_MONTHS / 3));
+  const rows = [];
+  let cumI = 0, cumT = 0, cumC = 0, brokeAt = -1;
+  for (let q = 0; q < HORIZON_QUARTERS; q++) {
+    const year = 2027 + Math.floor(q / 4), qi = q % 4;
+    const revenue = Math.round(cents(p.revenue0) * Math.pow(1 + p.growthPct / 100, q));
+    const costs = cents(p.costs);
+    const reserveTopUp = Math.max(0, Math.min(Math.max(0, revenue - costs), floor - treasury));
+    const step = applyQuarter(ledger, {
+      id: year + "-Q" + (qi + 1), asOf: year + "-" + QENDS[qi],
+      revenue, costs, reserveTopUp, floorMet: false, // patched below once cash is known
+    });
+    const r = step.result;
+    const paid = r.payments.reduce((s, x) => s + x.amount, 0);
+    const out = r.distributed ? paid + r.teamPool + r.commonsPool - r.retained : 0;
+    treasury += revenue - costs - out;
+    // floorMet is a fact about the treasury at quarter end; the algorithm only
+    // ever reads it from PRIOR quarters, so patching the fresh record is sound.
+    step.ledger.quarters[step.ledger.quarters.length - 1].floorMet = treasury >= floor;
+    ledger = step.ledger;
+    if (treasury < 0 && brokeAt < 0) brokeAt = q;
+    cumI += paid; cumT += r.distributed ? r.teamPool : 0; cumC += r.distributed ? r.commonsPool : 0;
+    rows.push({
+      q, label: year + " Q" + (qi + 1), yearEnd: qi === 3 ? year : 0,
+      revenue, paid, cumI, cumT, cumC,
+      remainingCap: ledger.notes[0].remainingCap, treasury,
+    });
+  }
+  const capTotal = Math.round(cents(p.raise) * p.capMultiple);
+  return {
+    rows, capTotal, brokeAt,
+    firstAt: rows.findIndex((r) => r.paid > 0),
+    repaidAt: rows.findIndex((r) => r.remainingCap === 0),
+  };
+}
+
+// ---- Controls ---------------------------------------------------------------
+const CTLS = [
+  { id: "c-raise", out: "o-raise", key: "raise", fmt: (v) => eur.format(v) },
+  { id: "c-cap", out: "o-cap", key: "capMultiple", fmt: (v) => v.toLocaleString(undefined, { minimumFractionDigits: 1 }) + "×" },
+  { id: "c-rev", out: "o-rev", key: "revenue0", fmt: (v) => eur.format(v) },
+  { id: "c-growth", out: "o-growth", key: "growthPct", fmt: (v) => v.toLocaleString() + "% / quarter" },
+  { id: "c-costs", out: "o-costs", key: "costs", fmt: (v) => eur.format(v) },
+];
+$("c-cap").min = CAP_RANGE[0]; $("c-cap").max = CAP_RANGE[1]; $("c-cap").value = DEFAULT_CAP_MULTIPLE;
+
+function params() {
+  const p = {};
+  for (const c of CTLS) {
+    const v = Number($(c.id).value);
+    p[c.key] = v;
+    $(c.out).textContent = c.fmt(v);
+  }
+  return p;
+}
+
+// ---- Chart ------------------------------------------------------------------
+// Four marks, one euro axis: three cumulative pool lines (categorical hues)
+// and the falling remaining-cap bound as a dashed neutral line. Crosshair
+// snaps to the nearest quarter; ←/→ walk quarters when the chart is focused.
+// No animation, so there is nothing to reduce for prefers-reduced-motion.
+let sim = null, tipIdx = -1;
+
+function yearsWord(q) {
+  const yrs = (q + 1) / 4;
+  const r = Math.round(yrs * 2) / 2;
+  return r === 1 ? "1 year" : r.toLocaleString() + " years";
+}
+
+function drawChart() {
+  const svg = $("chart");
+  svg.replaceChildren();
+  const { capTotal } = sim;
+  // Window to the payback story: through repayment plus two years when the
+  // cap fills, the whole horizon otherwise. The table view always carries the
+  // full horizon, so nothing is hidden — just focused.
+  const lastQ = sim.repaidAt >= 0 ? Math.min(sim.rows.length - 1, sim.repaidAt + 8) : sim.rows.length - 1;
+  const rows = sim.rows.slice(0, lastQ + 1);
+  $("chart-window-note").textContent = lastQ < sim.rows.length - 1
+    ? " Chart shown through repayment plus two years; the table runs the full horizon."
+    : "";
+  const W = 720, H = 260, m = { l: 56, r: 118, t: 14, b: 26 };
+  const x = (q) => m.l + (W - m.l - m.r) * (q / (rows.length - 1));
+  // Every plotted value must fit: the cap bound AND all three streams — team
+  // and commons keep accruing after the cap fills, so they can top everything.
+  const top = Math.max(1, ...rows.map((r) => Math.max(r.remainingCap, r.cumI, r.cumT, r.cumC)));
+  let step = 1;
+  for (const s of [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000]) {
+    if (top / 100000 / s <= 4) { step = s; break; } // ticks in €k, ≤5 lines
+  }
+  const yMax = Math.max(step, Math.ceil(top / 100000 / step) * step) * 100000;
+  const y = (c) => H - m.b - (H - m.b - m.t) * (c / yMax);
+  const el = (name, attrs, text) => {
+    const n = document.createElementNS(NS, name);
+    for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v);
+    if (text !== undefined) n.textContent = text;
+    svg.append(n);
+    return n;
+  };
+
+  for (let v = 0; v <= yMax; v += step * 100000) {
+    el("line", { x1: m.l, x2: W - m.r, y1: y(v), y2: y(v), stroke: "var(--grid)", "stroke-width": 1 });
+    el("text", { x: m.l - 8, y: y(v) + 4, "text-anchor": "end", "font-size": 12,
+      fill: "var(--ink-2)", style: "font-variant-numeric: tabular-nums" }, v === 0 ? "€0" : "€" + (v / 100000) + "k");
+  }
+  const yearEnds = rows.filter((r) => r.yearEnd);
+  const yStep = Math.max(1, Math.ceil(yearEnds.length / 6));
+  yearEnds.forEach((r, i) => {
+    if (i % yStep === yStep - 1) {
+      el("text", { x: x(r.q), y: H - 8, "text-anchor": "middle", "font-size": 12, fill: "var(--ink-2)" }, String(r.yearEnd));
+    }
+  });
+
+  const path = (pick) => rows.map((r, i) => (i ? "L" : "M") + x(r.q).toFixed(1) + " " + y(pick(r)).toFixed(1)).join(" ");
+  el("path", { d: "M" + x(0) + " " + y(capTotal) + " " + path((r) => r.remainingCap).slice(1),
+    fill: "none", stroke: "var(--ink-2)", "stroke-width": 2, "stroke-dasharray": "6 5", "stroke-linejoin": "round" });
+  const seriesDefs = [
+    { pick: (r) => r.cumI, color: "var(--pool-investors)", name: "noteholders" },
+    { pick: (r) => r.cumT, color: "var(--pool-team)", name: "team" },
+    { pick: (r) => r.cumC, color: "var(--pool-commons)", name: "commons" },
+  ];
+  for (const s of seriesDefs) {
+    el("path", { d: path(s.pick), fill: "none", stroke: s.color,
+      "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round" });
+  }
+
+  // Right-edge direct labels (the relief rule for the low-contrast hues —
+  // identity is never color alone). Nudge apart when lines end close together.
+  // Identity-only direct labels (the relief rule): the values live in the
+  // tooltip, the tiles, and the table — a name fits the margin, a sum doesn't.
+  const end = rows[rows.length - 1];
+  const band = [m.t + 8, H - m.b - 4];
+  const labels = [
+    { y: y(end.remainingCap), text: "remaining cap", fill: "var(--ink-2)", w: 400 },
+    { y: y(end.cumI), text: "noteholders", fill: "var(--ink)", w: 650 },
+    { y: y(end.cumT), text: "team", fill: "var(--ink-2)", w: 400 },
+    { y: y(end.cumC), text: "commons", fill: "var(--ink-2)", w: 400 },
+  ].map((L) => ({ ...L, y: Math.min(band[1], Math.max(band[0], L.y)) }))
+    .sort((a, b) => a.y - b.y);
+  for (let i = 1; i < labels.length; i++) {
+    if (labels[i].y - labels[i - 1].y < 14) labels[i].y = labels[i - 1].y + 14;
+  }
+  const over = labels[labels.length - 1].y - band[1];
+  if (over > 0) for (const L of labels) L.y -= over; // slide the stack back into the band
+  for (const L of labels) {
+    el("text", { x: W - m.r + 8, y: L.y + 4, "font-size": 12, "font-weight": L.w, fill: L.fill }, L.text);
+  }
+
+  const horizon = yearsWord(rows.length - 1);
+  const repaid = sim.repaidAt >= 0
+    ? "the cap fills in " + yearsWord(sim.repaidAt)
+    : "the cap does not fill within " + horizon;
+  svg.setAttribute("aria-label", "Simulated streams over " + horizon + ": " +
+    eurCents(end.cumI) + " to noteholders, " + eurCents(end.cumT) + " to the team, " +
+    eurCents(end.cumC) + " to the commons; " + repaid + ".");
+
+  // Crosshair + tooltip: the whole plot is the hit area, snapping to the
+  // nearest quarter; arrow keys walk quarters when the svg has focus.
+  const hair = el("line", { y1: m.t, y2: H - m.b, stroke: "var(--grid)", "stroke-width": 1, visibility: "hidden" });
+  const tip = $("tip");
+  const show = (i) => {
+    tipIdx = i;
+    const r = rows[i];
+    hair.setAttribute("x1", x(r.q)); hair.setAttribute("x2", x(r.q));
+    hair.setAttribute("visibility", "visible");
+    tip.replaceChildren();
+    const big = document.createElement("div");
+    big.className = "big";
+    big.textContent = r.label;
+    tip.append(big);
+    for (const [label, v] of [["Noteholders", r.cumI], ["Team", r.cumT], ["Commons", r.cumC], ["Remaining cap", r.remainingCap]]) {
+      const d = document.createElement("div");
+      d.className = "sub";
+      d.textContent = label + ": " + eurCents(v);
+      tip.append(d);
+    }
+    tip.style.display = "block";
+    const box = svg.getBoundingClientRect();
+    const px = (x(r.q) / W) * box.width;
+    tip.style.left = Math.min(Math.max(0, px - 70), box.width - tip.offsetWidth - 4) + "px";
+    tip.style.top = Math.max(0, (y(r.cumI) / H) * box.height - tip.offsetHeight - 14) + "px";
+  };
+  const hide = () => { tipIdx = -1; hair.setAttribute("visibility", "hidden"); tip.style.display = "none"; };
+  svg.addEventListener("pointermove", (ev) => {
+    const box = svg.getBoundingClientRect();
+    const mx = ((ev.clientX - box.left) / box.width) * W;
+    let best = 0;
+    for (const r of rows) if (Math.abs(x(r.q) - mx) < Math.abs(x(best) - mx)) best = r.q;
+    show(best);
+  });
+  svg.addEventListener("pointerleave", hide);
+  svg.addEventListener("keydown", (ev) => {
+    if (ev.key === "ArrowRight" || ev.key === "ArrowLeft") {
+      ev.preventDefault();
+      const next = tipIdx < 0 ? (ev.key === "ArrowRight" ? 0 : rows.length - 1)
+        : Math.min(rows.length - 1, Math.max(0, tipIdx + (ev.key === "ArrowRight" ? 1 : -1)));
+      show(next);
+    } else if (ev.key === "Escape") hide();
+  });
+  svg.addEventListener("blur", hide);
+}
+
+function renderSim() {
+  sim = simulate(params());
+  const horizon = yearsWord(HORIZON_QUARTERS - 1);
+
+  const firstTile = $("t-first"), firstSub = $("t-first-sub");
+  if (sim.firstAt >= 0) {
+    firstTile.textContent = sim.rows[sim.firstAt].label;
+    firstSub.textContent = "after " + yearsWord(sim.firstAt) + " — seasoning plus the reserve floor";
+  } else {
+    firstTile.textContent = "Not within " + horizon;
+    firstSub.textContent = "this scenario never clears seasoning and the reserve floor";
+  }
+  const repaidTile = $("t-repaid"), repaidSub = $("t-repaid-sub");
+  if (sim.repaidAt >= 0) {
+    repaidTile.textContent = sim.rows[sim.repaidAt].label;
+    repaidSub.textContent = eurCents(sim.capTotal) + " streamed — every note extinguished after " + yearsWord(sim.repaidAt);
+  } else {
+    const endCum = sim.rows[sim.rows.length - 1].cumI;
+    repaidTile.textContent = "Not within " + horizon;
+    repaidSub.textContent = eurCents(endCum) + " of " + eurCents(sim.capTotal) + " streamed by the horizon — patient money, by construction";
+  }
+  const upTo = sim.repaidAt >= 0 ? sim.repaidAt : sim.rows.length - 1;
+  $("t-commons").textContent = eurCents(sim.rows[upTo].cumC);
+  $("t-commons-sub").textContent = "cumulative by " + sim.rows[upTo].label + " (team: " + eurCents(sim.rows[upTo].cumT) + ")";
+
+  $("sim-note").textContent = sim.brokeAt >= 0
+    ? "Honesty check: this scenario runs out of money in " + sim.rows[sim.brokeAt].label +
+      " — costs outrun revenue and the raise. Nothing streams from a treasury that cannot cover operations."
+    : "";
+
+  const tbody = $("sim-table").querySelector("tbody");
+  tbody.replaceChildren();
+  for (const r of sim.rows) {
+    if (!r.yearEnd) continue;
+    const tr = document.createElement("tr");
+    const th = document.createElement("th");
+    th.scope = "row";
+    th.textContent = String(r.yearEnd);
+    tr.append(th);
+    for (const v of [r.revenue, r.cumI, r.cumT, r.cumC, r.remainingCap]) {
+      const td = document.createElement("td");
+      td.className = "num";
+      td.textContent = eurCents(v);
+      tr.append(td);
+    }
+    tbody.append(tr);
+  }
+
+  drawChart();
+}
+
+for (const c of CTLS) $(c.id).addEventListener("input", renderSim);
+renderSim();
+
+// ---- The ledger (funding.json — committed data) -----------------------------
+function emptyNote(target, text) {
+  const d = document.createElement("p");
+  d.className = "empty";
+  d.textContent = text;
+  target.replaceChildren(d);
+}
+
+function table(target, caption, heads, rows) {
+  const wrap = document.createElement("div");
+  wrap.className = "tablewrap";
+  const t = document.createElement("table");
+  const cap = document.createElement("caption");
+  cap.textContent = caption;
+  const thead = document.createElement("thead");
+  const hr = document.createElement("tr");
+  for (const h of heads) {
+    const th = document.createElement("th");
+    th.scope = "col";
+    if (h.num) th.className = "num";
+    th.textContent = h.label;
+    hr.append(th);
+  }
+  thead.append(hr);
+  const tbody = document.createElement("tbody");
+  for (const row of rows) {
+    const tr = document.createElement("tr");
+    row.forEach((cell, i) => {
+      const td = document.createElement(i === 0 ? "th" : "td");
+      if (i === 0) td.scope = "row";
+      if (heads[i].num) td.className = "num";
+      td.textContent = cell;
+      tr.append(td);
+    });
+    tbody.append(tr);
+  }
+  t.append(cap, thead, tbody);
+  wrap.append(t);
+  target.replaceChildren(wrap);
+}
+
+function renderLedger(d) {
+  $("asof").dateTime = d.as_of;
+  $("asof").textContent = new Date(d.as_of + "T00:00:00Z")
+    .toLocaleDateString(undefined, { dateStyle: "long" });
+
+  if (d.adopted) {
+    const co = $("status-callout");
+    co.classList.add("adopted");
+    $("status-head").textContent = "Status: adopted";
+    $("status-body").textContent = "The model is live. Every series below names " +
+      "the algorithm version it was sold under; every quarter’s distributions " +
+      "must be that version’s outputs for the published inputs.";
+  }
+
+  if (!d.series.length) {
+    emptyNote($("series-out"), "None — no series has opened. When one does, it appears here before any money moves: size, cap multiple, seasoning, and the pinned algorithm version.");
+  } else {
+    table($("series-out"), "Note series", [
+      { label: "Series" }, { label: "Opened" }, { label: "Closed" },
+      { label: "Raised", num: true }, { label: "Cap", num: true },
+      { label: "Seasoning" }, { label: "Algorithm" },
+    ], d.series.map((s) => [
+      s.id, s.openedAt || "—", s.closedAt || "—",
+      s.raised != null ? eurCents(s.raised) : "—",
+      (s.capMultiple ?? DEFAULT_CAP_MULTIPLE).toLocaleString(undefined, { minimumFractionDigits: 1 }) + "×",
+      plur(s.seasoningMonths ?? DEFAULT_SEASONING_MONTHS, "month"),
+      s.algorithm || "—",
+    ]));
+  }
+
+  if (!d.notes.length) {
+    emptyNote($("notes-out"), "None — no notes exist. Each will show its pseudonymous id, principal, and remaining cap; a note at zero has been fully repaid and no longer exists.");
+  } else {
+    table($("notes-out"), "Outstanding notes", [
+      { label: "Note" }, { label: "Series" },
+      { label: "Principal", num: true }, { label: "Remaining cap", num: true },
+    ], d.notes.map((n) => [n.id, n.series, eurCents(n.principal), eurCents(n.remainingCap)]));
+  }
+
+  if (!d.quarters.length) {
+    emptyNote($("quarters-out"), "None — nothing has been computed because nothing has been raised. Every quarter will publish its inputs (revenue, costs, reserve top-up) and every output, so re-running the algorithm reproduces each payment.");
+  } else {
+    table($("quarters-out"), "Quarterly waterfall computations", [
+      { label: "Quarter" }, { label: "Revenue", num: true }, { label: "Costs", num: true },
+      { label: "Reserve", num: true }, { label: "Noteholders", num: true },
+      { label: "Team", num: true }, { label: "Commons", num: true },
+    ], d.quarters.map((q) => [
+      q.id, eurCents(q.revenue), eurCents(q.costs), eurCents(q.reserveTopUp),
+      eurCents((q.payments || []).reduce((s, p) => s + p.amount, 0)),
+      eurCents(q.teamPool || 0), eurCents(q.commonsPool || 0),
+    ]));
+  }
+}
+
+async function refresh() {
+  try {
+    const res = await fetch("./funding.json", { cache: "no-cache" });
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    renderLedger(await res.json());
+    $("error").classList.remove("show");
+  } catch {
+    $("error").classList.add("show");
+  }
+}
+refresh();
+setInterval(refresh, 60000);
+</script>
+</body>
+</html>

@@ -1225,6 +1225,14 @@ publish() {
     # § Keeping the tier-economics page current). Republished as-is.
     [ -f "$PAGES_DIR/economics.html" ] && upload "$PAGES_DIR/economics.html" economics.html "text/html; charset=utf-8" "max-age=300"
     [ -f "$PAGES_DIR/economics.json" ] && upload "$PAGES_DIR/economics.json" economics.json "application/json" "max-age=300"
+    # Investing: page + committed funding ledger + the waterfall reference
+    # implementation (docs/funding.md). waterfall.js is the NORMATIVE
+    # algorithm module — the page imports and runs the same file it serves,
+    # so it must publish with an explicit JS content-type (module imports
+    # fail on a guessed one). Republished as-is, like economics.
+    [ -f "$PAGES_DIR/funding.html" ] && upload "$PAGES_DIR/funding.html" funding.html "text/html; charset=utf-8" "max-age=300"
+    [ -f "$PAGES_DIR/funding.json" ] && upload "$PAGES_DIR/funding.json" funding.json "application/json" "max-age=300"
+    [ -f "$PAGES_DIR/waterfall.js" ] && upload "$PAGES_DIR/waterfall.js" waterfall.js "text/javascript; charset=utf-8" "max-age=300"
     [ -f "$PAGES_DIR/carbon.html" ]  && upload "$PAGES_DIR/carbon.html"  carbon.html  "text/html; charset=utf-8" "max-age=300"
     # The carbon tally is committed data (the built ledger) — republished as-is
     # EXCEPT for a live `run` block injected here (build_carbon). Built untouched,

@@ -1,8 +1,9 @@
 /* 🤖 Shared stylesheet for the public status pages (web/status/*.html): fleet,
-   income & expenditure, tier economics, security, carbon, contributors, the
-   prompt ledger, the SSH access ledger, and the fleet hardening posture.
+   income & expenditure, tier economics, investing, security, carbon,
+   contributors, the prompt ledger, the SSH access ledger, and the fleet
+   hardening posture.
    ONE design system — the design tokens, the reset, and every component the
-   pages share (the brand masthead, the nine-item nav, tiles, the single-series
+   pages share (the brand masthead, the ten-item nav, tiles, the single-series
    bar list, notes, the "couldn't load" alert, footer). Each page <link>s this
    and keeps only a SMALL inline <style> for its own unique bits.
 

@@ -1,0 +1,8 @@
+{
+  "_readme": "The public funding ledger (docs/funding.md § The ledger) — COMMITTED data, republished as-is by deploy/status-publish.sh and rendered by funding.html. All amounts are integer cents. Note ids are pseudonymous; identities are never published. adopted stays false until the model passes legal + tax review and a series deliberately opens.",
+  "as_of": "2026-07-17",
+  "adopted": false,
+  "series": [],
+  "notes": [],
+  "quarters": []
+}
