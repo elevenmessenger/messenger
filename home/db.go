@@ -297,6 +297,62 @@ func (s *sqliteStore) deleteAnchorRow(table, keyCol, userID, hash string) (delet
 	return true, false, tx.Commit()
 }
 
+// mergeAccounts (#1098) folds the absorbed account into the survivor in ONE
+// transaction: every credential, link token, and anchor row repoints its
+// user_id to the survivor, then the absorbed user row goes. Repointing can't
+// collide — each table's key column (cred_id, token_hash, the anchor hashes)
+// is unique across ALL accounts, and the absorbed account by definition holds
+// keys the survivor doesn't. The blob check inside the transaction is the
+// store-side belt for the handler's precondition: the client empties the
+// absorbed vault first, so merge itself destroys nothing but the empty shell.
+func (db *sqliteStore) mergeAccounts(survivor, absorbed string) (mergeMoved, error) {
+	var moved mergeMoved
+	if survivor == absorbed {
+		// Belt: the handler 400s this, but a same-account "merge" reaching the
+		// store would delete the account's own user row below.
+		return moved, errors.New("merge: survivor and absorbed are the same account")
+	}
+	tx, err := db.sql.Begin()
+	if err != nil {
+		return moved, err
+	}
+	defer tx.Rollback()
+	var blobs int
+	if err := tx.QueryRow("SELECT COUNT(*) FROM blobs WHERE user_id = ?", absorbed).Scan(&blobs); err != nil {
+		return moved, err
+	}
+	if blobs > 0 {
+		return moved, errAbsorbedHasBlob
+	}
+	// created_at rides along untouched everywhere — a merged anchor keeps its
+	// original enrolment time.
+	move := func(table string) (int, error) {
+		res, err := tx.Exec("UPDATE "+table+" SET user_id = ? WHERE user_id = ?", survivor, absorbed)
+		if err != nil {
+			return 0, err
+		}
+		n, err := res.RowsAffected()
+		return int(n), err
+	}
+	for _, table := range []string{"siwa_anchors", "email_anchors", "oidc_anchors"} {
+		n, err := move(table)
+		if err != nil {
+			return mergeMoved{}, err
+		}
+		moved.Anchors += n
+	}
+	if moved.Passkeys, err = move("credentials"); err != nil {
+		return mergeMoved{}, err
+	}
+	if moved.Devices, err = move("link_tokens"); err != nil {
+		return mergeMoved{}, err
+	}
+	if _, err := tx.Exec("DELETE FROM users WHERE id = ?", absorbed); err != nil {
+		return mergeMoved{}, err
+	}
+	return moved, tx.Commit()
+}
+
 // signInMethods counts every way into the account — passkeys plus SiwA,
 // email, and OIDC-provider anchors — inside the caller's transaction, so the
 // last-method guard is atomic with the delete it protects.
