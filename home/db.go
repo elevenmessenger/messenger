@@ -135,6 +135,14 @@ func (s *sqliteStore) insertSiwaAnchor(uid, subHash string) (bool, error) {
 	return owner != uid, nil
 }
 
+func (s *sqliteStore) listSiwaAnchors(userID string) ([]Anchor, error) {
+	return s.listAnchorRows("SELECT sub_hash, created_at FROM siwa_anchors WHERE user_id = ? ORDER BY created_at", userID)
+}
+
+func (s *sqliteStore) deleteSiwaAnchor(userID, subHash string) (deleted, last bool, err error) {
+	return s.deleteAnchorRow("siwa_anchors", "sub_hash", userID, subHash)
+}
+
 func (s *sqliteStore) emailUser(index string) (string, bool) {
 	var uid string
 	err := s.sql.QueryRow(`SELECT user_id FROM email_anchors WHERE email_hash = ?`, index).Scan(&uid)
@@ -157,6 +165,76 @@ func (s *sqliteStore) insertEmailAnchor(uid, index string) (bool, error) {
 		return false, errors.New("email anchor vanished")
 	}
 	return owner != uid, nil
+}
+
+func (s *sqliteStore) listEmailAnchors(userID string) ([]Anchor, error) {
+	return s.listAnchorRows("SELECT email_hash, created_at FROM email_anchors WHERE user_id = ? ORDER BY created_at", userID)
+}
+
+func (s *sqliteStore) deleteEmailAnchor(userID, index string) (deleted, last bool, err error) {
+	return s.deleteAnchorRow("email_anchors", "email_hash", userID, index)
+}
+
+// listAnchorRows runs one of the fixed (id, created_at) listing queries above
+// — the three anchor listings differ only in table and key column.
+func (s *sqliteStore) listAnchorRows(query, userID string) ([]Anchor, error) {
+	rows, err := s.sql.Query(query, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Anchor{}
+	for rows.Next() {
+		var a Anchor
+		if err := rows.Scan(&a.ID, &a.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+// deleteAnchorRow removes one identity anchor (siwa or email — table and key
+// column are in-code constants from the two callers above, never input) under
+// the same transaction-atomic last-method guard as deleteCredential.
+func (s *sqliteStore) deleteAnchorRow(table, keyCol, userID, hash string) (deleted, last bool, err error) {
+	tx, err := s.sql.Begin()
+	if err != nil {
+		return false, false, err
+	}
+	defer tx.Rollback()
+	var owned int
+	e := tx.QueryRow("SELECT 1 FROM "+table+" WHERE user_id = ? AND "+keyCol+" = ?", userID, hash).Scan(&owned)
+	if e == sql.ErrNoRows {
+		return false, false, nil
+	}
+	if e != nil {
+		return false, false, e
+	}
+	n, err := signInMethods(tx, userID)
+	if err != nil {
+		return false, false, err
+	}
+	if n <= 1 {
+		return false, true, nil
+	}
+	if _, err := tx.Exec("DELETE FROM "+table+" WHERE user_id = ? AND "+keyCol+" = ?", userID, hash); err != nil {
+		return false, false, err
+	}
+	return true, false, tx.Commit()
+}
+
+// signInMethods counts every way into the account — passkeys plus SiwA and
+// email anchors — inside the caller's transaction, so the last-method guard
+// is atomic with the delete it protects.
+func signInMethods(tx *sql.Tx, userID string) (int, error) {
+	var n int
+	err := tx.QueryRow(`SELECT
+		  (SELECT COUNT(*) FROM credentials    WHERE user_id = ?)
+		+ (SELECT COUNT(*) FROM siwa_anchors   WHERE user_id = ?)
+		+ (SELECT COUNT(*) FROM email_anchors  WHERE user_id = ?)`,
+		userID, userID, userID).Scan(&n)
+	return n, err
 }
 
 func hashToken(t string) string {
@@ -243,8 +321,10 @@ func (db *sqliteStore) credentialUser(credID string) (string, bool) {
 }
 
 // deleteCredential removes one of a user's passkeys (a rogue or lost one).
-// It refuses to remove the LAST credential: the blob would be orphaned (no
-// passkey could ever unwrap its DEK again) while staying live on the server —
+// It refuses to remove the account's LAST sign-in method — passkeys plus
+// siwa/email anchors (#1089 evolved the guard from last-passkey to
+// last-method): an account keeping an anchor may shed its final passkey, but
+// no removal may leave zero ways in while the blob stays live on the server —
 // the explicit path for "I'm done" is the ceremony-gated blob delete.
 // deleted=false with last=false means the id is unknown (or someone else's).
 func (db *sqliteStore) deleteCredential(userID, credID string) (deleted, last bool, err error) {
@@ -261,8 +341,8 @@ func (db *sqliteStore) deleteCredential(userID, credID string) (deleted, last bo
 	if e != nil {
 		return false, false, e
 	}
-	var n int
-	if err := tx.QueryRow("SELECT COUNT(*) FROM credentials WHERE user_id = ?", userID).Scan(&n); err != nil {
+	n, err := signInMethods(tx, userID)
+	if err != nil {
 		return false, false, err
 	}
 	if n <= 1 {
@@ -272,6 +352,12 @@ func (db *sqliteStore) deleteCredential(userID, credID string) (deleted, last bo
 		return false, false, err
 	}
 	return true, false, tx.Commit()
+}
+
+// listCredentialMeta returns passkey listing metadata (base64url id +
+// enrolment time), enrolment order — the anchors list needs no public keys.
+func (db *sqliteStore) listCredentialMeta(userID string) ([]Anchor, error) {
+	return db.listAnchorRows("SELECT cred_id, created_at FROM credentials WHERE user_id = ? ORDER BY created_at", userID)
 }
 
 // ---- the blob ---------------------------------------------------------------
