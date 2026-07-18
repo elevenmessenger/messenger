@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"strconv"
 	"time"
 
@@ -90,8 +91,41 @@ CREATE TABLE IF NOT EXISTS ceremony_proofs (
   proof_hash TEXT PRIMARY KEY,
   user_id    TEXT NOT NULL,
   created_at INTEGER NOT NULL
+);
+-- Sign in with Apple anchors (siwa.go): the HMAC(pepper, sub) hash is the
+-- only trace of the Apple identity — nothing mailable, nothing reversible.
+CREATE TABLE IF NOT EXISTS siwa_anchors (
+  sub_hash   TEXT PRIMARY KEY,
+  user_id    TEXT NOT NULL,
+  created_at INTEGER NOT NULL
 );`)
 	return err
+}
+
+func (s *sqliteStore) siwaUser(subHash string) (string, bool) {
+	var uid string
+	err := s.sql.QueryRow(`SELECT user_id FROM siwa_anchors WHERE sub_hash = ?`, subHash).Scan(&uid)
+	if err != nil {
+		return "", false
+	}
+	return uid, true
+}
+
+func (s *sqliteStore) insertSiwaAnchor(uid, subHash string) (bool, error) {
+	// ON CONFLICT DO NOTHING + re-read: the insert either won the row or
+	// someone holds it — same-user is idempotent, different-user is the
+	// conflict the handler turns into a 409.
+	if _, err := s.sql.Exec(
+		`INSERT INTO siwa_anchors (sub_hash, user_id, created_at) VALUES (?, ?, ?)
+		 ON CONFLICT (sub_hash) DO NOTHING`,
+		subHash, uid, time.Now().Unix()); err != nil {
+		return false, err
+	}
+	owner, ok := s.siwaUser(subHash)
+	if !ok {
+		return false, errors.New("siwa anchor vanished")
+	}
+	return owner != uid, nil
 }
 
 func hashToken(t string) string {

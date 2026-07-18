@@ -183,6 +183,7 @@ func (s *s3Store) blobKey(uid string) string { return s.prefix + "blobs/" + uid 
 func (s *s3Store) userKey(uid string) string { return s.prefix + "users/" + uid }
 func (s *s3Store) credKey(id string) string  { return s.prefix + "creds/" + id }
 func (s *s3Store) tokenKey(h string) string  { return s.prefix + "tokens/" + h }
+func (s *s3Store) siwaKey(h string) string   { return s.prefix + "siwa/" + h }
 
 // ---- the blob -----------------------------------------------------------------
 
@@ -361,6 +362,15 @@ func (s *s3Store) listVersions(prefix string) ([]s3Version, error) {
 type s3UserDoc struct {
 	Credentials []webauthn.Credential `json:"credentials"`
 	Devices     []s3Device            `json:"devices"`
+	// SiwaAnchors lists the account's Sign in with Apple sub hashes — the
+	// doc-side half of the siwa/<subHash> pointers (pointers never decide;
+	// see the vaultStore contract).
+	SiwaAnchors []s3SiwaAnchor `json:"siwa_anchors,omitempty"`
+}
+
+type s3SiwaAnchor struct {
+	SubHash   string `json:"sub_hash"`
+	CreatedAt int64  `json:"created_at"`
 }
 
 type s3Device struct {
@@ -621,6 +631,54 @@ func (s *s3Store) createLinkToken(uid string) (string, error) {
 		return "", err
 	}
 	return tok, nil
+}
+
+// siwaUser resolves siwa/<subHash> and verifies the anchor is still listed in
+// the user doc — a stale pointer left by a future unlink denies by
+// construction, per the vaultStore contract.
+func (s *s3Store) siwaUser(subHash string) (string, bool) {
+	uid, found, err := s.getPointer(s.siwaKey(subHash))
+	if err != nil || !found {
+		return "", false
+	}
+	doc, _, found, err := s.loadUser(uid)
+	if err != nil || !found {
+		return "", false
+	}
+	for _, a := range doc.SiwaAnchors {
+		if a.SubHash == subHash {
+			return uid, true
+		}
+	}
+	return "", false
+}
+
+// insertSiwaAnchor writes pointer first, doc entry second (same ordering
+// rationale as createLinkToken: an orphaned pointer denies; a doc entry
+// without its pointer would be an unusable anchor).
+func (s *s3Store) insertSiwaAnchor(uid, subHash string) (bool, error) {
+	if owner, found, err := s.getPointer(s.siwaKey(subHash)); err != nil {
+		return false, err
+	} else if found && owner != uid {
+		return true, nil
+	}
+	if err := s.putPointer(s.siwaKey(subHash), uid); err != nil {
+		return false, err
+	}
+	now := time.Now().Unix()
+	err := s.updateUser(uid, func(doc *s3UserDoc) (bool, error) {
+		for _, a := range doc.SiwaAnchors {
+			if a.SubHash == subHash {
+				return false, nil // already listed — idempotent
+			}
+		}
+		doc.SiwaAnchors = append(doc.SiwaAnchors, s3SiwaAnchor{SubHash: subHash, CreatedAt: now})
+		return true, nil
+	})
+	if err != nil {
+		return false, err
+	}
+	return false, nil
 }
 
 // linkTokenUser resolves tokens/<hash> and verifies the device is still in
