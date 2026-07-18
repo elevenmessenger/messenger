@@ -455,6 +455,85 @@ func testVaultStore(t *testing.T, newStore func(t *testing.T) vaultStore) {
 		}
 	})
 
+	t.Run("OidcAnchors", func(t *testing.T) {
+		// The provider-table anchors (#1112): the siwa semantics with the
+		// provider name beside the hash — provider-scoped resolution and
+		// listing, the same idempotence/conflict rules, the same last-method
+		// guard, the same re-anchor-after-removal freedom.
+		st := newStore(t)
+		st.createUser("u1")
+		st.insertCredential("u1", mkCred("cred-one"))
+		if conflict, err := st.insertOidcAnchor("u1", "google", "ghash-1"); conflict || err != nil {
+			t.Fatalf("insertOidcAnchor: conflict=%v err=%v", conflict, err)
+		}
+		if uid, ok := st.oidcUser("google", "ghash-1"); !ok || uid != "u1" {
+			t.Fatalf("oidcUser: want (u1, true), got (%q, %v)", uid, ok)
+		}
+		// The SAME hash under the other provider is a different anchor
+		// entirely — nothing resolves, and claiming it conflicts with no one.
+		if _, ok := st.oidcUser("microsoft", "ghash-1"); ok {
+			t.Fatalf("hash resolves across providers")
+		}
+		// Idempotent for the same user; conflict for a different one.
+		if conflict, err := st.insertOidcAnchor("u1", "google", "ghash-1"); conflict || err != nil {
+			t.Fatalf("re-insert: conflict=%v err=%v", conflict, err)
+		}
+		st.createUser("u2")
+		if conflict, err := st.insertOidcAnchor("u2", "google", "ghash-1"); !conflict || err != nil {
+			t.Fatalf("cross-user insert: want conflict, got conflict=%v err=%v", conflict, err)
+		}
+
+		// Listing is provider-scoped, (id, created_at) shaped.
+		st.insertOidcAnchor("u1", "microsoft", "mhash-1")
+		g, err := st.listOidcAnchors("u1", "google")
+		if err != nil || len(g) != 1 || g[0].ID != "ghash-1" || g[0].CreatedAt == 0 {
+			t.Fatalf("listOidcAnchors google: %+v err=%v", g, err)
+		}
+		if m, err := st.listOidcAnchors("u1", "microsoft"); err != nil || len(m) != 1 || m[0].ID != "mhash-1" {
+			t.Fatalf("listOidcAnchors microsoft: %+v err=%v", m, err)
+		}
+		if rows, err := st.listOidcAnchors("u2", "google"); err != nil || len(rows) != 0 {
+			t.Fatalf("other user's oidc anchors: %+v err=%v", rows, err)
+		}
+
+		// Unknown and cross-user (and cross-provider) deletes are (false,false).
+		if deleted, last, err := st.deleteOidcAnchor("u1", "google", "nope"); deleted || last || err != nil {
+			t.Fatalf("delete unknown: got (%v,%v,%v)", deleted, last, err)
+		}
+		if deleted, last, err := st.deleteOidcAnchor("u2", "google", "ghash-1"); deleted || last || err != nil {
+			t.Fatalf("delete cross-user: got (%v,%v,%v)", deleted, last, err)
+		}
+		if deleted, last, err := st.deleteOidcAnchor("u1", "microsoft", "ghash-1"); deleted || last || err != nil {
+			t.Fatalf("delete cross-provider: got (%v,%v,%v)", deleted, last, err)
+		}
+
+		// Three methods on u1 (passkey + google + microsoft): the google
+		// anchor may go, stops resolving, and its identifier is genuinely
+		// free — the same (provider, sub) may anchor a different account.
+		if deleted, last, err := st.deleteOidcAnchor("u1", "google", "ghash-1"); !deleted || last || err != nil {
+			t.Fatalf("delete google anchor: got (%v,%v,%v)", deleted, last, err)
+		}
+		if _, ok := st.oidcUser("google", "ghash-1"); ok {
+			t.Fatalf("removed oidc anchor still resolves")
+		}
+		if conflict, err := st.insertOidcAnchor("u2", "google", "ghash-1"); conflict || err != nil {
+			t.Fatalf("re-anchor removed hash: conflict=%v err=%v", conflict, err)
+		}
+		if uid, ok := st.oidcUser("google", "ghash-1"); !ok || uid != "u2" {
+			t.Fatalf("re-anchored hash: want (u2, true), got (%q, %v)", uid, ok)
+		}
+
+		// The guard counts oidc anchors: u1's passkey may go while the
+		// microsoft anchor holds the account, and then that anchor — the
+		// last way in — is refused.
+		if deleted, last, err := st.deleteCredential("u1", b64CredID("cred-one")); !deleted || last || err != nil {
+			t.Fatalf("shed passkey beside oidc anchor: got (%v,%v,%v)", deleted, last, err)
+		}
+		if deleted, last, err := st.deleteOidcAnchor("u1", "microsoft", "mhash-1"); deleted || !last || err != nil {
+			t.Fatalf("delete last oidc anchor: want (false,true), got (%v,%v,%v)", deleted, last, err)
+		}
+	})
+
 	// Ceremony proofs deliberately have no contract entry: they left the store
 	// entirely — stateless HMAC tokens, tested in stateless_test.go.
 }

@@ -186,6 +186,13 @@ func (s *s3Store) tokenKey(h string) string  { return s.prefix + "tokens/" + h }
 func (s *s3Store) siwaKey(h string) string   { return s.prefix + "siwa/" + h }
 func (s *s3Store) emailKey(h string) string  { return s.prefix + "emails/" + h }
 
+// oidcKey namespaces per provider — the pointer-prefix twin of the
+// oidc_anchors (provider, sub_hash) key. provider is always an in-code name
+// (oidcProviderNames), never input.
+func (s *s3Store) oidcKey(provider, h string) string {
+	return s.prefix + "oidc/" + provider + "/" + h
+}
+
 // ---- the blob -----------------------------------------------------------------
 
 func (s *s3Store) getBlob(uid string) ([]byte, string, bool, error) {
@@ -369,6 +376,11 @@ type s3UserDoc struct {
 	SiwaAnchors []s3SiwaAnchor `json:"siwa_anchors,omitempty"`
 	// EmailAnchors mirrors SiwaAnchors for the email blind indexes.
 	EmailAnchors []s3EmailAnchor `json:"email_anchors,omitempty"`
+	// OidcAnchors mirrors SiwaAnchors for the newer provider doors (google,
+	// microsoft — oidc.go), with the provider name beside each hash; the
+	// pointer half lives at oidc/<provider>/<hash>. Apple stays in
+	// SiwaAnchors.
+	OidcAnchors []s3OidcAnchor `json:"oidc_anchors,omitempty"`
 }
 
 // s3Credential wraps webauthn.Credential with its enrolment time — the
@@ -388,6 +400,12 @@ type s3SiwaAnchor struct {
 
 type s3EmailAnchor struct {
 	EmailHash string `json:"email_hash"`
+	CreatedAt int64  `json:"created_at"`
+}
+
+type s3OidcAnchor struct {
+	Provider  string `json:"provider"`
+	SubHash   string `json:"sub_hash"`
 	CreatedAt int64  `json:"created_at"`
 }
 
@@ -660,7 +678,7 @@ func (s *s3Store) deleteCredential(uid, credID string) (deleted, last bool, err 
 // signInMethodsDoc counts every way into the account within one loaded user
 // doc — the doc-CAS twin of SQLite's in-transaction signInMethods.
 func signInMethodsDoc(doc *s3UserDoc) int {
-	return len(doc.Credentials) + len(doc.SiwaAnchors) + len(doc.EmailAnchors)
+	return len(doc.Credentials) + len(doc.SiwaAnchors) + len(doc.EmailAnchors) + len(doc.OidcAnchors)
 }
 
 // ---- device link tokens --------------------------------------------------------
@@ -897,6 +915,96 @@ func (s *s3Store) deleteEmailAnchor(uid, index string) (deleted, last bool, err 
 	})
 	if err == nil && deleted {
 		_ = s.deletePointer(s.emailKey(index)) // best-effort; see deleteSiwaAnchor
+	}
+	return deleted, last, err
+}
+
+// The OIDC anchor methods (oidc.go's provider table) mirror the siwa set
+// exactly — pointer plus doc entry, pointer never decides, stale-pointer
+// sweep on insert, one-CAS last-method guard on delete — with the provider
+// name carried beside the hash in both halves.
+
+func (s *s3Store) oidcUser(provider, subHash string) (string, bool) {
+	uid, found, err := s.getPointer(s.oidcKey(provider, subHash))
+	if err != nil || !found {
+		return "", false
+	}
+	doc, _, found, err := s.loadUser(uid)
+	if err != nil || !found {
+		return "", false
+	}
+	for _, a := range doc.OidcAnchors {
+		if a.Provider == provider && a.SubHash == subHash {
+			return uid, true
+		}
+	}
+	return "", false
+}
+
+func (s *s3Store) insertOidcAnchor(uid, provider, subHash string) (bool, error) {
+	resolve := func(h string) (string, bool) { return s.oidcUser(provider, h) }
+	if err := s.sweepAnchorPointer(s.oidcKey(provider, subHash), uid, resolve, subHash); err != nil {
+		if err == errAnchorTaken {
+			return true, nil
+		}
+		return false, err
+	}
+	if err := s.putPointer(s.oidcKey(provider, subHash), uid); err != nil {
+		return false, err
+	}
+	now := time.Now().Unix()
+	err := s.updateUser(uid, func(doc *s3UserDoc) (bool, error) {
+		for _, a := range doc.OidcAnchors {
+			if a.Provider == provider && a.SubHash == subHash {
+				return false, nil // already listed — idempotent
+			}
+		}
+		doc.OidcAnchors = append(doc.OidcAnchors, s3OidcAnchor{Provider: provider, SubHash: subHash, CreatedAt: now})
+		return true, nil
+	})
+	if err != nil {
+		return false, err
+	}
+	return false, nil
+}
+
+func (s *s3Store) listOidcAnchors(uid, provider string) ([]Anchor, error) {
+	doc, _, _, err := s.loadUser(uid)
+	if err != nil {
+		return nil, err
+	}
+	out := []Anchor{}
+	for _, a := range doc.OidcAnchors {
+		if a.Provider == provider {
+			out = append(out, Anchor{ID: a.SubHash, CreatedAt: a.CreatedAt})
+		}
+	}
+	return out, nil
+}
+
+func (s *s3Store) deleteOidcAnchor(uid, provider, subHash string) (deleted, last bool, err error) {
+	err = s.updateUser(uid, func(doc *s3UserDoc) (bool, error) {
+		deleted, last = false, false
+		idx := -1
+		for i, a := range doc.OidcAnchors {
+			if a.Provider == provider && a.SubHash == subHash {
+				idx = i
+				break
+			}
+		}
+		if idx < 0 {
+			return false, nil
+		}
+		if signInMethodsDoc(doc) == 1 {
+			last = true
+			return false, nil
+		}
+		doc.OidcAnchors = append(doc.OidcAnchors[:idx], doc.OidcAnchors[idx+1:]...)
+		deleted = true
+		return true, nil
+	})
+	if err == nil && deleted {
+		_ = s.deletePointer(s.oidcKey(provider, subHash)) // best-effort; see deleteSiwaAnchor
 	}
 	return deleted, last, err
 }
