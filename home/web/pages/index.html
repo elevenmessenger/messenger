@@ -198,6 +198,9 @@
   .screen { animation: screen-in .18s ease; }
   @media (prefers-reduced-motion: reduce) { .screen { animation: none; } }
   .vault-head { display: flex; align-items: center; justify-content: space-between; gap: .5rem; margin-bottom: 6px; }
+  /* Three children now (heading, +, kebab): all the free space goes to the
+     heading's auto margin, so the two controls sit together on the right. */
+  .vault-head h2 { margin-right: auto; }
   #vault h2 { font-size: 19px; font-weight: 400; margin: 0; font-family: var(--font-display); letter-spacing: -0.01em; }
   /* The + that starts a new space, inline with the heading. */
   .icon-add {
@@ -208,7 +211,38 @@
   .icon-add svg { display: block; }
   .icon-add:hover { filter: brightness(1.06); }
   .icon-add:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-  /* Low-emphasis, full-width: Sign out (list) and Done (confirmation). */
+  /* The account kebab (issue #1098's single control) + its popup menu. The
+     kebab is the +'s quiet sibling — same 30px round target, no fill until
+     hover/open. The menu hangs under it, right-aligned so it opens inward
+     (never clipping the card edge), in the card vocabulary. */
+  .kebab-wrap { position: relative; flex: none; }
+  .icon-kebab {
+    flex: none; width: 30px; height: 30px; border-radius: 50%;
+    display: grid; place-items: center; padding: 0; border: none; cursor: pointer;
+    background: none; color: var(--muted);
+  }
+  .icon-kebab svg { display: block; }
+  .icon-kebab:hover, .icon-kebab[aria-expanded="true"] { background: var(--quiet); color: var(--ink); }
+  .icon-kebab:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .menu-pop {
+    position: absolute; top: calc(100% + 6px); right: 0; z-index: 5;
+    min-width: 160px; padding: 6px;
+    display: flex; flex-direction: column;
+    background: var(--panel); border: 1px solid var(--border); border-radius: 14px;
+    box-shadow: 0 12px 32px var(--shadow);
+    animation: menu-in .12s ease;
+  }
+  .menu-pop.hidden { display: none; }
+  @keyframes menu-in { from { opacity: 0; } }
+  @media (prefers-reduced-motion: reduce) { .menu-pop { animation: none; } }
+  .menu-pop [role="menuitem"] {
+    font: inherit; font-weight: 600; text-align: left; cursor: pointer;
+    background: none; border: none; border-radius: 9px; padding: 9px 12px;
+    color: var(--ink);
+  }
+  .menu-pop [role="menuitem"]:hover { background: var(--quiet); }
+  .menu-pop [role="menuitem"]:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+  /* Low-emphasis, full-width: Done (confirmation) and Cancel (archive). */
   .wide-quiet {
     width: 100%; margin-top: 18px; font: inherit; font-weight: 600; cursor: pointer;
     background: var(--quiet); color: var(--ink); border: none; border-radius: 999px; padding: 11px 18px;
@@ -705,6 +739,16 @@
     <div class="vault-head">
       <h2>Your Eleven spaces</h2>
       <button id="open-create" class="icon-add hidden" type="button" aria-label="Create a new space"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M8 2v12M2 8h12" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg></button>
+      <!-- The account menu (issue #1098's single control): everything about
+           the account itself hangs off this one kebab — Sign out today;
+           "How you sign in" and account-merge join it later. -->
+      <div class="kebab-wrap">
+        <button id="account-menu-btn" class="icon-kebab" type="button" aria-label="Account menu"
+                aria-haspopup="menu" aria-expanded="false"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="currentColor"><circle cx="8" cy="3" r="1.5"/><circle cx="8" cy="8" r="1.5"/><circle cx="8" cy="13" r="1.5"/></svg></button>
+        <div id="account-menu" class="menu-pop hidden" role="menu" aria-label="Account menu">
+          <button id="signout" type="button" role="menuitem">Sign out</button>
+        </div>
+      </div>
     </div>
     <input id="space-search" class="hidden" type="search" inputmode="search"
            autocomplete="off" spellcheck="false" placeholder="Search spaces" aria-label="Search your spaces">
@@ -716,7 +760,6 @@
     </div>
     <div id="spaces"></div>
     <p class="status" id="vault-status"></p>
-    <button id="signout" type="button" class="wide-quiet">Sign out</button>
   </div>
 
   <!-- Create a space: a focused screen — one line, one button. On success the

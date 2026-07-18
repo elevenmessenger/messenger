@@ -493,20 +493,28 @@ async function verifyEmailCode(e) {
   const code = $("email-code").value.trim();
   setSignedOutBusy(true);
   setStatus("Checking your code…", "busy");
+  // Same trade as Send code, a touch longer (Paul: "it's too fast!"): the
+  // button spins for a floor the verify races, so the signed-in landing
+  // never swaps in before the moment has registered.
+  const verifyBtn = $("email-verify");
+  verifyBtn.classList.add("loading");
+  const spinFloor = new Promise((r) => setTimeout(r, 1200));
   try {
-    const res = await apiJSON("/api/email/verify", {
+    const [res] = await Promise.all([apiJSON("/api/email/verify", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ email, code }),
-    });
+    }), spinFloor]);
     markSignedIn("email");
     persistSession(res.token, "email");
     await enterAnchorSession(res);
     setSignedOutBusy(false);
+    verifyBtn.classList.remove("loading");
   } catch (err) {
     // The server's refusals are member-facing ("that code didn't work").
     setStatus(err.message || "That code didn’t work — try again.", "error");
     setSignedOutBusy(false);
+    verifyBtn.classList.remove("loading");
   }
 }
 
@@ -580,25 +588,64 @@ function signOut() {
   prefetchLogin(); // ready a fresh ceremony for the next sign-in
 }
 
+// ---- the account menu (issue #1098's single control) ---------------------------
+
+// One kebab in the vault header collects everything about the account itself:
+// Sign out today; "How you sign in" and account-merge join it later (#1098).
+// Menu semantics by hand: focus lands on the first item on open and returns
+// to the kebab on close; Escape and click-outside both close.
+function accountMenuOpen() {
+  return !$("account-menu").classList.contains("hidden");
+}
+
+function openAccountMenu() {
+  $("account-menu").classList.remove("hidden");
+  $("account-menu-btn").setAttribute("aria-expanded", "true");
+  $("account-menu").querySelector('[role="menuitem"]').focus();
+  addEventListener("pointerdown", accountMenuOutside, true);
+  addEventListener("keydown", accountMenuKey, true);
+}
+
+// close(refocus): refocus only for keyboard paths (Escape, the kebab toggle) —
+// a click elsewhere shouldn't yank focus back to the header.
+function closeAccountMenu(refocus) {
+  if (!accountMenuOpen()) return;
+  $("account-menu").classList.add("hidden");
+  $("account-menu-btn").setAttribute("aria-expanded", "false");
+  removeEventListener("pointerdown", accountMenuOutside, true);
+  removeEventListener("keydown", accountMenuKey, true);
+  if (refocus) $("account-menu-btn").focus();
+}
+
+function accountMenuOutside(e) {
+  if (!e.target.closest || !e.target.closest(".kebab-wrap")) closeAccountMenu(false);
+}
+
+function accountMenuKey(e) {
+  if (e.key === "Escape") { e.preventDefault(); closeAccountMenu(true); }
+}
+
 // ---- spaces list --------------------------------------------------------------
 
 // hideVault parks the spaces screen for a sibling screen (or sign-out). The
 // siwa-arrival class comes off HERE, under display:none where it's free —
 // removing it while the vault is visible changes the computed animation-name
 // back to .screen's, and a changed name RESTARTS the entry animation on an
-// already-visible card (Paul's after-flash).
+// already-visible card (Paul's after-flash). An open account menu doesn't
+// survive the screen either.
 function hideVault() {
+  closeAccountMenu(false);
   $("vault").classList.add("hidden");
   $("vault").classList.remove("arrive");
 }
 
-// Creating a space is offered to any signed-in account — an empty list is a
-// success state and the + is its way forward, so the affordance never hides
-// behind having a vault. The server still enforces its own eligibility
-// boundary on POST /api/spaces; an ineligible create surfaces the server's
-// member-facing answer inline (the fader's error path).
+// Creating a space is for people already IN one: the + hides until the
+// decrypted vault actually holds a space entry (an empty account's + only
+// invited the server's 403 dead-end — creation is gated to members, and the
+// sealed and empty states both hide it). The server enforces the same
+// boundary on POST /api/spaces.
 function canCreateSpace() {
-  return spacesEnabled && !!vault;
+  return spacesEnabled && !!(vault && (vault.obj.servers || []).length);
 }
 
 function showVault() {
@@ -1917,6 +1964,9 @@ let siwaBooting = false; // claims the boot — the cold-open path below stands 
   }
 }
 
+$("account-menu-btn").addEventListener("click", () => {
+  if (accountMenuOpen()) closeAccountMenu(true); else openAccountMenu();
+});
 $("signout").addEventListener("click", signOut);
 $("open-create").addEventListener("click", openCreate);
 $("create-back").addEventListener("click", closeCreate);
