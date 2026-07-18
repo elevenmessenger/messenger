@@ -180,12 +180,30 @@ function setSignedOutBusy(busy) {
   }
 }
 
+// markSignedIn records which method last signed in on this browser — this is
+// deliberately the #1112 last-used marker ("passkey" | "email" | "apple").
+// localStorage on purpose: it outlives the session-only tab state, and
+// sign-out leaves it — a returning person is still returning. Its absence is
+// also what lets the newcomers-only demo card show, so marking retires the
+// card on the spot.
+function markSignedIn(method) {
+  try { localStorage.setItem("home_last_signin", method); } catch { /* no storage — the card just stays */ }
+  $("demo-offer").classList.add("hidden");
+}
+
+// everSignedIn gates the demo card: an absent marker (or no storage at all,
+// where nothing could ever have been recorded) reads as a newcomer.
+function everSignedIn() {
+  try { return !!localStorage.getItem("home_last_signin"); } catch { return false; }
+}
+
 async function signIn() {
   setSignedOutBusy(true);
   setStatus("Confirming it’s you…", "busy");
   const { token, credId, prf } = await runLogin(loginBegin);
   state.token = token;
   state.credId = credId;
+  markSignedIn("passkey");
   const got = await fetchBlob(token);
   if (!got) {
     // Zero spaces is a SUCCESS state, not a dead end: land in the normal
@@ -250,6 +268,7 @@ async function createPasskey() {
   }
   state.token = reg.token;
   state.credId = reg.credId;
+  markSignedIn("passkey"); // register/finish is a sign-in too (#1112)
 
   const kek = await kekFromPRF(reg.prf);
   dekKey = await generateDEK();
@@ -299,6 +318,7 @@ async function finishSiwa(idToken) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ identity_token: idToken }),
     });
+    markSignedIn("apple");
     await enterAnchorSession(res);
   } catch {
     setStatus("That Apple sign-in couldn’t be confirmed — try again.", "error");
@@ -368,6 +388,7 @@ async function verifyEmailCode(e) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ email, code }),
     });
+    markSignedIn("email");
     await enterAnchorSession(res);
     setSignedOutBusy(false);
   } catch (err) {
@@ -1780,8 +1801,9 @@ $("space-search").addEventListener("input", () => { if (vault) showVault(); });
 apiJSON("/api/features")
   .then((f) => {
     spacesEnabled = !!f.spaces;
-    // The no-account demo path (shown signed-out, where it matters).
-    $("demo-offer").classList.toggle("hidden", !f.demo);
+    // The no-account demo path — newcomers only: a browser that has ever
+    // signed in (the #1112 marker) has outgrown the demo card.
+    $("demo-offer").classList.toggle("hidden", !f.demo || everSignedIn());
     if (vault) $("open-create").classList.toggle("hidden", !canCreateSpace());
     // If the list rendered before this answer, re-render: the lazy ledger read
     // (Upgrade affordance) only triggers once spacesEnabled is known.

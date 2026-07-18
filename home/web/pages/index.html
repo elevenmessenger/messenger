@@ -74,16 +74,20 @@
     color: var(--muted); font-size: 13px; line-height: 1.45;
   }
   /* The demo offer's own card — it isn't a sign-in, so it leaves the sign-in
-     card entirely. Same card vocabulary, smaller and quieter. Narrow screens
-     stack it below as a full-width card; wide ones tuck it beside the main
-     card as an offset flap (absolute against the body, its inner edge sliding
-     under the card — main.card's z-index keeps the card on top). It follows
-     the doors: any state that hides them (signed in, the email step) hides it
-     too — CSS-only, so the JS toggle stays the feature flag's alone. */
+     card entirely: a little sales assistant peeking out a shop door. Same
+     card vocabulary but tinted toward the brand purple (an 8% dilution —
+     muted text holds ≥5.6:1 on it in both themes, comfortably AA). Narrow
+     screens stack it below as a full-width card, kept straight; wide ones
+     tuck it beside the main card as a tilted flap (absolute against the
+     body, its inner edge sliding under the card — main.card's z-index keeps
+     the card on top; the tilt is static, so no reduced-motion concern). It
+     follows the doors: any state that hides them (signed in, the email
+     step) hides it too — CSS-only, so the JS toggle stays the feature
+     flag's + the newcomer gate's alone. */
   body.landing { position: relative; }
   .demo-card {
-    background: var(--panel);
-    border: 1px solid var(--border);
+    background: color-mix(in srgb, var(--accent) 8%, var(--panel));
+    border: 1px solid color-mix(in srgb, var(--accent) 22%, var(--border));
     border-radius: 18px;
     padding: 18px;
     width: 100%;
@@ -96,7 +100,9 @@
   @media (min-width: 960px) {
     .demo-card {
       position: absolute; left: calc(50% + 194px); top: 50%;
-      width: 252px; margin: 0; transform: translateY(-50%);
+      width: 252px; margin: 0;
+      transform: translateY(-50%) rotate(-3deg);
+      transform-origin: left center; /* pivots at the tucked edge — peeking out, not floating */
       z-index: 0; /* the 16px overlap tucks behind the main card's edge */
     }
   }
@@ -699,12 +705,13 @@
 <p class="reassure" id="reassure">No signup required, we don't store any personal
   details. We can't spam what we don't have.</p>
 <!-- The demo offer (demo.go) lives OUTSIDE the sign-in card — it isn't a
-     sign-in. Its own quieter card: below everything on narrow screens, a flap
-     tucked beside the main card on wide ones (see .demo-card). Hidden until
-     /api/features says this home server offers demos, and whenever the
-     sign-in doors are (the body:has rule). -->
+     sign-in. Its own tinted card: below everything on narrow screens, a
+     tilted flap peeking out beside the main card on wide ones (see
+     .demo-card). Newcomers only — shown when /api/features offers demos AND
+     this browser has never signed in (the #1112 last-used marker, home.js),
+     and only while the sign-in doors are up (the body:has rule). -->
 <aside class="demo-card hidden" id="demo-offer" aria-label="Try a demo space">
-  <div class="path-divider">Just looking?</div>
+  <div class="path-divider">👋 Just looking?</div>
   <button id="try-demo" class="secondary" type="button">Try a demo space</button>
   <p class="demo-hint">No sign-in needed. Demo spaces disappear after 24 hours — claiming one keeps it.</p>
 </aside>
