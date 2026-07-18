@@ -17,6 +17,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"os"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -37,17 +38,73 @@ import (
 // The wildcard only changes how a handshake GETS a certificate: routing and
 // the autocert HostPolicy are untouched, and per-host HTTP-01 remains the path
 // for every host outside the wildcard domains (and the fallback for hosts
-// inside them until the wildcard is first obtained — so a DNSimple or ACME
+// inside them until the wildcard is first obtained — so a DNS-provider or ACME
 // outage degrades to exactly today's behaviour, never a dead router).
 //
-// Off unless LCHAT_WILDCARD_DOMAINS and LCHAT_DNSIMPLE_TOKEN are both set.
-// See docs/instance-router.md § Wildcard TLS.
+// The DNS-01 solver is PLUGGABLE (the dnsProvider seam): DNSimple stays the
+// default, fully-supported backend (LCHAT_DNSIMPLE_TOKEN), and Route53
+// (route53dns.go) is an ADDITIVE off-ramp selected by LCHAT_DNS_PROVIDER=route53
+// for boxes that would rather authenticate with an AWS IAM role than a token on
+// disk (docs/multi-edge.md). Selection lives in dnsProviderFromEnv; everything
+// below is provider-blind.
+//
+// Off unless LCHAT_WILDCARD_DOMAINS is set and a DNS provider is configured
+// (DNSimple by default, so LCHAT_DNSIMPLE_TOKEN). See
+// docs/instance-router.md § Wildcard TLS.
 
 const letsEncryptDirectory = "https://acme-v02.api.letsencrypt.org/directory"
 
 // wildcardRenewBefore is how close to expiry we re-issue. LE certs live 90
 // days; renewing with 30 left tolerates a month of provider outage.
 const wildcardRenewBefore = 30 * 24 * time.Hour
+
+// dnsProvider is the DNS-01 seam. It publishes the ACME challenge TXT and hands
+// back a closure that removes it — a closure so each backend keeps its own
+// teardown detail private (DNSimple deletes by the numeric record id it minted;
+// Route53 re-submits the record set). wildcardManager.solveDNS01 only ever calls
+// present, so it never learns which backend is in use.
+//
+// Implementations: dnsimpleDNS (the default, this file) and route53DNS
+// (route53dns.go, the additive off-ramp). Choose with dnsProviderFromEnv.
+type dnsProvider interface {
+	// present creates a TXT record named name under zone (e.g.
+	// "_acme-challenge" under "11ch.at") holding value, returning a cleanup that
+	// deletes it. cleanup runs on its own context (see solveDNS01's defer) so it
+	// still fires after the issuance context is dead.
+	present(ctx context.Context, zone, name, value string) (cleanup func(context.Context) error, err error)
+}
+
+// dnsProviderFromEnv selects the DNS-01 backend, keeping DNSimple the DEFAULT
+// with its trigger unchanged:
+//
+//   - unset / LCHAT_DNS_PROVIDER=dnsimple → DNSimple, exactly as before — needs
+//     LCHAT_DNSIMPLE_TOKEN (an account API token); a missing token leaves the
+//     wildcard off (per-host issuance continues), the historical behaviour.
+//   - LCHAT_DNS_PROVIDER=route53 → Route53 (the multi-edge off-ramp), authed by
+//     the standard AWS credential chain (env vars / EC2-or-container IAM role) —
+//     no DNS token on disk. The dev boxes use their zone-scoped role for
+//     *.dev.11ch.at (docs/multi-edge.md).
+//
+// Returns (nil, reason) when nothing is configured, so the caller logs the human
+// reason and falls back to per-host issuance rather than failing to boot.
+func dnsProviderFromEnv() (dnsProvider, string) {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("LCHAT_DNS_PROVIDER"))) {
+	case "route53":
+		r53, err := newRoute53DNS(context.Background())
+		if err != nil {
+			return nil, fmt.Sprintf("LCHAT_DNS_PROVIDER=route53 but AWS config load failed: %v", err)
+		}
+		return r53, ""
+	case "", "dnsimple":
+		token := os.Getenv("LCHAT_DNSIMPLE_TOKEN")
+		if token == "" {
+			return nil, "LCHAT_DNSIMPLE_TOKEN missing"
+		}
+		return newDNSimpleDNS(token), ""
+	default:
+		return nil, fmt.Sprintf("unknown LCHAT_DNS_PROVIDER %q (want dnsimple or route53)", os.Getenv("LCHAT_DNS_PROVIDER"))
+	}
+}
 
 type wildcardManager struct {
 	domains []string
@@ -56,20 +113,17 @@ type wildcardManager struct {
 	// too. Under the dir backend the keys land as the historical file names
 	// beside autocert's certs (wildcard-<domain>.pem, wildcard-account.key).
 	cache     autocert.Cache
-	dns       *dnsimpleDNS
+	dns       dnsProvider
 	directory string
 	// One atomically-swapped cert per domain, read on every 11ch.at handshake.
 	certs map[string]*atomic.Pointer[tls.Certificate]
 }
 
-func newWildcardManager(domains []string, cache autocert.Cache, dnsToken string) *wildcardManager {
+func newWildcardManager(domains []string, cache autocert.Cache, dns dnsProvider) *wildcardManager {
 	w := &wildcardManager{
-		domains: domains,
-		cache:   cache,
-		dns: &dnsimpleDNS{
-			base:  envOr("LCHAT_DNSIMPLE_BASE", "https://api.dnsimple.com"),
-			token: dnsToken,
-		},
+		domains:   domains,
+		cache:     cache,
+		dns:       dns,
 		directory: envOr("LCHAT_ACME_DIRECTORY", letsEncryptDirectory),
 		certs:     map[string]*atomic.Pointer[tls.Certificate]{},
 	}
@@ -233,17 +287,17 @@ func (w *wildcardManager) solveDNS01(ctx context.Context, client *acme.Client, d
 		return err
 	}
 
-	recID, err := w.dns.createTXT(ctx, domain, "_acme-challenge", txt)
+	cleanup, err := w.dns.present(ctx, domain, "_acme-challenge", txt)
 	if err != nil {
-		return fmt.Errorf("dnsimple: create TXT: %v", err)
+		return fmt.Errorf("publish challenge TXT: %v", err)
 	}
 	// Clean up with a fresh context: the record must not outlive the attempt
 	// even when ctx is already dead (stale challenge TXTs break the NEXT run).
 	defer func() {
 		cctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		if err := w.dns.deleteRecord(cctx, domain, recID); err != nil {
-			log.Printf("router: wildcard *.%s: cleanup of challenge TXT %d failed: %v", domain, recID, err)
+		if err := cleanup(cctx); err != nil {
+			log.Printf("router: wildcard *.%s: cleanup of challenge TXT failed: %v", domain, err)
 		}
 	}()
 
@@ -372,6 +426,28 @@ type dnsimpleDNS struct {
 	base    string
 	token   string
 	account string // discovered via /v2/whoami on first use
+}
+
+// newDNSimpleDNS builds the default DNS-01 backend from an account API token,
+// honouring the LCHAT_DNSIMPLE_BASE override (kept here so all env reads for
+// this backend live in one place).
+func newDNSimpleDNS(token string) *dnsimpleDNS {
+	return &dnsimpleDNS{
+		base:  envOr("LCHAT_DNSIMPLE_BASE", "https://api.dnsimple.com"),
+		token: token,
+	}
+}
+
+// present satisfies dnsProvider: create the challenge TXT, then hand back a
+// closure that deletes it by the record id DNSimple returned. createTXT and
+// deleteRecord are unchanged, so the DNSimple wire behaviour is byte-for-byte
+// what it was before the seam existed.
+func (d *dnsimpleDNS) present(ctx context.Context, zone, name, value string) (func(context.Context) error, error) {
+	id, err := d.createTXT(ctx, zone, name, value)
+	if err != nil {
+		return nil, fmt.Errorf("dnsimple: create TXT: %v", err)
+	}
+	return func(cctx context.Context) error { return d.deleteRecord(cctx, zone, id) }, nil
 }
 
 func (d *dnsimpleDNS) do(ctx context.Context, method, path string, body, out any) error {
