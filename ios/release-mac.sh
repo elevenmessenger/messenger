@@ -157,9 +157,15 @@ NOTES_ARG=(--notes "$APP_NAME $VERSION for macOS.")
 # appcast.xml, so the Mac release must always hold the repo's "latest"
 # pointer — server releases publish with --latest=false for the same reason
 # (release-server.sh; the pointer theft 404'd every Mac's update check).
+# The stable-named copy gives the website a permanent one-click URL
+# (releases/latest/download/Eleven.dmg) instead of pinning a version that
+# goes stale; kept out of APPCAST_DIR so generate_appcast never sees a
+# duplicate archive.
+cp "$DMG" "$TMP/$APP_NAME.dmg"
 gh release create "v$VERSION" -R "$RELEASES_REPO" \
   --title "$APP_NAME $VERSION" "${NOTES_ARG[@]}" --latest \
-  "$APPCAST_DIR/$APP_NAME-$VERSION.dmg" "$APPCAST_DIR/appcast.xml"
+  "$APPCAST_DIR/$APP_NAME-$VERSION.dmg" "$APPCAST_DIR/appcast.xml" \
+  "$TMP/$APP_NAME.dmg"
 
 echo
 echo "✅ Published $APP_NAME $VERSION ($BUILD) to $RELEASES_REPO"

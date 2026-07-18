@@ -585,3 +585,54 @@ func TestBillingSweepRepairsLostLifecycle(t *testing.T) {
 		t.Fatalf("repair kept a membership whose sub the provider no longer knows")
 	}
 }
+
+// TestBillingAccountIDFormats pins the link endpoint's id validation: classic
+// "acct_…" ids and Stripe's newer unprefixed opaque ids both link (a real live
+// connect returned a bare 32-char id, 2026-07-18 — the old acct_-prefix check
+// silently killed the whole OAuth flow), while junk is still rejected.
+func TestBillingAccountIDFormats(t *testing.T) {
+	ts, srv := newTestServer(t)
+
+	u, err := srv.db.createUser("Root")
+	if err != nil {
+		t.Fatalf("createUser: %v", err)
+	}
+	if err := srv.db.createKeyInvite("inv-root", u, "wrap", testClaimHash, 0); err != nil {
+		t.Fatalf("createKeyInvite: %v", err)
+	}
+	tok, ok, err := srv.db.claimKeyInvite("inv-root", "Root", "", testClaimSecret)
+	if err != nil || !ok {
+		t.Fatalf("claim: ok=%v err=%v", ok, err)
+	}
+	if err := srv.db.setUserRole(u, "admin"); err != nil {
+		t.Fatalf("setUserRole: %v", err)
+	}
+
+	link := func(acct string) int {
+		resp, err := http.Post(ts.URL+"/api/admin/billing/account", "application/json",
+			strings.NewReader(`{"token":"`+tok+`","account":"`+acct+`"}`))
+		if err != nil {
+			t.Fatalf("post: %v", err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+
+	for _, good := range []string{"acct_1Trl9YB043v2tsWJ", "IEkvGEF1Q5uY8zvlhjgFZYc3f7lZEzqx", ""} {
+		if code := link(good); code != 200 {
+			t.Fatalf("link %q: %d, want 200", good, code)
+		}
+	}
+	// The last good link ("") cleared it; relink and confirm it round-trips.
+	if code := link("IEkvGEF1Q5uY8zvlhjgFZYc3f7lZEzqx"); code != 200 {
+		t.Fatal("relink failed")
+	}
+	if acct, _, _ := srv.db.getConfig("stripe_connect_account"); acct != "IEkvGEF1Q5uY8zvlhjgFZYc3f7lZEzqx" {
+		t.Fatalf("stored account = %q", acct)
+	}
+	for _, bad := range []string{"short", "has spaces in it", "acct_%3B;drop", strings.Repeat("x", 70)} {
+		if code := link(bad); code != 400 {
+			t.Fatalf("link %q: %d, want 400", bad, code)
+		}
+	}
+}

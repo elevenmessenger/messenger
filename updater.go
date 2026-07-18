@@ -562,6 +562,9 @@ func updatePass(reg *Registry, unitTmpl string, dryRun, ignoreBake bool) error {
 	if err := controlSelfUpdate(m, bake, poisoned, dryRun, ignoreBake); err != nil {
 		fmt.Printf("update: control self-update: %v\n", err)
 	}
+	// The sibling services (connect/push/home) converge from the same signed
+	// entry, after the control binary — see updaterservices.go.
+	serviceBinariesUpdate(m, bake, poisoned, dryRun, ignoreBake)
 	return nil
 }
 

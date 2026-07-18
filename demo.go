@@ -23,6 +23,7 @@ package main
 // from the first second.
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -34,7 +35,7 @@ import (
 
 // createDemoSpace is createSpaceHandler's kind=demo branch: no quota, no
 // self-reclaim — a demo's bounds are its own cap and its TTL.
-func (s *cloudServer) createDemoSpace(w http.ResponseWriter, callerID, requester string) {
+func (s *cloudServer) createDemoSpace(ctx context.Context, w http.ResponseWriter, callerID, requester string) {
 	if s.demoTTL <= 0 {
 		writeControlErr(w, http.StatusNotImplemented, "demo_unavailable", "demo spaces aren't offered here")
 		return
@@ -55,7 +56,18 @@ func (s *cloudServer) createDemoSpace(w http.ResponseWriter, callerID, requester
 		writeControlErr(w, http.StatusInternalServerError, "create_failed", "db error")
 		return
 	}
-	slug, err := spaceSlug(id)
+	// Same fork as the regular create path (cloud.go spaceHostID): the shared
+	// global ledger when configured, else this demo row's cloud.db PK — today's
+	// behaviour unchanged on any box without the shared bucket. The PK still
+	// keys the row for the reaper/claim/finalize; only the address's id moves.
+	hostID, err := s.spaceHostID(ctx, id)
+	if err != nil {
+		s.db.deleteSpaceByID(id)
+		log.Printf("cloud: id ledger allocate for demo id %d: %v", id, err)
+		writeControlErr(w, http.StatusServiceUnavailable, "create_failed", "address allocation is unavailable")
+		return
+	}
+	slug, err := spaceSlug(hostID)
 	if err != nil {
 		s.db.deleteSpaceByID(id)
 		writeControlErr(w, http.StatusInternalServerError, "create_failed", "address generation failed")

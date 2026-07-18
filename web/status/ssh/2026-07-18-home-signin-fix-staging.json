@@ -1,0 +1,7 @@
+{
+  "date": "2026-07-18",
+  "operator": "Paul Campbell",
+  "window": "10:25–10:40 UTC (approx)",
+  "why": "Toward deploying the home-server sign-in handoff fix (Claude session; privileged commands run by the operator at the keyboard): staged a freshly built home-server binary into the versioned store, and ran a fleet update pass that self-updated the control binary to the stable channel head and repointed hibernating spaces. The home install itself is held pending a stable-channel promote; no env changes.",
+  "refs": ["https://github.com/elevenmessenger/messenger/pull/1058", "https://github.com/elevenmessenger/messenger/pull/1099"]
+}
