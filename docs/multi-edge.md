@@ -161,11 +161,15 @@ requirement rules out. It was a useful stepping stone; this model replaces it:
 
 - **Addresses go region-neutral** (`<sqid>.11ch.at`, one wildcard). The country
   leaves the name.
-- **Placement keys on `home_region`, not the host label.** The per-box
-  advertisement plumbing that domain-scoping added (each box publishing its
-  capability via a sibling S3 object) is **reused** — a box now advertises its
-  *region* instead of its host-domains, and placement/replication scope to the
-  box(es) whose region matches the space's `home_region`.
+- **Placement keys on `home_region`, not the host label.** Each box advertises
+  its region in its mesh heartbeat body; every box learns its peers' regions and
+  scopes placement to the box(es) whose region matches a space's `home_region`
+  (`mesh.go` `candidatesFor`, keying on the `home_region` the registry already
+  replicates onto every box). The country-in-host trial's domain-scoping lived
+  in an unmerged branch, so there was no prior per-box advertisement to reuse —
+  the region rides the heartbeat every box already reads for membership, and the
+  fetch is skipped entirely on a box that declares no region (zero cost when a
+  mesh has not opted into regions).
 - `docs/dev-mesh.md` and the `docs/planet-scale-guide/` "proving ground" page
   describe the country-in-host scheme that runs on the dev mesh *today*; they stay
   accurate until the phases below land, then are reworked in step.
