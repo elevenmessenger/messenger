@@ -49,6 +49,12 @@ type Server struct {
 	// limiter rate-limits the ceremony begin endpoints per IP — the abuse
 	// surface of an open, anonymous registration endpoint.
 	limiter *rateLimiter
+	// Sign in with Apple (siwa.go): the accepted token audiences (iOS bundle
+	// id + web Services ID), the account-keying pepper, and Apple's JWKS
+	// cache. Both empty/nil → the endpoints answer 404 (feature off).
+	siwaClientIDs []string
+	siwaPepper    []byte
+	siwa          *jwksCache
 	// cloud is the optional space provisioner client (see provision.go); nil
 	// means this home server doesn't offer space creation. When regions is
 	// non-empty (per-country provisioning), this points at the DEFAULT region's
@@ -120,6 +126,26 @@ func main() {
 	s, err := newServer(store, *origin, secret)
 	if err != nil {
 		log.Fatalf("server: %v", err)
+	}
+	// Sign in with Apple: LCHAT_HOME_SIWA_CLIENT_IDS (comma-separated token
+	// audiences — the iOS bundle id and the web Services ID) turns the
+	// feature on, and LCHAT_HOME_SIWA_PEPPER keys accounts as
+	// HMAC(pepper, sub). The pepper is env-only (a secret) and, unlike the
+	// session key, must be DURABLE — it names accounts, so an ephemeral
+	// fallback would orphan every SiwA account on restart. Both or neither.
+	siwaClients, siwaPepper := os.Getenv("LCHAT_HOME_SIWA_CLIENT_IDS"), os.Getenv("LCHAT_HOME_SIWA_PEPPER")
+	if (siwaClients == "") != (siwaPepper == "") {
+		log.Fatalf("Sign in with Apple needs BOTH LCHAT_HOME_SIWA_CLIENT_IDS and LCHAT_HOME_SIWA_PEPPER (or neither)")
+	}
+	if siwaClients != "" {
+		for _, c := range strings.Split(siwaClients, ",") {
+			if c = strings.TrimSpace(c); c != "" {
+				s.siwaClientIDs = append(s.siwaClientIDs, c)
+			}
+		}
+		s.siwaPepper = []byte(siwaPepper)
+		s.siwa = &jwksCache{url: appleJWKSURL}
+		log.Printf("Sign in with Apple on (%d client ids)", len(s.siwaClientIDs))
 	}
 	if s.cloud = newCloudProvisioner(*cloudURL, *cloudToken); s.cloud != nil {
 		log.Printf("space provisioning via %s", s.cloud.url)
@@ -307,6 +333,10 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("POST /api/register/finish", s.registerFinish)
 	mux.HandleFunc("POST /api/login/begin", s.rateLimited(s.loginBegin))
 	mux.HandleFunc("POST /api/login/finish", s.loginFinish)
+	// Sign in with Apple (siwa.go): the one verifier every platform posts
+	// Apple's identity token to, and the web flow's form_post trampoline.
+	mux.HandleFunc("POST /api/siwa/verify", s.rateLimited(s.siwaVerify))
+	mux.HandleFunc("POST /siwa/return", s.rateLimited(s.siwaReturn))
 
 	// Enrolment completion oracle (enrolstatus.go): /enroll reports a finished
 	// ceremony; the instance page that launched it polls for the answer. The

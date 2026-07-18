@@ -98,6 +98,16 @@ type vaultStore interface {
 	// doesn't exist or belongs to someone else.
 	deleteDevice(uid, id string) (ok bool, err error)
 
+	// ---- Sign in with Apple anchors (siwa/<subHash> pointers) ----
+
+	// siwaUser resolves a hashed Apple sub (HMAC(pepper, sub), hex) to its
+	// user. ok=false when no account carries that anchor.
+	siwaUser(subHash string) (uid string, ok bool)
+	// insertSiwaAnchor stores the siwa/<subHash> pointer. Idempotent for the
+	// same user; conflict=true (nothing written) when the sub is already
+	// anchored to a DIFFERENT user — an Apple ID signs into one account.
+	insertSiwaAnchor(uid, subHash string) (conflict bool, err error)
+
 	// Ceremony proofs are deliberately NOT here: they became stateless HMAC
 	// tokens (stateless.go) — a store that persists nothing needs no methods.
 }
