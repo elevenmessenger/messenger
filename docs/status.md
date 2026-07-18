@@ -684,9 +684,12 @@ without touching the box, S3, or the network — no `:22` probe, no upload.
    completion key), and `STATUS_DNSIMPLE_TOKEN=…` + `STATUS_DNSIMPLE_ACCOUNT=…`
    (a DNSimple account API token — read-only use here, never echoed — plus
    the numeric account id). `chown lchat:lchat`, `chmod 0600`.
-3. **Pages on the box**: `scp web/status/{status.css,index.html,books.html,economics.html,economics.json,carbon.html,carbon.json,contributors.html,contributors.json,security.html,security.json,prompts.html,icon-192.png}
+3. **Pages on the box**: `scp web/status/{status.css,index.html,books.html,economics.html,economics.json,funding.html,funding.json,waterfall.js,carbon.html,carbon.json,contributors.html,contributors.json,security.html,security.json,prompts.html,milestones.html,icon-192.png}
    root@<box>:/opt/lchat/status-pages/`. `status.css` is the shared stylesheet
    every page links (uploaded before the pages by the publish script).
+   Post-hardening note: the dir is group-writable for `lchat-operators`, but
+   the *files* in it aren't — replace by scp-ing to `<name>.new` and `mv`-ing
+   over (directory write allows the rename).
 4. **Install the timer**: `scp deploy/status-publish.sh root@<box>:/opt/lchat/`
    then `ssh root@<box> /opt/lchat/status-publish.sh install`. The unit runs
    as the `lchat` user (least privilege: registry + cloud env are lchat-owned;
