@@ -34,11 +34,12 @@ import (
 // between boxes it plays the bucket; rec (optional) feeds a fakeBackend's
 // order log so drain tests can pin event ordering.
 type fakeMeshStore struct {
-	mu      sync.Mutex
-	beats   map[string]time.Time
-	regions map[string]string // peer -> advertised region (like the real body's "region")
-	now     func() time.Time
-	rec     func(ev string)
+	mu          sync.Mutex
+	beats       map[string]time.Time
+	regions     map[string]string // peer -> advertised region (like the real body's "region")
+	regionsCall int               // how many times Regions was invoked — proves the beat gate
+	now         func() time.Time
+	rec         func(ev string)
 }
 
 func newFakeMeshStore(now func() time.Time) *fakeMeshStore {
@@ -72,11 +73,18 @@ func (s *fakeMeshStore) List(context.Context) ([]activator.Heartbeat, error) {
 func (s *fakeMeshStore) Regions(context.Context) (map[string]string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.regionsCall++
 	out := make(map[string]string, len(s.regions))
 	for peer, region := range s.regions {
 		out[peer] = region
 	}
 	return out, nil
+}
+
+func (s *fakeMeshStore) regionsCalls() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.regionsCall
 }
 
 func (s *fakeMeshStore) Delete(_ context.Context, peer string) error {
@@ -544,6 +552,35 @@ func TestMeshRegionAgnosticUnchanged(t *testing.T) {
 		if !sameSet(m.candidatesFor(host), m.liveBoxes()) {
 			t.Fatalf("region-agnostic mesh scoped %s away from the full live set", host)
 		}
+	}
+}
+
+// TestMeshBeatRegionFetchGate proves the zero-cost-when-inert promise: a box
+// with no region declared (prod today) fetches NO peer regions on a beat, so
+// region placement adds zero S3 requests over pre-region behaviour; a box that
+// declares a region does fetch them.
+func TestMeshBeatRegionFetchGate(t *testing.T) {
+	clk := &fakeClock{t: time.Unix(1_700_000_000, 0)}
+
+	// Agnostic box: beats never touch Regions.
+	store := newFakeMeshStore(clk.now)
+	agnostic := newMesh("http://a", store, []string{"11ch.at"})
+	agnostic.now = clk.now // no region
+	agnostic.beat()
+	agnostic.beat()
+	if got := store.regionsCalls(); got != 0 {
+		t.Fatalf("agnostic box made %d Regions call(s) across two beats, want 0 — an inert feature must cost nothing", got)
+	}
+
+	// Region-scoped box: each beat fetches peer regions.
+	store2 := newFakeMeshStore(clk.now)
+	scoped := newMesh("http://b", store2, []string{"11ch.at"})
+	scoped.now = clk.now
+	scoped.region = "ie"
+	scoped.beat()
+	scoped.beat()
+	if got := store2.regionsCalls(); got != 2 {
+		t.Fatalf("region-scoped box made %d Regions call(s) across two beats, want 2", got)
 	}
 }
 

@@ -224,12 +224,23 @@ func (m *meshSvc) start() {
 	}()
 }
 
-// beat PUTs our heartbeat (with our region) and refreshes the member + region
-// views. Every failure is soft by design: a missed PUT makes peers see us stale
-// (they take over; the lease arbitrates), a failed LIST keeps the last known
-// membership (a stale view misroutes at worst — same arbitration), and a failed
-// region refresh keeps the last regions (at worst a space scopes to the whole
-// fleet for one beat, never wrong — candidatesFor's fallback IS all-boxes).
+// beat PUTs our heartbeat (with our region) and refreshes the member view, plus
+// the peer-region view WHEN this box has opted into region placement. Every
+// failure is soft by design: a missed PUT makes peers see us stale (they take
+// over; the lease arbitrates), a failed LIST keeps the last known membership (a
+// stale view misroutes at worst — same arbitration), and a failed region
+// refresh keeps the last regions (at worst a space scopes to the whole fleet
+// for one beat, never wrong — candidatesFor's fallback IS all-boxes).
+//
+// Region placement is opt-in PER MESH: a box that declares no region
+// (LCHAT_MESH_REGION unset — prod today) skips the peer-region fetch entirely,
+// so it adds ZERO S3 requests over pre-region behaviour — an inert feature
+// costs nothing. Such a box leaves m.regions empty and candidatesFor always
+// falls back to all-boxes HRW. A mixed fleet (some boxes with regions, some
+// without) is safe too: an agnostic box just can't region-scope, so it hashes
+// across everyone, and any resulting placement disagreement is absorbed by the
+// S3 single-writer lease exactly as ordinary membership disagreement is — a
+// wrong-box wake, never corruption.
 func (m *meshSvc) beat() {
 	timeout := m.interval
 	if timeout < 5*time.Second {
@@ -237,6 +248,8 @@ func (m *meshSvc) beat() {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
+	// Put stays unconditional — the heartbeat is membership (its key + the write
+	// timestamp), region-or-not; an unset region just writes an empty-region body.
 	if err := m.store.Put(ctx, m.self, m.region); err != nil {
 		log.Printf("mesh: heartbeat put failed: %v — peers will see this box stale after %s", err, m.staleAfter)
 	}
@@ -248,6 +261,13 @@ func (m *meshSvc) beat() {
 	m.mu.Lock()
 	m.members = members
 	m.mu.Unlock()
+	if m.region == "" {
+		return // not region-scoped — no peer regions to fetch, zero extra S3
+	}
+	// Region-scoped: refresh peers' regions. A box's region is static, so this
+	// per-beat re-fetch could later narrow to fetch-on-new-peer only (a
+	// planet-scale optimisation — out of scope for this slice, where the fleet
+	// is a handful of boxes and a per-beat GET each is noise).
 	regions, err := m.store.Regions(ctx)
 	if err != nil {
 		log.Printf("mesh: region refresh failed: %v — keeping the last known regions", err)
