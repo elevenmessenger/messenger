@@ -355,9 +355,12 @@ async function finishSiwa(idToken) {
     setStatus("That Apple sign-in couldn’t be confirmed — try again.", "error");
   } finally {
     // Release only after the landing screen has painted AND finished its
-    // screen-in fade beneath the hold — the visible swap is then spinner →
+    // screen-in fade beneath the hold — the visible swap is then loader →
     // fully-formed spaces, with no empty-card frame between (Paul's flash).
-    setTimeout(() => cardHold(false), 240);
+    setTimeout(() => {
+      cardHold(false);
+      finishHomeLoader(); // the return leg engages the pre-paint cover too
+    }, 240);
   }
 }
 
@@ -1833,6 +1836,7 @@ $("email-code-form").addEventListener("submit", verifyEmailCode);
       finishSiwa(decodeURIComponent(m[1]));
     } else {
       cardHold(false);
+      finishHomeLoader();
       setStatus("That Apple sign-in didn’t start here — try again.", "error");
     }
   }

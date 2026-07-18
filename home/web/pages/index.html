@@ -575,11 +575,13 @@
   }
 </style>
 <script>
-  // Pre-paint gate: if this browser holds a live session, show the loading
-  // cover from the very first frame so a refresh doesn't flash the Sign-in
-  // screen before the spaces list decrypts. Signed-out visitors skip it.
+  // Pre-paint gate: if this browser holds a live session — or is landing
+  // back from Apple's sign-in (#siwa= fragment) — show the loading cover
+  // from the very first frame, so neither a refresh nor the Apple return
+  // ever flashes the Sign-in screen. Signed-out visitors skip it.
   try {
-    if (sessionStorage.getItem("home_token") && sessionStorage.getItem("home_dek"))
+    if ((sessionStorage.getItem("home_token") && sessionStorage.getItem("home_dek")) ||
+        location.hash.indexOf("#siwa=") === 0)
       document.documentElement.classList.add("booting");
   } catch (e) {}
 </script>
