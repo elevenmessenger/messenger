@@ -47,6 +47,11 @@ KEY="${LCHAT_RELEASE_KEY_FILE:-}"
 MIRROR_BUCKET="${LCHAT_RELEASE_MIRROR_BUCKET:-}"
 BIN=lchat-linux-amd64
 BIN_ARM=lchat-linux-arm64
+# The darwin builds exist for the website's `lchat try` download (Macs hit
+# "exec format error" on a linux binary) — the fleet and the channel manifest
+# stay linux-only; these just ride the releases as extra assets.
+BIN_MAC=lchat-darwin-arm64
+BIN_MAC_X64=lchat-darwin-amd64
 
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
@@ -125,12 +130,17 @@ publish)
 
   OUT="$TMP/$BIN" ./deploy/build-linux.sh "$VER"
   ARCH=arm64 OUT="$TMP/$BIN_ARM" ./deploy/build-linux.sh "$VER"
+  OS=darwin ARCH=arm64 OUT="$TMP/$BIN_MAC" ./deploy/build-linux.sh "$VER"
+  OS=darwin ARCH=amd64 OUT="$TMP/$BIN_MAC_X64" ./deploy/build-linux.sh "$VER"
   SHA="$(shasum -a 256 "$TMP/$BIN" | cut -d' ' -f1)"
   SIZE="$(wc -c < "$TMP/$BIN" | tr -d ' ')"
   SHA_ARM="$(shasum -a 256 "$TMP/$BIN_ARM" | cut -d' ' -f1)"
   SIZE_ARM="$(wc -c < "$TMP/$BIN_ARM" | tr -d ' ')"
   echo "$SHA  $BIN" > "$TMP/$BIN.sha256"
   echo "$SHA_ARM  $BIN_ARM" > "$TMP/$BIN_ARM.sha256"
+  for M in "$BIN_MAC" "$BIN_MAC_X64"; do
+    echo "$(shasum -a 256 "$TMP/$M" | cut -d' ' -f1)  $M" > "$TMP/$M.sha256"
+  done
 
   if gh release view "server-$VER" -R "$REPO" >/dev/null 2>&1; then
     echo "release-server: server-$VER already exists on $REPO (promote it, or land a new commit)" >&2; exit 1
@@ -141,12 +151,14 @@ publish)
   # server publish was silently 404ing every Mac's update check (found
   # 2026-07-14: the feed pointed at server-414bdeb0, no appcast there).
   gh release create "server-$VER" -R "$REPO" --title "Server $VER" --notes "$NOTES" --latest=false \
-    "$TMP/$BIN" "$TMP/$BIN.sha256" "$TMP/$BIN_ARM" "$TMP/$BIN_ARM.sha256"
+    "$TMP/$BIN" "$TMP/$BIN.sha256" "$TMP/$BIN_ARM" "$TMP/$BIN_ARM.sha256" \
+    "$TMP/$BIN_MAC" "$TMP/$BIN_MAC.sha256" "$TMP/$BIN_MAC_X64" "$TMP/$BIN_MAC_X64.sha256"
   # Binaries mirror before the manifest that points at them, so the mirror
   # never serves a feed whose mirror-side binaries don't exist yet. Keys copy
   # the GitHub layout (server-<ver>/<asset>) — that's what the updater's
   # mirror fallback derives from a primary binary URL.
-  for A in "$BIN" "$BIN.sha256" "$BIN_ARM" "$BIN_ARM.sha256"; do
+  for A in "$BIN" "$BIN.sha256" "$BIN_ARM" "$BIN_ARM.sha256" \
+           "$BIN_MAC" "$BIN_MAC.sha256" "$BIN_MAC_X64" "$BIN_MAC_X64.sha256"; do
     mirror_upload "$TMP/$A" "server-$VER/$A"
   done
 
@@ -227,7 +239,8 @@ promote)
   # fixed, JSON-free URLs deploy/install.sh downloads.
   if [ "$CHAN" = stable ]; then
     mkdir -p "$TMP/stable"
-    for A in "$BIN" "$BIN.sha256" "$BIN_ARM" "$BIN_ARM.sha256"; do
+    for A in "$BIN" "$BIN.sha256" "$BIN_ARM" "$BIN_ARM.sha256" \
+             "$BIN_MAC" "$BIN_MAC.sha256" "$BIN_MAC_X64" "$BIN_MAC_X64.sha256"; do
       if gh release download "server-$VER" -R "$REPO" -p "$A" -O "$TMP/stable/$A" 2>/dev/null; then
         gh release upload server "$TMP/stable/$A" -R "$REPO" --clobber
       else
