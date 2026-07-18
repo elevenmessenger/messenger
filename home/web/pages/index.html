@@ -549,6 +549,21 @@
     transition: opacity .5s ease;
   }
   html.booting .app-loading { display: grid; }
+  /* A session refresh shouldn't feel like a journey: on the non-siwa booting
+     paths the pageantry — the lockup chrome and the smoke's full ramp —
+     holds for 500ms before appearing at all. The cover still BLOCKS from
+     frame zero (the content-hiding rules below are undelayed); only its
+     visibility waits. A load that lifts inside the window never shows
+     chrome: bootscene's fast path reveals the content near-instantly
+     (html.boot-fast trims the content fade to an imperceptible beat, and
+     comes off right after so the stage-clear fades keep their timing). The
+     siwa journey face (html.siwa-wait) deliberately keeps its frame-zero
+     chrome. Opacity-only, so it stays under reduced motion like the fades. */
+  html.booting:not(.siwa-wait) .app-loading { animation: cover-wait .45s ease .5s both; }
+  @keyframes cover-wait { from { opacity: 0; } to { opacity: 1; } }
+  html.booting:not(.siwa-wait) .boot-canvas { transition-delay: .5s; }
+  html.boot-fast main.card, html.boot-fast .reassure,
+  html.boot-fast .demo-card, html.boot-fast .cookie-ask { transition-duration: .08s; }
   /* Hide the content (card, its outside-the-card reassurance, and the demo
      card) beneath the loader so nothing flashes; all fade back in when
      booting drops. */

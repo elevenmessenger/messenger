@@ -16,6 +16,11 @@
 // Hold the loader at least this long before it fades — a deliberate beat on the
 // scene, so even an instant load gets ~2s of smoke rather than a strobe.
 const MIN_SHOW = 2000;
+// On the session paths the cover's pageantry holds this long before appearing
+// at all (the cover-wait CSS in index.html — the cover still blocks from frame
+// zero, only its visibility waits). A load that lifts inside the window never
+// showed chrome, so it skips the dwell and the exit fade too.
+const CHROME_DELAY = 500;
 
 let scene = null; // the live scene, if startHomeLoader ran
 
@@ -106,18 +111,27 @@ export function startHomeLoader() {
 export function finishHomeLoader({ immediate = false } = {}) {
   const chrome = document.getElementById("app-loading");
   const elapsed = scene ? performance.now() - scene.t0 : MIN_SHOW;
+  // The fast path: a session boot lifting while the page is younger than the
+  // chrome delay. The pageantry never appeared (its CSS clock starts at first
+  // paint — later than performance.now()'s navigation-start epoch, so this
+  // check errs on the safe side of "never seen"), so nothing needs a graceful
+  // exit: reveal the content at once, html.boot-fast trimming its fade to an
+  // imperceptible beat. The siwa journey face keeps its own choreography.
+  const fast = !immediate && performance.now() < CHROME_DELAY &&
+    !document.documentElement.classList.contains("siwa-wait");
   setTimeout(() => {
+    if (fast) document.documentElement.classList.add("boot-fast");
     document.documentElement.classList.remove("booting"); // reveal + fade the content in
     if (chrome) {
       chrome.classList.add("cover-out"); // fade the chrome out (it keeps display for the ride)
       setTimeout(() => {
         chrome.classList.remove("cover-out", "brand-in"); // parked (display:none), ready to re-engage
-        document.documentElement.classList.remove("siwa-wait"); // the wait face dies with its chrome
-      }, 600);
+        document.documentElement.classList.remove("siwa-wait", "boot-fast"); // the wait face dies with its chrome
+      }, fast ? 80 : 600);
     }
     // NB: the smoke canvas + its rAF are intentionally left running — the scene
     // is the page's living backdrop now, not a cover to tear down.
-  }, immediate ? 0 : Math.max(0, MIN_SHOW - elapsed));
+  }, immediate || fast ? 0 : Math.max(0, MIN_SHOW - elapsed));
 }
 
 function sizeScene(S) {
