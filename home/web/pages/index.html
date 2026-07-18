@@ -496,7 +496,7 @@
   .archived-open:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   @media (prefers-reduced-motion: reduce) { .archived-open { transition: none; } }
 
-  /* Archive list rows: name/url + Unarchive + Delete pills. Quiet, non-draggable. */
+  /* Archive list rows: name + Unarchive + Delete pills. Quiet, non-draggable. */
   ul.servers.archived li { gap: 6px; }
   ul.servers.archived li .name { font-weight: 600; line-height: 1.25; color: var(--ink); }
   ul.servers.archived li .srv-main { text-align: left; }
@@ -532,13 +532,12 @@
     /* No separator lines: the hover wash (below) is the interactive cue, and the
        lifted row + the gap it leaves carry the structure while dragging. */
   }
-  /* Tight line-heights so a name+url row reads as one compact block, not two
-     airy lines (the card body sets 1.5, which is too loose for a list). */
+  /* Tight line-heights so a row's name + meta lines read as one compact block,
+     not airy lines (the card body sets 1.5, which is too loose for a list). */
   .srv-main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
   ul.servers li a.name { font-weight: 600; line-height: 1.25; color: var(--ink); text-decoration: none; }
   ul.servers li a.name:hover { text-decoration: underline; }
-  ul.servers li .url { color: var(--muted); font-size: .8rem; line-height: 1.3; overflow-wrap: anywhere; }
-  /* The storage meter's reading, under the url — quieter still. */
+  /* The storage meter's reading, under the name — quieter still. */
   ul.servers li .srv-usage { color: var(--muted); opacity: .75; font-size: .72rem; line-height: 1.3; }
   /* Star toggle: a quiet outline star that fills gold when on. */
   .star {

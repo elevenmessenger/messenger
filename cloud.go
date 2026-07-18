@@ -25,6 +25,8 @@ import (
 	"time"
 
 	sqids "github.com/sqids/sqids-go"
+
+	"lchat/internal/idalloc"
 )
 
 // spaceUnavailableMsg is the member-facing "we're full" message, relayed
@@ -83,7 +85,18 @@ type cloudServer struct {
 	// are born with home_region="" and hash across the whole fleet, exactly as
 	// before regions existed. Addressing is unaffected — the host still forms
 	// from baseDomain; region is a mutable property, never part of the name.
-	region      string
+	region string
+	// ids is the shared, global, S3-backed id allocator (internal/idalloc)
+	// behind region-neutral space addressing (multi-edge Phase 1). Set only when
+	// the deliberate opt-in LCHAT_CLOUD_ID_LEDGER is on (its counter then lives in
+	// the shared LCHAT_HIBERNATE_* bucket, the mesh's S3 substrate). When set, a
+	// new space's HOSTNAME id is drawn from the fleet-wide counter instead of this
+	// cloud.db's local PK, so two region clouds minting into ONE region-neutral
+	// namespace (<sqid>.<baseDomain>, no country label) can never collide. Nil —
+	// production's single provisioner, every self-hoster, any box without the flag
+	// — keeps today's cloud.db-PK hostname, byte for byte. Only the address's id
+	// source moves; the PK stays the ledger key.
+	ids         *idalloc.Allocator
 	quota       int              // max spaces per (caller, requester)
 	reapAfter   time.Duration    // reclaim never-claimed spaces older than this (0 = reaper off)
 	reapDryRun  bool             // log what the reaper would reclaim, delete nothing
@@ -167,6 +180,28 @@ func (s *cloudServer) admin(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
+// spaceHostID returns the id that feeds a new space's sqid hostname — the whole
+// of this slice's fork. With the shared global ledger enabled (s.ids != nil, via
+// the deliberate LCHAT_CLOUD_ID_LEDGER opt-in) it draws the next fleet-unique id
+// from idalloc, so two region clouds minting into ONE region-neutral namespace
+// never collide. Without it — the default everywhere the flag isn't set:
+// production's single provisioner, self-hosters, any un-flagged box — it returns
+// the space's own cloud.db PK, so the hostname is byte-for-byte what it is today.
+// The PK stays the ledger key either way (quota, entitlement, usage, billing all
+// key on it and never on this id), so only the address's id source moves.
+func (s *cloudServer) spaceHostID(ctx context.Context, pk int64) (int64, error) {
+	if s.ids == nil {
+		return pk, nil
+	}
+	gid, err := s.ids.Allocate(ctx)
+	if err != nil {
+		return 0, err
+	}
+	// idalloc hands out uint64; the sqid/PK id space is int64. The counter is
+	// 1-based and gaps are allowed, so int64 has decades of headroom.
+	return int64(gid), nil
+}
+
 // createSpaceHandler provisions one instance for a requester: reserve the next
 // id (quota-checked), turn it into a sqid hostname, ask the control daemon to
 // create it, then finalize the ledger. No slug re-roll loop — the id is unique
@@ -205,7 +240,7 @@ func (s *cloudServer) createSpaceHandler(w http.ResponseWriter, r *http.Request)
 	// Demos branch off past the shared breaker: their own cap + TTL bound them
 	// instead of the free-space quota (demo.go).
 	if req.Kind == entDemo {
-		s.createDemoSpace(w, callerID, req.Requester)
+		s.createDemoSpace(r.Context(), w, callerID, req.Requester)
 		return
 	}
 
@@ -250,7 +285,17 @@ func (s *cloudServer) createSpaceHandler(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	slug, err := spaceSlug(id)
+	// The hostname's id: the shared global ledger when configured, else this
+	// space's cloud.db PK (id) — today's behaviour unchanged. On failure the
+	// pending row is rolled back like any other, so no quota slot leaks.
+	hostID, err := s.spaceHostID(r.Context(), id)
+	if err != nil {
+		s.db.deleteSpaceByID(id)
+		log.Printf("cloud: id ledger allocate for id %d: %v", id, err)
+		writeControlErr(w, http.StatusServiceUnavailable, "create_failed", "address allocation is unavailable")
+		return
+	}
+	slug, err := spaceSlug(hostID)
 	if err != nil {
 		s.db.deleteSpaceByID(id)
 		writeControlErr(w, http.StatusInternalServerError, "create_failed", "address generation failed")
@@ -479,6 +524,40 @@ func readControlToken() (string, error) {
 	return "", fmt.Errorf("no control token: need systemd LoadCredential=control-token:… or LCHAT_CONTROL_TOKEN_FILE")
 }
 
+// newCloudLedger builds the global id allocator (internal/idalloc) behind
+// region-neutral minting — but ONLY on the deliberate LCHAT_CLOUD_ID_LEDGER
+// opt-in (truthy 1/true). It must never activate merely because
+// LCHAT_HIBERNATE_BUCKET is present: that var exists for a different reason (the
+// mesh/activator S3 substrate), and the counter starts low, so a silent
+// activation would mint sqids colliding with existing spaces' hostnames. The
+// flag is the switch; the *location* still comes from the shared LCHAT_HIBERNATE_*
+// bucket, because the counter MUST live in the one bucket every cloud + home
+// reaches or it isn't a global counter.
+//
+// Off (the default: production's single provisioner, self-hosters, any un-flagged
+// box) → (nil, nil): cloud.db-PK hostnames, byte-for-byte today's behaviour. On
+// but no bucket → a hard error (misconfig, fail fast — never silent-off).
+//
+// ⚠️ Before flipping this on for a namespace that ALREADY has spaces, the
+// operator MUST first seed the counter object above that namespace's max existing
+// id, or ids 1,2,3… re-mint live hostnames. Enabling the flag and seeding the
+// counter are one action, not two.
+func newCloudLedger(ctx context.Context) (*idalloc.Allocator, error) {
+	if v := strings.ToLower(strings.TrimSpace(os.Getenv("LCHAT_CLOUD_ID_LEDGER"))); v != "1" && v != "true" {
+		return nil, nil
+	}
+	bucket := strings.TrimSpace(os.Getenv("LCHAT_HIBERNATE_BUCKET"))
+	if bucket == "" {
+		return nil, fmt.Errorf("LCHAT_CLOUD_ID_LEDGER is set but LCHAT_HIBERNATE_BUCKET is empty — the global id counter needs the shared bucket to live in")
+	}
+	return idalloc.New(ctx, idalloc.Config{
+		Bucket:   bucket,
+		Prefix:   strings.Trim(strings.TrimSpace(os.Getenv("LCHAT_HIBERNATE_PREFIX")), "/"),
+		Region:   strings.TrimSpace(os.Getenv("LCHAT_HIBERNATE_REGION")),
+		Endpoint: strings.TrimSpace(os.Getenv("LCHAT_HIBERNATE_ENDPOINT")),
+	})
+}
+
 // runCloud: `lchat cloud` — serve the public provisioning API (fronted by the
 // router as a 'service' route, e.g. at cloud.elevenmessenger.com).
 func runCloud(args []string) {
@@ -519,6 +598,12 @@ func runCloud(args []string) {
 	db, err := openCloudDB(*dbPath)
 	if err != nil {
 		die("cloud: open db: %v", err)
+	}
+	// The shared global id ledger (multi-edge Phase 1), built only on the
+	// deliberate LCHAT_CLOUD_ID_LEDGER opt-in — see newCloudLedger.
+	ids, err := newCloudLedger(context.Background())
+	if err != nil {
+		die("cloud: id ledger: %v", err)
 	}
 	storageCaps, err := parseStorageCaps(os.Getenv("LCHAT_CLOUD_STORAGE_CAPS"))
 	if err != nil {
@@ -562,6 +647,7 @@ func runCloud(args []string) {
 		control:            controlClient(*controlSocket),
 		baseDomain:         *baseDomain,
 		region:             strings.TrimSpace(*region),
+		ids:                ids,
 		quota:              *quota,
 		reapAfter:          time.Duration(*reapAfterDays) * 24 * time.Hour,
 		reapDryRun:         *reapDryRun,
@@ -587,6 +673,9 @@ func runCloud(args []string) {
 	}
 	if s.region != "" {
 		log.Printf("cloud: region %q — new spaces are stamped home_region=%q", s.region, s.region)
+	}
+	if s.ids != nil {
+		log.Printf("cloud: global id ledger on — space hostnames draw from the shared counter (region-neutral namespace)")
 	}
 	aiRatesCfg, err := parseAIRates(strings.TrimSpace(os.Getenv("LCHAT_CLOUD_AI_RATES")))
 	if err != nil {

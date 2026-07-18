@@ -25,7 +25,19 @@
 	<array>
 		<string>$(AppIdentifierPrefix)com.elevenmessenger.messenger.shared</string>
 	</array>
+	<!-- App group — see LChatMac.entitlements: without it the sandbox denies
+	     the avatar cache's group container and banners monogram forever. -->
+	<key>com.apple.security.application-groups</key>
+	<array>
+		<string>group.com.elevenmessenger.messenger</string>
+	</array>
 	<key>com.apple.developer.usernotifications.communication</key>
 	<true/>
+	<!-- Sparkle installer mach services — see LChatMac.entitlements. -->
+	<key>com.apple.security.temporary-exception.mach-lookup.global-name</key>
+	<array>
+		<string>$(PRODUCT_BUNDLE_IDENTIFIER)-spks</string>
+		<string>$(PRODUCT_BUNDLE_IDENTIFIER)-spki</string>
+	</array>
 </dict>
 </plist>

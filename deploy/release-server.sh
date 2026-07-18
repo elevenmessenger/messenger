@@ -22,8 +22,15 @@
 # in CLAUDE.local.md, never here). `publish ... && ship` is a full deploy.
 #
 # Needs: gh (authed, write access to $LCHAT_RELEASES_REPO), jq, go, and the
-# signing key at $LCHAT_RELEASE_KEY_FILE (1Password: "Eleven Messenger server
-# release signing key").
+# signing key at $LCHAT_RELEASE_KEY_FILE — a file path, or `-` to read the key
+# from stdin, so a secret manager pipes it straight in and nothing is left on
+# disk or in the environment:
+#
+#   <fetch key from Bitwarden/1Password> \
+#     | LCHAT_RELEASE_KEY_FILE=- ./deploy/release-server.sh publish "notes"
+#
+# (The key lives in Bitwarden and 1Password as "Eleven Messenger server
+# release signing key".)
 #
 # Optional S3 mirror: set LCHAT_RELEASE_MIRROR_BUCKET (needs the aws CLI) and
 # every feed artifact is also copied to s3://<bucket>/releases/… — GitHub's
@@ -40,22 +47,36 @@ KEY="${LCHAT_RELEASE_KEY_FILE:-}"
 MIRROR_BUCKET="${LCHAT_RELEASE_MIRROR_BUCKET:-}"
 BIN=lchat-linux-amd64
 BIN_ARM=lchat-linux-arm64
+# The darwin builds exist for the website's `lchat try` download (Macs hit
+# "exec format error" on a linux binary) — the fleet and the channel manifest
+# stay linux-only; these just ride the releases as extra assets.
+BIN_MAC=lchat-darwin-arm64
+BIN_MAC_X64=lchat-darwin-amd64
+
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
 
 # ship only drives the box over ssh — no signing, no feed writes — so the key
 # and the gh/jq toolchain are required only where the feed is touched
 # (publish/promote, checked below).
 case "${1:-}" in publish|promote)
-  [ -n "$KEY" ] && [ -f "$KEY" ] || {
-    echo "release-server: set LCHAT_RELEASE_KEY_FILE to the signing key file" >&2; exit 1; }
+  if [ "$KEY" = "-" ]; then
+    # Key arrives on stdin: park it in this run's private tmpdir (0700 from
+    # mktemp -d, wiped by the trap) so nothing persists past the run.
+    cat > "$TMP/signing.key"
+    [ -s "$TMP/signing.key" ] || {
+      echo "release-server: LCHAT_RELEASE_KEY_FILE=- but nothing arrived on stdin" >&2; exit 1; }
+    KEY="$TMP/signing.key"
+  else
+    [ -n "$KEY" ] && [ -f "$KEY" ] || {
+      echo "release-server: set LCHAT_RELEASE_KEY_FILE to the signing key file (or - to read it from stdin)" >&2; exit 1; }
+  fi
   command -v jq >/dev/null || { echo "release-server: jq is required" >&2; exit 1; }
   command -v gh >/dev/null || { echo "release-server: gh is required" >&2; exit 1; }
   [ -z "$MIRROR_BUCKET" ] || command -v aws >/dev/null || {
     echo "release-server: LCHAT_RELEASE_MIRROR_BUCKET is set but the aws CLI is missing" >&2; exit 1; }
   ;;
 esac
-
-TMP="$(mktemp -d)"
-trap 'rm -rf "$TMP"' EXIT
 
 # The signing/manifest code lives in the binary itself, so builder and box
 # can't drift on the format. Build a local tool from this checkout (only the
@@ -109,12 +130,43 @@ publish)
 
   OUT="$TMP/$BIN" ./deploy/build-linux.sh "$VER"
   ARCH=arm64 OUT="$TMP/$BIN_ARM" ./deploy/build-linux.sh "$VER"
+  OS=darwin ARCH=arm64 OUT="$TMP/$BIN_MAC" ./deploy/build-linux.sh "$VER"
+  OS=darwin ARCH=amd64 OUT="$TMP/$BIN_MAC_X64" ./deploy/build-linux.sh "$VER"
   SHA="$(shasum -a 256 "$TMP/$BIN" | cut -d' ' -f1)"
   SIZE="$(wc -c < "$TMP/$BIN" | tr -d ' ')"
   SHA_ARM="$(shasum -a 256 "$TMP/$BIN_ARM" | cut -d' ' -f1)"
   SIZE_ARM="$(wc -c < "$TMP/$BIN_ARM" | tr -d ' ')"
   echo "$SHA  $BIN" > "$TMP/$BIN.sha256"
   echo "$SHA_ARM  $BIN_ARM" > "$TMP/$BIN_ARM.sha256"
+  for M in "$BIN_MAC" "$BIN_MAC_X64"; do
+    echo "$(shasum -a 256 "$TMP/$M" | cut -d' ' -f1)  $M" > "$TMP/$M.sha256"
+  done
+
+  # Sibling-service binaries (connect broker, push relay, home server) ride the
+  # release too, with their sha256s pinned INSIDE the signed manifest entry —
+  # that's what lets the box's root update pass install them with no root SSH
+  # (updaterservices.go). name:builddir pairs; assets are lchat-<name>-linux-<arch>.
+  SERVICES="connect:broker push:push home:home"
+  SVC_JSON="{}"
+  SVC_ASSETS=""
+  for SPEC in $SERVICES; do
+    SNAME="${SPEC%%:*}"; SDIR="${SPEC##*:}"
+    SB="lchat-$SNAME-linux-amd64"; SBA="lchat-$SNAME-linux-arm64"
+    GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o "$TMP/$SB" "./$SDIR"
+    GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o "$TMP/$SBA" "./$SDIR"
+    echo "$(shasum -a 256 "$TMP/$SB" | cut -d' ' -f1)  $SB" > "$TMP/$SB.sha256"
+    echo "$(shasum -a 256 "$TMP/$SBA" | cut -d' ' -f1)  $SBA" > "$TMP/$SBA.sha256"
+    echo "built $VER (service $SNAME, amd64+arm64)"
+    SVC_JSON="$(printf '%s' "$SVC_JSON" | jq --arg n "$SNAME" \
+      --arg url "https://github.com/$REPO/releases/download/server-$VER/$SB" \
+      --arg sha "$(cut -d' ' -f1 < "$TMP/$SB.sha256")" \
+      --argjson size "$(wc -c < "$TMP/$SB" | tr -d ' ')" \
+      --arg aurl "https://github.com/$REPO/releases/download/server-$VER/$SBA" \
+      --arg asha "$(cut -d' ' -f1 < "$TMP/$SBA.sha256")" \
+      --argjson asize "$(wc -c < "$TMP/$SBA" | tr -d ' ')" \
+      '.[$n] = {url:$url, sha256:$sha, size:$size, arm64_url:$aurl, arm64_sha256:$asha, arm64_size:$asize}')"
+    SVC_ASSETS="$SVC_ASSETS $SB $SB.sha256 $SBA $SBA.sha256"
+  done
 
   if gh release view "server-$VER" -R "$REPO" >/dev/null 2>&1; then
     echo "release-server: server-$VER already exists on $REPO (promote it, or land a new commit)" >&2; exit 1
@@ -125,12 +177,18 @@ publish)
   # server publish was silently 404ing every Mac's update check (found
   # 2026-07-14: the feed pointed at server-414bdeb0, no appcast there).
   gh release create "server-$VER" -R "$REPO" --title "Server $VER" --notes "$NOTES" --latest=false \
-    "$TMP/$BIN" "$TMP/$BIN.sha256" "$TMP/$BIN_ARM" "$TMP/$BIN_ARM.sha256"
+    "$TMP/$BIN" "$TMP/$BIN.sha256" "$TMP/$BIN_ARM" "$TMP/$BIN_ARM.sha256" \
+    "$TMP/$BIN_MAC" "$TMP/$BIN_MAC.sha256" "$TMP/$BIN_MAC_X64" "$TMP/$BIN_MAC_X64.sha256"
+  for A in $SVC_ASSETS; do
+    gh release upload "server-$VER" "$TMP/$A" -R "$REPO"
+  done
   # Binaries mirror before the manifest that points at them, so the mirror
   # never serves a feed whose mirror-side binaries don't exist yet. Keys copy
   # the GitHub layout (server-<ver>/<asset>) — that's what the updater's
   # mirror fallback derives from a primary binary URL.
-  for A in "$BIN" "$BIN.sha256" "$BIN_ARM" "$BIN_ARM.sha256"; do
+  for A in "$BIN" "$BIN.sha256" "$BIN_ARM" "$BIN_ARM.sha256" \
+           "$BIN_MAC" "$BIN_MAC.sha256" "$BIN_MAC_X64" "$BIN_MAC_X64.sha256" \
+           $SVC_ASSETS; do
     mirror_upload "$TMP/$A" "server-$VER/$A"
   done
 
@@ -146,9 +204,10 @@ publish)
     --arg url "https://github.com/$REPO/releases/download/server-$VER/$BIN" \
     --arg url_arm "https://github.com/$REPO/releases/download/server-$VER/$BIN_ARM" \
     --arg now "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg semver "$SEMVER" \
+    --argjson svc "$SVC_JSON" \
     '.channels.edge = ({version:$ver, url:$url, sha256:$sha, size:$size,
        arm64_url:$url_arm, arm64_sha256:$sha_arm, arm64_size:$size_arm,
-       notes:$notes, published_at:$now}
+       notes:$notes, published_at:$now, services:$svc}
        + (if $semver == "" then {} else {semver:$semver} end))' \
     > "$TMP/payload.json"
   sign_and_upload "$TMP/payload.json"
@@ -211,7 +270,8 @@ promote)
   # fixed, JSON-free URLs deploy/install.sh downloads.
   if [ "$CHAN" = stable ]; then
     mkdir -p "$TMP/stable"
-    for A in "$BIN" "$BIN.sha256" "$BIN_ARM" "$BIN_ARM.sha256"; do
+    for A in "$BIN" "$BIN.sha256" "$BIN_ARM" "$BIN_ARM.sha256" \
+             "$BIN_MAC" "$BIN_MAC.sha256" "$BIN_MAC_X64" "$BIN_MAC_X64.sha256"; do
       if gh release download "server-$VER" -R "$REPO" -p "$A" -O "$TMP/stable/$A" 2>/dev/null; then
         gh release upload server "$TMP/stable/$A" -R "$REPO" --clobber
       else

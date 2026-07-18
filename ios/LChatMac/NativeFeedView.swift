@@ -295,6 +295,19 @@ struct NativeFeedView: View {
     // (see the FrameStore comment above on why `frames` itself isn't state).
     @State private var jumpButtonVisible = false
     static let jumpButtonGap: CGFloat = 400
+    // Legacy (always-shown) scrollbars claim ~15pt of layout width on the
+    // trailing edge, so the scroll CONTENT — and with it the bubbles' right
+    // edge — ends short of the ScrollView frame the jump button's overlay
+    // measures from. The content probe records the difference so the button
+    // hugs the bubbles' actual edge in both scroller modes. Integer-guarded:
+    // during a live divider drag viewport and content shrink in lockstep, so
+    // the inset is constant and this never becomes a per-pixel re-render.
+    @State private var scrollerInset: CGFloat = 0
+
+    private func updateScrollerInset(contentWidth: CGFloat) {
+        let inset = max(0, (frames.viewport.width - contentWidth).rounded())
+        if inset != scrollerInset { scrollerInset = inset }
+    }
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -420,8 +433,12 @@ struct NativeFeedView: View {
                 .background(GeometryReader { g in
                     let gap = g.frame(in: .named("feed")).maxY - frames.viewport.height
                     Color.clear
-                        .onAppear { updateJumpButtonVisible(gap: gap) }
+                        .onAppear {
+                            updateJumpButtonVisible(gap: gap)
+                            updateScrollerInset(contentWidth: g.size.width)
+                        }
                         .onChange(of: gap) { _, gap in updateJumpButtonVisible(gap: gap) }
+                        .onChange(of: g.size.width) { _, w in updateScrollerInset(contentWidth: w) }
                 })
             }
             .coordinateSpace(name: "feed")
@@ -550,7 +567,14 @@ struct NativeFeedView: View {
                 }
             }
             // Jump-to-latest (web parity): bottom-right of the feed, shown
-            // once jumpButtonVisible flips (the sentinel probe above).
+            // once jumpButtonVisible flips (the sentinel probe above). Sized to
+            // this composer's 28pt +/send discs, not the web's 40px (its
+            // composer circles ARE 40px, so 40 reads proportionate there and
+            // oversized here). Insets: trailing matches bubbleRow's 10pt row
+            // padding — plus the legacy scrollbar's width when one is shown
+            // (scrollerInset) — so the disc's right edge sits exactly on the
+            // bubbles' right edge in both scroller modes; the bottom gap
+            // equals it.
             .overlay(alignment: .bottomTrailing) {
                 if model.ready && settled && jumpButtonVisible {
                     Button {
@@ -559,15 +583,16 @@ struct NativeFeedView: View {
                         }
                     } label: {
                         Image(systemName: "chevron.down")
-                            .font(.system(size: 16, weight: .semibold))
-                            .frame(width: 40, height: 40)
+                            .font(.system(size: 12, weight: .semibold))
+                            .frame(width: 28, height: 28)
                             .background(.regularMaterial, in: Circle())
                             .overlay(Circle().strokeBorder(.quaternary, lineWidth: 1))
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Jump to latest")
                     .help("Jump to latest") // mouse-hover tooltip (the web button's title=)
-                    .padding(16)
+                    .padding(.trailing, 10 + scrollerInset)
+                    .padding(.bottom, 10)
                     .transition(.opacity)
                 }
             }
@@ -581,7 +606,10 @@ struct NativeFeedView: View {
                     .transition(.opacity.combined(with: .offset(y: 12)))
             }
         }
-        .safeAreaInset(edge: .bottom) {
+        // spacing 0: the default safe-area spacing left a visible dead strip
+        // between the scrollbar's end (and the jump button's gap) and the
+        // composer's top edge.
+        .safeAreaInset(edge: .bottom, spacing: 0) {
             // An ended DM (#578): the server refuses new messages, so the
             // composer gives way to the closed banner — the one honest action
             // left is Reopen.

@@ -224,7 +224,7 @@ func runRouter(args []string) {
 	fallbackURL := fs.String("fallback-url", os.Getenv("LCHAT_FALLBACK_URL"),
 		"redirect requests for unknown hosts here, e.g. https://elevenmessenger.com (env: LCHAT_FALLBACK_URL); empty keeps the plain 404")
 	wildcardDomains := fs.String("wildcard-domains", envOr("LCHAT_WILDCARD_DOMAINS", ""),
-		"comma-separated base domains to serve a *.domain wildcard cert for, obtained via ACME DNS-01 (env: LCHAT_WILDCARD_DOMAINS; needs LCHAT_DNSIMPLE_TOKEN)")
+		"comma-separated base domains to serve a *.domain wildcard cert for, obtained via ACME DNS-01 (env: LCHAT_WILDCARD_DOMAINS; DNS-01 provider via LCHAT_DNS_PROVIDER — dnsimple (default, needs LCHAT_DNSIMPLE_TOKEN) or route53 (AWS credential chain))")
 	_ = fs.Parse(args)
 
 	reg, err := openRegistry(*registryPath)
@@ -321,10 +321,13 @@ func runRouter(args []string) {
 	// instead of a TLS error, since no per-host cert has to be minted first.
 	tlsCfg := m.TLSConfig()
 	if doms := splitDomains(*wildcardDomains); len(doms) > 0 {
-		if token := os.Getenv("LCHAT_DNSIMPLE_TOKEN"); token == "" {
-			log.Printf("router: LCHAT_WILDCARD_DOMAINS set but LCHAT_DNSIMPLE_TOKEN missing — wildcard certs stay off (per-host issuance continues)")
+		// DNSimple by default (LCHAT_DNSIMPLE_TOKEN), Route53 as the additive
+		// off-ramp (LCHAT_DNS_PROVIDER=route53) — dnsProviderFromEnv decides. A
+		// nil provider (missing token, bad selector) keeps per-host issuance.
+		if dns, reason := dnsProviderFromEnv(); dns == nil {
+			log.Printf("router: LCHAT_WILDCARD_DOMAINS set but no DNS-01 provider (%s) — wildcard certs stay off (per-host issuance continues)", reason)
 		} else {
-			wc := newWildcardManager(doms, certCache, token)
+			wc := newWildcardManager(doms, certCache, dns)
 			go wc.run()
 			inner := tlsCfg.GetCertificate
 			tlsCfg.GetCertificate = func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
