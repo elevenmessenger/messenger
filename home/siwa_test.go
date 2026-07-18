@@ -246,3 +246,33 @@ func TestSiwaReturnTrampoline(t *testing.T) {
 		t.Fatalf("trampoline location: got %q, want %q", loc, want)
 	}
 }
+
+func TestSiwaReturnWebState(t *testing.T) {
+	ts, _, _ := siwaServer(t)
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}}
+	// A "web."-prefixed state (minted by the home page) bounces back to the
+	// page itself — a relative, same-origin redirect with the token in the
+	// fragment.
+	resp, err := client.PostForm(ts.URL+"/siwa/return", map[string][]string{
+		"id_token": {"tok.en.value"}, "state": {"web.abc123"}})
+	if err != nil {
+		t.Fatalf("post: %v", err)
+	}
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("web trampoline: got %d, want 303", resp.StatusCode)
+	}
+	if loc, want := resp.Header.Get("Location"), "/#siwa=tok.en.value&state=web.abc123"; loc != want {
+		t.Fatalf("web trampoline location: got %q, want %q", loc, want)
+	}
+	// Any other state keeps the native apps' custom-scheme bounce.
+	resp, err = client.PostForm(ts.URL+"/siwa/return", map[string][]string{
+		"id_token": {"tok.en.value"}, "state": {"native-state"}})
+	if err != nil {
+		t.Fatalf("post: %v", err)
+	}
+	if loc, want := resp.Header.Get("Location"), siwaReturnScheme+"#state=native-state&id_token=tok.en.value"; loc != want {
+		t.Fatalf("native trampoline location: got %q, want %q", loc, want)
+	}
+}

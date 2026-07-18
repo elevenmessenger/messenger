@@ -1,18 +1,21 @@
-// The home landing page: "Sign in" unlocks your list of spaces, plus a Sign
-// out that forgets this browser's session. All crypto is client-side
-// (crypto.js); the WebAuthn ceremonies + blob I/O live in backup-core.js.
-// Status renders inline — never a toast.
+// The home landing page: three doors into the same anonymous account — Apple
+// and email up front (both find-or-create: one button resolves your account or
+// mints it, no sign-in vs sign-up split), and the passkey path as a quiet link
+// beneath them. Create-a-passkey appears only after a failed ceremony (the
+// #newhere explainer — a cancelled prompt and a missing credential are
+// deliberately indistinguishable, NotAllowedError either way, so the failure
+// moment serves both readings). All crypto is client-side (crypto.js); the
+// WebAuthn ceremonies + blob I/O live in backup-core.js. Status renders
+// inline — never a toast.
 //
-// Both intents are visible up front: Sign in (primary) and, quieter beneath a
-// divider, Create your sign-in for someone genuinely new — nobody has to fail
-// a ceremony to find their path. Sign-in still leads: a cancelled prompt and a
-// missing credential are deliberately indistinguishable (NotAllowedError
-// either way), so a failed sign-in reveals the #newhere explainer steering a
-// returning user back to Sign in — one sign-in opens every space, and a
-// duplicate empty account would shadow the real one — while pointing someone
-// genuinely new at Create. "Sign in" is the friendly name for unlocking the
-// encrypted key vault; the server only ever holds opaque ciphertext, never a
-// usable key.
+// The identity-vs-key split, made visible: an Apple or email sign-in proves
+// who you are (siwa.go / email.go answer with a device link token, exactly
+// like a passkey ceremony) but can never decrypt — the vault blob only opens
+// under a passkey's PRF-derived KEK. So an anchor sign-in lands signed in
+// either empty (fresh account, no blob yet) or sealed, with a quiet
+// unlock-with-your-passkey prompt. "Sign in" is the friendly name for
+// unlocking the encrypted key vault; the server only ever holds opaque
+// ciphertext, never a usable key.
 
 import {
   kekFromPRF, generateDEK, exportDEK, importDEK, wrapDEK, unwrapDEK,
@@ -32,9 +35,12 @@ import { startHomeLoader, finishHomeLoader } from "/static/bootscene.js";
 import { BANDS, bandName, bandsOffered, tierForBand, regionCurrency, approxLocal, capNote } from "/static/fx.js";
 
 // ---- session state ----------------------------------------------------------
-// Session-only on purpose (the design doc's web default): closing the tab
-// forgets the DEK and link token, so signing in on a shared computer doesn't
-// durably enrol it. A "trust this browser" persistence opt-in comes later.
+// The identity-vs-key split, applied to persistence (stay signed in, Option
+// A): the link TOKEN outlives the tab — it also lives in localStorage with a
+// 30-day rolling expiry, so a cold open lands signed in — but the DEK never
+// does: it stays sessionStorage-only, so closing the tab always re-seals the
+// list and a stolen disk yields membership, never plaintext. Cold opens land
+// on the sealed-vault prompt; the passkey ceremony stays the only way in.
 const state = {
   get token() { return sessionStorage.getItem("home_token") || ""; },
   set token(v) { sessionStorage.setItem("home_token", v); },
@@ -45,6 +51,37 @@ const state = {
 };
 let vault = null;     // { obj, keys, version } once unlocked
 let dekKey = null;    // the imported CryptoKey
+
+// The persisted session, two localStorage keys: home_session (JSON {token,
+// method}) and home_session_expires (plain epoch-ms, a separate key so the
+// inline pre-paint gate can check it without JSON parsing). The expiry ROLLS:
+// any boot that accepts the session re-persists, buying another 30 days.
+const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+
+function persistSession(token, method) {
+  try {
+    localStorage.setItem("home_session", JSON.stringify({ token, method }));
+    localStorage.setItem("home_session_expires", String(Date.now() + SESSION_TTL_MS));
+  } catch { /* private mode — the sign-in stays tab-only, as before */ }
+}
+
+function clearPersistedSession() {
+  try {
+    localStorage.removeItem("home_session");
+    localStorage.removeItem("home_session_expires");
+  } catch { /* nothing to clear */ }
+}
+
+// persistedSession reads the stored {token, method} while it's still live —
+// null when absent, expired, or unreadable. Pure read; the boot path bumps
+// the expiry only once the token has actually been accepted.
+function persistedSession() {
+  try {
+    const exp = Number(localStorage.getItem("home_session_expires") || "");
+    const s = JSON.parse(localStorage.getItem("home_session") || "null");
+    return s && s.token && exp > Date.now() ? s : null;
+  } catch { return null; }
+}
 
 // ---- tiny DOM helpers ---------------------------------------------------------
 
@@ -166,11 +203,32 @@ async function saveVault() {
 
 // ---- sign in ------------------------------------------------------------------
 
-// Both signed-out buttons disable together while either ceremony runs — a
-// second WebAuthn request would only cancel the sheet that's already up.
+// All the doors disable together while any of them is mid-flight — a second
+// WebAuthn request would only cancel the sheet that's already up, and a second
+// door mid-code-round-trip only confuses. The passkey controls additionally
+// stay off in a browser with no WebAuthn (the Apple/email doors still work).
 function setSignedOutBusy(busy) {
-  $("signin").disabled = busy;
-  $("create-passkey").disabled = busy;
+  for (const id of ["apple-signin", "email-signin", "email-send", "email-verify"]) $(id).disabled = busy;
+  for (const id of ["signin", "create-passkey", "unlock-passkey"]) {
+    $(id).disabled = busy || !window.PublicKeyCredential;
+  }
+}
+
+// markSignedIn records which method last signed in on this browser — this is
+// deliberately the #1112 last-used marker ("passkey" | "email" | "apple").
+// localStorage on purpose: it outlives the session-only tab state, and
+// sign-out leaves it — a returning person is still returning. Its absence is
+// also what lets the newcomers-only demo card show, so marking retires the
+// card on the spot.
+function markSignedIn(method) {
+  try { localStorage.setItem("home_last_signin", method); } catch { /* no storage — the card just stays */ }
+  $("demo-offer").classList.add("hidden");
+}
+
+// everSignedIn gates the demo card: an absent marker (or no storage at all,
+// where nothing could ever have been recorded) reads as a newcomer.
+function everSignedIn() {
+  try { return !!localStorage.getItem("home_last_signin"); } catch { return false; }
 }
 
 async function signIn() {
@@ -179,10 +237,25 @@ async function signIn() {
   const { token, credId, prf } = await runLogin(loginBegin);
   state.token = token;
   state.credId = credId;
+  markSignedIn("passkey");
+  persistSession(token, "passkey");
   const got = await fetchBlob(token);
   if (!got) {
-    setStatus("Signed in, but no spaces are saved to this sign-in yet.", "error");
-    setSignedOutBusy(false);
+    // Zero spaces is a SUCCESS state, not a dead end: land in the normal
+    // signed-in view, empty, with the create affordance. A PRF result lets
+    // this passkey seal future saves (same shape as createPasskey — and like
+    // there, nothing is written until the first space enrols).
+    if (prf) {
+      const kek = await kekFromPRF(prf);
+      dekKey = await generateDEK();
+      state.dek = await exportDEK(dekKey);
+      vault = { obj: { v: 1, servers: [] }, keys: { [credId]: await wrapDEK(dekKey, kek) }, version: "0" };
+    } else {
+      dekKey = null;
+      vault = { obj: { v: 1, servers: [] }, keys: {}, version: "0" };
+    }
+    setStatus("");
+    showVault();
     return;
   }
   if (!prf) {
@@ -230,6 +303,8 @@ async function createPasskey() {
   }
   state.token = reg.token;
   state.credId = reg.credId;
+  markSignedIn("passkey"); // register/finish is a sign-in too (#1112)
+  persistSession(reg.token, "passkey");
 
   const kek = await kekFromPRF(reg.prf);
   dekKey = await generateDEK();
@@ -249,20 +324,253 @@ async function createPasskey() {
   showVault();
 }
 
+// ---- the identity anchors: Apple + email ---------------------------------------
+
+// startAppleSignIn hands the whole page to Apple's authorize endpoint — a
+// full-page navigate, no Apple JS SDK (the CSP pins scripts to self). The
+// state is minted here, "web."-prefixed so the /siwa/return trampoline
+// bounces back to this page instead of the native apps' custom scheme, and
+// parked in sessionStorage for the return check.
+// The Apple round trip's waiting face: the ambient smoke (already running
+// behind the page) comes to full and a ring holds the lockup's spot — no
+// brand yet; this is the wait, not the arrival. A pure opacity crossfade
+// over the boot cover's classes: nothing heavy starts at tap time. The same
+// face goes up pre-paint on the return leg (the #siwa= gate in index.html).
+function engageSiwaCover() {
+  document.documentElement.classList.add("booting", "siwa-wait");
+}
+function releaseSiwaCover() {
+  document.documentElement.classList.remove("booting", "siwa-wait");
+}
+
+// The Apple tap's staged wait: stage-clear → (timer) the waiting face. A
+// cancelled sheet never navigates, so any later input — or a bfcache
+// return — releases the whole arrangement, cover included.
+let applePendingTimer = 0;
+function releaseApplePending() {
+  clearTimeout(applePendingTimer);
+  releaseSiwaCover();
+  document.querySelector("main.card").classList.remove("apple-pending");
+  const b = $("apple-signin");
+  b.disabled = false;
+  b.classList.remove("loading");
+  window.removeEventListener("pointerdown", releaseApplePending, true);
+  window.removeEventListener("keydown", releaseApplePending, true);
+}
+
+function startAppleSignIn() {
+  // Tap: the button spins and the REST of the form fades away — the wait
+  // for Apple's sheet is just the button at work. By 1.6s the sheet is up,
+  // so the smoke cover takes over then; post-fingerprint there is nothing
+  // left to flash. pagehide backstops fast confirms; pointer/key input or a
+  // bfcache return releases a cancelled arrangement.
+  const appleBtn = $("apple-signin");
+  appleBtn.disabled = true;
+  appleBtn.classList.add("loading");
+  document.querySelector("main.card").classList.add("apple-pending");
+  applePendingTimer = setTimeout(engageSiwaCover, 1600);
+  window.addEventListener("pointerdown", releaseApplePending, true);
+  window.addEventListener("keydown", releaseApplePending, true);
+  const rand = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
+  const st = "web." + rand;
+  sessionStorage.setItem("home_siwa_state", st);
+  location.href = "https://appleid.apple.com/auth/authorize" +
+    "?client_id=com.elevenmessenger.signin" +
+    "&redirect_uri=" + encodeURIComponent(location.origin + "/siwa/return") +
+    "&response_type=code%20id_token" +
+    "&response_mode=form_post" +
+    "&state=" + encodeURIComponent(st);
+}
+
+// finishSiwa completes the round trip: the id_token from the return fragment
+// goes to the one verifier (/api/siwa/verify), which answers exactly like a
+// passkey ceremony — then the anchor-session landing sorts the outcomes. The
+// pre-paint waiting face (smoke + ring, html.siwa-wait) is up the whole time;
+// verify success earns the arrival: ring gives way to the Eleven lockup,
+// a beat to land, then the cover lifts as the spaces screen slides up.
+async function finishSiwa(idToken) {
+  setStatus("Confirming it’s you…", "busy");
+  try {
+    const res = await apiJSON("/api/siwa/verify", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ identity_token: idToken }),
+    });
+    markSignedIn("apple");
+    persistSession(res.token, "apple");
+    await enterAnchorSession(res); // renders the landing beneath the cover
+  } catch {
+    // No brand moment for a sign-in that didn't happen: lift straight to
+    // the signed-out card and say what went wrong.
+    setStatus("That Apple sign-in couldn’t be confirmed — try again.", "error");
+    finishHomeLoader({ immediate: true });
+    return;
+  }
+  // Phase two, arrival: the lockup fades in over the ring's spot (~400ms),
+  // dwells (~450ms), then the cover lifts while the spaces screen slides up
+  // into place beneath it. Reduced motion: no dwell, no slide — plain fades
+  // (brand-in and arrive are inert under the reduce query).
+  const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  document.documentElement.classList.remove("siwa-wait"); // ring → lockup
+  $("app-loading").classList.add("brand-in");
+  setTimeout(() => {
+    // .arrive stays on while the vault is visible — swapping the computed
+    // animation-name back to .screen's live would RESTART the entry fade
+    // (the after-flash); it comes off in hideVault, under display:none.
+    $("vault").classList.add("arrive");
+    finishHomeLoader({ immediate: true });
+  }, reduced ? 0 : 850); // 400ms brand fade + 450ms dwell
+}
+
+// The email door (email.go): type your address, get a 6-digit code, type it —
+// find-or-create like Apple. The address goes only into the two request
+// bodies; nothing here stores it. It's a card step of its own — the doors
+// swap out for it, same screen-swap pattern as the signed-in screens.
+function openEmailDoor() {
+  $("signed-out").classList.add("hidden");
+  $("reassure").classList.add("hidden");
+  $("email-door").classList.remove("hidden");
+  setStatus("");
+  $("email-addr").focus();
+}
+
+// resetEmailDoor folds the door back to its address step (shared with
+// signOut, so the next visitor never sees a half-finished code round trip).
+function resetEmailDoor() {
+  $("email-door").classList.add("hidden");
+  $("email-code-form").classList.add("hidden");
+  $("email-form").classList.remove("hidden");
+  $("email-note").classList.remove("hidden");
+  $("email-addr").value = "";
+  $("email-code").value = "";
+}
+
+function closeEmailDoor() {
+  resetEmailDoor();
+  setStatus("");
+  $("signed-out").classList.remove("hidden");
+  $("reassure").classList.remove("hidden");
+}
+
+async function sendEmailCode(e) {
+  e.preventDefault();
+  const email = $("email-addr").value.trim();
+  setSignedOutBusy(true);
+  setStatus("Sending your code…", "busy");
+  // The button spins for at least a beat even when the server is instant —
+  // a mail send that appears to take zero time reads as a glitch, and the
+  // sudden step-swap was jarring (Paul). The floor, not a fake: the request
+  // runs concurrently.
+  const sendBtn = $("email-send");
+  sendBtn.classList.add("loading");
+  const spinFloor = new Promise((r) => setTimeout(r, 900));
+  try {
+    await Promise.all([apiJSON("/api/email/request", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email }),
+    }), spinFloor]);
+    // The server answers the same 200 known-or-not (no enumeration), so this
+    // line is honest for everyone.
+    // The code step takes the address step's PLACE — not a row below it.
+    setStatus("Check your email for a 6-digit code.", "");
+    $("email-form").classList.add("hidden");
+    $("email-note").classList.add("hidden");
+    $("email-code-form").classList.remove("hidden");
+    setSignedOutBusy(false);
+    sendBtn.classList.remove("loading");
+    $("email-code").focus();
+  } catch (err) {
+    setStatus(err.message || "Couldn’t send the code — try again.", "error");
+    setSignedOutBusy(false);
+    sendBtn.classList.remove("loading");
+  }
+}
+
+async function verifyEmailCode(e) {
+  e.preventDefault();
+  const email = $("email-addr").value.trim();
+  const code = $("email-code").value.trim();
+  setSignedOutBusy(true);
+  setStatus("Checking your code…", "busy");
+  // Same trade as Send code, a touch longer (Paul: "it's too fast!"): the
+  // button spins for a floor the verify races, so the signed-in landing
+  // never swaps in before the moment has registered.
+  const verifyBtn = $("email-verify");
+  verifyBtn.classList.add("loading");
+  const spinFloor = new Promise((r) => setTimeout(r, 1200));
+  try {
+    const [res] = await Promise.all([apiJSON("/api/email/verify", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email, code }),
+    }), spinFloor]);
+    markSignedIn("email");
+    persistSession(res.token, "email");
+    await enterAnchorSession(res);
+    setSignedOutBusy(false);
+    verifyBtn.classList.remove("loading");
+  } catch (err) {
+    // The server's refusals are member-facing ("that code didn't work").
+    setStatus(err.message || "That code didn’t work — try again.", "error");
+    setSignedOutBusy(false);
+    verifyBtn.classList.remove("loading");
+  }
+}
+
+// enterAnchorSession lands an email/Apple sign-in. The token is held exactly
+// like the passkey path holds its own (sessionStorage, this tab only); the
+// ceremony proof is not kept, matching the passkey path, which only ever uses
+// one transiently. An anchor authenticates but can never decrypt (no PRF), so:
+// fresh account or no blob yet → the normal signed-in view, empty; an
+// existing sealed blob → the quiet unlock-with-your-passkey prompt.
+async function enterAnchorSession(res) {
+  state.token = res.token;
+  dekKey = null;
+  const got = res.created ? null : await fetchBlob(res.token);
+  if (got) {
+    vault = null;
+    setStatus("");
+    showSealedVault();
+    return;
+  }
+  vault = { obj: { v: 1, servers: [] }, keys: {}, version: "0" };
+  setStatus("");
+  showVault();
+}
+
+// showSealedVault is the signed-in view for an account whose list exists but
+// can't open here: the token works, the blob is real, and the DEK that opens
+// it lives behind a passkey's PRF. The prompt runs the ordinary sign-in
+// ceremony, which decrypts and takes over the view.
+function showSealedVault() {
+  $("signed-out").classList.add("hidden");
+  $("reassure").classList.add("hidden");
+  resetEmailDoor(); // arriving from the email door hides it
+  $("vault").classList.remove("hidden");
+  $("open-create").classList.add("hidden");
+  $("space-search").classList.add("hidden");
+  $("spaces").textContent = "";
+  $("vault-sealed").classList.remove("hidden");
+}
+
 // ---- sign out -----------------------------------------------------------------
 
-// signOut forgets this browser's session — the link token and DEK held only in
-// sessionStorage — and returns to the signed-out landing. It doesn't revoke the
-// passkey or touch the backup: signing back in is one tap. (Revoking a device
-// is a separate, ceremony-gated action.)
+// signOut forgets this browser's session — the tab's token and DEK, and the
+// persisted stay-signed-in token — and returns to the signed-out landing. It
+// doesn't revoke the passkey or touch the backup: signing back in is one tap.
+// (Revoking a device is a separate, ceremony-gated action.) The #1112
+// last-used marker deliberately survives: a returning person is still
+// returning.
 function signOut() {
   sessionStorage.removeItem("home_token");
   sessionStorage.removeItem("home_dek");
   sessionStorage.removeItem("home_cred");
+  clearPersistedSession();
   vault = null;
   dekKey = null;
   provisioned = null; // the ledger read is per-sign-in
-  $("vault").classList.add("hidden");
+  hideVault();
   $("create").classList.add("hidden");
   $("upgrade").classList.add("hidden");
   $("claim").classList.add("hidden");
@@ -270,20 +578,79 @@ function signOut() {
   archiving = null;
   clearUndo();
   $("spaces").textContent = "";
+  $("vault-sealed").classList.add("hidden");
   $("signed-out").classList.remove("hidden");
   $("newhere").classList.add("hidden"); // fresh signed-out state, no stale explainer
+  resetEmailDoor(); // back to the doors, address step ready for next time
   $("reassure").classList.remove("hidden");
   setSignedOutBusy(false);
   setStatus("Signed out.", "");
   prefetchLogin(); // ready a fresh ceremony for the next sign-in
 }
 
+// ---- the account menu (issue #1098's single control) ---------------------------
+
+// One kebab in the vault header collects everything about the account itself:
+// Sign out today; "How you sign in" and account-merge join it later (#1098).
+// Menu semantics by hand: focus lands on the first item on open and returns
+// to the kebab on close; Escape and click-outside both close.
+function accountMenuOpen() {
+  return !$("account-menu").classList.contains("hidden");
+}
+
+// A pointerdown on the kebab marks the NEXT open as pointer-born: focus
+// still moves into the menu (menu semantics), but the ring stays keyboard-
+// only — Chrome's focus-visible heuristic treats script focus as keyboard
+// and over-eagerly ringed mouse opens (Paul's catch).
+let kebabPointerOpen = false;
+function openAccountMenu() {
+  $("account-menu").classList.toggle("pointer-open", kebabPointerOpen);
+  kebabPointerOpen = false;
+  $("account-menu").classList.remove("hidden");
+  $("account-menu-btn").setAttribute("aria-expanded", "true");
+  $("account-menu").querySelector('[role="menuitem"]').focus();
+  addEventListener("pointerdown", accountMenuOutside, true);
+  addEventListener("keydown", accountMenuKey, true);
+}
+
+// close(refocus): refocus only for keyboard paths (Escape, the kebab toggle) —
+// a click elsewhere shouldn't yank focus back to the header.
+function closeAccountMenu(refocus) {
+  if (!accountMenuOpen()) return;
+  $("account-menu").classList.add("hidden");
+  $("account-menu-btn").setAttribute("aria-expanded", "false");
+  removeEventListener("pointerdown", accountMenuOutside, true);
+  removeEventListener("keydown", accountMenuKey, true);
+  if (refocus) $("account-menu-btn").focus();
+}
+
+function accountMenuOutside(e) {
+  if (!e.target.closest || !e.target.closest(".kebab-wrap")) closeAccountMenu(false);
+}
+
+function accountMenuKey(e) {
+  if (e.key === "Escape") { e.preventDefault(); closeAccountMenu(true); }
+}
+
 // ---- spaces list --------------------------------------------------------------
 
-// Creating a space is gated to existing members: only offered once you already
-// have at least one saved space. Mirrors (and stays ahead of) the home server's
-// blob-existence gate on POST /api/spaces, so creation stays invite-gated — not
-// open to the world — rather than surfacing a button that 403s.
+// hideVault parks the spaces screen for a sibling screen (or sign-out). The
+// siwa-arrival class comes off HERE, under display:none where it's free —
+// removing it while the vault is visible changes the computed animation-name
+// back to .screen's, and a changed name RESTARTS the entry animation on an
+// already-visible card (Paul's after-flash). An open account menu doesn't
+// survive the screen either.
+function hideVault() {
+  closeAccountMenu(false);
+  $("vault").classList.add("hidden");
+  $("vault").classList.remove("arrive");
+}
+
+// Creating a space is for people already IN one: the + hides until the
+// decrypted vault actually holds a space entry (an empty account's + only
+// invited the server's 403 dead-end — creation is gated to members, and the
+// sealed and empty states both hide it). The server enforces the same
+// boundary on POST /api/spaces.
 function canCreateSpace() {
   return spacesEnabled && !!(vault && (vault.obj.servers || []).length);
 }
@@ -291,8 +658,10 @@ function canCreateSpace() {
 function showVault() {
   $("signed-out").classList.add("hidden");
   $("reassure").classList.add("hidden");
+  resetEmailDoor(); // arriving from the email door hides it
   $("create").classList.add("hidden");
   $("archive").classList.add("hidden");
+  $("vault-sealed").classList.add("hidden");
   $("vault").classList.remove("hidden");
   $("open-create").classList.toggle("hidden", !canCreateSpace()); // the + to create
 
@@ -747,7 +1116,7 @@ let fxSnapshot = null; // {date, rates} once /api/fx answers; null before
 // openUpgrade shows the plan picker for one space. The payment itself is
 // Stripe's hosted page; this screen only chooses the plan and hands off.
 function openUpgrade(s) {
-  $("vault").classList.add("hidden");
+  hideVault();
   $("upgrade").classList.remove("hidden");
   $("upgrade-host").textContent = hostOf(s.url);
   upgradeStatus("");
@@ -929,7 +1298,7 @@ function consumeClaimLink() {
 // provisioner's answers (quota, not-a-demo, expired) are member-facing and
 // shown verbatim, so asking twice would only add a failure mode.
 function openClaim(host) {
-  $("vault").classList.add("hidden");
+  hideVault();
   $("claim").classList.remove("hidden");
   $("claim-host").textContent = host;
   claimStatus("");
@@ -1193,7 +1562,7 @@ function openCreate() {
   $("new-space-result").classList.add("hidden");
   $("create-back").classList.remove("hidden");
   spaceStatus("");
-  $("vault").classList.add("hidden");
+  hideVault();
   $("create").classList.remove("hidden");
   const f = ensureFader();
   f.reset();
@@ -1227,7 +1596,7 @@ let sternShell = false;
 function openArchive() {
   clearUndo();
   archiving = null;
-  $("vault").classList.add("hidden");
+  hideVault();
   $("archive-stern").classList.add("hidden");
   $("archive-checking").classList.add("hidden");
   $("archive-main").classList.remove("hidden");
@@ -1522,16 +1891,14 @@ async function destroyForEveryone() {
 
 const onSignInError = (err) => {
   // A friendly, specific line for what went wrong (ceremony-errors.js), with
-  // the technical crumb parenthesised. A cancelled prompt and a missing
-  // credential both surface as NotAllowedError, deliberately — so that case
-  // also reveals the #newhere explainer, which serves both readings: it steers
-  // returning users back to Sign in and the genuinely new at Create (already
-  // visible above it).
+  // the technical crumb parenthesised — it might just be the wrong passkey.
+  // ANY failure or cancel reveals #newhere, the one place the create path
+  // lives now: a cancelled prompt and a missing credential are deliberately
+  // indistinguishable (NotAllowedError either way), so the explainer serves
+  // both readings and only then offers "Create your passkey".
   setStatus(formatCeremonyError(err, "signin"), "error");
-  if (err && err.name === "NotAllowedError") {
-    $("newhere").classList.remove("hidden");
-    prefetchRegister(); // ready the create ceremony in case they're new
-  }
+  $("newhere").classList.remove("hidden");
+  prefetchRegister(); // ready the create ceremony in case they're new
   setSignedOutBusy(false);
   prefetchLogin(); // options were spent — refresh for a retry
 };
@@ -1545,20 +1912,68 @@ const onCreatePasskeyError = (err) => {
 // you're looking at a sign-in page. The fragment waits; the claim screen
 // opens on the first vault render after sign-in (or after creating one).
 if (claimLinkHost && !(state.token && state.dek)) {
-  setStatus("Sign in — or create your sign-in — to keep your demo space.", "");
+  setStatus("Sign in to keep your demo space.", "");
 }
 
-if (!window.PublicKeyCredential) {
-  setStatus("This browser can't sign you in — try another browser.", "error");
-  setSignedOutBusy(true);
-} else {
-  // Both up-front buttons get pre-fetched ceremony options, so either click
-  // reaches navigator.credentials.* inside the gesture (Safari activation).
+if (window.PublicKeyCredential) {
+  // The passkey controls get pre-fetched ceremony options, so a click reaches
+  // navigator.credentials.* inside the gesture (Safari activation). A browser
+  // without WebAuthn keeps those controls off (setSignedOutBusy) — the Apple
+  // and email doors still work.
   prefetchLogin();
   prefetchRegister();
-  $("signin").addEventListener("click", () => signIn().catch(onSignInError));
-  $("create-passkey").addEventListener("click", () => createPasskey().catch(onCreatePasskeyError));
 }
+setSignedOutBusy(false); // paints the no-WebAuthn disable onto the passkey controls
+$("signin").addEventListener("click", () => signIn().catch(onSignInError));
+$("create-passkey").addEventListener("click", () => createPasskey().catch(onCreatePasskeyError));
+$("unlock-passkey").addEventListener("click", () => signIn().catch(onSignInError));
+$("apple-signin").addEventListener("click", startAppleSignIn);
+// The instant the Apple confirmation proceeds, this page navigates away —
+// the waiting face covers whatever frames remain (bfcache return releases it).
+window.addEventListener("pagehide", engageSiwaCover);
+// Coming BACK from Apple (bfcache restore) must not strand a spinning button.
+window.addEventListener("pageshow", (e) => {
+  if (!e.persisted) return;
+  releaseApplePending();
+});
+$("cookie-ask").addEventListener("click", () => $("cookie-dialog").showModal());
+$("cookie-close").addEventListener("click", () => $("cookie-dialog").close());
+$("cookie-dialog").addEventListener("click", (e) => {
+  if (e.target === $("cookie-dialog")) $("cookie-dialog").close(); // backdrop tap
+});
+$("email-signin").addEventListener("click", openEmailDoor);
+$("email-back").addEventListener("click", closeEmailDoor);
+$("email-form").addEventListener("submit", sendEmailCode);
+$("email-code-form").addEventListener("submit", verifyEmailCode);
+
+// The SiwA web round trip lands back here as #siwa=<id_token>&state=web.<r>
+// (siwa.go's trampoline — the fragment never reaches the server). The state
+// must match the one this tab minted before leaving for Apple; the hash is
+// cleared either way, so a reload can't replay the token.
+let siwaBooting = false; // claims the boot — the cold-open path below stands down
+{
+  const m = location.hash.match(/^#siwa=([^&]*)&state=([^&]*)$/);
+  if (m) {
+    siwaBooting = true;
+    // The pre-paint gate already put the waiting face up (html.siwa-wait) —
+    // the clean card never shows.
+    history.replaceState(null, "", location.pathname + location.search);
+    const minted = sessionStorage.getItem("home_siwa_state") || "";
+    sessionStorage.removeItem("home_siwa_state");
+    if (minted && decodeURIComponent(m[2]) === minted) {
+      finishSiwa(decodeURIComponent(m[1]));
+    } else {
+      // A state that didn't start here: straight to the signed-out card.
+      finishHomeLoader({ immediate: true });
+      setStatus("That Apple sign-in didn’t start here — try again.", "error");
+    }
+  }
+}
+
+$("account-menu-btn").addEventListener("pointerdown", () => { kebabPointerOpen = true; });
+$("account-menu-btn").addEventListener("click", () => {
+  if (accountMenuOpen()) closeAccountMenu(true); else openAccountMenu();
+});
 $("signout").addEventListener("click", signOut);
 $("open-create").addEventListener("click", openCreate);
 $("create-back").addEventListener("click", closeCreate);
@@ -1587,8 +2002,9 @@ $("space-search").addEventListener("input", () => { if (vault) showVault(); });
 apiJSON("/api/features")
   .then((f) => {
     spacesEnabled = !!f.spaces;
-    // The no-account demo path (shown signed-out, where it matters).
-    $("demo-offer").classList.toggle("hidden", !f.demo);
+    // The no-account demo path — newcomers only: a browser that has ever
+    // signed in (the #1112 marker) has outgrown the demo card.
+    $("demo-offer").classList.toggle("hidden", !f.demo || everSignedIn());
     if (vault) $("open-create").classList.toggle("hidden", !canCreateSpace());
     // If the list rendered before this answer, re-render: the lazy ledger read
     // (Upgrade affordance) only triggers once spacesEnabled is known.
@@ -1620,4 +2036,29 @@ if (state.token && state.dek) {
     } catch { /* token or DEK went stale; the button still works */ }
     finally { finishHomeLoader(); }
   })();
+} else if (!siwaBooting) {
+  // The cold open (stay signed in, Option A): no tab session, but a live
+  // persisted token in localStorage. Adopt it and land exactly like an anchor
+  // sign-in — the sealed prompt when a blob exists, the empty list when not;
+  // the DEK was never persisted, so the passkey ceremony stays the only way
+  // to plaintext. Acceptance rolls the 30-day expiry; a REJECTED token
+  // (revoked server-side) clears the persisted session and falls to the
+  // doors — a flaky network doesn't, it just gets this boot no further.
+  // Every path lifts the pre-paint cover.
+  const saved = persistedSession();
+  if (saved) {
+    (async () => {
+      try {
+        await enterAnchorSession({ token: saved.token, created: false });
+        persistSession(saved.token, saved.method); // accepted — another 30 days
+      } catch (e) {
+        if (/\b401\b/.test((e && e.message) || "")) clearPersistedSession();
+      } finally { finishHomeLoader(); }
+    })();
+  } else if (document.documentElement.classList.contains("booting")) {
+    // The gate raised the cover for a session that didn't survive the read
+    // (expired between frames, or unparseable) — tidy up and lift to the doors.
+    clearPersistedSession();
+    finishHomeLoader();
+  }
 }

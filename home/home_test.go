@@ -534,3 +534,20 @@ func TestInfrastructureRejectsPathTraversal(t *testing.T) {
 		t.Fatalf("GET /infrastructure/../../../../etc/passwd: want non-200, got 200")
 	}
 }
+
+// The landing page's inline pre-paint gate must be allowed by the CSP — a
+// hardcoded script-src silently discarded it for months (the sign-in flash).
+func TestLandingCSPAllowsInlineGate(t *testing.T) {
+	ts, s := newTestServer(t)
+	if !strings.Contains(string(s.page), "<script>") {
+		t.Skip("no inline scripts on the page")
+	}
+	resp := do(t, "GET", ts.URL+"/", "", nil, nil)
+	csp := resp.Header.Get("Content-Security-Policy")
+	if !strings.Contains(csp, "'sha256-") {
+		t.Fatalf("CSP has no inline-script hash: %q", csp)
+	}
+	if s.pageHashes == "" {
+		t.Fatalf("pageHashes empty despite inline script")
+	}
+}
