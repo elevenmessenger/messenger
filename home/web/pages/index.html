@@ -65,6 +65,20 @@
     animation: btn-spin .8s linear infinite;
   }
   main.card { position: relative; }
+  /* Tapping Apple clears the stage: everything but the spinning button fades
+     away, so the wait for the sheet is just the button at work. The full
+     hold follows on a timer (we can't hear the overlay appear). */
+  #signed-out .actions > *, #newhere { transition: opacity .3s ease, transform .3s ease; }
+  main.card.apple-pending #signed-out .actions > :not(#apple-signin),
+  main.card.apple-pending #newhere {
+    opacity: 0; transform: translateY(4px); pointer-events: none;
+  }
+  body:has(main.card.apple-pending) .reassure,
+  body:has(main.card.apple-pending) .cookie-ask,
+  body:has(main.card.apple-pending) .demo-card { opacity: 0; pointer-events: none; }
+  @media (prefers-reduced-motion: reduce) {
+    #signed-out .actions > *, #newhere { transition: none; }
+  }
   @media (prefers-reduced-motion: reduce) { main.card.holding::after { animation: none; } }
   .apple-btn svg { display: block; flex: none; }
   .passkey-link {

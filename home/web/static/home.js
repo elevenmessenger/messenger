@@ -299,15 +299,34 @@ function cardHold(on) {
   document.querySelector("main.card").classList.toggle("holding", on);
 }
 
+// The Apple tap's staged wait: stage-clear → (timer) full hold. A cancelled
+// sheet never navigates, so any later input — or a bfcache return — releases
+// the whole arrangement.
+let applePendingTimer = 0;
+function releaseApplePending() {
+  clearTimeout(applePendingTimer);
+  cardHold(false);
+  document.querySelector("main.card").classList.remove("apple-pending");
+  const b = $("apple-signin");
+  b.disabled = false;
+  b.classList.remove("loading");
+  window.removeEventListener("pointerdown", releaseApplePending, true);
+  window.removeEventListener("keydown", releaseApplePending, true);
+}
+
 function startAppleSignIn() {
-  // Tap = the BUTTON spins while Apple's overlay is up (the card behind it
-  // stays normal — Paul's call). The whole-card hold starts only when the
-  // confirmation proceeds: pagehide (the navigation away) and the return
-  // reload both hold the card, so post-scan it goes loading → spaces with
-  // no clean-state flash.
+  // Tap: the button spins and the REST of the form fades away — the wait
+  // for Apple's sheet is just the button at work. By 1.6s the sheet is up,
+  // so the full card hold takes over then; post-fingerprint there is nothing
+  // left to flash. pagehide backstops fast confirms; pointer/key input or a
+  // bfcache return releases a cancelled arrangement.
   const appleBtn = $("apple-signin");
   appleBtn.disabled = true;
   appleBtn.classList.add("loading");
+  document.querySelector("main.card").classList.add("apple-pending");
+  applePendingTimer = setTimeout(() => cardHold(true), 1600);
+  window.addEventListener("pointerdown", releaseApplePending, true);
+  window.addEventListener("keydown", releaseApplePending, true);
   const rand = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
   const st = "web." + rand;
   sessionStorage.setItem("home_siwa_state", st);
@@ -1787,10 +1806,7 @@ window.addEventListener("pagehide", () => cardHold(true));
 // Coming BACK from Apple (bfcache restore) must not strand a spinning button.
 window.addEventListener("pageshow", (e) => {
   if (!e.persisted) return;
-  cardHold(false);
-  const appleBtn = $("apple-signin");
-  appleBtn.disabled = false;
-  appleBtn.classList.remove("loading");
+  releaseApplePending();
 });
 $("cookie-ask").addEventListener("click", () => $("cookie-dialog").showModal());
 $("cookie-close").addEventListener("click", () => $("cookie-dialog").close());
