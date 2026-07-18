@@ -1225,6 +1225,14 @@ publish() {
     # § Keeping the tier-economics page current). Republished as-is.
     [ -f "$PAGES_DIR/economics.html" ] && upload "$PAGES_DIR/economics.html" economics.html "text/html; charset=utf-8" "max-age=300"
     [ -f "$PAGES_DIR/economics.json" ] && upload "$PAGES_DIR/economics.json" economics.json "application/json" "max-age=300"
+    # Investing: page + committed funding ledger + the waterfall reference
+    # implementation (docs/funding.md). waterfall.js is the NORMATIVE
+    # algorithm module — the page imports and runs the same file it serves,
+    # so it must publish with an explicit JS content-type (module imports
+    # fail on a guessed one). Republished as-is, like economics.
+    [ -f "$PAGES_DIR/funding.html" ] && upload "$PAGES_DIR/funding.html" funding.html "text/html; charset=utf-8" "max-age=300"
+    [ -f "$PAGES_DIR/funding.json" ] && upload "$PAGES_DIR/funding.json" funding.json "application/json" "max-age=300"
+    [ -f "$PAGES_DIR/waterfall.js" ] && upload "$PAGES_DIR/waterfall.js" waterfall.js "text/javascript; charset=utf-8" "max-age=300"
     [ -f "$PAGES_DIR/carbon.html" ]  && upload "$PAGES_DIR/carbon.html"  carbon.html  "text/html; charset=utf-8" "max-age=300"
     # The carbon tally is committed data (the built ledger) — republished as-is
     # EXCEPT for a live `run` block injected here (build_carbon). Built untouched,
@@ -1245,6 +1253,10 @@ publish() {
     # a contributor accrues + syncs it straight to the bucket — far too large
     # for a 5-minute republish (docs/status.md § The prompt registry).
     [ -f "$PAGES_DIR/prompts.html" ] && upload "$PAGES_DIR/prompts.html" prompts.html "text/html; charset=utf-8" "max-age=300"
+    # Milestones: reconciled from the box's running copy 2026-07-18 — the line
+    # was hand-added there (pre-dating this file's funding additions) and the
+    # repo owed it back.
+    [ -f "$PAGES_DIR/milestones.html" ] && upload "$PAGES_DIR/milestones.html" milestones.html "text/html; charset=utf-8" "max-age=300"
     [ -f "$PAGES_DIR/icon-192.png" ] && upload "$PAGES_DIR/icon-192.png" icon-192.png "image/png" "max-age=86400"
   else
     echo "warning: $PAGES_DIR missing — JSONs published, pages skipped (copy web/status/* there)" >&2

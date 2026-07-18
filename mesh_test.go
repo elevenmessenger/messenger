@@ -34,19 +34,24 @@ import (
 // between boxes it plays the bucket; rec (optional) feeds a fakeBackend's
 // order log so drain tests can pin event ordering.
 type fakeMeshStore struct {
-	mu    sync.Mutex
-	beats map[string]time.Time
-	now   func() time.Time
-	rec   func(ev string)
+	mu          sync.Mutex
+	beats       map[string]time.Time
+	regions     map[string]string // peer -> advertised region (like the real body's "region")
+	regionsCall int               // how many times Regions was invoked — proves the beat gate
+	now         func() time.Time
+	rec         func(ev string)
 }
 
 func newFakeMeshStore(now func() time.Time) *fakeMeshStore {
-	return &fakeMeshStore{beats: make(map[string]time.Time), now: now}
+	return &fakeMeshStore{beats: make(map[string]time.Time), regions: make(map[string]string), now: now}
 }
 
-func (s *fakeMeshStore) Put(_ context.Context, peer string) error {
+func (s *fakeMeshStore) Put(_ context.Context, peer, region string) error {
 	s.mu.Lock()
 	s.beats[peer] = s.now()
+	if region != "" {
+		s.regions[peer] = region // mirror the real store: region omitted when empty
+	}
 	rec := s.rec
 	s.mu.Unlock()
 	if rec != nil {
@@ -65,9 +70,27 @@ func (s *fakeMeshStore) List(context.Context) ([]activator.Heartbeat, error) {
 	return out, nil
 }
 
+func (s *fakeMeshStore) Regions(context.Context) (map[string]string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.regionsCall++
+	out := make(map[string]string, len(s.regions))
+	for peer, region := range s.regions {
+		out[peer] = region
+	}
+	return out, nil
+}
+
+func (s *fakeMeshStore) regionsCalls() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.regionsCall
+}
+
 func (s *fakeMeshStore) Delete(_ context.Context, peer string) error {
 	s.mu.Lock()
 	delete(s.beats, peer)
+	delete(s.regions, peer)
 	rec := s.rec
 	s.mu.Unlock()
 	if rec != nil {
@@ -80,6 +103,14 @@ func (s *fakeMeshStore) setBeat(peer string, at time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.beats[peer] = at
+}
+
+// setRegion advertises a peer's placement region, as if its heartbeat body
+// carried it — the fake counterpart of the real box PUTting with a region.
+func (s *fakeMeshStore) setRegion(peer, region string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.regions[peer] = region
 }
 
 func (s *fakeMeshStore) hasBeat(peer string) bool {
@@ -156,6 +187,7 @@ func newMeshTestBox(t *testing.T, name string, store meshStore, clk *fakeClock, 
 
 	box.mesh = newMesh(box.front.URL, store, domains)
 	box.mesh.now = clk.now
+	box.mesh.reg = reg // region-scoped placement reads home_region from the registry
 	box.act.mesh = box.mesh
 	return box
 }
@@ -416,6 +448,186 @@ func TestMeshDomainScopingBypassesHRW(t *testing.T) {
 	}
 	if !m.owns(outOfScope) {
 		t.Fatalf("out-of-scope host %q: owns() = false — the due-wake gate would wrongly skip it", outOfScope)
+	}
+}
+
+// --- region placement (docs/multi-edge.md, Phase 1) -----------------------------
+
+// candidatesFor scopes HRW to the live boxes whose region matches a space's
+// home_region, with an all-boxes fallback that keeps pre-region behaviour
+// byte-identical. One setup, four rules the task pins:
+//   (a) a space pinned to a region routes to that region's box;
+//   (b) a space with empty home_region falls back to all-boxes HRW (== today);
+//   (c) a home_region no live box advertises falls back to all-boxes;
+//   (d) a peer that advertises no region is treated as agnostic (only ever a
+//       fallback candidate, never a region match).
+func TestMeshRegionPlacement(t *testing.T) {
+	clk := &fakeClock{t: time.Unix(1_700_000_000, 0)}
+	store := newFakeMeshStore(clk.now)
+	reg, err := openRegistry(filepath.Join(t.TempDir(), "registry.db"))
+	if err != nil {
+		t.Fatalf("open registry: %v", err)
+	}
+
+	// Three live boxes: self in "ie", a peer in "fi", and an agnostic peer that
+	// advertises no region at all (rule d).
+	m := newMesh("http://a", store, []string{"11ch.at"})
+	m.now = clk.now
+	m.reg = reg
+	m.region = "ie"
+	store.setBeat("http://b", clk.now())
+	store.setRegion("http://b", "fi")
+	store.setBeat("http://c", clk.now()) // agnostic peer — no setRegion
+	m.beat()                             // our PUT records self's region; List+Regions load the view
+
+	all := []string{"http://a", "http://b", "http://c"}
+	if got := m.liveBoxes(); !sameSet(got, all) {
+		t.Fatalf("liveBoxes = %v, want %v", got, all)
+	}
+
+	// A helper to register an in-scope space with a given home_region.
+	pin := func(host, region string) {
+		if err := reg.upsert(Route{Host: host, Kind: "instance", Socket: "/x.sock", Hibernate: true, HomeRegion: region}); err != nil {
+			t.Fatalf("upsert %s: %v", host, err)
+		}
+	}
+
+	// (a) Pinned to "fi" → only the fi box is a candidate, so it owns and every
+	// other box proxies to it, regardless of what bare HRW over all three says.
+	pin("fi-space.11ch.at", "fi")
+	if got := m.candidatesFor("fi-space.11ch.at"); !sameSet(got, []string{"http://b"}) {
+		t.Fatalf("home_region fi: candidates = %v, want [http://b]", got)
+	}
+	if m.owns("fi-space.11ch.at") {
+		t.Fatal("box a wrongly owns an fi-pinned space")
+	}
+	if peer, remote := m.remoteOwner("fi-space.11ch.at"); !remote || peer != "http://b" {
+		t.Fatalf("remoteOwner(fi-space) = %q,%v; want http://b,true", peer, remote)
+	}
+
+	// Self-region match: a space pinned to our own "ie" is owned locally.
+	pin("ie-space.11ch.at", "ie")
+	if got := m.candidatesFor("ie-space.11ch.at"); !sameSet(got, []string{"http://a"}) {
+		t.Fatalf("home_region ie: candidates = %v, want [http://a]", got)
+	}
+	if !m.owns("ie-space.11ch.at") {
+		t.Fatal("box a does not own an ie-pinned space it is the region for")
+	}
+
+	// (b) Empty home_region (a host with no row at all is empty too) → all boxes,
+	// and the chosen owner is identical to bare HRW over the whole live set.
+	noRegion := "plain.11ch.at" // no reg row → homeRegionOf ""
+	if got := m.candidatesFor(noRegion); !sameSet(got, all) {
+		t.Fatalf("empty home_region: candidates = %v, want all %v", got, all)
+	}
+	if hrwOwner(noRegion, m.candidatesFor(noRegion)) != hrwOwner(noRegion, m.liveBoxes()) {
+		t.Fatal("empty home_region must place identically to pre-region HRW")
+	}
+
+	// (c) A home_region no live box advertises → fall back to all boxes.
+	pin("de-space.11ch.at", "de")
+	if got := m.candidatesFor("de-space.11ch.at"); !sameSet(got, all) {
+		t.Fatalf("unmatched home_region de: candidates = %v, want all %v", got, all)
+	}
+
+	// (d) The agnostic peer "http://c" is never a region match (it advertised
+	// none), yet is present in every all-boxes fallback above — already asserted
+	// by the sameSet(all) checks that include it.
+}
+
+// TestMeshRegionAgnosticUnchanged pins the core back-compat promise directly: a
+// mesh with no region set and no registry (exactly how the existing unit tests
+// and today's fleet run) has candidatesFor == liveBoxes for every host, so
+// owns/remoteOwner cannot diverge from pre-region behaviour.
+func TestMeshRegionAgnosticUnchanged(t *testing.T) {
+	clk := &fakeClock{t: time.Unix(1_700_000_000, 0)}
+	store := newFakeMeshStore(clk.now)
+	m := newMesh("http://a", store, []string{"11ch.at"})
+	m.now = clk.now // no region, no reg — the pre-region shape
+	store.setBeat("http://b", clk.now())
+	m.beat()
+
+	for i := 0; i < 50; i++ {
+		host := fmt.Sprintf("space-%d.11ch.at", i)
+		if !sameSet(m.candidatesFor(host), m.liveBoxes()) {
+			t.Fatalf("region-agnostic mesh scoped %s away from the full live set", host)
+		}
+	}
+}
+
+// TestMeshBeatRegionFetchGate proves the zero-cost-when-inert promise: a box
+// with no region declared (prod today) fetches NO peer regions on a beat, so
+// region placement adds zero S3 requests over pre-region behaviour; a box that
+// declares a region does fetch them.
+func TestMeshBeatRegionFetchGate(t *testing.T) {
+	clk := &fakeClock{t: time.Unix(1_700_000_000, 0)}
+
+	// Agnostic box: beats never touch Regions.
+	store := newFakeMeshStore(clk.now)
+	agnostic := newMesh("http://a", store, []string{"11ch.at"})
+	agnostic.now = clk.now // no region
+	agnostic.beat()
+	agnostic.beat()
+	if got := store.regionsCalls(); got != 0 {
+		t.Fatalf("agnostic box made %d Regions call(s) across two beats, want 0 — an inert feature must cost nothing", got)
+	}
+
+	// Region-scoped box: each beat fetches peer regions.
+	store2 := newFakeMeshStore(clk.now)
+	scoped := newMesh("http://b", store2, []string{"11ch.at"})
+	scoped.now = clk.now
+	scoped.region = "ie"
+	scoped.beat()
+	scoped.beat()
+	if got := store2.regionsCalls(); got != 2 {
+		t.Fatalf("region-scoped box made %d Regions call(s) across two beats, want 2", got)
+	}
+}
+
+// sameSet compares two peer slices ignoring order (liveBoxes/candidatesFor draw
+// from a map, so order is not defined).
+func sameSet(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	seen := make(map[string]int, len(a))
+	for _, x := range a {
+		seen[x]++
+	}
+	for _, y := range b {
+		seen[y]--
+	}
+	for _, n := range seen {
+		if n != 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// meshFromEnv reads LCHAT_MESH_REGION (optional): set = this box's placement
+// region, unset = region-agnostic (the empty string, today's behaviour).
+func TestMeshFromEnvRegion(t *testing.T) {
+	t.Setenv("LCHAT_MESH_SELF", "https://box-a.internal")
+	t.Setenv("LCHAT_MESH_DOMAINS", "11ch.at")
+	t.Setenv("LCHAT_MESH_TOKEN", "shared-secret")
+
+	t.Setenv("LCHAT_MESH_REGION", "")
+	m, err := meshFromEnv(&hibernateConfig{Bucket: "b", Region: "eu-west-1"})
+	if err != nil || m == nil {
+		t.Fatalf("unset region: %v, %v", m, err)
+	}
+	if m.region != "" {
+		t.Fatalf("region = %q, want \"\" (agnostic) when LCHAT_MESH_REGION is unset", m.region)
+	}
+
+	t.Setenv("LCHAT_MESH_REGION", " ie ")
+	m, err = meshFromEnv(&hibernateConfig{Bucket: "b", Region: "eu-west-1"})
+	if err != nil || m == nil {
+		t.Fatalf("set region: %v, %v", m, err)
+	}
+	if m.region != "ie" {
+		t.Fatalf("region = %q, want the trimmed \"ie\"", m.region)
 	}
 }
 

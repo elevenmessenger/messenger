@@ -191,6 +191,30 @@ func TestRegisterThenMaterializeMatchesAddInstance(t *testing.T) {
 // register() carries the geo/co-op placement seams onto the row, and
 // materialize preserves them through its ready upsert. Nothing else may key on
 // them yet — this test pins only the plumbing.
+// `lchat add-instance --home-region <r>` records the region on the new route
+// (multi-edge Phase 1): the flag flows through addInstanceOpts.HomeRegion into
+// the registry row the mesh later places by, with surrounding whitespace
+// trimmed. Exercises the real CLI entry point (runAddInstance) over the shared
+// controlTestEnv fakes.
+func TestAddInstanceHomeRegionFlag(t *testing.T) {
+	_ = controlTestEnv(t) // fakes: systemd (binds the socket), self-stage, dirs, public-ready
+	regPath := filepath.Join(t.TempDir(), "registry.db")
+
+	runAddInstance([]string{"region.example.com", "--home-region", "  ie  ", "--registry", regPath})
+
+	reg, err := openRegistry(regPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt, err := reg.get("region.example.com")
+	if err != nil || rt == nil {
+		t.Fatalf("route = %+v, err %v", rt, err)
+	}
+	if rt.HomeRegion != "ie" {
+		t.Errorf("home_region = %q, want ie (flag value, trimmed)", rt.HomeRegion)
+	}
+}
+
 func TestRegisterAcceptsRegionProvider(t *testing.T) {
 	reg := controlTestEnv(t)
 

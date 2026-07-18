@@ -571,3 +571,94 @@ func TestSpaceSqidRoundTrip(t *testing.T) {
 		}
 	}
 }
+
+// regionTracker records the home_region of every create the fake control daemon
+// receives, so a test can assert what the cloud stamped.
+type regionTracker struct {
+	mu      sync.Mutex
+	regions []string
+}
+
+func (tr *regionTracker) record(r string) {
+	tr.mu.Lock()
+	tr.regions = append(tr.regions, r)
+	tr.mu.Unlock()
+}
+
+func (tr *regionTracker) last() string {
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+	if len(tr.regions) == 0 {
+		return "<none>"
+	}
+	return tr.regions[len(tr.regions)-1]
+}
+
+// regionCapturingControl answers every create 201 and records its home_region.
+func regionCapturingControl(t *testing.T, tr *regionTracker) string {
+	return fakeControl(t, func(w http.ResponseWriter, r *http.Request) {
+		var req controlCreateReq
+		json.NewDecoder(r.Body).Decode(&req)
+		tr.record(req.HomeRegion)
+		writeJSON(w, http.StatusCreated, map[string]any{
+			"host": req.Host, "url": "https://" + req.Host, "setup_link": "https://" + req.Host + "/join/setup#S",
+		})
+	})
+}
+
+// createSpaceKind is createSpace with an explicit kind ("" free, "demo").
+func createSpaceKind(t *testing.T, srv *httptest.Server, token, requester, kind string) *http.Response {
+	t.Helper()
+	body, _ := json.Marshal(map[string]string{"requester": requester, "kind": kind})
+	req, _ := http.NewRequest("POST", srv.URL+"/api/instances", bytes.NewReader(body))
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { resp.Body.Close() })
+	return resp
+}
+
+// With LCHAT_CLOUD_REGION set (s.region), a cloud create stamps that region as
+// the new space's home_region in the control payload — the same on a regular
+// create and a demo, since both pass through controlCreate (multi-edge Phase 1).
+func TestCloudStampsHomeRegion(t *testing.T) {
+	tr := &regionTracker{}
+	srv, s := newTestCloud(t, regionCapturingControl(t, tr))
+	s.region = "ie"
+	s.demoTTL = 24 * time.Hour // let the kind=demo branch run
+	s.demoMaxLive = 10         // ...without tripping the live-demo cap (default 0)
+	tok := mintCaller(t, srv, "home")
+
+	if resp := createSpace(t, srv, tok, "user-1"); resp.StatusCode != http.StatusCreated {
+		t.Fatalf("free create: status %d", resp.StatusCode)
+	}
+	if got := tr.last(); got != "ie" {
+		t.Errorf("free create home_region = %q, want ie", got)
+	}
+
+	if resp := createSpaceKind(t, srv, tok, "user-2", entDemo); resp.StatusCode != http.StatusCreated {
+		t.Fatalf("demo create: status %d", resp.StatusCode)
+	}
+	if got := tr.last(); got != "ie" {
+		t.Errorf("demo create home_region = %q, want ie", got)
+	}
+}
+
+// With no region configured (the default), a create leaves home_region empty —
+// byte-for-byte today's region-agnostic behaviour, the non-negotiable back-compat.
+func TestCloudNoRegionLeavesHomeRegionEmpty(t *testing.T) {
+	tr := &regionTracker{}
+	srv, _ := newTestCloud(t, regionCapturingControl(t, tr)) // s.region == ""
+	tok := mintCaller(t, srv, "home")
+
+	if resp := createSpace(t, srv, tok, "user-1"); resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create: status %d", resp.StatusCode)
+	}
+	if got := tr.last(); got != "" {
+		t.Errorf("home_region = %q, want empty (region-agnostic)", got)
+	}
+}
