@@ -72,7 +72,7 @@ func (m *sesMailer) send(to, subject, text string) error {
 	req.Header.Set("X-Amz-Date", now.UTC().Format("20060102T150405Z"))
 	req.Header.Set("X-Amz-Content-Sha256", hex.EncodeToString(digest[:]))
 	awsSignV4(req, m.accessKey, m.secretKey, m.region, "ses", now)
-	resp, err := siwaHTTP.Do(req)
+	resp, err := oidcHTTP.Do(req)
 	if err != nil {
 		return err
 	}

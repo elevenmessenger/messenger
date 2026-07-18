@@ -8,16 +8,19 @@ package main
 //	DELETE /api/anchors/{kind}/{id}  remove one (ceremony-gated)
 //
 // The listing is metadata only: {kind, id, created_at}. The id is the removal
-// handle — the base64url credential id for passkeys; for siwa/email THE
+// handle — the base64url credential id for passkeys; for siwa/email/oidc THE
 // STORED HASH itself. Handing the account's own client that hash is
 // deliberate: it is HMAC-peppered server-side data (reverses to nothing
 // without the pepper), already opaque and stable, and it's exactly the key
 // removal needs — a surrogate id would mean more store state for zero privacy
 // gain. What must never appear is anything reversible: no Apple subs, no
-// addresses (the server never holds those anyway), no public keys.
+// addresses (the server never holds those anyway), no public keys. The OIDC
+// provider doors (oidc.go) list under their provider name ("google",
+// "microsoft") — one kind per door, exactly as siwa is Apple's.
 //
 // Removal rule (the last-method guard): the LAST sign-in method overall —
-// passkeys, SiwA anchors, and email anchors counted together — can never be
+// passkeys, SiwA anchors, email anchors, and OIDC provider anchors counted
+// together — can never be
 // removed; an account must not be brickable from its own settings screen.
 // This REPLACES the old last-PASSKEY-only rule: the anchor model reversed the
 // passkey-only invariant (docs/accounts-and-recovery.md), so an account
@@ -44,15 +47,25 @@ func (s *Server) listAnchorsHandler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
-	anchors := []anchorEntry{}
-	for _, part := range []struct {
+	type anchorSource struct {
 		kind string
 		list func(string) ([]Anchor, error)
-	}{
+	}
+	parts := []anchorSource{
 		{"passkey", s.store.listCredentialMeta},
 		{"siwa", s.store.listSiwaAnchors},
 		{"email", s.store.listEmailAnchors},
-	} {
+	}
+	// The OIDC provider kinds come from the fixed table (oidcProviderNames),
+	// not the enabled set: anchors of a currently-disabled door still list
+	// (and remove below), exactly as siwa anchors do with SiwA off.
+	for _, name := range oidcProviderNames {
+		parts = append(parts, anchorSource{name, func(uid string) ([]Anchor, error) {
+			return s.store.listOidcAnchors(uid, name)
+		}})
+	}
+	anchors := []anchorEntry{}
+	for _, part := range parts {
 		rows, err := part.list(uid)
 		if err != nil {
 			http.Error(w, "db error", http.StatusInternalServerError)
@@ -85,6 +98,8 @@ func (s *Server) deleteAnchorHandler(w http.ResponseWriter, r *http.Request) {
 		deleted, last, err = s.store.deleteSiwaAnchor(uid, id)
 	case "email":
 		deleted, last, err = s.store.deleteEmailAnchor(uid, id)
+	case "google", "microsoft": // the OIDC provider kinds (oidcProviderNames)
+		deleted, last, err = s.store.deleteOidcAnchor(uid, kind, id)
 	default:
 		http.Error(w, "unknown sign-in method kind", http.StatusBadRequest)
 		return
