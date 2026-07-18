@@ -598,7 +598,14 @@ function accountMenuOpen() {
   return !$("account-menu").classList.contains("hidden");
 }
 
+// A pointerdown on the kebab marks the NEXT open as pointer-born: focus
+// still moves into the menu (menu semantics), but the ring stays keyboard-
+// only — Chrome's focus-visible heuristic treats script focus as keyboard
+// and over-eagerly ringed mouse opens (Paul's catch).
+let kebabPointerOpen = false;
 function openAccountMenu() {
+  $("account-menu").classList.toggle("pointer-open", kebabPointerOpen);
+  kebabPointerOpen = false;
   $("account-menu").classList.remove("hidden");
   $("account-menu-btn").setAttribute("aria-expanded", "true");
   $("account-menu").querySelector('[role="menuitem"]').focus();
@@ -1964,6 +1971,7 @@ let siwaBooting = false; // claims the boot — the cold-open path below stands 
   }
 }
 
+$("account-menu-btn").addEventListener("pointerdown", () => { kebabPointerOpen = true; });
 $("account-menu-btn").addEventListener("click", () => {
   if (accountMenuOpen()) closeAccountMenu(true); else openAccountMenu();
 });

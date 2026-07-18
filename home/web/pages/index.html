@@ -251,6 +251,9 @@
   }
   .menu-pop [role="menuitem"]:hover { background: var(--quiet); }
   .menu-pop [role="menuitem"]:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+  /* Pointer-born opens: focus still lands in the menu, but the ring is a
+     keyboard courtesy — the focused item shows the hover wash instead. */
+  .menu-pop.pointer-open [role="menuitem"]:focus-visible { outline: none; background: var(--quiet); }
   /* Low-emphasis, full-width: Done (confirmation) and Cancel (archive). */
   .wide-quiet {
     width: 100%; margin-top: 18px; font: inherit; font-weight: 600; cursor: pointer;
