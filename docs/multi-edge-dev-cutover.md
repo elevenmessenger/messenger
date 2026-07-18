@@ -213,12 +213,30 @@ this degrades safely.
 ## Step 5 — the proof (cross-region 200)
 
 Two synthetic hosts under the shared domain, one homed to each region, plus one
-real minted space to exercise the full ledger path. On **Dublin**:
+real minted space to exercise the full ledger path.
+
+⚠️ **Two things that WILL bite (both learned the hard way on the first run):**
+
+1. **The cross-region host MUST be `--hibernate`.** Route replication (the
+   fan-out that gives the *other* box a row to proxy to) is gated by
+   `route.Hibernate` in `control.go` — a plain `add-instance` makes a live
+   systemd instance pinned to one box, which deliberately does NOT replicate,
+   so the receiving box 404s ("no route"). Cross-region serving is inherently
+   hibernation-backed: the state lives in S3 so the owning box restores it, and
+   only then does the route fan out.
+2. **The CLI needs the mesh env sourced.** `sudo` strips the environment, so
+   `sudo /opt/lchat/lchat add-instance …` has no `LCHAT_MESH_*` /
+   `LCHAT_HIBERNATE_BUCKET` and silently skips the fan-out ("mesh: skipping route
+   replication"). Wrap it so it reads `/data/router.env`.
+
+Create the fi-homed host **on Helsinki** (its home region — so the box that owns
+it also holds the instance to wake), hibernating, with the env sourced:
 
 ```sh
-# a) fi-homed region-neutral host — the cross-region path (Dublin must proxy to Helsinki):
-sudo /opt/lchat/lchat add-instance --home-region fi mxproof-fi.dev.11ch.at
-# b) ie-homed control (Dublin serves locally):
+# on Helsinki (root):
+sudo bash -c 'set -a; . /data/router.env; set +a; \
+  /opt/lchat/lchat add-instance --home-region fi --hibernate mxproof-fi.dev.11ch.at'
+# ie-homed control on Dublin (served locally — a live instance is fine here):
 sudo /opt/lchat/lchat add-instance --home-region ie mxproof-ie.dev.11ch.at
 ```
 
@@ -229,18 +247,38 @@ curl -s -o /dev/null -w "%{http_code}\n" https://mxproof-fi.dev.11ch.at/api/vers
 curl -s -o /dev/null -w "%{http_code}\n" https://mxproof-ie.dev.11ch.at/api/version   # want 200
 ```
 
-On Dublin's `journalctl -u lchat-router`, the fi host must log a proxy hop
-(`mesh: proxy mxproof-fi.dev.11ch.at to https://one.fi.dev.11ch.at`) and the ie
-host must NOT (served locally). That is region-neutral placement + cross-region
-serve working — the 503 is gone.
-
-Then the real ledger path — mint a space through the ie cloud and confirm the
-hostname is region-neutral and ledger-issued:
+Confirm it truly served cross-region (a successful proxy does NOT log — only
+errors do, so don't look for a proxy line): check that **Dublin's** registry has
+the fanned-out `fi` route, and that **Helsinki's** log shows it restoring the DB
+from S3 for that host:
 
 ```sh
-# via the cloud API (admin token from Dublin's /data/cloud.env), or the home UI.
-# Expect the new space at <sqid>.dev.11ch.at (NOT .ie.dev.11ch.at), 200 on first hit.
+# Dublin: the fi route arrived (home_region=fi, hibernate=1) → Dublin proxies, never owns it:
+sudo sqlite3 -column /data/registry.db "SELECT host,home_region,hibernate FROM routes WHERE host LIKE 'mxproof%';"
+# Helsinki: it woke the instance from S3 (this is the cross-region serve):
+journalctl -u lchat-router --since -3min | grep 'replica sync .*mxproof-fi'
 ```
+
+Then the real ledger path — mint a space through the ie cloud (uses home's caller
+token) and confirm the hostname is region-neutral and ledger-issued:
+
+```sh
+# on Dublin:
+TOK=$(sudo grep '^LCHAT_CLOUD_TOKEN=' /data/home.env | cut -d= -f2-)
+curl -s --unix-socket /run/lchat/cloud.sock -H "Authorization: Bearer $TOK" \
+  -H 'Content-Type: application/json' -d '{"requester":"ledger-proof"}' \
+  http://cloud/api/instances
+# → {"host":"<sqid>.dev.11ch.at", …}  (NOT .ie.dev.11ch.at), serves 200 on first hit.
+# The S3 counter mesh/id-sequence now holds the block high-water (e.g. 100 after
+# the first mint reserves a block of 100 — ids are gap-tolerant).
+```
+
+Tear the throwaways down when done — delete the cloud-minted space via the cloud
+API (`DELETE /api/instances/<host>?requester=<the-requester>`, so cloud.db's quota
+ledger is freed) and the synthetic hosts with `lchat remove … --stop`. Route
+**deletes do NOT fan out**, so also clear the replicated row from the *other*
+box's registry by hand (`DELETE FROM routes WHERE host=…` + `systemctl reload
+lchat-router`), and purge each hibernating host's `s3://<bucket>/<host>/` prefix.
 
 Tear the synthetic hosts down when done:
 ```sh
