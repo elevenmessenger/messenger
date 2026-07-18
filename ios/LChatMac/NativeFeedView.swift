@@ -553,8 +553,9 @@ struct NativeFeedView: View {
             // once jumpButtonVisible flips (the sentinel probe above). Sized to
             // this composer's 28pt +/send discs, not the web's 40px (its
             // composer circles ARE 40px, so 40 reads proportionate there and
-            // oversized here); extra trailing padding keeps it off the window
-            // edge and clear of the overlay scrollbar.
+            // oversized here). Insets: trailing matches bubbleRow's 10pt row
+            // padding so the disc's right edge sits exactly on the bubbles'
+            // right edge, and the bottom gap equals it.
             .overlay(alignment: .bottomTrailing) {
                 if model.ready && settled && jumpButtonVisible {
                     Button {
@@ -571,8 +572,8 @@ struct NativeFeedView: View {
                     .buttonStyle(.plain)
                     .accessibilityLabel("Jump to latest")
                     .help("Jump to latest") // mouse-hover tooltip (the web button's title=)
-                    .padding(.trailing, 22)
-                    .padding(.bottom, 16)
+                    .padding(.trailing, 10)
+                    .padding(.bottom, 10)
                     .transition(.opacity)
                 }
             }
