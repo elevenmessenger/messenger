@@ -64,7 +64,7 @@ export function beginLogin() {
 }
 
 // runRegister creates a NEW passkey (a new anonymous account) with PRF, then
-// returns { token, credId, prf }. Pass pre-fetched beginRegister() options so
+// returns { token, credId, prf, proof }. Pass pre-fetched beginRegister() options so
 // create() fires within the click (see above); omit to fetch inline (fallback).
 // Some authenticators evaluate PRF at create time; the rest only during an
 // assertion, which this handles so the caller always gets a usable PRF output.
@@ -103,7 +103,9 @@ export async function runRegister(prefetched) {
     prf = prfOutputOf(assertion);
   }
   if (!prf) throw new Error("no PRF output from this passkey");
-  return { token: fin.token, credId: fin.credential_id, prf };
+  // proof: register/finish answers exactly like login/finish (finishCeremony),
+  // so a fresh ceremony proof rides along for immediate gated ops.
+  return { token: fin.token, credId: fin.credential_id, prf, proof: fin.proof };
 }
 
 // runLogin runs a full assertion (discoverable credential) with PRF eval and
