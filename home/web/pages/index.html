@@ -662,13 +662,14 @@
   // Pre-paint gate: if this browser holds a live session — the tab's own, or
   // a stay-signed-in one in localStorage (home_session_expires is a plain
   // epoch-ms key exactly so this check needs no JSON) — or is landing back
-  // from Apple's sign-in (#siwa= fragment), show the loading cover from the
-  // very first frame, so no path ever flashes the Sign-in screen. The Apple
-  // return gets the WAITING face (smoke + ring, no lockup — siwa-wait): the
-  // brand only lands once the sign-in has confirmed. Signed-out visitors
-  // skip it all; home.js lifts the cover on every path it was raised for.
+  // from Apple's sign-in (#siwa= fragment) or the mail's magic link (#email=
+  // fragment), show the loading cover from the very first frame, so no path
+  // ever flashes the Sign-in screen. Both fragment landings get the WAITING
+  // face (smoke + ring, no lockup — siwa-wait): the brand only lands once the
+  // sign-in has confirmed. Signed-out visitors skip it all; home.js lifts the
+  // cover on every path it was raised for.
   try {
-    if (location.hash.indexOf("#siwa=") === 0)
+    if (location.hash.indexOf("#siwa=") === 0 || location.hash.indexOf("#email=") === 0)
       document.documentElement.classList.add("booting", "siwa-wait");
     else if ((sessionStorage.getItem("home_token") && sessionStorage.getItem("home_dek")) ||
              +localStorage.getItem("home_session_expires") > Date.now())

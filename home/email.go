@@ -25,6 +25,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -97,6 +98,26 @@ func (c *emailCodes) redeem(index, code string, now time.Time) bool {
 
 func (s *Server) emailEnabled() bool { return s.mail != nil && len(s.emailPepper) > 0 }
 
+// emailSignInLink is the magic link under the code: the SAME address and code
+// the mail asks you to type, carried in the URL #fragment — which browsers
+// never send to any server. Clicking just runs the ordinary
+// /api/email/verify from the page, so the link adds zero server auth surface.
+// Encoding: QueryEscape with its space-"+" swapped to %20, which is exactly
+// what the page's decodeURIComponent inverts (a plus-addressed local part
+// round-trips: + → %2B → +).
+func emailSignInLink(origin, addr, code string) string {
+	return origin + "/#email=" + strings.ReplaceAll(url.QueryEscape(addr), "+", "%20") + "&code=" + code
+}
+
+// emailCodeBody is the sign-in mail. The code stays first and prominent — it
+// is the spine (works typed into any browser); the link is the same values as
+// a convenience tap.
+func emailCodeBody(origin, addr, code string) string {
+	return "Your sign-in code is " + code + "\n\n" +
+		"Or tap: " + emailSignInLink(origin, addr, code) + "\n\n" +
+		"It works for 15 minutes. If you didn't ask for it, ignore this email."
+}
+
 // emailIndex is the blind index: HMAC(pepper, lowercase(address)). Lowercase
 // is the WHOLE normalization — plus-addressing and provider dot-games are the
 // user's business, not ours to strip (per the design doc).
@@ -132,8 +153,7 @@ func (s *Server) emailRequest(w http.ResponseWriter, r *http.Request) {
 		// arrives. The error is logged for the operator.
 		go func() {
 			if err := s.mail.send(addr, "Your Eleven sign-in code",
-				"Your sign-in code is "+code+"\n\n"+
-					"It works for 15 minutes. If you didn't ask for it, ignore this email."); err != nil {
+				emailCodeBody(s.origin, addr, code)); err != nil {
 				log.Printf("email code send failed: %v", err)
 			}
 		}()
