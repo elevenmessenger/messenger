@@ -243,6 +243,11 @@ targets:
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleDisplayName: Eleven Notifications
+        # Communication notifications: declared alongside the entitlement in
+        # LChatNSE.entitlements (the restyle runs in this process), matching
+        # the app target's declaration.
+        NSUserActivityTypes:
+          - INSendMessageIntent
         NSExtension:
           NSExtensionPointIdentifier: com.apple.usernotifications.service
           NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).NotificationService

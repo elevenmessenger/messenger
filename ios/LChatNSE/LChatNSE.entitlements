@@ -15,5 +15,12 @@
 	<array>
 		<string>group.com.elevenmessenger.messenger</string>
 	</array>
+	<!-- Communication notifications: the banner restyle
+	     (UNNotificationContent.updating(from: INSendMessageIntent)) runs in
+	     THIS process, so the extension needs the entitlement itself — with only
+	     the app holding it, updating(from:) throws here and every live push
+	     ships the plain banner (bare app icon, no sender face/monogram). -->
+	<key>com.apple.developer.usernotifications.communication</key>
+	<true/>
 </dict>
 </plist>
