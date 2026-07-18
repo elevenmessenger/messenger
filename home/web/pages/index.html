@@ -96,6 +96,21 @@
     margin: 14px auto 0;
     text-align: center;
   }
+  /* The shopkeeper pops their head out a beat after the door opens: the
+     card animates from tucked-away to its resting peek, delayed so the
+     main card registers first. Keyframes animate the FULL transform (the
+     resting pose differs per layout). Reduced motion: no pop, the card is
+     simply there. */
+  .demo-card:not(.hidden) {
+    animation: demo-rise 480ms cubic-bezier(.34,1.56,.64,1) 1400ms both;
+  }
+  @keyframes demo-rise {
+    from { opacity: 0; transform: translateY(10px); }
+    to   { opacity: 1; transform: translateY(0); }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .demo-card:not(.hidden) { animation: none; }
+  }
   /* The button must read as a BUTTON on the tinted card — plain --quiet
      nearly matches the lavender and the pill vanished (Paul's catch). */
   .demo-card #try-demo {
@@ -111,6 +126,13 @@
       transform: translateY(-50%) rotate(3deg);
       transform-origin: left center; /* pivots at the tucked edge — peeking out, not floating */
       z-index: 0; /* the 16px overlap tucks behind the main card's edge */
+    }
+    .demo-card:not(.hidden) {
+      animation: demo-peek 560ms cubic-bezier(.34,1.56,.64,1) 1400ms both;
+    }
+    @keyframes demo-peek {
+      from { opacity: 1; transform: translateY(-50%) translateX(-170px) rotate(0deg); }
+      to   { opacity: 1; transform: translateY(-50%) translateX(0) rotate(3deg); }
     }
   }
   .linkish {
