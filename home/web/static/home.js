@@ -509,10 +509,11 @@ function serverRow(s, sortable) {
   // straight back here; restore.js reuses this tab's unlocked home session.
   name.href = spaceRestoreURL(s.url);
   name.textContent = labelOf(s);
-  const url = document.createElement("span");
-  url.className = "url";
-  url.textContent = s.url;
-  main.append(name, url);
+  // Spaces go by name here — the address stays off the row. It survives as a
+  // hover tooltip, which also tells twin-named spaces apart. (Unnamed spaces
+  // already show their host as the label, so the tooltip would just repeat it.)
+  if (s.name) name.title = hostOf(s.url);
+  main.append(name);
 
   // Billing state, for spaces this account created (the provisioner's ledger):
   // upgraded rows carry a quiet Supporter badge; free ones offer Upgrade.
@@ -1273,10 +1274,8 @@ function archiveRow(s) {
   const name = document.createElement("span"); // plain text — archived spaces stay quiet
   name.className = "name";
   name.textContent = labelOf(s);
-  const url = document.createElement("span");
-  url.className = "url";
-  url.textContent = s.url;
-  main.append(name, url);
+  if (s.name) name.title = hostOf(s.url);
+  main.append(name);
 
   const unarch = document.createElement("button");
   unarch.type = "button";
