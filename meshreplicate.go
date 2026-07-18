@@ -10,9 +10,22 @@ package main
 //     only when the mesh is on), inserts or updates one route.
 //   - registerInstance calls fanOutMeshRoute right after its local upsert,
 //     best-effort against whichever peers are live right now.
-//   - `lchat mesh-seed <peer>` (runMeshSeed) bulk-replicates every existing
-//     in-scope route once — the catch-up a freshly joined box needs before it
-//     can serve anything, since it joins with an empty registry.
+//   - `lchat mesh-seed [--region <cc>] <peer>` (runMeshSeed) bulk-replicates
+//     every existing route the joining box owns once — the catch-up a freshly
+//     joined box needs before it can serve anything, since it joins with an
+//     empty registry.
+//
+// Which peers get a route is the UNION of two sets (docs/multi-edge.md, Phase 1):
+// the boxes covering the host by DOMAIN (its LCHAT_MESH_DOMAINS — today's
+// fleet-wide fan-out for an in-domain host) and the boxes owning it by REGION
+// (those advertising the route's home_region). The region arm is the multi-edge
+// fix: a space placed by home_region onto a box whose per-country domain does NOT
+// cover the host (mesh.go candidatesFor) still needs a registry row THERE to
+// serve when the DNS-target box proxies to it — domain scope alone would strand
+// it. With no LCHAT_MESH_REGION and no home_region anywhere the region arm is
+// always empty, so this stays byte-identical to the pre-region, domain-only
+// fan-out. (Completing TLS to a region-owner box for a host outside ITS domain
+// is a separate, still-unbuilt slice — see meshReplicateRoute.)
 //
 // Both paths send only the fields a route's CONTENT actually needs (host,
 // kind, hibernate flag, per-instance config) — never Socket/DBPath, which are
@@ -26,7 +39,10 @@ package main
 // `mesh-seed --prune` reconciles whatever a best-effort fan-out missed —
 // without this, a destroyed space lived on (and WOKE, from a stale replica)
 // on any peer that held its row, violating the destroy promise. Live case:
-// six zombies swept off kepler 2026-07-25.
+// six zombies swept off kepler 2026-07-25. Deletion fan-out and --prune are
+// still DOMAIN-scoped only: a region-owned, out-of-domain row's tombstone is
+// the next multi-edge slice (alongside out-of-domain TLS, below) — inert today
+// because nothing region-places out-of-domain hosts until that TLS lands.
 //
 // Honest gap, narrowed: a HIBERNATE FLIP still doesn't replicate — and must
 // not naively: a peer holding Hibernate=false would proxy to a local socket
@@ -138,9 +154,15 @@ func (p meshRoutePayload) toLocalRoute() (Route, error) {
 // address but performs TLS (and sends Host) as route.Host: a wildcard-covered
 // hostname the receiving box's wildcard manager hands back a valid cert for
 // regardless of whether that host is registered THERE yet (the "unknown
-// subdomain still completes TLS" property wildcard.go relies on). Callers
-// only ever pass an in-scope route (fanOutMeshRoute/runMeshSeed both check
-// first), so this is never asked to authenticate as an out-of-scope host.
+// subdomain still completes TLS" property wildcard.go relies on). For a
+// DOMAIN-covered target that cert is the box's own wildcard, so TLS completes
+// exactly as before. Region replication (fanOutMeshRoute's union with the
+// route's home_region owners) can now also target a box whose per-country
+// LCHAT_MESH_DOMAINS does NOT cover payload.Host — an out-of-domain host that
+// box may hold no wildcard for, so this handshake can fail there. Making a box
+// present a valid cert for an out-of-domain host it now owns by region is the
+// NEXT multi-edge slice (docs/multi-edge.md), deliberately not built here; a
+// same-domain fleet (production today) is unaffected.
 func meshReplicateRoute(ctx context.Context, peer, token string, payload meshRoutePayload) error {
 	body, err := json.Marshal(payload)
 	if err != nil {
@@ -157,24 +179,91 @@ func meshReplicateRoute(ctx context.Context, peer, token string, payload meshRou
 	return nil
 }
 
-// fanOutMeshRoute replicates route to every OTHER live mesh member,
-// best-effort: a peer that's down or errors just can't yet serve this host
-// (see the file doc comment's honest gap on mutations — creation retries only
-// via a later add-instance or an operator's mesh-seed rerun). A no-op — byte-
-// identical to today — whenever the mesh is off or the host is out of
-// LCHAT_MESH_DOMAINS scope, so self-hosters and non-mesh boxes are untouched.
-// Called right after registerInstance's local reg.upsert.
+// replicationTargets is the set of OTHER live boxes that must hold route's
+// registry row: the boxes covering host by DOMAIN (this box's
+// LCHAT_MESH_DOMAINS — today's fleet-wide fan-out for an in-domain host) UNION
+// the boxes owning host by REGION (those advertising route.HomeRegion). The
+// union is the multi-edge fix (docs/multi-edge.md): a space placed by home_region
+// onto a box whose per-country domain does NOT cover the host still needs a row
+// there to serve when the DNS-target box proxies to it — domain scope alone would
+// strand it. Self is excluded (registerInstance already upserted the local row),
+// and a box qualifying by BOTH domain and region is sent to once.
+//
+// Region targets are non-empty only on a region-aware box (one that fetched peer
+// regions; m.regions is empty otherwise) and only for a route carrying a
+// home_region, so with no LCHAT_MESH_REGION and no home_region anywhere this is
+// exactly the domain-scoped set — byte-identical to pre-region replication.
+func (m *meshSvc) replicationTargets(route Route) []string {
+	seen := map[string]bool{m.self: true} // never replicate to ourselves
+	var targets []string
+	add := func(boxes []string) {
+		for _, b := range boxes {
+			if !seen[b] {
+				seen[b] = true
+				targets = append(targets, b)
+			}
+		}
+	}
+	if m.inScope(route.Host) {
+		add(m.liveBoxes()) // domain-scoped: the whole live fleet, as before regions
+	}
+	add(m.boxesInRegion(route.HomeRegion)) // region-owned: the owner box(es)
+	return targets
+}
+
+// boxesInRegion returns the live boxes whose advertised region matches region —
+// the mesh members that own a route with this home_region. It is candidatesFor's
+// region filter keyed on a region string (rather than a host's registry row),
+// reusing slice 1's peer-region view (m.regions, self via m.region — never a
+// second advertisement mechanism). An empty region, or a region-agnostic box
+// (m.regions empty because it never fetched peer regions), yields no matches,
+// which is what keeps region replication inert until the fleet opts into regions.
+func (m *meshSvc) boxesInRegion(region string) []string {
+	if region == "" {
+		return nil
+	}
+	live := m.liveBoxes()
+	m.mu.Lock()
+	regions := m.regions
+	m.mu.Unlock()
+	var matched []string
+	for _, b := range live {
+		r := regions[b]
+		if b == m.self {
+			r = m.region // our own region is known locally, never via S3
+		}
+		if r == region {
+			matched = append(matched, b)
+		}
+	}
+	return matched
+}
+
+// fanOutMeshRoute replicates route to every OTHER box that must hold its
+// registry row — the DOMAIN ∪ REGION union replicationTargets computes
+// (docs/multi-edge.md) — best-effort: a peer that's down or errors just can't
+// yet serve this host (see the file doc comment's honest gap on mutations —
+// creation retries only via a later add-instance or an operator's mesh-seed
+// rerun). A no-op — byte-identical to today — whenever the mesh is off, or the
+// host is out of LCHAT_MESH_DOMAINS scope AND this box can't region-place it
+// (no LCHAT_MESH_REGION, or the route carries no home_region), so self-hosters,
+// non-mesh boxes, and every region-agnostic box are untouched. Called right
+// after registerInstance's local reg.upsert.
 func fanOutMeshRoute(hc *hibernateConfig, route Route, env map[string]string) {
 	mesh, err := meshFromEnv(hc)
-	if err != nil || mesh == nil || !mesh.inScope(route.Host) {
+	if err != nil || mesh == nil {
+		return
+	}
+	// Pre-region early-out, kept byte-identical: an out-of-domain host on a box
+	// that can't region-place it (region unset, or the route has no home_region)
+	// replicates nowhere, and — crucially — doesn't even beat. An agnostic box
+	// always lands here for an out-of-scope host, exactly as before regions.
+	if !mesh.inScope(route.Host) && (mesh.region == "" || route.HomeRegion == "") {
 		return
 	}
 	payload := payloadFromRouteEnv(route, env)
-	mesh.beat() // one synchronous PUT+LIST for a fresh membership view
-	for _, peer := range mesh.liveBoxes() {
-		if peer == mesh.self {
-			continue
-		}
+	mesh.beat() // one synchronous PUT+LIST(+region refresh) for a fresh view
+	for _, peer := range mesh.replicationTargets(route) {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		err := meshReplicateRoute(ctx, peer, mesh.token, payload)
 		cancel()
@@ -432,19 +521,29 @@ func pruneCandidates(sourceHosts, peerHosts, domains []string, sourceInScope int
 	return out
 }
 
-// runMeshSeed is `lchat mesh-seed <peer-base-url>`: bulk-replicates every
-// existing in-scope, hibernating route to one peer — the one-time catch-up a
-// freshly joined box needs (it starts with an empty registry) before HRW can
-// honestly place any host there. Reads LCHAT_MESH_DOMAINS/LCHAT_MESH_TOKEN
-// directly rather than through meshFromEnv: the CALLER (the already-running
-// box doing the seeding) need not have LCHAT_MESH_SELF set yet — seeding is
-// an operator step that runs before the mesh itself is flipped on (see
-// docs/instance-router.md).
+// runMeshSeed is `lchat mesh-seed [--region <cc>] <peer-base-url>`:
+// bulk-replicates the hibernating routes one peer must hold — the one-time
+// catch-up a freshly joined box needs (it starts with an empty registry) before
+// HRW can honestly place any host there. It seeds by the same DOMAIN ∪ REGION
+// union fanOutMeshRoute uses (docs/multi-edge.md): a route whose host is under
+// this seed's LCHAT_MESH_DOMAINS, PLUS — when --region names the joining box's
+// placement region (its LCHAT_MESH_REGION) — a route whose home_region matches
+// it, even if out of domain. Without --region the filter is exactly domain scope,
+// so an existing same-domain fleet seeds byte-identically to before.
+//
+// Reads LCHAT_MESH_DOMAINS/LCHAT_MESH_TOKEN directly rather than through
+// meshFromEnv: the CALLER (the already-running box doing the seeding) need not
+// have LCHAT_MESH_SELF set yet — seeding is an operator step that runs before
+// the mesh itself is flipped on (see docs/instance-router.md). The joining box's
+// region is passed explicitly rather than looked up, so the seed needs no
+// bucket/heartbeat wiring — the operator who just set LCHAT_MESH_REGION on the
+// new box supplies the same value here.
 func runMeshSeed(args []string) {
 	fs := flag.NewFlagSet("mesh-seed", flag.ExitOnError)
 	registryPath := fs.String("registry", envOr("LCHAT_REGISTRY", "/data/registry.db"), "router registry SQLite path")
 	envFile := fs.String("env-file", "", "load LCHAT_MESH_* (and anything else) from this KEY=value file first — lets a sudo'd operator run borrow the router's env (e.g. /data/router.env) without a root shell")
 	prune := fs.Bool("prune", false, "after seeding, tombstone the peer's in-scope hibernating rows this registry doesn't know — reconciles deletions a best-effort fan-out missed (#1346); refuses on an empty source view")
+	peerRegion := fs.String("region", "", "the JOINING box's placement region (its LCHAT_MESH_REGION); when set, routes whose home_region matches are seeded too, even if out of LCHAT_MESH_DOMAINS")
 	_ = fs.Parse(reorderFlagsFirst(fs, args))
 	if *envFile != "" {
 		kv, err := readEnvFile(*envFile)
@@ -459,7 +558,7 @@ func runMeshSeed(args []string) {
 	}
 	peer := fs.Arg(0)
 	if peer == "" {
-		die("mesh-seed: usage: lchat mesh-seed [--env-file /data/router.env] <peer-base-url>")
+		die("mesh-seed: usage: lchat mesh-seed [--env-file /data/router.env] [--region <cc>] [--prune] <peer-base-url>")
 	}
 	domains := splitDomains(os.Getenv("LCHAT_MESH_DOMAINS"))
 	if len(domains) == 0 {
@@ -469,6 +568,7 @@ func runMeshSeed(args []string) {
 	if token == "" {
 		die("mesh-seed: LCHAT_MESH_TOKEN must be set")
 	}
+	region := strings.TrimSpace(*peerRegion)
 
 	reg, err := openRegistry(*registryPath)
 	if err != nil {
@@ -480,7 +580,15 @@ func runMeshSeed(args []string) {
 	}
 	seeded := 0
 	for _, route := range routes {
-		if !route.Hibernate || !hostInDomains(route.Host, domains) {
+		if !route.Hibernate {
+			continue
+		}
+		// DOMAIN ∪ REGION, mirroring fanOutMeshRoute/replicationTargets: seed a
+		// route the joining box covers by domain, or (when --region is given) one
+		// it owns by home_region even though it's out of domain.
+		domainCovered := hostInDomains(route.Host, domains)
+		regionOwned := region != "" && route.HomeRegion == region
+		if !domainCovered && !regionOwned {
 			continue
 		}
 		// The instance env rides along (meshRoutePayload doc) — without it the
@@ -500,7 +608,7 @@ func runMeshSeed(args []string) {
 		fmt.Printf("  %s: seeded\n", route.Host)
 		seeded++
 	}
-	fmt.Printf("seeded %d/%d in-scope hibernating route(s) to %s\n", seeded, len(routes), peer)
+	fmt.Printf("seeded %d/%d route(s) the joining box owns to %s\n", seeded, len(routes), peer)
 
 	if *prune {
 		// Reconcile: anything the peer serves in-scope that this registry has

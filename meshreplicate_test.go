@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 // toLocalRoute must never trust a peer's Socket/DBPath (box-local filesystem
@@ -322,4 +323,153 @@ func TestPruneCandidates(t *testing.T) {
 	if got := pruneCandidates(nil, peer, domains, 0); got != nil {
 		t.Errorf("zero-guard failed: %v", got)
 	}
+}
+
+// --- region-aware replication (docs/multi-edge.md, Phase 1) ---------------------
+
+// replicationTargets is the DOMAIN ∪ REGION union that decides which peers get a
+// route's registry row. Four rules the multi-edge slice pins:
+//
+//	(a) a route pinned to a region reaches that region's box even when this box's
+//	    LCHAT_MESH_DOMAINS does NOT cover the host — the gap this slice closes;
+//	(b) an empty home_region is domain-scoped only (== pre-region): out of domain
+//	    ⇒ nobody, in domain ⇒ the whole live fleet, unchanged;
+//	(c) a route that is both domain-covered and region-owned goes to the union,
+//	    with the region-owner box sent to exactly once (no duplicate);
+//	(d) self is never a target — even when self advertises the route's region —
+//	    because registerInstance already upserted the local row.
+func TestMeshReplicationTargets(t *testing.T) {
+	clk := &fakeClock{t: time.Unix(1_700_000_000, 0)}
+	store := newFakeMeshStore(clk.now)
+
+	// self "http://a" is an ie box covering only ie.dev.11ch.at; peer "http://b"
+	// is an fi box; peer "http://c" is a second ie box.
+	m := newMesh("http://a", store, []string{"ie.dev.11ch.at"})
+	m.now = clk.now
+	m.region = "ie"
+	store.setBeat("http://b", clk.now())
+	store.setRegion("http://b", "fi")
+	store.setBeat("http://c", clk.now())
+	store.setRegion("http://c", "ie")
+	m.beat() // load membership + peer regions
+
+	// (a) region-owned but OUT of domain → only the fi box, which domain scope
+	// would have skipped entirely.
+	outOfDomain := Route{Host: "s.fi.dev.11ch.at", Kind: "instance", Hibernate: true, HomeRegion: "fi"}
+	if got := m.replicationTargets(outOfDomain); !sameSet(got, []string{"http://b"}) {
+		t.Fatalf("region-owned out-of-domain: targets = %v, want [http://b]", got)
+	}
+
+	// (b) empty home_region → domain scope only, both ways.
+	if got := m.replicationTargets(Route{Host: "s.fi.dev.11ch.at", Kind: "instance", Hibernate: true}); len(got) != 0 {
+		t.Fatalf("empty home_region out of domain: targets = %v, want none", got)
+	}
+	if got := m.replicationTargets(Route{Host: "s.ie.dev.11ch.at", Kind: "instance", Hibernate: true}); !sameSet(got, []string{"http://b", "http://c"}) {
+		t.Fatalf("empty home_region in domain: targets = %v, want the whole live fleet [b c]", got)
+	}
+
+	// (c) domain-covered AND region-owned by http://b → union {b,c}, b exactly once.
+	both := Route{Host: "s.ie.dev.11ch.at", Kind: "instance", Hibernate: true, HomeRegion: "fi"}
+	got := m.replicationTargets(both)
+	if !sameSet(got, []string{"http://b", "http://c"}) {
+		t.Fatalf("domain+region union: targets = %v, want [b c]", got)
+	}
+	if n := countOccurrences(got, "http://b"); n != 1 {
+		t.Fatalf("union sent to http://b %d time(s), want exactly 1 (dedup)", n)
+	}
+
+	// (d) region-owned by our OWN region, out of domain → the other ie box only;
+	// self is excluded despite matching the region.
+	ownRegion := Route{Host: "s.11ch.at", Kind: "instance", Hibernate: true, HomeRegion: "ie"}
+	if got := m.replicationTargets(ownRegion); !sameSet(got, []string{"http://c"}) {
+		t.Fatalf("own-region out-of-domain: targets = %v, want [http://c] (self excluded)", got)
+	}
+}
+
+// A region-agnostic box (no LCHAT_MESH_REGION) never fetches peer regions, so its
+// replication is domain-scoped for EVERY route, home_region or not — the
+// byte-for-byte pre-region promise. Only the domain arm ever contributes.
+func TestMeshReplicationTargetsAgnostic(t *testing.T) {
+	clk := &fakeClock{t: time.Unix(1_700_000_000, 0)}
+	store := newFakeMeshStore(clk.now)
+	m := newMesh("http://a", store, []string{"ie.dev.11ch.at"}) // no region set
+	m.now = clk.now
+	store.setBeat("http://b", clk.now())
+	store.setRegion("http://b", "fi") // advertised, but an agnostic box never reads it
+	m.beat()
+
+	// A route carrying a home_region an agnostic box can't act on: out of domain ⇒
+	// nobody (not the fi box), in domain ⇒ domain scope only.
+	if got := m.replicationTargets(Route{Host: "s.fi.dev.11ch.at", Hibernate: true, HomeRegion: "fi"}); len(got) != 0 {
+		t.Fatalf("agnostic box, out-of-domain region route: targets = %v, want none", got)
+	}
+	if got := m.replicationTargets(Route{Host: "s.ie.dev.11ch.at", Hibernate: true, HomeRegion: "fi"}); !sameSet(got, []string{"http://b"}) {
+		t.Fatalf("agnostic box, in-domain route: targets = %v, want [http://b] (domain only)", got)
+	}
+}
+
+// mesh-seed carries the routes a joining box owns by the same DOMAIN ∪ REGION
+// union: domain-covered routes always, plus (with --region) routes the joining
+// box owns by home_region even when out of this seed's domains. A non-hibernating
+// route and an out-of-domain route the joining box does NOT own are left behind.
+func TestMeshSeedRegionUnion(t *testing.T) {
+	// The registry the seeding (existing) box reads from.
+	regPath := filepath.Join(t.TempDir(), "registry.db")
+	src, err := openRegistry(regPath)
+	if err != nil {
+		t.Fatalf("open source registry: %v", err)
+	}
+	seed := func(host, region string, hibernate bool) {
+		if err := src.upsert(Route{Host: host, Kind: "instance", Socket: "/x.sock", Hibernate: hibernate, HomeRegion: region}); err != nil {
+			t.Fatalf("upsert %s: %v", host, err)
+		}
+	}
+	seed("dom.ie.dev.11ch.at", "ie", true)   // domain-covered → seeded
+	seed("own.fi.dev.11ch.at", "fi", true)   // out of domain but region-owned by the fi joiner → seeded
+	seed("other.fi.dev.11ch.at", "de", true) // out of domain, not the joiner's region → left behind
+	seed("live.ie.dev.11ch.at", "ie", false) // domain-covered but not hibernating → left behind
+	src.sql.Close()                          // release the file before the seed re-opens it
+
+	// The joining box: a fresh registry + router behind the receive handler.
+	dst, err := openRegistry(filepath.Join(t.TempDir(), "dst.db"))
+	if err != nil {
+		t.Fatalf("open dst registry: %v", err)
+	}
+	rt, err := newRouter(dst, nil)
+	if err != nil {
+		t.Fatalf("new router: %v", err)
+	}
+	mux := http.NewServeMux()
+	mux.Handle("POST /api/mesh/route", meshRouteHandler(dst, rt, "seed-secret"))
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	t.Setenv("LCHAT_MESH_DOMAINS", "ie.dev.11ch.at")
+	t.Setenv("LCHAT_MESH_TOKEN", "seed-secret")
+	runMeshSeed([]string{"--registry", regPath, "--region", "fi", srv.URL})
+
+	if !rt.allowed("dom.ie.dev.11ch.at") {
+		t.Fatal("domain-covered route was not seeded")
+	}
+	if !rt.allowed("own.fi.dev.11ch.at") {
+		t.Fatal("region-owned out-of-domain route was not seeded to the box that owns it — the multi-edge gap")
+	}
+	if rt.allowed("other.fi.dev.11ch.at") {
+		t.Fatal("an out-of-domain route the joining box does not own by region was wrongly seeded")
+	}
+	if rt.allowed("live.ie.dev.11ch.at") {
+		t.Fatal("a non-hibernating route was wrongly seeded")
+	}
+}
+
+// countOccurrences counts how many times want appears in xs — used to prove the
+// domain ∪ region union sends to a doubly-qualified box exactly once.
+func countOccurrences(xs []string, want string) int {
+	n := 0
+	for _, x := range xs {
+		if x == want {
+			n++
+		}
+	}
+	return n
 }
