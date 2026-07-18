@@ -96,6 +96,13 @@
     margin: 14px auto 0;
     text-align: center;
   }
+  /* The button must read as a BUTTON on the tinted card — plain --quiet
+     nearly matches the lavender and the pill vanished (Paul's catch). */
+  .demo-card #try-demo {
+    background: var(--panel);
+    border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--border));
+    box-shadow: 0 1px 4px var(--shadow);
+  }
   body:has(#signed-out.hidden) .demo-card { display: none; }
   @media (min-width: 960px) {
     .demo-card {
