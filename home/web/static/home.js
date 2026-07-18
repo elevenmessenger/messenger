@@ -364,12 +364,19 @@ async function sendEmailCode(e) {
   const email = $("email-addr").value.trim();
   setSignedOutBusy(true);
   setStatus("Sending your code…", "busy");
+  // The button spins for at least a beat even when the server is instant —
+  // a mail send that appears to take zero time reads as a glitch, and the
+  // sudden step-swap was jarring (Paul). The floor, not a fake: the request
+  // runs concurrently.
+  const sendBtn = $("email-send");
+  sendBtn.classList.add("loading");
+  const spinFloor = new Promise((r) => setTimeout(r, 900));
   try {
-    await apiJSON("/api/email/request", {
+    await Promise.all([apiJSON("/api/email/request", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ email }),
-    });
+    }), spinFloor]);
     // The server answers the same 200 known-or-not (no enumeration), so this
     // line is honest for everyone.
     // The code step takes the address step's PLACE — not a row below it.
@@ -378,10 +385,12 @@ async function sendEmailCode(e) {
     $("email-note").classList.add("hidden");
     $("email-code-form").classList.remove("hidden");
     setSignedOutBusy(false);
+    sendBtn.classList.remove("loading");
     $("email-code").focus();
   } catch (err) {
     setStatus(err.message || "Couldn’t send the code — try again.", "error");
     setSignedOutBusy(false);
+    sendBtn.classList.remove("loading");
   }
 }
 

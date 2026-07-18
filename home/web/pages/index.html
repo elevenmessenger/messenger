@@ -38,18 +38,20 @@
     border: 1px solid light-dark(#000, rgba(255,255,255,.28));
     position: relative; /* anchors the loading ring */
   }
-  /* Tapping Apple hands the page away — the wait needs a face. Reduced
-     motion keeps a static ring (progress must still be visible). */
-  .apple-btn.loading { color: transparent; }
-  .apple-btn.loading svg { opacity: 0; }
-  .apple-btn.loading::after {
+  /* A working button wears a ring (Apple hand-over, Send code): the wait
+     needs a face even when the server is instant. White reads on both the
+     black and accent buttons — the only wearers. Reduced motion keeps a
+     static ring (progress must still be visible). */
+  button.loading { color: transparent; position: relative; }
+  button.loading svg { opacity: 0; }
+  button.loading::after {
     content: ""; position: absolute; inset: 0; margin: auto;
     width: 18px; height: 18px; border-radius: 50%;
     border: 2px solid rgba(255,255,255,.35); border-top-color: #fff;
-    animation: apple-spin .8s linear infinite;
+    animation: btn-spin .8s linear infinite;
   }
-  @keyframes apple-spin { to { transform: rotate(360deg); } }
-  @media (prefers-reduced-motion: reduce) { .apple-btn.loading::after { animation: none; } }
+  @keyframes btn-spin { to { transform: rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) { button.loading::after { animation: none; } }
   .apple-btn svg { display: block; flex: none; }
   .passkey-link {
     background: none; border: none; padding: 6px 0; font: inherit;
