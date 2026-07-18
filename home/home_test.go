@@ -374,8 +374,11 @@ func TestCredentialDeleteRequiresCeremony(t *testing.T) {
 	if r := do(t, "DELETE", ts.URL+"/api/credentials/"+secondID, "", map[string]string{"X-Ceremony-Proof": proof}, nil); r.StatusCode != http.StatusOK {
 		t.Fatalf("delete with fresh proof: want 200, got %d", r.StatusCode)
 	}
-	// The LAST credential is refused — deleting it would orphan the blob while
-	// leaving it live. (Blob delete is the wind-down path.)
+	// The LAST credential is refused — this user has no SiwA/email anchors, so
+	// the passkey is the last sign-in method overall. (The guard evolved from
+	// last-passkey to last-method with #1089: an ANCHORED account may now shed
+	// its final passkey — that side of the matrix lives in anchors_test.go.
+	// Blob delete remains the wind-down path.)
 	if r := do(t, "DELETE", ts.URL+"/api/credentials/"+firstID, "", map[string]string{"X-Ceremony-Proof": proof}, nil); r.StatusCode != http.StatusConflict {
 		t.Fatalf("delete last credential: want 409, got %d", r.StatusCode)
 	}
