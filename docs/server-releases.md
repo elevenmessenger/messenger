@@ -18,8 +18,19 @@ app's Sparkle appcast uses, see `ios/release-mac.sh`):
   `deploy/build-linux.sh` stamps into the binary as `main.buildVersion`),
   carrying **both linux architectures** — `lchat-linux-amd64` and
   `lchat-linux-arm64` — plus `lchat-darwin-{arm64,amd64}` (the website's
-  `lchat try` download for Macs; never referenced by the manifest), each with
-  its `.sha256`.
+  `lchat try` download for Macs; never referenced by the manifest) and the
+  **sibling-service binaries** `lchat-{connect,push,home}-linux-{amd64,arm64}`,
+  each with its `.sha256`.
+
+  The service binaries are how connect/push/home deploy at all now that the
+  box has no root SSH: their sha256s ride *inside* the signed manifest entry
+  (`services`), and the box's root update pass (`updaterservices.go`)
+  sha-compares each loose `/opt/lchat/<name>` against the channel head and
+  swaps + bounces any that drifted — same signature, same bake window, same
+  rollback-and-quarantine shape as the control binary's own self-update. A box
+  without a service's file is skipped, so nothing installs uninvited. (A
+  promote whose entry had to be rebuilt from release assets carries no
+  `services` block, and the converge simply skips until the next publish.)
 - **One rolling release**: tag `server`, whose assets live at fixed URLs
   (re-uploaded with `--clobber`, so the URLs never change):
   - `manifest.json` — the **feed**, updated on every publish/promote:

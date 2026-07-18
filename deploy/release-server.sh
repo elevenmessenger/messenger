@@ -142,6 +142,32 @@ publish)
     echo "$(shasum -a 256 "$TMP/$M" | cut -d' ' -f1)  $M" > "$TMP/$M.sha256"
   done
 
+  # Sibling-service binaries (connect broker, push relay, home server) ride the
+  # release too, with their sha256s pinned INSIDE the signed manifest entry —
+  # that's what lets the box's root update pass install them with no root SSH
+  # (updaterservices.go). name:builddir pairs; assets are lchat-<name>-linux-<arch>.
+  SERVICES="connect:broker push:push home:home"
+  SVC_JSON="{}"
+  SVC_ASSETS=""
+  for SPEC in $SERVICES; do
+    SNAME="${SPEC%%:*}"; SDIR="${SPEC##*:}"
+    SB="lchat-$SNAME-linux-amd64"; SBA="lchat-$SNAME-linux-arm64"
+    GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o "$TMP/$SB" "./$SDIR"
+    GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o "$TMP/$SBA" "./$SDIR"
+    echo "$(shasum -a 256 "$TMP/$SB" | cut -d' ' -f1)  $SB" > "$TMP/$SB.sha256"
+    echo "$(shasum -a 256 "$TMP/$SBA" | cut -d' ' -f1)  $SBA" > "$TMP/$SBA.sha256"
+    echo "built $VER (service $SNAME, amd64+arm64)"
+    SVC_JSON="$(printf '%s' "$SVC_JSON" | jq --arg n "$SNAME" \
+      --arg url "https://github.com/$REPO/releases/download/server-$VER/$SB" \
+      --arg sha "$(cut -d' ' -f1 < "$TMP/$SB.sha256")" \
+      --argjson size "$(wc -c < "$TMP/$SB" | tr -d ' ')" \
+      --arg aurl "https://github.com/$REPO/releases/download/server-$VER/$SBA" \
+      --arg asha "$(cut -d' ' -f1 < "$TMP/$SBA.sha256")" \
+      --argjson asize "$(wc -c < "$TMP/$SBA" | tr -d ' ')" \
+      '.[$n] = {url:$url, sha256:$sha, size:$size, arm64_url:$aurl, arm64_sha256:$asha, arm64_size:$asize}')"
+    SVC_ASSETS="$SVC_ASSETS $SB $SB.sha256 $SBA $SBA.sha256"
+  done
+
   if gh release view "server-$VER" -R "$REPO" >/dev/null 2>&1; then
     echo "release-server: server-$VER already exists on $REPO (promote it, or land a new commit)" >&2; exit 1
   fi
@@ -153,12 +179,16 @@ publish)
   gh release create "server-$VER" -R "$REPO" --title "Server $VER" --notes "$NOTES" --latest=false \
     "$TMP/$BIN" "$TMP/$BIN.sha256" "$TMP/$BIN_ARM" "$TMP/$BIN_ARM.sha256" \
     "$TMP/$BIN_MAC" "$TMP/$BIN_MAC.sha256" "$TMP/$BIN_MAC_X64" "$TMP/$BIN_MAC_X64.sha256"
+  for A in $SVC_ASSETS; do
+    gh release upload "server-$VER" "$TMP/$A" -R "$REPO"
+  done
   # Binaries mirror before the manifest that points at them, so the mirror
   # never serves a feed whose mirror-side binaries don't exist yet. Keys copy
   # the GitHub layout (server-<ver>/<asset>) — that's what the updater's
   # mirror fallback derives from a primary binary URL.
   for A in "$BIN" "$BIN.sha256" "$BIN_ARM" "$BIN_ARM.sha256" \
-           "$BIN_MAC" "$BIN_MAC.sha256" "$BIN_MAC_X64" "$BIN_MAC_X64.sha256"; do
+           "$BIN_MAC" "$BIN_MAC.sha256" "$BIN_MAC_X64" "$BIN_MAC_X64.sha256" \
+           $SVC_ASSETS; do
     mirror_upload "$TMP/$A" "server-$VER/$A"
   done
 
@@ -174,9 +204,10 @@ publish)
     --arg url "https://github.com/$REPO/releases/download/server-$VER/$BIN" \
     --arg url_arm "https://github.com/$REPO/releases/download/server-$VER/$BIN_ARM" \
     --arg now "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg semver "$SEMVER" \
+    --argjson svc "$SVC_JSON" \
     '.channels.edge = ({version:$ver, url:$url, sha256:$sha, size:$size,
        arm64_url:$url_arm, arm64_sha256:$sha_arm, arm64_size:$size_arm,
-       notes:$notes, published_at:$now}
+       notes:$notes, published_at:$now, services:$svc}
        + (if $semver == "" then {} else {semver:$semver} end))' \
     > "$TMP/payload.json"
   sign_and_upload "$TMP/payload.json"
