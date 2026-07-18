@@ -23,6 +23,17 @@
 	<array>
 		<string>$(AppIdentifierPrefix)com.elevenmessenger.messenger.shared</string>
 	</array>
+	<!-- Same app group as iOS: SharedAvatarCache resolves its directory to the
+	     group container (containerURL returns the path on macOS whether or not
+	     the entitlement exists), so a sandboxed build WITHOUT this entitlement
+	     has every avatar read/write silently denied — banners fall back to the
+	     monogram forever. Missing since sandboxing landed (#474). The Mac App
+	     ID needs the App Groups capability so the embedded profile authorizes
+	     the group (unprovisioned group access prompts on macOS 15+). -->
+	<key>com.apple.security.application-groups</key>
+	<array>
+		<string>group.com.elevenmessenger.messenger</string>
+	</array>
 	<!-- Communication notifications: banner restyle via INSendMessageIntent —
 	     sender's photo/monogram as the icon (CommunicationNotification.swift). -->
 	<key>com.apple.developer.usernotifications.communication</key>

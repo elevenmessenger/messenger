@@ -101,18 +101,36 @@ but rides the Let's Encrypt per-registered-domain rate limit (~50 new certs/week
 a hard ceiling on space creation) and can't cover a host before it's requested.
 So the router can also hold a **wildcard** (`*.example.com`) obtained over ACME
 **DNS-01** (`wildcard.go`): set `LCHAT_WILDCARD_DOMAINS=example.com` (comma list)
-and `LCHAT_DNSIMPLE_TOKEN` (a DNSimple **account** API token that can manage the
-zone) in `/data/router.env` and restart. The two coexist — the wildcard serves
-any host exactly one label under a configured domain; everything else (other
-domains, the apex, deeper levels) takes the per-host HTTP-01 path, which also
-keeps covering the wildcard domains until the first issuance lands, so a
-DNSimple/ACME outage degrades to today's behaviour rather than a dead router.
+and a DNS-01 provider (below) in `/data/router.env` and restart. The two coexist
+— the wildcard serves any host exactly one label under a configured domain;
+everything else (other domains, the apex, deeper levels) takes the per-host
+HTTP-01 path, which also keeps covering the wildcard domains until the first
+issuance lands, so a DNS-provider/ACME outage degrades to today's behaviour
+rather than a dead router.
+
+**DNS-01 provider (pluggable; `LCHAT_DNS_PROVIDER`).** The solver that publishes
+the challenge TXT is a seam (`dnsProvider`), so the wildcard works against more
+than one DNS API without changing anything else:
+
+- **DNSimple — the default.** Leave `LCHAT_DNS_PROVIDER` unset (or set it to
+  `dnsimple`) and provide `LCHAT_DNSIMPLE_TOKEN`, a DNSimple **account** API
+  token that can manage the zone. This is the fully-supported path for
+  self-hosters and production; nothing about it changed when the seam landed. A
+  missing token leaves the wildcard off (per-host issuance continues).
+- **Route53 — the additive off-ramp** (`docs/multi-edge.md`). Set
+  `LCHAT_DNS_PROVIDER=route53`; the solver authenticates with the **standard AWS
+  credential chain** (env vars or an EC2/container **IAM role**), so there is *no
+  DNS token on disk*. The role is scoped to just the wildcard domain's hosted
+  zone — this is how the dev boxes obtain a shared `*.dev.11ch.at` cert from
+  their instance role. Route53 is global, so no region is required (the solver
+  defaults the signing region to `us-east-1`; an explicit `AWS_REGION` wins).
 
 Mechanics: a renewal loop checks at startup and every 12h (hourly after a
 failure), re-issuing when the cert is missing or <30 days from expiry. Issuance
-publishes a `_acme-challenge.<domain>` TXT via the DNSimple records API (TTL 60,
-always cleaned up), waits briefly for propagation, and finalizes with a fresh
-ECDSA key. The cert+key persist as `wildcard-<domain>.pem` (0600) in the acme
+publishes a `_acme-challenge.<domain>` TXT via the selected provider (TTL 60,
+always cleaned up) — DNSimple via its records API, Route53 via
+`ChangeResourceRecordSets` (UPSERT, then a wait for the change to go INSYNC) —
+waits briefly for propagation, and finalizes with a fresh ECDSA key. The cert+key persist as `wildcard-<domain>.pem` (0600) in the acme
 cache dir — same backup story as the autocert cache — and load synchronously on
 restart; the ACME account key is `wildcard-account.key` alongside. `HostPolicy`
 still gates which hosts are actually *served* a backend; the wildcard only
