@@ -21,22 +21,21 @@ package main
 // pepper (LCHAT_HOME_SIWA_PEPPER) must be DURABLE: unlike the session key it
 // keys accounts, so there is no ephemeral fallback — unset means SiwA is off.
 // Verification is hand-rolled (split/decode/RSA-verify, the apns.go style)
-// rather than a JWT dependency: ~sixty lines a person can read whole.
+// rather than a JWT dependency — and since #1112 that hand-rolled verifier is
+// the shared OIDC core in oidc.go (verifyIDToken + jwksCache), with Apple's
+// row supplying only its issuer check. Apple deliberately keeps its own
+// routes, env vars, and siwa_anchors store rows: deployed clients speak
+// /api/siwa/*, and nothing here may change on the wire.
 
 import (
-	"crypto"
 	"crypto/hmac"
-	"crypto/rsa"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"math/big"
 	"net/http"
 	"net/url"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -49,149 +48,18 @@ const (
 	siwaReturnScheme = "elevenmessenger://home-siwa"
 )
 
-var siwaHTTP = &http.Client{Timeout: 10 * time.Second}
-
-// jwksCache holds Apple's signing keys by kid. Unknown kids trigger a
-// refetch (key rotation), floored at one fetch a minute so a garbage kid
-// can't become a fetch amplifier.
-type jwksCache struct {
-	url string
-
-	mu      sync.Mutex
-	keys    map[string]*rsa.PublicKey
-	fetched time.Time
-}
-
-func (c *jwksCache) key(kid string) (*rsa.PublicKey, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if k, ok := c.keys[kid]; ok {
-		return k, nil
-	}
-	if c.keys != nil && time.Since(c.fetched) < time.Minute {
-		return nil, errors.New("unknown key id")
-	}
-	resp, err := siwaHTTP.Get(c.url)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, errors.New("jwks fetch failed")
-	}
-	var doc struct {
-		Keys []struct {
-			Kty string `json:"kty"`
-			Kid string `json:"kid"`
-			N   string `json:"n"`
-			E   string `json:"e"`
-		} `json:"keys"`
-	}
-	if err := json.NewDecoder(http.MaxBytesReader(nil, resp.Body, 64<<10)).Decode(&doc); err != nil {
-		return nil, err
-	}
-	keys := make(map[string]*rsa.PublicKey, len(doc.Keys))
-	for _, k := range doc.Keys {
-		if k.Kty != "RSA" {
-			continue
-		}
-		nb, err := base64.RawURLEncoding.DecodeString(k.N)
-		if err != nil {
-			continue
-		}
-		eb, err := base64.RawURLEncoding.DecodeString(k.E)
-		if err != nil {
-			continue
-		}
-		keys[k.Kid] = &rsa.PublicKey{
-			N: new(big.Int).SetBytes(nb),
-			E: int(new(big.Int).SetBytes(eb).Int64()),
-		}
-	}
-	c.keys, c.fetched = keys, time.Now()
-	if k, ok := keys[kid]; ok {
-		return k, nil
-	}
-	return nil, errors.New("unknown key id")
-}
-
 // verifySiwaToken checks an Apple identity token end to end — signature
 // against Apple's JWKS, then issuer, audience (one of our client ids: the
 // iOS bundle id or the web Services ID), expiry, and the nonce when the
-// caller bound one — and returns Apple's stable `sub`.
+// caller bound one — and returns Apple's stable `sub`. The mechanics live in
+// the shared OIDC core (oidc.go); Apple's row is just its fixed issuer.
 func verifySiwaToken(jwks *jwksCache, token string, clientIDs []string, nonce string, now time.Time) (string, error) {
-	parts := strings.Split(token, ".")
-	if len(parts) != 3 {
-		return "", errors.New("malformed token")
-	}
-	headB, err := base64.RawURLEncoding.DecodeString(parts[0])
-	if err != nil {
-		return "", errors.New("malformed header")
-	}
-	var head struct {
-		Alg string `json:"alg"`
-		Kid string `json:"kid"`
-	}
-	if err := json.Unmarshal(headB, &head); err != nil || head.Alg != "RS256" {
-		return "", errors.New("unsupported algorithm")
-	}
-	key, err := jwks.key(head.Kid)
-	if err != nil {
-		return "", err
-	}
-	sig, err := base64.RawURLEncoding.DecodeString(parts[2])
-	if err != nil {
-		return "", errors.New("malformed signature")
-	}
-	digest := sha256.Sum256([]byte(parts[0] + "." + parts[1]))
-	if err := rsa.VerifyPKCS1v15(key, crypto.SHA256, digest[:], sig); err != nil {
-		return "", errors.New("bad signature")
-	}
-	claimsB, err := base64.RawURLEncoding.DecodeString(parts[1])
-	if err != nil {
-		return "", errors.New("malformed claims")
-	}
-	var claims struct {
-		Iss   string          `json:"iss"`
-		Aud   json.RawMessage `json:"aud"` // string or []string, per RFC 7519
-		Exp   int64           `json:"exp"`
-		Sub   string          `json:"sub"`
-		Nonce string          `json:"nonce"`
-	}
-	if err := json.Unmarshal(claimsB, &claims); err != nil {
-		return "", errors.New("malformed claims")
-	}
-	if claims.Iss != appleIssuer {
-		return "", errors.New("wrong issuer")
-	}
-	if now.Unix() >= claims.Exp {
-		return "", errors.New("expired")
-	}
-	var auds []string
-	var one string
-	if json.Unmarshal(claims.Aud, &one) == nil {
-		auds = []string{one}
-	} else if json.Unmarshal(claims.Aud, &auds) != nil {
-		return "", errors.New("malformed audience")
-	}
-	okAud := false
-	for _, a := range auds {
-		for _, c := range clientIDs {
-			if a == c {
-				okAud = true
-			}
+	return verifyIDToken(jwks, token, func(c oidcClaims) error {
+		if c.Iss != appleIssuer {
+			return errors.New("wrong issuer")
 		}
-	}
-	if !okAud {
-		return "", errors.New("wrong audience")
-	}
-	if nonce != "" && claims.Nonce != nonce {
-		return "", errors.New("nonce mismatch")
-	}
-	if claims.Sub == "" {
-		return "", errors.New("no subject")
-	}
-	return claims.Sub, nil
+		return nil
+	}, clientIDs, nonce, now)
 }
 
 func (s *Server) siwaEnabled() bool {

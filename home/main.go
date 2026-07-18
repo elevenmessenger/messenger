@@ -58,6 +58,11 @@ type Server struct {
 	siwaClientIDs []string
 	siwaPepper    []byte
 	siwa          *jwksCache
+	// oidc is the generalized provider table (oidc.go) — the Google and
+	// Microsoft doors, keyed by route name. Each row gates like SiwA (client
+	// ids + pepper, both or neither); empty/nil → every /api/oidc/* and
+	// /oidc/return answers 404. Apple stays on the dedicated fields above.
+	oidc map[string]*oidcProvider
 	// The email anchor (email.go): the SES mailer, the blind-index pepper,
 	// and the in-memory sign-in codes. mail nil or pepper empty → off (404).
 	mail        *sesMailer
@@ -171,6 +176,30 @@ func main() {
 		}
 		s.mail, s.emailPepper, s.emailCodes = mailer, []byte(emailPepper), newEmailCodes()
 		log.Printf("email sign-in on (from %s via SES %s)", emailFrom, sesRegion)
+	}
+	// The OIDC provider table (oidc.go): each door rides the SiwA pattern —
+	// LCHAT_HOME_<P>_CLIENT_IDS (comma-separated token audiences) turns it on
+	// and LCHAT_HOME_<P>_PEPPER keys its accounts as HMAC(pepper, sub). The
+	// peppers are per provider, env-only, and DURABLE (they name accounts; no
+	// ephemeral fallback). Both or neither, per provider. Apple keeps its own
+	// LCHAT_HOME_SIWA_* pair above.
+	for _, pc := range []struct{ name, idsEnv, pepperEnv string }{
+		{"google", "LCHAT_HOME_GOOGLE_CLIENT_IDS", "LCHAT_HOME_GOOGLE_PEPPER"},
+		{"microsoft", "LCHAT_HOME_MICROSOFT_CLIENT_IDS", "LCHAT_HOME_MICROSOFT_PEPPER"},
+	} {
+		ids, pepper := os.Getenv(pc.idsEnv), os.Getenv(pc.pepperEnv)
+		if (ids == "") != (pepper == "") {
+			log.Fatalf("sign in with %s needs BOTH %s and %s (or neither)", pc.name, pc.idsEnv, pc.pepperEnv)
+		}
+		if ids == "" {
+			continue
+		}
+		p := newOIDCProvider(pc.name, splitCommaList(ids), []byte(pepper))
+		if s.oidc == nil {
+			s.oidc = map[string]*oidcProvider{}
+		}
+		s.oidc[pc.name] = p
+		log.Printf("sign in with %s on (%d client ids)", p.display, len(p.clientIDs))
 	}
 	if s.cloud = newCloudProvisioner(*cloudURL, *cloudToken); s.cloud != nil {
 		log.Printf("space provisioning via %s", s.cloud.url)
@@ -389,6 +418,11 @@ func (s *Server) handler() http.Handler {
 	// Apple's identity token to, and the web flow's form_post trampoline.
 	mux.HandleFunc("POST /api/siwa/verify", s.rateLimited(s.siwaVerify))
 	mux.HandleFunc("POST /siwa/return", s.rateLimited(s.siwaReturn))
+	// The generalized OIDC doors (oidc.go): per-provider verify on the same
+	// one-verifier contract as /api/siwa/verify, and the web flow's form_post
+	// trampoline mirroring /siwa/return. Apple keeps its dedicated routes.
+	mux.HandleFunc("POST /api/oidc/{provider}/verify", s.rateLimited(s.oidcVerify))
+	mux.HandleFunc("POST /oidc/return", s.rateLimited(s.oidcReturn))
 	// The email anchor (email.go): request a sign-in code, redeem it.
 	mux.HandleFunc("POST /api/email/request", s.rateLimited(s.emailRequest))
 	mux.HandleFunc("POST /api/email/verify", s.rateLimited(s.emailVerify))
