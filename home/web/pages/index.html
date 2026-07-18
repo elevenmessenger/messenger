@@ -121,10 +121,14 @@
   body:has(#signed-out.hidden) .demo-card { display: none; }
   @media (min-width: 960px) {
     .demo-card {
-      position: absolute; left: calc(50% + 194px); top: 50%;
+      position: absolute; left: calc(50% + 170px); top: 50%;
       width: 252px; margin: 0;
       transform: translateY(-50%) rotate(3deg);
-      transform-origin: left center; /* pivots at the tucked edge — peeking out, not floating */
+      /* The pivot is the shopkeeper's FEET, well below the fold — the lean
+         arcs from a body planted off-screen, not a hinge at the card edge.
+         The far origin makes rotate(3deg) throw the card ~25px rightward,
+         so `left` is trimmed to land the same resting tuck as before. */
+      transform-origin: left calc(100% + 50vh);
       z-index: 0; /* the 16px overlap tucks behind the main card's edge */
     }
     .demo-card:not(.hidden) {
