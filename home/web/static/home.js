@@ -295,8 +295,16 @@ async function createPasskey() {
 // state is minted here, "web."-prefixed so the /siwa/return trampoline
 // bounces back to this page instead of the native apps' custom scheme, and
 // parked in sessionStorage for the return check.
+function cardHold(on) {
+  document.querySelector("main.card").classList.toggle("holding", on);
+}
+
 function startAppleSignIn() {
-  // The whole page is about to hand over to Apple — show it on the button.
+  // The whole card holds its breath: Safari keeps this page visible under
+  // Apple's overlay, so the card must already be in its loading state while
+  // the person scans — and stay there through the return reload (Paul: no
+  // clean-state flash between scan and spaces list).
+  cardHold(true);
   const appleBtn = $("apple-signin");
   appleBtn.disabled = true;
   appleBtn.classList.add("loading");
@@ -326,6 +334,8 @@ async function finishSiwa(idToken) {
     await enterAnchorSession(res);
   } catch {
     setStatus("That Apple sign-in couldn’t be confirmed — try again.", "error");
+  } finally {
+    cardHold(false); // the outcome (spaces, sealed, or the error) has painted
   }
 }
 
@@ -1771,6 +1781,7 @@ $("apple-signin").addEventListener("click", startAppleSignIn);
 // Coming BACK from Apple (bfcache restore) must not strand a spinning button.
 window.addEventListener("pageshow", (e) => {
   if (!e.persisted) return;
+  cardHold(false);
   const appleBtn = $("apple-signin");
   appleBtn.disabled = false;
   appleBtn.classList.remove("loading");
@@ -1792,12 +1803,14 @@ $("email-code-form").addEventListener("submit", verifyEmailCode);
 {
   const m = location.hash.match(/^#siwa=([^&]*)&state=([^&]*)$/);
   if (m) {
+    cardHold(true); // before first paint settles — the clean card never shows
     history.replaceState(null, "", location.pathname + location.search);
     const minted = sessionStorage.getItem("home_siwa_state") || "";
     sessionStorage.removeItem("home_siwa_state");
     if (minted && decodeURIComponent(m[2]) === minted) {
       finishSiwa(decodeURIComponent(m[1]));
     } else {
+      cardHold(false);
       setStatus("That Apple sign-in didn’t start here — try again.", "error");
     }
   }

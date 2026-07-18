@@ -52,6 +52,20 @@
   }
   @keyframes btn-spin { to { transform: rotate(360deg); } }
   @media (prefers-reduced-motion: reduce) { button.loading::after { animation: none; } }
+  /* The whole card holds its breath: applied while the Apple overlay is up
+     (the page stays visible beneath it) and again on the return reload,
+     so sign-in goes tap → loading → spaces with no clean-card flash between.
+     visibility keeps layout, so the card never changes size. */
+  main.card.holding > * { visibility: hidden; }
+  main.card.holding::after {
+    content: ""; position: absolute; inset: 0; margin: auto;
+    width: 26px; height: 26px; border-radius: 50%;
+    border: 3px solid color-mix(in srgb, var(--accent) 30%, transparent);
+    border-top-color: var(--accent);
+    animation: btn-spin .8s linear infinite;
+  }
+  main.card { position: relative; }
+  @media (prefers-reduced-motion: reduce) { main.card.holding::after { animation: none; } }
   .apple-btn svg { display: block; flex: none; }
   .passkey-link {
     background: none; border: none; padding: 6px 0; font: inherit;
