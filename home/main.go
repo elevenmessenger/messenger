@@ -453,6 +453,12 @@ func (s *Server) handler() http.Handler {
 	// it's ceremony-gated like the other destructive ops.
 	mux.HandleFunc("DELETE /api/credentials/{id}", s.deleteCredentialHandler)
 
+	// Sign-in anchors (anchors.go): every way into the account as one list —
+	// read with a link token, remove with a fresh ceremony. The settings
+	// surface (#1098) builds on these.
+	mux.HandleFunc("GET /api/anchors", s.listAnchorsHandler)
+	mux.HandleFunc("DELETE /api/anchors/{kind}/{id}", s.deleteAnchorHandler)
+
 	return securityHeaders(mux)
 }
 
@@ -724,10 +730,13 @@ func (s *Server) deleteCredentialHandler(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if last {
-		// Removing the last passkey would orphan the blob — nothing left could
-		// ever unwrap its DEK — while leaving it live on the server. Winding an
-		// account down is the (ceremony-gated) blob delete, explicitly.
-		http.Error(w, "cannot remove the last passkey — delete the backup instead", http.StatusConflict)
+		// Removing the account's LAST sign-in method would brick it: the blob
+		// stays live with no way to ever get in again. This used to be a
+		// last-PASSKEY guard; under the anchor model (#1089) the store counts
+		// SiwA and email anchors too, so an account holding another anchor CAN
+		// shed its final passkey. Winding an account down is the
+		// (ceremony-gated) blob delete, explicitly.
+		http.Error(w, "cannot remove your last way to sign in — delete the backup instead", http.StatusConflict)
 		return
 	}
 	if !deleted {
