@@ -98,6 +98,13 @@ CREATE TABLE IF NOT EXISTS siwa_anchors (
   sub_hash   TEXT PRIMARY KEY,
   user_id    TEXT NOT NULL,
   created_at INTEGER NOT NULL
+);
+-- Email anchors (email.go): only the blind index — HMAC(pepper, address) —
+-- is ever stored; no plaintext address exists anywhere at rest.
+CREATE TABLE IF NOT EXISTS email_anchors (
+  email_hash TEXT PRIMARY KEY,
+  user_id    TEXT NOT NULL,
+  created_at INTEGER NOT NULL
 );`)
 	return err
 }
@@ -124,6 +131,30 @@ func (s *sqliteStore) insertSiwaAnchor(uid, subHash string) (bool, error) {
 	owner, ok := s.siwaUser(subHash)
 	if !ok {
 		return false, errors.New("siwa anchor vanished")
+	}
+	return owner != uid, nil
+}
+
+func (s *sqliteStore) emailUser(index string) (string, bool) {
+	var uid string
+	err := s.sql.QueryRow(`SELECT user_id FROM email_anchors WHERE email_hash = ?`, index).Scan(&uid)
+	if err != nil {
+		return "", false
+	}
+	return uid, true
+}
+
+func (s *sqliteStore) insertEmailAnchor(uid, index string) (bool, error) {
+	// Same shape as insertSiwaAnchor: win the row or read who holds it.
+	if _, err := s.sql.Exec(
+		`INSERT INTO email_anchors (email_hash, user_id, created_at) VALUES (?, ?, ?)
+		 ON CONFLICT (email_hash) DO NOTHING`,
+		index, uid, time.Now().Unix()); err != nil {
+		return false, err
+	}
+	owner, ok := s.emailUser(index)
+	if !ok {
+		return false, errors.New("email anchor vanished")
 	}
 	return owner != uid, nil
 }

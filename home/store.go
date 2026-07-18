@@ -108,6 +108,16 @@ type vaultStore interface {
 	// anchored to a DIFFERENT user — an Apple ID signs into one account.
 	insertSiwaAnchor(uid, subHash string) (conflict bool, err error)
 
+	// ---- email anchors (emails/<blind index> pointers) ----
+
+	// emailUser resolves an address's blind index (HMAC(pepper,
+	// lowercase(email)), hex) to its user. ok=false when unanchored.
+	emailUser(index string) (uid string, ok bool)
+	// insertEmailAnchor stores the emails/<index> pointer. Idempotent for the
+	// same user; conflict=true (nothing written) when the address is already
+	// anchored to a DIFFERENT user.
+	insertEmailAnchor(uid, index string) (conflict bool, err error)
+
 	// Ceremony proofs are deliberately NOT here: they became stateless HMAC
 	// tokens (stateless.go) — a store that persists nothing needs no methods.
 }
