@@ -209,13 +209,22 @@
     background: var(--accent); color: var(--accent-ink);
   }
   .icon-add svg { display: block; }
+  /* This inline sheet loads after home.css, so its .icon-add display beats
+     the global .hidden at equal specificity — restate the hide here (the
+     same trap .menu-pop.hidden answers below). The + showed on empty lists
+     for exactly this reason (Paul's catch). */
+  .icon-add.hidden { display: none; }
   .icon-add:hover { filter: brightness(1.06); }
   .icon-add:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   /* The account kebab (issue #1098's single control) + its popup menu. The
      kebab is the +'s quiet sibling — same 30px round target, no fill until
      hover/open. The menu hangs under it, right-aligned so it opens inward
      (never clipping the card edge), in the card vocabulary. */
-  .kebab-wrap { position: relative; flex: none; }
+  /* The kebab lives at the CARD's top-right corner — account-scope, above
+     the list's own controls (the + keeps the header row's end slot). Inside
+     #vault so it exists only for signed-in views; anchored to main.card's
+     position. */
+  .kebab-wrap { position: absolute; top: 16px; right: 16px; }
   .icon-kebab {
     flex: none; width: 30px; height: 30px; border-radius: 50%;
     display: grid; place-items: center; padding: 0; border: none; cursor: pointer;
