@@ -117,6 +117,36 @@ type releaseEntry struct {
 	// pinning (update_major) evaluates, so a semver-less entry HOLDS a
 	// major-pinned instance rather than moving it (fail closed).
 	Semver string `json:"semver,omitempty"`
+	// Services are the sibling-service binaries (connect broker, push relay,
+	// home server) published beside this build. Their shas ride the SIGNED
+	// manifest — never the loose .sha256 assets — so the box's service
+	// converge (updaterservices.go) trusts nothing the signature doesn't
+	// cover. Additive: absent on pre-feature releases, ignored by old
+	// updaters, and a rebuilt promote entry (release-server.sh's asset-rebuild
+	// path) carries none — the converge then simply skips.
+	Services map[string]serviceBuild `json:"services,omitempty"`
+}
+
+// serviceBuild is one sibling-service binary of a release, per arch — the
+// same flat-amd64 + optional-arm64 shape as releaseEntry, for the same
+// old-updater-compatibility reason.
+type serviceBuild struct {
+	URL         string `json:"url"`
+	SHA256      string `json:"sha256"`
+	Size        int64  `json:"size,omitempty"`
+	ARM64URL    string `json:"arm64_url,omitempty"`
+	ARM64SHA256 string `json:"arm64_sha256,omitempty"`
+	ARM64Size   int64  `json:"arm64_size,omitempty"`
+}
+
+func (s serviceBuild) forArch(goarch string) (url, sha string, ok bool) {
+	switch goarch {
+	case "amd64":
+		return s.URL, s.SHA256, s.URL != ""
+	case "arm64":
+		return s.ARM64URL, s.ARM64SHA256, s.ARM64URL != ""
+	}
+	return "", "", false
 }
 
 // forArch resolves the binary for a GOARCH: amd64 is the flat fields, arm64
@@ -189,9 +219,32 @@ func validateManifest(m *releaseManifest) error {
 				return fmt.Errorf("channel %s: invalid semver %q", ch, e.Semver)
 			}
 		}
+		for name, sb := range e.Services {
+			if !serviceNameRe.MatchString(name) {
+				return fmt.Errorf("channel %s: invalid service name %q", ch, name)
+			}
+			if !strings.HasPrefix(sb.URL, "https://") && !isLoopbackURL(sb.URL) {
+				return fmt.Errorf("channel %s: service %s URL must be https (%q)", ch, name, sb.URL)
+			}
+			if raw, err := hex.DecodeString(sb.SHA256); err != nil || len(raw) != sha256.Size {
+				return fmt.Errorf("channel %s: service %s sha256 must be %d hex chars", ch, name, sha256.Size*2)
+			}
+			if sb.ARM64URL != "" || sb.ARM64SHA256 != "" {
+				if !strings.HasPrefix(sb.ARM64URL, "https://") && !isLoopbackURL(sb.ARM64URL) {
+					return fmt.Errorf("channel %s: service %s arm64 URL must be https (%q)", ch, name, sb.ARM64URL)
+				}
+				if raw, err := hex.DecodeString(sb.ARM64SHA256); err != nil || len(raw) != sha256.Size {
+					return fmt.Errorf("channel %s: service %s arm64 sha256 must be %d hex chars", ch, name, sha256.Size*2)
+				}
+			}
+		}
 	}
 	return nil
 }
+
+// serviceNameRe pins service names to the boring lowercase words the box maps
+// to /opt/lchat/<name> — anything fancier is a manifest bug, not a feature.
+var serviceNameRe = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
 
 // semverRe pins the plain MAJOR.MINOR.PATCH shape the release feed stamps —
 // no pre-release/build suffixes until something actually needs them.

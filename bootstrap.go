@@ -40,6 +40,14 @@ var unitPush string
 //go:embed deploy/systemd/lchat-home.service
 var unitHome string
 
+// The connect broker (OAuth relay, docs/integrations.md) is the third sibling
+// service; like push/home it installs everywhere and stays inert until an
+// operator stages /data/connect.env and enables it. This unit was hand-made on
+// the box before it lived here — keep the two in step.
+//
+//go:embed deploy/systemd/lchat-connect.service
+var unitConnect string
+
 // The links redirector (11ch.at short links, issue #905) is also a sibling
 // service, but unlike push/home it's a subcommand of this same binary, not a
 // separate one, and holds no secrets or database — so it installs everywhere
@@ -174,6 +182,7 @@ func runBootstrap(args []string) {
 	write(filepath.Join(*unitDir, "lchat-hooks@.service"), unitHooks)
 	write(filepath.Join(*unitDir, "lchat-push.service"), unitPush)
 	write(filepath.Join(*unitDir, "lchat-home.service"), unitHome)
+	write(filepath.Join(*unitDir, "lchat-connect.service"), unitConnect)
 	write(filepath.Join(*unitDir, "lchat-links.service"), unitLinks)
 	write(filepath.Join(*unitDir, "lchat-control.service"), unitControl)
 	write(filepath.Join(*unitDir, "lchat-cloud.service"), unitCloud)
