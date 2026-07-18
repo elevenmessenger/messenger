@@ -7,7 +7,10 @@
 package main
 
 import (
+	"bytes"
+	"crypto/sha256"
 	"embed"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -87,6 +90,7 @@ type Server struct {
 	// used to build the checkout return URLs.
 	origin      string
 	page        []byte
+	pageHashes  string // 'sha256-…' CSP sources for the page's inline scripts
 	enrollPage  []byte
 	restorePage []byte
 	// enrol remembers recently-completed enrolments by nonce (enrolstatus.go)
@@ -301,9 +305,36 @@ func newServer(store vaultStore, origin string, stateSecret []byte) (*Server, er
 		keys:        keys,
 		limiter:     newRateLimiter(10, 10.0/60), // burst of 10, refills 10/minute
 		page:        page,
+		pageHashes:  inlineScriptHashes(page),
 		origin:      strings.TrimRight(origin, "/"),
 		enrol:       newEnrolMarks(),
 	}, nil
+}
+
+// inlineScriptHashes renders 'sha256-…' CSP sources for every inline
+// <script> on a page. The landing page's pre-paint boot gate is inline BY
+// NECESSITY (it must run before first paint), and a hash allowance computed
+// from the served bytes can never drift from an edited script — the previous
+// hardcoded "no inline scripts" CSP silently discarded the gate for months,
+// which surfaced as an unfixable-looking sign-in flash (2026-07-18).
+func inlineScriptHashes(page []byte) string {
+	var out strings.Builder
+	rest := page
+	for {
+		i := bytes.Index(rest, []byte("<script>"))
+		if i < 0 {
+			break
+		}
+		rest = rest[i+len("<script>"):]
+		j := bytes.Index(rest, []byte("</script>"))
+		if j < 0 {
+			break
+		}
+		sum := sha256.Sum256(rest[:j])
+		out.WriteString(" 'sha256-" + base64.StdEncoding.EncodeToString(sum[:]) + "'")
+		rest = rest[j:]
+	}
+	return out.String()
 }
 
 // handler wires up all routes. It's a method so tests can exercise the full
@@ -444,15 +475,16 @@ func (s *Server) servePage(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	// No inline scripts on this page, so no nonce needed — everything the CSP
-	// allows is our own embedded modules and styles. connect-src admits https:
-	// beyond 'self' for exactly one client-side move: the last-admin check asks a
-	// saved space's own /api/me before allowing "Delete your access" (home.js
-	// checkSoleAdmin). Space hosts are dynamic, so they can't be allowlisted by
-	// name — and the fetch happening in the browser is the point: this server
-	// stays blind to which spaces a user holds.
+	// The page's one inline script — the pre-paint boot gate — is allowed by
+	// its content hash (pageHashes, computed from the served bytes at boot).
+	// connect-src admits https: beyond 'self' for exactly one client-side
+	// move: the last-admin check asks a saved space's own /api/me before
+	// allowing "Delete your access" (home.js checkSoleAdmin). Space hosts are
+	// dynamic, so they can't be allowlisted by name — and the fetch happening
+	// in the browser is the point: this server stays blind to which spaces a
+	// user holds.
 	w.Header().Set("Content-Security-Policy",
-		"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "+
+		"default-src 'self'; script-src 'self'"+s.pageHashes+"; style-src 'self' 'unsafe-inline'; "+
 			"img-src 'self' data:; connect-src 'self' https:; "+
 			"object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
 	w.Header().Set("Cache-Control", "no-cache") // pages must never outlive a deploy
