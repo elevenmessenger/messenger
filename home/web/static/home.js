@@ -335,7 +335,10 @@ async function finishSiwa(idToken) {
   } catch {
     setStatus("That Apple sign-in couldn’t be confirmed — try again.", "error");
   } finally {
-    cardHold(false); // the outcome (spaces, sealed, or the error) has painted
+    // Release only after the landing screen has painted AND finished its
+    // screen-in fade beneath the hold — the visible swap is then spinner →
+    // fully-formed spaces, with no empty-card frame between (Paul's flash).
+    setTimeout(() => cardHold(false), 240);
   }
 }
 
