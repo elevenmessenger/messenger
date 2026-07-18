@@ -64,9 +64,9 @@
      all-ways step, so the fade is "everything that isn't the working button"
      on either surface. The smoke cover (html.siwa-wait, below with the
      loading chrome) follows on a timer — we can't hear the overlay appear. */
-  #signed-out .actions > *, #otherways .actions > *,
+  #signed-out .actions > *, #otherways .actions > *, #methods .actions > *,
   #otherways .icon-back, #otherways .create-title, #newhere { transition: opacity .3s ease, transform .3s ease; }
-  main.card.apple-pending :is(#signed-out, #otherways) .actions > :not(.loading),
+  main.card.apple-pending :is(#signed-out, #otherways, #methods) .actions > :not(.loading),
   main.card.apple-pending #otherways .icon-back,
   main.card.apple-pending #otherways .create-title,
   main.card.apple-pending #newhere {
@@ -76,7 +76,7 @@
   body:has(main.card.apple-pending) .cookie-ask,
   body:has(main.card.apple-pending) .demo-card { opacity: 0; pointer-events: none; }
   @media (prefers-reduced-motion: reduce) {
-    #signed-out .actions > *, #otherways .actions > *,
+    #signed-out .actions > *, #otherways .actions > *, #methods .actions > *,
     #otherways .icon-back, #otherways .create-title, #newhere { transition: none; }
   }
   .apple-btn svg { display: block; flex: none; }
@@ -268,6 +268,29 @@
   /* Pointer-born opens: focus still lands in the menu, but the ring is a
      keyboard courtesy — the focused item shows the hover wash instead. */
   .menu-pop.pointer-open [role="menuitem"]:focus-visible { outline: none; background: var(--quiet); }
+  /* "How you sign in" (issue #1098): the method rows — friendly name + when
+     it was added, a quiet Remove that arms to an inline are-you-sure (never
+     a browser confirm()). List left-aligned like the spaces list; the step
+     itself centres its title like the other card steps. */
+  #methods { text-align: center; }
+  ul.methods { list-style: none; margin: 0 0 14px; padding: 0; text-align: left; }
+  ul.methods li { display: flex; align-items: center; gap: 8px; padding: 7px 6px; border-radius: 10px; }
+  ul.methods .method-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+  ul.methods .method-name { font-weight: 600; line-height: 1.25; }
+  ul.methods .method-added { color: var(--muted); font-size: .72rem; line-height: 1.3; }
+  #methods-list > p.empty { color: var(--muted); font-size: .9rem; margin: 6px 0 14px; text-align: left; }
+  #methods-confirm { margin-top: 16px; }
+  #methods-confirm .anchor-note { margin-bottom: 10px; text-align: left; }
+  /* This inline sheet loads after home.css, so these display rules beat the
+     global .hidden at equal specificity — restate the hides (the .icon-add
+     trap above). */
+  #methods-email { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
+  #methods-email.hidden { display: none; }
+  #methods-email form { display: flex; gap: 8px; }
+  #methods-email form.hidden { display: none; }
+  #methods-email input { flex: 1; min-width: 0; }
+  #methods-email button { flex: none; }
+  #methods-email .anchor-note { text-align: left; }
   /* Low-emphasis, full-width: Done (confirmation) and Cancel (archive). */
   .wide-quiet {
     width: 100%; margin-top: 18px; font: inherit; font-weight: 600; cursor: pointer;
@@ -794,12 +817,13 @@
       <h2>Your Eleven spaces</h2>
       <button id="open-create" class="icon-add hidden" type="button" aria-label="Create a new space"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M8 2v12M2 8h12" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg></button>
       <!-- The account menu (issue #1098's single control): everything about
-           the account itself hangs off this one kebab — Sign out today;
-           "How you sign in" and account-merge join it later. -->
+           the account itself hangs off this one kebab — "How you sign in"
+           (the #methods step) and Sign out; account-merge joins it later. -->
       <div class="kebab-wrap">
         <button id="account-menu-btn" class="icon-kebab" type="button" aria-label="Account menu"
                 aria-haspopup="menu" aria-expanded="false"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="currentColor"><circle cx="8" cy="3" r="1.5"/><circle cx="8" cy="8" r="1.5"/><circle cx="8" cy="13" r="1.5"/></svg></button>
         <div id="account-menu" class="menu-pop hidden" role="menu" aria-label="Account menu">
+          <button id="how-signin" type="button" role="menuitem">How you sign in</button>
           <button id="signout" type="button" role="menuitem">Sign out</button>
         </div>
       </div>
@@ -814,6 +838,54 @@
     </div>
     <div id="spaces"></div>
     <p class="status" id="vault-status"></p>
+  </div>
+
+  <!-- How you sign in (issue #1098): every way into this account as one
+       manageable list, reached from the account kebab. Rows come from
+       GET /api/anchors; removing one is ceremony-gated (anchors.go — the last
+       method is refused server-side, and the refusal shows inline verbatim).
+       Adding reuses the existing door flows in link mode: email inline
+       (address → code → verify with link:true + proof), Apple via the web
+       round trip with the proof stashed in sessionStorage beside the state. -->
+  <div id="methods" class="hidden screen">
+    <button id="methods-back" class="icon-back" type="button" aria-label="Back to your spaces"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M10 3 5 8l5 5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+    <h2 class="create-title" id="methods-title" tabindex="-1">How you sign in</h2>
+    <p class="create-sub">Every way into your account. Add a second way so
+       you're never locked out, or remove one you no longer use.</p>
+    <div id="methods-list"></div>
+    <div id="methods-add" class="actions">
+      <button id="add-apple" class="secondary" type="button">Add Apple</button>
+      <button id="add-email" class="secondary" type="button">Add email</button>
+    </div>
+    <!-- The confirm beat: changing how you sign in needs a fresh "it's really
+         you" — the passkey ceremony when the account has one, an email code
+         when it has an address, else a fresh Apple sign-in (home.js picks). -->
+    <div id="methods-confirm" class="hidden">
+      <p class="anchor-note" id="methods-confirm-why"></p>
+      <div class="actions">
+        <button id="methods-confirm-passkey" class="secondary hidden" type="button">Confirm with your passkey</button>
+        <button id="methods-confirm-apple" class="secondary hidden" type="button">Confirm with Apple</button>
+        <button id="methods-confirm-cancel" class="passkey-link" type="button">Never mind</button>
+      </div>
+    </div>
+    <!-- The email mini-flow, two jobs on one form: the confirm beat's code
+         re-verify (sign-in mode — the answer's proof is all we keep), and
+         Add email's link round trip. Same two steps as the email door. -->
+    <div id="methods-email" class="hidden">
+      <form id="methods-email-form">
+        <input id="methods-email-addr" type="email" required autocomplete="email"
+               placeholder="you@example.com" aria-label="Your email address">
+        <button id="methods-email-send" type="submit">Send code</button>
+      </form>
+      <p class="anchor-note" id="methods-email-note"></p>
+      <form id="methods-email-code-form" class="hidden">
+        <input id="methods-email-code" type="text" required inputmode="numeric" pattern="[0-9]{6}"
+               maxlength="6" autocomplete="one-time-code" placeholder="6-digit code"
+               aria-label="The 6-digit code from your email">
+        <button id="methods-email-verify" type="submit">Continue</button>
+      </form>
+    </div>
+    <p class="status" id="methods-status"></p>
   </div>
 
   <!-- Create a space: a focused screen — one line, one button. On success the
