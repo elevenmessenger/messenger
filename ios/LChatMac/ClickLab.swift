@@ -6,8 +6,11 @@ import AppKit
 // does not keep representable NSViews' z-order in step with its own stack, and
 // NSView.hitTest walks NSView order), so a repro is only worth anything if the
 // build that shows it can say who actually received the click. Debug builds
-// log every left mouse-down's AppKit hit-test chain plus a first-responder
-// timeline; Release builds compile the whole rig out.
+// carry the rig; plain Release builds compile it out. For an OPTIMIZED build
+// that still records (a Debug daily driver multiplies every wedge at -Onone),
+// build Release with SWIFT_ACTIVE_COMPILATION_CONDITIONS=CLICKLAB — and add
+// CODE_SIGN_INJECT_BASE_ENTITLEMENTS=YES so tools/wedge-watcher.sh can still
+// `sample` it mid-wedge.
 //
 // Log: <container>/Library/Logs/ClickLab.log (the app is sandboxed, so from
 // the outside that's ~/Library/Containers/<bundle id>/Data/Library/Logs/).
