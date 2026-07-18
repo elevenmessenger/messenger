@@ -16,8 +16,10 @@ app's Sparkle appcast uses, see `ios/release-mac.sh`):
 
 - **One release per build**: tag `server-<ver>` (ver = the git short sha that
   `deploy/build-linux.sh` stamps into the binary as `main.buildVersion`),
-  carrying **both architectures** — `lchat-linux-amd64` and `lchat-linux-arm64`,
-  each with its `.sha256`.
+  carrying **both linux architectures** — `lchat-linux-amd64` and
+  `lchat-linux-arm64` — plus `lchat-darwin-{arm64,amd64}` (the website's
+  `lchat try` download for Macs; never referenced by the manifest), each with
+  its `.sha256`.
 - **One rolling release**: tag `server`, whose assets live at fixed URLs
   (re-uploaded with `--clobber`, so the URLs never change):
   - `manifest.json` — the **feed**, updated on every publish/promote:
@@ -25,9 +27,10 @@ app's Sparkle appcast uses, see `ios/release-mac.sh`):
     ```
     https://github.com/elevenmessenger/releases/releases/download/server/manifest.json
     ```
-  - `lchat-linux-{amd64,arm64}` (+ `.sha256`) — copies of the current
-    **stable** binaries, refreshed by `promote … stable`. These JSON-free URLs
-    are what `deploy/install.sh` downloads.
+  - `lchat-linux-{amd64,arm64}` and `lchat-darwin-{arm64,amd64}`
+    (+ `.sha256`) — copies of the current **stable** binaries, refreshed by
+    `promote … stable`. These JSON-free URLs are what `deploy/install.sh`
+    (linux) and the website's try snippet (any OS) download.
   - `install.sh` — the self-hoster installer, refreshed on every publish.
 - **The releases repo README** is the public self-hosting guide — synced from
   `docs/self-hosting.md` on every publish (this source repo is private, so the
