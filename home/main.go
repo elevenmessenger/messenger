@@ -55,6 +55,11 @@ type Server struct {
 	siwaClientIDs []string
 	siwaPepper    []byte
 	siwa          *jwksCache
+	// The email anchor (email.go): the SES mailer, the blind-index pepper,
+	// and the in-memory sign-in codes. mail nil or pepper empty → off (404).
+	mail        *sesMailer
+	emailPepper []byte
+	emailCodes  *emailCodes
 	// cloud is the optional space provisioner client (see provision.go); nil
 	// means this home server doesn't offer space creation. When regions is
 	// non-empty (per-country provisioning), this points at the DEFAULT region's
@@ -146,6 +151,22 @@ func main() {
 		s.siwaPepper = []byte(siwaPepper)
 		s.siwa = &jwksCache{url: appleJWKSURL}
 		log.Printf("Sign in with Apple on (%d client ids)", len(s.siwaClientIDs))
+	}
+	// The email anchor: LCHAT_HOME_EMAIL_FROM + LCHAT_HOME_SES_REGION turn
+	// it on (plus AWS creds in env); LCHAT_HOME_EMAIL_PEPPER blind-indexes
+	// addresses and, like the SiwA pepper, names accounts — durable, env-only,
+	// no ephemeral fallback. All three or none.
+	emailFrom, sesRegion, emailPepper := os.Getenv("LCHAT_HOME_EMAIL_FROM"), os.Getenv("LCHAT_HOME_SES_REGION"), os.Getenv("LCHAT_HOME_EMAIL_PEPPER")
+	if n := map[bool]int{true: 1}[emailFrom != ""] + map[bool]int{true: 1}[sesRegion != ""] + map[bool]int{true: 1}[emailPepper != ""]; n != 0 && n != 3 {
+		log.Fatalf("the email anchor needs ALL of LCHAT_HOME_EMAIL_FROM, LCHAT_HOME_SES_REGION, LCHAT_HOME_EMAIL_PEPPER (or none)")
+	}
+	if emailFrom != "" {
+		mailer, err := newSESMailer(sesRegion, emailFrom)
+		if err != nil {
+			log.Fatalf("email anchor: %v", err)
+		}
+		s.mail, s.emailPepper, s.emailCodes = mailer, []byte(emailPepper), newEmailCodes()
+		log.Printf("email sign-in on (from %s via SES %s)", emailFrom, sesRegion)
 	}
 	if s.cloud = newCloudProvisioner(*cloudURL, *cloudToken); s.cloud != nil {
 		log.Printf("space provisioning via %s", s.cloud.url)
@@ -337,6 +358,9 @@ func (s *Server) handler() http.Handler {
 	// Apple's identity token to, and the web flow's form_post trampoline.
 	mux.HandleFunc("POST /api/siwa/verify", s.rateLimited(s.siwaVerify))
 	mux.HandleFunc("POST /siwa/return", s.rateLimited(s.siwaReturn))
+	// The email anchor (email.go): request a sign-in code, redeem it.
+	mux.HandleFunc("POST /api/email/request", s.rateLimited(s.emailRequest))
+	mux.HandleFunc("POST /api/email/verify", s.rateLimited(s.emailVerify))
 
 	// Enrolment completion oracle (enrolstatus.go): /enroll reports a finished
 	// ceremony; the instance page that launched it polls for the answer. The

@@ -184,6 +184,7 @@ func (s *s3Store) userKey(uid string) string { return s.prefix + "users/" + uid 
 func (s *s3Store) credKey(id string) string  { return s.prefix + "creds/" + id }
 func (s *s3Store) tokenKey(h string) string  { return s.prefix + "tokens/" + h }
 func (s *s3Store) siwaKey(h string) string   { return s.prefix + "siwa/" + h }
+func (s *s3Store) emailKey(h string) string  { return s.prefix + "emails/" + h }
 
 // ---- the blob -----------------------------------------------------------------
 
@@ -366,10 +367,17 @@ type s3UserDoc struct {
 	// doc-side half of the siwa/<subHash> pointers (pointers never decide;
 	// see the vaultStore contract).
 	SiwaAnchors []s3SiwaAnchor `json:"siwa_anchors,omitempty"`
+	// EmailAnchors mirrors SiwaAnchors for the email blind indexes.
+	EmailAnchors []s3EmailAnchor `json:"email_anchors,omitempty"`
 }
 
 type s3SiwaAnchor struct {
 	SubHash   string `json:"sub_hash"`
+	CreatedAt int64  `json:"created_at"`
+}
+
+type s3EmailAnchor struct {
+	EmailHash string `json:"email_hash"`
 	CreatedAt int64  `json:"created_at"`
 }
 
@@ -673,6 +681,50 @@ func (s *s3Store) insertSiwaAnchor(uid, subHash string) (bool, error) {
 			}
 		}
 		doc.SiwaAnchors = append(doc.SiwaAnchors, s3SiwaAnchor{SubHash: subHash, CreatedAt: now})
+		return true, nil
+	})
+	if err != nil {
+		return false, err
+	}
+	return false, nil
+}
+
+// emailUser / insertEmailAnchor mirror the siwa pair exactly — pointer plus
+// doc entry, pointer never decides.
+func (s *s3Store) emailUser(index string) (string, bool) {
+	uid, found, err := s.getPointer(s.emailKey(index))
+	if err != nil || !found {
+		return "", false
+	}
+	doc, _, found, err := s.loadUser(uid)
+	if err != nil || !found {
+		return "", false
+	}
+	for _, a := range doc.EmailAnchors {
+		if a.EmailHash == index {
+			return uid, true
+		}
+	}
+	return "", false
+}
+
+func (s *s3Store) insertEmailAnchor(uid, index string) (bool, error) {
+	if owner, found, err := s.getPointer(s.emailKey(index)); err != nil {
+		return false, err
+	} else if found && owner != uid {
+		return true, nil
+	}
+	if err := s.putPointer(s.emailKey(index), uid); err != nil {
+		return false, err
+	}
+	now := time.Now().Unix()
+	err := s.updateUser(uid, func(doc *s3UserDoc) (bool, error) {
+		for _, a := range doc.EmailAnchors {
+			if a.EmailHash == index {
+				return false, nil
+			}
+		}
+		doc.EmailAnchors = append(doc.EmailAnchors, s3EmailAnchor{EmailHash: index, CreatedAt: now})
 		return true, nil
 	})
 	if err != nil {
