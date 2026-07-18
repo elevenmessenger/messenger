@@ -32,6 +32,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -316,6 +317,50 @@ func (s *Server) callback(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad origin", http.StatusBadRequest)
 		return
 	}
+	// A billing-flow state (rest = "billing.<nonce>") asks the broker to finish
+	// the dance itself: exchange the code right here, keep NOTHING, and send
+	// the instance only the connected-account id (Stripe's stripe_user_id).
+	// The admin's browser then links that id under its own admin session — the
+	// broker can't write to spaces, and no token from this exchange ever
+	// leaves (or outlives) this handler. Auth shape: the code is the proof of
+	// a real consent (single-use, provider-minted), the origin is
+	// registry-gated like every relay, and the exchange is rate-limited.
+	if strings.HasPrefix(state[dot+1:], "billing.") {
+		fwd := url.Values{}
+		fwd.Set("state", state)
+		code := q.Get("code")
+		switch {
+		case q.Get("error") != "":
+			fwd.Set("error", q.Get("error"))
+		case code == "":
+			fwd.Set("error", "no code")
+		case !s.perInstance.allow(origin) || !s.global.allow("*"):
+			fwd.Set("error", "rate limited")
+		default:
+			pair, err := s.tokenRequest(s.apps[service], url.Values{
+				"grant_type":   {"authorization_code"},
+				"code":         {code},
+				"redirect_uri": {s.apps[service].redirectURI},
+				"state":        {state},
+			})
+			acct, _ := pair["stripe_user_id"].(string)
+			if err != nil {
+				// Log for us (never the code or token), generic error onward.
+				log.Printf("billing exchange[%s %s]: %v", origin, service, err)
+				fwd.Set("error", "exchange failed")
+			} else if acct == "" {
+				fwd.Set("error", "the provider didn't return an account id")
+			} else {
+				fwd.Set("billing_account", acct)
+				if lm, ok := pair["livemode"].(bool); ok {
+					fwd.Set("billing_livemode", strconv.FormatBool(lm))
+				}
+			}
+		}
+		dest.RawQuery = fwd.Encode()
+		http.Redirect(w, r, dest.String(), http.StatusFound)
+		return
+	}
 	fwd := url.Values{}
 	fwd.Set("state", state)
 	if code := q.Get("code"); code != "" {
@@ -440,6 +485,8 @@ func (s *Server) tokenRequest(app *oauthApp, form url.Values) (map[string]any, e
 		AccessToken  string `json:"access_token"`
 		RefreshToken string `json:"refresh_token"`
 		ExpiresIn    int64  `json:"expires_in"`
+		StripeUserID string `json:"stripe_user_id"`    // Stripe Connect: the connected acct_… — the billing flow's whole product
+		Livemode     *bool  `json:"livemode"`          // Stripe Connect: live vs sandbox consent
 		Message      string `json:"message"`           // DNSimple's error shape
 		Error        string `json:"error"`             // GitHub's error shape
 		ErrorDesc    string `json:"error_description"` // (a 200 can still carry an error)
@@ -461,6 +508,12 @@ func (s *Server) tokenRequest(app *oauthApp, form url.Values) (map[string]any, e
 	}
 	if out.ExpiresIn > 0 {
 		pair["expires_in"] = out.ExpiresIn
+	}
+	if out.StripeUserID != "" {
+		pair["stripe_user_id"] = out.StripeUserID
+	}
+	if out.Livemode != nil {
+		pair["livemode"] = *out.Livemode
 	}
 	return pair, nil
 }

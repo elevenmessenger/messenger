@@ -526,6 +526,16 @@ func runCloud(args []string) {
 	}
 	if billing != nil {
 		billing.portalConfig = os.Getenv("LCHAT_STRIPE_PORTAL_CONFIG")
+		// Per-band portal configurations (docs/pricing-bands.md § Stripe
+		// implementation) — optional JSON {band: configuration id}.
+		if raw := os.Getenv("LCHAT_STRIPE_PORTAL_CONFIGS"); raw != "" {
+			if err := json.Unmarshal([]byte(raw), &billing.portalConfigs); err != nil {
+				die("cloud: LCHAT_STRIPE_PORTAL_CONFIGS: %v (want JSON {band: id})", err)
+			}
+		}
+		// Stripe Tax rides an operator knob, flipped with the band-price
+		// rollout (every live Price must resolve a tax_behavior first).
+		billing.automaticTax = os.Getenv("LCHAT_STRIPE_AUTOMATIC_TAX") == "1"
 	}
 	poolCosts, err := parsePoolCosts(os.Getenv("LCHAT_POOL_COSTS"))
 	if err != nil {

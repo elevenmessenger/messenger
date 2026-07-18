@@ -40,8 +40,9 @@ func (s *Server) origin(r *http.Request) string {
 
 // postBillingAccount (admin) links the space's Stripe connected account —
 // "acct_…", where members' payments land (the admin is merchant of record).
-// The full Stripe-hosted onboarding link belongs on the broker (design doc);
-// this stores the resulting account id so the feature can be wired now.
+// The id arrives from the OAuth return leg (completeOAuthReturn in shell.js —
+// the broker exchanged the code and forwarded only the account id), posted
+// under the admin's own session so a callback alone can never link a space.
 func (s *Server) postBillingAccount(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Token   string `json:"token"`
@@ -75,9 +76,10 @@ func (s *Server) getBillingStatus(w http.ResponseWriter, r *http.Request) {
 	acct, _, _ := s.db.getConfig("stripe_connect_account")
 	_, platform := s.pay.(*stripeConnect) // a real provider is wired at the platform level
 	writeJSON(w, http.StatusOK, map[string]any{
-		"platform":  platform,                           // Stripe keys present on this box
-		"available": s.pay != nil && s.pay.Configured(), // AND this space linked an account
-		"account":   acct != "",
+		"platform":   platform,                           // Stripe keys present on this box
+		"available":  s.pay != nil && s.pay.Configured(), // AND this space linked an account
+		"account":    acct != "",
+		"account_id": acct, // shown to admins ("connected as acct_…"); not a secret
 	})
 }
 

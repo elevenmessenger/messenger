@@ -4255,10 +4255,64 @@ function openAuthorize(service, cfg, cap) {
   return { ok: true };
 }
 
+// The billing variant of openAuthorize: a space ADMIN connects the space's
+// Stripe account for paid access levels. Same broker + consent trip, but the
+// state's "billing." marker asks the broker to finish the exchange itself and
+// hand back ONLY the connected-account id — no token ever reaches the browser
+// or the server. Direct charges authenticate with the platform key + that id,
+// which is the same non-secret string admins used to paste by hand.
+function openBillingAuthorize(cfg) {
+  if (!session.userPriv) return { ok: false, error: "connecting Stripe isn't supported in the native app yet" };
+  if (!cfg || !cfg.client_id || !cfg.authorize_url || !cfg.redirect_uri)
+    return { ok: false, error: "Stripe isn't set up for OAuth on this server yet" };
+  const nonce = bytesToB64url(crypto.getRandomValues(new Uint8Array(16)));
+  const state = bytesToB64url(new TextEncoder().encode(location.origin)) + ".billing." + nonce;
+  sessionStorage.setItem("lchat_oauth", JSON.stringify({ service: "stripe", state, billing: true }));
+  let url =
+    `${cfg.authorize_url}?response_type=code&client_id=${encodeURIComponent(cfg.client_id)}` +
+    `&redirect_uri=${encodeURIComponent(cfg.redirect_uri)}&state=${encodeURIComponent(state)}`;
+  if (Array.isArray(cfg.scopes) && cfg.scopes.length) url += `&scope=${encodeURIComponent(cfg.scopes.join(" "))}`;
+  location.assign(url);
+  return { ok: true };
+}
+
 // On the way back (the app booted at "/" after the callback stashed the code),
 // finish the exchange. Runs on ws.onopen when roster/threads are loaded; no-ops
 // unless there's a returned code waiting. Idempotent — clears the pending entry.
 async function completeOAuthReturn() {
+  // Billing return first: nothing to exchange (the broker already did) — just
+  // link the account id under THIS admin session. postBillingAccount is
+  // tierAdmin-gated, so a non-admin session can't complete a link.
+  {
+    let pend;
+    try {
+      pend = JSON.parse(sessionStorage.getItem("lchat_oauth") || "null");
+    } catch {
+      pend = null;
+    }
+    if (pend && pend.billing) {
+      sessionStorage.removeItem("lchat_oauth");
+      let text;
+      if (pend.error || !pend.billingAccount) {
+        text = "Stripe connection cancelled.";
+      } else {
+        try {
+          const r = await fetch("/api/admin/billing/account", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ token: session.token, account: pend.billingAccount }),
+          });
+          text = r.ok
+            ? "Stripe account connected — you can price your levels now."
+            : `Couldn't save the Stripe account (${(await r.json().catch(() => ({}))).error || r.status}).`;
+        } catch {
+          text = "Couldn't save the Stripe account — try again.";
+        }
+      }
+      window.dispatchEvent(new CustomEvent("lchat:billing-changed", { detail: { text } }));
+      return;
+    }
+  }
   let pend;
   try {
     pend = JSON.parse(sessionStorage.getItem("lchat_oauth") || "null");
@@ -5966,19 +6020,12 @@ setSetupBridge({
       return false;
     }
   },
-  setBillingAccount: async (account) => {
-    try {
-      return (
-        await fetch("/api/admin/billing/account", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ token: session.token, account }),
-        })
-      ).ok;
-    } catch {
-      return false;
-    }
-  },
+  // OAuth account linking (the only path — no ids pasted by hand): whether
+  // the broker offers Stripe OAuth here, and the full-tab consent trip. The
+  // return leg lands in completeOAuthReturn, which links the account and
+  // fires "lchat:billing-changed".
+  billingOAuthReady: async () => !!(await loadOAuthCfg("stripe")),
+  startBillingConnect: async () => openBillingAuthorize(await loadOAuthCfg("stripe")),
   // A member's own show/hide for a level (honoured only under the "user" policy).
   setTierShown: async (id, show) => {
     try {

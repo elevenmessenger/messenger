@@ -38,6 +38,9 @@ const N = namespace("admin");
 // retries here, briefly, re-reading state each attempt. `posted` guards the
 // same pass re-sending an entry whose echo hasn't folded back yet.
 const announcedFor = new Set();
+// The one live billing-changed hook — each render swaps its own closure in,
+// so the OAuth return leg repaints the CURRENT payments row, never a stale one.
+let billingHook = null;
 async function announceNew(ctx) {
   if (announcedFor.has(ctx.threadId)) return;
   announcedFor.add(ctx.threadId);
@@ -529,16 +532,37 @@ export const app = defineApp({
       row.style.cssText = "display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:13px;color:var(--muted)";
       const txt = document.createElement("span");
       txt.textContent = billingReady
-        ? "Paid access levels are on — members pay your Stripe account (we take 10%)."
-        : "Charge for access levels: link your Stripe account to start.";
+        ? `Paid access levels are on — members pay your Stripe account${st.account_id ? ` (${st.account_id})` : ""}; we take 10%.`
+        : "Charge for access levels: connect your Stripe account to start.";
       row.appendChild(txt);
-      const link = document.createElement("button");
-      link.className = "linkish";
-      link.textContent = billingReady ? "Change Stripe account" : "Link Stripe account";
-      link.onclick = () => editStripeAccount(refreshPay);
-      row.appendChild(link);
+      // Linking goes through Stripe's own consent page (OAuth) — never a
+      // pasted account id. No broker/OAuth on this platform → say so instead.
+      if (await bridge.billingOAuthReady()) {
+        const link = document.createElement("button");
+        link.className = "linkish";
+        link.textContent = billingReady ? "Change Stripe account" : "Connect Stripe account";
+        link.onclick = async () => {
+          link.disabled = true;
+          const res = await bridge.startBillingConnect();
+          if (!res || !res.ok) {
+            flash((res && res.error) || "Stripe connect isn't available right now");
+            link.disabled = false;
+          } // on ok the whole tab is on its way to Stripe
+        };
+        row.appendChild(link);
+      } else if (!billingReady) {
+        txt.textContent = "Charge for access levels: Stripe connection isn't configured on this platform yet.";
+      }
       paySec.appendChild(row);
     };
+    // The OAuth return leg (completeOAuthReturn in the shell) links the account
+    // in the background and announces itself — repaint and surface the word.
+    if (billingHook) window.removeEventListener("lchat:billing-changed", billingHook);
+    billingHook = (e) => {
+      refreshPay();
+      if (e.detail && e.detail.text) flash(e.detail.text);
+    };
+    window.addEventListener("lchat:billing-changed", billingHook);
 
     const levelsList = document.createElement("div");
     levelsSec.appendChild(levelsList);
@@ -839,17 +863,6 @@ export const app = defineApp({
       const first = cardEl.querySelector("input,select");
       if (first) first.focus();
     };
-
-    const editStripeAccount = (done) =>
-      configModal(
-        "Link your Stripe account",
-        [{ key: "account", label: "Stripe account id (acct_…)", placeholder: "acct_…", value: "" }],
-        async (v) => {
-          const ok = await bridge.setBillingAccount(v.account);
-          if (ok) await done();
-          return ok;
-        },
-      );
 
     const editLevelPrice = (level, done) =>
       configModal(

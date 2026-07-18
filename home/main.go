@@ -50,14 +50,25 @@ type Server struct {
 	// surface of an open, anonymous registration endpoint.
 	limiter *rateLimiter
 	// cloud is the optional space provisioner client (see provision.go); nil
-	// means this home server doesn't offer space creation.
+	// means this home server doesn't offer space creation. When regions is
+	// non-empty (per-country provisioning), this points at the DEFAULT region's
+	// provisioner, so demo and every host-agnostic fallback keep working.
 	cloud *cloudProvisioner
+	// regions, when LCHAT_CLOUD_REGIONS names more than one provisioner, lets a
+	// signed-in user's new space be placed per country (docs/dev-mesh.md). Empty
+	// means single-region: s.cloud is the only provisioner. defaultRegion is the
+	// region code a create with no explicit choice lands in.
+	regions       []cloudRegion
+	defaultRegion string
 	// pow gates space creation behind hashcash when LCHAT_POW_BITS > 0
 	// (pow.go); nil = no gate.
 	pow *powGate
 	// demo is the account-free demo-space surface and its abuse gates
 	// (demo.go); nil = demos not offered here (LCHAT_HOME_DEMO unset).
 	demo *demoGate
+	// fx caches the ECB reference rates behind the picker's ≈ display
+	// (fx.go) — zero value ready (empty until the loop's first fetch).
+	fx fxCache
 	// demoStatus caches the countdown banner's live status reads (demo.go) —
 	// zero value ready.
 	demoStatus demoStatusCache
@@ -113,6 +124,17 @@ func main() {
 	if s.cloud = newCloudProvisioner(*cloudURL, *cloudToken); s.cloud != nil {
 		log.Printf("space provisioning via %s", s.cloud.url)
 	}
+	// Per-country provisioning: LCHAT_CLOUD_REGIONS (a JSON array of
+	// {code,name,url,token}) plus LCHAT_CLOUD_DEFAULT_REGION. When set it
+	// supersedes the single LCHAT_CLOUD_URL — s.cloud becomes the default
+	// region's provisioner so demo and fallbacks are unchanged.
+	if regions, defaultCode, err := parseCloudRegions(os.Getenv("LCHAT_CLOUD_REGIONS"), os.Getenv("LCHAT_CLOUD_DEFAULT_REGION")); err != nil {
+		log.Fatalf("cloud regions: %v", err)
+	} else if len(regions) > 0 {
+		s.regions, s.defaultRegion = regions, defaultCode
+		s.cloud = s.cloudForRegion(defaultCode)
+		log.Printf("space provisioning across %d regions (default %s)", len(regions), defaultCode)
+	}
 	if bits, _ := strconv.Atoi(envOr("LCHAT_POW_BITS", "0")); bits > 0 {
 		s.pow = newPowGate(bits, s.keys)
 		log.Printf("space creation gated by proof of work (%d bits)", bits)
@@ -128,6 +150,11 @@ func main() {
 	}
 	if s.infrastructureDir = os.Getenv("LCHAT_HOME_INFRASTRUCTURE_DIR"); s.infrastructureDir != "" {
 		log.Printf("planet-scale guide served from %s at /infrastructure/", s.infrastructureDir)
+	}
+	// The ≈ local-currency display's rate snapshot (fx.go) — only worth
+	// fetching where a price picker exists, i.e. where provisioning is wired.
+	if s.cloud != nil {
+		go s.fxLoop(envOr("LCHAT_HOME_FX_URL", ecbRatesURL))
 	}
 	log.Printf("home listening on %s (store: %s, origin: %s)", *addr, storeDesc, *origin)
 	if err := serve(*addr, s.handler()); err != nil {
@@ -327,6 +354,8 @@ func (s *Server) handler() http.Handler {
 	// Upgrading a space (a Stripe Checkout round trip) is additive, so it takes
 	// the link token; rate-limited because each call mints a checkout session.
 	mux.HandleFunc("POST /api/spaces/{host}/checkout", s.rateLimited(s.checkoutSpaceHandler))
+	// The picker's ≈ local-currency rates (fx.go) — public, cached, tiny.
+	mux.HandleFunc("GET /api/fx", s.fxHandler)
 	// Managing an existing subscription (Stripe's hosted Billing Portal).
 	mux.HandleFunc("POST /api/spaces/{host}/portal", s.rateLimited(s.portalSpaceHandler))
 
