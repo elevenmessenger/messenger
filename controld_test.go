@@ -261,6 +261,44 @@ func TestControldCreateBornClassed(t *testing.T) {
 	}
 }
 
+// A create carrying home_region records it on the route (multi-edge Phase 1):
+// the field crosses the socket in controlCreateReq → addInstanceOpts.HomeRegion
+// → the registry row the mesh later places by (mesh.candidatesFor). The value is
+// trimmed but not otherwise touched; omitted leaves the space region-agnostic.
+func TestControldCreateStampsHomeRegion(t *testing.T) {
+	reg := controlTestEnv(t)
+	srv, token := newTestControld(t, reg, 40)
+
+	create := func(host, region string) {
+		t.Helper()
+		payload := map[string]string{"host": host}
+		if region != "" {
+			payload["home_region"] = region
+		}
+		body, _ := json.Marshal(payload)
+		req, _ := http.NewRequest("POST", srv.URL+"/instances", bytes.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+token)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusCreated {
+			t.Fatalf("create %s: status = %d, want 201", host, resp.StatusCode)
+		}
+	}
+
+	create("ie-space.11ch.at", "  ie  ") // trimmed crossing the boundary
+	if rt, _ := reg.get("ie-space.11ch.at"); rt == nil || rt.HomeRegion != "ie" {
+		t.Fatalf("route = %+v, want home_region=ie", rt)
+	}
+	// Omitted ⇒ region-agnostic, exactly today's behaviour (home_region "").
+	create("agnostic.11ch.at", "")
+	if rt, _ := reg.get("agnostic.11ch.at"); rt == nil || rt.HomeRegion != "" {
+		t.Fatalf("route = %+v, want empty home_region", rt)
+	}
+}
+
 func TestControldRequiresToken(t *testing.T) {
 	reg := controlTestEnv(t)
 	srv, _ := newTestControld(t, reg, 40)

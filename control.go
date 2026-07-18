@@ -362,6 +362,7 @@ func runAddInstance(args []string) {
 	homeOrigin := fs.String("home-origin", "", "per-instance LCHAT_HOME_ORIGIN")
 	pushRelayURL := fs.String("push-relay-url", "", "per-instance LCHAT_PUSH_RELAY_URL")
 	pushRelayToken := fs.String("push-relay-token", "", "per-instance LCHAT_PUSH_RELAY_TOKEN")
+	homeRegion := fs.String("home-region", "", "placement region recorded as the instance's home_region (multi-edge, docs/multi-edge.md) — the mesh owns the space on a box whose LCHAT_MESH_REGION matches; empty = region-agnostic (today's behaviour)")
 	hibernate := fs.Bool("hibernate", false, "register as activator-managed (no systemd unit; the router wakes it on demand — requires the router to run with LCHAT_HIBERNATE_BUCKET)")
 	replication := fs.String("replication", "", "replication class on the activator's S3 replica: stream (default), batched, or daily — the per-plan durability ladder; inert without --hibernate")
 	canary := fs.Bool("canary", false, "mark as a throwaway test instance (a per-session canary) — a deliberate signal, never inferred from the hostname; lets fleet ops and a future scoped reset treat it as disposable")
@@ -378,6 +379,7 @@ func runAddInstance(args []string) {
 		HomeOrigin:     *homeOrigin,
 		PushRelayURL:   *pushRelayURL,
 		PushRelayToken: *pushRelayToken,
+		HomeRegion:     strings.TrimSpace(*homeRegion),
 		Hibernate:      *hibernate,
 		Canary:         *canary,
 		Replication:    strings.ToLower(strings.TrimSpace(*replication)),

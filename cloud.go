@@ -75,14 +75,21 @@ type cloudServer struct {
 	db           *cloudDB
 	adminHash    string // sha256 of LCHAT_ADMIN_TOKEN; gates token mint/list/revoke
 	controlToken string
-	control      *http.Client     // dials the control daemon's unix socket
-	baseDomain   string           // spaces land at <slug>.<baseDomain>
-	quota        int              // max spaces per (caller, requester)
-	reapAfter    time.Duration    // reclaim never-claimed spaces older than this (0 = reaper off)
-	reapDryRun   bool             // log what the reaper would reclaim, delete nothing
-	reapMax      int              // max reclaims per sweep (blast-radius cap; 0 = unlimited)
-	billing      *stripeBilling   // optional space upgrades (billing.go); nil = not offered
-	storageCaps  map[string]int64 // tier key (+ "free") → storage cap pushed to instances; empty = no enforcement
+	control      *http.Client // dials the control daemon's unix socket
+	baseDomain   string       // spaces land at <slug>.<baseDomain>
+	// region (LCHAT_CLOUD_REGION) is this box's placement region, stamped as
+	// every new space's home_region so the mesh places it by region (multi-edge
+	// Phase 1, docs/multi-edge.md). Empty = the single implicit region: spaces
+	// are born with home_region="" and hash across the whole fleet, exactly as
+	// before regions existed. Addressing is unaffected — the host still forms
+	// from baseDomain; region is a mutable property, never part of the name.
+	region      string
+	quota       int              // max spaces per (caller, requester)
+	reapAfter   time.Duration    // reclaim never-claimed spaces older than this (0 = reaper off)
+	reapDryRun  bool             // log what the reaper would reclaim, delete nothing
+	reapMax     int              // max reclaims per sweep (blast-radius cap; 0 = unlimited)
+	billing     *stripeBilling   // optional space upgrades (billing.go); nil = not offered
+	storageCaps map[string]int64 // tier key (+ "free") → storage cap pushed to instances; empty = no enforcement
 	// replicationClasses maps tier keys (+ "free") to durability-ladder classes
 	// (cloudreplication.go); empty = classes never pushed, every space streams.
 	replicationClasses map[string]string
@@ -299,7 +306,12 @@ func (s *cloudServer) createSpaceHandler(w http.ResponseWriter, r *http.Request)
 // entirely, so they never replicate (docs/demo-spaces.md: no backups).
 func (s *cloudServer) controlCreate(host, entitlement string) (int, map[string]any, error) {
 	payload, _ := json.Marshal(controlCreateReq{Host: host, Entitlement: entitlement,
-		Replication: s.replicationFor(entitlement, "")})
+		Replication: s.replicationFor(entitlement, ""),
+		// Stamp this box's region as the new space's home_region (multi-edge
+		// Phase 1) — the same on every create, regular or demo, since both reach
+		// here. Empty when LCHAT_CLOUD_REGION is unset: the space stays
+		// region-agnostic, today's behaviour unchanged.
+		HomeRegion: s.region})
 	req, err := http.NewRequest("POST", "http://control/instances", bytes.NewReader(payload))
 	if err != nil {
 		return 0, nil, err
@@ -475,6 +487,7 @@ func runCloud(args []string) {
 	socketPath := fs.String("socket", envOr("LCHAT_SOCKET", ""), "unix socket to serve on instead of -addr")
 	dbPath := fs.String("db", envOr("LCHAT_CLOUD_DB", "cloud.db"), "provisioner SQLite path")
 	baseDomain := fs.String("base-domain", os.Getenv("LCHAT_CLOUD_BASE_DOMAIN"), "domain spaces are created under (required; needs wildcard DNS at this box)")
+	region := fs.String("region", os.Getenv("LCHAT_CLOUD_REGION"), "placement region stamped as every new space's home_region (multi-edge, docs/multi-edge.md); empty = the single implicit region (home_region stays \"\")")
 	quota := fs.Int("quota", envInt("LCHAT_CLOUD_QUOTA", 1), "max free spaces per caller+requester (paid spaces never count)")
 	controlSocket := fs.String("control-socket", envOr("LCHAT_CONTROL_SOCKET", "/run/lchat/control.sock"), "the control daemon's unix socket")
 	reapAfterDays := fs.Int("reap-after-days", envInt("LCHAT_CLOUD_REAP_AFTER_DAYS", 0), "reclaim never-claimed (zero-member) spaces older than this many days; 0 disables the reaper")
@@ -548,6 +561,7 @@ func runCloud(args []string) {
 		controlToken:       controlToken,
 		control:            controlClient(*controlSocket),
 		baseDomain:         *baseDomain,
+		region:             strings.TrimSpace(*region),
 		quota:              *quota,
 		reapAfter:          time.Duration(*reapAfterDays) * 24 * time.Hour,
 		reapDryRun:         *reapDryRun,
@@ -570,6 +584,9 @@ func runCloud(args []string) {
 	}
 	if s.usageURL != "" {
 		log.Printf("cloud: usage pipe on — meter tokens push %s", s.usageURL)
+	}
+	if s.region != "" {
+		log.Printf("cloud: region %q — new spaces are stamped home_region=%q", s.region, s.region)
 	}
 	aiRatesCfg, err := parseAIRates(strings.TrimSpace(os.Getenv("LCHAT_CLOUD_AI_RATES")))
 	if err != nil {

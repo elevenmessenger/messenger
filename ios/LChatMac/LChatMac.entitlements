@@ -27,5 +27,18 @@
 	     sender's photo/monogram as the icon (CommunicationNotification.swift). -->
 	<key>com.apple.developer.usernotifications.communication</key>
 	<true/>
+	<!-- Sparkle under the sandbox: the running app must connect to the
+	     installer's status (-spks) and installer (-spki) mach services, or
+	     every update dies at "An error occurred while running the updater" —
+	     SUEnableInstallerLauncherService alone only launches Installer.xpc;
+	     these exceptions let the app talk to it (Sparkle's sandboxing docs).
+	     Missing since sandboxing landed (#474), so no 0.5.0+ build could
+	     self-update; the fix only arms builds that CONTAIN it, hence the
+	     one-time manual install to 0.7.3. -->
+	<key>com.apple.security.temporary-exception.mach-lookup.global-name</key>
+	<array>
+		<string>$(PRODUCT_BUNDLE_IDENTIFIER)-spks</string>
+		<string>$(PRODUCT_BUNDLE_IDENTIFIER)-spki</string>
+	</array>
 </dict>
 </plist>

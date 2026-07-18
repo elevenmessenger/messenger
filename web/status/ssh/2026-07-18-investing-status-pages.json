@@ -1,0 +1,7 @@
+{
+  "date": "2026-07-18",
+  "operator": "Paul Campbell",
+  "window": "09:15–09:45 UTC (approx)",
+  "why": "Investing status-page rollout (Claude session over the operator tunnel): staged the nav-updated status pages plus the new funding.html/funding.json/waterfall.js into /opt/lchat/status-pages (plain scp + rename into the operator-writable dir; no privileged commands), and read the running status-publish.sh to reconcile its hand-added milestones upload line back into the repo. No service restarts, no env changes.",
+  "refs": ["https://github.com/elevenmessenger/messenger/pull/1081"]
+}

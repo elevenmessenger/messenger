@@ -267,9 +267,12 @@ func runRouter(args []string) {
 			// mesh from its first tick, and the first request deserves a
 			// membership view.
 			act.mesh = mesh
+			// The registry is how the mesh reads a host's replicated
+			// home_region for region-scoped placement (candidatesFor).
+			mesh.reg = reg
 			mesh.start()
-			log.Printf("router: activator mesh on — this box is %s (heartbeats s3://%s/%s every %s, peers stale after %s, placement scoped to %v)",
-				mesh.self, hc.Bucket, hc.meshPrefix(), mesh.interval, mesh.staleAfter, mesh.domains)
+			log.Printf("router: activator mesh on — this box is %s (region %q, heartbeats s3://%s/%s every %s, peers stale after %s, placement scoped to %v)",
+				mesh.self, mesh.region, hc.Bucket, hc.meshPrefix(), mesh.interval, mesh.staleAfter, mesh.domains)
 
 			// This box's own capacity snapshot for the Fleet status page's
 			// multi-host aggregation (meshstats.go) — a separate S3 client on
