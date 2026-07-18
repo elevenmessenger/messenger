@@ -101,6 +101,13 @@ type controlCreateReq struct {
 	// Replication classes the space at birth (registry.go's durability ladder)
 	// so a free space never spends a single awake window on the streaming rung.
 	Replication string `json:"replication,omitempty"`
+	// HomeRegion is the space's placement region (multi-edge Phase 1,
+	// docs/multi-edge.md): the mesh owns a space on a box whose LCHAT_MESH_REGION
+	// matches its home_region (mesh.candidatesFor), so relocating a space is just
+	// a home_region flip. The cloud provisioner stamps its own LCHAT_CLOUD_REGION
+	// here at create; "" (the default) keeps the space region-agnostic — hashed
+	// across the whole fleet exactly as before regions existed.
+	HomeRegion string `json:"home_region,omitempty"`
 }
 
 // controlErr is the wire error shape: a stable machine code plus a human
@@ -578,6 +585,11 @@ func (c *controld) createHandler(w http.ResponseWriter, r *http.Request) {
 		PushRelayToken: req.PushRelayToken,
 		Entitlement:    req.Entitlement,
 		Replication:    strings.ToLower(strings.TrimSpace(req.Replication)),
+		// Placement region (multi-edge Phase 1): recorded on the registry row,
+		// where the mesh reads it to place the space (control.go registerInstance
+		// → registry.go). TrimSpace only — region is matched case-sensitively
+		// against LCHAT_MESH_REGION (mesh.go), never lower-cased.
+		HomeRegion: strings.TrimSpace(req.HomeRegion),
 		// Hibernate-by-default (#550): with LCHAT_CONTROL_HIBERNATE_CREATES=1
 		// every provisioner-created space is born activator-managed — the
 		// create's public-readiness probe is its one (first) wake, minting the
