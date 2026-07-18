@@ -36,7 +36,20 @@
     display: flex; align-items: center; justify-content: center; gap: 8px;
     background: #000; color: #fff;
     border: 1px solid light-dark(#000, rgba(255,255,255,.28));
+    position: relative; /* anchors the loading ring */
   }
+  /* Tapping Apple hands the page away — the wait needs a face. Reduced
+     motion keeps a static ring (progress must still be visible). */
+  .apple-btn.loading { color: transparent; }
+  .apple-btn.loading svg { opacity: 0; }
+  .apple-btn.loading::after {
+    content: ""; position: absolute; inset: 0; margin: auto;
+    width: 18px; height: 18px; border-radius: 50%;
+    border: 2px solid rgba(255,255,255,.35); border-top-color: #fff;
+    animation: apple-spin .8s linear infinite;
+  }
+  @keyframes apple-spin { to { transform: rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) { .apple-btn.loading::after { animation: none; } }
   .apple-btn svg { display: block; flex: none; }
   .passkey-link {
     background: none; border: none; padding: 6px 0; font: inherit;
@@ -69,6 +82,21 @@
   #vault-sealed { margin-top: 6px; }
   #vault-sealed button { width: 100%; }
   /* The reassurance sits OUTSIDE the card, under it. */
+  .cookie-ask { text-align: center; margin: 8px 0 0; }
+  .cookie-ask button {
+    background: none; border: none; padding: 4px 8px; cursor: pointer;
+    color: var(--muted); font-size: 13px; text-decoration: underline;
+  }
+  #cookie-dialog {
+    border: none; border-radius: 22px; padding: 26px 28px; max-width: 380px;
+    background: var(--panel); color: inherit; text-align: center;
+    box-shadow: 0 18px 50px var(--shadow);
+  }
+  #cookie-dialog::backdrop { background: rgba(0, 0, 0, .35); }
+  #cookie-dialog h2 { margin: 0 0 10px; font-size: 20px; }
+  #cookie-dialog p { margin: 0 0 10px; line-height: 1.45; }
+  #cookie-dialog .cookie-small { color: var(--muted); font-size: 13px; }
+  #cookie-close { margin-top: 6px; }
   .reassure {
     max-width: 360px; text-align: center; margin: 16px auto 0;
     color: var(--muted); font-size: 13px; line-height: 1.45;
@@ -589,7 +617,7 @@
                placeholder="you@example.com" aria-label="Your email address">
         <button id="email-send" type="submit">Send code</button>
       </form>
-      <p class="anchor-note">We never keep your email address. No spam, ever.</p>
+      <p class="anchor-note" id="email-note">We never keep your email address. No spam, ever.</p>
       <form id="email-code-form" class="hidden">
         <input id="email-code" type="text" required inputmode="numeric" pattern="[0-9]{6}"
                maxlength="6" autocomplete="one-time-code" placeholder="6-digit code"
@@ -737,6 +765,13 @@
 <!-- Reassurance lives outside the card, under it; hidden once signed in. -->
 <p class="reassure" id="reassure">No signup required, we don't store any personal
   details. We can't spam what we don't have.</p>
+<p class="cookie-ask"><button id="cookie-ask" type="button">Where's the cookie banner?</button></p>
+<dialog id="cookie-dialog" aria-labelledby="cookie-title">
+  <h2 id="cookie-title">There isn't one.</h2>
+  <p>There are no cookies. We're not tracking you. We don't want your data.</p>
+  <p class="cookie-small">This page keeps your sign-in on your own device — and nothing about you anywhere else.</p>
+  <button id="cookie-close" type="button" class="secondary">Nice</button>
+</dialog>
 <!-- The demo offer (demo.go) lives OUTSIDE the sign-in card — it isn't a
      sign-in. Its own tinted card: below everything on narrow screens, a
      tilted flap peeking out beside the main card on wide ones (see

@@ -296,6 +296,10 @@ async function createPasskey() {
 // bounces back to this page instead of the native apps' custom scheme, and
 // parked in sessionStorage for the return check.
 function startAppleSignIn() {
+  // The whole page is about to hand over to Apple — show it on the button.
+  const appleBtn = $("apple-signin");
+  appleBtn.disabled = true;
+  appleBtn.classList.add("loading");
   const rand = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
   const st = "web." + rand;
   sessionStorage.setItem("home_siwa_state", st);
@@ -342,6 +346,8 @@ function openEmailDoor() {
 function resetEmailDoor() {
   $("email-door").classList.add("hidden");
   $("email-code-form").classList.add("hidden");
+  $("email-form").classList.remove("hidden");
+  $("email-note").classList.remove("hidden");
   $("email-addr").value = "";
   $("email-code").value = "";
 }
@@ -366,7 +372,10 @@ async function sendEmailCode(e) {
     });
     // The server answers the same 200 known-or-not (no enumeration), so this
     // line is honest for everyone.
+    // The code step takes the address step's PLACE — not a row below it.
     setStatus("Check your email for a 6-digit code.", "");
+    $("email-form").classList.add("hidden");
+    $("email-note").classList.add("hidden");
     $("email-code-form").classList.remove("hidden");
     setSignedOutBusy(false);
     $("email-code").focus();
@@ -1750,6 +1759,18 @@ $("signin").addEventListener("click", () => signIn().catch(onSignInError));
 $("create-passkey").addEventListener("click", () => createPasskey().catch(onCreatePasskeyError));
 $("unlock-passkey").addEventListener("click", () => signIn().catch(onSignInError));
 $("apple-signin").addEventListener("click", startAppleSignIn);
+// Coming BACK from Apple (bfcache restore) must not strand a spinning button.
+window.addEventListener("pageshow", (e) => {
+  if (!e.persisted) return;
+  const appleBtn = $("apple-signin");
+  appleBtn.disabled = false;
+  appleBtn.classList.remove("loading");
+});
+$("cookie-ask").addEventListener("click", () => $("cookie-dialog").showModal());
+$("cookie-close").addEventListener("click", () => $("cookie-dialog").close());
+$("cookie-dialog").addEventListener("click", (e) => {
+  if (e.target === $("cookie-dialog")) $("cookie-dialog").close(); // backdrop tap
+});
 $("email-signin").addEventListener("click", openEmailDoor);
 $("email-back").addEventListener("click", closeEmailDoor);
 $("email-form").addEventListener("submit", sendEmailCode);
