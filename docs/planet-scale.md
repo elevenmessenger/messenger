@@ -400,7 +400,11 @@ a seam). Build triggers are events, not dates.
 - **Multi-region / `home_region`** — one write region per space, wakes
   deterministic, relocation *while hibernated* (copy the prefix, flip the
   field, next wake claims the lease elsewhere). The field exists; nothing
-  keys on it. Trigger: member-latency data from a real non-EU/US cohort.
+  keys on it. Trigger: member-latency data from a real non-EU/US cohort. The
+  full design that builds on this — region as a *mutable property* (not encoded
+  in the address), stable-address relocation, and multi-edge replication, with
+  the append-only/CRDT reasoning that makes it tractable — is
+  **`docs/multi-edge.md`** (agreed direction, 2026-07-18).
 - **The co-op / provider seam** — `provider` as a real interface with
   ourselves as provider #1, the Hetzner box formalized as #2, escrow replicas
   in storage the provider doesn't control. Federation without a federation
