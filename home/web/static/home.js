@@ -35,9 +35,12 @@ import { startHomeLoader, finishHomeLoader } from "/static/bootscene.js";
 import { BANDS, bandName, bandsOffered, tierForBand, regionCurrency, approxLocal, capNote } from "/static/fx.js";
 
 // ---- session state ----------------------------------------------------------
-// Session-only on purpose (the design doc's web default): closing the tab
-// forgets the DEK and link token, so signing in on a shared computer doesn't
-// durably enrol it. A "trust this browser" persistence opt-in comes later.
+// The identity-vs-key split, applied to persistence (stay signed in, Option
+// A): the link TOKEN outlives the tab — it also lives in localStorage with a
+// 30-day rolling expiry, so a cold open lands signed in — but the DEK never
+// does: it stays sessionStorage-only, so closing the tab always re-seals the
+// list and a stolen disk yields membership, never plaintext. Cold opens land
+// on the sealed-vault prompt; the passkey ceremony stays the only way in.
 const state = {
   get token() { return sessionStorage.getItem("home_token") || ""; },
   set token(v) { sessionStorage.setItem("home_token", v); },
@@ -48,6 +51,37 @@ const state = {
 };
 let vault = null;     // { obj, keys, version } once unlocked
 let dekKey = null;    // the imported CryptoKey
+
+// The persisted session, two localStorage keys: home_session (JSON {token,
+// method}) and home_session_expires (plain epoch-ms, a separate key so the
+// inline pre-paint gate can check it without JSON parsing). The expiry ROLLS:
+// any boot that accepts the session re-persists, buying another 30 days.
+const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+
+function persistSession(token, method) {
+  try {
+    localStorage.setItem("home_session", JSON.stringify({ token, method }));
+    localStorage.setItem("home_session_expires", String(Date.now() + SESSION_TTL_MS));
+  } catch { /* private mode — the sign-in stays tab-only, as before */ }
+}
+
+function clearPersistedSession() {
+  try {
+    localStorage.removeItem("home_session");
+    localStorage.removeItem("home_session_expires");
+  } catch { /* nothing to clear */ }
+}
+
+// persistedSession reads the stored {token, method} while it's still live —
+// null when absent, expired, or unreadable. Pure read; the boot path bumps
+// the expiry only once the token has actually been accepted.
+function persistedSession() {
+  try {
+    const exp = Number(localStorage.getItem("home_session_expires") || "");
+    const s = JSON.parse(localStorage.getItem("home_session") || "null");
+    return s && s.token && exp > Date.now() ? s : null;
+  } catch { return null; }
+}
 
 // ---- tiny DOM helpers ---------------------------------------------------------
 
@@ -204,6 +238,7 @@ async function signIn() {
   state.token = token;
   state.credId = credId;
   markSignedIn("passkey");
+  persistSession(token, "passkey");
   const got = await fetchBlob(token);
   if (!got) {
     // Zero spaces is a SUCCESS state, not a dead end: land in the normal
@@ -269,6 +304,7 @@ async function createPasskey() {
   state.token = reg.token;
   state.credId = reg.credId;
   markSignedIn("passkey"); // register/finish is a sign-in too (#1112)
+  persistSession(reg.token, "passkey");
 
   const kek = await kekFromPRF(reg.prf);
   dekKey = await generateDEK();
@@ -361,6 +397,7 @@ async function finishSiwa(idToken) {
       body: JSON.stringify({ identity_token: idToken }),
     });
     markSignedIn("apple");
+    persistSession(res.token, "apple");
     await enterAnchorSession(res); // renders the landing beneath the cover
   } catch {
     // No brand moment for a sign-in that didn't happen: lift straight to
@@ -377,8 +414,10 @@ async function finishSiwa(idToken) {
   document.documentElement.classList.remove("siwa-wait"); // ring → lockup
   $("app-loading").classList.add("brand-in");
   setTimeout(() => {
+    // .arrive stays on while the vault is visible — swapping the computed
+    // animation-name back to .screen's live would RESTART the entry fade
+    // (the after-flash); it comes off in hideVault, under display:none.
     $("vault").classList.add("arrive");
-    setTimeout(() => $("vault").classList.remove("arrive"), 600); // one-shot — reopens don't replay it
     finishHomeLoader({ immediate: true });
   }, reduced ? 0 : 850); // 400ms brand fade + 450ms dwell
 }
@@ -461,6 +500,7 @@ async function verifyEmailCode(e) {
       body: JSON.stringify({ email, code }),
     });
     markSignedIn("email");
+    persistSession(res.token, "email");
     await enterAnchorSession(res);
     setSignedOutBusy(false);
   } catch (err) {
@@ -508,18 +548,21 @@ function showSealedVault() {
 
 // ---- sign out -----------------------------------------------------------------
 
-// signOut forgets this browser's session — the link token and DEK held only in
-// sessionStorage — and returns to the signed-out landing. It doesn't revoke the
-// passkey or touch the backup: signing back in is one tap. (Revoking a device
-// is a separate, ceremony-gated action.)
+// signOut forgets this browser's session — the tab's token and DEK, and the
+// persisted stay-signed-in token — and returns to the signed-out landing. It
+// doesn't revoke the passkey or touch the backup: signing back in is one tap.
+// (Revoking a device is a separate, ceremony-gated action.) The #1112
+// last-used marker deliberately survives: a returning person is still
+// returning.
 function signOut() {
   sessionStorage.removeItem("home_token");
   sessionStorage.removeItem("home_dek");
   sessionStorage.removeItem("home_cred");
+  clearPersistedSession();
   vault = null;
   dekKey = null;
   provisioned = null; // the ledger read is per-sign-in
-  $("vault").classList.add("hidden");
+  hideVault();
   $("create").classList.add("hidden");
   $("upgrade").classList.add("hidden");
   $("claim").classList.add("hidden");
@@ -538,6 +581,16 @@ function signOut() {
 }
 
 // ---- spaces list --------------------------------------------------------------
+
+// hideVault parks the spaces screen for a sibling screen (or sign-out). The
+// siwa-arrival class comes off HERE, under display:none where it's free —
+// removing it while the vault is visible changes the computed animation-name
+// back to .screen's, and a changed name RESTARTS the entry animation on an
+// already-visible card (Paul's after-flash).
+function hideVault() {
+  $("vault").classList.add("hidden");
+  $("vault").classList.remove("arrive");
+}
 
 // Creating a space is offered to any signed-in account — an empty list is a
 // success state and the + is its way forward, so the affordance never hides
@@ -1008,7 +1061,7 @@ let fxSnapshot = null; // {date, rates} once /api/fx answers; null before
 // openUpgrade shows the plan picker for one space. The payment itself is
 // Stripe's hosted page; this screen only chooses the plan and hands off.
 function openUpgrade(s) {
-  $("vault").classList.add("hidden");
+  hideVault();
   $("upgrade").classList.remove("hidden");
   $("upgrade-host").textContent = hostOf(s.url);
   upgradeStatus("");
@@ -1190,7 +1243,7 @@ function consumeClaimLink() {
 // provisioner's answers (quota, not-a-demo, expired) are member-facing and
 // shown verbatim, so asking twice would only add a failure mode.
 function openClaim(host) {
-  $("vault").classList.add("hidden");
+  hideVault();
   $("claim").classList.remove("hidden");
   $("claim-host").textContent = host;
   claimStatus("");
@@ -1454,7 +1507,7 @@ function openCreate() {
   $("new-space-result").classList.add("hidden");
   $("create-back").classList.remove("hidden");
   spaceStatus("");
-  $("vault").classList.add("hidden");
+  hideVault();
   $("create").classList.remove("hidden");
   const f = ensureFader();
   f.reset();
@@ -1488,7 +1541,7 @@ let sternShell = false;
 function openArchive() {
   clearUndo();
   archiving = null;
-  $("vault").classList.add("hidden");
+  hideVault();
   $("archive-stern").classList.add("hidden");
   $("archive-checking").classList.add("hidden");
   $("archive-main").classList.remove("hidden");
@@ -1844,9 +1897,11 @@ $("email-code-form").addEventListener("submit", verifyEmailCode);
 // (siwa.go's trampoline — the fragment never reaches the server). The state
 // must match the one this tab minted before leaving for Apple; the hash is
 // cleared either way, so a reload can't replay the token.
+let siwaBooting = false; // claims the boot — the cold-open path below stands down
 {
   const m = location.hash.match(/^#siwa=([^&]*)&state=([^&]*)$/);
   if (m) {
+    siwaBooting = true;
     // The pre-paint gate already put the waiting face up (html.siwa-wait) —
     // the clean card never shows.
     history.replaceState(null, "", location.pathname + location.search);
@@ -1924,4 +1979,29 @@ if (state.token && state.dek) {
     } catch { /* token or DEK went stale; the button still works */ }
     finally { finishHomeLoader(); }
   })();
+} else if (!siwaBooting) {
+  // The cold open (stay signed in, Option A): no tab session, but a live
+  // persisted token in localStorage. Adopt it and land exactly like an anchor
+  // sign-in — the sealed prompt when a blob exists, the empty list when not;
+  // the DEK was never persisted, so the passkey ceremony stays the only way
+  // to plaintext. Acceptance rolls the 30-day expiry; a REJECTED token
+  // (revoked server-side) clears the persisted session and falls to the
+  // doors — a flaky network doesn't, it just gets this boot no further.
+  // Every path lifts the pre-paint cover.
+  const saved = persistedSession();
+  if (saved) {
+    (async () => {
+      try {
+        await enterAnchorSession({ token: saved.token, created: false });
+        persistSession(saved.token, saved.method); // accepted — another 30 days
+      } catch (e) {
+        if (/\b401\b/.test((e && e.message) || "")) clearPersistedSession();
+      } finally { finishHomeLoader(); }
+    })();
+  } else if (document.documentElement.classList.contains("booting")) {
+    // The gate raised the cover for a session that didn't survive the read
+    // (expired between frames, or unparseable) — tidy up and lift to the doors.
+    clearPersistedSession();
+    finishHomeLoader();
+  }
 }
