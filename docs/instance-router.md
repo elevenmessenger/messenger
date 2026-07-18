@@ -329,6 +329,7 @@ used to be env now lives:
 CREATE TABLE routes (
   host             TEXT PRIMARY KEY,
   kind             TEXT NOT NULL,   -- 'instance' (messenger, lifecycle-managed) | 'service' (home, push, …)
+                                    -- | 'hooks' (an instance's in.<host> webhook-ingest sidecar, add-hooks)
   socket           TEXT NOT NULL,   -- unix socket the router proxies to
   status           TEXT NOT NULL,   -- pending|creating|starting|issuing|ready|failed
   last_error       TEXT,
@@ -342,6 +343,16 @@ CREATE TABLE routes (
   created_at       INTEGER
 );
 ```
+
+🤖 The `hooks` kind is how incoming webhooks reach an instance (issue #610,
+`docs/webhooks.md`): `lchat add-hooks <host>` registers `in.<host>` →
+`/run/lchat/<host>-hooks.sock`, where `lchat-hooks@<host>` (the webhook-ingest
+sidecar) listens. No router code special-cases it — it's an ordinary route.
+TLS rides the per-host autocert path (the `*.domain` wildcard cert covers one
+label only; wildcard DNS resolves two labels down with no zone change), so an
+11ch.at space needs no DNS work; a custom-domain space's owner adds an
+`in.<host>` record. `lchat remove <host>` deletes the `in.<host>` row (and,
+with `--stop`, the hooks unit) along with the instance's.
 
 ### Per-instance config: a per-instance EnvironmentFile
 

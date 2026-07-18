@@ -1,6 +1,6 @@
 // Tests for text formatting (link detection, file sizes).  node test/format.test.mjs
 import assert from "node:assert/strict";
-import { tokenizeText, richTokens, blockTokens, firstLink, formatBytes, replySnippet, emojiOnlyCount, typingSummary, autoGroupTitle, nameList, membershipLine, youtubeId, changelogParagraphs } from "../web/static/format.js";
+import { tokenizeText, richTokens, blockTokens, firstLink, formatBytes, replySnippet, emojiOnlyCount, typingSummary, autoGroupTitle, nameList, membershipLine, youtubeId, changelogParagraphs, formatCountdown } from "../web/static/format.js";
 import { emojify, emojiMatches } from "../web/static/emoji.js";
 
 let failures = 0;
@@ -471,6 +471,50 @@ await test("emphasis markers around a URL never ride into the href", () => {
   const link2 = toks2.find((t) => t.href);
   assert.equal(link2.text, "https://docs.github.com/rest/issues#list");
   assert.ok(!link2.href.endsWith("*"));
+});
+
+await test("formatCountdown: whole units, ceiled, never optimistic", () => {
+  const MIN = 60000;
+  assert.equal(formatCountdown(0), "under a minute");
+  assert.equal(formatCountdown(30 * 1000), "under a minute");
+  assert.equal(formatCountdown(MIN), "under a minute");
+  assert.equal(formatCountdown(MIN + 1), "2m"); // ceil: the label outlives the space, not vice versa
+  assert.equal(formatCountdown(45 * MIN), "45m");
+  assert.equal(formatCountdown(59 * MIN), "59m");
+  assert.equal(formatCountdown(59 * MIN + 1), "1h"); // 59m + a tick ceils to the hour
+  assert.equal(formatCountdown(60 * MIN), "1h");
+  assert.equal(formatCountdown(60 * MIN + 1), "1h 1m");
+  assert.equal(formatCountdown(23 * 60 * MIN + 40 * MIN), "23h 40m");
+  assert.equal(formatCountdown(24 * 60 * MIN), "24h");
+});
+
+await test("bare domains glued mid-token stay plain (the lookbehind rule)", () => {
+  // Mid-word, email, and mid-hyphenated-token candidates never link — and a
+  // hyphenated host still links whole, from its clean start.
+  assert.ok(!tokenizeText("x_aaa.com").some((t) => t.href));
+  // Glued after a stray hyphen counts as mid-token too (deliberate: hyphens
+  // are part of the candidate's own charset, so they bound it on both sides).
+  assert.ok(!tokenizeText("see -a.com").some((t) => t.href));
+  const hy = tokenizeText("try my-site.com now").find((t) => t.href);
+  assert.equal(hy && hy.text, "my-site.com");
+  assert.equal(roundtrip("x_aaa.com and my-site.com"), "x_aaa.com and my-site.com");
+});
+
+await test("tokenizing a huge unbroken paste is linear, not quadratic (the render-freeze regression)", () => {
+  // A pasted key/hash/log line is one long run of word chars. The bare-domain
+  // scan used to make a fresh full-run attempt at every position — O(n²),
+  // seconds of locked main thread per render at message-size (~45k chars).
+  // The lookbehind fails mid-run starts in O(1); 256k chars must be instant.
+  // The 2s bound is ~50× the observed linear time and ~1/40th of quadratic —
+  // generous for slow CI, unmissable if the regression returns.
+  const runs = ["a".repeat(256000), "a-".repeat(128000), "5".repeat(256000)];
+  const t0 = performance.now();
+  for (const s of runs) {
+    tokenizeText(s);
+    richTokens(s);
+  }
+  const ms = performance.now() - t0;
+  assert.ok(ms < 2000, `expected linear-time tokenize, took ${ms.toFixed(0)}ms`);
 });
 
 console.log(failures === 0 ? "\nALL PASSED" : `\n${failures} FAILED`);

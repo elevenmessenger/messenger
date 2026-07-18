@@ -11,6 +11,9 @@
   var code = q.get("code");
   var state = q.get("state");
   var error = q.get("error");
+  // Billing flow (paid access levels): the broker already exchanged the code
+  // and hands back only the connected-account id — no code, no token.
+  var billingAccount = q.get("billing_account");
   if (window.opener) {
     try {
       window.opener.postMessage({ source: "lchat-oauth", code: code, state: state, error: error }, location.origin);
@@ -20,10 +23,12 @@
   }
   try {
     var pend = JSON.parse(sessionStorage.getItem("lchat_oauth") || "null");
-    if (error || !code) {
-      sessionStorage.setItem("lchat_oauth", JSON.stringify({ service: pend && pend.service, error: error || "no code" }));
+    if (error || (!code && !billingAccount)) {
+      // Keep the billing flag so the completion can word the failure right.
+      sessionStorage.setItem("lchat_oauth", JSON.stringify({ service: pend && pend.service, billing: pend && pend.billing, error: error || "no code" }));
     } else if (pend && pend.state === state) {
-      pend.code = code;
+      if (code) pend.code = code;
+      if (billingAccount) pend.billingAccount = billingAccount;
       sessionStorage.setItem("lchat_oauth", JSON.stringify(pend));
     }
   } catch (e) {}

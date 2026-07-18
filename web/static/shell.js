@@ -48,7 +48,7 @@ import {
   capAllows,
   appReloadMessage,
 } from "/static/ui.js";
-import { richTokens, blockTokens, firstLink, replySnippet, formatBytes, autoGroupTitle, nameList, membershipLine, emojiOnlyCount, youtubeId, relTime } from "/static/format.js";
+import { richTokens, blockTokens, firstLink, replySnippet, formatBytes, autoGroupTitle, nameList, membershipLine, emojiOnlyCount, youtubeId, relTime, formatCountdown } from "/static/format.js";
 import { emojify, emojiMatches } from "/static/emoji.js";
 import { startBootScene, finishBootScene } from "/static/bootscene.js";
 import { processImage, videoMeta } from "/static/media.js";
@@ -129,6 +129,7 @@ import "/static/apps/stripe.js";
 import "/static/apps/hubspot.js";
 import "/static/apps/github.js";
 import "/static/apps/linear.js";
+import "/static/apps/webhook-monitor.js";
 import { openThreadView } from "/static/apps/views.js"; // views: bot-created data surfaces (docs/views.md); also registers the app
 import "/static/apps/emoji.js"; // /emoji — the command-panel reference app
 import "/static/apps/gif.js"; // /gif — Giphy search in a command panel (bring-your-own key; posts via ctx.host.gif)
@@ -137,6 +138,7 @@ import { startSetup } from "/static/apps/setup.js"; // the first-run setup conve
 import { startWelcome } from "/static/apps/welcome.js"; // the joiner welcome conversation (also registers its app)
 import { planQuickForm } from "/static/quickform.js"; // "Fill in a form instead" — values → verbs+records
 import "/static/apps/admin.js"; // the admin panel (admin-only; opened via /admin or setup's chip)
+import "/static/apps/webhooks.js"; // incoming-webhooks management (admin-only; /webhooks — docs/webhooks.md)
 import "/static/apps/appstudio.js"; // make + manage your own member apps (docs/member-apps.md)
 import { openMemoryPanel } from "/static/apps/memory.js"; // /memory — the AI-memory scratchpad (docs/eleven-memory.md)
 import { setHost as setChatAppHost, setConnected as setChatAppConnected, appendNotice, setNoticeTyping, feedGlideToBottom, scrollToMessage, repaintMentionsOf } from "/static/apps/chat.js";
@@ -2657,6 +2659,76 @@ function renderApp() {
     );
   }
 
+  // Demo countdown band (docs/demo-spaces.md): a demo space wears its 24-hour
+  // death across the top — disclosed from the first second, with the one happy
+  // exit (claim it into an account, on the home page) a tap away. The boot-time
+  // flag only says "born a demo": a claim flips the ledger WITHOUT restarting
+  // this instance, so the HOME server's live status decides whether the band
+  // shows at all, and hides it when the user comes back from claiming.
+  if (window.__entitlement === "demo" && window.__homeOrigin && !embed) {
+    const banner = document.getElementById("demo-banner");
+    const text = document.createElement("span");
+    text.className = "demo-banner-text";
+    let ticker = 0;
+    const dismiss = () => {
+      banner.classList.add("hidden");
+      if (ticker) clearInterval(ticker);
+      ticker = 0;
+    };
+    const paint = (expiresAt) => {
+      const left = expiresAt ? expiresAt * 1000 - Date.now() : NaN;
+      if (Number.isNaN(left)) {
+        text.textContent = "This is a demo space — it disappears 24 hours after it was created.";
+      } else if (left <= 0) {
+        text.textContent = "This demo has ended — the space will disappear shortly.";
+        banner.classList.add("demo-over");
+      } else {
+        text.textContent = "This is a demo space — it disappears in " + formatCountdown(left) + ".";
+      }
+    };
+    const check = async () => {
+      let expiresAt = 0; // unix seconds; 0 = status unreachable (generic copy)
+      try {
+        const res = await fetch(
+          window.__homeOrigin + "/api/spaces/demo-status?host=" + encodeURIComponent(location.host),
+        );
+        if (!res.ok) throw new Error();
+        const body = await res.json();
+        if (!body.demo) return dismiss(); // claimed — the space is safe now
+        expiresAt = body.expires_at || 0;
+      } catch {
+        /* home unreachable — the death is still the contract; show the band */
+      }
+      if (!banner.contains(text)) {
+        banner.append(text);
+        // Claiming is free (not a purchase), but the native wrappers keep all
+        // account plumbing out-of-app for now — same posture as Upgrade above.
+        if (!inNativeWrapper) {
+          const keep = document.createElement("a");
+          keep.className = "demo-banner-keep";
+          keep.textContent = "Keep this space";
+          keep.href = window.__homeOrigin + "/#claim=" + encodeURIComponent(location.host);
+          keep.target = "_blank";
+          keep.rel = "noopener";
+          banner.append(keep);
+        }
+      }
+      paint(expiresAt);
+      banner.classList.remove("hidden");
+      if (ticker) clearInterval(ticker);
+      if (expiresAt) ticker = setInterval(() => paint(expiresAt), 30_000);
+    };
+    check();
+    // The claim happens in another tab; re-check when this one comes back into
+    // view so the band vanishes the moment the space is actually theirs.
+    // (renderApp can re-mount the template — a listener over a replaced band
+    // retires itself via isConnected.)
+    document.addEventListener("visibilitychange", () => {
+      if (!banner.isConnected) return;
+      if (document.visibilityState === "visible" && !banner.classList.contains("hidden")) check();
+    });
+  }
+
   // Notifications toggle (hidden where push isn't usable, e.g. iOS before install).
   const notif = document.getElementById("menu-notif");
   const refreshNotif = async () => {
@@ -4183,10 +4255,64 @@ function openAuthorize(service, cfg, cap) {
   return { ok: true };
 }
 
+// The billing variant of openAuthorize: a space ADMIN connects the space's
+// Stripe account for paid access levels. Same broker + consent trip, but the
+// state's "billing." marker asks the broker to finish the exchange itself and
+// hand back ONLY the connected-account id — no token ever reaches the browser
+// or the server. Direct charges authenticate with the platform key + that id,
+// which is the same non-secret string admins used to paste by hand.
+function openBillingAuthorize(cfg) {
+  if (!session.userPriv) return { ok: false, error: "connecting Stripe isn't supported in the native app yet" };
+  if (!cfg || !cfg.client_id || !cfg.authorize_url || !cfg.redirect_uri)
+    return { ok: false, error: "Stripe isn't set up for OAuth on this server yet" };
+  const nonce = bytesToB64url(crypto.getRandomValues(new Uint8Array(16)));
+  const state = bytesToB64url(new TextEncoder().encode(location.origin)) + ".billing." + nonce;
+  sessionStorage.setItem("lchat_oauth", JSON.stringify({ service: "stripe", state, billing: true }));
+  let url =
+    `${cfg.authorize_url}?response_type=code&client_id=${encodeURIComponent(cfg.client_id)}` +
+    `&redirect_uri=${encodeURIComponent(cfg.redirect_uri)}&state=${encodeURIComponent(state)}`;
+  if (Array.isArray(cfg.scopes) && cfg.scopes.length) url += `&scope=${encodeURIComponent(cfg.scopes.join(" "))}`;
+  location.assign(url);
+  return { ok: true };
+}
+
 // On the way back (the app booted at "/" after the callback stashed the code),
 // finish the exchange. Runs on ws.onopen when roster/threads are loaded; no-ops
 // unless there's a returned code waiting. Idempotent — clears the pending entry.
 async function completeOAuthReturn() {
+  // Billing return first: nothing to exchange (the broker already did) — just
+  // link the account id under THIS admin session. postBillingAccount is
+  // tierAdmin-gated, so a non-admin session can't complete a link.
+  {
+    let pend;
+    try {
+      pend = JSON.parse(sessionStorage.getItem("lchat_oauth") || "null");
+    } catch {
+      pend = null;
+    }
+    if (pend && pend.billing) {
+      sessionStorage.removeItem("lchat_oauth");
+      let text;
+      if (pend.error || !pend.billingAccount) {
+        text = "Stripe connection cancelled.";
+      } else {
+        try {
+          const r = await fetch("/api/admin/billing/account", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ token: session.token, account: pend.billingAccount }),
+          });
+          text = r.ok
+            ? "Stripe account connected — you can price your levels now."
+            : `Couldn't save the Stripe account (${(await r.json().catch(() => ({}))).error || r.status}).`;
+        } catch {
+          text = "Couldn't save the Stripe account — try again.";
+        }
+      }
+      window.dispatchEvent(new CustomEvent("lchat:billing-changed", { detail: { text } }));
+      return;
+    }
+  }
   let pend;
   try {
     pend = JSON.parse(sessionStorage.getItem("lchat_oauth") || "null");
@@ -5263,6 +5389,28 @@ setElevenTour(async () => {
 // capabilities it drives. Admin writes authenticate with the member's own device
 // token — the server accepts it because their user holds the admin role.
 const adminAuth = () => ({ Authorization: "Bearer " + session.token, "Content-Type": "application/json" });
+// hookIngestURL: where a webhook's requests land — the in.<host> ingest origin
+// (docs/webhooks.md), derived from the page host so custom domains follow.
+// The server can override the derivation via ingest_base on /api/hooks/service
+// (LCHAT_HOOKS_BASE — local dev runs the sidecar on a bare port, no router),
+// cached here by fetchHooksService, which every webhook surface calls first.
+let hooksIngestBase = "";
+let hooksServiceFetched = false;
+const hookIngestURL = (secret) => `${hooksIngestBase || `https://in.${location.host}`}/h/${secret}`;
+// fetchHooksService: the hooks sidecar's service identity ({user_id, public_key},
+// {} when none is provisioned) — the seal target for webhook definitions.
+async function fetchHooksService() {
+  try {
+    const r = await fetch(`/api/hooks/service?token=${encodeURIComponent(session.token)}`);
+    if (!r.ok) return null;
+    const svc = await r.json();
+    if (svc && typeof svc.ingest_base === "string") hooksIngestBase = svc.ingest_base;
+    hooksServiceFetched = true;
+    return svc;
+  } catch {
+    return null;
+  }
+}
 // setGroup clears any field it isn't sent, so writes always carry the full
 // current trio (name + admin name + contact email) with one field changed.
 // Returns "ok" | "invalid" (the server rejected the value) | "error" (auth /
@@ -5298,6 +5446,103 @@ setSetupBridge({
     const me = document.getElementById("me-avatar");
     if (me) paintAvatar(me, session.name, () => avatarFor(myUserId));
     await publishMyLabel();
+  },
+  // ---- Incoming webhooks (#610, docs/webhooks.md) ----
+  // The Webhooks app is pure UI; everything key-shaped happens here. Creation
+  // is the whole client half of the design: mint the webhook's keypair, wrap
+  // the target thread's key to it, register it, then seal its private key +
+  // token + URL secret to the SIDECAR's service identity — the server stores
+  // only ciphertext, and the URL is known (and shown) instantly.
+  hooksService: fetchHooksService,
+  // The threads a webhook can feed: groups I'm in whose key I hold (I must
+  // wrap it), with the space thread offered separately by the app.
+  hooksTargets: async () =>
+    threads
+      .filter((t) => t.kind === "group" && threadKeyB64[t.id])
+      .map((t) => ({ id: t.id, name: threadName[t.id] || "Unnamed group" })),
+  hooksCreate: async ({ name, ns, threadId, space }) => {
+    try {
+      const svc = await fetchHooksService();
+      if (!svc || !svc.public_key) return { error: "Webhooks aren't set up on this space yet." };
+      if (!instanceKey) return { error: "Your keys are still syncing — try again in a moment." };
+      let tid = threadId;
+      if (space) {
+        tid = await resolveSpaceThread();
+        if (!tid) return { error: "The space thread isn't ready yet — try again in a moment." };
+      }
+      const keyB64 = threadKeyB64[tid];
+      if (!keyB64) return { error: "You need that chat's key loaded to point a webhook at it — open the chat once first." };
+      const kp = await generateUserKeypair();
+      const wrapped = await wrapThreadKey(keyB64, kp.publicKey);
+      const r = await fetch("/api/hooks", {
+        method: "POST",
+        headers: adminAuth(),
+        body: JSON.stringify({ name, public_key: kp.publicKey, thread_id: tid, wrapped }),
+      });
+      if (!r.ok) return { error: `The server refused the webhook (status ${r.status}).` };
+      const created = await r.json();
+      const secret = randomSecret();
+      // Field names are wire format with the Go sidecar (internal/hooks
+      // Definition) — change them only together.
+      const def_blob = await sealForPub(svc.public_key, {
+        v: 1,
+        id: created.id,
+        user_id: created.user_id,
+        name,
+        ns,
+        thread_id: tid,
+        secret,
+        token: created.token,
+        priv: kp.privateKey,
+      });
+      const meta_blob = await encrypt(instanceKey, { v: 1, name, ns, thread_id: tid, secret, space: !!space });
+      const r2 = await fetch(`/api/hooks/${encodeURIComponent(created.id)}/blobs`, {
+        method: "PUT",
+        headers: adminAuth(),
+        body: JSON.stringify({ def_blob, meta_blob }),
+      });
+      if (!r2.ok) return { error: "Created, but storing its definition failed — remove it and try again." };
+      return { ok: true, url: hookIngestURL(secret) };
+    } catch (e) {
+      console.error("webhook create failed:", e);
+      return { error: "Couldn't create the webhook." };
+    }
+  },
+  hooksList: async () => {
+    try {
+      // URLs below need the (possibly overridden) ingest base — warm it once.
+      if (!hooksServiceFetched) await fetchHooksService();
+      const r = await fetch("/api/hooks", { headers: adminAuth() });
+      if (!r.ok) return null;
+      const { hooks } = await r.json();
+      const out = [];
+      for (const h of hooks || []) {
+        const row = { id: h.id, deployed: (h.deployed_at || 0) > 0 };
+        if (h.meta_blob && instanceKey) {
+          try {
+            const meta = await decrypt(instanceKey, h.meta_blob);
+            row.name = meta.name;
+            row.ns = meta.ns;
+            row.url = hookIngestURL(meta.secret);
+            row.target = meta.space ? "the whole space" : threadName[meta.thread_id] || "a group chat";
+          } catch {
+            row.name = "(unreadable webhook)";
+          }
+        }
+        out.push(row);
+      }
+      return out;
+    } catch {
+      return null;
+    }
+  },
+  hooksRemove: async (id) => {
+    try {
+      const r = await fetch(`/api/hooks/${encodeURIComponent(id)}`, { method: "DELETE", headers: adminAuth() });
+      return r.ok;
+    } catch {
+      return false;
+    }
   },
   // ---- Moderation (issue #578): report queue + audit log ----
   // The Admin app is pure UI; everything key- or name-shaped happens here.
@@ -5775,19 +6020,12 @@ setSetupBridge({
       return false;
     }
   },
-  setBillingAccount: async (account) => {
-    try {
-      return (
-        await fetch("/api/admin/billing/account", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ token: session.token, account }),
-        })
-      ).ok;
-    } catch {
-      return false;
-    }
-  },
+  // OAuth account linking (the only path — no ids pasted by hand): whether
+  // the broker offers Stripe OAuth here, and the full-tab consent trip. The
+  // return leg lands in completeOAuthReturn, which links the account and
+  // fires "lchat:billing-changed".
+  billingOAuthReady: async () => !!(await loadOAuthCfg("stripe")),
+  startBillingConnect: async () => openBillingAuthorize(await loadOAuthCfg("stripe")),
   // A member's own show/hide for a level (honoured only under the "user" policy).
   setTierShown: async (id, show) => {
     try {

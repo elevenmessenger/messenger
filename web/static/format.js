@@ -4,7 +4,15 @@
 // Matches http(s):// URLs, bare www. hosts, and scheme-less "host.tld" domains.
 // The bare case is validated against a TLD allowlist (see linkHref) so file names
 // and abbreviations (node.js, index.html, e.g., main.go) aren't turned into links.
-const URL_RE = /https?:\/\/[^\s<]+|www\.[^\s<]+|[a-z0-9][a-z0-9-]*(?:\.[a-z0-9-]+)+(?:\/[^\s<]*)?/gi;
+// The lookbehind on the bare case is the mid-token/email rule ("x_a.com",
+// "b@a.com", "a-b.com" never link from the middle — hyphens count as part of
+// the token, like the match's own charset) AND the performance guard: without
+// it, every position inside a long unbroken run of those characters is a fresh
+// match attempt that scans to the run's end before failing — quadratic, and a
+// pasted 45k-char key/hash/log line locks the main thread for seconds per
+// render. With it, a mid-run start fails in one lookbehind check, keeping the
+// scan linear.
+const URL_RE = /https?:\/\/[^\s<]+|www\.[^\s<]+|(?<![\w@.-])[a-z0-9][a-z0-9-]*(?:\.[a-z0-9-]+)+(?:\/[^\s<]*)?/gi;
 
 // Trailing punctuation that's almost certainly sentence punctuation, not URL —
 // including emphasis markers: a bot writing "**github.com/apps/x**" must not
@@ -56,10 +64,8 @@ export function tokenizeText(text) {
       trail = tm[0];
       url = url.slice(0, url.length - trail.length);
     }
-    const bare = !SCHEME_RE.test(url) && !WWW_RE.test(url);
-    // A scheme-less candidate glued to a preceding word char or '@' is mid-word or
-    // an email's domain — leave it as plain text.
-    if (bare && offset > 0 && /[\w@.]/.test(text[offset - 1])) continue;
+    // (A scheme-less candidate glued to a preceding word char, '@', '.' or '-'
+    // is mid-token or an email's domain — URL_RE's lookbehind already rejects it.)
     const href = linkHref(url);
     if (!href) continue; // e.g. "node.js" / "index.html" — not a link
     if (offset > last) tokens.push({ text: text.slice(last, offset) });
@@ -372,4 +378,17 @@ export function relTime(sec) {
   if (d.toDateString() === y.toDateString()) return "Yesterday";
   if ((now - d) / 86400000 < 7) return d.toLocaleDateString([], { weekday: "short" });
   return d.toLocaleDateString([], { day: "2-digit", month: "2-digit" });
+}
+
+// formatCountdown renders a remaining duration as a compact whole-unit
+// countdown for the demo banner: "23h 40m" above an hour, "40m" under one,
+// "under a minute" at the end. Minutes are ceiled so the promise is never
+// optimistic — the space outlives the label, not the other way round.
+export function formatCountdown(ms) {
+  const mins = Math.ceil(ms / 60000);
+  if (mins <= 1) return "under a minute";
+  if (mins < 60) return mins + "m";
+  const h = Math.floor(mins / 60);
+  const m = mins % 60;
+  return m ? h + "h " + m + "m" : h + "h";
 }

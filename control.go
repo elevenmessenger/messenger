@@ -575,11 +575,19 @@ func runRemove(args []string) {
 	if err := reg.delete(host); err != nil {
 		die("remove: %v", err)
 	}
+	if rt.Kind == "instance" {
+		// An instance's webhook-ingest route (in.<host>, add-hooks) is part of
+		// the instance: drop it too so the ingest URL dies with the space.
+		if err := reg.delete("in." + host); err != nil {
+			die("remove: %v", err)
+		}
+	}
 	if err := systemctl("reload", *routerUnit); err != nil {
 		die("remove: reload %s: %v", *routerUnit, err)
 	}
 	if *stop && rt.Kind == "instance" {
-		_ = systemctl("disable", "--now", *botUnit+host) // best-effort: a sidecar may not exist
+		_ = systemctl("disable", "--now", *botUnit+host)       // best-effort: a sidecar may not exist
+		_ = systemctl("disable", "--now", "lchat-hooks@"+host) // best-effort: same for webhook ingest
 		if err := systemctl("disable", "--now", *unitTmpl+host); err != nil {
 			fmt.Printf("removed %s (route deleted), but stopping the unit failed: %v\n", host, err)
 			return
@@ -592,7 +600,6 @@ func runRemove(args []string) {
 		fmt.Printf("  note: instance %s%s is still running and its DB/env remain; pass --stop to stop it\n", *unitTmpl, host)
 	}
 }
-
 
 // canReset reports why host may not be reset, or nil if it may. The canary gate
 // IS the safety model: reset wipes a live DB, so it refuses anything not
@@ -1317,6 +1324,7 @@ func deployHostVersion(reg *Registry, rt *Route, unit, ver string) (changed bool
 		return true, fmt.Errorf("record version: %v", err)
 	}
 	restartBotSidecar(host)
+	restartHooksSidecar(host)
 	return true, nil
 }
 
@@ -1329,6 +1337,14 @@ func deployHostVersion(reg *Registry, rt *Route, unit, ver string) (changed bool
 func restartBotSidecar(host string) {
 	if err := systemctl("try-restart", "lchat-bot@"+host); err != nil {
 		log.Printf("deploy: bot sidecar restart for %s failed (instance is healthy on the new version): %v", host, err)
+	}
+}
+
+// restartHooksSidecar: same lock-step contract for the webhook-ingest sidecar
+// (deploy/systemd/lchat-hooks@.service execs the live symlink too).
+func restartHooksSidecar(host string) {
+	if err := systemctl("try-restart", "lchat-hooks@"+host); err != nil {
+		log.Printf("deploy: hooks sidecar restart for %s failed (instance is healthy on the new version): %v", host, err)
 	}
 }
 

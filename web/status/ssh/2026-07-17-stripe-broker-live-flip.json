@@ -1,0 +1,7 @@
+{
+  "date": "2026-07-17",
+  "operator": "Paul Campbell",
+  "window": "21:30–21:45 UTC (approx)",
+  "why": "Stripe Connect OAuth live flip (Claude session over the operator tunnel): installed the re-sealed /data/connect.env — live OAuth client pair replacing the sandbox pair — via lchat-env-install, restarted lchat-connect, verified /config?service=stripe serves the live client id. No other box changes.",
+  "refs": ["https://github.com/elevenmessenger/messenger/pull/1030"]
+}

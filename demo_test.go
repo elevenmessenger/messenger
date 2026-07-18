@@ -415,3 +415,77 @@ func TestClaimRefusals(t *testing.T) {
 		t.Fatalf("quota-full claim: HTTP %d %v", resp.StatusCode, body)
 	}
 }
+
+// ---- the countdown banner's live status read ---------------------------------
+
+func demoStatus(t *testing.T, srv *httptest.Server, token, host string) (*http.Response, map[string]any) {
+	t.Helper()
+	req, _ := http.NewRequest("GET", srv.URL+"/api/instances/"+host+"/demo-status", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { resp.Body.Close() })
+	var m map[string]any
+	_ = json.NewDecoder(resp.Body).Decode(&m)
+	return resp, m
+}
+
+func TestDemoStatus(t *testing.T) {
+	srv, s := newTestCloud(t, okControl(t))
+	s.demoTTL, s.demoMaxLive = 24*time.Hour, 10
+	token := mintCaller(t, srv, "home")
+
+	// A live demo reports demo:true with its death-date.
+	resp := createKind(t, srv, token, "demo-status", "demo")
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("demo create: HTTP %d", resp.StatusCode)
+	}
+	host, _ := decodeBody(t, resp)["host"].(string)
+	resp, body := demoStatus(t, srv, token, host)
+	if resp.StatusCode != http.StatusOK || body["demo"] != true {
+		t.Fatalf("live demo status: HTTP %d %v", resp.StatusCode, body)
+	}
+	exp, ok := body["expires_at"].(float64)
+	if !ok || int64(exp) < time.Now().Add(23*time.Hour).Unix() {
+		t.Fatalf("expires_at = %v, want ~now+24h", body["expires_at"])
+	}
+
+	// Claimed → one indistinguishable {demo:false}, same as unknown and free
+	// hosts: the read discloses demo-ness only, never existence.
+	if resp, _ := claimHost(t, srv, token, host, "alice"); resp.StatusCode != http.StatusOK {
+		t.Fatalf("claim: HTTP %d", resp.StatusCode)
+	}
+	for _, h := range []string{host, "nope.example.com"} {
+		resp, body := demoStatus(t, srv, token, h)
+		if resp.StatusCode != http.StatusOK || body["demo"] != false {
+			t.Fatalf("status for %s: HTTP %d %v, want 200 demo:false", h, resp.StatusCode, body)
+		}
+		if _, present := body["expires_at"]; present {
+			t.Fatalf("status for %s leaked expires_at: %v", h, body)
+		}
+	}
+
+	// An expired-but-unswept demo still reads demo:true, expiry in the past —
+	// the banner's "this demo has ended" state.
+	seedDemo(t, s.db, "stale.example.com", time.Now().Add(-25*time.Hour).Unix())
+	resp, body = demoStatus(t, srv, token, "stale.example.com")
+	if resp.StatusCode != http.StatusOK || body["demo"] != true {
+		t.Fatalf("expired status: HTTP %d %v", resp.StatusCode, body)
+	}
+	if exp, _ := body["expires_at"].(float64); int64(exp) >= time.Now().Unix() {
+		t.Fatalf("expired demo's expires_at not in the past: %v", body["expires_at"])
+	}
+
+	// TTL since unset (demos switched off, row survives): demo:true with the
+	// expiry left unknown rather than invented.
+	s.demoTTL = 0
+	resp, body = demoStatus(t, srv, token, "stale.example.com")
+	if resp.StatusCode != http.StatusOK || body["demo"] != true {
+		t.Fatalf("no-TTL status: HTTP %d %v", resp.StatusCode, body)
+	}
+	if _, present := body["expires_at"]; present {
+		t.Fatalf("no-TTL status invented an expiry: %v", body)
+	}
+}

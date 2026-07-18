@@ -239,7 +239,27 @@
   .tier-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .tier-btn:disabled { opacity: .5; cursor: default; }
   .tier-btn .tier-name { font-weight: 700; }
-  .tier-btn .tier-price { color: var(--muted); font-size: .9rem; }
+  .tier-btn .tier-price { color: var(--muted); font-size: .9rem; font-variant-numeric: tabular-nums; }
+  .tier-btn .tier-approx { color: var(--muted); font-size: .78rem; font-variant-numeric: tabular-nums; }
+  .tier-btn .tier-band-std {
+    font-size: .62rem; font-weight: 600; color: var(--muted);
+    padding: 1px 8px; border: 1px solid var(--border); border-radius: 999px;
+  }
+  /* The honor-band row: four open prices, one selected — selection is shown
+     by weight + border, never colour alone. */
+  .band-row { display: flex; justify-content: center; gap: 6px; margin-top: 12px; flex-wrap: wrap; }
+  .band-chip {
+    font: inherit; font-size: .82rem; cursor: pointer; padding: 5px 12px;
+    min-height: 28px; border-radius: 999px;
+    color: var(--ink); background: none; border: 1px solid var(--border);
+  }
+  .band-chip.selected { border-color: var(--accent); border-width: 2px; font-weight: 700; padding: 4px 11px; }
+  .band-chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .band-note, .fx-note, .cap-note { color: var(--muted); font-size: .8rem; margin: 8px 0 0; }
+  .fx-note .fx-currency {
+    font: inherit; font-size: .8rem; color: var(--ink);
+    background: var(--quiet); border: 1px solid var(--border); border-radius: 6px; padding: 1px 4px;
+  }
   /* The tier badge on an upgraded space's row, with Manage beside it. */
   .badge-row { display: inline-flex; align-items: center; gap: 8px; align-self: flex-start; margin-top: 2px; }
   .row-manage {
@@ -515,8 +535,32 @@
     <h2 class="create-title">Upgrade <span id="upgrade-host"></span></h2>
     <p class="create-sub">An upgraded space doesn't count toward your space limit.
        You'll pay on Stripe's secure page — we never see your card, name, or email.</p>
+    <!-- The honor-band row (docs/pricing-bands.md): four open prices, any
+         selectable, no questions asked. Hidden while the price book has no
+         bands; home.js fills it. -->
+    <div id="upgrade-bands" class="band-row hidden" role="group" aria-label="Choose your price"></div>
+    <p id="upgrade-band-note" class="band-note"></p>
     <div id="upgrade-tiers" role="group" aria-label="Choose a plan"></div>
+    <p id="upgrade-fx" class="fx-note hidden"></p>
+    <p id="upgrade-cap" class="cap-note"></p>
     <p class="status" id="upgrade-status"></p>
+  </div>
+
+  <!-- Keep a demo space: the in-space countdown banner deep-links here as
+       #claim=<host>. One confirm, one call — the provisioner does the real
+       work (ownership, quota, expiry guard); success folds the space into
+       this account's list exactly like a create. -->
+  <div id="claim" class="hidden screen">
+    <button id="claim-back" class="icon-back" type="button" aria-label="Back to your spaces"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M10 3 5 8l5 5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+    <h2 class="create-title">Keep <span id="claim-host"></span></h2>
+    <p class="create-sub">Claiming stops this demo space's 24-hour countdown —
+       it becomes one of your free spaces, saved to your list, and everything
+       in it stays.</p>
+    <div class="actions">
+      <button id="claim-go" type="button">Keep this space</button>
+      <a id="claim-open" class="btn-link hidden" href="#">Open your space</a>
+    </div>
+    <p class="status" id="claim-status"></p>
   </div>
 
   <!-- The archive: spaces you've set aside, hidden from the main list. Bring one

@@ -12,8 +12,12 @@
 // Command: `/connect` opens this surface. (Listing domains is not a generic
 // verb owned here — it belongs to the service you connected: the DNSimple app
 // owns a context-local `/list` that only works inside its own thread.)
-import { defineApp, appByName, openAppThread } from "../apps.js";
+import { defineApp, namespace, appByName, openAppThread } from "../apps.js";
 import { LOGO_PLUG } from "../logos.js";
+
+// One declaration of the app's prefix, reused everywhere: N.cls("card") → the
+// "connect-card" CSS class. Change "connect" here and every string below follows.
+const N = namespace("connect");
 
 const unavailable = (ctx) => ctx.reply({ text: "Connecting services isn't available here yet." });
 
@@ -78,24 +82,24 @@ export const app = defineApp({
   render(_state, el, ctx) {
     el.textContent = "";
     const wrap = document.createElement("div");
-    wrap.className = "connect-app";
+    wrap.className = N.cls("app");
 
     const h = document.createElement("h2");
-    h.className = "connect-h";
+    h.className = N.cls("h");
     h.textContent = "Integrations";
     wrap.appendChild(h);
 
     const sub = document.createElement("p");
-    sub.className = "connect-sub";
+    sub.className = N.cls("sub");
     sub.textContent = "Link an account so a bot can act for you — authorize on the provider's own site, or paste a scoped token. Either way the key is sealed in your browser; the server never sees it.";
     wrap.appendChild(sub);
 
     const list = document.createElement("div");
-    list.className = "connect-list";
+    list.className = N.cls("list");
     wrap.appendChild(list);
 
     const note = document.createElement("div");
-    note.className = "connect-note";
+    note.className = N.cls("note");
     wrap.appendChild(note);
     el.appendChild(wrap);
 
@@ -346,17 +350,17 @@ export const app = defineApp({
           // floating dialog), per the house style: the prompt occupies layout.
           rowNote.textContent = "";
           const confirm = document.createElement("div");
-          confirm.className = "connect-confirm";
+          confirm.className = N.cls("confirm");
           const q = document.createElement("span");
           q.textContent = `Disconnect ${svc.name || svc.id}? Your saved token will be removed from this server.`;
           const yes = document.createElement("button");
           yes.type = "button";
-          yes.className = "connect-btn connect-danger";
+          yes.className = `${N.cls("btn")} ${N.cls("danger")}`;
           yes.textContent = "Disconnect";
           yes.onclick = () => host.disconnect(svc.id); // onChange repaints + notes on completion
           const cancel = document.createElement("button");
           cancel.type = "button";
-          cancel.className = "connect-btn connect-cancel";
+          cancel.className = `${N.cls("btn")} ${N.cls("cancel")}`;
           cancel.textContent = "Cancel";
           cancel.onclick = () => (rowNote.textContent = "");
           confirm.append(q, yes, cancel);

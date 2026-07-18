@@ -218,9 +218,23 @@ Phase 2 ships.
 
 ## Stripe implementation
 
-**20 Prices** (5 today × 4 bands), created once in the dashboard, ids pasted
-into `/data/cloud.env` via the vault flow. The price book grows one
-backward-compatible dimension (a tier with no `bands` behaves exactly as
+**19 Prices** (nominally 5 today × 4 bands, minus C&F monthly's solidarity —
+annual-only by the fee-floor rule above), minted by the committed tool
+`tools/stripe-band-prices.mjs` — its `BAND_TABLE` is this doc's matrix as
+code, reviewed like any diff. The operator runs it from their own terminal
+(sandbox key first, then live; the key never transits a session):
+
+```sh
+STRIPE_SECRET_KEY=sk_… node tools/stripe-band-prices.mjs --book current.json          # dry-run
+STRIPE_SECRET_KEY=sk_… node tools/stripe-band-prices.mjs --book current.json --apply
+```
+
+It verifies each base Price against the table (aborts on mismatch — wrong
+account mints nothing), backfills `tax_behavior` where still unspecified,
+creates the missing band Prices idempotently (lookup keys
+`eleven-<tier>-<band>`; re-runs create nothing), and prints the complete new
+price book — sealed into `/data/cloud.env` via the vault flow. The book grows
+one backward-compatible dimension (a tier with no `bands` behaves exactly as
 today):
 
 ```json
@@ -332,13 +346,18 @@ The canonical cross-subsidy line (decided, aggregate form only):
 
 ## Phasing
 
-- **Phase 0 — bands, pure honor, no geolocation.** The 20 Prices; price-book
+- **Phase 0 — bands, pure honor, no geolocation.** The 19 Prices; price-book
   `bands` + `net_eur_year`; `tierBandByPrice`; checkout `band` param; picker
   with all four bands, Base pre-selected for everyone; deep-link band param;
   local-currency ≈ display (ECB rates via home); Stripe Tax
   (code + dashboard runbook above). Legally inert everywhere — it's four
   prices — and already delivers "anyone, anywhere, one click to the lower
   price" plus the supporter story. Measure band mix.
+  *Built (code side): the cloud rails (book/checkout/ledger/tax knob), the
+  home picker + deep links + ≈ display, and the minting tool. What remains is
+  operational: run the tool (sandbox, then live), seal the new book into the
+  vault, and flip `LCHAT_STRIPE_AUTOMATIC_TAX=1` with it — everything renders
+  as today until the book carries bands.*
 - **Phase 1 — geo-suggested defaults.** Commit `tools/pricing-bands.mjs` +
   the country→band table; pre-select by CDN country header (client-side,
   never stored); EU/EEA pinned to Base; publish the table on the pricing

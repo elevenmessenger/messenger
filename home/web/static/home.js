@@ -29,6 +29,7 @@ import {
 } from "/static/serverlist.js";
 import { mountFader } from "/static/fader.js";
 import { startHomeLoader, finishHomeLoader } from "/static/bootscene.js";
+import { BANDS, bandName, bandsOffered, tierForBand, regionCurrency, approxLocal, capNote } from "/static/fx.js";
 
 // ---- session state ----------------------------------------------------------
 // Session-only on purpose (the design doc's web default): closing the tab
@@ -99,7 +100,22 @@ let upgradedHost = new URLSearchParams(location.search).get("upgraded") || "";
 if (upgradedHost) history.replaceState(null, "", location.pathname + location.hash);
 // A space's own menu deep-links here as #upgrade=<host>; consumed once the
 // provisioner ledger is in hand (before sign-in it just waits in the fragment).
-let upgradeLinkHost = ((location.hash.match(/^#upgrade=([A-Za-z0-9.-]+)$/) || [])[1] || "").toLowerCase();
+// An optional &band=<band> rides along (the space menu doesn't send one, but
+// shared links may).
+let upgradeLinkHost = ((location.hash.match(/^#upgrade=([A-Za-z0-9.-]+)(?:&band=[a-z]+)?$/) || [])[1] || "").toLowerCase();
+// A shared link pre-selects an honor band (docs/pricing-bands.md § The
+// picker — "click a link, get the lower price, instantly"): #band=reduced,
+// ?band=reduced, or riding an #upgrade fragment. The server honours whatever
+// band arrives; this only pre-selects the picker. Unknown names are ignored.
+let bandLink = (() => {
+  const m = location.hash.match(/[#&]band=([a-z]+)/) || location.search.match(/[?&]band=([a-z]+)/);
+  const b = m ? m[1] : "";
+  return BANDS.some((x) => x.key === b) ? b : "";
+})();
+// A demo space's countdown banner deep-links here as #claim=<host>; waits in
+// the fragment through sign-in — a demo needs no account, so its claimant
+// often has to create their sign-in first, and the claim resumes after.
+let claimLinkHost = ((location.hash.match(/^#claim=([A-Za-z0-9.-]+)$/) || [])[1] || "").toLowerCase();
 
 // Ceremony options are pre-fetched so the button click reaches
 // navigator.credentials.* synchronously — Safari drops the user activation
@@ -249,6 +265,7 @@ function signOut() {
   $("vault").classList.add("hidden");
   $("create").classList.add("hidden");
   $("upgrade").classList.add("hidden");
+  $("claim").classList.add("hidden");
   $("archive").classList.add("hidden");
   archiving = null;
   clearUndo();
@@ -330,6 +347,10 @@ function showVault() {
     upgradedHost = "";
     setTimeout(() => { provisioned = null; if (vault && !$("vault").classList.contains("hidden")) showVault(); }, 5000);
   }
+
+  // A pending #claim=<host> deep link resumes here, the first vault render
+  // after sign-in — it needs only the account, not the provisioner ledger.
+  consumeClaimLink();
 }
 
 // refreshProvisioned learns which spaces this account created and their
@@ -715,6 +736,13 @@ function tierName(key) {
   return (t && t.name) || "Supporter";
 }
 
+// The picker's band + ≈ state. The band resets to base (or a deep link) per
+// open; the currency override is session-only — nothing about the buyer is
+// stored, matching the honor design (docs/pricing-bands.md).
+let selectedBand = "base";
+let approxCurrency = ""; // "" = follow the browser locale; "EUR" = hide ≈
+let fxSnapshot = null; // {date, rates} once /api/fx answers; null before
+
 // openUpgrade shows the plan picker for one space. The payment itself is
 // Stripe's hosted page; this screen only chooses the plan and hands off.
 function openUpgrade(s) {
@@ -722,9 +750,62 @@ function openUpgrade(s) {
   $("upgrade").classList.remove("hidden");
   $("upgrade-host").textContent = hostOf(s.url);
   upgradeStatus("");
+  if (bandLink) {
+    selectedBand = bandLink;
+    bandLink = "";
+    history.replaceState(null, "", location.pathname + location.search);
+  }
+  // The ≈ rates: one fetch per page life, rendered in when they land. The
+  // picker is complete without them — an absent estimate beats a wrong one.
+  if (!fxSnapshot) {
+    fxSnapshot = { date: "", rates: null };
+    apiJSON("/api/fx")
+      .then((b) => {
+        fxSnapshot = { date: b.date || "", rates: b.rates || null };
+        if (!$("upgrade").classList.contains("hidden")) renderUpgrade(s);
+      })
+      .catch(() => { /* no rates — the EUR stickers stand alone */ });
+  }
+  renderUpgrade(s);
+}
+
+// renderUpgrade paints the whole picker for the selected band: the band row
+// (only when the price book actually offers bands), each tier at that band's
+// price with its ≈ local figure, the honor line, and the +15% review promise.
+function renderUpgrade(s) {
+  const offered = bandsOffered(billingTiers);
+  const banded = offered.length > 1;
+  if (!offered.includes(selectedBand)) selectedBand = "base";
+
+  const row = $("upgrade-bands");
+  row.textContent = "";
+  row.classList.toggle("hidden", !banded);
+  if (banded) {
+    for (const key of offered) {
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = "band-chip" + (key === selectedBand ? " selected" : "");
+      chip.setAttribute("aria-pressed", key === selectedBand ? "true" : "false");
+      chip.textContent = bandName(key);
+      chip.addEventListener("click", () => {
+        selectedBand = key;
+        renderUpgrade(s);
+      });
+      row.append(chip);
+    }
+  }
+  const note = $("upgrade-band-note");
+  note.textContent = banded
+    ? BANDS.find((b) => b.key === selectedBand).line + " Pick the price that's right for you — no questions asked."
+    : "";
+
+  const currency = approxCurrency || regionCurrency(navigator.language);
+  const rates = fxSnapshot && fxSnapshot.rates;
   const box = $("upgrade-tiers");
   box.textContent = "";
+  let anyApprox = false;
   for (const t of billingTiers) {
+    const view = tierForBand(t, selectedBand);
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = "tier-btn";
@@ -733,11 +814,67 @@ function openUpgrade(s) {
     name.textContent = t.name;
     const price = document.createElement("span");
     price.className = "tier-price";
-    price.textContent = t.label;
+    // Business stickers are ex-VAT wherever they appear (docs/pricing-bands.md § VAT).
+    price.textContent = view.label + (t.business ? " excl. VAT" : "");
     btn.append(name, price);
-    btn.addEventListener("click", () => startUpgrade(hostOf(s.url), t.key, box));
+    const approx = currency === "EUR" ? "" : approxLocal(view.eur, currency, rates, navigator.language);
+    if (approx) {
+      anyApprox = true;
+      const a = document.createElement("span");
+      a.className = "tier-approx";
+      a.textContent = approx;
+      btn.append(a);
+    }
+    // A tier without the selected band sells at its standard price — said
+    // plainly, never implied to be reduced.
+    if (banded && !view.offered) {
+      const std = document.createElement("span");
+      std.className = "tier-band-std";
+      std.textContent = "standard price";
+      btn.append(std);
+    }
+    btn.addEventListener("click", () => startUpgrade(hostOf(s.url), t.key, view.band, box));
     box.append(btn);
   }
+
+  // The ≈ attribution + currency override. Shown whenever rates exist and a
+  // display currency is in play — including "EUR" (≈ hidden), or picking EUR
+  // would make the override itself vanish with no way back. Euro-area locales
+  // with no override see none of this: they're billed in their own currency.
+  const fxNote = $("upgrade-fx");
+  fxNote.textContent = "";
+  const showFx = !!rates && !!currency;
+  fxNote.classList.toggle("hidden", !showFx);
+  if (showFx) {
+    const span = document.createElement("span");
+    span.textContent = anyApprox ? "Billed in euros — ≈ is an estimate in " : "Billed in euros — show ≈ in ";
+    const sel = document.createElement("select");
+    sel.className = "fx-currency";
+    sel.setAttribute("aria-label", "Currency for the approximate figures");
+    for (const c of [...Object.keys(rates), "EUR"].sort()) {
+      const opt = document.createElement("option");
+      opt.value = c;
+      opt.textContent = c;
+      if (c === currency) opt.selected = true;
+      sel.append(opt);
+    }
+    sel.addEventListener("change", () => {
+      approxCurrency = sel.value;
+      renderUpgrade(s);
+    });
+    const tail = document.createElement("span");
+    tail.textContent = anyApprox && fxSnapshot.date ? " at the ECB rate of " + fxSnapshot.date + "." : ".";
+    fxNote.append(span, sel, tail);
+  }
+
+  // The +15% annual-review promise, in money (never a bare percent): the
+  // first tier at the selected band is the concrete example.
+  const cap = $("upgrade-cap");
+  const first = billingTiers[0] && tierForBand(billingTiers[0], selectedBand);
+  const example = first && first.eur ? capNote(first.eur, navigator.language) : "";
+  cap.textContent = "Every price is reviewed once a year" +
+    (example ? " — " + billingTiers[0].name + ": " + example : "") +
+    ". Rises above 15% only ever happen with your explicit yes; decreases happen by themselves.";
 }
 
 function closeUpgrade() {
@@ -745,18 +882,18 @@ function closeUpgrade() {
   showVault();
 }
 
-// startUpgrade begins the checkout round trip for the chosen plan: home mints a
-// Stripe Checkout link (ownership enforced by the provisioner's ledger) and we
-// follow it in the same tab — Stripe brings you back here with ?upgraded=<host>
-// when it's done, and Cancel comes straight back too.
-async function startUpgrade(host, tier, box) {
+// startUpgrade begins the checkout round trip for the chosen plan + band:
+// home mints a Stripe Checkout link (ownership enforced by the provisioner's
+// ledger) and we follow it in the same tab — Stripe brings you back here with
+// ?upgraded=<host> when it's done, and Cancel comes straight back too.
+async function startUpgrade(host, tier, band, box) {
   for (const b of box.querySelectorAll("button")) b.disabled = true;
   upgradeStatus("Opening checkout…", "busy");
   try {
     const res = await fetch("/api/spaces/" + encodeURIComponent(host) + "/checkout", {
       method: "POST",
       headers: { Authorization: "Bearer " + state.token, "Content-Type": "application/json" },
-      body: JSON.stringify({ tier }),
+      body: JSON.stringify({ tier, band }),
     });
     const body = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(body.message || body.error || `Couldn't start the upgrade (HTTP ${res.status}).`);
@@ -765,6 +902,81 @@ async function startUpgrade(host, tier, box) {
   } catch (e) {
     upgradeStatus(e.message || "Couldn't start the upgrade.", "error");
     for (const b of box.querySelectorAll("button")) b.disabled = false;
+  }
+}
+
+// ---- keep (claim) a demo space --------------------------------------------------
+
+function claimStatus(msg, kind) {
+  const el = $("claim-status");
+  el.textContent = msg || "";
+  el.className = "status" + (kind ? " " + kind : "");
+}
+
+// consumeClaimLink honours a #claim=<host> deep link (the demo banner's "Keep
+// this space") once signed in: opens the claim screen for that host. Cleared
+// either way, so a stale fragment can't re-fire the screen on later renders.
+function consumeClaimLink() {
+  if (!claimLinkHost || !vault) return;
+  const host = claimLinkHost;
+  claimLinkHost = "";
+  history.replaceState(null, "", location.pathname + location.search);
+  openClaim(host);
+}
+
+// openClaim shows the one-confirm claim screen. No pre-checks here — the
+// provisioner's answers (quota, not-a-demo, expired) are member-facing and
+// shown verbatim, so asking twice would only add a failure mode.
+function openClaim(host) {
+  $("vault").classList.add("hidden");
+  $("claim").classList.remove("hidden");
+  $("claim-host").textContent = host;
+  claimStatus("");
+  const go = $("claim-go");
+  go.hidden = false;
+  go.disabled = false;
+  go.onclick = () => doClaim(host, go);
+  $("claim-open").classList.add("hidden");
+}
+
+function closeClaim() {
+  $("claim").classList.add("hidden");
+  showVault();
+}
+
+// doClaim is the real call: home relays to the provisioner (ownership
+// transfer, quota, expiry guard), then the space folds into this account's
+// encrypted list exactly like a create — sign-in always finds the way back.
+async function doClaim(host, btn) {
+  btn.disabled = true;
+  claimStatus("Claiming " + host + "…", "busy");
+  try {
+    const res = await fetch("/api/spaces/claim", {
+      method: "POST",
+      headers: { Authorization: "Bearer " + state.token, "Content-Type": "application/json" },
+      body: JSON.stringify({ host }),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(body.message || body.error || `Couldn't claim this space (HTTP ${res.status}).`);
+    const url = body.url || "https://" + host;
+    vault.obj.servers = (vault.obj.servers || []).filter((s) => s.url !== url);
+    vault.obj.servers.push({ url, name: host });
+    vault.obj.removed = clearTombstone(vault.obj.removed, url); // a deliberate add wins
+    try {
+      await saveVault();
+    } catch {
+      // The claim stuck even if the vault save raced; the entry lands on the
+      // next successful save.
+    }
+    provisioned = null; // the ledger now lists this space as this account's
+    claimStatus("This space is yours now — the countdown is off, and it's saved to your list.", "ok");
+    btn.hidden = true;
+    const open = $("claim-open");
+    open.href = url;
+    open.classList.remove("hidden");
+  } catch (e) {
+    claimStatus(e.message || "Couldn't claim this space.", "error");
+    btn.disabled = false;
   }
 }
 
@@ -1330,6 +1542,13 @@ const onCreatePasskeyError = (err) => {
   setSignedOutBusy(false);
 };
 
+// Arriving from a demo banner's "Keep this space" while signed out: say why
+// you're looking at a sign-in page. The fragment waits; the claim screen
+// opens on the first vault render after sign-in (or after creating one).
+if (claimLinkHost && !(state.token && state.dek)) {
+  setStatus("Sign in — or create your sign-in — to keep your demo space.", "");
+}
+
 if (!window.PublicKeyCredential) {
   setStatus("This browser can't sign you in — try another browser.", "error");
   setSignedOutBusy(true);
@@ -1348,6 +1567,7 @@ $("create-done").addEventListener("click", closeCreate);
 // (Creating a space is the fader now — mounted in openCreate; see fader.js.)
 $("archive-back").addEventListener("click", closeArchive);
 $("upgrade-back").addEventListener("click", closeUpgrade);
+$("claim-back").addEventListener("click", closeClaim);
 $("archive-cancel").addEventListener("click", closeArchiveStern);
 $("delete-access").addEventListener("click", deleteAccess);
 $("destroy-forever").addEventListener("click", destroyForEveryone);
