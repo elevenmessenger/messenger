@@ -1,0 +1,7 @@
+{
+  "date": "2026-07-18",
+  "operator": "Paul Campbell",
+  "window": "14:30–17:00 UTC (approx)",
+  "why": "Stripe billing go-live box work (Claude session over the operator tunnel + Paul's own terminal): verified fleet convergence on the new build, found the control binary had self-downgraded onto a pre-self-update stable build (bake-expiry trap — guard tracked in a follow-up issue), restored it from the staged version store via a lingering root console tty left by the 2026-07-15 rescue session (tty closed after; no SSH change), ran the first live sibling-service converge (connect/push/home all healthy with rollbacks kept), and deployed + pinned chat.paulca.com. Also removed two stale /data leftovers.",
+  "refs": ["https://github.com/elevenmessenger/messenger/pull/1113", "https://github.com/elevenmessenger/messenger/pull/1030"]
+}
