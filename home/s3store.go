@@ -361,14 +361,24 @@ func (s *s3Store) listVersions(prefix string) ([]s3Version, error) {
 // s3UserDoc is the one metadata JSON per user. Array order is enrolment /
 // creation order — the contract's ordering guarantee.
 type s3UserDoc struct {
-	Credentials []webauthn.Credential `json:"credentials"`
-	Devices     []s3Device            `json:"devices"`
+	Credentials []s3Credential `json:"credentials"`
+	Devices     []s3Device     `json:"devices"`
 	// SiwaAnchors lists the account's Sign in with Apple sub hashes — the
 	// doc-side half of the siwa/<subHash> pointers (pointers never decide;
 	// see the vaultStore contract).
 	SiwaAnchors []s3SiwaAnchor `json:"siwa_anchors,omitempty"`
 	// EmailAnchors mirrors SiwaAnchors for the email blind indexes.
 	EmailAnchors []s3EmailAnchor `json:"email_anchors,omitempty"`
+}
+
+// s3Credential wraps webauthn.Credential with its enrolment time — the
+// listing metadata the anchors surface shows (#1089). The embedded
+// credential's fields inline in the JSON, so this is additive on the wire:
+// docs written before this field unmarshal with CreatedAt 0 (the client
+// renders "unknown"), and older readers ignore the extra key.
+type s3Credential struct {
+	webauthn.Credential
+	CreatedAt int64 `json:"created_at,omitempty"`
 }
 
 type s3SiwaAnchor struct {
@@ -454,7 +464,7 @@ func (s *s3Store) updateUser(uid string, mutate func(doc *s3UserDoc) (write bool
 // success: uids are long random strings, so a duplicate create can only be a
 // retry of our own request — erroring would just make registration flaky.
 func (s *s3Store) createUser(uid string) error {
-	body, err := json.Marshal(s3UserDoc{Credentials: []webauthn.Credential{}, Devices: []s3Device{}})
+	body, err := json.Marshal(s3UserDoc{Credentials: []s3Credential{}, Devices: []s3Device{}})
 	if err != nil {
 		return err
 	}
@@ -514,6 +524,23 @@ func (s *s3Store) getPointer(key string) (string, bool, error) {
 	}
 }
 
+// deletePointer removes a pointer object; 404 counts as success (a retried
+// delete, or one never written). On a versioned bucket this lays a delete
+// marker, which is all that's needed: GETs answer 404 and a later write-once
+// claim of the same key succeeds again.
+func (s *s3Store) deletePointer(key string) error {
+	res, err := s.c.do("DELETE", key, nil, nil, nil)
+	if err != nil {
+		return err
+	}
+	switch res.status {
+	case http.StatusNoContent, http.StatusOK, http.StatusNotFound:
+		return nil
+	default:
+		return fmt.Errorf("s3 delete pointer: HTTP %d: %s", res.status, truncate(res.body))
+	}
+}
+
 // ---- credentials ------------------------------------------------------------------
 
 func b64CredIDOf(cred *webauthn.Credential) string {
@@ -527,8 +554,9 @@ func (s *s3Store) insertCredential(uid string, cred *webauthn.Credential) error 
 	if err := s.putPointer(s.credKey(b64CredIDOf(cred)), uid); err != nil {
 		return err
 	}
+	now := time.Now().Unix()
 	return s.updateUser(uid, func(doc *s3UserDoc) (bool, error) {
-		doc.Credentials = append(doc.Credentials, *cred)
+		doc.Credentials = append(doc.Credentials, s3Credential{Credential: *cred, CreatedAt: now})
 		return true, nil
 	})
 }
@@ -545,7 +573,7 @@ func (s *s3Store) updateCredential(cred *webauthn.Credential) error {
 	return s.updateUser(uid, func(doc *s3UserDoc) (bool, error) {
 		for i := range doc.Credentials {
 			if bytes.Equal(doc.Credentials[i].ID, cred.ID) {
-				doc.Credentials[i] = *cred
+				doc.Credentials[i].Credential = *cred // CreatedAt stays put
 				return true, nil
 			}
 		}
@@ -558,10 +586,26 @@ func (s *s3Store) credentialsFor(uid string) ([]webauthn.Credential, error) {
 	if err != nil {
 		return nil, err
 	}
-	if doc.Credentials == nil {
-		return []webauthn.Credential{}, nil
+	out := []webauthn.Credential{}
+	for _, c := range doc.Credentials {
+		out = append(out, c.Credential)
 	}
-	return doc.Credentials, nil
+	return out, nil
+}
+
+// listCredentialMeta returns passkey listing metadata from the user doc —
+// base64url id + enrolment time, enrolment order (like credentialsFor, but
+// without hauling public keys anywhere).
+func (s *s3Store) listCredentialMeta(uid string) ([]Anchor, error) {
+	doc, _, _, err := s.loadUser(uid)
+	if err != nil {
+		return nil, err
+	}
+	out := []Anchor{}
+	for _, c := range doc.Credentials {
+		out = append(out, Anchor{ID: b64CredIDOf(&c.Credential), CreatedAt: c.CreatedAt})
+	}
+	return out, nil
 }
 
 // credentialUser resolves the creds/<credId> pointer and then VERIFIES the
@@ -586,8 +630,9 @@ func (s *s3Store) credentialUser(credID string) (string, bool) {
 
 // deleteCredential removes the credential from the user doc only; the stale
 // creds/ pointer stays behind, harmless because resolution re-checks the doc.
-// The last-passkey guard is atomic here because the whole doc updates under
-// one CAS — same guarantee SQLite gets from its transaction.
+// The last-METHOD guard (passkeys + siwa + email anchors, #1089) is atomic
+// here because the whole doc updates under one CAS — same guarantee SQLite
+// gets from its transaction.
 func (s *s3Store) deleteCredential(uid, credID string) (deleted, last bool, err error) {
 	err = s.updateUser(uid, func(doc *s3UserDoc) (bool, error) {
 		deleted, last = false, false
@@ -601,7 +646,7 @@ func (s *s3Store) deleteCredential(uid, credID string) (deleted, last bool, err 
 		if idx < 0 {
 			return false, nil
 		}
-		if len(doc.Credentials) == 1 {
+		if signInMethodsDoc(doc) == 1 {
 			last = true
 			return false, nil
 		}
@@ -610,6 +655,12 @@ func (s *s3Store) deleteCredential(uid, credID string) (deleted, last bool, err 
 		return true, nil
 	})
 	return deleted, last, err
+}
+
+// signInMethodsDoc counts every way into the account within one loaded user
+// doc — the doc-CAS twin of SQLite's in-transaction signInMethods.
+func signInMethodsDoc(doc *s3UserDoc) int {
+	return len(doc.Credentials) + len(doc.SiwaAnchors) + len(doc.EmailAnchors)
 }
 
 // ---- device link tokens --------------------------------------------------------
@@ -663,12 +714,17 @@ func (s *s3Store) siwaUser(subHash string) (string, bool) {
 
 // insertSiwaAnchor writes pointer first, doc entry second (same ordering
 // rationale as createLinkToken: an orphaned pointer denies; a doc entry
-// without its pointer would be an unusable anchor).
+// without its pointer would be an unusable anchor). The conflict check is
+// DOC-verified (siwaUser), not pointer-only: an unlink (deleteSiwaAnchor)
+// leaves a stale pointer behind when its cleanup half fails, and that must
+// not stop the same Apple ID anchoring a different account later — a stale
+// pointer is swept here so the write-once claim below can land.
 func (s *s3Store) insertSiwaAnchor(uid, subHash string) (bool, error) {
-	if owner, found, err := s.getPointer(s.siwaKey(subHash)); err != nil {
+	if err := s.sweepAnchorPointer(s.siwaKey(subHash), uid, s.siwaUser, subHash); err != nil {
+		if err == errAnchorTaken {
+			return true, nil
+		}
 		return false, err
-	} else if found && owner != uid {
-		return true, nil
 	}
 	if err := s.putPointer(s.siwaKey(subHash), uid); err != nil {
 		return false, err
@@ -687,6 +743,76 @@ func (s *s3Store) insertSiwaAnchor(uid, subHash string) (bool, error) {
 		return false, err
 	}
 	return false, nil
+}
+
+// errAnchorTaken is sweepAnchorPointer's "anchored to a DIFFERENT user"
+// signal — the callers' conflict=true.
+var errAnchorTaken = errors.New("anchor taken")
+
+// sweepAnchorPointer prepares an anchor key for a write-once claim by uid:
+// errAnchorTaken when the identifier is live on another account (doc-verified
+// via resolve — the pointer alone never decides). A leftover pointer that no
+// doc lists any more is deleted so the claim can land; a live pointer that
+// already names uid is left alone (putPointer treats a same-owner re-claim as
+// success, and deleting it would open a needless deny window).
+func (s *s3Store) sweepAnchorPointer(key, uid string, resolve func(string) (string, bool), hash string) error {
+	if owner, ok := resolve(hash); ok {
+		if owner != uid {
+			return errAnchorTaken
+		}
+		return nil
+	}
+	if _, found, err := s.getPointer(key); err != nil {
+		return err
+	} else if found {
+		return s.deletePointer(key)
+	}
+	return nil
+}
+
+func (s *s3Store) listSiwaAnchors(uid string) ([]Anchor, error) {
+	doc, _, _, err := s.loadUser(uid)
+	if err != nil {
+		return nil, err
+	}
+	out := []Anchor{}
+	for _, a := range doc.SiwaAnchors {
+		out = append(out, Anchor{ID: a.SubHash, CreatedAt: a.CreatedAt})
+	}
+	return out, nil
+}
+
+// deleteSiwaAnchor removes the anchor from the user doc — under the same
+// one-CAS last-method guard as deleteCredential — then clears the siwa/
+// pointer best-effort. A pointer a failed cleanup leaves behind still denies
+// at resolution (siwaUser re-checks the doc), and the next link of the same
+// sub sweeps it (sweepAnchorPointer), so the miss costs nothing but a
+// dangling object.
+func (s *s3Store) deleteSiwaAnchor(uid, subHash string) (deleted, last bool, err error) {
+	err = s.updateUser(uid, func(doc *s3UserDoc) (bool, error) {
+		deleted, last = false, false
+		idx := -1
+		for i, a := range doc.SiwaAnchors {
+			if a.SubHash == subHash {
+				idx = i
+				break
+			}
+		}
+		if idx < 0 {
+			return false, nil
+		}
+		if signInMethodsDoc(doc) == 1 {
+			last = true
+			return false, nil
+		}
+		doc.SiwaAnchors = append(doc.SiwaAnchors[:idx], doc.SiwaAnchors[idx+1:]...)
+		deleted = true
+		return true, nil
+	})
+	if err == nil && deleted {
+		_ = s.deletePointer(s.siwaKey(subHash)) // best-effort; see doc comment
+	}
+	return deleted, last, err
 }
 
 // emailUser / insertEmailAnchor mirror the siwa pair exactly — pointer plus
@@ -709,10 +835,11 @@ func (s *s3Store) emailUser(index string) (string, bool) {
 }
 
 func (s *s3Store) insertEmailAnchor(uid, index string) (bool, error) {
-	if owner, found, err := s.getPointer(s.emailKey(index)); err != nil {
+	if err := s.sweepAnchorPointer(s.emailKey(index), uid, s.emailUser, index); err != nil {
+		if err == errAnchorTaken {
+			return true, nil
+		}
 		return false, err
-	} else if found && owner != uid {
-		return true, nil
 	}
 	if err := s.putPointer(s.emailKey(index), uid); err != nil {
 		return false, err
@@ -731,6 +858,47 @@ func (s *s3Store) insertEmailAnchor(uid, index string) (bool, error) {
 		return false, err
 	}
 	return false, nil
+}
+
+func (s *s3Store) listEmailAnchors(uid string) ([]Anchor, error) {
+	doc, _, _, err := s.loadUser(uid)
+	if err != nil {
+		return nil, err
+	}
+	out := []Anchor{}
+	for _, a := range doc.EmailAnchors {
+		out = append(out, Anchor{ID: a.EmailHash, CreatedAt: a.CreatedAt})
+	}
+	return out, nil
+}
+
+// deleteEmailAnchor mirrors deleteSiwaAnchor exactly — one-CAS last-method
+// guard, then best-effort pointer cleanup.
+func (s *s3Store) deleteEmailAnchor(uid, index string) (deleted, last bool, err error) {
+	err = s.updateUser(uid, func(doc *s3UserDoc) (bool, error) {
+		deleted, last = false, false
+		idx := -1
+		for i, a := range doc.EmailAnchors {
+			if a.EmailHash == index {
+				idx = i
+				break
+			}
+		}
+		if idx < 0 {
+			return false, nil
+		}
+		if signInMethodsDoc(doc) == 1 {
+			last = true
+			return false, nil
+		}
+		doc.EmailAnchors = append(doc.EmailAnchors[:idx], doc.EmailAnchors[idx+1:]...)
+		deleted = true
+		return true, nil
+	})
+	if err == nil && deleted {
+		_ = s.deletePointer(s.emailKey(index)) // best-effort; see deleteSiwaAnchor
+	}
+	return deleted, last, err
 }
 
 // linkTokenUser resolves tokens/<hash> and verifies the device is still in
