@@ -11,9 +11,14 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 )
+
+// stripeAccountIDRe accepts both Stripe account id shapes: classic "acct_…"
+// and the newer unprefixed opaque ids — alphanumeric/underscore, sane length.
+var stripeAccountIDRe = regexp.MustCompile(`^[A-Za-z0-9_]{8,64}$`)
 
 // supportedCurrency gates prices to 2-decimal currencies the UI renders. The
 // whole system treats amounts as minor units (cents/100); a zero-decimal
@@ -38,8 +43,11 @@ func (s *Server) origin(r *http.Request) string {
 	return scheme + "://" + r.Host
 }
 
-// postBillingAccount (admin) links the space's Stripe connected account —
-// "acct_…", where members' payments land (the admin is merchant of record).
+// postBillingAccount (admin) links the space's Stripe connected account,
+// where members' payments land (the admin is merchant of record). Classic
+// accounts are "acct_…", but Stripe's newer accounts carry unprefixed opaque
+// ids (seen live 2026-07-18: a fresh live connect returned a bare 32-char
+// id) — so validate shape, never a prefix.
 // The id arrives from the OAuth return leg (completeOAuthReturn in shell.js —
 // the broker exchanged the code and forwarded only the account id), posted
 // under the admin's own session so a callback alone can never link a space.
@@ -56,8 +64,10 @@ func (s *Server) postBillingAccount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	acct := strings.TrimSpace(body.Account)
-	if acct != "" && !strings.HasPrefix(acct, "acct_") {
-		httpError(w, http.StatusBadRequest, "an account id looks like acct_…")
+	// The id comes from Stripe via the broker (the paste box is gone), so the
+	// only job here is rejecting something that plainly isn't an account id.
+	if acct != "" && !stripeAccountIDRe.MatchString(acct) {
+		httpError(w, http.StatusBadRequest, "that doesn't look like a Stripe account id")
 		return
 	}
 	if err := s.db.setConfig("stripe_connect_account", acct); err != nil {
