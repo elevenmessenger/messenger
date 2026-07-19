@@ -162,6 +162,14 @@ private — is `docs/secrets-vault.md`.
   connected accounts (sellers' Stripe accounts) within the platform's
   permissions; the webhook secret forges membership entitlements on that
   instance. *Rotate*: same shapes as the cloud pair above.
+- **Enterprise Edition checkout key** (`LCHAT_STRIPE_ENTERPRISE_KEY`) — the
+  cloud env's *separate* Stripe key for the elevenmessenger.com/enterprise/
+  page (enterprise.go). Deliberately independent of
+  `LCHAT_STRIPE_SECRET_KEY` with no fallback: it holds the **sandbox** key
+  while real billing stays live, and the live flip is swapping this one
+  value. *Blast radius*: whatever account the key belongs to — sandbox ≈
+  none; if flipped live, same as the live key above. *Rotate*: roll in the
+  matching Stripe mode's dashboard, swap the cloud env, restart.
 - Kept alongside but **not secrets**: `LCHAT_STRIPE_PRICES` (the price book —
   price ids are public by the time Checkout renders) and
   `LCHAT_STRIPE_PORTAL_CONFIG` (a portal configuration id).
