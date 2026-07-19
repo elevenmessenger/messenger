@@ -1,0 +1,10 @@
+{
+  "date": "2026-07-19",
+  "operator": "Paul Campbell",
+  "window": "12:00–13:15 UTC (approx)",
+  "why": "Claude session (Paul at the keyboard) hot-patched the dev home server on the Dublin dev-mesh box: the restore page's app/CLI sign-in handoffs were throwing a ReferenceError (regression from #1058, fix PR #1147), blocking the DEK-sync device-matrix session. Built the home binary from the fix branch, swapped /opt/lchat/home (backup kept as home.prev-credid) and restarted lchat-home. Dev environment only; production home untouched pending the PR's merge.",
+  "refs": [
+    "https://github.com/elevenmessenger/messenger/pull/1147",
+    "https://github.com/elevenmessenger/messenger/pull/1144"
+  ]
+}
