@@ -417,11 +417,17 @@ struct SignInFirstRun: View {
                     .accessibilityHidden(true)
                 Text("Welcome to Eleven")
                     .font(.title2.weight(.semibold))
-                Text("The group chat of dreams")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, 8)
+                // The tagline is the welcome pitch — the sealed landing is an
+                // unlock moment, not a welcome, and earns no marketing words
+                // (Paul, 2026-07-19: the button says everything this state
+                // needs).
+                if model.phase != .sealed {
+                    Text("Secure group chat")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 8)
+                }
             }
 
             // Status / result folds in under the pitch, occupying layout space
@@ -509,12 +515,6 @@ struct SignInFirstRun: View {
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(.secondary)
             }
-
-            // The home page's privacy pitch, word for word.
-            Text("No signup required. We don't store any personal details. We can't spam what we don't have.")
-                .font(.footnote)
-                .foregroundStyle(.tertiary)
-                .multilineTextAlignment(.center)
         }
         .padding(.horizontal, 32)
         .padding(.bottom, 8)
@@ -578,6 +578,10 @@ struct SignInFirstRun: View {
                         ProgressView()
                             .controlSize(.small)
                             .tint(leading ? .white : nil)
+                    } else if leading && model.phase == .sealed {
+                        // The unlock moment gets the passkey glyph — the icon
+                        // carries what the trimmed copy no longer spells out.
+                        Image(systemName: "person.badge.key.fill")
                     }
                     Text(leading ? passkeyLeadLabel : "Sign in with a passkey")
                 }
@@ -589,7 +593,7 @@ struct SignInFirstRun: View {
 
     private var passkeyLeadLabel: String {
         if model.phase == .working && tapped == .passkey { return "Signing in…" }
-        if model.phase == .sealed { return "Unlock your spaces with your passkey" }
+        if model.phase == .sealed { return "Unlock with your passkey" }
         return "Sign in with a passkey"
     }
 
@@ -709,18 +713,17 @@ struct SignInFirstRun: View {
         case .backedUp(let n):
             Label("Saved \(n) space\(n == 1 ? "" : "s") to Eleven.", systemImage: "checkmark.circle.fill")
                 .font(.callout).foregroundStyle(.green)
-        case .sealed:
-            // The identity-vs-key split, said plainly: the anchor signed you
-            // in; the passkey (promoted below) is what opens your spaces.
-            Text("Signed in — your spaces are locked with your passkey. Unlock them below.")
-                .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
         case .working:
             Text("Confirming it’s you…")
                 .font(.callout).foregroundStyle(.secondary)
         case .failed(let msg):
             Label(msg, systemImage: "exclamationmark.triangle")
                 .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
-        case .idle, .syncing:
+        case .idle, .syncing, .sealed:
+            // Sealed deliberately says NOTHING here: "signed in but locked"
+            // reads as noise when no spaces are visible (Paul: if you can't
+            // see your spaces, you're not signed in). The unlock button — a
+            // passkey icon and five words — is the whole story.
             EmptyView()
         }
     }
