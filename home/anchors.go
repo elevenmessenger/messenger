@@ -56,10 +56,11 @@ func (s *Server) listAnchorsHandler(w http.ResponseWriter, r *http.Request) {
 		{"siwa", s.store.listSiwaAnchors},
 		{"email", s.store.listEmailAnchors},
 	}
-	// The OIDC provider kinds come from the fixed table (oidcProviderNames),
-	// not the enabled set: anchors of a currently-disabled door still list
-	// (and remove below), exactly as siwa anchors do with SiwA off.
-	for _, name := range oidcProviderNames {
+	// The OIDC-table kinds come from the fixed set (oidcAnchorKinds — the
+	// verifier providers plus github), not the enabled doors: anchors of a
+	// currently-disabled door still list (and remove below), exactly as
+	// siwa anchors do with SiwA off.
+	for _, name := range oidcAnchorKinds {
 		parts = append(parts, anchorSource{name, func(uid string) ([]Anchor, error) {
 			return s.store.listOidcAnchors(uid, name)
 		}})
@@ -98,7 +99,7 @@ func (s *Server) deleteAnchorHandler(w http.ResponseWriter, r *http.Request) {
 		deleted, last, err = s.store.deleteSiwaAnchor(uid, id)
 	case "email":
 		deleted, last, err = s.store.deleteEmailAnchor(uid, id)
-	case "google", "microsoft": // the OIDC provider kinds (oidcProviderNames)
+	case "google", "microsoft", "github": // the OIDC-table kinds (oidcAnchorKinds)
 		deleted, last, err = s.store.deleteOidcAnchor(uid, kind, id)
 	default:
 		http.Error(w, "unknown sign-in method kind", http.StatusBadRequest)

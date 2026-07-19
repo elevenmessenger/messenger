@@ -639,26 +639,28 @@ const OIDC_WEB = {
     verify: "/api/oidc/microsoft/verify",
     // The "common" endpoint admits any tenant plus personal accounts —
     // oidc.go's checkIssuer handles the per-tenant iss.
-    authorize: (st, nonce) => "https://login.microsoftonline.com/common/oauth2/v2.0/authorize" +
+    authorize: (st, nonce, sel) => "https://login.microsoftonline.com/common/oauth2/v2.0/authorize" +
       "?client_id=" + encodeURIComponent(MICROSOFT_CLIENT_ID) +
       "&redirect_uri=" + encodeURIComponent(location.origin + "/oidc/return") +
       "&response_type=id_token" +
       "&response_mode=form_post" +
       "&scope=openid" +
       "&nonce=" + encodeURIComponent(nonce) +
-      "&state=" + encodeURIComponent(st),
+      "&state=" + encodeURIComponent(st) +
+      (sel ? "&prompt=select_account" : ""),
   },
   google: {
     display: "Google",
     verify: "/api/oidc/google/verify",
-    authorize: (st, nonce) => "https://accounts.google.com/o/oauth2/v2/auth" +
+    authorize: (st, nonce, sel) => "https://accounts.google.com/o/oauth2/v2/auth" +
       "?client_id=" + encodeURIComponent(GOOGLE_CLIENT_ID) +
       "&redirect_uri=" + encodeURIComponent(location.origin + "/oidc/return") +
       "&response_type=id_token" +
       "&response_mode=form_post" +
       "&scope=openid" +
       "&nonce=" + encodeURIComponent(nonce) +
-      "&state=" + encodeURIComponent(st),
+      "&state=" + encodeURIComponent(st) +
+      (sel ? "&prompt=select_account" : ""),
   },
 };
 
@@ -686,7 +688,7 @@ function startOidcSignIn(provider, e, opts = {}) {
     else sessionStorage.removeItem("home_methods_intent");
   } catch { /* no storage — the return leg lands as a plain sign-in */ }
   sessionStorage.setItem("home_oidc_state", JSON.stringify({ state: st, provider, nonce }));
-  location.href = OIDC_WEB[provider].authorize(st, nonce);
+  location.href = OIDC_WEB[provider].authorize(st, nonce, !!opts.select);
 }
 
 // finishOidc — finishSiwa's twin against /api/oidc/{provider}/verify: the
@@ -1853,7 +1855,7 @@ function startAddOidc(provider, e) {
   const src = e && e.currentTarget;
   const go = (proof) => startOidcSignIn(provider,
     { currentTarget: src && src.isConnected ? src : document.createElement("button") },
-    { linkProof: { proof, expires: ceremonyProof ? ceremonyProof.expires : Date.now() + PROOF_TTL_MS } });
+    { select: true, linkProof: { proof, expires: ceremonyProof ? ceremonyProof.expires : Date.now() + PROOF_TTL_MS } });
   const p = freshProof();
   if (p) { go(p); return; }
   pendingIntent = { kind: "add-" + provider };
@@ -3736,7 +3738,7 @@ $("otherways-google").addEventListener("click", (e) => startOidcSignIn("google",
 $("otherways-microsoft").addEventListener("click", (e) => startOidcSignIn("microsoft", e));
 $("otherways-github").addEventListener("click", (e) => startOidcSignIn("github", e));
 $("combine-oidc-go").addEventListener("click", (e) => {
-  if (combine && OIDC_WEB[combine.kind]) startOidcSignIn(combine.kind, e, { intent: "merge-" + combine.kind });
+  if (combine && OIDC_WEB[combine.kind]) startOidcSignIn(combine.kind, e, { intent: "merge-" + combine.kind, select: true });
 });
 $("otherways-email").addEventListener("click", openEmailDoor);
 $("otherways-passkey").addEventListener("click", () => signIn().catch(onSignInError));
