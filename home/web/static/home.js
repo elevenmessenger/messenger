@@ -919,16 +919,17 @@ function freshProof() {
 }
 
 // The kind vocabulary, generalized: every sign-in method the product knows,
-// in listing order. A linked kind's ADD lives in each of its rows' kebab
-// ("Add another …"); a kind with ZERO linked entries gets a big first-add
-// button below the list instead. Future doors (google/microsoft) slot in
-// here — same shape, gated by their DOORS flag — with no restructuring.
+// in listing order. A linked kind's ADD lives in each of its rows' kebab (a
+// plain "Add another" — the row already names the kind); a kind with ZERO
+// linked entries gets a big first-add button below the list instead. Future
+// doors (google/microsoft) slot in here — same shape, gated by their DOORS
+// flag — with no restructuring.
 const METHOD_KINDS = [
-  { kind: "passkey", name: "Passkey", another: "Add another passkey", first: "Add a passkey",
+  { kind: "passkey", name: "Passkey", first: "Add a passkey",
     enabled: () => !!window.PublicKeyCredential, start: (e) => startAddPasskey(e) },
-  { kind: "siwa", name: "Apple", another: "Add another Apple account", first: "Add Apple",
+  { kind: "siwa", name: "Apple", first: "Add Apple",
     enabled: () => DOORS.apple, start: (e) => startAddApple(e) },
-  { kind: "email", name: "Email", another: "Add another email address", first: "Add email",
+  { kind: "email", name: "Email", first: "Add email",
     enabled: () => DOORS.email, start: (e) => startAddEmail(e) },
 ];
 
@@ -1141,7 +1142,7 @@ function methodRow(a) {
 // rowKebab is the row's own menu — the account kebab's vocabulary scaled
 // down: aria-haspopup/expanded, focus onto the first item, Escape and
 // outside-click both close (the shared manager keeps one open at a time).
-// It holds the kind's "Add another …" (when its door is live) and Remove.
+// It holds "Add another" (when the kind's door is live) and Remove.
 function rowKebab(key, def, longName, a) {
   const wrap = document.createElement("div");
   wrap.className = "row-kebab-wrap";
@@ -1160,7 +1161,11 @@ function rowKebab(key, def, longName, a) {
     const add = document.createElement("button");
     add.type = "button";
     add.setAttribute("role", "menuitem");
-    add.textContent = def.another;
+    // Visibly just "Add another" — the row names the kind. The accessible
+    // name carries it for menus read out of visual context ("Add another
+    // Passkey"); label-in-name holds, the visible text is its prefix.
+    add.textContent = "Add another";
+    add.setAttribute("aria-label", "Add another " + (def.name || a.kind));
     add.addEventListener("click", (e) => { closeRowMenu(false); def.start(e); });
     menu.append(add);
   }
