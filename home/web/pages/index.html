@@ -115,7 +115,12 @@
   #vault-sealed { margin-top: 6px; }
   #vault-sealed button { width: 100%; }
   /* The reassurance sits OUTSIDE the card, under it. */
+  /* The invite card is a guest, not the host: veiled with the rest during
+     boot/compose (self-contained rules — the shared veil groups live on
+     another branch), and its fade TRAILS the main card's reveal by a beat. */
+  html.booting .invite-card, html.composing .invite-card { opacity: 0; }
   .invite-card {
+    transition: opacity .4s ease .35s;
     background: var(--panel); border: 1px solid var(--border);
     border-radius: 18px; padding: 16px 20px; width: 100%; max-width: 420px;
     box-shadow: 0 8px 24px var(--shadow); margin: 14px auto 0;
