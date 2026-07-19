@@ -1,0 +1,182 @@
+# 🤖 The Family Pack — a shared design system for member apps
+
+A set of ready-to-paste **member apps** for using Eleven with a family: things to
+share with a spouse, things for the whole family, and things just for the kids.
+Every file in this folder is a complete, sandbox-legal member app — paste it into
+**＋ New chat → Apps → App Studio → Deploy**, or ask your instance's Eleven bot to
+build it.
+
+This document is the **design system** they all share. Member apps run in an
+opaque-origin sandbox and may import **only** from `../apps.js` and
+`../format.js` (`docs/building-member-apps.md`), so there is *no way to import a
+shared stylesheet or component library*. The system is therefore a **convention**:
+one **byte-identical core CSS block** — namespaced to each app — copied verbatim
+into every file's `styles`, plus the component recipes and rules below. Read this
+once; then every app in the folder reads as one product.
+
+> **How the shared block stays shared.** Each app's `styles` opens with the core
+> block, every class prefixed with that app's `name` (so `habit` →
+> `.habit-app`, `.habit-hero`, …). Below a `/* ── app-specific ── */` divider it
+> adds only what's unique to that app. To audit drift, diff the core region of any
+> two apps: it should differ only by the prefix.
+
+## Design language
+
+Warm, soft, unmistakably *domestic* — this is the family fridge, not a dashboard.
+
+- **One accent, the member's own.** Never hard-code colour. Everything paints
+  from the theme variables (`--bg`, `--panel`, `--ink`, `--muted`, `--border`,
+  `--accent`, `--accent-ink`, `--link`, `--bubble-me`, `--bubble-me-ink`,
+  `--bubble-them`, `--danger`, `--warn`, `--radius`, `--shadow`,
+  `--font-display`), so each app follows light/dark and the member's chosen
+  theme automatically. The only literal colours allowed are inside an emoji.
+- **8-point rhythm.** Spacing is a multiple of 4/8. Padding, gaps, and radii come
+  from the scale below — nothing bespoke.
+- **Big, soft, tappable.** Rounded cards (16px), pill controls, and a **≥44px**
+  hit target on everything interactive — a five-year-old uses these too.
+- **A hero, always.** Every app opens with the same header band: the app's glyph,
+  its title, and a **live stat subline** ("3 left · 2 done today") that makes the
+  surface feel alive before you touch it.
+- **Empty states have a face.** No blank pane ever: a big glyph, a warm line, a
+  hint at the first action.
+- **Delight is quiet.** Micro-interactions (a check settling, a star popping) are
+  ≤200ms and **all gated behind `prefers-reduced-motion`**. Nothing pulses
+  forever; nothing blocks input.
+
+## The tokens (spacing / radius / type)
+
+| token | value | use |
+|---|---|---|
+| space-1 | 4px | tight gaps |
+| space-2 | 8px | default gap between controls |
+| space-3 | 12px | card padding sides, bar padding |
+| space-4 | 14–16px | card padding, hero padding |
+| space-6 | 24px | section separation, scroll bottom pad |
+| radius-card | 16px | cards |
+| radius-control | 12px | inputs, buttons |
+| radius-pill | 999px | chips, stars, avatars |
+| type-title | 17px / 650 | hero title |
+| type-body | 15px / 400 | rows, inputs |
+| type-meta | 12.5px / 600 | sublines, chips, stats |
+
+All numbers render `font-variant-numeric: tabular-nums`, format with
+`toLocaleString()`, and **pluralise** ("1 star" / "2 stars") — a project rule
+(`CLAUDE.md`). A tiny `plural(n, one, many)` helper lives in each app that shows
+counts.
+
+## Accessibility (shipping requirement — WCAG 2.2 AA)
+
+- Icon-only buttons get an `aria-label`; toggle buttons get `aria-pressed`.
+- Focus is visible: every control carries the `:focus-visible` ring from the core
+  block. Nothing is reachable only by pointer.
+- State is never colour alone — pair colour with a glyph, a label, or a shape.
+- Contrast holds in light and dark because we only use theme variables.
+- Motion respects `prefers-reduced-motion` (the core block's final rule disables
+  all animation/transition under it).
+- Hit targets are ≥44px; drags always have a tap alternative.
+
+## The core CSS block (copy verbatim; swap `PFX` → the app's `name`)
+
+```css
+/* ── family design system · core (keep in sync across the pack) ── */
+.PFX-app { display:flex; flex-direction:column; height:100%; min-height:0;
+  background:var(--bg); color:var(--ink);
+  font-family:var(--font-display, -apple-system, system-ui, sans-serif); }
+.PFX-hero { display:flex; align-items:center; gap:12px; padding:16px 18px 13px;
+  border-bottom:1px solid var(--border); position:sticky; top:0; z-index:3;
+  background:color-mix(in srgb, var(--bg) 88%, transparent);
+  backdrop-filter:saturate(1.4) blur(8px); }
+.PFX-hero-glyph { font-size:26px; line-height:1; flex:0 0 auto; }
+.PFX-hero-txt { flex:1; min-width:0; }
+.PFX-hero-title { font-size:17px; font-weight:650; letter-spacing:-0.01em; margin:0;
+  white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.PFX-hero-sub { font-size:12.5px; font-weight:600; color:var(--muted); margin-top:2px;
+  font-variant-numeric:tabular-nums; }
+.PFX-scroll { flex:1; min-height:0; overflow-y:auto; -webkit-overflow-scrolling:touch;
+  padding:14px 14px 24px; display:flex; flex-direction:column; gap:10px; }
+.PFX-bar { display:flex; gap:8px; padding:12px 14px calc(12px + env(safe-area-inset-bottom));
+  border-top:1px solid var(--border); background:var(--panel);
+  position:sticky; bottom:0; z-index:2; }
+.PFX-field { flex:1; min-width:0; padding:12px 14px; font-size:15px;
+  border:1px solid var(--border); border-radius:12px; background:var(--bg);
+  color:var(--ink); }
+.PFX-field::placeholder { color:var(--muted); }
+.PFX-btn { flex:0 0 auto; min-height:44px; padding:0 16px; font-size:15px; font-weight:650;
+  border:none; border-radius:12px; background:var(--accent); color:var(--accent-ink);
+  cursor:var(--ui-cursor, pointer); display:inline-flex; align-items:center;
+  justify-content:center; gap:6px; transition:transform .12s ease, filter .12s ease; }
+.PFX-btn:hover { filter:brightness(1.05); }
+.PFX-btn:active { transform:scale(.97); }
+.PFX-btn.ghost { background:var(--bubble-them); color:var(--ink); }
+.PFX-btn.icon { min-width:44px; padding:0; font-size:18px; }
+.PFX-btn:disabled { opacity:.45; cursor:default; }
+.PFX-card { background:var(--panel); border:1px solid var(--border);
+  border-radius:16px; padding:14px; box-shadow:var(--shadow); }
+.PFX-row { display:flex; align-items:center; gap:12px; }
+.PFX-chip { display:inline-flex; align-items:center; gap:5px; padding:4px 10px;
+  border-radius:999px; background:var(--bubble-them); color:var(--muted);
+  font-size:12px; font-weight:650; font-variant-numeric:tabular-nums; }
+.PFX-empty { margin:auto; text-align:center; color:var(--muted);
+  display:flex; flex-direction:column; align-items:center; gap:8px; padding:48px 24px; }
+.PFX-empty-glyph { font-size:44px; line-height:1; }
+.PFX-empty-title { font-size:15px; font-weight:650; color:var(--ink); }
+.PFX-empty-hint { font-size:13px; max-width:26ch; }
+.PFX-app :focus-visible { outline:2px solid var(--accent); outline-offset:2px;
+  border-radius:8px; }
+@media (prefers-reduced-motion: reduce) {
+  .PFX-app *, .PFX-app *::before, .PFX-app *::after {
+    animation-duration:.001ms !important; transition-duration:.001ms !important; }
+}
+```
+
+## Component recipes (built from the core)
+
+- **Hero** — `<header class="PFX-hero"><span class="PFX-hero-glyph">🛒</span>
+  <div class="PFX-hero-txt"><h1 class="PFX-hero-title">Groceries</h1>
+  <div class="PFX-hero-sub">3 to buy · 12 done</div></div>…</header>`. The subline
+  is derived from state every render.
+- **Scroll body** — the one flex-growing region; everything between hero and bar
+  scrolls. Cards/rows are its children.
+- **Composer bar** — sticky bottom `PFX-bar` with a `PFX-field` + `PFX-btn`. Wire
+  `onsubmit`/`onclick` to `ctx.emit` (a bare form submit is dead in the sandbox).
+- **Card / row** — `PFX-card` for standalone objects, `PFX-row` for list lines.
+- **Chip** — counts, tags, dates.
+- **Empty state** — glyph + title + hint, centred, shown when the collection is
+  empty.
+- **Stat tiles** (dashboards) — a row of `PFX-card`s each with a big
+  `tabular-nums` number over a `PFX-hero-sub`-styled label.
+
+## Placement grammar (who each app is for)
+
+- **Just you** — `places: ["you"]` (a gift list you keep private).
+- **You + a chat** — `places: ["you", "chat"]` — the default for this pack: keep a
+  personal copy *and* let it be added to a shared thread (your couple chat, the
+  family group), where everyone folds the same state. **Remember there is no
+  per-member secrecy inside a shared thread** — every member decrypts all of an
+  app's state, so "hidden from my spouse" apps must be `["you"]` only.
+- **Whole space** — add `"space"` for a command usable from every chat with one
+  shared instance.
+
+## The manifest (fields every app in the pack sets)
+
+`name` (== the CSS/event prefix), `title`, `glyph`, `initialState`, `events`,
+`render`, `styles`, `places`. List-like apps add `commands` + `defaultCommand` +
+`chatMessage` so they double as companions with quick-capture. Games and boards
+stay takeover (no `chatMessage`).
+
+## The apps
+
+**For your spouse (a private two-person chat):**
+`grocery` · `chores` · `budget` · `datejar` · `mealplan` · `giftlist` (personal).
+
+**For the whole family:**
+`chorechart` · `whoswhere` · `allowance` · `screentime` · `mealvote` ·
+`gratitude` · `packing`.
+
+**Just for the kids:**
+`stickers` · `readinglog` · `habits` · `countdown` · `askparent` · `kudos` ·
+`tictactoe` · `memory`.
+
+Every file passes `node tools/check-app.mjs web/static/apps-disabled/family/<app>.js`.
+</content>
+</invoke>

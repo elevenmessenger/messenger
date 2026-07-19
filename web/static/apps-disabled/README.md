@@ -22,3 +22,9 @@ Current residents:
   `panel(data, el, panelCtx)` form, so it runs identically pasted into App
   Studio (sandboxed) or compiled in. Sandbox-legal by construction — imports
   only from `../apps.js`, no fetch, no host doorways.
+- `family/` — **the Family Pack**: 21 ready-to-paste member apps for using
+  Eleven with a family (spouse / whole-family / kids), all sharing one design
+  system. `family/DESIGN.md` is the system + index; `family/smoke.mjs` runs a
+  DOM-shim smoke test (render + reducers) that the static linter can't. Every
+  app passes both `node tools/check-app.mjs family/<app>.js` and
+  `node family/smoke.mjs <app>`.
