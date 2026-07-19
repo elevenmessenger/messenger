@@ -106,6 +106,15 @@ final class HomeSignInModel: ObservableObject {
         phase = .idle
     }
 
+    /// The wrong-door escape on the first-run screen: drop ONLY the home
+    /// session — nothing has been restored to this device — and bring the
+    /// doors back for a sign-in that landed on the wrong account.
+    func switchAccount() {
+        HomeSessionStore.clear()
+        sessionExists = false
+        phase = .idle
+    }
+
     /// Session adoption — the ONE seam every door funnels a finished sign-in
     /// through (passkey ceremony finish, Apple verify, email verify): the
     /// same Keychain write, the published flag every surface watches, and
@@ -434,6 +443,8 @@ struct SignInFirstRun: View {
                 .padding(.bottom, 48)
             } else if let step = emailStep {
                 emailDoor(step)
+            } else if model.phase.signedIn {
+                landed
             } else {
                 doors
             }
@@ -464,6 +475,23 @@ struct SignInFirstRun: View {
             order.insert(lead, at: 0)
         }
         return order
+    }
+
+    // A landed sign-in folds the doors away entirely — signed in means no
+    // sign-in options. Sealed keeps exactly one control, the passkey,
+    // because it is the unlock rather than an alternative; the quiet escape
+    // below it covers the wrong-account landing either way.
+    private var landed: some View {
+        VStack(spacing: 12) {
+            if model.phase == .sealed {
+                door(.passkey, leading: true)
+            }
+            Button("Sign in a different way") { model.switchAccount() }
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(.secondary)
+        }
+        .padding(.horizontal, 32)
+        .padding(.bottom, 8)
     }
 
     private var doors: some View {
