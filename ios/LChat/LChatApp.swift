@@ -389,6 +389,11 @@ struct RootView: View {
             routeNotificationTap()
             pullHome()
             routeChangelogTap()
+            // The DEK-sync migrate-by-addition moment (#1089, flag-gated):
+            // an existing signed-in install adds the synchronizable DEK item
+            // on its first unlocked launch — write-gated on the account
+            // holding a SiwA anchor; a no-op for everyone else.
+            Task { await DEKSync.writeIfEligible() }
         }
         // Sign-in restore populates instances while the first-run screen is
         // up — the root folds to the spaces home screen (the restored list),

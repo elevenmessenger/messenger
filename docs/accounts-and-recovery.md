@@ -148,11 +148,19 @@ The seamless path for the current (Apple-heavy) user base:
   synchronizable iCloud Keychain item makes the key travel invisibly — same
   trust anchor as an iCloud passkey, zero WebAuthn ceremonies, and the
   third-party-provider bug class (the 1Password PRF mismatch) disappears
-  because credential managers are never in the loop.
+  because credential managers are never in the loop. *Built (issue #1089):
+  `ios/LChatCore/.../DEKSync.swift` — a second item beside the device-local
+  one (service `com.lchat.client.dek-synced`, added by addition, never
+  delete-then-add), write-gated on the account holding a SiwA anchor.
+  Build-flag gated, OFF by default until the device matrix passes.*
 - **Job 1 gates job 2.** A synced DEK alone would auto-unlock on any device
   signed into the same Apple ID (family iPad on a parent's account). The
   synced item is used only after a fresh SiwA assertion for the matching
-  hashed `sub`. Face ID on the SiwA sheet is the one visible moment.
+  hashed `sub`. Face ID on the SiwA sheet is the one visible moment. *In the
+  built slice `DEKSync.release` is the item's only reader, called solely
+  with the token a fresh SiwA verify just returned; release further requires
+  the resolved account's anchor list to contain the very anchor the item was
+  written under AND the DEK to actually open that account's blob.*
 - **The honest trade, written down:** the "zero surviving devices" recovery
   trust moves *into* Apple's ecosystem (Apple ID + iCloud Keychain escrow)
   rather than being eliminated. That is exactly what the seamless experience
