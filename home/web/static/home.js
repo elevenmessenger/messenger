@@ -2058,6 +2058,13 @@ function showVault() {
     box.append(emptyLine(archived.length
       ? "All your spaces are archived — open the archive to bring one back."
       : "No spaces saved yet — save one from its chat page and it'll appear here."));
+    // The invite-only pitch belongs only to the truly-empty state — someone
+    // with archived spaces already has Eleven.
+    if (!archived.length) {
+      box.append(emptyLine("Eleven is invite-only for now while we prove it " +
+        "can actually scale. Need an invite? Spread the word! Anyone who " +
+        "already has Eleven can invite anyone else."));
+    }
   } else {
     const servers = query ? filterServers(active, query) : active;
     if (!servers.length) {
