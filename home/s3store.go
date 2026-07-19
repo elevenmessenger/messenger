@@ -186,6 +186,13 @@ func (s *s3Store) tokenKey(h string) string  { return s.prefix + "tokens/" + h }
 func (s *s3Store) siwaKey(h string) string   { return s.prefix + "siwa/" + h }
 func (s *s3Store) emailKey(h string) string  { return s.prefix + "emails/" + h }
 
+// oidcKey namespaces per provider — the pointer-prefix twin of the
+// oidc_anchors (provider, sub_hash) key. provider is always an in-code name
+// (oidcProviderNames), never input.
+func (s *s3Store) oidcKey(provider, h string) string {
+	return s.prefix + "oidc/" + provider + "/" + h
+}
+
 // ---- the blob -----------------------------------------------------------------
 
 func (s *s3Store) getBlob(uid string) ([]byte, string, bool, error) {
@@ -369,6 +376,11 @@ type s3UserDoc struct {
 	SiwaAnchors []s3SiwaAnchor `json:"siwa_anchors,omitempty"`
 	// EmailAnchors mirrors SiwaAnchors for the email blind indexes.
 	EmailAnchors []s3EmailAnchor `json:"email_anchors,omitempty"`
+	// OidcAnchors mirrors SiwaAnchors for the newer provider doors (google,
+	// microsoft — oidc.go), with the provider name beside each hash; the
+	// pointer half lives at oidc/<provider>/<hash>. Apple stays in
+	// SiwaAnchors.
+	OidcAnchors []s3OidcAnchor `json:"oidc_anchors,omitempty"`
 }
 
 // s3Credential wraps webauthn.Credential with its enrolment time — the
@@ -388,6 +400,12 @@ type s3SiwaAnchor struct {
 
 type s3EmailAnchor struct {
 	EmailHash string `json:"email_hash"`
+	CreatedAt int64  `json:"created_at"`
+}
+
+type s3OidcAnchor struct {
+	Provider  string `json:"provider"`
+	SubHash   string `json:"sub_hash"`
 	CreatedAt int64  `json:"created_at"`
 }
 
@@ -522,6 +540,23 @@ func (s *s3Store) getPointer(key string) (string, bool, error) {
 	default:
 		return "", false, fmt.Errorf("s3 get pointer: HTTP %d: %s", res.status, truncate(res.body))
 	}
+}
+
+// repointPointer unconditionally overwrites a pointer object's body with a new
+// uid — the account-merge move (#1098). Unlike putPointer there is no
+// write-once condition: the pointer is KNOWN to exist and name the absorbed
+// account, and pointers are never authoritative anyway — the doc-verify at
+// resolution is what decides, so an overwrite can never grant access the docs
+// don't back.
+func (s *s3Store) repointPointer(key, uid string) error {
+	res, err := s.c.do("PUT", key, nil, nil, []byte(uid))
+	if err != nil {
+		return err
+	}
+	if res.status != http.StatusOK {
+		return fmt.Errorf("s3 repoint pointer: HTTP %d: %s", res.status, truncate(res.body))
+	}
+	return nil
 }
 
 // deletePointer removes a pointer object; 404 counts as success (a retried
@@ -660,7 +695,7 @@ func (s *s3Store) deleteCredential(uid, credID string) (deleted, last bool, err 
 // signInMethodsDoc counts every way into the account within one loaded user
 // doc — the doc-CAS twin of SQLite's in-transaction signInMethods.
 func signInMethodsDoc(doc *s3UserDoc) int {
-	return len(doc.Credentials) + len(doc.SiwaAnchors) + len(doc.EmailAnchors)
+	return len(doc.Credentials) + len(doc.SiwaAnchors) + len(doc.EmailAnchors) + len(doc.OidcAnchors)
 }
 
 // ---- device link tokens --------------------------------------------------------
@@ -899,6 +934,239 @@ func (s *s3Store) deleteEmailAnchor(uid, index string) (deleted, last bool, err 
 		_ = s.deletePointer(s.emailKey(index)) // best-effort; see deleteSiwaAnchor
 	}
 	return deleted, last, err
+}
+
+// The OIDC anchor methods (oidc.go's provider table) mirror the siwa set
+// exactly — pointer plus doc entry, pointer never decides, stale-pointer
+// sweep on insert, one-CAS last-method guard on delete — with the provider
+// name carried beside the hash in both halves.
+
+func (s *s3Store) oidcUser(provider, subHash string) (string, bool) {
+	uid, found, err := s.getPointer(s.oidcKey(provider, subHash))
+	if err != nil || !found {
+		return "", false
+	}
+	doc, _, found, err := s.loadUser(uid)
+	if err != nil || !found {
+		return "", false
+	}
+	for _, a := range doc.OidcAnchors {
+		if a.Provider == provider && a.SubHash == subHash {
+			return uid, true
+		}
+	}
+	return "", false
+}
+
+func (s *s3Store) insertOidcAnchor(uid, provider, subHash string) (bool, error) {
+	resolve := func(h string) (string, bool) { return s.oidcUser(provider, h) }
+	if err := s.sweepAnchorPointer(s.oidcKey(provider, subHash), uid, resolve, subHash); err != nil {
+		if err == errAnchorTaken {
+			return true, nil
+		}
+		return false, err
+	}
+	if err := s.putPointer(s.oidcKey(provider, subHash), uid); err != nil {
+		return false, err
+	}
+	now := time.Now().Unix()
+	err := s.updateUser(uid, func(doc *s3UserDoc) (bool, error) {
+		for _, a := range doc.OidcAnchors {
+			if a.Provider == provider && a.SubHash == subHash {
+				return false, nil // already listed — idempotent
+			}
+		}
+		doc.OidcAnchors = append(doc.OidcAnchors, s3OidcAnchor{Provider: provider, SubHash: subHash, CreatedAt: now})
+		return true, nil
+	})
+	if err != nil {
+		return false, err
+	}
+	return false, nil
+}
+
+func (s *s3Store) listOidcAnchors(uid, provider string) ([]Anchor, error) {
+	doc, _, _, err := s.loadUser(uid)
+	if err != nil {
+		return nil, err
+	}
+	out := []Anchor{}
+	for _, a := range doc.OidcAnchors {
+		if a.Provider == provider {
+			out = append(out, Anchor{ID: a.SubHash, CreatedAt: a.CreatedAt})
+		}
+	}
+	return out, nil
+}
+
+func (s *s3Store) deleteOidcAnchor(uid, provider, subHash string) (deleted, last bool, err error) {
+	err = s.updateUser(uid, func(doc *s3UserDoc) (bool, error) {
+		deleted, last = false, false
+		idx := -1
+		for i, a := range doc.OidcAnchors {
+			if a.Provider == provider && a.SubHash == subHash {
+				idx = i
+				break
+			}
+		}
+		if idx < 0 {
+			return false, nil
+		}
+		if signInMethodsDoc(doc) == 1 {
+			last = true
+			return false, nil
+		}
+		doc.OidcAnchors = append(doc.OidcAnchors[:idx], doc.OidcAnchors[idx+1:]...)
+		deleted = true
+		return true, nil
+	})
+	if err == nil && deleted {
+		_ = s.deletePointer(s.oidcKey(provider, subHash)) // best-effort; see deleteSiwaAnchor
+	}
+	return deleted, last, err
+}
+
+// mergeAccounts (#1098) folds the absorbed account into the survivor. There is
+// no cross-doc transaction on S3, so the write ORDER is what makes a crash at
+// any step resolve safely (same discipline as createLinkToken's pointer-first
+// rule; every step is idempotent, so a retried merge re-walks the sequence):
+//
+//  1. The SURVIVOR doc gains every absorbed entry first (one CAS update,
+//     deduped by each entry's key so a retry appends nothing twice). Crash
+//     after this: pointers still name the absorbed account and its doc still
+//     lists everything, so every anchor/token resolves exactly as before —
+//     the survivor's extra entries are inert (nothing points at them yet).
+//  2. Every pointer repoints to the survivor (unconditional overwrite —
+//     repointPointer). Crash mid-way: a repointed key resolves via
+//     pointer→survivor-doc (which lists it, thanks to step 1); an untouched
+//     key still resolves via absorbed. Either way the doc-verify contract
+//     holds and nothing is denied or misgranted.
+//  3. The ABSORBED doc is deleted LAST. Deleting it any earlier would kill
+//     resolution for every not-yet-repointed key (pointer→absorbed→gone =
+//     deny); last, it only retires listings nothing points at any more. A
+//     lingering absorbed doc after a crash is harmless for the same reason —
+//     pointers all name the survivor — and the retry deletes it.
+//
+// The blob check up front is the store-side belt for the handler's
+// precondition (the client empties the absorbed vault first); an absorbed
+// account with no doc is a zero-count success — that's the post-completion
+// retry, which must not error while the absorb proof is still live.
+func (s *s3Store) mergeAccounts(survivor, absorbed string) (mergeMoved, error) {
+	var moved mergeMoved
+	if survivor == absorbed {
+		// Belt: the handler 400s this; reaching step 3 here would delete the
+		// account's own doc.
+		return moved, errors.New("merge: survivor and absorbed are the same account")
+	}
+	if _, _, found, err := s.getBlob(absorbed); err != nil {
+		return moved, err
+	} else if found {
+		return moved, errAbsorbedHasBlob
+	}
+	absDoc, _, found, err := s.loadUser(absorbed)
+	if err != nil {
+		return moved, err
+	}
+	if !found {
+		return moved, nil // already merged — a retry
+	}
+	moved = mergeMoved{
+		Anchors:  len(absDoc.SiwaAnchors) + len(absDoc.EmailAnchors) + len(absDoc.OidcAnchors),
+		Passkeys: len(absDoc.Credentials),
+		Devices:  len(absDoc.Devices),
+	}
+
+	// Step 1: the survivor doc gains everything. CreatedAt/LastSeen ride along
+	// untouched — a merged anchor keeps its original enrolment time.
+	err = s.updateUser(survivor, func(doc *s3UserDoc) (bool, error) {
+		changed := false
+		has := map[string]bool{}
+		for _, c := range doc.Credentials {
+			has["cred/"+b64CredIDOf(&c.Credential)] = true
+		}
+		for _, d := range doc.Devices {
+			has["tok/"+d.TokenHash] = true
+		}
+		for _, a := range doc.SiwaAnchors {
+			has["siwa/"+a.SubHash] = true
+		}
+		for _, a := range doc.EmailAnchors {
+			has["email/"+a.EmailHash] = true
+		}
+		for _, a := range doc.OidcAnchors {
+			has["oidc/"+a.Provider+"/"+a.SubHash] = true
+		}
+		for _, c := range absDoc.Credentials {
+			if !has["cred/"+b64CredIDOf(&c.Credential)] {
+				doc.Credentials = append(doc.Credentials, c)
+				changed = true
+			}
+		}
+		for _, d := range absDoc.Devices {
+			if !has["tok/"+d.TokenHash] {
+				doc.Devices = append(doc.Devices, d)
+				changed = true
+			}
+		}
+		for _, a := range absDoc.SiwaAnchors {
+			if !has["siwa/"+a.SubHash] {
+				doc.SiwaAnchors = append(doc.SiwaAnchors, a)
+				changed = true
+			}
+		}
+		for _, a := range absDoc.EmailAnchors {
+			if !has["email/"+a.EmailHash] {
+				doc.EmailAnchors = append(doc.EmailAnchors, a)
+				changed = true
+			}
+		}
+		for _, a := range absDoc.OidcAnchors {
+			if !has["oidc/"+a.Provider+"/"+a.SubHash] {
+				doc.OidcAnchors = append(doc.OidcAnchors, a)
+				changed = true
+			}
+		}
+		return changed, nil
+	})
+	if err != nil {
+		return mergeMoved{}, err
+	}
+
+	// Step 2: repoint every pointer at the survivor.
+	for _, c := range absDoc.Credentials {
+		if err := s.repointPointer(s.credKey(b64CredIDOf(&c.Credential)), survivor); err != nil {
+			return mergeMoved{}, err
+		}
+	}
+	for _, d := range absDoc.Devices {
+		if err := s.repointPointer(s.tokenKey(d.TokenHash), survivor); err != nil {
+			return mergeMoved{}, err
+		}
+	}
+	for _, a := range absDoc.SiwaAnchors {
+		if err := s.repointPointer(s.siwaKey(a.SubHash), survivor); err != nil {
+			return mergeMoved{}, err
+		}
+	}
+	for _, a := range absDoc.EmailAnchors {
+		if err := s.repointPointer(s.emailKey(a.EmailHash), survivor); err != nil {
+			return mergeMoved{}, err
+		}
+	}
+	for _, a := range absDoc.OidcAnchors {
+		if err := s.repointPointer(s.oidcKey(a.Provider, a.SubHash), survivor); err != nil {
+			return mergeMoved{}, err
+		}
+	}
+
+	// Step 3: retire the emptied absorbed doc. deletePointer is the generic
+	// delete-with-404-as-success this needs (a delete marker suffices — uids
+	// are long random strings, never reused, so create-only never re-claims
+	// this key).
+	if err := s.deletePointer(s.userKey(absorbed)); err != nil {
+		return mergeMoved{}, err
+	}
+	return moved, nil
 }
 
 // linkTokenUser resolves tokens/<hash> and verifies the device is still in

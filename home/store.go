@@ -21,6 +21,12 @@ const lastSeenGranularity = int64(24 * 60 * 60)
 // The handler maps it to 400; a mismatch maps to 409.
 var errBadVersion = errors.New("bad version")
 
+// errAbsorbedHasBlob is mergeAccounts refusing to touch an account that still
+// holds a vault blob — the belt under the merge handler's own precondition
+// check (the client must move the vault contents over and delete the absorbed
+// blob FIRST; see merge.go). The handler maps it to 409.
+var errAbsorbedHasBlob = errors.New("absorbed account still has a blob")
+
 // vaultStore is home's persistence seam. Its method shapes deliberately mirror
 // an object store — point reads by key, conditional writes (CAS on an opaque
 // version), keep-last-N versioning, prefix deletes, and write-once pointers —
@@ -141,8 +147,50 @@ type vaultStore interface {
 	listEmailAnchors(uid string) ([]Anchor, error)
 	deleteEmailAnchor(uid, index string) (deleted, last bool, err error)
 
+	// ---- OIDC provider anchors (oidc/<provider>/<subHash> pointers) ----
+	//
+	// The siwa set generalized (oidc.go): provider is a fixed in-code name
+	// ("google", "microsoft" — oidcProviderNames), never input, and the hash
+	// is HMAC(that provider's pepper, sub). Apple deliberately stays on the
+	// siwa methods above — deployed data and wire behavior are untouched.
+	// Semantics match the siwa set one for one: insert is idempotent for the
+	// same user and conflict=true for a different one; a removed anchor's
+	// identifier may re-anchor a different account later; delete sits under
+	// the same last-method guard as every other sign-in method.
+
+	oidcUser(provider, subHash string) (uid string, ok bool)
+	insertOidcAnchor(uid, provider, subHash string) (conflict bool, err error)
+	listOidcAnchors(uid, provider string) ([]Anchor, error)
+	deleteOidcAnchor(uid, provider, subHash string) (deleted, last bool, err error)
+
+	// ---- account merge (#1098) ----
+
+	// mergeAccounts folds the absorbed account into the survivor: EVERY
+	// sign-in anchor (siwa, email, oidc), passkey credential, and device link
+	// token moves from absorbed to survivor, then the absorbed user record is
+	// deleted. Identifiers cannot collide across accounts by construction —
+	// each anchor hash / credential id / token hash is a globally-unique
+	// pointer to exactly one account — so a move never conflicts. Link tokens
+	// move (rather than die) so the absorbed account's other devices keep
+	// working, now signed into the survivor. The op is atomic per backend
+	// (one transaction / a crash-safe write ordering); it refuses with
+	// errAbsorbedHasBlob while the absorbed account still holds a blob — the
+	// belt under the handler's own check, so a merge can never orphan vault
+	// data. An absorbed account that no longer exists is a zero-count
+	// success, which is what makes a retried merge (the ceremony proof
+	// outlives the deleted account by a few minutes) harmless.
+	mergeAccounts(survivor, absorbed string) (mergeMoved, error)
+
 	// Ceremony proofs are deliberately NOT here: they became stateless HMAC
 	// tokens (stateless.go) — a store that persists nothing needs no methods.
+}
+
+// mergeMoved reports what mergeAccounts relocated — the counts the merge
+// endpoint answers with, so the client can say what happened in plain words.
+type mergeMoved struct {
+	Anchors  int `json:"anchors"`
+	Passkeys int `json:"passkeys"`
+	Devices  int `json:"devices"`
 }
 
 // Anchor is one sign-in method's listing metadata — an opaque, stable removal

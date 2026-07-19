@@ -455,6 +455,190 @@ func testVaultStore(t *testing.T, newStore func(t *testing.T) vaultStore) {
 		}
 	})
 
+	t.Run("OidcAnchors", func(t *testing.T) {
+		// The provider-table anchors (#1112): the siwa semantics with the
+		// provider name beside the hash — provider-scoped resolution and
+		// listing, the same idempotence/conflict rules, the same last-method
+		// guard, the same re-anchor-after-removal freedom.
+		st := newStore(t)
+		st.createUser("u1")
+		st.insertCredential("u1", mkCred("cred-one"))
+		if conflict, err := st.insertOidcAnchor("u1", "google", "ghash-1"); conflict || err != nil {
+			t.Fatalf("insertOidcAnchor: conflict=%v err=%v", conflict, err)
+		}
+		if uid, ok := st.oidcUser("google", "ghash-1"); !ok || uid != "u1" {
+			t.Fatalf("oidcUser: want (u1, true), got (%q, %v)", uid, ok)
+		}
+		// The SAME hash under the other provider is a different anchor
+		// entirely — nothing resolves, and claiming it conflicts with no one.
+		if _, ok := st.oidcUser("microsoft", "ghash-1"); ok {
+			t.Fatalf("hash resolves across providers")
+		}
+		// Idempotent for the same user; conflict for a different one.
+		if conflict, err := st.insertOidcAnchor("u1", "google", "ghash-1"); conflict || err != nil {
+			t.Fatalf("re-insert: conflict=%v err=%v", conflict, err)
+		}
+		st.createUser("u2")
+		if conflict, err := st.insertOidcAnchor("u2", "google", "ghash-1"); !conflict || err != nil {
+			t.Fatalf("cross-user insert: want conflict, got conflict=%v err=%v", conflict, err)
+		}
+
+		// Listing is provider-scoped, (id, created_at) shaped.
+		st.insertOidcAnchor("u1", "microsoft", "mhash-1")
+		g, err := st.listOidcAnchors("u1", "google")
+		if err != nil || len(g) != 1 || g[0].ID != "ghash-1" || g[0].CreatedAt == 0 {
+			t.Fatalf("listOidcAnchors google: %+v err=%v", g, err)
+		}
+		if m, err := st.listOidcAnchors("u1", "microsoft"); err != nil || len(m) != 1 || m[0].ID != "mhash-1" {
+			t.Fatalf("listOidcAnchors microsoft: %+v err=%v", m, err)
+		}
+		if rows, err := st.listOidcAnchors("u2", "google"); err != nil || len(rows) != 0 {
+			t.Fatalf("other user's oidc anchors: %+v err=%v", rows, err)
+		}
+
+		// Unknown and cross-user (and cross-provider) deletes are (false,false).
+		if deleted, last, err := st.deleteOidcAnchor("u1", "google", "nope"); deleted || last || err != nil {
+			t.Fatalf("delete unknown: got (%v,%v,%v)", deleted, last, err)
+		}
+		if deleted, last, err := st.deleteOidcAnchor("u2", "google", "ghash-1"); deleted || last || err != nil {
+			t.Fatalf("delete cross-user: got (%v,%v,%v)", deleted, last, err)
+		}
+		if deleted, last, err := st.deleteOidcAnchor("u1", "microsoft", "ghash-1"); deleted || last || err != nil {
+			t.Fatalf("delete cross-provider: got (%v,%v,%v)", deleted, last, err)
+		}
+
+		// Three methods on u1 (passkey + google + microsoft): the google
+		// anchor may go, stops resolving, and its identifier is genuinely
+		// free — the same (provider, sub) may anchor a different account.
+		if deleted, last, err := st.deleteOidcAnchor("u1", "google", "ghash-1"); !deleted || last || err != nil {
+			t.Fatalf("delete google anchor: got (%v,%v,%v)", deleted, last, err)
+		}
+		if _, ok := st.oidcUser("google", "ghash-1"); ok {
+			t.Fatalf("removed oidc anchor still resolves")
+		}
+		if conflict, err := st.insertOidcAnchor("u2", "google", "ghash-1"); conflict || err != nil {
+			t.Fatalf("re-anchor removed hash: conflict=%v err=%v", conflict, err)
+		}
+		if uid, ok := st.oidcUser("google", "ghash-1"); !ok || uid != "u2" {
+			t.Fatalf("re-anchored hash: want (u2, true), got (%q, %v)", uid, ok)
+		}
+
+		// The guard counts oidc anchors: u1's passkey may go while the
+		// microsoft anchor holds the account, and then that anchor — the
+		// last way in — is refused.
+		if deleted, last, err := st.deleteCredential("u1", b64CredID("cred-one")); !deleted || last || err != nil {
+			t.Fatalf("shed passkey beside oidc anchor: got (%v,%v,%v)", deleted, last, err)
+		}
+		if deleted, last, err := st.deleteOidcAnchor("u1", "microsoft", "mhash-1"); deleted || !last || err != nil {
+			t.Fatalf("delete last oidc anchor: want (false,true), got (%v,%v,%v)", deleted, last, err)
+		}
+	})
+
+	t.Run("MergeAccounts", func(t *testing.T) {
+		// The account merge (#1098): everything that signs in moves from the
+		// absorbed account to the survivor, resolution follows, and the
+		// absorbed account's listings empty out. The blob belt, the
+		// same-account refusal, and the zero-count retry are contract too.
+		st := newStore(t)
+		st.createUser("u1")
+		st.insertCredential("u1", mkCred("cred-surv"))
+		survTok, err := st.createLinkToken("u1")
+		if err != nil {
+			t.Fatalf("createLinkToken survivor: %v", err)
+		}
+		if _, conflict, err := st.putBlob("u1", []byte("survivor-vault"), "0"); err != nil || conflict {
+			t.Fatalf("survivor putBlob: %v conflict=%v", err, conflict)
+		}
+		st.createUser("u2")
+		st.insertCredential("u2", mkCred("cred-abs"))
+		absTok1, _ := st.createLinkToken("u2")
+		absTok2, _ := st.createLinkToken("u2")
+		st.insertSiwaAnchor("u2", "merge-siwa")
+		st.insertEmailAnchor("u2", "merge-email")
+		st.insertOidcAnchor("u2", "google", "merge-google")
+
+		// Belt: an absorbed account still holding a blob refuses, moving nothing.
+		if _, conflict, err := st.putBlob("u2", []byte("not-yet-moved"), "0"); err != nil || conflict {
+			t.Fatalf("absorbed putBlob: %v conflict=%v", err, conflict)
+		}
+		if _, err := st.mergeAccounts("u1", "u2"); !errors.Is(err, errAbsorbedHasBlob) {
+			t.Fatalf("merge with blob present: want errAbsorbedHasBlob, got %v", err)
+		}
+		if uid, ok := st.siwaUser("merge-siwa"); !ok || uid != "u2" {
+			t.Fatalf("refused merge moved an anchor: (%q, %v)", uid, ok)
+		}
+		// Same-account merge is a hard error (it would retire the account itself).
+		if _, err := st.mergeAccounts("u1", "u1"); err == nil {
+			t.Fatalf("same-account merge: want error")
+		}
+
+		// The client-first ordering: absorbed blob deleted, then merge.
+		if err := st.deleteBlob("u2"); err != nil {
+			t.Fatalf("deleteBlob: %v", err)
+		}
+		moved, err := st.mergeAccounts("u1", "u2")
+		if err != nil {
+			t.Fatalf("mergeAccounts: %v", err)
+		}
+		if moved.Anchors != 3 || moved.Passkeys != 1 || moved.Devices != 2 {
+			t.Fatalf("moved counts: want {3 1 2}, got %+v", moved)
+		}
+
+		// Every identifier now resolves to the survivor…
+		if uid, ok := st.siwaUser("merge-siwa"); !ok || uid != "u1" {
+			t.Fatalf("merged siwa anchor: want (u1, true), got (%q, %v)", uid, ok)
+		}
+		if uid, ok := st.emailUser("merge-email"); !ok || uid != "u1" {
+			t.Fatalf("merged email anchor: want (u1, true), got (%q, %v)", uid, ok)
+		}
+		if uid, ok := st.oidcUser("google", "merge-google"); !ok || uid != "u1" {
+			t.Fatalf("merged oidc anchor: want (u1, true), got (%q, %v)", uid, ok)
+		}
+		if uid, ok := st.credentialUser(b64CredID("cred-abs")); !ok || uid != "u1" {
+			t.Fatalf("merged credential: want (u1, true), got (%q, %v)", uid, ok)
+		}
+		// …including the absorbed devices' link tokens (they keep working,
+		// now signed into the survivor).
+		for _, tok := range []string{absTok1, absTok2} {
+			if uid, ok := st.linkTokenUser(hashToken(tok)); !ok || uid != "u1" {
+				t.Fatalf("merged link token: want (u1, true), got (%q, %v)", uid, ok)
+			}
+		}
+		// The survivor's own token and blob are untouched.
+		if uid, ok := st.linkTokenUser(hashToken(survTok)); !ok || uid != "u1" {
+			t.Fatalf("survivor link token: want (u1, true), got (%q, %v)", uid, ok)
+		}
+		if data, _, found, _ := st.getBlob("u1"); !found || !bytes.Equal(data, []byte("survivor-vault")) {
+			t.Fatalf("survivor blob touched by merge: found=%v data=%q", found, data)
+		}
+		// The survivor lists everything; creation times ride along.
+		if creds, _ := st.credentialsFor("u1"); len(creds) != 2 {
+			t.Fatalf("survivor credentials: want 2, got %d", len(creds))
+		}
+		if devices, _ := st.listDevices("u1"); len(devices) != 3 {
+			t.Fatalf("survivor devices: want 3, got %d", len(devices))
+		}
+		if siwa, _ := st.listSiwaAnchors("u1"); len(siwa) != 1 || siwa[0].ID != "merge-siwa" || siwa[0].CreatedAt == 0 {
+			t.Fatalf("survivor siwa listing: %+v", siwa)
+		}
+		// The absorbed account's listings are empty.
+		if creds, _ := st.credentialsFor("u2"); len(creds) != 0 {
+			t.Fatalf("absorbed credentials remain: %d", len(creds))
+		}
+		if devices, _ := st.listDevices("u2"); len(devices) != 0 {
+			t.Fatalf("absorbed devices remain: %d", len(devices))
+		}
+		if rows, _ := st.listEmailAnchors("u2"); len(rows) != 0 {
+			t.Fatalf("absorbed email anchors remain: %+v", rows)
+		}
+
+		// A retry (the absorb proof outlives the deleted account) is a
+		// zero-count success, never an error.
+		if again, err := st.mergeAccounts("u1", "u2"); err != nil || again != (mergeMoved{}) {
+			t.Fatalf("retried merge: want zero counts, got %+v err=%v", again, err)
+		}
+	})
+
 	// Ceremony proofs deliberately have no contract entry: they left the store
 	// entirely — stateless HMAC tokens, tested in stateless_test.go.
 }
