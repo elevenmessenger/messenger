@@ -1,0 +1,11 @@
+{
+  "date": "2026-07-19",
+  "operator": "Paul Campbell (with Claude session)",
+  "window": "21:00–22:50 UTC (approx)",
+  "why": "Stood up the Eleven Enterprise Edition page's sandbox checkout: read-only checks of the lchat-cloud unit, control-binary version, and /data/cloud.env state while installing the page's separate sandbox Stripe key via the new Bitwarden note-pipe flow. One misfire installed an empty cloud.env (duplicate BW notes made bw get emit nothing; running service unharmed) — recovered by reinstalling the full env from the operator's terminal; guard added to the recipe. Endpoint verified minting sandbox Checkout sessions over the public route.",
+  "refs": [
+    "https://github.com/elevenmessenger/messenger/pull/1174",
+    "https://github.com/elevenmessenger/website/pull/22",
+    "https://github.com/elevenmessenger/website/pull/24"
+  ]
+}
