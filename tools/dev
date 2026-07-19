@@ -382,13 +382,24 @@ const commands = {
 // effect on next launch, delete to go back to production):
 //   defaults write com.elevenmessenger.messenger.mac.alt-<slug> \
 //     home_base_override https://home.dev.elevenmessenger.com
-async function altMac(rawSlug) {
+async function altMac(args) {
+  // --icon live picks the green set (the convention: green = a dev build
+  // aimed at PRODUCTION home), so two alts with different aims never share
+  // an icon. Default stays the orange AppIconDev.
+  const ICONS = { dev: "AppIconDev", live: "AppIconDevLive" };
+  const iconAt = args.indexOf("--icon");
+  const iconKey = iconAt >= 0 ? args[iconAt + 1] : "dev";
+  if (!ICONS[iconKey]) {
+    console.error(`Bad --icon — expected: ${Object.keys(ICONS).join(", ")}`);
+    process.exit(1);
+  }
+  const rawSlug = args.filter((a, i) => !a.startsWith("--") && i !== iconAt + 1)[0];
   const slug = (rawSlug || "dev").toLowerCase().replace(/[^a-z0-9-]/g, "");
   if (!slug) {
     console.error("Bad slug — letters/digits/hyphens only.");
     process.exit(1);
   }
-  const name = slug === "dev" ? "Eleven Dev" : `Eleven Dev ${slug}`;
+  const name = slug === "dev" ? "Eleven Dev" : `Eleven Dev ${slug[0].toUpperCase()}${slug.slice(1)}`;
   const suffix = `.alt-${slug}`;
   if (needsXcodegen()) {
     console.log("Generating Xcode project...");
@@ -404,7 +415,7 @@ async function altMac(rawSlug) {
     "-allowProvisioningUpdates",
     `LCHAT_MAC_ALT_SUFFIX=${suffix}`,
     `LCHAT_MAC_DISPLAY_NAME=${name}`,
-    "LCHAT_MAC_APPICON=AppIconDev",
+    `LCHAT_MAC_APPICON=${ICONS[iconKey]}`,
     "LCHAT_MAC_SPARKLE_AUTOCHECK=NO",
     "build",
   ], { cwd: IOS_DIR, encoding: "utf8", env: goEnv(), maxBuffer: 64 * 1024 * 1024 });
@@ -431,7 +442,9 @@ if (!cmd || cmd === "-h" || cmd === "--help" || cmd === "help") {
   console.log("  ./tools/dev build mac          Build native Mac app");
   console.log("  ./tools/dev build ios          Build native iOS app");
   console.log("  ./tools/dev run mac            Launch the Mac app");
-  console.log("  ./tools/dev alt [slug]         Build + launch a side-by-side dev alt (orange icon)");
+  console.log("  ./tools/dev alt [slug] [--icon live]  Build + launch a side-by-side dev alt");
+  console.log("                                 (orange icon; --icon live = green, the");
+  console.log("                                 convention for an alt aimed at prod home)");
   console.log("  ./tools/dev run ios            Run iOS app on simulator");
   console.log("  ./tools/dev up                 Start local dev server");
   console.log("  ./tools/dev seed-mac           Seed Mac app with dev credentials");
@@ -445,7 +458,7 @@ if (!cmd || cmd === "-h" || cmd === "--help" || cmd === "help") {
 }
 
 if (process.argv[2] === "alt") {
-  Promise.resolve(altMac(process.argv[3])).catch((e) => {
+  Promise.resolve(altMac(process.argv.slice(3))).catch((e) => {
     console.error(`Error: ${e.message}`);
     process.exit(1);
   });

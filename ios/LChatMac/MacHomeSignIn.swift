@@ -137,6 +137,17 @@ final class MacHomeSignIn: ObservableObject {
         }
     }
 
+    /// The wrong-door escape on the first-run screen: drop ONLY the home
+    /// session — nothing has been restored to this Mac yet — and bring the
+    /// doors back. signOut(from:) is the full local wipe + relaunch, wildly
+    /// oversized for a sign-in that just landed on the wrong account.
+    func switchAccount() {
+        HomeSessionStore.clear()
+        sessionExists = false
+        sessionSealed = false
+        phase = .idle
+    }
+
     /// Re-read the Keychain session: another surface's model (the first-run
     /// hero, the browser handoff) may have signed in or out since this one was
     /// created — Settings' copy went stale and hid its Sign Out button.
@@ -538,6 +549,8 @@ struct MacFirstRun: View {
     // Which door the last click opened — only so the promoted passkey button
     // doesn't spin for an Apple verify that happens to share phase == .working.
     @State private var tapped: MacHomeSignIn.SignInMethod?
+    // One door at a time: the demoted doors unfold behind this.
+    @State private var showAllDoors = false
     @FocusState private var focus: EmailStep?
 
     var body: some View {
@@ -569,13 +582,16 @@ struct MacFirstRun: View {
                 .padding(.bottom, 56)
             } else if let step = emailStep {
                 emailDoor(step)
+            } else if model.phase.signedIn {
+                landed
             } else {
                 doors
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         // A landed sign-in (any door) folds the email door away; the doors
-        // return beneath the status — sealed promotes the passkey to unlock.
+        // fold too (signed in = no sign-in options) — sealed keeps only the
+        // passkey, promoted as the unlock.
         .onChange(of: model.phase) { _, p in
             if p.signedIn {
                 emailStep = nil
@@ -601,10 +617,39 @@ struct MacFirstRun: View {
         return order
     }
 
-    private var doors: some View {
+    // A landed sign-in folds the doors away entirely — signed in means no
+    // sign-in options. Sealed keeps exactly one control, the passkey,
+    // because it is the unlock rather than an alternative; the quiet escape
+    // below it covers the wrong-account landing either way.
+    private var landed: some View {
         VStack(spacing: 10) {
-            ForEach(doorOrder, id: \.self) { method in
+            if model.phase == .sealed {
+                door(.passkey, leading: true)
+            }
+            Button("Sign in a different way") { model.switchAccount() }
+                .buttonStyle(.plain)
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(.secondary)
+                .padding(.vertical, 2)
+        }
+        .frame(width: 280)
+        .padding(.bottom, 48)
+    }
+
+    private var doors: some View {
+        // Exactly ONE door at a time — last-used when known, else the
+        // platform default — with the rest behind "Other ways to sign in"
+        // (Paul 2026-07-19, the web card's rule, mirrored).
+        VStack(spacing: 10) {
+            ForEach(showAllDoors ? doorOrder : Array(doorOrder.prefix(1)), id: \.self) { method in
                 door(method, leading: method == doorOrder.first)
+            }
+            if !showAllDoors {
+                Button("Other ways to sign in") { showAllDoors = true }
+                    .buttonStyle(.plain)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .padding(.vertical, 2)
             }
 
             // The home page's privacy pitch, word for word.
