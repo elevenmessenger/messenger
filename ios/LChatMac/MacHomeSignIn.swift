@@ -168,6 +168,17 @@ final class MacHomeSignIn: ObservableObject {
     private static var pendingHandoff:
         (model: MacHomeSignIn, priv: P256.KeyAgreement.PrivateKey, nonce: String)?
 
+    /// The custom scheme THIS build registered (Info.plist; dev alts suffix
+    /// it — elevenmessenger.alt-<slug>). Named in the handoff payload so the
+    /// return lands HERE: Launch Services routes a scheme to one app, and
+    /// without this an alt's own sign-in return went to the release app,
+    /// which claimed and dropped it.
+    static var urlScheme: String {
+        (Bundle.main.object(forInfoDictionaryKey: "CFBundleURLTypes") as? [[String: Any]])?
+            .first.flatMap { ($0["CFBundleURLSchemes"] as? [String])?.first }
+            ?? "elevenmessenger"
+    }
+
     func signInViaBrowser() {
         let priv = P256.KeyAgreement.PrivateKey()
         var nonceBytes = [UInt8](repeating: 0, count: 16)
@@ -177,6 +188,7 @@ final class MacHomeSignIn: ObservableObject {
         let payload: [String: Any] = [
             "app": 1, "nonce": nonce,
             "ephPub": Data(priv.publicKey.x963Representation).base64urlEncodedString(),
+            "scheme": Self.urlScheme,
         ]
         guard let json = try? JSONSerialization.data(withJSONObject: payload),
               let url = URL(string: HomeBase.url.appending(path: "/restore").absoluteString

@@ -19,6 +19,21 @@ const SESSION_KEY = "lchat_session";
 const card = document.getElementById("card");
 const loader = document.getElementById("app-loading");
 
+// Which app scheme "Open in the app" fires. A page cannot DETECT installed
+// apps (deliberately — anti-fingerprinting), so the shipped scheme is the
+// only product answer; dev alts register suffixed schemes
+// (elevenmessenger.alt-<slug>, ios/project.yml) and a developer aims the
+// button at one with
+//   localStorage.lchat_app_scheme = "elevenmessenger.alt-dek"
+// — validated to our prefix, anything else falls back to the shipped app.
+function appScheme() {
+  try {
+    const s = localStorage.getItem("lchat_app_scheme") || "";
+    if (/^elevenmessenger(\.alt-[a-z0-9-]{1,32})?$/.test(s)) return s;
+  } catch { /* no storage — the shipped app */ }
+  return "elevenmessenger";
+}
+
 // The ONE loading state: the same full-screen loader the app uses. It covers
 // the page until a card has real content, and again while a claim is in
 // flight — the card and the loader are never shown together.
@@ -364,7 +379,7 @@ function showWelcome(kind, onContinue, spaceDesc = "") {
     appBtn.closest(".row").remove();
   } else {
     appBtn.onclick = () => {
-      location.href = "elevenmessenger://add?url=" + encodeURIComponent(location.href);
+      location.href = appScheme() + "://add?url=" + encodeURIComponent(location.href);
     };
   }
   // "Get the app" is per-instance config (LCHAT_APP_STORE_URL); hidden until set.
