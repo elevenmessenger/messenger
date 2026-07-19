@@ -102,6 +102,10 @@ type cloudServer struct {
 	reapDryRun  bool             // log what the reaper would reclaim, delete nothing
 	reapMax     int              // max reclaims per sweep (blast-radius cap; 0 = unlimited)
 	billing     *stripeBilling   // optional space upgrades (billing.go); nil = not offered
+	// enterprise is the Enterprise Edition page's public checkout
+	// (enterprise.go) — its own Stripe key, deliberately separate from
+	// billing's so it can run against the sandbox; nil = off.
+	enterprise  *enterpriseCheckout
 	storageCaps map[string]int64 // tier key (+ "free") → storage cap pushed to instances; empty = no enforcement
 	// replicationClasses maps tier keys (+ "free") to durability-ladder classes
 	// (cloudreplication.go); empty = classes never pushed, every space streams.
@@ -138,6 +142,11 @@ func (s *cloudServer) handler() http.Handler {
 	mux.HandleFunc("GET /api/instances/{host}/demo-status", s.callerAuth(s.demoStatusHandler))
 	mux.HandleFunc("POST /api/instances/{host}/portal", s.callerAuth(s.portalHandler))
 	mux.HandleFunc("POST /api/stripe/webhook", s.stripeWebhookHandler)
+	// The Enterprise Edition page's checkout (enterprise.go): public but
+	// CORS-scoped to the marketing origin — the static site's browser JS is
+	// the caller, so there is no token to gate with; amounts are compiled in.
+	mux.HandleFunc("POST /api/enterprise/checkout", s.enterpriseCheckoutHandler)
+	mux.HandleFunc("OPTIONS /api/enterprise/checkout", s.enterprisePreflightHandler)
 	// Usage ingest (#857): meter-token-gated, not caller-gated — an instance
 	// can only ever report as itself.
 	mux.HandleFunc("POST /api/usage", s.usageHandler)
@@ -635,6 +644,13 @@ func runCloud(args []string) {
 		// rollout (every live Price must resolve a tax_behavior first).
 		billing.automaticTax = os.Getenv("LCHAT_STRIPE_AUTOMATIC_TAX") == "1"
 	}
+	// The Enterprise Edition page's checkout: off until its own key is set
+	// (sandbox first — the live flip is swapping that one value; enterprise.go).
+	enterprise := newEnterpriseCheckout(
+		os.Getenv("LCHAT_STRIPE_ENTERPRISE_KEY"),
+		envOr("LCHAT_STRIPE_API_BASE", "https://api.stripe.com"),
+		envOr("LCHAT_ENTERPRISE_ORIGIN", "https://elevenmessenger.com"),
+	)
 	poolCosts, err := parsePoolCosts(os.Getenv("LCHAT_POOL_COSTS"))
 	if err != nil {
 		die("cloud: LCHAT_POOL_COSTS: %v", err)
@@ -653,6 +669,7 @@ func runCloud(args []string) {
 		reapDryRun:         *reapDryRun,
 		reapMax:            *reapMax,
 		billing:            billing,
+		enterprise:         enterprise,
 		storageCaps:        storageCaps,
 		replicationClasses: replicationClasses,
 		createBudget:       *createBudget,
