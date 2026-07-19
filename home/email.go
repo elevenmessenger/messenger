@@ -185,14 +185,14 @@ func (s *Server) emailVerify(w http.ResponseWriter, r *http.Request) {
 	if req.Link {
 		uid, ok := s.ceremonyUser(r)
 		if !ok {
-			http.Error(w, "confirm it's you first", http.StatusUnauthorized)
+			http.Error(w, "Confirm it's you first", http.StatusUnauthorized)
 			return
 		}
 		linkUID = uid
 	}
 	index := s.emailIndex(req.Email)
 	if len(req.Code) != 6 || !s.emailCodes.redeem(index, req.Code, time.Now()) {
-		http.Error(w, "that code didn't work", http.StatusUnauthorized)
+		http.Error(w, "That code didn't work", http.StatusUnauthorized)
 		return
 	}
 
@@ -204,7 +204,7 @@ func (s *Server) emailVerify(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if conflict {
-			http.Error(w, "that address already signs in somewhere else", http.StatusConflict)
+			http.Error(w, "That address already signs in somewhere else", http.StatusConflict)
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"linked": true})

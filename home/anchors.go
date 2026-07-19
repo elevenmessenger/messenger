@@ -86,7 +86,7 @@ func (s *Server) listAnchorsHandler(w http.ResponseWriter, r *http.Request) {
 func (s *Server) deleteAnchorHandler(w http.ResponseWriter, r *http.Request) {
 	uid, ok := s.ceremonyUser(r)
 	if !ok {
-		http.Error(w, "confirm it's you first", http.StatusUnauthorized)
+		http.Error(w, "Confirm it's you first", http.StatusUnauthorized)
 		return
 	}
 	var deleted, last bool
