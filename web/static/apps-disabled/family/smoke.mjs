@@ -5,8 +5,8 @@
 // type twice (idempotence), catching the crash class. Not a correctness proof
 // — a smoke alarm. Run: node web/static/apps-disabled/family/smoke.mjs
 class El {
-  constructor(tag) { this.tagName = tag; this.children = []; this.style = {}; this.dataset = {};
-    this._attrs = {}; this._cls = new Set(); this.textContent = ""; this.value = ""; this.scrollTop = 0; }
+  constructor(tag) { this.tagName = (tag || "div").toUpperCase(); this.children = []; this.style = {}; this.dataset = {};
+    this._attrs = {}; this._cls = new Set(); this._on = {}; this.textContent = ""; this.value = ""; this.scrollTop = 0; }
   set className(v) { this._cn = v; } get className() { return this._cn || ""; }
   get classList() { const s = this._cls; return { add: (...c) => c.forEach((x) => s.add(x)), remove: (...c) => c.forEach((x) => s.delete(x)), toggle: (c, on) => (on ? s.add(c) : s.delete(c)), contains: (c) => s.has(c) }; }
   setAttribute(k, v) { this._attrs[k] = v; } getAttribute(k) { return this._attrs[k]; } removeAttribute(k) { delete this._attrs[k]; }
@@ -15,10 +15,25 @@ class El {
   prepend(...cs) { this.children.unshift(...cs); }
   replaceChildren(...cs) { this.children = cs; }
   insertBefore(c) { this.children.push(c); return c; }
-  remove() {} focus() {} blur() {} addEventListener() {} removeEventListener() {} click() {}
+  addEventListener(type, fn) { (this._on[type] = this._on[type] || []).push(fn); }
+  removeEventListener() {} dispatch(type, evt) { for (const fn of this._on[type] || []) fn(evt); }
+  remove() {} focus() {} blur() {} click() {}
   querySelector() { return null; } querySelectorAll() { return []; }
   closest() { return null; } getBoundingClientRect() { return { top: 0, left: 0, width: 0, height: 0, bottom: 0, right: 0 }; }
   contains() { return false; } setSelectionRange() {}
+}
+// Walk the rendered tree firing onclick on every button and Enter-keydown on
+// every input, so the harness exercises the real interaction wiring (and a stray
+// <form> element would surface as tagName FORM).
+function interact(node, seenForm) {
+  if (!(node instanceof El)) return seenForm;
+  if (node.tagName === "FORM") seenForm.form = true;
+  const noop = () => {};
+  if (typeof node.onclick === "function") node.onclick({ preventDefault: noop, stopPropagation: noop, target: node, currentTarget: node });
+  if (node._on.keydown) node.dispatch("keydown", { key: "Enter", shiftKey: false, preventDefault: noop, target: node });
+  if (typeof node.onsubmit === "function") node.onsubmit({ preventDefault: noop, target: node });
+  for (const c of node.children.slice()) interact(c, seenForm);
+  return seenForm;
 }
 const doc = {
   head: new El("head"), body: new El("body"), documentElement: new El("html"),
@@ -91,6 +106,8 @@ for (const name of NAMES) {
     const ctx = makeCtx(app, () => state);
     const root = new El("div");
     app.render(state, root, ctx); // empty-state render
+    const seen = { form: false };
+    interact(root, seen);
     // Fold each event type twice (idempotence) and re-render after each type.
     for (const type of app.types) {
       const handler = app.events[type];
@@ -100,7 +117,9 @@ for (const name of NAMES) {
         state = next;
       }
       app.render(state, root, ctx);
+      interact(root, seen); // click buttons + Enter on inputs; catch crashes
     }
+    if (seen.form) throw new Error("uses a <form> element — sandbox has no allow-forms; use a div + button + keydown");
     // Exercise commands (raw-string arg) if any.
     for (const [cname, c] of Object.entries(app.commands || {})) {
       try { c.run && c.run("sample arg", ctx); } catch (e) { throw new Error(`command ${cname}: ${e.message}`); }

@@ -137,8 +137,27 @@ counts.
   is derived from state every render.
 - **Scroll body** — the one flex-growing region; everything between hero and bar
   scrolls. Cards/rows are its children.
-- **Composer bar** — sticky bottom `PFX-bar` with a `PFX-field` + `PFX-btn`. Wire
-  `onsubmit`/`onclick` to `ctx.emit` (a bare form submit is dead in the sandbox).
+- **Composer bar** — sticky bottom `PFX-bar` with a `PFX-field` + `PFX-btn`.
+  **Never use a `<form>` / native submit.** The sandbox has no `allow-forms`, so a
+  real submission logs `Blocked form submission…` in the console *even when
+  `preventDefault` is called* (verified — per-form and global-capture both fail
+  to suppress it). Build the bar as a plain `<div>`, make the button
+  `type="button"` with `onclick`, and wire Enter with a keydown listener:
+
+  ```js
+  const bar = document.createElement("div"); bar.className = "PFX-bar";
+  const input = document.createElement("input"); input.className = "PFX-field";
+  const btn = document.createElement("button"); btn.type = "button"; btn.className = "PFX-btn";
+  const submit = () => { const t = input.value.trim(); if (!t) return; ctx.emit(/*…*/); input.value = ""; input.focus(); };
+  btn.onclick = submit;
+  input.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submit(); } });
+  bar.append(input, btn);
+  ```
+
+  Set `type="button"` on **every** button you build — a typeless `<button>` that
+  ever ends up inside a form defaults to `submit`. (Note: the platform authoring
+  guide still recommends `<form>`+`onsubmit`; that's wrong for this sandbox —
+  `smoke.mjs` fails the build if any app leaves a `<form>` element in its tree.)
 - **Card / row** — `PFX-card` for standalone objects, `PFX-row` for list lines.
 - **Chip** — counts, tags, dates.
 - **Empty state** — glyph + title + hint, centred, shown when the collection is

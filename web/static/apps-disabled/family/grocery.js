@@ -180,20 +180,24 @@ export const app = defineApp({
       scroll.scrollTop = scrollTop;
       app.appendChild(scroll);
 
-      const form = document.createElement("form"); form.className = "grocery-bar";
+      // NO <form> submission: the sandbox has no allow-forms, so a real submit
+      // logs "Blocked form submission" even when preventDefault'd. Use a plain
+      // container + type="button" + onclick, and wire Enter via keydown.
+      const bar = document.createElement("div"); bar.className = "grocery-bar";
       const input = document.createElement("input"); input.className = "grocery-field";
       input.placeholder = "Add an item…"; input.setAttribute("aria-label", "Add a grocery item"); input.autocomplete = "off";
-      const addBtn = document.createElement("button"); addBtn.type = "submit"; addBtn.className = "grocery-btn";
+      const addBtn = document.createElement("button"); addBtn.type = "button"; addBtn.className = "grocery-btn";
       addBtn.textContent = "Add";
-      form.append(input, addBtn);
-      form.onsubmit = (e) => {
-        e.preventDefault();
+      const submit = () => {
         const text = input.value.trim();
         if (!text) return;
         ctx.emit({ type: ctx.ev("add"), id: ctx.id(), text });
         input.value = ""; input.focus();
       };
-      app.appendChild(form);
+      addBtn.onclick = submit;
+      input.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submit(); } });
+      bar.append(input, addBtn);
+      app.appendChild(bar);
       el.appendChild(app);
     };
 

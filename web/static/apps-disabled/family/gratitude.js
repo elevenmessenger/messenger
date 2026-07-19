@@ -184,19 +184,22 @@ export const app = defineApp({
       b.append(g2, l); b.onclick = () => setKind(k);
       picker.appendChild(b);
     }
-    const form = document.createElement("form"); form.className = "gratitude-bar";
+    // NO <form> submission (sandbox has no allow-forms — a real submit logs an
+    // error even when preventDefault'd). Plain container + button + Enter key.
+    const bar = document.createElement("div"); bar.className = "gratitude-bar";
     const input = document.createElement("input"); input.className = "gratitude-field";
     input.placeholder = KINDS[kind].hint + "…"; input.setAttribute("aria-label", "What you'd like to share"); input.autocomplete = "off";
-    const send = document.createElement("button"); send.type = "submit"; send.className = "gratitude-btn"; send.textContent = "Share";
-    form.append(input, send);
-    form.onsubmit = (e) => {
-      e.preventDefault();
+    const send = document.createElement("button"); send.type = "button"; send.className = "gratitude-btn"; send.textContent = "Share";
+    const submit = () => {
       const text = input.value.trim();
       if (!text) return;
       ctx.emit({ type: ctx.ev("drop"), id: ctx.id(), kind, text });
       input.value = ""; input.focus();
     };
-    barWrap.append(picker, form);
+    send.onclick = submit;
+    input.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submit(); } });
+    bar.append(input, send);
+    barWrap.append(picker, bar);
     root.appendChild(barWrap);
     el.appendChild(root);
   },
