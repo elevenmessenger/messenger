@@ -116,6 +116,9 @@ final class HomeSignInModel: ObservableObject {
         HomeSessionStore.save(session)
         sessionExists = true
         UserDefaults.standard.set(method.rawValue, forKey: Self.lastSignInKey)
+        // The DEK-sync write-gate (#1089, flag-gated): a DEK-holding session
+        // on a SiwA-anchored account adds/refreshes the synchronizable item.
+        Task { await DEKSync.writeIfEligible() }
     }
 
     // (No partial sign-out exists: with a passkey there's nothing to be half
@@ -186,7 +189,7 @@ final class HomeSignInModel: ObservableObject {
     /// SignInWithAppleButton's completion half: verify the identity token
     /// against home, then adopt the session through the same seam as a
     /// passkey ceremony finish.
-    func handleApple(_ result: Result<ASAuthorization, Error>) async {
+    func handleApple(_ result: Result<ASAuthorization, Error>, into app: AppState) async {
         let nonce = appleNonce
         appleNonce = nil
         switch result {
@@ -199,7 +202,19 @@ final class HomeSignInModel: ObservableObject {
             }
             do {
                 let fin = try await HomeClient().siwaVerify(identityToken: idToken, nonce: nonce)
-                phase = await finishAnchor(fin, method: .apple)
+                // The DEK-sync use-gate (#1089, flag-gated): the assertion
+                // that just verified is exactly the "fresh SiwA assertion"
+                // the synced item's release requires. When the iCloud-synced
+                // DEK is here AND belongs to this account's vault, this
+                // Apple sign-in opens the spaces outright — no passkey. Any
+                // failure falls through to the sealed/empty landing as today.
+                if let released = await DEKSync.release(token: fin.token) {
+                    phase = .syncing
+                    adopt(released.session, method: .apple)
+                    phase = mergeVault(released.contents, into: app)
+                } else {
+                    phase = await finishAnchor(fin, method: .apple)
+                }
             } catch {
                 phase = .failed(Self.anchorMessage(error))
             }
@@ -314,11 +329,18 @@ final class HomeSignInModel: ObservableObject {
         // NOT stored — the DEK is all sync needs.
         adopt(HomeSession(token: result.token, credentialID: result.credentialID,
                           dek: opened.dek), method: .passkey)
+        return mergeVault(opened.contents, into: app)
+    }
+
+    /// An OPENED vault landing on this device — the vault-wins merge every
+    /// unlocked sign-in shares (the passkey restore above, and the Apple door
+    /// when the synced DEK releases). Caller adopts the session first.
+    private func mergeVault(_ contents: HomeVault.Contents, into app: AppState) -> Phase {
         // Removals made on the home page win over stale device copies — apply
         // their tombstones before anything flows back up.
-        app.dropTombstoned(opened.contents.removed)
+        app.dropTombstoned(contents.removed)
         var added = 0
-        for server in opened.contents.servers {   // array order is the master order
+        for server in contents.servers {   // array order is the master order
             // A credential-less entry (a space saved by URL alone on the home
             // page) can't be signed into from here — skip it; it stays in the
             // vault untouched.
@@ -338,7 +360,7 @@ final class HomeSignInModel: ObservableObject {
         }
         // Vault wins for servers on BOTH sides: its stars/names/order apply to
         // the device before anything flows back.
-        app.applyVault(opened.contents.servers.map {
+        app.applyVault(contents.servers.map {
             (url: $0.url, starred: $0.isStarred, archived: $0.isArchived, name: $0.name)
         })
         // Device-only servers (joined before signing in) flow back up, so home
@@ -491,7 +513,7 @@ struct SignInFirstRun: View {
                 tapped = .apple
                 model.prepareApple(request)
             } onCompletion: { result in
-                Task { await model.handleApple(result) }
+                Task { await model.handleApple(result, into: app) }
             }
             .signInWithAppleButtonStyle(scheme == .dark ? .white : .black)
             .frame(height: 50)

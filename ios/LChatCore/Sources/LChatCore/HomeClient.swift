@@ -94,6 +94,33 @@ public struct HomeClient {
         return try JSONDecoder().decode(R.self, from: data).version.value
     }
 
+    // ---- sign-in methods (anchors) -------------------------------------------
+
+    /// One row of GET /api/anchors — a way into the account. The id is the
+    /// opaque removal handle home already hands its own client (for siwa the
+    /// HMAC-peppered sub hash — reverses to nothing); DEKSync stores and
+    /// matches it verbatim.
+    public struct AnchorEntry: Decodable {
+        public let kind: String
+        public let id: String
+
+        public init(kind: String, id: String) {
+            self.kind = kind
+            self.id = id
+        }
+    }
+
+    /// GET /api/anchors — every sign-in method on the account (link-token
+    /// gated, like the blob).
+    public func anchors(token: String) async throws -> [AnchorEntry] {
+        var req = URLRequest(url: base.appending(path: "/api/anchors"))
+        req.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
+        let (data, resp) = try await URLSession.shared.data(for: req)
+        try Self.ensureOK(resp, data)
+        struct R: Decodable { let anchors: [AnchorEntry]? }
+        return try JSONDecoder().decode(R.self, from: data).anchors ?? []
+    }
+
     // ---- space creation (the cloud provisioner, via home) -------------------
 
     /// GET /api/features — whether this home server offers space creation

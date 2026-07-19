@@ -69,6 +69,9 @@ final class MacHomeSignIn: ObservableObject {
         sessionExists = true
         sessionSealed = session.dek == nil
         UserDefaults.standard.set(method.rawValue, forKey: Self.lastSignInKey)
+        // The DEK-sync write-gate (#1089, flag-gated): a DEK-holding session
+        // on a SiwA-anchored account adds/refreshes the synchronizable item.
+        Task { await DEKSync.writeIfEligible() }
     }
 
     func signIn(into app: MacAppState) async {
@@ -234,7 +237,7 @@ final class MacHomeSignIn: ObservableObject {
     private var webAuthSession: ASWebAuthenticationSession?
     private let webAuthPresenter = WebAuthPresenter()
 
-    func signInWithApple() async {
+    func signInWithApple(into app: MacAppState) async {
         // The state ties Apple's return leg to THIS attempt. Deliberately not
         // "web."-prefixed — that routes the trampoline back to the home page;
         // everything else bounces to the custom scheme. The web flow carries
@@ -258,7 +261,22 @@ final class MacHomeSignIn: ObservableObject {
                 return
             }
             let fin = try await HomeClient().siwaVerify(identityToken: idToken, nonce: "")
-            phase = await finishAnchor(fin, method: .apple)
+            // The DEK-sync use-gate (#1089, flag-gated): the web-session
+            // assertion that just verified is the fresh SiwA assertion the
+            // synced item's release requires — same rule as iOS's native
+            // sheet. When the iCloud-synced DEK is here AND belongs to this
+            // account's vault, this Apple sign-in opens the spaces outright;
+            // any failure falls through to the sealed/empty landing as today.
+            if let released = await DEKSync.release(token: fin.token) {
+                phase = .syncing
+                adopt(released.session, method: .apple)
+                let added = app.applyVault(released.contents.servers,
+                                           removed: released.contents.removed)
+                app.syncHome()
+                phase = added > 0 ? .restored(added) : .emptyBackup
+            } else {
+                phase = await finishAnchor(fin, method: .apple)
+            }
         } catch let e as ASWebAuthenticationSessionError where e.code == .canceledLogin {
             phase = .idle // closing Apple's window is a choice, not an error
         } catch {
@@ -609,7 +627,7 @@ struct MacFirstRun: View {
             // sheet. Recreated on scheme flips (.id) — the style is init-only.
             AppleDoorButton(style: scheme == .dark ? .white : .black) {
                 tapped = .apple
-                Task { await model.signInWithApple() }
+                Task { await model.signInWithApple(into: app) }
             }
             .id(scheme)
             .frame(height: 32)
