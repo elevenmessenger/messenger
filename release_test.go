@@ -179,6 +179,25 @@ func TestReadReleaseKeyRoundTrip(t *testing.T) {
 	}
 }
 
+// The no-disk path: the seed value itself (as LCHAT_RELEASE_KEY carries it)
+// parses straight from a string, tolerating the whitespace a shell fetch
+// picks up, and rejects everything that isn't a 32-byte seed.
+func TestParseReleaseSeedFromValue(t *testing.T) {
+	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
+	got, err := parseReleaseSeed(base64.StdEncoding.EncodeToString(priv.Seed())+"\n", "LCHAT_RELEASE_KEY")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.Public().(ed25519.PublicKey).Equal(pub) {
+		t.Fatal("key didn't round-trip through the env value")
+	}
+	for _, bad := range []string{"", "not-a-key", base64.StdEncoding.EncodeToString([]byte("short"))} {
+		if _, err := parseReleaseSeed(bad, "LCHAT_RELEASE_KEY"); err == nil {
+			t.Fatalf("accepted %q as a seed", bad)
+		}
+	}
+}
+
 func TestBakedReleasePubKeyParses(t *testing.T) {
 	if _, err := releasePubKey(); err != nil {
 		t.Fatalf("baked public key is invalid: %v", err)

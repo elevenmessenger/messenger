@@ -376,9 +376,16 @@ func readReleaseKey(path string) (ed25519.PrivateKey, error) {
 	if err != nil {
 		return nil, err
 	}
-	seed, err := base64.StdEncoding.DecodeString(strings.TrimSpace(string(raw)))
+	return parseReleaseSeed(string(raw), path)
+}
+
+// parseReleaseSeed turns a base64 seed — from a key file or the
+// LCHAT_RELEASE_KEY env var — into the signing key. src only names the
+// origin in the error.
+func parseReleaseSeed(b64, src string) (ed25519.PrivateKey, error) {
+	seed, err := base64.StdEncoding.DecodeString(strings.TrimSpace(b64))
 	if err != nil || len(seed) != ed25519.SeedSize {
-		return nil, fmt.Errorf("%s: expected a base64 %d-byte Ed25519 seed", path, ed25519.SeedSize)
+		return nil, fmt.Errorf("%s: expected a base64 %d-byte Ed25519 seed", src, ed25519.SeedSize)
 	}
 	return ed25519.NewKeyFromSeed(seed), nil
 }
@@ -424,7 +431,7 @@ func runReleaseKeygen(args []string) {
 	if err := os.WriteFile(*out, []byte(seed+"\n"), 0o600); err != nil {
 		die("release keygen: %v", err)
 	}
-	fmt.Printf("private seed written to %s — store it in 1Password, never in the repo\n", *out)
+	fmt.Printf("private seed written to %s — store it in the password manager, never in the repo\n", *out)
 	fmt.Printf("public key (bake into release.go releasePubKeyB64):\n%s\n", base64.StdEncoding.EncodeToString(pub))
 }
 
@@ -432,14 +439,26 @@ func runReleaseKeygen(args []string) {
 // re-signing an edited payload always moves the feed's clock forward.
 func runReleaseSign(args []string) {
 	fs := flag.NewFlagSet("release sign", flag.ExitOnError)
-	keyFile := fs.String("key", envOr("LCHAT_RELEASE_KEY_FILE", ""), "signing key file from `release keygen` (env: LCHAT_RELEASE_KEY_FILE)")
+	keyFile := fs.String("key", envOr("LCHAT_RELEASE_KEY_FILE", ""), "signing key file from `release keygen` (env: LCHAT_RELEASE_KEY_FILE; or put the seed itself in LCHAT_RELEASE_KEY and skip the file)")
 	in := fs.String("in", "", "payload JSON to sign (the {channels: ...} document; required)")
 	out := fs.String("out", "", "where to write the signed manifest (default: stdout)")
 	_ = fs.Parse(reorderFlagsFirst(fs, args))
-	if *keyFile == "" || *in == "" {
-		die("release sign: --key and --in are required")
+	if *in == "" {
+		die("release sign: --in is required")
 	}
-	priv, err := readReleaseKey(*keyFile)
+	// The key value itself in the environment beats any file: the seed goes
+	// secret manager -> shell variable -> this process's memory, and never
+	// touches disk (not even a tmp copy). The file path stays as the
+	// fallback for older flows.
+	var priv ed25519.PrivateKey
+	var err error
+	if envKey := strings.TrimSpace(os.Getenv("LCHAT_RELEASE_KEY")); envKey != "" {
+		priv, err = parseReleaseSeed(envKey, "LCHAT_RELEASE_KEY")
+	} else if *keyFile != "" {
+		priv, err = readReleaseKey(*keyFile)
+	} else {
+		die("release sign: set LCHAT_RELEASE_KEY (the base64 seed) or pass --key <file>")
+	}
 	if err != nil {
 		die("release sign: %v", err)
 	}

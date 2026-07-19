@@ -104,10 +104,12 @@ wrong architecture — `releaseEntry.forArch` in `release.go`).
 The updater downloads and *executes* native code, so the chain matters:
 
 - The **public key** is baked into the binary (`releasePubKeyB64` in
-  `release.go`). The **private key** (an Ed25519 seed) exists only in 1Password
-  — Private vault, item *"Eleven Messenger server release signing key"* — and
-  on the operator's machine while signing (`LCHAT_RELEASE_KEY_FILE`), like the
-  Sparkle EdDSA key.
+  `release.go`). The **private key** (an Ed25519 seed) exists only in the
+  password manager — Bitwarden (legacy copy in 1Password), item *"Eleven
+  Messenger server release signing key"* — and in the signing process's
+  memory while signing (`LCHAT_RELEASE_KEY`, the seed value in the
+  environment; it is never written to disk). The older file mode
+  (`LCHAT_RELEASE_KEY_FILE`) remains as a fallback.
 - The signed payload carries each binary's **sha256**, so the binaries
   themselves need no separate signature: a downloaded binary is hashed and
   checked against the signed manifest before it is ever staged. Compromising
@@ -304,8 +306,9 @@ mirror can only cause a refusal, not an install.
 ## Publishing
 
 ```sh
-# once per machine: fetch the key from 1Password to a file
-export LCHAT_RELEASE_KEY_FILE=~/secrets/lchat-release-key.b64
+# per session: fetch the seed from Bitwarden into the environment — it never
+# touches disk, and one fetch covers a whole publish && promote chain
+export LCHAT_RELEASE_KEY="$(bw get password "Eleven Messenger server release signing key")"
 
 # cut a release from clean main and point edge at it
 ./deploy/release-server.sh publish "what changed, one line"
