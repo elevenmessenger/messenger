@@ -281,13 +281,23 @@ func (g *Gateway) handleConn(w http.ResponseWriter, r *http.Request) {
 // the control channel: every new backend connection is one "dial" message and
 // one dialled-back WebSocket.
 func (g *Gateway) proxyFor(t *liveTunnel) *httputil.ReverseProxy {
+	// A browser's first paint of the no-build shell is a burst of 40+ module
+	// fetches over HTTP/2 — wider than the per-tunnel dial-back cap. Bounding
+	// the transport just under the cap makes the overflow queue for a free
+	// connection (as browsers always did against HTTP/1.1's 6-connection
+	// limit) instead of erroring into 502s, any one of which permanently
+	// fails the page's ES module graph. Two slots stay free for the gateway's
+	// own liveness probes, which dial back outside this transport; the idle
+	// pool matches so a finished request hands its connection to a queued one.
+	perHost := max(1, g.maxConns()-2)
 	transport := &http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			return g.dialBack(ctx, t)
 		},
-		MaxIdleConns:        8,
+		MaxConnsPerHost:     perHost,
+		MaxIdleConns:        perHost,
 		IdleConnTimeout:     60 * time.Second,
-		MaxIdleConnsPerHost: 8,
+		MaxIdleConnsPerHost: perHost,
 	}
 	return &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
@@ -323,7 +333,13 @@ func (g *Gateway) dialBack(ctx context.Context, t *liveTunnel) (net.Conn, error)
 		delete(g.pending, id)
 		g.mu.Unlock()
 	}
-	if err := writeJSON(ctx, t.control, ControlMsg{Type: "dial", ID: id}); err != nil {
+	// The dial message rides the shared control channel, so its write is
+	// bounded by the tunnel's own life, never by one visitor's request ctx:
+	// the websocket library abandons the whole connection when a write is
+	// cancelled mid-frame, which would let a single reload mid-load kill the
+	// trial for everyone (writeJSON supplies its own 10s bound). A write
+	// error therefore really does mean the control channel is dead.
+	if err := writeJSON(context.Background(), t.control, ControlMsg{Type: "dial", ID: id}); err != nil {
 		cleanup()
 		release()
 		g.drop(t) // control channel is dead — the tunnel is gone
