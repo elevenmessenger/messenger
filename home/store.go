@@ -70,11 +70,19 @@ type vaultStore interface {
 	// updateCredential persists post-ceremony state (sign count, backup flags),
 	// located by credential id.
 	updateCredential(cred *webauthn.Credential) error
-	// deleteCredential removes one passkey. It refuses to remove the LAST one
-	// (last=true, nothing deleted): the blob would be orphaned while staying
-	// live — the explicit wind-down path is the ceremony-gated blob delete.
-	// deleted=false with last=false means the id is unknown (or someone else's).
+	// deleteCredential removes one passkey. It refuses to remove the account's
+	// LAST sign-in method (last=true, nothing deleted) — counting passkeys
+	// PLUS siwa/email anchors, so an account holding another anchor may shed
+	// its final passkey (#1089 reversed the passkey-only invariant), but no
+	// removal may ever leave zero ways in: the blob would be orphaned while
+	// staying live — the explicit wind-down path is the ceremony-gated blob
+	// delete. deleted=false with last=false means the id is unknown (or
+	// someone else's).
 	deleteCredential(uid, credID string) (deleted, last bool, err error)
+	// listCredentialMeta returns the user's passkeys as listing metadata —
+	// base64url credential id + enrolment time, enrolment order — what the
+	// anchors list (#1089) shows without hauling public keys to the client.
+	listCredentialMeta(uid string) ([]Anchor, error)
 	// credentialUser resolves the creds/<credId> pointer: which user enrolled
 	// this credential. ok=false for an unknown (or revoked) id.
 	credentialUser(credID string) (uid string, ok bool)
@@ -105,8 +113,18 @@ type vaultStore interface {
 	siwaUser(subHash string) (uid string, ok bool)
 	// insertSiwaAnchor stores the siwa/<subHash> pointer. Idempotent for the
 	// same user; conflict=true (nothing written) when the sub is already
-	// anchored to a DIFFERENT user — an Apple ID signs into one account.
+	// anchored to a DIFFERENT user — an Apple ID signs into one account. An
+	// anchor removed by deleteSiwaAnchor is genuinely gone: the same sub may
+	// anchor a different account afterwards.
 	insertSiwaAnchor(uid, subHash string) (conflict bool, err error)
+	// listSiwaAnchors returns the user's SiwA anchors (removal id + creation
+	// time), creation order. The id IS the stored sub hash — see the Anchor
+	// doc for why handing it to the account's own client is fine.
+	listSiwaAnchors(uid string) ([]Anchor, error)
+	// deleteSiwaAnchor removes one SiwA anchor, under the same last-method
+	// guard as deleteCredential (last=true, nothing deleted). deleted=false
+	// with last=false means the hash is unknown (or someone else's).
+	deleteSiwaAnchor(uid, subHash string) (deleted, last bool, err error)
 
 	// ---- email anchors (emails/<blind index> pointers) ----
 
@@ -115,11 +133,28 @@ type vaultStore interface {
 	emailUser(index string) (uid string, ok bool)
 	// insertEmailAnchor stores the emails/<index> pointer. Idempotent for the
 	// same user; conflict=true (nothing written) when the address is already
-	// anchored to a DIFFERENT user.
+	// anchored to a DIFFERENT user. Like siwa, a removed anchor's index may
+	// re-anchor a different account later.
 	insertEmailAnchor(uid, index string) (conflict bool, err error)
+	// listEmailAnchors / deleteEmailAnchor mirror the siwa pair for the email
+	// blind indexes.
+	listEmailAnchors(uid string) ([]Anchor, error)
+	deleteEmailAnchor(uid, index string) (deleted, last bool, err error)
 
 	// Ceremony proofs are deliberately NOT here: they became stateless HMAC
 	// tokens (stateless.go) — a store that persists nothing needs no methods.
+}
+
+// Anchor is one sign-in method's listing metadata — an opaque, stable removal
+// id plus creation time, nothing else (cf. Device). For siwa/email the id is
+// the stored HMAC-peppered hash ITSELF: it reverses to nothing without the
+// pepper, it never changes, and it's exactly the key removal needs — minting
+// a surrogate id per anchor would add store state for zero privacy gain.
+// What must never appear here is anything reversible (an Apple sub, an email
+// address — the server never holds those anyway).
+type Anchor struct {
+	ID        string `json:"id"`
+	CreatedAt int64  `json:"created_at"`
 }
 
 // Device is link-token metadata for the devices list — ids and timestamps
