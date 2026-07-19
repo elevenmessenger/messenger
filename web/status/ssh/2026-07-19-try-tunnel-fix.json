@@ -1,12 +1,14 @@
 {
   "date": "2026-07-19",
   "operator": "Paul Campbell",
-  "window": "07:00–18:45 UTC (approx)",
-  "why": "Diagnosed the broken lchat try trial surface from tunnel-gateway logs; after the fix shipped, converged the fleet update early (operator call), restarted the tunnel gateway, and verified the trial surface live. Evening: activated the fleet hardening-posture dashboard (rescued install path, pre-created collector state dirs) and verified its first publish.",
+  "window": "07:00–22:00 UTC (approx)",
+  "why": "Diagnosed the broken lchat try trial surface from tunnel-gateway logs; after the fix shipped, converged the fleet update early (operator call), restarted the tunnel gateway, and verified the trial surface live. Evening: activated the fleet hardening-posture dashboard (rescued install path, pre-created collector state dirs) verified its first publish, and iterated it to a full-fleet view (peer probing).",
   "refs": [
     "https://github.com/elevenmessenger/messenger/pull/1135",
     "https://github.com/elevenmessenger/messenger/pull/1142",
     "https://github.com/elevenmessenger/messenger/pull/1155",
-    "https://github.com/elevenmessenger/messenger/pull/1159"
+    "https://github.com/elevenmessenger/messenger/pull/1159",
+    "https://github.com/elevenmessenger/messenger/pull/1171",
+    "https://github.com/elevenmessenger/messenger/pull/1176"
   ]
 }
