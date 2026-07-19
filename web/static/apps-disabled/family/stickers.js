@@ -226,7 +226,9 @@ export const app = defineApp({
     // Settings — goal + reward.
     const setSec = document.createElement("div"); setSec.className = "stickers-section"; setSec.textContent = "Goal & reward";
     scroll.appendChild(setSec);
-    const setForm = document.createElement("form"); setForm.className = "stickers-card stickers-settings";
+    // NO <form> submission (sandbox has no allow-forms); plain container +
+    // type="button" + Enter via keydown on each field.
+    const setForm = document.createElement("div"); setForm.className = "stickers-card stickers-settings";
     const gl = document.createElement("label"); gl.textContent = "Goal"; gl.setAttribute("for", "stickers-goal");
     const goalInput = document.createElement("input"); goalInput.className = "stickers-field stickers-goal-field";
     goalInput.id = "stickers-goal"; goalInput.type = "number"; goalInput.min = "1"; goalInput.max = "50";
@@ -234,28 +236,34 @@ export const app = defineApp({
     const rewardInput = document.createElement("input"); rewardInput.className = "stickers-field";
     rewardInput.placeholder = "Reward (e.g. ice cream)"; rewardInput.value = reward;
     rewardInput.setAttribute("aria-label", "Reward for reaching the goal"); rewardInput.autocomplete = "off";
-    const saveBtn = document.createElement("button"); saveBtn.type = "submit"; saveBtn.className = "stickers-btn ghost";
+    const saveBtn = document.createElement("button"); saveBtn.type = "button"; saveBtn.className = "stickers-btn ghost";
     saveBtn.textContent = "Save";
-    setForm.append(gl, goalInput, rewardInput, saveBtn);
-    setForm.onsubmit = (e) => {
-      e.preventDefault();
+    const saveSettings = () => {
       ctx.emit({ type: ctx.ev("config"), goal: Number(goalInput.value) || DEFAULT_GOAL, reward: rewardInput.value.trim() });
     };
+    saveBtn.onclick = saveSettings;
+    const onSettingsEnter = (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); saveSettings(); } };
+    goalInput.addEventListener("keydown", onSettingsEnter);
+    rewardInput.addEventListener("keydown", onSettingsEnter);
+    setForm.append(gl, goalInput, rewardInput, saveBtn);
     scroll.appendChild(setForm);
     root.appendChild(scroll);
 
     // Composer: the big primary "＋ Add a star" + an optional "what for?" field.
-    const form = document.createElement("form"); form.className = "stickers-bar";
+    // NO <form> submission (sandbox has no allow-forms); plain container +
+    // type="button" + Enter via keydown.
+    const form = document.createElement("div"); form.className = "stickers-bar";
     const input = document.createElement("input"); input.className = "stickers-field";
     input.placeholder = "What for? (optional)"; input.setAttribute("aria-label", "What earned the star"); input.autocomplete = "off";
-    const addBtn = document.createElement("button"); addBtn.type = "submit"; addBtn.className = "stickers-btn"; addBtn.style.flex = "0 0 auto";
+    const addBtn = document.createElement("button"); addBtn.type = "button"; addBtn.className = "stickers-btn"; addBtn.style.flex = "0 0 auto";
     addBtn.textContent = "＋ Add a star";
-    form.append(input, addBtn);
-    form.onsubmit = (e) => {
-      e.preventDefault();
+    const submit = () => {
       ctx.emit({ type: ctx.ev("add"), id: ctx.id(), reason: input.value.trim() });
       input.value = ""; input.focus();
     };
+    addBtn.onclick = submit;
+    input.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submit(); } });
+    form.append(input, addBtn);
     root.appendChild(form);
     el.appendChild(root);
   },

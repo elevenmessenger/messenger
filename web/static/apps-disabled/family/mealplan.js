@@ -178,13 +178,15 @@ export const app = defineApp({
         input.setAttribute("aria-label", `${name} dinner`); input.autocomplete = "off";
         const save = document.createElement("button"); save.type = "button"; save.className = "mealplan-edit-btn";
         save.textContent = "Save";
-        save.onclick = () => {
+        const doSave = () => {
           const meal = input.value.trim();
           editing = null;
           if (meal) ctx.emit({ type: ctx.ev("set"), day: key, meal });
           else ctx.emit({ type: ctx.ev("clear"), day: key });
           app.render(ctx.getState(), el, ctx);
         };
+        save.onclick = doSave;
+        input.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); doSave(); } });
         const clear = document.createElement("button"); clear.type = "button"; clear.className = "mealplan-edit-btn ghost";
         clear.textContent = "Clear"; clear.setAttribute("aria-label", `Clear ${name} dinner`);
         clear.onclick = () => {
@@ -215,19 +217,22 @@ export const app = defineApp({
     }
     root.appendChild(scroll);
 
-    // Composer: quick-plan via "Fri tacos" — same grammar as /dinner.
-    const form = document.createElement("form"); form.className = "mealplan-bar";
+    // Composer: quick-plan via "Fri tacos" — same grammar as /dinner. NO <form>
+    // submission (sandbox has no allow-forms); plain container + type="button" +
+    // Enter via keydown.
+    const form = document.createElement("div"); form.className = "mealplan-bar";
     const input = document.createElement("input"); input.className = "mealplan-field";
     input.placeholder = "Plan a dinner, e.g. Fri tacos…"; input.setAttribute("aria-label", "Plan a dinner"); input.autocomplete = "off";
-    const addBtn = document.createElement("button"); addBtn.type = "submit"; addBtn.className = "mealplan-btn"; addBtn.textContent = "Plan";
-    form.append(input, addBtn);
-    form.onsubmit = (e) => {
-      e.preventDefault();
+    const addBtn = document.createElement("button"); addBtn.type = "button"; addBtn.className = "mealplan-btn"; addBtn.textContent = "Plan";
+    const submit = () => {
       const parsed = parsePlan(input.value);
       if (!parsed) { input.focus(); return; }
       ctx.emit({ type: ctx.ev("set"), day: parsed.day, meal: parsed.meal });
       input.value = ""; input.focus();
     };
+    addBtn.onclick = submit;
+    input.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submit(); } });
+    form.append(input, addBtn);
     root.appendChild(form);
     el.appendChild(root);
   },

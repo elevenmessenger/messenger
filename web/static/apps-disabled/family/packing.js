@@ -207,18 +207,21 @@ export const app = defineApp({
       scroll.scrollTop = scrollTop;
       root.appendChild(scroll);
 
-      const form = document.createElement("form"); form.className = "packing-bar";
+      // NO <form> submission (sandbox has no allow-forms); plain container +
+      // type="button" + Enter via keydown.
+      const form = document.createElement("div"); form.className = "packing-bar";
       const input = document.createElement("input"); input.className = "packing-field";
       input.placeholder = "Add something to pack…"; input.setAttribute("aria-label", "Add a packing item"); input.autocomplete = "off";
-      const addBtn = document.createElement("button"); addBtn.type = "submit"; addBtn.className = "packing-btn"; addBtn.textContent = "Add";
-      form.append(input, addBtn);
-      form.onsubmit = (e) => {
-        e.preventDefault();
+      const addBtn = document.createElement("button"); addBtn.type = "button"; addBtn.className = "packing-btn"; addBtn.textContent = "Add";
+      const submit = () => {
         const text = input.value.trim();
         if (!text) return;
         ctx.emit({ type: ctx.ev("add"), id: ctx.id(), text });
         input.value = ""; input.focus();
       };
+      addBtn.onclick = submit;
+      input.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submit(); } });
+      form.append(input, addBtn);
       root.appendChild(form);
       el.appendChild(root);
     };
@@ -235,7 +238,9 @@ export const app = defineApp({
 // Trip form: name + date. onSet is called after a successful emit so the caller
 // can drop out of edit mode.
 function tripForm(trip, ctx, onSet) {
-  const wrap = document.createElement("form"); wrap.className = "packing-trip-form";
+  // NO <form> submission (sandbox has no allow-forms); plain container +
+  // type="button" + Enter via keydown on each field.
+  const wrap = document.createElement("div"); wrap.className = "packing-trip-form";
   const name = document.createElement("input"); name.className = "packing-field";
   name.placeholder = "Trip name (e.g. Cornwall)"; name.setAttribute("aria-label", "Trip name");
   name.autocomplete = "off"; if (trip) name.value = trip.name;
@@ -243,11 +248,8 @@ function tripForm(trip, ctx, onSet) {
   const date = document.createElement("input"); date.className = "packing-field"; date.type = "date";
   date.setAttribute("aria-label", "Trip date");
   if (trip) { const d = new Date(trip.date); const iso = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; date.value = iso; }
-  const set = document.createElement("button"); set.type = "submit"; set.className = "packing-btn"; set.textContent = "Set";
-  rowEl.append(date, set);
-  wrap.append(name, rowEl);
-  wrap.onsubmit = (e) => {
-    e.preventDefault();
+  const set = document.createElement("button"); set.type = "button"; set.className = "packing-btn"; set.textContent = "Set";
+  const submit = () => {
     const nm = name.value.trim(); const dv = date.value;
     if (!nm || !dv) return;
     // Convert the date input (yyyy-mm-dd) to epoch ms at local midnight, and
@@ -257,6 +259,12 @@ function tripForm(trip, ctx, onSet) {
     ctx.emit({ type: ctx.ev("trip"), name: nm, date: ms });
     onSet();
   };
+  set.onclick = submit;
+  const onEnter = (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submit(); } };
+  name.addEventListener("keydown", onEnter);
+  date.addEventListener("keydown", onEnter);
+  rowEl.append(date, set);
+  wrap.append(name, rowEl);
   return wrap;
 }
 

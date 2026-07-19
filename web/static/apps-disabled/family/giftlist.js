@@ -286,35 +286,40 @@ export const app = defineApp({
         card.appendChild(row);
       }
 
-      // Add a surprise (free-form) for this member.
-      const sform = document.createElement("form"); sform.className = "giftlist-surprise";
+      // Add a surprise (free-form) for this member. NO <form> submission: the
+      // sandbox has no allow-forms, so a real submit logs an error even when
+      // preventDefault'd. Plain container + type="button" + Enter via keydown.
+      const sform = document.createElement("div"); sform.className = "giftlist-surprise";
       const sin = document.createElement("input"); sin.placeholder = `A surprise for ${name}…`;
       sin.setAttribute("aria-label", `Add a surprise gift idea for ${name}`); sin.autocomplete = "off";
-      const sbtn = document.createElement("button"); sbtn.type = "submit"; sbtn.className = "giftlist-btn ghost"; sbtn.textContent = "Add";
-      sform.append(sin, sbtn);
-      sform.onsubmit = (ev) => {
-        ev.preventDefault();
+      const sbtn = document.createElement("button"); sbtn.type = "button"; sbtn.className = "giftlist-btn ghost"; sbtn.textContent = "Add";
+      const submitSurprise = () => {
         const gift = sin.value.trim(); if (!gift) return;
         ctx.emit({ type: ctx.ev("claim"), id: ctx.id(), wishId: "", forUid: uid, forName: name, gift });
         sin.value = "";
       };
+      sbtn.onclick = submitSurprise;
+      sin.addEventListener("keydown", (ev) => { if (ev.key === "Enter" && !ev.shiftKey) { ev.preventDefault(); submitSurprise(); } });
+      sform.append(sin, sbtn);
       card.appendChild(sform);
       scroll.appendChild(card);
     }
     root.appendChild(scroll);
 
-    // Composer — adds to YOUR OWN wishlist.
-    const form = document.createElement("form"); form.className = "giftlist-bar";
+    // Composer — adds to YOUR OWN wishlist. NO <form> submission (sandbox has no
+    // allow-forms); plain container + type="button" + Enter via keydown.
+    const form = document.createElement("div"); form.className = "giftlist-bar";
     const input = document.createElement("input"); input.className = "giftlist-field";
     input.placeholder = "Add something you'd like…"; input.setAttribute("aria-label", "Add to your wishlist"); input.autocomplete = "off";
-    const addBtn = document.createElement("button"); addBtn.type = "submit"; addBtn.className = "giftlist-btn"; addBtn.textContent = "Wish";
-    form.append(input, addBtn);
-    form.onsubmit = (e) => {
-      e.preventDefault();
+    const addBtn = document.createElement("button"); addBtn.type = "button"; addBtn.className = "giftlist-btn"; addBtn.textContent = "Wish";
+    const submit = () => {
       const text = input.value.trim(); if (!text) return;
       ctx.emit({ type: ctx.ev("wish"), id: ctx.id(), text });
       input.value = ""; input.focus();
     };
+    addBtn.onclick = submit;
+    input.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submit(); } });
+    form.append(input, addBtn);
     root.appendChild(form);
     el.appendChild(root);
   },
