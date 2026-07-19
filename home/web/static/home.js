@@ -848,10 +848,13 @@ function showVault() {
   search.classList.toggle("hidden", active.length < 4);
   const query = search.classList.contains("hidden") ? "" : search.value.trim();
 
+  // The invite-only card belongs only to the truly-empty state — someone
+  // with archived spaces already has Eleven.
+  $("invite-note").classList.toggle("hidden", !!(active.length || archived.length));
   if (!active.length) {
     box.append(emptyLine(archived.length
       ? "All your spaces are archived — open the archive to bring one back."
-      : "No spaces saved yet — save one from its chat page and it'll appear here."));
+      : "None (yet). Creating is invite-only for now."));
   } else {
     const servers = query ? filterServers(active, query) : active;
     if (!servers.length) {
