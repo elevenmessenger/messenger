@@ -567,9 +567,11 @@ struct RootView: View {
         }
     }
 
-    // First run: "Sign in with Eleven" is the ONLY door (Paul's call — no
-    // paste-a-link; joining lives on the web, a native join flow comes later).
-    // The ceremony is iOS 18-only (PRF), so iOS 17 says so instead.
+    // First run: the sign-in doors — Apple leading, email beneath, the
+    // passkey demoted (last-used promoted; see SignInFirstRun). Still no
+    // paste-a-link (Paul's call — joining lives on the web; a native join
+    // flow comes later). The screen is iOS 18-gated with the passkey
+    // ceremony (PRF), so iOS 17 says so instead.
     @ViewBuilder private var noServers: some View {
         if #available(iOS 18.0, *) {
             SignInFirstRun(model: signIn)

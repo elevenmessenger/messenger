@@ -289,6 +289,21 @@ func (r *Registry) setReplication(host, class string) error {
 	return err
 }
 
+// setHomeRegion records host's placement region (multi-edge, docs/multi-edge.md)
+// without touching the rest of the route — the same narrow-UPDATE contract as
+// setHibernate/setReplication, so `lchat relocate` can re-home a space onto a
+// new region without clobbering a concurrent next_due write or a deploy's
+// read-modify-write (and vice versa). The mesh reads this replicated column to
+// place the space on a box in the matching region (mesh.go's candidatesFor), so
+// flipping it IS the whole mechanic of relocation — the hash re-homes the space
+// and the single-writer lease still guarantees one writer through the move. An
+// unknown host is a quiet no-op, matching setHibernate; region "" means
+// region-agnostic (today's default, hashed across the whole fleet).
+func (r *Registry) setHomeRegion(host, region string) error {
+	_, err := r.sql.Exec(`UPDATE routes SET home_region = ? WHERE host = ?`, region, host)
+	return err
+}
+
 // setVersions records a host's current + previous version, same narrow-UPDATE
 // contract as setHibernate/setNextDue. Deploys and update passes hold their
 // route reads for a while (minutes, when a download runs) — a full upsert

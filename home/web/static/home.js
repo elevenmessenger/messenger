@@ -2054,10 +2054,13 @@ function showVault() {
   search.classList.toggle("hidden", active.length < 4);
   const query = search.classList.contains("hidden") ? "" : search.value.trim();
 
+  // The invite-only card belongs only to the truly-empty state — someone
+  // with archived spaces already has Eleven.
+  $("invite-note").classList.toggle("hidden", !!(active.length || archived.length));
   if (!active.length) {
     box.append(emptyLine(archived.length
       ? "All your spaces are archived — open the archive to bring one back."
-      : "No spaces saved yet — save one from its chat page and it'll appear here."));
+      : "None (yet). Creating is invite-only for now."));
   } else {
     const servers = query ? filterServers(active, query) : active;
     if (!servers.length) {
@@ -3471,6 +3474,14 @@ apiJSON("/api/features")
 // The ambient smoke + motes background (bootscene.js) drifts behind every state
 // of the page, for everyone — started once, left running.
 startHomeLoader();
+
+// The composing veil (raised pre-paint by the inline gate) lifts only now —
+// composeCard() has run, so the card's first visible frame is its final
+// composition. compose-reveal keeps the lift near-instant.
+document.documentElement.classList.add("compose-reveal");
+document.documentElement.classList.remove("composing");
+requestAnimationFrame(() => requestAnimationFrame(() =>
+  document.documentElement.classList.remove("compose-reveal")));
 
 // Rehydrate a same-tab session (e.g. a reload): the DEK and token are still in
 // sessionStorage, so the vault can reopen without a ceremony. The loading chrome

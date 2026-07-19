@@ -154,7 +154,7 @@ struct Sidebar: View {
             }
             Divider()
             Button("Manage Spaces on Eleven…") {
-                NSWorkspace.shared.open(URL(string: "https://home.elevenmessenger.com/")!)
+                NSWorkspace.shared.open(HomeBase.url)
             }
             // Gated on a LIVE Keychain check, not the published flag: menu
             // content evaluates at open, and the flag went stale when sign-in

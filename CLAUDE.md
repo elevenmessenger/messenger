@@ -665,7 +665,10 @@ instead of replacing it. The keychain access group is unchanged, so an alt sees
 the signed-in spaces: **it's the real account, not a sandbox** (and while it
 runs you'll get doubled notification banners — quit it when done). One running
 app per slug; parallel sessions pick different slugs (`dev`, `dev2`, …) the way
-web canaries pick subdomains. Never install an alt (or any Debug build) to
+web canaries pick subdomains. Debug builds can aim at the dev home server:
+`defaults write <bundle id> home_base_override https://home.dev.elevenmessenger.com`
+(or env `LCHAT_HOME_BASE`; LChatCore `HomeBase.swift` — Release compiles it out).
+Never install an alt (or any Debug build) to
 /Applications — that's how a stale dev build ends up masquerading as the
 released app.
 

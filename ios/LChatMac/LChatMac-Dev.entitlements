@@ -12,6 +12,10 @@
 	<key>com.apple.developer.associated-domains</key>
 	<array>
 		<string>webcredentials:home.elevenmessenger.com</string>
+		<!-- The dev clone, for builds pointed there via HomeBase's
+		     LCHAT_HOME_BASE / home_base_override. Plain association like the
+		     one above (?mode=developer never engaged on macOS). -->
+		<string>webcredentials:home.dev.elevenmessenger.com</string>
 	</array>
 	<!-- Everything below mirrors LChatMac.entitlements (the ship set) so dev
 	     builds run under the same sandbox they'll ship with. -->
