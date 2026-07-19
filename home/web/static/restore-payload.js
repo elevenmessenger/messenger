@@ -22,11 +22,28 @@ export function validCLIPort(port) {
   return Number.isInteger(port) && port >= 1024 && port <= 65535;
 }
 
+// The custom scheme an app handoff returns on. The plain scheme is the
+// shipped app; a dev alt registers a suffixed one (elevenmessenger.alt-<slug>
+// — ios/project.yml), and without naming itself in the payload its own
+// sign-in return would be delivered to whichever app owns the PLAIN scheme
+// (the release app, which claims and drops it). Constrained to our prefix;
+// the security stance is unchanged either way — the returned session is
+// ECIES-wrapped to the initiator's ephemeral key and nonce-bound, so a
+// crafted payload naming some other installed build delivers only
+// undecryptable bytes to an app that never asked.
+export function validReturnScheme(s) {
+  return typeof s === "string" && /^elevenmessenger(\.alt-[a-z0-9-]{1,32})?$/.test(s);
+}
+
 // validRestorePayload returns the payload if it's one of the three shapes
 // above (with only the expected fields trusted), else null.
 export function validRestorePayload(p) {
   if (!p || typeof p.nonce !== "string" || typeof p.ephPub !== "string") return null;
-  if (p.app === 1) return { app: 1, nonce: p.nonce, ephPub: p.ephPub };
+  if (p.app === 1) {
+    const out = { app: 1, nonce: p.nonce, ephPub: p.ephPub };
+    if (validReturnScheme(p.scheme)) out.scheme = p.scheme; // else: plain-app fallback
+    return out;
+  }
   if (p.cli === 1) {
     if (p.port !== undefined && !validCLIPort(p.port)) return null;
     return { cli: 1, nonce: p.nonce, ephPub: p.ephPub, port: p.port };

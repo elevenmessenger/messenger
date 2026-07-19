@@ -2,7 +2,7 @@
 // pure half of the passkey handoff (home/web/static/restore-payload.js).
 //   node home/test/restore-payload.test.mjs
 import assert from "node:assert/strict";
-import { validRestorePayload, validCLIPort, cliReturnURL } from "../web/static/restore-payload.js";
+import { validRestorePayload, validCLIPort, cliReturnURL, validReturnScheme } from "../web/static/restore-payload.js";
 
 // ---- instance shape ---------------------------------------------------------
 
@@ -26,6 +26,33 @@ assert.deepEqual(
 // app/cli payload (their return targets are fixed / loopback-only).
 assert.equal(validRestorePayload({ app: 1, nonce: "n", ephPub: "P", ret: "https://evil.example" }).ret,
   undefined, "app payload drops extra fields");
+
+// ---- the app shape's return scheme (dev alts name themselves) ----------------
+
+assert.deepEqual(
+  validRestorePayload({ app: 1, nonce: "n", ephPub: "P", scheme: "elevenmessenger.alt-dek" }),
+  { app: 1, nonce: "n", ephPub: "P", scheme: "elevenmessenger.alt-dek" },
+  "an alt names its own suffixed scheme",
+);
+assert.equal(
+  validRestorePayload({ app: 1, nonce: "n", ephPub: "P", scheme: "elevenmessenger" }).scheme,
+  "elevenmessenger",
+  "the plain scheme passes too",
+);
+for (const scheme of ["https", "evil", "elevenmessenger.alt-", "elevenmessenger.alt-UPPER",
+  "elevenmessengerx", "elevenmessenger.alt-" + "x".repeat(33), 7, null, {}]) {
+  assert.equal(
+    validRestorePayload({ app: 1, nonce: "n", ephPub: "P", scheme }).scheme,
+    undefined,
+    `junk scheme ${JSON.stringify(scheme)} dropped (plain-app fallback)`,
+  );
+}
+assert.equal(validReturnScheme("elevenmessenger.alt-dek2"), true, "digits in slugs pass");
+assert.equal(
+  validRestorePayload({ ret: "https://x.example", nonce: "n", ephPub: "P", scheme: "elevenmessenger.alt-dek" }).scheme,
+  undefined,
+  "only the app shape carries a scheme",
+);
 
 // ---- cli shape --------------------------------------------------------------
 

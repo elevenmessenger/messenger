@@ -148,7 +148,9 @@ async function restore() {
     $("actions").classList.add("hidden");
     $("badge").classList.add("sealed");
     setTimeout(() => {
-      location.replace("elevenmessenger://home-session#" +
+      // The initiating build names its own registered scheme (dev alts are
+      // suffixed); validated in restore-payload.js, plain-app fallback.
+      location.replace((payload.scheme || "elevenmessenger") + "://home-session#" +
         bytesToB64url(new TextEncoder().encode(back)));
       // A custom-scheme redirect switches to the app but never navigates this
       // tab, so it would sit on "Signing in…" forever. Settle on a final state
