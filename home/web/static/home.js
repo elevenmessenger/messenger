@@ -690,6 +690,10 @@ async function finishOidc(rec, idToken, backToMethods = false, intentStr = "") {
     finishHomeLoader({ immediate: true });
     return;
   }
+  // The landing rendered beneath the cover — this is what LIFTS it (the
+  // ring gives way to the lockup, then the spaces screen). Its omission
+  // stranded the first live Google sign-in on the waiting face.
+  anchorArrival();
 }
 
 // finishOidcLink — finishSiwaLink's twin: the ADD round trip (link:true +
