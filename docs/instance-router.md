@@ -412,6 +412,20 @@ That's the whole dependency story for the Go side — nothing to `apt install`, 
 version to keep patched, no runtime to manage. A bare box with *no* Go on it is
 not a concern; it's the point.
 
+🤖 **The public status collectors ride the binary too.** `bootstrap` also lays
+down the SSH-access-ledger and fleet-hardening collector scripts, their four
+systemd units, and the static viewer pages (`web/status/*.html` + `status.css`,
+into `/opt/lchat/status-pages/`), and enables their 5-minute timers — all
+embedded, source-of-truth `deploy/`. This closes the gap the fleet hardening
+opened: with operator SSH on WireGuard-only and `/opt/lchat` +
+`/etc/systemd/system` root-owned, there's no root shell to scp collectors onto a
+box, so the binary must place them. To refresh just the collectors + pages on a
+live box — no root shell, no router restart, no member-facing blip — run
+`sudo -n /opt/lchat/lchat bootstrap --collectors-only` (allowlisted by
+`deploy/sudoers-operators`'s `/opt/lchat/lchat *`). Only the `.html` + `.css`
+viewer assets are embedded; the collector-generated JSON stays mutable on the
+box. Details: `docs/status.md`.
+
 **There is no runtime dependency — not even for bots.** The sidecar is now the
 same `lchat` binary (`lchat bot run`; see *Bots*), so a box that runs the server
 can run its bots with nothing else installed. The Node reference (`agent/`)
@@ -782,7 +796,9 @@ touching anything real.
 ## Deploy tooling (replaces deploy/miren.sh)
 
 - `lchat bootstrap` — one-time box setup: write systemd units, make dirs, start
-  the router (no toolchain needed — just the copied binary).
+  the router, and install the status collectors + viewer pages + their timers
+  (no toolchain needed — just the copied binary). `--collectors-only` refreshes
+  just the collectors/pages on a live box (no root shell, no router restart).
 - `lchat add-instance <host>` — create + start + warm cert (async; `instances`
   shows status). Stages the running binary + points the host's `live` link first.
 - `lchat stage --file <binary>` — register a built binary in the version store.
