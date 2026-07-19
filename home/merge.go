@@ -49,7 +49,7 @@ func (s *Server) mergeAccountHandler(w http.ResponseWriter, r *http.Request) {
 	// The survivor's OWN fresh proof — and it must be for the bearer's
 	// account, or it's someone else's ceremony riding this session.
 	if proofUID, ok := s.ceremonyUser(r); !ok || proofUID != survivor {
-		http.Error(w, "confirm it's you first", http.StatusUnauthorized)
+		http.Error(w, "Confirm it's you first", http.StatusUnauthorized)
 		return
 	}
 	var body struct {
@@ -61,7 +61,7 @@ func (s *Server) mergeAccountHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	absorbed, ok := s.keys.ceremonyUser(body.AbsorbProof)
 	if !ok {
-		http.Error(w, "confirm the other account too", http.StatusUnauthorized)
+		http.Error(w, "Confirm the other account too", http.StatusUnauthorized)
 		return
 	}
 	if absorbed == survivor {
@@ -75,14 +75,14 @@ func (s *Server) mergeAccountHandler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "db error", http.StatusInternalServerError)
 		return
 	} else if found {
-		http.Error(w, "that account still holds a backup — move the spaces over first", http.StatusConflict)
+		http.Error(w, "That account still holds a backup — move the spaces over first", http.StatusConflict)
 		return
 	}
 	moved, err := s.store.mergeAccounts(survivor, absorbed)
 	if errors.Is(err, errAbsorbedHasBlob) {
 		// The store's belt caught a blob written between the check above and
 		// the merge.
-		http.Error(w, "that account still holds a backup — move the spaces over first", http.StatusConflict)
+		http.Error(w, "That account still holds a backup — move the spaces over first", http.StatusConflict)
 		return
 	}
 	if err != nil {

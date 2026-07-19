@@ -119,7 +119,7 @@ func (s *Server) githubVerify(w http.ResponseWriter, r *http.Request) {
 	}
 	sub, err := s.github.resolveSub(r.Context(), req.Code)
 	if err != nil {
-		http.Error(w, "that sign-in couldn't be confirmed", http.StatusUnauthorized)
+		http.Error(w, "That sign-in couldn't be confirmed", http.StatusUnauthorized)
 		return
 	}
 	subHash := s.github.subHash(sub)
@@ -127,7 +127,7 @@ func (s *Server) githubVerify(w http.ResponseWriter, r *http.Request) {
 	if req.Link {
 		uid, ok := s.ceremonyUser(r)
 		if !ok {
-			http.Error(w, "confirm it's you first", http.StatusUnauthorized)
+			http.Error(w, "Confirm it's you first", http.StatusUnauthorized)
 			return
 		}
 		conflict, err := s.store.insertOidcAnchor(uid, "github", subHash)
@@ -136,7 +136,7 @@ func (s *Server) githubVerify(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if conflict {
-			http.Error(w, "that GitHub account already signs in somewhere else", http.StatusConflict)
+			http.Error(w, "That GitHub account already signs in somewhere else", http.StatusConflict)
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"linked": true})
