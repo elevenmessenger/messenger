@@ -557,35 +557,75 @@ function anchorArrival() {
 async function finishSiwaLink(idToken, markRaw) {
   let mark = null;
   try { mark = JSON.parse(markRaw); } catch { /* mangled marker — treat as lapsed */ }
-  let outcome;
+  let outcome, conflict = false;
   if (!mark || !mark.proof || !(mark.expires > Date.now())) {
     // The proof's 5-minute window lapsed during the trip — re-prompt.
     outcome = { msg: "That took a little too long — confirm it's you again, then tap Add Apple.", kind: "error" };
   } else {
     try {
-      await apiJSON("/api/siwa/verify", {
+      const res = await fetch("/api/siwa/verify", {
         method: "POST",
         headers: { "Content-Type": "application/json", "X-Ceremony-Proof": mark.proof },
         body: JSON.stringify({ identity_token: idToken, link: true }),
       });
-      outcome = { msg: "Apple is now a way into your account.", kind: "ok" };
-    } catch (e) {
-      // The server's refusals verbatim: a lapsed proof (401 — the line asks
-      // to confirm again), or the 409 "that Apple ID already signs in
-      // somewhere else". LATER (#1098's next slice): the account-merge flow
-      // hooks in at that 409 — offer to bring the two accounts together
-      // instead of stopping at the message.
-      outcome = { msg: (e && e.message) || "Couldn't add Apple — try again.", kind: "error" };
+      if (res.ok) {
+        outcome = { msg: "Apple is now a way into your account.", kind: "ok" };
+      } else {
+        // The server's refusals verbatim: a lapsed proof (401 — the line
+        // asks to confirm again), or the 409 "that Apple ID already signs in
+        // somewhere else" — the COMBINE doorway (#1098): the offer keys off
+        // the status, never off message text.
+        const msg = ((await res.text().catch(() => "")) || "").trim();
+        conflict = res.status === 409;
+        outcome = { msg: msg || "Couldn't add Apple — try again.", kind: "error" };
+      }
+    } catch {
+      outcome = { msg: "Couldn't add Apple — try again.", kind: "error" };
     }
   }
   if (await resumeAfterLinkReturn()) {
     await openMethods();
     methodsStatus(outcome.msg, outcome.kind);
+    if (conflict) {
+      combine = { kind: "apple" };
+      showCombineOffer("methods-status");
+    }
   } else {
     // No session survived the round trip (storage cleared mid-flight) — the
     // doors, with the outcome where the visitor will read it.
     setStatus(outcome.msg, outcome.kind === "ok" ? "" : "error");
   }
+  finishHomeLoader({ immediate: true });
+}
+
+// finishSiwaMergeProve is the merge-apple intent's return leg: the combine
+// step sent the person to Apple to prove the OTHER account is theirs. The
+// id_token verifies in SIGN-IN mode, but the answer is deliberately NOT
+// adopted — the absorbed account's token+proof are held in memory for the
+// merge only, and this tab's own (survivor) session resumes as-is.
+async function finishSiwaMergeProve(idToken) {
+  let creds = null;
+  try {
+    const res = await apiJSON("/api/siwa/verify", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ identity_token: idToken }),
+    });
+    creds = { token: res.token, proof: res.proof, expires: Date.now() + PROOF_TTL_MS };
+  } catch { /* falls through to the refusal below */ }
+  if (!(await resumeAfterLinkReturn())) {
+    setStatus("The combine couldn't resume — sign in and try again.", "error");
+    finishHomeLoader({ immediate: true });
+    return;
+  }
+  await openMethods();
+  if (!creds) {
+    methodsStatus("That Apple sign-in couldn’t be confirmed — try combining again.", "error");
+    finishHomeLoader({ immediate: true });
+    return;
+  }
+  combine = { kind: "apple", absorbedToken: creds.token, absorbedProof: creds.proof, absorbedExpires: creds.expires };
+  openCombineStep(); // proven — lands straight on the spaces stage
   finishHomeLoader({ immediate: true });
 }
 
@@ -852,6 +892,7 @@ function signOut() {
   for (const s of METHOD_SCREENS) $(s).classList.add("hidden");
   resetMethodsSteps();
   pendingIntent = null;
+  combine = null;
   anchors = null;
   armedRemove = "";
   ceremonyProof = null; // proofs are per-person, never per-browser
@@ -953,7 +994,7 @@ const METHOD_KINDS = [
 // the list, the confirm beat, add-email, add-passkey. (Add-Apple's "step" is
 // the Apple journey itself.) showMethodsScreen swaps within the family;
 // callers manage focus.
-const METHOD_SCREENS = ["methods", "methods-confirm", "methods-email", "methods-passkey"];
+const METHOD_SCREENS = ["methods", "methods-confirm", "methods-email", "methods-passkey", "methods-combine"];
 function showMethodsScreen(id) {
   closeRowMenu(false);
   for (const s of METHOD_SCREENS) $(s).classList.toggle("hidden", s !== id);
@@ -1007,6 +1048,7 @@ function intentToken(intent) {
   if (!intent) return "";
   if (intent.kind === "remove") return "remove:" + intent.anchorKind + ":" + intent.id;
   if (intent.kind === "verify-email") return "add-email";
+  if (intent.kind === "combine-finish") return ""; // the combine context is memory-only
   return intent.kind; // add-email | add-passkey | add-apple
 }
 function parseIntentToken(s) {
@@ -1027,6 +1069,10 @@ function runIntent(intent, proof) {
       // survived, link mode gates on the proof BEFORE redeeming (email.go).
       backToMethodsList("", "", { reload: false });
       finishEmailAdd(intent.email, intent.code, proof);
+      return;
+    case "combine-finish":
+      // In-memory only: the survivor's proof lapsed mid-combine; finish now.
+      combineFinish(intent.movedSpaces || 0);
       return;
     case "remove": {
       const a = (anchors || []).find((x) => x.kind === intent.anchorKind && x.id === intent.id);
@@ -1062,6 +1108,7 @@ async function openMethods() {
 function closeMethods() {
   resetMethodsSteps();
   pendingIntent = null;
+  combine = null; // abandoning the flow touches neither account
   for (const s of METHOD_SCREENS) $(s).classList.add("hidden");
   // Back to whichever signed-in view this session actually has — anchor-born
   // sessions may still be sealed (no vault object to render).
@@ -1098,6 +1145,18 @@ function resetMethodsSteps() {
   // The add-passkey step.
   passkeyAddBegin = null;
   passkeyStepStatus("");
+  // The combine step's stages + the 409 offer (the combine CONTEXT itself
+  // survives — only closing the family or finishing clears it).
+  $("combine-offer").classList.add("hidden");
+  $("combine-prove").classList.add("hidden");
+  $("combine-code").classList.add("hidden");
+  $("combine-apple-go").classList.add("hidden");
+  $("combine-code-input").value = "";
+  $("combine-vault").classList.add("hidden");
+  $("combine-unlock").classList.add("hidden");
+  $("combine-skip").classList.add("hidden");
+  $("combine-skip-confirm").classList.add("hidden");
+  combineStatus("");
 }
 
 async function loadAnchors() {
@@ -1541,21 +1600,26 @@ async function methodsEmailVerify(e) {
 
 // finishEmailAdd posts the link verify and lands the outcome: success goes
 // back to the list with the good news; a refusal shows wherever the person
-// is (the add step, or the list after a confirm-step retry). The 409 ("that
-// address already signs in somewhere else") is verbatim — LATER (#1098's
-// next slice): the account-merge flow hooks in at that refusal.
+// is (the add step, or the list after a confirm-step retry), verbatim. The
+// 409 ("that address already signs in somewhere else") is the COMBINE
+// doorway (#1098): the error line grows the offer that opens the combine
+// step — keyed off the status, never off message text.
 async function finishEmailAdd(email, code, proof) {
-  try {
-    await apiJSON("/api/email/verify", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "X-Ceremony-Proof": proof },
-      body: JSON.stringify({ email, code, link: true }),
-    });
+  const res = await fetch("/api/email/verify", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Ceremony-Proof": proof },
+    body: JSON.stringify({ email, code, link: true }),
+  });
+  if (res.ok) {
     backToMethodsList("Email added — you can sign in with it now.", "ok");
-  } catch (err) {
-    const msg = (err && err.message) || "That code didn’t work — try again.";
-    if ($("methods-email").classList.contains("hidden")) backToMethodsList(msg, "error");
-    else emailStepStatus(msg, "error");
+    return;
+  }
+  const msg = ((await res.text().catch(() => "")) || "").trim() || "That code didn’t work — try again.";
+  const onEmailStep = !$("methods-email").classList.contains("hidden");
+  if (onEmailStep) emailStepStatus(msg, "error"); else backToMethodsList(msg, "error");
+  if (res.status === 409) {
+    combine = { kind: "email", email };
+    showCombineOffer(onEmailStep ? "methods-email-status" : "methods-status");
   }
 }
 
@@ -1626,6 +1690,316 @@ async function addPasskeyCeremony() {
   } finally {
     btn.disabled = false;
   }
+}
+
+// ---- combine your accounts (#1098's merge) --------------------------------------
+
+// The in-flight combine context, memory-only: which anchor kind collided
+// ("email" | "apple"), the typed address (email kind), and — once stage A
+// proves the other side — the ABSORBED account's credentials. Those are
+// deliberately never adopted as the session and never persisted: this tab
+// stays signed into the SURVIVOR; the absorbed token+proof exist only to
+// move its vault and feed absorb_proof to POST /api/account/merge
+// (merge.go). Cancel anywhere just drops this object — nothing destructive
+// happens before the explicit beats.
+let combine = null; // { kind, email?, absorbedToken?, absorbedProof?, absorbedExpires?, absorbedBlob?, absorbedPasskeyIds? }
+
+function combineStatus(msg, kind) {
+  const el = $("combine-status");
+  el.textContent = msg || "";
+  el.className = "status" + (kind ? " " + kind : "");
+}
+
+// showCombineOffer grows the offer under whichever status line carries the
+// 409 — the node moves beside it (like #newhere follows its surface) and
+// resets hide it again.
+function showCombineOffer(statusId) {
+  $(statusId).insertAdjacentElement("afterend", $("combine-offer"));
+  $("combine-offer").classList.remove("hidden");
+}
+
+// absorbedProofFresh mirrors freshProof for the OTHER side's proof — the
+// merge and the absorbed-blob delete both refuse a stale one server-side,
+// so a lapsed proof re-runs the prove stage instead of burning a call.
+function absorbedProofFresh() {
+  return !!(combine && combine.absorbedProof && combine.absorbedExpires - PROOF_MARGIN_MS > Date.now());
+}
+
+// openCombineStep is the serial combine screen. Stage A (prove the other
+// account) when the absorbed side is still unproven; a proven side goes
+// straight to stage B (its spaces). The Apple prove is a full round trip
+// (merge-apple intent), so its return re-enters here already proven.
+function openCombineStep() {
+  if (!combine) { backToMethodsList("", "", { reload: false }); return; }
+  resetMethodsSteps();
+  showMethodsScreen("methods-combine");
+  $("combine-title").focus();
+  if (absorbedProofFresh()) { combineVaultStage(); return; }
+  combine.absorbedProof = ""; // a stale proof re-proves from scratch
+  $("combine-prove").classList.remove("hidden");
+  if (combine.kind === "email") {
+    // The add-flow's code was spent by the 409 (the redeem happens before
+    // the conflict answer), so a FRESH code proves the other side — say so.
+    $("combine-prove-note").textContent =
+      "First, prove the other account is yours: we’re sending another code to " + combine.email + ".";
+    $("combine-code").classList.remove("hidden");
+    combineRequestCode();
+    $("combine-code-input").focus();
+  } else {
+    $("combine-prove-note").textContent =
+      "First, prove the other account is yours: sign in with that Apple ID — you’ll come straight back here.";
+    $("combine-apple-go").classList.remove("hidden");
+    $("combine-apple-go").focus();
+  }
+}
+
+async function combineRequestCode() {
+  combineStatus("Sending a code…", "busy");
+  try {
+    await apiJSON("/api/email/request", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email: combine.email }),
+    });
+    combineStatus("We sent another code to prove that account is yours — check your email.", "");
+  } catch (e) {
+    combineStatus((e && e.message) || "Couldn’t send the code — try again.", "error");
+  }
+}
+
+// The prove-by-code verify runs in SIGN-IN mode (link:false): the answer is
+// the absorbed account's token + proof, held in memory only (see combine).
+async function combineCodeVerify(e) {
+  e.preventDefault();
+  const code = $("combine-code-input").value.trim();
+  const btn = $("combine-code-verify");
+  btn.disabled = true;
+  btn.classList.add("loading");
+  combineStatus("Checking your code…", "busy");
+  const spinFloor = new Promise((r) => setTimeout(r, 900)); // same floor as the door
+  try {
+    const [res] = await Promise.all([apiJSON("/api/email/verify", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email: combine.email, code }),
+    }), spinFloor]);
+    combine.absorbedToken = res.token;
+    combine.absorbedProof = res.proof;
+    combine.absorbedExpires = Date.now() + PROOF_TTL_MS;
+    combineStatus("");
+    combineVaultStage();
+  } catch (err) {
+    combineStatus((err && err.message) || "That code didn’t work — try again.", "error");
+  } finally {
+    btn.disabled = false;
+    btn.classList.remove("loading");
+  }
+}
+
+// The prove-by-Apple leg: a full round trip carrying the merge-apple intent;
+// finishSiwaMergeProve picks the return up and re-enters the step proven.
+function combineAppleProve(e) {
+  startAppleSignIn(e, { intent: "merge-apple" });
+}
+
+// Stage B: the absorbed account's saved spaces. Nothing to move (no blob)
+// skips straight to the merge; a real blob offers the honest choices —
+// unlock with ITS passkey and bring them over, or (behind an inline
+// are-you-sure) combine without them, destroying its sealed list.
+async function combineVaultStage() {
+  $("combine-prove").classList.add("hidden");
+  $("combine-code").classList.add("hidden");
+  $("combine-apple-go").classList.add("hidden");
+  $("combine-skip-confirm").classList.add("hidden");
+  combineStatus("Checking the other account’s spaces…", "busy");
+  let got;
+  try {
+    got = await fetchBlob(combine.absorbedToken);
+    if (got) {
+      const r = await apiJSON("/api/anchors", { headers: { Authorization: "Bearer " + combine.absorbedToken } });
+      combine.absorbedPasskeyIds = (r.anchors || []).filter((x) => x.kind === "passkey").map((x) => x.id);
+    }
+  } catch (e) {
+    combineStatus((e && e.message) || "Couldn’t reach the other account — try again.", "error");
+    return;
+  }
+  if (!got) { combineFinish(0); return; } // (a) nothing to move
+  combine.absorbedBlob = got;
+  combineStatus("");
+  const canCeremony = !!window.PublicKeyCredential && combine.absorbedPasskeyIds.length > 0;
+  // The union needs the SURVIVOR side open too: its DEK in hand and at least
+  // one wrapped copy of it to seal under (a keys-less PUT would mint a blob
+  // nobody could ever open).
+  const canUnion = !!dekKey && !!vault && Object.keys(vault.keys || {}).length > 0;
+  $("combine-vault").classList.remove("hidden");
+  $("combine-unlock").classList.toggle("hidden", !(canCeremony && canUnion));
+  $("combine-skip").classList.remove("hidden");
+  const note = $("combine-vault-note");
+  if (canCeremony && canUnion) {
+    note.textContent = "The other account has saved spaces. Unlock them with that account’s passkey and they’ll move over with everything else.";
+    $("combine-unlock").focus();
+    prefetchLogin(); // the unlock ceremony wants gesture-fresh options
+  } else if (!canUnion) {
+    note.textContent = "The other account has saved spaces, but your own spaces are locked right now, so they can’t be brought over. Go back and unlock your spaces with your passkey first — or combine without its spaces.";
+    $("combine-skip").focus();
+  } else {
+    note.textContent = "The other account has saved spaces, but it has no passkey to unlock them, so they can’t be brought over.";
+    $("combine-skip").focus();
+  }
+}
+
+// combineUnlock runs the ABSORBED account's passkey ceremony, decrypts its
+// vault, unions it into the survivor's (survivor wins ties, tombstones from
+// either side hold, exactly saveVault's race rules), re-encrypts under the
+// survivor's DEK, deletes the absorbed blob, then merges.
+async function combineUnlock() {
+  const btn = $("combine-unlock");
+  btn.disabled = true;
+  combineStatus("Confirm with the OTHER account’s passkey…", "busy");
+  let fin;
+  try {
+    fin = await runLogin(loginBegin);
+  } catch (e) {
+    combineStatus(friendlyCeremonyError(e, "signin").message, "error");
+    prefetchLogin();
+    btn.disabled = false;
+    return;
+  }
+  prefetchLogin(); // options were spent either way
+  // The ceremony MUST land on the absorbed account — its credential ids are
+  // exactly the passkey ids its anchors listing gave us. A miss means the
+  // wrong passkey was picked (likely this account's own): explain and retry.
+  if (!combine.absorbedPasskeyIds.includes(fin.credId)) {
+    combineStatus("That passkey opens a different account — choose the OTHER account’s passkey and try again.", "error");
+    btn.disabled = false;
+    return;
+  }
+  // Freshest absorbed credentials win (the ceremony just minted a proof).
+  combine.absorbedToken = fin.token;
+  combine.absorbedProof = fin.proof;
+  combine.absorbedExpires = Date.now() + PROOF_TTL_MS;
+  try {
+    if (!fin.prf) throw new Error("That passkey didn’t return the key material needed to unlock (no PRF) — try another device, or combine without its spaces.");
+    const kek = await kekFromPRF(fin.prf);
+    const wrapped = unpackBlob(combine.absorbedBlob.bytes).keys[fin.credId];
+    if (!wrapped) throw new Error("That passkey can’t unlock the other account’s spaces.");
+    const absDek = await unwrapDEK(wrapped, kek);
+    const opened = await openBlob(combine.absorbedBlob.bytes, absDek);
+    combineStatus("Bringing its spaces over…", "busy");
+    // Union under saveVault's rules: absorbed first, survivor overlays
+    // (survivor wins ties by url); tombstones from either side hold unless
+    // the SURVIVOR's live list still carries the entry.
+    const before = (vault.obj.servers || []).length;
+    const merged = new Map((opened.obj.servers || []).map((sv) => [sv.url, sv]));
+    for (const sv of vault.obj.servers || []) merged.set(sv.url, sv);
+    const removed = mergeRemoved(opened.obj.removed, vault.obj.removed)
+      .filter((t) => !(vault.obj.servers || []).some((sv) => sv.url === t.url));
+    vault.obj.servers = [...merged.values()].filter((sv) => !removed.some((t) => t.url === sv.url));
+    if (removed.length) vault.obj.removed = removed; else delete vault.obj.removed;
+    const movedSpaces = vault.obj.servers.length - before;
+    // The absorbed passkey just proved AND unlocked — after the merge it
+    // signs into the survivor, so wrap the survivor's DEK for it too: it
+    // should OPEN the combined list, not hit the sealed prompt.
+    vault.keys[fin.credId] = await wrapDEK(dekKey, kek);
+    await saveVault(); // CAS PUT of the survivor's union, retrying once
+    await deleteAbsorbedBlob(); // client-first ordering: emptied before merge
+    combineFinish(movedSpaces);
+  } catch (e) {
+    combineStatus((e && e.message) || "Couldn’t bring its spaces over.", "error");
+    btn.disabled = false;
+  }
+}
+
+// The skip path's inline are-you-sure: destroying the absorbed account's
+// sealed spaces list must be an explicit, plainly-worded beat of its own.
+function combineSkip() {
+  $("combine-unlock").classList.add("hidden");
+  $("combine-skip").classList.add("hidden");
+  $("combine-skip-confirm").classList.remove("hidden");
+  $("combine-skip-yes").focus();
+}
+
+async function combineSkipYes() {
+  const btn = $("combine-skip-yes");
+  btn.disabled = true;
+  combineStatus("Clearing its spaces list…", "busy");
+  try {
+    await deleteAbsorbedBlob();
+    combineFinish(0);
+  } catch (e) {
+    combineStatus((e && e.message) || "Couldn’t clear the other account’s backup.", "error");
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+// deleteAbsorbedBlob is the ceremony-gated DELETE /api/blob, authed by the
+// ABSORBED side's proof — merge.go's precondition (client-first ordering).
+async function deleteAbsorbedBlob() {
+  if (!absorbedProofFresh()) {
+    openCombineStep(); // stale other-side proof: prove again, then retry
+    combineStatus("That took a while — prove the other account again first.", "error");
+    throw new Error("prove the other account again first");
+  }
+  const res = await fetch("/api/blob", { method: "DELETE", headers: { "X-Ceremony-Proof": combine.absorbedProof } });
+  if (!res.ok && res.status !== 404) {
+    throw new Error(((await res.text().catch(() => "")) || "").trim() || "Couldn’t clear the other account’s backup.");
+  }
+}
+
+// Stage C: the merge itself — both sides' fresh proofs (merge.go's
+// both-sides-proofs auth), then the plain-words outcome back on the list.
+async function combineFinish(movedSpaces = 0) {
+  if (!combine) { backToMethodsList("", "", { reload: false }); return; }
+  const sp = freshProof();
+  if (!sp) {
+    // The SURVIVOR's proof lapsed mid-combine: the confirm step runs, then
+    // finishes right here (memory-only intent — a confirm-with-Apple trip
+    // would lose the combine context, and intentToken serializes this to
+    // nothing on purpose).
+    pendingIntent = { kind: "combine-finish", movedSpaces };
+    openMethodsConfirmStep("That took a while — confirm it’s you again to finish combining.");
+    return;
+  }
+  if (!absorbedProofFresh()) {
+    openCombineStep();
+    combineStatus("That took a while — prove the other account again first.", "error");
+    return;
+  }
+  showMethodsScreen("methods-combine");
+  combineStatus("Combining the accounts…", "busy");
+  let res;
+  try {
+    res = await fetch("/api/account/merge", {
+      method: "POST",
+      headers: {
+        Authorization: "Bearer " + state.token,
+        "X-Ceremony-Proof": sp,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ absorb_proof: combine.absorbedProof }),
+    });
+  } catch {
+    combineStatus("Couldn’t reach the server — try again.", "error");
+    return;
+  }
+  if (!res.ok) {
+    // The server's plain refusals verbatim (same-account, still-holds-a-
+    // backup, a stale proof), landed on this step for another go.
+    combineStatus(((await res.text().catch(() => "")) || "").trim() || "Couldn’t combine the accounts.", "error");
+    return;
+  }
+  const body = await res.json().catch(() => ({}));
+  const movedMethods = (body.moved && (body.moved.anchors || 0) + (body.moved.passkeys || 0)) || 0;
+  let msg = "Accounts combined — " + movedMethods.toLocaleString() + " sign-in method" +
+    (movedMethods === 1 ? "" : "s") + " moved";
+  if (movedSpaces > 0) {
+    msg += ", " + movedSpaces.toLocaleString() + " space" + (movedSpaces === 1 ? "" : "s") + " brought over";
+  }
+  msg += ".";
+  combine = null;
+  backToMethodsList(msg, "ok"); // reloads the anchors — the moved methods appear
+  if (movedSpaces > 0 && vault) provisioned = null; // the ledger may know the new spaces
 }
 
 // ---- spaces list --------------------------------------------------------------
@@ -2978,6 +3352,7 @@ let siwaBooting = false; // claims the boot — the cold-open path below stands 
     sessionStorage.removeItem("home_methods_intent");
     if (minted && decodeURIComponent(m[2]) === minted) {
       if (linkMark) finishSiwaLink(decodeURIComponent(m[1]), linkMark);
+      else if (methodsIntent === "merge-apple") finishSiwaMergeProve(decodeURIComponent(m[1]));
       else finishSiwa(decodeURIComponent(m[1]), methodsReturn, methodsIntent);
     } else {
       // A state that didn't start here: straight to the signed-out card.
@@ -3032,6 +3407,19 @@ $("methods-email-form").addEventListener("submit", methodsEmailSend);
 $("methods-email-code-form").addEventListener("submit", methodsEmailVerify);
 $("methods-passkey-back").addEventListener("click", () => backToMethodsList("", "", { reload: false }));
 $("methods-passkey-create").addEventListener("click", addPasskeyCeremony);
+// The combine step (#1098's merge): offer → prove → its spaces → the merge.
+$("combine-offer-go").addEventListener("click", openCombineStep);
+$("combine-back").addEventListener("click", () => {
+  combine = null; // cancel leaves both accounts untouched
+  backToMethodsList("", "", { reload: false });
+});
+$("combine-code-form").addEventListener("submit", combineCodeVerify);
+$("combine-resend").addEventListener("click", combineRequestCode);
+$("combine-apple-go").addEventListener("click", combineAppleProve);
+$("combine-unlock").addEventListener("click", combineUnlock);
+$("combine-skip").addEventListener("click", combineSkip);
+$("combine-skip-yes").addEventListener("click", combineSkipYes);
+$("combine-skip-no").addEventListener("click", combineVaultStage);
 $("open-create").addEventListener("click", openCreate);
 $("create-back").addEventListener("click", closeCreate);
 $("create-done").addEventListener("click", closeCreate);
