@@ -44,6 +44,19 @@ export function normalizeTextSize(v) {
   return TEXT_SIZES.includes(n) ? n : DEFAULT_TEXT_SIZE;
 }
 
+// appSchemeFrom picks the custom scheme an app handoff fires. The shipped
+// app registers the plain scheme; dev alts suffix it
+// (elevenmessenger.alt-<slug> — ios/project.yml). A page cannot DETECT
+// installed apps (deliberately — anti-fingerprinting), so a developer aims
+// handoffs at an alt by storing the alt's scheme (callers read
+// localStorage.lchat_app_scheme); anything outside our prefix falls back to
+// the shipped app. Pure — callers own the storage read.
+export function appSchemeFrom(raw) {
+  return typeof raw === "string" && /^elevenmessenger(\.alt-[a-z0-9-]{1,32})?$/.test(raw)
+    ? raw
+    : "elevenmessenger";
+}
+
 // shouldSend decides whether a keydown in the composer should send the message.
 //
 // Desktop (precise pointer): Enter sends, Shift+Enter inserts a newline.

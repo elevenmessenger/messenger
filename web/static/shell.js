@@ -146,7 +146,7 @@ import { avatarFor, threadAvatarFor, paintAvatar, avatarEl } from "/static/avata
 import { rosterLabel, publishedLabel, rosterMatches, rosterPresence, setPresenceLine, agentTag, pickerName, pickerSection } from "/static/rosterui.js";
 import { editGroup, openOrCreateDM, showMembers, viewProfile, updateRenameBanner, showSpaceInfo, closeChat, endConversation, toggleMute, togglePin, addPeople, manageGroupApps, leaveGroup } from "/static/groupactions.js";
 import { existingDM, showNewChat, showMembership, flash, showDiscover, showApps, createThread, pickerApps } from "/static/newchat.js";
-import { addDevice } from "/static/adddevice.js";
+import { addDevice, openInApp } from "/static/adddevice.js";
 import { loadTiers, applyTiers, setTierShown, subscribeToLevel, cancelLevelSub, resumeLevelSub, changeLevelSub, levelPortal, billingDate, levelPrice, ensureTierKeys } from "/static/billingui.js";
 import { sendScriptedBubble, sendTypedPayload, scriptedSaid, liveElevenAgent, maybeStartWelcome, openSetupQuickForm } from "/static/onboardingui.js";
 import { verbs } from "/static/shellverbs.js"; // the behaviour seam (docs/shell-modules.md)
@@ -2641,6 +2641,16 @@ function renderApp() {
   else document.getElementById("menu-apps").style.display = "none";
   wireItem("menu-theme", showThemePicker);
   wireItem("menu-add-device", addDevice);
+  // Open in the Eleven app — the "Continue on web" regret path (an
+  // add-device link fired over the app scheme; adddevice.js). Mac desktop
+  // browsers only: the Mac app is the one scheme receiver today (iOS parity
+  // tracked in the handoff plan), !isCoarse keeps iPads out (Safari there
+  // reports MacIntel), and inside a native webview the item is noise.
+  if (/Mac/i.test(navigator.platform || "") && !isCoarse
+      && !document.documentElement.classList.contains("native")) {
+    document.getElementById("menu-open-app").hidden = false;
+    wireItem("menu-open-app", openInApp);
+  }
   wireItem("menu-rename", editProfile);
   wireItem("menu-leave", leave);
 
