@@ -104,11 +104,40 @@ These fields still do **nothing** in a member app — do not emit them:
     fold to a no-op, never a crash.
 12. **You never touch the server, keys, or tokens.**
 13. **Interact only through `ctx.emit` — never the browser's own actions.** Wire
-    *every* control to an emit: a `<button>`'s `onclick`, or a `<form>`'s
-    `onsubmit` (which must call `ctx.emit(...)`). A bare `<form>` submit or an
-    `<a href>` navigation does **nothing** here — the sandbox has no network and
-    no navigation, so an unwired control is dead. A `<form>` is fine as layout,
-    but its submit is swallowed; put the work in `onsubmit`.
+    *every* control to an emit via a `<button>`'s `onclick`. An `<a href>`
+    navigation does **nothing** here (the sandbox has no navigation), so an
+    unwired control is dead.
+14. **Never use a `<form>` / native submit.** The sandbox iframe has no
+    `allow-forms`, so *any* real form submission (a submit button, or Enter in a
+    lone text field) is blocked by the browser and logs a scary
+    `Blocked form submission to '' because the form's frame is sandboxed…` to the
+    console — **and calling `preventDefault` does NOT suppress that message**
+    (verified: neither an `onsubmit` handler nor a global capture-phase handler
+    stops it; they only stop the navigation). So don't build a `<form>` at all.
+    Use a plain `<div>` for the layout, a `<button type="button">` with
+    `onclick`, and wire Enter with a keydown listener:
+
+    ```js
+    const bar = document.createElement("div");
+    const input = document.createElement("input");
+    const btn = document.createElement("button");
+    btn.type = "button";                 // NOT "submit" — and set type on EVERY button
+    const submit = () => {
+      const text = input.value.trim();
+      if (!text) return;
+      ctx.emit({ type: ctx.ev("add"), id: ctx.id(), text });
+      input.value = "";                  // the list redraws when the event folds back
+    };
+    btn.onclick = submit;
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submit(); }
+    });
+    bar.append(input, btn);
+    el.appendChild(bar);
+    ```
+
+    A typeless `<button>` defaults to `type="submit"`, so set `type="button"`
+    on every button you build, or a stray one will try to submit.
 
 ## The shape of an app: `defineApp(spec)`
 
@@ -185,21 +214,27 @@ ctx.emit({ type: ctx.ev("add"), id: ctx.id(), text });    // "habit.add"
 ctx.emit({ type: ctx.ev("remove"), id: item.id });        // "habit.remove"
 ```
 
-A form is a common input; wire its `onsubmit` (native submission does nothing
-in the sandbox — see hard constraint 13):
+A text field + button is a common input. Do **not** use a `<form>` (native
+submission is blocked and logs an error — see hard constraint 14); use a plain
+container, a `type="button"` button, and an Enter keydown listener:
 
 ```js
-const form = document.createElement("form");
+const bar = document.createElement("div");
 const input = document.createElement("input");
-form.appendChild(input);
-form.onsubmit = (e) => {
-  e.preventDefault();                 // the runtime also blocks it, but be explicit
+const btn = document.createElement("button");
+btn.type = "button";
+const submit = () => {
   const text = input.value.trim();
   if (!text) return;
   ctx.emit({ type: ctx.ev("add"), id: ctx.id(), text }); // "habit.add"
   input.value = "";                   // the list itself redraws when the event folds back
 };
-el.appendChild(form);
+btn.onclick = submit;
+input.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submit(); }
+});
+bar.append(input, btn);
+el.appendChild(bar);
 ```
 
 The transport injects `e.name` (sender's screen name), `e.ts` (send time,
@@ -554,8 +589,8 @@ export const app = defineApp({
   },
 
   styles: `
-.habit-form { display: flex; gap: 8px; padding: 12px; border-bottom: 1px solid var(--border); }
-.habit-form input { flex: 1; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--panel); color: var(--ink); }
+.habit-bar { display: flex; gap: 8px; padding: 12px; border-bottom: 1px solid var(--border); }
+.habit-bar input { flex: 1; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--panel); color: var(--ink); }
 .habit-row { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-bottom: 1px solid var(--border); }
 .habit-name { flex: 1; overflow-wrap: anywhere; }
 .habit-streak { color: var(--muted); font-size: 12px; }
@@ -564,20 +599,26 @@ export const app = defineApp({
 
   render(state, el, ctx) {
     const items = (state && state.items) || [];
-    const form = document.createElement("form");
-    form.className = ctx.cls("form");          // "habit-form"
+    // A plain container, NOT a <form> — see hard constraint 14. type="button"
+    // + onclick, Enter via keydown; no native submit ever happens.
+    const bar = document.createElement("div");
+    bar.className = ctx.cls("bar");             // "habit-bar"
     const input = document.createElement("input");
     input.placeholder = "Add a habit…";
     const add = document.createElement("button");
+    add.type = "button";
     add.textContent = "Add";
-    form.append(input, add);
-    form.onsubmit = (ev) => {
-      ev.preventDefault();
+    const submit = () => {
       const text = input.value.trim();
       if (text) ctx.emit({ type: ctx.ev("add"), id: ctx.id(), text });
       input.value = "";
     };
-    el.appendChild(form);
+    add.onclick = submit;
+    input.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter" && !ev.shiftKey) { ev.preventDefault(); submit(); }
+    });
+    bar.append(input, add);
+    el.appendChild(bar);
 
     const today = dayOf(Date.now());
     for (const h of items) {
@@ -585,6 +626,7 @@ export const app = defineApp({
       row.className = ctx.cls("row");           // "habit-row"
       const done = h.ticks.includes(today);
       const tick = document.createElement("button");
+      tick.type = "button";
       tick.textContent = done ? "✅" : "⬜";
       tick.disabled = done;
       tick.onclick = () => ctx.emit({ type: ctx.ev("tick"), id: h.id });
@@ -597,6 +639,7 @@ export const app = defineApp({
       st.className = ctx.cls("streak");         // "habit-streak"
       st.textContent = streak ? `${streak}🔥` : "";
       const rm = document.createElement("button");
+      rm.type = "button";
       rm.textContent = "×";
       rm.onclick = () => ctx.emit({ type: ctx.ev("remove"), id: h.id });
       row.append(tick, name, st, rm);
