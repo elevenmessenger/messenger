@@ -256,6 +256,19 @@ await test("setup: a device that already knows the name RECORDS the skip so othe
   assert.ok(h2.transcript.find((t) => t.extra.key === "q-group"), "converged on the group step");
 });
 
+await test("setup: a reentry re-derive resumes quietly — no 'Welcome back' spam", async () => {
+  // env.reentry marks a mid-session restart (the setup host reboots the flow
+  // when ANOTHER client answers the parked step). It re-derives position from
+  // the folded log like any resume, but must not re-greet: one "Welcome back"
+  // per foreign answer would spam the feed.
+  const h = harness({ myName: "Paul", done: { name: true, group: true }, envExtra: { reentry: true } });
+  runFlow(SETUP_FLOW, h.env, h.io);
+  await tick();
+  assert.equal(h.transcript.some((t) => /^Welcome back/.test(t.text)), false, "no re-greeting");
+  // …and it still lands parked on the first unanswered step (email).
+  assert.ok(h.transcript.find((t) => /How can people here reach you outside the chat/.test(t.text)));
+});
+
 await test("setup: resumed run — skips, Keep chip, skip-everything path", async () => {
   // Resumed = a recorded step (done.name), not merely a set name — a name
   // alone is the native creator's FIRST run and still gets the greeting.
