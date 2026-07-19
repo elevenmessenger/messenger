@@ -229,6 +229,33 @@ await test("setup: the full first-run transcript, happy path with detours", asyn
   assert.ok(h.ended, "flow signalled completion");
 });
 
+await test("setup: a device that already knows the name RECORDS the skip so other clients converge", async () => {
+  // The 2026-07-19 web-vs-Mac divergence: a second device joining mid-flow
+  // with the member's name already known (an add-device link ships it in the
+  // fragment) skipped the name step via a bare skipIf — nothing landed in
+  // the log, so a client that did NOT know the name stayed armed on
+  // "Your name:" forever while this one moved on. The skip must be a
+  // recorded entry: done.name folds to every client.
+  const h = harness({ myName: "Paul" });
+  runFlow(SETUP_FLOW, h.env, h.io);
+  await tick();
+
+  // First run with a name: still greeted (resumedIf deliberately ignores
+  // bridge.myName — the creator's first run keeps its hello), the name
+  // question never asked, and — the fix — the skip is IN THE LOG.
+  assert.match(h.transcript[0].text, /^Hi — I'm Eleven!/);
+  assert.equal(h.transcript.some((t) => /what should everyone here call you/.test(t.text)), false);
+  assert.ok(h.records.find((r) => r.step === "name"), "the known-name skip writes done.name");
+
+  // A nameless client folding that record lands on the same step (group)
+  // instead of re-arming the name question.
+  const h2 = harness({ done: { name: true } });
+  runFlow(SETUP_FLOW, h2.env, h2.io);
+  await tick();
+  assert.equal(h2.transcript.some((t) => /what should everyone here call you/.test(t.text)), false);
+  assert.ok(h2.transcript.find((t) => t.extra.key === "q-group"), "converged on the group step");
+});
+
 await test("setup: resumed run — skips, Keep chip, skip-everything path", async () => {
   // Resumed = a recorded step (done.name), not merely a set name — a name
   // alone is the native creator's FIRST run and still gets the greeting.

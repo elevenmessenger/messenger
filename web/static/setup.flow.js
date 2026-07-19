@@ -30,7 +30,22 @@ export default {
     },
     {
       id: "name",
-      skipIf: ["done", "bridge.myName"],
+      // A device that already knows this member's name (an add-device link
+      // ships it in the fragment; a native shell carries the rail's) must
+      // not skip PAST this step with a bare skipIf: that writes nothing to
+      // the log, so every client that does NOT know the name stays parked
+      // here forever while this one moves on — two composers armed on
+      // different steps of the same thread (the 2026-07-19 web-vs-Mac
+      // divergence). The entry RECORDS the settled name, so done.name folds
+      // to every client and they all derive the same position from the log.
+      entries: [
+        {
+          if: "bridge.myName",
+          recordIfNew: { label: "noted the name you go by", value: "known" },
+          goto: "group",
+        },
+      ],
+      skipIf: ["done"],
       bubbles: [
         { text: "First — what should everyone here call you? Reply with your name.", label: "Your name:", hint: "e.g. Finn Wolfhard" },
       ],

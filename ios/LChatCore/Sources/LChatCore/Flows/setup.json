@@ -35,9 +35,18 @@
     },
     {
       "id": "name",
+      "entries": [
+        {
+          "if": "bridge.myName",
+          "recordIfNew": {
+            "label": "noted the name you go by",
+            "value": "known"
+          },
+          "goto": "group"
+        }
+      ],
       "skipIf": [
-        "done",
-        "bridge.myName"
+        "done"
       ],
       "bubbles": [
         {
