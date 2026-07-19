@@ -141,6 +141,22 @@ type vaultStore interface {
 	listEmailAnchors(uid string) ([]Anchor, error)
 	deleteEmailAnchor(uid, index string) (deleted, last bool, err error)
 
+	// ---- OIDC provider anchors (oidc/<provider>/<subHash> pointers) ----
+	//
+	// The siwa set generalized (oidc.go): provider is a fixed in-code name
+	// ("google", "microsoft" — oidcProviderNames), never input, and the hash
+	// is HMAC(that provider's pepper, sub). Apple deliberately stays on the
+	// siwa methods above — deployed data and wire behavior are untouched.
+	// Semantics match the siwa set one for one: insert is idempotent for the
+	// same user and conflict=true for a different one; a removed anchor's
+	// identifier may re-anchor a different account later; delete sits under
+	// the same last-method guard as every other sign-in method.
+
+	oidcUser(provider, subHash string) (uid string, ok bool)
+	insertOidcAnchor(uid, provider, subHash string) (conflict bool, err error)
+	listOidcAnchors(uid, provider string) ([]Anchor, error)
+	deleteOidcAnchor(uid, provider, subHash string) (deleted, last bool, err error)
+
 	// Ceremony proofs are deliberately NOT here: they became stateless HMAC
 	// tokens (stateless.go) — a store that persists nothing needs no methods.
 }

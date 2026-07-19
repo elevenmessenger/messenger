@@ -105,6 +105,17 @@ CREATE TABLE IF NOT EXISTS email_anchors (
   email_hash TEXT PRIMARY KEY,
   user_id    TEXT NOT NULL,
   created_at INTEGER NOT NULL
+);
+-- OIDC provider anchors (oidc.go): siwa_anchors generalized — one row per
+-- (provider, HMAC(provider pepper, sub)). Apple deliberately STAYS in
+-- siwa_anchors (deployed wire compat); these rows are the newer doors
+-- (google, microsoft).
+CREATE TABLE IF NOT EXISTS oidc_anchors (
+  provider   TEXT NOT NULL,
+  sub_hash   TEXT NOT NULL,
+  user_id    TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (provider, sub_hash)
 );`)
 	return err
 }
@@ -175,10 +186,72 @@ func (s *sqliteStore) deleteEmailAnchor(userID, index string) (deleted, last boo
 	return s.deleteAnchorRow("email_anchors", "email_hash", userID, index)
 }
 
+// The OIDC anchor methods mirror the siwa set with the provider name beside
+// the hash — the same row shape, one more key column.
+
+func (s *sqliteStore) oidcUser(provider, subHash string) (string, bool) {
+	var uid string
+	err := s.sql.QueryRow(`SELECT user_id FROM oidc_anchors WHERE provider = ? AND sub_hash = ?`, provider, subHash).Scan(&uid)
+	if err != nil {
+		return "", false
+	}
+	return uid, true
+}
+
+func (s *sqliteStore) insertOidcAnchor(uid, provider, subHash string) (bool, error) {
+	// Same shape as insertSiwaAnchor: win the row or read who holds it.
+	if _, err := s.sql.Exec(
+		`INSERT INTO oidc_anchors (provider, sub_hash, user_id, created_at) VALUES (?, ?, ?, ?)
+		 ON CONFLICT (provider, sub_hash) DO NOTHING`,
+		provider, subHash, uid, time.Now().Unix()); err != nil {
+		return false, err
+	}
+	owner, ok := s.oidcUser(provider, subHash)
+	if !ok {
+		return false, errors.New("oidc anchor vanished")
+	}
+	return owner != uid, nil
+}
+
+func (s *sqliteStore) listOidcAnchors(userID, provider string) ([]Anchor, error) {
+	return s.listAnchorRows("SELECT sub_hash, created_at FROM oidc_anchors WHERE user_id = ? AND provider = ? ORDER BY created_at", userID, provider)
+}
+
+// deleteOidcAnchor is deleteAnchorRow with the provider in the predicate —
+// the same transaction-atomic last-method guard.
+func (s *sqliteStore) deleteOidcAnchor(userID, provider, subHash string) (deleted, last bool, err error) {
+	tx, err := s.sql.Begin()
+	if err != nil {
+		return false, false, err
+	}
+	defer tx.Rollback()
+	var owned int
+	e := tx.QueryRow("SELECT 1 FROM oidc_anchors WHERE user_id = ? AND provider = ? AND sub_hash = ?",
+		userID, provider, subHash).Scan(&owned)
+	if e == sql.ErrNoRows {
+		return false, false, nil
+	}
+	if e != nil {
+		return false, false, e
+	}
+	n, err := signInMethods(tx, userID)
+	if err != nil {
+		return false, false, err
+	}
+	if n <= 1 {
+		return false, true, nil
+	}
+	if _, err := tx.Exec("DELETE FROM oidc_anchors WHERE user_id = ? AND provider = ? AND sub_hash = ?",
+		userID, provider, subHash); err != nil {
+		return false, false, err
+	}
+	return true, false, tx.Commit()
+}
+
 // listAnchorRows runs one of the fixed (id, created_at) listing queries above
-// — the three anchor listings differ only in table and key column.
-func (s *sqliteStore) listAnchorRows(query, userID string) ([]Anchor, error) {
-	rows, err := s.sql.Query(query, userID)
+// — the anchor listings differ only in table and key column(s).
+func (s *sqliteStore) listAnchorRows(query string, args ...any) ([]Anchor, error) {
+	rows, err := s.sql.Query(query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -224,16 +297,17 @@ func (s *sqliteStore) deleteAnchorRow(table, keyCol, userID, hash string) (delet
 	return true, false, tx.Commit()
 }
 
-// signInMethods counts every way into the account — passkeys plus SiwA and
-// email anchors — inside the caller's transaction, so the last-method guard
-// is atomic with the delete it protects.
+// signInMethods counts every way into the account — passkeys plus SiwA,
+// email, and OIDC-provider anchors — inside the caller's transaction, so the
+// last-method guard is atomic with the delete it protects.
 func signInMethods(tx *sql.Tx, userID string) (int, error) {
 	var n int
 	err := tx.QueryRow(`SELECT
 		  (SELECT COUNT(*) FROM credentials    WHERE user_id = ?)
 		+ (SELECT COUNT(*) FROM siwa_anchors   WHERE user_id = ?)
-		+ (SELECT COUNT(*) FROM email_anchors  WHERE user_id = ?)`,
-		userID, userID, userID).Scan(&n)
+		+ (SELECT COUNT(*) FROM email_anchors  WHERE user_id = ?)
+		+ (SELECT COUNT(*) FROM oidc_anchors   WHERE user_id = ?)`,
+		userID, userID, userID, userID).Scan(&n)
 	return n, err
 }
 
