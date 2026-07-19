@@ -9,19 +9,26 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"regexp"
+	"strings"
 	"testing"
 	"time"
 )
 
 var codeRe = regexp.MustCompile(`\b(\d{6})\b`)
 
+// sentMail is one captured fake-SES send: recipient, the first 6-digit code
+// in the body (the typed code — it precedes the magic link's copy), and the
+// whole body for contract assertions.
+type sentMail struct{ to, code, body string }
+
 // emailServer is newTestServer with the email anchor on, wired to a fake SES
-// that pushes each sent (to, code) onto a channel.
-func emailServer(t *testing.T) (*httptest.Server, *Server, chan [2]string) {
+// that pushes each captured send onto a channel.
+func emailServer(t *testing.T) (*httptest.Server, *Server, chan sentMail) {
 	t.Helper()
 	ts, s := newTestServer(t)
-	sent := make(chan [2]string, 8)
+	sent := make(chan sentMail, 8)
 	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		var req struct {
@@ -46,7 +53,7 @@ func emailServer(t *testing.T) (*httptest.Server, *Server, chan [2]string) {
 			t.Errorf("fake ses: no code in %q", req.Content.Simple.Body.Text.Data)
 			m = []string{"", ""}
 		}
-		sent <- [2]string{req.Destination.ToAddresses[0], m[1]}
+		sent <- sentMail{to: req.Destination.ToAddresses[0], code: m[1], body: req.Content.Simple.Body.Text.Data}
 		writeJSON(w, http.StatusOK, map[string]string{"MessageId": "fake"})
 	}))
 	t.Cleanup(fake.Close)
@@ -56,7 +63,7 @@ func emailServer(t *testing.T) (*httptest.Server, *Server, chan [2]string) {
 	return ts, s, sent
 }
 
-func requestCode(t *testing.T, ts *httptest.Server, sent chan [2]string, addr string) string {
+func requestMail(t *testing.T, ts *httptest.Server, sent chan sentMail, addr string) sentMail {
 	t.Helper()
 	b, _ := json.Marshal(map[string]string{"email": addr})
 	resp := do(t, "POST", ts.URL+"/api/email/request", "", nil, b)
@@ -65,14 +72,19 @@ func requestCode(t *testing.T, ts *httptest.Server, sent chan [2]string, addr st
 	}
 	select {
 	case m := <-sent:
-		if m[0] != addr {
-			t.Fatalf("mail went to %q, want %q", m[0], addr)
+		if m.to != addr {
+			t.Fatalf("mail went to %q, want %q", m.to, addr)
 		}
-		return m[1]
+		return m
 	case <-time.After(2 * time.Second):
 		t.Fatalf("no mail arrived for %s", addr)
-		return ""
+		return sentMail{}
 	}
+}
+
+func requestCode(t *testing.T, ts *httptest.Server, sent chan sentMail, addr string) string {
+	t.Helper()
+	return requestMail(t, ts, sent, addr).code
 }
 
 func verifyCode(t *testing.T, ts *httptest.Server, headers map[string]string, body map[string]any) *http.Response {
@@ -232,5 +244,48 @@ func TestEmailLinkToExistingAccount(t *testing.T) {
 	get := do(t, "GET", ts.URL+"/api/blob", signin.Token, nil, nil)
 	if b, _ := io.ReadAll(get.Body); string(b) != "seeded" {
 		t.Fatalf("linked sign-in reads a different vault: %q", b)
+	}
+}
+
+// TestEmailMailCarriesMagicLink pins the mail side of the magic-link contract
+// (#1091): under the code, the same address+code as a tappable link whose
+// values ride the URL #fragment (never sent to any server — the page reads
+// the hash and runs the ordinary /api/email/verify). The JS half can't run
+// here, so the format assertion is the spec: origin + "/#email=" + the
+// address percent-escaped exactly as decodeURIComponent inverts (plus-
+// addressing round-trips) + "&code=" + the 6 digits.
+func TestEmailMailCarriesMagicLink(t *testing.T) {
+	ts, _, sent := emailServer(t)
+	const addr = "paul+tag@example.com"
+	m := requestMail(t, ts, sent, addr)
+
+	link := regexp.MustCompile(`(?m)^Or tap: (\S+)$`).FindStringSubmatch(m.body)
+	if link == nil {
+		t.Fatalf("no link line in %q", m.body)
+	}
+	// The test server's origin is http://localhost:1748 (newTestServer).
+	want := "http://localhost:1748/#email=paul%2Btag%40example.com&code=" + m.code
+	if link[1] != want {
+		t.Fatalf("link = %q, want %q", link[1], want)
+	}
+	// The code stays first — the link rides under it, never replaces it.
+	if !strings.HasPrefix(m.body, "Your sign-in code is "+m.code) {
+		t.Fatalf("code is not the mail's opening line: %q", m.body)
+	}
+
+	// And the link's values redeem through the ordinary verify: decode the
+	// fragment the way the page does (percent-unescape, "+" left alone —
+	// PathUnescape matches decodeURIComponent here) and post it.
+	frag := regexp.MustCompile(`^http://localhost:1748/#email=([^&]*)&code=(\d{6})$`).FindStringSubmatch(link[1])
+	if frag == nil {
+		t.Fatalf("link doesn't match the boot fragment shape: %q", link[1])
+	}
+	decoded, err := url.PathUnescape(frag[1])
+	if err != nil || decoded != addr {
+		t.Fatalf("fragment address decodes to %q (%v), want %q", decoded, err, addr)
+	}
+	resp := verifyCode(t, ts, nil, map[string]any{"email": decoded, "code": frag[2]})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("verify via link values: got %d", resp.StatusCode)
 	}
 }

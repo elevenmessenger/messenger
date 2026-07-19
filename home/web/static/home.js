@@ -483,10 +483,15 @@ async function finishSiwa(idToken) {
     finishHomeLoader({ immediate: true });
     return;
   }
-  // Phase two, arrival: the lockup fades in over the ring's spot (~400ms),
-  // dwells (~450ms), then the cover lifts while the spaces screen slides up
-  // into place beneath it. Reduced motion: no dwell, no slide — plain fades
-  // (brand-in and arrive are inert under the reduce query).
+  anchorArrival();
+}
+
+// anchorArrival is phase two for a covered anchor sign-in (Apple's return leg,
+// the email magic link): the lockup fades in over the ring's spot (~400ms),
+// dwells (~450ms), then the cover lifts while the spaces screen slides up
+// into place beneath it. Reduced motion: no dwell, no slide — plain fades
+// (brand-in and arrive are inert under the reduce query).
+function anchorArrival() {
   const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
   document.documentElement.classList.remove("siwa-wait"); // ring → lockup
   $("app-loading").classList.add("brand-in");
@@ -645,6 +650,33 @@ async function verifyEmailCode(e) {
     setSignedOutBusy(false);
     verifyBtn.classList.remove("loading");
   }
+}
+
+// finishEmailLink completes the mail's magic link (the #email= boot fragment):
+// the address+code from the fragment — the very values the mail asks you to
+// type — go to the ordinary /api/email/verify, so the link shares the code's
+// single-use/expiry/attempt machinery and adds no auth surface of its own.
+// The pre-paint waiting face is up the whole time; success lands exactly like
+// the typed-code path, then earns the same arrival as Apple's return.
+async function finishEmailLink(email, code) {
+  setStatus("Confirming it’s you…", "busy");
+  try {
+    const res = await apiJSON("/api/email/verify", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email, code }),
+    });
+    markSignedIn("email");
+    persistSession(res.token, "email");
+    await enterAnchorSession(res); // renders the landing beneath the cover
+  } catch {
+    // An expired or already-redeemed code: no brand moment — lift straight to
+    // the doors and say what to do next.
+    setStatus("That sign-in link has expired — request a fresh code.", "error");
+    finishHomeLoader({ immediate: true });
+    return;
+  }
+  anchorArrival();
 }
 
 // enterAnchorSession lands an email/Apple sign-in. The token is held exactly
@@ -2112,6 +2144,29 @@ let siwaBooting = false; // claims the boot — the cold-open path below stands 
   }
 }
 
+// The mail's magic link (email.go) lands here as #email=<address>&code=<6
+// digits> — the same values the mail asks you to type, riding the fragment,
+// which never reaches any server. It runs the ordinary /api/email/verify, so
+// the code's single-use/expiry/attempt machinery is the whole story — and it
+// works in any browser, recovery-grade, exactly like typing the code. The
+// hash clears before the verify, so a reload can't rerun the (single-use
+// anyway) code.
+let emailLinkBooting = false; // claims the boot — the cold-open path below stands down
+if (!siwaBooting && location.hash.indexOf("#email=") === 0) {
+  emailLinkBooting = true;
+  // The pre-paint gate already put the waiting face up (html.siwa-wait) —
+  // the clean card never shows.
+  const m = location.hash.match(/^#email=([^&]*)&code=(\d{6})$/);
+  history.replaceState(null, "", location.pathname + location.search);
+  if (m) {
+    finishEmailLink(decodeURIComponent(m[1]), m[2]);
+  } else {
+    // A mangled link (a mail client truncated it): lift to the doors.
+    finishHomeLoader({ immediate: true });
+    setStatus("That sign-in link didn’t work — request a fresh code.", "error");
+  }
+}
+
 $("account-menu-btn").addEventListener("pointerdown", () => { kebabPointerOpen = true; });
 $("account-menu-btn").addEventListener("click", () => {
   if (accountMenuOpen()) closeAccountMenu(true); else openAccountMenu();
@@ -2186,7 +2241,7 @@ if (state.token && state.dek) {
     } catch { /* token or DEK went stale; the button still works */ }
     finally { finishHomeLoader(); }
   })();
-} else if (!siwaBooting) {
+} else if (!siwaBooting && !emailLinkBooting) {
   // The cold open (stay signed in, Option A): no tab session, but a live
   // persisted token in localStorage. Adopt it and land exactly like an anchor
   // sign-in — the sealed prompt when a blob exists, the empty list when not;
