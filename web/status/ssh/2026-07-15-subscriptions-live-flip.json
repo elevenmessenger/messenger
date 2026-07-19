@@ -1,0 +1,7 @@
+{
+  "date": "2026-07-15",
+  "operator": "Paul Campbell",
+  "window": "07:00–08:30 UTC (approx), plus 2026-07-13/14 pre-hardening root sessions",
+  "why": "In-space subscriptions go-live: sandbox canary (test-subs.11ch.at) E2E runs, live Stripe webhook endpoint + env staging for chat.paulca.com, pinned deploy of the published edge build to chat.paulca.com, canary teardown.",
+  "refs": ["https://github.com/elevenmessenger/messenger/pull/846", "https://github.com/elevenmessenger/messenger/pull/850"]
+}
