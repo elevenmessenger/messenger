@@ -90,6 +90,42 @@ func TestRoute53Present(t *testing.T) {
 	}
 }
 
+// upsertA (the optional relocation A-record move) UPSERTs an A record at the
+// host's FQDN with a short TTL and waits for INSYNC.
+func TestRoute53UpsertA(t *testing.T) {
+	fake := &fakeRoute53{hostedZones: []r53types.HostedZone{
+		{Name: aws.String("dev.11ch.at."), Id: aws.String("/hostedzone/DEV")},
+	}}
+	r := &route53DNS{client: fake, zoneIDs: map[string]string{}}
+
+	if err := r.upsertA(context.Background(), "dev.11ch.at", "8oe.dev.11ch.at", "157.180.123.183"); err != nil {
+		t.Fatal(err)
+	}
+	if len(fake.changes) != 1 {
+		t.Fatalf("want 1 change, got %d", len(fake.changes))
+	}
+	ch := fake.changes[0].ChangeBatch.Changes[0]
+	if ch.Action != r53types.ChangeActionUpsert {
+		t.Fatalf("action = %v, want UPSERT (idempotent re-run)", ch.Action)
+	}
+	rr := ch.ResourceRecordSet
+	if got := aws.ToString(rr.Name); got != "8oe.dev.11ch.at." {
+		t.Fatalf("record name = %q, want the host FQDN with trailing dot", got)
+	}
+	if rr.Type != r53types.RRTypeA {
+		t.Fatalf("record type = %v, want A", rr.Type)
+	}
+	if got := aws.ToInt64(rr.TTL); got != 60 {
+		t.Fatalf("ttl = %d, want 60 (short — the proxy covers the window)", got)
+	}
+	if got := aws.ToString(rr.ResourceRecords[0].Value); got != "157.180.123.183" {
+		t.Fatalf("record value = %q, want the target IP (unquoted — A, not TXT)", got)
+	}
+	if fake.getChangeN == 0 {
+		t.Fatal("upsertA did not wait for INSYNC")
+	}
+}
+
 func TestRoute53HostedZoneMatch(t *testing.T) {
 	// Both the parent and the delegated sub-zone exist: the record for the
 	// sub-domain must resolve to the most specific (longest) match.

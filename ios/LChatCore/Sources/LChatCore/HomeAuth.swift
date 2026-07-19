@@ -30,7 +30,7 @@ public final class HomeAuth: NSObject {
     private var continuation: CheckedContinuation<ASAuthorization, Error>?
 
     public init(client: HomeClient = HomeClient(),
-                rpID: String = "home.elevenmessenger.com",
+                rpID: String = HomeBase.rpID,
                 anchor: HomeAuthAnchor) {
         self.client = client
         self.rpID = rpID

@@ -10,7 +10,7 @@ import Foundation
 public struct HomeClient {
     public let base: URL
 
-    public init(base: URL = URL(string: "https://home.elevenmessenger.com")!) {
+    public init(base: URL = HomeBase.url) {
         self.base = base
     }
 

@@ -212,6 +212,7 @@ struct SpacesHomeView: View {
         case .emptyBackup: return "Signed in — no spaces saved yet."
         case .backedUp(let n): return "Saved \(n) space\(n == 1 ? "" : "s") to Eleven."
         case .restored(let n): return "\(n) space\(n == 1 ? "" : "s") restored."
+        case .sealed: return "Signed in — your spaces unlock with your passkey."
         case .syncing: return "Syncing your spaces…"
         case .idle, .working: return nil
         }

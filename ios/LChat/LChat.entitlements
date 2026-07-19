@@ -14,6 +14,13 @@
 	     INSendMessageIntent — sender's photo as the icon, app icon badged. -->
 	<key>com.apple.developer.usernotifications.communication</key>
 	<true/>
+	<!-- Sign in with Apple: the native SiwA door (SignInWithEleven). The App
+	     ID carries the capability; home verifies the identity token with this
+	     bundle id as an accepted audience. -->
+	<key>com.apple.developer.applesignin</key>
+	<array>
+		<string>Default</string>
+	</array>
 	<!-- Universal links: tapping an https invite link on any instance subdomain
 	     opens the app directly (delivered to onOpenURL, fragment included). -->
 	<key>com.apple.developer.associated-domains</key>
