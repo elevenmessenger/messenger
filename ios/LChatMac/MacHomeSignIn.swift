@@ -531,6 +531,8 @@ struct MacFirstRun: View {
     // Which door the last click opened — only so the promoted passkey button
     // doesn't spin for an Apple verify that happens to share phase == .working.
     @State private var tapped: MacHomeSignIn.SignInMethod?
+    // One door at a time: the demoted doors unfold behind this.
+    @State private var showAllDoors = false
     @FocusState private var focus: EmailStep?
 
     var body: some View {
@@ -617,9 +619,19 @@ struct MacFirstRun: View {
     }
 
     private var doors: some View {
+        // Exactly ONE door at a time — last-used when known, else the
+        // platform default — with the rest behind "Other ways to sign in"
+        // (Paul 2026-07-19, the web card's rule, mirrored).
         VStack(spacing: 10) {
-            ForEach(doorOrder, id: \.self) { method in
+            ForEach(showAllDoors ? doorOrder : Array(doorOrder.prefix(1)), id: \.self) { method in
                 door(method, leading: method == doorOrder.first)
+            }
+            if !showAllDoors {
+                Button("Other ways to sign in") { showAllDoors = true }
+                    .buttonStyle(.plain)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .padding(.vertical, 2)
             }
 
             // The home page's privacy pitch, word for word.
