@@ -14,6 +14,15 @@ struct AddFromLinkSheet: View {
     @State private var busy = false
     @State private var error: String?
 
+    /// The browser handoff's pre-fill (onOpenURL stashes the validated link;
+    /// see LChatMacApp): consumed once, so a later manual open starts blank.
+    private func consumePendingLink() {
+        if let pending = app.pendingAddLink {
+            link = pending
+            app.pendingAddLink = nil
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Add a space from a link")
@@ -52,6 +61,12 @@ struct AddFromLinkSheet: View {
         }
         .padding(20)
         .frame(width: 440)
+        .onAppear(perform: consumePendingLink)
+        // A handoff can land while the sheet is already up (a second click
+        // in the browser) — take the newest link in place.
+        .onChange(of: app.pendingAddLink) { _, pending in
+            if pending != nil, !busy { consumePendingLink() }
+        }
     }
 
     private func add() {

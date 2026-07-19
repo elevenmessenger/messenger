@@ -51,9 +51,23 @@ struct LChatMacApp: App {
                 .onAppear { appDelegate.appState = app }
                 .onOpenURL { url in
                     // The browser sign-in handoff (elevenmessenger://
-                    // home-session#…) — the ONLY link the Mac app accepts now:
-                    // joining happens on the web, entry here is by signing in.
+                    // home-session#…): claimed first, always.
                     if MacHomeSignIn.handleCallback(url, into: app) {
+                        NSApp.activate(ignoringOtherApps: true)
+                        return
+                    }
+                    // The join page's "Open in the app" (issue #1089's
+                    // handoff cousin): elevenmessenger://add?url=<join or
+                    // add-device link, fragment riding encoded inside the
+                    // query value — the secret never reaches any server>.
+                    // Validated here, then PRE-FILLS the Add-from-link sheet
+                    // rather than joining — one confirming click, with the
+                    // link visible, for any URL that arrived from outside.
+                    if url.host == "add",
+                       let link = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+                           .queryItems?.first(where: { $0.name == "url" })?.value,
+                       parseJoinLink(link) != nil {
+                        app.pendingAddLink = link
                         NSApp.activate(ignoringOtherApps: true)
                     }
                 }
@@ -247,6 +261,11 @@ final class MacAppState: ObservableObject {
     @Published var createSpaceTick = 0
     // Spaces → Add from link…: RootView owns the paste sheet.
     @Published var addFromLinkTick = 0
+    // A join/add-device link handed over by the browser (the join page's
+    // "Open in the app" → elevenmessenger://add?url=…). Pre-fills the
+    // Add-from-link sheet — the sheet IS the confirming click; a URL arriving
+    // from outside the app must never join silently. Consumed on sheet appear.
+    @Published var pendingAddLink: String?
 
     func requestCreateSpace() { createSpaceTick += 1 }
     func requestAddFromLink() { addFromLinkTick += 1 }
