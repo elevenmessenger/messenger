@@ -2158,6 +2158,14 @@ apiJSON("/api/features")
 // of the page, for everyone — started once, left running.
 startHomeLoader();
 
+// The composing veil (raised pre-paint by the inline gate) lifts only now —
+// composeCard() has run, so the card's first visible frame is its final
+// composition. compose-reveal keeps the lift near-instant.
+document.documentElement.classList.add("compose-reveal");
+document.documentElement.classList.remove("composing");
+requestAnimationFrame(() => requestAnimationFrame(() =>
+  document.documentElement.classList.remove("compose-reveal")));
+
 // Rehydrate a same-tab session (e.g. a reload): the DEK and token are still in
 // sessionStorage, so the vault can reopen without a ceremony. The loading chrome
 // (the Eleven lockup + tagline, already up pre-paint via html.booting) hides the

@@ -626,7 +626,11 @@
   /* Hide the content (card, its outside-the-card reassurance, and the demo
      card) beneath the loader so nothing flashes; all fade back in when
      booting drops. */
-  html.booting main.card, html.booting .reassure, html.booting .demo-card, html.booting .cookie-ask { opacity: 0; }
+  html.booting main.card, html.booting .reassure, html.booting .demo-card, html.booting .cookie-ask,
+  html.composing main.card, html.composing .reassure, html.composing .demo-card, html.composing .cookie-ask { opacity: 0; }
+  /* The composing lift is quick — a plain visitor shouldn't feel a fade. */
+  html.compose-reveal main.card, html.compose-reveal .reassure,
+  html.compose-reveal .demo-card, html.compose-reveal .cookie-ask { transition-duration: .12s; }
   main.card, .reassure, .demo-card, .cookie-ask { transition: opacity .5s ease; }
   /* cover-out keeps the chrome displayed (booting has already dropped) so the
      fade actually plays; the timeout in finishHomeLoader then parks it. */
@@ -668,6 +672,10 @@
   // brand only lands once the sign-in has confirmed. Signed-out visitors
   // skip it all; home.js lifts the cover on every path it was raised for.
   try {
+    // The card never paints uncomposed: composeCard() decides its doors
+    // (last-used/platform), so the default markup must not get a frame.
+    // home.js lifts this at the end of module init on every path.
+    document.documentElement.classList.add("composing");
     if (location.hash.indexOf("#siwa=") === 0)
       document.documentElement.classList.add("booting", "siwa-wait");
     else if ((sessionStorage.getItem("home_token") && sessionStorage.getItem("home_dek")) ||
