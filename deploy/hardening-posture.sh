@@ -371,6 +371,34 @@ classify_probe() {
   esac
 }
 
+# peer_posture <label> — a peer's own self-published posture row, if fresh.
+# Every box running this collector uploads its self row to
+# "posture/<label>.json" in the status bucket (see the upload section), so any
+# box can read back every other box's AUTHORITATIVE local read instead of
+# stopping at the outside :22 hint. This is also what lets N collector boxes
+# share the one hardening.json without flip-flopping viewpoints: whichever box
+# uploads last, it built the same merged rows from the same self-reports.
+# Freshness gates on the row's own `generated` stamp — a box that stopped
+# collecting (or died) falls back to the probe view within POSTURE_STALE_SECONDS.
+# Test seam: HARDENING_POSTURE_DIR serves "<label>.json" files instead of S3.
+POSTURE_STALE_SECONDS=${HARDENING_POSTURE_STALE_SECONDS:-900}
+peer_posture() {
+  local label=$1 f gen now age
+  [ -n "$label" ] || return 0
+  f="$TMP/posture-$label.json"
+  if [ -n "${HARDENING_POSTURE_DIR:-}" ]; then
+    cat "$HARDENING_POSTURE_DIR/$label.json" 2>/dev/null || true
+    return 0
+  fi
+  aws s3 cp "s3://$BUCKET/posture/$label.json" "$f" --region "$REGION" >/dev/null 2>&1 || return 0
+  gen=$(jq -r '.generated // empty' "$f" 2>/dev/null) || true
+  [ -n "$gen" ] || return 0
+  now=$(date -u +%s)
+  age=$(( now - $(date -u -d "$gen" +%s 2>/dev/null || echo 0) ))
+  [ "$age" -ge 0 ] && [ "$age" -le "$POSTURE_STALE_SECONDS" ] || return 0
+  cat "$f"
+}
+
 # ---- 3. build the boxes array ------------------------------------------------
 echo '[]' > "$TMP/boxes.json"
 add_box() { # $1 = a JSON object string
@@ -392,6 +420,9 @@ add_self() {
       firewall_active:$fwactive, source:"local"}
      + (if $region == "" then {} else {region:$region} end)')
   add_box "$obj"
+  # The same row, stamped, becomes this box's self-report for PEERS to merge
+  # (posture/<label>.json — see peer_posture). Uploaded in section 4.
+  printf '%s' "$obj" | jq --arg now "$NOW_ISO" '. + {generated:$now}' > "$TMP/self-posture.json"
   self_added=1
 }
 
@@ -416,6 +447,22 @@ while IFS= read -r row; do
     verdict=${probe_out%%$'\t'*}; banner=${probe_out#*$'\t'}
   fi
   classify_probe "$verdict" "$banner"
+  # Prefer the peer's own fresh self-report over the probe-only row — but the
+  # probe still has veto power the loud way: an SSH banner WE saw from outside
+  # overrides whatever the peer claims about itself (a compromised or
+  # misconfigured box must not be able to self-report its exposure away).
+  # Every other field (root login, wireguard, firewall…) only the box itself
+  # can know, so the self-report carries them verbatim.
+  posture=$(peer_posture "$label")
+  if [ -n "$posture" ]; then
+    obj=$(printf '%s' "$posture" | jq \
+      --argjson pfacing "$FACING" --arg pdetail "$DETAIL" \
+      'del(.generated)
+       + {is_self:false, source:"self-reported"}
+       + (if $pfacing == true then {ssh_internet_facing:true, detail:$pdetail} else {} end)')
+    add_box "$obj"
+    continue
+  fi
   [ -n "$label" ] || label="unidentified box"
   obj=$(jq -n \
     --arg label "$label" --arg region "$region" \
@@ -460,6 +507,9 @@ if [ "$upload" = 1 ]; then
   up() { aws s3 cp "$1" "s3://$BUCKET/$2" --region "$REGION" \
            --content-type "$3" --cache-control "$4" --no-progress >/dev/null; }
   up "$OUT" hardening.json "application/json" "max-age=60"
+  # The self-report peers merge (peer_posture) — short cache: it's read
+  # box-to-box via s3 cp, so the cache header only matters if a human fetches it.
+  [ -f "$TMP/self-posture.json" ] && up "$TMP/self-posture.json" "posture/$SELF_LABEL.json" "application/json" "max-age=60"
   [ -f "$PAGES_DIR/hardening.html" ] && up "$PAGES_DIR/hardening.html" hardening.html "text/html; charset=utf-8" "max-age=300"
   echo "hardening posture published to s3://$BUCKET ($NOW_ISO)"
 fi
