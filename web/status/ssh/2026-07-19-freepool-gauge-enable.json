@@ -1,0 +1,7 @@
+{
+  "date": "2026-07-19",
+  "operator": "Paul Campbell",
+  "window": "21:00–22:15 UTC (approx)",
+  "why": "Deploy-debt review on the router box: read-only inspection of the fleet's release/channel status and the cloud's billing log, then enabled the cloud free-pool admission gauge (added the pool budget knobs to cloud.env and restarted lchat-cloud). Merged the in-space-subscriptions live-flip status ledger entry.",
+  "refs": ["https://github.com/elevenmessenger/messenger/pull/976"]
+}
