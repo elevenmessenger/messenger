@@ -525,6 +525,12 @@ struct SignInFirstRun: View {
         case .apple:
             // Apple's own button (HIG); the model owns the nonce + verify so
             // the session-adoption seam is shared with every other door.
+            // While its trip is in flight Apple's control can't host a
+            // spinner (the web's pressed door spins — home.js's .loading),
+            // so a same-geometry stand-in covers it; the real button stays
+            // in the hierarchy, hidden, or the in-flight authorization
+            // would be torn down with the view.
+            let appleBusy = model.phase.busy && tapped == .apple
             SignInWithAppleButton(.continue) { request in
                 tapped = .apple
                 model.prepareApple(request)
@@ -532,8 +538,23 @@ struct SignInFirstRun: View {
                 Task { await model.handleApple(result) }
             }
             .signInWithAppleButtonStyle(scheme == .dark ? .white : .black)
-            .frame(height: 50)
+            .frame(height: DoorButtonStyle.height)
             .disabled(model.phase.busy)
+            .opacity(appleBusy ? 0 : 1)
+            .overlay {
+                if appleBusy {
+                    HStack(spacing: 8) {
+                        ProgressView()
+                            .tint(scheme == .dark ? .black : .white)
+                        Text("Signing in…").fontWeight(.semibold)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: DoorButtonStyle.height)
+                    .foregroundStyle(scheme == .dark ? Color.black : .white)
+                    .background(scheme == .dark ? Color.white : .black,
+                                in: RoundedRectangle(cornerRadius: DoorButtonStyle.radius,
+                                                     style: .continuous))
+                }
+            }
         case .email:
             Button {
                 tapped = .email
@@ -541,44 +562,28 @@ struct SignInFirstRun: View {
                 focus = .address
             } label: {
                 Text("Continue with email")
-                    .fontWeight(.semibold)
-                    .frame(maxWidth: .infinity)
             }
-            .buttonStyle(.bordered)
-            .controlSize(.large)
+            .buttonStyle(DoorButtonStyle(prominent: leading))
             .disabled(model.phase.busy)
         case .passkey:
-            if leading {
-                // Promoted: the hero form (last-used passkey, or a sealed
-                // anchor sign-in pointing at the door that opens the backup).
-                Button {
-                    tapped = .passkey
-                    Task { await model.signIn(into: app) }
-                } label: {
-                    HStack(spacing: 8) {
-                        if model.phase == .working && tapped == .passkey {
-                            ProgressView().controlSize(.small)
-                        }
-                        Text(passkeyLeadLabel)
-                            .fontWeight(.semibold)
+            // Promoted or listed, the passkey door is the same row shape —
+            // only the fill marks the lead (no mixed button types in the
+            // list; the Apple control fixes the geometry).
+            Button {
+                tapped = .passkey
+                Task { await model.signIn(into: app) }
+            } label: {
+                HStack(spacing: 8) {
+                    if model.phase == .working && tapped == .passkey {
+                        ProgressView()
+                            .controlSize(.small)
+                            .tint(leading ? .white : nil)
                     }
-                    .frame(maxWidth: .infinity)
+                    Text(leading ? passkeyLeadLabel : "Sign in with a passkey")
                 }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.large)
-                .disabled(model.phase.busy)
-            } else {
-                // Demoted: the quiet text button under the anchor doors.
-                Button("Sign in with a passkey") {
-                    tapped = .passkey
-                    Task { await model.signIn(into: app) }
-                }
-                .buttonStyle(.plain)
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(.secondary)
-                .padding(.vertical, 4)
-                .disabled(model.phase.busy)
             }
+            .buttonStyle(DoorButtonStyle(prominent: leading))
+            .disabled(model.phase.busy)
         }
     }
 
@@ -626,13 +631,11 @@ struct SignInFirstRun: View {
                     .accessibilityLabel("Your email address")
                 Button(action: sendCode) {
                     HStack(spacing: 8) {
-                        if model.phase == .working { ProgressView().controlSize(.small) }
-                        Text("Send code").fontWeight(.semibold)
+                        if model.phase == .working { ProgressView().controlSize(.small).tint(.white) }
+                        Text("Send code")
                     }
-                    .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.large)
+                .buttonStyle(DoorButtonStyle(prominent: true))
                 .disabled(model.phase.busy || !emailValid)
                 // The web's note, word for word — under the address field.
                 Text("We never keep your email address. No spam, ever.")
@@ -659,13 +662,11 @@ struct SignInFirstRun: View {
                     .accessibilityLabel("The 6-digit code from your email")
                 Button(action: verifyCode) {
                     HStack(spacing: 8) {
-                        if model.phase == .working { ProgressView().controlSize(.small) }
-                        Text("Sign in").fontWeight(.semibold)
+                        if model.phase == .working { ProgressView().controlSize(.small).tint(.white) }
+                        Text("Sign in")
                     }
-                    .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.large)
+                .buttonStyle(DoorButtonStyle(prominent: true))
                 .disabled(model.phase.busy || code.count != 6)
             }
         }
@@ -722,5 +723,29 @@ struct SignInFirstRun: View {
         case .idle, .syncing:
             EmptyView()
         }
+    }
+}
+
+// 🤖 One geometry for every door (Paul, 2026-07-19): the Apple control fixes
+// the shape — full-width, 50pt, low-radius continuous corners — and no other
+// button type may sit beside it in the list. Prominent = the promoted door
+// (or a step's main action); plain = a demoted row. The pressed door hosts
+// its own spinner (the web's .loading rule), so busy state lives in the
+// button, not beside it.
+private struct DoorButtonStyle: ButtonStyle {
+    var prominent = false
+    @Environment(\.isEnabled) private var enabled
+
+    static let radius: CGFloat = 12
+    static let height: CGFloat = 50
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .fontWeight(.semibold)
+            .frame(maxWidth: .infinity, minHeight: Self.height)
+            .foregroundStyle(prominent ? Color.white : Color.accentColor)
+            .background(prominent ? Color.accentColor : Color(.secondarySystemFill),
+                        in: RoundedRectangle(cornerRadius: Self.radius, style: .continuous))
+            .opacity((configuration.isPressed ? 0.75 : 1) * (enabled ? 1 : 0.55))
     }
 }
