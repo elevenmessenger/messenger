@@ -98,6 +98,11 @@ struct RootView: View {
         .onChange(of: app.createSpaceTick) { _, _ in createModel = makeCreateModel() }
         // Spaces ▸ Add from link… — the native paste-a-link claim.
         .onChange(of: app.addFromLinkTick) { _, _ in showAddFromLink = true }
+        // …and the browser handoff pre-fills the same sheet (onOpenURL's
+        // elevenmessenger://add — the sheet is the confirming click).
+        .onChange(of: app.pendingAddLink) { _, link in
+            if link != nil { showAddFromLink = true }
+        }
         .sheet(isPresented: $showAddFromLink) { AddFromLinkSheet() }
         // ⌘K quick-switch palette, drawn over the whole window (above the web feed).
         .overlay { if app.showPalette { CommandPalette() } }
