@@ -2,7 +2,9 @@
 // Saturday?"), a parent taps ✅ Approve or 🚫 Decline, and everyone sees the
 // answer. Add it to the family group and it reads as a companion: an Interface
 // view (Waiting / Decided) and a Chat view (each ask, each decision) folded from
-// the one shared log.
+// the one shared log. A small VIEWER-AWARE touch (DESIGN.md § Level 1): the
+// person who asked doesn't see the Approve/Decline buttons on their OWN request
+// — just a "waiting" note — so nobody rubber-stamps themselves.
 //
 // Reference member app — see DESIGN.md for the shared design system this and
 // every sibling embed verbatim (the core CSS block, prefixed per app).
@@ -27,7 +29,7 @@ export const app = defineApp({
     // never set on emit).
     "askparent.add": (s, e) =>
       e.id && typeof e.text === "string" && e.text.trim()
-        ? { items: addItem(s.items, { id: e.id, text: e.text.trim().slice(0, 200), by: e.name || "Someone", status: "pending", ts: e.ts || 0, decidedBy: "" }) }
+        ? { items: addItem(s.items, { id: e.id, text: e.text.trim().slice(0, 200), by: e.name || "Someone", byUid: e.uid || "", status: "pending", ts: e.ts || 0, decidedBy: "" }) }
         : s,
     // A parent decides: status becomes approved/declined, decidedBy records who
     // (from e.name). Malformed status → unchanged.
@@ -187,17 +189,28 @@ function pendingCard(it, ctx) {
   const text = document.createElement("div"); text.className = "askparent-req-text"; text.textContent = it.text;
   const meta = document.createElement("div"); meta.className = "askparent-req-meta";
   meta.textContent = `from ${it.by}`;
-  const actions = document.createElement("div"); actions.className = "askparent-actions";
-  const approve = document.createElement("button");
-  approve.type = "button"; approve.className = "askparent-decide approve";
-  approve.textContent = "✅ Approve"; approve.setAttribute("aria-label", `Approve: ${it.text}`);
-  approve.onclick = () => ctx.emit({ type: ctx.ev("decide"), id: it.id, status: "approved" });
-  const decline = document.createElement("button");
-  decline.type = "button"; decline.className = "askparent-decide";
-  decline.textContent = "🚫 Decline"; decline.setAttribute("aria-label", `Decline: ${it.text}`);
-  decline.onclick = () => ctx.emit({ type: ctx.ev("decide"), id: it.id, status: "declined" });
-  actions.append(approve, decline);
-  card.append(text, meta, actions);
+  card.append(text, meta);
+  // Viewer-aware (DESIGN.md § Level 1): the person who ASKED can't decide their
+  // own request, so their own client shows a waiting note instead of the
+  // controls — everyone else gets Approve/Decline. A courtesy gate (the state
+  // is shared), but it keeps the asker from rubber-stamping themselves.
+  if (it.byUid && it.byUid === ctx.me) {
+    const waiting = document.createElement("div"); waiting.className = "askparent-req-meta";
+    waiting.textContent = "⏳ Waiting for a grown-up to decide";
+    card.appendChild(waiting);
+  } else {
+    const actions = document.createElement("div"); actions.className = "askparent-actions";
+    const approve = document.createElement("button");
+    approve.type = "button"; approve.className = "askparent-decide approve";
+    approve.textContent = "✅ Approve"; approve.setAttribute("aria-label", `Approve: ${it.text}`);
+    approve.onclick = () => ctx.emit({ type: ctx.ev("decide"), id: it.id, status: "approved" });
+    const decline = document.createElement("button");
+    decline.type = "button"; decline.className = "askparent-decide";
+    decline.textContent = "🚫 Decline"; decline.setAttribute("aria-label", `Decline: ${it.text}`);
+    decline.onclick = () => ctx.emit({ type: ctx.ev("decide"), id: it.id, status: "declined" });
+    actions.append(approve, decline);
+    card.appendChild(actions);
+  }
   return card;
 }
 

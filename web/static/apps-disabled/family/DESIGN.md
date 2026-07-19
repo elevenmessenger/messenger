@@ -146,6 +146,43 @@ counts.
 - **Stat tiles** (dashboards) — a row of `PFX-card`s each with a big
   `tabular-nums` number over a `PFX-hero-sub`-styled label.
 
+## Viewer-aware rendering — the three levels of "who sees what"
+
+Thread-level encryption gives an app *shared* state: every member of a thread
+decrypts every event and snapshot, by construction. That's the floor, not a
+ceiling. Three levels of visibility sit on top of it:
+
+- **Level 0 — shared state, shared render.** Everyone sees everything (grocery,
+  mealvote). The default.
+- **Level 1 — shared state, *viewer-aware render*.** Everyone's device holds the
+  full state, but `render` curates what it *draws* per person using `ctx.me`.
+  This is a **courtesy, not a vault**: it stops the accidental spoiler and
+  personalises the view, but anyone who inspects the fold sees everything. Right
+  for a *cooperative* family; wrong when the viewer is the adversary.
+- **Level 2 — cryptographic per-member sealing** (seal-to-a-subset, bot-mediated
+  DMs, exclusion threads). Actually unreadable. Not expressible in a sandboxed
+  member app today (the sandbox is keyless) — it needs the host or a bot.
+
+**The pack uses Level 1 where visibility should differ.** The convention:
+
+1. Events carry an **audience key** — a `forUid` (this is *for* that member) or a
+   `byUid` (this was *from* that member). Never invent roles the roster can't
+   confirm; derive "who exists" from participation (`e.uid`/`e.name` on events).
+2. `render` compares that key to `ctx.me` and decides what to draw. The canonical
+   move is *omission*: `if (r.forUid === ctx.me) continue;` — don't paint what's
+   meant to be hidden from the current viewer.
+3. **Say it's a courtesy in the UI** when you hide something (see giftlist's 🙈
+   note). Honesty about the trust boundary is part of the design.
+4. **Never project viewer-private data into a companion Chat line.** A
+   `chatMessage` is one shared string, not viewer-aware — so it would leak. Return
+   `null` for any event a viewer shouldn't universally see (giftlist narrates
+   *wishes* but never *reservations*).
+
+Reference implementations in the pack: **giftlist** (reservations hidden from
+their recipient — the full example), **askparent** (the asker doesn't get the
+Approve/Decline buttons on their own request), **chorechart** (your own
+leaderboard row marked "(You)", hero speaks to your week).
+
 ## Placement grammar (who each app is for)
 
 - **Just you** — `places: ["you"]` (a gift list you keep private).

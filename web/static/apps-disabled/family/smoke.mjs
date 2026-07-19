@@ -77,6 +77,7 @@ const evFor = (type, i) => ({
   kind: ["rose", "bud", "thorn"][i % 3], mood: "😄", status: ["approved", "declined", "pending"][i % 3],
   day: ["mon", "tue", "wed"][i % 3], meal: "Pasta bake", people: ["Alex", "Sam"], task: "Bins",
   where: "School", when: Date.now() + (i + 1) * 3600000, i: i % 9, mark: "x", sid: "sid-1",
+  forUid: i % 2 ? "u-2" : "u-self", forName: i % 2 ? "Sam" : "You", gift: "a nice gift", wishId: "", bought: i % 2 === 0,
   deck: Array.from({ length: 12 }, (_, k) => ({ id: k, emoji: ["🍎", "🍌", "🍇", "🍓", "🥝", "🍑"][Math.floor(k / 2)] })),
 });
 

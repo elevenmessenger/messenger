@@ -1,22 +1,35 @@
-// giftlist.js — a private gift list you keep to YOURSELF. Jot ideas for the
-// people you buy for ("Mum: that ceramic mug", "Sam: hiking socks"), grouped by
-// recipient, and tick each off once you've bought it. Deliberately places:
-// ["you"] only — a gift list is a surprise, so it must never fold into a shared
-// thread where the recipient could read it. That's why this app has no
-// chatMessage / companion projection: there's no chat to project into.
+// giftlist.js — the family gift coordinator, and the reference for VIEWER-AWARE
+// rendering (DESIGN.md § "Level 1: viewer-aware render"). Add it to your family
+// group chat: ONE shared list everyone folds from the thread log. Two halves:
 //
-// Reference member app — embeds the shared family design system (DESIGN.md);
-// links inside an idea are linkified via richTokens from ../format.js.
-import { defineApp, namespace, addItem, updateItem, removeItem, partitionByGrace, DONE_GRACE_MS } from "../apps.js";
+//   • Wishlists (shared, Level 0) — everyone adds what THEY want and sees what
+//     everyone else wants. No secrets here; that's the point.
+//   • Reservations (Level 1) — when you pick a gift for someone ("I'll get Sam
+//     the socks"), it rides the same shared log, but each member's own render
+//     REFUSES to draw the reservations aimed at THEM (`forUid === ctx.me`). So
+//     Sam never sees what's being got for Sam, while the other givers do and
+//     don't double-buy.
+//
+// The honest caveat, stated in the UI too: this is a COURTESY, not a vault.
+// Every member's device still decrypts the whole state — hiding a reservation
+// from the recipient is a render choice, defeatable by anyone who inspects the
+// fold. It's exactly right for a cooperative family (it stops the accidental
+// spoiler); it is NOT protection against a determined recipient. When the
+// recipient is the adversary you need cryptographic sealing or a bot, not this
+// (docs/member-apps.md — no per-member secrecy inside a shared thread).
+//
+// No `chatMessage` for reservations: a companion Chat line is ONE shared string,
+// not viewer-aware, so it could leak a reservation to the recipient. Wishes are
+// safe to narrate; reservations are render-only, never projected.
+import { defineApp, namespace, addItem, updateItem, removeItem } from "../apps.js";
 import { richTokens } from "../format.js";
 
 const N = namespace("giftlist");
 const plural = (n, one, many) => `${n.toLocaleString()} ${n === 1 ? one : many}`;
 
-// Build DOM nodes for an idea string, turning any URL into a real <a> (never
-// innerHTML): richTokens is pure + flat, so a link token becomes an anchor and
-// everything else a text node — XSS-safe by construction.
-function ideaNodes(text) {
+// Render an idea/gift string with links as real <a> nodes (richTokens is pure +
+// flat, so it's XSS-safe — never innerHTML).
+function textNodes(text) {
   const frag = document.createDocumentFragment();
   for (const t of richTokens(text)) {
     if (t.href) {
@@ -24,44 +37,70 @@ function ideaNodes(text) {
       a.href = t.href; a.textContent = t.text; a.target = "_blank"; a.rel = "noopener noreferrer";
       a.style.color = "var(--link)";
       frag.appendChild(a);
-    } else {
-      frag.appendChild(document.createTextNode(t.text));
-    }
+    } else frag.appendChild(document.createTextNode(t.text));
   }
   return frag;
 }
 
 export const app = defineApp({
   name: "giftlist",
-  title: "Gift list",
+  title: "Family Gifts",
   glyph: "🎁",
-  places: ["you"], // PRIVATE — a surprise never belongs in a shared thread.
-  initialState: () => ({ items: [] }),
+  // Shines in a shared family chat (one instance, everyone a member). A "you"
+  // instance is a private wishlist with nobody to hide from — harmless.
+  places: ["you", "chat"],
+  initialState: () => ({ wishes: [], claims: [] }),
 
-  // String-literal keys so the static linter sees them; render/commands use
-  // ctx.ev(...) so the two can't drift. Data rides our own fields (recipient/
-  // idea) — never name/ts/uid, which the transport owns.
+  // Data rides our own fields; the transport owns name/ts/uid (read, never set).
+  // Ownership guards use e.uid so a stray event can't cancel someone else's
+  // reservation — a courtesy guard, not a cryptographic one.
   events: {
-    "giftlist.add": (s, e) =>
-      e.id && typeof e.recipient === "string" && e.recipient.trim() && typeof e.idea === "string" && e.idea.trim()
-        ? { items: addItem(s.items, {
+    // A member's own wish. `uid`/`name` come from the transport = the author.
+    "giftlist.wish": (s, e) =>
+      e.id && typeof e.text === "string" && e.text.trim()
+        ? { ...s, wishes: addItem(s.wishes, { id: e.id, uid: e.uid || "", name: e.name || "Someone", text: e.text.trim().slice(0, 200), ts: e.ts || 0 }) }
+        : s,
+    "giftlist.unwish": (s, e) => {
+      const w = (s.wishes || []).find((x) => x.id === e.id);
+      if (!w || (w.uid && e.uid && w.uid !== e.uid)) return s; // only your own wish
+      return { ...s, wishes: removeItem(s.wishes, e.id), claims: (s.claims || []).filter((c) => c.wishId !== e.id) };
+    },
+    // A reservation FOR someone (forUid), BY the sender. gift is the text.
+    "giftlist.claim": (s, e) =>
+      e.id && typeof e.forUid === "string" && e.forUid && typeof e.gift === "string" && e.gift.trim()
+        ? { ...s, claims: addItem(s.claims, {
             id: e.id,
-            recipient: e.recipient.trim().slice(0, 60),
-            idea: e.idea.trim().slice(0, 200),
-            done: false, doneAt: 0, ts: e.ts || 0,
+            wishId: typeof e.wishId === "string" ? e.wishId : "",
+            forUid: e.forUid,
+            forName: typeof e.forName === "string" ? e.forName.slice(0, 60) : "",
+            gift: e.gift.trim().slice(0, 200),
+            by: e.uid || "", byName: e.name || "Someone", bought: false, ts: e.ts || 0,
           }) }
         : s,
-    // "Bought" is just done=true; doneAt stamps the grace window for the tuck.
-    "giftlist.buy": (s, e) => ({ items: updateItem(s.items, e.id, { done: true, doneAt: e.ts || 0 }) }),
-    "giftlist.unbuy": (s, e) => ({ items: updateItem(s.items, e.id, { done: false, doneAt: 0 }) }),
-    "giftlist.remove": (s, e) => ({ items: removeItem(s.items, e.id) }),
+    "giftlist.unclaim": (s, e) => {
+      const c = (s.claims || []).find((x) => x.id === e.id);
+      if (!c || (c.by && e.uid && c.by !== e.uid)) return s; // only the giver cancels
+      return { ...s, claims: removeItem(s.claims, e.id) };
+    },
+    "giftlist.bought": (s, e) => {
+      const c = (s.claims || []).find((x) => x.id === e.id);
+      if (!c || (c.by && e.uid && c.by !== e.uid)) return s;
+      return { ...s, claims: updateItem(s.claims, e.id, { bought: !!e.bought }) };
+    },
   },
 
   commands: {
-    "/gift": { desc: "Add a gift idea", args: "<recipient>: <idea>", run: (a, ctx) => addGift(a, ctx) },
+    "/wish": { desc: "Add something you'd like", args: "<thing>", run: (a, ctx) => addWish(a, ctx) },
   },
-  composerPlaceholder: "Add a gift idea…",
-  // No chatMessage on purpose: places:["you"], so there is no companion chat.
+  defaultCommand: "/wish",
+  composerPlaceholder: "Add something you'd like…",
+
+  // Wishes are safe to narrate into a family chat; reservations are NEVER
+  // projected (they'd leak to the recipient) — so this returns null for them.
+  chatMessage(e) {
+    if (e.type === N.ev("wish") && e.text) return { text: `added to their wishlist: ${e.text}`, action: true };
+    return null;
+  },
 
   styles: `
 /* ── family design system · core (keep in sync across the pack) ── */
@@ -111,157 +150,200 @@ export const app = defineApp({
     animation-duration:.001ms !important; transition-duration:.001ms !important; } }
 
 /* ── app-specific ── */
-.giftlist-bar { flex-wrap:wrap; }
-.giftlist-who { flex:0 0 40%; }
-.giftlist-idea { flex:1 1 40%; }
-.giftlist-recip { font-size:12.5px; font-weight:700; letter-spacing:.02em;
-  color:var(--ink); margin:8px 4px 2px; display:flex; align-items:center; gap:8px; }
-.giftlist-item { padding:6px 4px; border-bottom:1px solid var(--border); }
-.giftlist-check { flex:0 0 auto; width:26px; height:26px; border-radius:999px; border:2px solid var(--border);
-  background:var(--bg); display:grid; place-items:center; font-size:15px; cursor:var(--ui-cursor, pointer);
-  transition:transform .15s ease, background .15s ease, border-color .15s ease; padding:0; }
-.giftlist-check[aria-pressed="true"] { background:var(--accent); border-color:var(--accent); color:var(--accent-ink); }
-.giftlist-check:active { transform:scale(.88); }
-.giftlist-text { flex:1; min-width:0; font-size:15px; overflow-wrap:anywhere; }
-.giftlist-item.done .giftlist-text { color:var(--muted); text-decoration:line-through; }
+.giftlist-you { border-color:color-mix(in srgb, var(--accent) 40%, var(--border)); }
+.giftlist-sectitle { font-size:12.5px; font-weight:700; letter-spacing:.02em; color:var(--ink);
+  margin:10px 4px 2px; display:flex; align-items:center; gap:8px; }
+.giftlist-sectitle .giftlist-sub { color:var(--muted); font-weight:600; }
+.giftlist-note { font-size:12px; color:var(--muted); background:var(--bubble-them);
+  border-radius:12px; padding:9px 11px; display:flex; gap:8px; align-items:flex-start; line-height:1.35; }
+.giftlist-wish { padding:8px 4px; border-bottom:1px solid var(--border); }
+.giftlist-wish:last-child { border-bottom:none; }
+.giftlist-wtext { flex:1; min-width:0; font-size:15px; overflow-wrap:anywhere; }
+.giftlist-wtext.taken { color:var(--muted); }
+.giftlist-take { flex:0 0 auto; min-height:36px; padding:0 12px; font-size:13px; font-weight:650;
+  border:1px solid var(--accent); border-radius:999px; background:transparent; color:var(--accent);
+  cursor:var(--ui-cursor, pointer); }
+.giftlist-take:hover { background:color-mix(in srgb, var(--accent) 12%, transparent); }
+.giftlist-taken { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+.giftlist-gift { padding:8px 4px; border-bottom:1px solid var(--border); }
+.giftlist-gift:last-child { border-bottom:none; }
 .giftlist-x { flex:0 0 auto; background:none; border:none; color:var(--muted); font-size:18px; line-height:1;
-  padding:8px; min-width:36px; min-height:36px; border-radius:8px; cursor:var(--ui-cursor, pointer); }
+  padding:6px; min-width:32px; min-height:32px; border-radius:8px; cursor:var(--ui-cursor, pointer); }
 .giftlist-x:hover { color:var(--danger); }
-.giftlist-section { font-size:11.5px; font-weight:700; letter-spacing:.04em; text-transform:uppercase;
-  color:var(--muted); margin:2px 4px 0; }
+.giftlist-surprise { display:flex; gap:6px; margin-top:8px; }
+.giftlist-surprise input { flex:1; min-width:0; padding:9px 11px; font-size:14px;
+  border:1px dashed var(--border); border-radius:10px; background:var(--bg); color:var(--ink); }
+.giftlist-mine-badge { background:color-mix(in srgb, var(--accent) 16%, var(--bubble-them)); color:var(--ink); }
 `,
 
   render(state, el, ctx) {
-    // paint() redraws from the latest state + the clock; a light ticker re-runs
-    // it while any item is still inside its grace window so the "Bought" tuck
-    // settles without a new event (reading the clock in render is correct).
-    const paint = () => {
-      const all = (ctx.getState() && ctx.getState().items) || (state && state.items) || [];
-      const now = Date.now();
-      const recipients = [...new Set(all.map((i) => i.recipient))];
+    const me = ctx.me;
+    const s = ctx.getState() || state || { wishes: [], claims: [] };
+    const wishes = s.wishes || [];
+    const claims = s.claims || [];
 
-      const scrollTop = el.querySelector(".giftlist-scroll")?.scrollTop || 0;
-      el.replaceChildren();
+    // The roster is derived from participation — the sandbox has no member list,
+    // so anyone who's posted a wish (or been claimed for / by) is "known".
+    const members = new Map();
+    const see = (uid, name) => { if (uid) members.set(uid, name || members.get(uid) || "Someone"); };
+    for (const w of wishes) see(w.uid, w.name);
+    for (const c of claims) { see(c.forUid, c.forName); see(c.by, c.byName); }
 
-      const root = document.createElement("div"); root.className = "giftlist-app";
+    el.replaceChildren();
+    const root = document.createElement("div"); root.className = "giftlist-app";
 
-      const hero = document.createElement("header"); hero.className = "giftlist-hero";
-      const hg = document.createElement("span"); hg.className = "giftlist-hero-glyph"; hg.textContent = "🎁";
-      const htxt = document.createElement("div"); htxt.className = "giftlist-hero-txt";
-      const h1 = document.createElement("h1"); h1.className = "giftlist-hero-title"; h1.textContent = "Gift list";
-      const sub = document.createElement("div"); sub.className = "giftlist-hero-sub";
-      sub.textContent = all.length
-        ? `${plural(all.length, "idea", "ideas")} · ${plural(recipients.length, "person", "people")}`
-        : "Keep your gift ideas here";
-      htxt.append(h1, sub); hero.append(hg, htxt); root.appendChild(hero);
+    // Hero — viewer-oriented, and careful never to count gifts FOR me.
+    const iGive = claims.filter((c) => c.by === me).length;
+    const hero = document.createElement("header"); hero.className = "giftlist-hero";
+    const hg = document.createElement("span"); hg.className = "giftlist-hero-glyph"; hg.textContent = "🎁";
+    const htxt = document.createElement("div"); htxt.className = "giftlist-hero-txt";
+    const h1 = document.createElement("h1"); h1.className = "giftlist-hero-title"; h1.textContent = "Family Gifts";
+    const sub = document.createElement("div"); sub.className = "giftlist-hero-sub";
+    sub.textContent = wishes.length
+      ? `${plural(wishes.length, "wish", "wishes")}${iGive ? ` · you're giving ${iGive.toLocaleString()}` : ""}`
+      : "Add what you'd like — and see what to get everyone else";
+    htxt.append(h1, sub); hero.append(hg, htxt); root.appendChild(hero);
 
-      const scroll = document.createElement("div"); scroll.className = "giftlist-scroll";
-      if (!all.length) {
-        scroll.appendChild(emptyState());
-      } else {
-        for (const recip of recipients) {
-          const mine = all.filter((i) => i.recipient === recip);
-          // Same tuck rule as grocery: bought (done) items linger in a grace
-          // window, then settle into the muted "Bought" area. partitionByGrace
-          // takes the FULL list — (items, doneAtOf, now, graceMs) → {active,
-          // grace, archived}; show not-bought + still-lingering together.
-          const { active: notBought, grace, archived } = partitionByGrace(mine, (i) => i.doneAt, now, DONE_GRACE_MS);
-          const active = notBought.concat(grace);
-          const bought = archived;
+    const scroll = document.createElement("div"); scroll.className = "giftlist-scroll";
 
-          const head = document.createElement("div"); head.className = "giftlist-recip";
-          const name = document.createElement("span"); name.textContent = recip;
-          const chip = document.createElement("span"); chip.className = "giftlist-chip";
-          chip.textContent = plural(active.length, "idea", "ideas");
-          head.append(name, chip); scroll.appendChild(head);
+    // 1) YOUR wishlist — plain wishes only. This section NEVER reads claims, so
+    //    nothing reserved for you can leak into your own view by construction.
+    const myWishes = wishes.filter((w) => w.uid === me);
+    const youTitle = document.createElement("div"); youTitle.className = "giftlist-sectitle";
+    const yt = document.createElement("span"); yt.textContent = "Your wishlist";
+    const yc = document.createElement("span"); yc.className = "giftlist-sub"; yc.textContent = plural(myWishes.length, "wish", "wishes");
+    youTitle.append(yt, yc); scroll.appendChild(youTitle);
 
-          const card = document.createElement("div"); card.className = "giftlist-card";
-          if (!active.length) {
-            const p = document.createElement("div"); p.className = "giftlist-empty-hint";
-            p.style.padding = "6px 4px"; p.textContent = "All bought for " + recip + " 🎉";
-            card.appendChild(p);
-          }
-          for (const it of active) card.appendChild(itemRow(it, ctx));
-          scroll.appendChild(card);
+    const youCard = document.createElement("div"); youCard.className = "giftlist-card giftlist-you";
+    const note = document.createElement("div"); note.className = "giftlist-note";
+    const eye = document.createElement("span"); eye.textContent = "🙈";
+    const noteText = document.createElement("span");
+    noteText.textContent = "Anything the family reserves for you is hidden on this screen — a courtesy to keep the surprise, not a lock. It's still on your device, so don't rely on it for a real secret.";
+    note.append(eye, noteText); youCard.appendChild(note);
+    if (!myWishes.length) {
+      const hint = document.createElement("div"); hint.className = "giftlist-empty-hint";
+      hint.style.padding = "8px 4px 2px"; hint.textContent = "Add something you'd like below, so the family knows what you'd love.";
+      youCard.appendChild(hint);
+    }
+    for (const w of myWishes) {
+      const row = document.createElement("div"); row.className = "giftlist-row giftlist-wish";
+      const t = document.createElement("span"); t.className = "giftlist-wtext"; t.appendChild(textNodes(w.text));
+      const x = document.createElement("button"); x.type = "button"; x.className = "giftlist-x";
+      x.textContent = "×"; x.setAttribute("aria-label", `Remove your wish “${w.text}”`);
+      x.onclick = () => ctx.emit({ type: ctx.ev("unwish"), id: w.id });
+      row.append(t, x); youCard.appendChild(row);
+    }
+    scroll.appendChild(youCard);
 
-          if (bought.length) {
-            const sec = document.createElement("div"); sec.className = "giftlist-section";
-            sec.textContent = `Bought · ${bought.length.toLocaleString()}`;
-            scroll.appendChild(sec);
-            const bc = document.createElement("div"); bc.className = "giftlist-card";
-            for (const it of bought) bc.appendChild(itemRow(it, ctx));
-            scroll.appendChild(bc);
-          }
-        }
+    // 2) Everyone else — their wishes + reservations (shown BECAUSE forUid≠me).
+    const others = [...members].filter(([uid]) => uid !== me);
+    if (!others.length) {
+      const hint = document.createElement("div"); hint.className = "giftlist-empty";
+      const g = document.createElement("div"); g.className = "giftlist-empty-glyph"; g.textContent = "🎄";
+      const tt = document.createElement("div"); tt.className = "giftlist-empty-title"; tt.textContent = "Nobody else yet";
+      const hh = document.createElement("div"); hh.className = "giftlist-empty-hint";
+      hh.textContent = "Once family members add their own wishes here, you'll see what to get them — reserve gifts without spoiling the surprise.";
+      hint.append(g, tt, hh); scroll.appendChild(hint);
+    }
+    for (const [uid, name] of others) {
+      const secTitle = document.createElement("div"); secTitle.className = "giftlist-sectitle";
+      const nm = document.createElement("span"); nm.textContent = name;
+      const forSub = document.createElement("span"); forSub.className = "giftlist-sub"; forSub.textContent = "— what to get them";
+      secTitle.append(nm, forSub); scroll.appendChild(secTitle);
+
+      const card = document.createElement("div"); card.className = "giftlist-card";
+      const theirWishes = wishes.filter((w) => w.uid === uid);
+      const claimsFor = claims.filter((c) => c.forUid === uid);
+
+      if (!theirWishes.length && !claimsFor.length) {
+        const hint = document.createElement("div"); hint.className = "giftlist-empty-hint";
+        hint.style.padding = "6px 4px"; hint.textContent = `${name} hasn't added any wishes yet.`;
+        card.appendChild(hint);
       }
-      scroll.scrollTop = scrollTop;
-      root.appendChild(scroll);
 
-      const form = document.createElement("form"); form.className = "giftlist-bar";
-      const who = document.createElement("input"); who.className = "giftlist-field giftlist-who";
-      who.placeholder = "For whom"; who.setAttribute("aria-label", "Gift recipient"); who.autocomplete = "off";
-      const idea = document.createElement("input"); idea.className = "giftlist-field giftlist-idea";
-      idea.placeholder = "Idea"; idea.setAttribute("aria-label", "Gift idea"); idea.autocomplete = "off";
-      const addBtn = document.createElement("button"); addBtn.type = "submit"; addBtn.className = "giftlist-btn";
-      addBtn.textContent = "Add";
-      form.append(who, idea, addBtn);
-      form.onsubmit = (e) => {
-        e.preventDefault();
-        const recipient = who.value.trim(); const text = idea.value.trim();
-        if (!recipient || !text) return;
-        ctx.emit({ type: ctx.ev("add"), id: ctx.id(), recipient, idea: text });
-        idea.value = ""; idea.focus();
+      // Their wishes, each with reserve state.
+      for (const w of theirWishes) {
+        const claim = claimsFor.find((c) => c.wishId === w.id);
+        const row = document.createElement("div"); row.className = "giftlist-row giftlist-wish";
+        const t = document.createElement("span"); t.className = "giftlist-wtext" + (claim ? " taken" : "");
+        t.appendChild(textNodes(w.text));
+        row.appendChild(t);
+        if (claim) row.appendChild(claimBadge(claim, me, ctx));
+        else {
+          const take = document.createElement("button"); take.type = "button"; take.className = "giftlist-take";
+          take.textContent = "I'll get this"; take.setAttribute("aria-label", `Reserve “${w.text}” for ${name}`);
+          take.onclick = () => ctx.emit({ type: ctx.ev("claim"), id: ctx.id(), wishId: w.id, forUid: uid, forName: name, gift: w.text });
+          row.appendChild(take);
+        }
+        card.appendChild(row);
+      }
+
+      // Surprises for this member — reservations not tied to a wish.
+      for (const c of claimsFor.filter((c) => !c.wishId)) {
+        const row = document.createElement("div"); row.className = "giftlist-row giftlist-gift";
+        const t = document.createElement("span"); t.className = "giftlist-wtext taken"; t.appendChild(textNodes(c.gift));
+        row.append(t, claimBadge(c, me, ctx));
+        card.appendChild(row);
+      }
+
+      // Add a surprise (free-form) for this member.
+      const sform = document.createElement("form"); sform.className = "giftlist-surprise";
+      const sin = document.createElement("input"); sin.placeholder = `A surprise for ${name}…`;
+      sin.setAttribute("aria-label", `Add a surprise gift idea for ${name}`); sin.autocomplete = "off";
+      const sbtn = document.createElement("button"); sbtn.type = "submit"; sbtn.className = "giftlist-btn ghost"; sbtn.textContent = "Add";
+      sform.append(sin, sbtn);
+      sform.onsubmit = (ev) => {
+        ev.preventDefault();
+        const gift = sin.value.trim(); if (!gift) return;
+        ctx.emit({ type: ctx.ev("claim"), id: ctx.id(), wishId: "", forUid: uid, forName: name, gift });
+        sin.value = "";
       };
-      root.appendChild(form);
-      el.appendChild(root);
-    };
+      card.appendChild(sform);
+      scroll.appendChild(card);
+    }
+    root.appendChild(scroll);
 
-    paint();
-    ctx.interval(() => {
-      const items = (ctx.getState() && ctx.getState().items) || [];
-      const now = Date.now();
-      if (items.some((i) => i.done && i.doneAt && now - i.doneAt < DONE_GRACE_MS)) paint();
-    }, 280);
+    // Composer — adds to YOUR OWN wishlist.
+    const form = document.createElement("form"); form.className = "giftlist-bar";
+    const input = document.createElement("input"); input.className = "giftlist-field";
+    input.placeholder = "Add something you'd like…"; input.setAttribute("aria-label", "Add to your wishlist"); input.autocomplete = "off";
+    const addBtn = document.createElement("button"); addBtn.type = "submit"; addBtn.className = "giftlist-btn"; addBtn.textContent = "Wish";
+    form.append(input, addBtn);
+    form.onsubmit = (e) => {
+      e.preventDefault();
+      const text = input.value.trim(); if (!text) return;
+      ctx.emit({ type: ctx.ev("wish"), id: ctx.id(), text });
+      input.value = ""; input.focus();
+    };
+    root.appendChild(form);
+    el.appendChild(root);
   },
 });
 
-function itemRow(it, ctx) {
-  const row = document.createElement("div");
-  row.className = "giftlist-row giftlist-item" + (it.done ? " done" : "");
-  const check = document.createElement("button");
-  check.type = "button"; check.className = "giftlist-check";
-  check.setAttribute("aria-pressed", it.done ? "true" : "false");
-  check.setAttribute("aria-label", it.done ? `Mark “${it.idea}” not bought` : `Mark “${it.idea}” bought`);
-  check.textContent = it.done ? "✓" : "";
-  check.onclick = () => ctx.emit({ type: ctx.ev(it.done ? "unbuy" : "buy"), id: it.id });
-  const text = document.createElement("span");
-  text.className = "giftlist-text";
-  text.appendChild(ideaNodes(it.idea)); // links become real <a> nodes, never innerHTML
-  const x = document.createElement("button");
-  x.type = "button"; x.className = "giftlist-x"; x.textContent = "×"; x.setAttribute("aria-label", `Remove “${it.idea}”`);
-  x.onclick = () => ctx.emit({ type: ctx.ev("remove"), id: it.id });
-  row.append(check, text, x);
-  return row;
+// A reservation badge shown to everyone who ISN'T the recipient. If the current
+// viewer is the giver, they get bought/cancel controls; otherwise it's read-only
+// so givers can coordinate without stepping on each other.
+function claimBadge(c, me, ctx) {
+  const wrap = document.createElement("span"); wrap.className = "giftlist-taken";
+  const chip = document.createElement("span"); chip.className = "giftlist-chip" + (c.by === me ? " giftlist-mine-badge" : "");
+  chip.textContent = c.bought ? `✅ ${c.by === me ? "You" : c.byName} bought this` : `🎁 ${c.by === me ? "You're" : c.byName + " is"} getting this`;
+  wrap.appendChild(chip);
+  if (c.by === me) {
+    const bought = document.createElement("button"); bought.type = "button"; bought.className = "giftlist-x";
+    bought.style.fontSize = "15px"; bought.textContent = c.bought ? "↩︎" : "✓";
+    bought.setAttribute("aria-label", c.bought ? "Mark not bought yet" : "Mark as bought");
+    bought.onclick = () => ctx.emit({ type: ctx.ev("bought"), id: c.id, bought: !c.bought });
+    const cancel = document.createElement("button"); cancel.type = "button"; cancel.className = "giftlist-x";
+    cancel.textContent = "×"; cancel.setAttribute("aria-label", "Cancel your reservation");
+    cancel.onclick = () => ctx.emit({ type: ctx.ev("unclaim"), id: c.id });
+    wrap.append(bought, cancel);
+  }
+  return wrap;
 }
 
-function emptyState() {
-  const e = document.createElement("div"); e.className = "giftlist-empty";
-  const g = document.createElement("div"); g.className = "giftlist-empty-glyph"; g.textContent = "🎁";
-  const t = document.createElement("div"); t.className = "giftlist-empty-title"; t.textContent = "No gift ideas yet";
-  const h = document.createElement("div"); h.className = "giftlist-empty-hint";
-  h.textContent = "Add an idea below, or type /gift Mum: a cosy scarf — it stays private to you.";
-  e.append(g, t, h); return e;
-}
-
-// "/gift <recipient>: <idea>" — split on the FIRST colon so the idea may itself
-// contain one ("Sam: tickets to 20:00 show").
-function addGift(args, ctx) {
-  const raw = (args || "").trim();
-  const colon = raw.indexOf(":");
-  if (colon === -1) return ctx.reply({ text: "Usage: /gift <recipient>: <idea> — e.g. /gift Mum: a cosy scarf" });
-  const recipient = raw.slice(0, colon).trim();
-  const idea = raw.slice(colon + 1).trim();
-  if (!recipient || !idea) return ctx.reply({ text: "Usage: /gift <recipient>: <idea> — e.g. /gift Mum: a cosy scarf" });
-  ctx.emit({ type: ctx.ev("add"), id: ctx.id(), recipient, idea });
-  ctx.reply({ text: `Added a gift idea for ${recipient}.`, short: `gift idea for ${recipient}` });
+function addWish(args, ctx) {
+  const text = (args || "").trim();
+  if (!text) return ctx.reply({ text: "Usage: /wish <thing> — e.g. /wish a cosy scarf" });
+  ctx.emit({ type: ctx.ev("wish"), id: ctx.id(), text });
+  ctx.reply({ text: `Added “${text}” to your wishlist.`, short: `wished for ${text}` });
 }

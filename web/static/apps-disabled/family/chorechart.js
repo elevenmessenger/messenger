@@ -4,7 +4,10 @@
 // the day — the reducer lets each kid claim a given chore once per day, so a
 // double-tap (or a re-fold of the log) never double-counts. A leaderboard at the
 // top tallies this week's stars per kid. Companion shape: a claim reads as an
-// action line in the Chat view; the board renders in Interface.
+// action line in the Chat view; the board renders in Interface. The board is the
+// same for everyone, but it's VIEWER-AWARE (DESIGN.md § Level 1): your own row is
+// marked "(You)" and the hero speaks to your week — a render touch on shared
+// state, not a secret.
 //
 // Reference member app — see DESIGN.md for the shared design system this and
 // every sibling embed verbatim (the core CSS block, prefixed per app).
@@ -120,7 +123,10 @@ export const app = defineApp({
 .chorechart-lead { display:flex; flex-direction:column; gap:6px; }
 .chorechart-lead-title { font-size:11.5px; font-weight:700; letter-spacing:.04em; text-transform:uppercase;
   color:var(--muted); }
-.chorechart-lead-row { display:flex; align-items:center; gap:10px; padding:3px 2px; }
+.chorechart-lead-row { display:flex; align-items:center; gap:10px; padding:3px 2px; border-radius:8px; }
+.chorechart-lead-row.you { background:color-mix(in srgb, var(--accent) 14%, transparent);
+  padding:5px 8px; margin:0 -4px; }
+.chorechart-lead-row.you .chorechart-lead-name { font-weight:700; }
 .chorechart-lead-medal { font-size:20px; line-height:1; flex:0 0 auto; width:24px; text-align:center; }
 .chorechart-lead-name { flex:1; min-width:0; font-size:15px; font-weight:600; overflow-wrap:anywhere; }
 .chorechart-lead-stars { flex:0 0 auto; font-size:14px; font-weight:700; font-variant-numeric:tabular-nums; }
@@ -150,18 +156,23 @@ export const app = defineApp({
     const today = dayNum(now);
     const me = ctx.me || "";
 
-    // This week's stars per kid — sum the claimed chore's points, grouped by kid.
+    // This week's stars per kid — sum the claimed chore's points, grouped by
+    // UID (so two kids who share a name don't merge, and we can mark the viewer's
+    // own row); the name is just for display.
     const weekAgo = now - WEEK_MS;
     const byKid = new Map();
     for (const d of done) {
       if ((d.ts || 0) < weekAgo) continue;
       const task = tasks.find((t) => t.id === d.taskId);
       const pts = task ? task.points : 0;
-      const kid = d.kid || "Someone";
-      byKid.set(kid, (byKid.get(kid) || 0) + pts);
+      const key = d.uid || "n:" + (d.kid || "Someone");
+      const cur = byKid.get(key) || { uid: d.uid || "", name: d.kid || "Someone", stars: 0 };
+      cur.stars += pts;
+      byKid.set(key, cur);
     }
-    const board = [...byKid.entries()].map(([kid, stars]) => ({ kid, stars })).sort((a, b) => b.stars - a.stars);
+    const board = [...byKid.values()].sort((a, b) => b.stars - a.stars);
     const leader = board[0];
+    const mine = board.find((r) => r.uid && r.uid === me); // the viewer's own row
 
     el.replaceChildren();
     const root = document.createElement("div"); root.className = "chorechart-app";
@@ -172,8 +183,12 @@ export const app = defineApp({
     const htxt = document.createElement("div"); htxt.className = "chorechart-hero-txt";
     const h1 = document.createElement("h1"); h1.className = "chorechart-hero-title"; h1.textContent = "Chore Chart";
     const sub = document.createElement("div"); sub.className = "chorechart-hero-sub";
+    // Viewer-aware subline (DESIGN.md § Level 1): everyone sees the same board,
+    // but the hero speaks to YOU — your own weekly stars when you have them.
     if (!tasks.length) sub.textContent = "Add the first chore to get started";
-    else if (leader) sub.textContent = `${plural(tasks.length, "chore", "chores")} · leader ${leader.kid} (${leader.stars.toLocaleString()}⭐)`;
+    else if (mine && leader && mine !== leader) sub.textContent = `You: ${mine.stars.toLocaleString()}⭐ · leader ${leader.name} (${leader.stars.toLocaleString()}⭐)`;
+    else if (mine) sub.textContent = `You're in the lead — ${mine.stars.toLocaleString()}⭐ this week 🎉`;
+    else if (leader) sub.textContent = `${plural(tasks.length, "chore", "chores")} · leader ${leader.name} (${leader.stars.toLocaleString()}⭐)`;
     else sub.textContent = `${plural(tasks.length, "chore", "chores")} · no stars yet this week`;
     htxt.append(h1, sub); hero.append(hg, htxt); root.appendChild(hero);
 
@@ -194,11 +209,13 @@ export const app = defineApp({
         lead.appendChild(lt);
         const MEDALS = ["🥇", "🥈", "🥉"];
         board.forEach((row, i) => {
-          const r = document.createElement("div"); r.className = "chorechart-lead-row";
+          const you = row.uid && row.uid === me;
+          const r = document.createElement("div"); r.className = "chorechart-lead-row" + (you ? " you" : "");
           const medal = document.createElement("span"); medal.className = "chorechart-lead-medal";
           medal.textContent = MEDALS[i] || "·";
           if (MEDALS[i]) medal.setAttribute("aria-label", `Rank ${i + 1}`);
-          const nm = document.createElement("span"); nm.className = "chorechart-lead-name"; nm.textContent = row.kid;
+          const nm = document.createElement("span"); nm.className = "chorechart-lead-name";
+          nm.textContent = you ? `${row.name} (You)` : row.name;
           const st = document.createElement("span"); st.className = "chorechart-lead-stars";
           st.textContent = `${row.stars.toLocaleString()}⭐`;
           r.append(medal, nm, st); lead.appendChild(r);
