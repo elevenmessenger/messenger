@@ -63,6 +63,7 @@ type Server struct {
 	// ids + pepper, both or neither); empty/nil → every /api/oidc/* and
 	// /oidc/return answers 404. Apple stays on the dedicated fields above.
 	oidc map[string]*oidcProvider
+	github      *githubDoor // the code-exchange door (github.go); nil = dark
 	// The email anchor (email.go): the SES mailer, the blind-index pepper,
 	// and the in-memory sign-in codes. mail nil or pepper empty → off (404).
 	mail        *sesMailer
@@ -201,6 +202,18 @@ func main() {
 		s.oidc[pc.name] = p
 		log.Printf("sign in with %s on (%d client ids)", p.display, len(p.clientIDs))
 	}
+	// GitHub is the one code-flow door (github.go): a single client id +
+	// SECRET per instance (the prod and dev homes are separate GitHub OAuth
+	// apps), plus the usual durable pepper. All three or none.
+	ghID, ghSecret, ghPepper := os.Getenv("LCHAT_HOME_GITHUB_CLIENT_ID"),
+		os.Getenv("LCHAT_HOME_GITHUB_CLIENT_SECRET"), os.Getenv("LCHAT_HOME_GITHUB_PEPPER")
+	if (ghID == "") != (ghSecret == "") || (ghID == "") != (ghPepper == "") {
+		log.Fatal("sign in with GitHub needs LCHAT_HOME_GITHUB_CLIENT_ID, _CLIENT_SECRET, and _PEPPER together (or none)")
+	}
+	if ghID != "" {
+		s.github = &githubDoor{clientID: ghID, secret: ghSecret, pepper: []byte(ghPepper)}
+		log.Printf("sign in with GitHub on")
+	}
 	if s.cloud = newCloudProvisioner(*cloudURL, *cloudToken); s.cloud != nil {
 		log.Printf("space provisioning via %s", s.cloud.url)
 	}
@@ -318,6 +331,10 @@ func newServer(store vaultStore, origin string, stateSecret []byte) (*Server, er
 	if err != nil {
 		return nil, err
 	}
+	// The GitHub client id is per-instance (separate OAuth apps per home),
+	// so it rides the page as a meta tag; empty env leaves the door dark.
+	page = bytes.ReplaceAll(page, []byte("__GITHUB_CLIENT_ID__"),
+		[]byte(os.Getenv("LCHAT_HOME_GITHUB_CLIENT_ID")))
 	enrollPage, err := webFS.ReadFile("web/pages/enroll.html")
 	if err != nil {
 		return nil, err
@@ -423,6 +440,11 @@ func (s *Server) handler() http.Handler {
 	// trampoline mirroring /siwa/return. Apple keeps its dedicated routes.
 	mux.HandleFunc("POST /api/oidc/{provider}/verify", s.rateLimited(s.oidcVerify))
 	mux.HandleFunc("POST /oidc/return", s.rateLimited(s.oidcReturn))
+	// GitHub (the code-flow door): a literal pattern wins over the
+	// {provider} wildcard above, and the GET return is the code-flow half
+	// of the trampoline (form_post keeps the POST half).
+	mux.HandleFunc("POST /api/oidc/github/verify", s.rateLimited(s.githubVerify))
+	mux.HandleFunc("GET /oidc/return", s.rateLimited(s.oauthCodeReturn))
 	// The email anchor (email.go): request a sign-in code, redeem it.
 	mux.HandleFunc("POST /api/email/request", s.rateLimited(s.emailRequest))
 	mux.HandleFunc("POST /api/email/verify", s.rateLimited(s.emailVerify))
