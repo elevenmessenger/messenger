@@ -493,6 +493,11 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("GET /api/anchors", s.listAnchorsHandler)
 	mux.HandleFunc("DELETE /api/anchors/{kind}/{id}", s.deleteAnchorHandler)
 
+	// Account merge (merge.go, #1098): both-sides-proofs-gated. The client
+	// unions the vaults and empties the absorbed one FIRST; this then moves
+	// anchors/passkeys/devices and retires the emptied account.
+	mux.HandleFunc("POST /api/account/merge", s.mergeAccountHandler)
+
 	return securityHeaders(mux)
 }
 
