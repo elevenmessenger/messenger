@@ -283,11 +283,12 @@ function primaryDoor() {
   return DOORS[last] ? last : platformDefault();
 }
 
-// composeCard arranges the main card: ONE primary door, the email door
-// always beneath it (unless email IS the primary — the email alternative is
-// always available), then the quiet "Other ways to sign in" link. Demoted
-// doors don't render here at all — they live in the all-ways step. Runs at
-// boot and again on sign-out (the marker survives it and may have moved).
+// composeCard arranges the main card: exactly ONE door — last-used when
+// known, else the platform default — then the quiet "Other ways to sign in"
+// link. Never a second door on the card (Paul 2026-07-19, revising #1112's
+// email-always-beneath rule): every demoted door, email included, lives in
+// the all-ways step. Runs at boot and again on sign-out (the marker
+// survives it and may have moved).
 function composeCard() {
   const primary = primaryDoor();
   const apple = $("apple-signin"), email = $("email-signin"), passkey = $("signin");
@@ -295,16 +296,11 @@ function composeCard() {
   // Promotions restyle in place: email sheds .secondary when it leads, and
   // the passkey door trades its grey link for a proper primary button.
   // Wholesale className is safe — these two never carry other classes.
-  email.className = primary === "email" ? "" : "secondary";
+  email.className = primary === "email" ? "" : "secondary hidden";
   passkey.className = primary === "passkey" ? "" : "passkey-link hidden";
-  // DOM order is focus order: the primary leads, then the email alternative,
-  // then the link. append MOVES the existing (already-wired) nodes; hidden
-  // doors stay parked ahead of them, unfocusable.
-  $("main-doors").append(
-    { apple, email, passkey }[primary],
-    ...(primary === "email" ? [] : [email]),
-    $("other-ways"),
-  );
+  // DOM order is focus order: the one door, then the link. append MOVES the
+  // existing (already-wired) nodes; hidden doors stay parked, unfocusable.
+  $("main-doors").append({ apple, email, passkey }[primary], $("other-ways"));
 }
 
 async function signIn() {
