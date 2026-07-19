@@ -376,6 +376,12 @@ const commands = {
 // REAL account, not a sandbox. One running app per slug; parallel sessions
 // pick different slugs (dev, dev2, …) like web canaries. First build of a
 // new slug mints its App ID/profile via -allowProvisioningUpdates.
+//
+// Point an alt at the DEV home server (Debug-only, LChatCore HomeBase; the
+// per-bundle-id defaults domain means each alt keeps its own aim — takes
+// effect on next launch, delete to go back to production):
+//   defaults write com.elevenmessenger.messenger.mac.alt-<slug> \
+//     home_base_override https://home.dev.elevenmessenger.com
 async function altMac(rawSlug) {
   const slug = (rawSlug || "dev").toLowerCase().replace(/[^a-z0-9-]/g, "");
   if (!slug) {
