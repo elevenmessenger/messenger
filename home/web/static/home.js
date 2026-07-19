@@ -217,8 +217,9 @@ async function saveVault() {
 // door mid-code-round-trip only confuses. The passkey controls additionally
 // stay off in a browser with no WebAuthn (the Apple/email doors still work).
 function setSignedOutBusy(busy) {
-  for (const id of ["apple-signin", "google-signin", "email-signin", "email-send", "email-verify",
-    "other-ways", "otherways-apple", "otherways-google", "otherways-email"]) $(id).disabled = busy;
+  for (const id of ["apple-signin", "google-signin", "microsoft-signin", "email-signin",
+    "email-send", "email-verify", "other-ways", "otherways-apple", "otherways-google",
+    "otherways-microsoft", "otherways-email"]) $(id).disabled = busy;
   for (const id of ["signin", "create-passkey", "unlock-passkey", "otherways-passkey"]) {
     $(id).disabled = busy || !window.PublicKeyCredential;
   }
@@ -252,7 +253,7 @@ const DOORS = {
   email: true,
   passkey: true,
   google: true,     // Android/ChromeOS's platform door (client id below)
-  microsoft: false, // Windows's platform door, once it ships
+  microsoft: true,  // Windows's platform door (client id below)
   github: false,    // all-ways only ("for the nerds") — never a platform default
 };
 
@@ -292,9 +293,10 @@ function primaryDoor() {
 function composeCard() {
   const primary = primaryDoor();
   const apple = $("apple-signin"), email = $("email-signin"), passkey = $("signin");
-  const google = $("google-signin");
+  const google = $("google-signin"), microsoft = $("microsoft-signin");
   apple.classList.toggle("hidden", primary !== "apple");
   google.classList.toggle("hidden", primary !== "google");
+  microsoft.classList.toggle("hidden", primary !== "microsoft");
   // Promotions restyle in place: email sheds .secondary when it leads, and
   // the passkey door trades its grey link for a proper primary button.
   // Wholesale className is safe — these two never carry other classes.
@@ -302,7 +304,7 @@ function composeCard() {
   passkey.className = primary === "passkey" ? "" : "passkey-link hidden";
   // DOM order is focus order: the one door, then the link. append MOVES the
   // existing (already-wired) nodes; hidden doors stay parked, unfocusable.
-  $("main-doors").append({ apple, email, passkey, google }[primary], $("other-ways"));
+  $("main-doors").append({ apple, email, passkey, google, microsoft }[primary], $("other-ways"));
 }
 
 async function signIn() {
@@ -614,7 +616,22 @@ async function finishSiwaLink(idToken, markRaw) {
 // identifier and lives here in code.
 const GOOGLE_CLIENT_ID =
   "981276018948-b4cr3ctqi6cr9e8rs2fmqouip1hmd9iq.apps.googleusercontent.com";
+const MICROSOFT_CLIENT_ID = "25874cf3-213c-4124-9641-65de8a513787";
 const OIDC_WEB = {
+  microsoft: {
+    display: "Microsoft",
+    verify: "/api/oidc/microsoft/verify",
+    // The "common" endpoint admits any tenant plus personal accounts —
+    // oidc.go's checkIssuer handles the per-tenant iss.
+    authorize: (st, nonce) => "https://login.microsoftonline.com/common/oauth2/v2.0/authorize" +
+      "?client_id=" + encodeURIComponent(MICROSOFT_CLIENT_ID) +
+      "&redirect_uri=" + encodeURIComponent(location.origin + "/oidc/return") +
+      "&response_type=id_token" +
+      "&response_mode=form_post" +
+      "&scope=openid" +
+      "&nonce=" + encodeURIComponent(nonce) +
+      "&state=" + encodeURIComponent(st),
+  },
   google: {
     display: "Google",
     verify: "/api/oidc/google/verify",
@@ -1123,6 +1140,8 @@ const METHOD_KINDS = [
     enabled: () => DOORS.apple, start: (e) => startAddApple(e) },
   { kind: "google", name: "Google", first: "Add Google",
     enabled: () => DOORS.google, start: (e) => startAddGoogle(e) },
+  { kind: "microsoft", name: "Microsoft", first: "Add Microsoft",
+    enabled: () => DOORS.microsoft, start: (e) => startAddOidc("microsoft", e) },
   { kind: "email", name: "Email", first: "Add email",
     enabled: () => DOORS.email, start: (e) => startAddEmail(e) },
 ];
@@ -1189,7 +1208,7 @@ function intentToken(intent) {
   return intent.kind; // add-email | add-passkey | add-apple
 }
 function parseIntentToken(s) {
-  if (s === "add-email" || s === "add-passkey" || s === "add-apple" || s === "add-google") return { kind: s };
+  if (["add-email", "add-passkey", "add-apple", "add-google", "add-microsoft"].includes(s)) return { kind: s };
   const m = /^remove:([^:]+):(.+)$/.exec(s || "");
   return m ? { kind: "remove", anchorKind: m[1], id: m[2] } : null;
 }
@@ -1201,7 +1220,8 @@ function runIntent(intent, proof) {
     case "add-email": openMethodsEmailStep(); return;
     case "add-passkey": openMethodsPasskeyStep(); return;
     case "add-apple": startAddApple(null); return; // pocket is fresh — straight to Apple in link mode
-    case "add-google": startAddGoogle(null); return;
+    case "add-google": startAddOidc("google", null); return;
+    case "add-microsoft": startAddOidc("microsoft", null); return;
     case "verify-email":
       // In-memory only (never serialized): retry the exact typed code — it
       // survived, link mode gates on the proof BEFORE redeeming (email.go).
@@ -1767,17 +1787,18 @@ function startAddApple(e) {
   openMethodsConfirmStep();
 }
 
-// startAddGoogle — the same ADD round trip through the Google door.
-function startAddGoogle(e) {
+// startAddOidc — the ADD round trip through any OIDC web door.
+function startAddOidc(provider, e) {
   const src = e && e.currentTarget;
-  const go = (proof) => startOidcSignIn("google",
+  const go = (proof) => startOidcSignIn(provider,
     { currentTarget: src && src.isConnected ? src : document.createElement("button") },
     { linkProof: { proof, expires: ceremonyProof ? ceremonyProof.expires : Date.now() + PROOF_TTL_MS } });
   const p = freshProof();
   if (p) { go(p); return; }
-  pendingIntent = { kind: "add-google" };
+  pendingIntent = { kind: "add-" + provider };
   openMethodsConfirmStep();
 }
+function startAddGoogle(e) { startAddOidc("google", e); }
 
 // startAddEmail / startAddPasskey open their serial card steps — confirm
 // first when the pocket is empty (list → confirm → the add step → list).
@@ -3601,6 +3622,7 @@ $("create-passkey").addEventListener("click", () => createPasskey().catch(onCrea
 $("unlock-passkey").addEventListener("click", () => signIn().catch(onSignInError));
 $("apple-signin").addEventListener("click", startAppleSignIn);
 $("google-signin").addEventListener("click", (e) => startOidcSignIn("google", e));
+$("microsoft-signin").addEventListener("click", (e) => startOidcSignIn("microsoft", e));
 // The instant the Apple confirmation proceeds, this page navigates away —
 // the waiting face covers whatever frames remain (bfcache return releases it).
 window.addEventListener("pagehide", engageSiwaCover);
@@ -3624,6 +3646,7 @@ $("other-ways").addEventListener("click", openOtherWays);
 $("otherways-back").addEventListener("click", closeOtherWays);
 $("otherways-apple").addEventListener("click", startAppleSignIn);
 $("otherways-google").addEventListener("click", (e) => startOidcSignIn("google", e));
+$("otherways-microsoft").addEventListener("click", (e) => startOidcSignIn("microsoft", e));
 $("otherways-email").addEventListener("click", openEmailDoor);
 $("otherways-passkey").addEventListener("click", () => signIn().catch(onSignInError));
 
