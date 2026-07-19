@@ -121,9 +121,9 @@ type meshStore interface {
 type meshSvc struct {
 	self       string // this box's peer base URL — its mesh identity
 	store      meshStore
-	domains    []string // LCHAT_MESH_DOMAINS, lowercased — see inScope. Empty = unrestricted (test convenience only; meshFromEnv always supplies a non-empty list)
-	token      string   // LCHAT_MESH_TOKEN — shared secret authenticating box-to-box route replication (meshreplicate.go); empty = unrestricted (test convenience only)
-	region     string   // LCHAT_MESH_REGION — this box's placement region (e.g. "ie"); "" = region-agnostic (today's behaviour). Advertised in the heartbeat body; peers read it via Regions. See candidatesFor.
+	domains    []string  // LCHAT_MESH_DOMAINS, lowercased — see inScope. Empty = unrestricted (test convenience only; meshFromEnv always supplies a non-empty list)
+	token      string    // LCHAT_MESH_TOKEN — shared secret authenticating box-to-box route replication (meshreplicate.go); empty = unrestricted (test convenience only)
+	region     string    // LCHAT_MESH_REGION — this box's placement region (e.g. "ie"); "" = region-agnostic (today's behaviour). Advertised in the heartbeat body; peers read it via Regions. See candidatesFor.
 	reg        *Registry // local registry handle, for reading a host's replicated home_region (candidatesFor). nil = no lookup (direct-newMesh unit tests) = every space region-agnostic.
 	interval   time.Duration
 	staleAfter time.Duration
@@ -382,6 +382,35 @@ func (m *meshSvc) homeRegionOf(host string) string {
 		return ""
 	}
 	return r.HomeRegion
+}
+
+// regionLive reports whether any live box currently advertises region — the
+// precondition `lchat relocate` checks before flipping a space's home_region
+// onto a destination region: there is no point re-homing a space to a region
+// no box serves (candidatesFor would just fall back to the whole fleet and the
+// space would never actually move). It reads the same cached membership +
+// peer-region view HRW placement uses, so the caller must beat() first to
+// refresh it (fanOutMeshRoute's pattern). This box's own region is known
+// locally (m.region), never via S3.
+func (m *meshSvc) regionLive(region string) bool {
+	if region == "" {
+		return false
+	}
+	if m.region == region {
+		return true
+	}
+	m.mu.Lock()
+	regions := m.regions
+	m.mu.Unlock()
+	for _, b := range m.liveBoxes() {
+		if b == m.self {
+			continue // handled by m.region above
+		}
+		if regions[b] == region {
+			return true
+		}
+	}
+	return false
 }
 
 // inScope reports whether host participates in HRW placement at all. Only

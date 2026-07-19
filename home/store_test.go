@@ -352,6 +352,109 @@ func testVaultStore(t *testing.T, newStore func(t *testing.T) vaultStore) {
 		}
 	})
 
+	t.Run("AnchorListing", func(t *testing.T) {
+		st := newStore(t)
+		st.createUser("u1")
+		st.insertCredential("u1", mkCred("cred-one"))
+		if conflict, err := st.insertSiwaAnchor("u1", "subhash-1"); conflict || err != nil {
+			t.Fatalf("insertSiwaAnchor: conflict=%v err=%v", conflict, err)
+		}
+		if conflict, err := st.insertEmailAnchor("u1", "emailhash-1"); conflict || err != nil {
+			t.Fatalf("insertEmailAnchor: conflict=%v err=%v", conflict, err)
+		}
+
+		meta, err := st.listCredentialMeta("u1")
+		if err != nil || len(meta) != 1 {
+			t.Fatalf("listCredentialMeta: want 1, got %d err=%v", len(meta), err)
+		}
+		if meta[0].ID != b64CredID("cred-one") || meta[0].CreatedAt == 0 {
+			t.Fatalf("credential meta: %+v", meta[0])
+		}
+		siwa, err := st.listSiwaAnchors("u1")
+		if err != nil || len(siwa) != 1 || siwa[0].ID != "subhash-1" || siwa[0].CreatedAt == 0 {
+			t.Fatalf("listSiwaAnchors: %+v err=%v", siwa, err)
+		}
+		email, err := st.listEmailAnchors("u1")
+		if err != nil || len(email) != 1 || email[0].ID != "emailhash-1" || email[0].CreatedAt == 0 {
+			t.Fatalf("listEmailAnchors: %+v err=%v", email, err)
+		}
+		// Listings are per-user, empty (not an error) for an unknown one.
+		if rows, err := st.listSiwaAnchors("u2"); err != nil || len(rows) != 0 {
+			t.Fatalf("other user's siwa anchors: %+v err=%v", rows, err)
+		}
+	})
+
+	t.Run("DeleteAnchorLastMethodGuard", func(t *testing.T) {
+		st := newStore(t)
+		st.createUser("u1")
+		st.insertCredential("u1", mkCred("cred-one"))
+		st.insertSiwaAnchor("u1", "subhash-1")
+		st.insertEmailAnchor("u1", "emailhash-1")
+
+		// Unknown — and someone else's — hash is (false, false).
+		if deleted, last, err := st.deleteSiwaAnchor("u1", "nope"); deleted || last || err != nil {
+			t.Fatalf("delete unknown siwa: want (false,false), got (%v,%v,%v)", deleted, last, err)
+		}
+		if deleted, last, err := st.deleteSiwaAnchor("u2", "subhash-1"); deleted || last || err != nil {
+			t.Fatalf("delete cross-user siwa: want (false,false), got (%v,%v,%v)", deleted, last, err)
+		}
+		// Three methods: the siwa anchor may go…
+		if deleted, last, err := st.deleteSiwaAnchor("u1", "subhash-1"); !deleted || last || err != nil {
+			t.Fatalf("delete siwa: want (true,false), got (%v,%v,%v)", deleted, last, err)
+		}
+		// …and stops resolving (a stale pointer must deny, never resolve).
+		if _, ok := st.siwaUser("subhash-1"); ok {
+			t.Fatalf("removed siwa anchor still resolves")
+		}
+		// A removed identifier is genuinely free: the same sub may anchor a
+		// DIFFERENT account afterwards (unlink-then-relink-elsewhere).
+		st.createUser("u2")
+		if conflict, err := st.insertSiwaAnchor("u2", "subhash-1"); conflict || err != nil {
+			t.Fatalf("re-anchor removed sub: conflict=%v err=%v", conflict, err)
+		}
+		if uid, ok := st.siwaUser("subhash-1"); !ok || uid != "u2" {
+			t.Fatalf("re-anchored sub: want (u2, true), got (%q, %v)", uid, ok)
+		}
+
+		// Two methods left on u1 (passkey + email): the email anchor may go…
+		if deleted, last, err := st.deleteEmailAnchor("u1", "emailhash-1"); !deleted || last || err != nil {
+			t.Fatalf("delete email: want (true,false), got (%v,%v,%v)", deleted, last, err)
+		}
+		if _, ok := st.emailUser("emailhash-1"); ok {
+			t.Fatalf("removed email anchor still resolves")
+		}
+		// …leaving the passkey as the LAST method, which is refused.
+		if deleted, last, err := st.deleteCredential("u1", b64CredID("cred-one")); deleted || !last || err != nil {
+			t.Fatalf("delete last method: want (false,true), got (%v,%v,%v)", deleted, last, err)
+		}
+	})
+
+	t.Run("LastPasskeyMayGoWhenAnchored", func(t *testing.T) {
+		// The rule evolution (#1089): last-PASSKEY became last-METHOD — an
+		// account holding an email (or SiwA) anchor may shed its final
+		// passkey; only a removal that would leave ZERO ways in is refused.
+		st := newStore(t)
+		st.createUser("u1")
+		st.insertCredential("u1", mkCred("cred-one"))
+		st.insertEmailAnchor("u1", "emailhash-1")
+		if deleted, last, err := st.deleteCredential("u1", b64CredID("cred-one")); !deleted || last || err != nil {
+			t.Fatalf("delete last passkey with email anchor: want (true,false), got (%v,%v,%v)", deleted, last, err)
+		}
+		if _, ok := st.credentialUser(b64CredID("cred-one")); ok {
+			t.Fatalf("removed credential still resolves")
+		}
+		// The email anchor is now the last method: refused.
+		if deleted, last, err := st.deleteEmailAnchor("u1", "emailhash-1"); deleted || !last || err != nil {
+			t.Fatalf("delete last email anchor: want (false,true), got (%v,%v,%v)", deleted, last, err)
+		}
+		// A siwa anchor as the only method is refused the same way.
+		st.createUser("u2")
+		st.insertSiwaAnchor("u2", "subhash-2")
+		if deleted, last, err := st.deleteSiwaAnchor("u2", "subhash-2"); deleted || !last || err != nil {
+			t.Fatalf("delete last siwa anchor: want (false,true), got (%v,%v,%v)", deleted, last, err)
+		}
+	})
+
 	// Ceremony proofs deliberately have no contract entry: they left the store
 	// entirely — stateless HMAC tokens, tested in stateless_test.go.
 }
