@@ -22,15 +22,18 @@
 # in CLAUDE.local.md, never here). `publish ... && ship` is a full deploy.
 #
 # Needs: gh (authed, write access to $LCHAT_RELEASES_REPO), jq, go, and the
-# signing key at $LCHAT_RELEASE_KEY_FILE — a file path, or `-` to read the key
-# from stdin, so a secret manager pipes it straight in and nothing is left on
-# disk or in the environment:
+# signing key. Preferred: the seed VALUE in $LCHAT_RELEASE_KEY — it goes
+# secret manager -> shell -> the signing tool's memory and never touches disk
+# (one fetch covers a whole publish && promote chain):
 #
-#   <fetch key from Bitwarden/1Password> \
-#     | LCHAT_RELEASE_KEY_FILE=- ./deploy/release-server.sh publish "notes"
+#   LCHAT_RELEASE_KEY="$(bw get password "Eleven Messenger server release signing key")" \
+#     ./deploy/release-server.sh publish "notes"
 #
-# (The key lives in Bitwarden and 1Password as "Eleven Messenger server
-# release signing key".)
+# Fallbacks: $LCHAT_RELEASE_KEY_FILE as a file path, or `-` to read the key
+# from stdin (parked in this run's tmpdir, wiped on exit).
+#
+# (The key lives in Bitwarden — legacy copy in 1Password — as "Eleven
+# Messenger server release signing key".)
 #
 # Optional S3 mirror: set LCHAT_RELEASE_MIRROR_BUCKET (needs the aws CLI) and
 # every feed artifact is also copied to s3://<bucket>/releases/… — GitHub's
@@ -60,7 +63,12 @@ trap 'rm -rf "$TMP"' EXIT
 # and the gh/jq toolchain are required only where the feed is touched
 # (publish/promote, checked below).
 case "${1:-}" in publish|promote)
-  if [ "$KEY" = "-" ]; then
+  if [ -n "${LCHAT_RELEASE_KEY:-}" ]; then
+    # The seed itself is in the environment — the preferred flow: it goes
+    # secret manager -> shell -> the signing tool's memory and never touches
+    # disk. No key file anywhere below (release sign reads the env directly).
+    KEY=""
+  elif [ "$KEY" = "-" ]; then
     # Key arrives on stdin: park it in this run's private tmpdir (0700 from
     # mktemp -d, wiped by the trap) so nothing persists past the run.
     cat > "$TMP/signing.key"
@@ -69,7 +77,7 @@ case "${1:-}" in publish|promote)
     KEY="$TMP/signing.key"
   else
     [ -n "$KEY" ] && [ -f "$KEY" ] || {
-      echo "release-server: set LCHAT_RELEASE_KEY_FILE to the signing key file (or - to read it from stdin)" >&2; exit 1; }
+      echo "release-server: set LCHAT_RELEASE_KEY to the base64 seed (or LCHAT_RELEASE_KEY_FILE to a key file, or - for stdin)" >&2; exit 1; }
   fi
   command -v jq >/dev/null || { echo "release-server: jq is required" >&2; exit 1; }
   command -v gh >/dev/null || { echo "release-server: gh is required" >&2; exit 1; }
@@ -108,8 +116,14 @@ mirror_upload() {
 }
 
 # sign_and_upload: sign $1 (payload json) and clobber the rolling feed asset.
+# With LCHAT_RELEASE_KEY in the environment, KEY is empty and the tool reads
+# the seed straight from the env — no --key, no file.
 sign_and_upload() {
-  "$TOOL" release sign --key "$KEY" --in "$1" --out "$TMP/manifest.json"
+  if [ -n "$KEY" ]; then
+    "$TOOL" release sign --key "$KEY" --in "$1" --out "$TMP/manifest.json"
+  else
+    "$TOOL" release sign --in "$1" --out "$TMP/manifest.json"
+  fi
   gh release view server -R "$REPO" >/dev/null 2>&1 || \
     gh release create server -R "$REPO" --title "Server release feed" --latest=false \
       --notes "Rolling release: manifest.json is the channel feed instances update from. See the messenger repo's docs/server-releases.md."
