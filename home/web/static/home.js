@@ -308,7 +308,7 @@ async function signIn() {
   const { token, credId, prf, proof } = await runLogin(loginBegin);
   state.token = token;
   state.credId = credId;
-  noteProof(proof); // fills the confirm-beat pocket (How you sign in)
+  noteProof(proof); // fills the confirm-step pocket (Sign-in options)
   markSignedIn("passkey");
   persistSession(token, "passkey");
   const got = await fetchBlob(token);
@@ -492,7 +492,7 @@ async function finishSiwa(idToken, backToMethods = false) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ identity_token: idToken }),
     });
-    noteProof(res.proof); // fills the confirm-beat pocket (How you sign in)
+    noteProof(res.proof); // fills the confirm-step pocket (Sign-in options)
     markSignedIn("apple");
     persistSession(res.token, "apple");
     await enterAnchorSession(res); // renders the landing beneath the cover
@@ -505,7 +505,7 @@ async function finishSiwa(idToken, backToMethods = false) {
   }
   if (backToMethods) {
     // A confirm-with-Apple round trip (the methods step sent us): no arrival
-    // pageantry — straight back to "How you sign in", proof in the pocket,
+    // pageantry — straight back to Sign-in options, proof in the pocket,
     // the parked change one tap away.
     openMethods();
     finishHomeLoader({ immediate: true });
@@ -537,7 +537,7 @@ function anchorArrival() {
 // sessionStorage — same tab — and must still be inside its 5-minute window on
 // return. The link verify never signs anyone in; this tab's own session
 // (which survived the navigation) is resumed instead, and the outcome lands
-// inline on the "How you sign in" step.
+// inline on the Sign-in options step.
 async function finishSiwaLink(idToken, markRaw) {
   let mark = null;
   try { mark = JSON.parse(markRaw); } catch { /* mangled marker — treat as lapsed */ }
@@ -733,7 +733,7 @@ async function verifyEmailCode(e) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ email, code }),
     }), spinFloor]);
-    noteProof(res.proof); // fills the confirm-beat pocket (How you sign in)
+    noteProof(res.proof); // fills the confirm-step pocket (Sign-in options)
     markSignedIn("email");
     persistSession(res.token, "email");
     await enterAnchorSession(res);
@@ -761,7 +761,7 @@ async function finishEmailLink(email, code) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ email, code }),
     });
-    noteProof(res.proof); // fills the confirm-beat pocket (How you sign in)
+    noteProof(res.proof); // fills the confirm-step pocket (Sign-in options)
     markSignedIn("email");
     persistSession(res.token, "email");
     await enterAnchorSession(res); // renders the landing beneath the cover
@@ -833,8 +833,8 @@ function signOut() {
   $("upgrade").classList.add("hidden");
   $("claim").classList.add("hidden");
   $("archive").classList.add("hidden");
-  $("methods").classList.add("hidden");
-  resetMethodsFlows();
+  for (const s of METHOD_SCREENS) $(s).classList.add("hidden");
+  resetMethodsSteps();
   pendingProofAction = null;
   anchors = null;
   armedRemove = "";
@@ -857,8 +857,8 @@ function signOut() {
 // ---- the account menu (issue #1098's single control) ---------------------------
 
 // One kebab in the vault header collects everything about the account itself:
-// "How you sign in" (the methods step below) and Sign out; account-merge
-// joins it later (#1098's next slice).
+// "Sign-in options" (the methods step family below) and Sign out;
+// account-merge joins it later (#1098's next slice).
 // Menu semantics by hand: focus lands on the first item on open and returns
 // to the kebab on close; Escape and click-outside both close.
 function accountMenuOpen() {
@@ -899,7 +899,7 @@ function accountMenuKey(e) {
   if (e.key === "Escape") { e.preventDefault(); closeAccountMenu(true); }
 }
 
-// ---- how you sign in (issue #1098) ----------------------------------------------
+// ---- sign-in options (issue #1098) ----------------------------------------------
 
 // The ceremony-proof pocket. Removing or adding a sign-in method needs a
 // FRESH proof (the server holds them to a 5-minute window — stateless.go's
@@ -918,56 +918,111 @@ function freshProof() {
     ? ceremonyProof.proof : null;
 }
 
+// The kind vocabulary, generalized: every sign-in method the product knows,
+// in listing order. A linked kind's ADD lives in each of its rows' kebab
+// ("Add another …"); a kind with ZERO linked entries gets a big first-add
+// button below the list instead. Future doors (google/microsoft) slot in
+// here — same shape, gated by their DOORS flag — with no restructuring.
+const METHOD_KINDS = [
+  { kind: "passkey", name: "Passkey", another: "Add another passkey", first: "Add a passkey",
+    enabled: () => !!window.PublicKeyCredential, start: (e) => startAddPasskey(e) },
+  { kind: "siwa", name: "Apple", another: "Add another Apple account", first: "Add Apple",
+    enabled: () => DOORS.apple, start: (e) => startAddApple(e) },
+  { kind: "email", name: "Email", another: "Add another email address", first: "Add email",
+    enabled: () => DOORS.email, start: (e) => startAddEmail(e) },
+];
+
+// The step family is SERIAL card screens — one at a time, each with a back:
+// the list, the confirm beat, add-email, add-passkey. (Add-Apple's "step" is
+// the Apple journey itself.) showMethodsScreen swaps within the family;
+// callers manage focus.
+const METHOD_SCREENS = ["methods", "methods-confirm", "methods-email", "methods-passkey"];
+function showMethodsScreen(id) {
+  closeRowMenu(false);
+  for (const s of METHOD_SCREENS) $(s).classList.toggle("hidden", s !== id);
+}
+
 function methodsStatus(msg, kind) {
   const el = $("methods-status");
   el.textContent = msg || "";
   el.className = "status" + (kind ? " " + kind : "");
 }
+function confirmStatus(msg, kind) {
+  const el = $("methods-confirm-status");
+  el.textContent = msg || "";
+  el.className = "status" + (kind ? " " + kind : "");
+}
+function emailStepStatus(msg, kind) {
+  const el = $("methods-email-status");
+  el.textContent = msg || "";
+  el.className = "status" + (kind ? " " + kind : "");
+}
+function passkeyStepStatus(msg, kind) {
+  const el = $("methods-passkey-status");
+  el.textContent = msg || "";
+  el.className = "status" + (kind ? " " + kind : "");
+}
 
 // anchors is the last-fetched listing (GET /api/anchors) — renderMethods'
-// input, and what the confirm beat consults to pick a ceremony this account
+// input, and what the confirm step consults to pick a ceremony this account
 // can actually run. armedRemove holds the row currently in its inline
 // are-you-sure state, so re-renders keep it armed.
 let anchors = null;
 let armedRemove = "";
-// pendingProofAction resumes whatever needed the confirm beat (a removal,
-// an add) once a fresh proof is in hand.
+// pendingProofAction resumes whatever needed the confirm step (a removal, an
+// add) once a fresh proof is in hand — the continuation owns its navigation.
 let pendingProofAction = null;
-
-// The friendly words for a row — never the id, which is an opaque removal
-// handle (a credential id or a peppered hash; nothing readable in it).
-const METHOD_NAMES = { passkey: "Passkey", siwa: "Apple", email: "Email" };
 
 async function openMethods() {
   hideVault();
-  resetMethodsFlows();
+  resetMethodsSteps();
   armedRemove = "";
   pendingProofAction = null;
   methodsStatus("");
-  $("methods").classList.remove("hidden");
+  showMethodsScreen("methods");
   $("methods-title").focus(); // announce the step; rows load in beneath
   await loadAnchors();
 }
 
 function closeMethods() {
-  resetMethodsFlows();
+  resetMethodsSteps();
   pendingProofAction = null;
-  $("methods").classList.add("hidden");
+  for (const s of METHOD_SCREENS) $(s).classList.add("hidden");
   // Back to whichever signed-in view this session actually has — anchor-born
   // sessions may still be sealed (no vault object to render).
   if (vault) showVault(); else showSealedVault();
 }
 
-// resetMethodsFlows parks the step's sub-flows (the confirm beat + the email
-// mini-flow) — shared by open/close/sign-out so no half-finished round trip
-// greets the next visit.
-function resetMethodsFlows() {
-  $("methods-confirm").classList.add("hidden");
-  $("methods-email").classList.add("hidden");
+// backToMethodsList returns from a sub-step (or finishes a flow) to the
+// list, with the outcome line where the person lands.
+function backToMethodsList(msg, kind, { reload = true } = {}) {
+  showMethodsScreen("methods");
+  $("methods-title").focus();
+  methodsStatus(msg || "", kind);
+  if (reload) loadAnchors();
+}
+
+// resetMethodsSteps parks every sub-step — shared by open/close/sign-out so
+// no half-finished round trip greets the next visit.
+function resetMethodsSteps() {
+  // The confirm step.
+  $("methods-confirm-passkey").classList.add("hidden");
+  $("methods-confirm-apple").classList.add("hidden");
+  $("methods-cemail").classList.add("hidden");
+  $("methods-cemail-form").classList.remove("hidden");
+  $("methods-cemail-code-form").classList.add("hidden");
+  $("methods-cemail-addr").value = "";
+  $("methods-cemail-code").value = "";
+  confirmStatus("");
+  // The add-email step.
   $("methods-email-form").classList.remove("hidden");
   $("methods-email-code-form").classList.add("hidden");
   $("methods-email-addr").value = "";
   $("methods-email-code").value = "";
+  emailStepStatus("");
+  // The add-passkey step.
+  passkeyAddBegin = null;
+  passkeyStepStatus("");
 }
 
 async function loadAnchors() {
@@ -976,7 +1031,7 @@ async function loadAnchors() {
     anchors = r.anchors || [];
     renderMethods();
   } catch (e) {
-    methodsStatus(e.message || "Couldn't load how you sign in — try again.", "error");
+    methodsStatus(e.message || "Couldn't load your sign-in options — try again.", "error");
   }
 }
 
@@ -991,25 +1046,50 @@ function methodAdded(ts) {
 }
 
 function renderMethods() {
+  closeRowMenu(false);
   const box = $("methods-list");
   box.textContent = "";
-  if (!anchors || !anchors.length) {
+  if (anchors && anchors.length) {
+    const ul = document.createElement("ul");
+    ul.className = "methods";
+    for (const a of anchors) ul.append(methodRow(a));
+    box.append(ul);
+  } else if (anchors) {
     // Can't normally happen (a signed-in account always has a way in) — a
     // racing removal from another device can strand a beat, though.
     box.append(emptyLine("No sign-in methods to show."));
-    return;
   }
-  const ul = document.createElement("ul");
-  ul.className = "methods";
-  for (const a of anchors) ul.append(methodRow(a));
-  box.append(ul);
+  renderMethodsAdd();
 }
+
+// renderMethodsAdd builds the big first-add buttons: one per LIVE kind with
+// zero linked entries (a linked kind's add lives in its rows' kebab).
+function renderMethodsAdd() {
+  const box = $("methods-add");
+  box.textContent = "";
+  for (const k of METHOD_KINDS) {
+    if (!k.enabled()) continue;
+    if ((anchors || []).some((a) => a.kind === k.kind)) continue;
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "secondary";
+    btn.textContent = k.first;
+    btn.addEventListener("click", (e) => k.start(e));
+    box.append(btn);
+  }
+}
+
+// The same three dots as the account kebab (static, in-code SVG).
+const KEBAB_SVG =
+  '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="currentColor">' +
+  '<circle cx="8" cy="3" r="1.5"/><circle cx="8" cy="8" r="1.5"/><circle cx="8" cy="13" r="1.5"/></svg>';
 
 function methodRow(a) {
   const li = document.createElement("li");
   const key = a.kind + "/" + a.id;
   li.dataset.key = key;
-  const label = METHOD_NAMES[a.kind] || a.kind;
+  const def = METHOD_KINDS.find((k) => k.kind === a.kind);
+  const label = def ? def.name : a.kind;
   const added = methodAdded(a.created_at);
   const longName = label + (added ? ", " + added : ""); // for the aria labels
 
@@ -1038,8 +1118,8 @@ function methodRow(a) {
     yes.addEventListener("click", () => {
       armedRemove = "";
       renderMethods(); // disarm before the (async) removal repaints
-      focusMethodRow(key, "button.pill"); // keep focus off <body> mid-flight
-      removeAnchor(a);
+      focusMethodRow(key, "button"); // keep focus off <body> mid-flight
+      performRemove(a);
     });
     const no = document.createElement("button");
     no.type = "button";
@@ -1049,39 +1129,111 @@ function methodRow(a) {
     no.addEventListener("click", () => {
       armedRemove = "";
       renderMethods();
-      focusMethodRow(key, "button.pill");
+      focusMethodRow(key, "button");
     });
     li.append(yes, no);
   } else {
-    const rm = document.createElement("button");
-    rm.type = "button";
-    rm.className = "pill";
-    rm.textContent = "Remove…";
-    rm.setAttribute("aria-label", "Remove " + longName);
-    rm.addEventListener("click", () => {
-      armedRemove = key;
-      renderMethods();
-      focusMethodRow(key, "button.danger-ink");
-    });
-    li.append(rm);
+    li.append(rowKebab(key, def, longName, a));
   }
   return li;
 }
 
-// focusMethodRow puts focus back where a re-render dropped it (the armed
-// confirm, or the row's Remove after a Keep).
+// rowKebab is the row's own menu — the account kebab's vocabulary scaled
+// down: aria-haspopup/expanded, focus onto the first item, Escape and
+// outside-click both close (the shared manager keeps one open at a time).
+// It holds the kind's "Add another …" (when its door is live) and Remove.
+function rowKebab(key, def, longName, a) {
+  const wrap = document.createElement("div");
+  wrap.className = "row-kebab-wrap";
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "icon-kebab";
+  btn.setAttribute("aria-haspopup", "menu");
+  btn.setAttribute("aria-expanded", "false");
+  btn.setAttribute("aria-label", "Options for " + longName);
+  btn.innerHTML = KEBAB_SVG;
+  const menu = document.createElement("div");
+  menu.className = "menu-pop hidden";
+  menu.setAttribute("role", "menu");
+  menu.setAttribute("aria-label", "Options for " + longName);
+  if (def && def.enabled()) {
+    const add = document.createElement("button");
+    add.type = "button";
+    add.setAttribute("role", "menuitem");
+    add.textContent = def.another;
+    add.addEventListener("click", (e) => { closeRowMenu(false); def.start(e); });
+    menu.append(add);
+  }
+  const rm = document.createElement("button");
+  rm.type = "button";
+  rm.setAttribute("role", "menuitem");
+  rm.className = "danger-ink";
+  rm.textContent = "Remove";
+  rm.setAttribute("aria-label", "Remove " + longName);
+  rm.addEventListener("click", () => {
+    closeRowMenu(false);
+    armedRemove = key;
+    renderMethods();
+    focusMethodRow(key, "button.danger-ink"); // the are-you-sure's Remove
+  });
+  menu.append(rm);
+  btn.addEventListener("pointerdown", () => { rowMenuPointerOpen = true; });
+  btn.addEventListener("click", () => toggleRowMenu(btn, menu));
+  wrap.append(btn, menu);
+  return wrap;
+}
+
+// One row menu open at a time, with the account menu's open/close manners
+// (including its pointer-open focus-ring courtesy).
+let openRowMenuState = null; // { btn, menu } | null
+let rowMenuPointerOpen = false;
+function toggleRowMenu(btn, menu) {
+  if (openRowMenuState && openRowMenuState.menu === menu) { closeRowMenu(true); return; }
+  closeRowMenu(false);
+  menu.classList.toggle("pointer-open", rowMenuPointerOpen);
+  rowMenuPointerOpen = false;
+  menu.classList.remove("hidden");
+  btn.setAttribute("aria-expanded", "true");
+  openRowMenuState = { btn, menu };
+  menu.querySelector('[role="menuitem"]').focus();
+  addEventListener("pointerdown", rowMenuOutside, true);
+  addEventListener("keydown", rowMenuKey, true);
+}
+function closeRowMenu(refocus) {
+  if (!openRowMenuState) return;
+  openRowMenuState.menu.classList.add("hidden");
+  openRowMenuState.btn.setAttribute("aria-expanded", "false");
+  if (refocus) openRowMenuState.btn.focus();
+  openRowMenuState = null;
+  removeEventListener("pointerdown", rowMenuOutside, true);
+  removeEventListener("keydown", rowMenuKey, true);
+}
+function rowMenuOutside(e) {
+  if (!e.target.closest || !e.target.closest(".row-kebab-wrap")) closeRowMenu(false);
+}
+function rowMenuKey(e) {
+  if (e.key === "Escape") { e.preventDefault(); closeRowMenu(true); }
+}
+
+// focusMethodRow puts focus back where a re-render dropped it.
 function focusMethodRow(key, selector) {
   for (const li of $("methods-list").querySelectorAll("li")) {
     if (li.dataset.key === key) { li.querySelector(selector)?.focus(); return; }
   }
 }
 
-// removeAnchor is the armed removal: a fresh proof first (the confirm beat
-// when the pocket is empty), then the DELETE. The server's refusals —
-// notably the last-method 409 ("that's the last way into this account…") —
-// show inline, verbatim.
-function removeAnchor(a) {
-  withProof((proof) => doRemoveAnchor(a, proof));
+// performRemove: a fresh proof first — SERIALLY, via the confirm step when
+// the pocket is empty (list → confirm → back to the list → the DELETE) —
+// then doRemoveAnchor. The server's refusals — notably the last-method 409
+// ("that's the last way into this account…") — show inline, verbatim.
+function performRemove(a) {
+  const p = freshProof();
+  if (p) { doRemoveAnchor(a, p); return; }
+  pendingProofAction = (proof) => {
+    backToMethodsList("", "", { reload: false });
+    doRemoveAnchor(a, proof);
+  };
+  openMethodsConfirmStep();
 }
 
 async function doRemoveAnchor(a, proof) {
@@ -1100,15 +1252,6 @@ async function doRemoveAnchor(a, proof) {
   if (document.activeElement === document.body) $("methods-title").focus();
 }
 
-// withProof runs fn(proof) straight away when the pocket holds a fresh one,
-// else parks fn and raises the confirm beat.
-function withProof(fn) {
-  const p = freshProof();
-  if (p) { fn(p); return; }
-  pendingProofAction = fn;
-  showMethodsConfirm();
-}
-
 function resumeProofAction() {
   const fn = pendingProofAction;
   pendingProofAction = null;
@@ -1116,28 +1259,31 @@ function resumeProofAction() {
   if (fn && p) fn(p);
 }
 
-// showMethodsConfirm offers whatever this account can actually do, best
-// first: the passkey ceremony (a passkey exists and this browser speaks
-// WebAuthn), an email code re-verify (an email anchor exists — sign-in mode
-// mints a proof without touching this tab's session), else a fresh Apple
-// round trip (Apple-only accounts; the return lands back on this step,
-// proof in the pocket — the parked change is one more tap).
-function showMethodsConfirm() {
-  resetMethodsFlows();
+// ---- the confirm step -----------------------------------------------------------
+
+// openMethodsConfirmStep is the serial "it's really you" screen, FIRST
+// whenever an action needs a proof the pocket doesn't hold. It offers
+// whatever the account can actually run, best first: the passkey ceremony,
+// an email code re-verify (sign-in mode — the answer's proof is all we
+// keep), else a fresh Apple sign-in that lands straight back on the list.
+function openMethodsConfirmStep(note) {
+  resetMethodsSteps(); // fresh forms; the parked action rides pendingProofAction
+  showMethodsScreen("methods-confirm");
   const havePasskey = !!window.PublicKeyCredential && (anchors || []).some((x) => x.kind === "passkey");
   const haveEmail = (anchors || []).some((x) => x.kind === "email");
-  $("methods-confirm").classList.remove("hidden");
   $("methods-confirm-passkey").classList.toggle("hidden", !havePasskey);
   $("methods-confirm-apple").classList.toggle("hidden", havePasskey || haveEmail);
   const why = $("methods-confirm-why");
+  if (note) confirmStatus(note, "error");
   if (havePasskey) {
-    why.textContent = "First, confirm it's you with your passkey.";
+    why.textContent = "Changing your sign-in options needs a quick check — confirm with your passkey and you'll carry straight on.";
     $("methods-confirm-passkey").focus();
   } else if (haveEmail) {
-    why.textContent = "First, confirm it's you — enter the email address you sign in with and we'll send a code.";
-    openMethodsEmail("confirm");
+    why.textContent = "Changing your sign-in options needs a quick check — enter the email address you sign in with and we'll send a code.";
+    $("methods-cemail").classList.remove("hidden");
+    $("methods-cemail-addr").focus();
   } else {
-    why.textContent = "First, confirm it's you by signing in with Apple again — you'll come straight back here.";
+    why.textContent = "Changing your sign-in options needs a quick check — sign in with Apple again and you'll come straight back here.";
     $("methods-confirm-apple").focus();
   }
 }
@@ -1145,18 +1291,16 @@ function showMethodsConfirm() {
 async function confirmMethodsPasskey() {
   const btn = $("methods-confirm-passkey");
   btn.disabled = true;
-  methodsStatus("Confirming it’s you…", "busy");
+  confirmStatus("Confirming it’s you…", "busy");
   try {
     // Only the proof is kept — this tab's session stays as it is (picking a
     // different account's passkey just makes the follow-on call miss, said
-    // inline).
+    // inline on the list).
     const { proof } = await runLogin(loginBegin);
     noteProof(proof);
-    resetMethodsFlows();
-    methodsStatus("");
     resumeProofAction();
   } catch (e) {
-    methodsStatus(friendlyCeremonyError(e, "signin").message, "error");
+    confirmStatus(friendlyCeremonyError(e, "signin").message, "error");
   } finally {
     prefetchLogin(); // ceremony options are single-use — ready the next
     btn.disabled = false;
@@ -1165,50 +1309,103 @@ async function confirmMethodsPasskey() {
 
 function confirmMethodsApple(e) {
   // A fresh Apple sign-in mints the proof (finishSiwa pockets it); the
-  // marker routes the return leg straight back to this step. The parked
+  // marker routes the return leg straight back to the list. The parked
   // action can't survive the navigation — after the trip it's one more tap,
   // with the proof already in the pocket.
   pendingProofAction = null;
   startAppleSignIn(e, { methodsReturn: true });
 }
 
-// startAddApple begins the ADD-APPLE round trip: a fresh proof first (it
-// must survive the trip — sessionStorage carries it beside the state; the
-// server holds it to the same 5-minute window), then the ordinary Apple
-// hand-off with the link marker so the #siwa= return posts link:true
-// instead of signing in.
-function startAddApple(e) {
-  const btn = e.currentTarget;
-  withProof((proof) => {
-    startAppleSignIn({ currentTarget: btn }, {
-      linkProof: { proof, expires: ceremonyProof ? ceremonyProof.expires : Date.now() + PROOF_TTL_MS },
+// The confirm step's email re-verify: the same two-step form as the door,
+// but the answer's TOKEN is deliberately dropped — the proof is the point,
+// and this tab keeps the session it already has.
+async function cemailSend(e) {
+  e.preventDefault();
+  const email = $("methods-cemail-addr").value.trim();
+  const btn = $("methods-cemail-send");
+  btn.disabled = true;
+  btn.classList.add("loading");
+  confirmStatus("Sending your code…", "busy");
+  const spinFloor = new Promise((r) => setTimeout(r, 900)); // same floor as the door
+  try {
+    await Promise.all([apiJSON("/api/email/request", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email }),
+    }), spinFloor]);
+    confirmStatus("Check your email for a 6-digit code.", "");
+    $("methods-cemail-form").classList.add("hidden");
+    $("methods-cemail-code-form").classList.remove("hidden");
+    $("methods-cemail-code").focus();
+  } catch (err) {
+    confirmStatus(err.message || "Couldn’t send the code — try again.", "error");
+  } finally {
+    btn.disabled = false;
+    btn.classList.remove("loading");
+  }
+}
+
+async function cemailVerify(e) {
+  e.preventDefault();
+  const email = $("methods-cemail-addr").value.trim();
+  const code = $("methods-cemail-code").value.trim();
+  const btn = $("methods-cemail-verify");
+  btn.disabled = true;
+  btn.classList.add("loading");
+  confirmStatus("Checking your code…", "busy");
+  try {
+    const res = await apiJSON("/api/email/verify", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email, code }),
     });
-  });
+    noteProof(res.proof);
+    resumeProofAction();
+  } catch (err) {
+    confirmStatus(err.message || "That code didn’t work — try again.", "error");
+  } finally {
+    btn.disabled = false;
+    btn.classList.remove("loading");
+  }
 }
 
-// startAddEmail: proof first (linking is the same freshness bar as adding a
-// passkey), then the address+code mini-flow in link mode.
+// ---- the add steps --------------------------------------------------------------
+
+// startAddApple begins the ADD-APPLE round trip: a fresh proof first —
+// serially, via the confirm step when needed — then the ordinary Apple
+// hand-off with the link marker, so the #siwa= return posts link:true
+// instead of signing in (the proof rides sessionStorage beside the state;
+// the server holds it to the same 5-minute window).
+function startAddApple(e) {
+  const src = e && e.currentTarget;
+  const go = (proof) => startAppleSignIn(
+    // The pressed button spins when it's still on screen (the big first-add
+    // button); a menu-born add has no visible button left, so a detached one
+    // absorbs the spinner and the smoke cover carries the wait.
+    { currentTarget: src && src.isConnected ? src : document.createElement("button") },
+    { linkProof: { proof, expires: ceremonyProof ? ceremonyProof.expires : Date.now() + PROOF_TTL_MS } });
+  const p = freshProof();
+  if (p) { go(p); return; }
+  pendingProofAction = go;
+  openMethodsConfirmStep();
+}
+
+// startAddEmail / startAddPasskey open their serial card steps — confirm
+// first when the pocket is empty (list → confirm → the add step → list).
 function startAddEmail() {
-  withProof(() => openMethodsEmail("add"));
+  if (freshProof()) { openMethodsEmailStep(); return; }
+  pendingProofAction = () => openMethodsEmailStep();
+  openMethodsConfirmStep();
+}
+function startAddPasskey() {
+  if (freshProof()) { openMethodsPasskeyStep(); return; }
+  pendingProofAction = () => openMethodsPasskeyStep();
+  openMethodsConfirmStep();
 }
 
-// The email mini-flow serves two jobs on one form: mode "confirm"
-// re-verifies an address this account already holds (sign-in mode — the
-// answer's proof fills the pocket; the token is deliberately dropped, this
-// tab keeps its session), and mode "add" links a NEW address (link:true +
-// proof — email.go).
-let methodsEmailMode = "";
-
-function openMethodsEmail(mode) {
-  methodsEmailMode = mode;
-  $("methods-email").classList.remove("hidden");
-  $("methods-email-form").classList.remove("hidden");
-  $("methods-email-code-form").classList.add("hidden");
-  $("methods-email-addr").value = "";
-  $("methods-email-code").value = "";
-  $("methods-email-note").textContent = mode === "add"
-    ? "We never keep your email address — only a fingerprint that lets you sign in with it."
-    : "";
+function openMethodsEmailStep() {
+  resetMethodsSteps();
+  showMethodsScreen("methods-email");
   $("methods-email-addr").focus();
 }
 
@@ -1218,20 +1415,20 @@ async function methodsEmailSend(e) {
   const btn = $("methods-email-send");
   btn.disabled = true;
   btn.classList.add("loading");
-  methodsStatus("Sending your code…", "busy");
-  const spinFloor = new Promise((r) => setTimeout(r, 900)); // same floor as the door
+  emailStepStatus("Sending your code…", "busy");
+  const spinFloor = new Promise((r) => setTimeout(r, 900));
   try {
     await Promise.all([apiJSON("/api/email/request", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ email }),
     }), spinFloor]);
-    methodsStatus("Check your email for a 6-digit code.", "");
+    emailStepStatus("Check your email for a 6-digit code.", "");
     $("methods-email-form").classList.add("hidden");
     $("methods-email-code-form").classList.remove("hidden");
     $("methods-email-code").focus();
   } catch (err) {
-    methodsStatus(err.message || "Couldn’t send the code — try again.", "error");
+    emailStepStatus(err.message || "Couldn’t send the code — try again.", "error");
   } finally {
     btn.disabled = false;
     btn.classList.remove("loading");
@@ -1242,57 +1439,114 @@ async function methodsEmailVerify(e) {
   e.preventDefault();
   const email = $("methods-email-addr").value.trim();
   const code = $("methods-email-code").value.trim();
+  const proof = freshProof();
+  if (!proof) {
+    // The proof lapsed while the code round-tripped. The code survives —
+    // link mode gates on the proof BEFORE redeeming (email.go) — so run the
+    // confirm step again, then retry this exact verify.
+    pendingProofAction = (p) => finishEmailAdd(email, code, p);
+    openMethodsConfirmStep("That took a little while — confirm it’s you again.");
+    return;
+  }
   const btn = $("methods-email-verify");
   btn.disabled = true;
   btn.classList.add("loading");
-  methodsStatus("Checking your code…", "busy");
+  emailStepStatus("Checking your code…", "busy");
   try {
-    if (methodsEmailMode === "add") {
-      const proof = freshProof();
-      if (!proof) {
-        // The proof lapsed while the code round-tripped. The code survives —
-        // link mode gates on the proof BEFORE redeeming (email.go) — so
-        // re-run the confirm beat and retry this exact verify.
-        pendingProofAction = (p) => submitEmailLink(email, code, p)
-          .catch((err) => methodsStatus(err.message || "That code didn’t work — try again.", "error"));
-        showMethodsConfirm();
-        methodsStatus("That took a little while — confirm it's you again.", "error");
-        return;
-      }
-      await submitEmailLink(email, code, proof);
-    } else {
-      const res = await apiJSON("/api/email/verify", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email, code }),
-      });
-      noteProof(res.proof);
-      // Deliberately NOT adopting res.token — the verify was only the "it's
-      // really you" beat; this tab keeps the session it already has.
-      resetMethodsFlows();
-      methodsStatus("");
-      resumeProofAction();
-    }
-  } catch (err) {
-    methodsStatus(err.message || "That code didn’t work — try again.", "error");
+    await finishEmailAdd(email, code, proof);
   } finally {
     btn.disabled = false;
     btn.classList.remove("loading");
   }
 }
 
-// submitEmailLink posts the link verify. The 409 ("that address already
-// signs in somewhere else") shows verbatim — LATER (#1098's next slice): the
-// account-merge flow hooks in at that refusal.
-async function submitEmailLink(email, code, proof) {
-  await apiJSON("/api/email/verify", {
-    method: "POST",
-    headers: { "Content-Type": "application/json", "X-Ceremony-Proof": proof },
-    body: JSON.stringify({ email, code, link: true }),
-  });
-  resetMethodsFlows();
-  methodsStatus("Email added — you can sign in with it now.", "ok");
-  await loadAnchors();
+// finishEmailAdd posts the link verify and lands the outcome: success goes
+// back to the list with the good news; a refusal shows wherever the person
+// is (the add step, or the list after a confirm-step retry). The 409 ("that
+// address already signs in somewhere else") is verbatim — LATER (#1098's
+// next slice): the account-merge flow hooks in at that refusal.
+async function finishEmailAdd(email, code, proof) {
+  try {
+    await apiJSON("/api/email/verify", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Ceremony-Proof": proof },
+      body: JSON.stringify({ email, code, link: true }),
+    });
+    backToMethodsList("Email added — you can sign in with it now.", "ok");
+  } catch (err) {
+    const msg = (err && err.message) || "That code didn’t work — try again.";
+    if ($("methods-email").classList.contains("hidden")) backToMethodsList(msg, "error");
+    else emailStepStatus(msg, "error");
+  }
+}
+
+// The add-passkey step: one button, so navigator.credentials.create fires
+// inside a fresh tap (Safari drops the activation across a network await).
+// The register options are fetched WITH the proof at step open — that's what
+// makes the new passkey attach to THIS account instead of minting a fresh
+// one (webauthn.go's register/begin).
+let passkeyAddBegin = null;
+
+function openMethodsPasskeyStep() {
+  resetMethodsSteps();
+  showMethodsScreen("methods-passkey");
+  $("methods-passkey-create").focus();
+  prefetchPasskeyAddBegin();
+}
+
+function prefetchPasskeyAddBegin() {
+  const proof = freshProof();
+  if (!proof) return;
+  apiJSON("/api/register/begin", { method: "POST", headers: { "X-Ceremony-Proof": proof } })
+    .then((v) => { passkeyAddBegin = v; })
+    .catch(() => { passkeyAddBegin = null; });
+}
+
+async function addPasskeyCeremony() {
+  const btn = $("methods-passkey-create");
+  btn.disabled = true;
+  passkeyStepStatus("Creating your passkey…", "busy");
+  let begin = passkeyAddBegin;
+  passkeyAddBegin = null; // ceremony options are single-use
+  try {
+    if (!begin) {
+      const proof = freshProof();
+      if (!proof) {
+        // Sat on this step past the window — the confirm step runs again,
+        // then reopens here with fresh proof-carrying options.
+        pendingProofAction = () => openMethodsPasskeyStep();
+        openMethodsConfirmStep("That took a little while — confirm it’s you again.");
+        return;
+      }
+      // The prefetch missed (slow network); fetching here may cost Safari's
+      // activation — the retry tap then uses the fresh prefetch below.
+      begin = await apiJSON("/api/register/begin", { method: "POST", headers: { "X-Ceremony-Proof": proof } });
+    }
+    const reg = await runRegister(begin);
+    noteProof(reg.proof);
+    // When this tab holds the DEK and a blob already exists, wrap it for the
+    // new credential too — the passkey then OPENS the list, not just signs
+    // in. Sealed/anchor tabs (and blob-less accounts — an empty vault save
+    // would trip the creation-eligibility gate, see createPasskey) skip it:
+    // identity-only is still a real way in under the anchor model.
+    if (dekKey && vault && vault.version !== "0" && reg.prf) {
+      try {
+        const kek = await kekFromPRF(reg.prf);
+        vault.keys[reg.credId] = await wrapDEK(dekKey, kek);
+        await saveVault();
+      } catch { /* the passkey works for sign-in; the wrap can land later */ }
+    }
+    backToMethodsList("Passkey added — one tap next time on this device.", "ok");
+  } catch (e) {
+    prefetchPasskeyAddBegin(); // options were spent — ready a retry
+    if (e && e.message === "no-prf") {
+      passkeyStepStatus("This device can’t protect your sign-in here (no PRF support) — try a different device or password manager.", "error");
+    } else {
+      passkeyStepStatus(formatCeremonyError(e, "create"), "error");
+    }
+  } finally {
+    btn.disabled = false;
+  }
 }
 
 // ---- spaces list --------------------------------------------------------------
@@ -2523,7 +2777,7 @@ async function destroyForEveryone() {
   let proof;
   try {
     ({ proof } = await runLogin(loginBegin));
-    noteProof(proof); // fills the confirm-beat pocket (How you sign in)
+    noteProof(proof); // fills the confirm-step pocket (Sign-in options)
   } catch (e) {
     prefetchLogin();
     archiveStatus(friendlyCeremonyError(e, "signin").message, "error");
@@ -2680,20 +2934,23 @@ $("account-menu-btn").addEventListener("click", () => {
   if (accountMenuOpen()) closeAccountMenu(true); else openAccountMenu();
 });
 $("signout").addEventListener("click", signOut);
-// How you sign in (issue #1098): the kebab's methods step and its flows.
+// Sign-in options (issue #1098): the kebab's serial step family. The list's
+// own controls (row kebabs, first-add buttons) are wired per render.
 $("how-signin").addEventListener("click", () => { closeAccountMenu(false); openMethods(); });
 $("methods-back").addEventListener("click", closeMethods);
-$("add-apple").addEventListener("click", startAddApple);
-$("add-email").addEventListener("click", startAddEmail);
+$("methods-confirm-back").addEventListener("click", () => {
+  pendingProofAction = null; // backing out cancels the parked change
+  backToMethodsList("", "", { reload: false });
+});
 $("methods-confirm-passkey").addEventListener("click", confirmMethodsPasskey);
 $("methods-confirm-apple").addEventListener("click", confirmMethodsApple);
-$("methods-confirm-cancel").addEventListener("click", () => {
-  pendingProofAction = null;
-  resetMethodsFlows();
-  methodsStatus("");
-});
+$("methods-cemail-form").addEventListener("submit", cemailSend);
+$("methods-cemail-code-form").addEventListener("submit", cemailVerify);
+$("methods-email-back").addEventListener("click", () => backToMethodsList("", "", { reload: false }));
 $("methods-email-form").addEventListener("submit", methodsEmailSend);
 $("methods-email-code-form").addEventListener("submit", methodsEmailVerify);
+$("methods-passkey-back").addEventListener("click", () => backToMethodsList("", "", { reload: false }));
+$("methods-passkey-create").addEventListener("click", addPasskeyCeremony);
 $("open-create").addEventListener("click", openCreate);
 $("create-back").addEventListener("click", closeCreate);
 $("create-done").addEventListener("click", closeCreate);
