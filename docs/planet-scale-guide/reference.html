@@ -29,7 +29,7 @@
 <dl>
   <dt><code>lchat bootstrap</code></dt>
   <dd>One-time box setup: writes every systemd unit file, creates the <code>lchat</code> system user and the <code>/data</code>, <code>/run/lchat</code>, and certificate-cache directories, mints the root-only control token, enables and starts the router and the hourly update timer. Idempotent — safe to re-run to refresh unit files. Explained in <a href="deploys.html#bootstrap">part 04</a>.</dd>
-  <dt><code>lchat add-instance &lt;host&gt; [--admin-token &lt;tok&gt;] [--hibernate] [--app-store-url &lt;url&gt;] [--home-origin &lt;url&gt;] [--push-relay-url &lt;url&gt;] [--push-relay-token &lt;tok&gt;]</code></dt>
+  <dt><code>lchat add-instance &lt;host&gt; [--admin-token &lt;tok&gt;] [--hibernate] [--home-region &lt;cc&gt;] [--app-store-url &lt;url&gt;] [--home-origin &lt;url&gt;] [--push-relay-url &lt;url&gt;] [--push-relay-token &lt;tok&gt;]</code></dt>
   <dd>Creates a space: mints (or, with <code>--admin-token</code>, imports) the admin token, writes <code>/data/&lt;host&gt;.env</code>, registers the route, points the version link, starts and health-checks the unit (skipped with <code>--hibernate</code>), reloads the router, warms the certificate, and prints the one-time setup link and the admin link. Explained in <a href="spaces.html#adding-manual">part 05</a>.</dd>
   <dt><code>lchat add-service &lt;host&gt; --socket &lt;path&gt;</code></dt>
   <dd>Registers a <code>service</code>-kind route (home server, push relay, cloud provisioner, or any third-party backend) after verifying the socket answers. No unit is created and no version is tracked — the router only forwards. Explained in <a href="processes.html#sibling-services">part 03</a>.</dd>
@@ -47,6 +47,8 @@
   <dd>Prints the registry: HOST, KIND, STATUS, VERSION, HIBERNATE, REPLICATION, SOCKET, plus a <code>last error</code> line for any failed row. The first stop for &ldquo;what does this box think it is serving?&rdquo;.</dd>
   <dt><code>lchat mesh-seed &lt;peer-url&gt;</code></dt>
   <dd>Run on an existing mesh box, pointed at a newly joined one: bulk-replicates every in-scope hibernating route to the peer in one pass, authenticated by <code>LCHAT_MESH_TOKEN</code>. The one-time catch-up step of <a href="mesh.html#add-box">adding a box to the mesh</a>. <a href="mesh.html#mesh-replication">Part 07</a>.</dd>
+  <dt><code>lchat relocate &lt;host&gt; --to &lt;region&gt; [--dst-bucket &lt;b&gt;] [--move-dns --dns-target &lt;ipv4&gt;]</code></dt>
+  <dd>Move a hibernating space to another region without changing its address: copies its store to the destination region (a no-op on a shared bucket), flips <code>home_region</code>, and re-fans-out the route so the mesh re-homes it. The <a href="hibernation.html#the-lease">lease</a> keeps a single writer throughout. Run on a mesh box with <code>/data/router.env</code> sourced. <a href="mesh.html#relocate">Part 07</a>.</dd>
   <dt><code>lchat admin-link &lt;host&gt;</code> / <code>lchat setup-invite &lt;host&gt;</code></dt>
   <dd>Recover the admin link (from the environment file — the only plaintext copy of the token) / mint a fresh one-time setup invite.</dd>
 </dl>
@@ -94,12 +96,14 @@
   <tr><td><code>LCHAT_FALLBACK_URL</code></td><td>unset (404)</td><td>Redirect target for unknown hostnames.</td></tr>
   <tr><td><code>LCHAT_WILDCARD_DOMAINS</code></td><td>unset</td><td>Comma list of domains to hold wildcard certificates for (needs the next variable). <a href="router.html#dns01">Part 02</a>.</td></tr>
   <tr><td><code>LCHAT_DNSIMPLE_TOKEN</code></td><td>unset</td><td>DNS-provider API token used for wildcard issuance.</td></tr>
+  <tr><td><code>LCHAT_DNS_PROVIDER</code></td><td><code>dnsimple</code></td><td>DNS-01 backend for wildcard issuance: <code>dnsimple</code> (default, needs the token above) or <code>route53</code> (additive AWS off-ramp — authenticates via the box&rsquo;s own AWS role/user scoped to one zone, no token on disk). <a href="mesh.html#region-neutral">Part 07</a>.</td></tr>
   <tr><td><code>LCHAT_HIBERNATE_BUCKET</code></td><td>unset (activator off)</td><td>The hibernation bucket — the activator&rsquo;s master switch. <a href="hibernation.html#activator-config">Part 06</a>.</td></tr>
   <tr><td><code>LCHAT_HIBERNATE_REGION</code> / <code>LCHAT_HIBERNATE_PREFIX</code></td><td>empty</td><td>Bucket region / key prefix.</td></tr>
   <tr><td><code>LCHAT_HIBERNATE_IDLE</code></td><td><code>15m</code></td><td>Idle window before sleep (a duration such as <code>15m</code> or <code>90s</code>; must be positive).</td></tr>
   <tr><td><code>LCHAT_MESH_SELF</code></td><td>unset (mesh off)</td><td>This box&rsquo;s peer-reachable base URL — the mesh&rsquo;s master switch. <a href="mesh.html#mesh-config">Part 07</a>.</td></tr>
   <tr><td><code>LCHAT_MESH_DOMAINS</code></td><td>unset</td><td>Comma list of domains whose hosts participate in mesh placement. Required whenever <code>LCHAT_MESH_SELF</code> is set.</td></tr>
   <tr><td><code>LCHAT_MESH_TOKEN</code></td><td>unset</td><td>Shared secret authenticating route replication between mesh members. Required whenever <code>LCHAT_MESH_SELF</code> is set; identical on every box. <a href="mesh.html#mesh-config">Part 07</a>.</td></tr>
+  <tr><td><code>LCHAT_MESH_REGION</code></td><td>unset (agnostic)</td><td>This box&rsquo;s placement region label (e.g. <code>ie</code>) — advertised in the heartbeat body; the mesh owns a space on a box whose region matches its <code>home_region</code>. Distinct from <code>LCHAT_BOX_REGION</code> (that is the dashboard display string). <a href="mesh.html#region-placement">Part 07</a>.</td></tr>
   <tr><td><code>LCHAT_BOX_REGION</code></td><td>unset (omitted)</td><td>This box&rsquo;s coarse continent + country string, published to peers over the mesh stats channel for the Fleet dashboard&rsquo;s <code>region</code> field (e.g. &ldquo;EU &middot; Finland&rdquo;) — never a city, datacenter, IP, or hostname. <a href="operations.html#observability">Part 08</a>.</td></tr>
 </table>
 </div>
@@ -136,6 +140,8 @@
   <tr><th>Variable</th><th>Default</th><th>Meaning</th></tr>
   <tr><td><code>LCHAT_ADMIN_TOKEN</code></td><td>required</td><td>Gates the caller-token minting API.</td></tr>
   <tr><td><code>LCHAT_CLOUD_BASE_DOMAIN</code></td><td>required</td><td>Domain new spaces are created under (needs wildcard DNS).</td></tr>
+  <tr><td><code>LCHAT_CLOUD_REGION</code></td><td>unset (agnostic)</td><td>Stamps each newly-provisioned space&rsquo;s <code>home_region</code>, so it is placed in this region from first wake. <a href="mesh.html#region-neutral">Part 07</a>.</td></tr>
+  <tr><td><code>LCHAT_CLOUD_ID_LEDGER</code></td><td><code>0</code> (local ids)</td><td>When truthy, mint hostnames from the shared S3-backed global id counter (so region-neutral names never collide across regions) instead of the local DB primary key. Explicit opt-in: enabling it for a namespace that already has spaces needs the counter seeded above the current max first. <a href="mesh.html#region-neutral">Part 07</a>.</td></tr>
   <tr><td><code>LCHAT_CLOUD_QUOTA</code></td><td>3</td><td>Free spaces each requesting user may hold at once.</td></tr>
   <tr><td><code>LCHAT_CLOUD_MAX_CREATES_PER_DAY</code></td><td>0 (uncapped)</td><td>Fleet-wide daily creation circuit breaker.</td></tr>
   <tr><td><code>LCHAT_CLOUD_REAP_AFTER_DAYS</code></td><td>0 (reaper off)</td><td>Age before a never-claimed space is reclaimable. <a href="spaces.html#reaper">Part 05</a>.</td></tr>
