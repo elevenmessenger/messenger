@@ -58,6 +58,18 @@
   }
   @keyframes btn-spin { to { transform: rotate(360deg); } }
   @media (prefers-reduced-motion: reduce) { button.loading::after { animation: none; } }
+  /* A brief working beat for meaningful transitions that are technically
+     instant (sign out): the card holds with a ring so the change reads as
+     an event, not a glitch. Case-by-case, per the project memory. */
+  main.card.waiting > * { visibility: hidden; }
+  main.card.waiting::after {
+    content: ""; position: absolute; inset: 0; margin: auto;
+    width: 22px; height: 22px; border-radius: 50%;
+    border: 3px solid color-mix(in srgb, var(--accent) 30%, transparent);
+    border-top-color: var(--accent);
+    animation: btn-spin .8s linear infinite;
+  }
+  @media (prefers-reduced-motion: reduce) { main.card.waiting::after { animation: none; } }
   /* Tapping Apple clears the stage: everything but the spinning button fades
      away, so the wait for the sheet is just the button at work. The pressed
      button wears .loading, and the door can be on the main card OR the

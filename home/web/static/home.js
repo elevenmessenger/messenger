@@ -3389,7 +3389,18 @@ $("account-menu-btn").addEventListener("pointerdown", () => { kebabPointerOpen =
 $("account-menu-btn").addEventListener("click", () => {
   if (accountMenuOpen()) closeAccountMenu(true); else openAccountMenu();
 });
-$("signout").addEventListener("click", signOut);
+// Sign out is technically instant (local state clears) — the ~700ms beat
+// makes it read as the event it is (Paul's rule: meaningful transitions
+// earn a working state; case-by-case, not universal).
+$("signout").addEventListener("click", () => {
+  closeAccountMenu(false);
+  const card = document.querySelector("main.card");
+  card.classList.add("waiting");
+  setTimeout(() => {
+    card.classList.remove("waiting");
+    signOut();
+  }, 700);
+});
 // Sign-in options (issue #1098): the kebab's serial step family. The list's
 // own controls (row kebabs, first-add buttons) are wired per render.
 $("how-signin").addEventListener("click", () => { closeAccountMenu(false); openMethods(); });
