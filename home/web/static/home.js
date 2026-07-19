@@ -217,9 +217,9 @@ async function saveVault() {
 // door mid-code-round-trip only confuses. The passkey controls additionally
 // stay off in a browser with no WebAuthn (the Apple/email doors still work).
 function setSignedOutBusy(busy) {
-  for (const id of ["apple-signin", "google-signin", "microsoft-signin", "email-signin",
-    "email-send", "email-verify", "other-ways", "otherways-apple", "otherways-google",
-    "otherways-microsoft", "otherways-email"]) $(id).disabled = busy;
+  for (const id of ["apple-signin", "google-signin", "microsoft-signin", "github-signin",
+    "email-signin", "email-send", "email-verify", "other-ways", "otherways-apple",
+    "otherways-google", "otherways-microsoft", "otherways-github", "otherways-email"]) $(id).disabled = busy;
   for (const id of ["signin", "create-passkey", "unlock-passkey", "otherways-passkey"]) {
     $(id).disabled = busy || !window.PublicKeyCredential;
   }
@@ -254,8 +254,11 @@ const DOORS = {
   passkey: true,
   google: true,     // Android/ChromeOS's platform door (client id below)
   microsoft: true,  // Windows's platform door (client id below)
-  github: false,    // all-ways only ("for the nerds") — never a platform default
+  github: false,    // set below — lit by the page's per-instance client id
 };
+const GITHUB_CLIENT_ID =
+  (document.querySelector('meta[name="github-client-id"]') || {}).content || "";
+DOORS.github = !!GITHUB_CLIENT_ID && GITHUB_CLIENT_ID !== "__GITHUB_CLIENT_ID__";
 
 // platformDefault picks the door for a browser with no last-used marker: the
 // OS vendor's account, since that's the one a person most likely holds.
@@ -294,6 +297,8 @@ function composeCard() {
   const primary = primaryDoor();
   const apple = $("apple-signin"), email = $("email-signin"), passkey = $("signin");
   const google = $("google-signin"), microsoft = $("microsoft-signin");
+  const github = $("github-signin");
+  github.classList.toggle("hidden", primary !== "github");
   apple.classList.toggle("hidden", primary !== "apple");
   google.classList.toggle("hidden", primary !== "google");
   microsoft.classList.toggle("hidden", primary !== "microsoft");
@@ -304,7 +309,7 @@ function composeCard() {
   passkey.className = primary === "passkey" ? "" : "passkey-link hidden";
   // DOM order is focus order: the one door, then the link. append MOVES the
   // existing (already-wired) nodes; hidden doors stay parked, unfocusable.
-  $("main-doors").append({ apple, email, passkey, google, microsoft }[primary], $("other-ways"));
+  $("main-doors").append({ apple, email, passkey, google, microsoft, github }[primary], $("other-ways"));
 }
 
 async function signIn() {
@@ -618,6 +623,17 @@ const GOOGLE_CLIENT_ID =
   "981276018948-b4cr3ctqi6cr9e8rs2fmqouip1hmd9iq.apps.googleusercontent.com";
 const MICROSOFT_CLIENT_ID = "25874cf3-213c-4124-9641-65de8a513787";
 const OIDC_WEB = {
+  github: {
+    display: "GitHub",
+    verify: "/api/oidc/github/verify",
+    // Code flow, not OIDC: no nonce; the server exchanges the code with
+    // the secret it holds (github.go) and answers the same contract.
+    payload: (cred) => ({ code: cred }),
+    authorize: (st) => "https://github.com/login/oauth/authorize" +
+      "?client_id=" + encodeURIComponent(GITHUB_CLIENT_ID) +
+      "&redirect_uri=" + encodeURIComponent(location.origin + "/oidc/return") +
+      "&state=" + encodeURIComponent(st),
+  },
   microsoft: {
     display: "Microsoft",
     verify: "/api/oidc/microsoft/verify",
@@ -676,14 +692,18 @@ function startOidcSignIn(provider, e, opts = {}) {
 // finishOidc — finishSiwa's twin against /api/oidc/{provider}/verify: the
 // same one-verifier answer (token + proof), the same anchor-session landing
 // under the waiting face.
-async function finishOidc(rec, idToken, backToMethods = false, intentStr = "") {
+function oidcPayload(p, cred, rec) {
+  return p.payload ? p.payload(cred) : { identity_token: cred, nonce: rec.nonce };
+}
+
+async function finishOidc(rec, cred, backToMethods = false, intentStr = "") {
   const p = OIDC_WEB[rec.provider];
   setStatus("Confirming it’s you…", "busy");
   try {
     const res = await apiJSON(p.verify, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ identity_token: idToken, nonce: rec.nonce }),
+      body: JSON.stringify(oidcPayload(p, cred, rec)),
     });
     noteProof(res.proof);
     markSignedIn(rec.provider);
@@ -717,7 +737,7 @@ async function finishOidc(rec, idToken, backToMethods = false, intentStr = "") {
 // the stashed proof). The 409's combine offer is deliberately NOT wired for
 // OIDC providers yet — the combine prove step speaks Apple and email today;
 // the refusal shows verbatim and combining goes via those doors.
-async function finishOidcLink(rec, idToken, markRaw) {
+async function finishOidcLink(rec, cred, markRaw) {
   const p = OIDC_WEB[rec.provider];
   let mark = null;
   try { mark = JSON.parse(markRaw); } catch { /* mangled marker — treat as lapsed */ }
@@ -729,7 +749,7 @@ async function finishOidcLink(rec, idToken, markRaw) {
       const res = await fetch(p.verify, {
         method: "POST",
         headers: { "Content-Type": "application/json", "X-Ceremony-Proof": mark.proof },
-        body: JSON.stringify({ identity_token: idToken, nonce: rec.nonce, link: true }),
+        body: JSON.stringify({ ...oidcPayload(p, cred, rec), link: true }),
       });
       if (res.ok) {
         outcome = { msg: p.display + " is now a way into your account.", kind: "ok" };
@@ -1142,6 +1162,8 @@ const METHOD_KINDS = [
     enabled: () => DOORS.google, start: (e) => startAddGoogle(e) },
   { kind: "microsoft", name: "Microsoft", first: "Add Microsoft",
     enabled: () => DOORS.microsoft, start: (e) => startAddOidc("microsoft", e) },
+  { kind: "github", name: "GitHub", first: "Add GitHub",
+    enabled: () => DOORS.github, start: (e) => startAddOidc("github", e) },
   { kind: "email", name: "Email", first: "Add email",
     enabled: () => DOORS.email, start: (e) => startAddEmail(e) },
 ];
@@ -1208,7 +1230,7 @@ function intentToken(intent) {
   return intent.kind; // add-email | add-passkey | add-apple
 }
 function parseIntentToken(s) {
-  if (["add-email", "add-passkey", "add-apple", "add-google", "add-microsoft"].includes(s)) return { kind: s };
+  if (["add-email", "add-passkey", "add-apple", "add-google", "add-microsoft", "add-github"].includes(s)) return { kind: s };
   const m = /^remove:([^:]+):(.+)$/.exec(s || "");
   return m ? { kind: "remove", anchorKind: m[1], id: m[2] } : null;
 }
@@ -1222,6 +1244,7 @@ function runIntent(intent, proof) {
     case "add-apple": startAddApple(null); return; // pocket is fresh — straight to Apple in link mode
     case "add-google": startAddOidc("google", null); return;
     case "add-microsoft": startAddOidc("microsoft", null); return;
+    case "add-github": startAddOidc("github", null); return;
     case "verify-email":
       // In-memory only (never serialized): retry the exact typed code — it
       // survived, link mode gates on the proof BEFORE redeeming (email.go).
@@ -3623,6 +3646,7 @@ $("unlock-passkey").addEventListener("click", () => signIn().catch(onSignInError
 $("apple-signin").addEventListener("click", startAppleSignIn);
 $("google-signin").addEventListener("click", (e) => startOidcSignIn("google", e));
 $("microsoft-signin").addEventListener("click", (e) => startOidcSignIn("microsoft", e));
+$("github-signin").addEventListener("click", (e) => startOidcSignIn("github", e));
 // The instant the Apple confirmation proceeds, this page navigates away —
 // the waiting face covers whatever frames remain (bfcache return releases it).
 window.addEventListener("pagehide", engageSiwaCover);
@@ -3647,6 +3671,7 @@ $("otherways-back").addEventListener("click", closeOtherWays);
 $("otherways-apple").addEventListener("click", startAppleSignIn);
 $("otherways-google").addEventListener("click", (e) => startOidcSignIn("google", e));
 $("otherways-microsoft").addEventListener("click", (e) => startOidcSignIn("microsoft", e));
+$("otherways-github").addEventListener("click", (e) => startOidcSignIn("github", e));
 $("otherways-email").addEventListener("click", openEmailDoor);
 $("otherways-passkey").addEventListener("click", () => signIn().catch(onSignInError));
 
@@ -3714,6 +3739,33 @@ if (!siwaBooting) {
   }
 }
 
+// The code-flow return leg (GitHub) lands as #oauth=<code>&state=web.<r>
+// (github.go's GET trampoline). Same one-shot consumption; the code is
+// single-use and worthless without the server-held secret either way.
+let oauthBooting = false; // claims the boot — the cold-open path below stands down
+if (!siwaBooting && !oidcBooting) {
+  const m = location.hash.match(/^#oauth=([^&]*)&state=([^&]*)$/);
+  if (m) {
+    oauthBooting = true;
+    history.replaceState(null, "", location.pathname + location.search);
+    let rec = null;
+    try { rec = JSON.parse(sessionStorage.getItem("home_oidc_state") || "null"); } catch { /* mangled */ }
+    sessionStorage.removeItem("home_oidc_state");
+    const linkMark = sessionStorage.getItem("home_siwa_link");
+    const methodsIntent = sessionStorage.getItem("home_methods_intent") || "";
+    sessionStorage.removeItem("home_siwa_link");
+    sessionStorage.removeItem("home_methods_return");
+    sessionStorage.removeItem("home_methods_intent");
+    if (rec && rec.state && OIDC_WEB[rec.provider] && decodeURIComponent(m[2]) === rec.state) {
+      if (linkMark) finishOidcLink(rec, decodeURIComponent(m[1]), linkMark);
+      else finishOidc(rec, decodeURIComponent(m[1]), false, methodsIntent);
+    } else {
+      finishHomeLoader({ immediate: true });
+      setStatus("That sign-in didn’t start here — try again.", "error");
+    }
+  }
+}
+
 // The mail's magic link (email.go) lands here as #email=<address>&code=<6
 // digits> — the same values the mail asks you to type, riding the fragment,
 // which never reaches any server. It runs the ordinary /api/email/verify, so
@@ -3722,7 +3774,7 @@ if (!siwaBooting) {
 // hash clears before the verify, so a reload can't rerun the (single-use
 // anyway) code.
 let emailLinkBooting = false; // claims the boot — the cold-open path below stands down
-if (!siwaBooting && !oidcBooting && location.hash.indexOf("#email=") === 0) {
+if (!siwaBooting && !oidcBooting && !oauthBooting && location.hash.indexOf("#email=") === 0) {
   emailLinkBooting = true;
   // The pre-paint gate already put the waiting face up (html.siwa-wait) —
   // the clean card never shows.
@@ -3852,7 +3904,7 @@ if (state.token && state.dek) {
     } catch { /* token or DEK went stale; the button still works */ }
     finally { finishHomeLoader(); }
   })();
-} else if (!siwaBooting && !oidcBooting && !emailLinkBooting) {
+} else if (!siwaBooting && !oidcBooting && !oauthBooting && !emailLinkBooting) {
   // The cold open (stay signed in, Option A): no tab session, but a live
   // persisted token in localStorage. Adopt it and land exactly like an anchor
   // sign-in — the sealed prompt when a blob exists, the empty list when not;
