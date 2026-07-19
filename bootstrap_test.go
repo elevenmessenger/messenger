@@ -74,8 +74,19 @@ func TestEmbeddedCollectors(t *testing.T) {
 func TestWriteCollectorFiles(t *testing.T) {
 	appDir := t.TempDir()
 	unitDir := t.TempDir()
+	dataDir := t.TempDir()
 
-	writeCollectorFiles(appDir, unitDir)
+	writeCollectorFiles(appDir, unitDir, dataDir)
+
+	// The collectors' state dirs must exist before their units first start: a
+	// missing ReadWritePaths target fails the unit's namespace setup — even its
+	// `+`-prefixed ExecStartPre mkdir (the first-real-run failure, 2026-07-19).
+	for _, d := range []string{"ssh-ledger", "hardening"} {
+		info, err := os.Stat(filepath.Join(dataDir, d))
+		if err != nil || !info.IsDir() {
+			t.Errorf("collector state dir %s not created: %v", d, err)
+		}
+	}
 
 	// Scripts: present, executable, and byte-identical to the embedded source.
 	for _, tc := range []struct {
