@@ -113,6 +113,19 @@
   #vault-sealed { margin-top: 6px; }
   #vault-sealed button { width: 100%; }
   /* The reassurance sits OUTSIDE the card, under it. */
+  /* The invite card is a guest, not the host: veiled with the rest during
+     boot/compose, and its fade TRAILS the main card's reveal by a beat. */
+  html.booting .invite-card, html.composing .invite-card { opacity: 0; }
+  .invite-card {
+    transition: opacity .4s ease .35s;
+    background: var(--panel); border: 1px solid var(--border);
+    border-radius: 18px; padding: 16px 20px; width: 100%; max-width: 420px;
+    box-shadow: 0 8px 24px var(--shadow); margin: 14px auto 0;
+    text-align: center; color: var(--muted); font-size: 14px; line-height: 1.5;
+  }
+  .invite-card p { margin: 0; }
+  body:has(#vault.hidden) .invite-card { display: none; }
+  .invite-card.hidden { display: none; }
   .cookie-ask { text-align: center; margin: 8px 0 0; }
   .cookie-ask button {
     background: none; border: none; padding: 4px 8px; cursor: pointer;
@@ -940,6 +953,11 @@
 <p class="reassure" id="reassure">No signup required, we don't store your email
   or any personal details. We can't spam what we don't have.</p>
 <p class="cookie-ask"><button id="cookie-ask" type="button">Where's the cookie banner?</button></p>
+<!-- The invite-only pitch: its own quiet card below the main one, shown only
+     for a signed-in, truly-empty account (renderSpaces toggles it). -->
+<aside id="invite-note" class="invite-card hidden">
+  <p>🎉 Need an invite? Ask your socials!</p>
+</aside>
 <dialog id="cookie-dialog" aria-labelledby="cookie-title">
   <h2 id="cookie-title">There isn't one.</h2>
   <p>There are no cookies. We're not tracking you. We don't want your data.</p>
