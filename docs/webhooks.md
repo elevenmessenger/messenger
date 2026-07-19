@@ -162,7 +162,9 @@ re-ingesting.
   webhook targeting the space thread can only reach a space-placed app. This is
   the single most common "my app sees nothing" — it is a routing mistake, not a
   bug. Pointing every webhook at the space instead *sounds* tidier (one
-  readable log) but silently makes group-placed consumers impossible.
+  readable log) but silently makes group-placed consumers impossible. Removing
+  that coupling entirely — one topic in, apps anywhere subscribing to it — is
+  designed in **`docs/webhook-bus.md`** (not built).
   - **Space-wide reachability caveat.** A space consumer's persistent sidebar
     "band" row appears only once the app is space-INSTALLED, and that install
     doorway (the space Apps sheet) is gated behind `PLACES_UI`
