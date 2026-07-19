@@ -14,24 +14,20 @@ import {
   wrapThreadKey,
 } from "/static/crypto.js";
 import { parseInviteFragment } from "/static/invite.js";
+import { appSchemeFrom } from "/static/ui.js";
 
 const SESSION_KEY = "lchat_session";
 const card = document.getElementById("card");
 const loader = document.getElementById("app-loading");
 
-// Which app scheme "Open in the app" fires. A page cannot DETECT installed
-// apps (deliberately — anti-fingerprinting), so the shipped scheme is the
-// only product answer; dev alts register suffixed schemes
-// (elevenmessenger.alt-<slug>, ios/project.yml) and a developer aims the
-// button at one with
-//   localStorage.lchat_app_scheme = "elevenmessenger.alt-dek"
-// — validated to our prefix, anything else falls back to the shipped app.
+// Which app scheme "Open in the app" fires — ui.js's appSchemeFrom (the
+// dev-alt override rides localStorage.lchat_app_scheme; see that helper).
 function appScheme() {
   try {
-    const s = localStorage.getItem("lchat_app_scheme") || "";
-    if (/^elevenmessenger(\.alt-[a-z0-9-]{1,32})?$/.test(s)) return s;
-  } catch { /* no storage — the shipped app */ }
-  return "elevenmessenger";
+    return appSchemeFrom(localStorage.getItem("lchat_app_scheme") || "");
+  } catch {
+    return "elevenmessenger"; // no storage — the shipped app
+  }
 }
 
 // The ONE loading state: the same full-screen loader the app uses. It covers

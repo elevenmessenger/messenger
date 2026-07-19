@@ -28,6 +28,7 @@ import {
   TEXT_SIZES,
   DEFAULT_TEXT_SIZE,
   appReloadMessage,
+  appSchemeFrom,
 } from "../web/static/ui.js";
 
 let failures = 0;
@@ -434,6 +435,16 @@ await test("appReloadMessage names what actually changed, not a blanket 'new app
   assert.equal(appReloadMessage("updated"), "App updated.");
   assert.equal(appReloadMessage("removed"), "Apps changed.");
   assert.equal(appReloadMessage(undefined), "Apps changed."); // older server, no kind sent
+});
+
+await test("appSchemeFrom: the shipped scheme and dev alts pass, junk falls back", () => {
+  assert.equal(appSchemeFrom("elevenmessenger"), "elevenmessenger");
+  assert.equal(appSchemeFrom("elevenmessenger.alt-dek"), "elevenmessenger.alt-dek");
+  assert.equal(appSchemeFrom("elevenmessenger.alt-dev2"), "elevenmessenger.alt-dev2");
+  for (const junk of ["", "https", "evil", "elevenmessengerx", "elevenmessenger.alt-",
+    "elevenmessenger.alt-UPPER", "elevenmessenger.alt-" + "x".repeat(33), null, undefined, 7]) {
+    assert.equal(appSchemeFrom(junk), "elevenmessenger", `junk ${JSON.stringify(junk)} falls back`);
+  }
 });
 
 console.log(failures === 0 ? "\nALL PASSED" : `\n${failures} FAILED`);
