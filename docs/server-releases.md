@@ -307,8 +307,11 @@ mirror can only cause a refusal, not an install.
 
 ```sh
 # per session: fetch the seed from Bitwarden into the environment — it never
-# touches disk, and one fetch covers a whole publish && promote chain
-export LCHAT_RELEASE_KEY="$(bw get password "Eleven Messenger server release signing key")"
+# touches disk, and one fetch covers a whole publish && promote chain. The
+# item has no password field; the seed is its hidden custom field (the only
+# long value, which is what the jq picks out).
+export LCHAT_RELEASE_KEY="$(bw get item "Eleven Messenger server release signing key" \
+  | jq -r '.fields[]? | select((.value|length)>40).value' | head -1)"
 
 # cut a release from clean main and point edge at it
 ./deploy/release-server.sh publish "what changed, one line"
