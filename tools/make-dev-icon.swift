@@ -1,27 +1,40 @@
 #!/usr/bin/swift
-// 🤖 Regenerates the Mac dev-alt icon set (AppIconDev.appiconset) from the
-// canonical app icon: the SAME purple "11" tile, hue-rotated to orange, so a
-// dev build is unmistakable in the Dock without inventing a new mark
-// (CLAUDE.md: never hand-roll a substitute glyph). Run from the repo root:
+// 🤖 Regenerates a Mac dev-alt icon set from the canonical app icon: the
+// SAME purple "11" tile, hue-rotated so a dev build is unmistakable in the
+// Dock without inventing a new mark (CLAUDE.md: never hand-roll a
+// substitute glyph). Two variants: "dev" (orange, the default) and "live"
+// (green — the convention for a dev build aimed at PRODUCTION home, so two
+// running alts with different aims never share an icon). Run from the repo
+// root:
 //
-//   swift tools/make-dev-icon.swift
+//   swift tools/make-dev-icon.swift          # AppIconDev (orange)
+//   swift tools/make-dev-icon.swift live     # AppIconDevLive (green)
 //
 // Committed output; re-run only if the canonical icon changes.
 import AppKit
 import CoreImage
 
+// Purple sits ~253°; orange ~30° (-220°), green ~130° (-123°). White and
+// near-white (the "11") are hue-less, so they ride through untouched.
+let variants: [String: (set: String, angle: Double)] = [
+    "dev": ("AppIconDev", -220.0),
+    "live": ("AppIconDevLive", -123.0),
+]
+let name = CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : "dev"
+guard let variant = variants[name] else {
+    fatalError("unknown variant \(name) — expected: \(variants.keys.sorted().joined(separator: ", "))")
+}
+
 let src = "ios/LChatMac/Assets.xcassets/AppIcon.appiconset/icon_1024.png"
-let outDir = "ios/LChatMac/Assets.xcassets/AppIconDev.appiconset"
+let outDir = "ios/LChatMac/Assets.xcassets/\(variant.set).appiconset"
 
 guard let image = CIImage(contentsOf: URL(fileURLWithPath: src)) else {
     fatalError("can't read \(src) — run from the repo root")
 }
 
-// Purple sits ~253°, orange ~30°: rotate the hue down to orange. White
-// and near-white (the "11") are hue-less, so they ride through untouched.
 let hue = CIFilter(name: "CIHueAdjust", parameters: [
     kCIInputImageKey: image,
-    kCIInputAngleKey: NSNumber(value: -220.0 * .pi / 180.0),
+    kCIInputAngleKey: NSNumber(value: variant.angle * .pi / 180.0),
 ])!
 guard let tinted = hue.outputImage else { fatalError("hue adjust failed") }
 

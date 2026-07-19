@@ -657,9 +657,13 @@ Simple command-line interface for common dev tasks. Run from anywhere in the rep
 
 All build and test commands are thin wrappers around the underlying toolchain (xcodebuild, go, npm). The `dev` subcommands orchestrate the dev server (`tools/lchat-dev-up.mjs`) and app seeding scripts. The `run` commands automatically build if needed, so you can skip the explicit build step. **Reuse and extend this as the single entry point for all dev workflows** — don't hand-roll xcodebuild invocations or embed them in Claude prompts. When adding new dev commands, document them here and in the script's usage header.
 
-🤖 **Dev alts (`./tools/dev alt [slug]`)** build the same LChatMac target under an
+🤖 **Dev alts (`./tools/dev alt [slug] [--icon live]`)** build the same LChatMac
+target under an
 alternate identity — bundle id `…messenger.mac.alt-<slug>`, name "Eleven Dev",
-the orange dev icon (`AppIconDev`, regenerate with `swift tools/make-dev-icon.swift`),
+the orange dev icon (`AppIconDev`; `--icon live` picks the green `AppIconDevLive`
+— the convention for an alt aimed at PRODUCTION home, so two alts with
+different aims never share an icon; regenerate either with
+`swift tools/make-dev-icon.swift [live]`),
 Sparkle auto-checks off — so a dev build runs **beside** the Sparkle-updated app
 instead of replacing it. The keychain access group is unchanged, so an alt sees
 the signed-in spaces: **it's the real account, not a sandbox** (and while it
