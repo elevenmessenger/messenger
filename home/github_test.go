@@ -128,3 +128,55 @@ func TestGithubReturnTrampoline(t *testing.T) {
 		t.Fatalf("native state location: %q", loc)
 	}
 }
+
+// The regression Paul hit live: the github anchor stored fine (and merges
+// moved it) but the listing/removal surfaces spoke only oidcProviderNames,
+// so it was invisible and un-removable. Pin the whole loop: sign in, LIST
+// the anchor, and confirm the removal ROUTE recognizes the kind (the
+// last-method 409 — not the unknown-kind 400).
+func TestGithubAnchorListsAndRoutesRemoval(t *testing.T) {
+	ts, s := githubServer(t, 9001)
+	var signin struct {
+		Token string `json:"token"`
+		Proof string `json:"proof"`
+	}
+	resp := githubVerifyReq(t, ts, nil, map[string]any{"code": "good"})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("sign-in: got %d", resp.StatusCode)
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&signin); err != nil {
+		t.Fatal(err)
+	}
+
+	resp = do(t, "GET", ts.URL+"/api/anchors", signin.Token, nil, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("list: got %d", resp.StatusCode)
+	}
+	var listing struct {
+		Anchors []struct {
+			Kind string `json:"kind"`
+			ID   string `json:"id"`
+		} `json:"anchors"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&listing); err != nil {
+		t.Fatal(err)
+	}
+	ghID := ""
+	for _, a := range listing.Anchors {
+		if a.Kind == "github" {
+			ghID = a.ID
+		}
+	}
+	if ghID == "" {
+		t.Fatalf("github anchor missing from listing: %+v", listing.Anchors)
+	}
+	_ = s
+
+	// Its removal must ROUTE (the one method on the account → the
+	// last-method 409, never the unknown-kind 400).
+	resp = do(t, "DELETE", ts.URL+"/api/anchors/github/"+ghID, signin.Token,
+		map[string]string{"X-Ceremony-Proof": signin.Proof}, nil)
+	if resp.StatusCode != http.StatusConflict {
+		t.Fatalf("remove route: got %d, want 409 (last method)", resp.StatusCode)
+	}
+}

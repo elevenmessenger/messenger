@@ -73,6 +73,14 @@ const (
 // own routes and its own siwa_anchors rows.
 var oidcProviderNames = []string{"google", "microsoft"}
 
+// oidcAnchorKinds is the ANCHOR namespace over the oidc tables — the
+// verifier-table providers plus GitHub, whose door is the code-exchange
+// path (github.go) but whose anchors store identically. The listing and
+// removal surfaces speak this set, so a github anchor is visible and
+// removable like any other (its invisibility after Paul's first combine
+// was exactly this list missing github).
+var oidcAnchorKinds = append(append([]string{}, oidcProviderNames...), "github")
+
 var oidcHTTP = &http.Client{Timeout: 10 * time.Second}
 
 // oidcProvider is one table row: everything that differs between the doors.
