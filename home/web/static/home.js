@@ -437,6 +437,7 @@ function releaseApplePending() {
   try {
     sessionStorage.removeItem("home_siwa_link");
     sessionStorage.removeItem("home_methods_return");
+    sessionStorage.removeItem("home_methods_intent");
   } catch { /* nothing stored */ }
 }
 
@@ -461,13 +462,17 @@ function startAppleSignIn(e, opts = {}) {
   // The methods step's round-trip markers ride sessionStorage beside the
   // state: linkProof turns the #siwa= return into "add Apple to MY account"
   // (link:true + the stashed proof), methodsReturn routes a confirm-with-
-  // Apple sign-in straight back to the step. Set fresh or CLEARED per trip,
-  // so a stale marker from an abandoned attempt can never misroute later.
+  // Apple sign-in straight back to the step, and intent is the serialized
+  // in-progress change (intentToken) so the return RESUMES it instead of
+  // landing on the bare list. Set fresh or CLEARED per trip, so a stale
+  // marker from an abandoned attempt can never misroute later.
   try {
     if (opts.linkProof) sessionStorage.setItem("home_siwa_link", JSON.stringify(opts.linkProof));
     else sessionStorage.removeItem("home_siwa_link");
     if (opts.methodsReturn) sessionStorage.setItem("home_methods_return", "1");
     else sessionStorage.removeItem("home_methods_return");
+    if (opts.intent) sessionStorage.setItem("home_methods_intent", opts.intent);
+    else sessionStorage.removeItem("home_methods_intent");
   } catch { /* no storage — the return leg lands as a plain sign-in */ }
   sessionStorage.setItem("home_siwa_state", st);
   location.href = "https://appleid.apple.com/auth/authorize" +
@@ -484,7 +489,7 @@ function startAppleSignIn(e, opts = {}) {
 // pre-paint waiting face (smoke + ring, html.siwa-wait) is up the whole time;
 // verify success earns the arrival: ring gives way to the Eleven lockup,
 // a beat to land, then the cover lifts as the spaces screen slides up.
-async function finishSiwa(idToken, backToMethods = false) {
+async function finishSiwa(idToken, backToMethods = false, intentStr = "") {
   setStatus("Confirming it’s you…", "busy");
   try {
     const res = await apiJSON("/api/siwa/verify", {
@@ -497,6 +502,14 @@ async function finishSiwa(idToken, backToMethods = false) {
     persistSession(res.token, "apple");
     await enterAnchorSession(res); // renders the landing beneath the cover
   } catch {
+    if (backToMethods && state.token) {
+      // A failed confirm-with-Apple: the tab's session is untouched — land
+      // back on the list with the refusal (the intent was already consumed).
+      await openMethods();
+      methodsStatus("That Apple sign-in couldn’t be confirmed — try again.", "error");
+      finishHomeLoader({ immediate: true });
+      return;
+    }
     // No brand moment for a sign-in that didn't happen: lift straight to
     // the signed-out card and say what went wrong.
     setStatus("That Apple sign-in couldn’t be confirmed — try again.", "error");
@@ -505,9 +518,12 @@ async function finishSiwa(idToken, backToMethods = false) {
   }
   if (backToMethods) {
     // A confirm-with-Apple round trip (the methods step sent us): no arrival
-    // pageantry — straight back to Sign-in options, proof in the pocket,
-    // the parked change one tap away.
-    openMethods();
+    // pageantry — straight back to Sign-in options, proof in the pocket. A
+    // persisted intent resumes the interrupted change — the add step opens
+    // (or the removal re-arms) instead of landing on the bare list.
+    await openMethods();
+    const intent = parseIntentToken(intentStr);
+    if (intent && freshProof()) runIntent(intent, freshProof());
     finishHomeLoader({ immediate: true });
     return;
   }
@@ -835,7 +851,7 @@ function signOut() {
   $("archive").classList.add("hidden");
   for (const s of METHOD_SCREENS) $(s).classList.add("hidden");
   resetMethodsSteps();
-  pendingProofAction = null;
+  pendingIntent = null;
   anchors = null;
   armedRemove = "";
   ceremonyProof = null; // proofs are per-person, never per-browser
@@ -970,15 +986,73 @@ function passkeyStepStatus(msg, kind) {
 // are-you-sure state, so re-renders keep it armed.
 let anchors = null;
 let armedRemove = "";
-// pendingProofAction resumes whatever needed the confirm step (a removal, an
-// add) once a fresh proof is in hand — the continuation owns its navigation.
-let pendingProofAction = null;
+// pendingIntent is the change the confirm step interrupted, AS DATA — the one
+// continuation system behind every confirm path. In-page ceremonies resume it
+// from memory (payloads intact); the confirm-with-Apple round trip carries
+// its intentToken through sessionStorage and the return leg resumes the same
+// way. Shapes: { kind: "add-email" | "add-passkey" | "add-apple" }, { kind:
+// "verify-email", email, code } (memory-only payload), { kind: "remove",
+// anchorKind, id, armed }.
+let pendingIntent = null;
+
+// intentToken / parseIntentToken serialize a pending intent for the Apple
+// confirmation's full-page round trip (sessionStorage, set-or-cleared per
+// trip like the other markers). Only the change's IDENTITY rides — never a
+// payload: a typed address/code stays in memory, so "verify-email" degrades
+// to reopening the add-email step (the same mailed code can be retyped
+// there), and a removal's passed are-you-sure is deliberately dropped (a
+// reloaded page re-arms rather than auto-deleting). Anchor ids are
+// base64url/hex, so ":" can't ambiguate the remove form.
+function intentToken(intent) {
+  if (!intent) return "";
+  if (intent.kind === "remove") return "remove:" + intent.anchorKind + ":" + intent.id;
+  if (intent.kind === "verify-email") return "add-email";
+  return intent.kind; // add-email | add-passkey | add-apple
+}
+function parseIntentToken(s) {
+  if (s === "add-email" || s === "add-passkey" || s === "add-apple") return { kind: s };
+  const m = /^remove:([^:]+):(.+)$/.exec(s || "");
+  return m ? { kind: "remove", anchorKind: m[1], id: m[2] } : null;
+}
+
+// runIntent performs a parked change once a fresh proof is in hand. Callers
+// guarantee the pocket is fresh; the intent decides its own navigation.
+function runIntent(intent, proof) {
+  switch (intent.kind) {
+    case "add-email": openMethodsEmailStep(); return;
+    case "add-passkey": openMethodsPasskeyStep(); return;
+    case "add-apple": startAddApple(null); return; // pocket is fresh — straight to Apple in link mode
+    case "verify-email":
+      // In-memory only (never serialized): retry the exact typed code — it
+      // survived, link mode gates on the proof BEFORE redeeming (email.go).
+      backToMethodsList("", "", { reload: false });
+      finishEmailAdd(intent.email, intent.code, proof);
+      return;
+    case "remove": {
+      const a = (anchors || []).find((x) => x.kind === intent.anchorKind && x.id === intent.id);
+      backToMethodsList("", "", { reload: !a }); // row gone meanwhile → just the fresh list
+      if (!a) return;
+      if (intent.armed) {
+        // The are-you-sure was passed right before an in-page confirm —
+        // complete the removal.
+        doRemoveAnchor(a, proof);
+      } else {
+        // The Apple round trip reloaded the page: the destructive tap stays
+        // explicit — re-arm THAT row's are-you-sure instead of auto-deleting.
+        armedRemove = intent.anchorKind + "/" + intent.id;
+        renderMethods();
+        focusMethodRow(armedRemove, "button.danger-ink");
+      }
+      return;
+    }
+  }
+}
 
 async function openMethods() {
   hideVault();
   resetMethodsSteps();
   armedRemove = "";
-  pendingProofAction = null;
+  pendingIntent = null;
   methodsStatus("");
   showMethodsScreen("methods");
   $("methods-title").focus(); // announce the step; rows load in beneath
@@ -987,7 +1061,7 @@ async function openMethods() {
 
 function closeMethods() {
   resetMethodsSteps();
-  pendingProofAction = null;
+  pendingIntent = null;
   for (const s of METHOD_SCREENS) $(s).classList.add("hidden");
   // Back to whichever signed-in view this session actually has — anchor-born
   // sessions may still be sealed (no vault object to render).
@@ -1234,10 +1308,9 @@ function focusMethodRow(key, selector) {
 function performRemove(a) {
   const p = freshProof();
   if (p) { doRemoveAnchor(a, p); return; }
-  pendingProofAction = (proof) => {
-    backToMethodsList("", "", { reload: false });
-    doRemoveAnchor(a, proof);
-  };
+  // armed: the are-you-sure was just passed, so an in-page confirm completes
+  // the removal; the round-trip serialization drops the flag on purpose.
+  pendingIntent = { kind: "remove", anchorKind: a.kind, id: a.id, armed: true };
   openMethodsConfirmStep();
 }
 
@@ -1257,11 +1330,11 @@ async function doRemoveAnchor(a, proof) {
   if (document.activeElement === document.body) $("methods-title").focus();
 }
 
-function resumeProofAction() {
-  const fn = pendingProofAction;
-  pendingProofAction = null;
+function resumeIntent() {
+  const intent = pendingIntent;
+  pendingIntent = null;
   const p = freshProof();
-  if (fn && p) fn(p);
+  if (intent && p) runIntent(intent, p);
 }
 
 // ---- the confirm step -----------------------------------------------------------
@@ -1272,7 +1345,7 @@ function resumeProofAction() {
 // an email code re-verify (sign-in mode — the answer's proof is all we
 // keep), else a fresh Apple sign-in that lands straight back on the list.
 function openMethodsConfirmStep(note) {
-  resetMethodsSteps(); // fresh forms; the parked action rides pendingProofAction
+  resetMethodsSteps(); // fresh forms; the parked change rides pendingIntent
   showMethodsScreen("methods-confirm");
   const havePasskey = !!window.PublicKeyCredential && (anchors || []).some((x) => x.kind === "passkey");
   const haveEmail = (anchors || []).some((x) => x.kind === "email");
@@ -1303,7 +1376,7 @@ async function confirmMethodsPasskey() {
     // inline on the list).
     const { proof } = await runLogin(loginBegin);
     noteProof(proof);
-    resumeProofAction();
+    resumeIntent();
   } catch (e) {
     confirmStatus(friendlyCeremonyError(e, "signin").message, "error");
   } finally {
@@ -1314,11 +1387,12 @@ async function confirmMethodsPasskey() {
 
 function confirmMethodsApple(e) {
   // A fresh Apple sign-in mints the proof (finishSiwa pockets it); the
-  // marker routes the return leg straight back to the list. The parked
-  // action can't survive the navigation — after the trip it's one more tap,
-  // with the proof already in the pocket.
-  pendingProofAction = null;
-  startAppleSignIn(e, { methodsReturn: true });
+  // markers route the return leg straight back into the flow: methodsReturn
+  // lands on the step family, and the serialized intent RESUMES the parked
+  // change (the add step opens, a removal re-arms) instead of the bare list.
+  const intent = intentToken(pendingIntent);
+  pendingIntent = null; // payloads can't survive the navigation; the token rides
+  startAppleSignIn(e, { methodsReturn: true, intent });
 }
 
 // The confirm step's email re-verify: the same two-step form as the door,
@@ -1365,7 +1439,7 @@ async function cemailVerify(e) {
       body: JSON.stringify({ email, code }),
     });
     noteProof(res.proof);
-    resumeProofAction();
+    resumeIntent();
   } catch (err) {
     confirmStatus(err.message || "That code didn’t work — try again.", "error");
   } finally {
@@ -1391,7 +1465,7 @@ function startAddApple(e) {
     { linkProof: { proof, expires: ceremonyProof ? ceremonyProof.expires : Date.now() + PROOF_TTL_MS } });
   const p = freshProof();
   if (p) { go(p); return; }
-  pendingProofAction = go;
+  pendingIntent = { kind: "add-apple" };
   openMethodsConfirmStep();
 }
 
@@ -1399,12 +1473,12 @@ function startAddApple(e) {
 // first when the pocket is empty (list → confirm → the add step → list).
 function startAddEmail() {
   if (freshProof()) { openMethodsEmailStep(); return; }
-  pendingProofAction = () => openMethodsEmailStep();
+  pendingIntent = { kind: "add-email" };
   openMethodsConfirmStep();
 }
 function startAddPasskey() {
   if (freshProof()) { openMethodsPasskeyStep(); return; }
-  pendingProofAction = () => openMethodsPasskeyStep();
+  pendingIntent = { kind: "add-passkey" };
   openMethodsConfirmStep();
 }
 
@@ -1449,7 +1523,7 @@ async function methodsEmailVerify(e) {
     // The proof lapsed while the code round-tripped. The code survives —
     // link mode gates on the proof BEFORE redeeming (email.go) — so run the
     // confirm step again, then retry this exact verify.
-    pendingProofAction = (p) => finishEmailAdd(email, code, p);
+    pendingIntent = { kind: "verify-email", email, code };
     openMethodsConfirmStep("That took a little while — confirm it’s you again.");
     return;
   }
@@ -1519,7 +1593,7 @@ async function addPasskeyCeremony() {
       if (!proof) {
         // Sat on this step past the window — the confirm step runs again,
         // then reopens here with fresh proof-carrying options.
-        pendingProofAction = () => openMethodsPasskeyStep();
+        pendingIntent = { kind: "add-passkey" };
         openMethodsConfirmStep("That took a little while — confirm it’s you again.");
         return;
       }
@@ -2894,15 +2968,17 @@ let siwaBooting = false; // claims the boot — the cold-open path below stands 
     const minted = sessionStorage.getItem("home_siwa_state") || "";
     sessionStorage.removeItem("home_siwa_state");
     // The methods step's round-trip markers (add-Apple's stashed proof, the
-    // confirm-with-Apple return flag) — consumed exactly once, here, so a
-    // reload can't replay either.
+    // confirm-with-Apple return flag, the serialized in-progress intent) —
+    // consumed exactly once, here, so a reload can't replay any of them.
     const linkMark = sessionStorage.getItem("home_siwa_link");
     const methodsReturn = !!sessionStorage.getItem("home_methods_return");
+    const methodsIntent = sessionStorage.getItem("home_methods_intent") || "";
     sessionStorage.removeItem("home_siwa_link");
     sessionStorage.removeItem("home_methods_return");
+    sessionStorage.removeItem("home_methods_intent");
     if (minted && decodeURIComponent(m[2]) === minted) {
       if (linkMark) finishSiwaLink(decodeURIComponent(m[1]), linkMark);
-      else finishSiwa(decodeURIComponent(m[1]), methodsReturn);
+      else finishSiwa(decodeURIComponent(m[1]), methodsReturn, methodsIntent);
     } else {
       // A state that didn't start here: straight to the signed-out card.
       finishHomeLoader({ immediate: true });
@@ -2944,7 +3020,7 @@ $("signout").addEventListener("click", signOut);
 $("how-signin").addEventListener("click", () => { closeAccountMenu(false); openMethods(); });
 $("methods-back").addEventListener("click", closeMethods);
 $("methods-confirm-back").addEventListener("click", () => {
-  pendingProofAction = null; // backing out cancels the parked change
+  pendingIntent = null; // backing out cancels the parked change
   backToMethodsList("", "", { reload: false });
 });
 $("methods-confirm-passkey").addEventListener("click", confirmMethodsPasskey);
