@@ -241,16 +241,11 @@ export const app = defineApp({
     paintToggle();
     toggle.append(earnBtn, spendBtn);
 
-    const addBtn = document.createElement("button"); addBtn.type = "submit"; addBtn.className = "screentime-btn"; addBtn.textContent = "Add";
-    bottomRow.append(reasonInput, toggle, addBtn);
-
-    const form = document.createElement("form"); form.className = "screentime-bar";
-    form.style.padding = "0"; form.style.border = "none"; form.style.background = "transparent";
-    form.append(bottomRow);
-
-    composer.append(topRow, form);
-    form.onsubmit = (ev) => {
-      ev.preventDefault();
+    // NO <form> submission: the sandbox has no allow-forms, so a real submit logs
+    // "Blocked form submission" even when preventDefault'd. Only the primary Add
+    // goes through submit(); the Earn/Spend segments keep their own onclick and
+    // are already type="button". Enter on any text/number field submits.
+    const submit = () => {
       const kid = kidInput.value.trim();
       const mag = Math.abs(Math.round(Number(minInput.value)));
       if (!kid || !Number.isFinite(mag) || mag === 0) { kidInput.focus(); return; }
@@ -258,6 +253,20 @@ export const app = defineApp({
       ctx.emit({ type: ctx.ev("entry"), id: ctx.id(), kid, minutes, note: reasonInput.value.trim() });
       minInput.value = ""; reasonInput.value = ""; kidInput.focus();
     };
+    const addBtn = document.createElement("button"); addBtn.type = "button"; addBtn.className = "screentime-btn"; addBtn.textContent = "Add";
+    addBtn.onclick = submit;
+    bottomRow.append(reasonInput, toggle, addBtn);
+
+    const onEnter = (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submit(); } };
+    kidInput.addEventListener("keydown", onEnter);
+    minInput.addEventListener("keydown", onEnter);
+    reasonInput.addEventListener("keydown", onEnter);
+
+    const bar = document.createElement("div"); bar.className = "screentime-bar";
+    bar.style.padding = "0"; bar.style.border = "none"; bar.style.background = "transparent";
+    bar.append(bottomRow);
+
+    composer.append(topRow, bar);
     root.appendChild(composer);
     el.appendChild(root);
   },

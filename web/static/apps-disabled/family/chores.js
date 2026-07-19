@@ -157,23 +157,27 @@ export const app = defineApp({
     }
     root.appendChild(scroll);
 
-    // Composer — task + people + Add
-    const form = document.createElement("form"); form.className = "chores-bar";
+    // Composer — task + people + Add. NO <form> submission (the sandbox has no
+    // allow-forms — a real submit logs an error even when preventDefault'd).
+    // Plain container + type="button" + onclick, Enter wired via keydown.
+    const bar = document.createElement("div"); bar.className = "chores-bar";
     const task = document.createElement("input"); task.className = "chores-field";
     task.placeholder = "Chore (e.g. dishwasher)"; task.setAttribute("aria-label", "Chore name"); task.autocomplete = "off";
     const people = document.createElement("input"); people.className = "chores-field";
     people.placeholder = "comma, separated, names"; people.setAttribute("aria-label", "People on rotation, comma separated"); people.autocomplete = "off";
-    const addBtn = document.createElement("button"); addBtn.type = "submit"; addBtn.className = "chores-btn"; addBtn.textContent = "Add";
-    form.append(task, people, addBtn);
-    form.onsubmit = (e) => {
-      e.preventDefault();
+    const addBtn = document.createElement("button"); addBtn.type = "button"; addBtn.className = "chores-btn"; addBtn.textContent = "Add";
+    bar.append(task, people, addBtn);
+    const submit = () => {
       const t = task.value.trim();
       const list = cleanPeople(people.value.split(","));
       if (!t || !list.length) return;
       ctx.emit({ type: ctx.ev("add"), id: ctx.id(), task: t, people: list });
       task.value = ""; people.value = ""; task.focus();
     };
-    root.appendChild(form);
+    addBtn.onclick = submit;
+    task.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submit(); } });
+    people.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submit(); } });
+    root.appendChild(bar);
     el.appendChild(root);
   },
 });

@@ -185,23 +185,29 @@ export const app = defineApp({
     }
     root.appendChild(scroll);
 
-    // Composer: book title + minutes.
-    const form = document.createElement("form"); form.className = "readinglog-bar";
+    // Composer: book title + minutes. NO <form> submission: the sandbox has no
+    // allow-forms, so a real submit logs "Blocked form submission" even when
+    // preventDefault'd. Plain container + type="button" + onclick; Enter via
+    // keydown on each field.
+    const bar = document.createElement("div"); bar.className = "readinglog-bar";
     const book = document.createElement("input"); book.className = "readinglog-field";
     book.placeholder = "Book title"; book.setAttribute("aria-label", "Book title"); book.autocomplete = "off";
     const min = document.createElement("input"); min.className = "readinglog-field";
     min.type = "text"; min.inputMode = "numeric"; min.placeholder = "min"; min.style.flex = "0 0 26%";
     min.style.textAlign = "right"; min.setAttribute("aria-label", "Minutes read"); min.autocomplete = "off";
-    const addBtn = document.createElement("button"); addBtn.type = "submit"; addBtn.className = "readinglog-btn"; addBtn.textContent = "Add";
-    form.append(book, min, addBtn);
-    form.onsubmit = (e) => {
-      e.preventDefault();
+    const addBtn = document.createElement("button"); addBtn.type = "button"; addBtn.className = "readinglog-btn"; addBtn.textContent = "Add";
+    const submit = () => {
       const title = book.value.trim(); const m = Math.round(Number(min.value.trim()));
       if (!title || !Number.isFinite(m) || m <= 0) return;
       ctx.emit({ type: ctx.ev("add"), id: ctx.id(), book: title, minutes: m });
       book.value = ""; min.value = ""; book.focus();
     };
-    root.appendChild(form);
+    addBtn.onclick = submit;
+    const onEnter = (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submit(); } };
+    book.addEventListener("keydown", onEnter);
+    min.addEventListener("keydown", onEnter);
+    bar.append(book, min, addBtn);
+    root.appendChild(bar);
     el.appendChild(root);
   },
 });

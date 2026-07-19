@@ -198,20 +198,23 @@ export const app = defineApp({
     }
     root.appendChild(scroll);
 
-    // Composer
-    const form = document.createElement("form"); form.className = "datejar-bar";
+    // Composer. NO <form> submission: the sandbox has no allow-forms, so a real
+    // submit logs "Blocked form submission" even when preventDefault'd. Plain
+    // container + type="button" + Enter keydown.
+    const bar = document.createElement("div"); bar.className = "datejar-bar";
     const input = document.createElement("input"); input.className = "datejar-field";
     input.placeholder = "Add a date-night idea…"; input.setAttribute("aria-label", "Add a date-night idea"); input.autocomplete = "off";
-    const addBtn = document.createElement("button"); addBtn.type = "submit"; addBtn.className = "datejar-btn"; addBtn.textContent = "Add";
-    form.append(input, addBtn);
-    form.onsubmit = (e) => {
-      e.preventDefault();
+    const addBtn = document.createElement("button"); addBtn.type = "button"; addBtn.className = "datejar-btn"; addBtn.textContent = "Add";
+    const submit = () => {
       const text = input.value.trim();
       if (!text) return;
       ctx.emit({ type: ctx.ev("add"), id: ctx.id(), text });
       input.value = ""; input.focus();
     };
-    root.appendChild(form);
+    addBtn.onclick = submit;
+    input.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submit(); } });
+    bar.append(input, addBtn);
+    root.appendChild(bar);
     el.appendChild(root);
   },
 });

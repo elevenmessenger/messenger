@@ -171,8 +171,11 @@ export const app = defineApp({
     }
     root.appendChild(scroll);
 
-    // Composer — a small stacked form: who / what, where, and a datetime.
-    const composer = document.createElement("form"); composer.className = "whoswhere-composer";
+    // Composer — a small stacked layout: who / what, where, and a datetime. NO
+    // <form> submission: the sandbox has no allow-forms, so a real submit logs
+    // "Blocked form submission" even when preventDefault'd. Plain container +
+    // type="button" + onclick; Enter on any text field submits.
+    const composer = document.createElement("div"); composer.className = "whoswhere-composer";
     const row1 = document.createElement("div"); row1.className = "whoswhere-composer-row";
     const whoInput = document.createElement("input"); whoInput.className = "whoswhere-field";
     whoInput.placeholder = "Who"; whoInput.setAttribute("aria-label", "Who"); whoInput.autocomplete = "off"; whoInput.style.flex = "1 1 40%";
@@ -185,12 +188,11 @@ export const app = defineApp({
     whereInput.placeholder = "Where"; whereInput.setAttribute("aria-label", "Where"); whereInput.autocomplete = "off"; whereInput.style.flex = "1 1 40%";
     const whenInput = document.createElement("input"); whenInput.className = "whoswhere-field";
     whenInput.type = "datetime-local"; whenInput.setAttribute("aria-label", "When");
-    const addBtn = document.createElement("button"); addBtn.type = "submit"; addBtn.className = "whoswhere-btn"; addBtn.textContent = "Add";
+    const addBtn = document.createElement("button"); addBtn.type = "button"; addBtn.className = "whoswhere-btn"; addBtn.textContent = "Add";
     row2.append(whereInput, whenInput, addBtn);
 
     composer.append(row1, row2);
-    composer.onsubmit = async (ev) => {
-      ev.preventDefault();
+    const submit = async () => {
       const what = whatInput.value.trim();
       const when = whenInput.value ? new Date(whenInput.value).getTime() : NaN;
       if (!what || !Number.isFinite(when)) { whatInput.focus(); return; }
@@ -207,6 +209,11 @@ export const app = defineApp({
       whoInput.value = ""; whatInput.value = ""; whereInput.value = ""; whenInput.value = "";
       whoInput.focus();
     };
+    addBtn.onclick = submit;
+    const onEnter = (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submit(); } };
+    whoInput.addEventListener("keydown", onEnter);
+    whatInput.addEventListener("keydown", onEnter);
+    whereInput.addEventListener("keydown", onEnter);
     root.appendChild(composer);
     el.appendChild(root);
   },

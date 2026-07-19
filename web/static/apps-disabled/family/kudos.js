@@ -148,23 +148,28 @@ export const app = defineApp({
     }
     root.appendChild(scroll);
 
-    // Composer: a "To" field + a message field
-    const form = document.createElement("form"); form.className = "kudos-bar";
+    // Composer: a "To" field + a message field. NO <form> submission: the
+    // sandbox has no allow-forms, so a real submit logs "Blocked form submission"
+    // even when preventDefault'd. Plain container + type="button" + Enter keydown.
+    const bar = document.createElement("div"); bar.className = "kudos-bar";
     const to = document.createElement("input"); to.className = "kudos-field";
     to.placeholder = "To…"; to.setAttribute("aria-label", "Who the kudos is for"); to.autocomplete = "off";
     to.style.flex = "0 0 34%";
     const msg = document.createElement("input"); msg.className = "kudos-field";
     msg.placeholder = "Say something kind…"; msg.setAttribute("aria-label", "Your kudos message"); msg.autocomplete = "off";
-    const addBtn = document.createElement("button"); addBtn.type = "submit"; addBtn.className = "kudos-btn"; addBtn.textContent = "Give";
-    form.append(to, msg, addBtn);
-    form.onsubmit = (e) => {
-      e.preventDefault();
+    const addBtn = document.createElement("button"); addBtn.type = "button"; addBtn.className = "kudos-btn"; addBtn.textContent = "Give";
+    const submit = () => {
       const toV = to.value.trim(), msgV = msg.value.trim();
       if (!toV || !msgV) return;
       ctx.emit({ type: ctx.ev("add"), id: ctx.id(), to: toV, text: msgV });
       to.value = ""; msg.value = ""; to.focus();
     };
-    root.appendChild(form);
+    addBtn.onclick = submit;
+    const onEnter = (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submit(); } };
+    to.addEventListener("keydown", onEnter);
+    msg.addEventListener("keydown", onEnter);
+    bar.append(to, msg, addBtn);
+    root.appendChild(bar);
     el.appendChild(root);
   },
 });

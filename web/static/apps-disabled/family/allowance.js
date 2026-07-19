@@ -241,16 +241,20 @@ export const app = defineApp({
     paintToggle();
     toggle.append(earnBtn, spendBtn);
 
-    const addBtn = document.createElement("button"); addBtn.type = "submit"; addBtn.className = "allowance-btn"; addBtn.textContent = "Add";
+    const addBtn = document.createElement("button"); addBtn.type = "button"; addBtn.className = "allowance-btn"; addBtn.textContent = "Add";
     bottomRow.append(noteInput, toggle, addBtn);
 
-    const form = document.createElement("form"); form.className = "allowance-bar";
-    form.style.padding = "0"; form.style.border = "none"; form.style.background = "transparent";
-    form.append(bottomRow);
+    // NO <form> submission — the sandbox has no allow-forms, so a real submit
+    // logs an error even when preventDefault'd. Plain container + type="button"
+    // + onclick; Enter is wired via keydown on every text field. Only the
+    // primary Add goes through submit(); the Earn/Spend toggle keeps its own
+    // onclick (and is already type="button").
+    const bar = document.createElement("div"); bar.className = "allowance-bar";
+    bar.style.padding = "0"; bar.style.border = "none"; bar.style.background = "transparent";
+    bar.append(bottomRow);
 
-    composer.append(topRow, form);
-    form.onsubmit = (ev) => {
-      ev.preventDefault();
+    composer.append(topRow, bar);
+    const submit = () => {
       const kid = kidInput.value.trim();
       const mag = Math.abs(Number(amtInput.value));
       if (!kid || !Number.isFinite(mag) || mag === 0) { kidInput.focus(); return; }
@@ -258,6 +262,10 @@ export const app = defineApp({
       ctx.emit({ type: ctx.ev("entry"), id: ctx.id(), kid, amount, note: noteInput.value.trim() });
       amtInput.value = ""; noteInput.value = ""; kidInput.focus();
     };
+    addBtn.onclick = submit;
+    for (const f of [kidInput, amtInput, noteInput]) {
+      f.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submit(); } });
+    }
     root.appendChild(composer);
     el.appendChild(root);
   },

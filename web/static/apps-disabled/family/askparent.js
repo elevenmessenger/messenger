@@ -166,20 +166,23 @@ export const app = defineApp({
     }
     root.appendChild(scroll);
 
-    // Composer
-    const form = document.createElement("form"); form.className = "askparent-bar";
+    // Composer — NO <form> submission: the sandbox has no allow-forms, so a real
+    // submit logs "Blocked form submission" even when preventDefault'd. Use a
+    // plain container + type="button" + onclick, and wire Enter via keydown.
+    const bar = document.createElement("div"); bar.className = "askparent-bar";
     const input = document.createElement("input"); input.className = "askparent-field";
     input.placeholder = "Ask for something…"; input.setAttribute("aria-label", "Ask a parent for something"); input.autocomplete = "off";
-    const addBtn = document.createElement("button"); addBtn.type = "submit"; addBtn.className = "askparent-btn"; addBtn.textContent = "Ask";
-    form.append(input, addBtn);
-    form.onsubmit = (e) => {
-      e.preventDefault();
+    const addBtn = document.createElement("button"); addBtn.type = "button"; addBtn.className = "askparent-btn"; addBtn.textContent = "Ask";
+    const submit = () => {
       const text = input.value.trim();
       if (!text) return;
       ctx.emit({ type: ctx.ev("add"), id: ctx.id(), text });
       input.value = ""; input.focus();
     };
-    root.appendChild(form);
+    addBtn.onclick = submit;
+    input.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submit(); } });
+    bar.append(input, addBtn);
+    root.appendChild(bar);
     el.appendChild(root);
   },
 });

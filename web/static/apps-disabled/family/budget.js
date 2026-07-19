@@ -177,23 +177,27 @@ export const app = defineApp({
     }
     root.appendChild(scroll);
 
-    // Composer: amount (decimal) + note.
-    const form = document.createElement("form"); form.className = "budget-bar";
+    // Composer: amount (decimal) + note. NO <form> submission — the sandbox has
+    // no allow-forms, so a real submit logs an error even when preventDefault'd.
+    // Plain container + type="button" + onclick, Enter wired via keydown.
+    const bar = document.createElement("div"); bar.className = "budget-bar";
     const amt = document.createElement("input"); amt.className = "budget-field budget-amt-input";
     amt.type = "text"; amt.inputMode = "decimal"; amt.placeholder = "0.00";
     amt.setAttribute("aria-label", "Amount in pounds"); amt.autocomplete = "off";
     const note = document.createElement("input"); note.className = "budget-field";
     note.placeholder = "What for?"; note.setAttribute("aria-label", "What the spend was for"); note.autocomplete = "off";
-    const addBtn = document.createElement("button"); addBtn.type = "submit"; addBtn.className = "budget-btn"; addBtn.textContent = "Add";
-    form.append(amt, note, addBtn);
-    form.onsubmit = (e) => {
-      e.preventDefault();
+    const addBtn = document.createElement("button"); addBtn.type = "button"; addBtn.className = "budget-btn"; addBtn.textContent = "Add";
+    bar.append(amt, note, addBtn);
+    const submit = () => {
       const amount = Number(amt.value.trim().replace(/^£/, ""));
       if (!Number.isFinite(amount) || amount <= 0) { amt.focus(); return; }
       ctx.emit({ type: ctx.ev("add"), id: ctx.id(), amount, note: note.value.trim() });
       amt.value = ""; note.value = ""; amt.focus();
     };
-    root.appendChild(form);
+    addBtn.onclick = submit;
+    amt.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submit(); } });
+    note.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submit(); } });
+    root.appendChild(bar);
     el.appendChild(root);
   },
 });

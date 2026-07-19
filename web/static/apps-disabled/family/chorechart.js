@@ -258,24 +258,29 @@ export const app = defineApp({
     }
     root.appendChild(scroll);
 
-    // Composer: a chore text field + a points number field + Add.
-    const form = document.createElement("form"); form.className = "chorechart-bar";
+    // Composer: a chore text field + a points number field + Add. NO <form>
+    // submission (the sandbox has no allow-forms — a real submit logs an error
+    // even when preventDefault'd). Plain container + type="button" + onclick,
+    // Enter wired via keydown.
+    const bar = document.createElement("div"); bar.className = "chorechart-bar";
     const input = document.createElement("input"); input.className = "chorechart-field";
     input.placeholder = "Add a chore…"; input.setAttribute("aria-label", "Chore name"); input.autocomplete = "off";
     const pts = document.createElement("input"); pts.className = "chorechart-field"; pts.type = "number";
     pts.min = "1"; pts.max = "20"; pts.value = "1"; pts.style.flex = "0 0 68px";
     pts.setAttribute("aria-label", "Stars for this chore");
-    const addBtn = document.createElement("button"); addBtn.type = "submit"; addBtn.className = "chorechart-btn"; addBtn.textContent = "Add";
-    form.append(input, pts, addBtn);
-    form.onsubmit = (e) => {
-      e.preventDefault();
+    const addBtn = document.createElement("button"); addBtn.type = "button"; addBtn.className = "chorechart-btn"; addBtn.textContent = "Add";
+    bar.append(input, pts, addBtn);
+    const submit = () => {
       const text = input.value.trim();
       if (!text) return;
       const points = Math.max(1, Math.min(20, Math.round(Number(pts.value) || 1)));
       ctx.emit({ type: ctx.ev("addtask"), id: ctx.id(), text, points });
       input.value = ""; pts.value = "1"; input.focus();
     };
-    root.appendChild(form);
+    addBtn.onclick = submit;
+    input.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submit(); } });
+    pts.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submit(); } });
+    root.appendChild(bar);
     el.appendChild(root);
   },
 });

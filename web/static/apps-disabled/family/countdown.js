@@ -159,23 +159,28 @@ export const app = defineApp({
     }
     root.appendChild(scroll);
 
-    // Composer — title + native date picker + Add
-    const form = document.createElement("form"); form.className = "countdown-bar";
+    // Composer — title + native date picker + Add. NO <form> submission: the
+    // sandbox has no allow-forms, so a real submit logs "Blocked form submission"
+    // even when preventDefault'd. Plain container + type="button" + Enter keydown.
+    const bar = document.createElement("div"); bar.className = "countdown-bar";
     const title = document.createElement("input"); title.className = "countdown-field";
     title.placeholder = "What are you waiting for?"; title.setAttribute("aria-label", "Countdown title"); title.autocomplete = "off";
     const date = document.createElement("input"); date.className = "countdown-date"; date.type = "date";
     date.setAttribute("aria-label", "Date to count down to");
-    const addBtn = document.createElement("button"); addBtn.type = "submit"; addBtn.className = "countdown-btn"; addBtn.textContent = "Add";
-    form.append(title, date, addBtn);
-    form.onsubmit = (e) => {
-      e.preventDefault();
+    const addBtn = document.createElement("button"); addBtn.type = "button"; addBtn.className = "countdown-btn"; addBtn.textContent = "Add";
+    const submit = () => {
       const t = title.value.trim();
       const epoch = dateToEpoch(date.value);
       if (!t || !epoch) return;
       ctx.emit({ type: ctx.ev("add"), id: ctx.id(), title: t, date: epoch });
       title.value = ""; date.value = ""; title.focus();
     };
-    root.appendChild(form);
+    addBtn.onclick = submit;
+    const onEnter = (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submit(); } };
+    title.addEventListener("keydown", onEnter);
+    date.addEventListener("keydown", onEnter);
+    bar.append(title, date, addBtn);
+    root.appendChild(bar);
     el.appendChild(root);
   },
 });
