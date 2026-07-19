@@ -2060,7 +2060,7 @@ function showVault() {
   if (!active.length) {
     box.append(emptyLine(archived.length
       ? "All your spaces are archived — open the archive to bring one back."
-      : "No spaces saved yet — save one from its chat page and it'll appear here."));
+      : "None (yet). Creating is invite-only for now."));
   } else {
     const servers = query ? filterServers(active, query) : active;
     if (!servers.length) {
