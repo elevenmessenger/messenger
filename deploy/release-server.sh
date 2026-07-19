@@ -26,8 +26,12 @@
 # secret manager -> shell -> the signing tool's memory and never touches disk
 # (one fetch covers a whole publish && promote chain):
 #
-#   LCHAT_RELEASE_KEY="$(bw get password "Eleven Messenger server release signing key")" \
-#     ./deploy/release-server.sh publish "notes"
+#   export LCHAT_RELEASE_KEY="$(bw get item "Eleven Messenger server release signing key" \
+#     | jq -r '.fields[]? | select((.value|length)>40).value' | head -1)"
+#   ./deploy/release-server.sh publish "notes"
+#
+# (The Bitwarden item has no password field — the seed rides a hidden custom
+# field, which that jq picks out by being the only long value.)
 #
 # Fallbacks: $LCHAT_RELEASE_KEY_FILE as a file path, or `-` to read the key
 # from stdin (parked in this run's tmpdir, wiped on exit).
