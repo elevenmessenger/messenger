@@ -32,13 +32,25 @@ public struct HomeSession: Codable {
     public var dekB64: String       // the backup blob's DEK (base64url raw bytes)
 
     public var dek: SymmetricKey? {
-        Data(base64urlEncoded: dekB64).map(SymmetricKey.init(data:))
+        guard !dekB64.isEmpty else { return nil }   // anchor sessions carry no DEK
+        return Data(base64urlEncoded: dekB64).map(SymmetricKey.init(data:))
     }
 
     public init(token: String, credentialID: String, dek: SymmetricKey) {
         self.token = token
         self.credentialID = credentialID
         self.dekB64 = dek.withUnsafeBytes { Data($0) }.base64urlEncodedString()
+    }
+
+    /// An anchor session (Sign in with Apple / an email code): the link
+    /// token alone. It authenticates every home call, but no passkey PRF was
+    /// in play, so there is no DEK — vault sync parks (pull/push quietly
+    /// no-op on the nil dek) until a passkey sign-in upgrades this session
+    /// in place.
+    public init(token: String) {
+        self.token = token
+        self.credentialID = ""
+        self.dekB64 = ""
     }
 }
 
