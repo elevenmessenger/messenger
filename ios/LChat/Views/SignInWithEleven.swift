@@ -63,6 +63,12 @@ final class HomeSignInModel: ObservableObject {
     /// A stale one-shot copy here once left "Back up this device" visible
     /// after sign-in, a path to accidentally minting a second account.
     @Published private(set) var sessionExists = HomeSessionStore.load() != nil
+    /// True when the stored session is an anchor's (Apple / email): signed
+    /// in, but no DEK — the vault stays sealed until a passkey unlocks it.
+    /// SESSION state, deliberately not phase: the sealed landing must hold
+    /// steady through a ceremony's transient phases (.working after the tap,
+    /// .idle after a cancelled sheet) instead of bouncing to the doors.
+    @Published private(set) var sessionSealed = HomeSessionStore.load().map { $0.dek == nil } ?? false
 
     init() {}
 
@@ -102,7 +108,9 @@ final class HomeSignInModel: ObservableObject {
     /// Re-read the Keychain session (the dev reset wipes it out from under the
     /// model) and drop any terminal status back to the idle pitch.
     func refreshSession() {
-        sessionExists = HomeSessionStore.load() != nil
+        let session = HomeSessionStore.load()
+        sessionExists = session != nil
+        sessionSealed = session.map { $0.dek == nil } ?? false
         phase = .idle
     }
 
@@ -112,6 +120,7 @@ final class HomeSignInModel: ObservableObject {
     func switchAccount() {
         HomeSessionStore.clear()
         sessionExists = false
+        sessionSealed = false
         phase = .idle
     }
 
@@ -124,6 +133,7 @@ final class HomeSignInModel: ObservableObject {
     private func adopt(_ session: HomeSession, method: SignInMethod) {
         HomeSessionStore.save(session)
         sessionExists = true
+        sessionSealed = session.dek == nil
         UserDefaults.standard.set(method.rawValue, forKey: Self.lastSignInKey)
     }
 
@@ -421,7 +431,7 @@ struct SignInFirstRun: View {
                 // unlock moment, not a welcome, and earns no marketing words
                 // (Paul, 2026-07-19: the button says everything this state
                 // needs).
-                if model.phase != .sealed {
+                if !model.sessionSealed {
                     Text("Secure group chat")
                         .font(.callout)
                         .foregroundStyle(.secondary)
@@ -451,7 +461,7 @@ struct SignInFirstRun: View {
                 .padding(.bottom, 48)
             } else if let step = emailStep {
                 emailDoor(step)
-            } else if model.phase.signedIn {
+            } else if model.phase.signedIn || model.sessionSealed {
                 landed
             } else {
                 doors
@@ -491,12 +501,13 @@ struct SignInFirstRun: View {
     // below it covers the wrong-account landing either way.
     private var landed: some View {
         VStack(spacing: 12) {
-            if model.phase == .sealed {
+            if model.sessionSealed {
                 door(.passkey, leading: true)
             }
             Button("Sign in a different way") { model.switchAccount() }
                 .font(.subheadline.weight(.medium))
                 .foregroundStyle(.secondary)
+                .disabled(model.phase.busy) // never mid-ceremony
         }
         .padding(.horizontal, 32)
         .padding(.bottom, 8)
@@ -578,7 +589,7 @@ struct SignInFirstRun: View {
                         ProgressView()
                             .controlSize(.small)
                             .tint(leading ? .white : nil)
-                    } else if leading && model.phase == .sealed {
+                    } else if leading && model.sessionSealed {
                         // The unlock moment gets the passkey glyph — the icon
                         // carries what the trimmed copy no longer spells out.
                         Image(systemName: "person.badge.key.fill")
@@ -593,7 +604,7 @@ struct SignInFirstRun: View {
 
     private var passkeyLeadLabel: String {
         if model.phase == .working && tapped == .passkey { return "Signing in…" }
-        if model.phase == .sealed { return "Unlock with your passkey" }
+        if model.sessionSealed { return "Unlock with your passkey" }
         return "Sign in with a passkey"
     }
 

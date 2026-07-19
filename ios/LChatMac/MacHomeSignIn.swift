@@ -548,7 +548,7 @@ struct MacFirstRun: View {
             // The tagline is the welcome pitch — the sealed landing is an
             // unlock moment, not a welcome, and earns no marketing words
             // (Paul, 2026-07-19: the button says everything this state needs).
-            if model.phase != .sealed {
+            if !model.sessionSealed {
                 Text("Secure group chat")
                     .foregroundStyle(.secondary)
             }
@@ -569,7 +569,7 @@ struct MacFirstRun: View {
                 .padding(.bottom, 56)
             } else if let step = emailStep {
                 emailDoor(step)
-            } else if model.phase.signedIn {
+            } else if model.phase.signedIn || model.sessionSealed {
                 landed
             } else {
                 doors
@@ -610,7 +610,7 @@ struct MacFirstRun: View {
     // below it covers the wrong-account landing either way.
     private var landed: some View {
         VStack(spacing: 10) {
-            if model.phase == .sealed {
+            if model.sessionSealed {
                 door(.passkey, leading: true)
             }
             Button("Sign in a different way") { model.switchAccount() }
@@ -618,6 +618,7 @@ struct MacFirstRun: View {
                 .font(.subheadline.weight(.medium))
                 .foregroundStyle(.secondary)
                 .padding(.vertical, 2)
+                .disabled(model.phase.busy) // never mid-ceremony
         }
         .frame(width: 280)
         .padding(.bottom, 48)
@@ -696,7 +697,7 @@ struct MacFirstRun: View {
                     HStack(spacing: 6) {
                         if model.phase == .working && tapped == .passkey {
                             ProgressView().controlSize(.small).tint(.white)
-                        } else if model.phase == .sealed {
+                        } else if model.sessionSealed {
                             // The unlock moment gets the passkey glyph — the
                             // icon carries what the trimmed copy no longer
                             // spells out.
@@ -725,7 +726,7 @@ struct MacFirstRun: View {
 
     private var passkeyLeadLabel: String {
         if model.phase == .working && tapped == .passkey { return "Signing in…" }
-        if model.phase == .sealed { return "Unlock your spaces with your passkey" }
+        if model.sessionSealed { return "Unlock with your passkey" }
         return "Sign in with a passkey"
     }
 
