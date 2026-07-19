@@ -393,7 +393,11 @@ async function altMac(args) {
     console.error(`Bad --icon — expected: ${Object.keys(ICONS).join(", ")}`);
     process.exit(1);
   }
-  const rawSlug = args.filter((a, i) => !a.startsWith("--") && i !== iconAt + 1)[0];
+  // Only skip the --icon VALUE when --icon is actually present: with iconAt
+  // at -1, `iconAt + 1` is 0 — which silently ate the slug ("alt dek" built
+  // the default dev alt).
+  const iconValAt = iconAt >= 0 ? iconAt + 1 : -1;
+  const rawSlug = args.filter((a, i) => !a.startsWith("--") && i !== iconValAt)[0];
   const slug = (rawSlug || "dev").toLowerCase().replace(/[^a-z0-9-]/g, "");
   if (!slug) {
     console.error("Bad slug — letters/digits/hyphens only.");
