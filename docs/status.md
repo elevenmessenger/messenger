@@ -572,17 +572,25 @@ root attacker could stop or falsify the collector).
 
 Deploying it (the box side; needs `jq` — `apt install jq`):
 
-1. `scp deploy/ssh-ledger-collect.sh root@<box>:/opt/lchat/` (the unit's
-   `ExecStart` expects that exact path) and
-   `scp deploy/systemd/lchat-ssh-ledger.{service,timer} root@<box>:/etc/systemd/system/`.
-2. `ssh root@<box> 'systemctl daemon-reload && systemctl enable --now lchat-ssh-ledger.timer'`.
-3. Stage the viewer + entries with the other pages:
-   `scp web/status/ssh.html web/status/ssh-operators.json root@<box>:/opt/lchat/status-pages/`
-   and `scp web/status/ssh/*.json root@<box>:/opt/lchat/status-pages/ssh/`
-   (make the `ssh/` dir first; the README stays repo-only). Re-run the entries
-   scp whenever a why-entry lands — a session published before its entry
-   arrives shows "no summary recorded" until the next collect pass after the
-   copy.
+1. **The collector, its units, and the viewer page ride the binary.** `lchat
+   bootstrap` (fresh box) or `sudo -n lchat bootstrap --collectors-only`
+   (refresh over WireGuard — no root shell) writes
+   `/opt/lchat/ssh-ledger-collect.sh`, its `lchat-ssh-ledger.{service,timer}`
+   units, and the viewer `ssh.html` into `/opt/lchat/status-pages/`,
+   `daemon-reload`s, and enables the timer. There is no root scp — the hardened
+   box has no root shell to copy files in, so the install path is the binary
+   itself. (`--collectors-only` skips the router entirely, so a refresh causes
+   no member-facing blip.)
+2. **Creds**: the collector uploads with the status-publisher creds in
+   `/data/status.env` (same key the status publisher uses) — see *Install
+   (router box)*.
+3. **The operator data JSON is NOT embedded** (it changes independently of the
+   binary): the fingerprint map `ssh-operators.json` and the PR-reviewed
+   why-entries (`web/status/ssh/*.json`) are collector/operator-produced and
+   land in `/opt/lchat/status-pages/` (and `…/ssh/`) via the operator's normal
+   status-page copy, not `bootstrap`. A session published before its entry
+   arrives shows "no summary recorded", and an unmapped fingerprint publishes
+   as `unknown key`, until the map/entry lands and the next collect pass runs.
 4. **Verify**: `systemctl list-timers lchat-ssh-ledger.timer`,
    `journalctl -u lchat-ssh-ledger -n 20`, then load `ssh.html` (rows appear
    only once a session has closed and gone 20 minutes quiet).
@@ -643,19 +651,21 @@ the collector. The bucket is versioned, so after-the-fact edits leave history.
 
 Deploying it (the box side; needs `jq` — `apt install jq`):
 
-1. `scp deploy/hardening-posture.sh root@<box>:/opt/lchat/` (the unit's
-   `ExecStart` expects that exact path) and
-   `scp deploy/systemd/lchat-hardening.{service,timer} root@<box>:/etc/systemd/system/`.
-2. `ssh root@<box> 'systemctl daemon-reload && systemctl enable --now lchat-hardening.timer'`.
-3. Stage the viewer page with the other status pages:
-   `scp web/status/hardening.html root@<box>:/opt/lchat/status-pages/`. The
-   collector uploads it (and `hardening.json`) to the status bucket on its next
-   pass; the shared `status.css` is already published by `status-publish.sh`.
+1. **The collector, its units, and the viewer page ride the binary.** `lchat
+   bootstrap` (fresh box) or `sudo -n lchat bootstrap --collectors-only`
+   (refresh over WireGuard — no root shell) writes
+   `/opt/lchat/hardening-posture.sh`, its `lchat-hardening.{service,timer}`
+   units, and `hardening.html` into `/opt/lchat/status-pages/`,
+   `daemon-reload`s, and enables the timer. There is no root scp — the hardened
+   box has no root shell to copy files in.
+2. **Creds**: the collector reads mesh membership and uploads with the
+   status-publisher creds in `/data/status.env` (those need read access to the
+   hibernation bucket — the same read the Fleet page relies on).
+3. `hardening.json` is **generated on the box** by the collector each pass —
+   never embedded; only the viewer `hardening.html` rides the binary (the
+   shared `status.css` too, published alongside).
 4. **Verify**: `systemctl list-timers lchat-hardening.timer`,
-   `journalctl -u lchat-hardening -n 20`, then load `hardening.html`. The
-   collector reads mesh membership with the same `/data/status.env` creds it
-   uploads with, so those creds need read access to the hibernation bucket — the
-   same read `status-publish.sh`'s Fleet page already relies on.
+   `journalctl -u lchat-hardening -n 20`, then load `hardening.html`.
 
 Test mode is documented in the script header: point every input at a fixture
 (`HARDENING_UFW_CMD`, `HARDENING_SSHD_CMD`, `HARDENING_SYSTEMCTL_CMD`,
@@ -684,12 +694,17 @@ without touching the box, S3, or the network — no `:22` probe, no upload.
    completion key), and `STATUS_DNSIMPLE_TOKEN=…` + `STATUS_DNSIMPLE_ACCOUNT=…`
    (a DNSimple account API token — read-only use here, never echoed — plus
    the numeric account id). `chown lchat:lchat`, `chmod 0600`.
-3. **Pages on the box**: `scp web/status/{status.css,index.html,books.html,economics.html,economics.json,funding.html,funding.json,waterfall.js,carbon.html,carbon.json,contributors.html,contributors.json,security.html,security.json,prompts.html,milestones.html,icon-192.png}
-   root@<box>:/opt/lchat/status-pages/`. `status.css` is the shared stylesheet
+3. **Pages on the box**: the viewer `.html` pages, the shared `status.css`, and
+   the static page scripts (`waterfall.js`) ride the binary — `lchat bootstrap`
+   (or `bootstrap --collectors-only`) writes them all into
+   `/opt/lchat/status-pages/`, so there's no scp for them. Only the data JSON +
+   icon still copy in (`economics.json`, `funding.json`, `carbon.json`,
+   `contributors.json`, `security.json`, `icon-192.png`) — those are
+   generated/asset files, deliberately not embedded. Post-hardening note for
+   those copies: the dir is group-writable for `lchat-operators`, but the
+   *files* in it aren't — replace by scp-ing to `<name>.new` and `mv`-ing over
+   (directory write allows the rename). `status.css` is the shared stylesheet
    every page links (uploaded before the pages by the publish script).
-   Post-hardening note: the dir is group-writable for `lchat-operators`, but
-   the *files* in it aren't — replace by scp-ing to `<name>.new` and `mv`-ing
-   over (directory write allows the rename).
 4. **Install the timer**: `scp deploy/status-publish.sh root@<box>:/opt/lchat/`
    then `ssh root@<box> /opt/lchat/status-publish.sh install`. The unit runs
    as the `lchat` user (least privilege: registry + cloud env are lchat-owned;

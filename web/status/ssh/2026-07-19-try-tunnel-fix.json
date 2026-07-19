@@ -1,0 +1,10 @@
+{
+  "date": "2026-07-19",
+  "operator": "Paul Campbell",
+  "window": "07:00–11:00 UTC (approx)",
+  "why": "Diagnosed the broken lchat try trial surface from tunnel-gateway logs; after the fix shipped, converged the fleet update early (operator call), restarted the tunnel gateway, and verified the trial surface live. Also stood up and stopped a verification gateway on the dev mesh.",
+  "refs": [
+    "https://github.com/elevenmessenger/messenger/pull/1135",
+    "https://github.com/elevenmessenger/messenger/pull/1142"
+  ]
+}

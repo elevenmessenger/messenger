@@ -563,6 +563,11 @@ struct RootView: View {
             if let session = HomeSessionStore.load() {
                 _ = await HomeSync.push(instances: app.instances, session: session)
             }
+            // Stop the pushes before the wipe kills the tokens that authorise
+            // stopping them — otherwise every space keeps pushing sealed
+            // payloads at this phone forever (the NSE can't decrypt or drop
+            // them once the keys are gone).
+            await push.unsubscribeAll()
             AppReset.wipeAll()
             app.eraseAll()
             signIn.refreshSession()

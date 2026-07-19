@@ -1,7 +1,7 @@
 package main
 
 import (
-	_ "embed"
+	"embed"
 	"flag"
 	"fmt"
 	"os"
@@ -85,6 +85,41 @@ var unitUpdate string
 //go:embed deploy/systemd/lchat-update.timer
 var unitUpdateTimer string
 
+// The public status collectors (docs/status.md): two root oneshots, each fired
+// by a 5-minute timer — the SSH access ledger and the fleet hardening posture.
+// They ride the binary (source: deploy/) for the same reason the units do:
+// with the fleet hardened (operator SSH over WireGuard only, root login off,
+// /opt/lchat + /etc/systemd/system root-owned) there's no root shell to scp
+// them onto a box, so the binary must place them itself. See installCollectors.
+//
+//go:embed deploy/ssh-ledger-collect.sh
+var scriptSSHLedger string
+
+//go:embed deploy/hardening-posture.sh
+var scriptHardening string
+
+//go:embed deploy/systemd/lchat-ssh-ledger.service
+var unitSSHLedger string
+
+//go:embed deploy/systemd/lchat-ssh-ledger.timer
+var unitSSHLedgerTimer string
+
+//go:embed deploy/systemd/lchat-hardening.service
+var unitHardening string
+
+//go:embed deploy/systemd/lchat-hardening.timer
+var unitHardeningTimer string
+
+// statusPagesFS carries the static status viewer pages the collectors upload —
+// the .html, the shared status.css, and the static page scripts (waterfall.js).
+// The JSON those pages fetch (fleet, carbon, ssh, hardening, contributors, …)
+// is collector- and operator-generated and lives mutably on the box, so it is
+// deliberately NOT embedded: baking it in would clobber live data with a stale
+// snapshot on every deploy.
+//
+//go:embed web/status/*.html web/status/status.css web/status/waterfall.js
+var statusPagesFS embed.FS
+
 // serviceUser is the unprivileged account every unit runs as (see the hardened
 // units in deploy/systemd). bootstrap creates it and hands it the data + runtime
 // dirs; the router keeps CAP_NET_BIND_SERVICE to still bind :80/:443.
@@ -139,6 +174,74 @@ func ensureControlToken() error {
 	return nil
 }
 
+// writeFile writes content to path at mode, dying on failure. bootstrap is a
+// one-shot root command, so a half-written unit/script means a half-provisioned
+// box: fail loud rather than limp on. mode is 0644 for units + pages, 0755 for
+// the executable collector scripts.
+func writeFile(path, content string, mode os.FileMode) {
+	if err := os.WriteFile(path, []byte(content), mode); err != nil {
+		die("bootstrap: write %s: %v", path, err)
+	}
+	fmt.Printf("  wrote %s\n", path)
+}
+
+// collectorTimers are the status collectors' timer units. They're oneshot +
+// timer (not long-running services), so `enable --now` is the right verb — it
+// enables the timer and fires one pass now, with no active service to leave
+// stale the way `--now` would for the router.
+var collectorTimers = []string{"lchat-ssh-ledger.timer", "lchat-hardening.timer"}
+
+// writeCollectorFiles lays down the box-managed status collectors: the two root
+// oneshot scripts (executable), their four systemd units, and the static viewer
+// pages the collectors upload. It writes files ONLY — the caller reloads systemd
+// and enables the timers — so full bootstrap (one daemon-reload covering every
+// unit) and the `--collectors-only` refresh share exactly this install logic.
+//
+// appDir is the on-box install root (/opt/lchat): each unit's ExecStart points at
+// <app-dir>/<script>, and the collectors upload the pages from <app-dir>/status-
+// pages. unitDir is the systemd unit directory.
+func writeCollectorFiles(appDir, unitDir string) {
+	// The scripts are executable — their units fire them via ExecStart.
+	writeFile(filepath.Join(appDir, "ssh-ledger-collect.sh"), scriptSSHLedger, 0o755)
+	writeFile(filepath.Join(appDir, "hardening-posture.sh"), scriptHardening, 0o755)
+
+	writeFile(filepath.Join(unitDir, "lchat-ssh-ledger.service"), unitSSHLedger, 0o644)
+	writeFile(filepath.Join(unitDir, "lchat-ssh-ledger.timer"), unitSSHLedgerTimer, 0o644)
+	writeFile(filepath.Join(unitDir, "lchat-hardening.service"), unitHardening, 0o644)
+	writeFile(filepath.Join(unitDir, "lchat-hardening.timer"), unitHardeningTimer, 0o644)
+
+	// The collectors upload the viewer pages from here. Only the embedded .html +
+	// .css land; the JSON the pages fetch is generated on the box (see
+	// statusPagesFS) and must stay untouched.
+	pagesDir := filepath.Join(appDir, "status-pages")
+	if err := os.MkdirAll(pagesDir, 0o755); err != nil {
+		die("bootstrap: mkdir %s: %v", pagesDir, err)
+	}
+	entries, err := statusPagesFS.ReadDir("web/status")
+	if err != nil {
+		die("bootstrap: read embedded status pages: %v", err)
+	}
+	for _, e := range entries {
+		content, err := statusPagesFS.ReadFile("web/status/" + e.Name())
+		if err != nil {
+			die("bootstrap: read embedded %s: %v", e.Name(), err)
+		}
+		// basename only — strip the web/status/ embed prefix.
+		writeFile(filepath.Join(pagesDir, e.Name()), string(content), 0o644)
+	}
+}
+
+// enableCollectorTimers enables + fires the two collector timers. Split from
+// writeCollectorFiles so full bootstrap's single daemon-reload can register all
+// units at once; the caller must daemon-reload before calling this.
+func enableCollectorTimers() {
+	for _, timer := range collectorTimers {
+		if err := systemctl("enable", "--now", timer); err != nil {
+			die("bootstrap: enable %s: %v", timer, err)
+		}
+	}
+}
+
 // runBootstrap installs the systemd units + runtime dir and starts the router, so
 // provisioning a fresh box is one command after the binary is copied to
 // /opt/lchat/lchat. Idempotent — safe to re-run. See docs/instance-router.md.
@@ -147,7 +250,27 @@ func runBootstrap(args []string) {
 	dataDir := fs.String("data-dir", "/data", "dir for per-instance DBs, env files, the registry, and the acme cache")
 	unitDir := fs.String("unit-dir", "/etc/systemd/system", "systemd unit directory")
 	noStart := fs.Bool("no-start", false, "install units but don't enable/start the router")
+	collectorsOnly := fs.Bool("collectors-only", false, "refresh ONLY the status collectors (scripts, units, viewer pages) + enable their timers — no service user, no control token, no router restart")
 	_ = fs.Parse(args)
+
+	// --collectors-only is the no-root-shell refresh path: with the fleet
+	// hardened there's no root scp to drop new collector scripts/pages, so an
+	// operator runs `sudo -n /opt/lchat/lchat bootstrap --collectors-only` over
+	// WireGuard (allowlisted by `/opt/lchat/lchat *` in deploy/sudoers-operators).
+	// It deliberately skips everything that touches long-running services or box
+	// identity — the service user, the control token, and the router's units /
+	// enable / restart — so it can't cause a member-facing blip. optDir (the
+	// install root, /opt/lchat) is where the collectors' units expect their
+	// scripts + status-pages dir.
+	if *collectorsOnly {
+		writeCollectorFiles(optDir, *unitDir)
+		if err := systemctl("daemon-reload"); err != nil {
+			die("bootstrap: %v", err)
+		}
+		enableCollectorTimers()
+		fmt.Println("bootstrap: status collectors refreshed (scripts + units + viewer pages; timers enabled)")
+		return
+	}
 
 	ensureServiceUser()
 	for _, d := range []string{*dataDir, filepath.Join(*dataDir, "acme"), "/run/lchat"} {
@@ -170,12 +293,7 @@ func runBootstrap(args []string) {
 	chownToService(*dataDir)
 	chownToService("/run/lchat")
 
-	write := func(path, content string) {
-		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-			die("bootstrap: write %s: %v", path, err)
-		}
-		fmt.Printf("  wrote %s\n", path)
-	}
+	write := func(path, content string) { writeFile(path, content, 0o644) }
 	write(filepath.Join(*unitDir, "lchat-router.service"), unitRouter)
 	write(filepath.Join(*unitDir, "lchat@.service"), unitInstance)
 	write(filepath.Join(*unitDir, "lchat-bot@.service"), unitBot)
@@ -190,6 +308,10 @@ func runBootstrap(args []string) {
 	write(filepath.Join(*unitDir, "lchat-update.service"), unitUpdate)
 	write(filepath.Join(*unitDir, "lchat-update.timer"), unitUpdateTimer)
 	write("/etc/tmpfiles.d/lchat.conf", tmpfilesConf)
+	// The status collectors ride along here so the single daemon-reload below
+	// registers their units too; --no-start still lays down the files (like every
+	// other unit), and the started path enables their timers.
+	writeCollectorFiles(optDir, *unitDir)
 
 	if err := ensureControlToken(); err != nil {
 		die("bootstrap: control token: %v", err)
@@ -215,6 +337,10 @@ func runBootstrap(args []string) {
 	if err := systemctl("enable", "--now", "lchat-update.timer"); err != nil {
 		die("bootstrap: enable update timer: %v", err)
 	}
-	fmt.Println("bootstrap: router installed and started (auto-update timer enabled)")
+	// The collector units + pages were written above and picked up by the reload;
+	// enable their 5-minute timers (safe everywhere — a pass with no /data/status.env
+	// creds is a near no-op).
+	enableCollectorTimers()
+	fmt.Println("bootstrap: router installed and started (auto-update + status-collector timers enabled)")
 	fmt.Println("  next: lchat add-instance <host>")
 }
