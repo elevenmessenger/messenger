@@ -10,7 +10,7 @@
 // the flow may name) and the io wiring the engine to eleven.js's feel (pacing,
 // persistence) and shell.js's setup bridge (setSetupBridge). Like /tutorial it
 // must work with no AI and no bot at all (a fresh instance has neither).
-import { defineApp, namespace, setupBridge, awaitAnswer, cancelAnswer, appStateFor, emitAppEvent, spaceInfo, openAppThread } from "../apps.js";
+import { defineApp, namespace, setupBridge, awaitAnswer, cancelAnswer, hasAnswerWaiter, appStateFor, emitAppEvent, spaceInfo, openAppThread } from "../apps.js";
 import { makeSay, makeLiveSay, sayEvents, sayBubble } from "../eleven.js";
 import { runFlow } from "../flow.js";
 import SETUP_FLOW from "../setup.flow.js";
@@ -49,6 +49,25 @@ export const app = defineApp({
     if (e.type !== N.ev("step") || !e.label) return null;
     return { text: e.label, action: true };
   },
+  // A step-record from ANOTHER client (a second device answering this same
+  // conversation) landing while OUR engine sits parked on a question — the
+  // 2026-07-19 stale-composer bug: the transcript streamed on live but the
+  // armed "Your name:" chip never moved. Re-derive: tear the parked run down
+  // and boot the flow again — every say/record dedups against the folded
+  // log, so the restart lands parked on the first genuinely-unanswered step.
+  // Own records are filtered by the ownRecords ledger (their socket echo is
+  // not news); env.reentry suppresses the "Welcome back" re-greeting.
+  folded(threadId, event) {
+    if (event.type !== N.ev("step") || !event.step) return;
+    const env = runningEnvs.get(threadId);
+    if (!env || !hasAnswerWaiter(threadId)) return; // not parked — mid-run or ended
+    const own = ownRecords.get(threadId);
+    if (own && own.has(event.step)) return;
+    cancelAnswer(threadId);
+    running.delete(threadId);
+    env.reentry = true;
+    startSetup(env);
+  },
 });
 
 // ---- the host binding -------------------------------------------------------
@@ -56,6 +75,10 @@ export const app = defineApp({
 // One live run per thread (a reload starts a fresh one; the engine's step
 // guards and say-dedupe handle everything within).
 const running = new Set();
+// The live run's env, kept so the folded hook can reboot the flow in place —
+// and the steps THIS client recorded, so its own echoes never trigger one.
+const runningEnvs = new Map(); // threadId → env
+const ownRecords = new Map(); // threadId → Set(step)
 const say = makeSay("setup", N.ev("say"));
 
 // The bridge-verb table: the CLOSED set of side effects the setup flow may
@@ -106,6 +129,7 @@ export function startSetup(env) {
   const bridge = setupBridge();
   if (!bridge || running.has(env.threadId)) return;
   running.add(env.threadId);
+  runningEnvs.set(env.threadId, env);
   env.sender = { name: "Eleven", kind: "bot" };
   env.bridge = {
     myName: () => setupBridge().myName(),
@@ -118,6 +142,8 @@ export function startSetup(env) {
   };
   env.onEnd = () => {
     running.delete(env.threadId);
+    runningEnvs.delete(env.threadId);
+    ownRecords.delete(env.threadId);
     if (env.live) env.live.flowState(false); // un-mute the real Eleven
   };
   if (env.live) env.live.flowState(true); // the script has the floor (one Eleven)
@@ -126,7 +152,14 @@ export function startSetup(env) {
     ask: awaitAnswer,
     cancelAnswer,
     verb,
-    record: (step, label, value) => emitAppEvent(env.threadId, { type: N.ev("step"), step, label, value: value || "" }),
+    record: (step, label, value) => {
+      // Ledger our own record BEFORE the emit — its socket echo folds back
+      // through the `folded` hook and must read as ours, not a foreign answer.
+      let own = ownRecords.get(env.threadId);
+      if (!own) ownRecords.set(env.threadId, (own = new Set()));
+      own.add(step);
+      return emitAppEvent(env.threadId, { type: N.ev("step"), step, label, value: value || "" });
+    },
     done: (step) => {
       const st = appStateFor(env.threadId, "setup");
       return !!(st && st.steps && st.steps[step] && st.steps[step].done);

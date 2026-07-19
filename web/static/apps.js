@@ -1061,6 +1061,14 @@ function foldInto(threadId, app, event, meta) {
   const states = threadStore(threadId);
   const prev = states.has(app.name) ? states.get(app.name) : undefined;
   states.set(app.name, app.reduce(prev, event, meta || {}));
+  // Post-fold hook (optional per app): lets a host-level script react to a
+  // record landing from ANOTHER client — e.g. the setup flow re-deriving its
+  // parked question when a second device answers it (apps/setup.js `folded`).
+  // After the reduce, so state already reflects the event; a hook must never
+  // break the fold.
+  if (app.folded) {
+    try { app.folded(threadId, event, meta || {}); } catch { /* hook-only failure */ }
+  }
   if (mid != null && app.snapshot !== false) {
     maxFolded.set(threadId, Math.max(maxFolded.get(threadId) || 0, mid));
     dirty.add(threadId);
@@ -1261,6 +1269,11 @@ export function awaitAnswer(threadId, fn) {
 }
 export function cancelAnswer(threadId) {
   answerWaiters.delete(threadId);
+}
+// Whether a script sits parked on a question here — the setup flow's folded
+// hook uses it to tell "parked, needs a re-derive" from "mid-run or ended".
+export function hasAnswerWaiter(threadId) {
+  return answerWaiters.has(threadId);
 }
 // Called by the chat app after a message actually sent. Consumes the waiter —
 // a follow-up question re-arms it — and returns whether one was listening.

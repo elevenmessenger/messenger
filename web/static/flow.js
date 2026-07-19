@@ -147,9 +147,13 @@ export function runFlow(flow, env, io) {
 
   // The resumed re-greeting (a client-only line — history already shows the
   // real bubbles). Flows that special-case the return leg (welcome's passkey
-  // ack) suppress it with resumeUnless.
+  // ack) suppress it with resumeUnless. env.reentry marks a MID-SESSION
+  // re-derive (another client answered the parked step — apps/setup.js's
+  // folded hook), not a returning member: greeting them "Welcome back" once
+  // per foreign answer would spam the feed.
   env.resumed = evalCond(env, flow.resumedIf || false);
-  if (env.resumed && !(flow.resumeUnless && evalCond(env, flow.resumeUnless)) && flow.resumeSay) {
+  if (env.resumed && !env.reentry
+      && !(flow.resumeUnless && evalCond(env, flow.resumeUnless)) && flow.resumeSay) {
     io.say(env, flow.resumeSay, null, { local: true });
   }
 
