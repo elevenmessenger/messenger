@@ -110,6 +110,40 @@ func (r *route53DNS) present(ctx context.Context, zone, name, value string) (fun
 	return cleanup, nil
 }
 
+// upsertA satisfies aRecordUpserter (relocate.go): point host's A record at
+// ipv4. It is the OPTIONAL, off-by-default half of relocation — moving the A
+// record to the destination box avoids the mesh's proxy hop, but relocation is
+// correct without it (the *.dev wildcard + proxy-to-owner already route any
+// request to the new owner; docs/multi-edge.md). UPSERT so a re-run is
+// idempotent (overwrites in place, never a duplicate-record error), TTL 60 so
+// the propagation window the proxy covers stays short, and we wait for INSYNC
+// like present so the caller can trust the record is live before returning.
+func (r *route53DNS) upsertA(ctx context.Context, zone, host, ipv4 string) error {
+	zoneID, err := r.hostedZoneID(ctx, zone)
+	if err != nil {
+		return err
+	}
+	rrset := &r53types.ResourceRecordSet{
+		Name:            aws.String(dnsFQDN(host)),
+		Type:            r53types.RRTypeA,
+		TTL:             aws.Int64(60),
+		ResourceRecords: []r53types.ResourceRecord{{Value: aws.String(ipv4)}},
+	}
+	out, err := r.client.ChangeResourceRecordSets(ctx, &route53.ChangeResourceRecordSetsInput{
+		HostedZoneId: aws.String(zoneID),
+		ChangeBatch: &r53types.ChangeBatch{
+			Changes: []r53types.Change{{Action: r53types.ChangeActionUpsert, ResourceRecordSet: rrset}},
+		},
+	})
+	if err != nil {
+		return fmt.Errorf("route53: upsert A %s → %s: %w", host, ipv4, err)
+	}
+	if out.ChangeInfo != nil {
+		r.waitInSync(ctx, aws.ToString(out.ChangeInfo.Id))
+	}
+	return nil
+}
+
 // hostedZoneID resolves a zone to its Route53 hosted-zone id, caching the
 // lookup. It expects the wildcard domain to have its OWN hosted zone (which is
 // how the box's IAM role is scoped — one zone, e.g. dev.11ch.at), so it takes

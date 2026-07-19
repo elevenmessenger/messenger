@@ -1,0 +1,1 @@
+🤖 The Eleven home sign-in card now leads with the way you signed in last time — one clear button, with email always right beneath it. On a device that hasn't signed in before, the card picks the door that fits it (Apple devices lead with Apple), and a quiet "Other ways to sign in" link lists every method.

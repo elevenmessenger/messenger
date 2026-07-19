@@ -92,6 +92,79 @@ route-replication plumbing) plus the `home_region` field, region-neutral
 addressing, and placement-by-region. It is the smallest change that delivers the
 stable-address promise.
 
+### The `lchat relocate` command
+
+The relocate action is a subcommand of the one binary — `lchat relocate <host>
+--to <region>` (`relocate.go`, a reusable `relocate()` core a future controld
+RPC or member-facing "change region" button can call). It runs the three steps
+above in order:
+
+1. **Store copy (or the dev no-op).** A pure decision helper,
+   `relocationStorePlan(src, dst)`, returns `skip=true` exactly when source and
+   destination name the same bytes — same bucket, same per-host prefix, same
+   endpoint. That is the **dev mesh's one-shared-bucket case**, so the copy is a
+   no-op there. In production each region has its own store, so it is a real
+   prefix-to-prefix copy of `s3://<bucket>/<host>/…` (`copyS3Prefix`), run while
+   the space sleeps. The copy deliberately **excludes the lease object**
+   (`lock.json`): a copied, still-valid lease would make the destination's first
+   `AcquireLease` see a held lock and 503 until the TTL expired — the destination
+   must take its own fresh lease.
+2. **Flip `home_region` + re-fan-out.** `setHomeRegion` writes the replicated
+   routes column and `fanOutMeshRoute` pushes the updated route to peers, so every
+   box's `candidatesFor` (`mesh.go`) re-homes the space onto a box in the
+   destination region. Route *edits* aren't auto-replicated by the normal path, so
+   this is the deliberate targeted re-fan-out of the single updated route. The
+   local router needs **no reload** — its mesh reads `home_region` live from the
+   shared registry on each placement decision.
+3. **Optional A-record move.** `--move-dns --dns-target <ip>` repoints the host's
+   A record at the destination box to avoid the proxy hop. **Off by default** — the
+   `*.<domain>` wildcard + proxy-to-owner already route any request to the new
+   owner through the DNS-TTL window, so relocation is correct with zero DNS write
+   perms. Only the Route53 provider implements the A upsert today
+   (`route53dns.go`); DNSimple refuses `--move-dns` with a clear message.
+
+**Preconditions the command enforces:** the space must be an in-scope, `ready`,
+**hibernating** instance (a live systemd instance is box-pinned — the message
+tells you to `lchat hibernate <host> --on` first), and a **live mesh box must
+advertise the target region** (else the flip re-homes onto nothing). Run it on a
+box whose registry has the route (the source region's box) with the mesh env
+sourced (`/data/router.env`) — `sudo` strips `LCHAT_MESH_*`, the same gotcha the
+dev-cutover runbook's Step 5 calls out.
+
+**Why the single-writer lease makes it data-safe.** Relocation never split-brains
+because the S3 lease (`internal/activator`, `lock.json` under the space's prefix)
+is the one truth of who may write; `home_region` and DNS are only placement hints:
+
+- *Shared bucket (dev):* both regions contend on the **same** `lock.json`, so the
+  lease is globally singular. After the flip the destination is the HRW owner; if
+  the source is momentarily still awake it holds the lease, the destination's
+  `AcquireLease` fails loudly (`LeaseExistsError` → 503 + Retry-After), and the
+  client's retry lands once the source sleeps and releases. Never two writers.
+- *Per-region buckets (prod):* the copy runs while the source is **asleep** (lease
+  released, replica fully flushed by the sleep-time `SyncAndWait`), so the
+  destination restores a complete copy and takes a fresh lease in its own bucket.
+  Once `home_region` is flipped the source's `owns()` returns false, so it never
+  wakes there again — a stray request proxies to the new owner instead.
+
+**Idempotency + the copy-clobber guard.** Once `home_region` already equals the
+target, the space's authoritative copy is the **destination's**, so a re-run must
+**not** re-copy source→dest (that would overwrite newer destination writes with
+stale source bytes). The copy + flip therefore run **only on the forward move**
+(`current != target`); an already-home re-run just heals peers by re-fanning-out
+the route. A crash between copy and flip converges safely — the source is still
+authoritative (not yet flipped), so the next run re-copies (an idempotent
+overwrite) and flips.
+
+**Tested vs. needs live proof.** Unit tests cover the pure store-plan decision
+(skip vs copy), `copyS3Prefix` (key layout preserved, `lock.json` excluded), the
+`home_region` flip + idempotency guard, target-region validation, and the Route53
+A upsert. The **dev shared-bucket path (skip) is what a live dev relocation
+exercises**; the **prod cross-bucket copy is unproven in production** — it needs a
+per-region-bucket dev/prod trial, and two design points remain open: region→bucket
+auto-discovery (today the operator names the destination with `--dst-bucket`) and
+cross-*account*/cross-*endpoint* (R2) copies, which need a download+reupload
+variant rather than server-side `CopyObject`. Both are follow-ons.
+
 ## Phase 2 — multi-edge within a region
 
 Replicate a space's log across the boxes of *one* region. Same-jurisdiction, so
@@ -176,14 +249,20 @@ requirement rules out. It was a useful stepping stone; this model replaces it:
 
 ## Status and build order
 
-Nothing here is operable yet; the pieces it reuses are.
+Phase 1 is now largely built; the pieces it reuses were always running.
 
 - The **append-only, content-blind data model** it rests on: *running today* — it
   is how every space already works.
 - **Hibernation + single-writer lease + proxy-to-owner** (the machinery Phase 1
   reuses): *running today* (`docs/planet-scale.md`).
-- **Region-neutral addressing + `home_region` placement + relocation** (Phase 1):
-  *designed, not built*.
+- **Region-neutral addressing + `home_region` placement** (Phase 1): *built +
+  proven live on the dev mesh* — one shared `dev.11ch.at` namespace, a shared
+  wildcard, cross-region serve returning 200 (the dev cutover runbook,
+  `docs/multi-edge-dev-cutover.md`, lands with the cutover PR).
+- **The `lchat relocate` action** (Phase 1's last slice): *built; the dev
+  shared-bucket path (skip-copy) lands on the proven cross-region serve; the prod
+  per-region-bucket copy is implemented + unit-tested but unproven in production*
+  (see [The `lchat relocate` command](#the-lchat-relocate-command)).
 - **Multi-edge within a region** (Phase 2) and **cross-region multi-edge**
   (Phase 3): *designed, not built*.
 

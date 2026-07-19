@@ -211,6 +211,9 @@ func main() {
 		case "replication":
 			runReplication(os.Args[2:])
 			return
+		case "relocate":
+			runRelocate(os.Args[2:])
+			return
 		case "admin-link":
 			runAdminLink(os.Args[2:])
 			return
