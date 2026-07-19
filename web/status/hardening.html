@@ -167,8 +167,9 @@
 
   // Which self-reported sub-states to show, in order, and how each value maps to
   // a good / warn / bad / muted state. Only keys PRESENT on a box render — a
-  // peer (outside probe) carries just the three it might one day self-report, as
-  // "not reported"; the local box carries all five with real values.
+  // probe-only peer carries just three, as "not reported"; a box that runs the
+  // collector carries all five with real values (its own row via source
+  // "local", and on every OTHER box's upload via the merged "self-reported").
   const SUBS = [
     ["root_login", "root login"],
     ["password_auth", "password login"],
@@ -270,6 +271,11 @@
         const note = document.createElement("p");
         note.className = "probe-note";
         note.textContent = "Seen from another box in the mesh — this box’s own report appears once it runs the collector.";
+        li.appendChild(note);
+      } else if (box.source === "self-reported") {
+        const note = document.createElement("p");
+        note.className = "probe-note";
+        note.textContent = "Self-reported by this box; its port 22 is also probed from the mesh outside.";
         li.appendChild(note);
       }
 
