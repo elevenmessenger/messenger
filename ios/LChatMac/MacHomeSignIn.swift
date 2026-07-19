@@ -126,8 +126,8 @@ final class MacHomeSignIn: ObservableObject {
             "ephPub": Data(priv.publicKey.x963Representation).base64urlEncodedString(),
         ]
         guard let json = try? JSONSerialization.data(withJSONObject: payload),
-              let url = URL(string: "https://home.elevenmessenger.com/restore#"
-                            + json.base64urlEncodedString()) else { return }
+              let url = URL(string: HomeBase.url.appending(path: "/restore").absoluteString
+                            + "#" + json.base64urlEncodedString()) else { return }
         phase = .browser
         NSWorkspace.shared.open(url)
     }

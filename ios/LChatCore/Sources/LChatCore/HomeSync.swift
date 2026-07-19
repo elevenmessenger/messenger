@@ -43,7 +43,11 @@ public struct HomeSession: Codable {
 }
 
 public enum HomeSessionStore {
-    static let account = "lchat.home.session"
+    // Scoped by the resolved home base: production keeps the account name it
+    // has always had, an overridden base (Debug-only, HomeBase) gets its own —
+    // the dev home's accounts are entirely separate, so a token/DEK minted
+    // against one base must never be loaded against another.
+    static var account: String { "lchat.home.session" + HomeBase.storageSuffix }
 
     public static func load() -> HomeSession? {
         Keychain.load(HomeSession.self, account: account)

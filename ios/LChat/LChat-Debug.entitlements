@@ -25,8 +25,11 @@
 		     time. Server side: linkscmd.go (lchat links run). -->
 		<string>applinks:11ch.at</string>
 		<!-- "Sign in with Eleven": native passkeys bind to the home server,
-		     which serves the matching apple-app-site-association. -->
+		     which serves the matching apple-app-site-association. The dev
+		     clone rides along so a Debug build pointed there (HomeBase's
+		     LCHAT_HOME_BASE / home_base_override) can run the ceremony too. -->
 		<string>webcredentials:home.elevenmessenger.com?mode=developer</string>
+		<string>webcredentials:home.dev.elevenmessenger.com?mode=developer</string>
 	</array>
 	<key>com.apple.security.application-groups</key>
 	<array>
