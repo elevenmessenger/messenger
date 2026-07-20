@@ -736,11 +736,14 @@ struct NativeChatScreen: View {
                                 insertion: .move(edge: .bottom).combined(with: .opacity),
                                 removal: .opacity))
                             .onAppear {
-                                // `settled` gate: the opening pin-jump
-                                // transiently materialises top rows, and each
-                                // spurious page prepend churned layout so hard
-                                // scrolling felt dead for seconds after open.
-                                guard settled, i < 8, model.ready, !model.exhausted else { return }
+                                // `landed` gate (the +0.4s opening beat): the
+                                // opening layout transiently materialises top
+                                // rows, and each spurious page prepend jumped
+                                // the feed up a screenful and churned layout so
+                                // hard scrolling felt dead for seconds. Hot
+                                // opens are `settled` from the first frame, so
+                                // that gate alone stopped protecting this.
+                                guard settled, landed, i < 8, model.ready, !model.exhausted else { return }
                                 Task { await model.loadOlder() }
                             }
                     }
@@ -891,9 +894,17 @@ struct NativeChatScreen: View {
                 guard new > old, model.ready else { return }
                 // Hot opens are `settled` from the first frame, but the inset
                 // still resolves late — `landed` (the +0.4s opening beat)
-                // keeps the hard, unanimated pin for that window.
+                // keeps the hard, unanimated pin for that window. DEFERRED a
+                // turn: this fires DURING the opening layout pass, when row
+                // heights are still estimates, and a scrollTo computed
+                // against those strands the viewport beyond the content — a
+                // blank feed with the messages above the fold. One turn later
+                // layout is real and the pin lands exactly (the same trick as
+                // the sentinel's re-pin).
                 if !settled || !landed {
-                    proxy.scrollTo(Self.bottomSentinel, anchor: .bottom)
+                    DispatchQueue.main.async {
+                        proxy.scrollTo(Self.bottomSentinel, anchor: .bottom)
+                    }
                 } else if bottomVisible {
                     withAnimation(.easeOut(duration: 0.15)) {
                         proxy.scrollTo(Self.bottomSentinel, anchor: .bottom)
