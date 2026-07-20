@@ -307,3 +307,41 @@ surface above the composer). The trust posture is unchanged:
 - The panel HEADER and ✕ are host-drawn, outside the frame — dismissal can't
   be trapped. A panel frame's `state` reports are ignored; the app-thread's
   own frame stays the single writer.
+
+## 🤖 Platform limitations: what member apps structurally can't do (yet)
+
+Building a full pack of *real* apps (a 21-app "family" set;
+`web/static/apps-disabled/family/`) surfaced a consistent boundary worth
+recording so it isn't rediscovered each time: member apps are well-suited to
+**personal, cooperative, single-thread** tools (lists, trackers, journals,
+games) and structurally **can't express roles/authority, per-member privacy,
+targeted notification, or enforcement** — even though the *server* already holds
+the primitives for most of it.
+
+- **No authority reaches apps.** Access levels (tiers, `docs/community-and-tiers.md`)
+  are admin-assignable roster roles — not just paid — *each carrying its own
+  key*: a ready-made "parents/children" or "moderators/members" primitive with
+  cryptographic backing. But `ctx` exposes no tiers and the sandbox withholds the
+  roster, so an app can gate nothing on a role. (In the family pack, an "ask a
+  parent" app degrades to "anyone but the asker".)
+- **No per-member privacy in a thread.** One symmetric thread key → every member
+  decrypts every event and snapshot. An app can only *render-hide* (a courtesy,
+  not a vault); asymmetric secrecy needs cryptographic sealing the keyless
+  sandbox can't perform.
+- **The fold can't authorise.** Pure reducers see only `e.uid`; every member can
+  emit every event, so "only X may do Y" is a render suggestion, never enforced.
+- **No roster, no targeting, no directed notice.** Apps rebuild a pseudo-roster
+  from participation (who has emitted an event); a `notice` reaches everyone who
+  receives the event, not a chosen person or role.
+- **Convergent fold vs asymmetry.** "The same events fold to the same state"
+  (load-bearing for snapshots + native parity + the event vectors) is exactly
+  what makes per-viewer or per-role state impossible except as a render illusion.
+
+**Widen-it path (roadmap, not built).** Expose tier membership to `ctx` for
+admin-defined **role gating** (Level 1 — courtesy, but backed by a real role);
+add host-mediated **seal-to-tier / seal-except** primitives for real enforcement
+and privacy (Level 2 — the keyless sandbox can't do it alone); give `notice` a
+target so an app can reach a person or a role. Fuller write-up, with per-app
+evidence and the three-level "who sees what" model, lives in the family
+reference pack's `DESIGN.md` (§ "Fit for purpose?" and § "Viewer-aware
+rendering").
