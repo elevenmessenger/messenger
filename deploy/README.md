@@ -7,7 +7,7 @@ what otherwise takes a crawl through `CLAUDE.md`, `CLAUDE.local.md`,
 
 ```sh
 ./deploy/doctor.sh              # everything
-./deploy/doctor.sh release      # one section: tools|release|fleet|vault|dev
+./deploy/doctor.sh release      # one section: tools|release|fleet|dev
 ./deploy/doctor.sh --no-ssh     # local checks only, no box sessions
 ./deploy/doctor.sh --no-unlock  # never prompt (unlocks by default)
 ```
@@ -23,19 +23,16 @@ and belongs in the commands that use the key (`release.sh`).
 
 It checks local tooling, the Bitwarden signing key, `gh` write access to the
 releases repo, WireGuard + SSH + `lchat-operators` sudo on every box, and the
-dev mesh's key/profile/firewall — then prints the fix under each failure. The
-sops vault is checked too, but only ever as a **warning**: Phase 2 of
-`BITWARDEN-MIGRATION.md` moved those secrets into Bitwarden, so a vault that
-won't decrypt is a legacy inconvenience, not a blocker. That section retires
-with Phase 3. Exit status is non-zero on hard
-failures only, so it works as a gate in other scripts.
+dev mesh's key/profile/firewall — then prints the fix under each failure.
+Exit status is non-zero on hard failures only, so it works as a gate in other
+scripts.
 
-It is **read-only and never prints a secret**: `sops -d` output is discarded,
-and credential checks assert reachability rather than value. Two caveats worth
-knowing — the `fleet` section opens real operator SSH sessions, so it incurs a
-why-entry in the access ledger (`web/status/ssh/`, use `--no-ssh` to avoid it),
-and box aliases come from your `~/.ssh/config` (override with `LCHAT_BOXES`,
-vault location with `LCHAT_VAULT_DIR`).
+It is **read-only and never prints a secret**: credential checks assert
+reachability rather than value, and the unlock captures its session token into a
+variable without ever displaying it. Two caveats worth knowing — the `fleet`
+section opens real operator SSH sessions, so it incurs a why-entry in the access
+ledger (`web/status/ssh/`, use `--no-ssh` to avoid it), and box aliases come from
+your `~/.ssh/config` (override with `LCHAT_BOXES`).
 
 When a check's advice goes stale, fix it here rather than in prose — a script
 that runs drifts loudly, where a document drifts silently.

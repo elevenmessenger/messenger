@@ -587,8 +587,8 @@ Principles that hold regardless of environment:
 
 - 🤖 **Start with the preflight, not the docs.** `./deploy/doctor.sh` checks
   every credential and access path an operator needs — tooling, the Bitwarden
-  signing key, `gh` write access, WireGuard + SSH + sudo per box, sops
-  decryptability, the dev mesh's key/profile/firewall — and prints the fix
+  signing key, `gh` write access, WireGuard + SSH + sudo per box, and the
+  dev mesh's key/profile/firewall — and prints the fix
   under each failure. It is read-only and never prints a secret. Reach for it
   before reading a runbook; when its advice goes stale, correct it **in the
   script** rather than in prose (`deploy/README.md § Preflight`).

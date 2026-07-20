@@ -4,7 +4,7 @@
 # instead of six documents.
 #
 #   ./deploy/doctor.sh              # everything
-#   ./deploy/doctor.sh release      # one section: tools|release|fleet|vault|dev
+#   ./deploy/doctor.sh release      # one section: tools|release|fleet|dev
 #   ./deploy/doctor.sh --no-ssh     # skip the box checks (see the note below)
 #   ./deploy/doctor.sh --no-unlock  # never prompt (it prompts to unlock by
 #                                   # default, so the key check is real)
@@ -17,7 +17,9 @@
 #
 # Two rules this script holds to, because it touches real credentials:
 #   1. It NEVER prints a secret. Checks assert reachability/permission and
-#      discard output. `sops -d` output goes to /dev/null, always.
+#      discard output — a fetched credential is tested for existence, never
+#      echoed. The one interactive moment (the Bitwarden unlock) captures the
+#      session token into a variable and never displays it.
 #   2. It NEVER mutates anything — no deploys, no writes, no unlocks. Every
 #      remote command is a read (`lchat instances`, `id`, `groups`).
 #
@@ -36,6 +38,7 @@ done
 case "$section" in --*) section=all ;; esac
 
 root="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
+# Only used to point at gen-fleet-conf.sh when a tunnel is down.
 VAULT="${LCHAT_VAULT_DIR:-$HOME/elevenmessenger/secrets-vault}"
 # Box aliases from ~/.ssh/config; `ssh -G` resolves user+hostname, so the ssh
 # config stays the single source of truth for how to reach a box.
@@ -67,7 +70,6 @@ check_tools() {
     "gh:publishing to the releases repo" \
     "jq:parsing manifests + bw/gh output" \
     "go:building the release binaries" \
-    "sops:decrypting the secrets vault" \
     "tofu:the dev-mesh infrastructure" \
     "aws:the dev-mesh + release S3 mirror" \
     "ssh:reaching every box"
@@ -223,45 +225,6 @@ check_fleet() {
   done
 }
 
-# --- secrets vault --------------------------------------------------------
-check_vault() {
-  head_ "Secrets vault (sops — legacy, migrating to Bitwarden)"
-
-  # Phase 2 of BITWARDEN-MIGRATION.md moved every sealed file into the org
-  # (done 2026-07-19); Phase 3 decommissions this vault after a parallel
-  # window. Until then it is still what infra/dev-mesh/README.md sources from,
-  # so a broken vault is worth reporting — but never a hard failure, because
-  # Bitwarden already holds the same secrets.
-  if [ ! -d "$VAULT" ]; then
-    warn "no vault at $VAULT (fine once Phase 3 lands)"
-    fix "prefer Bitwarden; set LCHAT_VAULT_DIR if you do keep a clone"
-    return
-  fi
-  ok "vault present at $VAULT"
-
-  probe="$VAULT/wg-fleet.json"
-  [ -f "$probe" ] && ok "fleet registry readable (public, unencrypted)"
-
-  # Pick any sealed file and try to decrypt it, discarding the plaintext. This
-  # proves key access without ever surfacing a secret.
-  sealed=""
-  for f in "$VAULT"/*.env; do
-    [ -f "$f" ] && { sealed="$f"; break; }
-  done
-  if [ -z "$sealed" ]; then
-    warn "no sealed .env files found"
-    return
-  fi
-  if sops -d "$sealed" >/dev/null 2>&1; then
-    ok "sops can decrypt (age identity found)"
-  else
-    warn "sops cannot decrypt — no usable age/ssh identity"
-    fix "the same secrets are in Bitwarden; prefer that (Phase 2 complete)"
-    fix "to fix anyway: your key must be listed in $VAULT/.sops.yaml, then"
-    fix "SOPS_AGE_SSH_PRIVATE_KEY_FILE=\$HOME/.ssh/<your-key> sops -d ..."
-  fi
-}
-
 # --- dev mesh -------------------------------------------------------------
 check_dev() {
   head_ "Dev mesh (Dublin + Helsinki)"
@@ -280,8 +243,7 @@ check_dev() {
     ok "aws profile 'eleven-dev' configured"
   else
     bad "no 'eleven-dev' aws profile — tofu cannot run"
-    fix "seed it from the dev agent creds (Bitwarden, or the vault's"
-    fix "aws-dev-agent-james.env while that still exists)"
+    fix "seed it from the dev agent creds in Bitwarden (AWS_* + DNSIMPLE_*)"
   fi
 
   # SSH ingress is a single /32 (infra/dev-mesh/compute.tf, ssh_ingress_cidr),
@@ -311,7 +273,6 @@ printf '\033[1mlchat operator preflight\033[0m — read-only; no secrets printed
 want tools   && check_tools
 want release && check_release
 want fleet   && check_fleet
-want vault   && check_vault
 want dev     && check_dev
 
 printf '\n'
