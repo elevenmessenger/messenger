@@ -30,7 +30,8 @@
 		<string>$(AppIdentifierPrefix)com.elevenmessenger.messenger.shared</string>
 	</array>
 	<!-- App group — see LChatMac.entitlements: without it the sandbox denies
-	     the avatar cache's group container and banners monogram forever. -->
+	     both the avatar cache (banners monogram forever) and MessageStore's
+	     local search index (search returns nothing, #1121). -->
 	<key>com.apple.security.application-groups</key>
 	<array>
 		<string>group.com.elevenmessenger.messenger</string>
