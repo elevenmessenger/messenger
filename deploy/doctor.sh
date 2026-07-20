@@ -113,8 +113,12 @@ check_release() {
         # more. Without a tty there is nobody to prompt, so degrade instead of
         # hanging; --no-unlock forces that path deliberately.
         if [ "$unlock" = yes ] && [ -t 0 ]; then
-          printf '        unlocking bitwarden to verify the signing key…\n'
-          BW_SESSION="$(bw unlock --raw 2>/dev/null)"
+          printf '        unlocking bitwarden to verify the signing key\n'
+          # Do NOT redirect stderr here: `bw unlock` writes its master-password
+          # prompt to stderr and the session token to stdout. Swallowing stderr
+          # hides the prompt, and the script looks hung while it silently waits
+          # for input. Only stdout is captured.
+          BW_SESSION="$(bw unlock --raw)"
           export BW_SESSION
           if [ -n "${BW_SESSION:-}" ]; then
             ok "bitwarden unlocked (this run only)"
