@@ -190,6 +190,11 @@ check_fleet() {
           bad "$box — reachable, but ssh as '$user' was refused"
           fix "confirm which key the box authorises; a key not at a default"
           fix "path needs IdentityFile + IdentitiesOnly in ~/.ssh/config" ;;
+        *"Host key verification failed"*)
+          # The box answered — BatchMode just can't accept a first-seen host
+          # key. Distinct from unreachable/refused, and self-serve fixable.
+          bad "$box — reachable, but its host key isn't in known_hosts yet"
+          fix "one-off interactive: ssh $box   # accept the host key, then re-run" ;;
         *"Could not resolve hostname"*)
           # ssh -G echoes an unknown alias back rather than failing, so an
           # absent Host block surfaces here as a resolve error.
@@ -263,6 +268,9 @@ check_dev() {
           *"Permission denied"*)
             bad "dev $node — reachable, but ssh as '$dest' was refused"
             fix "ie wants ~/.ssh/eleven-dev-box; fi wants the 1Password hetzner key" ;;
+          *"Host key verification failed"*)
+            bad "dev $node — reachable, but its host key isn't in known_hosts yet"
+            fix "one-off interactive: ssh $dest   # accept the host key, then re-run" ;;
           *"timed out"*|*"No route"*|*"Network is unreachable"*)
             bad "dev $node — unreachable; if the IP check below fails, that is why"
             fix "the security group admits ONE /32 (compute.tf ssh_ingress_cidr)" ;;
