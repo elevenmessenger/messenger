@@ -574,10 +574,11 @@ are tests, not testing).
 Deployed as a single static binary per chat. Each chat is a **fully-isolated
 instance** — its own process, DB, admin token, and subdomain — supervised by
 systemd behind the instance router (`docs/instance-router.md`); shipping is
-via the signed release channels (`deploy/release-server.sh`,
-`docs/server-releases.md`). The `Dockerfile` exists for self-hosters on
-container platforms (README § Docker); nothing in our production runs in
-Docker (the original Miren container path was retired 2026-07-15).
+via the signed release channels (`docs/server-releases.md`). The operator
+entry point for all of it is **`./deploy/ops`** (`deploy/README.md § The
+operator surface`). The `Dockerfile` exists for self-hosters on container
+platforms (README § Docker); nothing in our production runs in Docker (the
+original Miren container path was retired 2026-07-15).
 
 > Environment specifics — server, platform/cluster name, the instance↔subdomain
 > map, DNS, and secret locations — live in **`CLAUDE.local.md`** (gitignored),
@@ -585,6 +586,15 @@ Docker (the original Miren container path was retired 2026-07-15).
 
 Principles that hold regardless of environment:
 
+- 🤖 **Start with `./deploy/ops`, not the docs.** Bare `ops` lists the verbs;
+  `ops doctor` is the read-only preflight that checks every credential and
+  access path an operator needs — tooling, the Bitwarden signing key, `gh`
+  write access, WireGuard + SSH + sudo per fleet box, the dev mesh — and
+  prints the fix under each failure, never a secret. The other verbs
+  (`publish`/`promote`/`ship`, `canary`, `dev`, `ledger`) encode the rules in
+  this section as behaviour. When a verb's advice goes stale, correct it **in
+  the script** rather than in prose (`deploy/README.md § The operator
+  surface`).
 - **Deploys are data-safe.** `lchat deploy` repoints the instance's `live`
   symlink and restarts — it never touches `/data/<host>.db*`. **Never delete
   an instance's data to update it**; `lchat remove` deliberately leaves
@@ -614,20 +624,27 @@ Instances are disposable — wildcard DNS **and** a wildcard TLS cert cover
 rate limit. So instead of sharing one `test` instance across parallel
 sessions (they trample each other):
 
+The encoded path is `./deploy/ops canary create|deploy|destroy <slug>` —
+each verb enforces the rules below, so prefer it over hand-run `lchat`
+commands. The rules themselves, and why:
+
 - **Every Claude session doing server work creates its own canary**:
-  `lchat add-instance test-<slug>.11ch.at` on the router box (box specifics
-  in `CLAUDE.local.md`), slug = your branch/feature. The `test-` prefix keeps
-  canaries visually distinct from real member spaces (short sqid subdomains).
-- **A canary never auto-updates — pin it.** Deploy branch builds with
-  `lchat deploy test-<slug>.11ch.at --version <ver> --pin`; the hourly
-  auto-updater leaves pinned instances alone, and `lchat update status` shows
-  them as `AUTO=pinned`. The session owns its canary's version for its whole
-  life (`lchat rollback` / re-deploy as you iterate).
+  `ops canary create <slug>` (box specifics in `CLAUDE.local.md`), slug =
+  your branch/feature. The `test-` prefix keeps canaries visually distinct
+  from real member spaces (short sqid subdomains); creation also flags the
+  route `--canary` — the deliberate signal (never inferred from the
+  hostname) that lets `lchat reset` wipe it at teardown.
+- **A canary never auto-updates — pin it.** `ops canary deploy <slug>`
+  builds the current branch and deploys `--pin`; the hourly auto-updater
+  leaves pinned instances alone, and `lchat update status` shows them as
+  `AUTO=pinned`. The session owns its canary's version for its whole life
+  (`lchat rollback` / re-deploy as you iterate).
 - **The session tears its canary down** when the work merges:
-  `lchat remove test-<slug>.11ch.at --stop`, then delete
-  `/data/test-<slug>.11ch.at.*` (removal alone never deletes data — that's
-  deliberate for real instances; a canary's data is yours to destroy). If you
-  added a bot sidecar, disable `lchat-bot@test-<slug>.11ch.at` too.
+  `ops canary destroy <slug>` — `lchat reset` (archives the DB to
+  `/data/trash`; the canary flag is its gate) then `lchat remove --stop`
+  (which also disables bot/hooks sidecar units). Removal alone never deletes
+  data — that's deliberate for real instances; the canary-gated reset is how
+  a hardened box (no allowlisted `rm`) destroys a canary's data anyway.
 - Canaries hold **no real member data** and their admin tokens are **not**
   stored in 1Password — everything about them dies with the session.
 - Corollary for fleet-wide operations (channel changes, unpin sweeps,

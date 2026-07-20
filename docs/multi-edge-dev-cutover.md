@@ -9,6 +9,12 @@ returns **200** (not the 503 the country-scoped mesh gave). Design + rationale:
 This is a **dev-only, reversible** change. Prod (`11ch.at` on DNSimple) is
 untouched except for one scoped `dev` NS delegation record.
 
+> Routine dev-mesh work doesn't need this runbook: `./deploy/ops dev plan`
+> (tofu plan, with a guard against the pending-AMI box replacement) and
+> `./deploy/ops dev deploy` (build → scp → stage → swap → restart, both
+> arches) encode Step 0 and the swap. Use `--stage-only` when the swap must
+> pair with env edits, as in the cutover below.
+
 ---
 
 ## The end state (what "done" looks like)

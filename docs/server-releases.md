@@ -1,9 +1,10 @@
 # 🤖 Server releases: channels, publishing, and the signed feed
 
 How server builds get released, how the three channels work, and the trust
-model behind instance auto-updating. The publishing tool is
-`deploy/release-server.sh`; the format/signing code is `release.go` (shared by
-the publisher and the box updater so they can't drift). The box-side updater
+model behind instance auto-updating. The operator entry point is
+`./deploy/ops publish|promote|ship`; the machinery those verbs drive is
+`deploy/release-server.sh`, and the format/signing code is `release.go`
+(shared by the publisher and the box updater so they can't drift). The box-side updater
 that consumes this feed is described in `docs/instance-router.md`
 (§ Auto-updating).
 
