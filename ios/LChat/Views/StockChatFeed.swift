@@ -693,6 +693,25 @@ struct StockChatFeed: UIViewRepresentable {
             if bounds.size != lastSize, lastSize != .zero {
                 wasAtBottomBeforeResize = coordinator?.atBottomNow ?? false
             }
+            // The system's under-bar edge treatment (the liquid-glass squash
+            // that bunches rows as they leave the top) attaches LATE — when
+            // the full-bleed feed starts extending under the bar — so a
+            // build-time opt-out isn't enough: re-assert it every pass, and
+            // strip any scroll-edge interaction the bar integration hangs on
+            // this view or its ancestors. (/bareedges was clean because a
+            // between-the-bars feed never engages any of this machinery.)
+            if #available(iOS 26.0, *) {
+                if !topEdgeEffect.isHidden { topEdgeEffect.isHidden = true }
+                if !bottomEdgeEffect.isHidden { bottomEdgeEffect.isHidden = true }
+            }
+            var v: UIView? = self
+            while let view = v {
+                for interaction in view.interactions
+                where String(describing: type(of: interaction)).contains("ScrollEdge") {
+                    view.removeInteraction(interaction)
+                }
+                v = view.superview
+            }
             // Cell placement must NEVER animate on ambient transactions: a
             // layout pass reached from inside a SwiftUI animated update (the
             // glass overlays' measurement probes, safe-area changes, any
