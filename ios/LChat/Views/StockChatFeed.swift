@@ -192,6 +192,10 @@ struct StockChatFeed: UIViewControllerRepresentable {
 
             let registration = UICollectionView.CellRegistration<UICollectionViewCell, FeedItem> {
                 [weak self] cell, _, item in
+                // The entrance/delete animations touch these; reuse must
+                // never inherit a mid-animation state.
+                cell.contentView.alpha = 1
+                cell.contentView.transform = .identity
                 // One configuration builder for the live cell AND the sizing
                 // pass (height(for:)) — measured frames and rendered rows can
                 // never disagree.
@@ -353,7 +357,46 @@ struct StockChatFeed: UIViewControllerRepresentable {
             return out
         }
 
+        // A publish that arrived while a delete-fade was playing; applied
+        // from the fade's completion so nothing races the animation.
+        private var fadingDelete = false
+        private var latestWhileFading: [ChatFeedModel.Message]?
+
         private func setMessages(_ new: [ChatFeedModel.Message]) {
+            if fadingDelete {
+                latestWhileFading = new
+                return
+            }
+            // Deleted rows that are ON SCREEN fade out before the list
+            // closes over them (the old feed's removal transition, as our
+            // own animation).
+            if firstApplyDone, !UIAccessibility.isReduceMotionEnabled,
+               let cv = collectionView, dataSource != nil {
+                let newIDs = Set(new.map(\.id))
+                let fadingCells = current
+                    .filter { !newIDs.contains($0.id) }
+                    .compactMap { m -> UIView? in
+                        guard let ip = dataSource.indexPath(for: .message(m.id)),
+                              let cell = cv.cellForItem(at: ip) else { return nil }
+                        return cell.contentView
+                    }
+                if !fadingCells.isEmpty {
+                    fadingDelete = true
+                    UIView.animate(withDuration: 0.15, animations: {
+                        fadingCells.forEach { $0.alpha = 0 }
+                    }, completion: { _ in
+                        self.fadingDelete = false
+                        let queued = self.latestWhileFading
+                        self.latestWhileFading = nil
+                        self.setMessagesAfterFade(queued ?? new)
+                    })
+                    return
+                }
+            }
+            setMessagesAfterFade(new)
+        }
+
+        private func setMessagesAfterFade(_ new: [ChatFeedModel.Message]) {
             // Prepends compensate the offset, and an offset write kills a live
             // fling (and fights a finger) — so while either is in flight, a
             // prepend-carrying publish waits. Appends/edits flow through
