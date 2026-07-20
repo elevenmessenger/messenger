@@ -627,6 +627,12 @@ struct StockChatFeed: UIViewControllerRepresentable {
 
         fileprivate func windowChanged() { updateInsets() }
 
+        // The measured composer cluster includes its own breathing room; the
+        // newest message should sit TIGHT above the glass, not doubly padded
+        // (Paul, 2026-07-21). Trimmed from the rest inset in both keyboard
+        // states.
+        private static let composerTrim: CGFloat = 10
+
         // Rest insets, declared as REAL safe areas on the host controller:
         // status bar + header glass above, composer glass (+ the home bar,
         // which the keyboard replaces when up) below. SwiftUI still owns the
@@ -639,7 +645,8 @@ struct StockChatFeed: UIViewControllerRepresentable {
             let inset = bareEdges
                 ? .zero
                 : UIEdgeInsets(top: safeTop + topOverlay, left: 0,
-                               bottom: bottomOverlay + (keyboardUp ? 0 : safeBottom),
+                               bottom: max(0, bottomOverlay - Self.composerTrim)
+                                   + (keyboardUp ? 0 : safeBottom),
                                right: 0)
             guard force || inset != host.additionalSafeAreaInsets else { return }
             let keepBottom = stickToBottom || atBottomNow
