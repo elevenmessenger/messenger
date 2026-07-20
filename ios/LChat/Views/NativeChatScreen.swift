@@ -636,6 +636,12 @@ struct NativeChatScreen: View {
                                     span.end("\(count) messages")
                                 })
                     .ignoresSafeArea(.container, edges: .vertical)
+                    // Belt to the wrapper's keyboard ignore below: the
+                    // container handles the keyboard itself via contentInset,
+                    // so SwiftUI must never ALSO shrink this view for it —
+                    // double compensation reads as the feed floating high
+                    // over an empty band.
+                    .ignoresSafeArea(.keyboard, edges: .bottom)
             }
             .ignoresSafeArea(.keyboard, edges: .bottom)
             // Cold loads show the loader; the first layout already lands at
