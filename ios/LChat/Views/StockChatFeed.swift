@@ -247,10 +247,13 @@ struct StockChatFeed: UIViewRepresentable {
             // neighbours. A fresh view has exactly one identity to size.
             let view = config.makeContentView()
             view.frame = CGRect(x: 0, y: 0, width: width, height: 10)
-            let h = ceil(view.systemLayoutSizeFitting(
-                CGSize(width: width, height: UIView.layoutFittingCompressedSize.height),
-                withHorizontalFittingPriority: .required,
-                verticalFittingPriority: .fittingSizeLevel).height)
+            // sizeThatFits, NOT systemLayoutSizeFitting: the fitting engine
+            // finds the SMALLEST satisfying height, and SwiftUI Text will
+            // satisfy a compressed proposal by TRUNCATING — tall bubbles
+            // measured short and rendered cut off mid-sentence. sizeThatFits
+            // with an unbounded height asks for the IDEAL size at this width.
+            let h = ceil(view.sizeThatFits(
+                CGSize(width: width, height: .greatestFiniteMagnitude)).height)
             // A degenerate answer must never produce an invisible row.
             let clamped = max(h, 8)
             heights[item] = clamped
@@ -341,7 +344,12 @@ struct StockChatFeed: UIViewRepresentable {
         }
 
         fileprivate func flushPending() {
-            guard let pending = pendingMessages else { return }
+            // At rest ONLY — a structural reload racing the deceleration
+            // animator composites cells from two different offsets (the
+            // ghost-doubled rows at the top edge). scrollSettled re-fires
+            // this the moment the scroll comes to rest.
+            guard let cv = collectionView, !cv.isTracking, !cv.isDecelerating,
+                  let pending = pendingMessages else { return }
             pendingMessages = nil
             applyMessages(pending)
         }
@@ -523,13 +531,10 @@ struct StockChatFeed: UIViewRepresentable {
                             forItemAt indexPath: IndexPath) {
             guard firstApplyDone else { return }
             if indexPath.item < 8 {
-                // NEVER flush from inside the display pass — a structural
-                // apply mid-display is how cells end up at stale frames
-                // (the overlapping-rows-at-the-top report). A turn later is
-                // outside UIKit's layout machinery.
-                if pendingMessages != nil {
-                    DispatchQueue.main.async { [weak self] in self?.flushPending() }
-                }
+                // No flushing from here, deferred or otherwise: pages apply
+                // at scroll-settle only (flushPending's own guard). Reaching
+                // the loaded top mid-fling shows the current top for a beat;
+                // the page lands the moment the scroll rests.
                 let model = model
                 Task { await model.loadOlder() }
             }
