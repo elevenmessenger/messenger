@@ -26,8 +26,8 @@ import UIKit
 // - The KEYBOARD/composer are SwiftUI safe areas; a height change keeps the
 //   bottom edge anchored iff you were at it.
 //
-// Rows are the same FeedMessageRow/FeedLab ladder the flipped container
-// hosts; /feedlab and /freshpane stay as Debug diagnostics.
+// Rows are SwiftUI (FeedMessageRow, hosted per cell); frames come from the
+// measured FeedMeasuredLayout below — never estimated self-sizing.
 struct StockChatFeed: UIViewControllerRepresentable {
     let model: ChatFeedModel
     let interaction: FeedInteraction
@@ -37,8 +37,6 @@ struct StockChatFeed: UIViewControllerRepresentable {
     // they come back as content insets so content RESTS between them.
     let topOverlay: CGFloat
     let bottomOverlay: CGFloat
-    // The /bareedges bisect: zero insets, no window safe-area terms.
-    var bareEdges = false
     let composerFocused: Bool
     let unreadCutoff: Int64?
     let onJumpVisible: (Bool) -> Void
@@ -72,7 +70,6 @@ struct StockChatFeed: UIViewControllerRepresentable {
         host.collectionView = cv
         coordinator.host = host
         controller.target = coordinator
-        coordinator.bareEdges = bareEdges
         coordinator.setOverlays(top: topOverlay, bottom: bottomOverlay)
         coordinator.subscribe()
         return host
@@ -84,10 +81,6 @@ struct StockChatFeed: UIViewControllerRepresentable {
         coordinator.composerFocused = composerFocused
         coordinator.onJumpVisible = onJumpVisible
         coordinator.onFirstLayout = onFirstLayout
-        if coordinator.bareEdges != bareEdges {
-            coordinator.bareEdges = bareEdges
-            coordinator.refreshInsets()
-        }
         coordinator.setOverlays(top: topOverlay, bottom: bottomOverlay)
         let key = ConfigKey(themeName: hooks.themeName, fontSize: hooks.chatFontSize,
                             isGroup: hooks.isGroup)
@@ -220,18 +213,9 @@ struct StockChatFeed: UIViewControllerRepresentable {
                 guard let idx = index(of: id) else { return nil }
                 let m = current[idx]
                 let prev = idx > 0 ? current[idx - 1] : nil
-                let level = FeedLab.level
-                if (1...3).contains(level) {
-                    return UIHostingConfiguration {
-                        FeedLabRow(message: m, previous: prev,
-                                   hooks: hooks, level: level)
-                            .id(m.id)
-                    }.margins(.all, 0)
-                }
                 return UIHostingConfiguration {
                     FeedMessageRow(message: m, previous: prev,
-                                   hooks: rowHooks(for: m), interaction: interaction,
-                                   includeActions: level == 0)
+                                   hooks: rowHooks(for: m), interaction: interaction)
                         // Identity pins to the message so cell reuse mounts
                         // fresh instead of morph-animating one message's tree
                         // into another's.
@@ -322,9 +306,6 @@ struct StockChatFeed: UIViewControllerRepresentable {
                 .merge(with: model.$revealedMuted.removeDuplicates().map { _ in () })
                 .dropFirst(3)
                 .sink { [weak self] in self?.reconfigureAll() }
-                .store(in: &cancellables)
-            NotificationCenter.default.publisher(for: FeedLab.changed)
-                .sink { [weak self] _ in self?.reconfigureAll() }
                 .store(in: &cancellables)
             // An empty chat has no first layout to anchor — end the mount
             // measurement when the (empty) history lands instead.
@@ -698,9 +679,6 @@ struct StockChatFeed: UIViewControllerRepresentable {
         private var topOverlay: CGFloat = 0
         private var bottomOverlay: CGFloat = 0
         private var keyboardUp = false
-        var bareEdges = false
-
-        fileprivate func refreshInsets() { updateInsets(force: true) }
 
         fileprivate func setOverlays(top: CGFloat, bottom: CGFloat) {
             // Deadband, not equality: the glass overlays are measured by
@@ -731,12 +709,10 @@ struct StockChatFeed: UIViewControllerRepresentable {
             guard let cv = collectionView, let host else { return }
             let safeTop = cv.window?.safeAreaInsets.top ?? 0
             let safeBottom = cv.window?.safeAreaInsets.bottom ?? 0
-            let inset = bareEdges
-                ? .zero
-                : UIEdgeInsets(top: safeTop + topOverlay, left: 0,
-                               bottom: max(0, bottomOverlay - Self.composerTrim)
-                                   + (keyboardUp ? 0 : safeBottom),
-                               right: 0)
+            let inset = UIEdgeInsets(top: safeTop + topOverlay, left: 0,
+                                     bottom: max(0, bottomOverlay - Self.composerTrim)
+                                         + (keyboardUp ? 0 : safeBottom),
+                                     right: 0)
             guard force || inset != host.additionalSafeAreaInsets else { return }
             let keepBottom = stickToBottom || atBottomNow
             host.additionalSafeAreaInsets = inset
