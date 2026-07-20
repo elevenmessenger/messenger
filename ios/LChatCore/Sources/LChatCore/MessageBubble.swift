@@ -605,39 +605,30 @@ public struct MessageBubble: View {
         let mine: Bool
         let children: [MDInline]
     }
-    @MainActor private static var richMemo: [InlineKey: AttributedString] = [:]
-    @MainActor private static var treeMemo: [String: [MDBlock]] = [:]
+    // Two-generation memos (Memo.swift) — the old `removeAll()`-at-600 caps
+    // wiped every cache whenever one filled, so a long session re-parsed
+    // whole feeds on thread open (the 1–3s opens of #1210).
+    @MainActor private static var richMemo = Memo<InlineKey, AttributedString>()
+    @MainActor private static var treeMemo = Memo<String, [MDBlock]>()
 
     @MainActor static func cachedTree(_ text: String) -> [MDBlock] {
-        if let hit = treeMemo[text] { return hit }
-        if treeMemo.count > 600 { treeMemo.removeAll() } // crude cap; parses are cheap to redo
-        let parsed = markdownTree(text)
-        treeMemo[text] = parsed
-        return parsed
+        treeMemo.get(text) { markdownTree(text) }
     }
 
     // firstLink re-runs the block + URL regex scan from scratch — memoised for
     // the same reason as the parses above: it's called from every non-card
     // bubble's body, on every publish and every row materialisation.
-    @MainActor private static var linkMemo: [String: URL?] = [:]
+    @MainActor private static var linkMemo = Memo<String, URL?>()
 
     @MainActor static func cachedFirstLink(_ text: String) -> URL? {
-        if let hit = linkMemo[text] { return hit }
-        if linkMemo.count > 600 { linkMemo.removeAll() }
-        let link = firstLink(text)
-        linkMemo[text] = link
-        return link
+        linkMemo.get(text) { firstLink(text) }
     }
 
     @MainActor static func inlineText(_ children: [MDInline], ctx: MDContext) -> AttributedString {
         // The built runs bake in \.chatFontSize, so it's part of the key — a
         // ⌘+ / Text Size change must rebuild, not replay the old size.
         let key = InlineKey(size: ctx.fontSize, mine: ctx.mine, children: children)
-        if let hit = richMemo[key] { return hit }
-        if richMemo.count > 600 { richMemo.removeAll() }
-        let built = buildInline(children, ctx: ctx)
-        richMemo[key] = built
-        return built
+        return richMemo.get(key) { buildInline(children, ctx: ctx) }
     }
 
     // Recursive, so nesting composes the way the web's element tree does:
