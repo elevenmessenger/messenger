@@ -1257,6 +1257,9 @@ publish() {
     # was hand-added there (pre-dating this file's funding additions) and the
     # repo owed it back.
     [ -f "$PAGES_DIR/milestones.html" ] && upload "$PAGES_DIR/milestones.html" milestones.html "text/html; charset=utf-8" "max-age=300"
+    # Roadmap: the forward companion to milestones — the plan for the road to V1.
+    # Static like milestones (no JSON feed, no contract-test coverage).
+    [ -f "$PAGES_DIR/roadmap.html" ] && upload "$PAGES_DIR/roadmap.html" roadmap.html "text/html; charset=utf-8" "max-age=300"
     [ -f "$PAGES_DIR/icon-192.png" ] && upload "$PAGES_DIR/icon-192.png" icon-192.png "image/png" "max-age=86400"
   else
     echo "warning: $PAGES_DIR missing — JSONs published, pages skipped (copy web/status/* there)" >&2
