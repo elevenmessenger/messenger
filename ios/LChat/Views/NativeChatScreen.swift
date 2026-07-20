@@ -640,12 +640,16 @@ struct NativeChatScreen: View {
     // This screen only supplies the chrome around it and the row hooks.
     private var feed: some View {
         ZStack {
+            // /bareedges (Debug): the feed renders between the bars with no
+            // insets and nothing under the glass — the glass-vs-list bisect.
+            let bare = isBareEdges
             StockChatFeed(model: model,
                           interaction: interaction,
                           controller: feedController,
                           hooks: feedHooks,
-                          topOverlay: headerHeight,
-                          bottomOverlay: composerHeight,
+                          topOverlay: bare ? 0 : headerHeight,
+                          bottomOverlay: bare ? 0 : composerHeight,
+                          bareEdges: bare,
                           composerFocused: composerFocused,
                           unreadCutoff: unreadCutoff,
                           onJumpVisible: { jumpButtonVisible = $0 },
@@ -662,7 +666,7 @@ struct NativeChatScreen: View {
                 // anchored through the resize). UIKit's automatic inset
                 // adjustment reads the remaining safe area, so content still
                 // RESTS below the header and above the glass.
-                .ignoresSafeArea(.container, edges: .vertical)
+                .ignoresSafeArea(.container, edges: bare ? [] : .vertical)
             // Cold loads show the loader; the first layout already lands at
             // the bottom, so there is no settle pass left to hide.
             if !model.ready {
@@ -1169,6 +1173,16 @@ struct NativeChatScreen: View {
                 showFreshPane = true
                 return
             }
+            // The glass-vs-list bisect: the feed sits between the bars with
+            // zero insets, nothing rendering under the glass.
+            if trimmed == "/bareedges" {
+                FeedLab.toggleBareEdges()
+                setRouteNotice(FeedLab.bareEdges
+                    ? "Feed lab: bare edges — nothing under the glass"
+                    : "Feed lab: full-bleed restored")
+                draft = ""
+                return
+            }
             #endif
             switch SlashCommand.parse(draft, meName: model.myScreenName) {
             case .me(let line):
@@ -1237,6 +1251,15 @@ struct NativeChatScreen: View {
     #if DEBUG
     @State private var showFreshPane = false      // /freshpane — the stock lab pane
     #endif
+
+    // Debug-only escape hatch; Release always runs full-bleed.
+    private var isBareEdges: Bool {
+        #if DEBUG
+        return FeedLab.bareEdges
+        #else
+        return false
+        #endif
+    }
 
     private func startReply(_ m: ChatFeedModel.Message) {
         editingID = nil

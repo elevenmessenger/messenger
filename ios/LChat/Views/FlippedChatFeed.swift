@@ -847,6 +847,16 @@ enum FeedLab {
         UserDefaults.standard.set(max(0, min(4, n)), forKey: key)
         NotificationCenter.default.post(name: changed, object: nil)
     }
+    // /bareedges: the feed gives up its full-bleed extension — it sits
+    // BETWEEN the header and composer with zero content insets, so nothing
+    // ever renders under the glass. One look separates "the list corrupts
+    // rows at its edge" from "the glass distorts what passes beneath it".
+    private static let bareKey = "feedBareEdges"
+    static var bareEdges: Bool { UserDefaults.standard.bool(forKey: bareKey) }
+    static func toggleBareEdges() {
+        UserDefaults.standard.set(!bareEdges, forKey: bareKey)
+        NotificationCenter.default.post(name: changed, object: nil)
+    }
     static var levelLabel: String {
         switch level {
         case 1: return "1 — bare text"
