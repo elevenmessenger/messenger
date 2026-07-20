@@ -99,6 +99,16 @@ if (hangs.length) {
   console.log(`  busiest: ${busy.map(([h, l]) => `${h}:00Z ×${fmt(l.length)}`).join(" · ")}\n`);
 }
 
+const hitches = byKind.get("hitch") ?? [];
+if (hitches.length) {
+  const ms = hitches.map((e) => e.ms ?? 0).sort((a, b) => a - b);
+  const q = (p) => ms[Math.min(ms.length - 1, Math.floor((p / 100) * ms.length))];
+  console.log(`Frame hitches (≥120ms gaps): ${plural(hitches.length, "hitch", "hitches")} · p50 ${fmt(q(50))}ms · worst ${fmt(ms.at(-1))}ms`);
+  const byHour = Map.groupBy(hitches, (e) => new Date(e.t).toISOString().slice(0, 13));
+  const busy = [...byHour.entries()].sort((a, b) => b[1].length - a[1].length).slice(0, 3);
+  console.log(`  busiest: ${busy.map(([h, l]) => `${h}:00Z ×${fmt(l.length)}`).join(" · ")}\n`);
+}
+
 const boots = byKind.get("boot") ?? [];
 if (boots.length) {
   const ms = boots.map((e) => e.ms ?? 0).sort((a, b) => a - b);
