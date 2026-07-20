@@ -1120,6 +1120,14 @@ struct NativeChatScreen: View {
         // /theme applies a theme locally, /themes opens Settings; anything
         // else falls through to a normal send so a bot answers it.
         if staged.isEmpty, replyTo == nil, draft.first == "/" {
+            #if DEBUG
+            // The feed-lab bisect: strip rows to bare text in place (FeedLab).
+            if draft.trimmingCharacters(in: .whitespacesAndNewlines) == "/plainrows" {
+                FeedLab.togglePlainRows()
+                draft = ""
+                return
+            }
+            #endif
             switch SlashCommand.parse(draft, meName: model.myScreenName) {
             case .me(let line):
                 if model.sendAction(line) { draft = "" }

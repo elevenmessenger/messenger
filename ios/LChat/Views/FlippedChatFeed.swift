@@ -222,7 +222,12 @@ struct FlippedChatFeed: UIViewRepresentable {
                                       chatFontSize: self.config.fontSize)
                     }.margins(.all, 0)
                 case .message(let id):
-                    guard let idx = self.index(of: id) else { return }
+                    // A dequeue can race an apply; never leave a reused cell
+                    // showing another row's stale content.
+                    guard let idx = self.index(of: id) else {
+                        cell.contentConfiguration = nil
+                        return
+                    }
                     let m = self.current[idx]
                     cell.contentConfiguration = UIHostingConfiguration {
                         FeedMessageRow(message: m,
@@ -257,18 +262,26 @@ struct FlippedChatFeed: UIViewRepresentable {
             // before the first layout). Always use the emitted value: the
             // property itself still holds the old one mid-publish.
             model.$messages
+                .removeDuplicates()
                 .sink { [weak self] in self?.setMessages($0) }
                 .store(in: &cancellables)
             model.$typing
+                .removeDuplicates()
                 .sink { [weak self] in self?.setTyping($0) }
                 .store(in: &cancellables)
             // Render-level inputs the rows resolve at configure time: a
             // rename, a mute, a reveal — refresh the visible rows.
-            model.$senderNames.map { _ in () }
-                .merge(with: model.$mutedPeople.map { _ in () })
-                .merge(with: model.$revealedMuted.map { _ in () })
+            // removeDuplicates matters: a re-assignment of an unchanged value
+            // must not re-host every visible cell.
+            model.$senderNames.removeDuplicates().map { _ in () }
+                .merge(with: model.$mutedPeople.removeDuplicates().map { _ in () })
+                .merge(with: model.$revealedMuted.removeDuplicates().map { _ in () })
                 .dropFirst(3)
                 .sink { [weak self] in self?.reconfigureAll() }
+                .store(in: &cancellables)
+            // The lab bisect switch (see FeedLab) re-renders in place.
+            NotificationCenter.default.publisher(for: FeedLab.changed)
+                .sink { [weak self] _ in self?.reconfigureAll() }
                 .store(in: &cancellables)
             // An empty chat has no first layout to anchor — end the mount
             // measurement when the (empty) history lands instead.
@@ -334,6 +347,16 @@ struct FlippedChatFeed: UIViewRepresentable {
         // sender-run boundary shifts when a page lands above it).
         private var lastPairs: [Int64: (msg: ChatFeedModel.Message, prevID: Int64?)] = [:]
 
+        // Every apply is NON-ANIMATED, deliberately. UIKit batch-update
+        // animations in a transformed collection view were the launch-day
+        // grief in one costume after another: the default insert animation
+        // mirrors through the flip (bubbles "arriving from the top"), and
+        // frequent applies interrupt in-flight alpha animations, stranding
+        // cells half-transparent (the "faded" feed). Non-animated applies are
+        // also what makes the structural guarantees real: at the bottom an
+        // arrival shows in place with NO offset write at all, and a far-end
+        // history append moves nothing. An arrival-entrance animation can
+        // come back later as OUR OWN cell animation — never performBatchUpdates'.
         private func apply(newestChanged: Bool, newestIsMine: Bool) {
             guard dataSource != nil else { return }
             let old = dataSource.snapshot().itemIdentifiers
@@ -342,6 +365,7 @@ struct FlippedChatFeed: UIViewRepresentable {
             let new = items()
             snap.appendItems(new)
             let oldSet = Set(old)
+            let newSet = Set(new)
             var pairs: [Int64: (msg: ChatFeedModel.Message, prevID: Int64?)] = [:]
             pairs.reserveCapacity(current.count)
             var changed: [FeedItem] = []
@@ -353,6 +377,8 @@ struct FlippedChatFeed: UIViewRepresentable {
                     changed.append(.message(m.id))
                 }
             }
+            // Oldest previously-applied message id — the append-only test.
+            let lastOldest = lastPairs.keys.min()
             lastPairs = pairs
             snap.reconfigureItems(changed)
 
@@ -366,33 +392,45 @@ struct FlippedChatFeed: UIViewRepresentable {
                 return
             }
 
+            let inserted = new.filter { !oldSet.contains($0) }
+            let removed = old.filter { !newSet.contains($0) }
+            // Scroll-back pages append past the far end of the flipped layout:
+            // nothing between the viewport and flipped-zero moves, so the
+            // apply needs no forced layout, no anchor, no offset write. This
+            // fast path is most of what makes scroll-back feel native — the
+            // earlier restore-on-every-apply wrote contentOffset mid-gesture,
+            // which kills deceleration dead (the "locked" scroll feel).
+            let appendOnly = removed.isEmpty && inserted.allSatisfy { item in
+                if case .message(let id) = item { return id < (lastOldest ?? Int64.min) }
+                return false
+            }
             let wasAtBottom = gapFromBottom() < 44
-            let reduceMotion = UIAccessibility.isReduceMotionEnabled
-            // Pin intent, matching the old container's rules: your own send
-            // always pins; any bottom growth pins while you're composing
-            // (you're at the conversation's tail); reading history is NEVER
-            // yanked by someone else's message.
-            let pin = newestChanged && (newestIsMine || config.composerFocused)
 
-            if newestChanged, wasAtBottom, !reduceMotion {
-                // At the bottom the pin is structural: the insert at index 0
-                // shifts content up under a constant offset, and the batch
-                // animation carries it.
-                dataSource.apply(snap, animatingDifferences: true)
+            if appendOnly || (inserted.isEmpty && removed.isEmpty) {
+                // Appends and reconfigure-only passes hold position by
+                // construction (at the bottom, growth of the newest row is
+                // structural too — flipped y=0 stays glued to the composer).
+                dataSource.apply(snap, animatingDifferences: false)
                 return
             }
-            // Every other shape applies in place, holding the viewport still:
-            // capture the newest visible row's position, lay out with REAL
-            // heights, restore. (Older pages append past the far end and move
-            // nothing; this covers arrivals + deletes while scrolled up.)
+            if wasAtBottom {
+                // Arrivals at the bottom: the insert at index 0 shifts content
+                // up under a constant offset — the new message simply IS the
+                // bottom now. No write, nothing to fight the finger.
+                dataSource.apply(snap, animatingDifferences: false)
+                return
+            }
+            // Scrolled up with content changing at or below the viewport
+            // (arrivals, deletes, NSE catch-up merges): hold the viewport by
+            // anchor, against REAL post-apply layout.
             let anchor = captureAnchor()
             dataSource.apply(snap, animatingDifferences: false)
             collectionView.layoutIfNeeded()
-            if wasAtBottom {
-                pinToBottom(animated: false)
-            } else if pin {
-                pinToBottom(animated: !reduceMotion)
-            } else {
+            if newestChanged, newestIsMine || config.composerFocused {
+                // Your own send always pins; so does any bottom growth while
+                // composing (you're at the conversation's tail).
+                pinToBottom(animated: !UIAccessibility.isReduceMotionEnabled)
+            } else if !collectionView.isTracking, !collectionView.isDecelerating {
                 restore(anchor)
             }
         }
@@ -674,12 +712,19 @@ struct FlippedChatFeed: UIViewRepresentable {
 
 // ---- rows (the SwiftUI content hosted in each cell) -------------------------
 
-// The bisect switch: strip the rows to bare Text (no MessageBubble, no
-// gestures, no separators' ICU formatting, no memos) while keeping the flipped
-// container identical — flipping this in a diagnostic build separates "the
-// container is slow" from "the bubbles are slow" with the same perf ledger.
+// The bisect switch (Paul's strip-and-layer method): bare Text rows — no
+// MessageBubble, no gestures, no separators' ICU formatting, no memos — in
+// the IDENTICAL flipped container, so "the container is slow" and "the
+// bubbles are slow" separate cleanly on the same perf ledger. Toggled live
+// with `/plainrows` in any composer (Debug builds only).
 enum FeedLab {
-    static let plainRows = false
+    static let changed = Notification.Name("feedLabChanged")
+    private static let key = "feedPlainRows"
+    static var plainRows: Bool { UserDefaults.standard.bool(forKey: key) }
+    static func togglePlainRows() {
+        UserDefaults.standard.set(!plainRows, forKey: key)
+        NotificationCenter.default.post(name: changed, object: nil)
+    }
 }
 
 // One message row: time separator, then the action line / muted stub / bubble
