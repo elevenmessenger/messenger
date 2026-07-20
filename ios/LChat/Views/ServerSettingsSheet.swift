@@ -165,7 +165,7 @@ struct ServerSettingsSheet: View {
             let tiers = await store.membershipTiers()
             hasPaidLevels = tiers.contains { $0.sellable || $0.subscribed }
         }
-        .task {
+        .task(id: perfDiagnostics) {
             guard perfDiagnostics else { return }
             let events = await Task.detached { Perf.recordedEvents() }.value
             perfSummary = PerfEvent.summary(events)

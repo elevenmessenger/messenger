@@ -91,11 +91,15 @@ final class MetricKitCollector: NSObject, MXMetricManagerSubscriber {
     }
 
     /// One file per arrival, ISO-stamped so a directory sort is
-    /// chronological; keep the newest 24 (a few weeks of dailies).
+    /// chronological; keep the newest 24 (a few weeks of dailies). The stamp
+    /// alone isn't unique — a batch (first subscribe delivers the accumulated
+    /// backlog in one call) lands within a second — so a random suffix keeps
+    /// same-second payloads from overwriting each other.
     private func file(json: Data, prefix: String) {
         guard Perf.isRecording else { return }
         let stamp = ISO8601DateFormatter().string(from: Date())
-        let url = Perf.diagnosticsDir.appendingPathComponent("\(stamp)-\(prefix).json")
+        let unique = UUID().uuidString.prefix(8)
+        let url = Perf.diagnosticsDir.appendingPathComponent("\(stamp)-\(prefix)-\(unique).json")
         try? json.write(to: url, options: .atomic)
         let fm = FileManager.default
         guard let names = try? fm.contentsOfDirectory(atPath: Perf.diagnosticsDir.path),

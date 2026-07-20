@@ -68,7 +68,8 @@ public enum Perf {
 
     /// The Settings toggle's runtime half (the toggle itself persists the
     /// preference). Starts/stops the watchdog + MetricKit subscription and
-    /// gates ledger writes; signposts stay on either way.
+    /// gates ledger writes; signposts stay on either way. Main thread only
+    /// (install() and the Settings toggles) — watchdog/metrics are unlocked.
     public static func setRecording(_ on: Bool) {
         lock.lock()
         recording = on

@@ -77,6 +77,8 @@ public final class ChatSocket: NSObject, URLSessionWebSocketDelegate {
 
     public func stop() {
         generation += 1
+        connectSpan?.end(record: false) // mid-handshake stop isn't a slow connect
+        connectSpan = nil
         pingTimer?.invalidate()
         pingTimer = nil
         task?.cancel(with: .goingAway, reason: nil)
