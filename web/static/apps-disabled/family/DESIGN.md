@@ -202,6 +202,38 @@ their recipient — the full example), **askparent** (the asker doesn't get the
 Approve/Decline buttons on their own request), **chorechart** (your own
 leaderboard row marked "(You)", hero speaks to your week).
 
+## Known rough edges — where a name promises more than the sandbox enforces
+
+A member app runs on a shared, symmetric thread key and gets **no roles and no
+per-member authorisation**: every member can emit every event (nothing at the
+platform stops a kid from sending a "a parent decided" event), the sandbox
+exposes no "who is a parent" fact, and there's **no way to actively ping** a
+specific member. So any app whose *concept* leans on an authority ("a parent
+approves", "a parent grants the allowance") is, mechanically, **"anyone can, by
+convention"** — fine for a cooperative family, but the name claims more than the
+code enforces. Noted here, **not yet built**. The real fix is the same each time:
+designate the grown-ups in the fold as a **Level-1 role** and gate the privileged
+action + companion-hide the controls on it (still a courtesy, not cryptographic),
+and put a `notice` on the trigger event for an actual alert — or rename to drop
+the authority implication.
+
+- **askparent** — framed as "ask a parent", but *anyone except the asker* can
+  Approve/Decline (there's no parent role — only a self-approval guard), and it
+  never actually *asks*: a request sits in a passive queue with no ping (just the
+  companion chat line, when it's added to the family group).
+- **allowance / screentime** — read as parent-controlled banks, but any member
+  can credit or debit any "kid" (a kid is a free-text name, not a member, and no
+  event is authorised) — a child could top up their own balance or minutes.
+- **stickers** — a reward board anyone can award themselves stars on; nothing
+  gates "earn a star" to a grown-up.
+- **chorechart** — milder: claiming a chore *done* is self-reported and
+  unverified; the leaderboard runs on the honour system.
+
+The honest counter-example is **giftlist**: it doesn't pretend to enforce
+anything — it labels its hidden reservations a *courtesy, not a vault* right in
+the UI. That candour is the interim fix for the apps above too: say plainly
+what's on the honour system, or build the Level-1 role gate.
+
 ## Placement grammar (who each app is for)
 
 - **Just you** — `places: ["you"]` (a gift list you keep private).
