@@ -211,12 +211,9 @@ struct FlippedChatFeed: UIViewRepresentable {
             cv.delegate = self
             collectionView = cv
 
-            let registration = UICollectionView.CellRegistration<UICollectionViewCell, FeedItem> {
+            let registration = UICollectionView.CellRegistration<FlippedCell, FeedItem> {
                 [weak self] cell, _, item in
                 guard let self else { return }
-                // The counter-flip: the collection view is upside down, each
-                // cell flips back, so rows render (and hit-test) upright.
-                cell.contentView.transform = CGAffineTransform(scaleX: 1, y: -1)
                 switch item {
                 case .typing:
                     let label = self.config.isGroup ? typingSummary(self.typingNames) : nil
@@ -244,8 +241,11 @@ struct FlippedChatFeed: UIViewRepresentable {
                 name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
             // Late height changes (unfurl cards, reaction chips) move
             // contentSize — the short-chat shortfall inset must track it.
+            // DEFERRED a turn: this KVO fires mid-layout and mid-batch-update,
+            // where mutating contentInset is undefined behaviour (UIKit
+            // internal-consistency crashes).
             contentSizeObservation = cv.observe(\.contentSize) { [weak self] _, _ in
-                MainActor.assumeIsolated { self?.updateInsets() }
+                MainActor.assumeIsolated { self?.queueInsetUpdate() }
             }
             updateInsets()
             return cv
@@ -328,6 +328,12 @@ struct FlippedChatFeed: UIViewRepresentable {
             return list
         }
 
+        // What each row rendered from last time, so an apply only reconfigures
+        // rows whose content really changed: the message itself (edits,
+        // reactions, reply counts) or its PREVIOUS neighbour (the separator /
+        // sender-run boundary shifts when a page lands above it).
+        private var lastPairs: [Int64: (msg: ChatFeedModel.Message, prevID: Int64?)] = [:]
+
         private func apply(newestChanged: Bool, newestIsMine: Bool) {
             guard dataSource != nil else { return }
             let old = dataSource.snapshot().itemIdentifiers
@@ -335,12 +341,20 @@ struct FlippedChatFeed: UIViewRepresentable {
             snap.appendSections([0])
             let new = items()
             snap.appendItems(new)
-            // Refresh every surviving row: cheap (only visible cells actually
-            // re-set their hosted content, and SwiftUI diffs inside), and it
-            // spares tracking exactly which edit/reaction/reply-count/
-            // separator-boundary changed.
             let oldSet = Set(old)
-            snap.reconfigureItems(new.filter { oldSet.contains($0) })
+            var pairs: [Int64: (msg: ChatFeedModel.Message, prevID: Int64?)] = [:]
+            pairs.reserveCapacity(current.count)
+            var changed: [FeedItem] = []
+            for (i, m) in current.enumerated() {
+                let pair = (msg: m, prevID: i > 0 ? current[i - 1].id : nil)
+                pairs[m.id] = pair
+                if oldSet.contains(.message(m.id)), let last = lastPairs[m.id],
+                   last.msg != pair.msg || last.prevID != pair.prevID {
+                    changed.append(.message(m.id))
+                }
+            }
+            lastPairs = pairs
+            snap.reconfigureItems(changed)
 
             guard firstApplyDone else {
                 dataSource.apply(snap, animatingDifferences: false)
@@ -487,6 +501,17 @@ struct FlippedChatFeed: UIViewRepresentable {
             }
         }
 
+        private var insetUpdateQueued = false
+
+        private func queueInsetUpdate() {
+            guard !insetUpdateQueued else { return }
+            insetUpdateQueued = true
+            DispatchQueue.main.async {
+                self.insetUpdateQueued = false
+                self.updateInsets()
+            }
+        }
+
         private func updateInsets() {
             guard let cv = collectionView else { return }
             // bottomOverlay = composer + home bar (keyboard excluded — the
@@ -537,19 +562,36 @@ struct FlippedChatFeed: UIViewRepresentable {
         // real: the first anchor must run against actual geometry, and BEFORE
         // first display — the reader finds the chat already landed, first
         // frame, no settle pass to hide.
+        //
+        // ⚠️ This runs INSIDE a layout pass, so it must not re-enter layout:
+        // no scrollToItem, no layoutIfNeeded, no second super.layoutSubviews.
+        // The first cut did exactly that and UIKit trapped on recursive
+        // collection-view layout (the launch-day crash — MetricKit payloads
+        // 2026-07-20 19:25/19:26Z, six nested layout frames). Writing
+        // contentInset/contentOffset directly only DIRTIES layout for the
+        // same commit — bounded, the mechanism working as designed.
         fileprivate func performInitialAnchor() {
             needsInitialAnchor = false
             updateInsets()
             if let cutoff = unreadCutoff,
-               let target = current.first(where: { $0.at > cutoff && !$0.mine }) {
+               let target = current.first(where: { $0.at > cutoff && !$0.mine }),
+               let ip = dataSource.indexPath(for: .message(target.id)) {
                 // First unread at the TOP (just under the title pill), so
                 // reading continues where it left off — Messages-style.
-                // Flipped: the visual top is the layout's bottom.
-                if let ip = dataSource.indexPath(for: .message(target.id)) {
-                    collectionView.scrollToItem(at: ip, at: .bottom, animated: false)
+                // Flipped: the visual top is the item's frame END. The frame
+                // here can still be an estimate for a deep target, so one
+                // exact correction runs after the pass, outside layout.
+                if let attr = collectionView.layoutAttributesForItem(at: ip) {
+                    setOffsetShowing(flippedMaxY: attr.frame.maxY)
+                }
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, let ip = self.dataSource.indexPath(for: .message(target.id))
+                    else { return }
+                    self.collectionView.scrollToItem(at: ip, at: .bottom, animated: false)
+                    self.lastGap = self.gapFromBottom()
                 }
             } else {
-                pinToBottom(animated: false)
+                collectionView.contentOffset.y = -collectionView.contentInset.top
             }
             unreadCutoff = nil
             lastGap = gapFromBottom()
@@ -560,10 +602,37 @@ struct FlippedChatFeed: UIViewRepresentable {
             DispatchQueue.main.async { cb?(count) }
         }
 
+        // Position the viewport so the given flipped-space y (an item's frame
+        // end = its visual top edge) sits at the visual top of the feed.
+        private func setOffsetShowing(flippedMaxY: CGFloat) {
+            let cv = collectionView!
+            let target = flippedMaxY - cv.bounds.height + cv.contentInset.bottom
+            let minY = -cv.contentInset.top
+            cv.contentOffset.y = max(target, minY)
+        }
+
         fileprivate func boundsChanged() {
-            updateInsets()
-            if lastGap < 44, !collectionView.isTracking, !needsInitialAnchor {
-                collectionView.contentOffset.y = -collectionView.contentInset.top
+            // Called from layoutSubviews — the inset write waits a turn (see
+            // the contentSize KVO note). A pure height change needs no re-pin:
+            // the flipped origin keeps the newest message glued to the bottom
+            // edge through resizes on its own.
+            queueInsetUpdate()
+        }
+    }
+
+    // The counter-flip lives on the CELL, enforced after every layout pass:
+    // assigning a contentConfiguration REPLACES the cell's contentView, so a
+    // transform set in the registration handler silently vanishes on the next
+    // (re)configure — rows then render upside down, and the mixed-orientation
+    // overlap reads as a ghosted, washed-out feed. layoutSubviews runs after
+    // every configuration swap, so the flip always lands on the CURRENT
+    // content view. (The cell's own transform can't be used instead: the
+    // layout stamps attribute transforms over it.)
+    final class FlippedCell: UICollectionViewCell {
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            if contentView.transform.d != -1 {
+                contentView.transform = CGAffineTransform(scaleX: 1, y: -1)
             }
         }
     }
@@ -582,11 +651,11 @@ struct FlippedChatFeed: UIViewRepresentable {
                 lastSize = bounds.size
                 if hadSize { coordinator?.boundsChanged() }
             }
+            // The initial anchor is non-reentrant BY CONTRACT (see its ⚠️):
+            // it only writes insets/offset, which dirty layout for this same
+            // commit — never a forced nested pass.
             if bounds.height > 0, coordinator?.needsInitialAnchor == true {
                 coordinator?.performInitialAnchor()
-                // The anchor scroll changes layout; settle it in this pass so
-                // the first rendered frame is the landed one.
-                super.layoutSubviews()
             }
         }
 
@@ -605,6 +674,14 @@ struct FlippedChatFeed: UIViewRepresentable {
 
 // ---- rows (the SwiftUI content hosted in each cell) -------------------------
 
+// The bisect switch: strip the rows to bare Text (no MessageBubble, no
+// gestures, no separators' ICU formatting, no memos) while keeping the flipped
+// container identical — flipping this in a diagnostic build separates "the
+// container is slow" from "the bubbles are slow" with the same perf ledger.
+enum FeedLab {
+    static let plainRows = false
+}
+
 // One message row: time separator, then the action line / muted stub / bubble
 // — moved verbatim from the old container's `row(_:previous:proxy:)`, with the
 // screen's @State swapped for the shared FeedInteraction object.
@@ -617,9 +694,32 @@ struct FeedMessageRow: View {
     static let timesGutter: CGFloat = 64
 
     var body: some View {
+        if FeedLab.plainRows {
+            plainRow
+        } else {
+            fullRow
+        }
+    }
+
+    // The stripped lab row: the cheapest thing that still shows the message.
+    private var plainRow: some View {
+        HStack(spacing: 0) {
+            if message.mine { Spacer(minLength: 40) }
+            Text(message.text.isEmpty ? "· attachment ·" : message.text)
+                .font(.system(size: 15))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(Color.primary.opacity(0.06),
+                            in: RoundedRectangle(cornerRadius: 12))
+            if !message.mine { Spacer(minLength: 40) }
+        }
+        .padding(EdgeInsets(top: 3, leading: 12, bottom: 3, trailing: 12))
+    }
+
+    private var fullRow: some View {
         let sep = timeSeparator(at: message.at, previous: previous?.at)
         let startsRun = sep != nil || !ChatFeedModel.sameSender(previous, message)
-        VStack(spacing: 0) {
+        return VStack(spacing: 0) {
             if let sep {
                 separator(sep, at: message.at)
             }
