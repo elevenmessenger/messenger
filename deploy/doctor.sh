@@ -247,8 +247,12 @@ check_dev() {
 
   # SSH ingress is a single /32 (infra/dev-mesh/compute.tf, ssh_ingress_cidr),
   # so being outside it looks exactly like the box being down. Say which it is.
-  cidr="$(sed -n 's/.*default *= *"\([0-9./]*\)".*/\1/p' \
-    "$root/infra/dev-mesh/compute.tf" 2>/dev/null | head -1)"
+  # Anchored to the variable block, not the first quoted default in the file —
+  # otherwise adding any numeric-defaulted variable above it would silently
+  # move this check onto the wrong value and report a confident wrong verdict.
+  cidr="$(awk '/variable "ssh_ingress_cidr"/,/^}/' \
+    "$root/infra/dev-mesh/compute.tf" 2>/dev/null \
+    | sed -n 's/.*default *= *"\([^"]*\)".*/\1/p' | head -1)"
   if [ -n "$cidr" ]; then
     mine="$(curl -s -m5 https://api.ipify.org 2>/dev/null)"
     allowed="${cidr%/*}"
