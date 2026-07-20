@@ -5,11 +5,18 @@
 #   ./deploy/ops dev plan                  # tofu plan, with the AMI-replacement guard
 #   ./deploy/ops dev deploy [ie|fi]        # build -> scp -> swap -> restart (both by default)
 #   ./deploy/ops dev deploy --stage-only   # stop after scp (pair the swap with env edits)
+#   ./deploy/ops dev rebuild --yes         # destroy + recreate the Dublin box (new keys)
 #
 # What this encodes that prose used to carry:
 #   - The dev mesh is NOT a release channel. Nothing here touches the signed
 #     feed; deploying is scp + stage + swap, by hand, on purpose (the mesh runs
 #     unmerged code the fleet updater must never see).
+#   - The verb sorts its own credentials out (the release-server.sh shape):
+#     values already in the environment win; otherwise the per-operator dev
+#     agent item in Bitwarden fills the gaps — AWS_* and DNSIMPLE_* bundled so
+#     one item covers an infra/ run (docs/secrets.md § AWS). Unlocks
+#     interactively when the vault is locked; no tty -> instructions, never a
+#     hang; values are exported for this process only and never printed.
 #   - Dublin is arm64 (t4g), Helsinki amd64 — build both, ship the right one.
 #   - The binary is staged BESIDE the live one and swapped in a separate step,
 #     so router+cloud restart exactly once, and the previous binary is parked
@@ -19,9 +26,15 @@
 #   - compute.tf's aws_ami is `most_recent = true` with no lifecycle guard: the
 #     day Canonical publishes a newer image, a plain `tofu apply` DESTROYS AND
 #     RECREATES the Dublin box (its /data dies with it; only the EIP survives).
-#     `plan` refuses to look green when that is pending.
+#     `plan` refuses to look green when that is pending; `rebuild` is the
+#     deliberate version of the same event.
 #   - The dev security group admits SSH from a single /32, so being outside it
 #     looks exactly like a dead box (`ops doctor dev` names which it is).
+#   - EC2 injects the SSH keypair ONLY at first boot — which is why `rebuild`
+#     exists: swapping the key pair in compute.tf does nothing to a running
+#     box, and replacing the box is the honest way to rotate a key you don't
+#     hold. Helsinki is hand-provisioned Hetzner and cannot be rebuilt from
+#     here (only its scoped S3 IAM user lives in the tofu).
 set -eu
 
 here="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
@@ -37,7 +50,106 @@ AWS_PROFILE="${LCHAT_DEV_AWS_PROFILE:-eleven-dev}"
 ssh_ie() { if [ -f "$KEY_IE" ]; then ssh -i "$KEY_IE" -o ConnectTimeout=10 "$@"; else ssh -o ConnectTimeout=10 "$@"; fi; }
 scp_ie() { if [ -f "$KEY_IE" ]; then scp -i "$KEY_IE" "$@"; else scp "$@"; fi; }
 
-usage() { echo "usage: ops dev plan | ops dev deploy [ie|fi] [--stage-only]" >&2; exit 2; }
+usage() { echo "usage: ops dev plan | ops dev deploy [ie|fi] [--stage-only] | ops dev rebuild [--yes]" >&2; exit 2; }
+
+# --- credentials ----------------------------------------------------------
+# Only these five ever leave the Bitwarden item for the environment — an
+# allowlist, so a stray line in the item can never export something else.
+DEV_CRED_VARS='AWS_ACCESS_KEY_ID|AWS_SECRET_ACCESS_KEY|AWS_SESSION_TOKEN|DNSIMPLE_TOKEN|DNSIMPLE_ACCOUNT'
+
+have_aws_auth() {
+  [ -n "${AWS_ACCESS_KEY_ID:-}" ] && return 0
+  aws configure list-profiles 2>/dev/null | grep -qx "$AWS_PROFILE"
+}
+
+# Run tofu with whichever auth we ended up with. Explicit env credentials win;
+# AWS_PROFILE is only set when that profile really exists (setting it to an
+# absent profile would itself be the error).
+run_tofu() {
+  if [ -n "${AWS_ACCESS_KEY_ID:-}" ]; then tofu "$@"; else AWS_PROFILE="$AWS_PROFILE" tofu "$@"; fi
+}
+
+load_dev_creds() {
+  command -v bw >/dev/null 2>&1 || {
+    echo "ops dev: bw is not installed, and the credentials aren't in the environment" >&2
+    return 1; }
+  command -v jq >/dev/null 2>&1 || { echo "ops dev: jq is required" >&2; return 1; }
+  st="$(bw status 2>/dev/null | jq -r '.status' 2>/dev/null || true)"
+  case "$st" in
+    unlocked) ;;
+    locked)
+      if [ -t 0 ]; then
+        echo "ops dev: unlocking bitwarden to read the dev agent creds" >&2
+        # Do NOT redirect stderr: `bw unlock` writes its master-password prompt
+        # to stderr and the session token to stdout — swallowing stderr hides
+        # the prompt and the script looks hung (the doctor lesson). Only
+        # stdout is captured, and the token is never displayed.
+        BW_SESSION="$(bw unlock --raw)" || true
+        [ -n "${BW_SESSION:-}" ] || { echo "ops dev: unlock failed" >&2; return 1; }
+        export BW_SESSION
+      else
+        echo "ops dev: bitwarden is locked and there is no tty to prompt on" >&2
+        echo '  export BW_SESSION=$(bw unlock --raw)   # then re-run' >&2
+        return 1
+      fi ;;
+    *)
+      echo "ops dev: bw is not logged in (bw login — EU vault: https://vault.bitwarden.eu)" >&2
+      return 1 ;;
+  esac
+
+  # The item is per-operator (each has a revocable aws-dev-agent-<name> IAM
+  # identity, docs/secrets.md § AWS), so search rather than hardcode a name;
+  # LCHAT_DEV_CREDS_ITEM pins one explicitly.
+  item="${LCHAT_DEV_CREDS_ITEM:-}"
+  if [ -z "$item" ]; then
+    names="$(bw list items --search aws-dev-agent 2>/dev/null | jq -r '.[].name' || true)"
+    case "$(printf '%s\n' "$names" | grep -c .)" in
+      0) echo "ops dev: no 'aws-dev-agent*' item in your vault — each operator gets" >&2
+         echo "  their own dev agent creds (docs/secrets.md § AWS); ask for yours" >&2
+         return 1 ;;
+      1) item="$names" ;;
+      *) echo "ops dev: several dev agent items match — set LCHAT_DEV_CREDS_ITEM to one of:" >&2
+         printf '%s\n' "$names" | sed 's/^/    /' >&2
+         return 1 ;;
+    esac
+  fi
+
+  # The item is the sealed env file: KEY=VALUE lines in its secure note (or
+  # custom fields). Pull only the allowlisted names; never echo a value.
+  lines="$(bw get item "$item" 2>/dev/null | jq -r --arg re "^($DEV_CRED_VARS)=" '
+      ((.notes // "" | split("\n")) + [.fields[]? | "\(.name)=\(.value)"])[]
+      | select(test($re))' || true)"
+  [ -n "$lines" ] || {
+    echo "ops dev: '$item' has no AWS_*/DNSIMPLE_* lines in its note or fields" >&2
+    return 1; }
+  while IFS= read -r line; do
+    k="${line%%=*}"
+    # Environment always wins — the item only fills gaps. ($k is allowlisted
+    # by the select() above, so the eval can't be steered by item content.)
+    eval "cur=\${$k:-}"
+    # shellcheck disable=SC2163 # the K=V-operand form of export is intended
+    [ -n "$cur" ] || export "$line"
+  done <<EOF
+$lines
+EOF
+  echo "ops dev: credentials loaded from bitwarden item '$item'" >&2
+}
+
+# ensure_creds: make DNSIMPLE_TOKEN + AWS auth real, from env or Bitwarden.
+ensure_creds() {
+  if [ -z "${DNSIMPLE_TOKEN:-}" ] || ! have_aws_auth; then
+    load_dev_creds || {
+      echo "ops dev: still missing credentials — export DNSIMPLE_TOKEN/DNSIMPLE_ACCOUNT and" >&2
+      echo "  AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY (or configure the '$AWS_PROFILE' aws" >&2
+      echo "  profile), or make your dev agent item reachable in bw and re-run" >&2
+      exit 1
+    }
+  fi
+  [ -n "${DNSIMPLE_TOKEN:-}" ] || {
+    echo "ops dev: DNSIMPLE_TOKEN still unset (the item didn't carry it?)" >&2; exit 1; }
+  have_aws_auth || {
+    echo "ops dev: no AWS credentials (env or '$AWS_PROFILE' profile)" >&2; exit 1; }
+}
 
 # swap <ie|fi> <ver>: back up the live binary, move the staged one in, restart
 # the units that box runs, and confirm the running stamp matches the build.
@@ -67,17 +179,8 @@ case "$cmd" in
 
 plan)
   cd "$root/infra/dev-mesh"
-  # The dnsimple provider (the `dev` NS delegation lives in the prod DNSimple
-  # zone) needs its token even for a refresh — from the dev agent creds in
-  # Bitwarden, never from a box or a committed file.
-  if [ -z "${DNSIMPLE_TOKEN:-}" ]; then
-    echo "ops dev: DNSIMPLE_TOKEN is not set — tofu's dnsimple provider will fail." >&2
-    echo "  export DNSIMPLE_TOKEN + DNSIMPLE_ACCOUNT from the dev agent creds in Bitwarden" >&2
-    exit 1
-  fi
-  aws configure list-profiles 2>/dev/null | grep -qx "$AWS_PROFILE" || {
-    echo "ops dev: no '$AWS_PROFILE' aws profile — seed it from Bitwarden (ops doctor dev)" >&2; exit 1; }
-  [ -d .terraform ] || AWS_PROFILE="$AWS_PROFILE" tofu init -input=false
+  ensure_creds
+  [ -d .terraform ] || run_tofu init -input=false
 
   planout="$(mktemp -t lchat-dev-plan.XXXXXX)"
   trap 'rm -f "$planout"' EXIT
@@ -86,7 +189,7 @@ plan)
   # (Captured to a file, not piped through tee — a pipeline would report tee's
   # exit status and silently lose tofu's.)
   rc=0
-  AWS_PROFILE="$AWS_PROFILE" tofu plan -input=false -detailed-exitcode >"$planout" 2>&1 || rc=$?
+  run_tofu plan -input=false -detailed-exitcode >"$planout" 2>&1 || rc=$?
   cat "$planout"
   [ "$rc" -eq 1 ] && exit 1
   if grep -q "must be replaced" "$planout"; then
@@ -98,8 +201,8 @@ plan)
   A plain `tofu apply` will DESTROY the Dublin box — its /data dies with it;
   only the EIP (and DNS) survive. Either add
       lifecycle { ignore_changes = [ami] }
-  to the instance and re-plan, or accept the rebuild deliberately (back up
-  /data first, and expect to re-run the box setup from the cutover runbook).
+  to the instance and re-plan, or make the rebuild deliberate:
+      ./deploy/ops dev rebuild   # replace the box on purpose, new keys, guided
 EOF
     exit 1
   fi
@@ -123,6 +226,7 @@ deploy)
 
   tmp="$(mktemp -d -t lchat-dev.XXXXXX)"
   trap 'rm -rf "$tmp"' EXIT
+  cd "$root"   # build-linux.sh compiles the package at the current directory
   for t in $targets; do
     case "$t" in
       ie) arch=arm64 ;;   # Dublin is a Graviton box
@@ -160,6 +264,111 @@ deploy)
   echo
   echo "note: this opened dev-box SSH sessions — if this session hasn't written its"
   echo "      access-ledger why-entry yet: ./deploy/ops ledger \"...\""
+  ;;
+
+rebuild)
+  # Destroy + recreate the Dublin box — the deliberate key rotation. EC2
+  # injects the keypair only at first boot, so this is how you take over a box
+  # whose key you don't hold: commit YOUR public key + /32 to compute.tf,
+  # replace the instance, and it boots trusting only you. The EIP, S3 bucket
+  # (hibernated spaces, mesh membership, the id ledger), IAM, and the Route53
+  # zone are separate resources and survive; the box's /data does not.
+  confirm=no
+  for a in "$@"; do case "$a" in --yes) confirm=yes ;; *) usage ;; esac; done
+  ct="$root/infra/dev-mesh/compute.tf"
+
+  # A fresh box trusts exactly one key — make sure it will be one you hold.
+  # Generating is safe (refuses to overwrite); committing it is the PR's job.
+  if [ ! -f "$KEY_IE" ]; then
+    echo "ops dev: no $KEY_IE — generating one (per-machine, never vaulted)"
+    ssh-keygen -q -t ed25519 -N '' -C eleven-dev-box -f "$KEY_IE"
+  fi
+  mypub="$(ssh-keygen -y -f "$KEY_IE" | awk '{print $1" "$2}')"
+  tfpub="$(awk '/resource "aws_key_pair" "ie_node"/,/^}/' "$ct" \
+    | sed -n 's/.*public_key *= *"\([^"]*\)".*/\1/p' | awk '{print $1" "$2}')"
+  if [ "$mypub" != "$tfpub" ]; then
+    echo "ops dev: compute.tf's key pair is NOT your key — tofu applies what the file says," >&2
+    echo "  so the rebuilt box would trust someone else. Put your public key in" >&2
+    echo "  aws_key_pair.ie_node (a reviewed PR — the public key is committed on purpose):" >&2
+    echo "    public_key = \"$(ssh-keygen -y -f "$KEY_IE")\"" >&2
+    exit 1
+  fi
+
+  # Same rule for the /32: outside it, the post-rebuild SSH wait would hang
+  # forever and read as a dead box. TF_VAR_ssh_ingress_cidr overrides the
+  # committed default, same as it does for tofu itself.
+  cidr="${TF_VAR_ssh_ingress_cidr:-$(awk '/variable "ssh_ingress_cidr"/,/^}/' "$ct" \
+    | sed -n 's/.*default *= *"\([^"]*\)".*/\1/p' | head -1)}"
+  mine="$(curl -s -m5 https://api.ipify.org 2>/dev/null || true)"
+  if [ -z "$mine" ] || [ "$mine" != "${cidr%/*}" ]; then
+    echo "ops dev: the security group would admit $cidr, but your IP is ${mine:-unknown} —" >&2
+    echo "  the rebuilt box would be unreachable from here. Update ssh_ingress_cidr in" >&2
+    echo "  compute.tf (this REPLACES the current holder's access — coordinate first)." >&2
+    exit 1
+  fi
+
+  if [ "$confirm" != yes ]; then
+    cat <<EOF
+ops dev rebuild — this DESTROYS and recreates the Dublin box.
+  dies:     everything on its disk — /data (non-hibernating dev spaces, the
+            router registry, router/cloud/home env files and their tokens)
+  survives: the EIP (DNS keeps pointing right), the S3 bucket (hibernated
+            spaces, mesh membership, the id ledger), IAM, the Route53 zone
+  needs:    LCHAT_MESH_TOKEN re-paired with Helsinki afterwards, and the env
+            files rebuilt (the runbook's Step 3 blocks)
+Coordinate first — this tears down the live half of the dev mesh until
+re-provisioned. Re-run with --yes to proceed (tofu will still show its plan
+and ask for approval).
+EOF
+    exit 1
+  fi
+
+  cd "$root/infra/dev-mesh"
+  ensure_creds
+  [ -d .terraform ] || run_tofu init -input=false
+  # tofu's own interactive approve is the second gate — read the plan: it
+  # should replace aws_instance.ie_node (and the key pair), nothing else
+  # destructive.
+  run_tofu apply -replace=aws_instance.ie_node
+
+  ip="$(run_tofu output -raw ie_node_ip)"
+  # Same EIP, new host key — the stale known_hosts entry would make every ssh
+  # fail with "REMOTE HOST IDENTIFICATION HAS CHANGED", so drop it first.
+  ssh-keygen -R "$ip" >/dev/null 2>&1 || true
+  echo "ops dev: waiting for the new box to accept ssh ($ip)"
+  i=0
+  until ssh -i "$KEY_IE" -o ConnectTimeout=5 -o StrictHostKeyChecking=accept-new \
+        "ubuntu@$ip" true 2>/dev/null; do
+    i=$((i + 1))
+    [ "$i" -lt 60 ] || { echo "ops dev: box not reachable after 5m — check the AWS console" >&2; exit 1; }
+    sleep 5
+  done
+
+  # First provision: fresh arm64 binary + `lchat bootstrap` (writes the
+  # router/control/cloud units and starts the router). After this, routine
+  # updates go through `ops dev deploy ie`.
+  ver="$(git -C "$root" rev-parse --short HEAD)"
+  tmp="$(mktemp -d -t lchat-rebuild.XXXXXX)"
+  trap 'rm -rf "$tmp"' EXIT
+  cd "$root"   # we were in infra/dev-mesh; build-linux.sh compiles the cwd package
+  echo "ops dev: building $ver for linux/arm64 and bootstrapping"
+  OUT="$tmp/lchat" ARCH=arm64 "$here/build-linux.sh" "$ver"
+  scp_ie -q "$tmp/lchat" "ubuntu@$ip:/tmp/lchat"
+  ssh_ie "ubuntu@$ip" 'sudo mkdir -p /opt/lchat && sudo mv /tmp/lchat /opt/lchat/lchat \
+    && sudo chmod +x /opt/lchat/lchat && sudo /opt/lchat/lchat bootstrap'
+
+  cat <<EOF
+
+Dublin rebuilt on $ip (same EIP — DNS untouched), running $ver, trusting only
+your key. The hand steps that remain (secrets can't ride this script):
+  1. /data/router.env + /data/cloud.env — the runbook's Step 3 blocks
+     (docs/multi-edge-dev-cutover.md); LCHAT_MESH_TOKEN must match Helsinki's
+     (read it there, or mint fresh and update both boxes)
+  2. sudo systemctl restart lchat-router lchat-cloud lchat-control
+  3. verify: journalctl -u lchat-router | grep -i wildcard   # cert re-obtains
+  4. if compute.tf changed for this rebuild (your key, your /32), land that PR
+  5. ./deploy/ops ledger "rebuilt the dev-mesh Dublin box"
+EOF
   ;;
 
 *) usage ;;

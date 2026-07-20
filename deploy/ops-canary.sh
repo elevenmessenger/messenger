@@ -78,6 +78,7 @@ deploy)
   echo "ops canary: building $ver for linux/amd64"
   out="$(mktemp -t lchat-canary.XXXXXX)"
   trap 'rm -f "$out"' EXIT
+  cd "$root"   # build-linux.sh compiles the package at the current directory
   OUT="$out" "$here/build-linux.sh" "$ver"
 
   # A per-slug upload name so parallel sessions' uploads never trample each

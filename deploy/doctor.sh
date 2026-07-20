@@ -281,11 +281,18 @@ check_dev() {
     done
   fi
 
-  if aws configure list-profiles 2>/dev/null | grep -qx eleven-dev; then
+  # ops dev pulls AWS_*/DNSIMPLE_* from the per-operator dev agent item in
+  # Bitwarden itself, so a standing profile is a convenience, not a
+  # prerequisite — only "no route to any credential" is a failure.
+  if [ -n "${AWS_ACCESS_KEY_ID:-}" ]; then
+    ok "AWS credentials in the environment"
+  elif aws configure list-profiles 2>/dev/null | grep -qx eleven-dev; then
     ok "aws profile 'eleven-dev' configured"
+  elif have bw; then
+    warn "no standing AWS auth — ops dev will pull the dev agent creds from Bitwarden per run"
   else
-    bad "no 'eleven-dev' aws profile — tofu cannot run"
-    fix "seed it from the dev agent creds in Bitwarden (AWS_* + DNSIMPLE_*)"
+    bad "no AWS auth at all (no env creds, no 'eleven-dev' profile, no bw)"
+    fix "install bw, or seed the profile from your dev agent item (docs/secrets.md § AWS)"
   fi
 
   # SSH ingress is a single /32 (infra/dev-mesh/compute.tf, ssh_ingress_cidr),

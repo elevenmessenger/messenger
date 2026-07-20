@@ -13,7 +13,10 @@ untouched except for one scoped `dev` NS delegation record.
 > (tofu plan, with a guard against the pending-AMI box replacement) and
 > `./deploy/ops dev deploy` (build → scp → stage → swap → restart, both
 > arches) encode Step 0 and the swap. Use `--stage-only` when the swap must
-> pair with env edits, as in the cutover below.
+> pair with env edits, as in the cutover below. Rebuilding the Dublin box
+> from scratch (new keys — e.g. rotating a key you don't hold) is
+> `./deploy/ops dev rebuild`; only the env files + mesh-token pairing
+> (§ Step 3) remain by hand afterwards.
 
 ---
 
@@ -100,11 +103,11 @@ prod DNSimple zone, and the DNS-01 IAM on both boxes' role/user. The DNSimple
 176940 token comes from the vault at apply time — **never a box**.
 
 ```sh
+# `ops dev plan` sorts the credentials out itself (AWS_* + DNSIMPLE_* from
+# your dev agent item in Bitwarden — the sops vault is retired):
+./deploy/ops dev plan                # expect: 10 to add, 0 to change, 2 to destroy
 cd infra/dev-mesh
-set -a; . <(cd ~/elevenmessenger/secrets-vault && sops -d aws-dev-agent-james.env | grep '^DNSIMPLE_'); set +a
-AWS_PROFILE=eleven-dev tofu init
-AWS_PROFILE=eleven-dev tofu plan     # expect: 10 to add, 0 to change, 2 to destroy
-AWS_PROFILE=eleven-dev tofu apply
+AWS_PROFILE=eleven-dev tofu apply    # or export the AWS_*/DNSIMPLE_* env
 ```
 
 The plan (validated 2026-07-18): **+** zone, `*.dev`/`*.ie.dev`/`*.fi.dev`
