@@ -323,7 +323,15 @@ async function fetchMessagePage(threadId, before) {
 async function jumpToMessage(tid, sid) {
   await openThreadFn(tid);
   const pane = document.getElementById("app-pane");
-  const feed = pane && pane.querySelector(".chatapp-feed");
+  let feed = pane && pane.querySelector(".chatapp-feed");
+  // Landing in a thread that wasn't open: the fresh mount paints
+  // asynchronously (store hydrate → first render), so wait — bounded — for
+  // the feed and its rows to exist before deciding history needs paging;
+  // otherwise the walk bails on an empty feed and the jump lands nowhere.
+  for (let i = 0; i < 40 && !(feed && feed.querySelector(".msg[data-id]")); i++) {
+    await new Promise((r) => setTimeout(r, 50));
+    feed = pane && pane.querySelector(".chatapp-feed");
+  }
   if (!feed) return;
   for (let i = 0; i < 12 && !feed.querySelector(`.msg[data-id="${sid}"]`); i++) {
     const first = feed.querySelector(".msg[data-id]");

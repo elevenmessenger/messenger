@@ -1243,7 +1243,7 @@ select:disabled { opacity: 0.5; cursor: default; }
    and reads as a stray shadow). Pivot at the bubble's foot so it waves
    rather than spins. */
 .msg.search-wave .bubble {
-  animation: search-wave 1.2s ease-in-out;
+  animation: search-wave 0.85s ease-in-out;
   transform-origin: 50% 100%;
 }
 @keyframes search-wave {
