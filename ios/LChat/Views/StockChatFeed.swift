@@ -156,6 +156,17 @@ struct StockChatFeed: UIViewRepresentable {
             // automatic adjustment sees nothing useful once the container
             // safe areas are ignored.
             cv.contentInsetAdjustmentBehavior = .never
+            // Opt ALL the way out of the system scroll edge effects: the
+            // liquid-glass edge treatment compresses/fades content as it
+            // passes under bars, and with a full-bleed feed + manual insets
+            // it infers its regions wrong — bubbles visibly squash and stack
+            // as they leave the top of the screen (and a mis-sized region
+            // reads as a washed-out feed). A chat list wants rows to scroll
+            // off unmolested; the glass overlays do their own work.
+            if #available(iOS 26.0, *) {
+                cv.topEdgeEffect.isHidden = true
+                cv.bottomEdgeEffect.isHidden = true
+            }
             cv.delegate = self
             collectionView = cv
             NotificationCenter.default.addObserver(
