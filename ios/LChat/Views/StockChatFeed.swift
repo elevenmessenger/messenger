@@ -99,6 +99,16 @@ struct StockChatFeed: UIViewRepresentable {
         fileprivate var needsInitialAnchor = false
         private var unreadCutoff: Int64?
         private var jumpVisible = false
+        // The stick-to-bottom latch: from the moment a chat opens (or the
+        // reader pins to the latest) until they scroll away, every layout
+        // pass re-lands the bottom. This is the stock container's version of
+        // the flip's structural promise — estimated row heights settle to
+        // real ones for several passes after open (worst with images), and
+        // without the latch the "bottom" drifts out from under the offset.
+        private var stickToBottom = false
+        // True while an animated pin is in flight — the latch must not snap
+        // the animation to its end mid-frame.
+        private var animatingPin = false
         // A publish with prepends held back while a fling is live — flushed
         // when the scroll settles (or the reader reaches the loaded top).
         private var pendingMessages: [ChatFeedModel.Message]?
@@ -346,6 +356,8 @@ struct StockChatFeed: UIViewRepresentable {
 
         func pinToBottom(animated: Bool) {
             guard let cv = collectionView else { return }
+            stickToBottom = true
+            if animated { animatingPin = true }
             let target = max(-cv.adjustedContentInset.top,
                              cv.contentSize.height + cv.adjustedContentInset.bottom
                                  - cv.bounds.height)
@@ -353,6 +365,7 @@ struct StockChatFeed: UIViewRepresentable {
         }
 
         func scrollTo(id: Int64) {
+            stickToBottom = false
             guard let ip = dataSource.indexPath(for: .message(id)) else { return }
             // Animated only for NEAR jumps; far targets snap (estimated rows
             // recalibrate on the way and animated long hops land rough).
@@ -370,9 +383,27 @@ struct StockChatFeed: UIViewRepresentable {
             }
         }
 
-        func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) { flushPending() }
+        func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+            // The reader took the wheel: nothing holds the bottom against
+            // their finger.
+            stickToBottom = false
+            animatingPin = false
+        }
+
+        func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) {
+            animatingPin = false
+        }
+
+        func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) { scrollSettled() }
         func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate: Bool) {
-            if !willDecelerate { flushPending() }
+            if !willDecelerate { scrollSettled() }
+        }
+
+        private func scrollSettled() {
+            flushPending()
+            // Coming to rest on the tail re-arms the latch — the bottom is
+            // sticky when you're on it (iMessage feel), free when you're not.
+            if gapFromBottom() < 44 { stickToBottom = true }
         }
 
         // Scroll-back: nearing the top of the loaded rows pages more in (the
@@ -416,12 +447,11 @@ struct StockChatFeed: UIViewRepresentable {
                     self.collectionView.scrollToItem(at: ip, at: .top, animated: false)
                 }
             } else {
+                // The latch (see stickToBottom) keeps re-landing the bottom
+                // as estimated heights settle to real ones over the next
+                // passes — the one-shot pin this replaced drifted on
+                // image-heavy threads and opens landed short of the tail.
                 pinToBottom(animated: false)
-                // Estimated heights settle over the next passes; one exact
-                // bottom correction once real layout exists.
-                DispatchQueue.main.async { [weak self] in
-                    self?.pinToBottom(animated: false)
-                }
             }
             unreadCutoff = nil
             let count = current.count
@@ -434,6 +464,19 @@ struct StockChatFeed: UIViewRepresentable {
             // bottom edge anchored only if the reader was on it.
             if wasAtBottom, !collectionView.isTracking {
                 pinToBottom(animated: false)
+            }
+        }
+
+        // The latch's per-layout landing: offset write only, skipped while
+        // the reader (or an animated pin) is steering.
+        fileprivate func stickPinIfNeeded() {
+            guard stickToBottom, !animatingPin, let cv = collectionView,
+                  !cv.isTracking, !cv.isDecelerating else { return }
+            let target = max(-cv.adjustedContentInset.top,
+                             cv.contentSize.height + cv.adjustedContentInset.bottom
+                                 - cv.bounds.height)
+            if abs(cv.contentOffset.y - target) > 0.5 {
+                cv.contentOffset.y = target
             }
         }
 
@@ -462,6 +505,7 @@ struct StockChatFeed: UIViewRepresentable {
             if bounds.height > 0, coordinator?.needsInitialAnchor == true {
                 coordinator?.performInitialAnchor()
             }
+            coordinator?.stickPinIfNeeded()
         }
     }
 }
