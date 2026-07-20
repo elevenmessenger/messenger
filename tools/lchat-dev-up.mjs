@@ -3,7 +3,7 @@
 // (whatever branch/worktree you run it from), pre-seeded with an invite link
 // that signs you straight in.
 //
-// Usage: tools/lchat-dev-up.mjs [--port N] [--buddy-name NAME] [--group-name NAME] [--onboarding] [--clean]
+// Usage: tools/lchat-dev-up.mjs [--port N] [--buddy-name NAME] [--group-name NAME] [--onboarding] [--clean] [--apps-dir DIR]
 //
 // Persistent by default. The first run writes `.lchat-dev.json` (repo root)
 // recording the admin token, db path, port, base URL, and the seeded
@@ -56,7 +56,7 @@
 // Webhooks — work without the console.
 
 import { spawn, execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, existsSync } from "node:fs";
+import { mkdtempSync, rmSync, existsSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { randomBytes } from "node:crypto";
 import net from "node:net";
@@ -95,7 +95,7 @@ function arg(name, def) {
 if (process.argv.includes("-h") || process.argv.includes("--help")) {
   process.stdout.write(
     "lchat-dev-up — build + run this checkout, pre-seeded with a sign-in link\n" +
-      "  tools/lchat-dev-up.mjs [--port N] [--buddy-name NAME] [--group-name NAME] [--onboarding] [--clean]\n" +
+      "  tools/lchat-dev-up.mjs [--port N] [--buddy-name NAME] [--group-name NAME] [--onboarding] [--clean] [--apps-dir DIR]\n" +
       "\n" +
       "  Persistent by default: reuses the admin token / db / port stored in\n" +
       "  .lchat-dev.json (repo root) so restarts keep your data and browser session.\n" +
@@ -106,7 +106,10 @@ if (process.argv.includes("-h") || process.argv.includes("--help")) {
       "  --port N        override the stored/auto port (changes origin — may drop your browser session)\n" +
       "  --buddy-name / --group-name  labels used only on a fresh seed\n" +
       "  --no-hooks      skip the webhook-ingest sidecar (default: runs it, so the\n" +
-      "                  Webhooks app works end-to-end — curl its printed URL locally)\n",
+      "                  Webhooks app works end-to-end — curl its printed URL locally)\n" +
+      "  --apps-dir DIR  sideload custom apps from DIR (a folder of <name>.js) — they\n" +
+      "                  load like compiled-in apps. Relative paths resolve from your\n" +
+      "                  cwd. Also honoured via the LCHAT_APPS_DIR env var.\n",
   );
   process.exit(0);
 }
@@ -407,6 +410,22 @@ async function main() {
   log("building lchat from this checkout...");
   execFileSync("go", ["build", "-o", binPath, "."], { cwd: REPO_ROOT, stdio: "inherit" });
 
+  // LCHAT_APPS_DIR / --apps-dir sideloads custom apps (a folder of <name>.js) so
+  // they load like compiled-in apps — great for iterating on a batch (e.g.
+  // web/static/apps-disabled/family). The server runs with cwd=buildDir (a temp
+  // dir), so a RELATIVE path would resolve THERE and silently find nothing — so
+  // resolve it against the invocation cwd, the way the shell means it, and pass
+  // the absolute path through. The flag wins over the env var.
+  const appsDirRaw = (arg("apps-dir", process.env.LCHAT_APPS_DIR || "") || "").trim();
+  let appsDir = "";
+  if (appsDirRaw) {
+    appsDir = path.resolve(process.cwd(), appsDirRaw);
+    let n = 0;
+    try { n = readdirSync(appsDir).filter((f) => /^[a-z0-9-]+\.js$/.test(f)).length; }
+    catch { log(`warning: LCHAT_APPS_DIR ${appsDir} is not readable — no apps sideloaded`); }
+    if (n || existsSync(appsDir)) log(`sideloading custom apps from ${appsDir} (${n} app${n === 1 ? "" : "s"})`);
+  }
+
   log(`starting server on ${base} (db ${path.basename(dbPath)})...`);
   server = spawn(binPath, [], {
     cwd: buildDir,
@@ -419,6 +438,8 @@ async function main() {
       // the server tells clients the real ingest base so the Webhooks app
       // displays URLs that work on this machine.
       ...(hooksPort ? { LCHAT_HOOKS_BASE: `http://127.0.0.1:${hooksPort}` } : {}),
+      // Absolute, so it resolves regardless of the server's buildDir cwd (above).
+      ...(appsDir ? { LCHAT_APPS_DIR: appsDir } : {}),
     },
   });
   server.stdout.pipe(process.stderr);

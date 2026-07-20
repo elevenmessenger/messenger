@@ -649,7 +649,9 @@ Simple command-line interface for common dev tasks. Run from anywhere in the rep
 ./tools/dev up [flags]             # Start local dev server (persistent config)
                                    #  + the webhook-ingest sidecar (--no-hooks skips)
                                    #  flags pass to lchat-dev-up: --clean, --onboarding,
-                                   #  --port N, --help
+                                   #  --port N, --apps-dir DIR, --help. --apps-dir DIR
+                                   #  (or LCHAT_APPS_DIR) sideloads a folder of <name>.js
+                                   #  apps so they load like built-ins
 ./tools/dev seed-mac               # Seed Mac app with dev server credentials
 ./tools/dev link                   # Print dev server sign-in link
 ./tools/dev test                   # Run full test suite (Go + Node)

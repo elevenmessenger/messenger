@@ -10,7 +10,9 @@
 //   ./tools/dev up [flags]         Start the local dev server (persistent, reusable config)
 //                                  + the webhook-ingest sidecar. Flags after the command
 //                                  pass straight to tools/lchat-dev-up.mjs: --clean,
-//                                  --onboarding, --no-hooks, --port N, --help.
+//                                  --onboarding, --no-hooks, --port N, --apps-dir DIR, --help.
+//                                  --apps-dir DIR (or LCHAT_APPS_DIR) sideloads a folder of
+//                                  <name>.js apps, e.g. web/static/apps-disabled/family.
 //   ./tools/dev seed-mac           Seed the Mac app with dev server credentials
 //   ./tools/dev seed-ios           Seed the iOS app with dev server credentials
 //   ./tools/dev link               Print the sign-in link for the dev server
