@@ -47,6 +47,7 @@ function searchableThreads() {
 let searchSeq = 0;
 let searchTimer = null;
 let searchBackfill = null; // { controller } while the deep walk runs
+let searchCursorKey = null; // "tid:sid" of the keyboard-highlighted row; null → the top hit
 
 export function scheduleMessageSearch(query) {
   clearTimeout(searchTimer);
@@ -57,10 +58,17 @@ export function scheduleMessageSearch(query) {
     // later "Search earlier messages" resumes where it stopped.
     if (searchBackfill) searchBackfill.controller.abort();
     searchSeq++;
+    searchCursorKey = null;
     box.classList.add("hidden");
     box.textContent = "";
+    const filter = document.getElementById("chat-filter");
+    if (filter) {
+      filter.setAttribute("aria-expanded", "false");
+      filter.removeAttribute("aria-activedescendant");
+    }
     return;
   }
+  searchCursorKey = null; // an edited query re-highlights the top hit
   searchTimer = setTimeout(() => runMessageSearch(query), 250);
 }
 
@@ -95,35 +103,53 @@ document.addEventListener("click", (e) => {
   clearSearch(false);
 });
 
-// Keyboard: ArrowDown from the search box walks into the results, Down/Up
-// move through them (the footer affordance included), Up off the top returns
-// to the box, and Escape ends the search from anywhere in it. Rows are real
-// buttons, so Enter/Space and Tab already behave.
+// The keyboard cursor: focus never leaves the search box — the highlighted
+// row (top hit by default, so plain Enter opens it with no arrowing) is a
+// virtual cursor the box's aria-activedescendant tracks, combobox-style.
+function setCursor(s, row) {
+  for (const r of s.list.children) {
+    r.classList.toggle("active", r === row);
+    r.setAttribute("aria-selected", String(r === row));
+  }
+  const filter = document.getElementById("chat-filter");
+  if (filter) {
+    if (row) filter.setAttribute("aria-activedescendant", row.id);
+    else filter.removeAttribute("aria-activedescendant");
+  }
+  searchCursorKey = row ? row.dataset.key : null;
+}
+
+// Keyboard: Down/Up move the highlight from the search box (or a Tab-focused
+// row), Enter in the box opens the highlighted hit, Escape ends the search
+// from anywhere in it. Rows are real buttons, so Tab + Enter/Space on a row
+// already behave.
 document.addEventListener("keydown", (e) => {
+  if (e.isComposing) return; // IME owns Enter/arrows mid-composition
   const box = document.getElementById("msg-results");
   if (!box || box.classList.contains("hidden")) return;
   const filter = document.getElementById("chat-filter");
-  const inBox = box.contains(e.target);
-  if (e.key === "Escape" && (inBox || e.target === filter)) {
+  if (e.target !== filter && !box.contains(e.target)) return;
+  if (e.key === "Escape") {
     e.preventDefault();
     clearSearch(true);
     return;
   }
-  if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
-  const items = [...box.querySelectorAll("button")];
-  if (e.target === filter) {
-    if (e.key === "ArrowDown" && items.length) {
-      e.preventDefault();
-      items[0].focus();
-    }
+  const s = resultsScaffold();
+  if (!s) return;
+  const rows = [...s.list.children];
+  const cur = rows.findIndex((r) => r.classList.contains("active"));
+  if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+    e.preventDefault();
+    if (!rows.length) return;
+    const next = e.key === "ArrowDown" ? Math.min(cur + 1, rows.length - 1) : Math.max(cur - 1, 0);
+    setCursor(s, rows[next]);
+    rows[next].scrollIntoView({ block: "nearest" });
     return;
   }
-  if (!inBox) return;
-  const i = items.indexOf(e.target);
-  if (i < 0) return;
-  e.preventDefault();
-  if (e.key === "ArrowUp") (i ? items[i - 1] : filter || items[0]).focus();
-  else if (items[i + 1]) items[i + 1].focus();
+  if (e.key === "Enter" && e.target === filter && cur >= 0) {
+    e.preventDefault();
+    rows[cur].click();
+  }
 });
 
 async function runMessageSearch(query) {
@@ -150,6 +176,9 @@ function resultsScaffold() {
     status.className = "msg-results-count";
     status.setAttribute("aria-live", "polite");
     const list = document.createElement("div");
+    list.id = "msg-results-list"; // the search box's aria-controls target
+    list.setAttribute("role", "listbox");
+    list.setAttribute("aria-label", "Message search results");
     const footer = document.createElement("div");
     box.append(status, list, footer);
   }
@@ -168,10 +197,6 @@ function renderSearchResults(query) {
   // The deep walk's narration shares the single live region — one voice.
   if (searchBackfill) statusText += ` · ${searchBackfill.progress}`;
   if (s.status.textContent !== statusText) s.status.textContent = statusText;
-  // Streaming renders rebuild the list; if focus is on a row, follow it to
-  // the same hit in the new list so arrow-walking survives a repaint.
-  const focused = document.activeElement;
-  const focusKey = focused && focused.classList.contains("msg-result") ? focused.dataset.key : null;
   s.list.textContent = "";
   for (const h of hits) {
     const row = document.createElement("button");
@@ -190,7 +215,9 @@ function renderSearchResults(query) {
     snip.className = "msg-result-snippet";
     snip.textContent = snippetFor(h.text, query);
     row.append(top, snip);
-    row.dataset.key = `${h.tid}:${h.id}`; // focus-follow across streamed rebuilds
+    row.dataset.key = `${h.tid}:${h.id}`; // the cursor follows a hit across streamed rebuilds
+    row.id = `msg-hit-${h.tid}-${h.id}`; // aria-activedescendant target
+    row.setAttribute("role", "option");
     row.onclick = () => {
       // A pick ends the search — dropdown closed, chat list unfiltered —
       // then lands on the message; scrollToMessage's flash marks the spot
@@ -200,10 +227,12 @@ function renderSearchResults(query) {
     };
     s.list.appendChild(row);
   }
-  if (focusKey) {
-    const again = [...s.list.children].find((r) => r.dataset.key === focusKey);
-    if (again) again.focus();
-  }
+  // The cursor lands on the top hit unless the member had arrowed to a hit
+  // that's still in the (streamed re-)rendered list.
+  const kept = [...s.list.children].find((r) => r.dataset.key === searchCursorKey);
+  setCursor(s, kept || s.list.firstChild);
+  const filter = document.getElementById("chat-filter");
+  if (filter) filter.setAttribute("aria-expanded", "true");
   renderSearchFooter(query);
 }
 
