@@ -234,6 +234,66 @@ anything — it labels its hidden reservations a *courtesy, not a vault* right i
 the UI. That candour is the interim fix for the apps above too: say plainly
 what's on the honour system, or build the Level-1 role gate.
 
+## Fit for purpose? Evidence from building this pack
+
+Building 21 *real* family apps — not toys chosen to flatter the framework —
+produced a consistent verdict: the member-app platform is genuinely good for
+**personal, cooperative, single-thread** tools (lists, trackers, journals,
+games), and genuinely **unfit** for anything a household or organisation actually
+needs the moment it touches **authority, privacy, targeting, or enforcement**.
+The sharpest part is that the *server already has the primitives* — the app
+runtime just walls them off, and two core design choices (the keyless sandbox and
+the convergent fold) actively prevent them. Each finding below is grounded in an
+app we shipped:
+
+1. **Authority exists server-side but never reaches apps.** Eleven has *access
+   levels* (tiers, `docs/community-and-tiers.md`): admin-assignable roster roles
+   — not just paid — each carrying **its own key**. That is *exactly* a
+   "parents vs children" primitive, with cryptographic backing. Yet none of it
+   is exposed to an app: `ctx` carries no tiers, and the sandbox withholds the
+   roster entirely. So `askparent`'s "a parent decides" degrades to "anyone but
+   the asker", and `allowance`/`screentime`/`stickers` can be self-served by the
+   very child they're meant to govern.
+2. **No per-member privacy inside a thread.** A thread has one symmetric key;
+   every member decrypts every event and snapshot. The best a sandboxed app can
+   do is *render-hide* (`giftlist`), which the app itself labels a **courtesy,
+   not a vault**. A surprise a determined kid can't peek at is impossible without
+   cryptographic sealing the sandbox can't perform.
+3. **The fold can't authorise — so nothing is enforceable.** Reducers are pure
+   and see only `e.uid` + `{id, ts}`; they hold no role/tier data, and folds
+   replay, so "only a parent may approve" can't live in state — only be hidden
+   in render. Every member can emit every event on the shared log; a hidden
+   button is a suggestion, not a rule.
+4. **No roster, no targeting, no real notification.** Sandboxed apps can't
+   enumerate members — they rebuild a *pseudo-roster from participation*
+   (whoever has emitted an event), so a member who hasn't acted is invisible.
+   And a `notice` reaches everyone who receives the event, never a chosen person
+   or role — so "ask a parent" can't actually *ask*; it's a passive queue, not a
+   ping.
+5. **The convergent fold fights the whole class of features.** "Two devices that
+   fold the same events reach the same state" is load-bearing (snapshots, native
+   parity, the event vectors) — and it is precisely what makes per-viewer or
+   per-role state impossible except as a render illusion.
+6. **The sandbox's own contract was wrong in the docs.** Native `<form>`
+   submission silently logged a scary console error, the platform's global
+   handler didn't suppress it, *and the authoring guide taught the broken
+   pattern* — the runtime and guide both needed fixing (PR #1180). A platform
+   whose own guide misdescribes its sandbox has not been exercised by real
+   third-party authoring.
+7. **The default dev path doesn't even run them sandboxed.** `LCHAT_APPS_DIR` /
+   `--apps-dir` loads these as **trusted, full-page custom apps**, not through
+   the sandbox they're authored against — so the constraints above aren't
+   exercised by the very tool you'd iterate with.
+
+**None of this is a bug** — it's the platform being scoped to a narrower purpose
+than the word "apps" implies. The building blocks to widen it exist: expose tier
+membership to `ctx` for admin-defined **role gating** (Level 1); add
+host-mediated **seal-to-tier / seal-except** primitives for real enforcement and
+privacy (Level 2 — the keyless sandbox can't do it alone); and give `notice` a
+target so an app can reach a person or a role. Until then, the honest posture is
+`giftlist`'s: **say what's on the honour system, and don't ship a name the
+platform can't back.**
+
 ## Placement grammar (who each app is for)
 
 - **Just you** — `places: ["you"]` (a gift list you keep private).
