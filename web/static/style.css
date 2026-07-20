@@ -2241,9 +2241,21 @@ input.filter-check:checked::before { transform: scale(1); }
 input.filter-check:focus { outline: none; }
 input.filter-check:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .chat-search input::placeholder { color: var(--muted); }
-/* Message search results (#586): an inline sidebar section under the search
-   box — rows read like slim thread rows; everything keyboard-reachable. */
-.msg-results { flex: none; overflow-y: auto; max-height: 45%; padding: 0 8px 6px; border-bottom: 1px solid var(--border); }
+/* Message search results (#586): a dropdown under the search box, floating
+   over the thread list (same treatment as the filter menu — a user-invoked,
+   transient surface, not a toast) — rows read like slim thread rows;
+   everything keyboard-reachable. The zero-height anchor keeps the sidebar
+   column's flow untouched, so nothing below shifts while searching. */
+.msg-results-anchor { position: relative; flex: none; }
+.msg-results {
+  position: absolute; top: 2px; left: 12px; right: 12px;
+  z-index: 15; /* over the thread list, under the filter menu's 20 */
+  background: var(--panel); border: 1px solid var(--border);
+  border-radius: 14px; box-shadow: 0 12px 40px var(--shadow);
+  overflow-y: auto; overflow-x: hidden;
+  max-height: 60vh; max-height: 60dvh; /* the anchor has no height, so sidebar-relative % can't work */
+  padding: 0 8px 6px;
+}
 .msg-results-count { font-size: 12px; font-weight: 600; color: var(--muted); padding: 6px 8px 4px; }
 .msg-result {
   display: block; width: 100%; text-align: left; box-sizing: border-box;
