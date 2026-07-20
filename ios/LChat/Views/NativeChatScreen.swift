@@ -612,43 +612,27 @@ struct NativeChatScreen: View {
         }
     }
 
-    // The feed is a flipped UICollectionView (FlippedChatFeed — see that
-    // file's header for why the SwiftUI ScrollView + settle/pin machinery
-    // went): bottom-start, arrival pinning, keyboard lift and scroll-back
-    // stability are all structural there. This screen only supplies the
-    // chrome around it and the row hooks.
+    // The feed is a STOCK, unflipped UICollectionView (StockChatFeed —
+    // promoted from the /freshpane experiment, which scrolled silky on
+    // device where the flipped container's dressing didn't). Standard safe
+    // areas: SwiftUI sizes it between the header and the composer/keyboard,
+    // and the container keeps the bottom anchored across those resizes.
+    // This screen only supplies the chrome around it and the row hooks.
     private var feed: some View {
         ZStack {
-            // The container extends under the header pill, the composer glass
-            // and the home bar (the measured safe areas come back as content
-            // insets), and owns the keyboard inset itself — so the keyboard
-            // safe area is explicitly ignored here while the composer keeps
-            // riding it.
-            GeometryReader { geo in
-                FlippedChatFeed(model: model,
-                                interaction: interaction,
-                                controller: feedController,
-                                hooks: feedHooks,
-                                topOverlay: geo.safeAreaInsets.top,
-                                bottomOverlay: geo.safeAreaInsets.bottom,
-                                composerFocused: composerFocused,
-                                unreadCutoff: unreadCutoff,
-                                onJumpVisible: { jumpButtonVisible = $0 },
-                                onFirstLayout: { count in
-                                    mountEnded = true
-                                    guard let span = mountSpan else { return }
-                                    mountSpan = nil
-                                    span.end("\(count) messages")
-                                })
-                    .ignoresSafeArea(.container, edges: .vertical)
-                    // Belt to the wrapper's keyboard ignore below: the
-                    // container handles the keyboard itself via contentInset,
-                    // so SwiftUI must never ALSO shrink this view for it —
-                    // double compensation reads as the feed floating high
-                    // over an empty band.
-                    .ignoresSafeArea(.keyboard, edges: .bottom)
-            }
-            .ignoresSafeArea(.keyboard, edges: .bottom)
+            StockChatFeed(model: model,
+                          interaction: interaction,
+                          controller: feedController,
+                          hooks: feedHooks,
+                          composerFocused: composerFocused,
+                          unreadCutoff: unreadCutoff,
+                          onJumpVisible: { jumpButtonVisible = $0 },
+                          onFirstLayout: { count in
+                              mountEnded = true
+                              guard let span = mountSpan else { return }
+                              mountSpan = nil
+                              span.end("\(count) messages")
+                          })
             // Cold loads show the loader; the first layout already lands at
             // the bottom, so there is no settle pass left to hide.
             if !model.ready {
