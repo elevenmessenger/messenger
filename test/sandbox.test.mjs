@@ -38,6 +38,8 @@ import {
   evalMemberApp,
   normalizeCommands,
   manifestOf,
+  isSubmitTrigger,
+  isEnterSubmit,
 } from "../web/static/sandbox-frame.js";
 import { validateManifest, cleanJSON, sanitizeAppEvent, sanitizeChat, sanitizePanelSpec, registerMemberApp, resolveDark, manifestIsLegacy } from "../web/static/sandbox.js";
 import { tokenizeText as realTokenize, formatBytes as realBytes } from "../web/static/format.js";
@@ -674,4 +676,31 @@ test("evalMemberApp captures a panel hook; the mood example evaluates whole", as
   const m = manifestOf(spec);
   assert.equal(validateManifest(m), null);
   assert.equal(m.chat, true);
+});
+
+// The form-submission shim (bootFrame): a member app can use a plain
+// <form onsubmit> because the runtime intercepts the submission TRIGGER (a
+// submit button's click, an Enter implicit-submit) and re-dispatches a scripted
+// submit — no native submission, so no "Blocked form submission" console error
+// and no navigation, with the sandbox unchanged (still no allow-forms). These
+// pin the pure trigger predicates the shim keys on.
+test("isSubmitTrigger: submit buttons / image inputs / typeless buttons in a form", () => {
+  assert.equal(isSubmitTrigger("BUTTON", null, true), true, "typeless <button> defaults to submit");
+  assert.equal(isSubmitTrigger("BUTTON", "submit", true), true);
+  assert.equal(isSubmitTrigger("INPUT", "submit", true), true);
+  assert.equal(isSubmitTrigger("INPUT", "image", true), true);
+});
+test("isSubmitTrigger: NOT a trigger for type=button, plain inputs, or no form", () => {
+  assert.equal(isSubmitTrigger("BUTTON", "button", true), false, "type=button never submits");
+  assert.equal(isSubmitTrigger("INPUT", "text", true), false);
+  assert.equal(isSubmitTrigger("BUTTON", "submit", false), false, "no associated form");
+  assert.equal(isSubmitTrigger("A", null, true), false);
+});
+test("isEnterSubmit: Enter in a single-line input in a form, respecting Shift/IME", () => {
+  assert.equal(isEnterSubmit("Enter", false, false, "INPUT", true), true);
+  assert.equal(isEnterSubmit("Enter", true, false, "INPUT", true), false, "Shift+Enter = newline");
+  assert.equal(isEnterSubmit("Enter", false, true, "INPUT", true), false, "mid IME composition");
+  assert.equal(isEnterSubmit("Enter", false, false, "TEXTAREA", true), false, "textarea keeps Enter");
+  assert.equal(isEnterSubmit("Enter", false, false, "INPUT", false), false, "no associated form");
+  assert.equal(isEnterSubmit("a", false, false, "INPUT", true), false);
 });

@@ -104,10 +104,14 @@ These fields still do **nothing** in a member app — do not emit them:
 12. **You never touch the server, keys, or tokens.**
 13. **Interact only through `ctx.emit` — never the browser's own actions.** Wire
     *every* control to an emit: a `<button>`'s `onclick`, or a `<form>`'s
-    `onsubmit` (which must call `ctx.emit(...)`). A bare `<form>` submit or an
-    `<a href>` navigation does **nothing** here — the sandbox has no network and
-    no navigation, so an unwired control is dead. A `<form>` is fine as layout,
-    but its submit is swallowed; put the work in `onsubmit`.
+    `onsubmit` (which must call `ctx.emit(...)`). An `<a href>` navigation does
+    **nothing** here — the sandbox has no navigation, so an unwired control is
+    dead. A `<form>` **works**: native submission has nowhere to go (there's no
+    `allow-forms`), so the sandbox runtime intercepts the submit — a submit
+    button's click, or Enter in a field — and re-dispatches it as a scripted
+    `submit`, so your `onsubmit` runs, nothing navigates, and there's no console
+    error. Put the work in `onsubmit` and `ctx.emit(...)` from there. (You never
+    need `preventDefault` for that reason — though it's harmless.)
 
 ## The shape of an app: `defineApp(spec)`
 
