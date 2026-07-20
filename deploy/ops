@@ -23,7 +23,7 @@ ops — the operator command surface
   ./deploy/ops ship    [box...]         make every box's instances catch up NOW
   ./deploy/ops canary  <create|deploy|destroy|list> [slug]
                                         per-session test instances (test-<slug>.11ch.at)
-  ./deploy/ops dev     <plan|deploy|rebuild>
+  ./deploy/ops dev     <plan|apply|deploy|rebuild>
                                         the two-node dev mesh (tofu / scp+stage+swap)
   ./deploy/ops ledger  "why..."         draft the public SSH-access why-entry
 

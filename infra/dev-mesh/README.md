@@ -29,9 +29,8 @@ box-reconfig runbook: `docs/multi-edge-dev-cutover.md`.
 # the DNSimple token lives in the Eleven account, 176940):
 ./deploy/ops dev plan
 
-# apply by hand once the plan reads clean:
-cd infra/dev-mesh
-AWS_PROFILE=eleven-dev tofu apply     # or export the AWS_*/DNSIMPLE_* env
+# apply behind the same guard (tofu's interactive approve remains the gate):
+./deploy/ops dev apply
 ```
 
 The Helsinki node's scoped S3 secret is a sensitive output — seal it into the

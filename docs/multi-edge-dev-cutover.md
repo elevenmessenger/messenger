@@ -103,11 +103,10 @@ prod DNSimple zone, and the DNS-01 IAM on both boxes' role/user. The DNSimple
 176940 token comes from the vault at apply time — **never a box**.
 
 ```sh
-# `ops dev plan` sorts the credentials out itself (AWS_* + DNSIMPLE_* from
-# your dev agent item in Bitwarden — the sops vault is retired):
+# `ops dev plan`/`apply` sort the credentials out themselves (AWS_* +
+# DNSIMPLE_* from Bitwarden — the sops vault is retired):
 ./deploy/ops dev plan                # expect: 10 to add, 0 to change, 2 to destroy
-cd infra/dev-mesh
-AWS_PROFILE=eleven-dev tofu apply    # or export the AWS_*/DNSIMPLE_* env
+./deploy/ops dev apply
 ```
 
 The plan (validated 2026-07-18): **+** zone, `*.dev`/`*.ie.dev`/`*.fi.dev`

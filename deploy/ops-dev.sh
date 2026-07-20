@@ -29,8 +29,11 @@
 #     RECREATES the Dublin box (its /data dies with it; only the EIP survives).
 #     `plan` refuses to look green when that is pending; `rebuild` is the
 #     deliberate version of the same event.
-#   - The dev security group admits SSH from a single /32, so being outside it
-#     looks exactly like a dead box (`ops doctor dev` names which it is).
+#   - The dev security group admits SSH only from the per-operator /32
+#     allowlist (compute.tf ssh_ingress_cidr), so being outside it looks
+#     exactly like a dead box (`ops doctor dev` names which it is). Adding
+#     yourself is a PR + `ops dev apply` (an in-place SG update); removing an
+#     entry revokes that operator — only with their say-so.
 #   - EC2 injects the SSH keypair ONLY at first boot — which is why `rebuild`
 #     exists: swapping the key pair in compute.tf does nothing to a running
 #     box, and replacing the box is the honest way to rotate a key you don't
@@ -55,7 +58,43 @@ AWS_PROFILE="${LCHAT_DEV_AWS_PROFILE:-eleven-dev}"
 ssh_ie() { if [ -f "$KEY_IE" ]; then ssh -i "$KEY_IE" -o ConnectTimeout=10 "$@"; else ssh -o ConnectTimeout=10 "$@"; fi; }
 scp_ie() { if [ -f "$KEY_IE" ]; then scp -i "$KEY_IE" "$@"; else scp "$@"; fi; }
 
-usage() { echo "usage: ops dev plan | ops dev deploy [ie|fi] [--stage-only] | ops dev rebuild [--yes]" >&2; exit 2; }
+usage() {
+  echo "usage: ops dev plan [tofu args] | ops dev apply [tofu args] |" >&2
+  echo "       ops dev deploy [ie|fi] [--stage-only] | ops dev rebuild [--yes]" >&2
+  exit 2
+}
+
+# plan_guard [tofu args...]: run a plan, show it, and hard-stop when it would
+# REPLACE a resource. Shared by `plan` (whose whole job this is) and `apply`
+# (so an interactive "yes" can't sleepwalk into the AMI rebuild). Extra args
+# pass through, so a targeted apply guards exactly the graph it will touch.
+plan_guard() {
+  planout="$(mktemp -t lchat-dev-plan.XXXXXX)"
+  # -detailed-exitcode: 0 no changes, 2 changes present, 1 error. Changes are
+  # fine; what we refuse to shrug at is a pending instance REPLACEMENT.
+  # (Captured to a file, not piped through tee — a pipeline would report tee's
+  # exit status and silently lose tofu's.)
+  rc=0
+  run_tofu plan -input=false -detailed-exitcode "$@" >"$planout" 2>&1 || rc=$?
+  cat "$planout"
+  if [ "$rc" -eq 1 ]; then rm -f "$planout"; exit 1; fi
+  if grep -q "must be replaced" "$planout"; then
+    rm -f "$planout"
+    cat >&2 <<'EOF'
+
+  ██ STOP — this plan REPLACES a resource (see "must be replaced" above).
+  If it is aws_instance.ie_node, the cause is usually a newer Canonical AMI
+  (compute.tf pins nothing: most_recent = true, no lifecycle ignore_changes).
+  A plain apply would DESTROY the Dublin box — its /data dies with it; only
+  the EIP (and DNS) survive. Your options:
+    - apply just the safe resource:  ops dev apply -target=<addr>
+    - make the rebuild deliberate:   ops dev rebuild   (new keys, guided)
+    - or add lifecycle { ignore_changes = [ami] } to the instance and re-plan
+EOF
+    exit 1
+  fi
+  rm -f "$planout"
+}
 
 # --- credentials ----------------------------------------------------------
 # Only these five ever leave the Bitwarden item for the environment — an
@@ -246,31 +285,19 @@ plan)
   cd "$root/infra/dev-mesh"
   ensure_creds
   [ -d .terraform ] || run_tofu init -input=false
+  plan_guard "$@"
+  ;;
 
-  planout="$(mktemp -t lchat-dev-plan.XXXXXX)"
-  trap 'rm -f "$planout"' EXIT
-  # -detailed-exitcode: 0 no changes, 2 changes present, 1 error. Changes are
-  # fine; what we refuse to shrug at is a pending instance REPLACEMENT.
-  # (Captured to a file, not piped through tee — a pipeline would report tee's
-  # exit status and silently lose tofu's.)
-  rc=0
-  run_tofu plan -input=false -detailed-exitcode >"$planout" 2>&1 || rc=$?
-  cat "$planout"
-  [ "$rc" -eq 1 ] && exit 1
-  if grep -q "must be replaced" "$planout"; then
-    cat >&2 <<'EOF'
-
-  ██ STOP — this plan REPLACES a resource (see "must be replaced" above).
-  If it is aws_instance.ie_node, the cause is usually a newer Canonical AMI
-  (compute.tf pins nothing: most_recent = true, no lifecycle ignore_changes).
-  A plain `tofu apply` will DESTROY the Dublin box — its /data dies with it;
-  only the EIP (and DNS) survive. Either add
-      lifecycle { ignore_changes = [ami] }
-  to the instance and re-plan, or make the rebuild deliberate:
-      ./deploy/ops dev rebuild   # replace the box on purpose, new keys, guided
-EOF
-    exit 1
-  fi
+apply)
+  # The self-serve apply: same credential fetch, same replacement guard —
+  # tofu's own interactive approve remains the final gate. Extra args pass
+  # through (e.g. `ops dev apply -target=aws_security_group.ie_node` to land
+  # a security-group change while an AMI replacement is pending).
+  cd "$root/infra/dev-mesh"
+  ensure_creds
+  [ -d .terraform ] || run_tofu init -input=false
+  plan_guard "$@"
+  run_tofu apply "$@"
   ;;
 
 deploy)
@@ -306,7 +333,7 @@ deploy)
     echo "ops dev: staging on $t ($box)"
     # Stage beside the live binary, never over it — the swap is its own step.
     # An SSH hang here usually means you are outside the security group's
-    # single /32, not that the box is down: run `ops doctor dev`.
+    # /32 allowlist, not that the box is down: run `ops doctor dev`.
     if [ "$t" = ie ]; then
       ssh_ie "$box" 'sudo mkdir -p /opt/lchat/incoming'
       scp_ie -q "$tmp/lchat-$t" "$box:/opt/lchat/incoming/lchat-new"
@@ -359,16 +386,19 @@ rebuild)
     exit 1
   fi
 
-  # Same rule for the /32: outside it, the post-rebuild SSH wait would hang
-  # forever and read as a dead box. TF_VAR_ssh_ingress_cidr overrides the
-  # committed default, same as it does for tofu itself.
-  cidr="${TF_VAR_ssh_ingress_cidr:-$(awk '/variable "ssh_ingress_cidr"/,/^}/' "$ct" \
-    | sed -n 's/.*default *= *"\([^"]*\)".*/\1/p' | head -1)}"
+  # Same rule for the SSH allowlist: outside it, the post-rebuild SSH wait
+  # would hang forever and read as a dead box. TF_VAR_ssh_ingress_cidr (a
+  # JSON list) overrides the committed default, same as for tofu itself;
+  # either way, every a.b.c.d/nn token counts.
+  cidrs="$(printf '%s' "${TF_VAR_ssh_ingress_cidr:-}" \
+    | grep -oE '[0-9]+(\.[0-9]+){3}/[0-9]+' || true)"
+  [ -n "$cidrs" ] || cidrs="$(awk '/variable "ssh_ingress_cidr"/,/^}/' "$ct" \
+    | grep -oE '[0-9]+(\.[0-9]+){3}/[0-9]+' || true)"
   mine="$(curl -s -m5 https://api.ipify.org 2>/dev/null || true)"
-  if [ -z "$mine" ] || [ "$mine" != "${cidr%/*}" ]; then
-    echo "ops dev: the security group would admit $cidr, but your IP is ${mine:-unknown} —" >&2
-    echo "  the rebuilt box would be unreachable from here. Update ssh_ingress_cidr in" >&2
-    echo "  compute.tf (this REPLACES the current holder's access — coordinate first)." >&2
+  if [ -z "$mine" ] || ! printf '%s\n' "$cidrs" | sed 's|/.*||' | grep -qxF "$mine"; then
+    echo "ops dev: the security group would admit [$(printf '%s' "$cidrs" | tr '\n' ' ')] but your IP" >&2
+    echo "  is ${mine:-unknown} — the rebuilt box would be unreachable from here. Add your /32" >&2
+    echo "  to ssh_ingress_cidr in compute.tf (removing an entry revokes that operator)." >&2
     exit 1
   fi
 

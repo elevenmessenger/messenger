@@ -14,6 +14,7 @@ Bare `./deploy/ops` lists the verbs:
 ./deploy/ops canary deploy x     # build THIS branch onto it — always pinned
 ./deploy/ops canary destroy x    # reset + remove, data archived to trash
 ./deploy/ops dev plan            # dev-mesh tofu plan, AMI-replacement guarded
+./deploy/ops dev apply           # tofu apply behind the same guard
 ./deploy/ops dev deploy          # dev mesh: build -> scp -> swap -> restart
 ./deploy/ops dev rebuild         # destroy + recreate the Dublin box (new keys)
 ./deploy/ops ledger "why..."     # draft the public SSH-access why-entry

@@ -276,7 +276,7 @@ check_dev() {
             fix "one-off interactive: ssh $dest   # accept the host key, then re-run" ;;
           *"timed out"*|*"No route"*|*"Network is unreachable"*)
             bad "dev $node — unreachable; if the IP check below fails, that is why"
-            fix "the security group admits ONE /32 (compute.tf ssh_ingress_cidr)" ;;
+            fix "your IP must be in the security group's allowlist (ssh_ingress_cidr)" ;;
           *)
             bad "dev $node — $(printf '%s' "$err" | head -1)" ;;
         esac
@@ -298,23 +298,21 @@ check_dev() {
     fix "install bw, or seed the profile from your dev agent item (docs/secrets.md § AWS)"
   fi
 
-  # SSH ingress is a single /32 (infra/dev-mesh/compute.tf, ssh_ingress_cidr),
-  # so being outside it looks exactly like the box being down. Say which it is.
-  # Anchored to the variable block, not the first quoted default in the file —
-  # otherwise adding any numeric-defaulted variable above it would silently
-  # move this check onto the wrong value and report a confident wrong verdict.
-  cidr="$(awk '/variable "ssh_ingress_cidr"/,/^}/' \
+  # SSH ingress is a short per-operator /32 allowlist (compute.tf,
+  # ssh_ingress_cidr), so being outside it looks exactly like the box being
+  # down. Say which it is. Anchored to the variable block — every a.b.c.d/nn
+  # inside it counts, so keep literal IPs out of its description text.
+  cidrs="$(awk '/variable "ssh_ingress_cidr"/,/^}/' \
     "$root/infra/dev-mesh/compute.tf" 2>/dev/null \
-    | sed -n 's/.*default *= *"\([^"]*\)".*/\1/p' | head -1)"
-  if [ -n "$cidr" ]; then
+    | grep -oE '[0-9]+(\.[0-9]+){3}/[0-9]+')"
+  if [ -n "$cidrs" ]; then
     mine="$(curl -s -m5 https://api.ipify.org 2>/dev/null)"
-    allowed="${cidr%/*}"
-    if [ -n "$mine" ] && [ "$mine" = "$allowed" ]; then
-      ok "your IP ($mine) is allowed by the dev security group"
+    if [ -n "$mine" ] && printf '%s\n' "$cidrs" | sed 's|/.*||' | grep -qxF "$mine"; then
+      ok "your IP ($mine) is in the dev security group's allowlist"
     else
-      bad "your IP (${mine:-unknown}) is not $cidr — SSH will hang, not refuse"
-      fix "the group allows ONE /32; changing it removes the current holder"
-      fix "coordinate before overriding var.ssh_ingress_cidr"
+      bad "your IP (${mine:-unknown}) is not in [$(printf '%s' "$cidrs" | tr '\n' ' ')] — SSH will hang, not refuse"
+      fix "add your /32 to var.ssh_ingress_cidr (a PR), then: ops dev apply"
+      fix "removing someone else's /32 revokes their access — only with their say-so"
     fi
   fi
 }
