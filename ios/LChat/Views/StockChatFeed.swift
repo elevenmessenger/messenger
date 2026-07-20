@@ -230,7 +230,6 @@ struct StockChatFeed: UIViewRepresentable {
 
         private var heights: [FeedItem: CGFloat] = [:]
         private var measuredWidth: CGFloat = 0
-        private let sizingCell = UICollectionViewCell()
 
         fileprivate func height(for item: FeedItem, width: CGFloat) -> CGFloat {
             guard width > 0 else { return 60 } // pre-layout probe; never rendered
@@ -240,13 +239,22 @@ struct StockChatFeed: UIViewRepresentable {
             }
             if let h = heights[item] { return h }
             guard let config = rowConfiguration(for: item) else { return 0 }
-            sizingCell.contentConfiguration = config
-            let h = ceil(sizingCell.systemLayoutSizeFitting(
+            // A FRESH content view per measurement, deliberately: a persistent
+            // sizing cell reconfigured across rows swaps the hosted tree
+            // asynchronously (the .id identity change), and the fitting pass
+            // could answer with the PREVIOUS row's height — tall bubbles then
+            // rendered truncated mid-sentence in frames borrowed from shorter
+            // neighbours. A fresh view has exactly one identity to size.
+            let view = config.makeContentView()
+            view.frame = CGRect(x: 0, y: 0, width: width, height: 10)
+            let h = ceil(view.systemLayoutSizeFitting(
                 CGSize(width: width, height: UIView.layoutFittingCompressedSize.height),
                 withHorizontalFittingPriority: .required,
                 verticalFittingPriority: .fittingSizeLevel).height)
-            heights[item] = h
-            return h
+            // A degenerate answer must never produce an invisible row.
+            let clamped = max(h, 8)
+            heights[item] = clamped
+            return clamped
         }
 
         // A row's content resolved something AFTER its measurement (an unfurl
