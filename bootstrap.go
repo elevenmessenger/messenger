@@ -98,6 +98,16 @@ var scriptSSHLedger string
 //go:embed deploy/hardening-posture.sh
 var scriptHardening string
 
+// The main publish collector (fleet + books + the viewer-page uploads) rides
+// the binary too, for the same no-root-scp reason — so its per-page upload set
+// stays reconciled with main on every `bootstrap --collectors-only`, instead of
+// drifting stale on the box (which is how funding/roadmap uploads went missing).
+// Only the SCRIPT is embedded; its 5-minute timer is installed separately by the
+// script's own `install` verb (docs/status.md), which bootstrap leaves alone.
+//
+//go:embed deploy/status-publish.sh
+var scriptStatusPublish string
+
 //go:embed deploy/systemd/lchat-ssh-ledger.service
 var unitSSHLedger string
 
@@ -192,10 +202,12 @@ func writeFile(path, content string, mode os.FileMode) {
 var collectorTimers = []string{"lchat-ssh-ledger.timer", "lchat-hardening.timer"}
 
 // writeCollectorFiles lays down the box-managed status collectors: the two root
-// oneshot scripts (executable), their four systemd units, and the static viewer
-// pages the collectors upload. It writes files ONLY — the caller reloads systemd
-// and enables the timers — so full bootstrap (one daemon-reload covering every
-// unit) and the `--collectors-only` refresh share exactly this install logic.
+// oneshot scripts (executable) + their four systemd units, the main publish
+// script (executable; its timer is installed by the script's own `install`
+// verb, not here), and the static viewer pages the collectors upload. It writes
+// files ONLY — the caller reloads systemd and enables the timers — so full
+// bootstrap (one daemon-reload covering every unit) and the `--collectors-only`
+// refresh share exactly this install logic.
 //
 // appDir is the on-box install root (/opt/lchat): each unit's ExecStart points at
 // <app-dir>/<script>, and the collectors upload the pages from <app-dir>/status-
@@ -216,6 +228,10 @@ func writeCollectorFiles(appDir, unitDir, dataDir string) {
 	// The scripts are executable — their units fire them via ExecStart.
 	writeFile(filepath.Join(appDir, "ssh-ledger-collect.sh"), scriptSSHLedger, 0o755)
 	writeFile(filepath.Join(appDir, "hardening-posture.sh"), scriptHardening, 0o755)
+	// The main publish script rides the binary too so its upload set (the pages
+	// it names, one line each) stays current with main; its own timer, installed
+	// by `status-publish.sh install`, keeps firing this refreshed copy.
+	writeFile(filepath.Join(appDir, "status-publish.sh"), scriptStatusPublish, 0o755)
 
 	writeFile(filepath.Join(unitDir, "lchat-ssh-ledger.service"), unitSSHLedger, 0o644)
 	writeFile(filepath.Join(unitDir, "lchat-ssh-ledger.timer"), unitSSHLedgerTimer, 0o644)
