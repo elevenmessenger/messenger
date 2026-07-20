@@ -633,13 +633,14 @@ struct NativeChatScreen: View {
                               mountSpan = nil
                               span.end("\(count) messages")
                           })
-                // Bring-back step 1: content scrolls UNDER the composer glass
-                // and home bar again. Container edge only — the keyboard safe
-                // area stays live (SwiftUI shrinks the feed for it; the
-                // container keeps the bottom anchored through the resize).
-                // UIKit's automatic inset adjustment reads the remaining safe
-                // area, so the content still rests above the glass.
-                .ignoresSafeArea(.container, edges: .bottom)
+                // Bring-back steps 1+2: content scrolls UNDER the composer
+                // glass + home bar and UNDER the header pill again. Container
+                // edges only — the keyboard safe area stays live (SwiftUI
+                // shrinks the feed for it; the container keeps the bottom
+                // anchored through the resize). UIKit's automatic inset
+                // adjustment reads the remaining safe area, so content still
+                // RESTS below the header and above the glass.
+                .ignoresSafeArea(.container, edges: .vertical)
             // Cold loads show the loader; the first layout already lands at
             // the bottom, so there is no settle pass left to hide.
             if !model.ready {
