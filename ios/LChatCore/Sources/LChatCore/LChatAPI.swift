@@ -469,6 +469,9 @@ public struct LChatAPI {
     ) async throws -> T {
         var comps = URLComponents(url: baseURL.appending(path: path), resolvingAgainstBaseURL: false)!
         comps.queryItems = query ?? (authed ? [URLQueryItem(name: "token", value: token)] : nil)
+        // The path alone — never the query (it carries the token).
+        let span = Perf.begin("api.get", slowMs: 1000)
+        defer { span.end(path) }
         let (data, _) = try await session.data(from: comps.url!)
         return try JSONDecoder().decode(T.self, from: data)
     }
@@ -743,6 +746,8 @@ public struct LChatAPI {
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = data
+        let span = Perf.begin("api.post", slowMs: 1000)
+        defer { span.end(path) }
         let resp = try? await session.data(for: req)
         return resp != nil
     }

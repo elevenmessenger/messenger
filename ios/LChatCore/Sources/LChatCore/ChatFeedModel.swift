@@ -834,9 +834,12 @@ public final class ChatFeedModel: ObservableObject {
 
     private func loadHistory(_ api: LChatAPI) async {
         loadingHistory = true
+        // The perceived "open a chat" latency: store render + fetch + fold.
+        let span = Perf.begin("feed.openThread", slowMs: 1500)
         defer {
             loadingHistory = false
             lastHistoryLoad = Date()
+            span.end("\(messages.count) messages")
         }
         // INSTANT open: the local store (decrypted once, at ingest) renders
         // before the network answers; the fetch below then converges by
@@ -975,6 +978,7 @@ public final class ChatFeedModel: ObservableObject {
         let myUserId = self.myUserId
         let screenName = self.instance.screenName
         let wantGroupApps = threadKind == "group"
+        let foldSpan = Perf.begin("feed.foldPage", slowMs: 250)
         let (fresh, stored, appEvents, reactionRows): ([Message], [MessageStore.StoredMessage],
                                                        [(Int64, GroupApps.Event)], [MessagePayload]) =
             await Task.detached(priority: .userInitiated) {
@@ -1012,6 +1016,7 @@ public final class ChatFeedModel: ObservableObject {
             }
             return (out, toStore, events, reacts)
         }.value
+        foldSpan.end("\(rows.count) rows")
         // Tamper-evidence (history): compare gossip from every message + reaction
         // this page decrypted — the server can route forged messages via
         // catch-up, so history must count too, not just live frames.

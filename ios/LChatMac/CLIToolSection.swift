@@ -27,6 +27,7 @@ struct MacAdvancedSettingsView: View {
                         .font(.footnote).foregroundStyle(.secondary)
                 }
             }
+            PerfSettingsSection()
         }
         .formStyle(.grouped)
         // No frame — the Settings window's single fixed size lives on the

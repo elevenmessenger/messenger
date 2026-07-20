@@ -114,6 +114,7 @@ public final class BlobImageLoader {
         if let task = inFlight[key] { return await task.value }
 
         let session = self.session
+        let span = Perf.begin("image.load", slowMs: 1000)
         // Detached so the fetch + AES-GCM open + bitmap decode stay off the
         // main thread; only the cache bookkeeping below runs on the main actor.
         let task = Task.detached { () -> PlatformImage? in
@@ -127,6 +128,8 @@ public final class BlobImageLoader {
         }
         inFlight[key] = task
         let img = await task.value
+        // A nil image is a failure, not a slow load — don't record it.
+        span.end(record: img != nil)
         inFlight.removeValue(forKey: key)
         if let img { store(img, for: key) }
         return img

@@ -179,6 +179,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         ClickLab.start()
+        // Signposts + (consent-gated) perf recording, shared with iOS (Perf.swift).
+        Perf.install()
         // The DEK-sync migrate-by-addition moment (#1089, flag-gated): an
         // existing signed-in install adds the synchronizable DEK item on its
         // first unlocked launch — write-gated on the account holding a SiwA
