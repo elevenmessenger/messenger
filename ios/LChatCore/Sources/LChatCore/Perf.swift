@@ -121,7 +121,10 @@ public enum Perf {
 
     private static func endSpan(_ span: Span, detail: String?, record: Bool) {
         if let detail {
-            signposter.endInterval(span.name, span.state, "\(detail)")
+            // Public, or trace exports show "<private>" (learned from the
+            // 2026-07-20 session). Details are paths/counts, never content,
+            // and signposts never leave the device.
+            signposter.endInterval(span.name, span.state, "\(detail, privacy: .public)")
         } else {
             signposter.endInterval(span.name, span.state)
         }

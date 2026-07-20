@@ -484,6 +484,14 @@ struct NativeChatScreen: View {
             .sheet(isPresented: $showRename) { RenameGroupSheet(store: store, thread: thread) }
             .sheet(isPresented: $showGroupApps) { GroupAppsSheet(model: model) }
             .onAppear {
+                // The mount cost — the "opening a thread hangs a little"
+                // (#1210). feed.openThread only covers first loads; re-opens
+                // attach a parked model and their whole cost is THIS mount.
+                // Ending on the next main-queue turn brackets the first
+                // render pass — an approximation, but one that made the 1–3s
+                // opens visible at all.
+                let mount = Perf.begin("feed.mount", slowMs: 300)
+                DispatchQueue.main.async { mount.end("\(model.messages.count) messages") }
                 model.start()
                 LastOpenedChat.note(origin: instance.origin, thread: thread.id,
                                     title: thread.title)
