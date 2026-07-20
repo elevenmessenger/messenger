@@ -1238,21 +1238,20 @@ select:disabled { opacity: 0.5; cursor: default; }
   0%, 100% { background: transparent; }
   25% { background: color-mix(in srgb, var(--accent) 16%, transparent); }
 }
-/* Search landing (searchui.js): the found bubble pops up and waves — a small
-   lift with a side-to-side tilt, like the one in the crowd who spotted you —
-   then settles. Rides over .flash's row tint (still the "which row" cue);
-   pivot at the bubble's foot so it waves rather than spins. */
+/* Search landing (searchui.js): the found bubble gives a little wave — a
+   gentle rock in place, no lift (a lift exposes .flash's row tint beneath
+   and reads as a stray shadow). Pivot at the bubble's foot so it waves
+   rather than spins. */
 .msg.search-wave .bubble {
   animation: search-wave 1.2s ease-in-out;
   transform-origin: 50% 100%;
 }
 @keyframes search-wave {
   0%, 100% { transform: none; }
-  12% { transform: translateY(-6px) rotate(-3deg); }
-  28% { transform: translateY(-7px) rotate(3deg); }
-  44% { transform: translateY(-6px) rotate(-3deg); }
-  60% { transform: translateY(-7px) rotate(2deg); }
-  78% { transform: translateY(-3px) rotate(0deg); }
+  20% { transform: rotate(-2.5deg); }
+  45% { transform: rotate(2.5deg); }
+  70% { transform: rotate(-1.5deg); }
+  85% { transform: rotate(0.5deg); }
 }
 /* Reduced motion: no movement — the dashed ring the wave replaced, fading
    away on its own. (After the base rule so it wins on equal specificity.) */
