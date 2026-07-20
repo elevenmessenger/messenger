@@ -649,7 +649,17 @@ struct NativeChatScreen: View {
                           interaction: interaction,
                           controller: feedController,
                           hooks: feedHooks,
-                          topOverlay: bare ? 0 : headerHeight,
+                          // Top deliberately NOT bled: SwiftUI composites the
+                          // system's under-bar squash/fade in the BAR's own
+                          // layer (sampling our content from a sibling branch
+                          // no view-side opt-out reaches — the 2026-07-20
+                          // hunt's conclusion), so content under the status/
+                          // toolbar band gets bunched and faded out below the
+                          // island. The feed starts below the header instead
+                          // (the /bareedges top, proven clean); headerHeight
+                          // stays measured for the day Apple offers a real
+                          // opt-out.
+                          topOverlay: 0,
                           bottomOverlay: bare ? 0 : composerHeight,
                           bareEdges: bare,
                           composerFocused: composerFocused,
@@ -661,14 +671,13 @@ struct NativeChatScreen: View {
                               mountSpan = nil
                               span.end("\(count) messages")
                           })
-                // Bring-back steps 1+2: content scrolls UNDER the composer
-                // glass + home bar and UNDER the header pill again. Container
-                // edges only — the keyboard safe area stays live (SwiftUI
-                // shrinks the feed for it; the container keeps the bottom
-                // anchored through the resize). UIKit's automatic inset
-                // adjustment reads the remaining safe area, so content still
-                // RESTS below the header and above the glass.
-                .ignoresSafeArea(.container, edges: bare ? [] : .vertical)
+                // BOTTOM-only bleed: content scrolls under the composer glass
+                // + home bar (clean all night), while the top edge sits below
+                // the header — see the topOverlay note above for why the top
+                // band is ceded to the system. The keyboard safe area stays
+                // live (SwiftUI shrinks the feed for it; the container keeps
+                // the bottom anchored through the resize).
+                .ignoresSafeArea(.container, edges: bare ? [] : .bottom)
             // Cold loads show the loader; the first layout already lands at
             // the bottom, so there is no settle pass left to hide.
             if !model.ready {

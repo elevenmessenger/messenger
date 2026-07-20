@@ -626,11 +626,13 @@ struct StockChatFeed: UIViewRepresentable {
         // resting positions inside the extended view.
         private func updateInsets(force: Bool = false) {
             guard let cv = collectionView else { return }
-            let safeTop = cv.window?.safeAreaInsets.top ?? 0
             let safeBottom = cv.window?.safeAreaInsets.bottom ?? 0
+            // No safeTop term: the view no longer bleeds under the status/
+            // toolbar band (its top edge already sits below them), so only
+            // an explicit top overlay — if one ever returns — insets content.
             let inset = bareEdges
                 ? .zero
-                : UIEdgeInsets(top: safeTop + topOverlay, left: 0,
+                : UIEdgeInsets(top: topOverlay, left: 0,
                                bottom: bottomOverlay + (keyboardUp ? 0 : safeBottom),
                                right: 0)
             guard force || inset != cv.contentInset else { return }
