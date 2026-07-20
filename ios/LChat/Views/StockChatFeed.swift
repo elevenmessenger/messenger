@@ -37,6 +37,8 @@ struct StockChatFeed: UIViewRepresentable {
     // they come back as content insets so content RESTS between them.
     let topOverlay: CGFloat
     let bottomOverlay: CGFloat
+    // The /bareedges bisect: zero insets, no window safe-area terms.
+    var bareEdges = false
     let composerFocused: Bool
     let unreadCutoff: Int64?
     let onJumpVisible: (Bool) -> Void
@@ -60,6 +62,7 @@ struct StockChatFeed: UIViewRepresentable {
         coordinator.onFirstLayout = onFirstLayout
         let cv = coordinator.build()
         controller.target = coordinator
+        coordinator.bareEdges = bareEdges
         coordinator.setOverlays(top: topOverlay, bottom: bottomOverlay)
         coordinator.subscribe()
         return cv
@@ -71,6 +74,10 @@ struct StockChatFeed: UIViewRepresentable {
         coordinator.composerFocused = composerFocused
         coordinator.onJumpVisible = onJumpVisible
         coordinator.onFirstLayout = onFirstLayout
+        if coordinator.bareEdges != bareEdges {
+            coordinator.bareEdges = bareEdges
+            coordinator.refreshInsets()
+        }
         coordinator.setOverlays(top: topOverlay, bottom: bottomOverlay)
         let key = ConfigKey(themeName: hooks.themeName, fontSize: hooks.chatFontSize,
                             isGroup: hooks.isGroup)
@@ -595,6 +602,9 @@ struct StockChatFeed: UIViewRepresentable {
         private var topOverlay: CGFloat = 0
         private var bottomOverlay: CGFloat = 0
         private var keyboardUp = false
+        var bareEdges = false
+
+        fileprivate func refreshInsets() { updateInsets(force: true) }
 
         fileprivate func setOverlays(top: CGFloat, bottom: CGFloat) {
             // Deadband, not equality: the glass overlays are measured by
@@ -614,14 +624,16 @@ struct StockChatFeed: UIViewRepresentable {
         // home bar, which the keyboard replaces when up) below. SwiftUI still
         // owns the keyboard-driven FRAME shrink; these only place content's
         // resting positions inside the extended view.
-        private func updateInsets() {
+        private func updateInsets(force: Bool = false) {
             guard let cv = collectionView else { return }
             let safeTop = cv.window?.safeAreaInsets.top ?? 0
             let safeBottom = cv.window?.safeAreaInsets.bottom ?? 0
-            let inset = UIEdgeInsets(top: safeTop + topOverlay, left: 0,
-                                     bottom: bottomOverlay + (keyboardUp ? 0 : safeBottom),
-                                     right: 0)
-            guard inset != cv.contentInset else { return }
+            let inset = bareEdges
+                ? .zero
+                : UIEdgeInsets(top: safeTop + topOverlay, left: 0,
+                               bottom: bottomOverlay + (keyboardUp ? 0 : safeBottom),
+                               right: 0)
+            guard force || inset != cv.contentInset else { return }
             let keepBottom = stickToBottom || atBottomNow
             cv.contentInset = inset
             if keepBottom, !cv.isTracking {
