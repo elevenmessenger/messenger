@@ -49,21 +49,35 @@ public actor MessageStore {
         let fallback = (fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSTemporaryDirectory()))
             .appendingPathComponent("lchat", isDirectory: true)
-        guard let group = fm.containerURL(forSecurityApplicationGroupIdentifier: Self.appGroupID)
-        else { return fallback }
-        let dir = group.appendingPathComponent("lchat", isDirectory: true)
-        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
-        // One-time migration from the pre-group location: move the db (and its
-        // WAL sidecars) so existing history survives the path change.
-        let old = fallback.appendingPathComponent("messages.db")
-        let new = dir.appendingPathComponent("messages.db")
-        if fm.fileExists(atPath: old.path), !fm.fileExists(atPath: new.path) {
-            for suffix in ["", "-wal", "-shm"] {
-                try? fm.moveItem(at: URL(fileURLWithPath: old.path + suffix),
-                                 to: URL(fileURLWithPath: new.path + suffix))
+        // Prefer the shared group container. On a sandboxed app that lacks the
+        // App Group entitlement, `containerURL` can still hand back a path the
+        // sandbox then refuses to create — so we don't trust the URL alone,
+        // we confirm the directory actually exists after trying to create it.
+        // If it doesn't, fall back to Application Support rather than let every
+        // store op fail on a dead handle (which reads as "search finds nothing"
+        // while the network-backed feed still renders — #1121).
+        if let group = fm.containerURL(forSecurityApplicationGroupIdentifier: Self.appGroupID) {
+            let dir = group.appendingPathComponent("lchat", isDirectory: true)
+            try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+            if fm.fileExists(atPath: dir.path) {
+                // One-time migration from the pre-group location: move the db
+                // (and its WAL sidecars) so existing history survives the path
+                // change.
+                let old = fallback.appendingPathComponent("messages.db")
+                let new = dir.appendingPathComponent("messages.db")
+                if fm.fileExists(atPath: old.path), !fm.fileExists(atPath: new.path) {
+                    for suffix in ["", "-wal", "-shm"] {
+                        try? fm.moveItem(at: URL(fileURLWithPath: old.path + suffix),
+                                         to: URL(fileURLWithPath: new.path + suffix))
+                    }
+                }
+                return dir
             }
         }
-        return dir
+        // No usable group container — make sure the fallback exists before we
+        // hand it back, so open() can create the db there.
+        try? fm.createDirectory(at: fallback, withIntermediateDirectories: true)
+        return fallback
     }
 
     private func open() -> OpaquePointer? {
