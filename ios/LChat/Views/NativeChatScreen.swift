@@ -520,6 +520,11 @@ struct NativeChatScreen: View {
             .sheet(isPresented: $showThemeSettings) {
                 ServerSettingsSheet(store: store)
             }
+            #if DEBUG
+            .fullScreenCover(isPresented: $showFreshPane) {
+                FreshChatPane(model: model, hooks: feedHooks)
+            }
+            #endif
             // /integrity read-out (tamper evidence). A private, in-place answer,
             // like the web command's notice.
             .alert("Integrity check", isPresented: .init(
@@ -1143,6 +1148,12 @@ struct NativeChatScreen: View {
                 draft = ""
                 return
             }
+            // The from-scratch stock pane over the same model (FreshChatPane).
+            if trimmed == "/freshpane" {
+                draft = ""
+                showFreshPane = true
+                return
+            }
             #endif
             switch SlashCommand.parse(draft, meName: model.myScreenName) {
             case .me(let line):
@@ -1208,6 +1219,9 @@ struct NativeChatScreen: View {
 
     @State private var showThemeSettings = false
     @State private var integrityReport: String?   // /integrity read-out (tamper evidence)
+    #if DEBUG
+    @State private var showFreshPane = false      // /freshpane — the stock lab pane
+    #endif
 
     private func startReply(_ m: ChatFeedModel.Message) {
         editingID = nil
