@@ -649,17 +649,7 @@ struct NativeChatScreen: View {
                           interaction: interaction,
                           controller: feedController,
                           hooks: feedHooks,
-                          // Top deliberately NOT bled: SwiftUI composites the
-                          // system's under-bar squash/fade in the BAR's own
-                          // layer (sampling our content from a sibling branch
-                          // no view-side opt-out reaches — the 2026-07-20
-                          // hunt's conclusion), so content under the status/
-                          // toolbar band gets bunched and faded out below the
-                          // island. The feed starts below the header instead
-                          // (the /bareedges top, proven clean); headerHeight
-                          // stays measured for the day Apple offers a real
-                          // opt-out.
-                          topOverlay: 0,
+                          topOverlay: bare ? 0 : headerHeight,
                           bottomOverlay: bare ? 0 : composerHeight,
                           bareEdges: bare,
                           composerFocused: composerFocused,
@@ -671,13 +661,16 @@ struct NativeChatScreen: View {
                               mountSpan = nil
                               span.end("\(count) messages")
                           })
-                // BOTTOM-only bleed: content scrolls under the composer glass
-                // + home bar (clean all night), while the top edge sits below
-                // the header — see the topOverlay note above for why the top
-                // band is ceded to the system. The keyboard safe area stays
-                // live (SwiftUI shrinks the feed for it; the container keeps
-                // the bottom anchored through the resize).
-                .ignoresSafeArea(.container, edges: bare ? [] : .bottom)
+                // Full-bleed both ways, the Messages way: the container is a
+                // view CONTROLLER declaring the glass overlays as REAL safe
+                // areas (additionalSafeAreaInsets + automatic adjustment), so
+                // the system's top-edge treatment gets honest geometry and
+                // degrades to the subtle status-bar fade — every manual-inset
+                // variant fed it garbage and it squashed rows over half the
+                // screen. The keyboard safe area stays live (SwiftUI shrinks
+                // the feed for it; the container keeps the bottom anchored
+                // through the resize).
+                .ignoresSafeArea(.container, edges: bare ? [] : .vertical)
             // Cold loads show the loader; the first layout already lands at
             // the bottom, so there is no settle pass left to hide.
             if !model.ready {
