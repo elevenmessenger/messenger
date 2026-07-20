@@ -522,7 +522,7 @@ struct NativeChatScreen: View {
             }
             #if DEBUG
             .fullScreenCover(isPresented: $showFreshPane) {
-                FreshChatPane(model: model, hooks: feedHooks)
+                FreshChatPane(model: model, hooks: feedHooks, interaction: interaction)
             }
             #endif
             // /integrity read-out (tamper evidence). A private, in-place answer,

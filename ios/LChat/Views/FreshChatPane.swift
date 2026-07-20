@@ -21,11 +21,12 @@ import UIKit
 struct FreshChatPane: View {
     let model: ChatFeedModel
     let hooks: FeedHooks
+    let interaction: FeedInteraction
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         NavigationStack {
-            FreshList(model: model, hooks: hooks)
+            FreshList(model: model, hooks: hooks, interaction: interaction)
                 .navigationTitle("Fresh pane")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
@@ -40,8 +41,11 @@ struct FreshChatPane: View {
 private struct FreshList: UIViewRepresentable {
     let model: ChatFeedModel
     let hooks: FeedHooks
+    let interaction: FeedInteraction
 
-    func makeCoordinator() -> Coordinator { Coordinator(model: model, hooks: hooks) }
+    func makeCoordinator() -> Coordinator {
+        Coordinator(model: model, hooks: hooks, interaction: interaction)
+    }
 
     func makeUIView(context: Context) -> UICollectionView { context.coordinator.build() }
 
@@ -53,15 +57,17 @@ private struct FreshList: UIViewRepresentable {
     final class Coordinator {
         let model: ChatFeedModel
         var hooks: FeedHooks
+        let interaction: FeedInteraction
         private var cv: UICollectionView!
         private var dataSource: UICollectionViewDiffableDataSource<Int, Int64>!
         private var current: [ChatFeedModel.Message] = []
         private var cancellables = Set<AnyCancellable>()
         private var pinnedOnce = false
 
-        init(model: ChatFeedModel, hooks: FeedHooks) {
+        init(model: ChatFeedModel, hooks: FeedHooks, interaction: FeedInteraction) {
             self.model = model
             self.hooks = hooks
+            self.interaction = interaction
         }
 
         func build() -> UICollectionView {
@@ -82,13 +88,27 @@ private struct FreshList: UIViewRepresentable {
                     return
                 }
                 let m = self.current[idx]
-                let level = FeedLab.level == 0 ? 3 : FeedLab.level
-                cell.contentConfiguration = UIHostingConfiguration {
-                    FeedLabRow(message: m,
-                               previous: idx > 0 ? self.current[idx - 1] : nil,
-                               hooks: self.hooks, level: level)
-                        .id(m.id)
-                }.margins(.all, 0)
+                let prev = idx > 0 ? self.current[idx - 1] : nil
+                let level = FeedLab.level
+                if (1...3).contains(level) {
+                    cell.contentConfiguration = UIHostingConfiguration {
+                        FeedLabRow(message: m, previous: prev,
+                                   hooks: self.hooks, level: level)
+                            .id(m.id)
+                    }.margins(.all, 0)
+                } else {
+                    // The top rungs IN the stock container: the full
+                    // interactive row (gestures, overlays, image loading,
+                    // long-press menu at 0) — the rows-vs-dressing bisect.
+                    // Media taps act on the chat screen behind this cover;
+                    // that's fine for a lab.
+                    cell.contentConfiguration = UIHostingConfiguration {
+                        FeedMessageRow(message: m, previous: prev,
+                                       hooks: self.hooks, interaction: self.interaction,
+                                       includeActions: level == 0)
+                            .id(m.id)
+                    }.margins(.all, 0)
+                }
             }
             dataSource = UICollectionViewDiffableDataSource<Int, Int64>(collectionView: cv) {
                 cv, indexPath, id in
