@@ -1127,9 +1127,19 @@ struct NativeChatScreen: View {
         // else falls through to a normal send so a bot answers it.
         if staged.isEmpty, replyTo == nil, draft.first == "/" {
             #if DEBUG
-            // The feed-lab bisect: strip rows to bare text in place (FeedLab).
-            if draft.trimmingCharacters(in: .whitespacesAndNewlines) == "/plainrows" {
-                FeedLab.togglePlainRows()
+            // The feed-lab ladder (FeedLab): /feedlab N climbs the rungs;
+            // /plainrows keeps toggling the bottom rung.
+            let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed == "/plainrows" {
+                FeedLab.setLevel(FeedLab.level == 0 ? 1 : 0)
+                setRouteNotice("Feed lab: \(FeedLab.levelLabel)")
+                draft = ""
+                return
+            }
+            if trimmed.hasPrefix("/feedlab") {
+                FeedLab.setLevel(Int(trimmed.dropFirst("/feedlab".count)
+                    .trimmingCharacters(in: .whitespaces)) ?? 0)
+                setRouteNotice("Feed lab: \(FeedLab.levelLabel)")
                 draft = ""
                 return
             }
