@@ -28,7 +28,7 @@ import UIKit
 //
 // Rows are the same FeedMessageRow/FeedLab ladder the flipped container
 // hosts; /feedlab and /freshpane stay as Debug diagnostics.
-struct StockChatFeed: UIViewRepresentable {
+struct StockChatFeed: UIViewControllerRepresentable {
     let model: ChatFeedModel
     let interaction: FeedInteraction
     let controller: FeedScrollController
@@ -54,21 +54,31 @@ struct StockChatFeed: UIViewRepresentable {
                     unreadCutoff: unreadCutoff)
     }
 
-    func makeUIView(context: Context) -> UICollectionView {
+    // A view CONTROLLER hosts the feed so the glass overlays can be declared
+    // as additionalSafeAreaInsets — real, UIKit-visible safe areas. That is
+    // what Messages-style full-bleed actually is: automatic inset adjustment
+    // gets honest geometry, and the system's top-edge treatment degrades to
+    // the subtle status-bar fade instead of the half-screen squash it
+    // produced when our scroll view had .never insets and no safe areas
+    // (the 2026-07-20 hunt).
+    func makeUIViewController(context: Context) -> FeedHostController {
         let coordinator = context.coordinator
         coordinator.hooks = hooks
         coordinator.composerFocused = composerFocused
         coordinator.onJumpVisible = onJumpVisible
         coordinator.onFirstLayout = onFirstLayout
         let cv = coordinator.build()
+        let host = FeedHostController()
+        host.collectionView = cv
+        coordinator.host = host
         controller.target = coordinator
         coordinator.bareEdges = bareEdges
         coordinator.setOverlays(top: topOverlay, bottom: bottomOverlay)
         coordinator.subscribe()
-        return cv
+        return host
     }
 
-    func updateUIView(_ cv: UICollectionView, context: Context) {
+    func updateUIViewController(_ host: FeedHostController, context: Context) {
         let coordinator = context.coordinator
         coordinator.hooks = hooks
         coordinator.composerFocused = composerFocused
@@ -93,6 +103,11 @@ struct StockChatFeed: UIViewRepresentable {
         var isGroup: Bool
     }
 
+    final class FeedHostController: UIViewController {
+        var collectionView: UICollectionView!
+        override func loadView() { view = collectionView }
+    }
+
     @MainActor
     final class Coordinator: NSObject, UICollectionViewDelegate, FeedScrolling {
         let model: ChatFeedModel
@@ -104,6 +119,7 @@ struct StockChatFeed: UIViewRepresentable {
         var onFirstLayout: ((Int) -> Void)?
 
         private(set) var collectionView: StockFeedCollectionView!
+        weak var host: UIViewController?
         private var dataSource: UICollectionViewDiffableDataSource<Int, FeedItem>!
         private var current: [ChatFeedModel.Message] = []
         private var typingNames: [String] = []
@@ -158,22 +174,13 @@ struct StockChatFeed: UIViewRepresentable {
             cv.backgroundColor = .clear
             cv.allowsSelection = false
             cv.keyboardDismissMode = .interactive
-            // The screen measures the glass overlays and we inset for them
-            // deterministically (plus the status/home bars from the window);
-            // automatic adjustment sees nothing useful once the container
-            // safe areas are ignored.
-            cv.contentInsetAdjustmentBehavior = .never
-            // Opt ALL the way out of the system scroll edge effects: the
-            // liquid-glass edge treatment compresses/fades content as it
-            // passes under bars, and with a full-bleed feed + manual insets
-            // it infers its regions wrong — bubbles visibly squash and stack
-            // as they leave the top of the screen (and a mis-sized region
-            // reads as a washed-out feed). A chat list wants rows to scroll
-            // off unmolested; the glass overlays do their own work.
-            if #available(iOS 26.0, *) {
-                cv.topEdgeEffect.isHidden = true
-                cv.bottomEdgeEffect.isHidden = true
-            }
+            // AUTOMATIC adjustment against the host controller's
+            // additionalSafeAreaInsets (the measured glass overlays): honest
+            // UIKit geometry, which is also what tames the system top-edge
+            // treatment into the Messages-style subtle fade — every manual
+            // variant (.never + hand insets) fed it degenerate geometry and
+            // it squashed and stacked rows over half the screen.
+            cv.contentInsetAdjustmentBehavior = .automatic
             cv.delegate = self
             collectionView = cv
             NotificationCenter.default.addObserver(
@@ -620,24 +627,23 @@ struct StockChatFeed: UIViewRepresentable {
 
         fileprivate func windowChanged() { updateInsets() }
 
-        // Rest insets: status bar + header glass above, composer glass (+ the
-        // home bar, which the keyboard replaces when up) below. SwiftUI still
-        // owns the keyboard-driven FRAME shrink; these only place content's
-        // resting positions inside the extended view.
+        // Rest insets, declared as REAL safe areas on the host controller:
+        // status bar + header glass above, composer glass (+ the home bar,
+        // which the keyboard replaces when up) below. SwiftUI still owns the
+        // keyboard-driven FRAME shrink; automatic adjustment turns these
+        // into content insets.
         private func updateInsets(force: Bool = false) {
-            guard let cv = collectionView else { return }
+            guard let cv = collectionView, let host else { return }
+            let safeTop = cv.window?.safeAreaInsets.top ?? 0
             let safeBottom = cv.window?.safeAreaInsets.bottom ?? 0
-            // No safeTop term: the view no longer bleeds under the status/
-            // toolbar band (its top edge already sits below them), so only
-            // an explicit top overlay — if one ever returns — insets content.
             let inset = bareEdges
                 ? .zero
-                : UIEdgeInsets(top: topOverlay, left: 0,
+                : UIEdgeInsets(top: safeTop + topOverlay, left: 0,
                                bottom: bottomOverlay + (keyboardUp ? 0 : safeBottom),
                                right: 0)
-            guard force || inset != cv.contentInset else { return }
+            guard force || inset != host.additionalSafeAreaInsets else { return }
             let keepBottom = stickToBottom || atBottomNow
-            cv.contentInset = inset
+            host.additionalSafeAreaInsets = inset
             if keepBottom, !cv.isTracking {
                 pinToBottom(animated: false)
             }
@@ -694,25 +700,6 @@ struct StockChatFeed: UIViewRepresentable {
         override func layoutSubviews() {
             if bounds.size != lastSize, lastSize != .zero {
                 wasAtBottomBeforeResize = coordinator?.atBottomNow ?? false
-            }
-            // The system's under-bar edge treatment (the liquid-glass squash
-            // that bunches rows as they leave the top) attaches LATE — when
-            // the full-bleed feed starts extending under the bar — so a
-            // build-time opt-out isn't enough: re-assert it every pass, and
-            // strip any scroll-edge interaction the bar integration hangs on
-            // this view or its ancestors. (/bareedges was clean because a
-            // between-the-bars feed never engages any of this machinery.)
-            if #available(iOS 26.0, *) {
-                if !topEdgeEffect.isHidden { topEdgeEffect.isHidden = true }
-                if !bottomEdgeEffect.isHidden { bottomEdgeEffect.isHidden = true }
-            }
-            var v: UIView? = self
-            while let view = v {
-                for interaction in view.interactions
-                where String(describing: type(of: interaction)).contains("ScrollEdge") {
-                    view.removeInteraction(interaction)
-                }
-                v = view.superview
             }
             // Cell placement must NEVER animate on ambient transactions: a
             // layout pass reached from inside a SwiftUI animated update (the
