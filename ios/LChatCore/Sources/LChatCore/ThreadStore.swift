@@ -108,6 +108,8 @@ public final class ThreadStore: ObservableObject {
     public func hydrate() async {
         guard threads.isEmpty else { return }
         let origin = instance.origin
+        let span = Perf.begin("threads.hydrate", slowMs: 500)
+        defer { span.end() }
         guard let snap = await Task.detached(priority: .userInitiated, operation: {
             ThreadListSnapshot.load(origin: origin)
         }).value else { return }
@@ -119,7 +121,13 @@ public final class ThreadStore: ObservableObject {
     public func refresh() async {
         guard let api else { loadError = "This instance's address is invalid."; return }
         loading = true
-        defer { loading = false }
+        // Refires on every socket frame, so the budget is generous — only a
+        // genuinely wedged refresh (slow roster + key unwraps) should record.
+        let span = Perf.begin("threads.refresh", slowMs: 2500)
+        defer {
+            loading = false
+            span.end("\(threads.count) threads")
+        }
 
         await api.ensurePubkey(instance.userPub)
 

@@ -49,6 +49,9 @@ public final class ChatSocket: NSObject, URLSessionWebSocketDelegate {
     // Bumped on every start()/stop(); callbacks from a previous generation's
     // task (its error, its reconnect timer) see a stale value and stand down.
     private var generation = 0
+    // The connect→handshake signpost, open between connect() and didOpen.
+    // Main-thread state, like everything else here (delegateQueue: .main).
+    private var connectSpan: Perf.Span?
 
     // baseURL is the instance origin (https://host[:port]); the socket rides
     // ws(s)://host/ws?token=…. The Origin header must be set explicitly — the
@@ -74,6 +77,8 @@ public final class ChatSocket: NSObject, URLSessionWebSocketDelegate {
 
     public func stop() {
         generation += 1
+        connectSpan?.end(record: false) // mid-handshake stop isn't a slow connect
+        connectSpan = nil
         pingTimer?.invalidate()
         pingTimer = nil
         task?.cancel(with: .goingAway, reason: nil)
@@ -106,11 +111,17 @@ public final class ChatSocket: NSObject, URLSessionWebSocketDelegate {
     public func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask,
                            didOpenWithProtocol protocol: String?) {
         guard webSocketTask === task else { return }
+        connectSpan?.end()
+        connectSpan = nil
         onStatus?("connected")
     }
 
     private func connect(gen: Int) {
         guard gen == generation else { return }
+        // A dangling span from a failed attempt closes unrecorded — only a
+        // completed handshake is an honest connect duration.
+        connectSpan?.end(record: false)
+        connectSpan = Perf.begin("socket.connect", slowMs: 3000)
         var req = URLRequest(url: url)
         req.setValue(origin, forHTTPHeaderField: "Origin")
         if session == nil {
@@ -148,6 +159,7 @@ public final class ChatSocket: NSObject, URLSessionWebSocketDelegate {
                 case .failure:
                     // Dropped (sleep, network blip, server restart) — reconnect and
                     // let the consumer refetch what it missed.
+                    Perf.event("socket.reconnect")
                     self.onStatus?("reconnecting…")
                     DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
                         self?.connect(gen: gen)

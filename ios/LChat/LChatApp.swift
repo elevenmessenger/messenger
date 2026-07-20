@@ -360,6 +360,7 @@ struct RootView: View {
         // the toolbar space button and the switcher show them without opening anything.
         .task(id: Set(app.instances.map(\.id))) { await app.loadServerAvatars() }
         .onAppear {
+            Perf.noteFirstFrame()
             if nav.instanceID == nil {
                 // The space you were last in opens straight to its chats; a
                 // device that doesn't KNOW where you live (fresh sign-in,

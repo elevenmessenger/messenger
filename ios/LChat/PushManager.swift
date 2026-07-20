@@ -45,6 +45,8 @@ final class PushManager: NSObject, ObservableObject, UIApplicationDelegate, UNUs
         UNUserNotificationCenter.current().delegate = self
         // BGTaskScheduler requires registration before launch finishes.
         BackgroundRefresh.register()
+        // Signposts + (consent-gated) perf recording — apps only, never the NSE.
+        Perf.install()
         return true
     }
 

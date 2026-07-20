@@ -10,6 +10,11 @@ struct ServerSettingsSheet: View {
     @Environment(\.dismiss) private var dismiss
     @AppStorage("nativeTheme") private var themeName = "classic"
     @AppStorage("formatAsYouType") private var formatAsYouType = true
+    // Perf recording consent (app-wide, like the theme): Debug builds default
+    // on, Release waits for this switch — see Perf.swift.
+    @AppStorage(Perf.consentKey) private var perfDiagnostics = Perf.defaultEnabled
+    @State private var perfSummary: String?
+    @State private var perfReportURL: URL?
 
     @State private var name = ""
     @State private var saving = false
@@ -91,6 +96,28 @@ struct ServerSettingsSheet: View {
                     Text(verbatim: "e.g. **bold**, *italic* (or _italic_) and ~strikethrough~")
                 }
                 Section {
+                    Toggle("Record performance diagnostics", isOn: $perfDiagnostics)
+                        .onChange(of: perfDiagnostics) { _, next in
+                            Perf.setRecording(next)
+                            if !next { perfReportURL = nil }
+                        }
+                    if perfDiagnostics {
+                        if let url = perfReportURL {
+                            ShareLink(item: url) {
+                                Label("Share performance report", systemImage: "square.and.arrow.up")
+                            }
+                        } else {
+                            // Assembled on demand — the report concatenates the
+                            // ledger + MetricKit payloads, so build it when asked.
+                            Button("Prepare performance report") { preparePerfReport() }
+                        }
+                    }
+                } header: {
+                    Text("Performance")
+                } footer: {
+                    Text(perfFooter)
+                }
+                Section {
                     Text("Notifications are managed in Settings ▸ Notifications ▸ Eleven.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
@@ -137,6 +164,23 @@ struct ServerSettingsSheet: View {
             // member already has a subscription) — no dead entry otherwise.
             let tiers = await store.membershipTiers()
             hasPaidLevels = tiers.contains { $0.sellable || $0.subscribed }
+        }
+        .task(id: perfDiagnostics) {
+            guard perfDiagnostics else { return }
+            let events = await Task.detached { Perf.recordedEvents() }.value
+            perfSummary = PerfEvent.summary(events)
+        }
+    }
+
+    private var perfFooter: String {
+        var text = "Keeps a private log on this device of how long things take — starting the app, opening chats, moments it freezes. It never includes what's in your messages, and it never leaves this device unless you share the report yourself."
+        if let perfSummary { text += "\nRecorded so far: \(perfSummary)." }
+        return text
+    }
+
+    private func preparePerfReport() {
+        Task {
+            perfReportURL = await Task.detached { Perf.assembleExport() }.value
         }
     }
 
