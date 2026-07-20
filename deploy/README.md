@@ -9,12 +9,25 @@ what otherwise takes a crawl through `CLAUDE.md`, `CLAUDE.local.md`,
 ./deploy/doctor.sh              # everything
 ./deploy/doctor.sh release      # one section: tools|release|fleet|vault|dev
 ./deploy/doctor.sh --no-ssh     # local checks only, no box sessions
+./deploy/doctor.sh --unlock     # prompt to unlock Bitwarden, for this run
 ```
 
+**On unlocking:** by default doctor never prompts — it reports a locked vault
+and prints the command. That is not timidity: a child process cannot export
+`BW_SESSION` back to the shell that ran it, so unlocking here could never help
+the *next* command, only doctor's own checks. `--unlock` opts into an
+interactive prompt so the signing-key check can actually run; it degrades to the
+default when there is no tty, so scripted use never hangs. Auto-unlocking
+belongs in the commands that *use* the key (`release.sh`), not in the
+diagnostic.
+
 It checks local tooling, the Bitwarden signing key, `gh` write access to the
-releases repo, WireGuard + SSH + `lchat-operators` sudo on every box, whether
-sops can actually decrypt the vault, and the dev mesh's key/profile/firewall —
-then prints the fix under each failure. Exit status is non-zero on hard
+releases repo, WireGuard + SSH + `lchat-operators` sudo on every box, and the
+dev mesh's key/profile/firewall — then prints the fix under each failure. The
+sops vault is checked too, but only ever as a **warning**: Phase 2 of
+`BITWARDEN-MIGRATION.md` moved those secrets into Bitwarden, so a vault that
+won't decrypt is a legacy inconvenience, not a blocker. That section retires
+with Phase 3. Exit status is non-zero on hard
 failures only, so it works as a gate in other scripts.
 
 It is **read-only and never prints a secret**: `sops -d` output is discarded,

@@ -6,6 +6,7 @@
 #   ./deploy/doctor.sh              # everything
 #   ./deploy/doctor.sh release      # one section: tools|release|fleet|vault|dev
 #   ./deploy/doctor.sh --no-ssh     # skip the box checks (see the note below)
+#   ./deploy/doctor.sh --unlock     # prompt to unlock Bitwarden, for this run
 #
 # Why this exists: the knowledge for this was spread across CLAUDE.md,
 # CLAUDE.local.md, docs/server-releases.md, docs/multi-edge-dev-cutover.md, the
@@ -26,7 +27,11 @@ set -u
 
 section="${1:-all}"
 no_ssh=no
-for a in "$@"; do [ "$a" = "--no-ssh" ] && no_ssh=yes; done
+unlock=no
+for a in "$@"; do
+  [ "$a" = "--no-ssh" ] && no_ssh=yes
+  [ "$a" = "--unlock" ] && unlock=yes
+done
 case "$section" in --*) section=all ;; esac
 
 root="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
@@ -75,6 +80,18 @@ check_tools() {
 }
 
 # --- release publishing ---------------------------------------------------
+# Confirm the item is reachable WITHOUT printing it: we only look at whether
+# the fetch succeeded, never at the value.
+check_signing_item() {
+  if bw get item "Eleven Messenger server release signing key" \
+       >/dev/null 2>&1; then
+    ok "signing key item is present"
+  else
+    bad "signing key item not found in this vault"
+    fix "check it is shared to your org collection (BITWARDEN-MIGRATION.md)"
+  fi
+}
+
 check_release() {
   head_ "Publishing a release"
 
@@ -86,18 +103,26 @@ check_release() {
     case "$st" in
       unlocked)
         ok "bitwarden unlocked"
-        # Confirm the item is reachable WITHOUT printing it: we only ever look
-        # at whether the fetch succeeded and produced a single-line value.
-        if bw get item "Eleven Messenger server release signing key" \
-             >/dev/null 2>&1; then
-          ok "signing key item is present"
-        else
-          bad "signing key item not found in this vault"
-          fix "check it is shared to your org collection (BITWARDEN-MIGRATION.md)"
-        fi ;;
+        check_signing_item ;;
       locked)
-        warn "bitwarden is locked"
-        fix 'export BW_SESSION=$(bw unlock --raw)   # then re-run' ;;
+        # A child process cannot export BW_SESSION to the shell that ran it, so
+        # unlocking here can never help the NEXT command — only this run's own
+        # checks. Hence opt-in: default stays non-interactive so doctor is
+        # usable as a gate, and --unlock deepens this one section.
+        if [ "$unlock" = yes ] && [ -t 0 ]; then
+          BW_SESSION="$(bw unlock --raw 2>/dev/null)"
+          export BW_SESSION
+          if [ -n "${BW_SESSION:-}" ]; then
+            ok "bitwarden unlocked (this run only)"
+            check_signing_item
+          else
+            bad "unlock failed"
+          fi
+        else
+          warn "bitwarden is locked — signing key not verified"
+          fix 'export BW_SESSION=$(bw unlock --raw)   # then re-run'
+          fix "or: ./deploy/doctor.sh release --unlock"
+        fi ;;
       *)
         bad "bitwarden not logged in"
         fix "bw login   # EU vault: https://vault.bitwarden.eu" ;;
@@ -192,11 +217,16 @@ check_fleet() {
 
 # --- secrets vault --------------------------------------------------------
 check_vault() {
-  head_ "Secrets vault (sops)"
+  head_ "Secrets vault (sops — legacy, migrating to Bitwarden)"
 
+  # Phase 2 of BITWARDEN-MIGRATION.md moved every sealed file into the org
+  # (done 2026-07-19); Phase 3 decommissions this vault after a parallel
+  # window. Until then it is still what infra/dev-mesh/README.md sources from,
+  # so a broken vault is worth reporting — but never a hard failure, because
+  # Bitwarden already holds the same secrets.
   if [ ! -d "$VAULT" ]; then
-    bad "no vault at $VAULT"
-    fix "clone it (RUNBOOK.md § bootstrap), or set LCHAT_VAULT_DIR"
+    warn "no vault at $VAULT (fine once Phase 3 lands)"
+    fix "prefer Bitwarden; set LCHAT_VAULT_DIR if you do keep a clone"
     return
   fi
   ok "vault present at $VAULT"
@@ -217,10 +247,10 @@ check_vault() {
   if sops -d "$sealed" >/dev/null 2>&1; then
     ok "sops can decrypt (age identity found)"
   else
-    bad "sops cannot decrypt — no usable age/ssh identity"
+    warn "sops cannot decrypt — no usable age/ssh identity"
+    fix "the same secrets are in Bitwarden; prefer that (Phase 2 complete)"
+    fix "to fix anyway: your key must be listed in $VAULT/.sops.yaml, then"
     fix "SOPS_AGE_SSH_PRIVATE_KEY_FILE=\$HOME/.ssh/<your-key> sops -d ..."
-    fix "or convert: brew install ssh-to-age, then set SOPS_AGE_KEY_FILE"
-    fix "your key must be listed in $VAULT/.sops.yaml"
   fi
 }
 
@@ -242,7 +272,8 @@ check_dev() {
     ok "aws profile 'eleven-dev' configured"
   else
     bad "no 'eleven-dev' aws profile — tofu cannot run"
-    fix "seed it from the vault's aws-dev-agent-james.env (AWS_* keys)"
+    fix "seed it from the dev agent creds (Bitwarden, or the vault's"
+    fix "aws-dev-agent-james.env while that still exists)"
   fi
 
   # SSH ingress is a single /32 (infra/dev-mesh/compute.tf, ssh_ingress_cidr),
