@@ -386,6 +386,30 @@ export function normalizeCommands(cmds) {
 const CHAT_CAP = 200;
 const CHAT_TEXT_CAP = 400;
 
+// isSubmitTrigger — would activating this element START native form submission?
+// True for a submit button, an image input, or a TYPELESS <button> (which
+// defaults to type="submit"), when it belongs to a form. Pure + exported so
+// it's unit-tested; bootFrame's click handler uses it to catch the trigger
+// BEFORE the browser runs the sandbox-blocked, error-logging submission
+// algorithm (see the shim in bootFrame for why the trigger, not the submit
+// event, is what must be cancelled).
+export function isSubmitTrigger(tagName, typeAttr, hasForm) {
+  if (!hasForm) return false;
+  const tag = String(tagName || "").toUpperCase();
+  const t = String(typeAttr || "").toLowerCase();
+  if (tag === "INPUT") return t === "submit" || t === "image";
+  if (tag === "BUTTON") return t === "" || t === "submit"; // typeless button = submit
+  return false;
+}
+
+// isEnterSubmit — would this keydown IMPLICITLY submit a form? Enter, without
+// Shift, not mid-IME-composition, in a single-line <input> that belongs to a
+// form. (Textareas keep Enter for newlines; buttons/other targets are ignored.)
+export function isEnterSubmit(key, shiftKey, isComposing, tagName, hasForm) {
+  return key === "Enter" && !shiftKey && !isComposing && !!hasForm
+    && String(tagName || "").toUpperCase() === "INPUT";
+}
+
 function bootFrame() {
   let port = null;
   let spec = null;
@@ -756,12 +780,42 @@ function bootFrame() {
     draw();
   };
 
-  // Native form submission has nowhere to go in this sandbox — no network, no
-  // navigation (allow-forms isn't set, and the CSP forbids it anyway) — so the
-  // browser blocks it with a scary "Blocked form submission … 'allow-forms' is
-  // not set" and the app appears to do nothing. Swallow the default globally so a
-  // <form> is harmless: the app's own submit handler still runs and can
-  // ctx.emit(). Apps interact by emitting events, never by navigating.
+  // Make a plain <form onsubmit> work in this sandbox WITHOUT loosening it.
+  // Native submission has nowhere to go (no allow-forms, and the CSP forbids
+  // it), so the browser blocks it AND logs a scary "Blocked form submission …
+  // 'allow-forms' is not set". Crucially, that message is emitted while the
+  // submission ALGORITHM runs, and canceling the `submit` event does NOT
+  // suppress it (verified) — only preventing the algorithm from STARTING does.
+  // So intercept the triggers (a submit button's click, an Enter implicit
+  // submit) in capture, cancel them, and re-dispatch a SCRIPTED `submit` event:
+  // a scripted dispatch runs the app's onsubmit but performs no native
+  // submission — so no navigation and no console error, and the sandbox stays
+  // exactly as tight. Apps may use <form onsubmit> or a <button onclick>; both
+  // just work.
+  const fireSubmit = (form, submitter) => {
+    const ev = typeof SubmitEvent === "function"
+      ? new SubmitEvent("submit", { bubbles: true, cancelable: true, submitter: submitter || null })
+      : new Event("submit", { bubbles: true, cancelable: true });
+    form.dispatchEvent(ev);
+  };
+  document.addEventListener("click", (e) => {
+    const b = e.target && e.target.closest && e.target.closest("button, input[type=submit], input[type=image]");
+    if (!b || !isSubmitTrigger(b.tagName, b.getAttribute("type"), !!b.form)) return;
+    e.preventDefault(); // stop the native submission → no console error
+    // If the button handles its OWN click, don't also synthesize a submit — its
+    // onclick covers it (avoids a double-fire); otherwise re-dispatch so a pure
+    // submit button's form.onsubmit still runs.
+    if (typeof b.onclick !== "function") fireSubmit(b.form, b);
+  }, true);
+  document.addEventListener("keydown", (e) => {
+    if (!isEnterSubmit(e.key, e.shiftKey, e.isComposing, e.target && e.target.tagName, !!(e.target && e.target.form))) return;
+    e.preventDefault();
+    fireSubmit(e.target.form, null);
+  }, true);
+  // Backstop: cancel the navigation on any real submit that slips past the
+  // triggers above (e.g. a programmatic form.requestSubmit()). This does NOT
+  // suppress the console error for that path — only the trigger intercept does —
+  // so it's defense in depth, not the fix.
   document.addEventListener("submit", (e) => e.preventDefault(), true);
 
   // The host initialises us off our iframe's `load` event (see initMount in
