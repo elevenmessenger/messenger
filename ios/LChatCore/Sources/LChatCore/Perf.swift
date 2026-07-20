@@ -48,6 +48,7 @@ public enum Perf {
     private static var recording = false
     private static var installedAt = DispatchTime.now()
     private static var watchdog: HangWatchdog?
+    private static var hitches: HitchRecorder?
     private static var metrics: MetricKitCollector?
 
     static var isRecording: Bool {
@@ -77,10 +78,13 @@ public enum Perf {
         if on {
             if watchdog == nil { watchdog = HangWatchdog() }
             watchdog?.start()
+            if hitches == nil { hitches = HitchRecorder() }
+            hitches?.start()
             if metrics == nil { metrics = MetricKitCollector() }
             metrics?.start()
         } else {
             watchdog?.stop()
+            hitches?.stop()
             metrics?.stop()
         }
     }
@@ -155,6 +159,12 @@ public enum Perf {
     static func recordHang(ms: Double) {
         poi.emitEvent("hang")
         record(kind: "hang", name: "main.hang", ms: ms, detail: nil)
+    }
+
+    /// The hitch recorder's report: a rendered-frame gap of ~ms (iOS).
+    static func recordHitch(ms: Double) {
+        poi.emitEvent("hitch")
+        record(kind: "hitch", name: "frame.hitch", ms: ms, detail: nil)
     }
 
     private static var firstFrameNoted = false
@@ -333,11 +343,15 @@ public struct PerfEvent: Codable, Equatable, Sendable {
     /// last. Nil when there's nothing to say.
     public static func summary(_ events: [PerfEvent]) -> String? {
         let hangs = events.filter { $0.kind == "hang" }.count
+        let hitches = events.filter { $0.kind == "hitch" }.count
         let slows = events.filter { $0.kind == "slow" }
-        guard hangs > 0 || !slows.isEmpty else { return nil }
+        guard hangs > 0 || hitches > 0 || !slows.isEmpty else { return nil }
         var parts: [String] = []
         if hangs > 0 {
             parts.append("\(hangs.formatted()) \(hangs == 1 ? "hang" : "hangs")")
+        }
+        if hitches > 0 {
+            parts.append("\(hitches.formatted()) \(hitches == 1 ? "hitch" : "hitches")")
         }
         if !slows.isEmpty {
             parts.append("\(slows.count.formatted()) slow \(slows.count == 1 ? "moment" : "moments")")

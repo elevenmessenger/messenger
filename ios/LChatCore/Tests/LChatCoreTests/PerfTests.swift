@@ -42,6 +42,17 @@ final class PerfTests: XCTestCase {
         XCTAssertEqual(PerfEvent.summary(hangs), "1 hang")
     }
 
+    func testSummaryIncludesHitches() {
+        let one = [PerfEvent(t: 0, kind: "hitch", name: "frame.hitch", ms: 180)]
+        XCTAssertEqual(PerfEvent.summary(one), "1 hitch")
+        let mixed = [
+            PerfEvent(t: 0, kind: "hang", name: "main.hang", ms: 600),
+            PerfEvent(t: 1, kind: "hitch", name: "frame.hitch", ms: 180),
+            PerfEvent(t: 2, kind: "hitch", name: "frame.hitch", ms: 250),
+        ]
+        XCTAssertEqual(PerfEvent.summary(mixed), "1 hang · 2 hitches")
+    }
+
     func testCapDiagnosticsKeepsNewestUnderBudget() {
         let a = String(repeating: "a", count: 100)
         let b = String(repeating: "b", count: 100)

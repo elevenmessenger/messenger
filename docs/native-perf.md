@@ -54,7 +54,8 @@ the stack is Apple-native + self-owned end to end.
 | `api.get` / `api.post` | LChatAPI choke points (detail = path, never query/token) | 1000ms |
 | `socket.connect` | ChatSocket connect → handshake (failed attempts unrecorded) | 3000ms |
 | `image.load` | BlobImageLoader fetch+decrypt+decode | 1000ms |
-| `main.hang` | HangWatchdog (>400ms main-thread wedge) | — |
+| `main.hang` | HangWatchdog (>250ms main-thread wedge — Apple's responsiveness bar) | — |
+| `frame.hitch` | HitchRecorder (iOS only: rendered-frame gap ≥120ms; the felt-jank band below the watchdog — the Mac has no CADisplayLink and keeps just the watchdog) | — |
 | `socket.reconnect` | note event, 30s same-name floor | — |
 
 Adding one is two lines (`Perf.begin`/`end`) — budgets are per-call-site, so
