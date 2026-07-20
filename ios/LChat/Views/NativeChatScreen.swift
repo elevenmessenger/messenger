@@ -51,10 +51,6 @@ struct NativeChatScreen: View {
     // The pre-tap last-seen time; non-nil = this open should anchor unreads.
     @State private var unreadCutoff: Int64?
 
-    // The jumped-to message does the little wave (the Mac feed's Minion) —
-    // danceTick retriggers it even for the same target.
-    @State private var danceID: Int64?
-    @State private var danceTick = 0
     // A search hit's "open the chat ON this message" request, set by the
     // chat list before pushing this screen.
     static var pendingJump: (thread: String, message: Int64)?
@@ -167,20 +163,12 @@ struct NativeChatScreen: View {
         let evidence: ReportEvidence
         var id: Int64 { evidence.sid }
     }
-    // Whether the bottom sentinel is on screen — gates the scroll pins.
-    @State private var bottomVisible = false
     // Jump-to-latest: true once the reader has scrolled a MODERATE distance
-    // up (see jumpButtonGap) — much wider than the pin logic's near-bottom
-    // checks above, so the button doesn't appear for merely reading the
-    // newest couple of messages. Set only at the threshold crossing (see the
-    // sentinel's geometry probe in `feed`), so scrolling itself doesn't
-    // trigger extra re-renders.
+    // up — much wider than the pin logic's near-bottom checks, so the button
+    // doesn't appear for merely reading the newest couple of messages. The
+    // feed container reports threshold crossings only, so scrolling itself
+    // never re-renders this screen.
     @State private var jumpButtonVisible = false
-    static let jumpButtonGap: CGFloat = 400
-    // The composer inset's measured height — its growth re-pins the feed (see
-    // the onChange in `feed`): the inset resolves a frame or two AFTER the
-    // opening pin, which left the newest message hiding under the composer.
-    @State private var composerHeight: CGFloat = 0
 
     @State private var showMembers = false
     @State private var showRename = false
@@ -379,13 +367,6 @@ struct NativeChatScreen: View {
                         dmClosedBanner
                     } else {
                         composerCluster
-                            .background(GeometryReader { g in
-                                // Measured for the feed's inset-growth re-pin —
-                                // a background probe, so it never shapes layout.
-                                Color.clear
-                                    .onAppear { composerHeight = g.size.height }
-                                    .onChange(of: g.size.height) { _, h in composerHeight = h }
-                            })
                     }
                 }
             }
@@ -567,14 +548,14 @@ struct NativeChatScreen: View {
     // temp-file staging + cleanup the file preview uses (a photo and a file tap
     // are mutually exclusive, so they share previewCleanupDir safely).
     private func openQuickLook(_ att: Attachment, thumbnail: PlatformImage, sourceFrame: CGRect) {
-        guard blobDownload == nil else { return }
-        blobDownload = (att.id, 0)
+        guard interaction.blobDownload == nil else { return }
+        interaction.blobDownload = (att.id, 0)
         let started = Date()
         Task {
             let data = await model.blobData(att) { p in
-                if Date().timeIntervalSince(started) > 0.15 { blobDownload = (att.id, p) }
+                if Date().timeIntervalSince(started) > 0.15 { interaction.blobDownload = (att.id, p) }
             }
-            blobDownload = nil
+            interaction.blobDownload = nil
             guard let data,
                   let url = stagePreviewFile(
                     data, name: AttachmentDownload.safeFilename(name: att.name, mime: att.type))
@@ -582,9 +563,9 @@ struct NativeChatScreen: View {
                 setRouteNotice("Couldn’t open that photo.")
                 return
             }
-            // Dismissing Quick Look re-fires the feed's onAppear; don't let it
-            // re-pin to the bottom and strand this photo off-screen.
-            suppressSettleOnReturn = true
+            // Returning from Quick Look re-fires the feed's onAppear, but
+            // nothing re-pins on appear any more — the scroll position simply
+            // survives the modal, so the viewed photo stays on screen.
             quickLookItem = QuickLookItem(id: att.id, url: url,
                                           thumbnail: thumbnail, sourceFrame: sourceFrame)
         }
@@ -592,523 +573,146 @@ struct NativeChatScreen: View {
 
     // ---- feed --------------------------------------------------------------
 
-    // Once the feed has landed, arriving messages spring up from beneath the
-    // composer; gated so opening a chat never animates the whole history in.
-    @State private var landed = false
-    // The feed stays invisible until the pin sequence has run.
-    @State private var settled = false
-    // True while the OPENING bottom pin is in flight (never for the jump /
-    // unread-cutoff opens). The sentinel's onAppear uses it to tell "the
-    // opening pin needs me" from an ordinary later scroll to the bottom.
-    @State private var pinningToBottom = false
-    // Quick Look is a full-screen modal, so dismissing it re-fires the feed's
-    // onAppear — which would re-run settle() and yank a scrolled-up reader back
-    // to the bottom, stranding the photo they just viewed off-screen. Set when
-    // we open the viewer, it makes that one return-appear skip the pin.
-    @State private var suppressSettleOnReturn = false
+    // The cross-row interaction state (swipe drags, times peek, jump wave,
+    // download progress). Plain @State, NOT @StateObject — only the row views
+    // observe it, so a 60Hz drag re-renders the visible cells and never this
+    // whole screen.
+    @State private var interaction = FeedInteraction()
+    // The screen's handle on the feed's scroll position (jumps, the button).
+    @State private var feedController = FeedScrollController()
     // The open's "tap → usable feed" measurement (#1210): begun when the feed
-    // first appears, ended one turn AFTER `settled` flips so the reveal
-    // frame's layout is inside it — not the old next-runloop approximation,
-    // which timed the first render pass and called 1–3s opens "fast".
+    // first appears, ended by the container's first-layout callback — the
+    // frame the reader actually sees, cold fetch included.
     @State private var mountSpan: Perf.Span?
+    @State private var mountEnded = false
 
-    // `hot` = the model was ready BEFORE the feed's first layout (a parked or
-    // store-hydrated open — the overwhelmingly common case).
-    private func settle(_ proxy: ScrollViewProxy, hot: Bool = false) {
-        guard !model.messages.isEmpty else {
-            settled = true // empty chat — nothing to pin
-            return
-        }
-        // A search hit lands ON its message: page history until the target is
-        // loaded, then jump-and-wave (overrides the bottom pin for this open).
-        if let j = Self.pendingJump, j.thread == thread.id {
-            Self.pendingJump = nil
-            settled = true
-            Task {
-                // Bounded: a hit deeper than ~8 pages stays un-jumped rather
-                // than risking a watchdog-length layout storm.
-                var tries = 0
-                while !model.messages.contains(where: { $0.id == j.message }),
-                      !model.exhausted, tries < 8 {
-                    tries += 1
-                    await model.loadOlder()
-                    try? await Task.sleep(nanoseconds: 550_000_000)
-                }
-                guard model.messages.contains(where: { $0.id == j.message }) else { return }
-                try? await Task.sleep(nanoseconds: 150_000_000)
-                jumpAndWave(j.message, proxy: proxy)
+    // A search hit lands ON its message: page history until the target is
+    // loaded, then jump-and-wave. (The open still lands at the bottom first —
+    // the walk is bounded so a hit deeper than ~8 pages stays un-jumped
+    // rather than risking a watchdog-length stall.)
+    private func runPendingJump() {
+        guard let j = Self.pendingJump, j.thread == thread.id, model.ready else { return }
+        Self.pendingJump = nil
+        Task {
+            var tries = 0
+            while !model.messages.contains(where: { $0.id == j.message }),
+                  !model.exhausted, tries < 8 {
+                tries += 1
+                await model.loadOlder()
+                try? await Task.sleep(nanoseconds: 550_000_000)
             }
-            return
-        }
-        // Notification-tap open with unreads: land the first unread at the
-        // TOP (just under the title pill) so reading continues from where it
-        // left off — Messages-style — instead of jumping past everything.
-        if let cutoff = unreadCutoff {
-            unreadCutoff = nil
-            if let target = model.messages.first(where: { $0.at > cutoff && !$0.mine }) {
-                proxy.scrollTo(target.id, anchor: .top)
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-                    proxy.scrollTo(target.id, anchor: .top)
-                }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { settled = true }
-                return
-            }
-        }
-        // A hot open needs NO pin at all: defaultScrollAnchor(.bottom) already
-        // landed the first layout at the bottom against REAL row heights (the
-        // content was folded before layout ran), so there is nothing to
-        // correct and nothing to hide behind an opacity hold. Reveal in the
-        // first frame. The estimated-height scrollTo this skips was itself
-        // the #1209 stranded-viewport source, and the held reveal — its
-        // timers queued behind the open's layout churn — was the felt 1–3s
-        // open (#1210). The composer-inset re-pin (onChange(composerHeight))
-        // still covers the one genuinely late measurement.
-        if hot {
-            settled = true
-            return
-        }
-        // COLD loads only, from here down: content published after first
-        // layout. The immediate jump runs against ESTIMATED row heights — the
-        // LazyVStack hasn't materialised anything yet, and attachment-heavy
-        // threads (320pt image rows vs ~40pt text rows) estimate so far off
-        // that the computed offset can strand the viewport BEYOND the real
-        // content: a blank feed with nothing on screen to re-anchor it. So the
-        // pin isn't a timed beat, it's a phase that ends when the bottom
-        // sentinel GENUINELY materialises (its onAppear re-pins against real
-        // layout and reveals — see the sentinel below). Everything here is
-        // pre-reveal, where a scrollTo stalls nobody; the settled feed still
-        // gets no redundant pins.
-        pinningToBottom = true
-        proxy.scrollTo(Self.bottomSentinel, anchor: .bottom)
-        // One correction after first layout, for when the jump landed in
-        // empty space and the sentinel never appeared to finish the pin. The
-        // pin is deliberately NOT skipped on bottomVisible: the flag can be
-        // stale-true from the transient estimated pass (the sentinel flashed
-        // through the viewport, then the reflow stranded it with no layout
-        // pass left to deliver onDisappear) — trust the pin, not the flag.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-            guard !settled else { return }
-            proxy.scrollTo(Self.bottomSentinel, anchor: .bottom)
-            if bottomVisible { finishBottomPin() }
-        }
-        // Bounded fallback: the reveal must never deadlock. Pin once more
-        // UNCONDITIONALLY — bottomVisible can be stale-true here (the
-        // estimated pass flashed the sentinel through the viewport), and
-        // skipping the pin on that lie revealed the feed stranded above the
-        // fold (#1209's cold-open shape).
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-            guard !settled else { return }
-            proxy.scrollTo(Self.bottomSentinel, anchor: .bottom)
-            finishBottomPin()
+            guard model.messages.contains(where: { $0.id == j.message }) else { return }
+            try? await Task.sleep(nanoseconds: 150_000_000)
+            jumpAndWave(j.message)
         }
     }
 
-    private func finishBottomPin() {
-        pinningToBottom = false
-        settled = true
-    }
-
-    private func updateJumpButtonVisible(gap: CGFloat) {
-        let show = gap > Self.jumpButtonGap
-        if show != jumpButtonVisible { jumpButtonVisible = show }
-    }
-
+    // The feed is a flipped UICollectionView (FlippedChatFeed — see that
+    // file's header for why the SwiftUI ScrollView + settle/pin machinery
+    // went): bottom-start, arrival pinning, keyboard lift and scroll-back
+    // stability are all structural there. This screen only supplies the
+    // chrome around it and the row hooks.
     private var feed: some View {
-        GeometryReader { geo in
-        ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(spacing: 0) {
-                    // Iterate the published array directly: the old
-                    // Array(enumerated()) copied every heavy Message struct on
-                    // EVERY body evaluation (each publish, each keystroke) just
-                    // to know a row's position — with lazy rows, a per-row
-                    // binary search only runs for what's actually on screen.
-                    ForEach(model.messages) { m in
-                        let i = messageIndex(of: m.id) ?? 0
-                        row(m, previous: i > 0 ? model.messages[i - 1] : nil, proxy: proxy)
-                            .id(m.id)
-                            // Removal is a plain fade, NOT a scale-implosion:
-                            // the LazyVStack destroys off-screen rows during
-                            // animated layout passes (cancelling a reply shrinks
-                            // the composer inset), and a scale removal imploded
-                            // the WHOLE feed to nothing until you left + returned.
-                            .transition(.asymmetric(
-                                insertion: .move(edge: .bottom).combined(with: .opacity),
-                                removal: .opacity))
-                            .onAppear {
-                                // `landed` gate (the +0.4s opening beat): the
-                                // opening layout transiently materialises top
-                                // rows, and each spurious page prepend jumped
-                                // the feed up a screenful and churned layout so
-                                // hard scrolling felt dead for seconds. Hot
-                                // opens are `settled` from the first frame, so
-                                // that gate alone stopped protecting this.
-                                guard settled, landed, i < 8, model.ready, !model.exhausted else { return }
-                                Task { await model.loadOlder() }
-                            }
-                    }
-                    // The web's typing bubble: bouncing dots in the feed,
-                    // them-side (the composer-cluster text line clipped the
-                    // bubble beneath it).
-                    if !model.typing.isEmpty {
-                        HStack(spacing: 0) {
-                            TypingBubble(theme: .named(themeName),
-                                         label: isGroup ? typingSummary(model.typing) : nil)
-                                // The bubble sizes itself as one MESSAGE line —
-                                // without the feed's size it fell back to the
-                                // default and outgrew small text settings.
-                                .environment(\.chatFontSize, chatFontSize)
-                            Spacer(minLength: 40)
-                        }
-                        .padding(EdgeInsets(top: 8, leading: 12, bottom: 2, trailing: 12))
-                        .transition(.opacity)
-                    }
-                    // Fixed-height pin target: scrollTo(lastRow) computes
-                    // against the row's ESTIMATED height while unmaterialised,
-                    // landing a tall final message one message short. Its
-                    // on-screen-ness gates the pins below: proxy.scrollTo is a
-                    // ~100ms layout stall, and while the sentinel is visible
-                    // the bottom anchor keeps growth pinned for free.
-                    Color.clear.frame(height: 1).id(Self.bottomSentinel)
-                        .onAppear {
-                            bottomVisible = true
-                            // The opening pin computed its offset from
-                            // ESTIMATED row heights; the sentinel materialising
-                            // means layout is now real — one unanimated re-pin
-                            // (deferred out of this layout pass) lands the
-                            // bottom exactly, and the feed reveals actually
-                            // pinned. Later visits to the bottom skip this:
-                            // pinningToBottom is only up during the open.
-                            if pinningToBottom {
-                                DispatchQueue.main.async {
-                                    guard pinningToBottom else { return }
-                                    proxy.scrollTo(Self.bottomSentinel, anchor: .bottom)
-                                    finishBottomPin()
-                                }
-                            }
-                        }
-                        .onDisappear { bottomVisible = false }
-                }
-                .padding(.vertical, 6)
-                // Short chats read from the TOP: without this the bottom
-                // anchor bottom-aligns content shorter than the viewport.
-                .frame(minHeight: geo.size.height, alignment: .top)
-                // Jump-button geometry probe: the CONTAINER's frame, not the
-                // bottom sentinel's — a leaf row can be pruned by LazyVStack
-                // once it's far enough off-screen, so reading gap off the
-                // sentinel would freeze the wrong value the moment it's
-                // culled, well before a real "moderate scroll" threshold. The
-                // LazyVStack's own extent is never culled — SwiftUI needs it
-                // for the scroll math regardless of which rows are realised —
-                // so its maxY always reflects the true content bottom. State
-                // only flips at the threshold crossing, so scrolling itself
-                // never re-renders the feed.
-                .background(GeometryReader { g in
-                    let gap = g.frame(in: .named("chatFeed")).maxY - geo.size.height
-                    Color.clear
-                        .onAppear { updateJumpButtonVisible(gap: gap) }
-                        .onChange(of: gap) { _, gap in updateJumpButtonVisible(gap: gap) }
-                })
-                // Keyed on the LAST id: new arrivals animate, history prepends
-                // (which change the first id, not the last) don't.
-                .animation(landed ? .spring(response: 0.42, dampingFraction: 0.8) : nil,
-                           value: model.messages.last?.id)
-                // Inside the content, so the probe's superview chain passes
-                // through the real UIScrollView.
-                .background(ScrollViewIntrospect { scroll in
-                    scroll.keyboardDismissMode = .interactive
-                })
+        ZStack {
+            // The container extends under the header pill, the composer glass
+            // and the home bar (the measured safe areas come back as content
+            // insets), and owns the keyboard inset itself — so the keyboard
+            // safe area is explicitly ignored here while the composer keeps
+            // riding it.
+            GeometryReader { geo in
+                FlippedChatFeed(model: model,
+                                interaction: interaction,
+                                controller: feedController,
+                                hooks: feedHooks,
+                                topOverlay: geo.safeAreaInsets.top,
+                                bottomOverlay: geo.safeAreaInsets.bottom,
+                                composerFocused: composerFocused,
+                                unreadCutoff: unreadCutoff,
+                                onJumpVisible: { jumpButtonVisible = $0 },
+                                onFirstLayout: { count in
+                                    mountEnded = true
+                                    guard let span = mountSpan else { return }
+                                    mountSpan = nil
+                                    span.end("\(count) messages")
+                                })
+                    .ignoresSafeArea(.container, edges: .vertical)
             }
-            .coordinateSpace(name: "chatFeed")
-            // Anchor to the bottom BEFORE first layout — a prewarmed model
-            // arrives with its messages already folded, and a scrollTo in
-            // onAppear races layout and loses (the land-at-top bug). The
-            // anchor also keeps the newest message pinned as content grows.
-            .defaultScrollAnchor(.bottom)
-            // Force-scroll only for your OWN send — for everyone else's
-            // messages defaultScrollAnchor(.bottom) already keeps the feed
-            // pinned when you're at the bottom and leaves you alone when
-            // you're reading history.
-            .onChange(of: model.messages.last?.id) { _, id in
-                // Pin for your own send — and for ANY arrival while the
-                // keyboard is up: composing means you're at the conversation's
-                // tail, and the bottom anchor doesn't hold through keyboard
-                // insets, so replies were landing hidden behind the keyboard.
-                // Your OWN send always pins — the reply banner collapsing at
-                // send shifts the inset under the anchor, which left the new
-                // message hiding behind the composer. Arrivals while composing
-                // keep the cheap skip-when-flush gate.
-                let mine = model.messages.last?.mine == true
-                if id != nil, mine || (composerFocused && !bottomVisible) {
-                    withAnimation(.easeOut(duration: 0.15)) {
-                        proxy.scrollTo(Self.bottomSentinel, anchor: .bottom)
-                    }
-                }
-                // The open, foregrounded chat is being read — arrivals here
-                // must not accrue an unread badge.
-                if scenePhase == .active,
-                   let t = store.threads.first(where: { $0.id == thread.id }), t.unread {
-                    store.markRead(t)
-                }
-            }
-            // Staggered re-pins: rows materialise with their real (often
-            // taller) heights after the first jump, which can leave the feed
-            // a message short of the bottom.
-            .onChange(of: model.ready) { _, ready in
-                if ready { settle(proxy) }
-            }
-            // The typing bubble appearing while you compose should be seen —
-            // same keyboard-inset blind spot as arrivals.
-            .onChange(of: model.typing.isEmpty) { _, empty in
-                // Same gate: at the bottom the typing bubble slides in under
-                // the anchor with no pin — the pin here was the "little pause
-                // when 'is typing' appears".
-                if !empty, composerFocused, !bottomVisible {
-                    withAnimation(.easeOut(duration: 0.15)) {
-                        proxy.scrollTo(Self.bottomSentinel, anchor: .bottom)
-                    }
-                }
-            }
-            // The keyboard rising should lift the feed with it — the last
-            // message lands above the composer, not behind the keyboard.
-            // (The ignoresSafeArea(.keyboard)+contentMargins experiment is
-            // deliberately reverted: it coincided with a bubble-rendering
-            // report — keep the boring known-good behaviour.)
-            .onReceive(NotificationCenter.default.publisher(
-                for: UIResponder.keyboardWillShowNotification)) { _ in
-                proxy.scrollTo(Self.bottomSentinel, anchor: .bottom)
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
-                    withAnimation(.easeOut(duration: 0.15)) {
-                        proxy.scrollTo(Self.bottomSentinel, anchor: .bottom)
-                    }
-                }
-            }
-            // The composer inset resolves its height a frame or two AFTER the
-            // opening pin (GrowingTextView's intrinsic size + the glass), and
-            // defaultScrollAnchor(.bottom) does NOT hold through bottom-inset
-            // growth — so chats opened with the last message under the
-            // composer. Mirror the keyboard handler: growth re-pins, but only
-            // before the reveal or while the reader is at the bottom — never
-            // yanking someone who has scrolled up into history.
-            .onChange(of: composerHeight) { old, new in
-                guard new > old, model.ready else { return }
-                // Hot opens are `settled` from the first frame, but the inset
-                // still resolves late — `landed` (the +0.4s opening beat)
-                // keeps the hard, unanimated pin for that window. DEFERRED a
-                // turn: this fires DURING the opening layout pass, when row
-                // heights are still estimates, and a scrollTo computed
-                // against those strands the viewport beyond the content — a
-                // blank feed with the messages above the fold. One turn later
-                // layout is real and the pin lands exactly (the same trick as
-                // the sentinel's re-pin).
-                if !settled || !landed {
-                    DispatchQueue.main.async {
-                        proxy.scrollTo(Self.bottomSentinel, anchor: .bottom)
-                    }
-                } else if bottomVisible {
-                    withAnimation(.easeOut(duration: 0.15)) {
-                        proxy.scrollTo(Self.bottomSentinel, anchor: .bottom)
-                    }
-                }
-            }
-            .onAppear {
-                // The mount clock starts at the OPENING appear only — modal
-                // returns (Quick Look, the video viewer) re-fire onAppear on
-                // an already-settled feed and must not restart it.
-                if mountSpan == nil, !settled {
-                    mountSpan = Perf.begin("feed.mount", slowMs: 500)
-                }
-                // A parked model is ready immediately — onChange(ready) never
-                // fires on a revisit, so settle from here too, on the HOT
-                // path: its content laid out before this appear, so the
-                // bottom anchor already landed it. But skip it when returning
-                // from Quick Look: re-pinning would strand the just-viewed
-                // photo off-screen (see suppressSettleOnReturn).
-                if suppressSettleOnReturn {
-                    suppressSettleOnReturn = false
-                } else if model.ready, !settled {
-                    settle(proxy, hot: true)
-                }
-                // Arm the arrival animation only after the opening render has
-                // settled (parked models are ready immediately).
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { landed = true }
-            }
-            // The mount span ends one turn after the reveal commits, so the
-            // revealed frame's layout is measured — "feed.mount" now honestly
-            // means tap → usable feed, cold fetch + pin phase included.
-            .onChange(of: settled) { _, isSettled in
-                guard isSettled, let span = mountSpan else { return }
-                mountSpan = nil
-                let count = model.messages.count
-                DispatchQueue.main.async { span.end("\(count) messages") }
-            }
-            // Foregrounding with this chat on screen: merge whatever the NSE
-            // filed while we were suspended straight from disk — the pushed
-            // message shows before the socket reconnects and re-pulls.
-            .onChange(of: scenePhase) { _, phase in
-                guard phase == .active else { return }
-                Task { await model.catchUpFromStore() }
-            }
-            // The feed reveals only once history has folded AND the pins have
-            // run — the reader finds the chat already at the bottom, never
-            // watching it snap there. Cold loads show the loader meanwhile.
-            .opacity(model.ready && settled ? 1 : 0)
-            .overlay {
-                if !model.ready {
-                    ProgressView()
-                }
-            }
-            .animation(.easeOut(duration: 0.12), value: model.ready && settled)
-            // Jump-to-latest (web parity): bottom-right of the feed, shown
-            // once jumpButtonVisible flips (the sentinel probe above).
-            .overlay(alignment: .bottomTrailing) {
-                if model.ready && settled && jumpButtonVisible {
-                    Button {
-                        withAnimation(.easeOut(duration: 0.2)) {
-                            proxy.scrollTo(Self.bottomSentinel, anchor: .bottom)
-                        }
-                    } label: {
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 16, weight: .semibold))
-                            .frame(width: 40, height: 40)
-                            .floatingGlass(in: Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Jump to latest")
-                    .padding(16)
-                    .transition(.opacity)
-                }
+            .ignoresSafeArea(.keyboard, edges: .bottom)
+            // Cold loads show the loader; the first layout already lands at
+            // the bottom, so there is no settle pass left to hide.
+            if !model.ready {
+                ProgressView()
             }
         }
+        // Jump-to-latest (web parity): bottom-right of the feed, above the
+        // composer, shown once the container reports a moderate scroll-up.
+        .overlay(alignment: .bottomTrailing) {
+            if model.ready && jumpButtonVisible {
+                Button {
+                    feedController.scrollToBottom(animated: true)
+                } label: {
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 16, weight: .semibold))
+                        .frame(width: 40, height: 40)
+                        .floatingGlass(in: Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Jump to latest")
+                .padding(16)
+                .transition(.opacity)
+            }
+        }
+        .animation(.easeOut(duration: 0.12), value: jumpButtonVisible)
+        // The open, foregrounded chat is being read — arrivals here must not
+        // accrue an unread badge.
+        .onChange(of: model.messages.last?.id) { _, _ in
+            if scenePhase == .active,
+               let t = store.threads.first(where: { $0.id == thread.id }), t.unread {
+                store.markRead(t)
+            }
+        }
+        // A search hit can arrive before or after history folds — cover both.
+        .onChange(of: model.ready) { _, ready in
+            if ready { runPendingJump() }
+        }
+        // Foregrounding with this chat on screen: merge whatever the NSE
+        // filed while we were suspended straight from disk — the pushed
+        // message shows before the socket reconnects and re-pulls.
+        .onChange(of: scenePhase) { _, phase in
+            guard phase == .active else { return }
+            Task { await model.catchUpFromStore() }
+        }
+        .onAppear {
+            // The mount clock starts at the OPENING appear only — modal
+            // returns (Quick Look, the video viewer) re-fire onAppear on an
+            // already-landed feed and must not restart it.
+            if mountSpan == nil, !mountEnded {
+                mountSpan = Perf.begin("feed.mount", slowMs: 500)
+            }
+            runPendingJump()
         }
     }
 
-    // A row's position in the feed — binary search, safe because every fold
-    // path in ChatFeedModel sorts by id before publishing.
-    private func messageIndex(of id: Int64) -> Int? {
-        let list = model.messages
-        var lo = 0, hi = list.count - 1
-        while lo <= hi {
-            let mid = (lo + hi) / 2
-            if list[mid].id == id { return mid }
-            if list[mid].id < id { lo = mid + 1 } else { hi = mid - 1 }
-        }
-        return nil
-    }
-
-    @ViewBuilder
-    private func row(_ m: ChatFeedModel.Message, previous: ChatFeedModel.Message?,
-                     proxy: ScrollViewProxy) -> some View {
-        let sep = timeSeparator(at: m.at, previous: previous?.at)
-        let startsRun = sep != nil || !ChatFeedModel.sameSender(previous, m)
-        VStack(spacing: 0) {
-            if let sep {
-                separator(sep, at: m.at)
-            }
-            if m.action {
-                Text(m.text)
-                    .font(.system(size: 13))
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 3)
-                    .padding(.horizontal, 14)
-            } else if model.foldsAsMuted(m) {
-                // A muted member's message (#578): the quiet stub, revealed
-                // per-message for the session. Always a "them" row.
-                HStack(spacing: 0) {
-                    MutedMessageStub { model.revealMuted(m.id) }
-                    Spacer(minLength: 40)
-                }
-                .padding(EdgeInsets(top: startsRun ? 10 : 3, leading: 12,
-                                    bottom: 3, trailing: 12))
-            } else {
-                HStack(spacing: 0) {
-                    if m.mine { Spacer(minLength: 40) }
-                    MessageBubble(message: m, showSender: isGroup && startsRun,
-                                  senderName: model.senderName(m),
-                                  theme: .named(themeName),
-                                  onJump: { target in jumpAndWave(target, proxy: proxy) },
-                                  onOpenThread: { root in openThread(root) },
-                                  blobSource: { model.blobSource($0) },
-                                  onImageTap: { att, image, frame in
-                                      openQuickLook(att, thumbnail: image, sourceFrame: frame)
-                                  },
-                                  onFileTap: { openFile($0) },
-                                  onVideoTap: { att, frame in playVideo(att, from: frame) },
-                                  downloading: blobDownload,
-                                  actions: messageActions(m),
-                                  unfurl: { url in
-                                      let card = await model.unfurl(url)
-                                      // The link card loads AFTER the send pin ran
-                                      // and grows the bubble below the viewport —
-                                      // if this is the last row and the reader is
-                                      // at the bottom, re-pin so the link they
-                                      // just posted stays visible.
-                                      if card != nil, m.id == model.messages.last?.id, bottomVisible {
-                                          DispatchQueue.main.async {
-                                              withAnimation(.easeOut(duration: 0.15)) {
-                                                  proxy.scrollTo(Self.bottomSentinel, anchor: .bottom)
-                                              }
-                                          }
-                                      }
-                                      return card
-                                  })
-                        .environment(\.chatFontSize, chatFontSize)
-                    if !m.mine { Spacer(minLength: 40) }
-                }
-                // Web-parity breathing room: a touch more air between bubbles,
-                // more still at run starts.
-                .padding(EdgeInsets(top: startsRun ? 10 : 3, leading: 12,
-                                    bottom: 3, trailing: 12))
-                // Swipe-right quick-reply: the bubble follows the finger, a
-                // reply arrow fades in behind it, and a past-threshold release
-                // starts the reply (the web's touch gesture). Mine-side
-                // bubbles also shift left with the times peek.
-                .offset(x: (replyDrag[m.id] ?? 0) - (m.mine ? timesReveal : 0))
-                .overlay(alignment: .leading) {
-                    let drag = replyDrag[m.id] ?? 0
-                    if drag > 0 {
-                        // REVEALED by the swipe: the arrow rides in from
-                        // behind the bubble's edge, tracking the finger —
-                        // not parked at the margin waiting.
-                        Image(systemName: "arrowshape.turn.up.left.fill")
-                            .font(.system(size: 16))
-                            .foregroundStyle(drag >= 40 ? AnyShapeStyle(.tint)
-                                                        : AnyShapeStyle(.tertiary))
-                            .opacity(Double(min(1, drag / 44)))
-                            .scaleEffect(drag >= 40 ? 1 : 0.7 + 0.3 * min(1, drag / 40))
-                            .offset(x: drag - 40)
-                            .allowsHitTesting(false)
-                    }
-                }
-                // The times peek (Messages): dragging left slides a time in at
-                // the trailing edge — landing INSIDE the viewport with a
-                // margin — springing back on release. Built only while a drag
-                // is revealing it: chatTime's ICU formatting for every row on
-                // every body eval is pure waste the other 99% of the time.
-                .overlay(alignment: .trailing) {
-                    if timesReveal > 0 {
-                        Text(chatTime(m.at))
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
-                            .fixedSize()
-                            .padding(.trailing, 10)
-                            .offset(x: max(0, Self.timesGutter - timesReveal))
-                            .opacity(timesReveal / Self.timesGutter)
-                            .allowsHitTesting(false)
-                            // Removal rides the release spring, so letting go
-                            // still slides the times away instead of blinking.
-                            .transition(.move(edge: .trailing).combined(with: .opacity))
-                    }
-                }
-                .simultaneousGesture(rowSwipe(m))
-                .clipped()
-                // The jump wave, applied AFTER .clipped() so the wag never
-                // beheads at the row edge (shared keyframes: JumpWave in core).
-                .jumpWave(on: m.id == danceID, tick: danceTick)
-            }
-        }
+    // Everything a feed row needs from this screen, resolved at cell-configure
+    // time (rows never observe the model — see FeedHooks).
+    private var feedHooks: FeedHooks {
+        FeedHooks(isGroup: isGroup,
+                  themeName: themeName,
+                  chatFontSize: chatFontSize,
+                  senderName: { model.senderName($0) },
+                  foldsAsMuted: { model.foldsAsMuted($0) },
+                  revealMuted: { model.revealMuted($0) },
+                  actions: { messageActions($0) },
+                  onJump: { jumpAndWave($0) },
+                  onOpenThread: { openThread($0) },
+                  blobSource: { model.blobSource($0) },
+                  onImageTap: { att, image, frame in
+                      openQuickLook(att, thumbnail: image, sourceFrame: frame)
+                  },
+                  onFileTap: { openFile($0) },
+                  onVideoTap: { att, frame in playVideo(att, from: frame) },
+                  unfurl: { await model.unfurl($0) },
+                  startReply: { startReply($0) })
     }
 
     // ---- reply-thread view (chat.js openThread/closeThread/stageThreadReply) --
@@ -1141,19 +745,24 @@ struct NativeChatScreen: View {
     }
 
     private func threadMessageBubble(_ m: ChatFeedModel.Message, showSender: Bool) -> some View {
-        MessageBubble(message: m, showSender: showSender,
-                      senderName: model.senderName(m),
-                      theme: .named(themeName),
-                      blobSource: { model.blobSource($0) },
-                      onImageTap: { att, image, frame in
-                          openQuickLook(att, thumbnail: image, sourceFrame: frame)
-                      },
-                      onFileTap: { openFile($0) },
-                      onVideoTap: { att, frame in playVideo(att, from: frame) },
-                      downloading: blobDownload,
-                      actions: messageActions(m),
-                      unfurl: { await model.unfurl($0) })
-            .environment(\.chatFontSize, chatFontSize)
+        // Wrapped in the interaction reader: the screen deliberately doesn't
+        // observe FeedInteraction, but the overlay's download rings still need
+        // live progress.
+        FeedInteractionReader(interaction: interaction) { inter in
+            MessageBubble(message: m, showSender: showSender,
+                          senderName: model.senderName(m),
+                          theme: .named(themeName),
+                          blobSource: { model.blobSource($0) },
+                          onImageTap: { att, image, frame in
+                              openQuickLook(att, thumbnail: image, sourceFrame: frame)
+                          },
+                          onFileTap: { openFile($0) },
+                          onVideoTap: { att, frame in playVideo(att, from: frame) },
+                          downloading: inter.blobDownload,
+                          actions: messageActions(m),
+                          unfurl: { await model.unfurl($0) })
+                .environment(\.chatFontSize, chatFontSize)
+        }
     }
 
     // One catalog for the feed and the thread view — reply/edit/delete/copy/
@@ -1211,88 +820,21 @@ struct NativeChatScreen: View {
     }
 
     // Scroll to a message and wave it — quote-taps and search hits share this.
-    private func jumpAndWave(_ id: Int64, proxy: ScrollViewProxy) {
-        // Animated only for NEAR jumps: animating across hundreds of lazily
-        // estimated rows is a main-thread layout storm (the post-search
-        // watchdog kill); far targets snap instantly, then wave.
-        let distance = model.messages.count
-            - (model.messages.firstIndex { $0.id == id } ?? model.messages.count)
-        if distance <= 60 {
-            withAnimation { proxy.scrollTo(id, anchor: .center) }
-        } else {
-            proxy.scrollTo(id, anchor: .center)
-        }
+    // The near/far animation split lives in the container's scrollTo.
+    private func jumpAndWave(_ id: Int64) {
+        feedController.scrollTo(id: id)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-            danceID = id
-            danceTick += 1
+            interaction.danceID = id
+            interaction.danceTick += 1
         }
     }
-
-    // One horizontal drag, two meanings: rightward on a bubble = quick-reply
-    // (with a haptic at the threshold), leftward = peek the times. Vertical
-    // drags stay the scroll's.
-    @State private var timesReveal: CGFloat = 0
-    @State private var replyDrag: [Int64: CGFloat] = [:]
-    @State private var replyArmed = false
-    static let timesGutter: CGFloat = 64
-    static let bottomSentinel = "bottom-sentinel"
-
-    private func rowSwipe(_ m: ChatFeedModel.Message) -> some Gesture {
-        // A higher engage distance + stronger horizontal dominance: the swipe
-        // must never contend with vertical scrolling (it read as scroll jank,
-        // worst with the keyboard up).
-        DragGesture(minimumDistance: 18)
-            .onChanged { v in
-                guard abs(v.translation.width) > abs(v.translation.height) * 1.6 else { return }
-                if v.translation.width > 0 {
-                    let drag = min(72, v.translation.width * 0.6)
-                    replyDrag[m.id] = drag
-                    if drag >= 40, !replyArmed {
-                        replyArmed = true
-                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                    }
-                } else {
-                    timesReveal = min(Self.timesGutter, -v.translation.width)
-                }
-            }
-            .onEnded { _ in
-                if (replyDrag[m.id] ?? 0) >= 40 { startReply(m) }
-                replyArmed = false
-                withAnimation(.spring(response: 0.35, dampingFraction: 0.72)) {
-                    replyDrag[m.id] = 0
-                    timesReveal = 0
-                }
-            }
-    }
-
-    private func separator(_ sep: TimeSeparator, at seconds: Int64) -> some View {
-        Group {
-            if sep == .dated {
-                Text(chatDayLabel(seconds)).bold() + Text(" \(chatTime(seconds))")
-            } else {
-                Text(chatTime(seconds))
-            }
-        }
-        .font(.system(size: 12))
-        .foregroundStyle(.secondary)
-        .frame(maxWidth: .infinity)
-        // More air above a separator than below — it belongs to the messages
-        // that follow it, not the ones before.
-        .padding(.top, 18)
-        .padding(.bottom, 8)
-    }
-
-    // The attachment currently downloading + its 0…1 progress — drives the
-    // video card's radial ring and the file chip's, same as the Mac. Shared
-    // across both: a given attachment is either a video or a file, never both.
-    @State private var blobDownload: (id: String, progress: Double)?
 
     private func playVideo(_ att: Attachment, from frame: CGRect) {
-        guard blobDownload == nil else { return }
-        blobDownload = (att.id, 0)
+        guard interaction.blobDownload == nil else { return }
+        interaction.blobDownload = (att.id, 0)
         Task {
-            let data = await model.blobData(att) { p in blobDownload = (att.id, p) }
-            blobDownload = nil
+            let data = await model.blobData(att) { p in interaction.blobDownload = (att.id, p) }
+            interaction.blobDownload = nil
             guard let data else { return }
             let loader = MemoryVideoAsset(data: data, mimeType: att.type)
             let player = AVPlayer(playerItem: AVPlayerItem(asset: loader.makeAsset()))
@@ -1312,16 +854,16 @@ struct NativeChatScreen: View {
     // temp dir is fine here: it's the member's deliberate act (like the web's
     // file-chip download), and the dir is burned when the preview closes.
     private func openFile(_ att: Attachment) {
-        guard blobDownload == nil else { return }
-        blobDownload = (att.id, 0)
+        guard interaction.blobDownload == nil else { return }
+        interaction.blobDownload = (att.id, 0)
         // The web's 150ms grace: a fetch that finishes instantly never flashes
         // a ring — only one that outlives the grace grows it.
         let started = Date()
         Task {
             let data = await model.blobData(att) { p in
-                if Date().timeIntervalSince(started) > 0.15 { blobDownload = (att.id, p) }
+                if Date().timeIntervalSince(started) > 0.15 { interaction.blobDownload = (att.id, p) }
             }
-            blobDownload = nil
+            interaction.blobDownload = nil
             guard let data,
                   let dest = stagePreviewFile(
                     data, name: AttachmentDownload.safeFilename(name: att.name, mime: att.type))
@@ -2152,51 +1694,5 @@ private struct PlayerSurface: UIViewControllerRepresentable {
                                shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
             true
         }
-    }
-}
-import SwiftUI
-import UIKit
-
-// 🤖 Reaches the UIScrollView underneath a SwiftUI ScrollView to set UIKit-only
-// behaviour (keyboardDismissMode = .interactive: the keyboard tracks the finger
-// AND the list keeps scrolling — SwiftUI's .scrollDismissesKeyboard(.interactively)
-// freezes the scroll while the keyboard moves). The probe sits in the content;
-// its superview chain passes through the scroll view.
-private struct ScrollViewIntrospect: UIViewRepresentable {
-    let configure: (UIScrollView) -> Void
-
-    func makeUIView(context: Context) -> UIView {
-        let probe = UIView()
-        probe.isUserInteractionEnabled = false
-        DispatchQueue.main.async { apply(from: probe) }
-        return probe
-    }
-
-    func updateUIView(_ probe: UIView, context: Context) {
-        DispatchQueue.main.async { apply(from: probe) }
-    }
-
-    private func apply(from probe: UIView) {
-        // Up first (probe inside the scroll content), then down from the top —
-        // covers both content and background placements.
-        var view: UIView? = probe.superview
-        var top: UIView = probe
-        while let v = view {
-            if let scroll = v as? UIScrollView {
-                configure(scroll)
-                return
-            }
-            top = v
-            view = v.superview
-        }
-        if let scroll = Self.descendantScrollView(of: top) { configure(scroll) }
-    }
-
-    private static func descendantScrollView(of view: UIView) -> UIScrollView? {
-        for sub in view.subviews {
-            if let scroll = sub as? UIScrollView { return scroll }
-            if let found = descendantScrollView(of: sub) { return found }
-        }
-        return nil
     }
 }

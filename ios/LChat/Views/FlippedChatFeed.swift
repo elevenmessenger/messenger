@@ -1,0 +1,796 @@
+import Combine
+import LChatCore
+import SwiftUI
+import UIKit
+
+// The iOS feed container: a FLIPPED UICollectionView (the Telegram approach).
+// The collection view is scaled (1, -1) so its "top" is the visual bottom, and
+// every cell's contentView is scaled back, so rows render upright. The data
+// source runs newest→oldest (index 0 = newest message). What that buys, and
+// why the SwiftUI ScrollView + defaultScrollAnchor container this replaces
+// had to go (#1209/#1210/#1211 — the anchor/settle bug class):
+//
+// - Opening at the bottom is the resting state, not a pin: offset -inset.top
+//   IS the newest message, from the first layout pass. No settle phase, no
+//   opacity hold, no estimated-height scrollTo that could strand the viewport.
+// - Scroll-back "prepends" are APPENDS at the far end of the data source —
+//   they never move existing content, so there is no offset compensation and
+//   no stranded-viewport class at all.
+// - Growth at the bottom (a send, a typing bubble, an unfurl card resolving)
+//   extends content upward from flipped y=0 while the offset holds — the
+//   newest message stays glued to the composer with no re-pin machinery.
+// - The keyboard and composer are ordinary contentInset changes.
+//
+// Flipped-list taxes paid here: VoiceOver order (the collection view override
+// below), the scroll indicator (hidden — it would run backwards), and
+// scrollsToTop (disabled — the status-bar tap would jump to the NEWEST
+// message, not the oldest as everywhere else on iOS).
+//
+// Rows stay SwiftUI via UIHostingConfiguration, so MessageBubble and its whole
+// interaction surface (context menu, swipe-to-reply, Quick Look zoom anchors,
+// the jump wave) ride along unchanged.
+
+// The cross-row interaction state the old container held as screen @State.
+// It lives in ONE observable object that only the row views (and the reply
+// thread's bubbles) observe — the screen deliberately does NOT, so a 60Hz
+// swipe drag re-renders the visible cells and nothing else.
+@MainActor
+final class FeedInteraction: ObservableObject {
+    // The times peek: dragging left slides every row's time in together.
+    @Published var timesReveal: CGFloat = 0
+    // Swipe-right quick-reply: the dragged bubble's offset, by message id.
+    @Published var replyDrag: [Int64: CGFloat] = [:]
+    // The jump wave target (the Mac feed's Minion); tick retriggers same-id.
+    @Published var danceID: Int64?
+    @Published var danceTick = 0
+    // The attachment currently downloading + its 0…1 progress — drives the
+    // video card's radial ring and the file chip's. One at a time is enforced
+    // by the callers (a given attachment is either a video or a file).
+    @Published var blobDownload: (id: String, progress: Double)?
+    // Threshold haptic latch for the reply swipe — no render effect.
+    var replyArmed = false
+}
+
+// Everything a row needs from the screen, resolved at configure time. Plain
+// values + closures; rows never observe the model (that per-publish whole-feed
+// re-render was the 34-88ms stall the old container's comments document).
+struct FeedHooks {
+    var isGroup: Bool
+    var themeName: String
+    var chatFontSize: CGFloat
+    var senderName: (ChatFeedModel.Message) -> String
+    var foldsAsMuted: (ChatFeedModel.Message) -> Bool
+    var revealMuted: (Int64) -> Void
+    var actions: (ChatFeedModel.Message) -> MessageActions
+    var onJump: (Int64) -> Void
+    var onOpenThread: (Int64) -> Void
+    var blobSource: (Attachment) -> AvatarSource?
+    var onImageTap: (Attachment, PlatformImage, CGRect) -> Void
+    var onFileTap: (Attachment) -> Void
+    var onVideoTap: (Attachment, CGRect) -> Void
+    var unfurl: (URL) async -> LinkPreview?
+    var startReply: (ChatFeedModel.Message) -> Void
+}
+
+// The screen's handle on the scroll position — jump-to-latest, quote jumps,
+// the search-hit jump. A thin command surface; the coordinator owns the math.
+@MainActor
+final class FeedScrollController {
+    weak var coordinator: FlippedChatFeed.Coordinator?
+    func scrollToBottom(animated: Bool) { coordinator?.pinToBottom(animated: animated) }
+    func scrollTo(id: Int64) { coordinator?.scrollTo(id: id) }
+}
+
+struct FlippedChatFeed: UIViewRepresentable {
+    let model: ChatFeedModel
+    let interaction: FeedInteraction
+    let controller: FeedScrollController
+    let hooks: FeedHooks
+    // The header / composer regions the feed extends under (it ignores the
+    // container safe areas and gets them back as content insets, so messages
+    // scroll beneath the glass exactly as the ScrollView's did).
+    let topOverlay: CGFloat
+    let bottomOverlay: CGFloat
+    let composerFocused: Bool
+    // Notification-tap open with unreads: land the first unread at the TOP.
+    let unreadCutoff: Int64?
+    let onJumpVisible: (Bool) -> Void
+    // Fires once, after the first content layout lands — the feed.mount end.
+    let onFirstLayout: (Int) -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(model: model, interaction: interaction, hooks: hooks,
+                    unreadCutoff: unreadCutoff)
+    }
+
+    func makeUIView(context: Context) -> UICollectionView {
+        let coordinator = context.coordinator
+        coordinator.config = Config(topOverlay: topOverlay, bottomOverlay: bottomOverlay,
+                                    composerFocused: composerFocused,
+                                    isGroup: hooks.isGroup, themeName: hooks.themeName,
+                                    fontSize: hooks.chatFontSize)
+        coordinator.onJumpVisible = onJumpVisible
+        coordinator.onFirstLayout = onFirstLayout
+        let cv = coordinator.buildCollectionView()
+        controller.coordinator = coordinator
+        coordinator.subscribe()
+        return cv
+    }
+
+    func updateUIView(_ cv: UICollectionView, context: Context) {
+        let coordinator = context.coordinator
+        coordinator.hooks = hooks
+        coordinator.onJumpVisible = onJumpVisible
+        coordinator.onFirstLayout = onFirstLayout
+        coordinator.configUpdated(Config(topOverlay: topOverlay, bottomOverlay: bottomOverlay,
+                                         composerFocused: composerFocused,
+                                         isGroup: hooks.isGroup, themeName: hooks.themeName,
+                                         fontSize: hooks.chatFontSize))
+    }
+
+    // The config the coordinator diffs on updateUIView: overlay insets adjust
+    // in place; theme/type-size changes reconfigure the visible rows.
+    struct Config: Equatable {
+        var topOverlay: CGFloat = 0
+        var bottomOverlay: CGFloat = 0
+        var composerFocused = false
+        var isGroup = false
+        var themeName = "classic"
+        var fontSize: CGFloat = 17
+    }
+
+    enum FeedItem: Hashable {
+        case message(Int64)
+        case typing
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, UICollectionViewDelegate {
+        let model: ChatFeedModel
+        let interaction: FeedInteraction
+        var hooks: FeedHooks
+        var config = Config()
+        var onJumpVisible: ((Bool) -> Void)?
+        var onFirstLayout: ((Int) -> Void)?
+
+        private(set) var collectionView: FlippedCollectionView!
+        private var dataSource: UICollectionViewDiffableDataSource<Int, FeedItem>!
+        // The messages as last applied, ascending by id (the model's order).
+        private var current: [ChatFeedModel.Message] = []
+        private var typingNames: [String] = []
+        private var cancellables = Set<AnyCancellable>()
+        private var contentSizeObservation: NSKeyValueObservation?
+        private var keyboardOverlap: CGFloat = 0
+        private var firstApplyDone = false
+        // Consumed by the first anchor pass; nil = open at the bottom.
+        private var unreadCutoff: Int64?
+        // Set by the first apply; the collection view calls back from the
+        // first REAL layout (makeUIView-time bounds are zero, so anchoring
+        // must wait for layoutSubviews).
+        fileprivate var needsInitialAnchor = false
+        private var jumpVisible = false
+        // The last scroll-time gap from the bottom — the pin decisions read
+        // this rather than recomputing against an inset mid-mutation.
+        private var lastGap: CGFloat = 0
+
+        init(model: ChatFeedModel, interaction: FeedInteraction, hooks: FeedHooks,
+             unreadCutoff: Int64?) {
+            self.model = model
+            self.interaction = interaction
+            self.hooks = hooks
+            self.unreadCutoff = unreadCutoff
+        }
+
+        deinit {
+            NotificationCenter.default.removeObserver(self)
+        }
+
+        // ---- construction ---------------------------------------------------
+
+        func buildCollectionView() -> UICollectionView {
+            let size = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1),
+                                              heightDimension: .estimated(60))
+            let item = NSCollectionLayoutItem(layoutSize: size)
+            let group = NSCollectionLayoutGroup.vertical(layoutSize: size, subitems: [item])
+            let layout = UICollectionViewCompositionalLayout(section: NSCollectionLayoutSection(group: group))
+
+            let cv = FlippedCollectionView(frame: .zero, collectionViewLayout: layout)
+            cv.coordinator = self
+            cv.transform = CGAffineTransform(scaleX: 1, y: -1)
+            cv.backgroundColor = .clear
+            cv.allowsSelection = false
+            cv.keyboardDismissMode = .interactive
+            // We own every inset (header, composer, keyboard, the short-chat
+            // shortfall); UIKit's automatic adjustment doesn't understand the
+            // flip and would fight all of them.
+            cv.contentInsetAdjustmentBehavior = .never
+            // Flipped-list taxes: the indicator would travel backwards, and
+            // the status-bar tap would jump to the NEWEST message.
+            cv.showsVerticalScrollIndicator = false
+            cv.scrollsToTop = false
+            cv.delegate = self
+            collectionView = cv
+
+            let registration = UICollectionView.CellRegistration<UICollectionViewCell, FeedItem> {
+                [weak self] cell, _, item in
+                guard let self else { return }
+                // The counter-flip: the collection view is upside down, each
+                // cell flips back, so rows render (and hit-test) upright.
+                cell.contentView.transform = CGAffineTransform(scaleX: 1, y: -1)
+                switch item {
+                case .typing:
+                    let label = self.config.isGroup ? typingSummary(self.typingNames) : nil
+                    cell.contentConfiguration = UIHostingConfiguration {
+                        FeedTypingRow(label: label, themeName: self.config.themeName,
+                                      chatFontSize: self.config.fontSize)
+                    }.margins(.all, 0)
+                case .message(let id):
+                    guard let idx = self.index(of: id) else { return }
+                    let m = self.current[idx]
+                    cell.contentConfiguration = UIHostingConfiguration {
+                        FeedMessageRow(message: m,
+                                       previous: idx > 0 ? self.current[idx - 1] : nil,
+                                       hooks: self.hooks, interaction: self.interaction)
+                    }.margins(.all, 0)
+                }
+            }
+            dataSource = UICollectionViewDiffableDataSource<Int, FeedItem>(collectionView: cv) {
+                cv, indexPath, item in
+                cv.dequeueConfiguredReusableCell(using: registration, for: indexPath, item: item)
+            }
+
+            NotificationCenter.default.addObserver(
+                self, selector: #selector(keyboardWillChange(_:)),
+                name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
+            // Late height changes (unfurl cards, reaction chips) move
+            // contentSize — the short-chat shortfall inset must track it.
+            contentSizeObservation = cv.observe(\.contentSize) { [weak self] _, _ in
+                MainActor.assumeIsolated { self?.updateInsets() }
+            }
+            updateInsets()
+            return cv
+        }
+
+        func subscribe() {
+            // @Published emits the NEW value synchronously (and once on
+            // subscribe — which delivers a parked model's messages right here,
+            // before the first layout). Always use the emitted value: the
+            // property itself still holds the old one mid-publish.
+            model.$messages
+                .sink { [weak self] in self?.setMessages($0) }
+                .store(in: &cancellables)
+            model.$typing
+                .sink { [weak self] in self?.setTyping($0) }
+                .store(in: &cancellables)
+            // Render-level inputs the rows resolve at configure time: a
+            // rename, a mute, a reveal — refresh the visible rows.
+            model.$senderNames.map { _ in () }
+                .merge(with: model.$mutedPeople.map { _ in () })
+                .merge(with: model.$revealedMuted.map { _ in () })
+                .dropFirst(3)
+                .sink { [weak self] in self?.reconfigureAll() }
+                .store(in: &cancellables)
+            // An empty chat has no first layout to anchor — end the mount
+            // measurement when the (empty) history lands instead.
+            model.$ready
+                .filter { $0 }
+                .prefix(1)
+                .sink { [weak self] _ in
+                    guard let self, !self.firstApplyDone, self.current.isEmpty else { return }
+                    let cb = self.onFirstLayout
+                    DispatchQueue.main.async { cb?(0) }
+                }
+                .store(in: &cancellables)
+        }
+
+        // ---- data -----------------------------------------------------------
+
+        private func index(of id: Int64) -> Int? {
+            // Binary search — every fold path publishes sorted by id.
+            var lo = 0, hi = current.count - 1
+            while lo <= hi {
+                let mid = (lo + hi) / 2
+                if current[mid].id == id { return mid }
+                if current[mid].id < id { lo = mid + 1 } else { hi = mid - 1 }
+            }
+            return nil
+        }
+
+        private func setMessages(_ new: [ChatFeedModel.Message]) {
+            let oldNewest = current.last?.id
+            current = new
+            apply(newestChanged: new.last?.id != oldNewest,
+                  newestIsMine: new.last?.mine == true)
+        }
+
+        private func setTyping(_ names: [String]) {
+            let appeared = typingNames.isEmpty && !names.isEmpty
+            let changed = typingNames.isEmpty != names.isEmpty
+            typingNames = names
+            if changed {
+                // The bubble appearing counts as bottom growth (pin while
+                // composing, like an arrival); a label-only change (who's
+                // typing) just refreshes the row.
+                apply(newestChanged: appeared, newestIsMine: false)
+            } else if !names.isEmpty {
+                var snap = dataSource.snapshot()
+                if snap.itemIdentifiers.contains(.typing) {
+                    snap.reconfigureItems([.typing])
+                    dataSource.apply(snap, animatingDifferences: false)
+                }
+            }
+        }
+
+        private func items() -> [FeedItem] {
+            var list: [FeedItem] = typingNames.isEmpty ? [] : [.typing]
+            list.reserveCapacity(current.count + 1)
+            for m in current.reversed() { list.append(.message(m.id)) }
+            return list
+        }
+
+        private func apply(newestChanged: Bool, newestIsMine: Bool) {
+            guard dataSource != nil else { return }
+            let old = dataSource.snapshot().itemIdentifiers
+            var snap = NSDiffableDataSourceSnapshot<Int, FeedItem>()
+            snap.appendSections([0])
+            let new = items()
+            snap.appendItems(new)
+            // Refresh every surviving row: cheap (only visible cells actually
+            // re-set their hosted content, and SwiftUI diffs inside), and it
+            // spares tracking exactly which edit/reaction/reply-count/
+            // separator-boundary changed.
+            let oldSet = Set(old)
+            snap.reconfigureItems(new.filter { oldSet.contains($0) })
+
+            guard firstApplyDone else {
+                dataSource.apply(snap, animatingDifferences: false)
+                if !current.isEmpty {
+                    firstApplyDone = true
+                    needsInitialAnchor = true
+                    collectionView.setNeedsLayout()
+                }
+                return
+            }
+
+            let wasAtBottom = gapFromBottom() < 44
+            let reduceMotion = UIAccessibility.isReduceMotionEnabled
+            // Pin intent, matching the old container's rules: your own send
+            // always pins; any bottom growth pins while you're composing
+            // (you're at the conversation's tail); reading history is NEVER
+            // yanked by someone else's message.
+            let pin = newestChanged && (newestIsMine || config.composerFocused)
+
+            if newestChanged, wasAtBottom, !reduceMotion {
+                // At the bottom the pin is structural: the insert at index 0
+                // shifts content up under a constant offset, and the batch
+                // animation carries it.
+                dataSource.apply(snap, animatingDifferences: true)
+                return
+            }
+            // Every other shape applies in place, holding the viewport still:
+            // capture the newest visible row's position, lay out with REAL
+            // heights, restore. (Older pages append past the far end and move
+            // nothing; this covers arrivals + deletes while scrolled up.)
+            let anchor = captureAnchor()
+            dataSource.apply(snap, animatingDifferences: false)
+            collectionView.layoutIfNeeded()
+            if wasAtBottom {
+                pinToBottom(animated: false)
+            } else if pin {
+                pinToBottom(animated: !reduceMotion)
+            } else {
+                restore(anchor)
+            }
+        }
+
+        private func reconfigureAll() {
+            guard dataSource != nil else { return }
+            var snap = dataSource.snapshot()
+            snap.reconfigureItems(snap.itemIdentifiers)
+            dataSource.apply(snap, animatingDifferences: false)
+        }
+
+        // ---- viewport anchoring --------------------------------------------
+
+        private struct Anchor {
+            let id: Int64
+            let offsetInViewport: CGFloat
+        }
+
+        private func captureAnchor() -> Anchor? {
+            // The newest-most visible MESSAGE row (lowest flipped y) and where
+            // it sits relative to the viewport.
+            let visible = collectionView.indexPathsForVisibleItems.sorted { $0.item < $1.item }
+            for ip in visible {
+                guard case .message(let id) = dataSource.itemIdentifier(for: ip),
+                      let attr = collectionView.layoutAttributesForItem(at: ip) else { continue }
+                return Anchor(id: id, offsetInViewport: attr.frame.minY - collectionView.contentOffset.y)
+            }
+            return nil
+        }
+
+        private func restore(_ anchor: Anchor?) {
+            guard let anchor,
+                  let ip = dataSource.indexPath(for: .message(anchor.id)),
+                  let attr = collectionView.layoutAttributesForItem(at: ip) else { return }
+            let target = attr.frame.minY - anchor.offsetInViewport
+            let minY = -collectionView.contentInset.top
+            let maxY = max(minY, collectionView.contentSize.height
+                            + collectionView.contentInset.bottom - collectionView.bounds.height)
+            collectionView.contentOffset.y = min(max(target, minY), maxY)
+        }
+
+        // ---- scrolling ------------------------------------------------------
+
+        private func gapFromBottom() -> CGFloat {
+            collectionView.contentOffset.y + collectionView.contentInset.top
+        }
+
+        func pinToBottom(animated: Bool) {
+            collectionView.setContentOffset(
+                CGPoint(x: 0, y: -collectionView.contentInset.top), animated: animated)
+        }
+
+        func scrollTo(id: Int64) {
+            guard let ip = dataSource.indexPath(for: .message(id)) else { return }
+            // Animated only for NEAR jumps (the old container's rule): an
+            // animated scroll across hundreds of estimated rows recalibrates
+            // heights on the way and can land rough; far targets snap.
+            collectionView.scrollToItem(at: ip, at: .centeredVertically,
+                                        animated: ip.item <= 60)
+        }
+
+        func scrollViewDidScroll(_ scrollView: UIScrollView) {
+            lastGap = gapFromBottom()
+            // Jump-to-latest after a MODERATE scroll up (much wider than the
+            // pin threshold, so it doesn't appear for reading the newest
+            // couple of messages). Only threshold crossings leave UIKit.
+            let show = lastGap > 400
+            if show != jumpVisible {
+                jumpVisible = show
+                let cb = onJumpVisible
+                DispatchQueue.main.async { cb?(show) }
+            }
+        }
+
+        // Scroll-back: nearing the oldest loaded rows pages more in. The far
+        // end of a flipped list — cells only materialise when genuinely close,
+        // so there is no transient-layout storm to gate against (the model's
+        // own cooldown paces repeat fires).
+        func collectionView(_ collectionView: UICollectionView,
+                            willDisplay cell: UICollectionViewCell,
+                            forItemAt indexPath: IndexPath) {
+            guard firstApplyDone,
+                  indexPath.item >= collectionView.numberOfItems(inSection: 0) - 8 else { return }
+            let model = model
+            Task { await model.loadOlder() }
+        }
+
+        // ---- layout: insets, keyboard, first anchor -------------------------
+
+        func configUpdated(_ new: Config) {
+            let old = config
+            config = new
+            if old.themeName != new.themeName || old.fontSize != new.fontSize
+                || old.isGroup != new.isGroup {
+                reconfigureAll()
+            }
+            if old.topOverlay != new.topOverlay || old.bottomOverlay != new.bottomOverlay {
+                // Composer growth (reply banner, multiline) while at the
+                // bottom keeps the last message visible; a reader up in
+                // history just gets the inset and stays put.
+                let wasAtBottom = lastGap < 44
+                updateInsets()
+                if wasAtBottom, !collectionView.isTracking {
+                    pinToBottom(animated: false)
+                }
+            }
+        }
+
+        private func updateInsets() {
+            guard let cv = collectionView else { return }
+            // bottomOverlay = composer + home bar (keyboard excluded — the
+            // feed ignores the keyboard safe area; the overlap arrives via
+            // the notifications below, and subsumes the home bar when up).
+            let homeBar = cv.window?.safeAreaInsets.bottom ?? 0
+            let occlusion = config.bottomOverlay + max(0, keyboardOverlap - homeBar)
+            // Short chats read from the TOP: pad the flipped top (the visual
+            // bottom) with the shortfall so content aligns under the header.
+            let avail = cv.bounds.height - occlusion - config.topOverlay
+            let shortfall = max(0, avail - cv.contentSize.height)
+            let inset = UIEdgeInsets(top: occlusion + shortfall, left: 0,
+                                     bottom: config.topOverlay, right: 0)
+            guard inset != cv.contentInset else { return }
+            let wasAtBottom = lastGap < 44
+            cv.contentInset = inset
+            if wasAtBottom, !cv.isTracking, !needsInitialAnchor {
+                cv.contentOffset.y = -inset.top
+            }
+        }
+
+        @objc private func keyboardWillChange(_ note: Notification) {
+            guard let cv = collectionView, let window = cv.window,
+                  let end = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect
+            else { return }
+            let endInWindow = window.convert(end, from: nil)
+            let overlap = max(0, window.bounds.maxY - endInWindow.minY)
+            guard overlap != keyboardOverlap else { return }
+            let duration = note.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey]
+                as? Double ?? 0.25
+            let curve = note.userInfo?[UIResponder.keyboardAnimationCurveUserInfoKey]
+                as? Int ?? 7
+            let wasAtBottom = lastGap < 44
+            keyboardOverlap = overlap
+            // Ride the keyboard's own curve; pinned readers stay pinned (the
+            // feed lifts with the keyboard), history readers stay put.
+            UIView.animate(withDuration: duration, delay: 0,
+                           options: [UIView.AnimationOptions(rawValue: UInt(curve << 16)),
+                                     .beginFromCurrentState]) {
+                self.updateInsets()
+                if wasAtBottom, !cv.isTracking {
+                    cv.contentOffset.y = -cv.contentInset.top
+                }
+            }
+        }
+
+        // Called by the collection view from layoutSubviews once bounds are
+        // real: the first anchor must run against actual geometry, and BEFORE
+        // first display — the reader finds the chat already landed, first
+        // frame, no settle pass to hide.
+        fileprivate func performInitialAnchor() {
+            needsInitialAnchor = false
+            updateInsets()
+            if let cutoff = unreadCutoff,
+               let target = current.first(where: { $0.at > cutoff && !$0.mine }) {
+                // First unread at the TOP (just under the title pill), so
+                // reading continues where it left off — Messages-style.
+                // Flipped: the visual top is the layout's bottom.
+                if let ip = dataSource.indexPath(for: .message(target.id)) {
+                    collectionView.scrollToItem(at: ip, at: .bottom, animated: false)
+                }
+            } else {
+                pinToBottom(animated: false)
+            }
+            unreadCutoff = nil
+            lastGap = gapFromBottom()
+            let count = current.count
+            let cb = onFirstLayout
+            // Deferred a turn so the screen's onAppear (which starts the
+            // mount span) has run whichever order SwiftUI commits them.
+            DispatchQueue.main.async { cb?(count) }
+        }
+
+        fileprivate func boundsChanged() {
+            updateInsets()
+            if lastGap < 44, !collectionView.isTracking, !needsInitialAnchor {
+                collectionView.contentOffset.y = -collectionView.contentInset.top
+            }
+        }
+    }
+
+    // The flipped collection view itself: initial-anchor timing + the
+    // VoiceOver ordering tax (index order is newest→oldest; visual order is
+    // oldest→newest, and VoiceOver must read visually).
+    final class FlippedCollectionView: UICollectionView {
+        weak var coordinator: Coordinator?
+        private var lastSize: CGSize = .zero
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            if bounds.size != lastSize {
+                let hadSize = lastSize != .zero
+                lastSize = bounds.size
+                if hadSize { coordinator?.boundsChanged() }
+            }
+            if bounds.height > 0, coordinator?.needsInitialAnchor == true {
+                coordinator?.performInitialAnchor()
+                // The anchor scroll changes layout; settle it in this pass so
+                // the first rendered frame is the landed one.
+                super.layoutSubviews()
+            }
+        }
+
+        // Visible cells, oldest first (higher item index = older = visually
+        // higher), so VoiceOver reads top-to-bottom like every other feed.
+        override var accessibilityElements: [Any]? {
+            get {
+                indexPathsForVisibleItems
+                    .sorted { $0.item > $1.item }
+                    .compactMap { cellForItem(at: $0) }
+            }
+            set {}
+        }
+    }
+}
+
+// ---- rows (the SwiftUI content hosted in each cell) -------------------------
+
+// One message row: time separator, then the action line / muted stub / bubble
+// — moved verbatim from the old container's `row(_:previous:proxy:)`, with the
+// screen's @State swapped for the shared FeedInteraction object.
+struct FeedMessageRow: View {
+    let message: ChatFeedModel.Message
+    let previous: ChatFeedModel.Message?
+    let hooks: FeedHooks
+    @ObservedObject var interaction: FeedInteraction
+
+    static let timesGutter: CGFloat = 64
+
+    var body: some View {
+        let sep = timeSeparator(at: message.at, previous: previous?.at)
+        let startsRun = sep != nil || !ChatFeedModel.sameSender(previous, message)
+        VStack(spacing: 0) {
+            if let sep {
+                separator(sep, at: message.at)
+            }
+            if message.action {
+                Text(message.text)
+                    .font(.system(size: 13))
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 3)
+                    .padding(.horizontal, 14)
+            } else if hooks.foldsAsMuted(message) {
+                // A muted member's message (#578): the quiet stub, revealed
+                // per-message for the session. Always a "them" row.
+                HStack(spacing: 0) {
+                    MutedMessageStub { hooks.revealMuted(message.id) }
+                    Spacer(minLength: 40)
+                }
+                .padding(EdgeInsets(top: startsRun ? 10 : 3, leading: 12,
+                                    bottom: 3, trailing: 12))
+            } else {
+                bubbleRow(startsRun: startsRun)
+            }
+        }
+    }
+
+    private func bubbleRow(startsRun: Bool) -> some View {
+        HStack(spacing: 0) {
+            if message.mine { Spacer(minLength: 40) }
+            MessageBubble(message: message, showSender: hooks.isGroup && startsRun,
+                          senderName: hooks.senderName(message),
+                          theme: .named(hooks.themeName),
+                          onJump: hooks.onJump,
+                          onOpenThread: hooks.onOpenThread,
+                          blobSource: hooks.blobSource,
+                          onImageTap: hooks.onImageTap,
+                          onFileTap: hooks.onFileTap,
+                          onVideoTap: hooks.onVideoTap,
+                          downloading: interaction.blobDownload,
+                          actions: hooks.actions(message),
+                          unfurl: hooks.unfurl)
+                .environment(\.chatFontSize, hooks.chatFontSize)
+            if !message.mine { Spacer(minLength: 40) }
+        }
+        // Web-parity breathing room: a touch more air between bubbles,
+        // more still at run starts.
+        .padding(EdgeInsets(top: startsRun ? 10 : 3, leading: 12,
+                            bottom: 3, trailing: 12))
+        // Swipe-right quick-reply: the bubble follows the finger, a
+        // reply arrow fades in behind it, and a past-threshold release
+        // starts the reply (the web's touch gesture). Mine-side
+        // bubbles also shift left with the times peek.
+        .offset(x: (interaction.replyDrag[message.id] ?? 0)
+                    - (message.mine ? interaction.timesReveal : 0))
+        .overlay(alignment: .leading) {
+            let drag = interaction.replyDrag[message.id] ?? 0
+            if drag > 0 {
+                // REVEALED by the swipe: the arrow rides in from behind the
+                // bubble's edge, tracking the finger — not parked at the
+                // margin waiting.
+                Image(systemName: "arrowshape.turn.up.left.fill")
+                    .font(.system(size: 16))
+                    .foregroundStyle(drag >= 40 ? AnyShapeStyle(.tint)
+                                                : AnyShapeStyle(.tertiary))
+                    .opacity(Double(min(1, drag / 44)))
+                    .scaleEffect(drag >= 40 ? 1 : 0.7 + 0.3 * min(1, drag / 40))
+                    .offset(x: drag - 40)
+                    .allowsHitTesting(false)
+            }
+        }
+        // The times peek (Messages): dragging left slides a time in at
+        // the trailing edge — landing INSIDE the viewport with a
+        // margin — springing back on release. Built only while a drag
+        // is revealing it: chatTime's ICU formatting for every row on
+        // every body eval is pure waste the other 99% of the time.
+        .overlay(alignment: .trailing) {
+            if interaction.timesReveal > 0 {
+                Text(chatTime(message.at))
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .fixedSize()
+                    .padding(.trailing, 10)
+                    .offset(x: max(0, Self.timesGutter - interaction.timesReveal))
+                    .opacity(interaction.timesReveal / Self.timesGutter)
+                    .allowsHitTesting(false)
+                    // Removal rides the release spring, so letting go
+                    // still slides the times away instead of blinking.
+                    .transition(.move(edge: .trailing).combined(with: .opacity))
+            }
+        }
+        .simultaneousGesture(rowSwipe)
+        .clipped()
+        // The jump wave, applied AFTER .clipped() so the wag never
+        // beheads at the row edge (shared keyframes: JumpWave in core).
+        .jumpWave(on: message.id == interaction.danceID, tick: interaction.danceTick)
+    }
+
+    // One horizontal drag, two meanings: rightward on a bubble = quick-reply
+    // (with a haptic at the threshold), leftward = peek the times. Vertical
+    // drags stay the scroll's.
+    private var rowSwipe: some Gesture {
+        // A higher engage distance + stronger horizontal dominance: the swipe
+        // must never contend with vertical scrolling (it read as scroll jank,
+        // worst with the keyboard up).
+        DragGesture(minimumDistance: 18)
+            .onChanged { v in
+                guard abs(v.translation.width) > abs(v.translation.height) * 1.6 else { return }
+                if v.translation.width > 0 {
+                    let drag = min(72, v.translation.width * 0.6)
+                    interaction.replyDrag[message.id] = drag
+                    if drag >= 40, !interaction.replyArmed {
+                        interaction.replyArmed = true
+                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                    }
+                } else {
+                    interaction.timesReveal = min(Self.timesGutter, -v.translation.width)
+                }
+            }
+            .onEnded { _ in
+                if (interaction.replyDrag[message.id] ?? 0) >= 40 { hooks.startReply(message) }
+                interaction.replyArmed = false
+                withAnimation(.spring(response: 0.35, dampingFraction: 0.72)) {
+                    interaction.replyDrag[message.id] = 0
+                    interaction.timesReveal = 0
+                }
+            }
+    }
+
+    private func separator(_ sep: TimeSeparator, at seconds: Int64) -> some View {
+        Group {
+            if sep == .dated {
+                Text(chatDayLabel(seconds)).bold() + Text(" \(chatTime(seconds))")
+            } else {
+                Text(chatTime(seconds))
+            }
+        }
+        .font(.system(size: 12))
+        .foregroundStyle(.secondary)
+        .frame(maxWidth: .infinity)
+        // More air above a separator than below — it belongs to the messages
+        // that follow it, not the ones before.
+        .padding(.top, 18)
+        .padding(.bottom, 8)
+    }
+}
+
+// Observes the shared interaction state on behalf of a subtree whose owner
+// deliberately doesn't (NativeChatScreen holds FeedInteraction as plain
+// @State so drags never re-render the whole screen; the reply-thread
+// overlay's bubbles still need live download progress).
+struct FeedInteractionReader<Content: View>: View {
+    @ObservedObject var interaction: FeedInteraction
+    @ViewBuilder let content: (FeedInteraction) -> Content
+    var body: some View { content(interaction) }
+}
+
+// The web's typing bubble: bouncing dots in the feed, them-side.
+struct FeedTypingRow: View {
+    let label: String?
+    let themeName: String
+    let chatFontSize: CGFloat
+
+    var body: some View {
+        HStack(spacing: 0) {
+            TypingBubble(theme: .named(themeName), label: label)
+                // The bubble sizes itself as one MESSAGE line — without the
+                // feed's size it fell back to the default and outgrew small
+                // text settings.
+                .environment(\.chatFontSize, chatFontSize)
+            Spacer(minLength: 40)
+        }
+        .padding(EdgeInsets(top: 8, leading: 12, bottom: 2, trailing: 12))
+    }
+}
