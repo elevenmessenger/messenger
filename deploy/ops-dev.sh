@@ -40,6 +40,10 @@ set -eu
 
 here="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 root="$(CDPATH= cd -- "$here/.." && pwd)"
+# The Bitwarden item names + value locations this script reads — a contract,
+# not a search (deploy/vault-items.sh).
+# shellcheck source=deploy/vault-items.sh
+. "$here/vault-items.sh"
 
 # The boxes, as committed in docs/multi-edge-dev-cutover.md. The Dublin key is
 # per-machine and never vaulted; ssh falls back to ~/.ssh/config if it's absent.
@@ -132,10 +136,11 @@ load_dev_creds() {
       return 1 ;;
   esac
 
-  # The dev agent item is per-operator (each has a revocable
-  # aws-dev-agent-<name> IAM identity, docs/secrets.md § AWS), so search
-  # rather than hardcode a name; LCHAT_DEV_CREDS_ITEM pins one explicitly.
-  item="$(find_item aws-dev-agent "${LCHAT_DEV_CREDS_ITEM:-}" \
+  # The dev agent item is the one contract entry that is a naming CONVENTION
+  # rather than an exact name — it is per-operator (each has a revocable
+  # aws-dev-agent-<name> IAM identity, docs/secrets.md § AWS), so resolve
+  # "exactly one item with the contract prefix"; LCHAT_DEV_CREDS_ITEM pins one.
+  item="$(find_item "$BW_ITEM_DEV_AGENT_PREFIX" "${LCHAT_DEV_CREDS_ITEM:-}" \
     "each operator gets their own dev agent creds, docs/secrets.md § AWS; LCHAT_DEV_CREDS_ITEM pins one")" \
     || return 1
 
@@ -161,25 +166,30 @@ EOF
   fi
 
   # The Bitwarden migration split the DNSimple token out of the sops-era
-  # bundle into its own item ("lchat DNSimple DNS-01 token (11ch.at — Eleven
-  # Messenger acct 176940)"), so when the agent item didn't carry it, fetch it
-  # from there. The account id is public (committed in main.tf) — only the
-  # token is a secret.
+  # bundle into its own item, so when the agent item didn't carry it, fetch it
+  # from there — by the contract's EXACT name and slot (the login password),
+  # no searching, no guessing. A failed fetch gets one cache sync + retry (a
+  # freshly shared item is invisible to bw's local cache until then), then a
+  # crisp contract error. The account id is public (committed in main.tf) —
+  # only the token is a secret.
   if [ -z "${DNSIMPLE_TOKEN:-}" ]; then
-    ditem="$(find_item "DNSimple DNS-01" "${LCHAT_DNSIMPLE_ITEM:-}" \
-      "the tofu dnsimple provider's token; LCHAT_DNSIMPLE_ITEM pins one")" || return 1
-    # Where the token rides inside the item isn't pinned down, so cascade:
-    # a field literally named DNSIMPLE_TOKEN, any field named *token*, the
-    # login password, then a single-line secure note. Value never printed.
-    tok="$(bw get item "$ditem" 2>/dev/null | jq -r '
-      [ (.fields[]? | select(.name == "DNSIMPLE_TOKEN") | .value),
-        (.fields[]? | select((.name // "") | test("token"; "i")) | .value),
-        (.login.password // empty),
-        ((.notes // "") | select((test("\n") | not) and . != "")) ]
-      | map(select(. != null and . != "")) | first // empty' || true)"
+    ditem="${LCHAT_DNSIMPLE_ITEM:-$BW_ITEM_DNSIMPLE}"
+    json="$(bw get item "$ditem" 2>/dev/null || true)"
+    if [ -z "$json" ]; then
+      echo "ops dev: item '$ditem' not in bw's local cache — syncing and retrying" >&2
+      bw sync >/dev/null 2>&1 || true
+      json="$(bw get item "$ditem" 2>/dev/null || true)"
+    fi
+    if [ -z "$json" ]; then
+      echo "ops dev: no bitwarden item named exactly '$ditem'" >&2
+      echo "  — the vault contract (deploy/vault-items.sh); is it shared to your collection," >&2
+      echo "  or was it renamed without a matching PR?" >&2
+      return 1
+    fi
+    tok="$(printf '%s' "$json" | jq -r '.login.password // empty' 2>/dev/null || true)"
     [ -n "$tok" ] || {
-      echo "ops dev: couldn't find a token in '$ditem' (looked at fields, the login" >&2
-      echo "  password, and a single-line note) — export DNSIMPLE_TOKEN by hand" >&2
+      echo "ops dev: the vault contract expects the DNSimple token in the PASSWORD slot" >&2
+      echo "  of '$ditem' (deploy/vault-items.sh) — fix the item, or export DNSIMPLE_TOKEN" >&2
       return 1; }
     export DNSIMPLE_TOKEN="$tok"
     echo "ops dev: DNSIMPLE_TOKEN loaded from bitwarden item '$ditem'" >&2

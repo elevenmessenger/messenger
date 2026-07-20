@@ -25,7 +25,11 @@ pulls `AWS_*` from your per-operator dev agent item and `DNSIMPLE_*` from the
 DNSimple token item — unlocking interactively when the vault is locked,
 degrading to instructions (never a hang) without a tty, and syncing bw's
 local cache when a lookup looks stale. Values already in the environment
-always win, and no secret is ever printed.
+always win, and no secret is ever printed. Which items, and where each value
+lives inside them, is the **vault contract** — `deploy/vault-items.sh`, the
+one place scripts and vault agree: scripts read exactly what it says and fail
+crisply when the vault doesn't match (never a fuzzy search), and renaming a
+vault item is a reviewed PR there plus the vault edit, in step.
 
 Each verb is a readable standalone script beside the dispatcher
 (`deploy/ops-*.sh`, `deploy/doctor.sh`) — the outlive-AI rule: no runtime, no

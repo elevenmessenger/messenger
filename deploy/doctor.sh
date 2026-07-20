@@ -40,6 +40,9 @@ done
 case "$section" in --*) section=all ;; esac
 
 root="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
+# The Bitwarden item names checked below — the vault contract.
+# shellcheck source=deploy/vault-items.sh
+. "$root/deploy/vault-items.sh"
 # Only used to point at gen-fleet-conf.sh when a tunnel is down.
 VAULT="${LCHAT_VAULT_DIR:-$HOME/elevenmessenger/secrets-vault}"
 # Box aliases from ~/.ssh/config; `ssh -G` resolves user+hostname, so the ssh
@@ -88,7 +91,7 @@ check_tools() {
 # Confirm the item is reachable WITHOUT printing it: we only look at whether
 # the fetch succeeded, never at the value.
 check_signing_item() {
-  if bw get item "Eleven Messenger server release signing key" \
+  if bw get item "$BW_ITEM_SIGNING_KEY" \
        >/dev/null 2>&1; then
     ok "signing key item is present"
   else
