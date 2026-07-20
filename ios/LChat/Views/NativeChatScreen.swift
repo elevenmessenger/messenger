@@ -169,6 +169,10 @@ struct NativeChatScreen: View {
     // feed container reports threshold crossings only, so scrolling itself
     // never re-renders this screen.
     @State private var jumpButtonVisible = false
+    // The header/composer overlay heights (probes above) — the feed extends
+    // under both and rests content between them via content insets.
+    @State private var headerHeight: CGFloat = 0
+    @State private var composerHeight: CGFloat = 0
 
     @State private var showMembers = false
     @State private var showRename = false
@@ -341,6 +345,13 @@ struct NativeChatScreen: View {
                     // (#577): the keep/adopt choice, inline under the header.
                     RenameBanner(store: store, thread: thread)
                 }
+                // Measured for the feed's rest inset (the feed extends under
+                // the header; the probe never shapes layout).
+                .background(GeometryReader { g in
+                    Color.clear
+                        .onAppear { headerHeight = g.size.height }
+                        .onChange(of: g.size.height) { _, h in headerHeight = h }
+                })
             }
             .sheet(item: $headerProfile) { target in
                 MemberProfileSheet(store: store, uid: target.id) { e in
@@ -363,11 +374,20 @@ struct NativeChatScreen: View {
                     // An ended DM (#578): the server refuses new messages, so
                     // the composer gives way to the closed banner — the one
                     // honest action left is Reopen.
-                    if model.dmClosed {
-                        dmClosedBanner
-                    } else {
-                        composerCluster
+                    Group {
+                        if model.dmClosed {
+                            dmClosedBanner
+                        } else {
+                            composerCluster
+                        }
                     }
+                    // Measured for the feed's rest inset — the feed extends
+                    // under the glass; content must rest above it.
+                    .background(GeometryReader { g in
+                        Color.clear
+                            .onAppear { composerHeight = g.size.height }
+                            .onChange(of: g.size.height) { _, h in composerHeight = h }
+                    })
                 }
             }
             .toolbar {
@@ -624,6 +644,8 @@ struct NativeChatScreen: View {
                           interaction: interaction,
                           controller: feedController,
                           hooks: feedHooks,
+                          topOverlay: headerHeight,
+                          bottomOverlay: composerHeight,
                           composerFocused: composerFocused,
                           unreadCutoff: unreadCutoff,
                           onJumpVisible: { jumpButtonVisible = $0 },

@@ -33,6 +33,10 @@ struct StockChatFeed: UIViewRepresentable {
     let interaction: FeedInteraction
     let controller: FeedScrollController
     let hooks: FeedHooks
+    // The header/composer glass the feed extends beneath (screen-measured);
+    // they come back as content insets so content RESTS between them.
+    let topOverlay: CGFloat
+    let bottomOverlay: CGFloat
     let composerFocused: Bool
     let unreadCutoff: Int64?
     let onJumpVisible: (Bool) -> Void
@@ -56,6 +60,7 @@ struct StockChatFeed: UIViewRepresentable {
         coordinator.onFirstLayout = onFirstLayout
         let cv = coordinator.build()
         controller.target = coordinator
+        coordinator.setOverlays(top: topOverlay, bottom: bottomOverlay)
         coordinator.subscribe()
         return cv
     }
@@ -66,6 +71,7 @@ struct StockChatFeed: UIViewRepresentable {
         coordinator.composerFocused = composerFocused
         coordinator.onJumpVisible = onJumpVisible
         coordinator.onFirstLayout = onFirstLayout
+        coordinator.setOverlays(top: topOverlay, bottom: bottomOverlay)
         let key = ConfigKey(themeName: hooks.themeName, fontSize: hooks.chatFontSize,
                             isGroup: hooks.isGroup)
         if coordinator.configKey != key {
@@ -137,8 +143,19 @@ struct StockChatFeed: UIViewRepresentable {
             cv.backgroundColor = .clear
             cv.allowsSelection = false
             cv.keyboardDismissMode = .interactive
+            // The screen measures the glass overlays and we inset for them
+            // deterministically (plus the status/home bars from the window);
+            // automatic adjustment sees nothing useful once the container
+            // safe areas are ignored.
+            cv.contentInsetAdjustmentBehavior = .never
             cv.delegate = self
             collectionView = cv
+            NotificationCenter.default.addObserver(
+                self, selector: #selector(keyboardWillShow),
+                name: UIResponder.keyboardWillShowNotification, object: nil)
+            NotificationCenter.default.addObserver(
+                self, selector: #selector(keyboardWillHide),
+                name: UIResponder.keyboardWillHideNotification, object: nil)
 
             let registration = UICollectionView.CellRegistration<UICollectionViewCell, FeedItem> {
                 [weak self] cell, _, item in
@@ -459,6 +476,50 @@ struct StockChatFeed: UIViewRepresentable {
             DispatchQueue.main.async { cb?(count) }
         }
 
+        // ---- insets ---------------------------------------------------------
+
+        private var topOverlay: CGFloat = 0
+        private var bottomOverlay: CGFloat = 0
+        private var keyboardUp = false
+
+        fileprivate func setOverlays(top: CGFloat, bottom: CGFloat) {
+            guard top != topOverlay || bottom != bottomOverlay else { return }
+            topOverlay = top
+            bottomOverlay = bottom
+            updateInsets()
+        }
+
+        fileprivate func windowChanged() { updateInsets() }
+
+        // Rest insets: status bar + header glass above, composer glass (+ the
+        // home bar, which the keyboard replaces when up) below. SwiftUI still
+        // owns the keyboard-driven FRAME shrink; these only place content's
+        // resting positions inside the extended view.
+        private func updateInsets() {
+            guard let cv = collectionView else { return }
+            let safeTop = cv.window?.safeAreaInsets.top ?? 0
+            let safeBottom = cv.window?.safeAreaInsets.bottom ?? 0
+            let inset = UIEdgeInsets(top: safeTop + topOverlay, left: 0,
+                                     bottom: bottomOverlay + (keyboardUp ? 0 : safeBottom),
+                                     right: 0)
+            guard inset != cv.contentInset else { return }
+            let keepBottom = stickToBottom || atBottomNow
+            cv.contentInset = inset
+            if keepBottom, !cv.isTracking {
+                pinToBottom(animated: false)
+            }
+        }
+
+        @objc private func keyboardWillShow() {
+            keyboardUp = true
+            updateInsets()
+        }
+
+        @objc private func keyboardWillHide() {
+            keyboardUp = false
+            updateInsets()
+        }
+
         fileprivate func boundsHeightChanged(wasAtBottom: Bool) {
             // The keyboard/composer resize the feed via safe areas; keep the
             // bottom edge anchored only if the reader was on it.
@@ -489,6 +550,13 @@ struct StockChatFeed: UIViewRepresentable {
         weak var coordinator: Coordinator?
         private var lastSize: CGSize = .zero
         private var wasAtBottomBeforeResize = false
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            // The window's safe areas feed the rest insets; they only exist
+            // once attached.
+            coordinator?.windowChanged()
+        }
 
         override func layoutSubviews() {
             if bounds.size != lastSize, lastSize != .zero {
