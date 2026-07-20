@@ -21,10 +21,11 @@ Bare `./deploy/ops` lists the verbs:
 
 Verbs that need credentials fetch them themselves (the `release-server.sh`
 shape): `publish`/`promote` pull the signing key from Bitwarden, and `ops dev`
-pulls `AWS_*` + `DNSIMPLE_*` from your per-operator dev agent item — unlocking
-interactively when the vault is locked, degrading to instructions (never a
-hang) without a tty. Values already in the environment always win, and no
-secret is ever printed.
+pulls `AWS_*` from your per-operator dev agent item and `DNSIMPLE_*` from the
+DNSimple token item — unlocking interactively when the vault is locked,
+degrading to instructions (never a hang) without a tty, and syncing bw's
+local cache when a lookup looks stale. Values already in the environment
+always win, and no secret is ever printed.
 
 Each verb is a readable standalone script beside the dispatcher
 (`deploy/ops-*.sh`, `deploy/doctor.sh`) — the outlive-AI rule: no runtime, no

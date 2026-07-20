@@ -12,11 +12,12 @@
 #     feed; deploying is scp + stage + swap, by hand, on purpose (the mesh runs
 #     unmerged code the fleet updater must never see).
 #   - The verb sorts its own credentials out (the release-server.sh shape):
-#     values already in the environment win; otherwise the per-operator dev
-#     agent item in Bitwarden fills the gaps — AWS_* and DNSIMPLE_* bundled so
-#     one item covers an infra/ run (docs/secrets.md § AWS). Unlocks
-#     interactively when the vault is locked; no tty -> instructions, never a
-#     hang; values are exported for this process only and never printed.
+#     values already in the environment win; otherwise Bitwarden fills the
+#     gaps — AWS_* from the per-operator dev agent item (docs/secrets.md
+#     § AWS), and DNSIMPLE_* from that item too when it carries them, else
+#     from the standalone DNSimple token item the migration split out.
+#     Unlocks interactively when the vault is locked; no tty -> instructions,
+#     never a hang; values are exported for this process only, never printed.
 #   - Dublin is arm64 (t4g), Helsinki amd64 — build both, ship the right one.
 #   - The binary is staged BESIDE the live one and swapped in a separate step,
 #     so router+cloud restart exactly once, and the previous binary is parked
@@ -69,6 +70,40 @@ run_tofu() {
   if [ -n "${AWS_ACCESS_KEY_ID:-}" ]; then tofu "$@"; else AWS_PROFILE="$AWS_PROFILE" tofu "$@"; fi
 }
 
+# find_item <search> <pinned-name> <hint> — resolve exactly one vault item,
+# echoing its name. bw reads a LOCAL CACHE of the vault: an item added,
+# removed, or deduplicated in another client is invisible here until
+# `bw sync` — so a surprising result (none, or more than one) gets one sync
+# and retry before it is believed. Two items SHARING a name is its own error:
+# `bw get item <name>` can't disambiguate, so the vault needs a rename/delete.
+find_item() {
+  search="$1"; pinned="$2"; hint="$3"
+  if [ -n "$pinned" ]; then printf '%s\n' "$pinned"; return 0; fi
+  synced=no
+  while :; do
+    names="$(bw list items --search "$search" 2>/dev/null | jq -r '.[].name' || true)"
+    n="$(printf '%s\n' "$names" | grep -c . || true)"
+    if [ "$n" = 1 ]; then printf '%s\n' "$names"; return 0; fi
+    if [ "$synced" = no ]; then
+      echo "ops dev: $n items match '$search' — syncing bw's local cache and retrying" >&2
+      bw sync >/dev/null 2>&1 || true
+      synced=yes
+      continue
+    fi
+    if [ "$n" = 0 ]; then
+      echo "ops dev: no item matching '$search' in your vault ($hint)" >&2
+    elif [ "$(printf '%s\n' "$names" | sort -u | grep -c .)" -lt "$n" ]; then
+      echo "ops dev: DUPLICATE items named alike match '$search' — bw can't fetch by an" >&2
+      echo "  ambiguous name; delete or rename one in the vault, then re-run:" >&2
+      printf '%s\n' "$names" | sed 's/^/    /' >&2
+    else
+      echo "ops dev: several items match '$search' — pin one ($hint):" >&2
+      printf '%s\n' "$names" | sed 's/^/    /' >&2
+    fi
+    return 1
+  done
+}
+
 load_dev_creds() {
   command -v bw >/dev/null 2>&1 || {
     echo "ops dev: bw is not installed, and the credentials aren't in the environment" >&2
@@ -97,46 +132,66 @@ load_dev_creds() {
       return 1 ;;
   esac
 
-  # The item is per-operator (each has a revocable aws-dev-agent-<name> IAM
-  # identity, docs/secrets.md § AWS), so search rather than hardcode a name;
-  # LCHAT_DEV_CREDS_ITEM pins one explicitly.
-  item="${LCHAT_DEV_CREDS_ITEM:-}"
-  if [ -z "$item" ]; then
-    names="$(bw list items --search aws-dev-agent 2>/dev/null | jq -r '.[].name' || true)"
-    case "$(printf '%s\n' "$names" | grep -c .)" in
-      0) echo "ops dev: no 'aws-dev-agent*' item in your vault — each operator gets" >&2
-         echo "  their own dev agent creds (docs/secrets.md § AWS); ask for yours" >&2
-         return 1 ;;
-      1) item="$names" ;;
-      *) echo "ops dev: several dev agent items match — set LCHAT_DEV_CREDS_ITEM to one of:" >&2
-         printf '%s\n' "$names" | sed 's/^/    /' >&2
-         return 1 ;;
-    esac
-  fi
+  # The dev agent item is per-operator (each has a revocable
+  # aws-dev-agent-<name> IAM identity, docs/secrets.md § AWS), so search
+  # rather than hardcode a name; LCHAT_DEV_CREDS_ITEM pins one explicitly.
+  item="$(find_item aws-dev-agent "${LCHAT_DEV_CREDS_ITEM:-}" \
+    "each operator gets their own dev agent creds, docs/secrets.md § AWS; LCHAT_DEV_CREDS_ITEM pins one")" \
+    || return 1
 
   # The item is the sealed env file: KEY=VALUE lines in its secure note (or
   # custom fields). Pull only the allowlisted names; never echo a value.
   lines="$(bw get item "$item" 2>/dev/null | jq -r --arg re "^($DEV_CRED_VARS)=" '
       ((.notes // "" | split("\n")) + [.fields[]? | "\(.name)=\(.value)"])[]
       | select(test($re))' || true)"
-  [ -n "$lines" ] || {
-    echo "ops dev: '$item' has no AWS_*/DNSIMPLE_* lines in its note or fields" >&2
-    return 1; }
-  while IFS= read -r line; do
-    k="${line%%=*}"
-    # Environment always wins — the item only fills gaps. ($k is allowlisted
-    # by the select() above, so the eval can't be steered by item content.)
-    eval "cur=\${$k:-}"
-    # shellcheck disable=SC2163 # the K=V-operand form of export is intended
-    [ -n "$cur" ] || export "$line"
-  done <<EOF
+  if [ -n "$lines" ]; then
+    while IFS= read -r line; do
+      k="${line%%=*}"
+      # Environment always wins — the item only fills gaps. ($k is allowlisted
+      # by the select() above, so the eval can't be steered by item content.)
+      eval "cur=\${$k:-}"
+      # shellcheck disable=SC2163 # the K=V-operand form of export is intended
+      [ -n "$cur" ] || export "$line"
+    done <<EOF
 $lines
 EOF
-  echo "ops dev: credentials loaded from bitwarden item '$item'" >&2
+    echo "ops dev: credentials loaded from bitwarden item '$item'" >&2
+  else
+    echo "ops dev: note: '$item' carried no AWS_*/DNSIMPLE_* lines in its note or fields" >&2
+  fi
+
+  # The Bitwarden migration split the DNSimple token out of the sops-era
+  # bundle into its own item ("lchat DNSimple DNS-01 token (11ch.at — Eleven
+  # Messenger acct 176940)"), so when the agent item didn't carry it, fetch it
+  # from there. The account id is public (committed in main.tf) — only the
+  # token is a secret.
+  if [ -z "${DNSIMPLE_TOKEN:-}" ]; then
+    ditem="$(find_item "DNSimple DNS-01" "${LCHAT_DNSIMPLE_ITEM:-}" \
+      "the tofu dnsimple provider's token; LCHAT_DNSIMPLE_ITEM pins one")" || return 1
+    # Where the token rides inside the item isn't pinned down, so cascade:
+    # a field literally named DNSIMPLE_TOKEN, any field named *token*, the
+    # login password, then a single-line secure note. Value never printed.
+    tok="$(bw get item "$ditem" 2>/dev/null | jq -r '
+      [ (.fields[]? | select(.name == "DNSIMPLE_TOKEN") | .value),
+        (.fields[]? | select((.name // "") | test("token"; "i")) | .value),
+        (.login.password // empty),
+        ((.notes // "") | select((test("\n") | not) and . != "")) ]
+      | map(select(. != null and . != "")) | first // empty' || true)"
+    [ -n "$tok" ] || {
+      echo "ops dev: couldn't find a token in '$ditem' (looked at fields, the login" >&2
+      echo "  password, and a single-line note) — export DNSIMPLE_TOKEN by hand" >&2
+      return 1; }
+    export DNSIMPLE_TOKEN="$tok"
+    echo "ops dev: DNSIMPLE_TOKEN loaded from bitwarden item '$ditem'" >&2
+  fi
 }
 
 # ensure_creds: make DNSIMPLE_TOKEN + AWS auth real, from env or Bitwarden.
 ensure_creds() {
+  # The account id is public (176940, committed in main.tf) — default it here
+  # rather than in the bw path, so a hand-exported DNSIMPLE_TOKEN (which skips
+  # Bitwarden entirely) still gets a working provider config.
+  [ -n "${DNSIMPLE_ACCOUNT:-}" ] || export DNSIMPLE_ACCOUNT=176940
   if [ -z "${DNSIMPLE_TOKEN:-}" ] || ! have_aws_auth; then
     load_dev_creds || {
       echo "ops dev: still missing credentials — export DNSIMPLE_TOKEN/DNSIMPLE_ACCOUNT and" >&2
