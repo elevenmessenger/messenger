@@ -1,7 +1,10 @@
 # 🤖 The instance router — a single-machine bootstrap
 
-Status: **proposal for discussion** (no code yet). This is the design note; when
-it ships the code becomes the source of truth.
+Status: **shipped — this page is the design rationale, not a procedure.** The
+machinery described here is live (`lchat bootstrap`/`router`/`add-instance`…),
+and day-to-day operation of it goes through **`./deploy/ops`** — if something
+here reads like steps to run and no ops verb covers it (e.g. hardening a brand
+new box), the move is to add the verb, not to follow the prose.
 
 ## The problem
 

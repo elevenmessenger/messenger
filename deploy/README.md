@@ -43,6 +43,15 @@ alone; a `tofu plan` that would replace the Dublin box refuses to look green.
 When a verb's advice goes stale, **fix it in the script, not in prose** — a
 script that runs drifts loudly, where a document drifts silently.
 
+**The standing rule — no cookbooks.** Operational procedure lives in these
+scripts and nowhere else. When a task has no verb, or a verb falls short,
+**extend ops** (a new verb, subcommand, or flag in a small PR) and then run
+it — never hand-run a sequence reconstructed from `docs/`, `CLAUDE.md`,
+`CLAUDE.local.md`, or an old runbook. The docs are design rationale and
+history; each time one is caught carrying live procedure, encode the
+procedure here and banner the doc. This is what keeps operations safe and
+repeatable for humans and agents alike.
+
 Start with the preflight. `ops doctor` checks local tooling, the Bitwarden
 signing key (unlocking to verify by default — `--no-unlock` prevents it; the
 session token stays in that one process and is never printed), `gh` write

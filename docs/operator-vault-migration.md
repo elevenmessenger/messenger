@@ -1,5 +1,9 @@
 # 🤖 Retiring sops → the shared operator vault on Eleven
 
+> 🤖 **Historical record — not a procedure.** The sops vault is retired and
+> the standing store is Bitwarden; what scripts read from it is pinned by
+> the vault contract (`deploy/vault-items.sh`). Operate via `./deploy/ops`.
+
 The plan of record for moving the fleet's operator secrets off the sops+age
 S3-bundle vault (`docs/secrets-vault.md`, RUNBOOK.md "Secrets vault") and onto a
 **shared, locked Eleven vault** — the Vault mini-app with the biometric lock

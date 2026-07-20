@@ -9,14 +9,13 @@ returns **200** (not the 503 the country-scoped mesh gave). Design + rationale:
 This is a **dev-only, reversible** change. Prod (`11ch.at` on DNSimple) is
 untouched except for one scoped `dev` NS delegation record.
 
-> Routine dev-mesh work doesn't need this runbook: `./deploy/ops dev plan`
-> (tofu plan, with a guard against the pending-AMI box replacement) and
-> `./deploy/ops dev deploy` (build → scp → stage → swap → restart, both
-> arches) encode Step 0 and the swap. Use `--stage-only` when the swap must
-> pair with env edits, as in the cutover below. Rebuilding the Dublin box
-> from scratch (new keys — e.g. rotating a key you don't hold) is
-> `./deploy/ops dev rebuild`; only the env files + mesh-token pairing
-> (§ Step 3) remain by hand afterwards.
+> 🤖 **Historical record (2026-07) — not a procedure.** This page documents
+> the cutover as it was performed and the gotchas learned doing it; it is
+> kept as design history. **Do not operate from it.** The dev mesh is
+> operated by `./deploy/ops dev plan|apply|deploy|rebuild` — `rebuild` now
+> writes the env files below, pairs the mesh token, and seeds routes itself.
+> Anything the verbs can't do gets **added to them** (extend ops, then run
+> it), never hand-run from this page.
 
 ---
 

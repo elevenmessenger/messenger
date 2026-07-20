@@ -1,6 +1,12 @@
 # 🤖 Migrating an instance from one server to another
 
-Status: **procedure** (validated once in practice). Moving a running messenger
+> 🤖 **Not yet encoded — do not run from this page.** There is no
+> `ops` verb for instance migration yet. When a migration is next needed,
+> the move is to build one from this record (`ops migrate <host> <box>` or
+> similar, per `deploy/README.md § The operator surface`'s no-cookbooks
+> rule), then run the verb — and mark this page historical.
+
+Status: **design record** (the shape below was validated once in practice). Moving a running messenger
 instance to a new box is **data movement + a DNS flip**, done so it's reversible:
 copy the DB, keep the old instance running as a fallback, and only cut DNS over
 once the new box is verified. The flip itself is reversible too.

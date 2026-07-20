@@ -32,10 +32,14 @@ verbs need, and prints the fix under each failure. Verbs that open box SSH
 sessions (ship, canary, dev deploy) incur a why-entry in the public access
 ledger; `ops ledger` drafts it.
 
-Env overrides (defaults live in the verb scripts, specifics in CLAUDE.local.md):
+Env overrides (defaults live in the verb scripts):
   LCHAT_BOXES         fleet box ssh aliases     (doctor, ship)
   LCHAT_CANARY_BOX    the router box canaries live on
   LCHAT_RELEASES_REPO the public releases repo
+
+No verb for your task? EXTEND ops — a new verb or flag in a small PR
+(deploy/README.md § The operator surface) — never a hand-run sequence
+reconstructed from docs or runbooks.
 EOF
 }
 

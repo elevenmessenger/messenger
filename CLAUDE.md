@@ -580,20 +580,25 @@ operator surface`). The `Dockerfile` exists for self-hosters on container
 platforms (README § Docker); nothing in our production runs in Docker (the
 original Miren container path was retired 2026-07-15).
 
-> Environment specifics — server, platform/cluster name, the instance↔subdomain
-> map, DNS, and secret locations — live in **`CLAUDE.local.md`** (gitignored),
-> not here.
+> Box addressing rides `~/.ssh/config` plus the `LCHAT_*` env overrides the
+> ops scripts read (defaults live in the scripts themselves); secrets live in
+> Bitwarden under the vault contract (`deploy/vault-items.sh`).
+> **`CLAUDE.local.md` holds personal preferences** (e.g. the manual-testing
+> choice) — never operational procedure. A local file or doc that contradicts
+> an ops verb is stale by definition: fix the verb, not the prose.
 
 Principles that hold regardless of environment:
 
-- 🤖 **Start with `./deploy/ops`, not the docs.** Bare `ops` lists the verbs;
-  `ops doctor` is the read-only preflight that checks every credential and
-  access path an operator needs — tooling, the Bitwarden signing key, `gh`
-  write access, WireGuard + SSH + sudo per fleet box, the dev mesh — and
-  prints the fix under each failure, never a secret. The other verbs
-  (`publish`/`promote`/`ship`, `canary`, `dev`, `ledger`) encode the rules in
-  this section as behaviour. When a verb's advice goes stale, correct it **in
-  the script** rather than in prose (`deploy/README.md § The operator
+- 🤖 **Operations run through `./deploy/ops` — never reconstructed from
+  prose. NO LLM COOKBOOKS.** Bare `ops` lists the verbs; `ops doctor` is the
+  read-only preflight that checks every credential and access path an
+  operator needs and prints the fix under each failure, never a secret. If a
+  task has no verb, or a verb falls short, **extend ops in a small PR and
+  then run it** — do not hand-run command sequences gleaned from `docs/`,
+  this file, `CLAUDE.local.md`, or memory; that path is how snowballing
+  runbooks happen, and it is closed. The documents under `docs/` are design
+  rationale and history: where one appears to give operational steps, the
+  script is the truth and the doc is stale (`deploy/README.md § The operator
   surface`).
 - **Deploys are data-safe.** `lchat deploy` repoints the instance's `live`
   symlink and restarts — it never touches `/data/<host>.db*`. **Never delete
@@ -629,7 +634,7 @@ each verb enforces the rules below, so prefer it over hand-run `lchat`
 commands. The rules themselves, and why:
 
 - **Every Claude session doing server work creates its own canary**:
-  `ops canary create <slug>` (box specifics in `CLAUDE.local.md`), slug =
+  `ops canary create <slug>` (box override: `LCHAT_CANARY_BOX`), slug =
   your branch/feature. The `test-` prefix keeps canaries visually distinct
   from real member spaces (short sqid subdomains); creation also flags the
   route `--canary` — the deliberate signal (never inferred from the

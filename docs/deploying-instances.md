@@ -1,13 +1,15 @@
-# 🤖 Deploying instances — the operator's guide
+# 🤖 Deploying instances — the mental model
 
-How to run messenger instances on a box that uses the `lchat` router
-(`docs/instance-router.md` is the design; `deploy/README.md` is the one-page
-fresh-box bootstrap). This doc is the day-to-day operator reference: adding
-instances, giving them bots, shipping new builds safely (canary → promote →
-rollback), standing up throwaway canary instances for branch builds, and tearing
-things down. Everything here is generic — hosts are `chat.example.com`, the box
-is `<box>`; your own hostnames, IPs, and secrets live wherever you keep operator
-notes, not in this repo.
+> **Not a procedure.** Day-to-day operation goes through **`./deploy/ops`**
+> (releases: `publish`/`promote`/`ship`; branch canaries:
+> `canary create|deploy|destroy`; preflight: `doctor`). Where this page shows
+> command sequences, they document what the verbs do — run the verb, and if
+> no verb covers your task, **extend ops** rather than following prose here.
+
+What a box that uses the `lchat` router is made of, and why the pieces are
+shaped this way (`docs/instance-router.md` is the design; `deploy/README.md`
+is the one-page fresh-box bootstrap). Everything here is generic — hosts are
+`chat.example.com`, the box is `<box>`.
 
 ## The mental model
 

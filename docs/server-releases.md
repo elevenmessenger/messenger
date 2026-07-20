@@ -307,23 +307,17 @@ mirror can only cause a refusal, not an install.
 ## Publishing
 
 ```sh
-# per session: fetch the seed from Bitwarden into the environment — it never
-# touches disk, and one fetch covers a whole publish && promote chain. The
-# item has no password field; the seed is its hidden custom field (the only
-# long value, which is what the jq picks out).
-export LCHAT_RELEASE_KEY="$(bw get item "Eleven Messenger server release signing key" \
-  | jq -r '.fields[]? | select((.value|length)>40).value' | head -1)"
+# cut a release from clean, landed main and point edge at it — the signing
+# key comes from Bitwarden automatically (deploy/vault-items.sh), unlocking
+# interactively if the vault is locked; no key export, nothing on disk
+./deploy/ops publish "what changed, one line"
 
-# cut a release from clean main and point edge at it
-./deploy/release-server.sh publish "what changed, one line"
-
-# make the fleet catch up NOW instead of on the hourly timer (the manual
-# "deploy" button; LCHAT_BOX names the box, e.g. root@<ip>):
-./deploy/release-server.sh ship
+# make every fleet box catch up NOW instead of on the hourly timer
+./deploy/ops ship
 
 # promote when it's proven
-./deploy/release-server.sh promote a1b2c3d beta
-./deploy/release-server.sh promote a1b2c3d stable
+./deploy/ops promote a1b2c3d beta
+./deploy/ops promote a1b2c3d stable
 ```
 
 `ship` loops the box's `lchat update run` until every un-pinned instance is

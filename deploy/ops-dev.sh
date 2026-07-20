@@ -430,6 +430,7 @@ EOF
   run_tofu apply -replace=aws_instance.ie_node
 
   ip="$(run_tofu output -raw ie_node_ip)"
+  bucket="$(run_tofu output -raw mesh_bucket)"
   # Same EIP, new host key — the stale known_hosts entry would make every ssh
   # fail with "REMOTE HOST IDENTIFICATION HAS CHANGED", so drop it first.
   ssh-keygen -R "$ip" >/dev/null 2>&1 || true
@@ -455,17 +456,57 @@ EOF
   ssh_ie "ubuntu@$ip" 'sudo mkdir -p /opt/lchat && sudo mv /tmp/lchat /opt/lchat/lchat \
     && sudo chmod +x /opt/lchat/lchat && sudo /opt/lchat/lchat bootstrap'
 
+  # The env files are derived facts plus one secret — encoded here so no
+  # runbook is needed. The mesh token is READ from the surviving Helsinki box
+  # (the pair must match) and never printed; the cloud admin token is freshly
+  # minted, because a rebuild is a new cloud.
+  echo "ops dev: writing /data/router.env + /data/cloud.env"
+  mesh_token="$(ssh -o ConnectTimeout=10 "$BOX_FI" \
+    "sudo grep '^LCHAT_MESH_TOKEN=' /data/router.env | cut -d= -f2-" 2>/dev/null || true)"
+  [ -n "$mesh_token" ] || echo "ops dev: WARNING: couldn't read Helsinki's mesh token —" \
+    "router.env is written without LCHAT_MESH_TOKEN; the mesh stays unpaired until it is set on both boxes" >&2
+  admin_token="$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+  {
+    printf 'LCHAT_MESH_DOMAINS=dev.11ch.at\n'
+    printf 'LCHAT_DNS_PROVIDER=route53\n'
+    printf 'LCHAT_WILDCARD_DOMAINS=dev.11ch.at\n'
+    printf 'AWS_REGION=eu-west-1\n'
+    printf 'LCHAT_HIBERNATE_BUCKET=%s\n' "$bucket"
+    printf 'LCHAT_MESH_REGION=ie\n'
+    printf 'LCHAT_MESH_SELF=https://one.ie.dev.11ch.at\n'
+    [ -z "$mesh_token" ] || printf 'LCHAT_MESH_TOKEN=%s\n' "$mesh_token"
+  } | ssh_ie "ubuntu@$ip" 'sudo tee /data/router.env >/dev/null && sudo chmod 600 /data/router.env'
+  {
+    printf 'LCHAT_CLOUD_BASE_DOMAIN=dev.11ch.at\n'
+    printf 'LCHAT_CLOUD_ID_LEDGER=1\n'
+    printf 'LCHAT_HIBERNATE_BUCKET=%s\n' "$bucket"
+    printf 'LCHAT_HIBERNATE_REGION=eu-west-1\n'
+    printf 'LCHAT_CLOUD_REGION=ie\n'
+    printf 'LCHAT_ADMIN_TOKEN=%s\n' "$admin_token"
+  } | ssh_ie "ubuntu@$ip" 'sudo tee /data/cloud.env >/dev/null && sudo chmod 600 /data/cloud.env'
+  ssh_ie "ubuntu@$ip" 'sudo systemctl restart lchat-router lchat-cloud lchat-control'
+
+  # A fresh registry knows no routes: the surviving peer bulk-seeds every
+  # in-scope route into it (meshreplicate.go — mesh-seed exists exactly for a
+  # freshly joined box). sudo strips env, so the peer's mesh config is
+  # sourced explicitly (the old runbook's hardest-won gotcha).
+  if [ -n "$mesh_token" ]; then
+    echo "ops dev: seeding routes from Helsinki"
+    ssh -o ConnectTimeout=10 "$BOX_FI" \
+      "sudo sh -c 'set -a; . /data/router.env; set +a; /opt/lchat/lchat mesh-seed https://one.ie.dev.11ch.at'" \
+      || echo "ops dev: WARNING: mesh-seed failed — rerun it on Helsinki when the router is up" >&2
+  fi
+
   cat <<EOF
 
 Dublin rebuilt on $ip (same EIP — DNS untouched), running $ver, trusting only
-your key. The hand steps that remain (secrets can't ride this script):
-  1. /data/router.env + /data/cloud.env — the runbook's Step 3 blocks
-     (docs/multi-edge-dev-cutover.md); LCHAT_MESH_TOKEN must match Helsinki's
-     (read it there, or mint fresh and update both boxes)
-  2. sudo systemctl restart lchat-router lchat-cloud lchat-control
-  3. verify: journalctl -u lchat-router | grep -i wildcard   # cert re-obtains
-  4. if compute.tf changed for this rebuild (your key, your /32), land that PR
-  5. ./deploy/ops ledger "rebuilt the dev-mesh Dublin box"
+your key: env files written, units restarted, routes seeded from Helsinki.
+Not yet encoded in this verb — EXTEND IT here when next needed, don't reach
+for a runbook: the dev home server (/data/home.env + its unit) and the
+cloud.env demo/pool extras.
+  verify: ssh ubuntu@$ip journalctl -u lchat-router -n 40 --no-pager | grep -i wildcard
+  then:   land the compute.tf PR if it changed for this rebuild, and
+          ./deploy/ops ledger "rebuilt the dev-mesh Dublin box"
 EOF
   ;;
 
