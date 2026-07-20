@@ -562,7 +562,16 @@ struct StockChatFeed: UIViewRepresentable {
             if bounds.size != lastSize, lastSize != .zero {
                 wasAtBottomBeforeResize = coordinator?.atBottomNow ?? false
             }
-            super.layoutSubviews()
+            // Cell placement must NEVER animate on ambient transactions: a
+            // layout pass reached from inside a SwiftUI animated update (the
+            // glass overlays' measurement probes, safe-area changes, any
+            // withAnimation upstream) inherits that CA transaction, and
+            // materialising cells visibly BOUNCE into place instead of just
+            // being a scrolling list. Deliberate motion here is scroll
+            // animation (contentOffset), which this does not touch.
+            UIView.performWithoutAnimation {
+                super.layoutSubviews()
+            }
             if bounds.size != lastSize {
                 let hadSize = lastSize != .zero
                 lastSize = bounds.size
