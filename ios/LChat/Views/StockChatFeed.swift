@@ -131,12 +131,20 @@ struct StockChatFeed: UIViewRepresentable {
         // ---- construction ---------------------------------------------------
 
         func build() -> UICollectionView {
-            let size = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1),
-                                              heightDimension: .estimated(60))
-            let item = NSCollectionLayoutItem(layoutSize: size)
-            let group = NSCollectionLayoutGroup.vertical(layoutSize: size, subitems: [item])
-            let layout = UICollectionViewCompositionalLayout(
-                section: NSCollectionLayoutSection(group: group))
+            // A MEASURED layout — no estimated self-sizing anywhere. The
+            // estimate→real correction machinery was the whole night's
+            // symptom generator (cells bouncing/flying/snapping into place as
+            // they materialised, opens drifting off the bottom): rows are
+            // measured up front against the real width and the layout only
+            // ever places exact frames, so there is nothing to correct.
+            let layout = FeedMeasuredLayout()
+            layout.heightFor = { [weak self] item, width in
+                self?.height(for: item, width: width) ?? 60
+            }
+            layout.itemAt = { [weak self] index in
+                guard let self, let ds = self.dataSource else { return nil }
+                return ds.itemIdentifier(for: IndexPath(item: index, section: 0))
+            }
 
             let cv = StockFeedCollectionView(frame: .zero, collectionViewLayout: layout)
             cv.coordinator = self
@@ -159,46 +167,105 @@ struct StockChatFeed: UIViewRepresentable {
 
             let registration = UICollectionView.CellRegistration<UICollectionViewCell, FeedItem> {
                 [weak self] cell, _, item in
-                guard let self else { return }
-                switch item {
-                case .typing:
-                    let label = self.configKey.isGroup ? typingSummary(self.typingNames) : nil
-                    cell.contentConfiguration = UIHostingConfiguration {
-                        FeedTypingRow(label: label, themeName: self.hooks.themeName,
-                                      chatFontSize: self.hooks.chatFontSize)
-                    }.margins(.all, 0)
-                case .message(let id):
-                    guard let idx = self.index(of: id) else {
-                        cell.contentConfiguration = nil
-                        return
-                    }
-                    let m = self.current[idx]
-                    let prev = idx > 0 ? self.current[idx - 1] : nil
-                    let level = FeedLab.level
-                    if (1...3).contains(level) {
-                        cell.contentConfiguration = UIHostingConfiguration {
-                            FeedLabRow(message: m, previous: prev,
-                                       hooks: self.hooks, level: level)
-                                .id(m.id)
-                        }.margins(.all, 0)
-                    } else {
-                        cell.contentConfiguration = UIHostingConfiguration {
-                            FeedMessageRow(message: m, previous: prev,
-                                           hooks: self.hooks, interaction: self.interaction,
-                                           includeActions: level == 0)
-                                // Identity pins to the message so cell reuse
-                                // mounts fresh instead of morph-animating one
-                                // message's tree into another's.
-                                .id(m.id)
-                        }.margins(.all, 0)
-                    }
-                }
+                // One configuration builder for the live cell AND the sizing
+                // pass (height(for:)) — measured frames and rendered rows can
+                // never disagree.
+                cell.contentConfiguration = self?.rowConfiguration(for: item)
             }
             dataSource = UICollectionViewDiffableDataSource<Int, FeedItem>(collectionView: cv) {
                 cv, indexPath, item in
                 cv.dequeueConfiguredReusableCell(using: registration, for: indexPath, item: item)
             }
             return cv
+        }
+
+        private func rowConfiguration(for item: FeedItem) -> (any UIContentConfiguration)? {
+            switch item {
+            case .typing:
+                let label = configKey.isGroup ? typingSummary(typingNames) : nil
+                return UIHostingConfiguration {
+                    FeedTypingRow(label: label, themeName: hooks.themeName,
+                                  chatFontSize: hooks.chatFontSize)
+                }.margins(.all, 0)
+            case .message(let id):
+                guard let idx = index(of: id) else { return nil }
+                let m = current[idx]
+                let prev = idx > 0 ? current[idx - 1] : nil
+                let level = FeedLab.level
+                if (1...3).contains(level) {
+                    return UIHostingConfiguration {
+                        FeedLabRow(message: m, previous: prev,
+                                   hooks: hooks, level: level)
+                            .id(m.id)
+                    }.margins(.all, 0)
+                }
+                return UIHostingConfiguration {
+                    FeedMessageRow(message: m, previous: prev,
+                                   hooks: rowHooks(for: m), interaction: interaction,
+                                   includeActions: level == 0)
+                        // Identity pins to the message so cell reuse mounts
+                        // fresh instead of morph-animating one message's tree
+                        // into another's.
+                        .id(m.id)
+                }.margins(.all, 0)
+            }
+        }
+
+        // The per-row hooks: unfurl resolutions re-measure their row — the
+        // measured layout can't see content growing inside a hosted view.
+        // peekUnfurl makes the RE-measure include the now-cached card.
+        private func rowHooks(for m: ChatFeedModel.Message) -> FeedHooks {
+            var h = hooks
+            let id = m.id
+            let base = hooks.unfurl
+            h.unfurl = { [weak self] url in
+                let card = await base(url)
+                if card != nil { self?.rowGrewLate(id) }
+                return card
+            }
+            return h
+        }
+
+        // ---- measured heights ----------------------------------------------
+
+        private var heights: [FeedItem: CGFloat] = [:]
+        private var measuredWidth: CGFloat = 0
+        private let sizingCell = UICollectionViewCell()
+
+        fileprivate func height(for item: FeedItem, width: CGFloat) -> CGFloat {
+            guard width > 0 else { return 60 } // pre-layout probe; never rendered
+            if width != measuredWidth {
+                heights.removeAll()
+                measuredWidth = width
+            }
+            if let h = heights[item] { return h }
+            guard let config = rowConfiguration(for: item) else { return 0 }
+            sizingCell.contentConfiguration = config
+            let h = ceil(sizingCell.systemLayoutSizeFitting(
+                CGSize(width: width, height: UIView.layoutFittingCompressedSize.height),
+                withHorizontalFittingPriority: .required,
+                verticalFittingPriority: .fittingSizeLevel).height)
+            heights[item] = h
+            return h
+        }
+
+        // A row's content resolved something AFTER its measurement (an unfurl
+        // card). Re-measure; only a REAL height change touches the layout —
+        // which also breaks the sizing-pass-fires-unfurl feedback loop.
+        private func rowGrewLate(_ id: Int64) {
+            let item = FeedItem.message(id)
+            guard let cv = collectionView, dataSource != nil,
+                  let old = heights[item] else { return }
+            heights[item] = nil
+            let new = height(for: item, width: measuredWidth)
+            guard abs(new - old) > 0.5 else { return }
+            var snap = dataSource.snapshot()
+            guard snap.itemIdentifiers.contains(item) else { return }
+            snap.reconfigureItems([item])
+            dataSource.apply(snap, animatingDifferences: false)
+            cv.collectionViewLayout.invalidateLayout()
+            // At the tail the latch re-lands the bottom next pass, so a card
+            // that grew the newest row stays visible (the old unfurl re-pin).
         }
 
         func subscribe() {
@@ -291,6 +358,7 @@ struct StockChatFeed: UIViewRepresentable {
             } else if !names.isEmpty {
                 var snap = dataSource.snapshot()
                 if snap.itemIdentifiers.contains(.typing) {
+                    heights[.typing] = nil
                     snap.reconfigureItems([.typing])
                     dataSource.apply(snap, animatingDifferences: false)
                 }
@@ -320,6 +388,7 @@ struct StockChatFeed: UIViewRepresentable {
                 }
             }
             lastPairs = pairs
+            for item in changed { heights[item] = nil }
             snap.reconfigureItems(changed)
 
             guard firstApplyDone else {
@@ -358,9 +427,11 @@ struct StockChatFeed: UIViewRepresentable {
 
         func reconfigureAll() {
             guard dataSource != nil else { return }
+            heights.removeAll()
             var snap = dataSource.snapshot()
             snap.reconfigureItems(snap.itemIdentifiers)
             dataSource.apply(snap, animatingDifferences: false)
+            collectionView?.collectionViewLayout.invalidateLayout()
         }
 
         // ---- scrolling ------------------------------------------------------
@@ -483,7 +554,12 @@ struct StockChatFeed: UIViewRepresentable {
         private var keyboardUp = false
 
         fileprivate func setOverlays(top: CGFloat, bottom: CGFloat) {
-            guard top != topOverlay || bottom != bottomOverlay else { return }
+            // Deadband, not equality: the glass overlays are measured by
+            // SwiftUI probes and arrive with sub-point jitter across renders.
+            // Every inset write invalidates the WHOLE compositional layout —
+            // jitter-driven writes mid-scroll were the correction storm that
+            // read as bouncing (animated) and then jank (suppressed).
+            guard abs(top - topOverlay) > 0.5 || abs(bottom - bottomOverlay) > 0.5 else { return }
             topOverlay = top
             bottomOverlay = bottom
             updateInsets()
@@ -584,5 +660,75 @@ struct StockChatFeed: UIViewRepresentable {
             }
             coordinator?.stickPinIfNeeded()
         }
+    }
+}
+
+
+// The measured layout: a single column of EXACT frames from the coordinator's
+// height cache — no estimated self-sizing, so nothing ever corrects, and
+// nothing corrects means nothing bounces, flies, or snaps while scrolling.
+// prepare() is a running sum (O(rows), plain arithmetic); queries binary-search
+// the y-sorted frames.
+final class FeedMeasuredLayout: UICollectionViewLayout {
+    var heightFor: ((StockChatFeed.FeedItem, CGFloat) -> CGFloat)!
+    var itemAt: ((Int) -> StockChatFeed.FeedItem?)!
+    private var frames: [CGRect] = []
+    private var contentHeight: CGFloat = 0
+
+    override func prepare() {
+        super.prepare()
+        guard let cv = collectionView else { return }
+        let width = cv.bounds.width
+        let count = cv.numberOfItems(inSection: 0)
+        frames.removeAll(keepingCapacity: true)
+        frames.reserveCapacity(count)
+        var y: CGFloat = 0
+        for i in 0..<count {
+            let h = itemAt(i).map { heightFor($0, width) } ?? 0
+            frames.append(CGRect(x: 0, y: y, width: width, height: h))
+            y += h
+        }
+        contentHeight = y
+    }
+
+    override var collectionViewContentSize: CGSize {
+        CGSize(width: collectionView?.bounds.width ?? 0, height: contentHeight)
+    }
+
+    override func layoutAttributesForElements(in rect: CGRect) -> [UICollectionViewLayoutAttributes]? {
+        guard !frames.isEmpty else { return [] }
+        var lo = 0, hi = frames.count - 1, start = frames.count
+        while lo <= hi {
+            let mid = (lo + hi) / 2
+            if frames[mid].maxY >= rect.minY {
+                start = mid
+                hi = mid - 1
+            } else {
+                lo = mid + 1
+            }
+        }
+        var out: [UICollectionViewLayoutAttributes] = []
+        var i = start
+        while i < frames.count, frames[i].minY <= rect.maxY {
+            out.append(attributes(at: i))
+            i += 1
+        }
+        return out
+    }
+
+    override func layoutAttributesForItem(at indexPath: IndexPath) -> UICollectionViewLayoutAttributes? {
+        guard indexPath.item < frames.count else { return nil }
+        return attributes(at: indexPath.item)
+    }
+
+    private func attributes(at index: Int) -> UICollectionViewLayoutAttributes {
+        let a = UICollectionViewLayoutAttributes(forCellWith: IndexPath(item: index, section: 0))
+        a.frame = frames[index]
+        return a
+    }
+
+    // Height changes (keyboard, composer) never re-measure; width changes do.
+    override func shouldInvalidateLayout(forBoundsChange newBounds: CGRect) -> Bool {
+        newBounds.width != collectionView?.bounds.width
     }
 }

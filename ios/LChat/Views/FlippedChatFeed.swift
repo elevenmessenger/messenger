@@ -69,6 +69,9 @@ struct FeedHooks {
     var onFileTap: (Attachment) -> Void
     var onVideoTap: (Attachment, CGRect) -> Void
     var unfurl: (URL) async -> LinkPreview?
+    // Synchronous unfurl-cache peek — height pre-measurement must see an
+    // already-resolved card (.some(nil) = known-empty; nil = not fetched).
+    var peekUnfurl: (URL) -> LinkPreview?? = { _ in nil }
     var startReply: (ChatFeedModel.Message) -> Void
 }
 
@@ -970,7 +973,8 @@ struct FeedMessageRow: View {
                           onVideoTap: hooks.onVideoTap,
                           downloading: interaction.blobDownload,
                           actions: includeActions ? hooks.actions(message) : nil,
-                          unfurl: hooks.unfurl)
+                          unfurl: hooks.unfurl,
+                          peekUnfurl: hooks.peekUnfurl)
                 .environment(\.chatFontSize, hooks.chatFontSize)
             if !message.mine { Spacer(minLength: 40) }
         }
