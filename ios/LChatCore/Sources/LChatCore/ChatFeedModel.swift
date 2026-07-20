@@ -877,9 +877,16 @@ public final class ChatFeedModel: ObservableObject {
               Date().timeIntervalSince(lastOlderLoad) > 0.5,
               let oldest = messages.first?.id else { return }
         loadingOlder = true
+        // The scroll-back stall's fold half (#1211): fetch + decrypt + merge.
+        // The layout storm the publish triggers lands in the frames AFTER this
+        // span — the hitch recorder owns that side; adjacency in the ledger
+        // ties them together.
+        let span = Perf.begin("feed.loadOlder", slowMs: 1000)
+        var folded = 0
         defer {
             loadingOlder = false
             lastOlderLoad = Date()
+            span.end("\(folded) rows")
         }
         let rows = await api.messagesBefore(thread: threadID, before: oldest)
         guard !rows.isEmpty else {
@@ -887,6 +894,7 @@ public final class ChatFeedModel: ObservableObject {
             status = "beginning of chat · \(messages.count) messages"
             return
         }
+        folded = rows.count
         await foldPageDetached(rows)
         status = "\(messages.count) messages"
     }
