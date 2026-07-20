@@ -1238,6 +1238,31 @@ select:disabled { opacity: 0.5; cursor: default; }
   0%, 100% { background: transparent; }
   25% { background: color-mix(in srgb, var(--accent) 16%, transparent); }
 }
+/* Search landing (searchui.js): the found bubble pops up and waves — a small
+   lift with a side-to-side tilt, like the one in the crowd who spotted you —
+   then settles. Rides over .flash's row tint (still the "which row" cue);
+   pivot at the bubble's foot so it waves rather than spins. */
+.msg.search-wave .bubble {
+  animation: search-wave 1.2s ease-in-out;
+  transform-origin: 50% 100%;
+}
+@keyframes search-wave {
+  0%, 100% { transform: none; }
+  12% { transform: translateY(-6px) rotate(-3deg); }
+  28% { transform: translateY(-7px) rotate(3deg); }
+  44% { transform: translateY(-6px) rotate(-3deg); }
+  60% { transform: translateY(-7px) rotate(2deg); }
+  78% { transform: translateY(-3px) rotate(0deg); }
+}
+/* Reduced motion: no movement — the dashed ring the wave replaced, fading
+   away on its own. (After the base rule so it wins on equal specificity.) */
+@media (prefers-reduced-motion: reduce) {
+  .msg.search-wave .bubble { animation: search-found 2s ease forwards; }
+  @keyframes search-found {
+    0%, 50% { outline: 2px dashed var(--accent); outline-offset: 3px; }
+    100% { outline: 2px dashed transparent; outline-offset: 3px; }
+  }
+}
 /* ---- reply-thread view (apps/chat.js): tap a quote or a "N Replies" tally and
    the thread lifts over the transcript, iMessage-style — the root pinned on
    top, its replies below, the real composer beneath staged to the root. The

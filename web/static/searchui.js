@@ -342,4 +342,18 @@ async function jumpToMessage(tid, sid) {
     if (target) target.tabIndex = -1;
     focusEl.focus({ preventScroll: true });
   }
+  if (target) {
+    // The found message waves from the crowd (.search-wave: a lift + tilt on
+    // the bubble over .flash's row tint; reduced motion gets a fading dashed
+    // ring). Remove-reflow-add restarts it when the same message is found
+    // again; the name check keeps .flash's earlier end from cutting it short.
+    target.classList.remove("search-wave");
+    void target.offsetWidth;
+    target.classList.add("search-wave");
+    target.addEventListener("animationend", function unwave(ev) {
+      if (ev.animationName !== "search-wave" && ev.animationName !== "search-found") return;
+      target.classList.remove("search-wave");
+      target.removeEventListener("animationend", unwave);
+    });
+  }
 }
