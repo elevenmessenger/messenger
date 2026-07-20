@@ -49,7 +49,9 @@ root="$(CDPATH= cd -- "$here/.." && pwd)"
 . "$here/vault-items.sh"
 
 # The boxes, as committed in docs/multi-edge-dev-cutover.md. The Dublin key is
-# per-machine and never vaulted; ssh falls back to ~/.ssh/config if it's absent.
+# the SHARED box key (comment `eleven-dev-box` — box-named, not personal),
+# never vaulted: copies live only on operator machines. ssh falls back to
+# ~/.ssh/config if it's absent.
 BOX_IE="${LCHAT_DEV_BOX_IE:-ubuntu@54.154.95.205}"
 BOX_FI="${LCHAT_DEV_BOX_FI:-root@157.180.123.183}"
 KEY_IE="$HOME/.ssh/eleven-dev-box"
@@ -372,7 +374,8 @@ rebuild)
   # A fresh box trusts exactly one key — make sure it will be one you hold.
   # Generating is safe (refuses to overwrite); committing it is the PR's job.
   if [ ! -f "$KEY_IE" ]; then
-    echo "ops dev: no $KEY_IE — generating one (per-machine, never vaulted)"
+    echo "ops dev: no $KEY_IE — generating a fresh box key (never vaulted; the"
+    echo "  rebuilt box trusts it alone, so share it with the other operators)"
     ssh-keygen -q -t ed25519 -N '' -C eleven-dev-box -f "$KEY_IE"
   fi
   mypub="$(ssh-keygen -y -f "$KEY_IE" | awk '{print $1" "$2}')"

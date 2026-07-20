@@ -239,14 +239,15 @@ check_fleet() {
 check_dev() {
   head_ "Dev mesh (Dublin + Helsinki)"
 
-  # The Dublin box authorises exactly one key, committed in compute.tf. Compare
-  # against it so a wrong-key situation reads as a wrong key, not a timeout.
+  # The Dublin box authorises exactly one key, committed in compute.tf: the
+  # SHARED box key (its comment is the box's name, not a person's) — created
+  # at provisioning, never vaulted, so copies exist only on operator machines.
   keyfile="$HOME/.ssh/eleven-dev-box"
   if [ -f "$keyfile" ]; then
     ok "eleven-dev-box key present"
   else
     bad "no $keyfile"
-    fix "per-machine key, never vaulted — ask the operator who provisioned it"
+    fix "the shared dev-box key — not in any vault; ask an operator who holds it"
   fi
 
   # What `ops dev deploy` actually needs: a working SSH session to each box.
