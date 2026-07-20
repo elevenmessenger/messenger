@@ -546,9 +546,9 @@ connect over the wg admin tunnel, `172.22.22.0/24`). Two halves:
   `web/status/ssh-operators.json`; an unmapped fingerprint publishes as
   `unknown key` — deliberately render-worthy, an unexplained key is the
   signal the page exists to surface. The collector is **deliberately
-  standalone** from `deploy/status-publish.sh` (the box's copy of that script
-  has diverged from main and is not forced to reconcile for this): it uploads
-  its own outputs with the same status-publisher creds (`/data/status.env`).
+  standalone** from `deploy/status-publish.sh` (it uploads its own outputs with
+  the same status-publisher creds, `/data/status.env`, on its own timer — so a
+  publish-script change never gates the ledger).
 - **The human "why" — PR-reviewed entry files.** One JSON per entry in
   `web/status/ssh/` (changelog-style — parallel PRs never conflict):
   `{date, operator, window, why, refs}`. **The convention: any session,
@@ -694,20 +694,28 @@ without touching the box, S3, or the network — no `:22` probe, no upload.
    completion key), and `STATUS_DNSIMPLE_TOKEN=…` + `STATUS_DNSIMPLE_ACCOUNT=…`
    (a DNSimple account API token — read-only use here, never echoed — plus
    the numeric account id). `chown lchat:lchat`, `chmod 0600`.
-3. **Pages on the box**: the viewer `.html` pages, the shared `status.css`, and
-   the static page scripts (`waterfall.js`) ride the binary — `lchat bootstrap`
-   (or `bootstrap --collectors-only`) writes them all into
-   `/opt/lchat/status-pages/`, so there's no scp for them. Only the data JSON +
-   icon still copy in (`economics.json`, `funding.json`, `carbon.json`,
+3. **Pages + the publish script on the box**: the viewer `.html` pages, the
+   shared `status.css`, the static page scripts (`waterfall.js`), AND the main
+   `status-publish.sh` itself all ride the binary — `lchat bootstrap` (or
+   `bootstrap --collectors-only`) writes them into `/opt/lchat/status-pages/`
+   (pages) and `/opt/lchat/status-publish.sh` (the script), so there's no scp
+   for them, and the script's per-page upload set can't drift stale on the box
+   (that drift is how funding + roadmap uploads went missing — fixed by
+   embedding the script alongside the other collectors, 2026-07-20). So a new
+   page = add the `.html` to `web/status/` + its `upload` line in
+   `deploy/status-publish.sh`, and a release carrying both + a
+   `bootstrap --collectors-only` is the whole deploy. Only the data JSON + icon
+   still copy in (`economics.json`, `funding.json`, `carbon.json`,
    `contributors.json`, `security.json`, `icon-192.png`) — those are
    generated/asset files, deliberately not embedded. Post-hardening note for
    those copies: the dir is group-writable for `lchat-operators`, but the
    *files* in it aren't — replace by scp-ing to `<name>.new` and `mv`-ing over
    (directory write allows the rename). `status.css` is the shared stylesheet
    every page links (uploaded before the pages by the publish script).
-4. **Install the timer**: `scp deploy/status-publish.sh root@<box>:/opt/lchat/`
-   then `ssh root@<box> /opt/lchat/status-publish.sh install`. The unit runs
-   as the `lchat` user (least privilege: registry + cloud env are lchat-owned;
+4. **Install the timer** (first stand-up only — the script itself now rides the
+   binary, so this is just its systemd unit): `/opt/lchat/status-publish.sh
+   install` (run once via a root path at bootstrap). The unit runs as the
+   `lchat` user (least privilege: registry + cloud env are lchat-owned;
    `systemctl is-active` / `ss` are unprivileged; the journal read rides
    `SupplementaryGroups=systemd-journal`).
 5. **Verify**: `systemctl list-timers lchat-status.timer`,
