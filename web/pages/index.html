@@ -168,7 +168,12 @@
         </div>
       </header>
       <div class="chat-search hidden" id="chat-search">
-        <input type="search" id="chat-filter" placeholder="Search chats" aria-label="Search chats" autocomplete="off" />
+        <!-- Combobox semantics for the message-results dropdown: focus stays
+             here while aria-activedescendant tracks the highlighted row
+             (searchui.js). aria-controls targets the lazily-built listbox. -->
+        <input type="search" id="chat-filter" placeholder="Search chats" aria-label="Search chats" autocomplete="off"
+               role="combobox" aria-autocomplete="list" aria-haspopup="listbox" aria-expanded="false"
+               aria-controls="msg-results-list" />
         <!-- List filters: online-only + People/Bots/Apps categories (shell.js). -->
         <div class="menu-wrap">
           <button type="button" id="filter-btn" class="icon-btn filter-btn" aria-label="Filter chats" title="Filter chats"
@@ -187,10 +192,15 @@
           </div>
         </div>
       </div>
-      <!-- Message search results (#586, shell.js): filled while the search box
-           holds a query; each row jumps to the message in its thread. Inline in
-           the sidebar — occupies layout space, never floats. -->
-      <div class="msg-results hidden" id="msg-results" role="region" aria-label="Message search results"></div>
+      <!-- Message search results (#586, searchui.js): filled while the search
+           box holds a query; each row jumps to the message in its thread. A
+           dropdown under the search bar, floating over the thread list like the
+           filter menu beside it (the never-float rule covers toasts/nudges, not
+           a user-invoked, transient surface); the zero-height anchor keeps it
+           out of the sidebar column's flow. -->
+      <div class="msg-results-anchor">
+        <div class="msg-results hidden" id="msg-results" role="region" aria-label="Message search results"></div>
+      </div>
       <!-- Inline passkey-backup nudge (backup.js fills it in). It occupies layout
            space in the sidebar — never a floating toast. -->
       <div class="backup-banner hidden" id="backup-banner"></div>
