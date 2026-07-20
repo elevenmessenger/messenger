@@ -1,0 +1,9 @@
+{
+  "date": "2026-07-20",
+  "operator": "Paul Campbell",
+  "window": "14:45–15:20 UTC (approx)",
+  "why": "Staged and deployed branch builds to a per-session canary (test-search-dropdown.11ch.at, pinned) while iterating the message-search dropdown; removed the canary after the work merged.",
+  "refs": [
+    "https://github.com/elevenmessenger/messenger/pull/1193"
+  ]
+}
