@@ -23,7 +23,7 @@ export function wireSearch(deps) {
 // Search over the local store: rows decrypt lazily into an in-MEMORY index
 // (search.js — never written anywhere), then queries are instant scans.
 // Everything is local; the query never leaves the device. Results render in
-// the sidebar (#msg-results) below the name-filtered chat list; a row jumps
+// a dropdown under the search box (#msg-results); a row jumps
 // to the message in its thread. "Search earlier messages" walks incomplete
 // threads' full history into the store (runBackfill), streaming new hits in,
 // cancellable — the #228 time machine.
@@ -47,17 +47,6 @@ function searchableThreads() {
 let searchSeq = 0;
 let searchTimer = null;
 let searchBackfill = null; // { controller } while the deep walk runs
-let searchActiveTarget = null; // .msg element carrying the sticky .search-active highlight
-let searchActiveHitKey = null; // "tid:sid" of the currently jumped-to result, for row styling
-
-// Sticky highlight is separate from .flash (which always fades on its own):
-// it stays on the jumped-to message until another result is picked or the
-// search ends, at which point this clears it.
-function clearSearchHighlight() {
-  if (searchActiveTarget) searchActiveTarget.classList.remove("search-active");
-  searchActiveTarget = null;
-  searchActiveHitKey = null;
-}
 
 export function scheduleMessageSearch(query) {
   clearTimeout(searchTimer);
@@ -70,11 +59,72 @@ export function scheduleMessageSearch(query) {
     searchSeq++;
     box.classList.add("hidden");
     box.textContent = "";
-    clearSearchHighlight();
     return;
   }
   searchTimer = setTimeout(() => runMessageSearch(query), 250);
 }
+
+// Ending the search goes through the real input path — value cleared plus an
+// input event — so the name-filtered chat list resets in the same breath
+// (shell.js owns that wiring) and scheduleMessageSearch hides the dropdown.
+function clearSearch(refocus) {
+  const filter = document.getElementById("chat-filter");
+  if (!filter) return;
+  filter.value = "";
+  filter.dispatchEvent(new Event("input", { bubbles: true }));
+  if (refocus) filter.focus();
+}
+
+// Scaffold rebuilds can remove the node holding focus; when that happens
+// (focus fell to <body>) hand it back to the search box rather than stranding
+// a keyboard user at the top of the document.
+function rescueFocus() {
+  if (document.activeElement !== document.body) return;
+  const filter = document.getElementById("chat-filter");
+  if (filter) filter.focus();
+}
+
+// The dropdown dismisses like the filter menu beside it: a click anywhere
+// outside the search bar and the results ends the search. (A pick ends it
+// too — the row's own onclick — before this listener sees the click.)
+document.addEventListener("click", (e) => {
+  const box = document.getElementById("msg-results");
+  if (!box || box.classList.contains("hidden")) return;
+  const bar = document.getElementById("chat-search");
+  if (box.contains(e.target) || (bar && bar.contains(e.target))) return;
+  clearSearch(false);
+});
+
+// Keyboard: ArrowDown from the search box walks into the results, Down/Up
+// move through them (the footer affordance included), Up off the top returns
+// to the box, and Escape ends the search from anywhere in it. Rows are real
+// buttons, so Enter/Space and Tab already behave.
+document.addEventListener("keydown", (e) => {
+  const box = document.getElementById("msg-results");
+  if (!box || box.classList.contains("hidden")) return;
+  const filter = document.getElementById("chat-filter");
+  const inBox = box.contains(e.target);
+  if (e.key === "Escape" && (inBox || e.target === filter)) {
+    e.preventDefault();
+    clearSearch(true);
+    return;
+  }
+  if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+  const items = [...box.querySelectorAll("button")];
+  if (e.target === filter) {
+    if (e.key === "ArrowDown" && items.length) {
+      e.preventDefault();
+      items[0].focus();
+    }
+    return;
+  }
+  if (!inBox) return;
+  const i = items.indexOf(e.target);
+  if (i < 0) return;
+  e.preventDefault();
+  if (e.key === "ArrowUp") (i ? items[i - 1] : filter || items[0]).focus();
+  else if (items[i + 1]) items[i + 1].focus();
+});
 
 async function runMessageSearch(query) {
   const mySeq = ++searchSeq;
@@ -118,6 +168,10 @@ function renderSearchResults(query) {
   // The deep walk's narration shares the single live region — one voice.
   if (searchBackfill) statusText += ` · ${searchBackfill.progress}`;
   if (s.status.textContent !== statusText) s.status.textContent = statusText;
+  // Streaming renders rebuild the list; if focus is on a row, follow it to
+  // the same hit in the new list so arrow-walking survives a repaint.
+  const focused = document.activeElement;
+  const focusKey = focused && focused.classList.contains("msg-result") ? focused.dataset.key : null;
   s.list.textContent = "";
   for (const h of hits) {
     const row = document.createElement("button");
@@ -136,14 +190,19 @@ function renderSearchResults(query) {
     snip.className = "msg-result-snippet";
     snip.textContent = snippetFor(h.text, query);
     row.append(top, snip);
-    const key = `${h.tid}:${h.id}`;
-    if (key === searchActiveHitKey) row.classList.add("active");
+    row.dataset.key = `${h.tid}:${h.id}`; // focus-follow across streamed rebuilds
     row.onclick = () => {
-      searchActiveHitKey = key;
-      for (const r of s.list.children) r.classList.toggle("active", r === row);
+      // A pick ends the search — dropdown closed, chat list unfiltered —
+      // then lands on the message; scrollToMessage's flash marks the spot
+      // (no sticky highlight to outlive a search that's already over).
+      clearSearch(false);
       jumpToMessage(h.tid, h.id);
     };
     s.list.appendChild(row);
+  }
+  if (focusKey) {
+    const again = [...s.list.children].find((r) => r.dataset.key === focusKey);
+    if (again) again.focus();
   }
   renderSearchFooter(query);
 }
@@ -156,6 +215,7 @@ async function renderSearchFooter(query) {
   if (!s) return;
   if (searchBackfill) {
     s.footer.replaceChildren(searchBackfill.cancel);
+    rescueFocus();
     return;
   }
   const mySeq = searchSeq;
@@ -165,14 +225,19 @@ async function renderSearchFooter(query) {
     if (!mark || !mark.complete) incomplete.push(t.id);
   }
   if (mySeq !== searchSeq || searchBackfill) return; // superseded meanwhile
+  const hadFocus = s.footer.contains(document.activeElement);
   s.footer.textContent = "";
-  if (!incomplete.length) return;
+  if (!incomplete.length) {
+    rescueFocus();
+    return;
+  }
   const btn = document.createElement("button");
   btn.type = "button";
   btn.className = "msg-result-deeper";
   btn.textContent = "Search earlier messages…";
   btn.onclick = () => startDeepSearch(query, incomplete);
   s.footer.replaceChildren(btn);
+  if (hadFocus) btn.focus(); // the affordance keeps focus across its own rebuild
 }
 
 async function startDeepSearch(query, threadIds) {
@@ -184,7 +249,8 @@ async function startDeepSearch(query, threadIds) {
   cancel.textContent = "Stop searching";
   cancel.onclick = () => controller.abort();
   searchBackfill = { controller, cancel, progress: "Searching…" };
-  renderSearchResults(query); // swaps the footer button for Stop
+  renderSearchResults(query); // swaps the footer button for Stop (sync up to the footer's first await)
+  cancel.focus(); // the deeper-button press continues on the walk's one control
   try {
     for (const tid of threadIds) {
       if (controller.signal.aborted) break;
@@ -242,9 +308,6 @@ async function jumpToMessage(tid, sid) {
   // an offscreen control). The bubble itself takes it; a deleted/never-found
   // target falls back to the composer.
   const target = feed.querySelector(`.msg[data-id="${sid}"]`);
-  if (searchActiveTarget && searchActiveTarget !== target) searchActiveTarget.classList.remove("search-active");
-  searchActiveTarget = target;
-  if (target) target.classList.add("search-active");
   const focusEl = target || document.querySelector(".chatapp-root .composer .composer-input");
   if (focusEl) {
     if (target) target.tabIndex = -1;
