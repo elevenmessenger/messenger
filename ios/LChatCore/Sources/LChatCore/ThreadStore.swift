@@ -239,6 +239,12 @@ public final class ThreadStore: ObservableObject {
         }
         for (tid, mark) in folded.readMarks {
             serverReadMarks[tid] = max(serverReadMarks[tid] ?? 0, mark)
+            // Forward-only fold into the device-local watermark. Moved here from
+            // the detached fold() so every UserDefaults write stays on the main
+            // actor (see fold()); mark == 0 means the server had no watermark.
+            if mark > ReadState.lastSeen(instance: instance.id, thread: tid) {
+                ReadState.setLastSeen(instance: instance.id, thread: tid, at: mark)
+            }
         }
         // A zero-thread fetch against rows we already hold is almost certainly
         // a failed/offline fetch (the API calls degrade to empty) — keep what
@@ -495,15 +501,17 @@ public final class ThreadStore: ObservableObject {
             let lastAt = t.last_at ?? 0
             // Fold the server's read watermark (advanced by ANY of this user's
             // devices) into the local one — reading a chat on the phone clears
-            // the dot here too. Forward-only, like the server: a stale local
-            // value advances, a newer one (this device read something the
-            // server hasn't confirmed yet) stands. (ReadState is UserDefaults —
-            // thread-safe here; serverReadMarks is main-actor state, so the raw
-            // value rides back in Folded.readMarks instead.)
+            // the dot here too. The raw value rides back in Folded.readMarks;
+            // the actual ReadState (UserDefaults) write — forward-only, like the
+            // server: a stale local value advances, a newer one this device set
+            // stands — happens back on the MAIN ACTOR in refresh(), never here.
+            // fold() runs on a detached thread, and UserDefaults is NOT safe
+            // against concurrent writes from another thread: a background write
+            // racing a main-thread one (e.g. IntegrityMonitor's save) corrupts
+            // CFPrefs' internal hash mid-encode → CFBasicHash crash. Keep every
+            // UserDefaults write on the main actor. (serverReadMarks is likewise
+            // main-actor state.)
             readMarks[t.id] = t.last_read_at ?? 0
-            if let sm = t.last_read_at, sm > ReadState.lastSeen(instance: instance.id, thread: t.id) {
-                ReadState.setLastSeen(instance: instance.id, thread: t.id, at: sm)
-            }
             // Park the key + decrypted title for the notification extension: a
             // push's ciphertext is decrypted on-device against this store —
             // plus the NICKNAMED members' names, so banners speak MY names for

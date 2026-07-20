@@ -2,8 +2,15 @@
 // twin of integrity.js's createIntegrity. Polls GET /api/checkpoints, verifies
 // each new checkpoint, remembers the verified head, and compares gossiped peer
 // heads to detect forks/rollback/withholding. @MainActor + single-process, so
-// (unlike the web's multi-tab localStorage) there is no cross-writer race to
-// guard — the feed and the poll timer are the same actor.
+// (unlike the web's multi-tab localStorage) the monitor never races ITSELF —
+// the feed and the poll timer are the same actor. It does NOT follow that its
+// UserDefaults persistence is race-free: UserDefaults.standard is a
+// process-global store shared with other writers (e.g. ThreadStore's read
+// watermark), so every writer of it must stay on the main actor or a
+// background write will corrupt CFPrefs mid-encode. Two rules keep that true
+// here: this class is @MainActor (so save() runs on main), and folding a whole
+// page of history coalesces into ONE save via withCoalescedSave (below) rather
+// than a per-message burst of main-thread writes.
 //
 // Detection only in this slice: alerts are recorded and published; how they
 // surface (the failure banner, /integrity) is the UI layer. `onAlert` fires
@@ -70,6 +77,12 @@ public final class IntegrityMonitor: ObservableObject {
 
     private var state: IntegrityState
 
+    // Coalesced-save scope (see withCoalescedSave): while deferring, save()
+    // just flags the state dirty and returns; the flush happens once when the
+    // outermost scope exits.
+    private var saveDeferred = false
+    private var saveDirty = false
+
     public init(store: IntegrityStore, now: @escaping () -> Int64 = { Int64(Date().timeIntervalSince1970 * 1000) }) {
         self.store = store
         self.now = now
@@ -107,6 +120,24 @@ public final class IntegrityMonitor: ObservableObject {
         }
         save()
         return v
+    }
+
+    /// Run `body` with the per-call UserDefaults writes coalesced into a single
+    /// save at the end. Folding a page of history calls gossipIn once per
+    /// decrypted message; without this each call would re-encode and rewrite the
+    /// whole state blob to UserDefaults on the main thread — a burst that both
+    /// wastes work and widens the window for a cross-thread CFPrefs race. Alert
+    /// publishing (recomputeUnresolved / onAlert) still fires per call, so the
+    /// banner reacts immediately; only the disk write is deferred. Re-entrant.
+    public func withCoalescedSave(_ body: () -> Void) {
+        let wasDeferred = saveDeferred
+        saveDeferred = true
+        body()
+        saveDeferred = wasDeferred
+        if !saveDeferred && saveDirty {
+            saveDirty = false
+            save()
+        }
     }
 
     /// recordAlert lets other subsystems (e.g. key-transparency bind-MAC
@@ -322,6 +353,9 @@ public final class IntegrityMonitor: ObservableObject {
 
     private func save() {
         recomputeUnresolved()
+        // Inside a withCoalescedSave scope, defer the actual disk write to the
+        // single flush at scope exit (see withCoalescedSave).
+        if saveDeferred { saveDirty = true; return }
         if let data = try? JSONEncoder().encode(state) { store.saveIntegrity(data) }
     }
 

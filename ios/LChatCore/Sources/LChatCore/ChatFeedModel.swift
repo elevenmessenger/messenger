@@ -1020,9 +1020,13 @@ public final class ChatFeedModel: ObservableObject {
         // Tamper-evidence (history): compare gossip from every message + reaction
         // this page decrypted — the server can route forged messages via
         // catch-up, so history must count too, not just live frames.
-        if integrity != nil {
-            for s in stored { noteGossip(s.payload, own: s.payload.uid == myUserId) }
-            for p in reactionRows { noteGossip(p, own: p.uid == myUserId) }
+        if let integrity {
+            // One coalesced save for the whole page — gossipIn otherwise writes
+            // UserDefaults once per message (see IntegrityMonitor.withCoalescedSave).
+            integrity.withCoalescedSave {
+                for s in stored { noteGossip(s.payload, own: s.payload.uid == myUserId) }
+                for p in reactionRows { noteGossip(p, own: p.uid == myUserId) }
+            }
         }
         if !appEvents.isEmpty {
             for (id, e) in appEvents { groupAppsEvents[id] = e }
