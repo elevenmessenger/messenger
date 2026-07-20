@@ -72,13 +72,20 @@ struct FeedHooks {
     var startReply: (ChatFeedModel.Message) -> Void
 }
 
+// What a feed container owes the screen: the two scroll verbs.
+@MainActor
+protocol FeedScrolling: AnyObject {
+    func pinToBottom(animated: Bool)
+    func scrollTo(id: Int64)
+}
+
 // The screen's handle on the scroll position — jump-to-latest, quote jumps,
-// the search-hit jump. A thin command surface; the coordinator owns the math.
+// the search-hit jump. A thin command surface; the container owns the math.
 @MainActor
 final class FeedScrollController {
-    weak var coordinator: FlippedChatFeed.Coordinator?
-    func scrollToBottom(animated: Bool) { coordinator?.pinToBottom(animated: animated) }
-    func scrollTo(id: Int64) { coordinator?.scrollTo(id: id) }
+    weak var target: (any FeedScrolling)?
+    func scrollToBottom(animated: Bool) { target?.pinToBottom(animated: animated) }
+    func scrollTo(id: Int64) { target?.scrollTo(id: id) }
 }
 
 struct FlippedChatFeed: UIViewRepresentable {
@@ -112,7 +119,7 @@ struct FlippedChatFeed: UIViewRepresentable {
         coordinator.onJumpVisible = onJumpVisible
         coordinator.onFirstLayout = onFirstLayout
         let cv = coordinator.buildCollectionView()
-        controller.coordinator = coordinator
+        controller.target = coordinator
         coordinator.subscribe()
         return cv
     }
@@ -145,7 +152,7 @@ struct FlippedChatFeed: UIViewRepresentable {
     }
 
     @MainActor
-    final class Coordinator: NSObject, UICollectionViewDelegate {
+    final class Coordinator: NSObject, UICollectionViewDelegate, FeedScrolling {
         let model: ChatFeedModel
         let interaction: FeedInteraction
         var hooks: FeedHooks
