@@ -233,6 +233,13 @@ struct FlippedChatFeed: UIViewRepresentable {
                         FeedMessageRow(message: m,
                                        previous: idx > 0 ? self.current[idx - 1] : nil,
                                        hooks: self.hooks, interaction: self.interaction)
+                            // Hosted identity pins to the MESSAGE, not the
+                            // cell: on reuse the hosted tree would otherwise
+                            // UPDATE from one message to another and animate
+                            // the layout diff — bubbles visibly morphing
+                            // mid-scroll. A new identity mounts fresh instead
+                            // (cheap: the parse/layout memos are global).
+                            .id(m.id)
                     }.margins(.all, 0)
                 }
             }
@@ -566,7 +573,13 @@ struct FlippedChatFeed: UIViewRepresentable {
             guard inset != cv.contentInset else { return }
             let wasAtBottom = lastGap < 44
             cv.contentInset = inset
-            if wasAtBottom, !cv.isTracking, !needsInitialAnchor {
+            if !cv.isTracking, !needsInitialAnchor,
+               wasAtBottom || gapFromBottom() < 0 {
+                // Re-pin when we were at the bottom — and ALSO when a
+                // shrinking top inset left the offset beyond the new rest
+                // position (negative gap): UIKit never corrects that on its
+                // own, and the feed sits stuck high with an empty band above
+                // the composer (the keyboard-up screenshot's shape).
                 cv.contentOffset.y = -inset.top
             }
         }
@@ -649,6 +662,80 @@ struct FlippedChatFeed: UIViewRepresentable {
             cv.contentOffset.y = max(target, minY)
         }
 
+        #if DEBUG
+        // ---- feed-dump (diagnostic) ----------------------------------------
+        // Writes the live UIKit truth — the collection view's metrics, every
+        // visible cell's frame/alpha/transform, and every ancestor + sibling
+        // up to the window — to Library/Logs/feed-dump.txt every few seconds
+        // while the feed is on screen. Pullable over devicectl, so a "why
+        // does it LOOK like that" report becomes numbers instead of theories.
+        private var dumpTimer: Timer?
+
+        fileprivate func setDumping(_ on: Bool) {
+            dumpTimer?.invalidate()
+            dumpTimer = nil
+            guard on else { return }
+            let t = Timer(timeInterval: 4, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated { self?.writeDump() }
+            }
+            RunLoop.main.add(t, forMode: .common)
+            dumpTimer = t
+        }
+
+        private func viewLine(_ v: UIView, marker: Bool = false) -> String {
+            let f = v.frame
+            let bg = v.backgroundColor.map { bg in
+                var w: CGFloat = 0, a: CGFloat = 0
+                bg.getWhite(&w, alpha: &a)
+                return String(format: "bg(w%.2f,a%.2f)", w, a)
+            } ?? "bg(nil)"
+            return String(format: "%@%@ %.0f,%.0f %.0fx%.0f alpha=%.2f opac=%.2f %@%@%@ ty.d=%.0f",
+                          marker ? "→ " : "  ", String(describing: type(of: v)),
+                          f.origin.x, f.origin.y, f.width, f.height,
+                          v.alpha, v.layer.opacity, bg,
+                          v.isHidden ? " HIDDEN" : "",
+                          v.clipsToBounds ? " clips" : "",
+                          v.transform.d)
+        }
+
+        private func writeDump() {
+            guard let cv = collectionView, let window = cv.window else { return }
+            var out: [String] = ["== feed dump \(Date()) =="]
+            out.append("window \(window.bounds.size) safeArea=\(window.safeAreaInsets)")
+            out.append("cv frame(win)=\(cv.convert(cv.bounds, to: window)) inset=\(cv.contentInset) "
+                       + "offset=\(cv.contentOffset.y) contentH=\(cv.contentSize.height) "
+                       + "gap=\(gapFromBottom()) lastGap=\(lastGap)")
+            out.append("config top=\(config.topOverlay) bottom=\(config.bottomOverlay) "
+                       + "kb=\(keyboardOverlap) focused=\(config.composerFocused)")
+            out.append("-- visible cells (item: frame-in-cv alpha/opacity) --")
+            for ip in cv.indexPathsForVisibleItems.sorted(by: { $0.item < $1.item }) {
+                guard let cell = cv.cellForItem(at: ip) else { continue }
+                let host = cell.contentView.subviews.first
+                out.append(String(format: "  #%d y=%.0f h=%.0f cell(a=%.2f o=%.2f) content(ty.d=%.0f a=%.2f) host=%@ hostA=%.2f",
+                                  ip.item, cell.frame.origin.y, cell.frame.height,
+                                  cell.alpha, cell.layer.opacity,
+                                  cell.contentView.transform.d, cell.contentView.alpha,
+                                  host.map { String(describing: type(of: $0)) } ?? "none",
+                                  host?.alpha ?? -1))
+            }
+            out.append("-- ancestors + siblings (window-ward) --")
+            var v: UIView = cv
+            while let sup = v.superview {
+                for sib in sup.subviews {
+                    out.append(viewLine(sib, marker: sib === v))
+                }
+                out.append("  ^ parent " + viewLine(sup))
+                v = sup
+            }
+            let dir = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)[0]
+                .appendingPathComponent("Logs", isDirectory: true)
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            try? out.joined(separator: "\n")
+                .write(to: dir.appendingPathComponent("feed-dump.txt"),
+                       atomically: true, encoding: .utf8)
+        }
+        #endif
+
         fileprivate func boundsChanged() {
             // Called from layoutSubviews — the inset write waits a turn (see
             // the contentSize KVO note). A pure height change needs no re-pin:
@@ -681,6 +768,13 @@ struct FlippedChatFeed: UIViewRepresentable {
     final class FlippedCollectionView: UICollectionView {
         weak var coordinator: Coordinator?
         private var lastSize: CGSize = .zero
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            #if DEBUG
+            coordinator?.setDumping(window != nil)
+            #endif
+        }
 
         override func layoutSubviews() {
             super.layoutSubviews()
