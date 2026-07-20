@@ -469,9 +469,10 @@ public struct LChatAPI {
     ) async throws -> T {
         var comps = URLComponents(url: baseURL.appending(path: path), resolvingAgainstBaseURL: false)!
         comps.queryItems = query ?? (authed ? [URLQueryItem(name: "token", value: token)] : nil)
-        // The path alone — never the query (it carries the token).
+        // Host + path — never the query (it carries the token). The host is
+        // what tells a multi-space burst apart from one store stampeding.
         let span = Perf.begin("api.get", slowMs: 1000)
-        defer { span.end(path) }
+        defer { span.end("\(baseURL.host ?? "?") \(path)") }
         let (data, _) = try await session.data(from: comps.url!)
         return try JSONDecoder().decode(T.self, from: data)
     }
