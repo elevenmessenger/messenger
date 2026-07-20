@@ -646,13 +646,16 @@ Simple command-line interface for common dev tasks. Run from anywhere in the rep
 ./tools/dev run mac                # Launch the Mac app
 ./tools/dev run ios                # Run iOS app on simulator
 ./tools/dev alt [slug]             # Build + launch a side-by-side dev alt of the Mac app
-./tools/dev up                     # Start local dev server (persistent config)
+./tools/dev up [flags]             # Start local dev server (persistent config)
                                    #  + the webhook-ingest sidecar (--no-hooks skips)
+                                   #  flags pass to lchat-dev-up: --clean, --onboarding,
+                                   #  --port N, --help
 ./tools/dev seed-mac               # Seed Mac app with dev server credentials
 ./tools/dev link                   # Print dev server sign-in link
 ./tools/dev test                   # Run full test suite (Go + Node)
 ./tools/dev test web               # Run web tests only
-./tools/dev test go                # Run Go tests only
+./tools/dev test go [args]         # Run Go tests only (args go to `go test`,
+                                   #  e.g. -run TestFoo ./internal/bot)
 ```
 
 All build and test commands are thin wrappers around the underlying toolchain (xcodebuild, go, npm). The `dev` subcommands orchestrate the dev server (`tools/lchat-dev-up.mjs`) and app seeding scripts. The `run` commands automatically build if needed, so you can skip the explicit build step. **Reuse and extend this as the single entry point for all dev workflows** — don't hand-roll xcodebuild invocations or embed them in Claude prompts. When adding new dev commands, document them here and in the script's usage header.
