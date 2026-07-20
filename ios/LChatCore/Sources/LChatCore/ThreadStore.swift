@@ -118,7 +118,18 @@ public final class ThreadStore: ObservableObject {
         if instanceName.isEmpty { instanceName = snap.name }
     }
 
+    // Overlap-proofing: refresh() is called from every socket frame (via the
+    // list view's debounce, which a >1s pass still outlives), inboxPing,
+    // foregrounding, and pull-to-refresh — uncoalesced, those overlapped into
+    // duplicate concurrent /api/threads fetches whose stacked publishes were
+    // the 2026-07-20 trace's frame hitches (see CoalescedRunner).
+    private let refreshGate = CoalescedRunner()
+
     public func refresh() async {
+        await refreshGate.run { await self.refreshPass() }
+    }
+
+    private func refreshPass() async {
         guard let api else { loadError = "This instance's address is invalid."; return }
         loading = true
         // Refires on every socket frame, so the budget is generous — only a
