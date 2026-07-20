@@ -737,6 +737,7 @@ struct NativeChatScreen: View {
                   onFileTap: { openFile($0) },
                   onVideoTap: { att, frame in playVideo(att, from: frame) },
                   unfurl: { await model.unfurl($0) },
+                  peekUnfurl: { model.cachedUnfurl($0) },
                   startReply: { startReply($0) })
     }
 
