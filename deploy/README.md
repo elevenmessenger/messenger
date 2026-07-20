@@ -9,17 +9,17 @@ what otherwise takes a crawl through `CLAUDE.md`, `CLAUDE.local.md`,
 ./deploy/doctor.sh              # everything
 ./deploy/doctor.sh release      # one section: tools|release|fleet|vault|dev
 ./deploy/doctor.sh --no-ssh     # local checks only, no box sessions
-./deploy/doctor.sh --unlock     # prompt to unlock Bitwarden, for this run
+./deploy/doctor.sh --no-unlock  # never prompt (unlocks by default)
 ```
 
-**On unlocking:** by default doctor never prompts — it reports a locked vault
-and prints the command. That is not timidity: a child process cannot export
-`BW_SESSION` back to the shell that ran it, so unlocking here could never help
-the *next* command, only doctor's own checks. `--unlock` opts into an
-interactive prompt so the signing-key check can actually run; it degrades to the
-default when there is no tty, so scripted use never hangs. Auto-unlocking
-belongs in the commands that *use* the key (`release.sh`), not in the
-diagnostic.
+**On unlocking:** doctor prompts to unlock Bitwarden by default, because
+"locked, so I can't tell you" is a non-answer — the point is to learn whether
+the signing key is actually reachable. The session belongs to that one run: a
+child process cannot export `BW_SESSION` back to the calling shell, so this
+deepens the check and nothing more. With no tty there is nobody to prompt, so it
+degrades to a warning rather than hanging; `--no-unlock` forces that path
+deliberately. Making the *next* command work without a prompt is a separate job,
+and belongs in the commands that use the key (`release.sh`).
 
 It checks local tooling, the Bitwarden signing key, `gh` write access to the
 releases repo, WireGuard + SSH + `lchat-operators` sudo on every box, and the

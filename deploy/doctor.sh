@@ -6,7 +6,8 @@
 #   ./deploy/doctor.sh              # everything
 #   ./deploy/doctor.sh release      # one section: tools|release|fleet|vault|dev
 #   ./deploy/doctor.sh --no-ssh     # skip the box checks (see the note below)
-#   ./deploy/doctor.sh --unlock     # prompt to unlock Bitwarden, for this run
+#   ./deploy/doctor.sh --no-unlock  # never prompt (it prompts to unlock by
+#                                   # default, so the key check is real)
 #
 # Why this exists: the knowledge for this was spread across CLAUDE.md,
 # CLAUDE.local.md, docs/server-releases.md, docs/multi-edge-dev-cutover.md, the
@@ -27,10 +28,10 @@ set -u
 
 section="${1:-all}"
 no_ssh=no
-unlock=no
+unlock=yes
 for a in "$@"; do
   [ "$a" = "--no-ssh" ] && no_ssh=yes
-  [ "$a" = "--unlock" ] && unlock=yes
+  [ "$a" = "--no-unlock" ] && unlock=no
 done
 case "$section" in --*) section=all ;; esac
 
@@ -105,23 +106,26 @@ check_release() {
         ok "bitwarden unlocked"
         check_signing_item ;;
       locked)
-        # A child process cannot export BW_SESSION to the shell that ran it, so
-        # unlocking here can never help the NEXT command — only this run's own
-        # checks. Hence opt-in: default stays non-interactive so doctor is
-        # usable as a gate, and --unlock deepens this one section.
+        # Unlock by default: "locked, so I can't tell you" is a non-answer, and
+        # the whole point is to find out whether the key is actually reachable.
+        # The session is this process's only — a child cannot export BW_SESSION
+        # back to the calling shell — so this deepens the check and nothing
+        # more. Without a tty there is nobody to prompt, so degrade instead of
+        # hanging; --no-unlock forces that path deliberately.
         if [ "$unlock" = yes ] && [ -t 0 ]; then
+          printf '        unlocking bitwarden to verify the signing key…\n'
           BW_SESSION="$(bw unlock --raw 2>/dev/null)"
           export BW_SESSION
           if [ -n "${BW_SESSION:-}" ]; then
             ok "bitwarden unlocked (this run only)"
             check_signing_item
           else
-            bad "unlock failed"
+            bad "unlock failed — signing key not verified"
+            fix "wrong master password, or run 'bw unlock' by hand to see why"
           fi
         else
           warn "bitwarden is locked — signing key not verified"
           fix 'export BW_SESSION=$(bw unlock --raw)   # then re-run'
-          fix "or: ./deploy/doctor.sh release --unlock"
         fi ;;
       *)
         bad "bitwarden not logged in"
