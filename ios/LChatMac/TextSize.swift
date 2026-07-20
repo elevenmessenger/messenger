@@ -23,13 +23,18 @@ enum ChatTextSize {
         stops.min(by: { abs($0 - v) < abs($1 - v) }) ?? defaultSize
     }
 
-    static func bump(_ direction: Int) {
+    // @MainActor on the two WRITERS (not the pure reads/constants): UserDefaults
+    // is process-global and unsafe against concurrent writes from two threads, so
+    // every writer must stay on the main actor. All callers already do (View-menu
+    // commands, the ⌘= key monitor); this makes that a compiler-enforced guarantee
+    // rather than call-site discipline.
+    @MainActor static func bump(_ direction: Int) {
         guard let i = stops.firstIndex(of: current) else { return }
         let j = min(max(i + direction, 0), stops.count - 1)
         UserDefaults.standard.set(stops[j], forKey: key)
     }
 
-    static func reset() {
+    @MainActor static func reset() {
         UserDefaults.standard.set(defaultSize, forKey: key)
     }
 }
