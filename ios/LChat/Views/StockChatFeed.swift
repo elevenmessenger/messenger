@@ -327,10 +327,10 @@ struct StockChatFeed: UIViewRepresentable {
 
         private func setMessages(_ new: [ChatFeedModel.Message]) {
             // Prepends compensate the offset, and an offset write kills a live
-            // fling — so while one is in flight, a prepend-carrying publish
-            // waits. Appends/edits flow through unchanged applies regardless
-            // (they never move the viewport here).
-            if let cv = collectionView, cv.isDecelerating,
+            // fling (and fights a finger) — so while either is in flight, a
+            // prepend-carrying publish waits. Appends/edits flow through
+            // unchanged applies regardless (they never move the viewport here).
+            if let cv = collectionView, cv.isDecelerating || cv.isTracking,
                let newOldest = new.first?.id, let oldOldest = current.first?.id,
                newOldest < oldOldest {
                 pendingMessages = new
@@ -410,17 +410,30 @@ struct StockChatFeed: UIViewRepresentable {
             }
 
             let wasAtBottom = gapFromBottom() < 44
-            if hasPrepends {
-                // Older history above: keep the reader's rows exactly where
-                // they are — apply, lay out REAL heights, shift by the true
-                // content growth. (Buffered while decelerating, so this write
-                // never fights a live fling.)
+            let removed = old.filter { item in
+                if case .message = item { return !Set(new).contains(item) }
+                return false
+            }
+            if hasPrepends || !removed.isEmpty {
+                // Structural changes that SHIFT existing rows (older pages
+                // above, deletions) apply as a clean reload, not a batch-update
+                // diff: a custom layout + mid-list batch updates can leave a
+                // visible cell wearing its pre-update frame — two rows
+                // rendering on top of each other at the viewport edge. A
+                // reload rebuilds the handful of visible cells; prepends are
+                // buffered to scroll-settle anyway, so the cost sits off the
+                // hot path. The offset then compensates by the REAL laid-out
+                // growth so the reader's rows stay exactly put.
                 let beforeH = collectionView.contentSize.height
-                dataSource.apply(snap, animatingDifferences: false)
+                dataSource.applySnapshotUsingReloadData(snap)
                 collectionView.layoutIfNeeded()
-                let delta = collectionView.contentSize.height - beforeH
-                if delta > 0 {
-                    collectionView.contentOffset.y += delta
+                if hasPrepends {
+                    let delta = collectionView.contentSize.height - beforeH
+                    if delta > 0 {
+                        collectionView.contentOffset.y += delta
+                    }
+                } else if wasAtBottom {
+                    pinToBottom(animated: false)
                 }
                 return
             }
@@ -510,7 +523,13 @@ struct StockChatFeed: UIViewRepresentable {
                             forItemAt indexPath: IndexPath) {
             guard firstApplyDone else { return }
             if indexPath.item < 8 {
-                if pendingMessages != nil { flushPending() }
+                // NEVER flush from inside the display pass — a structural
+                // apply mid-display is how cells end up at stale frames
+                // (the overlapping-rows-at-the-top report). A turn later is
+                // outside UIKit's layout machinery.
+                if pendingMessages != nil {
+                    DispatchQueue.main.async { [weak self] in self?.flushPending() }
+                }
                 let model = model
                 Task { await model.loadOlder() }
             }
