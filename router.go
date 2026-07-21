@@ -368,8 +368,12 @@ func runRouter(args []string) {
 				COALESCE(SUM(rowid*17 + LENGTH(status)*3 + LENGTH(socket)),0) FROM routes`).Scan(&fp)
 			return fp, err
 		}
+		// No baseline-only first tick: the first observed fingerprint also
+		// triggers a reload, so a route published between the router's startup
+		// reload and this poll (the tunnel gateway publishes exactly that way)
+		// can't be silently baselined away. One redundant reload at startup is
+		// the cost of closing that gap.
 		var last string
-		first := true
 		errs := 0
 		for range time.Tick(2 * time.Second) {
 			fp, err := poll()
@@ -381,10 +385,6 @@ func runRouter(args []string) {
 				continue
 			}
 			errs = 0
-			if first {
-				last, first = fp, false
-				continue
-			}
 			if fp == last {
 				continue
 			}
