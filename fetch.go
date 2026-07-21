@@ -170,7 +170,15 @@ func (g *fetchServer) handler() http.Handler {
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "https://elevenmessenger.com", http.StatusFound)
 	})
-	return mux
+	// Every caller is a browser on some OTHER origin (each space is its own
+	// origin; the service serves them all), so without CORS headers fetch()
+	// can never read a response and every client silently falls back to its
+	// instance path. `*` is the honest scope: the service is anonymous by
+	// design — no cookies, no credentials, nothing origin-scoped to protect.
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Access-Control-Allow-Origin", "*")
+		mux.ServeHTTP(w, r)
+	})
 }
 
 // fetchCallerKey is the rate-limit bucket key. Mirrors linkscmd.go — behind
