@@ -45,6 +45,11 @@ Two deliberate exceptions, both easy to gate behind a setting later:
   only ever holds the ciphertext. This is the reference for the
   **implicitly space-placed** shape (`places: ["space"]` + `listed: false`) and
   for space-shared app config generally: `docs/app-credentials.md`.
+  🤖 When the instance points at a **fetch service** (`LCHAT_FETCH_URL`),
+  search prefers its `/api/gif` instead — platform key, no space key needed,
+  media riding the signed `/img` proxy so the browser never talks to Giphy;
+  the space-key direct path stays as the fallback/self-host story
+  (`docs/fetch.md § Giphy`).
 
 Instance **branding** is plaintext by design and doesn't count against the rule —
 it's admin-set, never user content. Three things: the **group name** (`config`

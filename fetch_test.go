@@ -207,6 +207,86 @@ func TestFetchClientFlipInjection(t *testing.T) {
 
 // Service secrets survive a restart: the same DB yields the same salt and
 // signing key, so cached rows still open and signed URLs stay valid.
+// /api/gif fronts Giphy with the platform key: keyless → 404 (clients fall
+// back to bring-your-own-key), keyed → the upstream page passes through with
+// every media URL rewritten to the signed /img proxy, which then serves the
+// bytes — the browser never needs Giphy.
+func TestFetchGifSearch(t *testing.T) {
+	ts, g := newTestFetch(t)
+
+	// Keyless: a clean 404 so the client bridge falls through.
+	r, err := http.Get(ts.URL + "/api/gif?q=cats")
+	if err != nil {
+		t.Fatalf("gif keyless: %v", err)
+	}
+	r.Body.Close()
+	if r.StatusCode != http.StatusNotFound {
+		t.Fatalf("gif keyless: want 404, got %d", r.StatusCode)
+	}
+
+	allowPrivatePreviewHosts = true
+	t.Cleanup(func() { allowPrivatePreviewHosts = false })
+
+	gifBytes := []byte("GIF89a-not-really")
+	var upstreamQuery url.Values
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/media/cat.gif" {
+			w.Header().Set("Content-Type", "image/gif")
+			w.Write(gifBytes)
+			return
+		}
+		upstreamQuery = r.URL.Query()
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]any{
+			"data": []any{map[string]any{
+				"id": "abc", "title": "Cat",
+				"images": map[string]any{
+					"downsized": map[string]any{
+						"url": "http://" + r.Host + "/media/cat.gif", "size": "1234",
+					},
+				},
+			}},
+		})
+	}))
+	t.Cleanup(upstream.Close)
+	oldBase := giphyAPIBase
+	giphyAPIBase = upstream.URL + "/v1/gifs/"
+	t.Cleanup(func() { giphyAPIBase = oldBase })
+	g.giphyKey = "platform-key"
+
+	r, err = http.Get(ts.URL + "/api/gif?q=cats&limit=5")
+	if err != nil {
+		t.Fatalf("gif search: %v", err)
+	}
+	var page struct {
+		Data []struct {
+			Images map[string]struct{ URL string `json:"url"` } `json:"images"`
+		} `json:"data"`
+	}
+	json.NewDecoder(r.Body).Decode(&page)
+	r.Body.Close()
+	if upstreamQuery.Get("api_key") != "platform-key" || upstreamQuery.Get("q") != "cats" ||
+		upstreamQuery.Get("limit") != "5" {
+		t.Fatalf("upstream saw %v", upstreamQuery)
+	}
+	if len(page.Data) != 1 {
+		t.Fatalf("data = %+v", page.Data)
+	}
+	signed := page.Data[0].Images["downsized"].URL
+	if !strings.HasPrefix(signed, ts.URL+"/img?") {
+		t.Fatalf("media URL not signed onto the proxy: %q", signed)
+	}
+	ir, err := http.Get(signed)
+	if err != nil {
+		t.Fatalf("proxied gif: %v", err)
+	}
+	defer ir.Body.Close()
+	got, _ := io.ReadAll(ir.Body)
+	if ir.StatusCode != http.StatusOK || string(got) != string(gifBytes) {
+		t.Fatalf("proxied gif: status %d, bytes %q", ir.StatusCode, got)
+	}
+}
+
 func TestFetchSecretsPersist(t *testing.T) {
 	dir := t.TempDir()
 	g1, err := newFetchServer(dir + "/fetch.db")
