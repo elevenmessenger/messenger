@@ -32,6 +32,27 @@ resource "aws_route53_record" "dev_wildcard" {
   records = [aws_eip.ie_node.public_ip]
 }
 
+# The APEX of the dev subtree — dev.11ch.at itself, with no label in front. A
+# wildcard does NOT cover the bare name it wildcards, so without this record
+# dev.11ch.at resolves nowhere no matter how many *.dev.11ch.at hosts exist.
+#
+# It exists for the short-link redirector (lchat-links.service, issue #905),
+# which is an apex service by nature: production serves 11ch.at itself, so the
+# dev mesh has to serve dev.11ch.at itself to rehearse it at all. Nothing else
+# needs the apex today.
+#
+# This is the dev-side mirror of a real production gap: 11ch.at's own apex A
+# record and route are what were missing, so the redirector had nowhere to be
+# reached even after its code merged — a wildcard cert on *.11ch.at made it
+# look configured while the apex failed the TLS handshake outright.
+resource "aws_route53_record" "dev_apex" {
+  zone_id = aws_route53_zone.dev.zone_id
+  name    = "dev.11ch.at"
+  type    = "A"
+  ttl     = 60
+  records = [aws_eip.ie_node.public_ip]
+}
+
 # The two per-country wildcards, MOVED here from DNSimple (they were in the old
 # dns.tf). The delegation makes DNSimple non-authoritative for the whole
 # dev.11ch.at subtree, so these must live in THIS zone or every existing
