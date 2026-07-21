@@ -191,6 +191,37 @@ func TestEnableLinksSurvivesFailure(t *testing.T) {
 	enableLinks() // must return normally rather than exiting
 }
 
+// TestRestartControlUnitsIncludesLinks: the units that exec /opt/lchat/lchat
+// directly (rather than a versioned live symlink) keep their OLD inode until
+// something restarts them, so every one of them must ride the updater's
+// restart pass — otherwise the redirector is the one service that never picks
+// up a new build.
+func TestRestartControlUnitsIncludesLinks(t *testing.T) {
+	oldSysctl := systemctl
+	t.Cleanup(func() { systemctl = oldSysctl })
+	var calls []string
+	systemctl = func(args ...string) error {
+		calls = append(calls, strings.Join(args, " "))
+		return nil
+	}
+
+	restartControlUnits()
+
+	want := []string{
+		"try-restart lchat-control.service",
+		"try-restart lchat-cloud.service",
+		"try-restart lchat-links.service",
+	}
+	if len(calls) != len(want) {
+		t.Fatalf("systemctl calls = %v, want %v", calls, want)
+	}
+	for i, w := range want {
+		if calls[i] != w {
+			t.Errorf("call %d = %q, want %q", i, calls[i], w)
+		}
+	}
+}
+
 // TestLinksUnitShape guards the embedded unit against drift: it must exec the
 // links subcommand on the socket bootstrap's route registration expects, and
 // must NOT carry an EnvironmentFile (it holds no secrets — the reason enabling

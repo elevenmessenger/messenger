@@ -768,20 +768,37 @@ func rollbackControl(self, prev, newVer string, healthErr error) error {
 	return fmt.Errorf("control binary %s failed its health check and was rolled back to %s: %v", newVer, buildVersion, healthErr)
 }
 
-// controlUnit / cloudUnit are the systemd units that exec the control binary.
+// controlUnit / cloudUnit / linksUnit are the systemd units that exec the
+// control binary (/opt/lchat/lchat) directly, rather than a per-instance
+// versioned live symlink — so they keep running the OLD inode until something
+// restarts them.
 const (
 	controlUnit = "lchat-control.service"
 	cloudUnit   = "lchat-cloud.service"
+	linksUnit   = "lchat-links.service"
 )
 
+// controlBinaryUnits is the one list of them, so the updater and the tests that
+// assert "one restart each, no rollback round" can't disagree about how many
+// that is. Adding a unit here is all it takes to put it on the update path.
+var controlBinaryUnits = []string{controlUnit, cloudUnit, linksUnit}
+
 // restartControlUnits bounces the backend units that exec the control binary —
-// lchat-control and lchat-cloud — onto whatever /opt/lchat/lchat now is. The
-// ROUTER is deliberately excluded: it's the fleet's only ingress, has no
-// /healthz to probe, and must never blip on the updater's schedule (it keeps
-// its old inode until an operator restarts it). Restart failures only log — the
-// health probe that follows is the real gate on whether the new build is up.
+// lchat-control, lchat-cloud, and lchat-links — onto whatever /opt/lchat/lchat
+// now is. The ROUTER is deliberately excluded: it's the fleet's only ingress,
+// has no /healthz to probe, and must never blip on the updater's schedule (it
+// keeps its old inode until an operator restarts it). Restart failures only
+// log — the health probe that follows is the real gate on whether the new
+// build is up.
+//
+// links belongs here for the same reason cloud does, and is the cheapest of
+// the three to bounce: it holds no database and no connections, just an
+// in-memory verification cache that re-populates lazily. Without it the
+// redirector would be the one service that never picks up a new build at all —
+// try-restart is a no-op on a box where it isn't running, so boxes that route
+// no short links are unaffected.
 func restartControlUnits() {
-	for _, unit := range []string{controlUnit, cloudUnit} {
+	for _, unit := range controlBinaryUnits {
 		if err := systemctl("try-restart", unit); err != nil {
 			fmt.Printf("update: %s restart: %v (new build applies on its next start)\n", unit, err)
 		}
