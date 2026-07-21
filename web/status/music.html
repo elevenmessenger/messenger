@@ -1,0 +1,242 @@
+<!-- 🤖 The music ledger: what was playing on contributor machines while
+     Eleven was built — the soundtrack companion to the carbon and prompt
+     ledgers. Data is COMMITTED like the carbon tally and SHARDED BY MONTH:
+     ./music.json is the index (months + totals), ./music-YYYY-MM.json
+     the shards, accrued by tools/music-ledger.mjs (skips filtered, album
+     art deduped per album and inlined as data URIs — the pages allow no
+     external hosts). The newest month renders on load; earlier months fetch
+     on demand. Titles link to song.link, albums to album.link. -->
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="color-scheme" content="light dark" />
+<title>Eleven — the music ledger</title>
+<link rel="icon" type="image/png" href="./icon-192.png" />
+<link rel="stylesheet" href="./status.css" />
+<style>
+  /* Music-only styles — track cards echo the access ledger's session
+     rows plus a small art tile. Everything shared is in status.css. */
+  .tracks { list-style: none; padding: 0; }
+  .tracks li {
+    display: flex; gap: 14px; align-items: flex-start;
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: 12px; padding: 14px 16px; margin: 10px 0;
+  }
+  .tracks .art { width: 56px; height: 56px; border-radius: 8px; flex: none; }
+  .tracks .art.placeholder {
+    display: flex; align-items: center; justify-content: center;
+    background: var(--grid); color: var(--ink-2); font-size: 22px;
+  }
+  .tracks .body { min-width: 0; }
+  .tracks .top { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: baseline; }
+  .tracks .who { font-weight: 650; }
+  .tracks .when { color: var(--ink-2); font-size: 14px; font-variant-numeric: tabular-nums; }
+  .tracks .facts { color: var(--ink-2); font-size: 14px; margin-top: 4px; }
+  .badge {
+    display: inline-block; font-size: 12px; font-weight: 650; border-radius: 999px;
+    padding: 1px 10px; border: 1px solid var(--border); color: var(--ink-2);
+  }
+  .month-h { font-size: 15px; font-weight: 650; margin: 18px 0 4px; }
+  #earlier {
+    display: block; width: 100%; font: inherit; font-weight: 650; cursor: pointer;
+    background: var(--surface); color: var(--link); border: 1px solid var(--border);
+    border-radius: 12px; padding: 12px 16px; margin: 10px 0;
+  }
+  #earlier:hover { background: var(--grid); }
+  #earlier:focus-visible { outline: 2px solid var(--series); outline-offset: 2px; }
+  .empty { color: var(--ink-2); background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header data-title="The music ledger"></header>
+  <nav class="status-nav" aria-label="Status"></nav>
+  <script src="./status-nav.js"></script>
+
+  <p class="lede">What was playing on contributor machines while Eleven was
+  built — the soundtrack to the prompt ledger, attributed the same way.
+  Sessions sample Apple Music every 20 seconds; a track that held for under a
+  minute counts as a skip and never publishes. Rows carry the signals Music
+  exposes — <em>queued</em>, <em>radio</em>, <em>shuffle</em> — and a bare
+  catalog stream carries none, because Music can't tell a direct pick from
+  autoplay. Titles link to the song's <a href="https://song.link">song.link</a>
+  page, albums to album.link. One month loads at a time.</p>
+
+  <p class="asof">Last played <time id="asof" datetime="">—</time></p>
+
+  <p id="error" role="alert">Couldn’t load the music ledger. It may be mid-publish — this page retries every minute.</p>
+
+  <div class="tiles" id="totals"></div>
+
+  <section aria-labelledby="h-tracks">
+    <h2 id="h-tracks">Tracks, newest first</h2>
+    <div id="months"></div>
+    <button id="earlier" hidden></button>
+    <p class="empty" id="empty" hidden>Nothing in the ledger yet — the needle
+    hasn’t dropped.</p>
+  </section>
+
+  <footer>
+    <p>Accrued per session by <code>tools/music-ledger.mjs</code> from a
+    machine-local Apple Music log (song ids and art resolved once, at accrual —
+    this page makes no external requests). Convention: <a
+    href="https://github.com/elevenmessenger/messenger/blob/main/docs/status.md">docs/status.md</a>.</p>
+  </footer>
+</div>
+
+<script>
+(async function () {
+  "use strict";
+  const $ = (id) => document.getElementById(id);
+  const FIELDS = ["updated_at", "months[]", "totals.tracks", "totals.artists",
+    "totals.albums", "totals.listeners"];
+
+  const fmtInt = (n) => Number(n).toLocaleString();
+  const PLURAL = new Intl.PluralRules();
+  const plural = (n, one, many) => PLURAL.select(n) === "one" ? one : (many || one + "s");
+  const fmtDay = (iso) => new Date(iso).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
+  const fmtTime = (iso) => new Date(iso).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+  const fmtMonth = (m) => new Date(m + "-15T12:00:00Z").toLocaleDateString(undefined, { month: "long", year: "numeric" });
+  const artKey = (t) => t.album_id != null ? String(t.album_id) : t.track + " — " + t.artist;
+
+  let months = [];       // index order, newest first
+  let shown = 0;         // how many months are rendered
+
+  function trackRow(t, albums) {
+    const li = document.createElement("li");
+    let art;
+    const uri = albums[artKey(t)];
+    if (uri) {
+      art = document.createElement("img");
+      art.className = "art";
+      art.src = uri;
+      art.alt = "";
+      art.width = 56; art.height = 56;
+    } else {
+      art = document.createElement("span");
+      art.className = "art placeholder";
+      art.setAttribute("aria-hidden", "true");
+      art.textContent = "♪";
+    }
+    li.appendChild(art);
+
+    const body = document.createElement("div");
+    body.className = "body";
+    const top = document.createElement("div");
+    top.className = "top";
+    const who = document.createElement("span");
+    who.className = "who";
+    if (t.song_id) {
+      const a = document.createElement("a");
+      a.href = "https://song.link/i/" + t.song_id;
+      a.textContent = t.track;
+      who.appendChild(a);
+    } else {
+      who.textContent = t.track;
+    }
+    const when = document.createElement("span");
+    when.className = "when";
+    when.textContent = fmtDay(t.ts) + " · " + fmtTime(t.ts);
+    top.append(who, when);
+    for (const text of [t.listener, t.source].concat(t.signals || [])) {
+      const b = document.createElement("span");
+      b.className = "badge";
+      b.textContent = text;
+      top.appendChild(b);
+    }
+    body.appendChild(top);
+
+    const facts = document.createElement("div");
+    facts.className = "facts";
+    facts.append(t.artist + " · ");
+    if (t.album_id) {
+      const a = document.createElement("a");
+      a.href = "https://album.link/i/" + t.album_id;
+      a.textContent = t.album;
+      facts.appendChild(a);
+    } else {
+      facts.append(t.album);
+    }
+    body.appendChild(facts);
+    li.appendChild(body);
+    return li;
+  }
+
+  async function showMonth(m) {
+    const r = await fetch("./music-" + m + ".json");
+    if (!r.ok) throw 0;
+    const shard = await r.json();
+    const sec = document.createElement("section");
+    const h = document.createElement("h3");
+    h.className = "month-h";
+    h.textContent = fmtMonth(m);
+    const ol = document.createElement("ol");
+    ol.className = "tracks";
+    ol.setAttribute("reversed", "");
+    for (const t of shard.tracks.slice().sort((a, b) => b.ts.localeCompare(a.ts))) {
+      ol.appendChild(trackRow(t, shard.albums || {}));
+    }
+    sec.append(h, ol);
+    $("months").appendChild(sec);
+    shown++;
+    const btn = $("earlier");
+    if (shown < months.length) {
+      btn.hidden = false;
+      btn.textContent = "Show " + fmtMonth(months[shown]);
+    } else {
+      btn.hidden = true;
+    }
+  }
+
+  $("earlier").addEventListener("click", () => {
+    showMonth(months[shown]).catch(() => $("error").classList.add("show"));
+  });
+
+  function renderTiles(totals) {
+    const tiles = [
+      [plural(totals.tracks, "track"), fmtInt(totals.tracks)],
+      [plural(totals.artists, "artist"), fmtInt(totals.artists)],
+      [plural(totals.albums, "album"), fmtInt(totals.albums)],
+      [plural(totals.listeners, "listener"), fmtInt(totals.listeners)],
+    ];
+    const totalsEl = $("totals");
+    totalsEl.textContent = "";
+    for (const [label, val] of tiles) {
+      const tile = document.createElement("div");
+      tile.className = "tile";
+      const l = document.createElement("div"); l.className = "label"; l.textContent = label;
+      const v = document.createElement("div"); v.className = "value"; v.textContent = val;
+      tile.append(l, v);
+      totalsEl.appendChild(tile);
+    }
+  }
+
+  async function load() {
+    try {
+      const r = await fetch("./music.json");
+      if (!r.ok) throw 0;
+      const doc = await r.json();
+      $("error").classList.remove("show");
+      const asof = $("asof");
+      asof.dateTime = doc.updated_at || "";
+      asof.textContent = doc.updated_at ? fmtDay(doc.updated_at) + " " + fmtTime(doc.updated_at) : "—";
+      renderTiles(doc.totals);
+      months = doc.months;
+      $("empty").hidden = months.length > 0;
+      // Re-render however many months the reader had open (at least one).
+      const keep = Math.max(1, shown);
+      $("months").textContent = "";
+      shown = 0;
+      for (let i = 0; i < Math.min(keep, months.length); i++) await showMonth(months[i]);
+    } catch {
+      $("error").classList.add("show");
+    }
+  }
+  await load();
+  setInterval(load, 60000); // same retry cadence as the other dashboards
+})();
+</script>
+</body>
+</html>

@@ -87,6 +87,22 @@ nav.status-nav { display: flex; flex-wrap: wrap; gap: 8px; font-size: 14px; max-
 }
 .status-nav a:hover { background: var(--grid); text-decoration: underline; }
 .status-nav [aria-current="page"] { background: var(--series); color: var(--surface); font-weight: 650; }
+/* On narrow screens the four groups would fill the first viewport, so the
+   nav collapses behind a Menu disclosure (status-nav.js wires the toggle and
+   keeps aria-expanded true to the state). Desktop never shows the button. */
+.status-nav .menu-toggle {
+  display: none; font: inherit; font-weight: 650; cursor: pointer;
+  align-items: center; gap: 8px; color: var(--link);
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: 10px; padding: 6px 12px;
+}
+.status-nav .menu-toggle:hover { background: var(--grid); }
+.status-nav .menu-toggle:focus-visible { outline: 2px solid var(--series); outline-offset: 2px; }
+.status-nav .menu-toggle .glyph { color: var(--ink-2); }
+@media (max-width: 640px) {
+  .status-nav .menu-toggle { display: inline-flex; }
+  nav.status-nav:not(.open) .group { display: none; }
+}
 
 .lede { color: var(--ink-2); margin: 6px 0 2px; }
 .asof { font-weight: 600; margin: 10px 0 24px; }

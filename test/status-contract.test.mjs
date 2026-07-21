@@ -99,9 +99,12 @@ const contributorsHtml = read("web/status/contributors.html");
 // web/status/economics.json is its own fixture, like the carbon ledger.
 const economics = JSON.parse(read("web/status/economics.json"));
 const economicsHtml = read("web/status/economics.html");
-// The listening ledger is COMMITTED data too (tools/listening-ledger.mjs).
-const listening = JSON.parse(read("web/status/listening.json"));
-const listeningHtml = read("web/status/listening.html");
+// The music ledger is COMMITTED data too (tools/music-ledger.mjs):
+// an index plus one shard per month, so the page never fetches more than a
+// month at a time.
+const music = JSON.parse(read("web/status/music.json"));
+const musicHtml = read("web/status/music.html");
+const musicShards = music.months.map((m) => [m, JSON.parse(read("web/status/music-" + m + ".json"))]);
 // The security ledger: the dry-run fixture (attention shape — proves the
 // dirty path redacts) plus, when present, the committed real scan. The real
 // file may legitimately be absent (the page then shows "scan pending", never
@@ -149,34 +152,50 @@ await test("economics page fields all exist in the committed economics.json", ()
   }
 });
 
-await test("listening page fields all exist in the committed listening.json", () => {
-  for (const f of fields(listeningHtml)) {
-    assert.notEqual(resolve(listening, f), undefined, "listening.json is missing " + f);
+await test("music page fields all exist in the committed music.json index", () => {
+  for (const f of fields(musicHtml)) {
+    assert.notEqual(resolve(music, f), undefined, "music.json is missing " + f);
   }
 });
 
-// The listening ledger publishes deliberately-chosen content, so its own
-// hygiene is structural: no external art (data URIs only, same rule as
-// contributor avatars), skip-filtered rows only (≥60s apart per listener),
-// listeners named like ssh-operators.json, and honest choice words.
-await test("listening entries are well-formed, sorted, art self-contained", () => {
-  let prev = "";
-  const lastBy = new Map();
-  for (const t of listening.tracks) {
-    assert.ok(t.ts >= prev, "not sorted oldest-first at " + t.ts);
-    prev = t.ts;
-    assert.match(t.ts, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/, "ts is ISO");
-    assert.ok(t.track && t.artist && t.album && t.listener, "row is complete");
-    if (t.art !== null) assert.match(t.art, /^data:image\//, t.track + ": art must be a data URI");
-    assert.ok(["Apple Music", "local file", "library"].includes(t.source), "source word: " + t.source);
-    assert.ok(/^(radio|queued: .+|picked or autoplay)( · shuffle)?$/.test(t.choice), "choice word: " + t.choice);
-    const last = lastBy.get(t.listener);
-    if (last && last.track !== t.track) {
-      assert.ok(Date.parse(t.ts) - Date.parse(last.ts) >= 60_000,
-        "skip leaked: " + last.track + " held under 60s before " + t.track);
+// The music ledger publishes deliberately-chosen content, so its own
+// hygiene is structural: month shards that match the index and their own
+// filenames, no external art (data URIs only, deduped in the shard's albums
+// map — the contributor-avatars rule), skip-filtered rows only (≥60s apart
+// per listener, checked across shard boundaries), and signal words from the
+// fixed vocabulary — a bare catalog stream carries none, because Music
+// can't tell a direct pick from autoplay.
+await test("music shards are well-formed, sorted, art self-contained", () => {
+  assert.match(music.updated_at, /^\d{4}-\d{2}-\d{2}T/, "index updated_at is ISO");
+  assert.deepEqual(music.months, [...music.months].sort().reverse(), "index months newest-first");
+  const artKey = (t) => t.album_id != null ? String(t.album_id) : t.track + " — " + t.artist;
+  let total = 0;
+  const lastBy = new Map(); // per listener, across shards oldest→newest
+  for (const [m, s] of [...musicShards].reverse()) {
+    assert.equal(s.month, m, "shard month matches its filename");
+    for (const uri of Object.values(s.albums)) {
+      assert.match(uri, /^data:image\//, m + ": album art must be a data URI");
     }
-    lastBy.set(t.listener, t);
+    let prev = "";
+    for (const t of s.tracks) {
+      assert.ok(t.ts >= prev, m + ": not sorted oldest-first at " + t.ts);
+      prev = t.ts;
+      assert.equal(t.ts.slice(0, 7), m, "row " + t.ts + " outside its shard month");
+      assert.ok(t.track && t.artist && t.album && t.listener, "row is complete");
+      assert.ok(["Apple Music", "local file", "library"].includes(t.source), "source word: " + t.source);
+      assert.ok(Array.isArray(t.signals) && t.signals.every((x) => ["queued", "radio", "shuffle"].includes(x)),
+        "signals ⊆ {queued,radio,shuffle}: " + JSON.stringify(t.signals));
+      assert.ok(!(artKey(t) in s.albums) || typeof s.albums[artKey(t)] === "string", "art key resolves");
+      const last = lastBy.get(t.listener);
+      if (last && last.track !== t.track) {
+        assert.ok(Date.parse(t.ts) - Date.parse(last.ts) >= 60_000,
+          "skip leaked: " + last.track + " held under 60s before " + t.track);
+      }
+      lastBy.set(t.listener, t);
+    }
+    total += s.tracks.length;
   }
+  assert.equal(music.totals.tracks, total, "index totals.tracks is the shard sum");
 });
 
 await test("security page fields all exist in the scanner's security.json", () => {
@@ -257,7 +276,7 @@ await test("economics snapshot arithmetic + structurally-profitable claim hold",
 // A manifest entry nobody reads is drift too: each leaf property must appear
 // in the page's render code, not just the manifest.
 await test("every declared field is actually read by its page", () => {
-  for (const [html, fs] of [[indexHtml, fields(indexHtml)], [booksHtml, fields(booksHtml)], [carbonHtml, fields(carbonHtml)], [contributorsHtml, fields(contributorsHtml)], [securityHtml, fields(securityHtml)], [economicsHtml, fields(economicsHtml)], [listeningHtml, fields(listeningHtml)]]) {
+  for (const [html, fs] of [[indexHtml, fields(indexHtml)], [booksHtml, fields(booksHtml)], [carbonHtml, fields(carbonHtml)], [contributorsHtml, fields(contributorsHtml)], [securityHtml, fields(securityHtml)], [economicsHtml, fields(economicsHtml)], [musicHtml, fields(musicHtml)]]) {
     const body = html.slice(html.indexOf("];") + 2);
     for (const f of fs) {
       const leaf = f.split(".").pop().replace("[]", "");
@@ -586,7 +605,7 @@ await test("status pages all mount the shared masthead + nav, no inline copies",
   const navJs = read("web/status/status-nav.js");
   const navPages = [...navJs.matchAll(/\["([a-z-]+\.html)"/g)].map((m) => m[1]);
   const pages = ["index.html", "hardening.html", "security.html", "books.html", "economics.html",
-    "funding.html", "carbon.html", "contributors.html", "prompts.html", "ssh.html", "listening.html",
+    "funding.html", "carbon.html", "contributors.html", "prompts.html", "ssh.html", "music.html",
     "roadmap.html", "milestones.html"];
   assert.deepEqual([...navPages].sort(), [...pages].sort(), "GROUPS covers exactly the dashboard pages");
   for (const p of pages) {

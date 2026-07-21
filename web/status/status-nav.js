@@ -13,7 +13,7 @@
   var GROUPS = [
     ["Operations", [["index.html", "Fleet"], ["hardening.html", "Hardening"], ["security.html", "Security"]]],
     ["Money", [["books.html", "Income & Expenditure"], ["economics.html", "Economics"], ["funding.html", "Investing"]]],
-    ["Ledgers", [["carbon.html", "Carbon"], ["contributors.html", "Contributors"], ["prompts.html", "Prompts"], ["ssh.html", "Access"], ["listening.html", "Listening"]]],
+    ["Ledgers", [["carbon.html", "Carbon"], ["contributors.html", "Contributors"], ["prompts.html", "Prompts"], ["ssh.html", "Access"], ["music.html", "Music"]]],
     ["Plan", [["roadmap.html", "Roadmap"], ["milestones.html", "Milestones"]]],
   ];
   var here = location.pathname.split("/").pop() || "index.html";
@@ -35,6 +35,21 @@
 
   var nav = document.querySelector("nav.status-nav");
   if (nav) {
+    // The narrow-screen disclosure: CSS hides the groups (and shows this
+    // button) under 640px; aria-expanded tracks the .open state.
+    var toggle = document.createElement("button");
+    toggle.type = "button";
+    toggle.className = "menu-toggle";
+    toggle.setAttribute("aria-expanded", "false");
+    var glyph = document.createElement("span");
+    glyph.className = "glyph";
+    glyph.setAttribute("aria-hidden", "true");
+    glyph.textContent = "☰";
+    toggle.append(glyph, document.createTextNode("Menu"));
+    toggle.addEventListener("click", function () {
+      toggle.setAttribute("aria-expanded", String(nav.classList.toggle("open")));
+    });
+    nav.appendChild(toggle);
     for (var g = 0; g < GROUPS.length; g++) {
       var group = document.createElement("span");
       group.className = "group";
