@@ -250,6 +250,35 @@ final class ShortChatFeedTests: XCTestCase {
         for sub in v.subviews { dumpTree(sub, indent: indent, depth: depth + 1) }
     }
 
+    // An unfurl card with an image must MEASURE with its image slot even
+    // though the measuring pass never loads images — a load-dependent card
+    // height painted over the rows below it (App test group, 2026-07-21:
+    // cell 227 vs ideal 366, the delta exactly the image slot).
+    func testUnfurlCardMeasuresImageSlotBeforeLoad() {
+        let msg = ChatFeedModel.Message(
+            id: 700, name: "James", text: "testing https://link.example/x",
+            mine: false, at: 1_700_000_000, edited: false)
+        func rowHeight(_ preview: LinkPreview) -> CGFloat {
+            var h = stubHooks()
+            h.peekUnfurl = { _ in .some(preview) }
+            let row = FeedMessageRow(message: msg, previous: nil,
+                                     hooks: h, interaction: FeedInteraction())
+            let hc = UIHostingController(rootView: AnyView(row))
+            hc.safeAreaRegions = []
+            return ceil(hc.sizeThatFits(
+                in: CGSize(width: 402, height: CGFloat.greatestFiniteMagnitude)).height)
+        }
+        let url = URL(string: "https://link.example/x")!
+        let bare = rowHeight(LinkPreview(
+            url: url, title: "Title", description: "Desc", imageURL: nil))
+        let withImage = rowHeight(LinkPreview(
+            url: url, title: "Title", description: "Desc",
+            imageURL: URL(string: "https://unloadable.invalid/i.png")))
+        print("UNFURL bare=\(bare) withImage=\(withImage)")
+        XCTAssertEqual(withImage - bare, 150, accuracy: 4,
+                       "image slot must reserve its space before the image loads")
+    }
+
     // Mid-feed dated separators in a GROUP (sender labels + day gaps — the
     // App-test-group screenshot, 2026-07-21): every rendered cell must be
     // exactly its content's ideal height, or separators paint over the

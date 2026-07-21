@@ -792,7 +792,15 @@ public struct MessageBubble: View {
                                 } placeholder: {
                                     Color.clear
                                 }
-                                .frame(maxWidth: 280, maxHeight: 150)
+                                // A FIXED slot, not max-caps: the card's
+                                // height must be identical before and after
+                                // the image loads — the measure pass never
+                                // loads images, and a load-dependent height
+                                // is a cell whose card paints over the rows
+                                // below it (the 2026-07-21 App-test-group
+                                // separator overlap: cell 227 vs ideal 366,
+                                // the delta exactly this slot).
+                                .frame(width: 280, height: 150)
                                 .clipped()
                             }
                             VStack(alignment: .leading, spacing: 2) {
