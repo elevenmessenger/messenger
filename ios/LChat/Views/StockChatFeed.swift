@@ -239,6 +239,12 @@ struct StockChatFeed: UIViewControllerRepresentable {
             // variant (.never + hand insets) fed it degenerate geometry and
             // it squashed and stacked rows over half the screen.
             cv.contentInsetAdjustmentBehavior = .automatic
+            // .automatic silently STOPS adjusting an axis whose content fits
+            // on screen (the scrollable-axes rule) — short chats lost their
+            // safe-area insets entirely and floated. Always-bounce keeps the
+            // vertical axis "scrollable" (and is the right feel for a chat
+            // feed regardless — Messages bounces short threads too).
+            cv.alwaysBounceVertical = true
             cv.delegate = self
             collectionView = cv
             NotificationCenter.default.addObserver(
@@ -248,16 +254,17 @@ struct StockChatFeed: UIViewControllerRepresentable {
                 self, selector: #selector(keyboardWillHide),
                 name: UIResponder.keyboardWillHideNotification, object: nil)
 
-            let registration = UICollectionView.CellRegistration<UICollectionViewCell, FeedItem> {
+            let registration = UICollectionView.CellRegistration<FeedHostedCell, FeedItem> {
                 [weak self] cell, _, item in
+                guard let self else { return }
                 // The entrance animation touches these; reuse must never
                 // inherit a mid-animation state.
                 cell.contentView.alpha = 1
                 cell.contentView.transform = .identity
-                // One configuration builder for the live cell AND the sizing
-                // pass (height(for:)) — measured frames and rendered rows can
+                // One row builder for the live cell AND the sizing pass
+                // (height(for:)) — measured frames and rendered rows can
                 // never disagree.
-                cell.contentConfiguration = self?.rowConfiguration(for: item)
+                cell.set(root: self.rowView(for: item), parent: self.host)
             }
             dataSource = UICollectionViewDiffableDataSource<Int, FeedItem>(collectionView: cv) {
                 cv, indexPath, item in
@@ -266,35 +273,45 @@ struct StockChatFeed: UIViewControllerRepresentable {
             return cv
         }
 
-        private func rowConfiguration(for item: FeedItem) -> (any UIContentConfiguration)? {
+        // ⚠️ Rows are hosted by owned UIHostingControllers with
+        // safeAreaRegions = [] — NOT UIHostingConfiguration. Hosted
+        // configuration content PARTICIPATES in the window's safe areas, so
+        // any cell whose frame intersected the top band (every short chat —
+        // its rows sit at the top of the screen) had its SwiftUI content
+        // evicted downward and compressed to fewer lines: truncated bubbles
+        // overlapping the next row, permanently (the 2026-07-21 short-chat
+        // bunching; long chats never showed it because their visible cells
+        // sit at the bottom, and healed on recycle). UIHostingConfiguration
+        // has no safe-area switch (.ignoresSafeArea() inside it only half
+        // pushes back); UIHostingController does. Cell content is positioned
+        // by the LAYOUT's frames; the safe area must never re-arrange it
+        // from inside.
+        private func rowView(for item: FeedItem) -> AnyView {
             switch item {
             case .typing:
                 let label = configKey.isGroup ? typingSummary(typingNames) : nil
-                return UIHostingConfiguration {
+                return AnyView(
                     FeedTypingRow(label: label, themeName: hooks.themeName,
-                                  chatFontSize: hooks.chatFontSize)
-                }.margins(.all, 0)
+                                  chatFontSize: hooks.chatFontSize))
             case .message(let id):
-                guard let idx = index(of: id) else { return nil }
+                guard let idx = index(of: id) else { return AnyView(EmptyView()) }
                 let m = current[idx]
                 let prev = idx > 0 ? current[idx - 1] : nil
                 let level = FeedLab.level
                 if (1...3).contains(level) {
-                    return UIHostingConfiguration {
+                    return AnyView(
                         FeedLabRow(message: m, previous: prev,
                                    hooks: hooks, level: level)
-                            .id(m.id)
-                    }.margins(.all, 0)
+                            .id(m.id))
                 }
-                return UIHostingConfiguration {
+                return AnyView(
                     FeedMessageRow(message: m, previous: prev,
                                    hooks: rowHooks(for: m), interaction: interaction,
                                    includeActions: level == 0)
                         // Identity pins to the message so cell reuse mounts
                         // fresh instead of morph-animating one message's tree
                         // into another's.
-                        .id(m.id)
-                }.margins(.all, 0)
+                        .id(m.id))
             }
         }
 
@@ -331,22 +348,21 @@ struct StockChatFeed: UIViewControllerRepresentable {
                 heights[item] = 0
                 return 0
             }
-            guard let config = rowConfiguration(for: item) else { return 0 }
-            // A FRESH content view per measurement, deliberately: a persistent
-            // sizing cell reconfigured across rows swaps the hosted tree
-            // asynchronously (the .id identity change), and the fitting pass
-            // could answer with the PREVIOUS row's height — tall bubbles then
-            // rendered truncated mid-sentence in frames borrowed from shorter
-            // neighbours. A fresh view has exactly one identity to size.
-            let view = config.makeContentView()
-            view.frame = CGRect(x: 0, y: 0, width: width, height: 10)
-            // sizeThatFits, NOT systemLayoutSizeFitting: the fitting engine
-            // finds the SMALLEST satisfying height, and SwiftUI Text will
-            // satisfy a compressed proposal by TRUNCATING — tall bubbles
-            // measured short and rendered cut off mid-sentence. sizeThatFits
-            // with an unbounded height asks for the IDEAL size at this width.
-            let h = ceil(view.sizeThatFits(
-                CGSize(width: width, height: .greatestFiniteMagnitude)).height)
+            // A FRESH hosting controller per measurement, deliberately: a
+            // persistent sizing host reconfigured across rows swaps the
+            // hosted tree asynchronously (the .id identity change), and the
+            // fitting pass could answer with the PREVIOUS row's height —
+            // tall bubbles then rendered truncated mid-sentence in frames
+            // borrowed from shorter neighbours. A fresh host has exactly one
+            // identity to size — and the SAME safeAreaRegions = [] as the
+            // live cells, so measure and render can never disagree.
+            let hc = UIHostingController(rootView: rowView(for: item))
+            hc.safeAreaRegions = []
+            // An unbounded height asks for the IDEAL size at this width —
+            // a bounded proposal lets SwiftUI Text satisfy it by TRUNCATING
+            // (tall bubbles measured short, rendered cut off mid-sentence).
+            let h = ceil(hc.sizeThatFits(
+                in: CGSize(width: width, height: .greatestFiniteMagnitude)).height)
             // A degenerate answer must never produce an invisible row.
             let clamped = max(h, 8)
             heights[item] = clamped
@@ -768,26 +784,30 @@ struct StockChatFeed: UIViewControllerRepresentable {
         // read IDENTICAL with the keyboard up or down (Paul, 2026-07-21) —
         // but the two states arrive via different machinery (home-bar
         // handoff at rest, UIKit keyboard avoidance when up), so each gets
-        // its own dialled-on-device trim. Both target ~10pt above the glass.
-        private static let composerTrimResting: CGFloat = 38
+        // its own trim. Both target ~10pt above the glass. (History: these
+        // were dialled to 38/0 on device — 38 turned out to be a safe-area
+        // DOUBLE-COUNT being cancelled by eye, see below; 4/0 with the
+        // double-count gone lands the identical geometry.)
+        private static let composerTrimResting: CGFloat = 4
         private static let composerTrimKeyboard: CGFloat = 0
 
-        // Rest insets, declared as REAL safe areas on the host controller:
-        // status bar + header glass above, composer glass (+ the home bar,
-        // which the keyboard replaces when up) below. SwiftUI still owns the
-        // keyboard-driven FRAME shrink; automatic adjustment turns these
-        // into content insets.
+        // Overlay insets, declared as ADDITIONAL safe areas on the host
+        // controller. The host already INHERITS the window's safe areas
+        // (status bar/island above, home bar below) from its position, so
+        // only the glass overlays are added here — adding safeTop/safeBottom
+        // again was the double-count that floated short chats a quarter
+        // screen down (long chats hid it: nobody rests at their top, and the
+        // bottom's extra 34 was absorbed by the old dialled trim). SwiftUI
+        // still owns the keyboard-driven FRAME shrink; automatic adjustment
+        // turns these into content insets.
         private func updateInsets(force: Bool = false) {
             guard let cv = collectionView, let host else { return }
-            let safeTop = cv.window?.safeAreaInsets.top ?? 0
-            let safeBottom = cv.window?.safeAreaInsets.bottom ?? 0
             let inset = bareEdges
                 ? .zero
-                : UIEdgeInsets(top: safeTop + topOverlay, left: 0,
+                : UIEdgeInsets(top: topOverlay, left: 0,
                                bottom: max(0, bottomOverlay
                                        - (keyboardUp ? Self.composerTrimKeyboard
-                                                     : Self.composerTrimResting))
-                                   + (keyboardUp ? 0 : safeBottom),
+                                                     : Self.composerTrimResting)),
                                right: 0)
             guard force || inset != host.additionalSafeAreaInsets else { return }
             let keepBottom = stickToBottom || atBottomNow
@@ -856,6 +876,36 @@ struct StockChatFeed: UIViewControllerRepresentable {
         }
 
         fileprivate var atBottomNow: Bool { gapFromBottom() < 44 }
+    }
+
+    // A row cell that OWNS its UIHostingController — created once, rootView
+    // swapped on every (re)configure. Two things UIHostingConfiguration
+    // cannot give: safeAreaRegions = [] (the short-chat content-eviction
+    // fix — see rowView), and a persistent hosting view across recycles
+    // (a rootView swap, not a contentView teardown).
+    final class FeedHostedCell: UICollectionViewCell {
+        private var hostVC: UIHostingController<AnyView>?
+
+        func set(root: AnyView, parent: UIViewController?) {
+            if let hostVC {
+                hostVC.rootView = root
+                return
+            }
+            let hc = UIHostingController(rootView: root)
+            hc.view.backgroundColor = .clear
+            // The load-bearing line: hosted cell content must never
+            // rearrange itself around the window's safe areas — the layout's
+            // frame is the whole truth of where a row sits.
+            hc.safeAreaRegions = []
+            // The measured layout owns sizing; the hosting view just fills.
+            hc.sizingOptions = []
+            hostVC = hc
+            parent?.addChild(hc)
+            hc.view.frame = contentView.bounds
+            hc.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            contentView.addSubview(hc.view)
+            if let parent { hc.didMove(toParent: parent) }
+        }
     }
 
     // The stock collection view: initial-anchor timing + keep-bottom across
