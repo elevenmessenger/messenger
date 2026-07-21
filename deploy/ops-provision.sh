@@ -1,0 +1,141 @@
+#!/usr/bin/env sh
+# 🤖 ops provision — refresh a fleet box's systemd units, and declare which box
+# is the short-link apex.
+#
+#   ./deploy/ops provision units [box...]        # refresh unit files (lchat bootstrap)
+#   ./deploy/ops provision apex <host> [box]     # ...and make that box the apex for <host>
+#   ./deploy/ops provision status [box...]       # read-only: who runs what
+#
+# Why this verb exists: **no new systemd unit ever reaches an existing box on
+# its own.** `deploy` and `ship` swap binaries and restart units that already
+# exist; the hourly auto-updater does the same. Only `lchat bootstrap` writes
+# unit files, and nothing re-runs it after the first provision. So a unit added
+# to the repo lands on fresh boxes and silently never appears on the fleet —
+# which is exactly how the short-link redirector shipped in the binary and ran
+# on no box at all (issue #905).
+#
+# `provision units` is therefore the missing fleet-side counterpart to
+# `ops dev provision`, and the thing to run after merging any change that adds
+# or edits a unit file.
+#
+# What it does NOT do: touch /data, instances, or versions. `bootstrap` is
+# idempotent and data-safe — it writes units, ensures directories and the
+# service user, and restarts the ROUTER. That router restart is the one
+# member-visible effect (a sub-second blip on a retrying router), which is why
+# this is a deliberate verb you run, never something folded into a deploy.
+#
+# `provision apex` additionally passes --links-apex, which starts the
+# redirector and registers <host> as a route pointing at its socket. Exactly
+# one box in a fleet is the apex; every other box keeps the unit written and
+# disabled. After the first time, the registry route is the source of truth —
+# plain `provision units` converges to it, so the apex survives later runs
+# without anyone remembering a flag.
+set -eu
+
+# Same default fleet as doctor/ship, same override.
+BOXES="${LCHAT_BOXES:-elevenbox kepler}"
+# The box that fronts the short-link apex, when `apex` is given no box.
+APEX_BOX="${LCHAT_APEX_BOX:-elevenbox}"
+
+usage() {
+  echo "usage: ops provision units [box...] | ops provision apex <host> [box] |" >&2
+  echo "       ops provision status [box...]" >&2
+  echo >&2
+  echo "  units   re-run 'lchat bootstrap' so newly-added systemd units land (restarts the router)" >&2
+  echo "  apex    the same, declaring that box the short-link apex for <host>" >&2
+  echo "  status  read-only: unit + route state, no changes" >&2
+  exit 2
+}
+
+# on <box> <command>: privileged box command through the committed sudo
+# allowlist (`/opt/lchat/lchat *`, deploy/sudoers-operators). Operator SSH
+# rides WireGuard and the username comes from ~/.ssh/config — root SSH is
+# bootstrap-only, so no user is baked in here.
+on() { box="$1"; shift; ssh -o ConnectTimeout=10 "$box" "$@"; }
+
+# report <box>: the read-only picture — is the redirector running here, and
+# which host (if any) routes to it.
+report() {
+  box="$1"
+  printf '  %s:\n' "$box"
+  # is-enabled/is-active exit non-zero for the states we most want to SEE
+  # (disabled, inactive, not-found), and is-enabled adds a stderr explanation
+  # for a missing unit — so discard stderr, keep the first line, and only
+  # substitute a word when there was genuinely no output.
+  enabled="$(on "$box" 'systemctl is-enabled lchat-links 2>/dev/null | head -1' || true)"
+  active="$(on "$box" 'systemctl is-active lchat-links 2>/dev/null | head -1' || true)"
+  printf '    lchat-links   %s / %s\n' "${enabled:-not-found}" "${active:-inactive}"
+  route="$(on "$box" "sudo /opt/lchat/lchat instances 2>/dev/null | grep -F '/run/lchat/links.sock' || true")"
+  if [ -n "$route" ]; then
+    printf '    apex route    %s\n' "$(printf '%s' "$route" | awk '{print $1}')"
+  else
+    printf '    apex route    (none — not the short-link apex)\n'
+  fi
+}
+
+cmd="${1:-}"
+[ $# -gt 0 ] && shift
+case "$cmd" in
+
+units)
+  boxes="${*:-$BOXES}"
+  echo "ops provision: refreshing systemd units on: $boxes"
+  echo "  (this restarts the router on each — a sub-second blip, not a data operation)"
+  for box in $boxes; do
+    echo "ops provision: $box"
+    on "$box" 'sudo /opt/lchat/lchat bootstrap'
+    report "$box"
+  done
+  echo
+  echo "note: this opened box SSH sessions — if this session hasn't written its"
+  echo "      access-ledger why-entry yet: ./deploy/ops ledger \"...\""
+  ;;
+
+apex)
+  host="${1:-}"; [ -n "$host" ] || usage
+  shift
+  box="${1:-$APEX_BOX}"
+
+  # The apex is a real, public hostname whose DNS must already point at this
+  # box — the router issues its certificate lazily on first handshake, and an
+  # apex is NOT covered by a *.domain wildcard, so this is the one part the
+  # script can't do for you. Say so plainly rather than failing later at TLS.
+  parent="${host#*.}"
+  echo "ops provision: making $box the short-link apex for $host"
+  echo "  prerequisite: $host must already resolve to $box. An apex needs its OWN"
+  echo "  A record — a *.$parent wildcard does NOT cover $host."
+  on "$box" "sudo /opt/lchat/lchat bootstrap --links-apex $host"
+  report "$box"
+
+  echo "ops provision: checking https://$host/ ..."
+  # The certificate is issued on the first handshake, so a cold apex can take a
+  # few seconds. A TLS failure here (rather than an HTTP status) almost always
+  # means DNS doesn't point at this box, or the route didn't register.
+  apex=""
+  for _ in 1 2 3 4 5 6; do
+    apex="$(curl -sS -o /dev/null -m 15 -w '%{http_code} -> %{redirect_url}' "https://$host/" 2>&1 || true)"
+    case "$apex" in 30*) break ;; esac
+    sleep 5
+  done
+  echo "  apex:  $apex"
+  case "$apex" in
+    30*) echo "  (a 30x to the marketing site is the redirector answering — short links are live)" ;;
+    *)   echo "ops provision: $host did not redirect." >&2
+         echo "  TLS error   -> DNS probably doesn't point at $box, or the route didn't register" >&2
+         echo "  404/timeout -> check: ssh $box journalctl -u lchat-links -n 40 --no-pager" >&2
+         exit 1 ;;
+  esac
+  echo
+  echo "note: this opened box SSH sessions — if this session hasn't written its"
+  echo "      access-ledger why-entry yet: ./deploy/ops ledger \"...\""
+  ;;
+
+status)
+  boxes="${*:-$BOXES}"
+  echo "ops provision: short-link state"
+  for box in $boxes; do report "$box"; done
+  ;;
+
+-h|--help|help|"") usage ;;
+*) echo "ops provision: unknown subcommand '$cmd'" >&2; usage ;;
+esac
