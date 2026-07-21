@@ -3069,41 +3069,46 @@ func (s *Server) unfurl(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	norm := u.String()
+	// The member's own request already carries their Accept-Language; forward
+	// it so the page unfurls in their language, not the fetching box's locale.
+	lang := previewLang(r.Header.Get("Accept-Language"))
 
 	// Cache hit: serve it now; if it's stale, refresh in the background.
-	if pv, ok, _ := s.db.getLinkPreview(norm); ok {
+	if pv, ok, _ := s.db.getLinkPreview(norm, lang); ok {
 		writeJSON(w, http.StatusOK, pv)
 		ttl := int64(previewFreshTTL)
 		if !pv.OK {
 			ttl = previewFailTTL
 		}
 		if time.Now().Unix()-pv.FetchedAt > ttl {
-			go s.fetchAndCachePreview(norm)
+			go s.fetchAndCachePreview(norm, lang)
 		}
 		return
 	}
 	// Miss: fetch synchronously (de-duped), cache, return.
-	writeJSON(w, http.StatusOK, s.fetchAndCachePreview(norm))
+	writeJSON(w, http.StatusOK, s.fetchAndCachePreview(norm, lang))
 }
 
-// fetchAndCachePreview fetches+stores a preview, ensuring only one fetch per URL
-// runs at a time. Concurrent callers get whatever is currently cached.
-func (s *Server) fetchAndCachePreview(norm string) LinkPreview {
-	if _, busy := s.inflight.LoadOrStore(norm, true); busy {
-		if pv, ok, _ := s.db.getLinkPreview(norm); ok {
+// fetchAndCachePreview fetches+stores a preview, ensuring only one fetch per
+// URL+language runs at a time. Concurrent callers get whatever is currently
+// cached.
+func (s *Server) fetchAndCachePreview(norm, lang string) LinkPreview {
+	flightKey := previewCacheKey(lang, norm)
+	if _, busy := s.inflight.LoadOrStore(flightKey, true); busy {
+		if pv, ok, _ := s.db.getLinkPreview(norm, lang); ok {
 			return pv
 		}
 		return LinkPreview{URL: norm}
 	}
-	defer s.inflight.Delete(norm)
+	defer s.inflight.Delete(flightKey)
 
-	pv, err := fetchOG(norm)
+	pv, err := fetchOG(norm, lang)
 	if err != nil {
 		pv = LinkPreview{URL: norm, OK: false}
 	}
 	pv.URL = norm
 	pv.FetchedAt = time.Now().Unix()
-	_ = s.db.putLinkPreview(pv)
+	_ = s.db.putLinkPreview(pv, lang)
 	return pv
 }
 

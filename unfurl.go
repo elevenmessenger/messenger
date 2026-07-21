@@ -52,12 +52,40 @@ type LinkPreview struct {
 // precomputation). The server sees URLs transiently at request time — the
 // documented unfurl exception — derives, opens or seals, and stores only
 // ciphertext, so the cache at rest reveals nothing a reader doesn't already
-// know the URL for.
+// know the URL for. Cards are fetched per requester language (the page can
+// differ), so the derivation input is the cache key — language + URL — not
+// the bare URL.
 
-// previewURLHash is the row key: hex sha256(salt || url).
+// previewURLHash is the row key: hex sha256(salt || cache key).
 func previewURLHash(salt, u string) string {
 	h := sha256.Sum256([]byte(salt + u))
 	return hex.EncodeToString(h[:])
+}
+
+// previewCacheKey folds the requester's language into the string the row hash
+// and AEAD derive from, so members with different languages get (and cache)
+// different cards — a card fetched via a Finnish exit never serves to an "en"
+// member. Empty lang (no preference) keys exactly as before.
+func previewCacheKey(lang, u string) string {
+	if lang == "" {
+		return u
+	}
+	return lang + "\n" + u
+}
+
+var langTagRe = regexp.MustCompile(`^[A-Za-z]{1,8}(?:-[A-Za-z0-9]{1,8})*$`)
+
+// previewLang normalises an Accept-Language header to its first tag
+// ("en-IE,en;q=0.9,fi;q=0.8" → "en-IE"): one low-cardinality value to forward
+// upstream and to vary the cache by. "" (no preference) on absent/malformed.
+func previewLang(header string) string {
+	tag, _, _ := strings.Cut(header, ",")
+	tag, _, _ = strings.Cut(tag, ";")
+	tag = strings.TrimSpace(tag)
+	if !langTagRe.MatchString(tag) {
+		return ""
+	}
+	return tag
 }
 
 // previewAEAD derives the URL's AES-GCM cipher.
@@ -83,9 +111,10 @@ type sealedPreview struct {
 }
 
 // sealPreview encrypts a card to the base64url iv||ciphertext format
-// (crypto.js's convention, kept for consistency).
-func sealPreview(salt string, pv LinkPreview) (string, error) {
-	aead, err := previewAEAD(salt, pv.URL)
+// (crypto.js's convention, kept for consistency). key is the cache key
+// (previewCacheKey), not necessarily the bare URL.
+func sealPreview(salt, key string, pv LinkPreview) (string, error) {
+	aead, err := previewAEAD(salt, key)
 	if err != nil {
 		return "", err
 	}
@@ -103,9 +132,9 @@ func sealPreview(salt string, pv LinkPreview) (string, error) {
 }
 
 // openPreview decrypts a stored card; false on any mismatch or corruption
-// (callers treat that as a cache miss).
-func openPreview(salt, u, blob string) (LinkPreview, bool) {
-	aead, err := previewAEAD(salt, u)
+// (callers treat that as a cache miss). key matches sealPreview's.
+func openPreview(salt, key, blob string) (LinkPreview, bool) {
+	aead, err := previewAEAD(salt, key)
 	if err != nil {
 		return LinkPreview{}, false
 	}
@@ -189,8 +218,10 @@ var ogClient = &http.Client{
 	},
 }
 
-// fetchOG downloads a URL and parses its OpenGraph/HTML metadata.
-func fetchOG(rawURL string) (LinkPreview, error) {
+// fetchOG downloads a URL and parses its OpenGraph/HTML metadata. lang (a
+// normalised previewLang tag, may be "") is forwarded so the page negotiates
+// on the member's language, not the geolocation of whichever box fetches.
+func fetchOG(rawURL, lang string) (LinkPreview, error) {
 	pv := LinkPreview{URL: rawURL}
 	req, err := http.NewRequest("GET", rawURL, nil)
 	if err != nil {
@@ -198,6 +229,14 @@ func fetchOG(rawURL string) (LinkPreview, error) {
 	}
 	req.Header.Set("User-Agent", "lchat-linkpreview/1.0 (+https://elevenmessenger.com)")
 	req.Header.Set("Accept", "text/html,application/xhtml+xml")
+	if lang != "" {
+		al := lang
+		// "en-IE" also offers plain "en", for sites that only know base tags.
+		if base, _, found := strings.Cut(lang, "-"); found {
+			al = lang + ", " + base + ";q=0.8"
+		}
+		req.Header.Set("Accept-Language", al)
+	}
 
 	resp, err := ogClient.Do(req)
 	if err != nil {

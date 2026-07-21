@@ -1055,15 +1055,16 @@ func (db *DB) previewSalt() (string, error) {
 	return v, err
 }
 
-func (db *DB) getLinkPreview(u string) (LinkPreview, bool, error) {
+func (db *DB) getLinkPreview(u, lang string) (LinkPreview, bool, error) {
 	salt, err := db.previewSalt()
 	if err != nil {
 		return LinkPreview{}, false, err
 	}
+	key := previewCacheKey(lang, u)
 	var blob string
 	var fetchedAt int64
 	err = db.sql.QueryRow(
-		"SELECT blob, fetched_at FROM link_previews_sealed WHERE url_hash = ?", previewURLHash(salt, u),
+		"SELECT blob, fetched_at FROM link_previews_sealed WHERE url_hash = ?", previewURLHash(salt, key),
 	).Scan(&blob, &fetchedAt)
 	if err == sql.ErrNoRows {
 		return LinkPreview{}, false, nil
@@ -1071,7 +1072,7 @@ func (db *DB) getLinkPreview(u string) (LinkPreview, bool, error) {
 	if err != nil {
 		return LinkPreview{}, false, err
 	}
-	pv, ok := openPreview(salt, u, blob)
+	pv, ok := openPreview(salt, key, blob)
 	if !ok {
 		// Undecryptable row (corruption): treat as a miss; the next put
 		// overwrites it under the same hash.
@@ -1082,12 +1083,13 @@ func (db *DB) getLinkPreview(u string) (LinkPreview, bool, error) {
 	return pv, true, nil
 }
 
-func (db *DB) putLinkPreview(pv LinkPreview) error {
+func (db *DB) putLinkPreview(pv LinkPreview, lang string) error {
 	salt, err := db.previewSalt()
 	if err != nil {
 		return err
 	}
-	blob, err := sealPreview(salt, pv)
+	key := previewCacheKey(lang, pv.URL)
+	blob, err := sealPreview(salt, key, pv)
 	if err != nil {
 		return err
 	}
@@ -1100,7 +1102,7 @@ func (db *DB) putLinkPreview(pv LinkPreview) error {
 		 VALUES(?, ?, ?)
 		 ON CONFLICT(url_hash) DO UPDATE SET
 		   blob=excluded.blob, fetched_at=excluded.fetched_at`,
-		previewURLHash(salt, pv.URL), blob, pv.FetchedAt,
+		previewURLHash(salt, key), blob, pv.FetchedAt,
 	)
 	return err
 }
