@@ -17,7 +17,6 @@
      in status.css. A plain vertical timeline — dots on a rail, one entry per
      key moment. */
   a:focus-visible { outline: 2px solid var(--series); outline-offset: 2px; border-radius: 4px; }
-  h1 { font-size: 1.5rem; margin: 8px 0 4px; }
   .sub, .meta { color: var(--ink-2); font-size: 0.9rem; }
   ol.timeline { list-style: none; padding: 0; margin: 24px 0; position: relative; }
   ol.timeline::before {
@@ -38,25 +37,9 @@
 </head>
 <body>
 <div class="wrap">
-  <header>
-    <img src="./icon-192.png" alt="" />
-    <div>
-      <p class="brand">Eleven Messenger</p>
-      <h1>Milestones</h1>
-    </div>
-  </header>
-  <nav class="status-nav" aria-label="Status">
-    <a href="./index.html">Fleet</a>
-    <a href="./books.html">Income &amp; Expenditure</a>
-    <a href="./economics.html">Economics</a>
-    <a href="./funding.html">Investing</a>
-    <a href="./security.html">Security</a>
-    <a href="./carbon.html">Carbon use</a>
-    <a href="./contributors.html">Contributors</a>
-    <a href="./prompts.html">Prompt Ledger</a>
-    <a href="./ssh.html">Access Ledger</a>
-    <a href="./roadmap.html">Roadmap</a>
-  </nav>
+  <header data-title="Milestones"></header>
+  <nav class="status-nav" aria-label="Status"></nav>
+  <script src="./status-nav.js"></script>
 
   <p class="sub">🤖 The key moments of building Eleven, drawn from the
   <a href="./prompts.html">prompt registry</a> — the story, where the ledger is

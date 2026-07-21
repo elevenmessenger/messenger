@@ -3,7 +3,7 @@
    contributors, the prompt ledger, the SSH access ledger, and the fleet
    hardening posture.
    ONE design system — the design tokens, the reset, and every component the
-   pages share (the brand masthead, the ten-item nav, tiles, the single-series
+   pages share (the brand masthead, the grouped nav, tiles, the single-series
    bar list, notes, the "couldn't load" alert, footer). Each page <link>s this
    and keeps only a SMALL inline <style> for its own unique bits.
 
@@ -43,6 +43,10 @@
 }
 
 * { box-sizing: border-box; margin: 0; }
+/* Reserve the scrollbar gutter always, so a page short enough not to scroll
+   centers identically to one that does — the masthead/nav must not shift
+   between pages (they're pinned to one width for the same reason below). */
+html { scrollbar-gutter: stable; }
 body {
   background: var(--plane); color: var(--ink);
   font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
@@ -52,19 +56,53 @@ body {
 a { color: var(--link); }
 a:focus-visible { outline: 2px solid var(--series); outline-offset: 2px; border-radius: 4px; }
 
-/* Masthead: the brand line + page title, identical on every page. */
-header { display: flex; align-items: center; gap: 14px; margin-bottom: 6px; }
+/* Masthead: the brand line + page title, identical on every page. Like the
+   nav below, it pins to the default 760px wrap width and centers, so it sits
+   at the exact same viewport position even on a page that widens its .wrap
+   (prompts.html, 860px) — the top of every page must never shift. */
+header { display: flex; align-items: center; gap: 14px; max-width: 760px; margin: 0 auto 6px; }
 header img { width: 44px; height: 44px; border-radius: 10px; }
 header h1 { font-size: 22px; font-weight: 650; }
 header .brand { color: var(--ink-2); font-size: 14px; }
 
-/* The status nav — a horizontal stepper through the nine public dashboards,
-   wrapping onto more rows on narrow widths. The current page is a non-link,
-   marked aria-current and bolded, so weight (not color alone) carries it. */
-nav.status-nav { display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: 14px; margin: 8px 0 14px; }
-nav.status-nav a { color: var(--link); text-decoration: none; }
-nav.status-nav a:hover { text-decoration: underline; }
-nav.status-nav [aria-current="page"] { color: var(--ink); font-weight: 650; }
+/* The status nav — one system, not a flat link list: the dashboards cluster
+   into four labelled groups (Operations = the machines, Money, Ledgers = the
+   public records, Plan), each a quiet chip cluster on a surface. The labels
+   encode what a page IS, so item names inside them stay short ("Access", not
+   "Access Ledger"). The current page is a filled non-link chip, still marked
+   aria-current + bolded so weight (not color alone) carries it. */
+nav.status-nav { display: flex; flex-wrap: wrap; gap: 8px; font-size: 14px; max-width: 760px; margin: 10px auto 18px; }
+.status-nav .group {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 2px;
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: 10px; padding: 3px;
+}
+.status-nav .group-label {
+  font-size: 11px; font-weight: 650; letter-spacing: .08em; text-transform: uppercase;
+  color: var(--ink-2); padding: 0 6px 0 9px;
+}
+.status-nav a, .status-nav [aria-current="page"] {
+  display: inline-block; padding: 2px 9px; border-radius: 7px;
+  color: var(--link); text-decoration: none;
+}
+.status-nav a:hover { background: var(--grid); text-decoration: underline; }
+.status-nav [aria-current="page"] { background: var(--series); color: var(--surface); font-weight: 650; }
+/* On narrow screens the four groups would fill the first viewport, so the
+   nav collapses behind a Menu disclosure (status-nav.js wires the toggle and
+   keeps aria-expanded true to the state). Desktop never shows the button. */
+.status-nav .menu-toggle {
+  display: none; font: inherit; font-weight: 650; cursor: pointer;
+  align-items: center; gap: 8px; color: var(--link);
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: 10px; padding: 6px 12px;
+}
+.status-nav .menu-toggle:hover { background: var(--grid); }
+.status-nav .menu-toggle:focus-visible { outline: 2px solid var(--series); outline-offset: 2px; }
+.status-nav .menu-toggle .glyph { color: var(--ink-2); }
+@media (max-width: 640px) {
+  .status-nav .menu-toggle { display: inline-flex; }
+  nav.status-nav:not(.open) .group { display: none; }
+}
 
 .lede { color: var(--ink-2); margin: 6px 0 2px; }
 .asof { font-weight: 600; margin: 10px 0 24px; }

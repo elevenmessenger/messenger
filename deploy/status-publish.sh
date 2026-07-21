@@ -231,7 +231,7 @@ svc_active() {
   systemctl is-active --quiet "$1"
 }
 
-# listening_sockets — the kernel's list of LISTENING unix sockets. This is the
+# music_sockets — the kernel's list of LISTENING unix sockets. This is the
 # awake test for hibernating hosts, and the choice matters:
 #   - Socket-file EXISTENCE is NOT sound: an instance unlinks a stale socket
 #     file on start (main.go listen()) but never unlinks on exit, so a slept
@@ -243,8 +243,8 @@ svc_active() {
 #   - `ss -xlH` reads the socket table: an entry exists iff a process has the
 #     path BOUND AND LISTENING right now (the activator's children bind the
 #     same /run/lchat/<host>.sock path systemd units use). Zero side effects.
-listening_sockets() {
-  if [ -n "$DRY_RUN" ]; then cat "$FIXDIR/listening.txt"; return; fi
+music_sockets() {
+  if [ -n "$DRY_RUN" ]; then cat "$FIXDIR/music.txt"; return; fi
   if command -v ss >/dev/null 2>&1; then ss -xlH 2>/dev/null || true; fi
 }
 
@@ -461,18 +461,18 @@ build_fleet() {
   hib=$(sq "SELECT COUNT(*) FROM routes WHERE kind='instance' AND hibernate=1")
   systemd_n=$((total - hib))
 
-  # Awake = hibernating hosts whose socket is currently bound+listening (see
-  # listening_sockets above). Hostnames stay inside this loop — only the
+  # Awake = hibernating hosts whose socket is currently bound+music (see
+  # music_sockets above). Hostnames stay inside this loop — only the
   # counts leave it. If `ss` is unavailable the split is published as null
   # (unknown), never guessed.
   if [ -n "$DRY_RUN" ] || command -v ss >/dev/null 2>&1; then
-    local listening awake=0 sock
-    listening=$(listening_sockets)
+    local music awake=0 sock
+    music=$(music_sockets)
     while IFS= read -r sock; do
       [ -z "$sock" ] && continue
       # -F fixed-string match: every socket path starts /run/lchat/, so one
       # path can never be a substring of another host's line.
-      if printf '%s\n' "$listening" | grep -qF "$sock"; then awake=$((awake+1)); fi
+      if printf '%s\n' "$music" | grep -qF "$sock"; then awake=$((awake+1)); fi
     done < <(sq "SELECT socket FROM routes WHERE kind='instance' AND hibernate=1")
     awake_json=$awake
     asleep_json=$((hib - awake))
@@ -1218,6 +1218,9 @@ publish() {
     # in the gap would render unstyled until it revalidates). Same-origin in the
     # status bucket — no third-party request, so the privacy line holds.
     [ -f "$PAGES_DIR/status.css" ]   && upload "$PAGES_DIR/status.css"   status.css   "text/css; charset=utf-8" "max-age=300"
+    # The shared masthead+nav builder rides up with the stylesheet, before any
+    # page that mounts it, for the same never-served-ahead reason.
+    [ -f "$PAGES_DIR/status-nav.js" ] && upload "$PAGES_DIR/status-nav.js" status-nav.js "text/javascript; charset=utf-8" "max-age=300"
     [ -f "$PAGES_DIR/index.html" ]   && upload "$PAGES_DIR/index.html"   index.html   "text/html; charset=utf-8" "max-age=300"
     [ -f "$PAGES_DIR/books.html" ]   && upload "$PAGES_DIR/books.html"   books.html   "text/html; charset=utf-8" "max-age=300"
     # Tier economics: page + committed snapshot JSON (web/status/economics.json,
@@ -1253,6 +1256,14 @@ publish() {
     # a contributor accrues + syncs it straight to the bucket — far too large
     # for a 5-minute republish (docs/status.md § The prompt registry).
     [ -f "$PAGES_DIR/prompts.html" ] && upload "$PAGES_DIR/prompts.html" prompts.html "text/html; charset=utf-8" "max-age=300"
+    # The music ledger: page + committed index + month shards (accrued per
+    # session by tools/music-ledger.mjs — art rides inside the shards as
+    # data URIs, so the page stays external-request-free). Republished as-is,
+    # like economics; the glob picks up new months automatically.
+    [ -f "$PAGES_DIR/music.html" ] && upload "$PAGES_DIR/music.html" music.html "text/html; charset=utf-8" "max-age=300"
+    for f in "$PAGES_DIR"/music*.json; do
+      [ -f "$f" ] && upload "$f" "$(basename "$f")" "application/json" "max-age=300"
+    done
     # Milestones: reconciled from the box's running copy 2026-07-18 — the line
     # was hand-added there (pre-dating this file's funding additions) and the
     # repo owed it back.
@@ -1354,8 +1365,8 @@ INSERT INTO routes VALUES
   ('push.example',    'service',  '/run/lchat/push.sock',            '',     0);
 SQL
 
-  # ss -xlH shape: charlie + delta listening (awake), echo + foxtrot not.
-  cat > "$FIXDIR/listening.txt" <<'EOF'
+  # ss -xlH shape: charlie + delta music (awake), echo + foxtrot not.
+  cat > "$FIXDIR/music.txt" <<'EOF'
 u_str LISTEN 0 4096 /run/lchat/alpha.example.sock 12001 * 0
 u_str LISTEN 0 4096 /run/lchat/bravo.example.sock 12002 * 0
 u_str LISTEN 0 4096 /run/lchat/charlie.example.sock 12003 * 0
