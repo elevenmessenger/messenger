@@ -1,12 +1,12 @@
 [Unit]
-Description=lchat public-web fetch glue (unfurl + signed image proxy)
+Description=lchat public-web fetch service (unfurl + signed image proxy)
 After=network-online.target
 Wants=network-online.target
 
 [Service]
-# No env file: the glue's secrets (preview salt + image-signing key) mint
-# themselves into its DB on first boot (glue.go); nothing else to configure.
-ExecStart=/opt/lchat/lchat glue run --socket /run/lchat/glue.sock --db /data/glue.db
+# No env file: the service's secrets (preview salt + image-signing key) mint
+# themselves into its DB on first boot (fetch.go); nothing else to configure.
+ExecStart=/opt/lchat/lchat fetch run --socket /run/lchat/fetch.sock --db /data/fetch.db
 Restart=always
 RestartSec=1
 

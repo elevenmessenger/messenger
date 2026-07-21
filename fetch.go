@@ -1,15 +1,15 @@
-// `lchat glue run` — the public-web fetch glue (docs/glue.md). A shared,
+// `lchat fetch run` — the public-web fetch service (docs/fetch.md). A shared,
 // identity-free service that fronts *public web content* for clients: OpenGraph
 // unfurls and an HMAC-signed image proxy for the cards' images. Like links
 // (linkscmd.go) it's a subcommand of this binary, not a separate module —
 // it deliberately reuses the instance's own unfurl machinery (unfurl.go:
 // fetchOG, the SSRF dial guard, the sealed convergent cache, previewFlight).
 //
-// Trust model, in one breath: the glue sees URLs (the documented unfurl
+// Trust model, in one breath: the fetch service sees URLs (the documented unfurl
 // exception) attached to NOTHING — no token, no instance, no member. Behind
 // the router it doesn't even see client IPs (nothing forwards them — that's a
 // feature, with the honest cost that per-IP rate buckets collapse to global
-// ones there; hashcash is the planned real gate, see docs/glue.md). It must
+// ones there; hashcash is the planned real gate, see docs/fetch.md). It must
 // never grow an endpoint that touches member content: member photos/files are
 // encrypted client-side and are categorically out of scope here.
 //
@@ -41,22 +41,22 @@ import (
 )
 
 const (
-	glueImgMaxBytes = 8 * 1024 * 1024 // largest card image we'll proxy
-	glueImgTimeout  = 15 * time.Second
-	glueImgCache    = "public, max-age=86400"
+	fetchImgMaxBytes = 8 * 1024 * 1024 // largest card image we'll proxy
+	fetchImgTimeout  = 15 * time.Second
+	fetchImgCache    = "public, max-age=86400"
 )
 
-// glueImgClient fetches card images. Same SSRF posture as ogClient — every
+// fetchImgClient fetches card images. Same SSRF posture as ogClient — every
 // dial (and every redirect hop) re-validates the resolved IP.
-var glueImgClient = &http.Client{
-	Timeout: glueImgTimeout,
+var fetchImgClient = &http.Client{
+	Timeout: fetchImgTimeout,
 	Transport: &http.Transport{
 		DialContext: (&net.Dialer{
-			Timeout: glueImgTimeout,
+			Timeout: fetchImgTimeout,
 			Control: guardDialControl,
 		}).DialContext,
-		TLSHandshakeTimeout:   glueImgTimeout,
-		ResponseHeaderTimeout: glueImgTimeout,
+		TLSHandshakeTimeout:   fetchImgTimeout,
+		ResponseHeaderTimeout: fetchImgTimeout,
 		DisableKeepAlives:     true,
 	},
 	CheckRedirect: func(req *http.Request, via []*http.Request) error {
@@ -70,7 +70,7 @@ var glueImgClient = &http.Client{
 	},
 }
 
-type glueServer struct {
+type fetchServer struct {
 	db      *sql.DB
 	salt    string // service-wide preview salt (convergent-encryption pepper)
 	signKey []byte // HMAC key for /img URLs; minted once, lives only in the DB
@@ -83,7 +83,7 @@ type glueServer struct {
 	imgLimiter    *modLimiter
 }
 
-func newGlueServer(dbPath string) (*glueServer, error) {
+func newFetchServer(dbPath string) (*fetchServer, error) {
 	d, err := sql.Open("sqlite", dbPath)
 	if err != nil {
 		return nil, err
@@ -104,7 +104,7 @@ func newGlueServer(dbPath string) (*glueServer, error) {
 		// is a salted hash and the blob opens only with a key derived from the
 		// language+URL, so the shared cache at rest reveals nothing a reader
 		// doesn't already know the URL for.
-		`CREATE TABLE IF NOT EXISTS glue_previews(
+		`CREATE TABLE IF NOT EXISTS fetch_previews(
 		   url_hash   TEXT PRIMARY KEY,
 		   blob       TEXT NOT NULL,
 		   fetched_at INTEGER NOT NULL)`,
@@ -113,15 +113,15 @@ func newGlueServer(dbPath string) (*glueServer, error) {
 			return nil, err
 		}
 	}
-	g := &glueServer{
+	g := &fetchServer{
 		db:            d,
 		unfurlLimiter: newModLimiter(30, 30.0/60),
 		imgLimiter:    newModLimiter(240, 120.0/60),
 	}
-	if g.salt, err = glueConfigSecret(d, "preview_salt"); err != nil {
+	if g.salt, err = fetchConfigSecret(d, "preview_salt"); err != nil {
 		return nil, err
 	}
-	keyHex, err := glueConfigSecret(d, "img_sign_key")
+	keyHex, err := fetchConfigSecret(d, "img_sign_key")
 	if err != nil {
 		return nil, err
 	}
@@ -131,10 +131,10 @@ func newGlueServer(dbPath string) (*glueServer, error) {
 	return g, nil
 }
 
-// glueConfigSecret returns the named config value, minting a random one on
+// fetchConfigSecret returns the named config value, minting a random one on
 // first boot — the same insert-if-absent pattern as the instance's
 // previewSalt, so restarts and concurrent starts converge on one value.
-func glueConfigSecret(d *sql.DB, key string) (string, error) {
+func fetchConfigSecret(d *sql.DB, key string) (string, error) {
 	buf := make([]byte, 32)
 	if _, err := rand.Read(buf); err != nil {
 		return "", err
@@ -148,7 +148,7 @@ func glueConfigSecret(d *sql.DB, key string) (string, error) {
 	return v, err
 }
 
-func (g *glueServer) handler() http.Handler {
+func (g *fetchServer) handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/unfurl", g.serveUnfurl)
 	mux.HandleFunc("GET /img", g.serveImage)
@@ -156,19 +156,19 @@ func (g *glueServer) handler() http.Handler {
 		fmt.Fprintln(w, "ok")
 	})
 	mux.HandleFunc("GET /api/version", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]any{"service": "glue", "build": buildVersion})
+		writeJSON(w, http.StatusOK, map[string]any{"service": "fetch", "build": buildVersion})
 	})
-	// The glue has no pages of its own; a stray visit goes to the real site.
+	// The fetch service has no pages of its own; a stray visit goes to the real site.
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "https://elevenmessenger.com", http.StatusFound)
 	})
 	return mux
 }
 
-// glueCallerKey is the rate-limit bucket key. Mirrors linkscmd.go — behind
+// fetchCallerKey is the rate-limit bucket key. Mirrors linkscmd.go — behind
 // the router (unix socket, no forwarded IPs) this degrades to one shared
 // bucket, which is the accepted posture for now (package doc).
-func glueCallerKey(r *http.Request) string {
+func fetchCallerKey(r *http.Request) string {
 	ip, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
 		return r.RemoteAddr
@@ -179,8 +179,8 @@ func glueCallerKey(r *http.Request) string {
 // serveUnfurl is the instance handler's anonymous twin: no token, same URL
 // validation, same language handling, same stale-serve semantics — but the
 // card's image URL is rewritten to the signed /img proxy before it leaves.
-func (g *glueServer) serveUnfurl(w http.ResponseWriter, r *http.Request) {
-	if !g.unfurlLimiter.allow(glueCallerKey(r)) {
+func (g *fetchServer) serveUnfurl(w http.ResponseWriter, r *http.Request) {
+	if !g.unfurlLimiter.allow(fetchCallerKey(r)) {
 		httpError(w, http.StatusTooManyRequests, "slow down")
 		return
 	}
@@ -208,8 +208,8 @@ func (g *glueServer) serveUnfurl(w http.ResponseWriter, r *http.Request) {
 }
 
 // fetchAndCache mirrors the instance's fetchAndCachePreview (main.go),
-// including the mid-fetch waiters fix — against the glue's own store.
-func (g *glueServer) fetchAndCache(norm, lang string) LinkPreview {
+// including the mid-fetch waiters fix — against the fetch service's own store.
+func (g *fetchServer) fetchAndCache(norm, lang string) LinkPreview {
 	flightKey := previewCacheKey(lang, norm)
 	f := &previewFlight{done: make(chan struct{})}
 	if cur, busy := g.inflight.LoadOrStore(flightKey, f); busy {
@@ -233,12 +233,12 @@ func (g *glueServer) fetchAndCache(norm, lang string) LinkPreview {
 	return pv
 }
 
-func (g *glueServer) getPreview(u, lang string) (LinkPreview, bool) {
+func (g *fetchServer) getPreview(u, lang string) (LinkPreview, bool) {
 	key := previewCacheKey(lang, u)
 	var blob string
 	var fetchedAt int64
 	err := g.db.QueryRow(
-		"SELECT blob, fetched_at FROM glue_previews WHERE url_hash = ?", previewURLHash(g.salt, key),
+		"SELECT blob, fetched_at FROM fetch_previews WHERE url_hash = ?", previewURLHash(g.salt, key),
 	).Scan(&blob, &fetchedAt)
 	if err != nil {
 		return LinkPreview{}, false
@@ -252,35 +252,35 @@ func (g *glueServer) getPreview(u, lang string) (LinkPreview, bool) {
 	return pv, true
 }
 
-func (g *glueServer) putPreview(pv LinkPreview, lang string) {
+func (g *fetchServer) putPreview(pv LinkPreview, lang string) {
 	key := previewCacheKey(lang, pv.URL)
 	blob, err := sealPreview(g.salt, key, pv)
 	if err != nil {
 		return
 	}
 	// Same put-time TTL sweep as the instance cache: prunes with activity.
-	g.db.Exec("DELETE FROM glue_previews WHERE fetched_at < ?", time.Now().Unix()-previewMaxAge)
+	g.db.Exec("DELETE FROM fetch_previews WHERE fetched_at < ?", time.Now().Unix()-previewMaxAge)
 	g.db.Exec(
-		`INSERT INTO glue_previews(url_hash, blob, fetched_at) VALUES(?, ?, ?)
+		`INSERT INTO fetch_previews(url_hash, blob, fetched_at) VALUES(?, ?, ?)
 		 ON CONFLICT(url_hash) DO UPDATE SET blob=excluded.blob, fetched_at=excluded.fetched_at`,
 		previewURLHash(g.salt, key), blob, pv.FetchedAt)
 }
 
 // signedCard swaps a card's raw og:image URL for the signed /img proxy URL,
-// so the viewer's browser talks to the glue, not the image's host (no member
+// so the viewer's browser talks to the fetch service, not the image's host (no member
 // IP reaches it, and http-only images stop dying as mixed content).
-func (g *glueServer) signedCard(r *http.Request, pv LinkPreview) LinkPreview {
+func (g *fetchServer) signedCard(r *http.Request, pv LinkPreview) LinkPreview {
 	if pv.Image != "" {
 		pv.Image = g.proxyImageURL(r, pv.Image)
 	}
 	return pv
 }
 
-func (g *glueServer) proxyImageURL(r *http.Request, img string) string {
+func (g *fetchServer) proxyImageURL(r *http.Request, img string) string {
 	mac := hmac.New(sha256.New, g.signKey)
 	mac.Write([]byte(img))
 	scheme := "https"
-	if r.TLS == nil && glueLoopbackHost(r.Host) {
+	if r.TLS == nil && fetchLoopbackHost(r.Host) {
 		scheme = "http" // tests and bare local runs; behind the router TLS is the router's
 	}
 	return scheme + "://" + r.Host + "/img?u=" +
@@ -288,7 +288,7 @@ func (g *glueServer) proxyImageURL(r *http.Request, img string) string {
 		"&s=" + hex.EncodeToString(mac.Sum(nil))
 }
 
-func glueLoopbackHost(hostport string) bool {
+func fetchLoopbackHost(hostport string) bool {
 	host, _, err := net.SplitHostPort(hostport)
 	if err != nil {
 		host = hostport
@@ -300,13 +300,13 @@ func glueLoopbackHost(hostport string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
-// serveImage is the camo half: verify the signature (only URLs this glue
+// serveImage is the camo half: verify the signature (only URLs this service
 // itself put in a card are proxyable — never an open proxy), then fetch and
 // re-serve the image over our origin. Buffered rather than streamed so an
 // oversize image is rejected cleanly instead of truncated mid-body; the size
 // cap bounds the memory.
-func (g *glueServer) serveImage(w http.ResponseWriter, r *http.Request) {
-	if !g.imgLimiter.allow(glueCallerKey(r)) {
+func (g *fetchServer) serveImage(w http.ResponseWriter, r *http.Request) {
+	if !g.imgLimiter.allow(fetchCallerKey(r)) {
 		httpError(w, http.StatusTooManyRequests, "slow down")
 		return
 	}
@@ -337,9 +337,9 @@ func (g *glueServer) serveImage(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusBadGateway, "fetch failed")
 		return
 	}
-	req.Header.Set("User-Agent", "lchat-glue/1.0 (+https://elevenmessenger.com)")
+	req.Header.Set("User-Agent", "lchat-fetch/1.0 (+https://elevenmessenger.com)")
 	req.Header.Set("Accept", "image/*")
-	resp, err := glueImgClient.Do(req)
+	resp, err := fetchImgClient.Do(req)
 	if err != nil {
 		httpError(w, http.StatusBadGateway, "fetch failed")
 		return
@@ -350,52 +350,52 @@ func (g *glueServer) serveImage(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusBadGateway, "not an image")
 		return
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, glueImgMaxBytes+1))
-	if err != nil || len(body) > glueImgMaxBytes {
+	body, err := io.ReadAll(io.LimitReader(resp.Body, fetchImgMaxBytes+1))
+	if err != nil || len(body) > fetchImgMaxBytes {
 		httpError(w, http.StatusBadGateway, "image too large")
 		return
 	}
 	w.Header().Set("Content-Type", resp.Header.Get("Content-Type"))
-	w.Header().Set("Cache-Control", glueImgCache)
+	w.Header().Set("Cache-Control", fetchImgCache)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Write(body)
 }
 
-// runGlueCmd dispatches `lchat glue <command>`, mirroring runLinksCmd.
-func runGlueCmd(args []string) {
+// runFetchCmd dispatches `lchat fetch <command>`, mirroring runLinksCmd.
+func runFetchCmd(args []string) {
 	if len(args) < 1 {
-		fmt.Fprintln(os.Stderr, `usage: lchat glue <command>
+		fmt.Fprintln(os.Stderr, `usage: lchat fetch <command>
 
 commands:
-  run   serve the public-web fetch glue (unfurl + signed image proxy; docs/glue.md)`)
+  run   serve the public-web fetch service (unfurl + signed image proxy; docs/fetch.md)`)
 		os.Exit(2)
 	}
 	switch args[0] {
 	case "run":
-		runGlueRun(args[1:])
+		runFetchRun(args[1:])
 	default:
-		die("glue: unknown command %q", args[0])
+		die("fetch: unknown command %q", args[0])
 	}
 }
 
-// runGlueRun is `lchat glue run`.
-func runGlueRun(args []string) {
-	fs := flag.NewFlagSet("glue", flag.ExitOnError)
+// runFetchRun is `lchat fetch run`.
+func runFetchRun(args []string) {
+	fs := flag.NewFlagSet("fetch", flag.ExitOnError)
 	addr := fs.String("addr", envOr("ADDR", ":1749"), "listen address (env: ADDR)")
 	socket := fs.String("socket", envOr("LCHAT_SOCKET", ""), "unix socket to serve on instead of -addr (env: LCHAT_SOCKET) — how the router fronts this service")
-	dbPath := fs.String("db", envOr("LCHAT_GLUE_DB", "glue.db"), "sqlite path for the sealed preview cache + service secrets (env: LCHAT_GLUE_DB)")
+	dbPath := fs.String("db", envOr("LCHAT_FETCH_DB", "fetch.db"), "sqlite path for the sealed preview cache + service secrets (env: LCHAT_FETCH_DB)")
 	_ = fs.Parse(args)
 
-	g, err := newGlueServer(*dbPath)
+	g, err := newFetchServer(*dbPath)
 	if err != nil {
-		die("glue: %v", err)
+		die("fetch: %v", err)
 	}
 	ln, addrDesc, err := listen(*addr, *socket)
 	if err != nil {
-		die("glue: %v", err)
+		die("fetch: %v", err)
 	}
-	// Deliberately the only startup log line — the glue never logs URLs.
-	log.Printf("glue: serving on %s", addrDesc)
+	// Deliberately the only startup log line — the fetch service never logs URLs.
+	log.Printf("fetch: serving on %s", addrDesc)
 	srv := &http.Server{Handler: g.handler(), ReadHeaderTimeout: 10 * time.Second}
 	if err := srv.Serve(ln); err != nil {
 		log.Fatal(err)
