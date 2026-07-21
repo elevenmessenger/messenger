@@ -260,6 +260,11 @@ func main() {
 			runTunnelCmd(os.Args[2:])
 			return
 		}
+		// No case matched. A flag falls through to the single-instance form
+		// below (unchanged); a word does not — it is a typo, and starting a
+		// server for it is how a stray `lchat help` ran for days on a live
+		// box. See subcommands.go.
+		checkSubcommand(os.Args[1])
 	}
 
 	addr := flag.String("addr", envOr("ADDR", ":1747"), "listen address (env: ADDR)")
