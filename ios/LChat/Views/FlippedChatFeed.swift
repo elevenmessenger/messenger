@@ -982,7 +982,10 @@ struct FeedMessageRow: View {
                           onFileTap: hooks.onFileTap,
                           onVideoTap: hooks.onVideoTap,
                           downloading: interaction.blobDownload,
-                          actions: includeActions ? hooks.actions(message) : nil,
+                          // The UIKit list owns the long-press menu (the
+                          // coordinator's context-menu delegate); a SwiftUI
+                          // .contextMenu in hosted cells never fired.
+                          actions: nil,
                           unfurl: hooks.unfurl,
                           peekUnfurl: hooks.peekUnfurl)
                 .environment(\.chatFontSize, hooks.chatFontSize)

@@ -698,6 +698,86 @@ struct StockChatFeed: UIViewControllerRepresentable {
             if gapFromBottom() < 44 { stickToBottom = true }
         }
 
+        // ---- long-press menu (UIKit-native) --------------------------------
+
+        // The message menu is the COLLECTION VIEW's context menu, not a
+        // SwiftUI .contextMenu inside the hosted cell — hosted-content menus
+        // don't reliably fire under UIKit hosting (the dead long-press
+        // report, 2026-07-21), and the delegate path gives Messages-grade
+        // preview/scroll arbitration. Structure mirrors MessageBubble's
+        // menuItems exactly (reaction palette → Reply/Copy/Edit → Mute/
+        // Report → mine-only Delete); keep the two in step.
+        func collectionView(_ collectionView: UICollectionView,
+                            contextMenuConfigurationForItemAt indexPath: IndexPath,
+                            point: CGPoint) -> UIContextMenuConfiguration? {
+            guard case .message(let id) = dataSource.itemIdentifier(for: indexPath),
+                  let idx = index(of: id) else { return nil }
+            let m = current[idx]
+            guard !m.action, !hooks.foldsAsMuted(m) else { return nil }
+            let actions = hooks.actions(m)
+            let mine = m.mine
+            return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in
+                var children: [UIMenuElement] = []
+                if let react = actions.onReact {
+                    children.append(UIMenu(
+                        title: "", options: [.displayInline, .displayAsPalette],
+                        children: ChatFeedModel.allowedReactions.map { emoji in
+                            UIAction(title: emoji, image: Self.emojiImage(emoji)) { _ in
+                                react(emoji)
+                            }
+                        }))
+                }
+                var rows: [UIMenuElement] = []
+                if let reply = actions.onReply {
+                    rows.append(UIAction(title: "Reply…",
+                                         image: UIImage(systemName: "arrowshape.turn.up.left")) { _ in reply() })
+                }
+                if let copy = actions.onCopy {
+                    rows.append(UIAction(title: "Copy",
+                                         image: UIImage(systemName: "doc.on.doc")) { _ in copy() })
+                }
+                if actions.canEdit, let edit = actions.onEdit {
+                    rows.append(UIAction(title: "Edit…",
+                                         image: UIImage(systemName: "pencil")) { _ in edit() })
+                }
+                if let mute = actions.onMutePerson {
+                    rows.append(UIAction(title: actions.mutePersonTitle,
+                                         image: UIImage(systemName: "bell.slash")) { _ in mute() })
+                }
+                if let report = actions.onReport {
+                    rows.append(UIAction(title: "Report",
+                                         image: UIImage(systemName: "flag")) { _ in report() })
+                }
+                children.append(UIMenu(title: "", options: .displayInline, children: rows))
+                if mine, let delete = actions.onDelete {
+                    children.append(UIMenu(title: "", options: .displayInline, children: [
+                        UIAction(title: "Delete…", image: UIImage(systemName: "trash"),
+                                 attributes: .destructive) { _ in delete() },
+                    ]))
+                }
+                return UIMenu(title: "", children: children)
+            }
+        }
+
+        // Rasterised emoji for the palette row (image labels only) — the
+        // UIKit twin of MessageBubble.emojiImage; keep sizes in step.
+        private static var emojiImages: [String: UIImage] = [:]
+        private static func emojiImage(_ emoji: String) -> UIImage {
+            if let hit = emojiImages[emoji] { return hit }
+            let side = 36.0
+            let string = NSAttributedString(string: emoji,
+                                            attributes: [.font: UIFont.systemFont(ofSize: 28)])
+            let bounds = string.boundingRect(with: CGSize(width: side, height: side),
+                                             options: [], context: nil)
+            let image = UIGraphicsImageRenderer(size: CGSize(width: side, height: side)).image { _ in
+                string.draw(at: CGPoint(x: (side - bounds.width) / 2,
+                                        y: (side - bounds.height) / 2))
+            }
+            let rendered = image.withRenderingMode(.alwaysOriginal)
+            emojiImages[emoji] = rendered
+            return rendered
+        }
+
         // Scroll-back: nearing the top of the loaded rows pages more in (the
         // model's cooldown paces it). A buffered page flushes as the reader
         // arrives, momentum or not — a blank top is worse than a settle.
