@@ -119,7 +119,8 @@ func TestWriteCollectorFiles(t *testing.T) {
 	// nothing else (no ssh/ dir, no JSON).
 	pagesDir := filepath.Join(appDir, "status-pages")
 	for _, page := range []string{
-		"index.html", "hardening.html", "ssh.html", "status.css",
+		"index.html", "hardening.html", "ssh.html", "music.html",
+		"status.css", "status-nav.js",
 	} {
 		assertFileMode(t, filepath.Join(pagesDir, page), 0o644)
 	}

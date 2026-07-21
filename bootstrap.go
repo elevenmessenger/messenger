@@ -121,13 +121,16 @@ var unitHardening string
 var unitHardeningTimer string
 
 // statusPagesFS carries the static status viewer pages the collectors upload —
-// the .html, the shared status.css, and the static page scripts (waterfall.js).
+// the .html, the shared status.css, and the static page scripts: the shared
+// masthead+nav builder (status-nav.js — every page mounts it; forgetting it
+// here renders the whole family navless, hence the embed test) and the
+// funding page's normative waterfall.js.
 // The JSON those pages fetch (fleet, carbon, ssh, hardening, contributors, …)
 // is collector- and operator-generated and lives mutably on the box, so it is
 // deliberately NOT embedded: baking it in would clobber live data with a stale
 // snapshot on every deploy.
 //
-//go:embed web/status/*.html web/status/status.css web/status/waterfall.js
+//go:embed web/status/*.html web/status/status.css web/status/status-nav.js web/status/waterfall.js
 var statusPagesFS embed.FS
 
 // serviceUser is the unprivileged account every unit runs as (see the hardened
