@@ -283,6 +283,48 @@ final class ShortChatFeedTests: XCTestCase {
         XCTAssertNil(coord.bubbleRect(for: .typing))
     }
 
+    // The open-cost number (the field's 3.1s feed.mount for 201 messages,
+    // 2026-07-21): mount a 200-message chat and time to first settled
+    // layout. Not an assertion-bound benchmark — the printed number is the
+    // regression instrument.
+    func testTwoHundredMessageMountCost() {
+        var texts: [String] = []
+        for i in 0..<200 {
+            texts.append(i % 3 == 0 ? Self.elevenReply : "Message number \(i) here")
+        }
+        // Empty mount first; then time the SYNCHRONOUS main-thread cost of
+        // the 200-message publish — the apply + full measure + layout runs
+        // inside the sink, and that block IS the felt freeze.
+        let model = makeModel(texts: [])
+        mount(model: model)
+        let cv = feedCV()
+        let t0 = Date()
+        model._testInject(messages: messages(texts))
+        let syncMs = Int(Date().timeIntervalSince(t0) * 1000)
+        pump(0.3)
+        let firstContentH = cv.contentSize.height
+        print("MOUNTCOST 200 rows: sync=\(syncMs)ms " +
+              "contentH=\(Int(firstContentH))")
+        XCTAssertGreaterThan(firstContentH, 5000)
+
+        // RE-open (the field's 3.1s mounts were re-opens): a fresh screen
+        // over the same content must ride the cross-open height cache.
+        window.isHidden = true
+        let model2 = makeModel(texts: [])
+        mount(model: model2)
+        let cv2 = feedCV()
+        let t1 = Date()
+        model2._testInject(messages: messages(texts))
+        let reopenMs = Int(Date().timeIntervalSince(t1) * 1000)
+        pump(0.3)
+        print("MOUNTCOST reopen: sync=\(reopenMs)ms " +
+              "contentH=\(Int(cv2.contentSize.height))")
+        XCTAssertEqual(cv2.contentSize.height, firstContentH, accuracy: 2,
+                       "cached heights diverge from measured ones")
+        XCTAssertLessThan(reopenMs, syncMs / 2 + 30,
+                          "re-open did not ride the height cache")
+    }
+
     private func allButtons(in v: UIView) -> [UIButton] {
         v.subviews.flatMap { sub -> [UIButton] in
             var out = allButtons(in: sub)

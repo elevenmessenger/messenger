@@ -66,6 +66,13 @@ struct StockChatFeed: UIViewControllerRepresentable {
         coordinator.hooks = hooks
         coordinator.composerFocused = composerFocused
         coordinator.onFirstLayout = onFirstLayout
+        // Seed the config key NOW — leaving the dummy meant the first
+        // updateUIViewController "changed" it and reconfigured everything,
+        // re-measuring every row a second time on every open (half the
+        // 2026-07-21 freeze).
+        coordinator.configKey = ConfigKey(themeName: hooks.themeName,
+                                          fontSize: hooks.chatFontSize,
+                                          isGroup: hooks.isGroup)
         let cv = coordinator.build()
         let host = FeedHostController()
         host.collectionView = cv
@@ -347,6 +354,16 @@ struct StockChatFeed: UIViewControllerRepresentable {
                 heights[item] = 0
                 return 0
             }
+            // Cross-open cache first: heights are pure functions of content
+            // + layout inputs, and coordinators die with their screens — a
+            // 200-row chat re-measured on EVERY open (the other half of the
+            // 2026-07-21 freeze). rowGrewLate overwrites the entry when an
+            // unfurl lands.
+            let cacheKey = heightCacheKey(for: item, width: width)
+            if let cached = cacheKey.flatMap({ FeedHeightCache.store[$0] }) {
+                heights[item] = cached
+                return cached
+            }
             // A FRESH hosting controller per measurement, deliberately: a
             // persistent sizing host reconfigured across rows swaps the
             // hosted tree asynchronously (the .id identity change), and the
@@ -365,7 +382,23 @@ struct StockChatFeed: UIViewControllerRepresentable {
             // A degenerate answer must never produce an invisible row.
             let clamped = max(h, 8)
             heights[item] = clamped
+            if let cacheKey { FeedHeightCache.remember(cacheKey, clamped) }
             return clamped
+        }
+
+        private func heightCacheKey(for item: FeedItem, width: CGFloat) -> String? {
+            guard case .message(let id) = item, let idx = index(of: id) else {
+                return nil // the typing row is stateful; never cached globally
+            }
+            let m = current[idx]
+            let prev = idx > 0 ? current[idx - 1] : nil
+            let sep = timeSeparator(at: m.at, previous: prev?.at) != nil
+            let startsRun = sep || !ChatFeedModel.sameSender(prev, m)
+            return "\(id)|\(m.at)|\(m.edited)|\(m.text.hashValue)|" +
+                "\(m.reactions.count)|\(m.attachments.count)|" +
+                "\(m.reply != nil)|\(m.action)|\(hooks.foldsAsMuted(m))|" +
+                "\(sep)|\(startsRun)|\(width)|\(hooks.chatFontSize)|" +
+                "\(hooks.themeName)|\(hooks.isGroup)"
         }
 
         // A row's content resolved something AFTER its measurement (an unfurl
@@ -376,6 +409,12 @@ struct StockChatFeed: UIViewControllerRepresentable {
             guard let cv = collectionView, dataSource != nil,
                   let old = heights[item] else { return }
             heights[item] = nil
+            // The stale pre-unfurl height must not answer from the global
+            // cache — drop it so the re-measure (which sees the cached card
+            // via peekUnfurl) writes the grown value.
+            if let key = heightCacheKey(for: item, width: measuredWidth) {
+                FeedHeightCache.store[key] = nil
+            }
             bubbleRects[item] = nil
             let new = height(for: item, width: measuredWidth)
             guard abs(new - old) > 0.5 else { return }
@@ -1180,5 +1219,19 @@ final class FeedMeasuredLayout: UICollectionViewLayout {
     // Height changes (keyboard, composer) never re-measure; width changes do.
     override func shouldInvalidateLayout(forBoundsChange newBounds: CGRect) -> Bool {
         newBounds.width != collectionView?.bounds.width
+    }
+}
+
+
+// The cross-open row-height cache: heights are deterministic in their key
+// (content + relation + width + type settings), coordinators are not
+// (they die with their screens). Bounded by a dumb full reset — measures
+// re-fill lazily and correctness never depends on a hit.
+@MainActor
+enum FeedHeightCache {
+    static var store: [String: CGFloat] = [:]
+    static func remember(_ key: String, _ h: CGFloat) {
+        if store.count > 8000 { store.removeAll(keepingCapacity: true) }
+        store[key] = h
     }
 }
