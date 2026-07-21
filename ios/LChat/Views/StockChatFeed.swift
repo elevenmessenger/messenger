@@ -325,6 +325,12 @@ struct StockChatFeed: UIViewControllerRepresentable {
                 measuredWidth = width
             }
             if let h = heights[item] { return h }
+            // The permanent typing row measures ZERO while nobody types —
+            // never the degenerate-height clamp below.
+            if case .typing = item, typingNames.isEmpty {
+                heights[item] = 0
+                return 0
+            }
             guard let config = rowConfiguration(for: item) else { return 0 }
             // A FRESH content view per measurement, deliberately: a persistent
             // sizing cell reconfigured across rows swaps the hosted tree
@@ -410,9 +416,13 @@ struct StockChatFeed: UIViewControllerRepresentable {
         }
 
         private func items(for list: [ChatFeedModel.Message]) -> [FeedItem] {
-            var out: [FeedItem] = list.map { .message($0.id) } // oldest → newest
-            if !typingNames.isEmpty { out.append(.typing) }    // below the newest
-            return out
+            // The typing row is PERMANENT — always the tail item, measured at
+            // zero height when nobody's typing. Typing beats arrive
+            // constantly in agent chats, and when the row came and went the
+            // churn was a structural apply every few seconds (batch updates
+            // stacked cells; clean reloads read as scroll delay). A
+            // reconfigure of one zero-or-36pt row costs nothing.
+            list.map { .message($0.id) } + [.typing]
         }
 
         private func setMessages(_ new: [ChatFeedModel.Message]) {
@@ -454,17 +464,20 @@ struct StockChatFeed: UIViewControllerRepresentable {
 
         private func setTyping(_ names: [String]) {
             let appeared = typingNames.isEmpty && !names.isEmpty
-            let changed = typingNames.isEmpty != names.isEmpty
             typingNames = names
-            if changed {
-                apply(hasPrepends: false, newestChanged: appeared, newestIsMine: false)
-            } else if !names.isEmpty {
-                var snap = dataSource.snapshot()
-                if snap.itemIdentifiers.contains(.typing) {
-                    heights[.typing] = nil
-                    snap.reconfigureItems([.typing])
-                    dataSource.apply(snap, animatingDifferences: false)
-                }
+            guard let cv = collectionView, dataSource != nil, firstApplyDone else { return }
+            let wasAtBottom = gapFromBottom() < 44
+            heights[.typing] = nil
+            var snap = dataSource.snapshot()
+            guard snap.itemIdentifiers.contains(.typing) else { return }
+            snap.reconfigureItems([.typing])
+            dataSource.apply(snap, animatingDifferences: false)
+            cv.collectionViewLayout.invalidateLayout()
+            // The bubble appearing while you're at the tail (or composing —
+            // you're at the conversation's tail even if the keyboard hides
+            // it) should be seen; reading history is never yanked.
+            if appeared, wasAtBottom || composerFocused, !cv.isTracking {
+                pinToBottom(animated: !UIAccessibility.isReduceMotionEnabled)
             }
         }
 
@@ -544,9 +557,6 @@ struct StockChatFeed: UIViewControllerRepresentable {
                 dataSource.apply(snap, animatingDifferences: false)
             }
             updateJumpVisible()
-            #if DEBUG
-            dumpHeights()
-            #endif
         }
 
         // The arrival beat, as OUR OWN cell animation (never a batch
