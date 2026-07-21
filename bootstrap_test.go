@@ -156,6 +156,54 @@ func TestEnableCollectorTimers(t *testing.T) {
 	}
 }
 
+// TestEnableLinks pins the enable+restart pair. `enable --now` would be wrong:
+// on the installer's update path it is a no-op for an already-active unit, so
+// the old process would keep serving against the new binary.
+func TestEnableLinks(t *testing.T) {
+	oldSysctl := systemctl
+	t.Cleanup(func() { systemctl = oldSysctl })
+	var calls []string
+	systemctl = func(args ...string) error {
+		calls = append(calls, strings.Join(args, " "))
+		return nil
+	}
+
+	enableLinks()
+
+	want := []string{"enable lchat-links", "restart lchat-links"}
+	if len(calls) != len(want) {
+		t.Fatalf("systemctl calls = %v, want %v", calls, want)
+	}
+	for i, w := range want {
+		if calls[i] != w {
+			t.Errorf("call %d = %q, want %q", i, calls[i], w)
+		}
+	}
+}
+
+// TestEnableLinksSurvivesFailure: the redirector is inert without a route, so a
+// box that can't start it must still finish bootstrapping rather than die().
+func TestEnableLinksSurvivesFailure(t *testing.T) {
+	oldSysctl := systemctl
+	t.Cleanup(func() { systemctl = oldSysctl })
+	systemctl = func(args ...string) error { return os.ErrPermission }
+
+	enableLinks() // must return normally rather than exiting
+}
+
+// TestLinksUnitShape guards the embedded unit against drift: it must exec the
+// links subcommand on the socket bootstrap's route registration expects, and
+// must NOT carry an EnvironmentFile (it holds no secrets — the reason enabling
+// it everywhere is safe).
+func TestLinksUnitShape(t *testing.T) {
+	if !strings.Contains(unitLinks, "ExecStart=/opt/lchat/lchat links run --socket /run/lchat/links.sock") {
+		t.Error("links unit missing its ExecStart line (socket path is the route contract)")
+	}
+	if strings.Contains(unitLinks, "EnvironmentFile") {
+		t.Error("links unit should carry no EnvironmentFile — it holds no secrets")
+	}
+}
+
 // assertFileMode asserts a file exists with exactly the given permission bits.
 func assertFileMode(t *testing.T, path string, want os.FileMode) {
 	t.Helper()

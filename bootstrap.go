@@ -270,6 +270,37 @@ func enableCollectorTimers() {
 	}
 }
 
+// enableLinks starts the short-link redirector (`lchat links run`, issue #905).
+// Its unit has always been written here, but nothing ever enabled it — so the
+// service existed in the repo and ran nowhere, which is why 11ch.at served
+// nothing long after the code merged.
+//
+// Enabling it on every box is safe and deliberate: it holds no secrets, no
+// database and no env file (just an in-memory verification cache), and it
+// listens on a unix socket the router only reaches if a route points at it.
+// A box with no short-link route therefore runs an idle process and nothing
+// more. Registering that route stays a separate, deliberate step
+// (`lchat add-service <apex> --socket /run/lchat/links.sock`) because the
+// apex is fleet-specific — a self-hoster has no business claiming 11ch.at.
+//
+// restart, not `enable --now`, for exactly the reason the router does it: on
+// the installer's update path `--now` is a no-op for an already-active unit,
+// which would leave the OLD process running against the NEW binary. The unit
+// execs /opt/lchat/lchat directly (not a versioned live symlink), so a
+// bootstrap re-run is the only thing that picks up a new build.
+//
+// Failure is a warning, not a die(): the redirector is inert without a route,
+// so it must never be the reason a box fails to come up.
+func enableLinks() {
+	if err := systemctl("enable", "lchat-links"); err != nil {
+		fmt.Printf("bootstrap: warning: enable lchat-links: %v (short links will not serve on this box)\n", err)
+		return
+	}
+	if err := systemctl("restart", "lchat-links"); err != nil {
+		fmt.Printf("bootstrap: warning: start lchat-links: %v (short links will not serve on this box)\n", err)
+	}
+}
+
 // runBootstrap installs the systemd units + runtime dir and starts the router, so
 // provisioning a fresh box is one command after the binary is copied to
 // /opt/lchat/lchat. Idempotent — safe to re-run. See docs/instance-router.md.
@@ -365,6 +396,7 @@ func runBootstrap(args []string) {
 	if err := systemctl("enable", "--now", "lchat-update.timer"); err != nil {
 		die("bootstrap: enable update timer: %v", err)
 	}
+	enableLinks()
 	// The collector units + pages were written above and picked up by the reload;
 	// enable their 5-minute timers (safe everywhere — a pass with no /data/status.env
 	// creds is a near no-op).
