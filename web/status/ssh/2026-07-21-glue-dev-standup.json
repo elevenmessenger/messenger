@@ -1,0 +1,7 @@
+{
+  "date": "2026-07-21",
+  "operator": "Paul Campbell",
+  "window": "16:40–17:30 UTC (approx)",
+  "why": "Stood the new public-web fetch glue service up on the Helsinki dev box (branch build, unit + route) and wired a canary space to it for end-to-end testing.",
+  "refs": ["https://github.com/elevenmessenger/messenger/pull/1241"]
+}
