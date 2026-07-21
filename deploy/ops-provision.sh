@@ -24,6 +24,12 @@
 # member-visible effect (a sub-second blip on a retrying router), which is why
 # this is a deliberate verb you run, never something folded into a deploy.
 #
+# NEVER point this at a dev-mesh box. Plain `bootstrap` ENABLES the hourly
+# auto-updater, which would replace the dev mesh's unmerged code with the
+# current stable build — `ops dev provision` exists for those boxes and passes
+# --no-update-timer. The only guardrail here is the $LCHAT_BOXES default, so
+# be deliberate when overriding it or naming boxes explicitly.
+#
 # `provision apex` additionally passes --links-apex, which starts the
 # redirector and registers <host> as a route pointing at its socket. Exactly
 # one box in a fleet is the apex; every other box keeps the unit written and
@@ -100,10 +106,14 @@ apex)
   # box — the router issues its certificate lazily on first handshake, and an
   # apex is NOT covered by a *.domain wildcard, so this is the one part the
   # script can't do for you. Say so plainly rather than failing later at TLS.
-  parent="${host#*.}"
   echo "ops provision: making $box the short-link apex for $host"
-  echo "  prerequisite: $host must already resolve to $box. An apex needs its OWN"
-  echo "  A record — a *.$parent wildcard does NOT cover $host."
+  echo "  prerequisite: $host must already resolve to $box, with its OWN A record."
+  # Only worth spelling out where a covering wildcard plausibly exists: a host
+  # under a parent domain (dev.11ch.at), not a registrable apex (11ch.at),
+  # where "a *.ch.at wildcard" would be nonsense.
+  case "$host" in
+    *.*.*) echo "  A *.${host#*.} wildcard does NOT cover $host — an apex never is." ;;
+  esac
   on "$box" "sudo /opt/lchat/lchat bootstrap --links-apex $host"
   report "$box"
 
