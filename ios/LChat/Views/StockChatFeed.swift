@@ -250,6 +250,10 @@ struct StockChatFeed: UIViewControllerRepresentable {
 
             let registration = UICollectionView.CellRegistration<UICollectionViewCell, FeedItem> {
                 [weak self] cell, _, item in
+                // The entrance animation touches these; reuse must never
+                // inherit a mid-animation state.
+                cell.contentView.alpha = 1
+                cell.contentView.transform = .identity
                 // One configuration builder for the live cell AND the sizing
                 // pass (height(for:)) — measured frames and rendered rows can
                 // never disagree.
@@ -533,9 +537,34 @@ struct StockChatFeed: UIViewControllerRepresentable {
                 // Reveal the new bottom: your own send from anywhere, any
                 // growth while composing, and ordinary arrivals only when the
                 // reader is already at the tail — reading history never yanks.
-                pinToBottom(animated: !UIAccessibility.isReduceMotionEnabled)
+                let reduceMotion = UIAccessibility.isReduceMotionEnabled
+                pinToBottom(animated: !reduceMotion)
+                if !reduceMotion, wasAtBottom {
+                    animateArrivalEntrance()
+                }
             }
             updateJumpVisible()
+        }
+
+        // The arrival beat, as OUR OWN cell animation (never a batch
+        // update's): the newest row rises from beneath the composer with a
+        // fade. Runs outside any layout pass; a missing cell just means the
+        // pin scroll will bring it in plainly.
+        private func animateArrivalEntrance() {
+            guard let cv = collectionView else { return }
+            cv.layoutIfNeeded()
+            let count = cv.numberOfItems(inSection: 0)
+            guard count > 0,
+                  let cell = cv.cellForItem(at: IndexPath(item: count - 1, section: 0))
+            else { return }
+            cell.contentView.alpha = 0
+            cell.contentView.transform = CGAffineTransform(translationX: 0, y: 14)
+            UIView.animate(withDuration: 0.32, delay: 0,
+                           usingSpringWithDamping: 0.85, initialSpringVelocity: 0,
+                           options: [.allowUserInteraction]) {
+                cell.contentView.alpha = 1
+                cell.contentView.transform = .identity
+            }
         }
 
         func reconfigureAll() {
