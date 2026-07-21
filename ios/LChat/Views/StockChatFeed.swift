@@ -569,20 +569,44 @@ struct StockChatFeed: UIViewControllerRepresentable {
 
         private func setTyping(_ names: [String]) {
             let appeared = typingNames.isEmpty && !names.isEmpty
+            let cleared = !typingNames.isEmpty && names.isEmpty
             typingNames = names
             guard let cv = collectionView, dataSource != nil, firstApplyDone else { return }
             let wasAtBottom = gapFromBottom() < 44
-            heights[.typing] = nil
-            var snap = dataSource.snapshot()
-            guard snap.itemIdentifiers.contains(.typing) else { return }
-            snap.reconfigureItems([.typing])
-            dataSource.apply(snap, animatingDifferences: false)
-            cv.collectionViewLayout.invalidateLayout()
+            let reduceMotion = UIAccessibility.isReduceMotionEnabled
+            let refresh = { [weak self] in
+                guard let self, let cv = self.collectionView,
+                      self.dataSource != nil else { return }
+                self.heights[.typing] = nil
+                var snap = self.dataSource.snapshot()
+                guard snap.itemIdentifiers.contains(.typing) else { return }
+                snap.reconfigureItems([.typing])
+                self.dataSource.apply(snap, animatingDifferences: false)
+                cv.collectionViewLayout.invalidateLayout()
+            }
+            // The dots bow out with a quick fade before the row collapses —
+            // the hard blink next to the arrival's rise-in read as a snap.
+            // (The height cache keeps the row's height until refresh runs,
+            // so an interleaved arrival can't collapse it mid-fade.)
+            let typingIP = IndexPath(item: cv.numberOfItems(inSection: 0) - 1,
+                                     section: 0)
+            if cleared, !reduceMotion, let cell = cv.cellForItem(at: typingIP) {
+                UIView.animate(withDuration: 0.12, animations: {
+                    cell.contentView.alpha = 0
+                }, completion: { _ in
+                    // The registration's reuse reset also restores alpha;
+                    // this covers the cell staying in place.
+                    cell.contentView.alpha = 1
+                    refresh()
+                })
+            } else {
+                refresh()
+            }
             // The bubble appearing while you're at the tail (or composing —
             // you're at the conversation's tail even if the keyboard hides
             // it) should be seen; reading history is never yanked.
             if appeared, wasAtBottom || composerFocused, !cv.isTracking {
-                pinToBottom(animated: !UIAccessibility.isReduceMotionEnabled)
+                pinToBottom(animated: !reduceMotion)
             }
         }
 
@@ -672,8 +696,12 @@ struct StockChatFeed: UIViewControllerRepresentable {
             guard let cv = collectionView else { return }
             cv.layoutIfNeeded()
             let count = cv.numberOfItems(inSection: 0)
-            guard count > 0,
-                  let cell = cv.cellForItem(at: IndexPath(item: count - 1, section: 0))
+            // The LAST item is the permanent typing row — the newest message
+            // sits one above it. Animating count-1 "worked" invisibly (a
+            // zero-height cell), so every arrival just snapped in (Paul,
+            // 2026-07-21).
+            guard count >= 2,
+                  let cell = cv.cellForItem(at: IndexPath(item: count - 2, section: 0))
             else { return }
             cell.contentView.alpha = 0
             cell.contentView.transform = CGAffineTransform(translationX: 0, y: 14)
