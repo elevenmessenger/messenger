@@ -2,6 +2,8 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
+	"html"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -93,8 +95,64 @@ func TestUnfurlEndpoint(t *testing.T) {
 	}
 
 	// It should now be in the cache.
-	if _, ok, _ := srv.db.getLinkPreview(page.URL); !ok {
+	if _, ok, _ := srv.db.getLinkPreview(page.URL, ""); !ok {
 		t.Fatal("preview was not cached")
+	}
+}
+
+// The member's Accept-Language rides along to the unfurled page (so a box in
+// Finland doesn't produce Finnish cards for Irish members), and cards fetched
+// under different languages cache as separate rows.
+func TestUnfurlLanguage(t *testing.T) {
+	ts, srv := newTestServer(t)
+
+	allowPrivatePreviewHosts = true
+	t.Cleanup(func() { allowPrivatePreviewHosts = false })
+
+	// The page negotiates: its title echoes the Accept-Language it was sent.
+	page := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		fmt.Fprintf(w, `<head><meta property="og:title" content="lang=%s"></head>`,
+			html.EscapeString(r.Header.Get("Accept-Language")))
+	}))
+	t.Cleanup(page.Close)
+
+	tok := mintDeviceToken(t, srv.db, "x")
+
+	fetch := func(acceptLang string) LinkPreview {
+		t.Helper()
+		req, _ := http.NewRequest("GET", ts.URL+"/api/unfurl?token="+tok+"&url="+page.URL, nil)
+		if acceptLang != "" {
+			req.Header.Set("Accept-Language", acceptLang)
+		}
+		r, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("unfurl: %v", err)
+		}
+		defer r.Body.Close()
+		var pv LinkPreview
+		json.NewDecoder(r.Body).Decode(&pv)
+		return pv
+	}
+
+	// A regioned tag is forwarded with its base-language fallback.
+	if pv := fetch("en-IE,en;q=0.9,fi;q=0.8"); pv.Title != "lang=en-IE, en;q=0.8" {
+		t.Fatalf("en-IE preview = %+v", pv)
+	}
+	// A different language is a separate fetch, not the cached en-IE card.
+	if pv := fetch("fi"); pv.Title != "lang=fi" {
+		t.Fatalf("fi preview = %+v", pv)
+	}
+	// Both variants sit in the cache independently; neither sees the other's.
+	if pv, ok, _ := srv.db.getLinkPreview(page.URL, "en-IE"); !ok || pv.Title != "lang=en-IE, en;q=0.8" {
+		t.Fatalf("cached en-IE = ok=%v %+v", ok, pv)
+	}
+	if pv, ok, _ := srv.db.getLinkPreview(page.URL, "fi"); !ok || pv.Title != "lang=fi" {
+		t.Fatalf("cached fi = ok=%v %+v", ok, pv)
+	}
+	// Garbage headers degrade to "no preference", never to a poisoned key.
+	if got := previewLang(`" onload="x`); got != "" {
+		t.Fatalf("previewLang(garbage) = %q", got)
 	}
 }
 
@@ -107,12 +165,12 @@ func TestLinkPreviewSealedAtRest(t *testing.T) {
 		Description: "Do not share", Image: "https://example.com/chart.png",
 		OK: true, FetchedAt: time.Now().Unix(),
 	}
-	if err := db.putLinkPreview(pv); err != nil {
+	if err := db.putLinkPreview(pv, ""); err != nil {
 		t.Fatalf("putLinkPreview: %v", err)
 	}
 
 	// Round-trip.
-	got, ok, err := db.getLinkPreview(pv.URL)
+	got, ok, err := db.getLinkPreview(pv.URL, "")
 	if err != nil || !ok {
 		t.Fatalf("getLinkPreview: ok=%v err=%v", ok, err)
 	}
@@ -133,7 +191,7 @@ func TestLinkPreviewSealedAtRest(t *testing.T) {
 	}
 
 	// A different URL neither finds nor opens the row.
-	if _, ok, _ := db.getLinkPreview("https://example.com/other"); ok {
+	if _, ok, _ := db.getLinkPreview("https://example.com/other", ""); ok {
 		t.Fatal("wrong URL matched a cached row")
 	}
 	salt, _ := db.previewSalt()
@@ -177,18 +235,18 @@ func TestLinkPreviewEvictionAndLegacyDrop(t *testing.T) {
 	// Eviction: an ancient row disappears when the next put sweeps.
 	stale := LinkPreview{URL: "https://example.com/stale", Title: "old", OK: true,
 		FetchedAt: time.Now().Unix() - previewMaxAge - 60}
-	if err := db.putLinkPreview(stale); err != nil {
+	if err := db.putLinkPreview(stale, ""); err != nil {
 		t.Fatalf("put stale: %v", err)
 	}
 	fresh := LinkPreview{URL: "https://example.com/fresh", Title: "new", OK: true,
 		FetchedAt: time.Now().Unix()}
-	if err := db.putLinkPreview(fresh); err != nil {
+	if err := db.putLinkPreview(fresh, ""); err != nil {
 		t.Fatalf("put fresh: %v", err)
 	}
-	if _, ok, _ := db.getLinkPreview(stale.URL); ok {
+	if _, ok, _ := db.getLinkPreview(stale.URL, ""); ok {
 		t.Fatal("stale row survived the put-time sweep")
 	}
-	if _, ok, _ := db.getLinkPreview(fresh.URL); !ok {
+	if _, ok, _ := db.getLinkPreview(fresh.URL, ""); !ok {
 		t.Fatal("fresh row missing")
 	}
 }
