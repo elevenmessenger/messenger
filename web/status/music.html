@@ -1,7 +1,10 @@
 <!-- 🤖 The music ledger: what was playing on contributor machines while
      Eleven was built — the soundtrack companion to the carbon and prompt
      ledgers. Data is COMMITTED like the carbon tally and SHARDED BY MONTH:
-     ./music.json is the index (months + totals), ./music-YYYY-MM.json
+     stream-first: the page prefers the live ledger stream's derived views
+     (./ledgers/music/…, hash-chained appends — issue #1224) and falls back
+     to the committed files. Either way ./music.json is the index (months +
+     totals), ./music-YYYY-MM.json
      the shards, accrued by tools/music-ledger.mjs (skips filtered, album
      art deduped per album and inlined as data URIs — the pages allow no
      external hosts). The newest month renders on load; earlier months fetch
@@ -103,6 +106,10 @@
   const artKey = (t) => t.album_id != null ? String(t.album_id) : t.track + " — " + t.artist;
 
   let months = [];       // index order, newest first
+  // Where the data lives: the live ledger stream's derived views when the
+  // bucket has them (issue #1224 — updated in seconds, no deploy), else the
+  // committed files that ride the release train.
+  let base = "./";
   let shown = 0;         // how many months are rendered
 
   function trackRow(t, albums) {
@@ -166,7 +173,7 @@
   }
 
   async function showMonth(m) {
-    const r = await fetch("./music-" + m + ".json");
+    const r = await fetch(base + "music-" + m + ".json");
     if (!r.ok) throw 0;
     const shard = await r.json();
     const sec = document.createElement("section");
@@ -216,7 +223,9 @@
 
   async function load() {
     try {
-      const r = await fetch("./music.json");
+      let r = await fetch("./ledgers/music/music.json");
+      base = r.ok ? "./ledgers/music/" : "./";
+      if (!r.ok) r = await fetch("./music.json");
       if (!r.ok) throw 0;
       const doc = await r.json();
       $("error").classList.remove("show");

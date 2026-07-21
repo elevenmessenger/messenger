@@ -626,10 +626,24 @@ song.link/album.link ids once via the iTunes Search API, and inlines album
 art as data URIs — the page makes **no external requests** (same rule as
 contributor avatars). Rows are attributed by the `ssh-operators.json`
 naming, and each carries an honest choice word: a queue or radio names
-itself; a bare catalog stream publishes as "picked or autoplay" because
-Music's scripting interface can't distinguish the two. Publishing is
+itself; a bare catalog stream carries no signal because Music's scripting
+interface can't distinguish a direct pick from autoplay. Publishing is
 deliberate: run the tool, review the JSON diff (it's your music
 history), commit by PR.
+
+🤖 **Streaming (issue #1224).** `--stream` skips the release train entirely:
+each track appends as a hash-chained entry to the `ledgers/music/` stream in
+the status bucket (`tools/ledgerchain.mjs` is the chain spec,
+`tools/ledger-verify.mjs music` walks and re-hashes it — no credentials
+needed, the whole chain is public-read), album art goes up once per album as
+a content-addressed blob, and the derived views the page reads
+(`ledgers/music/music.json` + month shards) rebuild in place — live in
+seconds. The page prefers the stream and falls back to the committed files.
+Writes use the scoped `status-ledger-writer` key (`infra/prod/status.tf`:
+PutObject under `ledgers/` only, no deletes — tamper-EVIDENT via the chain,
+matching the SSH ledger's honesty about what it can prove). The generic
+appender is `tools/ledger-append.mjs`; any future ledger streams the same
+way.
 
 ## The fleet hardening dashboard
 
