@@ -184,3 +184,39 @@ output "status_bucket" {
 output "status_url" {
   value = "https://${aws_s3_bucket.status.bucket_regional_domain_name}/index.html"
 }
+
+# ---- ledger streams (issue #1224) ---------------------------------------------
+# The append-only, hash-chained ledger streams under ledgers/<name>/ — writes
+# stream live from contributor machines (tools/ledger-append.mjs /
+# tools/music-ledger.mjs --stream) instead of riding the release train; the
+# viewer pages read them through the same public GET door as everything else
+# (no anonymous List — pages fetch HEAD.json + derived views by known key,
+# and tools/ledger-verify.mjs walks the prev-hash chain, so enumeration stays
+# unoffered). Tamper-EVIDENT, not tamper-proof: the chain (plus a future
+# anchor of the head hash into the public releases repo) is the guarantee;
+# this credential simply can't delete, and versioning keeps a short forensic
+# window like the rest of the bucket.
+# Mint the access key by hand (aws iam create-access-key --user-name
+# status-ledger-writer) — keys never land in tofu state; store it in
+# Bitwarden per deploy/vault-items.sh and hand it only to contributor
+# machines that stream ledgers.
+resource "aws_iam_user" "ledger_writer" {
+  name = "status-ledger-writer"
+}
+
+data "aws_iam_policy_document" "ledger_writer" {
+  # PutObject only, and only under ledgers/ — this key can append entries,
+  # blobs, and derived views, and nothing else: no reads beyond the public
+  # door everyone has, no deletes, no touching the dashboards' own JSONs.
+  statement {
+    sid       = "AppendLedgerObjects"
+    actions   = ["s3:PutObject"]
+    resources = ["${aws_s3_bucket.status.arn}/ledgers/*"]
+  }
+}
+
+resource "aws_iam_user_policy" "ledger_writer" {
+  name   = "status-ledger-writer-append"
+  user   = aws_iam_user.ledger_writer.name
+  policy = data.aws_iam_policy_document.ledger_writer.json
+}
