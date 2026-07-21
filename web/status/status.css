@@ -52,8 +52,11 @@ body {
 a { color: var(--link); }
 a:focus-visible { outline: 2px solid var(--series); outline-offset: 2px; border-radius: 4px; }
 
-/* Masthead: the brand line + page title, identical on every page. */
-header { display: flex; align-items: center; gap: 14px; margin-bottom: 6px; }
+/* Masthead: the brand line + page title, identical on every page. Like the
+   nav below, it pins to the default 760px wrap width and centers, so it sits
+   at the exact same viewport position even on a page that widens its .wrap
+   (prompts.html, 860px) — the top of every page must never shift. */
+header { display: flex; align-items: center; gap: 14px; max-width: 760px; margin: 0 auto 6px; }
 header img { width: 44px; height: 44px; border-radius: 10px; }
 header h1 { font-size: 22px; font-weight: 650; }
 header .brand { color: var(--ink-2); font-size: 14px; }
@@ -64,7 +67,7 @@ header .brand { color: var(--ink-2); font-size: 14px; }
    encode what a page IS, so item names inside them stay short ("Access", not
    "Access Ledger"). The current page is a filled non-link chip, still marked
    aria-current + bolded so weight (not color alone) carries it. */
-nav.status-nav { display: flex; flex-wrap: wrap; gap: 8px; font-size: 14px; margin: 10px 0 18px; }
+nav.status-nav { display: flex; flex-wrap: wrap; gap: 8px; font-size: 14px; max-width: 760px; margin: 10px auto 18px; }
 .status-nav .group {
   display: flex; flex-wrap: wrap; align-items: center; gap: 2px;
   background: var(--surface); border: 1px solid var(--border);
