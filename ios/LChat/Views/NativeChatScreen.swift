@@ -284,10 +284,11 @@ struct NativeChatScreen: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 4)
-        // Layering step 1 (2026-07-21): liquid glass back on the pill — the
-        // suspect being tested is the lens's per-frame backdrop sampling
-        // over a scrolling feed.
-        .floatingGlass(in: Capsule())
+        // The lens stays OFF the pill: its per-frame refraction cost scales
+        // with the complexity of what scrolls beneath — silky over plain lab
+        // rows, a felt delay over real themed bubbles (the two-day bisect's
+        // conclusion, 2026-07-21). Material blurs at fixed cost.
+        .scrollSafeGlass(in: Capsule())
     }
 
     // "Standup, 5 members, 2 agents, 3 online" — the pill's counts spoken
