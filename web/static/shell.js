@@ -4725,6 +4725,23 @@ setHostBridge({
     // has no key yet), "auth" (Giphy rejected it), null (network/other), so the
     // panel can ask for a key exactly when one is the problem.
     async search(q, key, limit = 24) {
+      // The shared fetch service searches with the platform's key (docs/fetch.md
+      // § Giphy) — no space key needed, and its results come back with every
+      // media URL already signed onto the service's own /img proxy, so the
+      // browser never talks to Giphy at all. 404 = the service has no upstream
+      // key; that and any transport failure fall through to the space's
+      // bring-your-own-key path below.
+      if (window.__fetchURL) {
+        try {
+          const r = await fetch(
+            `${window.__fetchURL}/api/gif?q=${encodeURIComponent(q || "")}&limit=${limit}`,
+            { signal: AbortSignal.timeout(15000) },
+          );
+          if (r.ok) return (await r.json()).data || [];
+        } catch (e) {
+          console.error("gif search via fetch service failed:", e);
+        }
+      }
       if (!key) return "key";
       const base = "https://api.giphy.com/v1/gifs/";
       const url = q
@@ -4746,8 +4763,12 @@ setHostBridge({
     async bytes(url, maxBytes) {
       try {
         const u = new URL(url);
-        if (u.protocol !== "https:" || !(u.hostname === "giphy.com" || u.hostname.endsWith(".giphy.com"))) {
-          console.error("gif bytes refused non-giphy url");
+        // Two allowed sources, matching the two search paths: the fetch
+        // service's signed /img proxy, or Giphy directly (space-key path).
+        const viaFetch = window.__fetchURL && u.origin === new URL(window.__fetchURL).origin;
+        const giphy = u.protocol === "https:" && (u.hostname === "giphy.com" || u.hostname.endsWith(".giphy.com"));
+        if (!viaFetch && !giphy) {
+          console.error("gif bytes refused url outside giphy/fetch-service");
           return null;
         }
         const r = await fetch(u, { signal: AbortSignal.timeout(30000) });

@@ -27,6 +27,7 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
@@ -35,6 +36,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -81,6 +83,10 @@ type fetchServer struct {
 	// bucket (no client IPs are forwarded, on purpose). See the package doc.
 	unfurlLimiter *modLimiter
 	imgLimiter    *modLimiter
+	gifLimiter    *modLimiter
+	// The platform's Giphy API key (LCHAT_GIPHY_KEY). Empty disables /api/gif
+	// (404), and clients fall back to the space's bring-your-own-key path.
+	giphyKey string
 }
 
 func newFetchServer(dbPath string) (*fetchServer, error) {
@@ -116,6 +122,7 @@ func newFetchServer(dbPath string) (*fetchServer, error) {
 	g := &fetchServer{
 		db:            d,
 		unfurlLimiter: newModLimiter(30, 30.0/60),
+		gifLimiter:    newModLimiter(60, 60.0/60),
 		imgLimiter:    newModLimiter(240, 120.0/60),
 	}
 	if g.salt, err = fetchConfigSecret(d, "preview_salt"); err != nil {
@@ -152,6 +159,7 @@ func (g *fetchServer) handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/unfurl", g.serveUnfurl)
 	mux.HandleFunc("GET /img", g.serveImage)
+	mux.HandleFunc("GET /api/gif", g.serveGifSearch)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintln(w, "ok")
 	})
@@ -361,6 +369,102 @@ func (g *fetchServer) serveImage(w http.ResponseWriter, r *http.Request) {
 	w.Write(body)
 }
 
+// giphyAPIBase is a var so tests can stand a fake upstream in.
+var giphyAPIBase = "https://api.giphy.com/v1/gifs/"
+
+// serveGifSearch fronts Giphy search/trending with the PLATFORM's API key
+// (docs/fetch.md § Giphy), so a space needs no key of its own. The response is
+// Giphy's own page shape, passed through untouched except that every giphy-
+// hosted media URL is rewritten to this service's signed /img proxy — the
+// browser then never talks to Giphy at all: search terms reach it from this
+// service's IP (identity-free), and GIF bytes come back over our origin.
+// No key configured → 404, and the client falls back to the space's
+// bring-your-own-key path (hostBridge.gif in shell.js).
+func (g *fetchServer) serveGifSearch(w http.ResponseWriter, r *http.Request) {
+	if g.giphyKey == "" {
+		httpError(w, http.StatusNotFound, "no gif upstream")
+		return
+	}
+	if !g.gifLimiter.allow(fetchCallerKey(r)) {
+		httpError(w, http.StatusTooManyRequests, "slow down")
+		return
+	}
+	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	if runes := []rune(q); len(runes) > 100 {
+		q = string(runes[:100])
+	}
+	limit := 24
+	if n, err := strconv.Atoi(r.URL.Query().Get("limit")); err == nil && n >= 1 && n <= 50 {
+		limit = n
+	}
+	up := giphyAPIBase + "trending?api_key=" + url.QueryEscape(g.giphyKey) +
+		"&limit=" + strconv.Itoa(limit) + "&rating=pg-13"
+	if q != "" {
+		up = giphyAPIBase + "search?api_key=" + url.QueryEscape(g.giphyKey) +
+			"&q=" + url.QueryEscape(q) + "&limit=" + strconv.Itoa(limit) + "&rating=pg-13"
+	}
+	req, err := http.NewRequestWithContext(r.Context(), "GET", up, nil)
+	if err != nil {
+		httpError(w, http.StatusBadGateway, "gif search failed")
+		return
+	}
+	resp, err := fetchImgClient.Do(req)
+	if err != nil {
+		httpError(w, http.StatusBadGateway, "gif search failed")
+		return
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		httpError(w, http.StatusBadGateway, "gif search failed")
+		return
+	}
+	var page any
+	if json.NewDecoder(io.LimitReader(resp.Body, 4*1024*1024)).Decode(&page) != nil {
+		httpError(w, http.StatusBadGateway, "gif search failed")
+		return
+	}
+	// Results are transient search pages — never cache them (the media URLs
+	// inside are signed against this service's key anyway).
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, g.signGiphyMedia(r, page))
+}
+
+// signGiphyMedia walks a decoded Giphy page and swaps every giphy-hosted URL
+// string for this service's signed /img URL, wherever it sits — Giphy nests
+// renditions several levels deep and adds new ones over time, so a generic
+// walk beats a field list. Only giphy hosts are signed: other strings (ids,
+// titles, third-party "source" pages we'd never want proxyable) pass through.
+func (g *fetchServer) signGiphyMedia(r *http.Request, v any) any {
+	switch t := v.(type) {
+	case map[string]any:
+		for k, vv := range t {
+			t[k] = g.signGiphyMedia(r, vv)
+		}
+		return t
+	case []any:
+		for i, vv := range t {
+			t[i] = g.signGiphyMedia(r, vv)
+		}
+		return t
+	case string:
+		ok := func(s string) bool { return s == "https" || (s == "http" && allowPrivatePreviewHosts) }
+		if u, err := url.Parse(t); err == nil && ok(u.Scheme) && giphyMediaHost(u.Hostname()) {
+			return g.proxyImageURL(r, t)
+		}
+		return t
+	default:
+		return t
+	}
+}
+
+func giphyMediaHost(h string) bool {
+	if allowPrivatePreviewHosts {
+		return true // tests: the fake upstream's media lives on loopback
+	}
+	h = strings.ToLower(h)
+	return h == "giphy.com" || strings.HasSuffix(h, ".giphy.com")
+}
+
 // runFetchCmd dispatches `lchat fetch <command>`, mirroring runLinksCmd.
 func runFetchCmd(args []string) {
 	if len(args) < 1 {
@@ -390,6 +494,9 @@ func runFetchRun(args []string) {
 	if err != nil {
 		die("fetch: %v", err)
 	}
+	// The one env secret: the platform Giphy key (unit env file /data/fetch.env).
+	// Absent, /api/gif 404s and clients use the space's own key instead.
+	g.giphyKey = strings.TrimSpace(os.Getenv("LCHAT_GIPHY_KEY"))
 	ln, addrDesc, err := listen(*addr, *socket)
 	if err != nil {
 		die("fetch: %v", err)

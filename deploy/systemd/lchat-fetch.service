@@ -4,8 +4,10 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
-# No env file: the service's secrets (preview salt + image-signing key) mint
-# themselves into its DB on first boot (fetch.go); nothing else to configure.
+# The service's own secrets (preview salt + image-signing key) mint themselves
+# into its DB on first boot (fetch.go). The optional env file carries exactly
+# one thing: LCHAT_GIPHY_KEY, the platform Giphy key that turns /api/gif on.
+EnvironmentFile=-/data/fetch.env
 ExecStart=/opt/lchat/lchat fetch run --socket /run/lchat/fetch.sock --db /data/fetch.db
 Restart=always
 RestartSec=1

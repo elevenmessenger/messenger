@@ -81,8 +81,21 @@ first boot.
 - **Resize.** Public card images only (og:image can be multi-MB); a flag on
   the `/img` path, never a new trust decision. Member photos keep their
   client-side pipeline.
-- **Giphy.** Same service family, authenticated upstream: search rides the
-  the fetch service with *our* API key (kills the get-an-API-key wall for spaces), the
-  space-supplied key remains as override (docs/app-credentials.md). To be
-  honest about the trade: today Giphy search is client→Giphy (we see
-  nothing); via the service we see search terms, identity-free.
+
+## Giphy (`GET /api/gif`)
+
+The authenticated-upstream sibling: search/trending fronted with the
+**platform's** Giphy key (`LCHAT_GIPHY_KEY` in the unit's env file — the one
+env secret this service has), so a space needs no key of its own and the
+get-an-API-key wall disappears. The response is Giphy's own page shape with
+every giphy-hosted media URL rewritten to the signed `/img` proxy, so the
+browser never talks to Giphy: previews and the posted GIF's bytes all ride
+this service's origin, then encrypt client-side and post as ordinary
+attachments exactly as before.
+
+Honest trade vs the old path: direct client→Giphy meant *we* saw nothing and
+Giphy saw the member's IP + query; via the service, the service sees search
+terms (identity-free, unlogged) and Giphy sees only the service. No key
+configured → `/api/gif` 404s and the client falls back to the space's
+bring-your-own-key path (docs/app-credentials.md), which remains the
+self-host/override story.
