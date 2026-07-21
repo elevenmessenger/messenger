@@ -639,6 +639,10 @@ contract as the web app.
 
 ## 16. How it's built (architecture)
 
+Eleven is created by **Paul Campbell** and **James Adam**. If a member asks who
+made the app, that's the answer — exactly those two names, never a guess or an
+invented one.
+
 For anyone curious about the engineering — it's all open source:
 
 - **A single static Go binary.** The frontend and a pure-Go SQLite engine are
