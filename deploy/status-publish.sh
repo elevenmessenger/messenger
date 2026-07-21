@@ -1256,6 +1256,11 @@ publish() {
     # a contributor accrues + syncs it straight to the bucket — far too large
     # for a 5-minute republish (docs/status.md § The prompt registry).
     [ -f "$PAGES_DIR/prompts.html" ] && upload "$PAGES_DIR/prompts.html" prompts.html "text/html; charset=utf-8" "max-age=300"
+    # The listening ledger: page + committed data (accrued per session by
+    # tools/listening-ledger.mjs — art rides inside the JSON as data URIs, so
+    # the page stays external-request-free). Republished as-is, like economics.
+    [ -f "$PAGES_DIR/listening.html" ] && upload "$PAGES_DIR/listening.html" listening.html "text/html; charset=utf-8" "max-age=300"
+    [ -f "$PAGES_DIR/listening.json" ] && upload "$PAGES_DIR/listening.json" listening.json "application/json" "max-age=300"
     # Milestones: reconciled from the box's running copy 2026-07-18 — the line
     # was hand-added there (pre-dating this file's funding additions) and the
     # repo owed it back.

@@ -99,6 +99,9 @@ const contributorsHtml = read("web/status/contributors.html");
 // web/status/economics.json is its own fixture, like the carbon ledger.
 const economics = JSON.parse(read("web/status/economics.json"));
 const economicsHtml = read("web/status/economics.html");
+// The listening ledger is COMMITTED data too (tools/listening-ledger.mjs).
+const listening = JSON.parse(read("web/status/listening.json"));
+const listeningHtml = read("web/status/listening.html");
 // The security ledger: the dry-run fixture (attention shape — proves the
 // dirty path redacts) plus, when present, the committed real scan. The real
 // file may legitimately be absent (the page then shows "scan pending", never
@@ -143,6 +146,36 @@ await test("contributors page fields all exist in the committed contributors.jso
 await test("economics page fields all exist in the committed economics.json", () => {
   for (const f of fields(economicsHtml)) {
     assert.notEqual(resolve(economics, f), undefined, "economics.json is missing " + f);
+  }
+});
+
+await test("listening page fields all exist in the committed listening.json", () => {
+  for (const f of fields(listeningHtml)) {
+    assert.notEqual(resolve(listening, f), undefined, "listening.json is missing " + f);
+  }
+});
+
+// The listening ledger publishes deliberately-chosen content, so its own
+// hygiene is structural: no external art (data URIs only, same rule as
+// contributor avatars), skip-filtered rows only (≥60s apart per listener),
+// listeners named like ssh-operators.json, and honest choice words.
+await test("listening entries are well-formed, sorted, art self-contained", () => {
+  let prev = "";
+  const lastBy = new Map();
+  for (const t of listening.tracks) {
+    assert.ok(t.ts >= prev, "not sorted oldest-first at " + t.ts);
+    prev = t.ts;
+    assert.match(t.ts, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/, "ts is ISO");
+    assert.ok(t.track && t.artist && t.album && t.listener, "row is complete");
+    if (t.art !== null) assert.match(t.art, /^data:image\//, t.track + ": art must be a data URI");
+    assert.ok(["Apple Music", "local file", "library"].includes(t.source), "source word: " + t.source);
+    assert.ok(/^(radio|queued: .+|picked or autoplay)( · shuffle)?$/.test(t.choice), "choice word: " + t.choice);
+    const last = lastBy.get(t.listener);
+    if (last && last.track !== t.track) {
+      assert.ok(Date.parse(t.ts) - Date.parse(last.ts) >= 60_000,
+        "skip leaked: " + last.track + " held under 60s before " + t.track);
+    }
+    lastBy.set(t.listener, t);
   }
 });
 
@@ -224,7 +257,7 @@ await test("economics snapshot arithmetic + structurally-profitable claim hold",
 // A manifest entry nobody reads is drift too: each leaf property must appear
 // in the page's render code, not just the manifest.
 await test("every declared field is actually read by its page", () => {
-  for (const [html, fs] of [[indexHtml, fields(indexHtml)], [booksHtml, fields(booksHtml)], [carbonHtml, fields(carbonHtml)], [contributorsHtml, fields(contributorsHtml)], [securityHtml, fields(securityHtml)], [economicsHtml, fields(economicsHtml)]]) {
+  for (const [html, fs] of [[indexHtml, fields(indexHtml)], [booksHtml, fields(booksHtml)], [carbonHtml, fields(carbonHtml)], [contributorsHtml, fields(contributorsHtml)], [securityHtml, fields(securityHtml)], [economicsHtml, fields(economicsHtml)], [listeningHtml, fields(listeningHtml)]]) {
     const body = html.slice(html.indexOf("];") + 2);
     for (const f of fs) {
       const leaf = f.split(".").pop().replace("[]", "");
@@ -553,7 +586,8 @@ await test("status pages all mount the shared masthead + nav, no inline copies",
   const navJs = read("web/status/status-nav.js");
   const navPages = [...navJs.matchAll(/\["([a-z-]+\.html)"/g)].map((m) => m[1]);
   const pages = ["index.html", "hardening.html", "security.html", "books.html", "economics.html",
-    "funding.html", "carbon.html", "contributors.html", "prompts.html", "ssh.html", "roadmap.html", "milestones.html"];
+    "funding.html", "carbon.html", "contributors.html", "prompts.html", "ssh.html", "listening.html",
+    "roadmap.html", "milestones.html"];
   assert.deepEqual([...navPages].sort(), [...pages].sort(), "GROUPS covers exactly the dashboard pages");
   for (const p of pages) {
     const html = read("web/status/" + p);

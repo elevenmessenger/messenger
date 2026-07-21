@@ -43,6 +43,10 @@
 }
 
 * { box-sizing: border-box; margin: 0; }
+/* Reserve the scrollbar gutter always, so a page short enough not to scroll
+   centers identically to one that does — the masthead/nav must not shift
+   between pages (they're pinned to one width for the same reason below). */
+html { scrollbar-gutter: stable; }
 body {
   background: var(--plane); color: var(--ink);
   font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;

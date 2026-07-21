@@ -599,6 +599,28 @@ A new operator key = add its fingerprint to `web/status/ssh-operators.json` by
 PR *and* re-scp it, or their sessions publish as `unknown key`. Rotating the
 box's SSH setup doesn't touch the ledger — it only reads the journal.
 
+## The listening ledger
+
+🤖 What was playing on contributor machines while Eleven was built — the
+soundtrack companion to the prompt ledger (`listening.html` +
+`listening.json`, committed data like the carbon tally). A session logs
+Apple Music locally (one TSV row per track change, sampled every 20s), and
+the contributor accrues it with:
+
+```sh
+node tools/listening-ledger.mjs <session.tsv> --listener "Full Name"
+```
+
+The tool filters skips (a track must hold ≥60s to publish), resolves
+song.link/album.link ids once via the iTunes Search API, and inlines album
+art as data URIs — the page makes **no external requests** (same rule as
+contributor avatars). Rows are attributed by the `ssh-operators.json`
+naming, and each carries an honest choice word: a queue or radio names
+itself; a bare catalog stream publishes as "picked or autoplay" because
+Music's scripting interface can't distinguish the two. Publishing is
+deliberate: run the tool, review the JSON diff (it's your listening
+history), commit by PR.
+
 ## The fleet hardening dashboard
 
 🤖 Per box in the mesh, whether SSH is locked down — on the public record

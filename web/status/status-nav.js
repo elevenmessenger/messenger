@@ -13,7 +13,7 @@
   var GROUPS = [
     ["Operations", [["index.html", "Fleet"], ["hardening.html", "Hardening"], ["security.html", "Security"]]],
     ["Money", [["books.html", "Income & Expenditure"], ["economics.html", "Economics"], ["funding.html", "Investing"]]],
-    ["Ledgers", [["carbon.html", "Carbon"], ["contributors.html", "Contributors"], ["prompts.html", "Prompts"], ["ssh.html", "Access"]]],
+    ["Ledgers", [["carbon.html", "Carbon"], ["contributors.html", "Contributors"], ["prompts.html", "Prompts"], ["ssh.html", "Access"], ["listening.html", "Listening"]]],
     ["Plan", [["roadmap.html", "Roadmap"], ["milestones.html", "Milestones"]]],
   ];
   var here = location.pathname.split("/").pop() || "index.html";
