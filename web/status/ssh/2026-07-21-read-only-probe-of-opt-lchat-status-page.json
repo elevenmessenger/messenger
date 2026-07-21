@@ -1,0 +1,9 @@
+{
+  "date": "2026-07-21",
+  "operator": "Paul Campbell",
+  "window": "10:02–10:03 UTC",
+  "why": "Read-only probe of /opt/lchat/status-pages ownership + status-publish.sh checksum to shape the status-pages ship path (PR #1221 / music ledger).",
+  "refs": [
+    1221
+  ]
+}
