@@ -48,6 +48,12 @@ func TestFetchUnfurlAndImageProxy(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unfurl: %v", err)
 	}
+	// Callers are browsers on OTHER origins (every space is one): without
+	// this header fetch() can't read the response and clients silently fall
+	// back to their instance path — the bug that made the client flip a no-op.
+	if r.Header.Get("Access-Control-Allow-Origin") != "*" {
+		t.Fatal("missing Access-Control-Allow-Origin — cross-origin clients can't read the service")
+	}
 	var pv LinkPreview
 	json.NewDecoder(r.Body).Decode(&pv)
 	r.Body.Close()
