@@ -748,11 +748,13 @@ struct StockChatFeed: UIViewControllerRepresentable {
 
         fileprivate func windowChanged() { updateInsets() }
 
-        // The measured composer cluster includes its own breathing room; the
-        // newest message should sit TIGHT above the glass, not doubly padded
-        // (Paul, 2026-07-21). Trimmed from the rest inset in both keyboard
-        // states.
-        private static let composerTrim: CGFloat = 10
+        // The gap between the newest message and the composer capsule must
+        // read IDENTICAL with the keyboard up or down (Paul, 2026-07-21) —
+        // but the two states arrive via different machinery (home-bar
+        // handoff at rest, UIKit keyboard avoidance when up), so each gets
+        // its own dialled-on-device trim. Both target ~10pt above the glass.
+        private static let composerTrimResting: CGFloat = 38
+        private static let composerTrimKeyboard: CGFloat = 0
 
         // Rest insets, declared as REAL safe areas on the host controller:
         // status bar + header glass above, composer glass (+ the home bar,
@@ -766,7 +768,9 @@ struct StockChatFeed: UIViewControllerRepresentable {
             let inset = bareEdges
                 ? .zero
                 : UIEdgeInsets(top: safeTop + topOverlay, left: 0,
-                               bottom: max(0, bottomOverlay - Self.composerTrim)
+                               bottom: max(0, bottomOverlay
+                                       - (keyboardUp ? Self.composerTrimKeyboard
+                                                     : Self.composerTrimResting))
                                    + (keyboardUp ? 0 : safeBottom),
                                right: 0)
             guard force || inset != host.additionalSafeAreaInsets else { return }
