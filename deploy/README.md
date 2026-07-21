@@ -8,6 +8,9 @@ Bare `./deploy/ops` lists the verbs:
 ```sh
 ./deploy/ops doctor              # can I deploy right now? (read-only preflight)
 ./deploy/ops validate            # run every local check (go|web|shell|infra)
+./deploy/ops provision units     # re-run bootstrap so NEW systemd units land on the fleet
+./deploy/ops provision apex 11ch.at   # declare a box the short-link apex
+./deploy/ops provision status    # read-only: which box runs the short-link redirector
 ./deploy/ops publish "notes"     # build main -> release -> point edge at it
 ./deploy/ops promote <ver> beta  # move a channel pointer (edge|beta|stable)
 ./deploy/ops ship                # every fleet box catches up NOW

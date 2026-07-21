@@ -401,8 +401,13 @@ provision)
     if [ "$t" = ie ]; then box="$BOX_IE"; run() { ssh_ie "$box" "$@"; }
     else box="$BOX_FI"; run() { ssh -o ConnectTimeout=10 "$box" "$@"; }
     fi
-    echo "ops dev: bootstrapping units on $t ($box)"
-    run 'sudo /opt/lchat/lchat bootstrap --no-update-timer'
+    # Dublin holds the EIP that dev.11ch.at points at, so it is the dev apex
+    # and bootstraps AS it (one step: starts the redirector and registers the
+    # route). Helsinki is not the apex, so its bootstrap leaves the redirector
+    # disabled — which is the behaviour worth exercising here too.
+    if [ "$t" = ie ]; then apexflag="--links-apex $DEV_LINKS_HOST"; else apexflag=""; fi
+    echo "ops dev: bootstrapping units on $t ($box)${apexflag:+ (as short-link apex $DEV_LINKS_HOST)}"
+    run "sudo /opt/lchat/lchat bootstrap --no-update-timer $apexflag"
 
     # The invariant, asserted rather than assumed: if bootstrap ever regains a
     # path that leaves the updater on, this box starts silently overwriting the
@@ -419,26 +424,22 @@ provision)
     esac
 
     links="$(run 'systemctl is-active lchat-links 2>/dev/null || true')"
-    echo "  $t: lchat-links is $links"
-    [ "$links" = active ] || {
-      echo "ops dev: $t's links unit did not start — inspect:" >&2
-      echo "    ssh $box journalctl -u lchat-links -n 40 --no-pager" >&2
-      exit 1
-    }
+    if [ -n "$apexflag" ]; then
+      echo "  $t: lchat-links is $links (apex — expected active)"
+      [ "$links" = active ] || {
+        echo "ops dev: $t is the apex but its links unit did not start — inspect:" >&2
+        echo "    ssh $box journalctl -u lchat-links -n 40 --no-pager" >&2
+        exit 1
+      }
+    else
+      echo "  $t: lchat-links is $links (not the apex — expected inactive)"
+      [ "$links" != active ] || echo "ops dev: note — $t runs the redirector but isn't the apex" >&2
+    fi
   done
 
-  # The route lives only on the box the dev apex resolves to (Dublin holds the
-  # EIP that dev.11ch.at and *.dev.11ch.at both point at), so it is registered
-  # once, on ie, regardless of which targets were bootstrapped above.
+  # bootstrap --links-apex registered the route above, so there is no separate
+  # add-service step: prove the result instead.
   case "$targets" in *ie*)
-    box="$BOX_IE"
-    if ssh_ie "$box" "sudo /opt/lchat/lchat instances" | grep -Fq "$DEV_LINKS_HOST "; then
-      echo "ops dev: $DEV_LINKS_HOST already routed (leaving it alone)"
-    else
-      echo "ops dev: routing $DEV_LINKS_HOST -> /run/lchat/links.sock"
-      ssh_ie "$box" "sudo /opt/lchat/lchat add-service $DEV_LINKS_HOST --socket /run/lchat/links.sock"
-    fi
-
     # Prove it end to end. The certificate is issued lazily on first handshake,
     # so a cold apex can take a few seconds — and a TLS failure here is the
     # exact symptom of the production bug this rehearses (an unrouted host gets
