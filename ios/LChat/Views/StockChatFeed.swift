@@ -505,43 +505,43 @@ struct StockChatFeed: UIViewControllerRepresentable {
             }
 
             let wasAtBottom = gapFromBottom() < 44
-            let removed = old.filter { item in
-                if case .message = item { return !Set(new).contains(item) }
-                return false
-            }
-            if hasPrepends || !removed.isEmpty {
-                // Structural changes that SHIFT existing rows (older pages
-                // above, deletions) apply as a clean reload, not a batch-update
-                // diff: a custom layout + mid-list batch updates can leave a
-                // visible cell wearing its pre-update frame — two rows
-                // rendering on top of each other at the viewport edge. A
-                // reload rebuilds the handful of visible cells; prepends are
-                // buffered to scroll-settle anyway, so the cost sits off the
-                // hot path. The offset then compensates by the REAL laid-out
-                // growth so the reader's rows stay exactly put.
+            // NO structural change goes through batch updates — not prepends,
+            // not deletions, not appends, not the typing row: performBatch on
+            // a custom layout computes frames against a half-transitioned
+            // item list (numberOfItems old, identifiers new), and any window
+            // where frames and cells disagree eventually shows up as stacked
+            // rows (the short-chat report: typing churn in agent chats is the
+            // busiest tail change there is). A clean reload rebuilds the
+            // visible handful — cheap, off the per-frame path — and the
+            // batch path survives only for reconfigure-only applies, which
+            // move nothing.
+            let structural = old.count != new.count || oldSet != Set(new)
+            if structural {
                 let beforeH = collectionView.contentSize.height
                 dataSource.applySnapshotUsingReloadData(snap)
                 collectionView.layoutIfNeeded()
-                if hasPrepends {
+                if hasPrepends, !wasAtBottom {
+                    // Older pages above: hold the reader's rows exactly still
+                    // by the REAL laid-out growth.
                     let delta = collectionView.contentSize.height - beforeH
                     if delta > 0 {
                         collectionView.contentOffset.y += delta
                     }
+                } else if newestChanged, wasAtBottom || newestIsMine || composerFocused {
+                    // Reveal the new bottom: your own send from anywhere, any
+                    // growth while composing, and ordinary arrivals only when
+                    // the reader is already at the tail — reading history
+                    // never yanks.
+                    let reduceMotion = UIAccessibility.isReduceMotionEnabled
+                    pinToBottom(animated: !reduceMotion)
+                    if !reduceMotion, wasAtBottom {
+                        animateArrivalEntrance()
+                    }
                 } else if wasAtBottom {
                     pinToBottom(animated: false)
                 }
-                return
-            }
-            dataSource.apply(snap, animatingDifferences: false)
-            if newestChanged, wasAtBottom || newestIsMine || composerFocused {
-                // Reveal the new bottom: your own send from anywhere, any
-                // growth while composing, and ordinary arrivals only when the
-                // reader is already at the tail — reading history never yanks.
-                let reduceMotion = UIAccessibility.isReduceMotionEnabled
-                pinToBottom(animated: !reduceMotion)
-                if !reduceMotion, wasAtBottom {
-                    animateArrivalEntrance()
-                }
+            } else {
+                dataSource.apply(snap, animatingDifferences: false)
             }
             updateJumpVisible()
             #if DEBUG
