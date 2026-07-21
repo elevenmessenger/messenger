@@ -165,7 +165,10 @@ export function showNewChat(startMode) {
     // Secondary actions for the default "people" view: switch to a group, and — when
     // the admin allows it — invite someone new to the server.
     if (mode === "people") {
-      if (others.length) {
+      // Offered whenever creating could succeed: people to pick, OR the
+      // instance key that lets an open group start with just its creator
+      // (the others-only gate predates open groups; native never had it).
+      if (others.length || instanceKey) {
         const toggle = document.createElement("button");
         toggle.className = "linkish";
         toggle.textContent = "New group";
@@ -253,7 +256,11 @@ const disc = document.createElement("button");
       return;
     }
 
-    if (!others.length) {
+    // Nobody else here yet: the people picker has nothing to offer, so show
+    // the invite empty state — EXCEPT in group mode with the instance key,
+    // where an open group can start with just its creator; fall through to
+    // the real group view (name, Open toggle, create).
+    if (!others.length && !(mode === "group" && instanceKey)) {
       const p = document.createElement("p");
       p.className = "sub";
       if (verbs.inviteAllowed()) {
@@ -393,6 +400,8 @@ const disc = document.createElement("button");
     const filter = document.createElement("input");
     filter.placeholder = "Search";
     filter.className = "sheet-input";
+    // A search box over nobody (the solo open-group path) is just confusing.
+    if (!others.length) filter.style.display = "none";
     card.appendChild(filter);
 
     const list = document.createElement("div");
