@@ -534,6 +534,11 @@ struct NativeFeedView: View {
                 }
             }
             .onAppear {
+                // The mount clock starts at the opening appear only (the view
+                // is rebuilt per thread switch, so one appear = one open).
+                if mountSpan == nil, !settled {
+                    mountSpan = Perf.begin("feed.mount", slowMs: 500)
+                }
                 // Switching BACK to a thread the reader had scrolled away from
                 // restores their spot instead of pinning to the bottom — the
                 // anchor lives in the model cache (the view and its scroll
@@ -549,6 +554,15 @@ struct NativeFeedView: View {
                     pinUntilSettled(proxy)
                 }
                 consumeJump(proxy)
+            }
+            // Ends the mount span one turn after the reveal commits, so the
+            // revealed frame's layout is measured — cold fetch, pin/restore
+            // verify rounds and all.
+            .onChange(of: settled) { _, isSettled in
+                guard isSettled, let span = mountSpan else { return }
+                mountSpan = nil
+                let count = model.messages.count
+                DispatchQueue.main.async { span.end("\(count) messages") }
             }
             // Anchor to the bottom BEFORE first layout — a parked/prewarmed
             // model arrives with messages already folded, and the onAppear pin
@@ -788,6 +802,11 @@ struct NativeFeedView: View {
     // should find the chat already at the bottom, never watch it snap there.
     // A parked one starts settled (see init) so switching chats is instant.
     @State private var settled: Bool
+    // The open's "click → usable feed" measurement, the iOS feed.mount twin:
+    // begun at the opening appear, ended one turn after `settled` commits so
+    // the reveal frame's layout is inside it. Same span name — the ledger
+    // report digests both platforms through one seam.
+    @State private var mountSpan: Perf.Span?
 
     // Whether the newest row is genuinely resting at the viewport bottom (a
     // tall chat pinned) or, for a chat too short to fill the viewport, fully
