@@ -58,7 +58,9 @@ final class ShortChatFeedTests: XCTestCase {
                   senderName: { $0.name },
                   foldsAsMuted: { _ in false },
                   revealMuted: { _ in },
-                  actions: { _ in MessageActions() },
+                  actions: { _ in MessageActions(canEdit: false,
+                                                 onReply: {}, onCopy: {},
+                                                 onReact: { _ in }) },
                   onJump: { _ in }, onOpenThread: { _ in },
                   blobSource: { _ in nil },
                   onImageTap: { _, _, _ in }, onFileTap: { _ in },
@@ -234,6 +236,59 @@ final class ShortChatFeedTests: XCTestCase {
         print("\(indent)\(String(repeating: "· ", count: depth))\(type(of: v)) " +
               "\(v.frame.integral) \(label.prefix(30))")
         for sub in v.subviews { dumpTree(sub, indent: indent, depth: depth + 1) }
+    }
+
+    // The owned long-press menu (FeedMenuOverlay): presenting for a wide and
+    // a narrow bubble must float a bubble-sized snapshot (never row-wide)
+    // with the palette and the labelled card; dismissing removes it.
+    func testLongPressMenuPresentsBubbleSized() {
+        let model = makeModel(texts: [Self.elevenReply, "Yas!", Self.elevenReply])
+        let (_, controller) = mount(model: model)
+        let cv = feedCV()
+        guard let coord = controller.target as? StockChatFeed.Coordinator else {
+            XCTFail("no coordinator"); return
+        }
+        let container = cv.superview!
+        for (item, id) in [(0, Int64(420)), (1, 421), (2, 422)] {
+            let rect = coord.bubbleRect(for: .message(id))
+            XCTAssertNotNil(rect, "row #\(item) has no bubble rect")
+            if let rect {
+                XCTAssertGreaterThan(rect.width, 10)
+                XCTAssertLessThan(rect.width, cv.bounds.width - 50,
+                                  "row #\(item) bubble rect is row-wide")
+            }
+            coord.presentMenu(for: id)
+            pump(0.3)
+            let overlay = container.subviews
+                .compactMap { $0 as? FeedMenuOverlay }.first
+            XCTAssertNotNil(overlay, "row #\(item): no menu overlay presented")
+            if let overlay {
+                let buttons = allButtons(in: overlay)
+                // 6 reactions + Reply + Copy from the stub actions.
+                print("MENU #\(item) buttons=\(buttons.count)")
+                XCTAssertGreaterThanOrEqual(buttons.count, 8)
+                let bubbles = overlay.subviews.compactMap { $0 as? UIImageView }
+                XCTAssertEqual(bubbles.count, 1)
+                if let b = bubbles.first, let rect {
+                    XCTAssertEqual(b.frame.width, rect.width, accuracy: 1.0)
+                }
+                overlay.dismiss()
+                pump(0.3)
+                let remaining = container.subviews
+                    .compactMap { $0 as? FeedMenuOverlay }
+                XCTAssertTrue(remaining.isEmpty, "overlay did not dismiss")
+            }
+        }
+        // The typing row and lab rows carry no bubble.
+        XCTAssertNil(coord.bubbleRect(for: .typing))
+    }
+
+    private func allButtons(in v: UIView) -> [UIButton] {
+        v.subviews.flatMap { sub -> [UIButton] in
+            var out = allButtons(in: sub)
+            if let b = sub as? UIButton { out.append(b) }
+            return out
+        }
     }
 
     // Keyboard lift + drop over a short chat — the inset churn path.

@@ -246,6 +246,16 @@ struct StockChatFeed: UIViewControllerRepresentable {
             // feed regardless — Messages bounces short threads too).
             cv.alwaysBounceVertical = true
             cv.delegate = self
+            // The long-press that opens the message menu is a plain UIKit
+            // recognizer on the LIST — the one layer that reliably sees
+            // held touches here. The rig proved the SwiftUI row gesture is
+            // starved under the scroll view's arbitration (real synthesized
+            // presses never fired it, though taps flow fine), and
+            // UIContextMenuInteractions are out entirely (2026-07-21).
+            let press = UILongPressGestureRecognizer(
+                target: self, action: #selector(feedLongPressed(_:)))
+            press.minimumPressDuration = 0.4
+            cv.addGestureRecognizer(press)
             collectionView = cv
             NotificationCenter.default.addObserver(
                 self, selector: #selector(keyboardWillShow),
@@ -339,6 +349,7 @@ struct StockChatFeed: UIViewControllerRepresentable {
             guard width > 0 else { return 60 } // pre-layout probe; never rendered
             if width != measuredWidth {
                 heights.removeAll()
+                bubbleRects.removeAll()
                 measuredWidth = width
             }
             if let h = heights[item] { return h }
@@ -377,6 +388,7 @@ struct StockChatFeed: UIViewControllerRepresentable {
             guard let cv = collectionView, dataSource != nil,
                   let old = heights[item] else { return }
             heights[item] = nil
+            bubbleRects[item] = nil
             let new = height(for: item, width: measuredWidth)
             guard abs(new - old) > 0.5 else { return }
             var snap = dataSource.snapshot()
@@ -520,7 +532,7 @@ struct StockChatFeed: UIViewControllerRepresentable {
                 }
             }
             lastPairs = pairs
-            for item in changed { heights[item] = nil }
+            for item in changed { heights[item] = nil; bubbleRects[item] = nil }
             snap.reconfigureItems(changed)
 
             guard firstApplyDone else {
@@ -599,6 +611,7 @@ struct StockChatFeed: UIViewControllerRepresentable {
         func reconfigureAll() {
             guard dataSource != nil else { return }
             heights.removeAll()
+            bubbleRects.removeAll()
             var snap = dataSource.snapshot()
             snap.reconfigureItems(snap.itemIdentifiers)
             dataSource.apply(snap, animatingDifferences: false)
@@ -698,84 +711,114 @@ struct StockChatFeed: UIViewControllerRepresentable {
             if gapFromBottom() < 44 { stickToBottom = true }
         }
 
-        // ---- long-press menu (UIKit-native) --------------------------------
+        // ---- long-press menu (OWNED — see FeedMenu.swift) ------------------
 
-        // The message menu is the COLLECTION VIEW's context menu, not a
-        // SwiftUI .contextMenu inside the hosted cell — hosted-content menus
-        // don't reliably fire under UIKit hosting (the dead long-press
-        // report, 2026-07-21), and the delegate path gives Messages-grade
-        // preview/scroll arbitration. Structure mirrors MessageBubble's
-        // menuItems exactly (reaction palette → Reply/Copy/Edit → Mute/
-        // Report → mine-only Delete); keep the two in step.
-        func collectionView(_ collectionView: UICollectionView,
-                            contextMenuConfigurationForItemAt indexPath: IndexPath,
-                            point: CGPoint) -> UIContextMenuConfiguration? {
-            guard case .message(let id) = dataSource.itemIdentifier(for: indexPath),
-                  let idx = index(of: id) else { return nil }
-            let m = current[idx]
-            guard !m.action, !hooks.foldsAsMuted(m) else { return nil }
-            let actions = hooks.actions(m)
-            let mine = m.mine
-            return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in
-                var children: [UIMenuElement] = []
-                if let react = actions.onReact {
-                    children.append(UIMenu(
-                        title: "", options: [.displayInline, .displayAsPalette],
-                        children: ChatFeedModel.allowedReactions.map { emoji in
-                            UIAction(title: emoji, image: Self.emojiImage(emoji)) { _ in
-                                react(emoji)
-                            }
-                        }))
-                }
-                var rows: [UIMenuElement] = []
-                if let reply = actions.onReply {
-                    rows.append(UIAction(title: "Reply…",
-                                         image: UIImage(systemName: "arrowshape.turn.up.left")) { _ in reply() })
-                }
-                if let copy = actions.onCopy {
-                    rows.append(UIAction(title: "Copy",
-                                         image: UIImage(systemName: "doc.on.doc")) { _ in copy() })
-                }
-                if actions.canEdit, let edit = actions.onEdit {
-                    rows.append(UIAction(title: "Edit…",
-                                         image: UIImage(systemName: "pencil")) { _ in edit() })
-                }
-                if let mute = actions.onMutePerson {
-                    rows.append(UIAction(title: actions.mutePersonTitle,
-                                         image: UIImage(systemName: "bell.slash")) { _ in mute() })
-                }
-                if let report = actions.onReport {
-                    rows.append(UIAction(title: "Report",
-                                         image: UIImage(systemName: "flag")) { _ in report() })
-                }
-                children.append(UIMenu(title: "", options: .displayInline, children: rows))
-                if mine, let delete = actions.onDelete {
-                    children.append(UIMenu(title: "", options: .displayInline, children: [
-                        UIAction(title: "Delete…", image: UIImage(systemName: "trash"),
-                                 attributes: .destructive) { _ in delete() },
-                    ]))
-                }
-                return UIMenu(title: "", children: children)
-            }
+        // Fired from the ROW's own SwiftUI long-press (hooks.presentMenu):
+        // every system context-menu route proved broken for bubbles on
+        // device (2026-07-21 — the item pipeline platters the whole CELL,
+        // manual interactions never fire), so the menu is drawn by
+        // FeedMenuOverlay: the bubble's own pixels float in place, the
+        // reaction palette above, a labelled card below — the web app's
+        // long-press menu. Structure mirrors MessageBubble's menuItems
+        // (reaction palette → Reply/Copy/Edit → Mute/Report → mine-only
+        // Delete); keep the two in step.
+        private weak var openMenu: FeedMenuOverlay?
+
+        @objc private func feedLongPressed(_ g: UILongPressGestureRecognizer) {
+            guard g.state == .began, let cv = collectionView,
+                  let ip = cv.indexPathForItem(at: g.location(in: cv)),
+                  case .message(let id) = dataSource.itemIdentifier(for: ip)
+            else { return }
+            presentMenu(for: id)
         }
 
-        // Rasterised emoji for the palette row (image labels only) — the
-        // UIKit twin of MessageBubble.emojiImage; keep sizes in step.
-        private static var emojiImages: [String: UIImage] = [:]
-        private static func emojiImage(_ emoji: String) -> UIImage {
-            if let hit = emojiImages[emoji] { return hit }
-            let side = 36.0
-            let string = NSAttributedString(string: emoji,
-                                            attributes: [.font: UIFont.systemFont(ofSize: 28)])
-            let bounds = string.boundingRect(with: CGSize(width: side, height: side),
-                                             options: [], context: nil)
-            let image = UIGraphicsImageRenderer(size: CGSize(width: side, height: side)).image { _ in
-                string.draw(at: CGPoint(x: (side - bounds.width) / 2,
-                                        y: (side - bounds.height) / 2))
+        // The bubble's rect within its row, measured the same deterministic
+        // way row heights are (the hosted SwiftUI tree exposes NO UIKit
+        // bubble view on device). bubbleRow's geometry constants: 12pt side
+        // padding + the 40pt minimum spacer on the far side; 3pt bottom
+        // padding, bubble bottom-anchored in the row. Cached like heights.
+        private var bubbleRects: [FeedItem: CGRect] = [:]
+
+        func bubbleRect(for item: FeedItem) -> CGRect? {
+            if let hit = bubbleRects[item] { return hit }
+            guard case .message(let id) = item, let idx = index(of: id),
+                  measuredWidth > 64 else { return nil }
+            let m = current[idx]
+            guard !m.action, !hooks.foldsAsMuted(m),
+                  !(1...3).contains(FeedLab.level) else { return nil }
+            let prev = idx > 0 ? current[idx - 1] : nil
+            let sep = timeSeparator(at: m.at, previous: prev?.at)
+            let startsRun = sep != nil || !ChatFeedModel.sameSender(prev, m)
+            let bubble = MessageBubble(
+                message: m, showSender: hooks.isGroup && startsRun,
+                senderName: hooks.senderName(m),
+                theme: .named(hooks.themeName),
+                blobSource: hooks.blobSource,
+                unfurl: hooks.unfurl,
+                peekUnfurl: hooks.peekUnfurl)
+                .environment(\.chatFontSize, hooks.chatFontSize)
+            let hc = UIHostingController(rootView: bubble)
+            hc.safeAreaRegions = []
+            let size = hc.sizeThatFits(in: CGSize(
+                width: measuredWidth - 64, height: .greatestFiniteMagnitude))
+            let rowH = height(for: item, width: measuredWidth)
+            guard size.width > 1, size.height > 1, size.height <= rowH
+            else { return nil }
+            let rect = CGRect(x: m.mine ? measuredWidth - 12 - size.width : 12,
+                              y: rowH - 3 - size.height,
+                              width: size.width, height: size.height)
+            bubbleRects[item] = rect
+            return rect
+        }
+
+        func presentMenu(for id: Int64) {
+            guard openMenu == nil, let idx = index(of: id),
+                  let container = host?.view else { return }
+            let m = current[idx]
+            guard !m.action, !hooks.foldsAsMuted(m) else { return }
+            let actions = hooks.actions(m)
+
+            guard let ip = dataSource.indexPath(for: .message(id)),
+                  let cell = collectionView.cellForItem(at: ip),
+                  let hosted = cell.contentView.subviews.first,
+                  let rect = bubbleRect(for: .message(id)) else { return }
+            let image = UIGraphicsImageRenderer(bounds: rect).image { _ in
+                hosted.drawHierarchy(in: hosted.bounds, afterScreenUpdates: false)
             }
-            let rendered = image.withRenderingMode(.alwaysOriginal)
-            emojiImages[emoji] = rendered
-            return rendered
+            let frameInHost = cell.contentView.convert(rect, to: container)
+
+            var items: [FeedMenuOverlay.Item] = []
+            if let reply = actions.onReply {
+                items.append(.init(title: "Reply…",
+                                   icon: "arrowshape.turn.up.left", handler: reply))
+            }
+            if let copy = actions.onCopy {
+                items.append(.init(title: "Copy", icon: "doc.on.doc", handler: copy))
+            }
+            if actions.canEdit, let edit = actions.onEdit {
+                items.append(.init(title: "Edit…", icon: "pencil", handler: edit))
+            }
+            if let mute = actions.onMutePerson {
+                items.append(.init(title: actions.mutePersonTitle,
+                                   icon: "bell.slash", handler: mute))
+            }
+            if let report = actions.onReport {
+                items.append(.init(title: "Report", icon: "flag", handler: report))
+            }
+            if m.mine, let delete = actions.onDelete {
+                items.append(.init(title: "Delete…", icon: "trash",
+                                   destructive: true, handler: delete))
+            }
+
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            let overlay = FeedMenuOverlay(
+                container: container, bubbleImage: image, bubbleFrame: frameInHost,
+                mine: m.mine,
+                reactions: actions.onReact != nil ? ChatFeedModel.allowedReactions : [],
+                onReact: actions.onReact, items: items,
+                onDismiss: { [weak self] in self?.openMenu = nil })
+            container.addSubview(overlay)
+            openMenu = overlay
         }
 
         // Scroll-back: nearing the top of the loaded rows pages more in (the
@@ -966,6 +1009,29 @@ struct StockChatFeed: UIViewControllerRepresentable {
     final class FeedHostedCell: UICollectionViewCell {
         private var hostVC: UIHostingController<AnyView>?
 
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            // No system platter, ever: the context-menu lift snapshots the
+            // CELL's configured background before our targeted preview
+            // engages — any non-clear default is the row-wide flash behind
+            // the lifting bubble.
+            backgroundConfiguration = .clear()
+            // And no hover/highlight effect: the long-press "highlight"
+            // phase (pre-menu) paints a full-row rounded platter — the
+            // frame-by-frame aura from Paul's 2026-07-21 recording. Its
+            // default shape is the cell's bounds; Messages shows none, so
+            // none here.
+            var style = UIHoverStyle(effect: .automatic)
+            style.isEnabled = false
+            hoverStyle = style
+        }
+
+        required init?(coder: NSCoder) { fatalError("unused") }
+
+        override func updateConfiguration(using state: UICellConfigurationState) {
+            backgroundConfiguration = .clear()
+        }
+
         func set(root: AnyView, parent: UIViewController?) {
             if let hostVC {
                 hostVC.rootView = root
@@ -983,9 +1049,10 @@ struct StockChatFeed: UIViewControllerRepresentable {
             parent?.addChild(hc)
             hc.view.frame = contentView.bounds
             hc.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-            contentView.addSubview(hc.view)
+            contentView.insertSubview(hc.view, at: 0)
             if let parent { hc.didMove(toParent: parent) }
         }
+
     }
 
     // The stock collection view: initial-anchor timing + keep-bottom across

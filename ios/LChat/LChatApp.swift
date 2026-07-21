@@ -36,7 +36,25 @@ final class AppState: ObservableObject {
     // resolve this launch (the resolver is a 600k-iteration PBKDF2 — once).
     private var sealedAvatarAttempted: Set<String> = []
 
-    init() { instances = InstancesStore.load() }
+    init() {
+        instances = InstancesStore.load()
+        #if DEBUG
+        // The sim rig's door (LChatUITests, 2026-07-21): a dev-server join
+        // link in the environment seeds the space natively — no accounts
+        // flow, no hands. Debug-only, and only into an empty install.
+        if instances.isEmpty,
+           let link = ProcessInfo.processInfo.environment["LCHAT_DEV_JOIN"],
+           !link.isEmpty {
+            Task { @MainActor in
+                guard self.instances.isEmpty,
+                      let inst = try? await SpaceClaim.claim(
+                          setupLink: link, screenName: "Sim") else { return }
+                self.instances.append(inst)
+                InstancesStore.save(self.instances)
+            }
+        }
+        #endif
+    }
 
     /// Sign-out's second half: AppReset has already wiped the stores — drop
     /// the in-memory mirror so the UI folds back to first-run without
