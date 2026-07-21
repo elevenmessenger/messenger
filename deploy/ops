@@ -18,6 +18,9 @@ usage() {
 ops — the operator command surface
 
   ./deploy/ops doctor  [section]        can I deploy right now? (read-only preflight)
+  ./deploy/ops validate [section]       run every local check (go|web|shell|infra)
+  ./deploy/ops provision <units|apex|status> [args]
+                                        refresh box systemd units / set the short-link apex
   ./deploy/ops publish "notes"          build main -> release -> point edge at it
   ./deploy/ops promote <ver> <chan>     move beta/stable to a published version
   ./deploy/ops ship    [box...]         make every box's instances catch up NOW
@@ -28,7 +31,9 @@ ops — the operator command surface
   ./deploy/ops ledger  "why..."         draft the public SSH-access why-entry
 
 Start with `ops doctor` — it checks every credential and access path the other
-verbs need, and prints the fix under each failure. Verbs that open box SSH
+verbs need, and prints the fix under each failure. `ops validate` is its
+code-side twin: every local check (Go, web, shell, tofu) in one pass, needing
+no credentials and touching no box — run it before opening a PR. Verbs that open box SSH
 sessions (ship, canary, dev deploy) incur a why-entry in the public access
 ledger; `ops ledger` drafts it.
 
@@ -46,7 +51,9 @@ EOF
 verb="${1:-}"
 [ $# -gt 0 ] && shift
 case "$verb" in
-  doctor)  exec "$here/doctor.sh"      "$@" ;;
+  doctor)  exec "$here/doctor.sh"       "$@" ;;
+  validate) exec "$here/ops-validate.sh" "$@" ;;
+  provision) exec "$here/ops-provision.sh" "$@" ;;
   publish|promote|ship)
            exec "$here/ops-release.sh" "$verb" "$@" ;;
   canary)  exec "$here/ops-canary.sh"  "$@" ;;

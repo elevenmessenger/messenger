@@ -5,6 +5,7 @@
 #   ./deploy/ops dev plan                  # tofu plan, with the AMI-replacement guard
 #   ./deploy/ops dev deploy [ie|fi]        # build -> scp -> swap -> restart (both by default)
 #   ./deploy/ops dev deploy --stage-only   # stop after scp (pair the swap with env edits)
+#   ./deploy/ops dev provision [ie|fi]     # refresh systemd units + route the short-link apex
 #   ./deploy/ops dev rebuild --yes         # destroy + recreate the Dublin box (new keys)
 #
 # What this encodes that prose used to carry:
@@ -24,6 +25,13 @@
 #     as a .bak for one-command rollback.
 #   - Dublin runs router + cloud + control (restart all three); Helsinki runs
 #     only the router.
+#   - `deploy` swaps the BINARY; `provision` refreshes the UNITS. They are
+#     separate because deploy restarts only units that already exist, so a
+#     newly-added unit never appears on a dev box however often you deploy —
+#     only `lchat bootstrap` writes unit files. provision runs it with
+#     --no-update-timer and then asserts the timer really is off, because a
+#     plain bootstrap would enable the hourly updater and quietly replace the
+#     unmerged code under test with the current stable build.
 #   - compute.tf's aws_ami is `most_recent = true` with no lifecycle guard: the
 #     day Canonical publishes a newer image, a plain `tofu apply` DESTROYS AND
 #     RECREATES the Dublin box (its /data dies with it; only the EIP survives).
@@ -56,13 +64,20 @@ BOX_IE="${LCHAT_DEV_BOX_IE:-ubuntu@54.154.95.205}"
 BOX_FI="${LCHAT_DEV_BOX_FI:-root@157.180.123.183}"
 KEY_IE="$HOME/.ssh/eleven-dev-box"
 AWS_PROFILE="${LCHAT_DEV_AWS_PROFILE:-eleven-dev}"
+# The dev mesh's short-link apex — the dev-side stand-in for 11ch.at. It is the
+# APEX of the dev subtree, not a host under it, because that is what production
+# is: the wildcard cert that covers every space does not cover this name, so
+# rehearsing short links here exercises the same apex DNS + certificate path
+# that production needs. Its A record is aws_route53_record.dev_apex.
+DEV_LINKS_HOST="${LCHAT_DEV_LINKS_HOST:-dev.11ch.at}"
 
 ssh_ie() { if [ -f "$KEY_IE" ]; then ssh -i "$KEY_IE" -o ConnectTimeout=10 "$@"; else ssh -o ConnectTimeout=10 "$@"; fi; }
 scp_ie() { if [ -f "$KEY_IE" ]; then scp -i "$KEY_IE" "$@"; else scp "$@"; fi; }
 
 usage() {
   echo "usage: ops dev plan [tofu args] | ops dev apply [tofu args] |" >&2
-  echo "       ops dev deploy [ie|fi] [--stage-only] | ops dev rebuild [--yes]" >&2
+  echo "       ops dev deploy [ie|fi] [--stage-only] | ops dev provision [ie|fi] |" >&2
+  echo "       ops dev rebuild [--yes]" >&2
   exit 2
 }
 
@@ -355,6 +370,109 @@ deploy)
     echo "ops dev: swapping + restarting $t"
     swap_box "$t" "$ver"
   done
+  echo
+  echo "note: this opened dev-box SSH sessions — if this session hasn't written its"
+  echo "      access-ledger why-entry yet: ./deploy/ops ledger \"...\""
+  ;;
+
+provision)
+  # Refresh the dev boxes' systemd units from the binary they are already
+  # running, and route the short-link redirector at the dev apex.
+  #
+  # Why this is a verb and not a documented ssh sequence: `deploy` only swaps
+  # the binary and restarts the units that already exist, so a NEW unit (like
+  # lchat-links) never appears on a dev box no matter how many times you
+  # deploy. Only `lchat bootstrap` writes units — and running plain bootstrap
+  # here would be a trap, because it enables the hourly auto-updater, which
+  # would replace this box's unmerged code with the current stable build. The
+  # whole point of the dev mesh is that it is NOT a release channel. So this
+  # passes --no-update-timer (which disables the timer outright rather than
+  # merely skipping it) and then VERIFIES the timer really is off before
+  # touching anything else.
+  targets="ie fi"
+  for a in "$@"; do
+    case "$a" in
+      ie|fi) targets="$a" ;;
+      *) usage ;;
+    esac
+  done
+
+  for t in $targets; do
+    if [ "$t" = ie ]; then box="$BOX_IE"; run() { ssh_ie "$box" "$@"; }
+    else box="$BOX_FI"; run() { ssh -o ConnectTimeout=10 "$box" "$@"; }
+    fi
+    # Dublin holds the EIP that dev.11ch.at points at, so it is the dev apex
+    # and bootstraps AS it (one step: starts the redirector and registers the
+    # route). Helsinki is not the apex, so its bootstrap leaves the redirector
+    # disabled — which is the behaviour worth exercising here too.
+    if [ "$t" = ie ]; then apexflag="--links-apex $DEV_LINKS_HOST"; else apexflag=""; fi
+    echo "ops dev: bootstrapping units on $t ($box)${apexflag:+ (as short-link apex $DEV_LINKS_HOST)}"
+    run "sudo /opt/lchat/lchat bootstrap --no-update-timer $apexflag"
+
+    # The invariant, asserted rather than assumed: if bootstrap ever regains a
+    # path that leaves the updater on, this box starts silently overwriting the
+    # unmerged code under test and the mesh stops meaning anything.
+    timer="$(run 'systemctl is-enabled lchat-update.timer 2>/dev/null || true')"
+    case "$timer" in
+      enabled)
+        echo "ops dev: ABORT — $t's auto-update timer is ENABLED after bootstrap." >&2
+        echo "  The dev mesh runs unmerged code; an updater pass would replace it with" >&2
+        echo "  the current stable build. Disable it before using this box:" >&2
+        echo "    ssh $box 'sudo systemctl disable --now lchat-update.timer'" >&2
+        exit 1 ;;
+      *) echo "  $t: auto-update timer is '$timer' (not enabled — correct for dev)" ;;
+    esac
+
+    links="$(run 'systemctl is-active lchat-links 2>/dev/null || true')"
+    if [ -n "$apexflag" ]; then
+      echo "  $t: lchat-links is $links (apex — expected active)"
+      [ "$links" = active ] || {
+        echo "ops dev: $t is the apex but its links unit did not start — inspect:" >&2
+        echo "    ssh $box journalctl -u lchat-links -n 40 --no-pager" >&2
+        exit 1
+      }
+    else
+      echo "  $t: lchat-links is $links (not the apex — expected inactive)"
+      [ "$links" != active ] || echo "ops dev: note — $t runs the redirector but isn't the apex" >&2
+    fi
+  done
+
+  # bootstrap --links-apex registered the route above, so there is no separate
+  # add-service step: prove the result instead.
+  case "$targets" in *ie*)
+    # Prove it end to end. The certificate is issued lazily on first handshake,
+    # so a cold apex can take a few seconds — and a TLS failure here is the
+    # exact symptom of the production bug this rehearses (an unrouted host gets
+    # no certificate at all, so it fails the handshake rather than 404ing).
+    echo "ops dev: checking https://$DEV_LINKS_HOST/ ..."
+    apex=""
+    for _ in 1 2 3 4 5 6; do
+      apex="$(curl -sS -o /dev/null -m 15 -w '%{http_code} -> %{redirect_url}' "https://$DEV_LINKS_HOST/" 2>&1 || true)"
+      case "$apex" in 30*) break ;; esac
+      sleep 5
+    done
+    echo "  apex:  $apex"
+    echo "  (expect a 30x to elevenmessenger.com — that is the redirector answering)"
+    case "$apex" in
+      30*) ;;
+      *) echo "ops dev: the apex did not redirect. If this is a TLS error, check the" >&2
+         echo "  A record exists (ops dev apply lands aws_route53_record.dev_apex) —" >&2
+         echo "  a *.dev.11ch.at wildcard does NOT cover the bare apex." >&2
+         exit 1 ;;
+    esac
+
+    # /l/<host> only redirects to a host that verifiably runs lchat, so point it
+    # at a real dev space rather than a made-up name.
+    probe="${LCHAT_DEV_LINK_PROBE:-}"
+    if [ -n "$probe" ]; then
+      echo "ops dev: checking https://$DEV_LINKS_HOST/l/$probe ..."
+      echo "  /l/:   $(curl -sS -o /dev/null -m 20 -w '%{http_code} -> %{redirect_url}' "https://$DEV_LINKS_HOST/l/$probe" 2>&1 || true)"
+      echo "  (expect a 30x to https://$probe — a 404 means the target failed verification)"
+    else
+      echo "ops dev: set LCHAT_DEV_LINK_PROBE=<a live dev space host> to also test /l/<host>"
+    fi
+  ;; esac
+
   echo
   echo "note: this opened dev-box SSH sessions — if this session hasn't written its"
   echo "      access-ledger why-entry yet: ./deploy/ops ledger \"...\""

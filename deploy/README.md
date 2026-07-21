@@ -7,6 +7,10 @@ Bare `./deploy/ops` lists the verbs:
 
 ```sh
 ./deploy/ops doctor              # can I deploy right now? (read-only preflight)
+./deploy/ops validate            # run every local check (go|web|shell|infra)
+./deploy/ops provision units     # re-run bootstrap so NEW systemd units land on the fleet
+./deploy/ops provision apex 11ch.at   # declare a box the short-link apex
+./deploy/ops provision status    # read-only: which box runs the short-link redirector
 ./deploy/ops publish "notes"     # build main -> release -> point edge at it
 ./deploy/ops promote <ver> beta  # move a channel pointer (edge|beta|stable)
 ./deploy/ops ship                # every fleet box catches up NOW
@@ -16,6 +20,7 @@ Bare `./deploy/ops` lists the verbs:
 ./deploy/ops dev plan            # dev-mesh tofu plan, AMI-replacement guarded
 ./deploy/ops dev apply           # tofu apply behind the same guard
 ./deploy/ops dev deploy          # dev mesh: build -> scp -> swap -> restart
+./deploy/ops dev provision       # dev mesh: refresh systemd units + route short links
 ./deploy/ops dev rebuild         # destroy + recreate the Dublin box (new keys)
 ./deploy/ops ledger "why..."     # draft the public SSH-access why-entry
 ```
