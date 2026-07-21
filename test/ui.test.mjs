@@ -215,6 +215,10 @@ await test("sanitizeCompletions: bounds app-supplied completion items", () => {
   assert.deepEqual(sanitizeCompletions([{ name: "a", content: "b", detail: 3 }]), [{ name: "a", content: "b" }]);
   assert.deepEqual(sanitizeCompletions([{ name: ":shipit:", content: "🚀", glyph: "🚀" }]),
     [{ name: ":shipit:", content: "🚀", glyph: "🚀" }], "candidate-specific Unicode glyph survives");
+  // content is the exact insertion: deliberate spacing survives, labels still trim
+  assert.deepEqual(sanitizeCompletions([{ name: " dentist ", content: "dentist " }]),
+    [{ name: "dentist", content: "dentist " }], "provider-chosen trailing space is preserved in content");
+  assert.deepEqual(sanitizeCompletions([{ name: "x", content: "  " }]), [], "whitespace-only content still drops");
   assert.deepEqual(sanitizeCompletions("nope"), []);
   // the cap holds, and long fields are trimmed to their bounds
   assert.equal(sanitizeCompletions(Array(20).fill(good)).length, 8);
