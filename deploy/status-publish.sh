@@ -1218,6 +1218,9 @@ publish() {
     # in the gap would render unstyled until it revalidates). Same-origin in the
     # status bucket — no third-party request, so the privacy line holds.
     [ -f "$PAGES_DIR/status.css" ]   && upload "$PAGES_DIR/status.css"   status.css   "text/css; charset=utf-8" "max-age=300"
+    # The shared masthead+nav builder rides up with the stylesheet, before any
+    # page that mounts it, for the same never-served-ahead reason.
+    [ -f "$PAGES_DIR/status-nav.js" ] && upload "$PAGES_DIR/status-nav.js" status-nav.js "text/javascript; charset=utf-8" "max-age=300"
     [ -f "$PAGES_DIR/index.html" ]   && upload "$PAGES_DIR/index.html"   index.html   "text/html; charset=utf-8" "max-age=300"
     [ -f "$PAGES_DIR/books.html" ]   && upload "$PAGES_DIR/books.html"   books.html   "text/html; charset=utf-8" "max-age=300"
     # Tier economics: page + committed snapshot JSON (web/status/economics.json,

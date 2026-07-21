@@ -542,6 +542,31 @@ await test("capacity fixtures derive plenty / getting-full / at-capacity", () =>
   assert.equal(fleet.hosts.boxes[0].region, "EU · Germany");
 });
 
+// ---- the shared masthead + nav (status-nav.js): one copy, no drift ------------
+// The pages drifted while each carried its own copy of the masthead + nav
+// (stale link lists, bare h1 overrides quietly moving the masthead between
+// pages). Now every dashboard ships two empty mounts filled by the one
+// builder — so no page may carry an inline copy, no page CSS may reach the
+// shared masthead with a bare h1 selector, and the builder's GROUPS must
+// cover exactly the dashboard pages that exist.
+await test("status pages all mount the shared masthead + nav, no inline copies", () => {
+  const navJs = read("web/status/status-nav.js");
+  const navPages = [...navJs.matchAll(/\["([a-z-]+\.html)"/g)].map((m) => m[1]);
+  const pages = ["index.html", "hardening.html", "security.html", "books.html", "economics.html",
+    "funding.html", "carbon.html", "contributors.html", "prompts.html", "ssh.html", "roadmap.html", "milestones.html"];
+  assert.deepEqual([...navPages].sort(), [...pages].sort(), "GROUPS covers exactly the dashboard pages");
+  for (const p of pages) {
+    const html = read("web/status/" + p);
+    assert.match(html, /<header data-title="[^"]+"><\/header>/, p + ": masthead mount missing");
+    assert.ok(html.includes('<nav class="status-nav" aria-label="Status"></nav>'), p + ": empty nav mount missing");
+    assert.ok(html.includes('src="./status-nav.js"'), p + ": shared include missing");
+    assert.ok(!html.includes("group-label"), p + ": carries an inline nav copy");
+    assert.ok(!html.includes('class="brand"'), p + ": carries an inline masthead copy");
+    const style = (html.match(/<style>([\s\S]*?)<\/style>/) || [, ""])[1];
+    assert.ok(!/(^|[^-\w#.])h1\s*\{/m.test(style), p + ": a bare h1 selector reaches the shared masthead");
+  }
+});
+
 if (failures > 0) {
   console.error(failures + " failure(s)");
   process.exit(1);
