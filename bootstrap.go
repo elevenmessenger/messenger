@@ -9,6 +9,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 // The systemd units ship inside the binary (source of truth: deploy/systemd), so
@@ -50,8 +51,11 @@ var unitConnect string
 
 // The links redirector (11ch.at short links, issue #905) is also a sibling
 // service, but unlike push/home it's a subcommand of this same binary, not a
-// separate one, and holds no secrets or database — so it installs everywhere
-// and is safe to enable immediately, no operator env-file step first.
+// separate one, and holds no secrets or database. The unit installs
+// everywhere; only the box declared the short-link apex actually RUNS it
+// (`bootstrap --links-apex <host>`, converged from the registry thereafter —
+// see syncLinks). Exactly one box in a fleet is the apex, so every other box
+// keeps the unit written and disabled.
 //
 //go:embed deploy/systemd/lchat-links.service
 var unitLinks string
@@ -270,30 +274,54 @@ func enableCollectorTimers() {
 	}
 }
 
-// enableLinks starts the short-link redirector (`lchat links run`, issue #905).
-// Its unit has always been written here, but nothing ever enabled it — so the
-// service existed in the repo and ran nowhere, which is why 11ch.at served
-// nothing long after the code merged.
+// linksSocket is where the redirector listens — the contract between
+// lchat-links.service's ExecStart and the registry route that fronts it.
+const linksSocket = "/run/lchat/links.sock"
+
+// linksRouted reports whether THIS box is the short-link apex, by asking the
+// only thing that actually knows: the router's registry. Any route pointing at
+// linksSocket means an operator has declared this box the apex.
 //
-// Enabling it on every box is safe and deliberate: it holds no secrets, no
-// database and no env file (just an in-memory verification cache), and it
-// listens on a unix socket the router only reaches if a route points at it.
-// A box with no short-link route therefore runs an idle process and nothing
-// more. Registering that route stays a separate, deliberate step
-// (`lchat add-service <apex> --socket /run/lchat/links.sock`) because the
-// apex is fleet-specific — a self-hoster has no business claiming 11ch.at.
+// Matching on the SOCKET rather than a hostname is what keeps this general —
+// it recognises 11ch.at in production and dev.11ch.at on the dev mesh without
+// either being named in the code.
 //
-// KNOWN LIMITATION, deliberately not fixed here: the redirector is only
-// really OURS to serve. Two values in linkscmd.go are Eleven-specific and not
-// configurable — the apex bounces to linksMarketingURL
-// (https://elevenmessenger.com), and the /.well-known apple-app-site-association
-// advertises appleAppID (our iOS app). So a self-hoster who routed their own
-// apex at this socket would send their visitors to our marketing site and
-// publish our app id under their domain. Nothing leads them into that — no
-// route is ever registered automatically, and they cannot claim 11ch.at — so
-// today this is latent rather than live, and the unit sits idle on their box.
-// Making those two configurable is what "self-hostable short links" would
-// take, if we ever want it.
+// A registry we can't read is reported as "not the apex": that is the safe
+// direction (an idle box rather than a service we couldn't justify starting),
+// and on a fresh box the registry legitimately has nothing in it yet.
+func linksRouted(registryPath string) bool {
+	reg, err := openRegistry(registryPath)
+	if err != nil {
+		return false
+	}
+	routes, err := reg.list()
+	if err != nil {
+		return false
+	}
+	for _, rt := range routes {
+		if rt.Socket == linksSocket {
+			return true
+		}
+	}
+	return false
+}
+
+// syncLinks converges the short-link redirector (`lchat links run`, issue #905)
+// to whether this box is the apex.
+//
+// The unit has always been written by bootstrap, but nothing ever enabled it —
+// so the service existed in the repo and ran nowhere, which is why 11ch.at
+// served nothing long after the code merged.
+//
+// The state is keyed on the ROUTE, not on a flag, and that distinction is the
+// whole design. Only one box in a fleet is the short-link apex; every other
+// box (and every self-hoster's) has no business running the process at all.
+// But if a *flag* decided it, an operator who later ran a plain `bootstrap` on
+// the apex box would silently turn short links off — the same footgun
+// --no-update-timer has, and has to have, because no timer state persists
+// anywhere. Here the route persists in the registry, so it can be the source
+// of truth: bootstrap simply makes the box match what the registry says, and
+// re-running it is always safe.
 //
 // restart, not `enable --now`, for exactly the reason the router does it: on
 // the installer's update path `--now` is a no-op for an already-active unit,
@@ -301,9 +329,18 @@ func enableCollectorTimers() {
 // execs /opt/lchat/lchat directly (not a versioned live symlink), so a
 // bootstrap re-run is the only thing that picks up a new build.
 //
-// Failure is a warning, not a die(): the redirector is inert without a route,
-// so it must never be the reason a box fails to come up.
-func enableLinks() {
+// Failures warn rather than die(): short links are one optional service, and
+// must never be the reason a box fails to come up.
+func syncLinks(apex bool) {
+	if !apex {
+		// Not the apex — make sure it isn't running. Idempotent: bootstrap has
+		// just written the unit file, and disabling an already-disabled unit is
+		// a no-op, so this is quiet on every ordinary box.
+		if err := systemctl("disable", "--now", "lchat-links"); err != nil {
+			fmt.Printf("bootstrap: warning: disable lchat-links: %v\n", err)
+		}
+		return
+	}
 	if err := systemctl("enable", "lchat-links"); err != nil {
 		fmt.Printf("bootstrap: warning: enable lchat-links: %v (short links will not serve on this box)\n", err)
 		return
@@ -311,6 +348,49 @@ func enableLinks() {
 	if err := systemctl("restart", "lchat-links"); err != nil {
 		fmt.Printf("bootstrap: warning: start lchat-links: %v (short links will not serve on this box)\n", err)
 	}
+}
+
+// registerLinksApex makes this box the short-link apex for host: start the
+// redirector, then register the route that both points the router at it and
+// records the decision durably (so later bootstraps converge to it).
+//
+// Order matters — the route is registered only once the socket answers, the
+// same check `add-service` makes, because a route to a dead socket is a
+// 502-shaped hole in the router rather than a pending setup step.
+//
+// KNOWN LIMITATION worth stating where an operator will meet it: the
+// redirector is really only OURS to serve. Two values in linkscmd.go are
+// Eleven-specific and not configurable — the apex bounces to
+// linksMarketingURL (elevenmessenger.com), and the apple-app-site-association
+// advertises appleAppID (our iOS app). Pointing your own apex here therefore
+// sends your visitors to our marketing site and publishes our app id under
+// your domain. Making those configurable is what self-hostable short links
+// would take; until then this flag is for our fleet.
+func registerLinksApex(host, registryPath string) {
+	host = strings.ToLower(strings.TrimSpace(host))
+	if !validHost(host) {
+		die("bootstrap: --links-apex %q is not a valid hostname", host)
+	}
+	syncLinks(true)
+	if err := waitReachable(linksSocket, 10*time.Second); err != nil {
+		die("bootstrap: links redirector not answering on %s: %v (check: journalctl -u lchat-links)", linksSocket, err)
+	}
+	reg, err := openRegistry(registryPath)
+	if err != nil {
+		die("bootstrap: open registry: %v", err)
+	}
+	if existing, err := reg.get(host); err != nil {
+		die("bootstrap: %v", err)
+	} else if existing != nil && existing.Socket != linksSocket {
+		die("bootstrap: %s is already routed to %s (kind %s) — refusing to repoint it at the links redirector", host, existing.Socket, existing.Kind)
+	}
+	if err := reg.upsert(Route{Host: host, Kind: "service", Socket: linksSocket, Status: "ready"}); err != nil {
+		die("bootstrap: register %s: %v", host, err)
+	}
+	if err := systemctl("reload", "lchat-router"); err != nil {
+		die("bootstrap: reload router: %v (route added; run: systemctl reload lchat-router)", err)
+	}
+	fmt.Printf("bootstrap: short-link apex %s -> %s\n", host, linksSocket)
 }
 
 // runBootstrap installs the systemd units + runtime dir and starts the router, so
@@ -322,6 +402,7 @@ func runBootstrap(args []string) {
 	unitDir := fs.String("unit-dir", "/etc/systemd/system", "systemd unit directory")
 	noStart := fs.Bool("no-start", false, "install units but don't enable/start the router")
 	collectorsOnly := fs.Bool("collectors-only", false, "refresh ONLY the status collectors (scripts, units, viewer pages) + enable their timers — no service user, no control token, no router restart")
+	linksApex := fs.String("links-apex", "", "make this box the short-link apex for this host (starts the redirector and routes the host at it); without it, a box that isn't already routed as the apex doesn't run the redirector at all")
 	_ = fs.Parse(args)
 
 	// --collectors-only is the no-root-shell refresh path: with the fleet
@@ -408,7 +489,16 @@ func runBootstrap(args []string) {
 	if err := systemctl("enable", "--now", "lchat-update.timer"); err != nil {
 		die("bootstrap: enable update timer: %v", err)
 	}
-	enableLinks()
+	// Short links: --links-apex declares this box the apex (and records that in
+	// the registry); otherwise converge to whatever the registry already says,
+	// so a re-run neither turns a live apex off nor starts the redirector on a
+	// box that has no use for it.
+	registryPath := filepath.Join(*dataDir, "registry.db")
+	if *linksApex != "" {
+		registerLinksApex(*linksApex, registryPath)
+	} else {
+		syncLinks(linksRouted(registryPath))
+	}
 	// The collector units + pages were written above and picked up by the reload;
 	// enable their 5-minute timers (safe everywhere — a pass with no /data/status.env
 	// creds is a near no-op).

@@ -156,39 +156,116 @@ func TestEnableCollectorTimers(t *testing.T) {
 	}
 }
 
-// TestEnableLinks pins the enable+restart pair. `enable --now` would be wrong:
-// on the installer's update path it is a no-op for an already-active unit, so
-// the old process would keep serving against the new binary.
-func TestEnableLinks(t *testing.T) {
-	oldSysctl := systemctl
-	t.Cleanup(func() { systemctl = oldSysctl })
-	var calls []string
-	systemctl = func(args ...string) error {
-		calls = append(calls, strings.Join(args, " "))
-		return nil
-	}
+// TestSyncLinks: the redirector runs on the apex box and nowhere else.
+// enable+restart (never `enable --now`) so the installer's update path
+// re-execs the new binary rather than leaving the old process up; disable
+// --now on every other box so a fleet doesn't carry idle redirectors.
+func TestSyncLinks(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		apex bool
+		want []string
+	}{
+		{"apex box runs it", true, []string{"enable lchat-links", "restart lchat-links"}},
+		{"every other box does not", false, []string{"disable --now lchat-links"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			oldSysctl := systemctl
+			t.Cleanup(func() { systemctl = oldSysctl })
+			var calls []string
+			systemctl = func(args ...string) error {
+				calls = append(calls, strings.Join(args, " "))
+				return nil
+			}
 
-	enableLinks()
+			syncLinks(tc.apex)
 
-	want := []string{"enable lchat-links", "restart lchat-links"}
-	if len(calls) != len(want) {
-		t.Fatalf("systemctl calls = %v, want %v", calls, want)
-	}
-	for i, w := range want {
-		if calls[i] != w {
-			t.Errorf("call %d = %q, want %q", i, calls[i], w)
-		}
+			if len(calls) != len(tc.want) {
+				t.Fatalf("systemctl calls = %v, want %v", calls, tc.want)
+			}
+			for i, w := range tc.want {
+				if calls[i] != w {
+					t.Errorf("call %d = %q, want %q", i, calls[i], w)
+				}
+			}
+		})
 	}
 }
 
-// TestEnableLinksSurvivesFailure: the redirector is inert without a route, so a
-// box that can't start it must still finish bootstrapping rather than die().
-func TestEnableLinksSurvivesFailure(t *testing.T) {
+// TestSyncLinksSurvivesFailure: short links are one optional service, so a box
+// that can't drive the unit must still finish bootstrapping rather than die().
+func TestSyncLinksSurvivesFailure(t *testing.T) {
 	oldSysctl := systemctl
 	t.Cleanup(func() { systemctl = oldSysctl })
 	systemctl = func(args ...string) error { return os.ErrPermission }
 
-	enableLinks() // must return normally rather than exiting
+	syncLinks(true)  // must return normally rather than exiting
+	syncLinks(false) // ditto for the disable path
+}
+
+// TestLinksRouted: the registry is what decides whether this box is the apex,
+// and it is matched on the SOCKET, not a hostname — that is what lets the same
+// code recognise 11ch.at in production and dev.11ch.at on the dev mesh without
+// either being named here.
+//
+// It is also what makes re-running bootstrap safe: the apex box keeps its
+// route, so a later plain `bootstrap` sees routed and leaves short links up,
+// instead of silently switching them off the way a flag-keyed design would.
+func TestLinksRouted(t *testing.T) {
+	newRegistry := func(t *testing.T, routes ...Route) string {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "registry.db")
+		reg, err := openRegistry(path)
+		if err != nil {
+			t.Fatalf("open registry: %v", err)
+		}
+		for _, rt := range routes {
+			if err := reg.upsert(rt); err != nil {
+				t.Fatalf("seed %s: %v", rt.Host, err)
+			}
+		}
+		return path
+	}
+
+	t.Run("no routes at all", func(t *testing.T) {
+		if linksRouted(newRegistry(t)) {
+			t.Error("an empty registry must not read as the apex")
+		}
+	})
+
+	t.Run("instances only", func(t *testing.T) {
+		path := newRegistry(t,
+			Route{Host: "a.example.com", Kind: "instance", Socket: "/run/lchat/a.example.com.sock", Status: "ready"},
+			Route{Host: "home.example.com", Kind: "service", Socket: "/run/lchat/home.sock", Status: "ready"},
+		)
+		if linksRouted(path) {
+			t.Error("a box with instances and other services must not read as the apex")
+		}
+	})
+
+	t.Run("production apex", func(t *testing.T) {
+		path := newRegistry(t,
+			Route{Host: "a.example.com", Kind: "instance", Socket: "/run/lchat/a.example.com.sock", Status: "ready"},
+			Route{Host: "11ch.at", Kind: "service", Socket: linksSocket, Status: "ready"},
+		)
+		if !linksRouted(path) {
+			t.Error("a route pointing at the links socket means this box IS the apex")
+		}
+	})
+
+	t.Run("dev apex — recognised without being named", func(t *testing.T) {
+		path := newRegistry(t, Route{Host: "dev.11ch.at", Kind: "service", Socket: linksSocket, Status: "ready"})
+		if !linksRouted(path) {
+			t.Error("the apex is identified by socket, so any hostname must work")
+		}
+	})
+
+	t.Run("unreadable registry is not the apex", func(t *testing.T) {
+		// Fail safe: an idle box beats starting a service we couldn't justify.
+		if linksRouted(filepath.Join(t.TempDir(), "nonexistent", "registry.db")) {
+			t.Error("an unreadable registry must not read as the apex")
+		}
+	})
 }
 
 // TestRestartControlUnitsIncludesLinks: the units that exec /opt/lchat/lchat
