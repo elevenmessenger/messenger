@@ -250,6 +250,85 @@ final class ShortChatFeedTests: XCTestCase {
         for sub in v.subviews { dumpTree(sub, indent: indent, depth: depth + 1) }
     }
 
+    // Mid-feed dated separators in a GROUP (sender labels + day gaps — the
+    // App-test-group screenshot, 2026-07-21): every rendered cell must be
+    // exactly its content's ideal height, or separators paint over the
+    // neighbouring bubbles.
+    func testGroupSeparatorRowsMeasureExactly() {
+        let inst = SavedInstance(origin: "https://example.invalid",
+                                 deviceToken: "tok", screenName: "Paul",
+                                 userPub: "", userPriv: "")
+        let thread = ChatThread(id: "t1", kind: "group", title: "Group",
+                                preview: "", lastAt: 0, unread: false,
+                                pinned: false, hidden: false,
+                                members: [], threadKeyB64: "")
+        let model = ChatFeedModel(instance: inst, thread: thread, myUserId: "me")
+        var msgs: [ChatFeedModel.Message] = []
+        let names = ["James", "Alice", "James", "James", "Bill"]
+        for i in 0..<5 {
+            msgs.append(ChatFeedModel.Message(
+                id: 100 + Int64(i), name: names[i],
+                text: "Group message number \(i) with some words in it",
+                mine: false,
+                // Multi-day gaps → a DATED separator above every row.
+                at: 1_700_000_000 + Int64(i) * 200_000, edited: false))
+        }
+        model._testInject(messages: msgs)
+        mount(model: model, isGroup: true)
+        let cv = feedCV()
+        dumpState(cv, label: "group-seps")
+        for cell in cv.visibleCells {
+            guard let item = cv.indexPath(for: cell)?.item, item < 5,
+                  let hosted = cell.contentView.subviews.first else { continue }
+            let ideal = hosted.sizeThatFits(
+                CGSize(width: cv.bounds.width, height: .greatestFiniteMagnitude)).height
+            XCTAssertEqual(cell.frame.height, ideal, accuracy: 2.0,
+                "cell #\(item): laid out \(cell.frame.height) vs ideal \(ideal)")
+        }
+        assertNoOverlaps(cv)
+    }
+
+    // A prepend that CHANGES the boundary row's separator/run state (older
+    // page lands above it) must re-measure that row — a kept stale height
+    // is content taller than its cell, painting over neighbours.
+    func testPrependReMeasuresBoundaryRow() {
+        let model = makeModel(texts: [])
+        mount(model: model)
+        let cv = feedCV()
+        // Newest page only: one message, no previous → separator ABOVE it.
+        let newest = ChatFeedModel.Message(
+            id: 500, name: "Eleven", text: Self.elevenReply, mine: false,
+            at: 1_700_400_000, edited: false)
+        model._testInject(messages: [newest])
+        pump(0.4)
+        // The older page lands: same-day predecessor minutes earlier — the
+        // boundary row LOSES its separator; an older-day head gains one.
+        var all: [ChatFeedModel.Message] = []
+        for i in 0..<3 {
+            all.append(ChatFeedModel.Message(
+                id: 400 + Int64(i), name: "Eleven",
+                text: "Older message \(i)", mine: false,
+                at: 1_700_399_700 + Int64(i) * 60, edited: false))
+        }
+        all.append(newest)
+        model._testInject(messages: all)
+        pump(0.4)
+        dumpState(cv, label: "post-prepend")
+        // The last item is the typing row — zero-height by design (its
+        // content's ideal is the dots bubble; clipping hides it).
+        let count = cv.numberOfItems(inSection: 0)
+        for cell in cv.visibleCells {
+            guard let hosted = cell.contentView.subviews.first,
+                  let item = cv.indexPath(for: cell)?.item,
+                  item < count - 1 else { continue }
+            let ideal = hosted.sizeThatFits(
+                CGSize(width: cv.bounds.width, height: .greatestFiniteMagnitude)).height
+            XCTAssertEqual(cell.frame.height, ideal, accuracy: 2.0,
+                "cell #\(item): laid out \(cell.frame.height) vs ideal \(ideal)")
+        }
+        assertNoOverlaps(cv)
+    }
+
     // A typer's arriving message must retire their dots in the SAME apply —
     // the coordinator clears the local typing state itself rather than
     // waiting for the typing-off event, so the pane moves once (the

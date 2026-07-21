@@ -447,7 +447,11 @@ struct StockChatFeed: UIViewControllerRepresentable {
             let prev = idx > 0 ? current[idx - 1] : nil
             let sep = timeSeparator(at: m.at, previous: prev?.at) != nil
             let startsRun = sep || !ChatFeedModel.sameSender(prev, m)
-            return "\(id)|\(m.at)|\(m.edited)|\(m.text.hashValue)|" +
+            // FNV-1a, not String.hashValue: hashValue is seeded per PROCESS,
+            // so persisted keys silently never matched across real launches.
+            var textHash: UInt64 = 0xcbf29ce484222325
+            for b in m.text.utf8 { textHash = (textHash ^ UInt64(b)) &* 0x100000001b3 }
+            return "\(id)|\(m.at)|\(m.edited)|\(textHash)|" +
                 "\(m.reactions.count)|\(m.attachments.count)|" +
                 "\(m.reply != nil)|\(m.action)|\(hooks.foldsAsMuted(m))|" +
                 "\(sep)|\(startsRun)|\(width)|\(hooks.chatFontSize)|" +
@@ -790,6 +794,27 @@ struct StockChatFeed: UIViewControllerRepresentable {
             ScrollCrumbs.log("pan state=\(g.state.rawValue) " +
                 "t=(\(Int(t.x)),\(Int(t.y))) v=(\(Int(v.x)),\(Int(v.y)))")
         }
+
+        // The measure-vs-render audit (the 2026-07-21 separator-overlap
+        // screenshot): any visible cell whose laid-out height disagrees
+        // with its content's ideal height is the bug — crumb it with its
+        // cache key so a device pull names the row and the mismatch.
+        func auditHeights() {
+            guard let cv = collectionView, dataSource != nil else { return }
+            for cell in cv.visibleCells {
+                guard let ip = cv.indexPath(for: cell),
+                      let item = dataSource.itemIdentifier(for: ip),
+                      case .message(let id) = item,
+                      let hosted = cell.contentView.subviews.first else { continue }
+                let ideal = hosted.sizeThatFits(CGSize(
+                    width: cv.bounds.width, height: .greatestFiniteMagnitude)).height
+                if abs(cell.frame.height - ideal) > 3 {
+                    ScrollCrumbs.log("HEIGHT MISMATCH id=\(id) " +
+                        "cell=\(Int(cell.frame.height)) ideal=\(Int(ideal)) " +
+                        "key=\(heightCacheKey(for: item, width: measuredWidth) ?? "nil")")
+                }
+            }
+        }
         #endif
 
         // Jump-to-latest visibility, from scroll AND from content changes —
@@ -837,6 +862,9 @@ struct StockChatFeed: UIViewControllerRepresentable {
             // Coming to rest on the tail re-arms the latch — the bottom is
             // sticky when you're on it (iMessage feel), free when you're not.
             if gapFromBottom() < 44 { stickToBottom = true }
+            #if DEBUG
+            auditHeights()
+            #endif
         }
 
         // ---- long-press menu (OWNED — see FeedMenu.swift) ------------------
