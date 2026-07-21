@@ -920,42 +920,14 @@ struct FeedMessageRow: View {
                     .transition(.move(edge: .trailing).combined(with: .opacity))
             }
         }
-        .simultaneousGesture(rowSwipe)
+        // The swipe that drives replyDrag/timesReveal is a UIKit pan on the
+        // collection view (StockChatFeed.Coordinator.rowSwiped) — a SwiftUI
+        // DragGesture here claimed vertical flicks away from the scroll pan
+        // (the 2026-07-21 Contributors freeze). Rows just render the state.
         .clipped()
         // The jump wave, applied AFTER .clipped() so the wag never
         // beheads at the row edge (shared keyframes: JumpWave in core).
         .jumpWave(on: message.id == interaction.danceID, tick: interaction.danceTick)
-    }
-
-    // One horizontal drag, two meanings: rightward on a bubble = quick-reply
-    // (with a haptic at the threshold), leftward = peek the times. Vertical
-    // drags stay the scroll's.
-    private var rowSwipe: some Gesture {
-        // A higher engage distance + stronger horizontal dominance: the swipe
-        // must never contend with vertical scrolling (it read as scroll jank,
-        // worst with the keyboard up).
-        DragGesture(minimumDistance: 18)
-            .onChanged { v in
-                guard abs(v.translation.width) > abs(v.translation.height) * 1.6 else { return }
-                if v.translation.width > 0 {
-                    let drag = min(72, v.translation.width * 0.6)
-                    interaction.replyDrag[message.id] = drag
-                    if drag >= 40, !interaction.replyArmed {
-                        interaction.replyArmed = true
-                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                    }
-                } else {
-                    interaction.timesReveal = min(Self.timesGutter, -v.translation.width)
-                }
-            }
-            .onEnded { _ in
-                if (interaction.replyDrag[message.id] ?? 0) >= 40 { hooks.startReply(message) }
-                interaction.replyArmed = false
-                withAnimation(.spring(response: 0.35, dampingFraction: 0.72)) {
-                    interaction.replyDrag[message.id] = 0
-                    interaction.timesReveal = 0
-                }
-            }
     }
 
     private func separator(_ sep: TimeSeparator, at seconds: Int64) -> some View {

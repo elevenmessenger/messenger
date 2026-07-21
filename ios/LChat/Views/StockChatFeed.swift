@@ -181,7 +181,8 @@ struct StockChatFeed: UIViewControllerRepresentable {
     }
 
     @MainActor
-    final class Coordinator: NSObject, UICollectionViewDelegate, FeedScrolling {
+    final class Coordinator: NSObject, UICollectionViewDelegate,
+                             UIGestureRecognizerDelegate, FeedScrolling {
         let model: ChatFeedModel
         let interaction: FeedInteraction
         var hooks: FeedHooks
@@ -269,6 +270,30 @@ struct StockChatFeed: UIViewControllerRepresentable {
                 target: self, action: #selector(feedLongPressed(_:)))
             press.minimumPressDuration = 0.4
             cv.addGestureRecognizer(press)
+            // The row swipe (rightward quick-reply, leftward times peek) is
+            // a UIKit pan on the LIST, like the long-press above — NOT a
+            // SwiftUI DragGesture on rows. The SwiftUI gesture activated on
+            // ANY direction ≥18pt (its horizontal-only filter ran inside
+            // the handler, after the claim), and when it won the arbitration
+            // race against the scroll pan a fast vertical fling died
+            // entirely: crumbs showed 575pt of vertical travel consumed by
+            // rowSwipe with the scroll pan never reaching .began — Paul's
+            // Contributors fast-scroll freeze (2026-07-21). This recognizer
+            // structurally cannot take vertical motion: it refuses to begin
+            // unless the touch's velocity is horizontally dominant, so the
+            // scroll pan owns every vertical gesture by construction.
+            let swipe = UIPanGestureRecognizer(
+                target: self, action: #selector(rowSwiped(_:)))
+            swipe.delegate = self
+            cv.addGestureRecognizer(swipe)
+            rowSwipeRecognizer = swipe
+            #if DEBUG
+            // Scroll forensics (the freeze hunt above): an OBSERVING second
+            // target on the scroll pan — state transitions land in the
+            // crumb file alongside touch arrivals and offset motion, so a
+            // dead scroll tells us who ate it.
+            cv.panGestureRecognizer.addTarget(self, action: #selector(panCrumb(_:)))
+            #endif
             collectionView = cv
             NotificationCenter.default.addObserver(
                 self, selector: #selector(keyboardWillShow),
@@ -709,8 +734,21 @@ struct StockChatFeed: UIViewControllerRepresentable {
         }
 
         func scrollViewDidScroll(_ scrollView: UIScrollView) {
+            #if DEBUG
+            ScrollCrumbs.throttled("offset",
+                "offset y=\(Int(scrollView.contentOffset.y))")
+            #endif
             updateJumpVisible()
         }
+
+        #if DEBUG
+        @objc func panCrumb(_ g: UIPanGestureRecognizer) {
+            let v = g.velocity(in: g.view)
+            let t = g.translation(in: g.view)
+            ScrollCrumbs.log("pan state=\(g.state.rawValue) " +
+                "t=(\(Int(t.x)),\(Int(t.y))) v=(\(Int(v.x)),\(Int(v.y)))")
+        }
+        #endif
 
         // Jump-to-latest visibility, from scroll AND from content changes —
         // a page landing or a delete shifts the gap without any scroll event,
@@ -771,6 +809,74 @@ struct StockChatFeed: UIViewControllerRepresentable {
         // (reaction palette → Reply/Copy/Edit → Mute/Report → mine-only
         // Delete); keep the two in step.
         private weak var openMenu: FeedMenuOverlay?
+
+        // ---- the row swipe (quick-reply / times peek) ----------------------
+
+        private weak var rowSwipeRecognizer: UIPanGestureRecognizer?
+        // The message under the finger when the swipe began (reply target).
+        private var swipeTargetID: Int64?
+
+        // The structural fix for the stolen-scroll freeze: this pan only
+        // BEGINS on horizontally-dominant motion, so a vertical fling can
+        // never be claimed away from the scroll pan.
+        func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
+            guard g === rowSwipeRecognizer,
+                  let pan = g as? UIPanGestureRecognizer, let cv = collectionView
+            else { return true }
+            let v = pan.velocity(in: cv)
+            return abs(v.x) > abs(v.y) * 1.6 && abs(v.x) > 60
+        }
+
+        @objc private func rowSwiped(_ g: UIPanGestureRecognizer) {
+            guard let cv = collectionView else { return }
+            #if DEBUG
+            ScrollCrumbs.throttled("rowPan",
+                "rowPan state=\(g.state.rawValue) " +
+                "t=(\(Int(g.translation(in: cv).x)),\(Int(g.translation(in: cv).y)))")
+            #endif
+            switch g.state {
+            case .began:
+                swipeTargetID = nil
+                if let ip = cv.indexPathForItem(at: g.location(in: cv)),
+                   case .message(let id) = dataSource.itemIdentifier(for: ip),
+                   let idx = index(of: id), !current[idx].action,
+                   !hooks.foldsAsMuted(current[idx]) {
+                    swipeTargetID = id
+                }
+                fallthrough
+            case .changed:
+                let x = g.translation(in: cv).x
+                if x > 0, let id = swipeTargetID {
+                    // Rightward: the bubble follows the finger, arming
+                    // quick-reply at the threshold (haptic once).
+                    let drag = min(72, x * 0.6)
+                    interaction.replyDrag[id] = drag
+                    interaction.timesReveal = 0
+                    if drag >= 40, !interaction.replyArmed {
+                        interaction.replyArmed = true
+                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                    }
+                } else if x < 0 {
+                    // Leftward: peek the times gutter.
+                    interaction.timesReveal = min(FeedMessageRow.timesGutter, -x)
+                    if let id = swipeTargetID { interaction.replyDrag[id] = 0 }
+                }
+            case .ended, .cancelled, .failed:
+                if let id = swipeTargetID, (interaction.replyDrag[id] ?? 0) >= 40,
+                   let idx = index(of: id) {
+                    hooks.startReply(current[idx])
+                }
+                interaction.replyArmed = false
+                let id = swipeTargetID
+                swipeTargetID = nil
+                withAnimation(.spring(response: 0.35, dampingFraction: 0.72)) {
+                    if let id { interaction.replyDrag[id] = 0 }
+                    interaction.timesReveal = 0
+                }
+            default:
+                break
+            }
+        }
 
         @objc private func feedLongPressed(_ g: UILongPressGestureRecognizer) {
             menuCrumb("press state=\(g.state.rawValue)")
@@ -1072,6 +1178,10 @@ struct StockChatFeed: UIViewControllerRepresentable {
                              cv.contentSize.height + cv.adjustedContentInset.bottom
                                  - cv.bounds.height)
             if abs(cv.contentOffset.y - target) > 0.5 {
+                #if DEBUG
+                ScrollCrumbs.log("stickPin write y=\(Int(target)) " +
+                    "(was \(Int(cv.contentOffset.y)))")
+                #endif
                 cv.contentOffset.y = target
             }
         }
@@ -1151,6 +1261,19 @@ struct StockChatFeed: UIViewControllerRepresentable {
             // once attached.
             coordinator?.windowChanged()
         }
+
+        #if DEBUG
+        // Forensics: prove touches are (or are not) reaching the feed at
+        // all — an invisible blocker in front of the list means hitTest
+        // here goes silent while the user is clearly touching the screen.
+        override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+            let hit = super.hitTest(point, with: event)
+            ScrollCrumbs.throttled("hit",
+                "hitTest (\(Int(point.x)),\(Int(point.y))) -> " +
+                "\(hit.map { String(describing: type(of: $0)) } ?? "nil")")
+            return hit
+        }
+        #endif
 
         override func layoutSubviews() {
             if bounds.size != lastSize, lastSize != .zero {
@@ -1251,6 +1374,43 @@ final class FeedMeasuredLayout: UICollectionViewLayout {
     }
 }
 
+
+#if DEBUG
+// Timestamped scroll forensics for device pulls (the menu-debug.txt
+// pattern): buffered in memory, flushed to Library/Logs/scroll-debug.txt
+// at most ~1/s so logging never becomes the jank it hunts.
+@MainActor
+enum ScrollCrumbs {
+    private static var lines: [String] = []
+    private static var lastFlush = Date.distantPast
+    private static var lastByTag: [String: Date] = [:]
+
+    static func log(_ s: String) {
+        let now = Date()
+        lines.append(String(format: "%.3f %@", now.timeIntervalSince1970, s))
+        if lines.count > 6000 { lines.removeFirst(3000) }
+        if now.timeIntervalSince(lastFlush) > 1.0 { flush() }
+    }
+
+    /// Rate-limited variant for chatty sources (hit-tests, offset motion).
+    static func throttled(_ tag: String, _ s: String, every: TimeInterval = 0.15) {
+        let now = Date()
+        if let last = lastByTag[tag], now.timeIntervalSince(last) < every { return }
+        lastByTag[tag] = now
+        log(s)
+    }
+
+    static func flush() {
+        lastFlush = Date()
+        let dir = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Logs", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try? lines.suffix(5000).joined(separator: "\n")
+            .write(to: dir.appendingPathComponent("scroll-debug.txt"),
+                   atomically: true, encoding: .utf8)
+    }
+}
+#endif
 
 // The cross-open row-height cache: heights are deterministic in their key
 // (content + relation + width + type settings), coordinators are not
