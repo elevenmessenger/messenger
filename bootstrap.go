@@ -283,6 +283,18 @@ func enableCollectorTimers() {
 // (`lchat add-service <apex> --socket /run/lchat/links.sock`) because the
 // apex is fleet-specific — a self-hoster has no business claiming 11ch.at.
 //
+// KNOWN LIMITATION, deliberately not fixed here: the redirector is only
+// really OURS to serve. Two values in linkscmd.go are Eleven-specific and not
+// configurable — the apex bounces to linksMarketingURL
+// (https://elevenmessenger.com), and the /.well-known apple-app-site-association
+// advertises appleAppID (our iOS app). So a self-hoster who routed their own
+// apex at this socket would send their visitors to our marketing site and
+// publish our app id under their domain. Nothing leads them into that — no
+// route is ever registered automatically, and they cannot claim 11ch.at — so
+// today this is latent rather than live, and the unit sits idle on their box.
+// Making those two configurable is what "self-hostable short links" would
+// take, if we ever want it.
+//
 // restart, not `enable --now`, for exactly the reason the router does it: on
 // the installer's update path `--now` is a no-op for an already-active unit,
 // which would leave the OLD process running against the NEW binary. The unit
