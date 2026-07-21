@@ -194,6 +194,9 @@ func main() {
 		case "links":
 			runLinksCmd(os.Args[2:])
 			return
+		case "glue":
+			runGlueCmd(os.Args[2:])
+			return
 		case "remove":
 			runRemove(os.Args[2:])
 			return

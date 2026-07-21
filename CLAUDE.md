@@ -165,6 +165,13 @@ in, so deploy is one file (no cgo).
   Stood up per instance by `lchat add-hooks`. Design + trust model:
   `docs/webhooks.md`; management UI `web/static/apps/webhooks.js` (admin-only).
 - `unfurl.go` — OpenGraph link previews (SSRF-guarded fetch + cache).
+- `glue.go` — `lchat glue run`, the **public-web fetch glue**: a shared,
+  identity-free service (unfurl + camo-style HMAC-signed image proxy) that
+  fronts public web content for clients, so eventually the *instance* never
+  sees URLs and card-image hosts never see member IPs. Reuses unfurl.go's
+  fetch/SSRF/sealed-cache machinery; sees URLs attached to nothing; member
+  content categorically out of scope. Design + trust model + roadmap
+  (client flip, resize, Giphy-with-our-key): `docs/glue.md`.
 - `linkscmd.go` — `lchat links run`, the `11ch.at` short-link redirector for
   message permalinks (issue #905): a bare apex request bounces to
   `elevenmessenger.com`; `/l/<host>` live-checks the target (SSRF-guarded fetch
