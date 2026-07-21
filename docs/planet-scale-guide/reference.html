@@ -81,6 +81,8 @@
   <dd>Run a bot sidecar (with no arguments, configuration comes from the unit&rsquo;s environment file) / claim an agent invite into a session file. <a href="processes.html#bot-sidecars">Part 03</a>.</dd>
   <dt><code>lchat release keygen|sign|verify|payload</code></dt>
   <dd>The release-feed signing plumbing — used by the publishing pipeline, not in box operation. <a href="deploys.html#signing">Part 04</a>.</dd>
+  <dt><code>lchat help</code></dt>
+  <dd>Prints every command on this page, one line each — the fastest way to check a verb&rsquo;s exact name on a box. Note that an <em>unrecognised</em> command (a typo like <code>lchat routes</code>) now prints this same list to stderr and exits 2. It used to fall through and start a messenger server instead, which either died on a port clash or, if the port was free, kept running unnoticed.</dd>
 </dl>
 
 <h2 id="env">Environment variable reference</h2>
