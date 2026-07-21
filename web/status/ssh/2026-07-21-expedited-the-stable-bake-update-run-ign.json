@@ -1,0 +1,11 @@
+{
+  "date": "2026-07-21",
+  "operator": "Paul Campbell",
+  "window": "14:10–14:40 UTC",
+  "why": "Expedited the stable bake (update run --ignore-bake, Paul's call) to ship build 27289566: control+services self-updated, bootstrap --collectors-only staged the new status pages (grouped nav + music ledger), verified the publish pass. Read journal of lchat-status.service.",
+  "refs": [
+    1221,
+    1227,
+    1235
+  ]
+}
