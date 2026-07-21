@@ -250,6 +250,32 @@ final class ShortChatFeedTests: XCTestCase {
         for sub in v.subviews { dumpTree(sub, indent: indent, depth: depth + 1) }
     }
 
+    // A typer's arriving message must retire their dots in the SAME apply —
+    // the coordinator clears the local typing state itself rather than
+    // waiting for the typing-off event, so the pane moves once (the
+    // 2026-07-21 handoff jump).
+    func testArrivalReplacesTypersDots() {
+        let model = makeModel(texts: [Self.elevenReply])
+        mount(model: model)
+        let cv = feedCV()
+        model._testInject(typing: ["Eleven"])
+        pump(0.3)
+        var typingIP = IndexPath(item: cv.numberOfItems(inSection: 0) - 1, section: 0)
+        XCTAssertGreaterThan(
+            cv.layoutAttributesForItem(at: typingIP)?.frame.height ?? 0, 10,
+            "typing row should have height while Eleven types")
+
+        var all = model.messages
+        all.append(contentsOf: messages(["Here you go"], startID: 900))
+        model._testInject(messages: all) // typing deliberately NOT cleared
+        pump(0.3)
+        typingIP = IndexPath(item: cv.numberOfItems(inSection: 0) - 1, section: 0)
+        XCTAssertEqual(
+            cv.layoutAttributesForItem(at: typingIP)?.frame.height ?? -1, 0,
+            accuracy: 0.5,
+            "the arrival should retire the typer's dots in the same apply")
+    }
+
     // The owned long-press menu (FeedMenuOverlay): presenting for a wide and
     // a narrow bubble must float a bubble-sized snapshot (never row-wide)
     // with the palette and the labelled card; dismissing removes it.

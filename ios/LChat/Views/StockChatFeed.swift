@@ -561,6 +561,16 @@ struct StockChatFeed: UIViewControllerRepresentable {
             let oldOldest = current.first?.id
             current = new
             let newestChanged = new.last?.id != oldNewest
+            // A typer's arriving message retires their dots IN THIS apply:
+            // items and heights change once, so the pin scroll + entrance
+            // rise + dot removal play as one motion. Collapsing on the
+            // separate typing-off event a beat later was the pane jump
+            // (Paul, 2026-07-21). The model's own clear follows and no-ops.
+            if newestChanged, let last = new.last, !last.mine,
+               typingNames.contains(last.name) {
+                typingNames.removeAll { $0 == last.name }
+                heights[.typing] = nil
+            }
             let newestIsMine = new.last?.mine == true
             let prepended = new.first?.id ?? Int64.max
             apply(hasPrepends: oldOldest.map { prepended < $0 } ?? false,
