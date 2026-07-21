@@ -290,9 +290,10 @@ struct NativeChatScreen: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 4)
-        // scrollSafe, not floatingGlass: bubbles pass under this pill on
-        // every scroll, and the liquid-glass lens ghosted/stacked them.
-        .scrollSafeGlass(in: Capsule())
+        // Layering step 1 (2026-07-21): liquid glass back on the pill — the
+        // suspect being tested is the lens's per-frame backdrop sampling
+        // over a scrolling feed.
+        .floatingGlass(in: Capsule())
     }
 
     // "Standup, 5 members, 2 agents, 3 online" — the pill's counts spoken
