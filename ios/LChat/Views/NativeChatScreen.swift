@@ -163,12 +163,6 @@ struct NativeChatScreen: View {
         let evidence: ReportEvidence
         var id: Int64 { evidence.sid }
     }
-    // Jump-to-latest: true once the reader has scrolled a MODERATE distance
-    // up — much wider than the pin logic's near-bottom checks, so the button
-    // doesn't appear for merely reading the newest couple of messages. The
-    // feed container reports threshold crossings only, so scrolling itself
-    // never re-renders this screen.
-    @State private var jumpButtonVisible = false
     // The header/composer overlay heights (probes above) — the feed extends
     // under both and rests content between them via content insets.
     @State private var headerHeight: CGFloat = 0
@@ -655,7 +649,6 @@ struct NativeChatScreen: View {
                           bareEdges: bare,
                           composerFocused: composerFocused,
                           unreadCutoff: unreadCutoff,
-                          onJumpVisible: { jumpButtonVisible = $0 },
                           onFirstLayout: { count in
                               mountEnded = true
                               guard let span = mountSpan else { return }
@@ -678,25 +671,6 @@ struct NativeChatScreen: View {
                 ProgressView()
             }
         }
-        // Jump-to-latest (web parity): bottom-right of the feed, above the
-        // composer, shown once the container reports a moderate scroll-up.
-        .overlay(alignment: .bottomTrailing) {
-            if model.ready && jumpButtonVisible {
-                Button {
-                    feedController.scrollToBottom(animated: true)
-                } label: {
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 16, weight: .semibold))
-                        .frame(width: 40, height: 40)
-                        .floatingGlass(in: Circle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Jump to latest")
-                .padding(16)
-                .transition(.opacity)
-            }
-        }
-        .animation(.easeOut(duration: 0.12), value: jumpButtonVisible)
         // The open, foregrounded chat is being read — arrivals here must not
         // accrue an unread badge.
         .onChange(of: model.messages.last?.id) { _, _ in

@@ -41,7 +41,6 @@ struct StockChatFeed: UIViewControllerRepresentable {
     var bareEdges = false
     let composerFocused: Bool
     let unreadCutoff: Int64?
-    let onJumpVisible: (Bool) -> Void
     let onFirstLayout: (Int) -> Void
 
     enum FeedItem: Hashable {
@@ -65,11 +64,11 @@ struct StockChatFeed: UIViewControllerRepresentable {
         let coordinator = context.coordinator
         coordinator.hooks = hooks
         coordinator.composerFocused = composerFocused
-        coordinator.onJumpVisible = onJumpVisible
         coordinator.onFirstLayout = onFirstLayout
         let cv = coordinator.build()
         let host = FeedHostController()
         host.collectionView = cv
+        host.onJumpTap = { [weak coordinator] in coordinator?.jumpTapped() }
         coordinator.host = host
         controller.target = coordinator
         coordinator.bareEdges = bareEdges
@@ -82,7 +81,6 @@ struct StockChatFeed: UIViewControllerRepresentable {
         let coordinator = context.coordinator
         coordinator.hooks = hooks
         coordinator.composerFocused = composerFocused
-        coordinator.onJumpVisible = onJumpVisible
         coordinator.onFirstLayout = onFirstLayout
         if coordinator.bareEdges != bareEdges {
             coordinator.bareEdges = bareEdges
@@ -105,7 +103,58 @@ struct StockChatFeed: UIViewControllerRepresentable {
 
     final class FeedHostController: UIViewController {
         var collectionView: UICollectionView!
-        override func loadView() { view = collectionView }
+        // The jump-to-latest caret is a REAL UIKit control here, not a
+        // SwiftUI overlay: an overlay button loses touch arbitration while
+        // the list is moving — taps stopped the scroll instead of firing.
+        // A UIButton beside the scroll view takes taps mid-fling,
+        // unconditionally.
+        let jumpButton = UIButton(type: .system)
+        var onJumpTap: (() -> Void)?
+
+        override func loadView() {
+            let container = UIView()
+            collectionView.translatesAutoresizingMaskIntoConstraints = false
+            container.addSubview(collectionView)
+
+            var config = UIButton.Configuration.plain()
+            config.image = UIImage(systemName: "chevron.down",
+                                   withConfiguration: UIImage.SymbolConfiguration(
+                                       pointSize: 16, weight: .semibold))
+            jumpButton.configuration = config
+            let blur = UIVisualEffectView(effect: UIBlurEffect(style: .systemMaterial))
+            blur.isUserInteractionEnabled = false
+            blur.layer.cornerRadius = 22
+            blur.clipsToBounds = true
+            blur.translatesAutoresizingMaskIntoConstraints = false
+            jumpButton.insertSubview(blur, at: 0)
+            jumpButton.translatesAutoresizingMaskIntoConstraints = false
+            jumpButton.alpha = 0
+            jumpButton.accessibilityLabel = "Jump to latest"
+            jumpButton.addAction(UIAction { [weak self] _ in self?.onJumpTap?() },
+                                 for: .touchUpInside)
+            container.addSubview(jumpButton)
+
+            NSLayoutConstraint.activate([
+                collectionView.topAnchor.constraint(equalTo: container.topAnchor),
+                collectionView.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+                collectionView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+                collectionView.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+                blur.topAnchor.constraint(equalTo: jumpButton.topAnchor),
+                blur.bottomAnchor.constraint(equalTo: jumpButton.bottomAnchor),
+                blur.leadingAnchor.constraint(equalTo: jumpButton.leadingAnchor),
+                blur.trailingAnchor.constraint(equalTo: jumpButton.trailingAnchor),
+                jumpButton.widthAnchor.constraint(equalToConstant: 44),
+                jumpButton.heightAnchor.constraint(equalToConstant: 44),
+                jumpButton.trailingAnchor.constraint(
+                    equalTo: container.trailingAnchor, constant: -16),
+                // The safe-area guide already carries the composer via
+                // additionalSafeAreaInsets, so the caret floats above the
+                // glass in both keyboard states for free.
+                jumpButton.bottomAnchor.constraint(
+                    equalTo: container.safeAreaLayoutGuide.bottomAnchor, constant: -16),
+            ])
+            view = container
+        }
     }
 
     @MainActor
@@ -115,7 +164,6 @@ struct StockChatFeed: UIViewControllerRepresentable {
         var hooks: FeedHooks
         var composerFocused = false
         var configKey = ConfigKey(themeName: "", fontSize: 0, isGroup: false)
-        var onJumpVisible: ((Bool) -> Void)?
         var onFirstLayout: ((Int) -> Void)?
 
         private(set) var collectionView: StockFeedCollectionView!
@@ -542,9 +590,21 @@ struct StockChatFeed: UIViewControllerRepresentable {
             let show = gapFromBottom() > 400
             if show != jumpVisible {
                 jumpVisible = show
-                let cb = onJumpVisible
-                DispatchQueue.main.async { cb?(show) }
+                guard let button = (host as? FeedHostController)?.jumpButton else { return }
+                UIView.animate(withDuration: 0.12, delay: 0,
+                               options: [.beginFromCurrentState, .allowUserInteraction]) {
+                    button.alpha = show ? 1 : 0
+                }
             }
+        }
+
+        // A mid-fling tap must redirect the scroll, not queue behind it:
+        // kill the deceleration first, then pin.
+        fileprivate func jumpTapped() {
+            if let cv = collectionView, cv.isDecelerating {
+                cv.setContentOffset(cv.contentOffset, animated: false)
+            }
+            pinToBottom(animated: true)
         }
 
         func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
