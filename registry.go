@@ -112,9 +112,13 @@ func openRegistry(path string) (*Registry, error) {
 	}
 	// One writer at a time keeps WAL happy (mirrors openDB).
 	d.SetMaxOpenConns(1)
+	// busy_timeout FIRST: two processes open this DB concurrently (the router
+	// starting while add-instance or the tunnel gateway runs), and
+	// journal_mode=WAL takes a lock — with no timeout set yet the loser fails
+	// immediately with SQLITE_BUSY instead of waiting its turn.
 	for _, p := range []string{
-		"PRAGMA journal_mode=WAL",
 		"PRAGMA busy_timeout=5000",
+		"PRAGMA journal_mode=WAL",
 		"PRAGMA synchronous=NORMAL",
 	} {
 		if _, err := d.Exec(p); err != nil {
