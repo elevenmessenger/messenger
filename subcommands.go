@@ -40,6 +40,7 @@ var subcommands = []subcommand{
 	{"cloud", "run the public self-serve space provisioner"},
 	{"tunnel", "run the trial-tunnel gateway that fronts `lchat try`"},
 	{"links", "run the short-link redirector (`links run`)"},
+	{"glue", "run the public-web fetch glue: unfurl + signed image proxy (`glue run`)"},
 	{"hooks", "run the webhook-ingest sidecar (`hooks run`)"},
 	{"bot", "run the bot sidecar (`bot run`)"},
 

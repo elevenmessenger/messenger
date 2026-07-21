@@ -4924,6 +4924,18 @@ setChatAppHost({
   loadBlob: (threadId, att, onProgress) => loadBlob(att.id, threadId, att.type, onProgress),
   upload: (threadId, file, onProgress) => chatAppUpload(threadId, file, onProgress),
   unfurl: async (url) => {
+    // Prefer the shared glue when this instance points at one (docs/glue.md):
+    // identity-free — no token rides along — and the card's image comes back
+    // as the glue's signed proxy URL. Any transport failure falls through to
+    // the instance's own unfurler, so a glue outage degrades to today's path
+    // (an ok:false glue answer is a real answer — the page had nothing — not
+    // a reason to re-ask the instance).
+    if (window.__glueURL) {
+      try {
+        const r = await fetch(`${window.__glueURL}/api/unfurl?url=${encodeURIComponent(url)}`);
+        if (r.ok) return await r.json();
+      } catch {}
+    }
     try {
       return await (
         await fetch(`/api/unfurl?token=${encodeURIComponent(session.token)}&url=${encodeURIComponent(url)}`)
