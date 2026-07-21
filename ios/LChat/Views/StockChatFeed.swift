@@ -544,6 +544,9 @@ struct StockChatFeed: UIViewControllerRepresentable {
                 }
             }
             updateJumpVisible()
+            #if DEBUG
+            dumpHeights()
+            #endif
         }
 
         // The arrival beat, as OUR OWN cell animation (never a batch
@@ -723,6 +726,9 @@ struct StockChatFeed: UIViewControllerRepresentable {
             let count = current.count
             let cb = onFirstLayout
             DispatchQueue.main.async { cb?(count) }
+            #if DEBUG
+            DispatchQueue.main.async { [weak self] in self?.dumpHeights() }
+            #endif
         }
 
         // ---- insets ---------------------------------------------------------
@@ -790,6 +796,33 @@ struct StockChatFeed: UIViewControllerRepresentable {
             keyboardUp = false
             updateInsets()
         }
+
+        #if DEBUG
+        // Height-pipeline truth for the frozen-chat triage (2026-07-21):
+        // every apply writes each row's measured height + laid frame + shape
+        // flags to Library/Logs/feed-heights.txt — pullable over devicectl,
+        // so 'which rows collapse and what are they' stops being a guess.
+        fileprivate func dumpHeights() {
+            guard let cv = collectionView, dataSource != nil else { return }
+            var out = ["== heights rows=\(current.count) contentH=\(cv.contentSize.height) =="]
+            for (i, m) in current.enumerated() {
+                guard let ip = dataSource.indexPath(for: .message(m.id)) else { continue }
+                let h = heights[.message(m.id)] ?? -1
+                let f = cv.layoutAttributesForItem(at: ip)?.frame ?? .zero
+                let t = String(m.text.prefix(24)).replacingOccurrences(of: "\n", with: " ")
+                out.append(String(format: "#%d id=%d h=%.0f y=%.0f fh=%.0f atts=%d reply=%@ act=%d rx=%d '%@'",
+                                  i, m.id, h, f.origin.y, f.height, m.attachments.count,
+                                  m.reply == nil ? "n" : "y", m.action ? 1 : 0,
+                                  m.reactions.count, t))
+            }
+            let dir = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)[0]
+                .appendingPathComponent("Logs", isDirectory: true)
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            try? out.joined(separator: "\n")
+                .write(to: dir.appendingPathComponent("feed-heights.txt"),
+                       atomically: true, encoding: .utf8)
+        }
+        #endif
 
         fileprivate func boundsHeightChanged(wasAtBottom: Bool) {
             // The keyboard/composer resize the feed via safe areas; keep the
