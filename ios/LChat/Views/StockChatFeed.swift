@@ -161,7 +161,7 @@ struct StockChatFeed: UIViewControllerRepresentable {
                 // Dialled by eye with Paul (2026-07-21): low over the
                 // composer's shoulder, right edge flush with the capsule.
                 jumpButton.bottomAnchor.constraint(
-                    equalTo: container.safeAreaLayoutGuide.bottomAnchor, constant: 6),
+                    equalTo: container.safeAreaLayoutGuide.bottomAnchor, constant: -4),
             ])
             view = container
         }
