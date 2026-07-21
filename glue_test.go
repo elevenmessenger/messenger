@@ -169,6 +169,42 @@ func TestGlueUnfurlLanguageVariants(t *testing.T) {
 	}
 }
 
+// The client flip is env-gated: with LCHAT_GLUE_URL set, the chat page names
+// the glue in connect-src and hands the origin to shell.js; unset, the page
+// is byte-identical to today's (self-host default = local unfurl).
+func TestGlueClientFlipInjection(t *testing.T) {
+	ts, srv := newTestServer(t)
+
+	get := func() (csp, body string) {
+		t.Helper()
+		r, err := http.Get(ts.URL + "/")
+		if err != nil {
+			t.Fatalf("GET /: %v", err)
+		}
+		defer r.Body.Close()
+		b, _ := io.ReadAll(r.Body)
+		return r.Header.Get("Content-Security-Policy"), string(b)
+	}
+
+	csp, body := get()
+	if strings.Contains(csp, "glue") {
+		t.Fatalf("CSP names a glue with none configured: %s", csp)
+	}
+	if !strings.Contains(body, `window.__glueURL = ""`) {
+		t.Fatal("page should inject an empty glue URL when unconfigured")
+	}
+
+	srv.glueURL = "https://glue.example"
+	csp, body = get()
+	if !strings.Contains(csp, "connect-src 'self' https://*.giphy.com") ||
+		!strings.Contains(csp, " https://glue.example; ") {
+		t.Fatalf("CSP missing the glue origin: %s", csp)
+	}
+	if !strings.Contains(body, `window.__glueURL = "https://glue.example"`) {
+		t.Fatal("page missing the injected glue URL")
+	}
+}
+
 // Service secrets survive a restart: the same DB yields the same salt and
 // signing key, so cached rows still open and signed URLs stay valid.
 func TestGlueSecretsPersist(t *testing.T) {

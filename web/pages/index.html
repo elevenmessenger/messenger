@@ -31,6 +31,9 @@
   // demo countdown band (demo) from it — display only, nothing here enforces
   // billing or the demo TTL.
   window.__entitlement = "__ENTITLEMENT__";
+  // The public-web fetch glue this instance prefers for unfurls (docs/glue.md;
+  // server-configured via LCHAT_GLUE_URL, empty = unfurl via this instance).
+  window.__glueURL = "__GLUE_URL__";
 </script>
 <!-- Pre-paint bounce: a signed-out browser visit belongs on home's sign-in
      page. This must be client-side — the session lives in localStorage, which
