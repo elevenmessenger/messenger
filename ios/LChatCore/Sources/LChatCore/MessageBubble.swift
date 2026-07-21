@@ -277,13 +277,34 @@ public struct MessageBubble: View {
             }
         }
         #else
-        // The preview shape hugs the bubble — without it UIKit snapshots the
-        // whole row stack (bubble + reactions + preview card) and flashes a
-        // rectangular background around them while the menu opens.
-        .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .contextMenu { if let actions, !message.action { menuItems(actions) } }
+        // Attached ONLY when this surface offers actions: the iOS feed passes
+        // nil (its UIKit list owns the long-press menu), and installing the
+        // context-menu interaction anyway cost ~1ms on every cell recycle —
+        // pure scroll-path waste for a menu that could never show. The
+        // thread view and any other actions-bearing surface keep it.
+        .modifier(TouchContextMenu(owner: self))
         #endif
     }
+
+    #if canImport(UIKit)
+    // The touch context menu, conditional on actions existing at all. The
+    // preview shape hugs the bubble — without it UIKit snapshots the whole
+    // row stack (bubble + reactions + preview card) and flashes a rectangular
+    // background around them while the menu opens.
+    private struct TouchContextMenu: ViewModifier {
+        let owner: MessageBubble
+        func body(content: Content) -> some View {
+            if let actions = owner.actions, !owner.message.action {
+                content
+                    .contentShape(.contextMenuPreview,
+                                  RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    .contextMenu { owner.menuItems(actions) }
+            } else {
+                content
+            }
+        }
+    }
+    #endif
 
     // The Messages-inspired context menu: the reaction row up top (a palette
     // ControlGroup renders the six-emoji allowlist as a Tapback-style row),
@@ -474,10 +495,15 @@ public struct MessageBubble: View {
             MDBlockListView(
                 blocks: Self.cachedTree(message.text),
                 ctx: MDContext(fontSize: fontSize, ink: ink, mine: message.mine))
+            #if canImport(AppKit) && !targetEnvironment(macCatalyst)
             // Selectable AND right-clickable: the MessageRightClick catcher
             // above only claims right/ctrl-clicks, so left-drag selection
             // reaches the text system while our menu owns the context click.
+            // Mac-only: on touch the long-press menu owns Copy (native
+            // selection/callout is suppressed on bubbles, like the web), and
+            // the selection machinery cost real time on every cell recycle.
             .textSelection(.enabled)
+            #endif
             .padding(EdgeInsets(top: 9, leading: 13, bottom: 9, trailing: 13))
             .foregroundStyle(ink)
             .background(shape.fill(message.mine
@@ -714,6 +740,10 @@ public struct MessageBubble: View {
                     Color.clear.frame(width: 1, height: 1)
                 }
             }
+            // Identity-reused on recycle (see AttachmentImage): another
+            // link's resolved card must not render under this URL while the
+            // fresh unfurl runs.
+            .onChange(of: link) { _, _ in preview = nil }
             .task(id: link) { preview = await unfurl(link) }
         }
 
@@ -884,6 +914,9 @@ public struct MessageBubble: View {
             .trackingFrame(into: liveFrame)
             .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
             .onTapGesture { onTap?(attachment, liveFrame.rect) }
+            // Identity-reused on recycle (see AttachmentImage): the previous
+            // clip's poster must not survive into another message's card.
+            .onChange(of: attachment.id) { _, _ in poster = nil }
             .task(id: attachment.id) {
                 guard poster == nil, let posterSource else { return }
                 poster = await BlobImageLoader.shared.image(posterSource,
@@ -957,6 +990,16 @@ public struct MessageBubble: View {
                 // web); everything else keeps the zoom-in lightbox click.
                 if isAnimatedGIF(image) { playing.toggle() }
                 else { onTap?(attachment, image, liveFrame.rect) }
+            }
+            // Feed cells recycle by REUSING this view's identity for a
+            // different message (no per-message .id — the remount was the
+            // scroll cost), so loaded state must reset when the attachment
+            // changes or the previous photo would pass the task's
+            // image == nil guard and stick, wrongly, forever.
+            .onChange(of: attachment.id) { _, _ in
+                image = nil
+                blur = nil
+                playing = !gifsStartPaused()
             }
             .task(id: attachment.id) {
                 guard image == nil, let source else { return }

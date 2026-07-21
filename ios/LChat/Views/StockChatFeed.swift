@@ -49,6 +49,16 @@ struct StockChatFeed: UIViewControllerRepresentable {
         case typing
     }
 
+    #if DEBUG
+    // The container ladder's knob (RowLadderTests): swap what a row RENDERS
+    // while the container machinery stays identical, so the scroll-cost
+    // bisect runs rung by rung in the harness. Test-target-only, in-memory,
+    // never persisted, unreachable from any app UI — the feedLabLevel
+    // UserDefaults lesson (a persisted level twice wedged real phones).
+    @MainActor
+    static var testRowOverride: ((ChatFeedModel.Message, ChatFeedModel.Message?) -> AnyView)?
+    #endif
+
     func makeCoordinator() -> Coordinator {
         Coordinator(model: model, interaction: interaction, hooks: hooks,
                     unreadCutoff: unreadCutoff)
@@ -310,13 +320,22 @@ struct StockChatFeed: UIViewControllerRepresentable {
                 guard let idx = index(of: id) else { return AnyView(EmptyView()) }
                 let m = current[idx]
                 let prev = idx > 0 ? current[idx - 1] : nil
+                #if DEBUG
+                if let override = StockChatFeed.testRowOverride {
+                    return override(m, prev)
+                }
+                #endif
+                // No .id(m.id) here — pinning identity per message forced a
+                // full SwiftUI remount on every cell recycle, the single
+                // biggest per-row scroll cost on the ladder (~7ms/row). The
+                // two things the pin bought are held elsewhere: the recycle
+                // swap runs in a no-animation transaction (FeedHostedCell.set,
+                // so one message's tree never morph-animates into another's),
+                // and rows' @State resets when their content identity changes
+                // (the attachment views' onChange guards in MessageBubble).
                 return AnyView(
                     FeedMessageRow(message: m, previous: prev,
-                                   hooks: rowHooks(for: m), interaction: interaction)
-                        // Identity pins to the message so cell reuse mounts
-                        // fresh instead of morph-animating one message's tree
-                        // into another's.
-                        .id(m.id))
+                                   hooks: rowHooks(for: m), interaction: interaction))
             }
         }
 
@@ -387,6 +406,11 @@ struct StockChatFeed: UIViewControllerRepresentable {
         }
 
         private func heightCacheKey(for item: FeedItem, width: CGFloat) -> String? {
+            #if DEBUG
+            // Ladder rungs render different content for the same message —
+            // their heights must never seed the real cross-open cache.
+            if StockChatFeed.testRowOverride != nil { return nil }
+            #endif
             guard case .message(let id) = item, let idx = index(of: id) else {
                 return nil // the typing row is stateful; never cached globally
             }
@@ -1088,7 +1112,12 @@ struct StockChatFeed: UIViewControllerRepresentable {
 
         func set(root: AnyView, parent: UIViewController?) {
             if let hostVC {
-                hostVC.rootView = root
+                // A recycle re-purposes this tree for a DIFFERENT message —
+                // never animate the diff (rows used to pin .id per message
+                // for this; the pin's full remount cost ~7ms per recycle).
+                var tx = Transaction()
+                tx.disablesAnimations = true
+                withTransaction(tx) { hostVC.rootView = root }
                 return
             }
             let hc = UIHostingController(rootView: root)
