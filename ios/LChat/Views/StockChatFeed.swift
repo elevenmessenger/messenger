@@ -116,17 +116,30 @@ struct StockChatFeed: UIViewControllerRepresentable {
             collectionView.translatesAutoresizingMaskIntoConstraints = false
             container.addSubview(collectionView)
 
-            var config = UIButton.Configuration.plain()
+            // Liquid glass on 26 (a 36pt lens is a dot — the pill-sized
+            // refraction hazard doesn't apply at this scale), blur below.
+            var config: UIButton.Configuration
+            if #available(iOS 26.0, *) {
+                config = .glass()
+            } else {
+                config = .plain()
+                let blur = UIVisualEffectView(effect: UIBlurEffect(style: .systemMaterial))
+                blur.isUserInteractionEnabled = false
+                blur.layer.cornerRadius = 18
+                blur.clipsToBounds = true
+                blur.translatesAutoresizingMaskIntoConstraints = false
+                jumpButton.insertSubview(blur, at: 0)
+                NSLayoutConstraint.activate([
+                    blur.topAnchor.constraint(equalTo: jumpButton.topAnchor),
+                    blur.bottomAnchor.constraint(equalTo: jumpButton.bottomAnchor),
+                    blur.leadingAnchor.constraint(equalTo: jumpButton.leadingAnchor),
+                    blur.trailingAnchor.constraint(equalTo: jumpButton.trailingAnchor),
+                ])
+            }
             config.image = UIImage(systemName: "chevron.down",
                                    withConfiguration: UIImage.SymbolConfiguration(
-                                       pointSize: 16, weight: .semibold))
+                                       pointSize: 14, weight: .semibold))
             jumpButton.configuration = config
-            let blur = UIVisualEffectView(effect: UIBlurEffect(style: .systemMaterial))
-            blur.isUserInteractionEnabled = false
-            blur.layer.cornerRadius = 22
-            blur.clipsToBounds = true
-            blur.translatesAutoresizingMaskIntoConstraints = false
-            jumpButton.insertSubview(blur, at: 0)
             jumpButton.translatesAutoresizingMaskIntoConstraints = false
             jumpButton.alpha = 0
             jumpButton.accessibilityLabel = "Jump to latest"
@@ -139,19 +152,16 @@ struct StockChatFeed: UIViewControllerRepresentable {
                 collectionView.bottomAnchor.constraint(equalTo: container.bottomAnchor),
                 collectionView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
                 collectionView.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-                blur.topAnchor.constraint(equalTo: jumpButton.topAnchor),
-                blur.bottomAnchor.constraint(equalTo: jumpButton.bottomAnchor),
-                blur.leadingAnchor.constraint(equalTo: jumpButton.leadingAnchor),
-                blur.trailingAnchor.constraint(equalTo: jumpButton.trailingAnchor),
-                jumpButton.widthAnchor.constraint(equalToConstant: 44),
-                jumpButton.heightAnchor.constraint(equalToConstant: 44),
+                jumpButton.widthAnchor.constraint(equalToConstant: 36),
+                jumpButton.heightAnchor.constraint(equalToConstant: 36),
+                // Right edge flush with the composer capsule's right edge
+                // (the cluster's 10pt horizontal padding).
                 jumpButton.trailingAnchor.constraint(
-                    equalTo: container.trailingAnchor, constant: -16),
-                // The safe-area guide already carries the composer via
-                // additionalSafeAreaInsets, so the caret floats above the
-                // glass in both keyboard states for free.
+                    equalTo: container.trailingAnchor, constant: -10),
+                // Dialled by eye with Paul (2026-07-21): low over the
+                // composer's shoulder, right edge flush with the capsule.
                 jumpButton.bottomAnchor.constraint(
-                    equalTo: container.safeAreaLayoutGuide.bottomAnchor, constant: -16),
+                    equalTo: container.safeAreaLayoutGuide.bottomAnchor, constant: 6),
             ])
             view = container
         }
