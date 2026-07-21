@@ -537,11 +537,6 @@ struct NativeChatScreen: View {
             .sheet(isPresented: $showThemeSettings) {
                 ServerSettingsSheet(store: store)
             }
-            #if DEBUG
-            .fullScreenCover(isPresented: $showFreshPane) {
-                FreshChatPane(model: model, hooks: feedHooks, interaction: interaction)
-            }
-            #endif
             // /integrity read-out (tamper evidence). A private, in-place answer,
             // like the web command's notice.
             .alert("Integrity check", isPresented: .init(
@@ -637,16 +632,12 @@ struct NativeChatScreen: View {
     // This screen only supplies the chrome around it and the row hooks.
     private var feed: some View {
         ZStack {
-            // /bareedges (Debug): the feed renders between the bars with no
-            // insets and nothing under the glass — the glass-vs-list bisect.
-            let bare = isBareEdges
             StockChatFeed(model: model,
                           interaction: interaction,
                           controller: feedController,
                           hooks: feedHooks,
-                          topOverlay: bare ? 0 : headerHeight,
-                          bottomOverlay: bare ? 0 : composerHeight,
-                          bareEdges: bare,
+                          topOverlay: headerHeight,
+                          bottomOverlay: composerHeight,
                           composerFocused: composerFocused,
                           unreadCutoff: unreadCutoff,
                           onFirstLayout: { count in
@@ -664,7 +655,7 @@ struct NativeChatScreen: View {
                 // screen. The keyboard safe area stays live (SwiftUI shrinks
                 // the feed for it; the container keeps the bottom anchored
                 // through the resize).
-                .ignoresSafeArea(.container, edges: bare ? [] : .vertical)
+                .ignoresSafeArea(.container, edges: .vertical)
             // Cold loads show the loader; the first layout already lands at
             // the bottom, so there is no settle pass left to hide.
             if !model.ready {
@@ -1129,40 +1120,6 @@ struct NativeChatScreen: View {
         // /theme applies a theme locally, /themes opens Settings; anything
         // else falls through to a normal send so a bot answers it.
         if staged.isEmpty, replyTo == nil, draft.first == "/" {
-            #if DEBUG
-            // The feed-lab ladder (FeedLab): /feedlab N climbs the rungs;
-            // /plainrows keeps toggling the bottom rung.
-            let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmed == "/plainrows" {
-                FeedLab.setLevel(FeedLab.level == 0 ? 1 : 0)
-                setRouteNotice("Feed lab: \(FeedLab.levelLabel)")
-                draft = ""
-                return
-            }
-            if trimmed.hasPrefix("/feedlab") {
-                FeedLab.setLevel(Int(trimmed.dropFirst("/feedlab".count)
-                    .trimmingCharacters(in: .whitespaces)) ?? 0)
-                setRouteNotice("Feed lab: \(FeedLab.levelLabel)")
-                draft = ""
-                return
-            }
-            // The from-scratch stock pane over the same model (FreshChatPane).
-            if trimmed == "/freshpane" {
-                draft = ""
-                showFreshPane = true
-                return
-            }
-            // The glass-vs-list bisect: the feed sits between the bars with
-            // zero insets, nothing rendering under the glass.
-            if trimmed == "/bareedges" {
-                FeedLab.toggleBareEdges()
-                setRouteNotice(FeedLab.bareEdges
-                    ? "Feed lab: bare edges — nothing under the glass"
-                    : "Feed lab: full-bleed restored")
-                draft = ""
-                return
-            }
-            #endif
             switch SlashCommand.parse(draft, meName: model.myScreenName) {
             case .me(let line):
                 if model.sendAction(line) { draft = "" }
@@ -1227,18 +1184,6 @@ struct NativeChatScreen: View {
 
     @State private var showThemeSettings = false
     @State private var integrityReport: String?   // /integrity read-out (tamper evidence)
-    #if DEBUG
-    @State private var showFreshPane = false      // /freshpane — the stock lab pane
-    #endif
-
-    // Debug-only escape hatch; Release always runs full-bleed.
-    private var isBareEdges: Bool {
-        #if DEBUG
-        return FeedLab.bareEdges
-        #else
-        return false
-        #endif
-    }
 
     private func startReply(_ m: ChatFeedModel.Message) {
         editingID = nil

@@ -240,29 +240,17 @@ struct FlippedChatFeed: UIViewRepresentable {
                     }
                     let m = self.current[idx]
                     let prev = idx > 0 ? self.current[idx - 1] : nil
-                    let level = FeedLab.level
-                    if (1...3).contains(level) {
-                        // Ladder rungs 1-3: plain structs, no interaction
-                        // observation — each rung adds one layer (FeedLab).
-                        cell.contentConfiguration = UIHostingConfiguration {
-                            FeedLabRow(message: m, previous: prev,
-                                       hooks: self.hooks, level: level)
-                                .id(m.id)
-                        }.margins(.all, 0)
-                    } else {
-                        cell.contentConfiguration = UIHostingConfiguration {
-                            FeedMessageRow(message: m, previous: prev,
-                                           hooks: self.hooks, interaction: self.interaction,
-                                           includeActions: level == 0)
-                                // Hosted identity pins to the MESSAGE, not the
-                                // cell: on reuse the hosted tree would otherwise
-                                // UPDATE from one message to another and animate
-                                // the layout diff — bubbles visibly morphing
-                                // mid-scroll. A new identity mounts fresh instead
-                                // (cheap: the parse/layout memos are global).
-                                .id(m.id)
-                        }.margins(.all, 0)
-                    }
+                    cell.contentConfiguration = UIHostingConfiguration {
+                        FeedMessageRow(message: m, previous: prev,
+                                       hooks: self.hooks, interaction: self.interaction)
+                            // Hosted identity pins to the MESSAGE, not the
+                            // cell: on reuse the hosted tree would otherwise
+                            // UPDATE from one message to another and animate
+                            // the layout diff — bubbles visibly morphing
+                            // mid-scroll. A new identity mounts fresh instead
+                            // (cheap: the parse/layout memos are global).
+                            .id(m.id)
+                    }.margins(.all, 0)
                 }
             }
             dataSource = UICollectionViewDiffableDataSource<Int, FeedItem>(collectionView: cv) {
@@ -307,10 +295,6 @@ struct FlippedChatFeed: UIViewRepresentable {
                 .merge(with: model.$revealedMuted.removeDuplicates().map { _ in () })
                 .dropFirst(3)
                 .sink { [weak self] in self?.reconfigureAll() }
-                .store(in: &cancellables)
-            // The lab bisect switch (see FeedLab) re-renders in place.
-            NotificationCenter.default.publisher(for: FeedLab.changed)
-                .sink { [weak self] _ in self?.reconfigureAll() }
                 .store(in: &cancellables)
             // An empty chat has no first layout to anchor — end the mount
             // measurement when the (empty) history lands instead.
@@ -828,106 +812,6 @@ struct FlippedChatFeed: UIViewRepresentable {
 
 // ---- rows (the SwiftUI content hosted in each cell) -------------------------
 
-// The strip-and-layer ladder (Paul's method, made runtime): the IDENTICAL
-// flipped container at every rung, with row content climbing one feature
-// layer at a time — so the rung where lag/fade first appears NAMES the
-// culprit, on device, with the same perf ledger underneath. `/feedlab N`
-// in any composer (Debug builds only); `/plainrows` toggles rung 1.
-//
-//   1  bare text rows — no bubbles, no formatting, no gestures
-//   2  bubble shells — fills, corners, mine/them alignment; no MessageBubble
-//   3  real MessageBubble, inert — no gestures, separators, actions, blobs
-//   4  everything except the long-press menu / actions
-//   0  the full experience
-enum FeedLab {
-    static let changed = Notification.Name("feedLabChanged")
-    private static let key = "feedLabLevel"
-    static var level: Int { UserDefaults.standard.integer(forKey: key) }
-    static func setLevel(_ n: Int) {
-        UserDefaults.standard.set(max(0, min(4, n)), forKey: key)
-        NotificationCenter.default.post(name: changed, object: nil)
-    }
-    // /bareedges: the feed gives up its full-bleed extension — it sits
-    // BETWEEN the header and composer with zero content insets, so nothing
-    // ever renders under the glass. One look separates "the list corrupts
-    // rows at its edge" from "the glass distorts what passes beneath it".
-    private static let bareKey = "feedBareEdges"
-    static var bareEdges: Bool { UserDefaults.standard.bool(forKey: bareKey) }
-    static func toggleBareEdges() {
-        UserDefaults.standard.set(!bareEdges, forKey: bareKey)
-        NotificationCenter.default.post(name: changed, object: nil)
-    }
-    static var levelLabel: String {
-        switch level {
-        case 1: return "1 — bare text"
-        case 2: return "2 — bubble shells"
-        case 3: return "3 — real bubbles, inert"
-        case 4: return "4 — everything but the menu"
-        default: return "0 — the full experience"
-        }
-    }
-}
-
-// One message row: time separator, then the action line / muted stub / bubble
-// — moved verbatim from the old container's `row(_:previous:proxy:)`, with the
-// screen's @State swapped for the shared FeedInteraction object.
-// Ladder rungs 1-3 (FeedLab): deliberately NOT observing FeedInteraction and
-// carrying none of the full row's gesture/overlay machinery, so each rung
-// isolates exactly one layer's cost.
-struct FeedLabRow: View {
-    let message: ChatFeedModel.Message
-    let previous: ChatFeedModel.Message?
-    let hooks: FeedHooks
-    let level: Int
-
-    var body: some View {
-        switch level {
-        case 1:
-            // Bare text: no bubbles, no per-row formatting work at all.
-            HStack(spacing: 0) {
-                if message.mine { Spacer(minLength: 40) }
-                Text(message.text.isEmpty ? "· attachment ·" : message.text)
-                    .font(.system(size: 15))
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(Color.primary.opacity(0.06),
-                                in: RoundedRectangle(cornerRadius: 12))
-                if !message.mine { Spacer(minLength: 40) }
-            }
-            .padding(EdgeInsets(top: 3, leading: 12, bottom: 3, trailing: 12))
-        case 2:
-            // Bubble shells: theme fills + mine/them alignment, still no
-            // MessageBubble (no tokenizer, no memos, no attachments).
-            HStack(spacing: 0) {
-                if message.mine { Spacer(minLength: 40) }
-                Text(message.text.isEmpty ? "· attachment ·" : message.text)
-                    .font(.system(size: hooks.chatFontSize))
-                    .foregroundStyle(message.mine ? .white : .primary)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 7)
-                    .background(message.mine ? Color.accentColor
-                                             : Color.primary.opacity(0.08),
-                                in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-                if !message.mine { Spacer(minLength: 40) }
-            }
-            .padding(EdgeInsets(top: 3, leading: 12, bottom: 3, trailing: 12))
-        default:
-            // Real MessageBubble, inert: the full render tree, but no
-            // separators, gestures, overlays, actions, blobs, or unfurls.
-            HStack(spacing: 0) {
-                if message.mine { Spacer(minLength: 40) }
-                MessageBubble(message: message,
-                              showSender: hooks.isGroup
-                                  && !ChatFeedModel.sameSender(previous, message),
-                              senderName: hooks.senderName(message),
-                              theme: .named(hooks.themeName))
-                    .environment(\.chatFontSize, hooks.chatFontSize)
-                if !message.mine { Spacer(minLength: 40) }
-            }
-            .padding(EdgeInsets(top: 3, leading: 12, bottom: 3, trailing: 12))
-        }
-    }
-}
 
 struct FeedMessageRow: View {
     let message: ChatFeedModel.Message
@@ -935,7 +819,6 @@ struct FeedMessageRow: View {
     let hooks: FeedHooks
     @ObservedObject var interaction: FeedInteraction
     // Ladder rung 4 drops the long-press menu/actions; 0 (full) includes it.
-    var includeActions = true
 
     static let timesGutter: CGFloat = 64
 

@@ -26,8 +26,11 @@ import UIKit
 // - The KEYBOARD/composer are SwiftUI safe areas; a height change keeps the
 //   bottom edge anchored iff you were at it.
 //
-// Rows are the same FeedMessageRow/FeedLab ladder the flipped container
-// hosts; /feedlab and /freshpane stay as Debug diagnostics.
+// Rows are the FeedMessageRow surface the flipped container hosts. (The
+// FeedLab strip-and-layer ladder and its debug commands are GONE — the
+// UserDefaults level survived builds and twice wedged real phones into the
+// diagnostic renderer; the LChatFeedTests harness + FeedMenuUITests rig
+// replaced everything it was for.)
 struct StockChatFeed: UIViewControllerRepresentable {
     let model: ChatFeedModel
     let interaction: FeedInteraction
@@ -37,8 +40,6 @@ struct StockChatFeed: UIViewControllerRepresentable {
     // they come back as content insets so content RESTS between them.
     let topOverlay: CGFloat
     let bottomOverlay: CGFloat
-    // The /bareedges bisect: zero insets, no window safe-area terms.
-    var bareEdges = false
     let composerFocused: Bool
     let unreadCutoff: Int64?
     let onFirstLayout: (Int) -> Void
@@ -71,7 +72,6 @@ struct StockChatFeed: UIViewControllerRepresentable {
         host.onJumpTap = { [weak coordinator] in coordinator?.jumpTapped() }
         coordinator.host = host
         controller.target = coordinator
-        coordinator.bareEdges = bareEdges
         coordinator.setOverlays(top: topOverlay, bottom: bottomOverlay)
         coordinator.subscribe()
         return host
@@ -82,10 +82,6 @@ struct StockChatFeed: UIViewControllerRepresentable {
         coordinator.hooks = hooks
         coordinator.composerFocused = composerFocused
         coordinator.onFirstLayout = onFirstLayout
-        if coordinator.bareEdges != bareEdges {
-            coordinator.bareEdges = bareEdges
-            coordinator.refreshInsets()
-        }
         coordinator.setOverlays(top: topOverlay, bottom: bottomOverlay)
         let key = ConfigKey(themeName: hooks.themeName, fontSize: hooks.chatFontSize,
                             isGroup: hooks.isGroup)
@@ -307,17 +303,9 @@ struct StockChatFeed: UIViewControllerRepresentable {
                 guard let idx = index(of: id) else { return AnyView(EmptyView()) }
                 let m = current[idx]
                 let prev = idx > 0 ? current[idx - 1] : nil
-                let level = FeedLab.level
-                if (1...3).contains(level) {
-                    return AnyView(
-                        FeedLabRow(message: m, previous: prev,
-                                   hooks: hooks, level: level)
-                            .id(m.id))
-                }
                 return AnyView(
                     FeedMessageRow(message: m, previous: prev,
-                                   hooks: rowHooks(for: m), interaction: interaction,
-                                   includeActions: level == 0)
+                                   hooks: rowHooks(for: m), interaction: interaction)
                         // Identity pins to the message so cell reuse mounts
                         // fresh instead of morph-animating one message's tree
                         // into another's.
@@ -414,9 +402,6 @@ struct StockChatFeed: UIViewControllerRepresentable {
                 .merge(with: model.$revealedMuted.removeDuplicates().map { _ in () })
                 .dropFirst(3)
                 .sink { [weak self] in self?.reconfigureAll() }
-                .store(in: &cancellables)
-            NotificationCenter.default.publisher(for: FeedLab.changed)
-                .sink { [weak self] _ in self?.reconfigureAll() }
                 .store(in: &cancellables)
             // An empty chat has no first layout to anchor — end the mount
             // measurement when the (empty) history lands instead.
@@ -725,12 +710,36 @@ struct StockChatFeed: UIViewControllerRepresentable {
         private weak var openMenu: FeedMenuOverlay?
 
         @objc private func feedLongPressed(_ g: UILongPressGestureRecognizer) {
-            guard g.state == .began, let cv = collectionView,
-                  let ip = cv.indexPathForItem(at: g.location(in: cv)),
-                  case .message(let id) = dataSource.itemIdentifier(for: ip)
-            else { return }
+            menuCrumb("press state=\(g.state.rawValue)")
+            guard g.state == .began, let cv = collectionView else { return }
+            guard let ip = cv.indexPathForItem(at: g.location(in: cv)) else {
+                menuCrumb("no indexPath at \(g.location(in: cv))"); return
+            }
+            guard case .message(let id) = dataSource.itemIdentifier(for: ip) else {
+                menuCrumb("item at \(ip.item) not a message"); return
+            }
+            menuCrumb("press → message \(id)")
             presentMenu(for: id)
         }
+
+        #if DEBUG
+        // The silent-bail autopsy (2026-07-21): sim-green, device-dead —
+        // every step writes a breadcrumb pullable over devicectl.
+        private var menuCrumbs: [String] = []
+        func menuCrumb(_ line: String) {
+            menuCrumbs.append(line)
+            let dir = FileManager.default.urls(for: .libraryDirectory,
+                                               in: .userDomainMask)[0]
+                .appendingPathComponent("Logs", isDirectory: true)
+            try? FileManager.default.createDirectory(
+                at: dir, withIntermediateDirectories: true)
+            try? menuCrumbs.suffix(40).joined(separator: "\n")
+                .write(to: dir.appendingPathComponent("menu-debug.txt"),
+                       atomically: true, encoding: .utf8)
+        }
+        #else
+        func menuCrumb(_ line: String) {}
+        #endif
 
         // The bubble's rect within its row, measured the same deterministic
         // way row heights are (the hosted SwiftUI tree exposes NO UIKit
@@ -744,8 +753,7 @@ struct StockChatFeed: UIViewControllerRepresentable {
             guard case .message(let id) = item, let idx = index(of: id),
                   measuredWidth > 64 else { return nil }
             let m = current[idx]
-            guard !m.action, !hooks.foldsAsMuted(m),
-                  !(1...3).contains(FeedLab.level) else { return nil }
+            guard !m.action, !hooks.foldsAsMuted(m) else { return nil }
             let prev = idx > 0 ? current[idx - 1] : nil
             let sep = timeSeparator(at: m.at, previous: prev?.at)
             let startsRun = sep != nil || !ChatFeedModel.sameSender(prev, m)
@@ -772,16 +780,26 @@ struct StockChatFeed: UIViewControllerRepresentable {
         }
 
         func presentMenu(for id: Int64) {
-            guard openMenu == nil, let idx = index(of: id),
-                  let container = host?.view else { return }
+            guard openMenu == nil else { menuCrumb("bail: menu open"); return }
+            guard let idx = index(of: id) else { menuCrumb("bail: no index"); return }
+            guard let container = host?.view else { menuCrumb("bail: no host"); return }
             let m = current[idx]
-            guard !m.action, !hooks.foldsAsMuted(m) else { return }
+            guard !m.action, !hooks.foldsAsMuted(m) else {
+                menuCrumb("bail: action/muted"); return
+            }
             let actions = hooks.actions(m)
 
             guard let ip = dataSource.indexPath(for: .message(id)),
                   let cell = collectionView.cellForItem(at: ip),
-                  let hosted = cell.contentView.subviews.first,
-                  let rect = bubbleRect(for: .message(id)) else { return }
+                  let hosted = cell.contentView.subviews.first else {
+                menuCrumb("bail: no cell/hosted"); return
+            }
+            guard let rect = bubbleRect(for: .message(id)) else {
+                menuCrumb("bail: no bubbleRect (w=\(measuredWidth) " +
+                          "rowH=\(height(for: .message(id), width: measuredWidth)))")
+                return
+            }
+            menuCrumb("presenting id=\(id) rect=\(rect)")
             let image = UIGraphicsImageRenderer(bounds: rect).image { _ in
                 hosted.drawHierarchy(in: hosted.bounds, afterScreenUpdates: false)
             }
@@ -885,7 +903,6 @@ struct StockChatFeed: UIViewControllerRepresentable {
         private var topOverlay: CGFloat = 0
         private var bottomOverlay: CGFloat = 0
         private var keyboardUp = false
-        var bareEdges = false
 
         fileprivate func refreshInsets() { updateInsets(force: true) }
 
@@ -925,13 +942,11 @@ struct StockChatFeed: UIViewControllerRepresentable {
         // turns these into content insets.
         private func updateInsets(force: Bool = false) {
             guard let cv = collectionView, let host else { return }
-            let inset = bareEdges
-                ? .zero
-                : UIEdgeInsets(top: topOverlay, left: 0,
-                               bottom: max(0, bottomOverlay
-                                       - (keyboardUp ? Self.composerTrimKeyboard
-                                                     : Self.composerTrimResting)),
-                               right: 0)
+            let inset = UIEdgeInsets(top: topOverlay, left: 0,
+                                     bottom: max(0, bottomOverlay
+                                             - (keyboardUp ? Self.composerTrimKeyboard
+                                                           : Self.composerTrimResting)),
+                                     right: 0)
             guard force || inset != host.additionalSafeAreaInsets else { return }
             let keepBottom = stickToBottom || atBottomNow
             host.additionalSafeAreaInsets = inset
