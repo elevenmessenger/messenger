@@ -311,8 +311,12 @@ struct StockChatFeed: UIViewControllerRepresentable {
                 cell.contentView.transform = .identity
                 // One row builder for the live cell AND the sizing pass
                 // (height(for:)) — measured frames and rendered rows can
-                // never disagree.
-                cell.set(root: self.rowView(for: item), parent: self.host)
+                // never disagree. The typing row clips: it hides by
+                // COLLAPSING to zero height, and an unclipped hosted view
+                // paints its dots straight through a zero-height cell (the
+                // stuck-dots sighting, 2026-07-21).
+                cell.set(root: self.rowView(for: item), parent: self.host,
+                         clips: item == .typing)
             }
             dataSource = UICollectionViewDiffableDataSource<Int, FeedItem>(collectionView: cv) {
                 cv, indexPath, item in
@@ -1220,8 +1224,9 @@ struct StockChatFeed: UIViewControllerRepresentable {
             backgroundConfiguration = .clear()
         }
 
-        func set(root: AnyView, parent: UIViewController?) {
+        func set(root: AnyView, parent: UIViewController?, clips: Bool = false) {
             if let hostVC {
+                hostVC.view.clipsToBounds = clips
                 // A recycle re-purposes this tree for a DIFFERENT message —
                 // never animate the diff (rows used to pin .id per message
                 // for this; the pin's full remount cost ~7ms per recycle).
@@ -1232,6 +1237,7 @@ struct StockChatFeed: UIViewControllerRepresentable {
             }
             let hc = UIHostingController(rootView: root)
             hc.view.backgroundColor = .clear
+            hc.view.clipsToBounds = clips
             // The load-bearing line: hosted cell content must never
             // rearrange itself around the window's safe areas — the layout's
             // frame is the whole truth of where a row sits.

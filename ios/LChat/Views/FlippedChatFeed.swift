@@ -820,7 +820,19 @@ struct FeedMessageRow: View {
     @ObservedObject var interaction: FeedInteraction
     // Ladder rung 4 drops the long-press menu/actions; 0 (full) includes it.
 
-    static let timesGutter: CGFloat = 64
+    // The times-peek shift: just past the WIDEST localized timestamp plus a
+    // Messages-tight gap — a fixed 64 left a ~30pt dead channel between the
+    // bubble edge and the time (Paul's 2026-07-21 screenshot comparison).
+    // Measured from a 20:55 sample so both "20:55" and "8:55 PM" locales fit.
+    static let timesGutter: CGFloat = {
+        var c = Calendar.current.dateComponents([.year, .month, .day], from: Date())
+        c.hour = 20; c.minute = 55
+        let d = Calendar.current.date(from: c) ?? Date()
+        let s = chatTime(Int64(d.timeIntervalSince1970))
+        let w = (s as NSString).size(withAttributes:
+            [.font: UIFont.systemFont(ofSize: 12)]).width
+        return ceil(max(w, 28)) + 8
+    }()
 
     var body: some View {
         let sep = timeSeparator(at: message.at, previous: previous?.at)
@@ -908,10 +920,10 @@ struct FeedMessageRow: View {
         .overlay(alignment: .trailing) {
             if interaction.timesReveal > 0 {
                 Text(chatTime(message.at))
-                    .font(.system(size: 11))
+                    .font(.system(size: 12))
                     .foregroundStyle(.secondary)
                     .fixedSize()
-                    .padding(.trailing, 10)
+                    .padding(.trailing, 8)
                     .offset(x: max(0, Self.timesGutter - interaction.timesReveal))
                     .opacity(interaction.timesReveal / Self.timesGutter)
                     .allowsHitTesting(false)

@@ -202,6 +202,18 @@ final class ShortChatFeedTests: XCTestCase {
             XCTAssertEqual(cv.contentOffset.y, -cv.adjustedContentInset.top,
                            accuracy: 1.0, "short content should rest at the top")
         }
+
+        // The typing row hides by COLLAPSING to zero height — and its hosted
+        // view must clip, or the dots paint straight through the collapsed
+        // cell (the 2026-07-21 stuck-dots sighting).
+        let typingIP = IndexPath(item: cv.numberOfItems(inSection: 0) - 1, section: 0)
+        let attrs = cv.layoutAttributesForItem(at: typingIP)
+        XCTAssertEqual(attrs?.frame.height ?? -1, 0, accuracy: 0.5,
+                       "typing row should be zero-height when nobody types")
+        if let cell = cv.cellForItem(at: typingIP),
+           let hosted = cell.contentView.subviews.first {
+            XCTAssertTrue(hosted.clipsToBounds, "typing hosted view must clip")
+        }
     }
 
     // The discriminator: same content injected AFTER the mount settles —
