@@ -78,12 +78,12 @@ var unitCloud string
 //go:embed deploy/systemd/lchat-tunnel.service
 var unitTunnel string
 
-// The public-web fetch glue (`lchat glue run` — see docs/glue.md). Installs
+// The public-web fetch service (`lchat fetch run` — see docs/fetch.md). Installs
 // everywhere, stays inert until an operator enables it and fronts it with
-// `add-service`; instances opt in by pointing LCHAT_GLUE_URL at that route.
+// `add-service`; instances opt in by pointing LCHAT_FETCH_URL at that route.
 //
-//go:embed deploy/systemd/lchat-glue.service
-var unitGlue string
+//go:embed deploy/systemd/lchat-fetch.service
+var unitFetch string
 
 // The auto-updater (updater.go): a root oneshot fired hourly by its timer.
 // Enabled by bootstrap — a pass with no reachable release feed is a no-op, so
@@ -503,7 +503,7 @@ func runBootstrap(args []string) {
 	write(filepath.Join(*unitDir, "lchat-control.service"), unitControl)
 	write(filepath.Join(*unitDir, "lchat-cloud.service"), unitCloud)
 	write(filepath.Join(*unitDir, "lchat-tunnel.service"), unitTunnel)
-	write(filepath.Join(*unitDir, "lchat-glue.service"), unitGlue)
+	write(filepath.Join(*unitDir, "lchat-fetch.service"), unitFetch)
 	write(filepath.Join(*unitDir, "lchat-update.service"), unitUpdate)
 	write(filepath.Join(*unitDir, "lchat-update.timer"), unitUpdateTimer)
 	write("/etc/tmpfiles.d/lchat.conf", tmpfilesConf)

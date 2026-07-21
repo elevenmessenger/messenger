@@ -10,11 +10,11 @@ import (
 	"testing"
 )
 
-func newTestGlue(t *testing.T) (*httptest.Server, *glueServer) {
+func newTestFetch(t *testing.T) (*httptest.Server, *fetchServer) {
 	t.Helper()
-	g, err := newGlueServer(t.TempDir() + "/glue.db")
+	g, err := newFetchServer(t.TempDir() + "/fetch.db")
 	if err != nil {
-		t.Fatalf("newGlueServer: %v", err)
+		t.Fatalf("newFetchServer: %v", err)
 	}
 	ts := httptest.NewServer(g.handler())
 	t.Cleanup(ts.Close)
@@ -22,11 +22,11 @@ func newTestGlue(t *testing.T) (*httptest.Server, *glueServer) {
 	return ts, g
 }
 
-// The glue unfurls anonymously (no token — it has no members to know about),
+// The fetch service unfurls anonymously (no token — it has no members to know about),
 // rewrites the card's image to its signed /img proxy, and that proxy URL
-// actually serves the image bytes back over the glue's own origin.
-func TestGlueUnfurlAndImageProxy(t *testing.T) {
-	ts, g := newTestGlue(t)
+// actually serves the image bytes back over the fetch service's own origin.
+func TestFetchUnfurlAndImageProxy(t *testing.T) {
+	ts, g := newTestFetch(t)
 
 	allowPrivatePreviewHosts = true
 	t.Cleanup(func() { allowPrivatePreviewHosts = false })
@@ -39,7 +39,7 @@ func TestGlueUnfurlAndImageProxy(t *testing.T) {
 			return
 		}
 		w.Header().Set("Content-Type", "text/html")
-		w.Write([]byte(`<head><meta property="og:title" content="Glued">` +
+		w.Write([]byte(`<head><meta property="og:title" content="Fetched">` +
 			`<meta property="og:image" content="/pic.png"></head>`))
 	}))
 	t.Cleanup(site.Close)
@@ -51,10 +51,10 @@ func TestGlueUnfurlAndImageProxy(t *testing.T) {
 	var pv LinkPreview
 	json.NewDecoder(r.Body).Decode(&pv)
 	r.Body.Close()
-	if !pv.OK || pv.Title != "Glued" {
+	if !pv.OK || pv.Title != "Fetched" {
 		t.Fatalf("preview = %+v", pv)
 	}
-	// The image is no longer the site's URL — it's the glue's signed proxy.
+	// The image is no longer the site's URL — it's the fetch service's signed proxy.
 	if !strings.HasPrefix(pv.Image, ts.URL+"/img?") {
 		t.Fatalf("image not proxied: %q", pv.Image)
 	}
@@ -74,10 +74,10 @@ func TestGlueUnfurlAndImageProxy(t *testing.T) {
 	// Cached: a second unfurl works with the cache row (and stays sealed at
 	// rest — no plaintext in the stored row).
 	var urlHash, blob string
-	if err := g.db.QueryRow("SELECT url_hash, blob FROM glue_previews").Scan(&urlHash, &blob); err != nil {
+	if err := g.db.QueryRow("SELECT url_hash, blob FROM fetch_previews").Scan(&urlHash, &blob); err != nil {
 		t.Fatalf("raw row: %v", err)
 	}
-	for _, secret := range []string{site.URL, "Glued", "pic.png"} {
+	for _, secret := range []string{site.URL, "Fetched", "pic.png"} {
 		if strings.Contains(urlHash+blob, secret) {
 			t.Fatalf("plaintext %q found in the stored row", secret)
 		}
@@ -85,10 +85,10 @@ func TestGlueUnfurlAndImageProxy(t *testing.T) {
 }
 
 // /img is not an open proxy: an unsigned or tampered URL never fetches.
-func TestGlueImageProxyRejectsUnsigned(t *testing.T) {
-	ts, g := newTestGlue(t)
+func TestFetchImageProxyRejectsUnsigned(t *testing.T) {
+	ts, g := newTestFetch(t)
 
-	// A URL the glue never signed: correct encoding, wrong signature.
+	// A URL the fetch service never signed: correct encoding, wrong signature.
 	u := "aHR0cDovL2V4YW1wbGUuY29tL3guanBn" // base64url("http://example.com/x.jpg")
 	for _, q := range []string{
 		"u=" + u + "&s=" + strings.Repeat("00", 32),
@@ -125,10 +125,10 @@ func TestGlueImageProxyRejectsUnsigned(t *testing.T) {
 	}
 }
 
-// Language variants cache as separate rows on the glue too — same contract
+// Language variants cache as separate rows on the fetch service too — same contract
 // as the instance (TestUnfurlLanguage), shared-cache edition.
-func TestGlueUnfurlLanguageVariants(t *testing.T) {
-	ts, g := newTestGlue(t)
+func TestFetchUnfurlLanguageVariants(t *testing.T) {
+	ts, g := newTestFetch(t)
 
 	allowPrivatePreviewHosts = true
 	t.Cleanup(func() { allowPrivatePreviewHosts = false })
@@ -163,16 +163,16 @@ func TestGlueUnfurlLanguageVariants(t *testing.T) {
 		t.Fatalf("en-IE = %q", got)
 	}
 	var rows int
-	g.db.QueryRow("SELECT COUNT(*) FROM glue_previews").Scan(&rows)
+	g.db.QueryRow("SELECT COUNT(*) FROM fetch_previews").Scan(&rows)
 	if rows != 2 {
 		t.Fatalf("cache rows = %d, want 2", rows)
 	}
 }
 
-// The client flip is env-gated: with LCHAT_GLUE_URL set, the chat page names
-// the glue in connect-src and hands the origin to shell.js; unset, the page
+// The client flip is env-gated: with LCHAT_FETCH_URL set, the chat page names
+// the fetch service in connect-src and hands the origin to shell.js; unset, the page
 // is byte-identical to today's (self-host default = local unfurl).
-func TestGlueClientFlipInjection(t *testing.T) {
+func TestFetchClientFlipInjection(t *testing.T) {
 	ts, srv := newTestServer(t)
 
 	get := func() (csp, body string) {
@@ -187,41 +187,41 @@ func TestGlueClientFlipInjection(t *testing.T) {
 	}
 
 	csp, body := get()
-	if strings.Contains(csp, "glue") {
-		t.Fatalf("CSP names a glue with none configured: %s", csp)
+	if strings.Contains(csp, "fetch.example") {
+		t.Fatalf("CSP names a fetch service with none configured: %s", csp)
 	}
-	if !strings.Contains(body, `window.__glueURL = ""`) {
-		t.Fatal("page should inject an empty glue URL when unconfigured")
+	if !strings.Contains(body, `window.__fetchURL = ""`) {
+		t.Fatal("page should inject an empty fetch URL when unconfigured")
 	}
 
-	srv.glueURL = "https://glue.example"
+	srv.fetchURL = "https://fetch.example"
 	csp, body = get()
 	if !strings.Contains(csp, "connect-src 'self' https://*.giphy.com") ||
-		!strings.Contains(csp, " https://glue.example; ") {
-		t.Fatalf("CSP missing the glue origin: %s", csp)
+		!strings.Contains(csp, " https://fetch.example; ") {
+		t.Fatalf("CSP missing the fetch service origin: %s", csp)
 	}
-	if !strings.Contains(body, `window.__glueURL = "https://glue.example"`) {
-		t.Fatal("page missing the injected glue URL")
+	if !strings.Contains(body, `window.__fetchURL = "https://fetch.example"`) {
+		t.Fatal("page missing the injected fetch URL")
 	}
 }
 
 // Service secrets survive a restart: the same DB yields the same salt and
 // signing key, so cached rows still open and signed URLs stay valid.
-func TestGlueSecretsPersist(t *testing.T) {
+func TestFetchSecretsPersist(t *testing.T) {
 	dir := t.TempDir()
-	g1, err := newGlueServer(dir + "/glue.db")
+	g1, err := newFetchServer(dir + "/fetch.db")
 	if err != nil {
 		t.Fatalf("first open: %v", err)
 	}
 	salt, key := g1.salt, g1.signKey
 	g1.db.Close()
-	g2, err := newGlueServer(dir + "/glue.db")
+	g2, err := newFetchServer(dir + "/fetch.db")
 	if err != nil {
 		t.Fatalf("reopen: %v", err)
 	}
 	defer g2.db.Close()
 	if g2.salt != salt || string(g2.signKey) != string(key) {
-		t.Fatal("glue secrets changed across restart")
+		t.Fatal("fetch-service secrets changed across restart")
 	}
 	if len(key) != 32 || salt == "" {
 		t.Fatalf("weak secrets: key %d bytes, salt %q", len(key), salt)

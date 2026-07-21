@@ -1,8 +1,8 @@
-# 🤖 The public-web fetch glue (`lchat glue run`)
+# 🤖 The public-web fetch service (`lchat fetch run`)
 
 A shared, identity-free service that fronts **public web content** for
 clients: OpenGraph unfurls and a camo-style signed image proxy for the cards'
-images. One binary subcommand (`glue.go`), one sqlite file, fronted by the
+images. One binary subcommand (`fetch.go`), one sqlite file, fronted by the
 instance router like links/push/home. Born in the unfurl-through-Finland
 discussion (PRs #1237/#1240 → this): if a service is going to see posted
 URLs at all, it should be a service that knows *nothing else*.
@@ -11,22 +11,22 @@ URLs at all, it should be a service that knows *nothing else*.
 
 Unfurling is the messenger's one documented E2E exception: to build a link
 card, *some* server must see the URL. Today that server is the member's own
-instance. Moving the fetch to shared glue buys, in rough order of value:
+instance. Moving the fetch to the shared service buys, in rough order of value:
 
-1. **The instance can stop seeing URLs entirely** (once clients call the glue
+1. **The instance can stop seeing URLs entirely** (once clients call the service
    directly — the phase-2 flip below). The instance server then stores and
    relays only ciphertext, full stop; the unfurl exception moves to a service
    that holds no members, threads, tokens, or instance list.
 2. **Viewers stop leaking their IPs to card-image hosts.** The web client
    sets `img.src` to the raw `og:image` URL today, so every *viewer* of a
    card fetches from a third-party host; `http:`-only images die silently as
-   mixed content. The glue's `/img` proxy fixes both.
+   mixed content. Its `/img` proxy fixes both.
 3. **Self-hosters stop exposing their egress IP.** A member can post a link
    to a server they control and learn the instance's IP — for a home
-   self-hoster, their home IP. Pointing unfurl at the glue hides it; running
-   their own glue keeps full autonomy.
+   self-hoster, their home IP. Pointing unfurl at the shared service hides it; running
+   their own keeps full autonomy.
 4. **A shared warm cache.** Popular links unfurl once per language across
-   every space that uses the glue, and the poster/recipient in-flight window
+   every space that uses the service, and the poster/recipient in-flight window
    mostly disappears because the cache is usually already warm.
 
 ## Trust model
@@ -37,14 +37,14 @@ instance. Moving the fetch to shared glue buys, in rough order of value:
 - **Stores:** the sealed preview cache — same convergent-encryption scheme as
   the instance's (`unfurl.go`): row key = salted hash of language+URL, blob
   opens only with a key derived from language+URL, service-wide salt (minted
-  on first boot, lives only in the glue's DB) defeats precomputed
+  on first boot, lives only in the service's DB) defeats precomputed
   dictionaries. The cache at rest reveals nothing a reader doesn't already
   know the URL for. No request logs; the only log line is startup.
 - **Never:** member content. Member photos/files are encrypted client-side
   (`processImage` + `encryptBytes`) and are categorically out of scope — the
-  glue's remit is content already on the public web. Any future endpoint that
+  its remit is content already on the public web. Any future endpoint that
   would touch member bytes is a design error; say no.
-- **Not an open proxy:** `/img` serves only URLs the glue itself HMAC-signed
+- **Not an open proxy:** `/img` serves only URLs the service itself HMAC-signed
   while building a card (GitHub-camo shape), so third parties can't drive it
   as a generic fetcher. Signing is at response time; the cache stores raw
   URLs, so the key could rotate without invalidating cached cards.
@@ -56,33 +56,33 @@ instance. Moving the fetch to shared glue buys, in rough order of value:
 
 `/api/unfurl` and `/img` carry per-IP token buckets, which behind the router
 collapse into global buckets (no forwarded IPs — a privacy feature with a
-rate-limiting cost). That is acceptable while nothing points at the glue by
+rate-limiting cost). That is acceptable while nothing points at it by
 default. Before the client flip makes it load-bearing, add **hashcash** (the
 cloud provisioner already ships the machinery) so anonymous callers pay in
 CPU instead of identity.
 
 ## Deployment
 
-Standard sibling-service shape: `lchat glue run` behind the router on a unix
-socket (`-socket /run/lchat/glue.sock`), DB at `/data/glue.db`
-(`LCHAT_GLUE_DB`), service route + `/etc/hosts` pin like cloud/home. Not
+Standard sibling-service shape: `lchat fetch run` behind the router on a unix
+socket (`-socket /run/lchat/fetch.sock`), DB at `/data/fetch.db`
+(`LCHAT_FETCH_DB`), service route + `/etc/hosts` pin like cloud/home. Not
 deployed anywhere yet; when it ships, the planet-scale guide gains its row.
 No secrets in env — the salt and signing key mint themselves into the DB on
 first boot.
 
 ## Roadmap
 
-- **Phase 2 — the client flip.** Instance serves the glue URL to clients
+- **Phase 2 — the client flip.** Instance serves the fetch URL to clients
   (config), CSP grows `connect-src`/`img-src` for it, `host.unfurl` prefers
-  the glue with instance-unfurl fallback, and hashcash lands with it.
+  the fetch service with instance-unfurl fallback, and hashcash lands with it.
   Self-host default stays *local fetch* — a self-hosted instance silently
-  shipping its members' URLs to our glue would betray the self-host story;
-  pointing at shared glue (or their own) is opt-in config.
+  shipping its members' URLs to our shared service would betray the self-host story;
+  pointing at the shared service (or their own) is opt-in config.
 - **Resize.** Public card images only (og:image can be multi-MB); a flag on
   the `/img` path, never a new trust decision. Member photos keep their
   client-side pipeline.
 - **Giphy.** Same service family, authenticated upstream: search rides the
-  glue with *our* API key (kills the get-an-API-key wall for spaces), the
+  the fetch service with *our* API key (kills the get-an-API-key wall for spaces), the
   space-supplied key remains as override (docs/app-credentials.md). To be
   honest about the trade: today Giphy search is client→Giphy (we see
-  nothing); via glue we see search terms, identity-free.
+  nothing); via the service we see search terms, identity-free.

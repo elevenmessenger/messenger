@@ -83,11 +83,11 @@ type Server struct {
 	// <homeOrigin>/enroll as a user-initiated popup to back this instance up (see
 	// the enrolment cross-origin contract); set LCHAT_HOME_ORIGIN per deployment.
 	homeOrigin string
-	// The public-web fetch glue this instance's clients should prefer for
-	// unfurls (docs/glue.md) — an origin like https://glue.example, set via
-	// LCHAT_GLUE_URL. Empty (the default, and the self-host default on
+	// The public-web fetch service this instance's clients should prefer for
+	// unfurls (docs/fetch.md) — an origin like https://fetch.example, set via
+	// LCHAT_FETCH_URL. Empty (the default, and the self-host default on
 	// purpose) keeps unfurling on this instance's own /api/unfurl.
-	glueURL string
+	fetchURL string
 	// The cloud ledger's plan flag, mirrored into this instance's env by the
 	// provisioner (LCHAT_ENTITLEMENT, "free"/"paid"/"demo"). Gates the space
 	// menu's Upgrade entry (free) and the demo countdown band (demo); empty on
@@ -199,8 +199,8 @@ func main() {
 		case "links":
 			runLinksCmd(os.Args[2:])
 			return
-		case "glue":
-			runGlueCmd(os.Args[2:])
+		case "fetch":
+			runFetchCmd(os.Args[2:])
 			return
 		case "remove":
 			runRemove(os.Args[2:])
@@ -327,7 +327,7 @@ func main() {
 	}
 	s := &Server{db: db, hub: hub, pages: pages, changelog: loadChangelog(), version: frontendVersion(),
 		appStoreURL: strings.TrimSpace(os.Getenv("LCHAT_APP_STORE_URL")), homeOrigin: homeOrigin,
-		glueURL:     strings.TrimRight(strings.TrimSpace(os.Getenv("LCHAT_GLUE_URL")), "/"),
+		fetchURL:     strings.TrimRight(strings.TrimSpace(os.Getenv("LCHAT_FETCH_URL")), "/"),
 		entitlement: strings.TrimSpace(os.Getenv("LCHAT_ENTITLEMENT")),
 		maxUpload:   envBytes("LCHAT_MAX_UPLOAD_BYTES", defaultMaxUploadBytes),
 		blobQuota:   envBytes("LCHAT_BLOB_QUOTA_BYTES", defaultBlobQuotaBytes),
@@ -756,12 +756,12 @@ func (s *Server) servePage(name string) http.HandlerFunc {
 		// image/frame sources are limited to what the app actually loads (preview
 		// images over https, YouTube's no-cookie embed); everything else is 'self'.
 		nonce := cspNonce()
-		// The glue (docs/glue.md) is one more named connect-src host, present
+		// The fetch service (docs/fetch.md) is one more named connect-src host, present
 		// only when this instance opts in — img-src's blanket https: already
 		// admits its proxied card images.
-		glueSrc := ""
-		if s.glueURL != "" {
-			glueSrc = " " + s.glueURL
+		fetchSrc := ""
+		if s.fetchURL != "" {
+			fetchSrc = " " + s.fetchURL
 		}
 		w.Header().Set("Content-Security-Policy",
 			"default-src 'self'; "+
@@ -778,7 +778,7 @@ func (s *Server) servePage(name string) http.HandlerFunc {
 				// of the unfurl trade-off. The home origin admits exactly one call: the
 				// enrolment completion poll (backup.js startEnrolPoll), which sends only
 				// the client-random nonce. Keep connect-src pinned to named hosts.
-				"connect-src 'self' https://*.giphy.com "+s.homeOrigin+glueSrc+"; "+
+				"connect-src 'self' https://*.giphy.com "+s.homeOrigin+fetchSrc+"; "+
 				// 'self' admits exactly one same-origin frame: /app-sandbox, the
 				// opaque-origin cage member apps run in (memberapps.go).
 				"frame-src 'self' https://www.youtube-nocookie.com; "+
@@ -803,7 +803,7 @@ func (s *Server) servePage(name string) http.HandlerFunc {
 		page = strings.ReplaceAll(page, "__APP_STORE_URL__", html.EscapeString(s.appStoreURL))
 		// The home server the chat page enrols into for passkey backup.
 		page = strings.ReplaceAll(page, "__HOME_ORIGIN__", html.EscapeString(s.homeOrigin))
-		page = strings.ReplaceAll(page, "__GLUE_URL__", html.EscapeString(s.glueURL))
+		page = strings.ReplaceAll(page, "__FETCH_URL__", html.EscapeString(s.fetchURL))
 		// The provisioner-pushed plan flag ("free"/"paid"; empty when self-hosted)
 		// — gates the space menu's Upgrade entry, enforced by nothing here: the
 		// checkout itself lives on the home server.
