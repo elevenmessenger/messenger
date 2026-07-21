@@ -165,7 +165,10 @@ export function showNewChat(startMode) {
     // Secondary actions for the default "people" view: switch to a group, and — when
     // the admin allows it — invite someone new to the server.
     if (mode === "people") {
-      if (others.length) {
+      // Offered whenever creating could succeed: people to pick, OR the
+      // instance key that lets an open group start with just its creator
+      // (the others-only gate predates open groups; native never had it).
+      if (others.length || instanceKey) {
         const toggle = document.createElement("button");
         toggle.className = "linkish";
         toggle.textContent = "New group";
