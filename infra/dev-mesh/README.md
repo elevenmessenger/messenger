@@ -24,11 +24,13 @@ NS delegation and the `home.dev.elevenmessenger.com` A record. Cutover +
 box-reconfig runbook: `docs/multi-edge-dev-cutover.md`.
 
 ```sh
-cd infra/dev-mesh
-# DNSimple lives in the Eleven account (176940) — token from the vault:
-set -a; . <(cd ~/elevenmessenger/secrets-vault && sops -d aws-dev-agent-james.env | grep '^DNSIMPLE_'); set +a
-AWS_PROFILE=eleven-dev tofu init
-AWS_PROFILE=eleven-dev tofu apply
+# plan (with the AMI-replacement guard) — credentials come from your
+# per-operator dev agent item in Bitwarden automatically (AWS_* + DNSIMPLE_*;
+# the DNSimple token lives in the Eleven account, 176940):
+./deploy/ops dev plan
+
+# apply behind the same guard (tofu's interactive approve remains the gate):
+./deploy/ops dev apply
 ```
 
 The Helsinki node's scoped S3 secret is a sensitive output — seal it into the

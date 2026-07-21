@@ -51,6 +51,10 @@
 # never trusted. Unset, this script is unchanged.
 set -eu
 
+# The Bitwarden item names this script reads — the vault contract.
+# shellcheck source=deploy/vault-items.sh
+. "$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)/vault-items.sh"
+
 REPO="${LCHAT_RELEASES_REPO:-elevenmessenger/releases}"
 KEY="${LCHAT_RELEASE_KEY_FILE:-}"
 MIRROR_BUCKET="${LCHAT_RELEASE_MIRROR_BUCKET:-}"
@@ -79,7 +83,7 @@ case "${1:-}" in publish|promote)
      && command -v bw >/dev/null 2>&1 && command -v jq >/dev/null 2>&1; then
     # The item has no password field — the seed rides a hidden custom field,
     # picked out as the only >40-char value (matches the header's incantation).
-    bw_key() { bw get item "Eleven Messenger server release signing key" 2>/dev/null \
+    bw_key() { bw get item "$BW_ITEM_SIGNING_KEY" 2>/dev/null \
       | jq -r '.fields[]? | select((.value|length)>40).value' | head -1; }
     LCHAT_RELEASE_KEY="$(bw_key)"
     if [ -z "$LCHAT_RELEASE_KEY" ]; then
@@ -91,7 +95,7 @@ case "${1:-}" in publish|promote)
       LCHAT_RELEASE_KEY="$(bw_key)"
     fi
     [ -n "$LCHAT_RELEASE_KEY" ] || {
-      echo "release-server: couldn't read 'Eleven Messenger server release signing key' from Bitwarden" >&2; exit 1; }
+      echo "release-server: couldn't read '$BW_ITEM_SIGNING_KEY' from Bitwarden" >&2; exit 1; }
     export LCHAT_RELEASE_KEY   # the signing tool (a child process) reads it from the env
     echo "release-server: signing key sourced from Bitwarden" >&2
   fi

@@ -42,8 +42,8 @@ provider "aws" {
 }
 
 # 11ch.at lives in the Eleven DNSimple account (176940), not Paul's personal
-# one — DNSIMPLE_TOKEN + DNSIMPLE_ACCOUNT come from the vault at apply time
-# (aws-dev-agent-james.env), never committed.
+# one — DNSIMPLE_TOKEN + DNSIMPLE_ACCOUNT come from the operator's dev agent
+# item in Bitwarden at run time (`ops dev` pulls them itself), never committed.
 provider "dnsimple" {}
 
 data "aws_caller_identity" "current" {}

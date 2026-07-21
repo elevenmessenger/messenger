@@ -1,3 +1,73 @@
+# 🤖 The operator surface: `./deploy/ops`
+
+One command surface for deploying and managing the fleet, so operating doesn't
+mean re-gathering knowledge from `CLAUDE.md`, `docs/server-releases.md`,
+`docs/multi-edge-dev-cutover.md`, and the vault's `RUNBOOK.md` every time.
+Bare `./deploy/ops` lists the verbs:
+
+```sh
+./deploy/ops doctor              # can I deploy right now? (read-only preflight)
+./deploy/ops publish "notes"     # build main -> release -> point edge at it
+./deploy/ops promote <ver> beta  # move a channel pointer (edge|beta|stable)
+./deploy/ops ship                # every fleet box catches up NOW
+./deploy/ops canary create x     # per-session test instance (test-x.11ch.at)
+./deploy/ops canary deploy x     # build THIS branch onto it — always pinned
+./deploy/ops canary destroy x    # reset + remove, data archived to trash
+./deploy/ops dev plan            # dev-mesh tofu plan, AMI-replacement guarded
+./deploy/ops dev apply           # tofu apply behind the same guard
+./deploy/ops dev deploy          # dev mesh: build -> scp -> swap -> restart
+./deploy/ops dev rebuild         # destroy + recreate the Dublin box (new keys)
+./deploy/ops ledger "why..."     # draft the public SSH-access why-entry
+```
+
+Verbs that need credentials fetch them themselves (the `release-server.sh`
+shape): `publish`/`promote` pull the signing key from Bitwarden, and `ops dev`
+pulls `AWS_*` from your per-operator dev agent item and `DNSIMPLE_*` from the
+DNSimple token item — unlocking interactively when the vault is locked,
+degrading to instructions (never a hang) without a tty, and syncing bw's
+local cache when a lookup looks stale. Values already in the environment
+always win, and no secret is ever printed. Which items, and where each value
+lives inside them, is the **vault contract** — `deploy/vault-items.sh`, the
+one place scripts and vault agree: scripts read exactly what it says and fail
+crisply when the vault doesn't match (never a fuzzy search), and renaming a
+vault item is a reviewed PR there plus the vault edit, in step.
+
+Each verb is a readable standalone script beside the dispatcher
+(`deploy/ops-*.sh`, `deploy/doctor.sh`) — the outlive-AI rule: no runtime, no
+machinery only an LLM can drive. The verbs *encode the rules* that used to
+live only in prose: publish refuses a HEAD that isn't landed main; there is no
+`dev` channel; canary deploys always `--pin`; canary destroy wipes data the
+way `lchat remove` deliberately doesn't (via the canary-gated `lchat reset` —
+the sudoers allowlist has no `rm`); fleet sweeps leave `AUTO=pinned` rows
+alone; a `tofu plan` that would replace the Dublin box refuses to look green.
+When a verb's advice goes stale, **fix it in the script, not in prose** — a
+script that runs drifts loudly, where a document drifts silently.
+
+**The standing rule — no cookbooks.** Operational procedure lives in these
+scripts and nowhere else. When a task has no verb, or a verb falls short,
+**extend ops** (a new verb, subcommand, or flag in a small PR) and then run
+it — never hand-run a sequence reconstructed from `docs/`, `CLAUDE.md`,
+`CLAUDE.local.md`, or an old runbook. The docs are design rationale and
+history; each time one is caught carrying live procedure, encode the
+procedure here and banner the doc. This is what keeps operations safe and
+repeatable for humans and agents alike.
+
+Start with the preflight. `ops doctor` checks local tooling, the Bitwarden
+signing key (unlocking to verify by default — `--no-unlock` prevents it; the
+session token stays in that one process and is never printed), `gh` write
+access to the releases repo, WireGuard + SSH + `lchat-operators` sudo on every
+fleet box, and the dev mesh's key/profile/firewall/SSH — printing the fix
+under each failure. It is read-only, never prints a secret, and exits non-zero
+on hard failures only, so it works as a gate in other scripts.
+
+Two obligations the surface reminds you of, because they are easy to forget:
+box-SSH verbs (`ship`, `canary`, `dev deploy`, doctor's `fleet` section — use
+`--no-ssh` to avoid it) incur a **why-entry in the public access ledger**
+(`web/status/ssh/`), which `ops ledger` drafts; and box aliases come from your
+`~/.ssh/config` (defaults in the scripts, overrides via `LCHAT_BOXES` /
+`LCHAT_CANARY_BOX` / `LCHAT_DEV_BOX_*`, environment specifics in
+`CLAUDE.local.md`).
+
 # 🤖 Single-machine bootstrap
 
 Running the messenger behind the `lchat` router on one box (see

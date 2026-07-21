@@ -22,10 +22,14 @@ resource "aws_key_pair" "ie_node" {
   public_key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAILReNBCz+nwYvJ7x/RfgW/kbvSFe3pzPhOBM1SOqbjSg eleven-dev-box"
 }
 
+# One /32 per operator. Add yourself via PR + `ops dev apply` (an in-place
+# security-group update — no instance touch); removing an entry revokes that
+# operator, so only ever prune with their say-so. Keep literal IPs out of the
+# description text — doctor/ops extract every a.b.c.d/nn inside this block.
 variable "ssh_ingress_cidr" {
-  description = "Where SSH is allowed from (the operator's current IP/32)"
-  type        = string
-  default     = "109.255.91.23/32"
+  description = "Operator IPs allowed to SSH (a /32 each)"
+  type        = list(string)
+  default     = ["109.255.91.23/32", "51.155.205.89/32"] # paul, james
 }
 
 resource "aws_security_group" "ie_node" {
@@ -33,11 +37,11 @@ resource "aws_security_group" "ie_node" {
   description = "dev-mesh Dublin node: ssh from the operator, web open"
 
   ingress {
-    description = "ssh (operator only)"
+    description = "ssh (operators only)"
     from_port   = 22
     to_port     = 22
     protocol    = "tcp"
-    cidr_blocks = [var.ssh_ingress_cidr]
+    cidr_blocks = var.ssh_ingress_cidr
   }
   ingress {
     description = "http (autocert HTTP-01 + serving)"

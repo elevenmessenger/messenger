@@ -9,6 +9,14 @@ returns **200** (not the 503 the country-scoped mesh gave). Design + rationale:
 This is a **dev-only, reversible** change. Prod (`11ch.at` on DNSimple) is
 untouched except for one scoped `dev` NS delegation record.
 
+> 🤖 **Historical record (2026-07) — not a procedure.** This page documents
+> the cutover as it was performed and the gotchas learned doing it; it is
+> kept as design history. **Do not operate from it.** The dev mesh is
+> operated by `./deploy/ops dev plan|apply|deploy|rebuild` — `rebuild` now
+> writes the env files below, pairs the mesh token, and seeds routes itself.
+> Anything the verbs can't do gets **added to them** (extend ops, then run
+> it), never hand-run from this page.
+
 ---
 
 ## The end state (what "done" looks like)
@@ -94,11 +102,10 @@ prod DNSimple zone, and the DNS-01 IAM on both boxes' role/user. The DNSimple
 176940 token comes from the vault at apply time — **never a box**.
 
 ```sh
-cd infra/dev-mesh
-set -a; . <(cd ~/elevenmessenger/secrets-vault && sops -d aws-dev-agent-james.env | grep '^DNSIMPLE_'); set +a
-AWS_PROFILE=eleven-dev tofu init
-AWS_PROFILE=eleven-dev tofu plan     # expect: 10 to add, 0 to change, 2 to destroy
-AWS_PROFILE=eleven-dev tofu apply
+# `ops dev plan`/`apply` sort the credentials out themselves (AWS_* +
+# DNSIMPLE_* from Bitwarden — the sops vault is retired):
+./deploy/ops dev plan                # expect: 10 to add, 0 to change, 2 to destroy
+./deploy/ops dev apply
 ```
 
 The plan (validated 2026-07-18): **+** zone, `*.dev`/`*.ie.dev`/`*.fi.dev`
