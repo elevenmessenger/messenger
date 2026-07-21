@@ -221,6 +221,16 @@ public final class ChatFeedModel: ObservableObject {
         if dmClosed != closed { dmClosed = closed }
     }
 
+    #if DEBUG
+    /// Feed-container tests drive the published stream directly — the setters
+    /// are private so nothing in the app can bypass the fold, but geometry
+    /// tests need a model with known content and no server.
+    public func _testInject(messages: [Message]? = nil, typing: [String]? = nil) {
+        if let messages { self.messages = messages; ready = true }
+        if let typing { self.typing = typing }
+    }
+    #endif
+
     /// Where an attachment's encrypted bytes live + the key to open them — an
     /// AvatarSource because it's the same fetch+decrypt (BlobImageLoader), just
     /// with the thread key instead of the instance key.

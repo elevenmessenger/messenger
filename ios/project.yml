@@ -289,6 +289,24 @@ targets:
       - path: LChatUITests
     dependencies:
       - target: LChat
+    settings:
+      GENERATE_INFOPLIST_FILE: YES
+
+  # In-process feed tests (Simulator): mount the REAL feed container in a
+  # window against a fake ChatFeedModel — measurement/layout geometry is
+  # testable without a server or a device (born from the short-chat bunching
+  # triage, 2026-07-21).
+  LChatFeedTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: LChatFeedTests
+    dependencies:
+      - target: LChat
+    settings:
+      GENERATE_INFOPLIST_FILE: YES
+      TEST_HOST: $(BUILT_PRODUCTS_DIR)/LChat.app/LChat
+      BUNDLE_LOADER: $(TEST_HOST)
 schemes:
   LChat:
     build:
@@ -300,6 +318,7 @@ schemes:
       config: Debug
       targets:
         - LChatUITests
+        - LChatFeedTests
   # Needed to archive/export the Mac app at all (see ios/release-mac.sh).
   LChatMac:
     build:

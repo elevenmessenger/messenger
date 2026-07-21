@@ -183,7 +183,36 @@ public struct MessageBubble: View {
     }
 
 
+    // The common case — plain text, no chrome around the bubble at all —
+    // renders WITHOUT the wrapper VStack and tag scaffolding. The profile
+    // pad's hot stacks were almost entirely StackLayout.sizeThatFits
+    // recursion (release SwiftUICore, so device Release pays it too), and
+    // every stack level costs on every cell recycle; most feed rows are
+    // exactly this shape.
+    private var isSimpleText: Bool {
+        message.attachments.isEmpty
+            && message.reply == nil
+            && message.reactions.isEmpty
+            && !message.edited
+            && message.replyCount == 0
+            && message.raw.warn != true
+            && message.raw.card == nil
+            && !(showSender && !message.mine)
+            && !message.text.isEmpty
+            && Self.cachedFirstLink(message.text) == nil
+    }
+
     public var body: some View {
+        if isSimpleText {
+            bubble
+                .modifier(ActionsChrome(owner: self))
+        } else {
+            fullBody
+                .modifier(ActionsChrome(owner: self))
+        }
+    }
+
+    private var fullBody: some View {
         VStack(alignment: message.mine ? .trailing : .leading, spacing: 3) {
             if showSender, !message.mine, !(senderName ?? message.name).isEmpty {
                 Text(senderName ?? message.name)
@@ -270,19 +299,36 @@ public struct MessageBubble: View {
         // quiet timestamp beside the bubble. On the Mac the menu is a real
         // NSMenu via a catcher that lets left events through, so drag-to-select
         // still works on bubble text; elsewhere it's a SwiftUI context menu.
-        #if canImport(AppKit) && !targetEnvironment(macCatalyst)
-        .overlay {
-            if let actions, !message.action {
-                MessageRightClick(actions: actions, mine: message.mine, timestamp: hoverTime)
+    }
+
+    // The action chrome, attached ONLY when this surface offers actions:
+    // the iOS feed passes nil (its UIKit list owns the long-press menu),
+    // and installing the interaction anyway cost ~1ms on every cell
+    // recycle — pure scroll-path waste for a menu that could never show.
+    // The thread view and any other actions-bearing surface keep it. On
+    // the Mac it's the MessageRightClick overlay; on touch, the context
+    // menu whose preview shape hugs the bubble — without that shape UIKit
+    // snapshots the whole row stack (bubble + reactions + preview card)
+    // and flashes a rectangular background while the menu opens.
+    private struct ActionsChrome: ViewModifier {
+        let owner: MessageBubble
+        func body(content: Content) -> some View {
+            if let actions = owner.actions, !owner.message.action {
+                #if canImport(AppKit) && !targetEnvironment(macCatalyst)
+                content.overlay {
+                    MessageRightClick(actions: actions, mine: owner.message.mine,
+                                      timestamp: owner.hoverTime)
+                }
+                #else
+                content
+                    .contentShape(.contextMenuPreview,
+                                  RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    .contextMenu { owner.menuItems(actions) }
+                #endif
+            } else {
+                content
             }
         }
-        #else
-        // The preview shape hugs the bubble — without it UIKit snapshots the
-        // whole row stack (bubble + reactions + preview card) and flashes a
-        // rectangular background around them while the menu opens.
-        .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .contextMenu { if let actions, !message.action { menuItems(actions) } }
-        #endif
     }
 
     // The Messages-inspired context menu: the reaction row up top (a palette
@@ -474,10 +520,15 @@ public struct MessageBubble: View {
             MDBlockListView(
                 blocks: Self.cachedTree(message.text),
                 ctx: MDContext(fontSize: fontSize, ink: ink, mine: message.mine))
+            #if canImport(AppKit) && !targetEnvironment(macCatalyst)
             // Selectable AND right-clickable: the MessageRightClick catcher
             // above only claims right/ctrl-clicks, so left-drag selection
             // reaches the text system while our menu owns the context click.
+            // Mac-only: on touch the long-press menu owns Copy (native
+            // selection/callout is suppressed on bubbles, like the web), and
+            // the selection machinery cost real time on every cell recycle.
             .textSelection(.enabled)
+            #endif
             .padding(EdgeInsets(top: 9, leading: 13, bottom: 9, trailing: 13))
             .foregroundStyle(ink)
             .background(shape.fill(message.mine
@@ -517,14 +568,23 @@ public struct MessageBubble: View {
         var body: some View {
             switch block {
             case .p(let children):
-                Text(MessageBubble.inlineText(children, ctx: ctx))
-                    // The reading size comes from \.chatFontSize (web parity:
-                    // style.css --msg-font-size) — the Mac's pref or iOS's
-                    // Dynamic Type body size; derived sizes keep the fixed
-                    // ratios they've always had against it.
-                    .font(.system(size: ctx.fontSize))
-                    .lineSpacing(2)
-                    .tint(ctx.ink) // links inherit the bubble's ink, underlined
+                // A single unstyled run — most messages — skips the
+                // AttributedString build/replay entirely: plain Text lays
+                // out measurably cheaper, and this runs per cell recycle.
+                if children.count == 1, case .text(let s) = children[0] {
+                    Text(s)
+                        .font(.system(size: ctx.fontSize))
+                        .lineSpacing(2)
+                } else {
+                    Text(MessageBubble.inlineText(children, ctx: ctx))
+                        // The reading size comes from \.chatFontSize (web
+                        // parity: style.css --msg-font-size) — the Mac's pref
+                        // or iOS's Dynamic Type body size; derived sizes keep
+                        // the fixed ratios they've always had against it.
+                        .font(.system(size: ctx.fontSize))
+                        .lineSpacing(2)
+                        .tint(ctx.ink) // links inherit the bubble's ink, underlined
+                }
             case .codeBlock(let text, _):
                 // ``` fence — verbatim monospace on the chip background, long
                 // lines scrolling rather than wrapping (.msg .bubble pre).
@@ -714,6 +774,10 @@ public struct MessageBubble: View {
                     Color.clear.frame(width: 1, height: 1)
                 }
             }
+            // Identity-reused on recycle (see AttachmentImage): another
+            // link's resolved card must not render under this URL while the
+            // fresh unfurl runs.
+            .onChange(of: link) { _, _ in preview = nil }
             .task(id: link) { preview = await unfurl(link) }
         }
 
@@ -728,7 +792,15 @@ public struct MessageBubble: View {
                                 } placeholder: {
                                     Color.clear
                                 }
-                                .frame(maxWidth: 280, maxHeight: 150)
+                                // A FIXED slot, not max-caps: the card's
+                                // height must be identical before and after
+                                // the image loads — the measure pass never
+                                // loads images, and a load-dependent height
+                                // is a cell whose card paints over the rows
+                                // below it (the 2026-07-21 App-test-group
+                                // separator overlap: cell 227 vs ideal 366,
+                                // the delta exactly this slot).
+                                .frame(width: 280, height: 150)
                                 .clipped()
                             }
                             VStack(alignment: .leading, spacing: 2) {
@@ -884,6 +956,9 @@ public struct MessageBubble: View {
             .trackingFrame(into: liveFrame)
             .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
             .onTapGesture { onTap?(attachment, liveFrame.rect) }
+            // Identity-reused on recycle (see AttachmentImage): the previous
+            // clip's poster must not survive into another message's card.
+            .onChange(of: attachment.id) { _, _ in poster = nil }
             .task(id: attachment.id) {
                 guard poster == nil, let posterSource else { return }
                 poster = await BlobImageLoader.shared.image(posterSource,
@@ -957,6 +1032,16 @@ public struct MessageBubble: View {
                 // web); everything else keeps the zoom-in lightbox click.
                 if isAnimatedGIF(image) { playing.toggle() }
                 else { onTap?(attachment, image, liveFrame.rect) }
+            }
+            // Feed cells recycle by REUSING this view's identity for a
+            // different message (no per-message .id — the remount was the
+            // scroll cost), so loaded state must reset when the attachment
+            // changes or the previous photo would pass the task's
+            // image == nil guard and stick, wrongly, forever.
+            .onChange(of: attachment.id) { _, _ in
+                image = nil
+                blur = nil
+                playing = !gifsStartPaused()
             }
             .task(id: attachment.id) {
                 guard image == nil, let source else { return }
