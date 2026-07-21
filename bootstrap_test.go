@@ -156,6 +156,187 @@ func TestEnableCollectorTimers(t *testing.T) {
 	}
 }
 
+// TestSyncLinks: the redirector runs on the apex box and nowhere else.
+// enable+restart (never `enable --now`) so the installer's update path
+// re-execs the new binary rather than leaving the old process up; disable
+// --now on every other box so a fleet doesn't carry idle redirectors.
+func TestSyncLinks(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		apex bool
+		want []string
+	}{
+		{"apex box runs it", true, []string{"enable lchat-links", "restart lchat-links"}},
+		{"every other box does not", false, []string{"disable --now lchat-links"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			oldSysctl := systemctl
+			t.Cleanup(func() { systemctl = oldSysctl })
+			var calls []string
+			systemctl = func(args ...string) error {
+				calls = append(calls, strings.Join(args, " "))
+				return nil
+			}
+
+			syncLinks(tc.apex)
+
+			if len(calls) != len(tc.want) {
+				t.Fatalf("systemctl calls = %v, want %v", calls, tc.want)
+			}
+			for i, w := range tc.want {
+				if calls[i] != w {
+					t.Errorf("call %d = %q, want %q", i, calls[i], w)
+				}
+			}
+		})
+	}
+}
+
+// TestSyncLinksSurvivesFailure: short links are one optional service, so a box
+// that can't drive the unit must still finish bootstrapping rather than die().
+func TestSyncLinksSurvivesFailure(t *testing.T) {
+	oldSysctl := systemctl
+	t.Cleanup(func() { systemctl = oldSysctl })
+	systemctl = func(args ...string) error { return os.ErrPermission }
+
+	syncLinks(true)  // must return normally rather than exiting
+	syncLinks(false) // ditto for the disable path
+}
+
+// TestLinksRouted: the registry is what decides whether this box is the apex,
+// and it is matched on the SOCKET, not a hostname — that is what lets the same
+// code recognise 11ch.at in production and dev.11ch.at on the dev mesh without
+// either being named here.
+//
+// It is also what makes re-running bootstrap safe: the apex box keeps its
+// route, so a later plain `bootstrap` sees routed and leaves short links up,
+// instead of silently switching them off the way a flag-keyed design would.
+func TestLinksRouted(t *testing.T) {
+	newRegistry := func(t *testing.T, routes ...Route) string {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "registry.db")
+		reg, err := openRegistry(path)
+		if err != nil {
+			t.Fatalf("open registry: %v", err)
+		}
+		for _, rt := range routes {
+			if err := reg.upsert(rt); err != nil {
+				t.Fatalf("seed %s: %v", rt.Host, err)
+			}
+		}
+		return path
+	}
+
+	t.Run("no routes at all", func(t *testing.T) {
+		if linksRouted(newRegistry(t)) {
+			t.Error("an empty registry must not read as the apex")
+		}
+	})
+
+	t.Run("instances only", func(t *testing.T) {
+		path := newRegistry(t,
+			Route{Host: "a.example.com", Kind: "instance", Socket: "/run/lchat/a.example.com.sock", Status: "ready"},
+			Route{Host: "home.example.com", Kind: "service", Socket: "/run/lchat/home.sock", Status: "ready"},
+		)
+		if linksRouted(path) {
+			t.Error("a box with instances and other services must not read as the apex")
+		}
+	})
+
+	t.Run("production apex", func(t *testing.T) {
+		path := newRegistry(t,
+			Route{Host: "a.example.com", Kind: "instance", Socket: "/run/lchat/a.example.com.sock", Status: "ready"},
+			Route{Host: "11ch.at", Kind: "service", Socket: linksSocket, Status: "ready"},
+		)
+		if !linksRouted(path) {
+			t.Error("a route pointing at the links socket means this box IS the apex")
+		}
+	})
+
+	t.Run("dev apex — recognised without being named", func(t *testing.T) {
+		path := newRegistry(t, Route{Host: "dev.11ch.at", Kind: "service", Socket: linksSocket, Status: "ready"})
+		if !linksRouted(path) {
+			t.Error("the apex is identified by socket, so any hostname must work")
+		}
+	})
+
+	t.Run("unreadable registry is not the apex", func(t *testing.T) {
+		// Fail safe: an idle box beats starting a service we couldn't justify.
+		if linksRouted(filepath.Join(t.TempDir(), "nonexistent", "registry.db")) {
+			t.Error("an unreadable registry must not read as the apex")
+		}
+	})
+
+	// The fresh-box case, and the one that actually guards a footgun: /data
+	// exists but the registry does not yet. openRegistry CREATES the database,
+	// and this read runs as root on every plain bootstrap (including every
+	// self-hoster's install.sh) — while the router, running as the lchat user,
+	// creates the registry itself moments earlier. If this read won that race
+	// it would leave a root-owned registry the router cannot write, breaking
+	// all routing on a fresh box. So it must answer "not the apex" WITHOUT
+	// creating anything.
+	t.Run("absent registry is not the apex and is not created", func(t *testing.T) {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "registry.db")
+
+		if linksRouted(path) {
+			t.Error("an absent registry must not read as the apex")
+		}
+
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatalf("read dir: %v", err)
+		}
+		for _, e := range entries {
+			t.Errorf("linksRouted created %s — a read must never create the registry", e.Name())
+		}
+	})
+}
+
+// TestRestartControlUnitsIncludesLinks: the units that exec /opt/lchat/lchat
+// directly (rather than a versioned live symlink) keep their OLD inode until
+// something restarts them, so every one of them must ride the updater's
+// restart pass — otherwise the redirector is the one service that never picks
+// up a new build.
+func TestRestartControlUnitsIncludesLinks(t *testing.T) {
+	oldSysctl := systemctl
+	t.Cleanup(func() { systemctl = oldSysctl })
+	var calls []string
+	systemctl = func(args ...string) error {
+		calls = append(calls, strings.Join(args, " "))
+		return nil
+	}
+
+	restartControlUnits()
+
+	want := []string{
+		"try-restart lchat-control.service",
+		"try-restart lchat-cloud.service",
+		"try-restart lchat-links.service",
+	}
+	if len(calls) != len(want) {
+		t.Fatalf("systemctl calls = %v, want %v", calls, want)
+	}
+	for i, w := range want {
+		if calls[i] != w {
+			t.Errorf("call %d = %q, want %q", i, calls[i], w)
+		}
+	}
+}
+
+// TestLinksUnitShape guards the embedded unit against drift: it must exec the
+// links subcommand on the socket bootstrap's route registration expects, and
+// must NOT carry an EnvironmentFile (it holds no secrets — the reason enabling
+// it everywhere is safe).
+func TestLinksUnitShape(t *testing.T) {
+	if !strings.Contains(unitLinks, "ExecStart=/opt/lchat/lchat links run --socket /run/lchat/links.sock") {
+		t.Error("links unit missing its ExecStart line (socket path is the route contract)")
+	}
+	if strings.Contains(unitLinks, "EnvironmentFile") {
+		t.Error("links unit should carry no EnvironmentFile — it holds no secrets")
+	}
+}
+
 // assertFileMode asserts a file exists with exactly the given permission bits.
 func assertFileMode(t *testing.T, path string, want os.FileMode) {
 	t.Helper()

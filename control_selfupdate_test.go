@@ -156,9 +156,11 @@ func TestControlSelfUpdateHealthyCommits(t *testing.T) {
 	if got, _ := os.ReadFile(self); string(got) != string(newBin) {
 		t.Fatalf("healthy build should stay swapped in: %q", got)
 	}
-	// One restart of each backend, never a second (rollback) round.
-	if n := strings.Count(strings.Join(*calls, ";"), "try-restart"); n != 2 {
-		t.Fatalf("expected exactly 2 restarts (no rollback), got %d: %v", n, *calls)
+	// One restart of each backend, never a second (rollback) round. Counted
+	// against controlBinaryUnits rather than a literal, so adding a unit to the
+	// update path doesn't read as a spurious extra restart here.
+	if n, want := strings.Count(strings.Join(*calls, ";"), "try-restart"), len(controlBinaryUnits); n != want {
+		t.Fatalf("expected exactly %d restarts (no rollback), got %d: %v", want, n, *calls)
 	}
 }
 
@@ -234,8 +236,8 @@ func TestControlSelfUpdateInactiveControldCommits(t *testing.T) {
 		t.Fatalf("good binary must stay committed, not rolled back: %q", got)
 	}
 	joined := strings.Join(*calls, ";")
-	if n := strings.Count(joined, "try-restart"); n != 2 {
-		t.Fatalf("expected exactly 2 restarts (commit, no rollback), got %d: %v", n, *calls)
+	if n, want := strings.Count(joined, "try-restart"), len(controlBinaryUnits); n != want {
+		t.Fatalf("expected exactly %d restarts (commit, no rollback), got %d: %v", want, n, *calls)
 	}
 	if strings.Contains(joined, "lchat-router") {
 		t.Fatalf("router must never restart: %v", *calls)
