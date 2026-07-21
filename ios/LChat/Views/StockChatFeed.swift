@@ -477,6 +477,7 @@ struct StockChatFeed: UIViewControllerRepresentable {
                 // reader is already at the tail — reading history never yanks.
                 pinToBottom(animated: !UIAccessibility.isReduceMotionEnabled)
             }
+            updateJumpVisible()
         }
 
         func reconfigureAll() {
@@ -499,11 +500,25 @@ struct StockChatFeed: UIViewControllerRepresentable {
         func pinToBottom(animated: Bool) {
             guard let cv = collectionView else { return }
             stickToBottom = true
-            if animated { animatingPin = true }
             let target = max(-cv.adjustedContentInset.top,
                              cv.contentSize.height + cv.adjustedContentInset.bottom
                                  - cv.bounds.height)
-            cv.setContentOffset(CGPoint(x: 0, y: target), animated: animated)
+            guard abs(cv.contentOffset.y - target) > 0.5 else { return }
+            if animated {
+                // Our own curve (the old feed's 0.15s ease-out), and a
+                // completion that ALWAYS clears the latch guard — UIKit's
+                // setContentOffset(animated:) never calls its end delegate
+                // for a zero-distance scroll, which stranded the guard and
+                // killed the caret.
+                animatingPin = true
+                UIView.animate(withDuration: 0.15, delay: 0, options: [.curveEaseOut]) {
+                    cv.contentOffset = CGPoint(x: 0, y: target)
+                } completion: { _ in
+                    self.animatingPin = false
+                }
+            } else {
+                cv.contentOffset = CGPoint(x: 0, y: target)
+            }
         }
 
         func scrollTo(id: Int64) {
@@ -517,6 +532,13 @@ struct StockChatFeed: UIViewControllerRepresentable {
         }
 
         func scrollViewDidScroll(_ scrollView: UIScrollView) {
+            updateJumpVisible()
+        }
+
+        // Jump-to-latest visibility, from scroll AND from content changes —
+        // a page landing or a delete shifts the gap without any scroll event,
+        // which left the caret stale.
+        private func updateJumpVisible() {
             let show = gapFromBottom() > 400
             if show != jumpVisible {
                 jumpVisible = show
