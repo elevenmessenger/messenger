@@ -266,6 +266,31 @@ func TestLinksRouted(t *testing.T) {
 			t.Error("an unreadable registry must not read as the apex")
 		}
 	})
+
+	// The fresh-box case, and the one that actually guards a footgun: /data
+	// exists but the registry does not yet. openRegistry CREATES the database,
+	// and this read runs as root on every plain bootstrap (including every
+	// self-hoster's install.sh) — while the router, running as the lchat user,
+	// creates the registry itself moments earlier. If this read won that race
+	// it would leave a root-owned registry the router cannot write, breaking
+	// all routing on a fresh box. So it must answer "not the apex" WITHOUT
+	// creating anything.
+	t.Run("absent registry is not the apex and is not created", func(t *testing.T) {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "registry.db")
+
+		if linksRouted(path) {
+			t.Error("an absent registry must not read as the apex")
+		}
+
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatalf("read dir: %v", err)
+		}
+		for _, e := range entries {
+			t.Errorf("linksRouted created %s — a read must never create the registry", e.Name())
+		}
+	})
 }
 
 // TestRestartControlUnitsIncludesLinks: the units that exec /opt/lchat/lchat

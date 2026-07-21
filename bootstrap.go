@@ -289,7 +289,18 @@ const linksSocket = "/run/lchat/links.sock"
 // A registry we can't read is reported as "not the apex": that is the safe
 // direction (an idle box rather than a service we couldn't justify starting),
 // and on a fresh box the registry legitimately has nothing in it yet.
+//
+// The Stat guard matters more than it looks. openRegistry CREATES the database
+// (sql.Open + migrate's CREATE TABLE IF NOT EXISTS), and this runs on every
+// plain bootstrap — including every self-hoster's install.sh. bootstrap is
+// root, while the router runs as the lchat user and creates the registry
+// itself moments earlier; if this read won that race it would leave a
+// ROOT-OWNED registry the router cannot write, breaking all routing on a
+// fresh box. A read must never be the thing that creates it.
 func linksRouted(registryPath string) bool {
+	if _, err := os.Stat(registryPath); err != nil {
+		return false
+	}
 	reg, err := openRegistry(registryPath)
 	if err != nil {
 		return false
