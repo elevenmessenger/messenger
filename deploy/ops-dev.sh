@@ -406,6 +406,19 @@ provision)
     # route). Helsinki is not the apex, so its bootstrap leaves the redirector
     # disabled — which is the behaviour worth exercising here too.
     if [ "$t" = ie ]; then apexflag="--links-apex $DEV_LINKS_HOST"; else apexflag=""; fi
+
+    # Ordering guard: provision drives flags that only exist in a NEW binary,
+    # and `deploy` is what puts one on the box. Running these in the wrong
+    # order otherwise fails deep inside bootstrap's flag parsing with
+    # "flag provided but not defined", which reads like a bug in this script
+    # rather than a missing step.
+    if ! run 'sudo /opt/lchat/lchat bootstrap -h 2>&1' | grep -q 'links-apex'; then
+      echo "ops dev: ABORT — the binary on $t predates --links-apex." >&2
+      echo "  provision configures the box; deploy is what ships the code. Run:" >&2
+      echo "    ./deploy/ops dev deploy $t" >&2
+      exit 1
+    fi
+
     echo "ops dev: bootstrapping units on $t ($box)${apexflag:+ (as short-link apex $DEV_LINKS_HOST)}"
     run "sudo /opt/lchat/lchat bootstrap --no-update-timer $apexflag"
 
