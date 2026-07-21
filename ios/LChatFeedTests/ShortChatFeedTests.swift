@@ -288,6 +288,9 @@ final class ShortChatFeedTests: XCTestCase {
     // layout. Not an assertion-bound benchmark — the printed number is the
     // regression instrument.
     func testTwoHundredMessageMountCost() {
+        // The test host boots LChatApp, which warms the persisted cache —
+        // start empty so the cold number stays a cold number.
+        FeedHeightCache.store.removeAll()
         var texts: [String] = []
         for i in 0..<200 {
             texts.append(i % 3 == 0 ? Self.elevenReply : "Message number \(i) here")
@@ -323,6 +326,42 @@ final class ShortChatFeedTests: XCTestCase {
                        "cached heights diverge from measured ones")
         XCTAssertLessThan(reopenMs, syncMs / 2 + 30,
                           "re-open did not ride the height cache")
+    }
+
+    // A relaunch must not re-pay the measure pass: the persisted cache
+    // warms from disk and the first open rides it (the device ledger's
+    // 3.1s feed.mount for 201 messages, 2026-07-21).
+    func testHeightCacheSurvivesRelaunch() {
+        FeedHeightCache.store.removeAll()
+        var texts: [String] = []
+        for i in 0..<200 {
+            texts.append(i % 3 == 0 ? Self.elevenReply : "Relaunch row \(i) content")
+        }
+        let model = makeModel(texts: [])
+        mount(model: model)
+        model._testInject(messages: messages(texts))
+        pump(0.3)
+        let contentH = feedCV().contentSize.height
+        FeedHeightCache.flushNow()
+        pump(0.5) // the detached write must land before the "relaunch"
+
+        FeedHeightCache.store.removeAll() // simulate a fresh process
+        FeedHeightCache.warm()
+        let deadline = Date().addingTimeInterval(3)
+        while FeedHeightCache.store.isEmpty, Date() < deadline { pump(0.1) }
+        XCTAssertFalse(FeedHeightCache.store.isEmpty, "warm() merged nothing from disk")
+
+        window.isHidden = true
+        let model2 = makeModel(texts: [])
+        mount(model: model2)
+        let t = Date()
+        model2._testInject(messages: messages(texts))
+        let ms = Int(Date().timeIntervalSince(t) * 1000)
+        pump(0.3)
+        print("RELAUNCH open: sync=\(ms)ms contentH=\(Int(feedCV().contentSize.height))")
+        XCTAssertEqual(feedCV().contentSize.height, contentH, accuracy: 2,
+                       "warmed heights diverge from measured ones")
+        XCTAssertLessThan(ms, 60, "relaunch first open re-measured (\(ms)ms)")
     }
 
     private func allButtons(in v: UIView) -> [UIButton] {

@@ -1256,11 +1256,86 @@ final class FeedMeasuredLayout: UICollectionViewLayout {
 // (content + relation + width + type settings), coordinators are not
 // (they die with their screens). Bounded by a dumb full reset — measures
 // re-fill lazily and correctness never depends on a hit.
+//
+// PERSISTED to Library/Caches across launches: the first open of a
+// 200-message chat is ~200 fresh SwiftUI measurements — 3.1s on a device
+// Debug build (Paul's ledger, 2026-07-21) — and a process-local cache pays
+// that again for every chat on every launch. Heights are pure functions of
+// their key, so the only cross-launch hazard is the CODE changing what a
+// row measures; the stamp (the app binary's mtime) discards the whole file
+// on any new install, so a dev build can never serve heights measured by a
+// different layout. One accepted transient: a link row persisted at its
+// unfurled (grown) height re-opens with the card not yet cached, showing
+// the gap until the unfurl resolves — the same rowGrewLate path that grew
+// it then confirms or corrects it.
 @MainActor
 enum FeedHeightCache {
     static var store: [String: CGFloat] = [:]
+    private static var saveScheduled = false
+
     static func remember(_ key: String, _ h: CGFloat) {
         if store.count > 8000 { store.removeAll(keepingCapacity: true) }
         store[key] = h
+        scheduleSave()
+    }
+
+    // ---- disk persistence ----------------------------------------------
+
+    private static var fileURL: URL {
+        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("feed-heights-v1.json")
+    }
+
+    // The invalidation stamp: any new binary = any possible row-layout
+    // change = start over. Cheap, coarse, and safe by construction.
+    private static var binaryStamp: String {
+        guard let exe = Bundle.main.executableURL,
+              let date = (try? exe.resourceValues(forKeys: [.contentModificationDateKey]))?
+                  .contentModificationDate else { return "unstamped" }
+        return String(Int(date.timeIntervalSince1970))
+    }
+
+    private struct Snapshot: Codable {
+        var stamp: String
+        var heights: [String: CGFloat]
+    }
+
+    /// Kick the disk load at app boot — merges on main well before any
+    /// chat opens, and never blocks the first frame. Fresh measurements
+    /// always win over disk (merge fills gaps only).
+    static func warm() {
+        let url = fileURL
+        let stamp = binaryStamp
+        Task.detached(priority: .utility) {
+            guard let data = try? Data(contentsOf: url),
+                  let snap = try? JSONDecoder().decode(Snapshot.self, from: data),
+                  snap.stamp == stamp else { return }
+            await MainActor.run {
+                store.merge(snap.heights) { current, _ in current }
+            }
+        }
+    }
+
+    private static func scheduleSave() {
+        guard !saveScheduled else { return }
+        saveScheduled = true
+        Task { @MainActor in
+            // Debounce past the measure burst a thread-open produces.
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            saveScheduled = false
+            flushNow()
+        }
+    }
+
+    /// Write the current store out (also the test hook — persistence must
+    /// be checkable without waiting out the debounce).
+    static func flushNow() {
+        let snap = Snapshot(stamp: binaryStamp, heights: store)
+        let url = fileURL
+        Task.detached(priority: .utility) {
+            if let data = try? JSONEncoder().encode(snap) {
+                try? data.write(to: url, options: .atomic)
+            }
+        }
     }
 }

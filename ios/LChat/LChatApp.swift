@@ -14,6 +14,10 @@ struct LChatApp: App {
         // Sockets heartbeat "active" while the app is frontmost (presence +
         // push suppression) — wired per platform because LChatCore can't see UIKit.
         ChatSocket.appIsActive = { UIApplication.shared.applicationState == .active }
+        // Start the row-height cache's disk load now, off-main — merged long
+        // before the first chat opens, so first opens skip the measure pass
+        // that cost seconds on device (see FeedHeightCache).
+        FeedHeightCache.warm()
     }
 
     var body: some Scene {
