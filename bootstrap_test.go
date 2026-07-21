@@ -324,6 +324,37 @@ func TestRestartControlUnitsIncludesLinks(t *testing.T) {
 	}
 }
 
+// TestSetUpdateTimer: the off path must DISABLE, not merely skip enabling. A
+// box bootstrapped normally once already has the timer on, and on the dev mesh
+// an updater pass would replace unmerged code with the current stable build —
+// so the end state has to follow the flag, not the box's history.
+func TestSetUpdateTimer(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		on   bool
+		want string
+	}{
+		{"on enables", true, "enable --now lchat-update.timer"},
+		{"off disables", false, "disable --now lchat-update.timer"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			oldSysctl := systemctl
+			t.Cleanup(func() { systemctl = oldSysctl })
+			var calls []string
+			systemctl = func(args ...string) error {
+				calls = append(calls, strings.Join(args, " "))
+				return nil
+			}
+
+			setUpdateTimer(tc.on)
+
+			if len(calls) != 1 || calls[0] != tc.want {
+				t.Errorf("systemctl calls = %v, want [%q]", calls, tc.want)
+			}
+		})
+	}
+}
+
 // TestLinksUnitShape guards the embedded unit against drift: it must exec the
 // links subcommand on the socket bootstrap's route registration expects, and
 // must NOT carry an EnvironmentFile (it holds no secrets — the reason enabling

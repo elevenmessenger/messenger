@@ -274,6 +274,30 @@ func enableCollectorTimers() {
 	}
 }
 
+// setUpdateTimer turns the hourly auto-updater on or off, and is deliberately
+// two-sided rather than a "skip enabling" flag.
+//
+// Some boxes must NEVER track a release channel — the dev mesh runs unmerged
+// code, so an updater pass would quietly replace it with the current stable
+// build. Today that invariant is held only by the timer happening to be
+// disabled, which a single full `bootstrap` would silently undo. Skipping the
+// enable would not be enough either: a box that was bootstrapped normally once
+// already has the timer on, and a later `--no-update-timer` run must fix that
+// rather than leave it. So the off path disables explicitly, making the end
+// state a property of the flag instead of a property of the box's history.
+func setUpdateTimer(on bool) {
+	if on {
+		if err := systemctl("enable", "--now", "lchat-update.timer"); err != nil {
+			die("bootstrap: enable update timer: %v", err)
+		}
+		return
+	}
+	if err := systemctl("disable", "--now", "lchat-update.timer"); err != nil {
+		die("bootstrap: disable update timer: %v (this box must not auto-update — refusing to finish in an unknown state)", err)
+	}
+	fmt.Println("bootstrap: auto-update timer DISABLED (--no-update-timer) — this box will not track a release channel")
+}
+
 // linksSocket is where the redirector listens — the contract between
 // lchat-links.service's ExecStart and the registry route that fronts it.
 const linksSocket = "/run/lchat/links.sock"
@@ -414,6 +438,7 @@ func runBootstrap(args []string) {
 	noStart := fs.Bool("no-start", false, "install units but don't enable/start the router")
 	collectorsOnly := fs.Bool("collectors-only", false, "refresh ONLY the status collectors (scripts, units, viewer pages) + enable their timers — no service user, no control token, no router restart")
 	linksApex := fs.String("links-apex", "", "make this box the short-link apex for this host (starts the redirector and routes the host at it); without it, a box that isn't already routed as the apex doesn't run the redirector at all")
+	noUpdateTimer := fs.Bool("no-update-timer", false, "ensure the hourly auto-updater is DISABLED instead of enabled (for boxes that must never track a release channel, e.g. the dev mesh)")
 	_ = fs.Parse(args)
 
 	// --collectors-only is the no-root-shell refresh path: with the fleet
@@ -497,9 +522,7 @@ func runBootstrap(args []string) {
 	if err := systemctl("restart", "lchat-router"); err != nil {
 		die("bootstrap: start router: %v", err)
 	}
-	if err := systemctl("enable", "--now", "lchat-update.timer"); err != nil {
-		die("bootstrap: enable update timer: %v", err)
-	}
+	setUpdateTimer(!*noUpdateTimer)
 	// Short links: --links-apex declares this box the apex (and records that in
 	// the registry); otherwise converge to whatever the registry already says,
 	// so a re-run neither turns a live apex off nor starts the redirector on a
@@ -514,6 +537,10 @@ func runBootstrap(args []string) {
 	// enable their 5-minute timers (safe everywhere — a pass with no /data/status.env
 	// creds is a near no-op).
 	enableCollectorTimers()
-	fmt.Println("bootstrap: router installed and started (auto-update + status-collector timers enabled)")
+	autoUpdate := "auto-update"
+	if *noUpdateTimer {
+		autoUpdate = "NO auto-update"
+	}
+	fmt.Printf("bootstrap: router + links installed and started (%s; status-collector timers enabled)\n", autoUpdate)
 	fmt.Println("  next: lchat add-instance <host>")
 }
