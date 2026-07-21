@@ -1,0 +1,9 @@
+{
+  "date": "2026-07-21",
+  "operator": "Paul Campbell",
+  "window": "13:21–13:22 UTC",
+  "why": "Copied the freshly-accrued carbon tally (web/status/carbon.json) into the box's status-pages dir for the 5-minute publisher.",
+  "refs": [
+    1231
+  ]
+}
