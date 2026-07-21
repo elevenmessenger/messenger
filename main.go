@@ -121,7 +121,8 @@ type Server struct {
 	// worst re-notifies once, and the queue itself is the durable record.
 	reportPushMu   sync.Mutex
 	lastReportPush time.Time
-	// inflight de-duplicates concurrent unfurls of the same URL.
+	// inflight coalesces concurrent unfurls of the same URL+language: one
+	// fetch runs, the rest wait on its *previewFlight for the shared result.
 	inflight sync.Map
 	// active tracks the last time each device token reported being open + focused
 	// (token -> unix seconds); activeUsers rolls that up per owner (user id -> unix
@@ -3089,18 +3090,30 @@ func (s *Server) unfurl(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.fetchAndCachePreview(norm, lang))
 }
 
+// previewFlight is one in-progress unfurl; concurrent requests for the same
+// URL+language wait on done and share pv rather than fetching again.
+type previewFlight struct {
+	done chan struct{}
+	pv   LinkPreview
+}
+
 // fetchAndCachePreview fetches+stores a preview, ensuring only one fetch per
-// URL+language runs at a time. Concurrent callers get whatever is currently
-// cached.
+// URL+language runs at a time. Concurrent callers WAIT for that fetch and get
+// its result — answering them with an empty stub instead is why a recipient
+// (whose render of a just-posted link races the poster's synchronous fetch)
+// never saw a card the poster did. The wait is bounded by fetchOG's timeout.
 func (s *Server) fetchAndCachePreview(norm, lang string) LinkPreview {
 	flightKey := previewCacheKey(lang, norm)
-	if _, busy := s.inflight.LoadOrStore(flightKey, true); busy {
-		if pv, ok, _ := s.db.getLinkPreview(norm, lang); ok {
-			return pv
-		}
-		return LinkPreview{URL: norm}
+	f := &previewFlight{done: make(chan struct{})}
+	if cur, busy := s.inflight.LoadOrStore(flightKey, f); busy {
+		flight := cur.(*previewFlight)
+		<-flight.done
+		return flight.pv
 	}
-	defer s.inflight.Delete(flightKey)
+	defer func() {
+		s.inflight.Delete(flightKey)
+		close(f.done)
+	}()
 
 	pv, err := fetchOG(norm, lang)
 	if err != nil {
@@ -3109,6 +3122,7 @@ func (s *Server) fetchAndCachePreview(norm, lang string) LinkPreview {
 	pv.URL = norm
 	pv.FetchedAt = time.Now().Unix()
 	_ = s.db.putLinkPreview(pv, lang)
+	f.pv = pv
 	return pv
 }
 

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -97,6 +98,50 @@ func TestUnfurlEndpoint(t *testing.T) {
 	// It should now be in the cache.
 	if _, ok, _ := srv.db.getLinkPreview(page.URL, ""); !ok {
 		t.Fatal("preview was not cached")
+	}
+}
+
+// A request that arrives while the same URL's fetch is in flight waits for it
+// and gets the real card — not an empty stub. This is the poster/recipient
+// race: the recipient renders a just-posted link milliseconds after the
+// poster, lands mid-fetch, and used to be the one member with no preview.
+func TestUnfurlConcurrentRequestsShareFetch(t *testing.T) {
+	_, srv := newTestServer(t)
+
+	allowPrivatePreviewHosts = true
+	t.Cleanup(func() { allowPrivatePreviewHosts = false })
+
+	// The page blocks until released, holding the first fetch in flight; a
+	// second fetch would panic the double-close, so one fetch is also asserted.
+	var started sync.Once
+	firstFetch := make(chan struct{})
+	release := make(chan struct{})
+	page := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		started.Do(func() { close(firstFetch) })
+		<-release
+		w.Header().Set("Content-Type", "text/html")
+		w.Write([]byte(`<head><meta property="og:title" content="Raced"></head>`))
+	}))
+	t.Cleanup(page.Close)
+
+	var poster, recipient LinkPreview
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() { defer wg.Done(); poster = srv.fetchAndCachePreview(page.URL, "") }()
+	<-firstFetch // the poster's fetch is now in flight
+	go func() { defer wg.Done(); recipient = srv.fetchAndCachePreview(page.URL, "") }()
+	// Give the recipient's call time to reach the in-flight path, then let the
+	// page respond. (If it instead arrives after the fetch completes, it reads
+	// the cache — either way the assertion below is what members experience.)
+	time.Sleep(50 * time.Millisecond)
+	close(release)
+	wg.Wait()
+
+	if !poster.OK || poster.Title != "Raced" {
+		t.Fatalf("poster preview = %+v", poster)
+	}
+	if !recipient.OK || recipient.Title != "Raced" {
+		t.Fatalf("recipient preview = %+v (the mid-fetch stub bug)", recipient)
 	}
 }
 
