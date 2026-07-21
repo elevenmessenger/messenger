@@ -256,7 +256,11 @@ const disc = document.createElement("button");
       return;
     }
 
-    if (!others.length) {
+    // Nobody else here yet: the people picker has nothing to offer, so show
+    // the invite empty state — EXCEPT in group mode with the instance key,
+    // where an open group can start with just its creator; fall through to
+    // the real group view (name, Open toggle, create).
+    if (!others.length && !(mode === "group" && instanceKey)) {
       const p = document.createElement("p");
       p.className = "sub";
       if (verbs.inviteAllowed()) {
@@ -396,6 +400,8 @@ const disc = document.createElement("button");
     const filter = document.createElement("input");
     filter.placeholder = "Search";
     filter.className = "sheet-input";
+    // A search box over nobody (the solo open-group path) is just confusing.
+    if (!others.length) filter.style.display = "none";
     card.appendChild(filter);
 
     const list = document.createElement("div");
