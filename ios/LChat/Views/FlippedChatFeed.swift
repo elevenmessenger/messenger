@@ -837,55 +837,66 @@ struct FeedMessageRow: View {
     var body: some View {
         let sep = timeSeparator(at: message.at, previous: previous?.at)
         let startsRun = sep != nil || !ChatFeedModel.sameSender(previous, message)
-        return VStack(spacing: 0) {
-            if let sep {
+        // The wrapper VStack exists only when a separator does — a one-child
+        // stack still runs the whole StackLayout pass per recycle (the
+        // profile pad's hot path), and most rows carry no separator.
+        if let sep {
+            VStack(spacing: 0) {
                 separator(sep, at: message.at)
+                rowBody(startsRun: startsRun)
             }
-            if message.action {
-                Text(message.text)
-                    .font(.system(size: 13))
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 3)
-                    .padding(.horizontal, 14)
-            } else if hooks.foldsAsMuted(message) {
-                // A muted member's message (#578): the quiet stub, revealed
-                // per-message for the session. Always a "them" row.
-                HStack(spacing: 0) {
-                    MutedMessageStub { hooks.revealMuted(message.id) }
-                    Spacer(minLength: 40)
-                }
+        } else {
+            rowBody(startsRun: startsRun)
+        }
+    }
+
+    @ViewBuilder private func rowBody(startsRun: Bool) -> some View {
+        if message.action {
+            Text(message.text)
+                .font(.system(size: 13))
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 3)
+                .padding(.horizontal, 14)
+        } else if hooks.foldsAsMuted(message) {
+            // A muted member's message (#578): the quiet stub, revealed
+            // per-message for the session. Always a "them" row.
+            MutedMessageStub { hooks.revealMuted(message.id) }
+                .padding(.trailing, 40)
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(EdgeInsets(top: startsRun ? 10 : 3, leading: 12,
                                     bottom: 3, trailing: 12))
-            } else {
-                bubbleRow(startsRun: startsRun)
-            }
+        } else {
+            bubbleRow(startsRun: startsRun)
         }
     }
 
     private func bubbleRow(startsRun: Bool) -> some View {
-        HStack(spacing: 0) {
-            if message.mine { Spacer(minLength: 40) }
-            MessageBubble(message: message, showSender: hooks.isGroup && startsRun,
-                          senderName: hooks.senderName(message),
-                          theme: .named(hooks.themeName),
-                          onJump: hooks.onJump,
-                          onOpenThread: hooks.onOpenThread,
-                          blobSource: hooks.blobSource,
-                          onImageTap: hooks.onImageTap,
-                          onFileTap: hooks.onFileTap,
-                          onVideoTap: hooks.onVideoTap,
-                          downloading: interaction.blobDownload,
-                          // The UIKit list owns the long-press menu (the
-                          // coordinator's context-menu delegate); a SwiftUI
-                          // .contextMenu in hosted cells never fired.
-                          actions: nil,
-                          unfurl: hooks.unfurl,
-                          peekUnfurl: hooks.peekUnfurl)
-                .environment(\.chatFontSize, hooks.chatFontSize)
-            if !message.mine { Spacer(minLength: 40) }
-        }
+        MessageBubble(message: message, showSender: hooks.isGroup && startsRun,
+                      senderName: hooks.senderName(message),
+                      theme: .named(hooks.themeName),
+                      onJump: hooks.onJump,
+                      onOpenThread: hooks.onOpenThread,
+                      blobSource: hooks.blobSource,
+                      onImageTap: hooks.onImageTap,
+                      onFileTap: hooks.onFileTap,
+                      onVideoTap: hooks.onVideoTap,
+                      downloading: interaction.blobDownload,
+                      // The UIKit list owns the long-press menu (the
+                      // coordinator's context-menu delegate); a SwiftUI
+                      // .contextMenu in hosted cells never fired.
+                      actions: nil,
+                      unfurl: hooks.unfurl,
+                      peekUnfurl: hooks.peekUnfurl)
+            .environment(\.chatFontSize, hooks.chatFontSize)
+        // The far-side gap + speaking-side alignment as two unary layout
+        // nodes instead of HStack + Spacers: the profile pad's hot stacks
+        // were StackLayout.sizeThatFits recursion — every stack/spacer is
+        // a level, and this runs on every cell recycle (2026-07-21).
+        .padding(message.mine ? .leading : .trailing, 40)
+        .frame(maxWidth: .infinity,
+               alignment: message.mine ? .trailing : .leading)
         // Web-parity breathing room: a touch more air between bubbles,
         // more still at run starts.
         .padding(EdgeInsets(top: startsRun ? 10 : 3, leading: 12,

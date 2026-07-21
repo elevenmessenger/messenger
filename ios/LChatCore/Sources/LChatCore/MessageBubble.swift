@@ -183,7 +183,36 @@ public struct MessageBubble: View {
     }
 
 
+    // The common case — plain text, no chrome around the bubble at all —
+    // renders WITHOUT the wrapper VStack and tag scaffolding. The profile
+    // pad's hot stacks were almost entirely StackLayout.sizeThatFits
+    // recursion (release SwiftUICore, so device Release pays it too), and
+    // every stack level costs on every cell recycle; most feed rows are
+    // exactly this shape.
+    private var isSimpleText: Bool {
+        message.attachments.isEmpty
+            && message.reply == nil
+            && message.reactions.isEmpty
+            && !message.edited
+            && message.replyCount == 0
+            && message.raw.warn != true
+            && message.raw.card == nil
+            && !(showSender && !message.mine)
+            && !message.text.isEmpty
+            && Self.cachedFirstLink(message.text) == nil
+    }
+
     public var body: some View {
+        if isSimpleText {
+            bubble
+                .modifier(ActionsChrome(owner: self))
+        } else {
+            fullBody
+                .modifier(ActionsChrome(owner: self))
+        }
+    }
+
+    private var fullBody: some View {
         VStack(alignment: message.mine ? .trailing : .leading, spacing: 3) {
             if showSender, !message.mine, !(senderName ?? message.name).isEmpty {
                 Text(senderName ?? message.name)
@@ -270,41 +299,37 @@ public struct MessageBubble: View {
         // quiet timestamp beside the bubble. On the Mac the menu is a real
         // NSMenu via a catcher that lets left events through, so drag-to-select
         // still works on bubble text; elsewhere it's a SwiftUI context menu.
-        #if canImport(AppKit) && !targetEnvironment(macCatalyst)
-        .overlay {
-            if let actions, !message.action {
-                MessageRightClick(actions: actions, mine: message.mine, timestamp: hoverTime)
-            }
-        }
-        #else
-        // Attached ONLY when this surface offers actions: the iOS feed passes
-        // nil (its UIKit list owns the long-press menu), and installing the
-        // context-menu interaction anyway cost ~1ms on every cell recycle —
-        // pure scroll-path waste for a menu that could never show. The
-        // thread view and any other actions-bearing surface keep it.
-        .modifier(TouchContextMenu(owner: self))
-        #endif
     }
 
-    #if canImport(UIKit)
-    // The touch context menu, conditional on actions existing at all. The
-    // preview shape hugs the bubble — without it UIKit snapshots the whole
-    // row stack (bubble + reactions + preview card) and flashes a rectangular
-    // background around them while the menu opens.
-    private struct TouchContextMenu: ViewModifier {
+    // The action chrome, attached ONLY when this surface offers actions:
+    // the iOS feed passes nil (its UIKit list owns the long-press menu),
+    // and installing the interaction anyway cost ~1ms on every cell
+    // recycle — pure scroll-path waste for a menu that could never show.
+    // The thread view and any other actions-bearing surface keep it. On
+    // the Mac it's the MessageRightClick overlay; on touch, the context
+    // menu whose preview shape hugs the bubble — without that shape UIKit
+    // snapshots the whole row stack (bubble + reactions + preview card)
+    // and flashes a rectangular background while the menu opens.
+    private struct ActionsChrome: ViewModifier {
         let owner: MessageBubble
         func body(content: Content) -> some View {
             if let actions = owner.actions, !owner.message.action {
+                #if canImport(AppKit) && !targetEnvironment(macCatalyst)
+                content.overlay {
+                    MessageRightClick(actions: actions, mine: owner.message.mine,
+                                      timestamp: owner.hoverTime)
+                }
+                #else
                 content
                     .contentShape(.contextMenuPreview,
                                   RoundedRectangle(cornerRadius: 18, style: .continuous))
                     .contextMenu { owner.menuItems(actions) }
+                #endif
             } else {
                 content
             }
         }
     }
-    #endif
 
     // The Messages-inspired context menu: the reaction row up top (a palette
     // ControlGroup renders the six-emoji allowlist as a Tapback-style row),
@@ -543,14 +568,23 @@ public struct MessageBubble: View {
         var body: some View {
             switch block {
             case .p(let children):
-                Text(MessageBubble.inlineText(children, ctx: ctx))
-                    // The reading size comes from \.chatFontSize (web parity:
-                    // style.css --msg-font-size) — the Mac's pref or iOS's
-                    // Dynamic Type body size; derived sizes keep the fixed
-                    // ratios they've always had against it.
-                    .font(.system(size: ctx.fontSize))
-                    .lineSpacing(2)
-                    .tint(ctx.ink) // links inherit the bubble's ink, underlined
+                // A single unstyled run — most messages — skips the
+                // AttributedString build/replay entirely: plain Text lays
+                // out measurably cheaper, and this runs per cell recycle.
+                if children.count == 1, case .text(let s) = children[0] {
+                    Text(s)
+                        .font(.system(size: ctx.fontSize))
+                        .lineSpacing(2)
+                } else {
+                    Text(MessageBubble.inlineText(children, ctx: ctx))
+                        // The reading size comes from \.chatFontSize (web
+                        // parity: style.css --msg-font-size) — the Mac's pref
+                        // or iOS's Dynamic Type body size; derived sizes keep
+                        // the fixed ratios they've always had against it.
+                        .font(.system(size: ctx.fontSize))
+                        .lineSpacing(2)
+                        .tint(ctx.ink) // links inherit the bubble's ink, underlined
+                }
             case .codeBlock(let text, _):
                 // ``` fence — verbatim monospace on the chip background, long
                 // lines scrolling rather than wrapping (.msg .bubble pre).

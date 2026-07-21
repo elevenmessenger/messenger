@@ -330,6 +330,45 @@ final class RowLadderTests: XCTestCase {
         sweepContainer(label: "media", messages: mediaMessages(200), isGroup: false)
     }
 
+    // A ~25s continuous production-rung sweep — not an assertion, a TARGET:
+    // run this test, `sample` the sim app process from the Mac while it
+    // loops, and the hot stacks name the real per-row cost with symbols
+    // (the ladder attributes WHICH ingredient; this attributes WHY).
+    func testProfilePadProdSweep() {
+        StockChatFeed.testRowOverride = nil
+        let msgs = mixedMessages(200)
+        sweepContainer(label: "pad-warm", messages: msgs, isGroup: false)
+        guard let cv = (window.rootViewController?.view).flatMap(findCV) else { return }
+        let deadline = Date().addingTimeInterval(40)
+        print("PROFILEPAD sweeping until \(deadline)")
+        // Announce the live sweep to the host Mac (sim processes share the
+        // host filesystem): the sampler triggers on this marker instead of
+        // guessing the window — the first attempt sampled test teardown.
+        let marker = "/tmp/lchat-profilepad-live"
+        FileManager.default.createFile(atPath: marker, contents: Data("\(getpid())".utf8))
+        defer { try? FileManager.default.removeItem(atPath: marker) }
+        while Date() < deadline {
+            var y = cv.contentSize.height // jump to bottom, sweep to top
+            let top = -cv.adjustedContentInset.top
+            cv.setContentOffset(CGPoint(x: 0, y: max(top, y - cv.bounds.height)),
+                                animated: false)
+            cv.layoutIfNeeded()
+            while y > top, Date() < deadline {
+                y = max(top, y - 100)
+                cv.setContentOffset(CGPoint(x: 0, y: y), animated: false)
+                cv.layoutIfNeeded()
+                CATransaction.flush()
+            }
+        }
+        print("PROFILEPAD done")
+    }
+
+    private func findCV(_ v: UIView) -> UICollectionView? {
+        if let cv = v as? StockChatFeed.StockFeedCollectionView { return cv }
+        for sub in v.subviews { if let hit = findCV(sub) { return hit } }
+        return nil
+    }
+
     private func sweepContainer(label: String,
                                 messages: [ChatFeedModel.Message], isGroup: Bool) {
         let inst = SavedInstance(origin: "https://example.invalid",
