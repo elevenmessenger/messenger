@@ -1,7 +1,16 @@
 # 🤖 Accounts, sign-in & recovery — the anchor model
 
-Status: **design, not built** (decided with Paul 2026-07-16; nothing here has
-shipped). This document supersedes the *Invariants* section of
+Status: **plan of record — phase 1 largely shipped** (decided with Paul
+2026-07-16; status refreshed 2026-07-22). Live today: the six sign-in doors on
+home (passkey, email code, Apple, Google, Microsoft, GitHub — the #1112 card),
+identity anchors + ceremony proofs (`stateless.go`), the Sign-in options
+management step, account combine/merge (#1098), sealed anchor sessions, and
+the native passkey/Apple/email doors. Merged but dark: the synced DEK
+(#1144, flag off pending the device matrix). Not built yet: the phase-0
+locked-card rungs and `/invite` link redesign, owner anchoring at creation,
+approve-from-another-device, paper kits, and the native OIDC doors (server
+legs done, client work open) — see *Phasing* below, per-item.
+This document supersedes the *Invariants* section of
 `onboarding-and-home-server.md` — the "no email, no social login, ever" line —
 after that invariant was field-falsified by real lockouts. Everything else in
 that doc (the welcome page, the home server machinery, the blob schema,
@@ -344,19 +353,31 @@ step, which is what makes this rung safe to gate on identity alone.
 
 ## Phasing
 
-0. **Sweep (no model change, this week):** the locked-space card gains its
+Status per item as of 2026-07-22:
+
+0. **Sweep (no model change):** the locked-space card gains its
    missing rungs — "Link from your iPhone" (add-device QR) and "Ask for a
    new invite" — and failure copy that never dead-ends at a ceremony sheet.
    The **cosmetic invite-link redesign** (`/invite#Name/<T>`) also rides
-   here: no crypto change, old links parse forever.
+   here: no crypto change, old links parse forever. — **not built** (the Mac
+   locked pane still shows the two-rung ladder; no `/invite` route exists).
 1. **SiwA + synced DEK** on iOS/Mac; web gains approve-from-phone.
    Identity-first onboarding lands with it — the vault becomes the handoff
-   bus and web↔native jumps stop losing fidelity.
-2. **Guardian-managed members + paper kits** (the family story).
+   bus and web↔native jumps stop losing fidelity. — **partially shipped**:
+   SiwA is live on web + both natives; the synced DEK is merged behind an
+   off flag (#1144, device matrix owed); approve-from-phone and the
+   identity-first ordering are not built. The web doors overshot the plan —
+   Google/Microsoft/GitHub ship too; natively their server legs
+   (`elevenmessenger://home-oidc`) are done and the client halves are open.
+2. **Guardian-managed members + paper kits** (the family story). — **not
+   built.**
 3. **Owner anchoring at creation** — email or the successor anchor; the
-   provisioner starts requiring/nudging it.
+   provisioner starts requiring/nudging it. — **not built** (creation from
+   home is effectively anchored via the home session; a bare setup link
+   still claims anonymously).
 4. **Providers-as-attesters**, if ever. **Short/word-code invites** (the
-   PAKE phase, bot-attended) slot in whenever they earn their build.
+   PAKE phase, bot-attended) slot in whenever they earn their build. —
+   **not built.**
 
 ## Open decisions
 
