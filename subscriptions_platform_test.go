@@ -8,7 +8,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -73,10 +72,11 @@ func TestManagedCheckoutIsDestinationCharge(t *testing.T) {
 		t.Fatalf("checkout: %q, %v", u, err)
 	}
 	f := *captured
-	// The structural 89/11 split, and no application fee anywhere.
+	// The structural split at the suggested 11: 89% transfers, no
+	// application fee anywhere.
 	if f.Get("subscription_data[transfer_data][destination]") != "acct_express_1" ||
-		f.Get("subscription_data[transfer_data][amount_percent]") != managedTransferPercent {
-		t.Errorf("transfer_data = %v, want acct_express_1 at %s%%", f, managedTransferPercent)
+		f.Get("subscription_data[transfer_data][amount_percent]") != "89" {
+		t.Errorf("transfer_data = %v, want acct_express_1 at 89%%", f)
 	}
 	for k := range f {
 		if strings.Contains(k, "application_fee") {
@@ -91,9 +91,30 @@ func TestManagedCheckoutIsDestinationCharge(t *testing.T) {
 	if len(*headers) != 0 {
 		t.Errorf("Stripe-Account header sent on a platform call: %v", *headers)
 	}
-	// The constants can't drift apart.
-	if managedTransferPercent != fmt.Sprintf("%d", 100-managedKeepPercent) {
-		t.Errorf("managedTransferPercent %s ≠ 100 − %d", managedTransferPercent, managedKeepPercent)
+}
+
+// The commission is pay-what-you-want within [5.5, 11]: the config picks,
+// out-of-range clamps, garbage falls back to the suggested 11.
+func TestManagedCommissionRange(t *testing.T) {
+	_, srv := newTestServer(t)
+	p := newTestPlatform(t, srv, "http://unused")
+	for cfg, want := range map[string]string{
+		"":     "89",   // unset → suggested 11
+		"11":   "89",   // explicit suggestion
+		"5.5":  "94.5", // the floor
+		"8":    "92",   // anywhere between
+		"3":    "94.5", // below the floor clamps up
+		"50":   "89",   // above the range clamps to 11
+		"junk": "89",   // unparseable → suggested, never a freebie
+	} {
+		if cfg != "" {
+			if err := srv.db.setConfig("managed_commission_pct", cfg); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := p.managedTransferPercent(); got != want {
+			t.Errorf("commission %q → transfer %s, want %s", cfg, got, want)
+		}
 	}
 }
 

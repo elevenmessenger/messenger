@@ -22,17 +22,34 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 )
 
-// The platform keeps 11 points of every managed charge — processing fees come
-// out of ours, never the admin's. The transfer percent is its complement;
-// the two constants must always sum to 100.
+// The platform's managed commission is pay-what-you-want within a range
+// (docs/managed-payments.md): the admin picks 5.5–11%, suggested 11, and
+// processing fees come out of ours, never theirs. The choice lives in the
+// space config (managed_commission_pct, written by the phase-2 UI); the
+// transfer percent is its complement. The floor is roughly our cost line —
+// small tickets on international cards can dip under it, priced in.
 const (
-	managedKeepPercent     = 11
-	managedTransferPercent = "89"
+	managedKeepDefaultPct = 11.0
+	managedKeepMinPct     = 5.5
 )
+
+// managedTransferPercent resolves this space's chosen commission to the
+// amount_percent Stripe gets: 100 − clamp(choice, 5.5, 11), so "89"…"94.5".
+// Unset or unparseable → the suggested 11 ("89") — never a silent freebie.
+func (p *stripePlatform) managedTransferPercent() string {
+	keep := managedKeepDefaultPct
+	if v, _, _ := p.db.getConfig("managed_commission_pct"); v != "" {
+		if f, err := strconv.ParseFloat(v, 64); err == nil {
+			keep = min(max(f, managedKeepMinPct), managedKeepDefaultPct)
+		}
+	}
+	return strconv.FormatFloat(100-keep, 'f', -1, 64)
+}
 
 // stripePlatform is the managed-payments provider: same PayProvider seam as
 // stripeConnect, but every call runs on the platform account (no
@@ -123,7 +140,7 @@ func (p *stripePlatform) Checkout(ctx context.Context, r CheckoutReq) (string, e
 	// Express account; the platform's 11 points (and Stripe's fees, out of
 	// them) stay behind. No application fee — the transfer IS the split.
 	form.Set("subscription_data[transfer_data][destination]", acct)
-	form.Set("subscription_data[transfer_data][amount_percent]", managedTransferPercent)
+	form.Set("subscription_data[transfer_data][amount_percent]", p.managedTransferPercent())
 	// Routing metadata, plus the space binding: platform-account webhooks
 	// carry every managed space's events, so each instance stamps its own
 	// Express account id and ParseWebhook drops the rest.
