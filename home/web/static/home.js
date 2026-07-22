@@ -37,7 +37,7 @@ import {
 } from "/static/serverlist.js";
 import { mountFader } from "/static/fader.js";
 import {
-  githubClientId, platformDefault, primaryDoor, appleAuthorizeURL, OIDC_WEB,
+  githubClientId, primaryDoor, appleAuthorizeURL, OIDC_WEB,
 } from "/static/doors.js";
 import { startHomeLoader, finishHomeLoader } from "/static/bootscene.js";
 import { BANDS, bandName, bandsOffered, tierForBand, regionCurrency, approxLocal, capNote } from "/static/fx.js";
@@ -261,7 +261,7 @@ const DOORS = {
   github: false,    // set below — lit by the page's per-instance client id
 };
 DOORS.github = !!githubClientId();
-// (platformDefault / primaryDoor moved to doors.js — shared with the enroll
+// (primaryDoor / platformDefault moved to doors.js — shared with the enroll
 // card, which composes the same choice from this same registry shape.)
 
 // composeCard arranges the main card: exactly ONE door — last-used when

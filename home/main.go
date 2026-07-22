@@ -575,9 +575,10 @@ func (s *Server) serveAASA(w http.ResponseWriter, r *http.Request) {
 		`"J5NDF5PCD8.com.elevenmessenger.messenger.mac"]}}`))
 }
 
-// serveEnroll serves the enrolment popup. Same CSP as the main page — no inline
-// scripts, no cross-origin fetches; the only cross-origin move is a postMessage
-// back to the opener, which CSP doesn't govern.
+// serveEnroll serves the enrolment page. Same CSP shape as the main page — no
+// inline scripts, no cross-origin fetches; the only cross-origin moves are
+// top-level navigations (the provider doors out, the return redirect back),
+// which CSP doesn't govern.
 func (s *Server) serveEnroll(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Security-Policy",
 		"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "+

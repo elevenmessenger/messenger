@@ -487,6 +487,10 @@ const floor = (ms) => new Promise((r) => setTimeout(r, ms));
 function openEmailDoor() {
   $("actions").classList.add("hidden");
   $("email-door").classList.remove("hidden");
+  // Serial steps start at the address — a trip that folded back mid-flow
+  // must not reopen on a stale code form.
+  $("code-form").classList.add("hidden");
+  $("email-form").classList.remove("hidden");
   setStatus("");
   $("email-addr").focus();
 }
