@@ -39,7 +39,7 @@ ledger; `ops ledger` drafts it.
 
 Env overrides (defaults live in the verb scripts):
   LCHAT_BOXES         fleet box ssh aliases     (doctor, ship)
-  LCHAT_CANARY_BOX    the router box canaries live on
+  LCHAT_CANARY_BOX    the box canaries live on (default: the dev mesh; prod is the deliberate exception)
   LCHAT_RELEASES_REPO the public releases repo
 
 No verb for your task? EXTEND ops — a new verb or flag in a small PR

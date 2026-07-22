@@ -634,12 +634,18 @@ Principles that hold regardless of environment:
   shell. Every operator SSH session gets a public why-entry in the status
   ledger (`web/status/ssh/`). Recipe: `docs/instance-router.md § Hardening`.
 
-### 🤖 Per-session canaries (test-*.11ch.at)
+### 🤖 Per-session canaries (test-*.fi.dev.11ch.at)
 
-Instances are disposable — wildcard DNS **and** a wildcard TLS cert cover
-`*.11ch.at`, so creating one needs no DNS step, no cert wait, and burns no
-rate limit. So instead of sharing one `test` instance across parallel
-sessions (they trample each other):
+Instances are disposable — wildcard DNS covers the canary domains, so
+creating one needs no DNS step. **Canaries live on the dev mesh by default**
+(Paul, 2026-07-22): throwaway test instances don't belong on the box real
+members live on, and they'd eat its instance cap. The default is the
+Helsinki dev box (`fi.dev.11ch.at` — amd64, matching `build-linux.sh`);
+targeting production (`LCHAT_CANARY_BOX=elevenbox LCHAT_CANARY_DOMAIN=11ch.at`)
+is a deliberate, stated exception. One dev caveat: no wildcard cert there by
+design, so each dev canary burns a per-host HTTP-01 cert from the shared
+50/week 11ch.at budget — fine at canary cadence. So instead of sharing one
+`test` instance across parallel sessions (they trample each other):
 
 The encoded path is `./deploy/ops canary create|deploy|destroy <slug>` —
 each verb enforces the rules below, so prefer it over hand-run `lchat`
