@@ -6,8 +6,9 @@ home (passkey, email code, Apple, Google, Microsoft, GitHub — the #1112 card),
 identity anchors + ceremony proofs (`stateless.go`), the Sign-in options
 management step, account combine/merge (#1098), sealed anchor sessions, and
 the native passkey/Apple/email doors. Merged but dark: the synced DEK
-(#1144, flag off pending the device matrix). Not built yet: the phase-0
-locked-card rungs and `/invite` link redesign, owner anchoring at creation,
+(#1144, flag off pending the device matrix). Not built yet: the `/invite`
+link redesign (the phase-0 locked-card rungs shipped on the Mac 2026-07-22;
+native add-device mint/QR still open), owner anchoring at creation,
 approve-from-another-device, paper kits, and the native OIDC doors (server
 legs done, client work open) — see *Phasing* below, per-item.
 This document supersedes the *Invariants* section of
@@ -359,8 +360,12 @@ Status per item as of 2026-07-22:
    missing rungs — "Link from your iPhone" (add-device QR) and "Ask for a
    new invite" — and failure copy that never dead-ends at a ceremony sheet.
    The **cosmetic invite-link redesign** (`/invite#Name/<T>`) also rides
-   here: no crypto change, old links parse forever. — **not built** (the Mac
-   locked pane still shows the two-rung ladder; no `/invite` route exists).
+   here: no crypto change, old links parse forever. — **partially built**
+   (2026-07-22): the Mac locked pane now carries both rungs (each opens the
+   Add-from-link sheet with contextual guidance — the consume side of
+   add-device links already worked) plus signed-in-but-still-locked
+   feedback. Still open: a native mint/QR for add-device links (minting is
+   web-only today), and no `/invite` route exists.
 1. **SiwA + synced DEK** on iOS/Mac; web gains approve-from-phone.
    Identity-first onboarding lands with it — the vault becomes the handoff
    bus and web↔native jumps stop losing fidelity. — **partially shipped**:

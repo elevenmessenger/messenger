@@ -13,13 +13,19 @@ struct AddFromLinkSheet: View {
     @State private var link = ""
     @State private var busy = false
     @State private var error: String?
+    @State private var hint: String?
 
     /// The browser handoff's pre-fill (onOpenURL stashes the validated link;
     /// see LChatMacApp): consumed once, so a later manual open starts blank.
+    /// The locked pane's rungs stash contextual guidance the same way.
     private func consumePendingLink() {
         if let pending = app.pendingAddLink {
             link = pending
             app.pendingAddLink = nil
+        }
+        if let h = app.addFromLinkHint {
+            hint = h
+            app.addFromLinkHint = nil
         }
     }
 
@@ -27,7 +33,7 @@ struct AddFromLinkSheet: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Add a space from a link")
                 .font(.headline)
-            Text("Paste an invite link — the space joins this Mac and syncs to your Eleven account.")
+            Text(hint ?? "Paste an invite link — the space joins this Mac and syncs to your Eleven account.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
