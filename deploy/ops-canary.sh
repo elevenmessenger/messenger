@@ -29,10 +29,23 @@ set -eu
 
 here="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 root="$(CDPATH= cd -- "$here/.." && pwd)"
-# The router box canaries live on — an ssh alias; user/hostname come from
-# ~/.ssh/config over WireGuard (box specifics in CLAUDE.local.md).
-BOX="${LCHAT_CANARY_BOX:-${LCHAT_BOX:-elevenbox}}"
-DOMAIN="${LCHAT_CANARY_DOMAIN:-11ch.at}"
+# The box canaries live on — an ssh alias; user/hostname come from
+# ~/.ssh/config (box specifics in CLAUDE.local.md). Canaries live on the DEV
+# MESH by default (Paul, 2026-07-22): throwaway test instances don't belong on
+# the box real members live on, and they'd eat its instance cap. Helsinki is
+# the dev default because build-linux.sh emits amd64 (Dublin is arm64). Alias
+# to add once per machine:
+#   Host elevendev-fi
+#     HostName 157.180.123.183
+#     User root
+#     IdentityFile ~/.ssh/eleven-dev-box
+# Prod (LCHAT_CANARY_BOX=elevenbox LCHAT_CANARY_DOMAIN=11ch.at) is the
+# deliberate exception, not the default.
+# NB dev has no wildcard cert BY DESIGN (the DNSimple token never goes on a
+# dev box), so each dev canary host burns one per-host HTTP-01 cert from the
+# shared 50/week 11ch.at LE budget — fine at canary cadence, not for bursts.
+BOX="${LCHAT_CANARY_BOX:-elevendev-fi}"
+DOMAIN="${LCHAT_CANARY_DOMAIN:-fi.dev.11ch.at}"
 LCHAT=/opt/lchat/lchat
 
 usage() {
