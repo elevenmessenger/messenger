@@ -2891,6 +2891,11 @@ function renderApp() {
     const uid = e.currentTarget.dataset.uid;
     if (uid) viewProfile(uid); // the profile's Block button + its consequence note
   };
+  document.getElementById("thread-remove").onclick = (e) => {
+    closeTMenu();
+    const uid = e.currentTarget.dataset.uid;
+    if (uid) viewProfile(uid); // the profile's admin rungs + their confirms
+  };
   document.getElementById("thread-leave").onclick = () => {
     closeTMenu();
     leaveGroup();
@@ -3566,6 +3571,17 @@ function paintThreadHeader(id) {
         ? `Unblock ${rosterLabel(dmOther)}`
         : `Block ${rosterLabel(dmOther)}`;
       blockEl.dataset.uid = dmOther;
+    }
+    // Admins also get the remove rung here, same door: it opens the profile
+    // card, whose buttons carry the confirms and the ban option.
+    const removeEl = document.getElementById("thread-remove");
+    if (removeEl) {
+      const canRemove = canBlock && isAdmin();
+      removeEl.style.display = canRemove ? "" : "none";
+      if (canRemove) {
+        removeEl.textContent = `Remove ${rosterLabel(dmOther)} from space`;
+        removeEl.dataset.uid = dmOther;
+      }
     }
   }
   paintViewToggle(id);

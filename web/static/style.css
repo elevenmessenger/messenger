@@ -481,7 +481,9 @@ select:disabled { opacity: 0.5; cursor: default; }
   white-space: normal;
 }
 .menu-item:hover { background: var(--bubble-them); }
-.menu-item.danger { color: var(--danger); }
+/* Menu rows read danger by text colour alone — the red pill border
+   (button.danger) is for standalone buttons, not flat list rows. */
+.menu-item.danger { border: none; color: var(--danger); }
 .menu-item.disabled,
 .menu-item.disabled:hover { color: var(--muted); cursor: default; background: transparent; }
 .msg {
@@ -1191,7 +1193,7 @@ select:disabled { opacity: 0.5; cursor: default; }
   color: var(--ink);
 }
 .msg-sheet-item:active { background: var(--bubble-them); }
-.msg-sheet-item.danger { color: var(--danger); }
+.msg-sheet-item.danger { border: none; color: var(--danger); } /* flat row, no pill border (see .menu-item.danger) */
 .msg-sheet-icon { display: inline-flex; color: var(--muted); flex: none; }
 .msg-sheet-item.danger .msg-sheet-icon { color: var(--danger); }
 .msg-sheet-icon svg { width: 20px; height: 20px; }
