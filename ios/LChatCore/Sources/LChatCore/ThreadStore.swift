@@ -63,9 +63,16 @@ public final class ThreadStore: ObservableObject {
     // shape, replayed over a fresh server read on every save.
     private var mutedOps: [String: Bool] = [:]
 
+    // The fetch service this instance prefers for unfurls (docs/fetch.md),
+    // latched from FeatureGates on refresh. Lives here because `api` below is
+    // computed fresh per access — state set on one copy would evaporate.
+    private var fetchServiceURL = ""
+
     private var api: LChatAPI? {
         guard let base = instance.baseURL else { return nil }
-        return LChatAPI(baseURL: base, token: instance.deviceToken)
+        var a = LChatAPI(baseURL: base, token: instance.deviceToken)
+        a.fetchURL = fetchServiceURL
+        return a
     }
 
     public init(instance: SavedInstance) {
@@ -184,7 +191,14 @@ public final class ThreadStore: ObservableObject {
         // Route unfurls through the instance's preferred fetch service. nil =
         // the gates read failed — keep the routing we hold (a blip must not
         // reroute); "" is a real answer (the instance says unfurl locally).
-        if let fetchURL = gates.fetchURL { api.fetchURL = fetchURL }
+        // The registry copy is what reaches LChatAPI values built elsewhere
+        // (ChatFeedModel constructs its own — see FetchService).
+        if let fetchURL = gates.fetchURL {
+            fetchServiceURL = fetchURL
+            if let host = instance.baseURL?.host {
+                FetchService.shared.setURL(fetchURL, forInstanceHost: host)
+            }
+        }
         // nil = fetch failed — keep the held set rather than "unblocking"
         // everyone over a network blip.
         if let blocked = await blocksAsync { blockedPeople = Set(blocked) }

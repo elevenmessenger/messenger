@@ -369,3 +369,71 @@ func TestFetchImageProxyShrinks(t *testing.T) {
 		t.Fatal("small image should pass through byte-identical")
 	}
 }
+
+// The hashcash gate: unadmitted requests get a challenge, a solved challenge
+// serves the request and mints a reusable ticket, tickets admit until expiry,
+// and a solved challenge can't be replayed for a second ticket.
+func TestFetchPowGate(t *testing.T) {
+	ts, g := newTestFetch(t)
+	if err := g.armPow(8); err != nil { // 8 bits: a few hundred hashes
+		t.Fatalf("armPow: %v", err)
+	}
+
+	allowPrivatePreviewHosts = true
+	t.Cleanup(func() { allowPrivatePreviewHosts = false })
+	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		w.Write([]byte(`<head><meta property="og:title" content="Gated"></head>`))
+	}))
+	t.Cleanup(site.Close)
+	target := "/api/unfurl?url=" + url.QueryEscape(site.URL)
+
+	// No ticket, no pow → 401 with a challenge.
+	r, err := http.Get(ts.URL + target)
+	if err != nil {
+		t.Fatalf("gated: %v", err)
+	}
+	var gate struct {
+		Pow struct {
+			Challenge string `json:"challenge"`
+			Bits      int    `json:"bits"`
+		} `json:"pow"`
+	}
+	json.NewDecoder(r.Body).Decode(&gate)
+	r.Body.Close()
+	if r.StatusCode != http.StatusUnauthorized || gate.Pow.Challenge == "" || gate.Pow.Bits != 8 {
+		t.Fatalf("gate = %d %+v", r.StatusCode, gate)
+	}
+
+	// Solve → the request itself is served AND a ticket comes back.
+	nonce := fetchSolvePow(gate.Pow.Challenge, gate.Pow.Bits)
+	r, err = http.Get(ts.URL + target + "&pow=" + url.QueryEscape(gate.Pow.Challenge) + "&nonce=" + nonce)
+	if err != nil {
+		t.Fatalf("solved: %v", err)
+	}
+	ticket := r.Header.Get("X-Fetch-Ticket")
+	var pv LinkPreview
+	json.NewDecoder(r.Body).Decode(&pv)
+	r.Body.Close()
+	if r.StatusCode != http.StatusOK || !pv.OK || pv.Title != "Gated" || ticket == "" {
+		t.Fatalf("solved: status %d pv %+v ticket %q", r.StatusCode, pv, ticket)
+	}
+
+	// The ticket readmits; the spent challenge does not.
+	r, _ = http.Get(ts.URL + target + "&ticket=" + url.QueryEscape(ticket))
+	r.Body.Close()
+	if r.StatusCode != http.StatusOK {
+		t.Fatalf("ticket readmit: %d", r.StatusCode)
+	}
+	r, _ = http.Get(ts.URL + target + "&pow=" + url.QueryEscape(gate.Pow.Challenge) + "&nonce=" + nonce)
+	r.Body.Close()
+	if r.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("replayed challenge: want 401, got %d", r.StatusCode)
+	}
+	// Garbage tickets bounce back to the gate.
+	r, _ = http.Get(ts.URL + target + "&ticket=garbage")
+	r.Body.Close()
+	if r.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("garbage ticket: want 401, got %d", r.StatusCode)
+	}
+}

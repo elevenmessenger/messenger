@@ -41,7 +41,7 @@ instance. Moving the fetch to the shared service buys, in rough order of value:
   dictionaries. The cache at rest reveals nothing a reader doesn't already
   know the URL for. No request logs; the only log line is startup.
 - **Never:** member content. Member photos/files are encrypted client-side
-  (`processImage` + `encryptBytes`) and are categorically out of scope — the
+  (`processImage` + `encryptBytes`) and are categorically out of scope —
   its remit is content already on the public web. Any future endpoint that
   would touch member bytes is a design error; say no.
 - **Not an open proxy:** `/img` serves only URLs the service itself HMAC-signed
@@ -52,14 +52,21 @@ instance. Moving the fetch to the shared service buys, in rough order of value:
   re-validates the resolved IP via `guardDialControl` — same guard as the
   instance, links, and push.
 
-## Abuse posture (v1: honest, modest)
+## Abuse posture — hashcash admission (shipped, off by default)
 
-`/api/unfurl` and `/img` carry per-IP token buckets, which behind the router
-collapse into global buckets (no forwarded IPs — a privacy feature with a
-rate-limiting cost). That is acceptable while nothing points at it by
-default. Before the client flip makes it load-bearing, add **hashcash** (the
-cloud provisioner already ships the machinery) so anonymous callers pay in
-CPU instead of identity.
+Set `LCHAT_FETCH_POW_BITS` (0/unset = off) and `/api/unfurl` + `/api/gif`
+demand proof of work — home's space-creation scheme (`fetchpow.go`, kept in
+step with `home/pow.go`): a 401 hands out a sealed single-use challenge,
+the client grinds SHA-256 to that many leading zero bits ONCE, the solved
+request is served and answered with a sealed ~1h **ticket**, and every call
+after rides (and is rate-bucketed by) the ticket — one solve per client per
+hour, never per unfurl. Admission travels in query params so cross-origin
+callers pay no CORS preflight; `/img` needs none (its HMAC signature is the
+admission). Both web (`fetchServiceGET`, shell.js) and native
+(`LChatAPI.fetchServiceGET` + the `FetchService` registry) solve and hold
+tickets. Ungated, the per-IP buckets remain — which behind the router
+collapse into global buckets (no forwarded IPs — a privacy feature): arm
+the gate before the shared service is load-bearing for the hosted fleet.
 
 ## Deployment
 
@@ -91,12 +98,6 @@ animation), as does anything that fails to decode, claims bomb-scale pixel
 dims, or comes out bigger "shrunk" — polish never breaks a card. Public web
 images only; member photos keep their client-side pipeline
 (`processImage`), always.
-
-## Roadmap
-
-- **Hashcash** before the shared service is load-bearing/default-on for the
-  hosted fleet (the provisioner's machinery; anonymous callers pay CPU, not
-  identity).
 
 ## Giphy (`GET /api/gif`)
 

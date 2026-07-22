@@ -4216,6 +4216,49 @@ async function awaitConnectResult(threadId, key, rid, tries = 24) {
 
 let oauthPending = null; // { service, state }
 const oauthCfgCache = {}; // service -> { client_id, authorize_url, redirect_uri }
+// ---- fetch-service doorway (docs/fetch.md) --------------------------------
+// One GET against the shared fetch service, handling its optional hashcash
+// admission: a 401 carries {pow:{challenge,bits}} — grind SHA-256(challenge
+// ":" nonce) to `bits` leading zeros (async digests yield, so the UI keeps
+// breathing), retry with the solution, and keep the returned ticket for every
+// call after (one solve per ~hour, not per request). Query params, not
+// headers — a custom header would cost a CORS preflight per call.
+let fetchServiceTicket = "";
+
+function fsLeadingZeroBits(bytes) {
+  let bits = 0;
+  for (const b of bytes) {
+    if (b === 0) { bits += 8; continue; }
+    for (let mask = 128; mask; mask >>= 1) {
+      if (b & mask) return bits;
+      bits++;
+    }
+  }
+  return bits;
+}
+
+async function fetchServiceGET(path) {
+  const base = window.__fetchURL;
+  if (!base) return null;
+  const sep = path.includes("?") ? "&" : "?";
+  const get = (extra) => fetch(base + path + extra, { signal: AbortSignal.timeout(15000) });
+  let r = await get(fetchServiceTicket ? `${sep}ticket=${encodeURIComponent(fetchServiceTicket)}` : "");
+  if (r.status === 401) {
+    const c = ((await r.json().catch(() => ({}))).pow) || null;
+    if (!c || !c.challenge) return r;
+    const enc = new TextEncoder();
+    for (let n = 0; ; n++) {
+      const d = new Uint8Array(await crypto.subtle.digest("SHA-256", enc.encode(`${c.challenge}:${n}`)));
+      if (fsLeadingZeroBits(d) >= c.bits) {
+        r = await get(`${sep}pow=${encodeURIComponent(c.challenge)}&nonce=${n}`);
+        fetchServiceTicket = r.headers.get("X-Fetch-Ticket") || fetchServiceTicket;
+        break;
+      }
+    }
+  }
+  return r;
+}
+
 let oauthCompleting = false; // true while a returned code is being exchanged (drives the "Connecting…" state)
 
 // Fetch + cache the broker's public OAuth config. The connect surface warms this
@@ -4733,11 +4776,8 @@ setHostBridge({
       // bring-your-own-key path below.
       if (window.__fetchURL) {
         try {
-          const r = await fetch(
-            `${window.__fetchURL}/api/gif?q=${encodeURIComponent(q || "")}&limit=${limit}`,
-            { signal: AbortSignal.timeout(15000) },
-          );
-          if (r.ok) return (await r.json()).data || [];
+          const r = await fetchServiceGET(`/api/gif?q=${encodeURIComponent(q || "")}&limit=${limit}`);
+          if (r && r.ok) return (await r.json()).data || [];
         } catch (e) {
           console.error("gif search via fetch service failed:", e);
         }
@@ -4953,8 +4993,8 @@ setChatAppHost({
     // a reason to re-ask the instance).
     if (window.__fetchURL) {
       try {
-        const r = await fetch(`${window.__fetchURL}/api/unfurl?url=${encodeURIComponent(url)}`);
-        if (r.ok) return await r.json();
+        const r = await fetchServiceGET(`/api/unfurl?url=${encodeURIComponent(url)}`);
+        if (r && r.ok) return await r.json();
       } catch {}
     }
     try {
