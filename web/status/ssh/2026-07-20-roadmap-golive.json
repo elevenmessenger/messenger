@@ -1,0 +1,11 @@
+{
+  "date": "2026-07-20",
+  "operator": "Paul Campbell",
+  "window": "13:30–15:35 UTC (approx)",
+  "why": "Took the public roadmap page live and un-froze the funding status page: expedited the stable fleet update so the box's control binary, sibling services and router picked up the new build, refreshed the status pages from it, restarted the router, and hotfixed a roadmap copy correction into the status-pages directory. Included read-only fleet-status checks and box inspections that diagnosed why funding had stopped publishing (a stale on-box publish script).",
+  "refs": [
+    "https://github.com/elevenmessenger/messenger/pull/1189",
+    "https://github.com/elevenmessenger/messenger/pull/1191",
+    "https://github.com/elevenmessenger/messenger/pull/1207"
+  ]
+}
