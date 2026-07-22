@@ -11,9 +11,19 @@ that consumes this feed is described in `docs/instance-router.md`
 ## The shape
 
 The source repo is private, so a box can't read its GitHub releases without a
-credential we don't want to hand out. Releases therefore publish to the
-**public releases repo** (`elevenmessenger/releases` — the same repo the Mac
-app's Sparkle appcast uses, see `ios/release-mac.sh`):
+credential we don't want to hand out. Everything therefore publishes to public
+repos, split by audience (2026-07-22 — before the split, both lived on the
+releases repo, and the per-build wall made its page unreadable):
+
+- the **releases repo** (`elevenmessenger/releases`) is the HUMAN surface: the
+  Mac app's releases + Sparkle appcast (see `ios/release-mac.sh`), the rolling
+  `server` feed release, enterprise. GitHub's "Latest" badge belongs to the
+  newest Mac release — Sparkle's feed URL rides `latest/download/appcast.xml`,
+  and `release-server.sh` warns loudly when that invariant breaks.
+- the **builds repo** (`elevenmessenger/builds`) takes the per-commit
+  `server-<ver>` build artifacts — machine consumers only. Builds published
+  before the split stay on the releases repo; promote resolves per version,
+  so old pins and rollbacks keep working.
 
 - **One release per build**: tag `server-<ver>` (ver = the git short sha that
   `deploy/build-linux.sh` stamps into the binary as `main.buildVersion`),
