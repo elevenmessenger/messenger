@@ -47,7 +47,7 @@ final class MacHomeSignIn: ObservableObject {
     /// Which door signed in — the #1112 last-used marker, stored under the
     /// web's key name so the rule reads across platforms (iOS mirrors it the
     /// same way): the last-used method leads the doors next time.
-    enum SignInMethod: String { case passkey, apple, email }
+    enum SignInMethod: String { case passkey, apple, email, google, microsoft, github }
     static let lastSignInKey = "home_last_signin"
     static var lastSignIn: SignInMethod? {
         UserDefaults.standard.string(forKey: lastSignInKey).flatMap(SignInMethod.init(rawValue:))
@@ -345,6 +345,58 @@ final class MacHomeSignIn: ObservableObject {
         return token
     }
 
+    // ---- the web-flow doors: Google / Microsoft / GitHub (home/oidc.go) ----
+
+    /// Which of the web-flow doors this home server has lit, plus GitHub's
+    /// per-instance client id — fetched once when the doors show. Nil (not
+    /// yet fetched / older server) just means those doors don't render.
+    @Published private(set) var oidcDoors: HomeClient.SigninDoors?
+
+    func refreshDoors() async {
+        oidcDoors = await HomeClient().signinDoors()
+    }
+
+    /// One browser round trip, the SiwA web flow's exact shape: authorize
+    /// URL -> home's /oidc/return trampoline -> elevenmessenger://home-oidc,
+    /// intercepted in-process by the session -> verify -> the same anchor
+    /// landing as Apple and email. Google/Microsoft carry a nonce the verify
+    /// round-trips; GitHub is the code exchange (the server holds the
+    /// secret).
+    func signInWithOidc(_ door: OIDCDoor, into app: MacAppState) async {
+        let state = "mac." + HomeAnchorAuth.mintNonce()
+        let nonce = HomeAnchorAuth.mintNonce()
+        guard let url = HomeOIDCAuth.authorizeURL(door, base: HomeBase.url, state: state,
+                                                  nonce: nonce,
+                                                  githubClientID: oidcDoors?.githubClientID) else {
+            phase = .failed("\(door.display) sign-in isn't available right now.")
+            return
+        }
+        phase = .working
+        defer { webAuthSession = nil }
+        do {
+            let callback = try await runWebAuth(url: url)
+            guard let parsed = HomeOIDCAuth.callback(callback, state: state) else {
+                phase = .failed("That sign-in didn't complete — try again.")
+                return
+            }
+            let fin: HomeClient.AnchorFinish
+            if door == .github, let code = parsed.code {
+                fin = try await HomeClient().githubVerify(code: code)
+            } else if let idToken = parsed.idToken {
+                fin = try await HomeClient().oidcVerify(provider: door.rawValue,
+                                                        identityToken: idToken, nonce: nonce)
+            } else {
+                phase = .failed("That sign-in didn't complete — try again.")
+                return
+            }
+            phase = await finishAnchor(fin, method: SignInMethod(rawValue: door.rawValue) ?? .email)
+        } catch let e as ASWebAuthenticationSessionError where e.code == .canceledLogin {
+            phase = .idle // closing the provider's window is a choice, not an error
+        } catch {
+            phase = .failed(Self.anchorMessage(error))
+        }
+    }
+
     // ---- the email door (issue #1091; server: home/email.go) ---------------
 
     /// Step one: send the code. True advances the door to the code step. The
@@ -620,11 +672,16 @@ struct MacFirstRun: View {
 
     // ---- the doors ---------------------------------------------------------
 
-    /// Apple, email, passkey — the last-used method promoted to lead. After
-    /// a sealed anchor sign-in the passkey leads regardless: it is the one
-    /// door that actually opens the backup.
+    /// Apple, email, passkey — plus whichever web-flow doors the home server
+    /// has lit (Google/Microsoft/GitHub, in the web's fixed brand order) —
+    /// the last-used method promoted to lead. After a sealed anchor sign-in
+    /// the passkey leads regardless: it is the one door that actually opens
+    /// the backup.
     private var doorOrder: [MacHomeSignIn.SignInMethod] {
         var order: [MacHomeSignIn.SignInMethod] = [.apple, .email, .passkey]
+        if model.oidcDoors?.githubClientID?.isEmpty == false { order.append(.github) }
+        if model.oidcDoors?.microsoft == true { order.append(.microsoft) }
+        if model.oidcDoors?.google == true { order.append(.google) }
         let lead: MacHomeSignIn.SignInMethod? =
             model.phase == .sealed ? .passkey : MacHomeSignIn.lastSignIn
         if let lead, let i = order.firstIndex(of: lead) {
@@ -672,6 +729,10 @@ struct MacFirstRun: View {
         }
         .frame(width: 280)
         .padding(.bottom, 48)
+        // Which web-flow doors this home server has lit (and GitHub's client
+        // id) — fetched when the doors show; until it lands the three fixed
+        // doors stand alone, same as an older server.
+        .task { await model.refreshDoors() }
     }
 
     @ViewBuilder private func door(_ method: MacHomeSignIn.SignInMethod, leading: Bool) -> some View {
@@ -751,6 +812,29 @@ struct MacFirstRun: View {
                 .buttonStyle(MacDoorButtonStyle())
                 .disabled(model.phase.busy)
             }
+        case .google, .microsoft, .github:
+            // The web-flow doors: a browser sheet over the same session seam
+            // — same row geometry, the provider's mark carrying the brand.
+            let door = OIDCDoor(rawValue: method.rawValue) ?? .google
+            Button {
+                tapped = method
+                Task { await model.signInWithOidc(door, into: app) }
+            } label: {
+                HStack(spacing: 6) {
+                    if model.phase == .working && tapped == method {
+                        ProgressView().controlSize(.small)
+                            .tint(leading ? .white : nil)
+                    } else {
+                        Image("Door\(door.display)")
+                            .resizable()
+                            .scaledToFit()
+                            .frame(width: 14, height: 14)
+                    }
+                    Text("Continue with \(door.display)")
+                }
+            }
+            .buttonStyle(MacDoorButtonStyle(prominent: leading))
+            .disabled(model.phase.busy)
         }
     }
 

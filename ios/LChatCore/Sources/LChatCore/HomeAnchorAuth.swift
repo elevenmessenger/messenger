@@ -42,6 +42,43 @@ extension HomeClient {
         try await postJSON("/api/email/verify", ["email": email, "code": code])
     }
 
+    /// POST /api/oidc/{provider}/verify — a Google/Microsoft identity token
+    /// in, a session out (oidc.go answers the same contract as SiwA). The
+    /// nonce is the very string the authorize URL carried; home checks the
+    /// token's nonce claim against it verbatim.
+    public func oidcVerify(provider: String, identityToken: String, nonce: String) async throws -> AnchorFinish {
+        try await postJSON("/api/oidc/\(provider)/verify",
+                           ["identity_token": identityToken, "nonce": nonce])
+    }
+
+    /// POST /api/oidc/github/verify — GitHub's single-use code in, a session
+    /// out; the server holds the client secret and does the exchange
+    /// (github.go), so no token or nonce ever reaches the client.
+    public func githubVerify(code: String) async throws -> AnchorFinish {
+        try await postJSON("/api/oidc/github/verify", ["code": code])
+    }
+
+    /// GET /api/features' doors block — which web-flow doors this home
+    /// server has lit, plus GitHub's per-instance client id. Nil on any
+    /// error or an older server: callers simply don't show those doors.
+    public struct SigninDoors: Decodable, Equatable, Sendable {
+        public let google: Bool?
+        public let microsoft: Bool?
+        public let githubClientID: String?
+        enum CodingKeys: String, CodingKey {
+            case google, microsoft
+            case githubClientID = "github_client_id"
+        }
+    }
+
+    public func signinDoors() async -> SigninDoors? {
+        struct R: Decodable { let doors: SigninDoors? }
+        guard let (data, resp) = try? await URLSession.shared.data(from: base.appending(path: "/api/features")),
+              (resp as? HTTPURLResponse)?.statusCode == 200
+        else { return nil }
+        return (try? JSONDecoder().decode(R.self, from: data))?.doors
+    }
+
     private func postJSON<T: Decodable>(_ path: String, _ body: [String: String]) async throws -> T {
         var req = URLRequest(url: base.appending(path: path))
         req.httpMethod = "POST"
