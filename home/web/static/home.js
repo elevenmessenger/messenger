@@ -2366,7 +2366,7 @@ async function combineSkipYes() {
     await deleteAbsorbedBlob();
     combineFinish(0);
   } catch (e) {
-    combineStatus((e && e.message) || "Couldn’t clear the other account’s backup.", "error");
+    combineStatus((e && e.message) || "Couldn’t clear the other account’s spaces list.", "error");
   } finally {
     btn.disabled = false;
   }
@@ -2382,7 +2382,7 @@ async function deleteAbsorbedBlob() {
   }
   const res = await fetch("/api/blob", { method: "DELETE", headers: { "X-Ceremony-Proof": combine.absorbedProof } });
   if (!res.ok && res.status !== 404) {
-    throw new Error(((await res.text().catch(() => "")) || "").trim() || "Couldn’t clear the other account’s backup.");
+    throw new Error(((await res.text().catch(() => "")) || "").trim() || "Couldn’t clear the other account’s spaces list.");
   }
 }
 

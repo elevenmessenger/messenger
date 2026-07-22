@@ -41,10 +41,10 @@ export async function addDevice() {
   const backdrop = verbs.modal();
   const card = backdrop.querySelector(".sheet");
   const h = document.createElement("h2");
-  h.textContent = "Add a device or back up";
+  h.textContent = "Add a device";
   const note = document.createElement("p");
   note.className = "sub";
-  note.textContent = "Open this on another device to sign in there — or save it somewhere safe (like a password manager) as your backup: it's the only way back in if you lose this device. It works once, and anyone who uses it signs in as you.";
+  note.textContent = "Open this on another device to sign in there — or save it somewhere safe (like a password manager): it's a way back in if you lose this device. It works once, and anyone who uses it signs in as you.";
   const qr = document.createElement("div");
   qr.className = "qr-wrap";
   try {
@@ -80,13 +80,13 @@ export async function addDevice() {
   const row = document.createElement("div");
   row.className = "row";
   row.appendChild(copy);
-  // A passkey backup is the one-tap alternative to saving the link: enrol (or
-  // update) this instance with the home server. Only shown when a home server
-  // is configured — launchEnrol is a no-op otherwise.
+  // Signing in with Eleven is the one-tap alternative to saving the link:
+  // enrol (or update) this instance with the home server. Only shown when a
+  // home server is configured — launchEnrol is a no-op otherwise.
   if (window.__homeOrigin) {
     const backup = document.createElement("button");
     backup.className = "secondary";
-    backup.textContent = "Back up";
+    backup.textContent = "Sign in with Eleven";
     backup.onclick = () => {
       backdrop.remove(); // web navigates same-tab; native/PWA opens a new context
       launchEnrol(session);

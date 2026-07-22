@@ -8093,7 +8093,7 @@ async function leave() {
     return;
   }
 
-  // Only device: warn hard and offer to save a backup link first.
+  // Only device: warn hard and offer a way back in first.
   const backdrop = modal();
   const card = backdrop.querySelector(".sheet");
   const h = document.createElement("h2");
@@ -8101,7 +8101,7 @@ async function leave() {
   const p = document.createElement("p");
   p.className = "sub";
   p.textContent =
-    "Your chats are encrypted to a key that lives only on this device. Sign out and you'll lose access to them for good — there's no way to recover it. Save a backup link first so you can get back in.";
+    "Your chats are encrypted to a key that lives only on this device. Sign out and you'll lose access to them for good — there's no way to recover it. Save a way back in first.";
   const foot = document.createElement("div");
   foot.className = "sheet-foot";
   const out = document.createElement("button");
@@ -8112,10 +8112,10 @@ async function leave() {
     doSignout();
   };
   const backup = document.createElement("button");
-  backup.textContent = "Save a backup first";
+  backup.textContent = "Save a way back in";
   backup.onclick = () => {
     backdrop.remove();
-    addDevice(); // save that link, then sign out later if you still want to
+    addDevice(); // sign in with Eleven or save the link, then sign out later if you still want to
   };
   foot.appendChild(out);
   foot.appendChild(backup);
