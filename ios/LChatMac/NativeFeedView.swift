@@ -684,6 +684,7 @@ struct NativeFeedView: View {
             frames.isActive = isActive
             installSwipeMonitor()
             registerForDrops()
+            installProjector()
         }
         .onChange(of: isActive) { _, active in
             frames.isActive = active
@@ -1623,6 +1624,20 @@ struct NativeFeedView: View {
     // `sink` at THIS mount every call, like the model-cache re-point pattern,
     // so a revisited thread's cached host talks to the pane on screen.
     @discardableResult
+    // The app-host projection queries (docs/native-apps.md phase 5): the
+    // model asks the thread's command host to project app events it has no
+    // built-in projection for. Lazy — the host webview only spins up when a
+    // thread actually contains such an event (or a command is typed).
+    private func installProjector() {
+        guard let instance else { return }
+        let thread = thread, myUserId = myUserId, ikB64 = instanceKeyB64
+        model.projector = { eventJSON, group in
+            let host = CommandHostCache.shared.host(for: instance, thread: thread,
+                                                    myUserId: myUserId, instanceKeyB64: ikB64)
+            return await host.projectEvent(eventJSON, group: group)
+        }
+    }
+
     private func ensureCommandHost() -> CommandHost? {
         guard let instance else { return nil }
         let host = commandHost ?? CommandHostCache.shared.host(

@@ -1640,6 +1640,42 @@ function installNativeBridge() {
     commandItems() {
       return embed && embed.threadId !== undefined ? commandCatalog(embed.threadId) : commandCatalog();
     },
+    // The app-host protocol, phase 5 (docs/native-apps.md): project ONE app
+    // event into its chat line for the NATIVE feed — the web's chatMessage /
+    // groupFeedMessage answered by the engine that owns them. The event is
+    // the decrypted payload (native already holds the thread key; no key
+    // material rides here). Ownership resolves via appForType — the same
+    // registry the web folds use, so families like webhooks.* land on their
+    // app. Mirrors foldGroupAppEventBubble/foldAppEventBubble: a group feed
+    // prefers groupFeedMessage, else chatMessage({group:true}); a personal
+    // companion projects through chatMessage. null = silent by the app's own
+    // choice, an unknown type, or a member app (its hook runs only in the
+    // sandbox, never here). `title` rides along so native names the bubble
+    // without re-deriving it.
+    projectEvent(event, group) {
+      try {
+        if (!event || typeof event.type !== "string") return null;
+        const app = appForType(event.type);
+        if (!app) return null;
+        let line = null;
+        if (group) {
+          if (typeof app.groupFeedMessage === "function") line = app.groupFeedMessage(event);
+          else if (typeof app.chatMessage === "function") line = app.chatMessage(event, { group: true });
+        } else if (typeof app.chatMessage === "function") {
+          line = app.chatMessage(event);
+        }
+        if (!line) return null;
+        const text = typeof line === "string" ? line : typeof line.text === "string" ? line.text : "";
+        if (!text) return null;
+        return {
+          text,
+          action: typeof line === "object" && !!line.action,
+          title: app.title || app.name,
+        };
+      } catch {
+        return null;
+      }
+    },
     // Composer typeahead for the native input: same token detection + ranking
     // as the web menu (composerToken + typeaheadItems). caret is a UTF-16
     // offset, matching JS string indexing. Returns {start, items} or null.

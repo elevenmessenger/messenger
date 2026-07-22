@@ -138,6 +138,42 @@ public final class CommandHost: NSObject, WKScriptMessageHandler {
         }
     }
 
+    /// Project one decrypted app event into its chat line (docs/native-apps.md
+    /// phase 5) — window.lchatNative.projectEvent, the web's chatMessage /
+    /// groupFeedMessage answered by the engine that owns them. The event JSON
+    /// is plaintext native already holds; no key material rides the query.
+    /// Waits briefly for a booting page; nil = silent (or an older server
+    /// without the bridge).
+    public func projectEvent(_ eventJSON: String, group: Bool) async -> AppChatProjection.ProjectedLine? {
+        for _ in 0..<20 where !ready {
+            try? await Task.sleep(nanoseconds: 400_000_000)
+        }
+        guard ready,
+              let data = try? JSONSerialization.data(withJSONObject: [eventJSON]),
+              let arg = String(data: data, encoding: .utf8) else { return nil }
+        let js = """
+        (function(a){ var n = window.lchatNative;
+          if (!n || !n.projectEvent) return null;
+          try { var r = n.projectEvent(JSON.parse(a[0]), \(group ? "true" : "false"));
+                return r ? JSON.stringify(r) : null; }
+          catch (e) { return null; } })(\(arg))
+        """
+        return await withCheckedContinuation { cont in
+            web.evaluateJavaScript(js) { result, _ in
+                guard let s = result as? String,
+                      let obj = (try? JSONSerialization.jsonObject(with: Data(s.utf8))) as? [String: Any],
+                      let text = obj["text"] as? String, !text.isEmpty else {
+                    cont.resume(returning: nil)
+                    return
+                }
+                cont.resume(returning: AppChatProjection.ProjectedLine(
+                    text: text,
+                    action: obj["action"] as? Bool ?? false,
+                    title: obj["title"] as? String ?? ""))
+            }
+        }
+    }
+
     public func dismissPanel() {
         web.evaluateJavaScript(
             "window.lchatNative && window.lchatNative.dismissPanel && window.lchatNative.dismissPanel()",
