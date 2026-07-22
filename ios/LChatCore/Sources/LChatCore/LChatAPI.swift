@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 // Thin REST client for the lchat HTTP API. Every data endpoint is token-gated; the
@@ -391,15 +392,17 @@ public struct LChatAPI {
             let ok: Bool?
         }
         var r: Resp?
-        if !fetchURL.isEmpty,
-           var c = URLComponents(string: fetchURL + "/api/unfurl") {
-            c.queryItems = [URLQueryItem(name: "url", value: url.absoluteString)]
-            if let u = c.url, let (data, resp) = try? await session.data(from: u),
-               (resp as? HTTPURLResponse)?.statusCode == 200 {
-                // A decoded answer — even ok:false — is real (the page offered
-                // nothing); only transport failures fall through to the instance.
-                r = try? JSONDecoder().decode(Resp.self, from: data)
-            }
+        // The explicit field (tests) wins; otherwise the registry entry the
+        // store latched from FeatureGates — every LChatAPI copy for this
+        // instance routes alike, however it was constructed.
+        let svc = !fetchURL.isEmpty ? fetchURL
+            : FetchService.shared.url(forInstanceHost: baseURL.host ?? "")
+        if !svc.isEmpty,
+           let query = url.absoluteString.addingPercentEncoding(withAllowedCharacters: .alphanumerics),
+           let data = await fetchServiceGET(svc, "/api/unfurl?url=" + query) {
+            // A decoded answer — even ok:false — is real (the page offered
+            // nothing); only transport failures fall through to the instance.
+            r = try? JSONDecoder().decode(Resp.self, from: data)
         }
         if r == nil {
             let items = [
@@ -411,6 +414,64 @@ public struct LChatAPI {
         guard let r, r.ok == true, let title = r.title, !title.isEmpty else { return nil }
         return LinkPreview(url: URL(string: r.url ?? "") ?? url, title: title,
                            description: r.description ?? "", imageURL: URL(string: r.image ?? ""))
+    }
+
+    /// One GET against the shared fetch service (docs/fetch.md), handling its
+    /// optional hashcash admission: a 401 carries {pow:{challenge,bits}} —
+    /// grind SHA-256(challenge ":" nonce) to `bits` leading zeros off-actor,
+    /// retry with the solution, and keep the returned ticket (process-wide,
+    /// FetchTickets) so it's one solve per ~hour, not per request. Query
+    /// params, matching the web client. nil = transport failure or non-200,
+    /// which callers treat as "fall back to the instance".
+    func fetchServiceGET(_ base: String, _ path: String) async -> Data? {
+        let sep = path.contains("?") ? "&" : "?"
+        func get(_ extra: String) async -> (Data, HTTPURLResponse)? {
+            guard let u = URL(string: base + path + extra),
+                  let (data, resp) = try? await session.data(from: u),
+                  let http = resp as? HTTPURLResponse else { return nil }
+            if let t = http.value(forHTTPHeaderField: "X-Fetch-Ticket"), !t.isEmpty {
+                FetchService.shared.setTicket(t, for: base)
+            }
+            return (data, http)
+        }
+        let ticket = FetchService.shared.ticket(for: base)
+        let extra = ticket.isEmpty ? "" :
+            sep + "ticket=" + (ticket.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "")
+        guard var (data, http) = await get(extra) else { return nil }
+        if http.statusCode == 401 {
+            struct Gate: Decodable {
+                struct Pow: Decodable { let challenge: String; let bits: Int }
+                let pow: Pow?
+            }
+            guard let pow = (try? JSONDecoder().decode(Gate.self, from: data))?.pow else { return nil }
+            let nonce = await Task.detached(priority: .userInitiated) {
+                var n = 0
+                while !LChatAPI.powSolves(pow.challenge, String(n), pow.bits) { n += 1 }
+                return n
+            }.value
+            let solved = sep + "pow=" +
+                (pow.challenge.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "") +
+                "&nonce=\(nonce)"
+            guard let again = await get(solved) else { return nil }
+            (data, http) = again
+        }
+        return http.statusCode == 200 ? data : nil
+    }
+
+    /// SHA-256(challenge ":" nonce) clears `bits` leading zero bits — the
+    /// same check as the server's (fetchpow.go) and home's space-creation gate.
+    static func powSolves(_ challenge: String, _ nonce: String, _ bits: Int) -> Bool {
+        var count = 0
+        for b in SHA256.hash(data: Data((challenge + ":" + nonce).utf8)) {
+            if b == 0 { count += 8; continue }
+            var mask: UInt8 = 0x80
+            while mask != 0 {
+                if b & mask != 0 { return count >= bits }
+                count += 1
+                mask >>= 1
+            }
+        }
+        return count >= bits
     }
 
     /// The instance's display name, or "" when it was never named, so callers
@@ -779,5 +840,34 @@ public struct LChatAPI {
         defer { span.end(path) }
         let resp = try? await session.data(for: req)
         return resp != nil
+    }
+}
+
+/// Process-wide fetch-service state: LChatAPI is a value type constructed
+/// freely all over (ThreadStore's computed property, ChatFeedModel's own
+/// copy, the share extension), so the per-instance service URL learned from
+/// FeatureGates — and the hashcash ticket earned against a service — live
+/// here, keyed by instance host / service base respectively.
+final class FetchService: @unchecked Sendable {
+    static let shared = FetchService()
+    private let lock = NSLock()
+    private var urlByInstanceHost: [String: String] = [:]
+    private var ticketByBase: [String: String] = [:]
+
+    func url(forInstanceHost host: String) -> String {
+        lock.lock(); defer { lock.unlock() }
+        return urlByInstanceHost[host] ?? ""
+    }
+    func setURL(_ url: String, forInstanceHost host: String) {
+        lock.lock(); defer { lock.unlock() }
+        urlByInstanceHost[host] = url
+    }
+    func ticket(for base: String) -> String {
+        lock.lock(); defer { lock.unlock() }
+        return ticketByBase[base] ?? ""
+    }
+    func setTicket(_ ticket: String, for base: String) {
+        lock.lock(); defer { lock.unlock() }
+        ticketByBase[base] = ticket
     }
 }

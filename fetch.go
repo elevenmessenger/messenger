@@ -97,6 +97,10 @@ type fetchServer struct {
 	// The platform's Giphy API key (LCHAT_GIPHY_KEY). Empty disables /api/gif
 	// (404), and clients fall back to the space's bring-your-own-key path.
 	giphyKey string
+	// Hashcash admission (fetchpow.go); nil = off (the default). Its seal key
+	// is minted into the DB alongside the salt so restarts keep tickets valid.
+	pow        *fetchPowGate
+	powSealKey []byte
 }
 
 func newFetchServer(dbPath string) (*fetchServer, error) {
@@ -145,7 +149,24 @@ func newFetchServer(dbPath string) (*fetchServer, error) {
 	if g.signKey, err = hex.DecodeString(keyHex); err != nil {
 		return nil, err
 	}
+	powHex, err := fetchConfigSecret(d, "pow_seal_key")
+	if err != nil {
+		return nil, err
+	}
+	if g.powSealKey, err = hex.DecodeString(powHex); err != nil {
+		return nil, err
+	}
 	return g, nil
+}
+
+// armPow turns the hashcash gate on at the given difficulty (0 = off).
+func (g *fetchServer) armPow(bits int) error {
+	gate, err := newFetchPowGate(bits, g.powSealKey)
+	if err != nil {
+		return err
+	}
+	g.pow = gate
+	return nil
 }
 
 // fetchConfigSecret returns the named config value, minting a random one on
@@ -167,9 +188,11 @@ func fetchConfigSecret(d *sql.DB, key string) (string, error) {
 
 func (g *fetchServer) handler() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /api/unfurl", g.serveUnfurl)
+	// The two open endpoints sit behind the (optional) hashcash gate; /img
+	// needs none — its HMAC signature is already the admission.
+	mux.HandleFunc("GET /api/unfurl", g.powGated(g.serveUnfurl))
 	mux.HandleFunc("GET /img", g.serveImage)
-	mux.HandleFunc("GET /api/gif", g.serveGifSearch)
+	mux.HandleFunc("GET /api/gif", g.powGated(g.serveGifSearch))
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintln(w, "ok")
 	})
@@ -187,8 +210,61 @@ func (g *fetchServer) handler() http.Handler {
 	// design — no cookies, no credentials, nothing origin-scoped to protect.
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Access-Control-Allow-Origin", "*")
+		// The pow gate hands fresh tickets back on a response header; without
+		// this, cross-origin JS can see the response but not that header.
+		w.Header().Set("Access-Control-Expose-Headers", "X-Fetch-Ticket")
 		mux.ServeHTTP(w, r)
 	})
+}
+
+// powGated wraps an open endpoint in the hashcash gate (nil gate = pass).
+// Admission rides query params, not headers — a custom request header would
+// cost every cross-origin caller a CORS preflight round trip.
+//
+//   - ?ticket=  a sealed, unexpired ticket → in, rate-bucketed by the ticket
+//   - ?pow=&nonce=  a solved challenge → consumed, request served, and a
+//     fresh ticket returned in X-Fetch-Ticket for the requests that follow
+//   - neither → 401 {"pow":{"challenge","bits"}} — the mint rides the
+//     rejection, so admission costs one round trip, not two
+func (g *fetchServer) powGated(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if g.pow == nil {
+			next(w, r)
+			return
+		}
+		q := r.URL.Query()
+		if t := q.Get("ticket"); t != "" && g.pow.ticketOK(t) {
+			next(w, r)
+			return
+		}
+		if c := q.Get("pow"); c != "" && g.pow.verifyAndConsume(c, q.Get("nonce")) == nil {
+			if t, err := g.pow.mintTicket(); err == nil {
+				w.Header().Set("X-Fetch-Ticket", t)
+			}
+			next(w, r)
+			return
+		}
+		ch, err := g.pow.mintChallenge()
+		if err != nil {
+			httpError(w, http.StatusInternalServerError, "pow mint failed")
+			return
+		}
+		writeJSON(w, http.StatusUnauthorized, map[string]any{
+			"pow": map[string]any{"challenge": ch, "bits": g.pow.bits},
+		})
+	}
+}
+
+// rateKey buckets a gated request by its ticket (each solved client gets its
+// own bucket); ungated requests keep the caller-IP key, with its documented
+// behind-the-router collapse.
+func (g *fetchServer) rateKey(r *http.Request) string {
+	if g.pow != nil {
+		if t := r.URL.Query().Get("ticket"); t != "" {
+			return "t:" + t
+		}
+	}
+	return fetchCallerKey(r)
 }
 
 // fetchCallerKey is the rate-limit bucket key. Mirrors linkscmd.go — behind
@@ -206,7 +282,7 @@ func fetchCallerKey(r *http.Request) string {
 // validation, same language handling, same stale-serve semantics — but the
 // card's image URL is rewritten to the signed /img proxy before it leaves.
 func (g *fetchServer) serveUnfurl(w http.ResponseWriter, r *http.Request) {
-	if !g.unfurlLimiter.allow(fetchCallerKey(r)) {
+	if !g.unfurlLimiter.allow(g.rateKey(r)) {
 		httpError(w, http.StatusTooManyRequests, "slow down")
 		return
 	}
@@ -447,7 +523,7 @@ func (g *fetchServer) serveGifSearch(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusNotFound, "no gif upstream")
 		return
 	}
-	if !g.gifLimiter.allow(fetchCallerKey(r)) {
+	if !g.gifLimiter.allow(g.rateKey(r)) {
 		httpError(w, http.StatusTooManyRequests, "slow down")
 		return
 	}
@@ -559,6 +635,14 @@ func runFetchRun(args []string) {
 	// The one env secret: the platform Giphy key (unit env file /data/fetch.env).
 	// Absent, /api/gif 404s and clients use the space's own key instead.
 	g.giphyKey = strings.TrimSpace(os.Getenv("LCHAT_GIPHY_KEY"))
+	// Hashcash difficulty (LCHAT_FETCH_POW_BITS, 0/unset = off): arm before
+	// pointing the hosted fleet here; leave off for dev and self-hosters.
+	if bits, _ := strconv.Atoi(strings.TrimSpace(os.Getenv("LCHAT_FETCH_POW_BITS"))); bits > 0 {
+		if err := g.armPow(bits); err != nil {
+			die("fetch: pow: %v", err)
+		}
+		log.Printf("fetch: hashcash admission armed (%d bits)", bits)
+	}
 	ln, addrDesc, err := listen(*addr, *socket)
 	if err != nil {
 		die("fetch: %v", err)
