@@ -635,6 +635,9 @@ export function viewProfile(uid) {
         if (!confirm(`Ban ${who}? They're removed from the whole space and can't rejoin with any invite. This can't be undone.`)) return;
         banBtn.disabled = removeBtn.disabled = true;
         if (await verbs.banFromSpace(uid)) {
+          // Same husk cleanup as the remove dialog: close your DM with them.
+          const dm = threads.find((t) => t.kind === "dm" && (t.members || []).includes(uid));
+          if (dm) closeThread(dm.id);
           // Gone from the roster (the verb reloaded it) — repaint the list
           // and any open thread so their rows/bubbles fold away.
           backdrop.remove();
@@ -688,6 +691,11 @@ export function confirmRemoveFromSpace(uid, onDone) {
   go.onclick = async () => {
     go.disabled = cancel.disabled = true;
     if (await verbs.removeFromSpace(uid)) {
+      // Your DM with them (if any) is a husk now — close it like Close chat,
+      // so it drops off the list (and off screen) instead of lingering
+      // headed by a ghost.
+      const dm = threads.find((t) => t.kind === "dm" && (t.members || []).includes(uid));
+      if (dm) closeThread(dm.id);
       // Gone from the roster (the verb reloaded it) — repaint the list and
       // any open thread so their rows/bubbles fold away.
       backdrop.remove();
@@ -899,23 +907,30 @@ async function removeMember(uid, name, backdrop) {
   if (activeId === id) verbs.paintThreadHeader(id); // update the member count / title
 }
 
-// Close (hide) the open chat: it drops off the list until there's new activity or
-// you find it via search. Per-user, synced across your devices.
-export async function closeChat() {
-  const id = activeId;
-  if (!id) return;
+// Close (hide) a chat by id: it drops off the list until there's new activity
+// or you find it via search. Per-user, synced across your devices. Leaves the
+// pane only when the closed chat is the one on screen — remove-from-space
+// closes a DM that may not be active.
+export function closeThread(id) {
   hidden[id] = true;
   fetch(`/api/threads/${encodeURIComponent(id)}/hidden`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ token: session.token, hidden: true }),
   }).catch(() => {});
-  setActiveId(null);
-  localStorage.removeItem(ACTIVE_KEY); // don't reopen a closed chat on refresh
+  if (activeId === id) {
+    setActiveId(null);
+    localStorage.removeItem(ACTIVE_KEY); // don't reopen a closed chat on refresh
+    document.getElementById("thread-view").classList.add("hidden");
+    document.getElementById("thread-empty").classList.remove("hidden");
+    verbs.showList();
+  }
   verbs.renderThreadList();
-  document.getElementById("thread-view").classList.add("hidden");
-  document.getElementById("thread-empty").classList.remove("hidden");
-  verbs.showList();
+}
+
+// Close the open chat (the kebab's Close chat item).
+export async function closeChat() {
+  if (activeId) closeThread(activeId);
 }
 
 // End the open DM for both people (issue #578): it drops off both lists and

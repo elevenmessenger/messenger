@@ -905,6 +905,12 @@ public final class ThreadStore: ObservableObject {
     public func removeFromSpace(uid: String, ban: Bool) async -> Bool {
         guard !uid.isEmpty, uid != myUserId, let api else { return false }
         guard await api.adminRemoveUser(uid: uid, ban: ban) else { return false }
+        // Your DM with them (if any) is a husk now — close it like Close
+        // chat, so it drops off the list instead of lingering headed by a
+        // ghost (matches the web's remove dialog).
+        if let dm = threads.first(where: { $0.kind == "dm" && $0.members.contains(uid) }) {
+            setHidden(dm, true)
+        }
         await refresh()
         return true
     }
