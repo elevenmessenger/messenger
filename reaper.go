@@ -52,27 +52,37 @@ import (
 // finishes the setup conversation (markSetupComplete), then "1". members is
 // returned too, as a belt-and-suspenders guard (don't reap if anyone beyond the
 // seeded admin joined).
-func instanceStatus(host string) (members int, setupComplete, hasContent bool, err error) {
+func instanceStatus(host string) (members, people int, setupComplete, hasContent bool, err error) {
 	path := filepath.Join(instanceDataDir, host+".db")
 	if _, err := os.Stat(path); err != nil {
-		return 0, false, false, err // not-exist propagates → the caller answers unknown_host
+		return 0, 0, false, false, err // not-exist propagates → the caller answers unknown_host
 	}
 	conn, err := sql.Open("sqlite", "file:"+path+"?mode=ro&_pragma=busy_timeout(3000)")
 	if err != nil {
-		return 0, false, false, err
+		return 0, 0, false, false, err
 	}
 	defer conn.Close()
 	conn.SetMaxOpenConns(1)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if err := conn.QueryRowContext(ctx, "SELECT COUNT(*) FROM users").Scan(&members); err != nil {
-		return 0, false, false, err
+		return 0, 0, false, false, err
+	}
+	// people is the billable head count: members who aren't agents — per-seat
+	// billing must never charge for Claude or Eleven. Like the tombstone note
+	// below, this reads OTHER instances' DB files, which may predate is_agent;
+	// a failed count falls back to the full member count rather than erroring
+	// the whole stats read.
+	people = members
+	var np int
+	if err := conn.QueryRowContext(ctx, "SELECT COUNT(*) FROM users WHERE COALESCE(is_agent, 0) = 0").Scan(&np); err == nil {
+		people = np
 	}
 	var v string
 	switch err := conn.QueryRowContext(ctx, "SELECT value FROM config WHERE key='setup_complete'").Scan(&v); err {
 	case nil, sql.ErrNoRows: // absent = never set up
 	default:
-		return 0, false, false, err
+		return 0, 0, false, false, err
 	}
 	// hasContent guards against a false positive: any message or thread means the
 	// space was actually used, so it's never reaped no matter what setup_complete
@@ -84,9 +94,9 @@ func instanceStatus(host string) (members int, setupComplete, hasContent bool, e
 	var hasMsg, hasThread int
 	if err := conn.QueryRowContext(ctx,
 		"SELECT EXISTS(SELECT 1 FROM messages), EXISTS(SELECT 1 FROM threads)").Scan(&hasMsg, &hasThread); err != nil {
-		return 0, false, false, err
+		return 0, 0, false, false, err
 	}
-	return members, v == "1", hasMsg == 1 || hasThread == 1, nil
+	return members, people, v == "1", hasMsg == 1 || hasThread == 1, nil
 }
 
 // ---- trash purge (controld-side, root) ----------------------------------------
@@ -155,7 +165,11 @@ func runTrashPurge(keep time.Duration) {
 // instanceStats is what the control daemon reports about one space: the
 // reaper's guards plus the storage meter's byte count (meter.go).
 type instanceStats struct {
-	Members       int   `json:"members"`
+	Members int `json:"members"`
+	// People is the non-agent member count — what per-seat billing charges
+	// for (bots are free). Absent from pre-people controld responses, where
+	// it decodes as 0; consumers fall back to Members.
+	People        int   `json:"people"`
 	SetupComplete bool  `json:"setup_complete"`
 	HasContent    bool  `json:"has_content"`
 	StorageBytes  int64 `json:"storage_bytes"`

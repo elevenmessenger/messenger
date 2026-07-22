@@ -327,6 +327,17 @@ ALTER TABLE spaces ADD COLUMN paid_until INTEGER NOT NULL DEFAULT 0;`); err != n
 			return err
 		}
 	}
+	// seats: the head count a per-seat subscription currently bills, mirrored
+	// from Stripe's own subscription item (docs/tier-economics.md § Per-seat).
+	// 0 on flat tiers and pre-seat rows; the renewal true-up compares it
+	// against the live member count.
+	if has, err := db.spacesHasColumn("seats"); err != nil {
+		return err
+	} else if !has {
+		if _, err := db.sql.Exec(`ALTER TABLE spaces ADD COLUMN seats INTEGER NOT NULL DEFAULT 0`); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -712,16 +723,17 @@ func (db *cloudDB) markSpacePaid(id int64, customerID, subscriptionID, tier, ban
 
 // setEntitlement flips a space's entitlement + subscription period end.
 func (db *cloudDB) setEntitlement(id int64, ent string, paidUntil int64) error {
-	return db.setEntitlementTier(id, ent, "", "", paidUntil, false)
+	return db.setEntitlementTier(id, ent, "", "", 0, paidUntil, false)
 }
 
 // setEntitlementTier additionally moves the tier + band when known ("" keeps
-// the recorded value — e.g. an event without price data) and records whether
-// the subscription is set to run out at paid_until.
-func (db *cloudDB) setEntitlementTier(id int64, ent, tier, band string, paidUntil int64, cancelAtEnd bool) error {
+// the recorded value — e.g. an event without price data), mirrors the billed
+// seat count (0 keeps the recorded value, same rationale), and records
+// whether the subscription is set to run out at paid_until.
+func (db *cloudDB) setEntitlementTier(id int64, ent, tier, band string, seats int, paidUntil int64, cancelAtEnd bool) error {
 	res, err := db.sql.Exec(
-		`UPDATE spaces SET entitlement = ?, paid_until = ?, tier = COALESCE(NULLIF(?, ''), tier), band = COALESCE(NULLIF(?, ''), band), cancel_at_period_end = ? WHERE id = ?`,
-		ent, paidUntil, tier, band, cancelAtEnd, id,
+		`UPDATE spaces SET entitlement = ?, paid_until = ?, tier = COALESCE(NULLIF(?, ''), tier), band = COALESCE(NULLIF(?, ''), band), seats = COALESCE(NULLIF(?, 0), seats), cancel_at_period_end = ? WHERE id = ?`,
+		ent, paidUntil, tier, band, seats, cancelAtEnd, id,
 	)
 	if err != nil {
 		return err
@@ -733,7 +745,8 @@ func (db *cloudDB) setEntitlementTier(id int64, ent, tier, band string, paidUnti
 }
 
 // meterRow is one space in the meter's sweep set — enough billing state to
-// reconcile its quota alongside the byte reading.
+// reconcile its quota alongside the byte reading, plus what the per-seat
+// renewal true-up needs (subscription id, billed seats, renewal time).
 type meterRow struct {
 	ID             int64
 	Host           string
@@ -741,12 +754,16 @@ type meterRow struct {
 	Tier           string
 	QuotaBytes     int64
 	MeterTokenHash string
+	Seats          int
+	PaidUntil      int64
+	SubscriptionID string
+	Members        int // last metered COUNT(users) — the stats-down fallback for per-seat caps
 }
 
 // allFinalizedSpaces is the meter's sweep set: every space with a hostname.
 func (db *cloudDB) allFinalizedSpaces() ([]meterRow, error) {
 	rows, err := db.sql.Query(
-		`SELECT id, host, entitlement, tier, quota_bytes, meter_token_hash FROM spaces WHERE host IS NOT NULL ORDER BY id`)
+		`SELECT id, host, entitlement, tier, quota_bytes, meter_token_hash, seats, paid_until, COALESCE(stripe_subscription_id, ''), members FROM spaces WHERE host IS NOT NULL ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -754,7 +771,7 @@ func (db *cloudDB) allFinalizedSpaces() ([]meterRow, error) {
 	var out []meterRow
 	for rows.Next() {
 		var m meterRow
-		if err := rows.Scan(&m.ID, &m.Host, &m.Entitlement, &m.Tier, &m.QuotaBytes, &m.MeterTokenHash); err != nil {
+		if err := rows.Scan(&m.ID, &m.Host, &m.Entitlement, &m.Tier, &m.QuotaBytes, &m.MeterTokenHash, &m.Seats, &m.PaidUntil, &m.SubscriptionID, &m.Members); err != nil {
 			return nil, err
 		}
 		out = append(out, m)
@@ -786,7 +803,7 @@ CREATE TABLE IF NOT EXISTS pool_meter (
 // doesn't know the price book; the sweep resolves it.
 func (db *cloudDB) poolRows() ([]poolRow, error) {
 	rows, err := db.sql.Query(
-		`SELECT entitlement, tier, band, storage_bytes FROM spaces WHERE host IS NOT NULL`)
+		`SELECT entitlement, tier, band, seats, storage_bytes FROM spaces WHERE host IS NOT NULL`)
 	if err != nil {
 		return nil, err
 	}
@@ -794,7 +811,7 @@ func (db *cloudDB) poolRows() ([]poolRow, error) {
 	var out []poolRow
 	for rows.Next() {
 		var r poolRow
-		if err := rows.Scan(&r.Entitlement, &r.Tier, &r.Band, &r.StorageBytes); err != nil {
+		if err := rows.Scan(&r.Entitlement, &r.Tier, &r.Band, &r.Seats, &r.StorageBytes); err != nil {
 			return nil, err
 		}
 		out = append(out, r)
@@ -855,8 +872,8 @@ func (db *cloudDB) latestPoolMeter() (ts int64, r poolReading, ok bool, err erro
 func (db *cloudDB) spaceBillingByID(id int64) (m meterRow, err error) {
 	m.ID = id
 	err = db.sql.QueryRow(
-		`SELECT COALESCE(host,''), entitlement, tier, quota_bytes FROM spaces WHERE id = ?`, id,
-	).Scan(&m.Host, &m.Entitlement, &m.Tier, &m.QuotaBytes)
+		`SELECT COALESCE(host,''), entitlement, tier, quota_bytes, seats, members FROM spaces WHERE id = ?`, id,
+	).Scan(&m.Host, &m.Entitlement, &m.Tier, &m.QuotaBytes, &m.Seats, &m.Members)
 	return m, err
 }
 

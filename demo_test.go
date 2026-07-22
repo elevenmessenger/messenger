@@ -217,11 +217,11 @@ func TestMainReaperIgnoresDemos(t *testing.T) {
 
 func TestCapForDemo(t *testing.T) {
 	s := &cloudServer{storageCaps: map[string]int64{"free": 2e9, "demo": 25e6}}
-	if got := s.capFor(entDemo, ""); got != 25e6 {
+	if got := s.capFor(entDemo, "", 0); got != 25e6 {
 		t.Fatalf("demo cap = %d, want its own 25MB entry", got)
 	}
 	s.storageCaps = map[string]int64{"free": 2e9}
-	if got := s.capFor(entDemo, ""); got != 2e9 {
+	if got := s.capFor(entDemo, "", 0); got != 2e9 {
 		t.Fatalf("demo cap without a demo entry = %d, want the free fallback", got)
 	}
 }

@@ -107,6 +107,10 @@ type cloudServer struct {
 	// billing's so it can run against the sandbox; nil = off.
 	enterprise  *enterpriseCheckout
 	storageCaps map[string]int64 // tier key (+ "free") → storage cap pushed to instances; empty = no enforcement
+	// seatCaps holds the per-seat entries of LCHAT_CLOUD_STORAGE_CAPS
+	// ("business=11GB/seat"): cap = value × the space's live head count,
+	// pooled across the space (docs/tier-economics.md § Per-seat).
+	seatCaps map[string]int64
 	// replicationClasses maps tier keys (+ "free") to durability-ladder classes
 	// (cloudreplication.go); empty = classes never pushed, every space streams.
 	replicationClasses map[string]string
@@ -327,7 +331,7 @@ func (s *cloudServer) createSpaceHandler(w http.ResponseWriter, r *http.Request)
 			log.Printf("cloud: ledger finalize for %s (id %d) failed: %v", host, id, err)
 		}
 		log.Printf("cloud: created %s (id %d, caller %.8s…)", host, id, callerID)
-		s.pushQuota(id, host, entFree, "") // insurance cap for a fresh free space (no-op unless caps configured)
+		s.pushQuota(id, host, entFree, "", 0) // insurance cap for a fresh free space (no-op unless caps configured)
 		if s.usageURL != "" {
 			// Meter token from first boot (#858): the usage pipe AND the AI
 			// opt-in channel — a fresh space's onboarding opt-in must not
@@ -614,7 +618,7 @@ func runCloud(args []string) {
 	if err != nil {
 		die("cloud: id ledger: %v", err)
 	}
-	storageCaps, err := parseStorageCaps(os.Getenv("LCHAT_CLOUD_STORAGE_CAPS"))
+	storageCaps, seatCaps, err := parseStorageCaps(os.Getenv("LCHAT_CLOUD_STORAGE_CAPS"))
 	if err != nil {
 		die("cloud: LCHAT_CLOUD_STORAGE_CAPS: %v", err)
 	}
@@ -671,6 +675,7 @@ func runCloud(args []string) {
 		billing:            billing,
 		enterprise:         enterprise,
 		storageCaps:        storageCaps,
+		seatCaps:           seatCaps,
 		replicationClasses: replicationClasses,
 		createBudget:       *createBudget,
 		demoTTL:            time.Duration(*demoTTLHours) * time.Hour,
@@ -726,8 +731,8 @@ func runCloud(args []string) {
 			}
 		}
 	}
-	if len(storageCaps) > 0 {
-		log.Printf("cloud: storage caps on (%d entries)", len(storageCaps))
+	if len(storageCaps)+len(seatCaps) > 0 {
+		log.Printf("cloud: storage caps on (%d flat, %d per-seat)", len(storageCaps), len(seatCaps))
 	}
 	if len(replicationClasses) > 0 {
 		log.Printf("cloud: replication classes on (%d entries)", len(replicationClasses))

@@ -300,17 +300,17 @@ func TestPublicTiersBands(t *testing.T) {
 func TestNetForTierBand(t *testing.T) {
 	_, s, _ := billingTestCloud(t)
 	withBands(s)
-	if net := s.netForTier("friends", "base"); net != 44 {
+	if net := s.netForTier("friends", "base", 0); net != 44 {
 		t.Fatalf("base net = %v", net)
 	}
-	if net := s.netForTier("friends", ""); net != 44 {
+	if net := s.netForTier("friends", "", 0); net != 44 {
 		t.Fatalf("empty-band net = %v (pre-band rows read as base)", net)
 	}
-	if net := s.netForTier("friends", "reduced"); net != 21 {
+	if net := s.netForTier("friends", "reduced", 0); net != 21 {
 		t.Fatalf("reduced net = %v", net)
 	}
 	// A recorded band the book no longer names falls back to base, not zero.
-	if net := s.netForTier("friends", "supporter"); net != 44 {
+	if net := s.netForTier("friends", "supporter", 0); net != 44 {
 		t.Fatalf("retired-band net = %v", net)
 	}
 }

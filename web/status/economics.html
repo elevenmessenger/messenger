@@ -171,9 +171,14 @@ break_even_GB = net ÷ (storage_rate × 12)         # where a space stops coveri
       charges,</span> which is why the picker defaults to annual (and why a
       space is priced as a years-scale commitment).</li>
       <li><span class="lead-in">The fixed floor is small.</span> A modest number
-      of Family spaces, a dozen Community &amp; Friends annuals, or a single
-      Business space covers the whole serving plane; beyond that, margin is
-      contribution toward resilience.</li>
+      of Family spaces, a dozen Community &amp; Friends annuals, or one
+      mid-sized Business team covers the whole serving plane; beyond that,
+      margin is contribution toward resilience.</li>
+      <li><span class="lead-in">Business is per-seat, and seats settle at
+      renewal.</span> A seat is a person (helpers and bots are free), counted
+      server-side. The price adjusts to the team’s size before each annual
+      renewal — shrinkage renews cheaper, growth renews dearer, and nothing is
+      charged or credited mid-year.</li>
       <li><span class="lead-in">Business margin is deliberately not an infra
       story.</span> At that margin the price is buying priority support and
       features to come, not bytes. If that feels wrong when read beside the
@@ -212,7 +217,9 @@ break_even_GB = net ÷ (storage_rate × 12)         # where a space stops coveri
 const FIELDS = [
   "as_of", "currency", "free_spaces_per_account",
   "price_book[].tier", "price_book[].monthly_cents", "price_book[].yearly_cents",
+  "price_book[].per_seat",
   "storage_allowances[].tier", "storage_allowances[].gb",
+  "storage_allowances[].per_seat",
   "input_rates[].input", "input_rates[].rate", "input_rates[].source",
   "estimates[].plan", "estimates[].billing", "estimates[].profile",
   "estimates[].gross_year_cents", "estimates[].net_year_cents",
@@ -247,11 +254,14 @@ function render(d) {
   for (const p of d.price_book || []) {
     const tr = document.createElement("tr");
     const hasMonthly = typeof p.monthly_cents === "number";
-    const price = (hasMonthly ? eur.format(p.monthly_cents / 100) + "/month or " : "")
-      + eur.format(p.yearly_cents / 100) + "/year";
+    const price = p.per_seat
+      ? eur.format(p.yearly_cents / 100) + " per person per year"
+      : (hasMonthly ? eur.format(p.monthly_cents / 100) + "/month or " : "")
+        + eur.format(p.yearly_cents / 100) + "/year";
     tr.append(cell("th", null, p.tier),
       cell("td", "num", price),
-      cell("td", null, hasMonthly ? "monthly or annual" : "annual only"));
+      cell("td", null, p.per_seat ? "annual only, per seat"
+        : hasMonthly ? "monthly or annual" : "annual only"));
     prices.append(tr);
   }
 
@@ -259,7 +269,8 @@ function render(d) {
   storage.replaceChildren();
   for (const s of d.storage_allowances || []) {
     const tr = document.createElement("tr");
-    tr.append(cell("th", null, s.tier), cell("td", "num", gbFmt(s.gb)));
+    tr.append(cell("th", null, s.tier),
+      cell("td", "num", gbFmt(s.gb) + (s.per_seat ? " per person (pooled)" : "")));
     storage.append(tr);
   }
   const q = d.free_spaces_per_account;
