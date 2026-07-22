@@ -287,9 +287,10 @@ async function addWithLogin({ token, credId, prf }) {
   if (existing && existing.credentials && credFingerprint(existing) !== credFingerprint(payload.entry)) {
     const ok = await confirmReplace(existing);
     if (!ok) {
-      // The replace prompt replaced the action buttons, so this is terminal:
-      // leave a clear message; the user goes back / closes the window.
+      // The replace prompt took over the card, so this is terminal: leave a
+      // clear message; the user goes back / closes the window.
       $("actions").classList.add("hidden");
+      $("step-actions").classList.add("hidden");
       setStatus("Kept your existing access to this chat — nothing changed.", "ok");
       return;
     }
@@ -370,9 +371,7 @@ async function finishDoorReturn() {
     }
     await finishAnchor(fin);
   } catch (e) {
-    $("actions").classList.remove("hidden");
-    composeDoors();
-    setStatus((e && e.message) || "That sign-in didn't complete — try again.", "error");
+    backToDoors((e && e.message) || "That sign-in didn't complete — try again.");
   }
 }
 
@@ -387,9 +386,7 @@ async function finishAnchor(fin) {
   try {
     got = await fetchBlob(fin.token);
   } catch {
-    $("actions").classList.remove("hidden");
-    composeDoors();
-    setStatus("Signed in, but Eleven couldn't be reached to check your spaces — try again in a moment.", "error");
+    backToDoors("Signed in, but Eleven couldn't be reached to check your spaces — try again in a moment.");
     return;
   }
   if (got) return showUnlockStep();
@@ -399,9 +396,7 @@ async function finishAnchor(fin) {
 // The account already holds spaces: the passkey that sealed them is the only
 // unlock. A failed assertion here is honest about why — never a create-fork.
 function showUnlockStep() {
-  const actions = $("actions");
-  actions.textContent = "";
-  actions.classList.remove("hidden");
+  const actions = stepPane();
   setStatus("You're signed in. Your saved spaces open with your passkey — unlock to add this chat.");
 
   const unlock = document.createElement("button");
@@ -437,9 +432,7 @@ function showUnlockStep() {
 // the verify's ceremony proof, so the new passkey lands on the signed-in
 // account — the account-fork this page used to cause is structurally gone.
 function showCreateKeyStep(fin) {
-  const actions = $("actions");
-  actions.textContent = "";
-  actions.classList.remove("hidden");
+  const actions = stepPane();
   setStatus("You're signed in. One step left: a key on this device seals this chat to your account.");
 
   // Pre-fetch the proof-bound options now, while the user reads — the click
@@ -461,8 +454,7 @@ function showCreateKeyStep(fin) {
     if (!begin) {
       // The proof lives five minutes — a long pause on this card outlives it.
       enable();
-      composeDoors();
-      setStatus("That took a little while — sign in again and this will be quick.", "error");
+      backToDoors("That took a little while — sign in again and this will be quick.");
       return;
     }
     let reg;
@@ -549,11 +541,29 @@ function wireEmailDoor() {
 
 // ---- UI plumbing --------------------------------------------------------------
 
-// Disable/enable every button currently in #actions — the set changes as the
+// The post-sign-in steps render into #step-actions, NEVER by wiping the
+// doors card — a stale step (a ceremony proof outliving its five minutes)
+// folds back to the intact doors instead of a dead card.
+function stepPane() {
+  const el = $("step-actions");
+  el.textContent = "";
+  $("actions").classList.add("hidden");
+  el.classList.remove("hidden");
+  return el;
+}
+function backToDoors(msg) {
+  $("step-actions").classList.add("hidden");
+  $("actions").classList.remove("hidden");
+  composeDoors();
+  setStatus(msg || "", msg ? "error" : "");
+}
+
+// Disable/enable every button currently in play — the set changes as the
 // flow morphs (doors → unlock/create-key, or the replace prompt), so target
-// them all.
+// both panes.
 function setBusy(busy) {
-  $("actions").querySelectorAll("button").forEach((b) => { b.disabled = busy; });
+  document.querySelectorAll("#actions button, #step-actions button")
+    .forEach((b) => { b.disabled = busy; });
 }
 function disable() { setBusy(true); }
 function enable() { setBusy(false); }
@@ -585,8 +595,7 @@ function revealAllDoors() {
 function confirmReplace(existing) {
   return new Promise((resolve) => {
     const host = new URL(payload.entry.url).host;
-    const actions = $("actions");
-    actions.textContent = "";
+    const actions = stepPane();
     setStatus("");
 
     const q = document.createElement("p");
@@ -612,6 +621,7 @@ function confirmReplace(existing) {
 
 function succeed() {
   $("actions").classList.add("hidden");
+  $("step-actions").classList.add("hidden");
   // Seal the tile's key badge (→ green check) and hold a short beat before
   // leaving, so success is legible instead of a flash before the redirect.
   $("badge").classList.add("sealed");

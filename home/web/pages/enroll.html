@@ -91,6 +91,11 @@
     <button id="create-new" class="secondary" type="button">I'm new — create my sign-in</button>
   </div>
 
+  <!-- The post-sign-in steps (unlock / create-your-key / replace-confirm)
+       render here so the doors card above survives intact — a stale step can
+       always fold back to it. -->
+  <div class="actions hidden" id="step-actions"></div>
+
   <!-- The email door unfolds in place of the doors: address → code, serial. -->
   <div class="actions hidden" id="email-door">
     <form id="email-form">
