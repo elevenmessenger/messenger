@@ -90,6 +90,7 @@ import {
   notifyLive,
   renderApp as renderMiniApp,
   appByName,
+  appCatalogReport,
   appIsQuiet,
   appForType,
   appWantsChatView,
@@ -1514,6 +1515,23 @@ function installNativeBridge() {
       groupAppView[tid] = app;
       appThreadView[tid] = "interface";
       refreshGroupAppsUI(tid);
+    },
+    // The app-host protocol (docs/native-apps.md): the native shell pulls the
+    // registered-app catalogue — every app this page loaded across all three
+    // tiers (built-in, admin custom, member), with places / presentation /
+    // commands — to drive its own registry, pickers, and surface routing.
+    // Pull-based on purpose: an evaluateJavaScript call returns the plain
+    // JSON directly, and native re-pulls on {catalogChanged} posts.
+    appCatalog() {
+      return appCatalogReport();
+    },
+    // This thread's command rows — the same commandCatalog(threadId) that
+    // feeds the web "/" typeahead and /help, place-stamped and with the
+    // install-flag alt rows, so the native composer can list and rank exactly
+    // what the web would. Rows change as installs fold, so native re-pulls
+    // per composer session rather than caching long.
+    commandItems() {
+      return embed && embed.threadId !== undefined ? commandCatalog(embed.threadId) : commandCatalog();
     },
     // Composer typeahead for the native input: same token detection + ranking
     // as the web menu (composerToken + typeaheadItems). caret is a UTF-16
@@ -7289,6 +7307,15 @@ function connectWS() {
     if (msg.type === "apps_changed") {
       // Something in the app set changed: a member app (bot build / App Studio),
       // or an admin-installed custom app (an ES module, which needs a reload).
+      // In an embed the NATIVE shell owns reloads (a web banner would render
+      // inside a pane the shell controls): register member apps live, then
+      // post {catalogChanged} so native re-pulls appCatalog() and recreates
+      // any webviews that need a fresh module load (docs/native-apps.md).
+      if (embed) {
+        loadMemberAppsNow().then(() => activeId && renderActiveSurfaces());
+        nativePost({ catalogChanged: msg.kind || "updated" });
+        return;
+      }
       if (recentLocalDeploy()) {
         // We deployed it ourselves — App Studio already registered it live and
         // suppressed its own reload; just refresh the surfaces.
