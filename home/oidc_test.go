@@ -296,6 +296,16 @@ func TestOidcReturnTrampoline(t *testing.T) {
 	if loc, want := resp.Header.Get("Location"), "/#oidc=tok.en.value&state=web.abc123"; loc != want {
 		t.Fatalf("web trampoline location: got %q, want %q", loc, want)
 	}
+	// A "web-enroll."-prefixed state was minted by the enroll card: the
+	// round trip lands back on /enroll, not the spaces list.
+	resp, err = client.PostForm(ts.URL+"/oidc/return", map[string][]string{
+		"id_token": {"tok.en.value"}, "state": {"web-enroll.xyz"}})
+	if err != nil {
+		t.Fatalf("post: %v", err)
+	}
+	if loc, want := resp.Header.Get("Location"), "/enroll#oidc=tok.en.value&state=web-enroll.xyz"; loc != want {
+		t.Fatalf("enroll trampoline location: got %q, want %q", loc, want)
+	}
 	// Any other state is a native app's ASWebAuthenticationSession, which
 	// intercepts the custom scheme.
 	resp, err = client.PostForm(ts.URL+"/oidc/return", map[string][]string{

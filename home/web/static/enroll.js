@@ -1,12 +1,25 @@
 // The enrolment page. An instance (e.g. family.example.com) navigates here (same
-// tab) to add itself to the user's passkey-protected backup. Passkeys are bound
+// tab) to add itself to the user's encrypted Eleven backup. Passkeys are bound
 // to THIS origin, so the instance can't run the ceremony — it hands us the
 // server entry (its URL + the user's session) in our URL FRAGMENT, which never
 // reaches any server (same model as invite secrets). We show exactly what's
-// being added, run the passkey ceremony here (a plain top-level page — Safari
-// blocks WebAuthn in a cross-origin-opened popup, which is why this is a
-// navigation, not window.open), merge it into the encrypted blob, and redirect
-// back to the instance with a one-time nonce it can verify.
+// being added, sign the user in, merge the entry into the encrypted blob, and
+// redirect back to the instance with a one-time nonce it can verify.
+//
+// Sign-in offers the SAME DOORS as the home page (doors.js): a returning
+// Apple/Google/Microsoft/GitHub/email person signs into the account they
+// already have — the old passkey-only card steered exactly those people into
+// minting a second account. The doors only find the account, though; the
+// blob's key still lives behind a passkey's PRF (identity anchors can never
+// decrypt — the one rule), so after an anchor sign-in the save step is either
+// "unlock with your passkey" (existing spaces) or "create a key on this
+// account" (the verify's ceremony proof binds the new passkey to THAT
+// account, never a fresh one).
+//
+// Navigating doors round-trip through the provider: the card's context is
+// stashed in home-origin sessionStorage (home_enrol_pending/_state), the
+// state is "web-enroll."-prefixed so home's trampolines land the return
+// fragment back on /enroll (webReturnPage, oidc.go), and boot resumes here.
 //
 // No inbound postMessage listener and no secret ever leaves here — the handoff
 // in is one-way via the fragment, the handoff back is a redirect carrying only
@@ -20,6 +33,7 @@ import {
 import { beginRegister, beginLogin, runRegister, runLogin, fetchBlob, putBlob } from "/static/backup-core.js";
 import { formatCeremonyError } from "/static/ceremony-errors.js";
 import { clearTombstone } from "/static/serverlist.js";
+import { githubClientId, primaryDoor, appleAuthorizeURL, OIDC_WEB } from "/static/doors.js";
 
 const $ = (id) => document.getElementById(id);
 function setStatus(msg, kind) {
@@ -28,24 +42,76 @@ function setStatus(msg, kind) {
   el.className = "status" + (kind ? " " + kind : "");
 }
 
+// Which doors are live here — same registry shape as the home page's; the
+// GitHub door lights per-instance via the page's meta tag.
+const DOORS = {
+  apple: true, email: true, passkey: true,
+  google: true, microsoft: true, github: !!githubClientId(),
+};
+
+// The navigating doors' round-trip stash (this origin's sessionStorage,
+// one-shot): the card's whole context, and the state/nonce that must
+// round-trip. Namespaced apart from the home page's markers so an abandoned
+// trip from either page can never misroute the other.
+const PENDING_KEY = "home_enrol_pending";
+const STATE_KEY = "home_enrol_state";
+function consume(key) {
+  try {
+    const v = sessionStorage.getItem(key);
+    sessionStorage.removeItem(key);
+    return v ? JSON.parse(v) : null;
+  } catch { return null; }
+}
+
 // ---- read the entry from our fragment ----------------------------------------
+
+function parsePayload(p) {
+  if (!p || !p.entry || typeof p.entry.url !== "string") return null;
+  // The entry URL must parse — it's where we send the user back to.
+  try { new URL(p.entry.url); } catch { return null; }
+  return p;
+}
 
 function readPayload() {
   const raw = location.hash.slice(1);
   if (!raw) return null;
   try {
-    const json = new TextDecoder().decode(b64urlToBytes(raw));
-    const p = JSON.parse(json);
-    if (!p || !p.entry || typeof p.entry.url !== "string") return null;
-    // The entry URL must parse — it's where we send the user back to.
-    new URL(p.entry.url);
-    return p;
+    return parsePayload(JSON.parse(new TextDecoder().decode(b64urlToBytes(raw))));
   } catch {
     return null;
   }
 }
 
-const payload = readPayload();
+// A door's return leg: the trampoline lands #siwa=/#oidc=/#oauth= here (the
+// "web-enroll." state routing), the same fragments the home page's boot
+// routers consume on /.
+function readReturnFragment() {
+  const h = location.hash;
+  let m;
+  if ((m = h.match(/^#siwa=([^&]+)&state=([^&]+)$/))) return { kind: "siwa", cred: decodeURIComponent(m[1]), state: decodeURIComponent(m[2]) };
+  if ((m = h.match(/^#oidc=([^&]+)&state=([^&]+)$/))) return { kind: "oidc", cred: decodeURIComponent(m[1]), state: decodeURIComponent(m[2]) };
+  if ((m = h.match(/^#oauth=([^&]+)&state=([^&]+)$/))) return { kind: "oauth", cred: decodeURIComponent(m[1]), state: decodeURIComponent(m[2]) };
+  return null;
+}
+
+const doorReturn = readReturnFragment();
+let payload = null;
+let entryIcon = null;
+let pendingState = null;
+
+if (doorReturn) {
+  // Resume the trip: the fragment payload was scrubbed before we left, so
+  // the card's context comes from the stash — and the state must round-trip
+  // exactly, or this return belongs to no trip we started.
+  const pend = consume(PENDING_KEY);
+  pendingState = consume(STATE_KEY);
+  if (pend && pendingState && pendingState.state === doorReturn.state) {
+    payload = parsePayload(pend.payload);
+    if (typeof pend.icon === "string") entryIcon = pend.icon;
+  }
+} else {
+  payload = readPayload();
+}
 // Drop the secret-bearing fragment from the address bar as soon as we've read it.
 try { history.replaceState(null, "", location.pathname); } catch {}
 
@@ -53,15 +119,13 @@ try { history.replaceState(null, "", location.pathname); } catch {}
 // display-only chrome and untrusted (anyone can craft a fragment), so we accept
 // it only if it's an inline image data: URI, render it via .src (never innerHTML),
 // and keep it OUT of the persisted entry — the backup blob is size-capped, and the
-// photo is public branding, not part of the credentials.
-let entryIcon = null;
-if (payload && payload.entry) {
-  if (typeof payload.entry.icon === "string" &&
-      /^data:image\/(png|jpeg|webp);base64,/.test(payload.entry.icon)) {
-    entryIcon = payload.entry.icon;
-  }
+// photo is public branding, not part of the credentials. (A door round trip
+// re-validates the stashed copy through this same gate.)
+if (payload && payload.entry && typeof payload.entry.icon === "string") {
+  entryIcon = payload.entry.icon;
   delete payload.entry.icon;
 }
+if (entryIcon && !/^data:image\/(png|jpeg|webp);base64,/.test(entryIcon)) entryIcon = null;
 
 // Where to send the user back to. The instance passes its origin as `ret`; fall
 // back to the entry URL's origin. Only ever a bare origin, and we append only a
@@ -115,11 +179,14 @@ function prefetch() {
   beginLogin().then((v) => { loginBegin = v; }).catch(() => { loginBegin = null; });
 }
 
-// saveSecurely is the primary path: sign in to the account you already have and
-// add this chat to it. Sign-in stays first so a returning user always adds to
-// their one account instead of accidentally starting a second — but someone who
-// KNOWS they're new never has to fail a ceremony to find their path: the
-// up-front "I'm new" button (createAndAdd) runs the register path directly.
+// The last-used marker the door cards re-order by — shared with the home page
+// and the native apps (the #1112 rule reads across surfaces).
+function markSignedIn(method) {
+  try { localStorage.setItem("home_last_signin", method); } catch {}
+}
+
+// saveSecurely is the passkey door: sign in to the account you already have and
+// add this chat to it.
 async function saveSecurely() {
   disable();
   setStatus("Looking for your sign-in…", "busy");
@@ -127,18 +194,28 @@ async function saveSecurely() {
   try {
     login = await runLogin(loginBegin);
   } catch (e) {
-    // NotAllowedError here means no sign-in on an authenticator (or the prompt
-    // was dismissed). Offer to create one — with a way back to sign-in so a
-    // returning user who dismissed doesn't accidentally start a second account.
-    if (e && e.name === "NotAllowedError") { offerCreate(); return; }
+    // NotAllowedError here means no sign-in on an authenticator (or the
+    // prompt was dismissed). The other doors are the recovery — a returning
+    // Apple/Google/email person's account is behind one of them, and only
+    // someone who KNOWS they're new should create (the up-front button).
+    // Funneling this failure into "create" was exactly how second accounts
+    // got minted.
+    if (e && e.name === "NotAllowedError") {
+      enable();
+      revealAllDoors();
+      setStatus("No sign-in was found here — or the prompt was cancelled. Try another way below, or create a new sign-in.");
+      return;
+    }
     throw e;
   }
+  markSignedIn("passkey");
   await addWithLogin(login);
 }
 
 // createBlobFor writes a fresh backup whose only server is this entry, keyed to
-// the given credential. Shared by "create a new passkey" and the "signed in but
-// no backup yet" case, so both start a backup rather than fragmenting.
+// the given credential. Shared by "create a new passkey", the "signed in but
+// no backup yet" case, and the anchor door's create-key step, so all of them
+// start a backup rather than fragmenting.
 async function createBlobFor({ token, credId, prf }) {
   const kek = await kekFromPRF(prf);
   const dek = await generateDEK();
@@ -168,6 +245,7 @@ async function createAndAdd() {
     }
     throw e;
   }
+  markSignedIn("passkey");
   await createBlobFor(reg);
 }
 
@@ -209,9 +287,10 @@ async function addWithLogin({ token, credId, prf }) {
   if (existing && existing.credentials && credFingerprint(existing) !== credFingerprint(payload.entry)) {
     const ok = await confirmReplace(existing);
     if (!ok) {
-      // The replace prompt replaced the action buttons, so this is terminal:
-      // leave a clear message; the user goes back / closes the window.
+      // The replace prompt took over the card, so this is terminal: leave a
+      // clear message; the user goes back / closes the window.
       $("actions").classList.add("hidden");
+      $("step-actions").classList.add("hidden");
       setStatus("Kept your existing access to this chat — nothing changed.", "ok");
       return;
     }
@@ -234,41 +313,283 @@ async function addWithLogin({ token, credId, prf }) {
   throw new Error("couldn't save after a version conflict — try again");
 }
 
-// ---- UI plumbing --------------------------------------------------------------
+// ---- the anchor doors (Apple / Google / Microsoft / GitHub / email) ----------
 
-// Disable/enable every button currently in #actions — the set changes as the
-// flow morphs (save → create/retry, or the replace prompt), so target them all.
-function setBusy(busy) {
-  $("actions").querySelectorAll("button").forEach((b) => { b.disabled = busy; });
+// Same-origin JSON POST for the door verifies (enroll's CSP pins connect-src
+// to self; every endpoint here is home's own). Short server copy surfaces
+// verbatim — it's written for members.
+async function apiJSON(path, body) {
+  const r = await fetch(path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!r.ok) {
+    const text = (await r.text()).trim();
+    throw new Error(text && text.length <= 120 ? text : "Eleven turned that down (" + r.status + "). Try again in a moment.");
+  }
+  return r.json();
 }
-function disable() { setBusy(true); }
-function enable() { setBusy(false); }
 
-// offerCreate: the fallback after a sign-in that found nothing (the up-front
-// "I'm new" button skips straight to createAndAdd). Creating leads here — the
-// sign-in just came back empty — with a way back to sign-in so a returning
-// user who dismissed the prompt can't fragment into a second account.
-function offerCreate() {
-  const actions = $("actions");
-  actions.textContent = "";
-  setStatus("No sign-in was found on this device — or the prompt was cancelled.");
+// A navigating door replaces this document, so the card's whole context is
+// stashed first; the "web-enroll." state routes the provider's return back
+// to this page (home's trampolines).
+function departVia(kind, provider, e) {
+  const btn = e.currentTarget;
+  const hex = () => Array.from(crypto.getRandomValues(new Uint8Array(16)),
+    (b) => b.toString(16).padStart(2, "0")).join("");
+  const st = "web-enroll." + hex();
+  const nonce = hex();
+  try {
+    sessionStorage.setItem(PENDING_KEY, JSON.stringify({ payload, icon: entryIcon }));
+    sessionStorage.setItem(STATE_KEY, JSON.stringify({ kind, provider, state: st, nonce }));
+  } catch {
+    setStatus("This browser is blocking storage, so that way in can't finish here — try the passkey door instead.", "error");
+    return;
+  }
+  disable();
+  btn.classList.add("loading");
+  location.href = kind === "siwa" ? appleAuthorizeURL(st) : OIDC_WEB[provider].authorize(st, nonce, false);
+}
 
-  const create = document.createElement("button");
-  create.id = "create-fallback";
-  create.textContent = "Create my sign-in";
-  create.addEventListener("click", () => createAndAdd().catch((e) => onError(e, "create")));
+// The return leg: verify the provider's credential, then continue to the save.
+async function finishDoorReturn() {
+  $("actions").classList.add("hidden");
+  setStatus("Signing you in…", "busy");
+  try {
+    let fin;
+    if (doorReturn.kind === "siwa") {
+      fin = await apiJSON("/api/siwa/verify", { identity_token: doorReturn.cred, nonce: "" });
+      markSignedIn("apple");
+    } else if (doorReturn.kind === "oauth") {
+      fin = await apiJSON("/api/oidc/github/verify", { code: doorReturn.cred });
+      markSignedIn("github");
+    } else {
+      const p = OIDC_WEB[pendingState.provider];
+      fin = await apiJSON(p.verify, { identity_token: doorReturn.cred, nonce: pendingState.nonce || "" });
+      markSignedIn(pendingState.provider);
+    }
+    await finishAnchor(fin);
+  } catch (e) {
+    backToDoors((e && e.message) || "That sign-in didn't complete — try again.");
+  }
+}
 
-  const retry = document.createElement("button");
-  retry.className = "secondary";
-  retry.textContent = "I already have a sign-in — try again";
-  retry.addEventListener("click", () => saveSecurely().catch((e) => onError(e, "signin")));
+// After any anchor door: the account is found, but an identity anchor can
+// never decrypt (the one rule) — the save needs a passkey's PRF. Existing
+// backup → unlock with the passkey that holds it; none → mint a passkey ON
+// this account (the verify's fresh ceremony proof binds register/begin to it,
+// which is exactly what keeps a second account from ever being created).
+async function finishAnchor(fin) {
+  setStatus("Checking your account…", "busy");
+  let got;
+  try {
+    got = await fetchBlob(fin.token);
+  } catch {
+    backToDoors("Signed in, but Eleven couldn't be reached to check your spaces — try again in a moment.");
+    return;
+  }
+  if (got) return showUnlockStep();
+  showCreateKeyStep(fin);
+}
+
+// The account already holds spaces: the passkey that sealed them is the only
+// unlock. A failed assertion here is honest about why — never a create-fork.
+function showUnlockStep() {
+  const actions = stepPane();
+  setStatus("You're signed in. Your saved spaces open with your passkey — unlock to add this chat.");
+
+  const unlock = document.createElement("button");
+  unlock.textContent = "Unlock with your passkey";
+  unlock.addEventListener("click", async () => {
+    disable();
+    setStatus("Unlocking…", "busy");
+    let login;
+    try {
+      login = await runLogin(loginBegin);
+    } catch (e) {
+      prefetch();
+      enable();
+      if (e && e.name === "NotAllowedError") {
+        setStatus("That didn't unlock your spaces. If your passkey lives on another device, finish there — this chat can wait.", "error");
+        return;
+      }
+      setStatus(formatCeremonyError(e, "signin"), "error");
+      return;
+    }
+    await addWithLogin(login).catch((e) => onError(e, "signin"));
+  });
 
   const back = document.createElement("button");
   back.className = "secondary";
   back.textContent = "Cancel";
   back.addEventListener("click", () => goBack(false));
 
-  actions.append(create, retry, back);
+  actions.append(unlock, back);
+}
+
+// A fresh (or space-less) account: give IT a key here. register/begin rides
+// the verify's ceremony proof, so the new passkey lands on the signed-in
+// account — the account-fork this page used to cause is structurally gone.
+function showCreateKeyStep(fin) {
+  const actions = stepPane();
+  setStatus("You're signed in. One step left: a key on this device seals this chat to your account.");
+
+  // Pre-fetch the proof-bound options now, while the user reads — the click
+  // must reach the authenticator without an intervening network await
+  // (Safari activation, same as prefetch()).
+  let boundBegin = fetch("/api/register/begin", {
+    method: "POST",
+    headers: { "X-Ceremony-Proof": fin.proof || "" },
+  }).then((r) => (r.ok ? r.json() : Promise.reject(new Error(String(r.status)))))
+    .catch(() => null);
+
+  const create = document.createElement("button");
+  create.textContent = "Create your key & save";
+  create.addEventListener("click", async () => {
+    disable();
+    setStatus("Creating your key…", "busy");
+    const begin = await boundBegin;
+    boundBegin = null;
+    if (!begin) {
+      // The proof lives five minutes — a long pause on this card outlives it.
+      enable();
+      backToDoors("That took a little while — sign in again and this will be quick.");
+      return;
+    }
+    let reg;
+    try {
+      reg = await runRegister(begin);
+    } catch (e) {
+      enable();
+      if (e.message === "no-prf") {
+        setStatus("This device can't protect your sign-in here (no PRF support). You can still use add-device links to move between devices.", "error");
+        return;
+      }
+      setStatus(formatCeremonyError(e, "create"), "error");
+      return;
+    }
+    await createBlobFor(reg).catch((e) => onError(e, "create"));
+  });
+
+  const back = document.createElement("button");
+  back.className = "secondary";
+  back.textContent = "Cancel";
+  back.addEventListener("click", () => goBack(false));
+
+  actions.append(create, back);
+}
+
+// ---- the email door ------------------------------------------------------------
+
+const floor = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function openEmailDoor() {
+  $("actions").classList.add("hidden");
+  $("email-door").classList.remove("hidden");
+  // Serial steps start at the address — a trip that folded back mid-flow
+  // must not reopen on a stale code form.
+  $("code-form").classList.add("hidden");
+  $("email-form").classList.remove("hidden");
+  setStatus("");
+  $("email-addr").focus();
+}
+
+function closeEmailDoor() {
+  $("email-door").classList.add("hidden");
+  $("code-form").classList.add("hidden");
+  $("email-form").classList.remove("hidden");
+  $("actions").classList.remove("hidden");
+  setStatus("");
+}
+
+function wireEmailDoor() {
+  $("email-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const email = $("email-addr").value.trim();
+    if (!email) return;
+    $("email-send").disabled = true;
+    setStatus("Sending your code…", "busy");
+    try {
+      // The floor mirrors the home page's (~900ms): an instant send reads as
+      // a glitch — and the 200 is the same known-or-not either way.
+      await Promise.all([apiJSON("/api/email/request", { email }), floor(900)]);
+      $("email-form").classList.add("hidden");
+      $("code-form").classList.remove("hidden");
+      setStatus("Check your email — the code is good for 15 minutes.");
+      $("email-code").focus();
+    } catch (err) {
+      setStatus((err && err.message) || "Couldn't send the code — try again.", "error");
+    }
+    $("email-send").disabled = false;
+  });
+  $("code-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const email = $("email-addr").value.trim();
+    const code = $("email-code").value.trim();
+    if (!code) return;
+    $("email-verify").disabled = true;
+    setStatus("Signing you in…", "busy");
+    try {
+      const [fin] = await Promise.all([apiJSON("/api/email/verify", { email, code }), floor(1200)]);
+      markSignedIn("email");
+      $("email-door").classList.add("hidden");
+      await finishAnchor(fin);
+    } catch (err) {
+      setStatus((err && err.message) || "That code didn't work — try again.", "error");
+    }
+    $("email-verify").disabled = false;
+  });
+  $("email-back").addEventListener("click", closeEmailDoor);
+}
+
+// ---- UI plumbing --------------------------------------------------------------
+
+// The post-sign-in steps render into #step-actions, NEVER by wiping the
+// doors card — a stale step (a ceremony proof outliving its five minutes)
+// folds back to the intact doors instead of a dead card.
+function stepPane() {
+  const el = $("step-actions");
+  el.textContent = "";
+  $("actions").classList.add("hidden");
+  el.classList.remove("hidden");
+  return el;
+}
+function backToDoors(msg) {
+  $("step-actions").classList.add("hidden");
+  $("actions").classList.remove("hidden");
+  composeDoors();
+  setStatus(msg || "", msg ? "error" : "");
+}
+
+// Disable/enable every button currently in play — the set changes as the
+// flow morphs (doors → unlock/create-key, or the replace prompt), so target
+// both panes.
+function setBusy(busy) {
+  document.querySelectorAll("#actions button, #step-actions button")
+    .forEach((b) => { b.disabled = busy; });
+}
+function disable() { setBusy(true); }
+function enable() { setBusy(false); }
+
+// The doors card: ONE primary door — last-used when known, else the platform
+// default — with the rest behind "Other ways to sign in" (the home card's
+// rule), and the up-front "I'm new" path always visible beneath the divider.
+const DOOR_IDS = {
+  apple: "door-apple", google: "door-google", microsoft: "door-microsoft",
+  github: "door-github", email: "door-email", passkey: "save",
+};
+let showAllDoors = false;
+function composeDoors() {
+  const primary = primaryDoor(DOORS);
+  for (const [door, id] of Object.entries(DOOR_IDS)) {
+    $(id).classList.toggle("hidden", !DOORS[door] || !(showAllDoors || door === primary));
+  }
+  $("otherways").classList.toggle("hidden", showAllDoors);
+}
+function revealAllDoors() {
+  showAllDoors = true;
+  composeDoors();
 }
 
 // confirmReplace shows a distinct, host-specific prompt before overwriting an
@@ -278,8 +599,7 @@ function offerCreate() {
 function confirmReplace(existing) {
   return new Promise((resolve) => {
     const host = new URL(payload.entry.url).host;
-    const actions = $("actions");
-    actions.textContent = "";
+    const actions = stepPane();
     setStatus("");
 
     const q = document.createElement("p");
@@ -305,6 +625,7 @@ function confirmReplace(existing) {
 
 function succeed() {
   $("actions").classList.add("hidden");
+  $("step-actions").classList.add("hidden");
   // Seal the tile's key badge (→ green check) and hold a short beat before
   // leaving, so success is legible instead of a flash before the redirect.
   $("badge").classList.add("sealed");
@@ -357,15 +678,26 @@ if (!payload) {
   }
 }
 if (payload && !window.PublicKeyCredential) {
+  // Every save ultimately seals under a passkey's PRF, whichever door found
+  // the account — a browser with no WebAuthn can't finish here at all.
   setStatus("This browser can't sign you in — try another browser.", "error");
   $("actions").classList.add("hidden");
 } else if (payload) {
-  // Pre-fetch ceremony options now, while the user reads the card — so either
-  // button's click reaches the authenticator inside the gesture (Safari
-  // activation, see prefetch): regBegin covers "I'm new", loginBegin the sign-in.
+  // Pre-fetch ceremony options now, while the user reads the card — so a
+  // passkey click reaches the authenticator inside the gesture (Safari
+  // activation, see prefetch): regBegin covers "I'm new", loginBegin sign-in.
   prefetch();
+  composeDoors();
+  wireEmailDoor();
+
   $("save").addEventListener("click", () => saveSecurely().catch((e) => onError(e, "signin")));
   $("create-new").addEventListener("click", () => createAndAdd().catch((e) => onError(e, "create")));
+  $("otherways").addEventListener("click", revealAllDoors);
+  $("door-apple").addEventListener("click", (e) => departVia("siwa", "apple", e));
+  $("door-google").addEventListener("click", (e) => departVia("oidc", "google", e));
+  $("door-microsoft").addEventListener("click", (e) => departVia("oidc", "microsoft", e));
+  $("door-github").addEventListener("click", (e) => departVia("oauth", "github", e));
+  $("door-email").addEventListener("click", openEmailDoor);
 
   // A way back without saving (same-tab navigation replaced the chat).
   const back = document.createElement("button");
@@ -373,4 +705,6 @@ if (payload && !window.PublicKeyCredential) {
   back.textContent = "Cancel";
   back.addEventListener("click", () => goBack(false));
   $("actions").append(back);
+
+  if (doorReturn) finishDoorReturn();
 }

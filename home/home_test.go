@@ -435,6 +435,15 @@ func TestServeEnrollPage(t *testing.T) {
 	if !strings.Contains(string(body), "/static/enroll.js") {
 		t.Fatalf("/enroll page missing enroll.js")
 	}
+	// The doors card needs the per-instance GitHub client id: the placeholder
+	// must be substituted at boot (empty env → empty content, door dark) —
+	// serving it raw would light the door with a garbage id.
+	if strings.Contains(string(body), "__GITHUB_CLIENT_ID__") {
+		t.Fatalf("/enroll page serves the raw github-client-id placeholder")
+	}
+	if !strings.Contains(string(body), `name="github-client-id"`) {
+		t.Fatalf("/enroll page missing the github-client-id meta tag")
+	}
 }
 
 // The restore page must serve with the same locked-down CSP as the others and

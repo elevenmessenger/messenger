@@ -120,6 +120,13 @@ func TestGithubReturnTrampoline(t *testing.T) {
 	if loc := resp.Header.Get("Location"); loc != "/#oauth=abc&state=web.r1" {
 		t.Fatalf("web state location: %q", loc)
 	}
+	resp, err = client.Get(ts.URL + "/oidc/return?code=abc&state=web-enroll.r3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loc := resp.Header.Get("Location"); loc != "/enroll#oauth=abc&state=web-enroll.r3" {
+		t.Fatalf("enroll state location: %q", loc)
+	}
 	resp, err = client.Get(ts.URL + "/oidc/return?code=abc&state=mac.r2")
 	if err != nil {
 		t.Fatal(err)

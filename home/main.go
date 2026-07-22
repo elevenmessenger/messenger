@@ -62,8 +62,8 @@ type Server struct {
 	// Microsoft doors, keyed by route name. Each row gates like SiwA (client
 	// ids + pepper, both or neither); empty/nil → every /api/oidc/* and
 	// /oidc/return answers 404. Apple stays on the dedicated fields above.
-	oidc map[string]*oidcProvider
-	github      *githubDoor // the code-exchange door (github.go); nil = dark
+	oidc   map[string]*oidcProvider
+	github *githubDoor // the code-exchange door (github.go); nil = dark
 	// The email anchor (email.go): the SES mailer, the blind-index pepper,
 	// and the in-memory sign-in codes. mail nil or pepper empty → off (404).
 	mail        *sesMailer
@@ -339,6 +339,10 @@ func newServer(store vaultStore, origin string, stateSecret []byte) (*Server, er
 	if err != nil {
 		return nil, err
 	}
+	// The enroll card offers the same doors as the home page, so it needs
+	// the same per-instance GitHub client id.
+	enrollPage = bytes.ReplaceAll(enrollPage, []byte("__GITHUB_CLIENT_ID__"),
+		[]byte(os.Getenv("LCHAT_HOME_GITHUB_CLIENT_ID")))
 	restorePage, err := webFS.ReadFile("web/pages/restore.html")
 	if err != nil {
 		return nil, err
@@ -571,9 +575,10 @@ func (s *Server) serveAASA(w http.ResponseWriter, r *http.Request) {
 		`"J5NDF5PCD8.com.elevenmessenger.messenger.mac"]}}`))
 }
 
-// serveEnroll serves the enrolment popup. Same CSP as the main page — no inline
-// scripts, no cross-origin fetches; the only cross-origin move is a postMessage
-// back to the opener, which CSP doesn't govern.
+// serveEnroll serves the enrolment page. Same CSP shape as the main page — no
+// inline scripts, no cross-origin fetches; the only cross-origin moves are
+// top-level navigations (the provider doors out, the return redirect back),
+// which CSP doesn't govern.
 func (s *Server) serveEnroll(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Security-Policy",
 		"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "+

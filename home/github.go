@@ -189,8 +189,8 @@ func (s *Server) oauthCodeReturn(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
-	if strings.HasPrefix(state, "web.") {
-		http.Redirect(w, r, "/#oauth="+url.QueryEscape(code)+
+	if page := webReturnPage(state); page != "" {
+		http.Redirect(w, r, page+"#oauth="+url.QueryEscape(code)+
 			"&state="+url.QueryEscape(state), http.StatusSeeOther)
 		return
 	}

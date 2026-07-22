@@ -396,17 +396,32 @@ func (s *Server) oidcReturn(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
-	// A "web."-prefixed state was minted by the home page itself: bounce back
-	// to the page — a relative redirect, same origin — and it picks the
+	// A web-prefixed state was minted by one of our own pages: bounce back
+	// to that page — a relative redirect, same origin — and it picks the
 	// fragment up on load. Every other state is a native app's
 	// ASWebAuthenticationSession, which intercepts the custom scheme.
-	if strings.HasPrefix(state, "web.") {
-		http.Redirect(w, r, "/#oidc="+url.QueryEscape(idToken)+
+	if page := webReturnPage(state); page != "" {
+		http.Redirect(w, r, page+"#oidc="+url.QueryEscape(idToken)+
 			"&state="+url.QueryEscape(state), http.StatusSeeOther)
 		return
 	}
 	http.Redirect(w, r, oidcReturnScheme+"#state="+url.QueryEscape(state)+
 		"&id_token="+url.QueryEscape(idToken), http.StatusSeeOther)
+}
+
+// webReturnPage maps a web-flow state prefix to the page that started the
+// trip and should receive the return fragment: the home page ("web.") or the
+// enroll card ("web-enroll." — saving a space signs in with the same doors,
+// and its round trip must land back on the card, not the spaces list). An
+// empty return means the state is a native app's.
+func webReturnPage(state string) string {
+	switch {
+	case strings.HasPrefix(state, "web-enroll."):
+		return "/enroll"
+	case strings.HasPrefix(state, "web."):
+		return "/"
+	}
+	return ""
 }
 
 // splitCommaList parses a comma-separated env list, trimming blanks.
