@@ -138,12 +138,18 @@ public final class ThreadStore: ObservableObject {
 
     private func refreshPass() async {
         guard let api else { loadError = "This instance's address is invalid."; return }
-        loading = true
+        // The published spinner only matters before the first rows exist —
+        // steady-state refreshes (every message anywhere lands here) must not
+        // toggle a @Published var twice per pass: each objectWillChange
+        // re-renders the whole chat list AND re-evaluates the pushed chat
+        // screen (#465).
+        let showSpinner = threads.isEmpty
+        if showSpinner { loading = true }
         // Refires on every socket frame, so the budget is generous — only a
         // genuinely wedged refresh (slow roster + key unwraps) should record.
         let span = Perf.begin("threads.refresh", slowMs: 2500)
         defer {
-            loading = false
+            if showSpinner { loading = false }
             span.end("\(threads.count) threads")
         }
 
@@ -169,9 +175,9 @@ public final class ThreadStore: ObservableObject {
         // fetched "" must never clobber a name we already resolved.
         let fetchedName = await api.groupName()
         if !fetchedName.isEmpty {
-            instanceName = fetchedName
+            if instanceName != fetchedName { instanceName = fetchedName }
         } else if let sealed = sealedInstanceName {
-            instanceName = sealed
+            if instanceName != sealed { instanceName = sealed }
         } else if !sealedNameAttempted {
             sealedNameAttempted = true
             if let opened = await SealedBrandingResolver.open(api: api, userPrivPkcs8B64: instance.userPriv),
@@ -186,8 +192,8 @@ public final class ThreadStore: ObservableObject {
         let nickFetch = await nickFetchAsync
         let prefsFetch = await prefsFetchAsync
         let gates = await gatesAsync
-        botsEnabled = gates.botsEnabled
-        appsEnabled = gates.appsEnabled
+        if botsEnabled != gates.botsEnabled { botsEnabled = gates.botsEnabled }
+        if appsEnabled != gates.appsEnabled { appsEnabled = gates.appsEnabled }
         // Route unfurls through the instance's preferred fetch service. nil =
         // the gates read failed — keep the routing we hold (a blip must not
         // reroute); "" is a real answer (the instance says unfurl locally).
@@ -201,7 +207,9 @@ public final class ThreadStore: ObservableObject {
         }
         // nil = fetch failed — keep the held set rather than "unblocking"
         // everyone over a network blip.
-        if let blocked = await blocksAsync { blockedPeople = Set(blocked) }
+        if let blocked = await blocksAsync, blockedPeople != Set(blocked) {
+            blockedPeople = Set(blocked)
+        }
 
         // ALL crypto in one detached pass — the instance-key unwrap, roster
         // labels, per-thread ECDH unwraps, previews, titles, app ids. refresh()
@@ -240,7 +248,11 @@ public final class ThreadStore: ObservableObject {
             let id = row.id
             Task { await api.nudgeTier(id) }
         }
-        roster = folded.people
+        // Publish only real changes: most activity-driven refreshes fold to
+        // the exact rows already showing (e.g. a message in the open chat its
+        // own feed already rendered), and an unchanged publish still costs a
+        // full list diff + reconfigure and a chat-screen body pass on main.
+        if roster != folded.people { roster = folded.people }
         verifyInviteBindings() // KT: check any invitees we hold bind keys for (#573)
         rosterLabels = folded.rosterLabels
         nicknames = folded.nicknames
@@ -280,7 +292,7 @@ public final class ThreadStore: ObservableObject {
         // we have and let the next refresh reconcile, rather than blanking a
         // list the member is looking at (and its snapshot with it).
         if !folded.rows.isEmpty || threads.isEmpty {
-            threads = folded.rows
+            if threads != folded.rows { threads = folded.rows }
         }
         // Park the rows for next time: the hydrate() above is what makes
         // re-entering a space instant across launches. Off-main, dedup-skipped
@@ -963,10 +975,15 @@ public final class ThreadStore: ObservableObject {
     /// roster and any DM/self row showing that member — the between-refresh
     /// counterpart of the stamp refresh() reads off /api/roster.
     public func applyPresence(userID: String, state: String) {
-        if let i = roster.firstIndex(where: { $0.user_id == userID }) {
+        // Presence beats repeat the current state constantly — only a real
+        // transition is worth an objectWillChange (each publish re-renders
+        // the whole chat list and re-evaluates the pushed chat screen, #465).
+        if let i = roster.firstIndex(where: { $0.user_id == userID }),
+           roster[i].presence != state {
             roster[i].presence = state
         }
         for i in threads.indices where !threads[i].isApp
+            && threads[i].presence != state
             && presenceUserID(kind: threads[i].kind, members: threads[i].members) == userID {
             threads[i].presence = state
         }
@@ -1351,7 +1368,11 @@ public final class ThreadStore: ObservableObject {
     public func markRead(_ thread: ChatThread) {
         ReadState.setManualUnread(instance: instance.id, thread: thread.id, at: 0)
         ReadState.setLastSeen(instance: instance.id, thread: thread.id, at: thread.lastAt)
-        if let i = threads.firstIndex(where: { $0.id == thread.id }) { threads[i].unread = false }
+        // Publish only a real flip — markRead re-fires on every arrival while
+        // the chat is open and on every open of an already-read chat (#465).
+        if let i = threads.firstIndex(where: { $0.id == thread.id }), threads[i].unread {
+            threads[i].unread = false
+        }
         Self.onMarkRead?(thread.id)
         if thread.lastAt > (serverReadMarks[thread.id] ?? 0) {
             serverReadMarks[thread.id] = thread.lastAt

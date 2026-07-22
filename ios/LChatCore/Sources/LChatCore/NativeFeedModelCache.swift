@@ -16,6 +16,7 @@ public final class NativeFeedModelCache {
         let model: ChatFeedModel
         let seedKey: String
         var lastUsed = Date()
+        var lastCatchUp = Date.distantPast
     }
 
     private var entries: [String: Entry] = [:] // "instanceID|threadID"
@@ -144,13 +145,21 @@ public final class NativeFeedModelCache {
         let key = instance.id + "|" + thread.id
         if var entry = entries[key], entry.seedKey == thread.threadKeyB64 {
             entry.lastUsed = Date()
-            entries[key] = entry
             // A parked model missed whatever the NSE / background refresh
             // filed while the app was suspended — merge it from disk now, so
-            // a notification tap lands on an already-caught-up chat.
+            // a notification tap lands on an already-caught-up chat. Throttled
+            // (#465): the open chat screen re-inits (and lands back here) on
+            // EVERY ThreadStore publish, and each catch-up is a full store
+            // page read; while the app is live the model's own socket keeps
+            // it current anyway (the NSE only files while we're suspended,
+            // and foregrounding runs its own catchUpFromStore).
             let model = entry.model
             model.integrity = integrityMonitor(for: instance)
-            Task { await model.catchUpFromStore() }
+            if Date().timeIntervalSince(entry.lastCatchUp) > 2 {
+                entry.lastCatchUp = Date()
+                Task { await model.catchUpFromStore() }
+            }
+            entries[key] = entry
             // Same staleness for an ended DM (#578): the row the caller holds
             // is fresher than a park that slept through the dm_closed frame.
             model.noteDMClosed(thread.dmClosed)

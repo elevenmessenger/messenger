@@ -162,16 +162,23 @@ final class ThreadListController: UICollectionViewController {
     func apply(_ threads: [ChatThread]) {
         latestThreads = threads
         guard isViewLoaded, dataSource != nil else { return } // deferred to viewDidLoad
-        let existing = Set(threadsByID.keys)
+        let previous = threadsByID
         threadsByID = Dictionary(threads.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         let ids = threads.map(\.id)
         itemCount = ids.count
         var snap = NSDiffableDataSourceSnapshot<Section, String>()
         snap.appendSections([.main])
         snap.appendItems(ids, toSection: .main)
-        // Rows that survive may have a fresh preview / time / unread dot — re-render them.
-        let survivors = ids.filter { existing.contains($0) }
-        if !survivors.isEmpty { snap.reconfigureItems(survivors) }
+        // Surviving rows re-render (fresh preview / time / unread dot) — but
+        // only the ones that actually changed: each reconfigure rebuilds a
+        // UIHostingConfiguration on the main thread, and this runs on every
+        // store publish, so one flipped unread dot must not re-host every
+        // row (#465).
+        let changed = ids.filter { id in
+            guard let old = previous[id] else { return false } // new row: the snapshot inserts it
+            return old != threadsByID[id]
+        }
+        if !changed.isEmpty { snap.reconfigureItems(changed) }
         dataSource.apply(snap, animatingDifferences: populated)
         populated = true
     }
