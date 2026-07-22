@@ -62,8 +62,9 @@ Why this split, in order of weight:
 
 - Checkout Sessions on the **platform account** (no `Stripe-Account` header),
   `mode=subscription`, `subscription_data[transfer_data][destination]` = the
-  space's Express account, `[amount_percent]` = **89**. Stripe splits every
-  invoice; processing fees land on the platform side by construction.
+  space's Express account, `[amount_percent]` = 100 − the chosen commission
+  (89–94.5). Stripe splits every invoice; processing fees land on the
+  platform side by construction.
 - **Level price floors: €5.50/month, €11/year** (enforced at level pricing
   time, both providers). Stripe's fixed €0.25/charge makes all-in economics
   negative below ~€2.60/charge and thin below €5; the floors keep the
@@ -71,7 +72,8 @@ Why this split, in order of weight:
   Business and Family annual-only (`tier-economics.md`).
 - Payouts ride Stripe Express schedules; a rolling payout delay (Stripe's
   default) is the fraud/dispute buffer. Disputes: transfer reversal claws
-  back the 89% share; the €15 dispute fee is ours — priced into the 11.
+  back the transferred share; the €15 dispute fee is ours — priced into the
+  commission.
 - VAT: the platform is seller of record for an electronically supplied
   service. Consumer stickers are VAT-inclusive (the pricing-bands posture),
   so our net per subscription varies by buyer country; OSS (one Irish
