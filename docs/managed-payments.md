@@ -9,20 +9,35 @@ summaries, not legal advice — a human review gates the go-live phase.
 
 ## The design in one sentence
 
-> **Members pay the platform; the platform pays the admin 89% — always
-> exactly 89% — and "bring your own Stripe" becomes a Business-tier feature
-> at a lower cut for admins who want to be the merchant themselves.**
+> **Members pay the platform and the admin's share transfers structurally —
+> no Stripe account required, commission pay-what-you-want between 5.5% and
+> 11% all-in — while "bring your own Stripe" stays open to every space, with
+> a pay-what-you-want commission (suggested 5.5%) on top of the admin's own
+> fees.**
 
 ## Two providers, priced by who bears the risk
 
-| | Managed (default) | BYO Stripe (Business tier) |
+| | Managed (default) | BYO Stripe (open to every space) |
 |---|---|---|
 | Merchant of record | the platform | the space admin |
 | Stripe account | ours; admin gets an **Express** account (payouts + KYC only) | admin's own (OAuth-linked Standard, today's live path) |
-| Cut | **11% all-in** — card processing fees come out of our 11 points | **5.5% flat** + the admin's own Stripe fees |
+| Commission | **pay-what-you-want, 5.5–11%, suggested 11 — all-in** (card processing fees come out of our points, whatever the choice) | **pay-what-you-want, suggested 5.5%** + the admin's own Stripe fees |
 | VAT on member subscriptions | ours (OSS from Ireland; Stripe Tax) | admin's |
 | Disputes/refunds | ours (payout holds; transfer reversals) | admin's |
 | Admin onboarding | minutes (Express account links: name, bank, KYC) | needs a real Stripe account |
+
+Both commissions are the honor mechanism from `pricing-bands.md` applied to
+our own cut: a suggestion, a one-tap choice, no eligibility test. The two
+rails bound it differently because the costs differ:
+
+- **Managed clamps to [5.5, 11]** because we bear real per-charge costs
+  (processing, VAT handling, disputes). The 5.5 floor is roughly our cost
+  line — on the €5.50 minimum ticket with an international card it dips a
+  couple of points under, and that known loss is priced in rather than
+  guarded against.
+- **BYO is unbounded down to zero** because our marginal cost there is nil —
+  the admin is the merchant, pays their own fees, runs their own books. Any
+  commission they choose is honest margin; zero is a legitimate choice.
 
 Why this split, in order of weight:
 
@@ -30,16 +45,18 @@ Why this split, in order of weight:
    business. A Family or Community admin has no Stripe account and never
    will; Express onboarding is a bank account and a KYC form. Managed is the
    95% case.
-2. **"11% total, including payment fees" becomes structural.** On a
+2. **"All-in, including payment fees" becomes structural.** On a
    destination charge we own the charge and pay Stripe's processing fee from
-   our own take; the admin's 89% is set by `transfer_data`, not reconciled
-   after the fact. The refund-reconciliation and fee-prediction designs this
-   supersedes are recorded below (§ Superseded) so they aren't reinvented.
-3. **The cuts price the risk transfer.** Managed bears processing + VAT +
-   disputes for 11 all-in; BYO bears all three itself, keeps its own books
-   and negotiated rates, and pays 5.5 flat (market-honest: Memberful charges
-   4.9% for the same shape; Substack takes 10 *plus* processing). 11 and
-   half-eleven.
+   our own take; the admin's share is set by `transfer_data` from their
+   chosen commission, not reconciled after the fact. The
+   refund-reconciliation and fee-prediction designs this supersedes are
+   recorded below (§ Superseded) so they aren't reinvented.
+3. **The cuts price the risk transfer — and both are the admin's call.**
+   Managed bears processing + VAT + disputes, so its pay-what-you-want range
+   floors at 5.5 (≈ our cost line); BYO bears all three itself, keeps its
+   own books and negotiated rates, so its commission is open all the way to
+   zero, suggested 5.5 (market-honest: Memberful charges 4.9% flat for the
+   same shape; Substack takes 10 *plus* processing).
 
 ## Money mechanics (managed)
 
@@ -85,9 +102,13 @@ Why this split, in order of weight:
   (managed) lands beside `stripeConnect` (BYO). Normalized `SubEvent`s feed
   the same `applySubEvent`.
 - Provider selection per space: managed is the default wherever platform
-  creds exist; `stripe_connect_account` (BYO) is honoured only when the
-  space's entitlement is a Business tier (`LCHAT_ENTITLEMENT` is already
-  pushed per-instance; the gate is instance-side).
+  creds exist; `stripe_connect_account` (BYO) stays available to every
+  space — no tier gate. A space that links its own Stripe chooses the BYO
+  rail by that act.
+- Commission choices live in the space config: `managed_commission_pct`
+  (clamped [5.5, 11], default 11) and, phase 3, the BYO percent (suggested
+  5.5, floor 0). Changing a choice applies to new checkouts; existing
+  subscriptions keep the split they were created with.
 - Express account id lives in the space config (`stripe_express_account`),
   set by the onboarding flow (Account Links API; `account.updated` webhooks
   flip the payouts-ready bit). Until payouts-ready, levels can be drafted
@@ -96,9 +117,8 @@ Why this split, in order of weight:
   account (BYO keeps creating them on the admin's). The floors apply in the
   level-pricing path, before any Stripe call.
 - Existing BYO spaces (paulca) are grandfathered: linked accounts keep
-  working; the 10% → 5.5% constant change applies from its deploy (a cut
-  *reduction* — no notice period needed); the Business-tier gate applies to
-  *new* links only.
+  working; the 10% → pay-what-you-want change (suggested 5.5) applies from
+  its deploy — a cut *reduction* at the suggestion, so no notice period.
 
 ## Rollout phases (mirrored in the umbrella issue)
 
@@ -106,8 +126,9 @@ Why this split, in order of weight:
    + webhook parse + tests; config-gated off.
 2. **Express onboarding:** account links flow, payouts-ready gating, admin
    UI (web + native surfaces per parity rule).
-3. **Floors + BYO repricing:** €5.50/€11 floors both providers; BYO
-   constant → 5.5%; Business-tier gate on new BYO links; changelog.
+3. **Floors + BYO repricing:** €5.50/€11 level-price floors both
+   providers; BYO's application fee becomes the pay-what-you-want config
+   (suggested 5.5, floor 0) with its admin picker; changelog.
 4. **Tax + go-live:** Stripe Tax on, OSS registration confirmed, human tax
    review, live platform creds, docs/status updates.
 
