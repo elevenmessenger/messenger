@@ -1,0 +1,7 @@
+{
+  "date": "2026-07-22",
+  "operator": "Paul Campbell",
+  "window": "09:00–15:30 UTC (approx)",
+  "why": "Converged the dev fetch service and armed its admission gate, then stood the service up in production: expedited fleet update, enabled and routed the new unit, and verified it serving. Also refreshed systemd units fleet-wide.",
+  "refs": ["https://github.com/elevenmessenger/messenger/pull/1254", "https://github.com/elevenmessenger/messenger/pull/1266", "https://github.com/elevenmessenger/messenger/pull/1272"]
+}
