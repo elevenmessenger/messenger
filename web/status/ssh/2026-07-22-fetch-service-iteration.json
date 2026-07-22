@@ -1,0 +1,7 @@
+{
+  "date": "2026-07-22",
+  "operator": "Paul Campbell",
+  "window": "2026-07-21 21:30 – 2026-07-22 00:30 UTC (approx)",
+  "why": "Iterated the fetch service on the Helsinki dev box: renamed the service, stood up the Giphy search path and armed its key, deployed the CORS fix, and rewired the test canary between builds.",
+  "refs": ["https://github.com/elevenmessenger/messenger/pull/1248", "https://github.com/elevenmessenger/messenger/pull/1249", "https://github.com/elevenmessenger/messenger/pull/1251"]
+}
