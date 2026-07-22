@@ -1,7 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
+	"image"
+	"image/png"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -311,5 +314,58 @@ func TestFetchSecretsPersist(t *testing.T) {
 	}
 	if len(key) != 32 || salt == "" {
 		t.Fatalf("weak secrets: key %d bytes, salt %q", len(key), salt)
+	}
+}
+
+// Oversized JPEG/PNG card images shrink to card width on the way through the
+// proxy; GIFs (animation) and already-small images pass through untouched.
+func TestFetchImageProxyShrinks(t *testing.T) {
+	ts, g := newTestFetch(t)
+
+	allowPrivatePreviewHosts = true
+	t.Cleanup(func() { allowPrivatePreviewHosts = false })
+
+	// A 2400×1200 PNG (well over fetchImgResizeOver) and a small one.
+	big := image.NewRGBA(image.Rect(0, 0, 2400, 1200))
+	var bigBuf bytes.Buffer
+	png.Encode(&bigBuf, big)
+	var smallBuf bytes.Buffer
+	png.Encode(&smallBuf, image.NewRGBA(image.Rect(0, 0, 320, 200)))
+
+	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "image/png")
+		if r.URL.Path == "/big.png" {
+			w.Write(bigBuf.Bytes())
+		} else {
+			w.Write(smallBuf.Bytes())
+		}
+	}))
+	t.Cleanup(site.Close)
+
+	get := func(path string) []byte {
+		t.Helper()
+		req, _ := http.NewRequest("GET", ts.URL+"/api/unfurl", nil)
+		r, err := http.Get(g.proxyImageURL(&http.Request{Host: strings.TrimPrefix(ts.URL, "http://"), URL: req.URL}, site.URL+path))
+		if err != nil {
+			t.Fatalf("proxy %s: %v", path, err)
+		}
+		defer r.Body.Close()
+		b, _ := io.ReadAll(r.Body)
+		if r.StatusCode != http.StatusOK {
+			t.Fatalf("proxy %s: status %d", path, r.StatusCode)
+		}
+		return b
+	}
+
+	shrunk := get("/big.png")
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(shrunk))
+	if err != nil || cfg.Width != fetchImgResizeTo || cfg.Height != 600 {
+		t.Fatalf("big.png came back %dx%d err=%v (want %dx600)", cfg.Width, cfg.Height, err, fetchImgResizeTo)
+	}
+	if len(shrunk) >= bigBuf.Len() {
+		t.Fatalf("shrink didn't shrink: %d >= %d", len(shrunk), bigBuf.Len())
+	}
+	if got := get("/small.png"); string(got) != smallBuf.String() {
+		t.Fatal("small image should pass through byte-identical")
 	}
 }

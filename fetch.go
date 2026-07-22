@@ -21,6 +21,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -30,6 +31,9 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"image"
+	"image/jpeg"
+	"image/png"
 	"io"
 	"log"
 	"net"
@@ -40,12 +44,18 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	xdraw "golang.org/x/image/draw"
 )
 
 const (
 	fetchImgMaxBytes = 8 * 1024 * 1024 // largest card image we'll proxy
 	fetchImgTimeout  = 15 * time.Second
 	fetchImgCache    = "public, max-age=86400"
+	// Cards render at most a few hundred CSS px wide; og:images routinely
+	// arrive at several thousand. Anything wider than Over re-encodes at To.
+	fetchImgResizeOver = 1600
+	fetchImgResizeTo   = 1200
 )
 
 // fetchImgClient fetches card images. Same SSRF posture as ogClient — every
@@ -371,10 +381,54 @@ func (g *fetchServer) serveImage(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusBadGateway, "image too large")
 		return
 	}
+	body = shrinkCardImage(ct, body)
 	w.Header().Set("Content-Type", resp.Header.Get("Content-Type"))
 	w.Header().Set("Cache-Control", fetchImgCache)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Write(body)
+}
+
+// shrinkCardImage re-encodes an oversized JPEG/PNG down to card width — an
+// og:image is often thousands of px wide for a card that renders at a few
+// hundred, and every viewer pays that transfer. Only those two formats: a
+// resized GIF would freeze its animation, and nothing else here has a stdlib
+// encoder. Every failure path returns the original bytes — polish must never
+// break a card — and a "shrink" that came out bigger keeps the original too.
+func shrinkCardImage(ct string, body []byte) []byte {
+	if !strings.HasPrefix(ct, "image/jpeg") && !strings.HasPrefix(ct, "image/png") {
+		return body
+	}
+	cfg, kind, err := image.DecodeConfig(bytes.NewReader(body))
+	if err != nil || cfg.Width <= fetchImgResizeOver {
+		return body
+	}
+	// Decompression bomb: a tiny file can claim enormous pixel dims. Don't
+	// decode those ourselves — pass the bytes through and let the browser's
+	// own limits deal with it.
+	if cfg.Height <= 0 || cfg.Width*cfg.Height > 40<<20 {
+		return body
+	}
+	src, _, err := image.Decode(bytes.NewReader(body))
+	if err != nil {
+		return body
+	}
+	h := cfg.Height * fetchImgResizeTo / cfg.Width
+	if h < 1 {
+		h = 1
+	}
+	dst := image.NewRGBA(image.Rect(0, 0, fetchImgResizeTo, h))
+	xdraw.CatmullRom.Scale(dst, dst.Bounds(), src, src.Bounds(), xdraw.Over, nil)
+	var out bytes.Buffer
+	switch kind {
+	case "png":
+		err = png.Encode(&out, dst)
+	default:
+		err = jpeg.Encode(&out, dst, &jpeg.Options{Quality: 80})
+	}
+	if err != nil || out.Len() >= len(body) {
+		return body
+	}
+	return out.Bytes()
 }
 
 // giphyAPIBase is a var so tests can stand a fake upstream in.
