@@ -611,7 +611,7 @@ export async function showMembership() {
         price.textContent = pr.text;
         const per = document.createElement("span");
         per.className = "per";
-        per.textContent = " / " + pr.per;
+        per.textContent = pr.once ? " · once" : " / " + pr.per;
         price.appendChild(per);
         hd.appendChild(price);
       }
@@ -624,7 +624,9 @@ export async function showMembership() {
       dot.className = "dot";
       st.appendChild(dot);
       const txt = document.createElement("span");
-      if (t.status === "active") {
+      if (t.lifetime && t.status === "active") {
+        txt.textContent = "Yours for keeps — paid once.";
+      } else if (t.status === "active") {
         txt.textContent = t.paid_until ? `Renews on ${verbs.billingDate(t.paid_until)}` : "Active";
       } else if (t.status === "past_due") {
         st.classList.add("warn");
@@ -643,7 +645,10 @@ export async function showMembership() {
 
       const acts = document.createElement("div");
       acts.className = "plan-actions";
-      if (t.status === "active") {
+      if (t.lifetime) {
+        // A one-time purchase has no billing to manage: no cancel, no
+        // resume, no portal — the box is just the good news above.
+      } else if (t.status === "active") {
         // Change level (to another sellable level), Cancel, Manage billing.
         const others = sellable.filter((x) => x.id !== t.id);
         if (others.length) {
@@ -695,7 +700,7 @@ export async function showMembership() {
         price.textContent = pr.text;
         const per = document.createElement("span");
         per.className = "per";
-        per.textContent = " / " + pr.per;
+        per.textContent = pr.once ? " · once" : " / " + pr.per;
         price.appendChild(per);
         hd.appendChild(price);
         box.appendChild(hd);
@@ -775,7 +780,7 @@ function showChangeLevel(from, others, repaint, status) {
     const pr = verbs.levelPrice(t);
     const price = document.createElement("span");
     price.className = "plan-price";
-    price.textContent = `${pr.text} / ${pr.per}`;
+    price.textContent = pr.once ? `${pr.text} · once` : `${pr.text} / ${pr.per}`;
     row.append(nm, price);
     row.onclick = () => {
       if (!confirm(`Switch to ${t.name} (${pr.text} / ${pr.per})?`)) return;

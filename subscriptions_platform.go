@@ -38,17 +38,30 @@ const (
 	managedKeepMinPct     = 5.5
 )
 
-// managedTransferPercent resolves this space's chosen commission to the
-// amount_percent Stripe gets: 100 − clamp(choice, 5.5, 11), so "89"…"94.5".
-// Unset or unparseable → the suggested 11 ("89") — never a silent freebie.
-func (p *stripePlatform) managedTransferPercent() string {
+// managedKeepPct is this space's chosen commission: clamp(choice, 5.5, 11).
+// Unset or unparseable → the suggested 11 — never a silent freebie.
+func (p *stripePlatform) managedKeepPct() float64 {
 	keep := managedKeepDefaultPct
 	if v, _, _ := p.db.getConfig("managed_commission_pct"); v != "" {
 		if f, err := strconv.ParseFloat(v, 64); err == nil {
 			keep = min(max(f, managedKeepMinPct), managedKeepDefaultPct)
 		}
 	}
-	return strconv.FormatFloat(100-keep, 'f', -1, 64)
+	return keep
+}
+
+// managedTransferPercent is the commission's complement as Stripe's
+// amount_percent: "89"…"94.5".
+func (p *stripePlatform) managedTransferPercent() string {
+	return strconv.FormatFloat(100-p.managedKeepPct(), 'f', -1, 64)
+}
+
+// onceTransferMinor is the admin's share of a lifetime purchase in minor
+// units — payment mode has no amount_percent, so the same commission is
+// applied as a fixed transfer, rounded in the admin's favour.
+func (p *stripePlatform) onceTransferMinor(amountMinor int) int {
+	fee := int(float64(amountMinor) * p.managedKeepPct() / 100)
+	return amountMinor - fee
 }
 
 // stripePlatform is the managed-payments provider: same PayProvider seam as
@@ -131,25 +144,40 @@ func (p *stripePlatform) get(ctx context.Context, path string) (map[string]any, 
 func (p *stripePlatform) Checkout(ctx context.Context, r CheckoutReq) (string, error) {
 	acct := p.expressAccount()
 	form := url.Values{}
-	form.Set("mode", "subscription")
 	form.Set("line_items[0][price]", r.PriceRef)
 	form.Set("line_items[0][quantity]", "1")
 	form.Set("success_url", r.SuccessURL)
 	form.Set("cancel_url", r.CancelURL)
-	// The structural split: 89% of every invoice transfers to the space's
-	// Express account; the platform's 11 points (and Stripe's fees, out of
-	// them) stay behind. No application fee — the transfer IS the split.
-	form.Set("subscription_data[transfer_data][destination]", acct)
-	form.Set("subscription_data[transfer_data][amount_percent]", p.managedTransferPercent())
 	// Routing metadata, plus the space binding: platform-account webhooks
 	// carry every managed space's events, so each instance stamps its own
 	// Express account id and ParseWebhook drops the rest.
-	form.Set("subscription_data[metadata][user_ref]", r.UserRef)
-	form.Set("subscription_data[metadata][tier_ref]", r.TierID)
-	form.Set("subscription_data[metadata][space_ref]", acct)
 	form.Set("metadata[user_ref]", r.UserRef)
 	form.Set("metadata[tier_ref]", r.TierID)
 	form.Set("metadata[space_ref]", acct)
+	if r.Once {
+		// Lifetime purchase: one payment, structurally split like the
+		// subscription case — but payment mode has no amount_percent, so the
+		// admin's share is a fixed amount from the same chosen commission.
+		// The intent carries the routing metadata too (refund/chargeback
+		// events reference the intent, not the session).
+		form.Set("mode", "payment")
+		form.Set("payment_intent_data[transfer_data][destination]", acct)
+		form.Set("payment_intent_data[transfer_data][amount]", strconv.Itoa(p.onceTransferMinor(r.AmountMinor)))
+		form.Set("payment_intent_data[metadata][user_ref]", r.UserRef)
+		form.Set("payment_intent_data[metadata][tier_ref]", r.TierID)
+		form.Set("payment_intent_data[metadata][space_ref]", acct)
+	} else {
+		form.Set("mode", "subscription")
+		// The structural split: the admin's share of every invoice transfers
+		// to the space's Express account; the platform's points (and Stripe's
+		// fees, out of them) stay behind. No application fee — the transfer
+		// IS the split.
+		form.Set("subscription_data[transfer_data][destination]", acct)
+		form.Set("subscription_data[transfer_data][amount_percent]", p.managedTransferPercent())
+		form.Set("subscription_data[metadata][user_ref]", r.UserRef)
+		form.Set("subscription_data[metadata][tier_ref]", r.TierID)
+		form.Set("subscription_data[metadata][space_ref]", acct)
+	}
 	body, err := p.post(ctx, "/v1/checkout/sessions", form)
 	if err != nil {
 		return "", err
@@ -289,15 +317,31 @@ func (p *stripePlatform) ParseWebhook(sig string, body []byte) ([]SubEvent, erro
 	switch {
 	case ev.Type == "checkout.session.completed":
 		var o struct {
-			Mode         string            `json:"mode"`
-			Customer     string            `json:"customer"`
-			Subscription string            `json:"subscription"`
-			Metadata     map[string]string `json:"metadata"`
+			Mode          string            `json:"mode"`
+			Customer      string            `json:"customer"`
+			Subscription  string            `json:"subscription"`
+			PaymentIntent string            `json:"payment_intent"`
+			Metadata      map[string]string `json:"metadata"`
 		}
-		if err := json.Unmarshal(ev.Data.Object, &o); err != nil || o.Mode != "subscription" {
+		if err := json.Unmarshal(ev.Data.Object, &o); err != nil {
 			return nil, nil
 		}
 		if o.Metadata["space_ref"] != acct {
+			return nil, nil // another space's sale — or donate/enterprise, which never stamp one
+		}
+		// Payment mode + our binding = a lifetime purchase (see the BYO
+		// provider for the shape's rationale).
+		if o.Mode == "payment" {
+			if o.Metadata["tier_ref"] == "" || o.PaymentIntent == "" {
+				return nil, nil
+			}
+			return []SubEvent{{
+				ExtSub: o.PaymentIntent, ExtCustomer: o.Customer,
+				UserRef: o.Metadata["user_ref"], TierRef: o.Metadata["tier_ref"],
+				Status: "active", Created: ev.Created, AllowCreate: true, Lifetime: true,
+			}}, nil
+		}
+		if o.Mode != "subscription" {
 			return nil, nil
 		}
 		return []SubEvent{{
@@ -305,6 +349,16 @@ func (p *stripePlatform) ParseWebhook(sig string, body []byte) ([]SubEvent, erro
 			UserRef: o.Metadata["user_ref"], TierRef: o.Metadata["tier_ref"],
 			Status: "active", Created: ev.Created, AllowCreate: true, Checkout: true,
 		}}, nil
+	case ev.Type == "charge.refunded" || ev.Type == "charge.dispute.created":
+		// The refund/chargeback that un-buys a lifetime purchase. Bind on the
+		// stamped space_ref before the shared normalizer, same as above.
+		var bind struct {
+			Metadata map[string]string `json:"metadata"`
+		}
+		if err := json.Unmarshal(ev.Data.Object, &bind); err != nil || bind.Metadata["space_ref"] != acct {
+			return nil, nil
+		}
+		return lifetimeRevokeEvent(ev.Data.Object, ev.Created)
 	case strings.HasPrefix(ev.Type, "customer.subscription."):
 		var o subObject
 		if err := json.Unmarshal(ev.Data.Object, &o); err != nil {

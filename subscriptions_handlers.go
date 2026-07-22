@@ -129,9 +129,18 @@ func (s *Server) postTierPrice(w http.ResponseWriter, r *http.Request) {
 	// (price/100 in the UI, unit_amount at Stripe). A zero-decimal currency like
 	// JPY would be charged 100× (Stripe reads unit_amount as whole yen), so gate
 	// to the allowlist rather than accept any 3-letter code.
-	if body.Cents < 0 || body.Cents > 100_000_00 || (body.Interval != "month" && body.Interval != "year") ||
+	if body.Cents < 0 || body.Cents > 100_000_00 ||
+		(body.Interval != "month" && body.Interval != "year" && body.Interval != "once") ||
 		!supportedCurrency(body.Currency) {
 		httpError(w, http.StatusBadRequest, "bad price")
+		return
+	}
+	// Lifetime levels floor at 11.00 (docs/managed-payments.md § Lifetime):
+	// one payment carries the fixed card fee and the forever promise — priced
+	// too low it's a fee sink and a support burden. Subscriptions' floors
+	// arrive with the phase-3 repricing.
+	if body.Interval == "once" && body.Cents < 1100 {
+		httpError(w, http.StatusBadRequest, "lifetime access starts at 11.00")
 		return
 	}
 	ref := strings.TrimSpace(body.ProviderRef)
@@ -170,7 +179,7 @@ func (s *Server) postTierSubscribe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	tierID := r.PathValue("id")
-	_, _, _, ref, sellable := s.db.tierPrice(tierID)
+	cents, _, interval, ref, sellable := s.db.tierPrice(tierID)
 	if !sellable || ref == "" {
 		httpError(w, http.StatusBadRequest, "this level isn't for sale")
 		return
@@ -192,6 +201,7 @@ func (s *Server) postTierSubscribe(w http.ResponseWriter, r *http.Request) {
 	origin := s.origin(r)
 	u, err := s.pay.Checkout(r.Context(), CheckoutReq{
 		TierID: tierID, PriceRef: ref, UserRef: uid,
+		Once: interval == "once", AmountMinor: cents,
 		SuccessURL: origin + "/?subscribed=1",
 		CancelURL:  origin + "/",
 	})
@@ -227,9 +237,19 @@ func (s *Server) postTierChange(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusBadRequest, "you don't have a subscription to change")
 		return
 	}
-	_, _, _, ref, sellable := s.db.tierPrice(body.ToTier)
+	if ent.Lifetime {
+		httpError(w, http.StatusBadRequest, "this is a one-time purchase — buy the other level outright instead of switching")
+		return
+	}
+	_, _, toInterval, ref, sellable := s.db.tierPrice(body.ToTier)
 	if !sellable || ref == "" {
 		httpError(w, http.StatusBadRequest, "that level isn't for sale")
+		return
+	}
+	// A subscription can't be switched ONTO a one-time price (SwitchLevel
+	// updates the sub's item; a non-recurring price can't be a sub item).
+	if toInterval == "once" {
+		httpError(w, http.StatusBadRequest, "that level is a one-time purchase — buy it outright instead of switching")
 		return
 	}
 	if err := s.pay.SwitchLevel(r.Context(), ent.ExtSub, ref, body.ToTier); err != nil {
@@ -260,6 +280,10 @@ func (s *Server) postTierCancelSub(w http.ResponseWriter, r *http.Request) {
 	ent, have := s.db.memberEntitlement(r.PathValue("id"), uid)
 	if !have || ent.ExtSub == "" {
 		httpError(w, http.StatusBadRequest, "no subscription to cancel")
+		return
+	}
+	if ent.Lifetime {
+		httpError(w, http.StatusBadRequest, "this is a one-time purchase — nothing renews, nothing to cancel")
 		return
 	}
 	if err := s.pay.Cancel(r.Context(), ent.ExtSub); err != nil {
@@ -294,6 +318,10 @@ func (s *Server) postTierResume(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusBadRequest, "no subscription to resume")
 		return
 	}
+	if ent.Lifetime {
+		httpError(w, http.StatusBadRequest, "this is a one-time purchase — it never ends, so there's nothing to resume")
+		return
+	}
 	if err := s.pay.Resume(r.Context(), ent.ExtSub); err != nil {
 		httpError(w, http.StatusBadGateway, "couldn't resume — try again")
 		return
@@ -322,6 +350,10 @@ func (s *Server) postTierPortal(w http.ResponseWriter, r *http.Request) {
 	ent, have := s.db.memberEntitlement(r.PathValue("id"), uid)
 	if !have || ent.ExtCustomer == "" {
 		httpError(w, http.StatusBadRequest, "no subscription to manage")
+		return
+	}
+	if ent.Lifetime {
+		httpError(w, http.StatusBadRequest, "this is a one-time purchase — there's no ongoing billing to manage")
 		return
 	}
 	u, err := s.pay.PortalURL(r.Context(), ent.ExtCustomer, s.origin(r)+"/")
@@ -409,6 +441,20 @@ func (s *Server) applyWebhookEvent(ctx context.Context, ev SubEvent, now int64) 
 		ev.CancelAtPeriodEnd = cur.CancelAtPeriodEnd
 		// Still Checkout=true: fetched state is out-of-band truth, not an
 		// ordered event — it must not advance the per-sub watermark.
+	}
+	// Lifetime purchases have no provider state to resolve, so their
+	// no-resurrect guard is the refund tombstone: a refund/chargeback marks
+	// the payment intent dead before revoking (revocation deletes the row and
+	// its watermark), and any grant for a dead intent — a redelivery, however
+	// late — is dropped.
+	if ev.Lifetime {
+		if ev.Deleted {
+			if err := s.db.markPaymentRevoked(ev.ExtSub); err != nil {
+				return err
+			}
+		} else if s.db.isPaymentRevoked(ev.ExtSub) {
+			return nil
+		}
 	}
 	tierID, userID := ev.TierRef, ev.UserRef
 	bySub, haveBySub := s.db.entitlementBySub(ev.ExtSub)

@@ -131,8 +131,9 @@ export function levelPrice(t) {
   if (!t.price_cents) return "";
   const amount = (t.price_cents / 100).toFixed(t.price_cents % 100 ? 2 : 0);
   const sym = { usd: "$", eur: "€", gbp: "£" }[(t.currency || "").toLowerCase()] || (t.currency || "").toUpperCase() + " ";
-  const per = t.interval === "year" ? "year" : "month";
-  return { text: `${sym}${amount}`, per };
+  // 'once' is a lifetime purchase — rendered "· once", never "/ once".
+  const per = t.interval === "once" ? "once" : t.interval === "year" ? "year" : "month";
+  return { text: `${sym}${amount}`, per, once: t.interval === "once" };
 }
 
 // Make sure every member of a level holds its key, as far as THIS client can:

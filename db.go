@@ -462,6 +462,16 @@ CREATE TABLE IF NOT EXISTS tier_keys (
   wrapped TEXT NOT NULL,
   PRIMARY KEY (tier_id, user_id)
 );
+-- refunded/disputed lifetime purchases (payment intent ids). A refund deletes
+-- the membership row — and with it the per-sub ordering watermark — so this
+-- tombstone is what stops a REDELIVERED grant (Stripe is at-least-once) from
+-- silently re-buying the level. Subscriptions don't need it: their redelivered
+-- receipts resolve against provider truth (SubState); a payment intent has no
+-- equivalent living state to ask about.
+CREATE TABLE IF NOT EXISTS revoked_payments (
+  payment_intent TEXT PRIMARY KEY,
+  revoked_at     INTEGER NOT NULL
+);
 -- per-user "closed" chats: a thread hidden from that user's list (synced across
 -- their devices). Just a marker — no content. Cleared for everyone on new
 -- activity (see insertMessage) so a closed chat returns when it's messaged.
@@ -923,6 +933,11 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_one_space_thread ON threads(kind) WHERE ki
 		// so a redelivered or out-of-order webhook (Stripe is at-least-once and
 		// can reorder) is ignored rather than resurrecting a revoked membership.
 		"ALTER TABLE user_tiers ADD COLUMN ext_event_ts INTEGER NOT NULL DEFAULT 0",
+		// Lifetime (one-time) purchases: a paid membership with no lifecycle —
+		// pay once, keep access. The flag is what exempts the row from every
+		// renewal-shaped sweep (grace, silent-lapse backstop, repair); the only
+		// way out is a refund/chargeback event or an admin removal.
+		"ALTER TABLE user_tiers ADD COLUMN lifetime INTEGER NOT NULL DEFAULT 0",
 		// Delete tombstones (#581): unsending hard-deletes the row (the
 		// ciphertext really goes) and inserts a fresh empty row whose
 		// tombstone_of names the deleted id. The fresh autoincrement id lands
@@ -2420,7 +2435,7 @@ type Tier struct {
 	// can subscribe. Plaintext commerce config, like branding.
 	PriceCents  int    `json:"price_cents,omitempty"`
 	Currency    string `json:"currency,omitempty"`
-	Interval    string `json:"interval,omitempty"` // 'month' | 'year'
+	Interval    string `json:"interval,omitempty"` // 'month' | 'year' | 'once' (lifetime)
 	ProviderRef string `json:"-"`                  // provider price id; never sent to clients
 	// The requesting user's subscription on this level (source='stripe'),
 	// filled by listTiers for the member's own view: status + when access
@@ -2428,6 +2443,9 @@ type Tier struct {
 	Status        string `json:"status,omitempty"`
 	PaidUntil     int64  `json:"paid_until,omitempty"`
 	GraceDeadline int64  `json:"grace_deadline,omitempty"`
+	// Lifetime: MY membership here is a one-time purchase (never renews,
+	// nothing to cancel) — the UI drops every billing control off it.
+	Lifetime bool `json:"lifetime,omitempty"`
 }
 
 func (db *DB) createTier(name string) (string, error) {
@@ -2545,6 +2563,22 @@ type Entitlement struct {
 	ExtCustomer   string
 	EventTS       int64  // provider event `created` last folded, for ordering
 	Source        string // how the membership was assigned: admin | invite | stripe
+	Lifetime      bool   // a one-time purchase: no lifecycle, never swept
+}
+
+// markPaymentRevoked tombstones a refunded/disputed lifetime purchase; a
+// redelivered grant for it is dead on arrival (applyWebhookEvent).
+func (db *DB) markPaymentRevoked(paymentIntent string) error {
+	_, err := db.sql.Exec(
+		"INSERT INTO revoked_payments(payment_intent, revoked_at) VALUES(?, ?) ON CONFLICT DO NOTHING",
+		paymentIntent, time.Now().Unix())
+	return err
+}
+
+func (db *DB) isPaymentRevoked(paymentIntent string) bool {
+	var n int
+	_ = db.sql.QueryRow("SELECT COUNT(*) FROM revoked_payments WHERE payment_intent = ?", paymentIntent).Scan(&n)
+	return n > 0
 }
 
 // setEntitlement upserts a member's paid membership. It ensures the user_tiers
@@ -2574,11 +2608,11 @@ func (db *DB) setEntitlement(e Entitlement) error {
 	// sub's watermark is meaningless — keep the incoming event's stamp, or the
 	// moved sub's later, lower-stamped events would be dropped as stale.
 	if _, err := tx.Exec(
-		`UPDATE user_tiers SET status=?, paid_until=?, grace_deadline=?,
+		`UPDATE user_tiers SET status=?, paid_until=?, grace_deadline=?, lifetime=?,
 		   ext_event_ts = CASE WHEN COALESCE(ext_sub,'') = COALESCE(?,'') THEN MAX(ext_event_ts, ?) ELSE ? END,
 		   ext_sub=?, ext_customer=?
 		 WHERE tier_id=? AND user_id=?`,
-		e.Status, e.PaidUntil, e.GraceDeadline,
+		e.Status, e.PaidUntil, e.GraceDeadline, e.Lifetime,
 		nullable(e.ExtSub), e.EventTS, e.EventTS,
 		nullable(e.ExtSub), nullable(e.ExtCustomer), e.TierID, e.UserID); err != nil {
 		return err
@@ -2627,8 +2661,8 @@ func (db *DB) entitlementBySub(extSub string) (Entitlement, bool) {
 	var e Entitlement
 	var status sql.NullString
 	err := db.sql.QueryRow(
-		"SELECT tier_id, user_id, COALESCE(status,''), COALESCE(paid_until,0), COALESCE(grace_deadline,0), COALESCE(ext_event_ts,0) FROM user_tiers WHERE ext_sub = ?",
-		extSub).Scan(&e.TierID, &e.UserID, &status, &e.PaidUntil, &e.GraceDeadline, &e.EventTS)
+		"SELECT tier_id, user_id, COALESCE(status,''), COALESCE(paid_until,0), COALESCE(grace_deadline,0), COALESCE(ext_event_ts,0), COALESCE(lifetime,0) FROM user_tiers WHERE ext_sub = ?",
+		extSub).Scan(&e.TierID, &e.UserID, &status, &e.PaidUntil, &e.GraceDeadline, &e.EventTS, &e.Lifetime)
 	if err != nil {
 		return Entitlement{}, false
 	}
@@ -2644,8 +2678,8 @@ func (db *DB) memberEntitlement(tierID, userID string) (Entitlement, bool) {
 	var e Entitlement
 	var status, sub, cust sql.NullString
 	err := db.sql.QueryRow(
-		"SELECT COALESCE(status,''), COALESCE(paid_until,0), COALESCE(grace_deadline,0), ext_sub, ext_customer, COALESCE(ext_event_ts,0) FROM user_tiers WHERE tier_id=? AND user_id=? AND ext_sub IS NOT NULL AND ext_sub != ''",
-		tierID, userID).Scan(&status, &e.PaidUntil, &e.GraceDeadline, &sub, &cust, &e.EventTS)
+		"SELECT COALESCE(status,''), COALESCE(paid_until,0), COALESCE(grace_deadline,0), ext_sub, ext_customer, COALESCE(ext_event_ts,0), COALESCE(lifetime,0) FROM user_tiers WHERE tier_id=? AND user_id=? AND ext_sub IS NOT NULL AND ext_sub != ''",
+		tierID, userID).Scan(&status, &e.PaidUntil, &e.GraceDeadline, &sub, &cust, &e.EventTS, &e.Lifetime)
 	if err != nil {
 		return Entitlement{}, false
 	}
@@ -2694,6 +2728,7 @@ func (db *DB) entitlementsNeedingRepair(limit int) ([]Entitlement, error) {
 	rows, err := db.sql.Query(
 		`SELECT tier_id, user_id, ext_sub FROM user_tiers
 		 WHERE ext_sub IS NOT NULL AND ext_sub != '' AND status = 'active' AND paid_until = 0
+		   AND COALESCE(lifetime, 0) = 0
 		 LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
@@ -2849,7 +2884,8 @@ func (db *DB) listTiers(userID string, isAdmin bool) ([]Tier, error) {
 		  CASE WHEN m.user_id IS NULL THEN 0 ELSE 1 END,
 		  COALESCE(m.visible, 1),
 		  COALESCE(t.price_cents, 0), COALESCE(t.currency, ''), COALESCE(t.interval, ''),
-		  COALESCE(m.status, ''), COALESCE(m.paid_until, 0), COALESCE(m.grace_deadline, 0)
+		  COALESCE(m.status, ''), COALESCE(m.paid_until, 0), COALESCE(m.grace_deadline, 0),
+		  COALESCE(m.lifetime, 0)
 		FROM tiers t
 		LEFT JOIN tier_keys k ON k.tier_id = t.id AND k.user_id = ?
 		LEFT JOIN user_tiers m ON m.tier_id = t.id AND m.user_id = ?
@@ -2865,7 +2901,7 @@ func (db *DB) listTiers(userID string, isAdmin bool) ([]Tier, error) {
 		var t Tier
 		var m, mine, vis int
 		if err := rows.Scan(&t.ID, &t.Name, &t.CreatedAt, &t.Wrapped, &m, &t.Visibility, &mine, &vis,
-			&t.PriceCents, &t.Currency, &t.Interval, &t.Status, &t.PaidUntil, &t.GraceDeadline); err != nil {
+			&t.PriceCents, &t.Currency, &t.Interval, &t.Status, &t.PaidUntil, &t.GraceDeadline, &t.Lifetime); err != nil {
 			return nil, err
 		}
 		t.Mine = mine == 1

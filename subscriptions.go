@@ -46,6 +46,14 @@ var billingGrace = defaultBillingGrace
 // Patreon 8–12%). Charged as a Stripe application fee on the admin's account.
 const applicationFeePercent = "10"
 
+// onceFeeMinor is the platform fee on a lifetime purchase, in minor units —
+// payment mode has no application_fee_percent, so the same rate is applied as
+// a fixed amount at mint time.
+func onceFeeMinor(amountMinor int) int {
+	pct, _ := strconv.Atoi(applicationFeePercent)
+	return amountMinor * pct / 100
+}
+
 // SubEvent is a payment provider's subscription state, normalized. A provider's
 // ParseWebhook produces these; applySubEvent is the only consumer, so adding a
 // provider never touches the state machine.
@@ -66,6 +74,11 @@ type SubEvent struct {
 	Checkout bool // a checkout receipt: a creation signal carrying NO lifecycle
 	// data (no period end, no cancel state) — must never advance the
 	// per-sub ordering watermark (see applySubEvent)
+	// Lifetime: a one-time purchase event (docs/managed-payments.md § Lifetime).
+	// A grant (AllowCreate) IS the full truth — no SubState resolution, no
+	// lifecycle follows; Deleted on a Lifetime event is a refund/chargeback,
+	// which revokes immediately. ExtSub carries the payment intent id.
+	Lifetime bool
 }
 
 // CheckoutReq is what a member's subscribe needs from the provider.
@@ -75,6 +88,11 @@ type CheckoutReq struct {
 	UserRef    string // our uid — rides as subscription metadata for the webhook
 	SuccessURL string
 	CancelURL  string
+	// Once marks a lifetime purchase: mode=payment instead of subscription.
+	// Payment mode has no percent-based splits, so AmountMinor (the level's
+	// price) lets the provider compute its fixed fee/transfer server-side.
+	Once        bool
+	AmountMinor int
 }
 
 // PayProvider is the payment backend seam. The no-op provider (Configured()
@@ -179,6 +197,19 @@ func newPayProvider(db *DB) PayProvider {
 func applySubEvent(db *DB, ev SubEvent, tierID, userID string, now int64) (active bool, err error) {
 	e := Entitlement{TierID: tierID, UserID: userID, ExtSub: ev.ExtSub, ExtCustomer: ev.ExtCustomer}
 	switch {
+	case ev.Lifetime && (ev.Deleted || ev.Status == "canceled"):
+		// A refund/chargeback un-buys a lifetime purchase: revoke immediately —
+		// grace windows exist to survive a failing card, and nothing is failing.
+		e.Status = "canceled"
+		e.Lifetime = true
+		e.GraceDeadline = now
+		active = false
+	case ev.Lifetime:
+		// Paid once, in forever: no period end, no grace clock. The lifetime
+		// flag exempts the row from every renewal-shaped sweep (db.go).
+		e.Status = "active"
+		e.Lifetime = true
+		active = true
 	case ev.Deleted || ev.Status == "canceled":
 		e.Status = "canceled"
 		e.PaidUntil = ev.CurrentPeriodEnd
@@ -364,18 +395,30 @@ func (p *stripeConnect) post(ctx context.Context, path string, form url.Values) 
 
 func (p *stripeConnect) Checkout(ctx context.Context, r CheckoutReq) (string, error) {
 	form := url.Values{}
-	form.Set("mode", "subscription")
 	form.Set("line_items[0][price]", r.PriceRef)
 	form.Set("line_items[0][quantity]", "1")
 	form.Set("success_url", r.SuccessURL)
 	form.Set("cancel_url", r.CancelURL)
-	// The 10% platform fee, and the metadata that routes every later webhook
-	// back to (this member, this level).
-	form.Set("subscription_data[application_fee_percent]", applicationFeePercent)
-	form.Set("subscription_data[metadata][user_ref]", r.UserRef)
-	form.Set("subscription_data[metadata][tier_ref]", r.TierID)
 	form.Set("metadata[user_ref]", r.UserRef)
 	form.Set("metadata[tier_ref]", r.TierID)
+	if r.Once {
+		// Lifetime purchase: one payment, no subscription. Payment mode takes
+		// the platform fee as a fixed amount, computed from the same percent.
+		// The payment intent carries the routing metadata too, so a later
+		// refund/chargeback (charge events reference the intent, not the
+		// session) can find its way back to this membership.
+		form.Set("mode", "payment")
+		form.Set("payment_intent_data[application_fee_amount]", strconv.Itoa(onceFeeMinor(r.AmountMinor)))
+		form.Set("payment_intent_data[metadata][user_ref]", r.UserRef)
+		form.Set("payment_intent_data[metadata][tier_ref]", r.TierID)
+	} else {
+		form.Set("mode", "subscription")
+		// The 10% platform fee, and the metadata that routes every later
+		// webhook back to (this member, this level).
+		form.Set("subscription_data[application_fee_percent]", applicationFeePercent)
+		form.Set("subscription_data[metadata][user_ref]", r.UserRef)
+		form.Set("subscription_data[metadata][tier_ref]", r.TierID)
+	}
 	body, err := p.post(ctx, "/v1/checkout/sessions", form)
 	if err != nil {
 		return "", err
@@ -503,12 +546,31 @@ func (p *stripeConnect) ParseWebhook(sig string, body []byte) ([]SubEvent, error
 	switch {
 	case ev.Type == "checkout.session.completed":
 		var o struct {
-			Mode         string            `json:"mode"`
-			Customer     string            `json:"customer"`
-			Subscription string            `json:"subscription"`
-			Metadata     map[string]string `json:"metadata"`
+			Mode          string            `json:"mode"`
+			Customer      string            `json:"customer"`
+			Subscription  string            `json:"subscription"`
+			PaymentIntent string            `json:"payment_intent"`
+			Metadata      map[string]string `json:"metadata"`
 		}
-		if err := json.Unmarshal(ev.Data.Object, &o); err != nil || o.Mode != "subscription" {
+		if err := json.Unmarshal(ev.Data.Object, &o); err != nil {
+			return nil, nil
+		}
+		// A payment-mode session with tier routing is a LIFETIME purchase —
+		// the one event is the whole truth (no lifecycle follows), so it is
+		// not a receipt to resolve (Checkout=false) and its id is the payment
+		// intent. Payment-mode sessions without tier_ref are someone else's
+		// commerce; dropped.
+		if o.Mode == "payment" {
+			if o.Metadata["tier_ref"] == "" || o.PaymentIntent == "" {
+				return nil, nil
+			}
+			return []SubEvent{{
+				ExtSub: o.PaymentIntent, ExtCustomer: o.Customer,
+				UserRef: o.Metadata["user_ref"], TierRef: o.Metadata["tier_ref"],
+				Status: "active", Created: ev.Created, AllowCreate: true, Lifetime: true,
+			}}, nil
+		}
+		if o.Mode != "subscription" {
 			return nil, nil
 		}
 		return []SubEvent{{
@@ -516,6 +578,8 @@ func (p *stripeConnect) ParseWebhook(sig string, body []byte) ([]SubEvent, error
 			UserRef: o.Metadata["user_ref"], TierRef: o.Metadata["tier_ref"],
 			Status: "active", Created: ev.Created, AllowCreate: true, Checkout: true,
 		}}, nil
+	case ev.Type == "charge.refunded" || ev.Type == "charge.dispute.created":
+		return lifetimeRevokeEvent(ev.Data.Object, ev.Created)
 	case strings.HasPrefix(ev.Type, "customer.subscription."):
 		var o subObject
 		if err := json.Unmarshal(ev.Data.Object, &o); err != nil {
@@ -528,6 +592,29 @@ func (p *stripeConnect) ParseWebhook(sig string, body []byte) ([]SubEvent, error
 		return []SubEvent{se}, nil
 	}
 	return nil, nil
+}
+
+// lifetimeRevokeEvent normalizes a refund/dispute into the event that un-buys
+// a lifetime purchase. Both charge.refunded and charge.dispute.created carry
+// the payment intent plus the metadata stamped at checkout; anything without
+// tier routing is other commerce on the same account (subscription refunds
+// resolve through their own lifecycle) — dropped. Shared by both providers.
+func lifetimeRevokeEvent(raw json.RawMessage, created int64) ([]SubEvent, error) {
+	var o struct {
+		PaymentIntent string            `json:"payment_intent"`
+		Metadata      map[string]string `json:"metadata"`
+	}
+	if err := json.Unmarshal(raw, &o); err != nil {
+		return nil, nil
+	}
+	if o.PaymentIntent == "" || o.Metadata["tier_ref"] == "" {
+		return nil, nil
+	}
+	return []SubEvent{{
+		ExtSub:  o.PaymentIntent,
+		UserRef: o.Metadata["user_ref"], TierRef: o.Metadata["tier_ref"],
+		Status: "canceled", Created: created, Deleted: true, Lifetime: true,
+	}}, nil
 }
 
 // subObject is the slice of a provider subscription we act on — the same
@@ -611,7 +698,9 @@ func (p *stripeConnect) CreatePrice(ctx context.Context, name string, cents int,
 	form := url.Values{}
 	form.Set("unit_amount", strconv.Itoa(cents))
 	form.Set("currency", strings.ToLower(currency))
-	form.Set("recurring[interval]", interval)
+	if interval != "once" { // a lifetime level's Price is one-time
+		form.Set("recurring[interval]", interval)
+	}
 	form.Set("product_data[name]", name)
 	body, err := p.post(ctx, "/v1/prices", form)
 	if err != nil {
