@@ -1,0 +1,13 @@
+{
+  "date": "2026-07-22",
+  "operator": "Paul Campbell",
+  "window": "13:57–14:27 UTC",
+  "why": "Onboarding sign-in wins: checked dev-mesh units, then dev deploy (control + home) of the merged any-door confirm / proof-pocket / copy-sweep PRs for Paul's walk-through",
+  "refs": [
+    "#1258",
+    "#1259",
+    "#1260",
+    "#1267",
+    "#1269"
+  ]
+}
