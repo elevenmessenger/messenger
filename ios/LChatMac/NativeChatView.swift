@@ -19,6 +19,17 @@ struct NativeChatView: View {
     // transaction as the click held the row highlight back until the pane
     // finished building, which made every chat switch read as lag.
     @State private var paneID: String?
+    // The just-left chat, held MOUNTED (identity preserved in the pane's
+    // ForEach) on top of the incoming feed while that feed runs its settle
+    // beat — so a ⌘[/⌘] switch cuts old content → new content with no blank
+    // frame between (the flash). Dropped the moment the incoming feed
+    // reports settled, or at a short cap so a cold load's spinner is never
+    // covered. lastSettledFeedID tracks the last feed that actually became
+    // visible: rapid cycling through never-settled chats keeps the last
+    // VISIBLE one as cover instead of promoting a blank pane.
+    @State private var outgoingFeedThread: ChatThread?
+    @State private var lastSettledFeedID: String?
+    @State private var outgoingGen = 0
     @State private var showDiscover = false
     // One instance-wide socket keeps the SIDEBAR live: the hub fans every
     // thread's frames to us anyway, so any stored-message activity just
@@ -78,7 +89,14 @@ struct NativeChatView: View {
             case .leftMouseDown:
                 let p = event.locationInWindow
                 let point = CGPoint(x: p.x, y: content.bounds.height - p.y)
-                guard zones.feed.rect.contains(point) || zones.list.rect.contains(point) else { return event }
+                // Each zone reaches the window's TOP edge: the sliver between
+                // a band and the frame edge is title-bar-shaped space, and
+                // treating it as part of the zone also gives it the
+                // double-click zoom a real title bar has.
+                let grabs = [zones.feed.rect, zones.list.rect].map { r in
+                    r.isEmpty ? r : CGRect(x: r.minX, y: 0, width: r.width, height: r.maxY)
+                }
+                guard grabs.contains(where: { $0.contains(point) }) else { return event }
                 if event.clickCount == 2 {
                     window.zoom(nil)
                     return nil
@@ -169,6 +187,27 @@ struct NativeChatView: View {
         .onChange(of: selectedID) { _, id in
             DispatchQueue.main.async { paneID = id }
         }
+        // Feed→feed switches hold the outgoing chat over the settle beat
+        // (see outgoingFeedThread). Switches involving app/companion panes
+        // keep today's behaviour — those surfaces paint their own way.
+        .onChange(of: paneID) { old, new in
+            outgoingGen += 1
+            let gen = outgoingGen
+            let newThread = store.threads.first { $0.id == new }
+            guard old != new, let newThread, isFeedSurface(newThread) else {
+                outgoingFeedThread = nil
+                return
+            }
+            if let oldThread = store.threads.first(where: { $0.id == old }),
+               isFeedSurface(oldThread), old == lastSettledFeedID {
+                outgoingFeedThread = oldThread
+            }
+            // else: the old pane never became visible (mid-cycle) — keep the
+            // current cover, which is still the last content on screen.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                if outgoingGen == gen { outgoingFeedThread = nil }
+            }
+        }
         .onChange(of: isActive) { _, active in
             dragZones.isActive = active
             if active {
@@ -224,15 +263,19 @@ struct NativeChatView: View {
         .sheet(isPresented: $showInvite) {
             InviteSomeoneSheet(store: store)
         }
-        // ⌘[ / ⌘] step through the chat list, wrapping — the change's SIGN is
-        // the direction (LChatMacApp's menu items move the tick ±1).
+        // ⌘[ / ⌘] step through the chat list, CLAMPED at both ends — ⌘[ on
+        // the top row (or ⌘] on the last) does nothing; wrapping to the
+        // opposite end read as a jump to nowhere. The change's SIGN is the
+        // direction (LChatMacApp's menu items move the tick ±1).
         .onChange(of: app.cycleChatTick) { old, new in
             guard isActive else { return }
             let list = visibleThreads
             guard !list.isEmpty else { return }
             let dir = new > old ? 1 : -1
             let at = list.firstIndex { $0.id == selectedID } ?? (dir == 1 ? -1 : 0)
-            selectedID = list[(at + dir + list.count) % list.count].id
+            let next = at + dir
+            guard list.indices.contains(next) else { return }
+            selectedID = list[next].id
         }
         .onChange(of: app.nativeOpenThread) { _, id in
             guard isActive, let id else { return }
@@ -293,6 +336,37 @@ struct NativeChatView: View {
 
     private var selectedThread: ChatThread? {
         store.threads.first { $0.id == paneID }
+    }
+
+    // A surface the feed pane's ZStack renders itself (plain chat or group
+    // conversation) — the ones that take part in the outgoing-cover switch.
+    private func isFeedSurface(_ t: ChatThread) -> Bool {
+        !t.isApp && !isCompanion(t)
+    }
+
+    // A feed's position verifiably landed: record it as the last visible
+    // content, and if it's the CURRENT pane, drop the outgoing cover — the
+    // uncover and the incoming's reveal share one commit, so the switch cuts
+    // content-to-content.
+    private func feedDidSettle(_ threadID: String) {
+        lastSettledFeedID = threadID
+        if threadID == paneID, outgoingFeedThread != nil {
+            outgoingGen += 1
+            outgoingFeedThread = nil
+        }
+    }
+
+    // The pane's mounted feeds: the selected chat, plus the outgoing one
+    // being held over the settle beat. Keyed by thread id in the ForEach, so
+    // role swaps never change a feed's identity.
+    private var mountedFeedThreads: [ChatThread] {
+        var list: [ChatThread] = []
+        if let t = selectedThread { list.append(t) }
+        if let out = outgoingFeedThread, out.id != selectedThread?.id,
+           isFeedSurface(out) {
+            list.append(out)
+        }
+        return list
     }
 
     // ---- the resize handle + collapsed rail ---------------------------------
@@ -360,7 +434,24 @@ struct NativeChatView: View {
             // Plain chats: the header rides OVER the feed as a safe-area inset,
             // frosted with a within-window blur, so messages visibly scroll
             // beneath it — Messages.app's header treatment (see FrostedBand).
-            feed
+            // The ZStack also carries the OUTGOING chat during a switch: keyed
+            // by thread id, so a feed keeps its identity (state, scroll,
+            // settled pixels) as it moves between the current and outgoing
+            // roles — the cover renders instantly, and dropping it uncovers
+            // the incoming feed in the same commit. No blank frame.
+            ZStack {
+                ForEach(mountedFeedThreads) { t in
+                    Group {
+                        if t.kind == "group" {
+                            groupSurface(t)
+                        } else {
+                            nativeFeed(t)
+                        }
+                    }
+                    .zIndex(t.id == outgoingFeedThread?.id ? 1 : 0)
+                    .allowsHitTesting(t.id == thread.id)
+                }
+            }
                 .safeAreaInset(edge: .top, spacing: 0) {
                     VStack(spacing: 0) {
                         feedHeader(thread)
@@ -370,6 +461,9 @@ struct NativeChatView: View {
                         RenameBanner(store: store, thread: thread)
                     }
                     .background(FrostedBand())
+                    // The whole visible band doubles as title bar — any
+                    // non-interactive point in it drags the window.
+                    .trackingFrame(into: dragZones.feed)
                 }
         } else {
             // App/companion surfaces host webviews that fill their frame (an
@@ -377,9 +471,13 @@ struct NativeChatView: View {
             // stacked band above the pane.
             VStack(spacing: 0) {
                 if let thread = selectedThread {
-                    feedHeader(thread)
-                    Divider()
-                    RenameBanner(store: store, thread: thread)
+                    VStack(spacing: 0) {
+                        feedHeader(thread)
+                        Divider()
+                        RenameBanner(store: store, thread: thread)
+                    }
+                    // Same title-bar duty as the plain-chat band above.
+                    .trackingFrame(into: dragZones.feed)
                 }
                 feed
             }
@@ -564,7 +662,11 @@ struct NativeChatView: View {
                                   reportTarget = ReportTarget(
                                       thread: thread, uid: uid,
                                       evidence: ReportEvidence(message: m))
-                              })
+                              },
+                              // The switch cover's drop signal: this feed is
+                              // now visibly landed, so the outgoing chat held
+                              // over its settle beat can go.
+                              onSettled: { feedDidSettle(thread.id) })
             .id(thread.id + "|" + thread.threadKeyB64 + "|"
                 + String(UInt(bitPattern: ObjectIdentifier(model).hashValue)))
             // The Text Size pref (View menu ⌘+/⌘−, Settings slider) drives the
@@ -648,10 +750,10 @@ struct NativeChatView: View {
         }
         .padding(.horizontal, 14)
         // A hair shorter than the side-head, so its border sits 1pt above the
-        // search box's top edge.
+        // search box's top edge. (The window-drag zone tracks the whole
+        // header band at the call sites, not this inner row — tracking only
+        // the row left the band's lower reaches unable to drag the window.)
         .frame(height: Self.headerHeight - 1)
-        // The header doubles as title bar: drag here moves the window.
-        .trackingFrame(into: dragZones.feed)
     }
 
     @State private var membersSheetThread: ChatThread?
@@ -853,7 +955,11 @@ struct NativeChatView: View {
             HStack(spacing: 10) {
                 ThreadAvatar(title: myLabel, source: myAvatarSource, size: 34,
                              onTap: openAvatarLightbox(named: myLabel))
-                Text("Chats")
+                // The SPACE'S name, not a generic "Chats" — the sidebar
+                // header is the one place that says where you are (the web's
+                // side-head shows the group name the same way). "Chats" only
+                // while the name hasn't loaded.
+                Text(store.instanceName.isEmpty ? "Chats" : store.instanceName)
                     .font(.system(size: 19, weight: .bold))
                     .lineLimit(1)
                 Spacer(minLength: 4)

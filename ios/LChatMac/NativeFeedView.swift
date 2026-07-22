@@ -123,7 +123,8 @@ struct NativeFeedView: View {
          mentionAvatar: @escaping (String) -> AvatarSource?,
          onReopenDM: (() async -> LChatAPI.ReopenDM)? = nil,
          onMutePerson: ((String, Bool) -> Void)? = nil,
-         onReport: ((ChatFeedModel.Message) -> Void)? = nil) {
+         onReport: ((ChatFeedModel.Message) -> Void)? = nil,
+         onSettled: (() -> Void)? = nil) {
         // The model arrives PARKED (NativeFeedModelCache) — folded messages and
         // a live socket survive leaving the chat, so re-opening never flashes.
         _model = StateObject(wrappedValue: model)
@@ -160,6 +161,7 @@ struct NativeFeedView: View {
         self.onReopenDM = onReopenDM
         self.onMutePerson = onMutePerson
         self.onReport = onReport
+        self.onSettled = onSettled
     }
 
     private let defaultCommand: AppDefaultCommand.Spec?
@@ -180,6 +182,10 @@ struct NativeFeedView: View {
     // sheet (it holds the ThreadStore with the roster + keys to seal to);
     // nil hides the menu item.
     private let onReport: ((ChatFeedModel.Message) -> Void)?
+    // Fired every time the feed's position verifiably lands (settled flips
+    // true) — the chat switcher uses it to drop the outgoing feed it holds
+    // over the settle beat.
+    private let onSettled: (() -> Void)?
 
     // The companion app's start-of-history intro (chatIntro on the web),
     // shown above the earliest message once all history is loaded.
@@ -534,6 +540,11 @@ struct NativeFeedView: View {
                 }
             }
             .onAppear {
+                // The mount clock starts at the opening appear only (the view
+                // is rebuilt per thread switch, so one appear = one open).
+                if mountSpan == nil, !settled {
+                    mountSpan = Perf.begin("feed.mount", slowMs: 500)
+                }
                 // Switching BACK to a thread the reader had scrolled away from
                 // restores their spot instead of pinning to the bottom — the
                 // anchor lives in the model cache (the view and its scroll
@@ -549,6 +560,18 @@ struct NativeFeedView: View {
                     pinUntilSettled(proxy)
                 }
                 consumeJump(proxy)
+            }
+            // Ends the mount span one turn after the reveal commits, so the
+            // revealed frame's layout is measured — cold fetch, pin/restore
+            // verify rounds and all. Also the switcher's signal to drop the
+            // outgoing feed it held over this beat.
+            .onChange(of: settled) { _, isSettled in
+                guard isSettled else { return }
+                onSettled?()
+                guard let span = mountSpan else { return }
+                mountSpan = nil
+                let count = model.messages.count
+                DispatchQueue.main.async { span.end("\(count) messages") }
             }
             // Anchor to the bottom BEFORE first layout — a parked/prewarmed
             // model arrives with messages already folded, and the onAppear pin
@@ -788,6 +811,11 @@ struct NativeFeedView: View {
     // should find the chat already at the bottom, never watch it snap there.
     // A parked one starts settled (see init) so switching chats is instant.
     @State private var settled: Bool
+    // The open's "click → usable feed" measurement, the iOS feed.mount twin:
+    // begun at the opening appear, ended one turn after `settled` commits so
+    // the reveal frame's layout is inside it. Same span name — the ledger
+    // report digests both platforms through one seam.
+    @State private var mountSpan: Perf.Span?
 
     // Whether the newest row is genuinely resting at the viewport bottom (a
     // tall chat pinned) or, for a chat too short to fill the viewport, fully
@@ -2053,10 +2081,16 @@ struct NativeFeedView: View {
     }()
 
     private func stage(_ url: URL) {
-        guard let data = try? Data(contentsOf: url) else { return }
-        let name = url.lastPathComponent
-        let type = UTType(filenameExtension: url.pathExtension)
-        stage(data: data, name: name, type: type)
+        // A dropped/picked file can be tens of MB — the read happens off main
+        // (Data(contentsOf:) is a synchronous disk read on the staging frame,
+        // #465's Mac twin).
+        Task {
+            guard let data = await Task.detached(priority: .userInitiated,
+                                                 operation: { try? Data(contentsOf: url) }).value
+            else { return }
+            stage(data: data, name: url.lastPathComponent,
+                  type: UTType(filenameExtension: url.pathExtension))
+        }
     }
 
     private func stage(data: Data, name: String, type: UTType?) {
@@ -2068,11 +2102,21 @@ struct NativeFeedView: View {
             DispatchQueue.main.asyncAfter(deadline: .now() + 3) { busyText = nil }
             return
         }
-        var entry = Staged(name: name, isImage: isImage)
-        if isImage, let thumb = processImage(data, maxDim: 288) {
-            entry.preview = PlatformImage(data: thumb.bytes)
-        }
+        let entry = Staged(name: name, isImage: isImage)
         staged.append(entry)
+        if isImage {
+            // The chip's thumbnail is a full image decode + downscale — off
+            // main like the upload's own processing; the chip upgrades from
+            // ring-only the moment it lands (same shape as the video poster).
+            let entryID = entry.id
+            Task {
+                if let thumb = await Task.detached(priority: .userInitiated,
+                                                   operation: { processImage(data, maxDim: 288) }).value,
+                   let i = staged.firstIndex(where: { $0.id == entryID }) {
+                    staged[i].preview = PlatformImage(data: thumb.bytes)
+                }
+            }
+        }
         if isVideo {
             // Poster thumbnails arrive async — the chip upgrades from ring-only
             // to a real frame the moment extraction lands.
