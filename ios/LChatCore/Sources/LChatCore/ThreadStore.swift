@@ -29,6 +29,10 @@ public final class ThreadStore: ObservableObject {
     // lifecycle rides this store's; the platform socket handlers route the
     // space thread's frames to it (reloadSpaceApps / spaceApps.handleLive).
     public private(set) lazy var spaceApps = SpaceAppsStore(instance: instance)
+
+    /// This space's app registry (docs/native-apps.md Layer 1) — the one
+    /// source for app titles, glyphs, places, presentation, and pickers.
+    public var registry: AppRegistry { AppRegistry.shared(origin: instance.origin) }
     // Sealed-branding latch: the decrypted name, resolved at most once per
     // store lifetime (see refresh — the resolver is a 600k-iteration PBKDF2).
     private var sealedInstanceName: String?
@@ -236,13 +240,17 @@ public final class ThreadStore: ObservableObject {
             ? prefsFetch?.blob : nil
         let heldMuted = mutedPeople
         let pendingMutedOps = mutedOps
+        // Snapshot the app catalogue on the main actor (AppRegistry is
+        // MainActor state; the fold runs detached) — titles, glyphs, and
+        // no-activity blurbs all come from it now.
+        let manifests = registry.manifests
         let folded = await Task.detached(priority: .userInitiated) {
             Self.fold(instance: inst, myUserId: uid, peopleIn: people,
                       wrappedInstanceKey: wrappedInstanceKey, serverThreads: serverThreads,
                       nicknamesBlob: nickBlob, heldNicknames: heldNicknames,
                       pendingOps: pendingOps, prefsBlob: prefsBlob,
                       heldMuted: heldMuted, pendingMutedOps: pendingMutedOps,
-                      tierRows: tierRows)
+                      tierRows: tierRows, manifests: manifests)
         }.value
         instanceKeyB64 = folded.instanceKeyB64
         tierKeysB64 = folded.tierKeysB64
@@ -352,7 +360,8 @@ public final class ThreadStore: ObservableObject {
                                          prefsBlob: String? = nil,
                                          heldMuted: Set<String> = [],
                                          pendingMutedOps: [String: Bool] = [:],
-                                         tierRows: [TierRow] = []) -> Folded {
+                                         tierRows: [TierRow] = [],
+                                         manifests: [String: AppManifest] = [:]) -> Folded {
         var people = peopleIn
         var instanceKeyB64: String?
         var instanceGroupKey: GroupKey?
@@ -481,12 +490,12 @@ public final class ThreadStore: ObservableObject {
             let title: String
             switch t.kind {
             case "self":
-                // Built-in apps take their name from the catalog, so renaming an
-                // app (e.g. Connected services → Integrations) reaches existing
-                // threads too — matching the web, where displayName() also reads
-                // the catalog title. Unknown/custom apps keep the stored title;
-                // a bare self-thread is "Notes".
-                if let app { title = appTitles[app] ?? appPayload?.title ?? app.capitalized }
+                // Apps take their name from the registry catalogue, so renaming
+                // an app (e.g. Connected services → Integrations) reaches
+                // existing threads too — matching the web, where displayName()
+                // also reads the catalog title. Unknown apps keep the stored
+                // title; a bare self-thread is "Notes".
+                if let app { title = manifests[app]?.title ?? appPayload?.title ?? app.capitalized }
                 else { title = "Notes" }
             case "dm":
                 // displayLabels: the DM titles by MY name for the person (#577).
@@ -520,7 +529,8 @@ public final class ThreadStore: ObservableObject {
             // An app thread with no activity yet shows its blurb instead of a
             // blank, vertically-centred title (the row layout top-aligns the
             // moment there's a subtitle) — same intent as the web sidebar.
-            if preview.isEmpty, let app, let blurb = appDescriptions[app] {
+            if preview.isEmpty, let app,
+               let blurb = manifests[app]?.blurb, !blurb.isEmpty {
                 preview = blurb
             }
 
@@ -601,7 +611,7 @@ public final class ThreadStore: ObservableObject {
                 avatar: avatar,
                 isApp: app != nil,
                 appId: app,
-                glyph: app.map { appGlyphs[$0] ?? "▦" },
+                glyph: app.map { manifests[$0]?.glyph ?? "▦" },
                 badge: badge,
                 // The header's status line: yours on the Notes row, the other
                 // member's on a DM; groups/apps carry none (web parity).
@@ -1422,40 +1432,12 @@ public final class ThreadStore: ObservableObject {
         threads[i].unread = false
     }
 
-    // Built-in mini-app display titles, for app-threads created before the title was
-    // stored in name_blob (newer ones carry their own). Keep in sync with each app's
-    // `title` in web/static/apps/*.js.
-    nonisolated private static let appTitles: [String: String] = [
-        "todo": "To-do", "remind": "Reminders", "poll": "Poll",
-        "bookmarks": "Bookmarks", "board": "Whiteboard", "chat": "Chat",
-        "connect": "Integrations", "dnsimple": "DNSimple", "github": "GitHub", "admin": "Admin",
-        "welcome": "Eleven", "setup": "Eleven", // the onboarding conversations — host-mounted, never in pickers
-    ]
-
-    // Each app's emoji face — the sidebar/list avatar, mirroring the `glyph`
-    // in web/static/apps/*.js (keep in sync like appTitles). The web and native
-    // faces must match, so a service looks the same on every surface.
-    nonisolated private static let appGlyphs: [String: String] = [
-        "todo": "✓", "remind": "⏰", "poll": "📊",
-        "bookmarks": "🔖", "board": "🎨", "chat": "💬", "admin": "🛠️",
-        "connect": "🔌", "dnsimple": "🌐", "github": "🐙", "welcome": "🕚", "setup": "🕚",
-    ]
-
-    // A one-line "what you'd do here" blurb, shown as the sidebar subtitle for an
-    // app thread with no activity yet — instead of a lonely, vertically-centred
-    // title. Mirrors each app's `blurb` in web/static/apps/*.js (keep in sync).
-    nonisolated private static let appDescriptions: [String: String] = [
-        "todo": "Create a to-do list", "remind": "Set a reminder",
-        "poll": "Start a poll", "bookmarks": "Save a bookmark",
-        "board": "Sketch on a whiteboard", "connect": "Connect third-party services",
-    ]
-
-    /// The personal apps a picker can offer (New chat's APPS section) —
-    /// open-or-create via openOrCreateAppThread.
-    public static let personalApps: [(id: String, title: String, glyph: String)] = [
-        ("todo", "To-do", "✓"), ("remind", "Reminders", "⏰"), ("poll", "Poll", "📊"),
-        ("bookmarks", "Bookmarks", "🔖"), ("board", "Whiteboard", "🎨"),
-    ]
+    // App titles, glyphs, and no-activity blurbs all come from the registry
+    // catalogue now (AppRegistry — the seed generated from the web apps by
+    // tools/gen-app-catalog.mjs, superseded by live appCatalog() reports),
+    // so nothing here needs keeping in sync per app anymore. The former
+    // appTitles / appGlyphs / appDescriptions / personalApps tables collapsed
+    // into registry reads (docs/native-apps.md phase 2).
 
     /// Add people to a group: wrap the EXISTING thread key to each newcomer's
     /// public key and register them (mirrors the web's member sheet). Returns

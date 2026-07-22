@@ -82,9 +82,10 @@ final class FeedWebCache {
     // The bridge that owns this thread's webview. ChatView observes this instead of
     // creating its own, so composer state (staged reply/photo) survives with the page.
     func bridge(for instance: SavedInstance, thread: ChatThread, myUserId: String,
-                instanceKeyB64: String?, app: String? = nil) -> WebBridge {
+                instanceKeyB64: String?, app: String? = nil,
+                defaultView: String = "chat") -> WebBridge {
         entry(for: instance, thread: thread, myUserId: myUserId,
-              instanceKeyB64: instanceKeyB64, app: app).bridge
+              instanceKeyB64: instanceKeyB64, app: app, defaultView: defaultView).bridge
     }
 
     // Pre-warm feeds for the given threads (the top of the sidebar): create their
@@ -97,7 +98,8 @@ final class FeedWebCache {
     }
 
     private func entry(for instance: SavedInstance, thread: ChatThread, myUserId: String,
-                       instanceKeyB64: String?, app: String? = nil) -> Entry {
+                       instanceKeyB64: String?, app: String? = nil,
+                       defaultView: String = "chat") -> Entry {
         // One shared pane per group for ALL its apps (switching apps is a JS
         // call into the same page — WebBridge.setGroupApp — not a reload), so
         // the key marks the surface, not the app.
@@ -107,7 +109,7 @@ final class FeedWebCache {
         if let e = entries[key], e.seedKey == thread.threadKeyB64 { return e }
         if let e = entries.removeValue(forKey: key) { release(e) }
         let e = makeEntry(instance: instance, thread: thread, myUserId: myUserId,
-                          instanceKeyB64: instanceKeyB64, app: app)
+                          instanceKeyB64: instanceKeyB64, app: app, defaultView: defaultView)
         entries[key] = e
         evictIfNeeded()
         return e
@@ -115,13 +117,16 @@ final class FeedWebCache {
 
     // The webview construction that used to live in ChatFeedWebView.makeUIView.
     private func makeEntry(instance: SavedInstance, thread: ChatThread, myUserId: String,
-                           instanceKeyB64: String?, app: String? = nil) -> Entry {
+                           instanceKeyB64: String?, app: String? = nil,
+                       defaultView: String = "chat") -> Entry {
         let bridge = WebBridge()
+        bridge.origin = instance.origin // the app-catalogue pull's registry key
         let cfg = WKWebViewConfiguration()
         cfg.websiteDataStore = .default()
         cfg.allowsInlineMediaPlayback = true
         if let script = Self.bootScript(instance: instance, thread: thread, myUserId: myUserId,
-                                        instanceKeyB64: instanceKeyB64, app: app) {
+                                        instanceKeyB64: instanceKeyB64, app: app,
+                                        defaultView: defaultView) {
             cfg.userContentController.addUserScript(script)
         }
         cfg.userContentController.add(bridge, name: "lchat")
@@ -150,18 +155,20 @@ final class FeedWebCache {
     // the thread key crosses over — never the user private key.
     // (AppViewMemory lives below so the seed and ChatView's toggle share one truth.)
     private static func bootScript(instance: SavedInstance, thread: ChatThread, myUserId: String,
-                                   instanceKeyB64: String?, app: String? = nil) -> WKUserScript? {
+                                   instanceKeyB64: String?, app: String? = nil,
+                                   defaultView: String = "chat") -> WKUserScript? {
         var seed: [String: Any] = [
             "token": instance.deviceToken,
             "name": instance.screenName,
             "myUserId": myUserId,
             "threadId": thread.id,
             "threadKey": thread.threadKeyB64,
-            // Companion app-threads open on the remembered view (default chat),
-            // deterministically — the native header's toggle (ChatView) drives
+            // App-threads open on the remembered view, falling back to the
+            // app's own default (registry presentation — a takeover app is
+            // its interface). The native header's toggle (ChatView) drives
             // any switch and shares this memory, so the button state and the
             // page always start in agreement, parked OR freshly booted.
-            "view": AppViewMemory.views[thread.id] ?? "chat",
+            "view": AppViewMemory.views[thread.id] ?? defaultView,
         ]
         if let app {
             // A group's shared app pane: this page is purely that app's

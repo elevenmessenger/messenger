@@ -294,7 +294,7 @@ struct NativeChatView: View {
             if id.hasPrefix("app:") {
                 app.nativeOpenThread = nil
                 let appID = String(id.dropFirst(4))
-                let title = ThreadStore.personalApps.first { $0.id == appID }?.title ?? appID
+                let title = store.registry.title(appID)
                 Task {
                     if let tid = await store.openOrCreateAppThread(app: appID, title: title) {
                         selectedID = tid
@@ -328,9 +328,9 @@ struct NativeChatView: View {
             .map { .init(id: "user:" + $0.user_id, title: $0.label,
                          glyph: nil, avatar: store.avatarSource(for: $0)) }
         let openApps = Set(store.threads.compactMap(\.appId))
-        items += ThreadStore.personalApps
-            .filter { !openApps.contains($0.id) }
-            .map { .init(id: "app:" + $0.id, title: $0.title, glyph: $0.glyph, avatar: nil, appId: $0.id) }
+        items += store.registry.personalApps
+            .filter { !openApps.contains($0.name) }
+            .map { .init(id: "app:" + $0.name, title: $0.title, glyph: $0.glyph, avatar: nil, appId: $0.name) }
         app.nativeChats = items
     }
 
@@ -810,23 +810,37 @@ struct NativeChatView: View {
 
     // The companion split (web: Chat | Split | Interface): the CHAT half is
     // the native feed, the interface stays the app's webview in a resizable
-    // sidebar. Which apps are companion mirrors appWantsChatView (apps.js) —
-    // the apps that implement chatMessage; keep in sync like appTitles.
+    // sidebar. Which apps are companion is the manifest's declaration
+    // (appWantsChatView, pre-answered in the registry catalogue) — no
+    // hand-kept set to keep in sync anymore.
     enum AppViewMode: String, CaseIterable {
         case chat = "Chat", split = "Both", interface = "View"
     }
-    private static let companionApps: Set<String> = ["todo", "remind"]
     @State private var appModes: [String: AppViewMode] = [:] // per-thread, session-only
     @AppStorage("macAppPaneWidth") private var appPaneWidth = 380.0
     @State private var appPaneDragStart: Double?
 
     private func isCompanion(_ t: ChatThread) -> Bool {
-        t.isApp && Self.companionApps.contains(t.appId ?? "")
+        t.isApp && store.registry.isCompanion(t.appId)
     }
 
     private func appModeBinding(_ t: ChatThread) -> Binding<AppViewMode> {
-        Binding(get: { appModes[t.id] ?? .split },
+        // First open honours the app's own defaultView ("interface" is how
+        // Admin opens on its console; the web's appDefaultView) — after that
+        // the member's per-session choice sticks.
+        Binding(get: { appModes[t.id] ?? initialMode(t) },
                 set: { appModes[t.id] = $0 })
+    }
+
+    private func initialMode(_ t: ChatThread) -> AppViewMode {
+        guard case .companion(let defaultView, let chatOnly, _) =
+                store.registry.presentation(t.appId ?? "") else { return .split }
+        if chatOnly { return .chat }
+        switch defaultView {
+        case "chat": return .chat
+        case "interface": return .interface
+        default: return .split
+        }
     }
 
     // ---- group apps: the shared widgets a group added (web's groupapps) ----
@@ -873,7 +887,7 @@ struct NativeChatView: View {
                         .font(.system(size: 12, weight: .medium))
                 }
                 appModeButton(.interface, binding) {
-                    Text(GroupApps.glyph(active ?? ""))
+                    Text(store.registry.glyph(active ?? ""))
                         .font(.system(size: 11))
                 }
             }
@@ -890,7 +904,7 @@ struct NativeChatView: View {
                         sel.wrappedValue = app.id
                         if binding.wrappedValue == .chat { binding.wrappedValue = .split }
                     } label: {
-                        Text("\(GroupApps.glyph(app.id))  \(GroupApps.title(app.id))")
+                        Text("\(store.registry.glyph(app.id))  \(store.registry.title(app.id))")
                     }
                 }
                 Divider()

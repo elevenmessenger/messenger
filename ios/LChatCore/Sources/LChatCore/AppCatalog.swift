@@ -26,6 +26,10 @@ public struct AppManifest: Codable, Equatable, Sendable, Identifiable {
     /// The web's emoji face — the universal fallback; native SF-symbol
     /// decoration keys off `name` and falls back to this, never to a blank.
     public var glyph: String
+    /// One-line subtitle before first use ("Create a to-do list"). Optional
+    /// on the wire: reports from instances still running the first bridge
+    /// version don't carry it, and a missing field must not fail the decode.
+    public var blurb: String?
     /// Where the app can live: any of "you" (personal), "chat" (per-group),
     /// "space" (space-wide).
     public var places: [String]

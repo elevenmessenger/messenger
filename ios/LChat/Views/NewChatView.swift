@@ -23,6 +23,15 @@ struct NewChatView: View {
     private var helpers: [RosterEntry] {
         store.botsEnabled ? store.rosterMatches(others.filter { $0.isAgent }, query) : []
     }
+    // Personal apps from the registry (places ∋ "you", listed) — the web
+    // picker's Apps section, searchable by title like people are (Mac's
+    // NewChatPopover does the same). Hidden entirely when apps are off.
+    private var visibleApps: [AppManifest] {
+        guard store.appsEnabled else { return [] }
+        let apps = store.registry.personalApps
+        return query.isEmpty ? apps
+            : apps.filter { $0.title.localizedCaseInsensitiveContains(query) }
+    }
 
     var body: some View {
         NavigationStack {
@@ -96,7 +105,7 @@ struct NewChatView: View {
                         Text("No one else has joined this chat yet.")
                             .foregroundStyle(.secondary)
                     }
-                } else if !query.isEmpty && people.isEmpty && helpers.isEmpty {
+                } else if !query.isEmpty && people.isEmpty && helpers.isEmpty && visibleApps.isEmpty {
                     Section {
                         Text("No matches.")
                             .foregroundStyle(.secondary)
@@ -110,6 +119,11 @@ struct NewChatView: View {
                 if !helpers.isEmpty {
                     Section("Helpers") {
                         ForEach(helpers, id: \.user_id) { person in personRow(person) }
+                    }
+                }
+                if !visibleApps.isEmpty {
+                    Section("Apps") {
+                        ForEach(visibleApps) { app in appRow(app) }
                     }
                 }
                 if let error {
@@ -163,6 +177,40 @@ struct NewChatView: View {
             busyWith = nil
             if let id { finish(id) } else { error = store.loadError ?? "Couldn't start the chat." }
         }
+    }
+
+    // A personal app row: open (creating on first use) its app-thread and
+    // dismiss into it — the same land-in-the-thread shape as picking a person.
+    private func appRow(_ app: AppManifest) -> some View {
+        Button {
+            busyWith = app.name
+            error = nil
+            Task {
+                let id = await store.openOrCreateAppThread(app: app.name, title: app.title)
+                busyWith = nil
+                if let id { finish(id) } else { error = store.loadError ?? "Couldn't open \(app.title)." }
+            }
+        } label: {
+            HStack(spacing: 12) {
+                Text(app.glyph)
+                    .font(.system(size: 17))
+                    .frame(width: 36, height: 36)
+                    .background(Circle().fill(.primary.opacity(0.06)))
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(app.title).foregroundStyle(.primary)
+                    if let blurb = app.blurb, !blurb.isEmpty {
+                        Text(blurb).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                }
+                Spacer()
+                if busyWith == app.name { ProgressView() }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(busyWith != nil)
+        .accessibilityLabel(app.title)
+        .accessibilityHint("Opens the \(app.title) app")
     }
 
     // Open (creating on first use) the Admin app-thread, then dismiss into it —
@@ -253,17 +301,20 @@ struct NewGroupView: View {
             // when the admin turned apps off.
             if store.appsEnabled {
                 Section {
-                    ForEach(GroupApps.catalog, id: \.id) { app in
-                        Button { toggleApp(app.id) } label: {
+                    // Every group-capable app from the registry (places ∋
+                    // "chat", listed) — the same list the ⋮ → Manage Apps
+                    // sheet offers, custom and member apps included.
+                    ForEach(store.registry.groupApps) { app in
+                        Button { toggleApp(app.name) } label: {
                             HStack(spacing: 12) {
-                                Image(systemName: app.symbol)
+                                Image(systemName: AppIdentity.symbol(for: app.name) ?? "square.grid.2x2")
                                     .font(.system(size: 14, weight: .medium))
                                     .foregroundStyle(.primary)
                                     .frame(width: 32, height: 32)
                                     .background(Circle().fill(.primary.opacity(0.06)))
                                 Text(app.title).foregroundStyle(.primary)
                                 Spacer()
-                                if selectedApps.contains(app.id) {
+                                if selectedApps.contains(app.name) {
                                     Image(systemName: "checkmark.circle.fill").foregroundStyle(.tint)
                                 } else {
                                     Image(systemName: "circle").foregroundStyle(.tertiary)
