@@ -122,6 +122,20 @@ Why this split, in order of weight:
   working; the 10% → pay-what-you-want change (suggested 5.5) applies from
   its deploy — a cut *reduction* at the suggestion, so no notice period.
 
+## Lifetime access (single payment)
+
+A level can price as **`interval: "once"`** — pay once, in for as long as the
+space exists (PR #1290; both rails). The copy says "as long as the space
+exists" deliberately: an admin can close a space, and we don't sell promises
+admins can't keep. Mechanics: `mode=payment` checkouts with the commission as
+a fixed amount (payment mode has no percent splits) — BYO takes its flat fee,
+managed applies the chosen PWYW commission to the transfer. The grant has no
+lifecycle — exempt from every renewal-shaped sweep — and the only exits are a
+refund/chargeback (`charge.refunded` / `charge.dispute.created` revoke
+immediately, with a payment-intent tombstone so redelivered grants can't
+re-buy a refunded level) or an admin removal. **Floor: 11.00 one-time** —
+the elevens' third coin (€5.50/month, €11/year, €11 once).
+
 ## Rollout phases (mirrored in the umbrella issue)
 
 1. **Provider core (dark):** `stripePlatform` + destination-charge checkout
