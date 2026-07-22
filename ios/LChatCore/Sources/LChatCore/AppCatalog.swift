@@ -1,0 +1,80 @@
+import Foundation
+
+// 🤖 The native record of one registered app's manifest facts — the decode of
+// appCatalogReport() (web/static/apps.js), the app-host protocol's catalogue
+// (docs/native-apps.md). The web page is the only thing that can execute app
+// JS across all three tiers (built-in, admin custom, member), so it reports
+// every app's identity, places, presentation contract, and commands as plain
+// JSON; native decodes that report here and drives its registry, pickers,
+// surface routing, and composer typeahead from it — zero per-app native code.
+// AppCatalogTests pins this decode against the shapes test/appcatalog.test.mjs
+// pins on the web side: the two are the cross-platform contract.
+public struct AppManifest: Codable, Equatable, Sendable, Identifiable {
+    public struct Command: Codable, Equatable, Sendable {
+        public var name: String
+        public var desc: String
+        public var args: String
+        /// A local verb of the owning app's own thread (never offered
+        /// elsewhere), vs a global command available in any chat.
+        public var local: Bool
+    }
+
+    /// The app's registry name ("todo", "vault", a member app's name) — the
+    /// identity every install event and app-thread name_blob carries.
+    public var name: String
+    public var title: String
+    /// The web's emoji face — the universal fallback; native SF-symbol
+    /// decoration keys off `name` and falls back to this, never to a blank.
+    public var glyph: String
+    /// Where the app can live: any of "you" (personal), "chat" (per-group),
+    /// "space" (space-wide).
+    public var places: [String]
+    public var listed: Bool
+    public var quiet: Bool
+    /// A member-built app (user content, sandbox-executed) — vs built-in or
+    /// admin-installed custom.
+    public var member: Bool
+    // The presentation contract, pre-answered by the reporting page (the same
+    // rules as appWantsChatView / appChatOnly / appDefaultView) so native
+    // never re-derives it: companion = has a Chat view; chatOnly = ONLY a
+    // Chat view; no companion = the app's render takes over the surface.
+    public var companion: Bool
+    public var chatOnly: Bool
+    public var chatReadOnly: Bool
+    /// "chat" | "interface" | "split" — the companion view to open first.
+    public var defaultView: String
+    /// The command the app-thread composer runs bare input through ("" = none).
+    public var defaultCommand: String
+    public var commands: [Command]
+
+    public var id: String { name }
+}
+
+public enum AppCatalog {
+    /// Decode one appCatalog() report (the JSON an evaluateJavaScript call
+    /// returns). nil on undecodable input — a native shell must treat that as
+    /// "no report", never as an empty app set.
+    public static func decode(reportJSON: Data) -> [AppManifest]? {
+        try? JSONDecoder().decode([AppManifest].self, from: reportJSON)
+    }
+
+    // Parked per origin so pickers and routing have a catalogue before any
+    // webview reports one this launch (and offline). Keychain, not a file:
+    // member-app names/titles/commands are decrypted user content — the
+    // server never learns the app set, so neither should disk plaintext
+    // (the ThreadListSnapshot posture).
+    private static func account(_ origin: String) -> String { "app-catalog|\(origin)" }
+
+    public static func load(origin: String) -> [AppManifest]? {
+        Keychain.load([AppManifest].self, account: account(origin))
+    }
+
+    /// Call off the main thread (Keychain writes aren't free).
+    public static func save(origin: String, _ catalog: [AppManifest]) {
+        Keychain.save(catalog, account: account(origin))
+    }
+
+    public static func clear(origin: String) {
+        Keychain.clear(account: account(origin))
+    }
+}

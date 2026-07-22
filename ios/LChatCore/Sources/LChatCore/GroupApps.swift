@@ -89,16 +89,21 @@ public enum GroupApps {
         return apps
     }
 
-    /// Decode the decrypted slot-"apps" snapshot ({states: {groupapps: {apps:
-    /// [{id, by, ts}]}, …}, upTo}) into a seed. Tolerant by design — other
-    /// apps' states share the blob and any of it may be missing.
+    /// Decode the decrypted slot-"apps" snapshot into a seed. The registry is
+    /// one app on the web now ("installs" owns both the groupapps and
+    /// spaceapps families), so new snapshots hold its state under "installs";
+    /// snapshots written before the unification used the per-family
+    /// "groupapps" key — read both, unified winning (apps.js seedThread's
+    /// shim, mirrored; without the new key a current web client's snapshot
+    /// seeds nothing here). Tolerant by design — other apps' states share the
+    /// blob and any of it may be missing.
     public static func parseSnapshot(_ json: Data) -> (seed: [Item], upTo: Int64)? {
         guard let root = (try? JSONSerialization.jsonObject(with: json)) as? [String: Any] else {
             return nil
         }
         let upTo = (root["upTo"] as? NSNumber)?.int64Value ?? 0
         let states = root["states"] as? [String: Any]
-        let ga = states?["groupapps"] as? [String: Any]
+        let ga = (states?["installs"] ?? states?["groupapps"]) as? [String: Any]
         let rows = ga?["apps"] as? [[String: Any]] ?? []
         let seed: [Item] = rows.compactMap { row in
             guard let id = row["id"] as? String, !id.isEmpty else { return nil }

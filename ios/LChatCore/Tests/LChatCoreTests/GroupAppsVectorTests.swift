@@ -122,4 +122,16 @@ final class GroupAppsVectorTests: XCTestCase {
     XCTAssertEqual(parsed?.upTo, 7)
     XCTAssertEqual(parsed?.seed, [])
   }
+
+  // Snapshots written since the registry unification (apps.js installsApp)
+  // hold the state under "installs" — and it wins over a stale legacy key
+  // left in the same blob.
+  func testSnapshotParseUnifiedInstallsKey() {
+    let json = """
+    {"states":{"installs":{"apps":[{"id":"vault","by":"Bob","ts":9}]},"groupapps":{"apps":[{"id":"todo","by":"Ana","ts":1}]}},"upTo":9}
+    """.data(using: .utf8)!
+    let parsed = GroupApps.parseSnapshot(json)
+    XCTAssertEqual(parsed?.upTo, 9)
+    XCTAssertEqual(parsed?.seed, [GroupApps.Item(id: "vault", by: "Bob", ts: 9)])
+  }
 }

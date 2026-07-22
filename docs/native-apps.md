@@ -1,11 +1,14 @@
 # 🤖 Native apps × the app platform: apps as first-class citizens
 
-> Status: **DESIGN + PHASE 0 (2026-07-22)** — this branch ships the design and
+> Status: **DESIGN + PHASES 0–1 (2026-07-22)** — this branch ships the design,
 > the web side of the app-host protocol (`appCatalog()` / `commandItems()` /
-> `catalogChanged`, pinned by `test/appcatalog.test.mjs`). Phases 1+ are
-> Swift-side and land as their own small PRs, iOS first per CLAUDE.md. This
-> note is the handoff brief for all of them — the same role
-> `docs/native-chat.md` played for the native feed.
+> `catalogChanged`, pinned by `test/appcatalog.test.mjs`), and phase 1:
+> `SpaceApps`/`SpaceAppsStore` in LChatCore (space-thread fetch + `open_key`
+> unwrap, the `spaceapps` fold pinned by `SpaceAppsVectorTests`, live-frame
+> wiring on both platforms, per-origin Keychain persistence for installs and
+> the `AppManifest` catalogue). Phases 2+ land as their own small PRs, iOS
+> first per CLAUDE.md. This note is the handoff brief for all of them — the
+> same role `docs/native-chat.md` played for the native feed.
 
 ## The position (accepted, load-bearing)
 

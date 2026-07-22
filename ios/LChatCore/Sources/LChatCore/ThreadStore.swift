@@ -23,6 +23,12 @@ public final class ThreadStore: ObservableObject {
     public let instance: SavedInstance
     public private(set) var myUserId: String
     private var instanceKeyB64: String?      // for member avatars (optional)
+
+    // Space-wide app installs (docs/space-apps.md): folded from the hidden
+    // space thread once the instance key is unwrapped. Owned here so its
+    // lifecycle rides this store's; the platform socket handlers route the
+    // space thread's frames to it (reloadSpaceApps / spaceApps.handleLive).
+    public private(set) lazy var spaceApps = SpaceAppsStore(instance: instance)
     // Sealed-branding latch: the decrypted name, resolved at most once per
     // store lifetime (see refresh — the resolver is a 600k-iteration PBKDF2).
     private var sealedInstanceName: String?
@@ -304,6 +310,17 @@ public final class ThreadStore: ObservableObject {
                 ThreadListSnapshot.save(origin: origin, name: name, rows: rows)
             }
         }
+        // Space-wide installs: one full pass once the instance key is known —
+        // a cheap no-op on every later refresh (space_thread prods and the
+        // space thread's live frames carry changes from then on).
+        let ik = instanceKeyB64
+        Task { await spaceApps.loadIfNeeded(instanceKeyB64: ik) }
+    }
+
+    /// A space_thread prod (the content-free "it was just created" frame) or
+    /// any other reason to re-pull: full refetch + refold.
+    public func reloadSpaceApps() async {
+        await spaceApps.reload(instanceKeyB64: instanceKeyB64)
     }
 
     // Everything refresh() publishes, computed off the main actor.
