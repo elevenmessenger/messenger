@@ -36,6 +36,9 @@ import {
   addTombstone, clearTombstone, mergeRemoved,
 } from "/static/serverlist.js";
 import { mountFader } from "/static/fader.js";
+import {
+  githubClientId, platformDefault, primaryDoor, appleAuthorizeURL, OIDC_WEB,
+} from "/static/doors.js";
 import { startHomeLoader, finishHomeLoader } from "/static/bootscene.js";
 import { BANDS, bandName, bandsOffered, tierForBand, regionCurrency, approxLocal, capNote } from "/static/fx.js";
 
@@ -257,36 +260,9 @@ const DOORS = {
   microsoft: true,  // Windows's platform door (client id below)
   github: false,    // set below — lit by the page's per-instance client id
 };
-const GITHUB_CLIENT_ID =
-  (document.querySelector('meta[name="github-client-id"]') || {}).content || "";
-DOORS.github = !!GITHUB_CLIENT_ID && GITHUB_CLIENT_ID !== "__GITHUB_CLIENT_ID__";
-
-// platformDefault picks the door for a browser with no last-used marker: the
-// OS vendor's account, since that's the one a person most likely holds.
-// userAgentData.platform where it exists (Chromium); navigator.platform + UA
-// as the fallback (Safari/Firefox — iPadOS reports "MacIntel", which still
-// reads apple). A platform whose door is still dark falls through to
-// email-first until it ships.
-function platformDefault() {
-  const hints = ((navigator.userAgentData && navigator.userAgentData.platform) ||
-    navigator.platform || "") + " " + navigator.userAgent;
-  const door =
-    /Mac|iPhone|iPad|iPod|iOS/i.test(hints) ? "apple" :
-    /Android|CrOS|Chrome OS/i.test(hints) ? "google" :
-    /Windows|Win32|Win64/i.test(hints) ? "microsoft" : // never bare /Win/ — "Darwin" contains it
-    "email";
-  return DOORS[door] ? door : "email";
-}
-
-// primaryDoor: last-used wins, else the platform default. The marker only
-// counts when it names a LIVE door — a value from a newer build (say
-// "google" before this build lights it) must not compose a door that isn't
-// here.
-function primaryDoor() {
-  let last = "";
-  try { last = localStorage.getItem("home_last_signin") || ""; } catch { /* no storage — platform default */ }
-  return DOORS[last] ? last : platformDefault();
-}
+DOORS.github = !!githubClientId();
+// (platformDefault / primaryDoor moved to doors.js — shared with the enroll
+// card, which composes the same choice from this same registry shape.)
 
 // composeCard arranges the main card: exactly ONE door — last-used when
 // known, else the platform default — then the quiet "Other ways to sign in"
@@ -295,7 +271,7 @@ function primaryDoor() {
 // the all-ways step. Runs at boot and again on sign-out (the marker
 // survives it and may have moved).
 function composeCard() {
-  const primary = primaryDoor();
+  const primary = primaryDoor(DOORS);
   const apple = $("apple-signin"), email = $("email-signin"), passkey = $("signin");
   const google = $("google-signin"), microsoft = $("microsoft-signin");
   const github = $("github-signin");
@@ -486,12 +462,7 @@ function startAppleSignIn(e, opts = {}) {
     else sessionStorage.removeItem("home_methods_intent");
   } catch { /* no storage — the return leg lands as a plain sign-in */ }
   sessionStorage.setItem("home_siwa_state", st);
-  location.href = "https://appleid.apple.com/auth/authorize" +
-    "?client_id=com.elevenmessenger.signin" +
-    "&redirect_uri=" + encodeURIComponent(location.origin + "/siwa/return") +
-    "&response_type=code%20id_token" +
-    "&response_mode=form_post" +
-    "&state=" + encodeURIComponent(st);
+  location.href = appleAuthorizeURL(st);
 }
 
 // finishSiwa completes the round trip: the id_token from the return fragment
@@ -625,53 +596,8 @@ async function finishSiwaLink(idToken, markRaw) {
 // trampoline as #oidc=<id_token>&state=web.<r>. Which door was opened rides
 // sessionStorage (home_oidc_state), never the fragment. The pending/cover
 // choreography and the methods round-trip markers are the Apple machinery,
-// shared verbatim. Like Apple's client id, a provider's is a public
-// identifier and lives here in code.
-const GOOGLE_CLIENT_ID =
-  "981276018948-b4cr3ctqi6cr9e8rs2fmqouip1hmd9iq.apps.googleusercontent.com";
-const MICROSOFT_CLIENT_ID = "25874cf3-213c-4124-9641-65de8a513787";
-const OIDC_WEB = {
-  github: {
-    display: "GitHub",
-    verify: "/api/oidc/github/verify",
-    // Code flow, not OIDC: no nonce; the server exchanges the code with
-    // the secret it holds (github.go) and answers the same contract.
-    payload: (cred) => ({ code: cred }),
-    authorize: (st) => "https://github.com/login/oauth/authorize" +
-      "?client_id=" + encodeURIComponent(GITHUB_CLIENT_ID) +
-      "&redirect_uri=" + encodeURIComponent(location.origin + "/oidc/return") +
-      "&state=" + encodeURIComponent(st),
-  },
-  microsoft: {
-    display: "Microsoft",
-    verify: "/api/oidc/microsoft/verify",
-    // The "common" endpoint admits any tenant plus personal accounts —
-    // oidc.go's checkIssuer handles the per-tenant iss.
-    authorize: (st, nonce, sel) => "https://login.microsoftonline.com/common/oauth2/v2.0/authorize" +
-      "?client_id=" + encodeURIComponent(MICROSOFT_CLIENT_ID) +
-      "&redirect_uri=" + encodeURIComponent(location.origin + "/oidc/return") +
-      "&response_type=id_token" +
-      "&response_mode=form_post" +
-      "&scope=openid" +
-      "&nonce=" + encodeURIComponent(nonce) +
-      "&state=" + encodeURIComponent(st) +
-      (sel ? "&prompt=select_account" : ""),
-  },
-  google: {
-    display: "Google",
-    verify: "/api/oidc/google/verify",
-    authorize: (st, nonce, sel) => "https://accounts.google.com/o/oauth2/v2/auth" +
-      "?client_id=" + encodeURIComponent(GOOGLE_CLIENT_ID) +
-      "&redirect_uri=" + encodeURIComponent(location.origin + "/oidc/return") +
-      "&response_type=id_token" +
-      "&response_mode=form_post" +
-      "&scope=openid" +
-      "&nonce=" + encodeURIComponent(nonce) +
-      "&state=" + encodeURIComponent(st) +
-      (sel ? "&prompt=select_account" : ""),
-  },
-};
-
+// shared verbatim. The client ids and the OIDC_WEB provider table live in
+// doors.js (shared with the enroll card).
 function startOidcSignIn(provider, e, opts = {}) {
   // The same staged wait as the Apple tap (see startAppleSignIn): button
   // spins, stage clears, the smoke cover takes over by the time the

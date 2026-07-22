@@ -62,8 +62,8 @@ type Server struct {
 	// Microsoft doors, keyed by route name. Each row gates like SiwA (client
 	// ids + pepper, both or neither); empty/nil → every /api/oidc/* and
 	// /oidc/return answers 404. Apple stays on the dedicated fields above.
-	oidc map[string]*oidcProvider
-	github      *githubDoor // the code-exchange door (github.go); nil = dark
+	oidc   map[string]*oidcProvider
+	github *githubDoor // the code-exchange door (github.go); nil = dark
 	// The email anchor (email.go): the SES mailer, the blind-index pepper,
 	// and the in-memory sign-in codes. mail nil or pepper empty → off (404).
 	mail        *sesMailer
@@ -339,6 +339,10 @@ func newServer(store vaultStore, origin string, stateSecret []byte) (*Server, er
 	if err != nil {
 		return nil, err
 	}
+	// The enroll card offers the same doors as the home page, so it needs
+	// the same per-instance GitHub client id.
+	enrollPage = bytes.ReplaceAll(enrollPage, []byte("__GITHUB_CLIENT_ID__"),
+		[]byte(os.Getenv("LCHAT_HOME_GITHUB_CLIENT_ID")))
 	restorePage, err := webFS.ReadFile("web/pages/restore.html")
 	if err != nil {
 		return nil, err

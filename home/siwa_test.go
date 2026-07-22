@@ -266,6 +266,15 @@ func TestSiwaReturnWebState(t *testing.T) {
 	if loc, want := resp.Header.Get("Location"), "/#siwa=tok.en.value&state=web.abc123"; loc != want {
 		t.Fatalf("web trampoline location: got %q, want %q", loc, want)
 	}
+	// A "web-enroll." state lands back on the enroll card.
+	resp, err = client.PostForm(ts.URL+"/siwa/return", map[string][]string{
+		"id_token": {"tok.en.value"}, "state": {"web-enroll.z9"}})
+	if err != nil {
+		t.Fatalf("post: %v", err)
+	}
+	if loc, want := resp.Header.Get("Location"), "/enroll#siwa=tok.en.value&state=web-enroll.z9"; loc != want {
+		t.Fatalf("enroll trampoline location: got %q, want %q", loc, want)
+	}
 	// Any other state keeps the native apps' custom-scheme bounce.
 	resp, err = client.PostForm(ts.URL+"/siwa/return", map[string][]string{
 		"id_token": {"tok.en.value"}, "state": {"native-state"}})

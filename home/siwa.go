@@ -35,7 +35,6 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
-	"strings"
 	"time"
 )
 
@@ -173,12 +172,13 @@ func (s *Server) siwaReturn(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
-	// A "web."-prefixed state was minted by the home page itself (home.js):
-	// bounce back to the page — a relative redirect, same origin — and it
-	// picks the fragment up on load. Every other state is a native app's
-	// ASWebAuthenticationSession, which intercepts the custom scheme.
-	if strings.HasPrefix(state, "web.") {
-		http.Redirect(w, r, "/#siwa="+url.QueryEscape(idToken)+
+	// A web-prefixed state was minted by one of our own pages (home.js or
+	// enroll.js): bounce back to that page — a relative redirect, same
+	// origin — and it picks the fragment up on load. Every other state is a
+	// native app's ASWebAuthenticationSession, which intercepts the custom
+	// scheme.
+	if page := webReturnPage(state); page != "" {
+		http.Redirect(w, r, page+"#siwa="+url.QueryEscape(idToken)+
 			"&state="+url.QueryEscape(state), http.StatusSeeOther)
 		return
 	}
