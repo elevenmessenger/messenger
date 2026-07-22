@@ -575,22 +575,28 @@ struct ThreadDestination: View {
     }
 
     @ViewBuilder private func chatSurface(_ t: ChatThread) -> some View {
-        // Mini-app threads take the webview surface — with two native
-        // exceptions: Eleven's onboarding conversations (setup, welcome) run
-        // on the bundled flow interpreter, and schema-described mini-apps
-        // (To-do, Reminders) render the schema-driven Interface plus the
-        // companion Chat view. Everything else keeps the webview, whatever
-        // the native-feed flag says.
+        // One registry decision (docs/native-apps.md Layer 3) instead of
+        // hard-coded app-id checks: the flow interpreter and the schema
+        // engine are native enhancements; the webview is the universal
+        // fallback, seeded with the app's own default view — a takeover app
+        // (Admin) opens on its interface, never an empty chat.
         if !t.isApp {
             NativeChatScreen(instance: store.instance, thread: t, store: store)
-        } else if t.appId == "setup" || t.appId == "welcome" {
-            ElevenChatScreen(instance: store.instance, thread: t, store: store, path: $path)
-        } else if AppSchemaRegistry.hasSchema(for: t.appId), !t.threadKeyB64.isEmpty,
-                  let screen = SchemaAppScreen(instance: store.instance, thread: t, store: store) {
-            screen
         } else {
-            ChatView(instance: store.instance, thread: t, store: store,
-                     myUserId: store.myUserId, instanceKeyB64: store.instanceKey())
+            switch store.registry.presentation(t.appId ?? "") {
+            case .flow:
+                ElevenChatScreen(instance: store.instance, thread: t, store: store, path: $path)
+            case .schema where !t.threadKeyB64.isEmpty:
+                if let screen = SchemaAppScreen(instance: store.instance, thread: t, store: store) {
+                    screen
+                } else {
+                    ChatView(instance: store.instance, thread: t, store: store,
+                             myUserId: store.myUserId, instanceKeyB64: store.instanceKey())
+                }
+            default:
+                ChatView(instance: store.instance, thread: t, store: store,
+                         myUserId: store.myUserId, instanceKeyB64: store.instanceKey())
+            }
         }
     }
 }

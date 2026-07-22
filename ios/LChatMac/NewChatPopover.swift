@@ -43,10 +43,13 @@ struct NewChatPopover: View {
     }
 
     // The web picker searches apps by title too (matchingApps/adminMatches) —
-    // typing "to" should surface To-do just like it does there.
+    // typing "to" should surface To-do just like it does there. The list is
+    // the registry's (places ∋ "you", listed) — custom and member apps
+    // included, identically to the web's New chat ▸ Apps.
     private var visibleApps: [(id: String, title: String, glyph: String)] {
-        query.isEmpty ? ThreadStore.personalApps
-            : ThreadStore.personalApps.filter { $0.title.localizedCaseInsensitiveContains(query) }
+        let apps = store.registry.personalApps.map { (id: $0.name, title: $0.title, glyph: $0.glyph) }
+        return query.isEmpty ? apps
+            : apps.filter { $0.title.localizedCaseInsensitiveContains(query) }
     }
     private var adminVisible: Bool {
         store.isAdmin && (query.isEmpty || "Admin".localizedCaseInsensitiveContains(query))
@@ -171,8 +174,9 @@ struct NewChatPopover: View {
                             .kerning(0.5)
                             .foregroundStyle(.tertiary)
                             .padding(EdgeInsets(top: 10, leading: 8, bottom: 2, trailing: 0))
-                        ForEach(GroupApps.catalog, id: \.id) { appEntry in
-                            groupAppRow(appEntry)
+                        ForEach(store.registry.groupApps) { app in
+                            groupAppRow((id: app.name, title: app.title, glyph: app.glyph,
+                                         symbol: AppIdentity.symbol(for: app.name) ?? "square.grid.2x2"))
                         }
                     }
                 }

@@ -542,6 +542,7 @@ export function appCatalogReport() {
     name: app.name,
     title: app.title || app.name,
     glyph: app.glyph || "▦",
+    blurb: app.blurb || "",
     places: [...app.places],
     listed: !!app.listed,
     quiet: !!app.quiet,

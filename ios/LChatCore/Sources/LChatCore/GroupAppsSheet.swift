@@ -27,7 +27,10 @@ public struct GroupAppsSheet: View {
             Divider()
             List {
                 Section {
-                    ForEach(GroupApps.catalog, id: \.id) { app in
+                    // Every group-capable app from the registry (places ∋
+                    // "chat", listed) — custom and member apps included, so
+                    // the sheet matches the web's, not a hand-kept subset.
+                    ForEach(model.registry.groupApps) { app in
                         row(app)
                     }
                 } footer: {
@@ -50,8 +53,8 @@ public struct GroupAppsSheet: View {
         #endif
     }
 
-    private func row(_ app: (id: String, title: String, glyph: String, symbol: String)) -> some View {
-        let added = model.groupApps.contains { $0.id == app.id }
+    private func row(_ app: AppManifest) -> some View {
+        let added = model.groupApps.contains { $0.id == app.name }
         return HStack(spacing: 12) {
             Text(app.glyph)
                 .font(.system(size: 17))

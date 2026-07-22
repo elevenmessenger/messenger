@@ -401,8 +401,8 @@ struct NativeChatScreen: View {
                                     // icon: iOS menus align Labels on one
                                     // grid but silently DROP non-image icons
                                     // (the emoji glyphs never rendered).
-                                    Label(GroupApps.title(app.id),
-                                          systemImage: GroupApps.symbol(app.id))
+                                    Label(model.registry.title(app.id),
+                                          systemImage: AppIdentity.symbol(for: app.id) ?? "square.grid.2x2")
                                         .tag(app.id)
                                 }
                             }

@@ -684,10 +684,17 @@ public final class ChatFeedModel: ObservableObject {
         recomputeGroupApps()
     }
 
+    /// This space's app registry — the group-apps read filter and the Apps
+    /// sheet both draw from it (docs/native-apps.md phase 2).
+    public var registry: AppRegistry { AppRegistry.shared(origin: instance.origin) }
+
     private func recomputeGroupApps() {
-        let folded = GroupApps.known(GroupApps.fold(seed: groupAppsSeed,
-                                                    upTo: groupAppsUpTo,
-                                                    events: groupAppsEvents))
+        // Read-time filter against the registry (the web's groupAppsFor):
+        // installs of apps this client knows AND that are chat-capable
+        // surface; anything else folds but stays inert.
+        let folded = registry.known(GroupApps.fold(seed: groupAppsSeed,
+                                                   upTo: groupAppsUpTo,
+                                                   events: groupAppsEvents))
         if folded != groupApps { groupApps = folded }
     }
 
