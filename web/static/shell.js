@@ -204,6 +204,7 @@ Object.assign(verbs, {
   loadTiers, setNickname, syncThreadKeysToSW,
   inviteSomeone, resolveAppThread, billingDate, levelPrice, inviteAllowed,
   decryptRosterLabels, openThreadById, seedAppState, welcomePending, isAdmin,
+  removeFromSpace, banFromSpace,
   cacheTiersRaw,
   manageGroupApps, openSpaceApp,
 });
@@ -5520,6 +5521,34 @@ async function saveGroupSettings(patch) {
     return "error";
   }
 }
+// Remove / remove-and-ban a member (issue #578) — shared by the Admin app's
+// report queue (via the bridge below) and the profile card's admin rungs (via
+// the verbs seam). Both endpoints are admin-gated server-side; r.ok is the
+// caller's only signal.
+async function removeFromSpace(uid) {
+  try {
+    const r = await fetch(`/api/admin/users/${encodeURIComponent(uid)}/remove`, {
+      method: "POST",
+      headers: adminAuth(),
+    });
+    if (r.ok) await loadRoster();
+    return r.ok;
+  } catch {
+    return false;
+  }
+}
+async function banFromSpace(uid) {
+  try {
+    const r = await fetch(`/api/admin/users/${encodeURIComponent(uid)}/ban`, {
+      method: "POST",
+      headers: adminAuth(),
+    });
+    if (r.ok) await loadRoster();
+    return r.ok;
+  } catch {
+    return false;
+  }
+}
 setSetupBridge({
   myName: () => session.name || "",
   setMyName: async (name) => {
@@ -5708,30 +5737,8 @@ setSetupBridge({
       return false;
     }
   },
-  banFromSpace: async (uid) => {
-    try {
-      const r = await fetch(`/api/admin/users/${encodeURIComponent(uid)}/ban`, {
-        method: "POST",
-        headers: adminAuth(),
-      });
-      if (r.ok) await loadRoster();
-      return r.ok;
-    } catch {
-      return false;
-    }
-  },
-  removeFromSpace: async (uid) => {
-    try {
-      const r = await fetch(`/api/admin/users/${encodeURIComponent(uid)}/remove`, {
-        method: "POST",
-        headers: adminAuth(),
-      });
-      if (r.ok) await loadRoster();
-      return r.ok;
-    } catch {
-      return false;
-    }
-  },
+  banFromSpace,
+  removeFromSpace,
   removeFromThread: async (threadId, uid) => {
     try {
       const r = await fetch(`/api/threads/${encodeURIComponent(threadId)}/remove`, {

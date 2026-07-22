@@ -604,6 +604,59 @@ export function viewProfile(uid) {
       blockRow.append(blockBtn, blockNote);
       card.appendChild(blockRow);
     }
+
+    // The admin rungs (issue #578): the same Remove / Remove & ban the Admin
+    // app offers on a report, reachable straight from the card — an admin
+    // shouldn't need a report on file to act on a duplicate or unwanted
+    // account. Showing them here is a nicety only; the server re-checks the
+    // admin role on both endpoints. People only — bots are managed from the
+    // admin console.
+    if (!e.is_agent && verbs.isAdmin()) {
+      const who = displayNameFor(nicknames[uid], e.label) || "them";
+      const adminRow = document.createElement("div");
+      adminRow.className = "row";
+      adminRow.style.cssText = "justify-content:center;margin-top:10px;flex-direction:column;align-items:center;gap:6px";
+      const adminNote = document.createElement("div");
+      adminNote.className = "field-note";
+      adminNote.style.textAlign = "center";
+      // A polite live region so a failure is announced without moving focus.
+      adminNote.setAttribute("role", "status");
+      adminNote.textContent = "Removing deletes their messages and access. Banning also stops them rejoining with any invite.";
+      const removeBtn = document.createElement("button");
+      removeBtn.className = "danger";
+      removeBtn.textContent = `Remove ${who} from this space`;
+      const banBtn = document.createElement("button");
+      banBtn.className = "danger";
+      banBtn.textContent = `Remove & ban ${who}`;
+      const act = async (confirmText, verb, failText) => {
+        if (!confirm(confirmText)) return;
+        removeBtn.disabled = banBtn.disabled = true;
+        if (await verb(uid)) {
+          // They're gone from the roster (the verb reloaded it) — repaint the
+          // list and any open thread so their rows/bubbles fold away.
+          backdrop.remove();
+          verbs.renderThreadList();
+          verbs.renderActiveSurfaces();
+          return;
+        }
+        removeBtn.disabled = banBtn.disabled = false;
+        adminNote.textContent = failText;
+      };
+      removeBtn.onclick = () =>
+        act(
+          `Remove ${who} from this space? Their messages and access are deleted. This can't be undone.`,
+          verbs.removeFromSpace,
+          "Couldn't remove them — try again.",
+        );
+      banBtn.onclick = () =>
+        act(
+          `Ban ${who}? They're removed from the space and can't rejoin with any invite. This can't be undone.`,
+          verbs.banFromSpace,
+          "Couldn't ban them — try again.",
+        );
+      adminRow.append(removeBtn, banBtn, adminNote);
+      card.appendChild(adminRow);
+    }
   }
 }
 

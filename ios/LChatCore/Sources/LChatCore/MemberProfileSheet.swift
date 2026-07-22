@@ -19,6 +19,10 @@ public struct MemberProfileSheet<AvatarView: View>: View {
     @State private var showReport = false
     @State private var blockBusy = false
     @State private var blockFailed = false
+    @State private var removeBusy = false
+    @State private var removeFailed = false
+    @State private var confirmRemove = false
+    @State private var confirmBan = false
     @FocusState private var draftFocused: Bool
 
     public init(store: ThreadStore, uid: String,
@@ -111,9 +115,53 @@ public struct MemberProfileSheet<AvatarView: View>: View {
                         .frame(maxWidth: 280)
                 }
             }
+
+            // The admin rungs (issue #578): the same Remove / Remove & ban the
+            // Admin app offers on a report, reachable straight from the card —
+            // an admin shouldn't need a report on file to act on a duplicate
+            // or unwanted account. People only, matching the web card; the
+            // server re-checks the admin role on both endpoints.
+            if isPerson && store.isAdmin {
+                let who = shownName.isEmpty ? "them" : shownName
+                Button("Remove \(who) from this space", role: .destructive) {
+                    confirmRemove = true
+                }
+                .buttonStyle(.borderless)
+                .disabled(removeBusy)
+                Button("Remove & ban \(who)", role: .destructive) {
+                    confirmBan = true
+                }
+                .buttonStyle(.borderless)
+                .disabled(removeBusy)
+                if removeFailed {
+                    // Inline, occupying layout space — never a floating toast.
+                    Text("Couldn't remove them — try again.")
+                        .font(.footnote)
+                        .foregroundStyle(.red)
+                } else {
+                    Text("Removing deletes their messages and access. Banning also stops them rejoining with any invite.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: 280)
+                }
+            }
         }
         .sheet(isPresented: $showReport) {
             ReportSheet(store: store, uid: uid)
+        }
+        .confirmationDialog(
+            "Remove \(shownName.isEmpty ? "them" : shownName) from this space? Their messages and access are deleted. This can't be undone.",
+            isPresented: $confirmRemove, titleVisibility: .visible
+        ) {
+            Button("Remove from space", role: .destructive) { removeThem(ban: false) }
+        }
+        .confirmationDialog(
+            "Ban \(shownName.isEmpty ? "them" : shownName)? They're removed from the space and can't rejoin with any invite. This can't be undone.",
+            isPresented: $confirmBan, titleVisibility: .visible
+        ) {
+            Button("Remove & ban", role: .destructive) { removeThem(ban: true) }
         }
         .padding(24)
         .padding(.top, 8) // room for the Done control above the avatar
@@ -196,6 +244,17 @@ public struct MemberProfileSheet<AvatarView: View>: View {
         Task {
             let ok = await store.resolveRename(uid: uid, keep: keep)
             syncing = !ok
+        }
+    }
+
+    private func removeThem(ban: Bool) {
+        removeFailed = false
+        removeBusy = true
+        Task {
+            let ok = await store.removeFromSpace(uid: uid, ban: ban)
+            removeBusy = false
+            removeFailed = !ok
+            if ok { dismiss() } // they're gone; the card has nothing to show
         }
     }
 }
