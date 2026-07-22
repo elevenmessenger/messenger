@@ -269,25 +269,39 @@ public final class ChatFeedModel: ObservableObject {
         return plain
     }
 
-    // Unfurl results, cached per URL for the model's lifetime — nil entries
-    // remember failures so a dead link isn't re-fetched on every re-render.
-    private var unfurlCache: [URL: LinkPreview?] = [:]
+    // Unfurl results: successes cache for the model's lifetime; failures only
+    // briefly. Caching nil forever meant a recipient who raced the poster's
+    // first fetch (or crossed a network blip) never got the card until they
+    // reopened the thread — the web evicts failures for the same reason
+    // (chat.js addLinkPreview); the TTL is what stops re-render retry storms.
+    private var unfurlCache: [URL: LinkPreview] = [:]
+    private var unfurlEmptyAt: [URL: Date] = [:]
     private var unfurlInFlight: Set<URL> = []
+    private static let unfurlRetryAfter: TimeInterval = 60
 
     /// Synchronous peek at the unfurl cache — height pre-measurement needs to
     /// know NOW whether a card will render (.some(nil) = known-empty).
     public func cachedUnfurl(_ url: URL) -> LinkPreview?? {
-        unfurlCache[url]
+        if let hit = unfurlCache[url] { return hit }
+        if let at = unfurlEmptyAt[url], Date().timeIntervalSince(at) < Self.unfurlRetryAfter {
+            return .some(nil)
+        }
+        return .none
     }
 
     /// The link-preview card for a URL (cached; nil = nothing to show).
     public func unfurl(_ url: URL) async -> LinkPreview? {
-        if let cached = unfurlCache[url] { return cached }
+        if let known = cachedUnfurl(url) { return known }
         guard let api, !unfurlInFlight.contains(url) else { return nil }
         unfurlInFlight.insert(url)
         defer { unfurlInFlight.remove(url) }
         let preview = await api.unfurl(url)
-        unfurlCache[url] = preview
+        if let preview {
+            unfurlCache[url] = preview
+            unfurlEmptyAt[url] = nil
+        } else {
+            unfurlEmptyAt[url] = Date()
+        }
         return preview
     }
 

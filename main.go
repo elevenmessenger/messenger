@@ -4238,6 +4238,9 @@ func (s *Server) getGroup(w http.ResponseWriter, r *http.Request) {
 		out["bots_enabled"] = s.db.botsEnabled()
 		out["apps_enabled"] = s.db.appsEnabled()
 		out["member_apps_enabled"] = s.db.memberAppsEnabled()
+		// The fetch service this instance prefers for unfurls (docs/fetch.md).
+		// The web page gets it injected (__FETCH_URL__); native reads it here.
+		out["fetch_url"] = s.fetchURL
 	}
 	writeJSON(w, http.StatusOK, out)
 }

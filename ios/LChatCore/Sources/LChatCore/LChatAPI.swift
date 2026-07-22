@@ -376,6 +376,12 @@ public struct LChatAPI {
     /// (unfurl.go): the server fetches the page to build the card, so it sees
     /// the URL (never message text). Returns nil when the fetch failed or the
     /// page offered nothing worth showing.
+    /// The shared fetch service this instance points at, if any — set from
+    /// FeatureGates by the store. Unfurls prefer it (identity-free: no token
+    /// rides along, and card images come back as its signed /img proxy URLs),
+    /// falling back to the instance's own unfurler on any transport failure.
+    public var fetchURL: String = ""
+
     public func unfurl(_ url: URL) async -> LinkPreview? {
         struct Resp: Decodable {
             let url: String?
@@ -384,12 +390,25 @@ public struct LChatAPI {
             let image: String?
             let ok: Bool?
         }
-        let items = [
-            URLQueryItem(name: "token", value: token),
-            URLQueryItem(name: "url", value: url.absoluteString),
-        ]
-        guard let r = try? await getJSON("/api/unfurl", Resp.self, query: items),
-              r.ok == true, let title = r.title, !title.isEmpty else { return nil }
+        var r: Resp?
+        if !fetchURL.isEmpty,
+           var c = URLComponents(string: fetchURL + "/api/unfurl") {
+            c.queryItems = [URLQueryItem(name: "url", value: url.absoluteString)]
+            if let u = c.url, let (data, resp) = try? await session.data(from: u),
+               (resp as? HTTPURLResponse)?.statusCode == 200 {
+                // A decoded answer — even ok:false — is real (the page offered
+                // nothing); only transport failures fall through to the instance.
+                r = try? JSONDecoder().decode(Resp.self, from: data)
+            }
+        }
+        if r == nil {
+            let items = [
+                URLQueryItem(name: "token", value: token),
+                URLQueryItem(name: "url", value: url.absoluteString),
+            ]
+            r = try? await getJSON("/api/unfurl", Resp.self, query: items)
+        }
+        guard let r, r.ok == true, let title = r.title, !title.isEmpty else { return nil }
         return LinkPreview(url: URL(string: r.url ?? "") ?? url, title: title,
                            description: r.description ?? "", imageURL: URL(string: r.image ?? ""))
     }
@@ -438,14 +457,23 @@ public struct LChatAPI {
         public let botsEnabled: Bool
         public let appsEnabled: Bool
         public let aiEnabled: Bool
+        /// The fetch service this instance prefers for unfurls (docs/fetch.md):
+        /// "" = the instance says unfurl locally; nil = the gates read itself
+        /// failed (keep whatever routing we already hold — a network blip must
+        /// not silently reroute unfurls).
+        public let fetchURL: String?
     }
 
     public func featureGates() async -> FeatureGates {
-        struct Resp: Codable { let bots_enabled: Bool?; let apps_enabled: Bool?; let ai_enabled: Bool? }
+        struct Resp: Codable {
+            let bots_enabled: Bool?; let apps_enabled: Bool?; let ai_enabled: Bool?
+            let fetch_url: String?
+        }
         let r = try? await getJSON("/api/group", Resp.self)
         return FeatureGates(botsEnabled: r?.bots_enabled ?? true,
                             appsEnabled: r?.apps_enabled ?? true,
-                            aiEnabled: r?.ai_enabled ?? true)
+                            aiEnabled: r?.ai_enabled ?? true,
+                            fetchURL: r == nil ? nil : (r?.fetch_url ?? ""))
     }
 
     /// The instance's public branding photo bytes, or nil if none is set. Served

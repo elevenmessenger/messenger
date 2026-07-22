@@ -181,6 +181,10 @@ public final class ThreadStore: ObservableObject {
         let gates = await gatesAsync
         botsEnabled = gates.botsEnabled
         appsEnabled = gates.appsEnabled
+        // Route unfurls through the instance's preferred fetch service. nil =
+        // the gates read failed — keep the routing we hold (a blip must not
+        // reroute); "" is a real answer (the instance says unfurl locally).
+        if let fetchURL = gates.fetchURL { api.fetchURL = fetchURL }
         // nil = fetch failed — keep the held set rather than "unblocking"
         // everyone over a network blip.
         if let blocked = await blocksAsync { blockedPeople = Set(blocked) }
