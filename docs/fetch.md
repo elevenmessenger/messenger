@@ -70,17 +70,33 @@ deployed anywhere yet; when it ships, the planet-scale guide gains its row.
 No secrets in env — the salt and signing key mint themselves into the DB on
 first boot.
 
+## The client flip (shipped, env-gated)
+
+`LCHAT_FETCH_URL` on an instance routes its clients here: the chat page CSP
+grows the origin in `connect-src` + `window.__fetchURL` injects it (web), and
+`fetch_url` rides `/api/group`'s member-gated read (native — `FeatureGates`,
+latched so a failed read never reroutes). Both platforms prefer the service
+with instance-unfurl fallback on transport failure. Self-host default stays
+*local fetch* — a self-hosted instance silently shipping its members' URLs to
+our shared service would betray the self-host story; pointing at the shared
+service (or their own) is opt-in config.
+
+## Resize (shipped)
+
+`/img` re-encodes oversized JPEG/PNG card images down to card width
+(`shrinkCardImage`: >1600px wide → 1200px, CatmullRom, same format) — an
+og:image is routinely thousands of px for a card rendering at a few hundred,
+and every viewer pays that transfer. GIFs pass through (resizing freezes the
+animation), as does anything that fails to decode, claims bomb-scale pixel
+dims, or comes out bigger "shrunk" — polish never breaks a card. Public web
+images only; member photos keep their client-side pipeline
+(`processImage`), always.
+
 ## Roadmap
 
-- **Phase 2 — the client flip.** Instance serves the fetch URL to clients
-  (config), CSP grows `connect-src`/`img-src` for it, `host.unfurl` prefers
-  the fetch service with instance-unfurl fallback, and hashcash lands with it.
-  Self-host default stays *local fetch* — a self-hosted instance silently
-  shipping its members' URLs to our shared service would betray the self-host story;
-  pointing at the shared service (or their own) is opt-in config.
-- **Resize.** Public card images only (og:image can be multi-MB); a flag on
-  the `/img` path, never a new trust decision. Member photos keep their
-  client-side pipeline.
+- **Hashcash** before the shared service is load-bearing/default-on for the
+  hosted fleet (the provisioner's machinery; anonymous callers pay CPU, not
+  identity).
 
 ## Giphy (`GET /api/gif`)
 
