@@ -387,11 +387,13 @@ deploy)
     # An SSH hang here usually means you are outside the security group's
     # /32 allowlist, not that the box is down: run `ops doctor dev`.
     if [ "$t" = ie ]; then
-      ssh_ie "$box" 'sudo mkdir -p /opt/lchat/incoming'
+      # The hardening pass roots /opt/lchat — hand the staging dir back to
+      # the ssh user so plain scp can write it (the swap is sudo either way).
+      ssh_ie "$box" 'sudo mkdir -p /opt/lchat/incoming && sudo chown "$(id -un)" /opt/lchat/incoming'
       scp_ie -q "$tmp/lchat-$t" "$box:/opt/lchat/incoming/lchat-new"
       [ "$with_home" = yes ] && scp_ie -q "$tmp/home-$t" "$box:/opt/lchat/incoming/home-new"
     else
-      ssh -o ConnectTimeout=10 "$box" 'sudo mkdir -p /opt/lchat/incoming'
+      ssh -o ConnectTimeout=10 "$box" 'sudo mkdir -p /opt/lchat/incoming && sudo chown "$(id -un)" /opt/lchat/incoming'
       scp -q "$tmp/lchat-$t" "$box:/opt/lchat/incoming/lchat-new"
       [ "$with_home" = yes ] && scp -q "$tmp/home-$t" "$box:/opt/lchat/incoming/home-new"
     fi
