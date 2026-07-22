@@ -28,10 +28,23 @@ struct LChatApp: App {
     }
 }
 
+// An invite link that arrived from outside the app (the join page's scheme
+// or a universal link), validated and parked for its confirming tap.
+// Identifiable so the confirm sheet presents item-based — a second link
+// landing while the sheet is up swaps the content in place (newest wins,
+// like the Mac receiver).
+struct PendingAddLink: Identifiable, Equatable {
+    let link: String
+    var id: String { link }
+}
+
 // Owns the persisted list of instances (workspaces). Each instance carries its own
 // keypair; the list lives in the Keychain (InstancesStore).
 final class AppState: ObservableObject {
     @Published var instances: [SavedInstance]
+    // The web→app handoff's pre-fill (RootView's onOpenURL stashes the
+    // validated link; AddFromLinkConfirm consumes it).
+    @Published var pendingAddLink: PendingAddLink?
     // Per-instance server photos (id -> image) shown in the server switcher. Public
     // branding served in the clear at /api/server-avatar (not an E2E blob), so it's
     // fetched directly here rather than through BlobImageLoader.
@@ -455,6 +468,24 @@ struct RootView: View {
         }
         .fullScreenCover(item: $createModel) { model in
             CreateSpaceSheet(model: model)
+        }
+        // The web→app handoff receiver (the Mac onOpenURL's iOS sibling): the
+        // join page's "Open in the app" scheme (elevenmessenger://add?url=…,
+        // the secret riding encoded inside the query value — it never reaches
+        // any server) and universal links on covered instance domains both
+        // land here. Validated, then PRE-FILLED into the confirm card rather
+        // than joined — one confirming tap for any URL that arrived from
+        // outside. Non-invite URLs (e.g. message permalinks) fall through.
+        .onOpenURL { url in
+            guard let link = inviteLink(fromOpenedURL: url),
+                  parseJoinLink(link) != nil else { return }
+            app.pendingAddLink = PendingAddLink(link: link)
+        }
+        .sheet(item: $app.pendingAddLink) { pending in
+            AddFromLinkConfirm(link: pending.link) { inst in
+                app.pendingAddLink = nil
+                select(inst)
+            }
         }
         // A features() fetch that failed once must not hide the affordance for
         // the whole session — re-check whenever you come back to the home

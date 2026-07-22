@@ -31,6 +31,12 @@
 		     dynamically-created instance host can't be listed here ahead of
 		     time. Server side: linkscmd.go (lchat links run). -->
 		<string>applinks:11ch.at</string>
+		<!-- Fleet spaces live at <sqid>.11ch.at — the wildcard covers them
+		     so a tapped /join link opens the app's confirm card (each
+		     instance serves its own apple-app-site-association). Custom
+		     domains can never be listed here; the join page stays the
+		     universal fallback. -->
+		<string>applinks:*.11ch.at</string>
 		<!-- "Sign in with Eleven": native passkeys bind to the home server,
 		     which serves the matching apple-app-site-association. The dev
 		     clone rides along so a Debug build pointed there (HomeBase's
