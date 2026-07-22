@@ -52,7 +52,7 @@ final class HomeSignInModel: ObservableObject {
     /// under the web's key name so the rule reads across: the last-used
     /// method leads the doors next time (a future "Sign-in options" surface
     /// reads the same marker).
-    enum SignInMethod: String { case passkey, apple, email }
+    enum SignInMethod: String { case passkey, apple, email, google, microsoft, github }
     static let lastSignInKey = "home_last_signin"
     static var lastSignIn: SignInMethod? {
         UserDefaults.standard.string(forKey: lastSignInKey).flatMap(SignInMethod.init(rawValue:))
@@ -285,6 +285,90 @@ final class HomeSignInModel: ObservableObject {
         }
     }
 
+    // ---- the web-flow doors: Google / Microsoft / GitHub (home/oidc.go) -----
+
+    /// Which of the web-flow doors this home server has lit, plus GitHub's
+    /// per-instance client id — fetched once when the doors show. Nil (not
+    /// yet fetched / older server) just means those doors don't render.
+    @Published private(set) var oidcDoors: HomeClient.SigninDoors?
+
+    /// The in-flight browser session — retained on the model, or the system
+    /// tears it down mid-flow.
+    private var webAuth: ASWebAuthenticationSession?
+    private let webAuthPresenter = WebAuthPresenter()
+
+    func refreshDoors() async {
+        oidcDoors = await HomeClient().signinDoors()
+    }
+
+    /// One browser round trip: authorize URL → home's /oidc/return
+    /// trampoline → elevenmessenger://home-oidc, handed back in-process by
+    /// the session (no Launch Services, no onOpenURL) → verify → the same
+    /// anchor landing as Apple and email. The state must not be
+    /// "web."-prefixed — that routes the trampoline to the web page.
+    func signInWithOidc(_ door: OIDCDoor, into app: AppState) async {
+        phase = .working
+        let state = "ios." + HomeAnchorAuth.mintNonce()
+        let nonce = HomeAnchorAuth.mintNonce()
+        guard let url = HomeOIDCAuth.authorizeURL(door, base: HomeBase.url, state: state,
+                                                  nonce: nonce,
+                                                  githubClientID: oidcDoors?.githubClientID) else {
+            phase = .failed("\(door.display) sign-in isn't available right now.")
+            return
+        }
+        do {
+            let cb = try await runWebAuth(url: url)
+            guard let parsed = HomeOIDCAuth.callback(cb, state: state) else {
+                phase = .failed("That sign-in didn't complete — try again.")
+                return
+            }
+            let fin: HomeClient.AnchorFinish
+            if door == .github, let code = parsed.code {
+                fin = try await HomeClient().githubVerify(code: code)
+            } else if let idToken = parsed.idToken {
+                fin = try await HomeClient().oidcVerify(provider: door.rawValue,
+                                                        identityToken: idToken, nonce: nonce)
+            } else {
+                phase = .failed("That sign-in didn't complete — try again.")
+                return
+            }
+            phase = await finishAnchor(fin, method: SignInMethod(rawValue: door.rawValue) ?? .email)
+        } catch let e as ASWebAuthenticationSessionError where e.code == .canceledLogin {
+            // Closing the browser sheet is a choice, not an error — the same
+            // quiet return as Apple's cancel.
+            phase = .idle
+        } catch {
+            phase = .failed(Self.anchorMessage(error))
+        }
+    }
+
+    private func runWebAuth(url: URL) async throws -> URL {
+        defer { webAuth = nil }
+        return try await withCheckedThrowingContinuation { cont in
+            let session = ASWebAuthenticationSession(
+                url: url, callbackURLScheme: HomeOIDCAuth.callbackScheme) { cb, err in
+                if let cb {
+                    cont.resume(returning: cb)
+                } else {
+                    cont.resume(throwing: err ?? HomeClientError.network)
+                }
+            }
+            // Share the system browser's cookies: an already-signed-in
+            // Google/Microsoft/GitHub user gets a one-tap consent — the same
+            // choice the Mac SiwA web flow makes.
+            session.prefersEphemeralWebBrowserSession = false
+            session.presentationContextProvider = webAuthPresenter
+            webAuth = session
+            // A failed start never calls the completion handler — resuming
+            // here keeps the continuation (and the whole doors screen, which
+            // gates on phase.busy) from wedging forever. Same guard as the
+            // Mac's runWebAuth.
+            if !session.start() {
+                cont.resume(throwing: ASWebAuthenticationSessionError(.presentationContextInvalid))
+            }
+        }
+    }
+
     /// An anchor's landing: adopt the token (no DEK — an Apple/email sign-in
     /// proves who you are but can never decrypt; the backup's key lives
     /// behind a passkey's PRF), then report what the account holds: fresh or
@@ -409,11 +493,19 @@ final class HomeSignInModel: ObservableObject {
     }
 
     // The key window backs the ASAuthorizationController's presentation anchor.
-    private static func keyWindow() -> UIWindow? {
+    fileprivate static func keyWindow() -> UIWindow? {
         UIApplication.shared.connectedScenes
             .compactMap { $0 as? UIWindowScene }
             .flatMap(\.windows)
             .first { $0.isKeyWindow }
+    }
+}
+
+// The web-auth sheet's presentation anchor — the app's first ASWebAuthentication-
+// Session (the Mac has its own in MacHomeSignIn).
+private final class WebAuthPresenter: NSObject, ASWebAuthenticationPresentationContextProviding {
+    func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
+        HomeSignInModel.keyWindow() ?? ASPresentationAnchor()
     }
 }
 
@@ -499,15 +591,24 @@ struct SignInFirstRun: View {
                 code = ""
             }
         }
+        // Which web-flow doors this home server has lit (and GitHub's
+        // client id) — fetched once per screen; until it lands the three
+        // fixed doors stand alone, same as an older server.
+        .task { await model.refreshDoors() }
     }
 
     // ---- the doors ----------------------------------------------------------
 
-    /// Apple, email, passkey — with the last-used method promoted to lead.
-    /// After a sealed anchor sign-in the passkey leads regardless: it is the
-    /// one door that actually opens the backup.
+    /// Apple, email, passkey — plus whichever web-flow doors the home server
+    /// has lit (Google/Microsoft/GitHub, in the web's fixed brand order) —
+    /// with the last-used method promoted to lead. After a sealed anchor
+    /// sign-in the passkey leads regardless: it is the one door that
+    /// actually opens the backup.
     private var doorOrder: [HomeSignInModel.SignInMethod] {
         var order: [HomeSignInModel.SignInMethod] = [.apple, .email, .passkey]
+        if model.oidcDoors?.githubClientID?.isEmpty == false { order.append(.github) }
+        if model.oidcDoors?.microsoft == true { order.append(.microsoft) }
+        if model.oidcDoors?.google == true { order.append(.google) }
         let lead: HomeSignInModel.SignInMethod? =
             model.phase == .sealed ? .passkey : HomeSignInModel.lastSignIn
         if let lead, let i = order.firstIndex(of: lead) {
@@ -617,6 +718,30 @@ struct SignInFirstRun: View {
                         Image(systemName: "person.badge.key.fill")
                     }
                     Text(leading ? passkeyLeadLabel : "Sign in with a passkey")
+                }
+            }
+            .buttonStyle(DoorButtonStyle(prominent: leading))
+            .disabled(model.phase.busy)
+        case .google, .microsoft, .github:
+            // The web-flow doors: a browser sheet, not a native one — same
+            // row geometry, the provider's mark carrying the brand.
+            let door = OIDCDoor(rawValue: method.rawValue) ?? .google
+            Button {
+                tapped = method
+                Task { await model.signInWithOidc(door, into: app) }
+            } label: {
+                HStack(spacing: 8) {
+                    if model.phase == .working && tapped == method {
+                        ProgressView()
+                            .controlSize(.small)
+                            .tint(leading ? .white : nil)
+                    } else {
+                        Image("Door\(door.display)")
+                            .resizable()
+                            .scaledToFit()
+                            .frame(width: 18, height: 18)
+                    }
+                    Text("Continue with \(door.display)")
                 }
             }
             .buttonStyle(DoorButtonStyle(prominent: leading))

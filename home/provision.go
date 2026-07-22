@@ -168,6 +168,20 @@ func (s *Server) featuresHandler(w http.ResponseWriter, r *http.Request) {
 		"spaces": s.cloud != nil,
 		"demo":   s.demo != nil && s.cloud != nil,
 	}
+	// Which of the web-flow sign-in doors are lit — for the NATIVE apps,
+	// which can't read index.html's meta tag or the web's registry. Booleans
+	// plus GitHub's client id, the one value natives can't compile in (prod
+	// and dev are separate GitHub OAuth apps); a client id is a public
+	// identifier, not a secret — Google's and Microsoft's ship in client
+	// code on every platform.
+	doors := map[string]any{
+		"google":    s.oidc["google"] != nil,
+		"microsoft": s.oidc["microsoft"] != nil,
+	}
+	if s.github != nil {
+		doors["github_client_id"] = s.github.clientID
+	}
+	out["doors"] = doors
 	// When home provisions per country, advertise the regions — code + name
 	// only, never a url or token — and the default, so the create UI can offer
 	// the choice. Absent → the client shows no region control (single-region).

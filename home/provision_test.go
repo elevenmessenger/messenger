@@ -79,6 +79,50 @@ func TestFeaturesReflectsProvisioner(t *testing.T) {
 	}
 }
 
+// The doors block tells native clients which web-flow doors are lit — and
+// carries GitHub's per-instance client id, the one value they can't compile
+// in. Dark doors read false / absent; never an error.
+func TestFeaturesAdvertisesSigninDoors(t *testing.T) {
+	ts, s := newTestServer(t)
+
+	get := func() map[string]any {
+		t.Helper()
+		resp, err := http.Get(ts.URL + "/api/features")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var f struct {
+			Doors map[string]any `json:"doors"`
+		}
+		json.NewDecoder(resp.Body).Decode(&f)
+		if f.Doors == nil {
+			t.Fatal("features: no doors block")
+		}
+		return f.Doors
+	}
+
+	dark := get()
+	if dark["google"] != false || dark["microsoft"] != false {
+		t.Errorf("dark: google=%v microsoft=%v, want false/false", dark["google"], dark["microsoft"])
+	}
+	if _, ok := dark["github_client_id"]; ok {
+		t.Errorf("dark: github_client_id present, want absent")
+	}
+
+	s.oidc = map[string]*oidcProvider{
+		"google": newOIDCProvider("google", []string{"cid"}, []byte("pepper")),
+	}
+	s.github = &githubDoor{clientID: "Ov23liTESTID", secret: "sec", pepper: []byte("p")}
+	lit := get()
+	if lit["google"] != true || lit["microsoft"] != false {
+		t.Errorf("lit: google=%v microsoft=%v, want true/false", lit["google"], lit["microsoft"])
+	}
+	if lit["github_client_id"] != "Ov23liTESTID" {
+		t.Errorf("lit: github_client_id = %v, want Ov23liTESTID", lit["github_client_id"])
+	}
+}
+
 func TestCreateSpaceRequiresAuth(t *testing.T) {
 	ts, _ := newTestServer(t)
 	if resp := postSpaces(t, ts, ""); resp.StatusCode != http.StatusUnauthorized {
