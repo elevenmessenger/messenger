@@ -110,7 +110,7 @@ func (s *Server) deleteAnchorHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if last {
-		http.Error(w, "that's the last way into this account — add another way to sign in before removing it, or delete the backup instead", http.StatusConflict)
+		http.Error(w, "that's the last way into this account — add another way to sign in before removing it", http.StatusConflict)
 		return
 	}
 	if !deleted {
