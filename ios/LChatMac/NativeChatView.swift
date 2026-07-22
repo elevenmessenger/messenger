@@ -89,7 +89,14 @@ struct NativeChatView: View {
             case .leftMouseDown:
                 let p = event.locationInWindow
                 let point = CGPoint(x: p.x, y: content.bounds.height - p.y)
-                guard zones.feed.rect.contains(point) || zones.list.rect.contains(point) else { return event }
+                // Each zone reaches the window's TOP edge: the sliver between
+                // a band and the frame edge is title-bar-shaped space, and
+                // treating it as part of the zone also gives it the
+                // double-click zoom a real title bar has.
+                let grabs = [zones.feed.rect, zones.list.rect].map { r in
+                    r.isEmpty ? r : CGRect(x: r.minX, y: 0, width: r.width, height: r.maxY)
+                }
+                guard grabs.contains(where: { $0.contains(point) }) else { return event }
                 if event.clickCount == 2 {
                     window.zoom(nil)
                     return nil
@@ -454,6 +461,9 @@ struct NativeChatView: View {
                         RenameBanner(store: store, thread: thread)
                     }
                     .background(FrostedBand())
+                    // The whole visible band doubles as title bar — any
+                    // non-interactive point in it drags the window.
+                    .trackingFrame(into: dragZones.feed)
                 }
         } else {
             // App/companion surfaces host webviews that fill their frame (an
@@ -461,9 +471,13 @@ struct NativeChatView: View {
             // stacked band above the pane.
             VStack(spacing: 0) {
                 if let thread = selectedThread {
-                    feedHeader(thread)
-                    Divider()
-                    RenameBanner(store: store, thread: thread)
+                    VStack(spacing: 0) {
+                        feedHeader(thread)
+                        Divider()
+                        RenameBanner(store: store, thread: thread)
+                    }
+                    // Same title-bar duty as the plain-chat band above.
+                    .trackingFrame(into: dragZones.feed)
                 }
                 feed
             }
@@ -736,10 +750,10 @@ struct NativeChatView: View {
         }
         .padding(.horizontal, 14)
         // A hair shorter than the side-head, so its border sits 1pt above the
-        // search box's top edge.
+        // search box's top edge. (The window-drag zone tracks the whole
+        // header band at the call sites, not this inner row — tracking only
+        // the row left the band's lower reaches unable to drag the window.)
         .frame(height: Self.headerHeight - 1)
-        // The header doubles as title bar: drag here moves the window.
-        .trackingFrame(into: dragZones.feed)
     }
 
     @State private var membersSheetThread: ChatThread?
@@ -941,7 +955,11 @@ struct NativeChatView: View {
             HStack(spacing: 10) {
                 ThreadAvatar(title: myLabel, source: myAvatarSource, size: 34,
                              onTap: openAvatarLightbox(named: myLabel))
-                Text("Chats")
+                // The SPACE'S name, not a generic "Chats" — the sidebar
+                // header is the one place that says where you are (the web's
+                // side-head shows the group name the same way). "Chats" only
+                // while the name hasn't loaded.
+                Text(store.instanceName.isEmpty ? "Chats" : store.instanceName)
                     .font(.system(size: 19, weight: .bold))
                     .lineLimit(1)
                 Spacer(minLength: 4)
