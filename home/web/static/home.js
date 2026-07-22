@@ -1,10 +1,11 @@
 // The home landing page: every sign-in method is a door into the same
-// anonymous account, and the card composes itself per browser (#1112): ONE
-// primary door — the last-used method when this browser holds one, else the
-// platform default — with the email door always beneath it (unless it IS the
-// primary) and a quiet "Other ways to sign in" link to the all-ways step,
-// which lists every door. Apple and email are find-or-create (one button
-// resolves your account or mints it, no sign-in vs sign-up split).
+// anonymous account, and the card composes itself per browser (#1112, as
+// revised by Paul 2026-07-19): exactly ONE door — the last-used method when
+// this browser holds one, else the platform default — then a quiet "Other
+// ways to sign in" link to the all-ways step, which lists every door
+// (email included; nothing else ever sits on the main card). Apple and
+// email are find-or-create (one button resolves your account or mints it,
+// no sign-in vs sign-up split).
 // Create-a-passkey appears only after a failed ceremony (the #newhere
 // explainer — a cancelled prompt and a missing credential are deliberately
 // indistinguishable, NotAllowedError either way, so the failure moment serves
@@ -244,10 +245,10 @@ function everSignedIn() {
 
 // ---- the card algorithm (#1112) ------------------------------------------------
 
-// Which doors are LIVE on this build. Google, Microsoft, and GitHub are
-// declared dark: the platform mapping below already points at the first two,
-// so each provider ships by flipping its flag here and adding its button to
-// the all-ways step (index.html's commented slots) — no restructuring.
+// Which doors are LIVE on this build. Google and Microsoft ship lit;
+// GitHub lights per-instance below (its flow needs a server-held client
+// secret, so the page's client id is the signal). A future door slots in
+// the same way: a flag here + its button in the markup — no restructuring.
 const DOORS = {
   apple: true,
   email: true,

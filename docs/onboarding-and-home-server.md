@@ -226,7 +226,7 @@ touched. This rule is also recorded in CLAUDE.md conventions.
 
 **This replaces the existing backup toast.** chat.js currently shows a
 one-shot toast to single-device members (`maybeNudgeBackup()`, keyed on
-`lchat_backup_nudged`) pointing at ⋮ → "Add a device / back up". Once the
+`lchat_backup_nudged`) pointing at ⋮ → "Add a device" (renamed from "Add a device / back up" in the 2026-07-22 sign-in language sweep). Once the
 onboarding flow owns back-up messaging, that toast is **removed** — one voice,
 not two competing nudges. The banner is strictly better: it's driven by real
 state (enrolment) rather than a fire-once flag, it can come back, and its

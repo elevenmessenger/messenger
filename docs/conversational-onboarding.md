@@ -3,6 +3,13 @@
 Status: **phases 1–3 implemented** (roles, the setup conversation, the Admin
 app v1 — landed with this doc); later phases still proposed. Captured from
 design discussion 2026-07-06.
+
+> **Language note (2026-07-22):** this doc predates the anchor model
+> (`accounts-and-recovery.md`) and still says "Save a passkey" / "backup" in
+> places. The shipped flows say **"Sign in"** — the member-facing framing is
+> signing in with Eleven, never the mechanism. Read the passkey/backup
+> wording here as design history, not shipped copy. The "recovery kit"
+> (§ keys, path 2) is likewise superseded by that doc's paper-kit phase.
 Builds on `onboarding-and-home-server.md` (welcome page, home-server vault,
 fragility banner — phases 1–3a shipped) and the `/tutorial` mini-app
 (`web/static/tutorial.js`), whose client-driven, in-Eleven's-voice pattern
