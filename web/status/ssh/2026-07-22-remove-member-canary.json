@@ -1,7 +1,7 @@
 {
   "date": "2026-07-22",
   "operator": "Paul Campbell",
-  "window": "2026-07-22 13:30 – 14:30 UTC (approx)",
-  "why": "Stood up and deployed the test-remove-member canary for the profile-card admin remove/ban feature, and staged its setup/admin links for the operator.",
-  "refs": ["https://github.com/elevenmessenger/messenger/pull/1263"]
+  "window": "2026-07-22 13:15 – 15:10 UTC (approx)",
+  "why": "Stood up, iterated, and tore down the test-remove-member canary for the profile-card admin remove/ban feature (staged links, redeploys per review round, destroy after merge), plus a fleet update-status read-back; also probed the Helsinki dev box while encoding the canaries-default-to-dev ops change.",
+  "refs": ["https://github.com/elevenmessenger/messenger/pull/1263", "https://github.com/elevenmessenger/messenger/pull/1265"]
 }
