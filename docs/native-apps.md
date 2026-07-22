@@ -1,6 +1,13 @@
 # 🤖 Native apps × the app platform: apps as first-class citizens
 
-> Status: **DESIGN + PHASES 0–3 (2026-07-22)** — phase 3 (branch
+> Status: **DESIGN + PHASES 0–4 (2026-07-22)** — phase 4 (branch
+> `claude/native-apps-space`) ships space routing + the space band: the
+> embed space-thread bail lifts when the native shell seeded the instance
+> key (space-installed apps' commands — /gif — route in the command host),
+> a `space:true` embed seed renders a space app's surface through the web's
+> own openSpaceApp path, and both platforms grow a space band (Mac sidebar
+> rows / iOS chips) from SpaceAppsStore × the registry — the manifest gains
+> `surface` (has a render) so command-only apps get no row. Phase 3 (branch
 > `claude/native-apps-commands`) ships commands everywhere: the command host
 > moves to LChatCore and iOS gains it (panel + notices in the native
 > composer), both platforms forward every non-floor slash command

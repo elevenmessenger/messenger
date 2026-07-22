@@ -19,6 +19,7 @@ struct AppThreadWebView: NSViewRepresentable {
     let myUserId: String
     let instanceKeyB64: String?
     var app: String? = nil
+    var space: Bool = false
 
     // Hands out the CACHED page — a detached WKWebView keeps its page, so
     // toggling Chat | Both | View reattaches the same live app instead of
@@ -26,7 +27,7 @@ struct AppThreadWebView: NSViewRepresentable {
     func makeNSView(context: Context) -> WKWebView {
         AppWebViewCache.shared.webView(for: instance, thread: thread,
                                        myUserId: myUserId, instanceKeyB64: instanceKeyB64,
-                                       app: app)
+                                       app: app, space: space)
     }
 
     func updateNSView(_ web: WKWebView, context: Context) {}
@@ -35,7 +36,7 @@ struct AppThreadWebView: NSViewRepresentable {
     // mode and carries the seed.
     fileprivate static func bootScript(instance: SavedInstance, thread: ChatThread,
                                        myUserId: String, instanceKeyB64: String?,
-                                       app: String?) -> WKUserScript? {
+                                       app: String?, space: Bool = false) -> WKUserScript? {
         var seed: [String: Any] = [
             "token": instance.deviceToken,
             "name": instance.screenName,
@@ -52,6 +53,11 @@ struct AppThreadWebView: NSViewRepresentable {
         seed["view"] = "interface"
         // A group pane also names which added app to show (shell.js bootEmbed).
         if let app { seed["app"] = app }
+        // A SPACE app's surface (docs/native-apps.md phase 4): the seed's
+        // thread IS the space thread — bootEmbed folds its installs and opens
+        // the app via the web's own openSpaceApp path (never a chat; without
+        // the flag the page would mount the conversation feed).
+        if space { seed["space"] = true }
         guard let data = try? JSONSerialization.data(withJSONObject: seed),
               let json = String(data: data, encoding: .utf8) else { return nil }
         return WKUserScript(source: "window.__lchatEmbed = \(json);",
@@ -71,24 +77,27 @@ struct AppWebSurface: View {
     let myUserId: String
     let instanceKeyB64: String?
     var app: String? = nil
+    var space: Bool = false
 
     @MainActor
     init(instance: SavedInstance, thread: ChatThread, myUserId: String,
-         instanceKeyB64: String?, app: String? = nil) {
+         instanceKeyB64: String?, app: String? = nil, space: Bool = false) {
         self.instance = instance
         self.thread = thread
         self.myUserId = myUserId
         self.instanceKeyB64 = instanceKeyB64
         self.app = app
+        self.space = space
         bridge = AppWebViewCache.shared.bridge(for: instance, thread: thread,
                                                myUserId: myUserId,
-                                               instanceKeyB64: instanceKeyB64, app: app)
+                                               instanceKeyB64: instanceKeyB64, app: app,
+                                               space: space)
     }
 
     var body: some View {
         ZStack {
             AppThreadWebView(instance: instance, thread: thread, myUserId: myUserId,
-                             instanceKeyB64: instanceKeyB64, app: app)
+                             instanceKeyB64: instanceKeyB64, app: app, space: space)
             if !bridge.pageReady {
                 WebLoadingVeil().transition(.opacity)
             }
@@ -210,22 +219,28 @@ final class AppWebViewCache {
     private let maxEntries = 6
 
     func webView(for instance: SavedInstance, thread: ChatThread,
-                 myUserId: String, instanceKeyB64: String?, app: String? = nil) -> WKWebView {
+                 myUserId: String, instanceKeyB64: String?, app: String? = nil,
+                 space: Bool = false) -> WKWebView {
         entry(for: instance, thread: thread, myUserId: myUserId,
-              instanceKeyB64: instanceKeyB64, app: app).web
+              instanceKeyB64: instanceKeyB64, app: app, space: space).web
     }
 
     func bridge(for instance: SavedInstance, thread: ChatThread,
-                myUserId: String, instanceKeyB64: String?, app: String? = nil) -> MacWebBridge {
+                myUserId: String, instanceKeyB64: String?, app: String? = nil,
+                space: Bool = false) -> MacWebBridge {
         entry(for: instance, thread: thread, myUserId: myUserId,
-              instanceKeyB64: instanceKeyB64, app: app).bridge
+              instanceKeyB64: instanceKeyB64, app: app, space: space).bridge
     }
 
     private func entry(for instance: SavedInstance, thread: ChatThread,
-                       myUserId: String, instanceKeyB64: String?, app: String?) -> Entry {
+                       myUserId: String, instanceKeyB64: String?, app: String?,
+                       space: Bool = false) -> Entry {
         // One shared pane per group for ALL its apps (switching is a JS call,
-        // not a reload), so the key marks the surface, not the app.
-        let key = instance.id + "|" + thread.id + (app != nil ? "|groupapps" : "")
+        // not a reload), so the key marks the surface, not the app — EXCEPT
+        // space surfaces: a space app is fixed at page boot (openSpaceApp),
+        // so each one keeps its own page.
+        let key = instance.id + "|" + thread.id
+            + (space ? "|space:" + (app ?? "") : (app != nil ? "|groupapps" : ""))
         // Reuse only if seeded with the same thread key — a re-wrap = stale page.
         if var e = entries[key], e.seedKey == thread.threadKeyB64 {
             e.lastUsed = Date()
@@ -240,7 +255,7 @@ final class AppWebViewCache {
         if let script = AppThreadWebView.bootScript(instance: instance, thread: thread,
                                                     myUserId: myUserId,
                                                     instanceKeyB64: instanceKeyB64,
-                                                    app: app) {
+                                                    app: app, space: space) {
             cfg.userContentController.addUserScript(script)
         }
         cfg.userContentController.add(bridge, name: "lchat")

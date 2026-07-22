@@ -939,7 +939,9 @@ struct NativeChatView: View {
     }
 
     @ViewBuilder private var feed: some View {
-        if let thread = selectedThread, isCompanion(thread) {
+        if let sel = selectedID, sel.hasPrefix("space:") {
+            spaceAppPane(String(sel.dropFirst(6)))
+        } else if let thread = selectedThread, isCompanion(thread) {
             companionSplit(thread)
         } else if let thread = selectedThread,
                   thread.appId == "setup" || thread.appId == "welcome" {
@@ -964,6 +966,23 @@ struct NativeChatView: View {
                     .foregroundStyle(.secondary)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    // A space app rendered full-pane (the web's openSpaceApp): the webview
+    // seeded with the SPACE thread + its key, wearing the app's identity —
+    // bootEmbed's space flag routes it through the web's own space pane.
+    @ViewBuilder private func spaceAppPane(_ app: String) -> some View {
+        if let thread = store.spaceApps.surfaceThread(
+            app: app, title: store.registry.title(app), glyph: store.registry.glyph(app)) {
+            AppWebSurface(instance: instance, thread: thread, myUserId: store.myUserId,
+                          instanceKeyB64: store.instanceKey(), app: app, space: true)
+                .id("space|" + thread.id + "|" + app)
+        } else {
+            Text("This app isn't ready yet — try again in a moment.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 
@@ -1363,6 +1382,18 @@ struct NativeChatView: View {
                                                     timeLabel: thread.lastAt > 0 ? relTime(thread.lastAt) : ""),
                                   content: { AnyView(threadRow(thread)) })
                         .equatable()
+                }
+                // The SPACE BAND (docs/native-apps.md phase 4): one row per
+                // space-wide install with an openable surface — the web
+                // sidebar's space rows, folded from the space thread
+                // (SpaceAppsStore) and filtered through the registry.
+                if search.trimmingCharacters(in: .whitespaces).isEmpty,
+                   (!filtering || filterApps), !filterOnline {
+                    SpaceBandSection(spaceApps: store.spaceApps,
+                                     registry: store.registry,
+                                     selectedID: selectedID) { app in
+                        selectedID = "space:" + app
+                    }
                 }
                 // The funnel emptied the list — say so instead of presenting
                 // a silently blank pane. (Search's empty case is the panel's.)
@@ -1864,5 +1895,68 @@ struct RailRowButtonStyle: ButtonStyle {
             .onChange(of: configuration.isPressed) { _, pressed in
                 if pressed { onPress() }
             }
+    }
+}
+
+// 🤖 The sidebar's SPACE BAND (docs/native-apps.md phase 4): one row per
+// space-wide install with an openable surface — the native twin of the web's
+// space rows. Its own view so it observes the SpaceAppsStore and AppRegistry
+// directly (ThreadStore doesn't republish their changes).
+private struct SpaceBandSection: View {
+    @ObservedObject var spaceApps: SpaceAppsStore
+    @ObservedObject var registry: AppRegistry
+    let selectedID: String?
+    let onOpen: (String) -> Void
+
+    private var apps: [AppManifest] {
+        registry.knownSpace(spaceApps.installs)
+            .compactMap { registry.manifest($0.id) }
+            .filter { $0.surface ?? true }
+    }
+
+    var body: some View {
+        if !apps.isEmpty {
+            Text("SPACE")
+                .font(.system(size: 10, weight: .semibold))
+                .kerning(0.5)
+                .foregroundStyle(.tertiary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(EdgeInsets(top: 10, leading: 10, bottom: 2, trailing: 0))
+                .accessibilityAddTraits(.isHeader)
+            ForEach(apps) { app in
+                row(app)
+            }
+        }
+    }
+
+    private func row(_ app: AppManifest) -> some View {
+        let selected = selectedID == "space:" + app.name
+        return Button { onOpen(app.name) } label: {
+            HStack(spacing: 8) {
+                Text(app.glyph)
+                    .font(.system(size: 15))
+                    .frame(width: 30, height: 30)
+                    .background(Circle().fill(.primary.opacity(0.06)))
+                Text(app.title)
+                    .font(.system(size: 13, weight: .medium))
+                    .lineLimit(1)
+                Spacer()
+                Text("space")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1)
+                    .background(Capsule().fill(.primary.opacity(0.08)))
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(selected ? AnyShapeStyle(.selection) : AnyShapeStyle(.clear)))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(app.title), space app")
+        .accessibilityHint("Opens the app shared with everyone in this space")
     }
 }

@@ -22,6 +22,10 @@ public final class SpaceAppsStore: ObservableObject {
     /// route the thread's live frames here. nil until fetched (or when the
     /// space has no thread yet).
     public private(set) var threadID: String?
+    /// The space thread's AES key (base64url), for seeding a space app's
+    /// webview surface — the same narrow-key handoff every app webview gets
+    /// (never the instance key, never the private key). nil until unwrapped.
+    public private(set) var threadKeyB64: String?
 
     private let instance: SavedInstance
     private var key: GroupKey?
@@ -62,6 +66,7 @@ public final class SpaceAppsStore: ObservableObject {
         guard let id = st.id else {
             threadID = nil
             key = nil
+            threadKeyB64 = nil
             seed = []
             upTo = 0
             events = [:]
@@ -75,11 +80,14 @@ public final class SpaceAppsStore: ObservableObject {
             // open_key is the thread's AES key under the instance key, the
             // open-group envelope ({k}) — mirrors loadSpaceThread in shell.js.
             let openKey = st.openKey
-            key = await Task.detached(priority: .userInitiated) {
+            let unwrapped: (GroupKey, String)? = await Task.detached(priority: .userInitiated) {
                 guard let payload = try? ik.decryptJSON(OpenKeyPayload.self, blob: openKey),
-                      let raw = Data(base64urlEncoded: payload.k) else { return nil }
-                return try? GroupKey(rawKey: raw)
+                      let raw = Data(base64urlEncoded: payload.k),
+                      let k = try? GroupKey(rawKey: raw) else { return nil }
+                return (k, payload.k)
             }.value
+            key = unwrapped?.0
+            threadKeyB64 = unwrapped?.1
         }
         // No instance key on this device (not granted yet): the thread exists
         // but we can't read it — keep the parked list and try again next prod.
@@ -144,7 +152,7 @@ public final class SpaceAppsStore: ObservableObject {
         // nothing changed (recompute refires on every live frame).
         guard changed || !hydrated else { return }
         hydrated = true
-        let snap = Snap(threadID: threadID, installs: folded)
+        let snap = Snap(threadID: threadID, threadKeyB64: threadKeyB64, installs: folded)
         let origin = instance.origin
         Task.detached(priority: .utility) {
             SpaceAppsSnapshot.save(origin: origin, snap: snap)
@@ -163,7 +171,23 @@ public final class SpaceAppsStore: ObservableObject {
         }).value else { return }
         guard !loaded, installs.isEmpty else { return } // a pass raced us — it wins
         threadID = threadID ?? snap.threadID
+        if threadKeyB64 == nil, let parked = snap.threadKeyB64 {
+            threadKeyB64 = parked
+            key = try? GroupKey(base64url: parked)
+        }
         installs = snap.installs
+    }
+
+    /// A synthetic ChatThread for a space app's webview surface — the space
+    /// thread + its key wearing the app's identity, shaped for the existing
+    /// app-pane machinery. Never listed in ThreadStore.threads; nil until
+    /// the space thread has been fetched and its key unwrapped.
+    public func surfaceThread(app: String, title: String, glyph: String) -> ChatThread? {
+        guard let id = threadID, let keyB64 = threadKeyB64 else { return nil }
+        return ChatThread(id: id, kind: "space", title: title, preview: "",
+                          lastAt: 0, unread: false, pinned: false, hidden: false,
+                          muted: nil, members: [], threadKeyB64: keyB64, avatar: nil,
+                          isApp: true, appId: app, glyph: glyph, badge: "space")
     }
 
     /// The parked fold, one per origin. Keychain, not a file: installed app
@@ -171,6 +195,9 @@ public final class SpaceAppsStore: ObservableObject {
     /// ThreadListSnapshot posture.
     public struct Snap: Codable, Sendable {
         public var threadID: String?
+        /// Optional: snaps parked before phase 4 don't carry it. Keychain,
+        /// so parking the key matches the SharedThreadKeys posture.
+        public var threadKeyB64: String?
         public var installs: [SpaceApps.Item]
     }
 }
