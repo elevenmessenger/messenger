@@ -624,40 +624,83 @@ export function viewProfile(uid) {
       adminNote.textContent = "Removing deletes their messages and access. Banning also stops them rejoining with any invite.";
       const removeBtn = document.createElement("button");
       removeBtn.className = "danger";
-      removeBtn.textContent = `Remove ${who} from this space`;
+      removeBtn.textContent = `Remove ${who}`;
+      // The dialog carries the whole-space warning; closing this card on
+      // success leaves nothing showing a member who no longer exists.
+      removeBtn.onclick = () => confirmRemoveFromSpace(uid, () => backdrop.remove());
       const banBtn = document.createElement("button");
       banBtn.className = "danger";
       banBtn.textContent = `Remove & ban ${who}`;
-      const act = async (confirmText, verb, failText) => {
-        if (!confirm(confirmText)) return;
-        removeBtn.disabled = banBtn.disabled = true;
-        if (await verb(uid)) {
-          // They're gone from the roster (the verb reloaded it) — repaint the
-          // list and any open thread so their rows/bubbles fold away.
+      banBtn.onclick = async () => {
+        if (!confirm(`Ban ${who}? They're removed from the whole space and can't rejoin with any invite. This can't be undone.`)) return;
+        banBtn.disabled = removeBtn.disabled = true;
+        if (await verbs.banFromSpace(uid)) {
+          // Gone from the roster (the verb reloaded it) — repaint the list
+          // and any open thread so their rows/bubbles fold away.
           backdrop.remove();
           verbs.renderThreadList();
           verbs.renderActiveSurfaces();
           return;
         }
-        removeBtn.disabled = banBtn.disabled = false;
-        adminNote.textContent = failText;
+        banBtn.disabled = removeBtn.disabled = false;
+        adminNote.textContent = "Couldn't ban them — try again.";
       };
-      removeBtn.onclick = () =>
-        act(
-          `Remove ${who} from this space? Their messages and access are deleted. This can't be undone.`,
-          verbs.removeFromSpace,
-          "Couldn't remove them — try again.",
-        );
-      banBtn.onclick = () =>
-        act(
-          `Ban ${who}? They're removed from the space and can't rejoin with any invite. This can't be undone.`,
-          verbs.banFromSpace,
-          "Couldn't ban them — try again.",
-        );
       adminRow.append(removeBtn, banBtn, adminNote);
       card.appendChild(adminRow);
     }
   }
+}
+
+// The remove-from-space dialog (issue #578): the heading names the person AND
+// the space, so an admin sees the blast radius before confirming — this is
+// whole-space removal, not leaving one chat. Opened from the DM kebab's
+// "Remove <name>" and the profile card's admin rung. document.title is the
+// one runtime source of the space's name (shell.js paintSpaceName). onDone
+// runs after a successful removal — the profile card passes its own close.
+export function confirmRemoveFromSpace(uid, onDone) {
+  const e = roster.find((x) => x.user_id === uid);
+  if (!e) return;
+  const who = displayNameFor(nicknames[uid], e.label) || "them";
+  const backdrop = verbs.modal();
+  const card = backdrop.querySelector(".sheet");
+  const h = document.createElement("h2");
+  h.textContent = `Remove ${who} from ${document.title || "this space"}`;
+  card.appendChild(h);
+  const p = document.createElement("p");
+  p.className = "sub";
+  p.textContent = "This completely removes them from the whole space — every chat, their messages, and their access. It can't be undone.";
+  card.appendChild(p);
+  const note = document.createElement("div");
+  note.className = "field-note";
+  note.style.textAlign = "center";
+  // A polite live region so a failure is announced without moving focus.
+  note.setAttribute("role", "status");
+  const row = document.createElement("div");
+  row.className = "row";
+  row.style.cssText = "justify-content:center;gap:10px;margin-top:12px";
+  const go = document.createElement("button");
+  go.className = "danger";
+  go.textContent = `Remove ${who}`;
+  const cancel = document.createElement("button");
+  cancel.className = "secondary";
+  cancel.textContent = "Cancel";
+  cancel.onclick = () => backdrop.remove();
+  go.onclick = async () => {
+    go.disabled = cancel.disabled = true;
+    if (await verbs.removeFromSpace(uid)) {
+      // Gone from the roster (the verb reloaded it) — repaint the list and
+      // any open thread so their rows/bubbles fold away.
+      backdrop.remove();
+      verbs.renderThreadList();
+      verbs.renderActiveSurfaces();
+      if (onDone) onDone();
+      return;
+    }
+    go.disabled = cancel.disabled = false;
+    note.textContent = "Couldn't remove them — try again.";
+  };
+  row.append(go, cancel);
+  card.append(row, note);
 }
 
 // A DM partner renamed themself while I hold my own name for them (#577): a

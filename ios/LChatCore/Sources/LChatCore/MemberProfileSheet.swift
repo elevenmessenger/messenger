@@ -123,7 +123,7 @@ public struct MemberProfileSheet<AvatarView: View>: View {
             // server re-checks the admin role on both endpoints.
             if isPerson && store.isAdmin {
                 let who = shownName.isEmpty ? "them" : shownName
-                Button("Remove \(who) from this space", role: .destructive) {
+                Button("Remove \(who)", role: .destructive) {
                     confirmRemove = true
                 }
                 .buttonStyle(.borderless)
@@ -152,13 +152,15 @@ public struct MemberProfileSheet<AvatarView: View>: View {
             ReportSheet(store: store, uid: uid)
         }
         .confirmationDialog(
-            "Remove \(shownName.isEmpty ? "them" : shownName) from this space? Their messages and access are deleted. This can't be undone.",
+            "Remove \(shownName.isEmpty ? "them" : shownName) from \(store.instanceName.isEmpty ? "this space" : store.instanceName)",
             isPresented: $confirmRemove, titleVisibility: .visible
         ) {
-            Button("Remove from space", role: .destructive) { removeThem(ban: false) }
+            Button("Remove \(shownName.isEmpty ? "them" : shownName)", role: .destructive) { removeThem(ban: false) }
+        } message: {
+            Text("This completely removes them from the whole space — every chat, their messages, and their access. It can't be undone.")
         }
         .confirmationDialog(
-            "Ban \(shownName.isEmpty ? "them" : shownName)? They're removed from the space and can't rejoin with any invite. This can't be undone.",
+            "Ban \(shownName.isEmpty ? "them" : shownName)? They're removed from the whole space and can't rejoin with any invite. This can't be undone.",
             isPresented: $confirmBan, titleVisibility: .visible
         ) {
             Button("Remove & ban", role: .destructive) { removeThem(ban: true) }

@@ -144,7 +144,7 @@ import { openMemoryPanel } from "/static/apps/memory.js"; // /memory — the AI-
 import { setHost as setChatAppHost, setConnected as setChatAppConnected, appendNotice, setNoticeTyping, feedGlideToBottom, scrollToMessage, repaintMentionsOf } from "/static/apps/chat.js";
 import { avatarFor, threadAvatarFor, paintAvatar, avatarEl } from "/static/avatars.js";
 import { rosterLabel, publishedLabel, rosterMatches, rosterPresence, setPresenceLine, agentTag, pickerName, pickerSection } from "/static/rosterui.js";
-import { editGroup, openOrCreateDM, showMembers, viewProfile, updateRenameBanner, showSpaceInfo, closeChat, endConversation, toggleMute, togglePin, addPeople, manageGroupApps, leaveGroup } from "/static/groupactions.js";
+import { editGroup, openOrCreateDM, showMembers, viewProfile, confirmRemoveFromSpace, updateRenameBanner, showSpaceInfo, closeChat, endConversation, toggleMute, togglePin, addPeople, manageGroupApps, leaveGroup } from "/static/groupactions.js";
 import { existingDM, showNewChat, showMembership, flash, showDiscover, showApps, createThread, pickerApps } from "/static/newchat.js";
 import { addDevice, openInApp } from "/static/adddevice.js";
 import { loadTiers, applyTiers, setTierShown, subscribeToLevel, cancelLevelSub, resumeLevelSub, changeLevelSub, levelPortal, billingDate, levelPrice, ensureTierKeys } from "/static/billingui.js";
@@ -2894,7 +2894,7 @@ function renderApp() {
   document.getElementById("thread-remove").onclick = (e) => {
     closeTMenu();
     const uid = e.currentTarget.dataset.uid;
-    if (uid) viewProfile(uid); // the profile's admin rungs + their confirms
+    if (uid) confirmRemoveFromSpace(uid); // its dialog carries the whole-space warning
   };
   document.getElementById("thread-leave").onclick = () => {
     closeTMenu();
@@ -3572,14 +3572,14 @@ function paintThreadHeader(id) {
         : `Block ${rosterLabel(dmOther)}`;
       blockEl.dataset.uid = dmOther;
     }
-    // Admins also get the remove rung here, same door: it opens the profile
-    // card, whose buttons carry the confirms and the ban option.
+    // Admins also get the remove rung here — a short label; the dialog it
+    // opens carries the whole-space warning (the card keeps the ban option).
     const removeEl = document.getElementById("thread-remove");
     if (removeEl) {
       const canRemove = canBlock && isAdmin();
       removeEl.style.display = canRemove ? "" : "none";
       if (canRemove) {
-        removeEl.textContent = `Remove ${rosterLabel(dmOther)} from space`;
+        removeEl.textContent = `Remove ${rosterLabel(dmOther)}`;
         removeEl.dataset.uid = dmOther;
       }
     }
