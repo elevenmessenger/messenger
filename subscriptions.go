@@ -10,6 +10,9 @@ package main
 // Money flows via Stripe CONNECT to the SPACE ADMIN's connected account (the
 // admin is merchant of record); the platform takes a 10% application fee. The
 // payment backend is a seam (PayProvider); stripeConnect is one implementation.
+// NB: docs/managed-payments.md (2026-07-22) redesigns this surface — managed
+// payouts become the default provider and this BYO path becomes a
+// Business-tier feature at 5.5%; the seam below is where it lands.
 // With no provider configured the feature is dormant — a level carries no
 // price, so members see no subscribe path. The entitlement STATE MACHINE
 // (applySubEvent) is provider-independent and unit-tested on its own; providers
