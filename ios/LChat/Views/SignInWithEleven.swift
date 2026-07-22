@@ -359,7 +359,13 @@ final class HomeSignInModel: ObservableObject {
             session.prefersEphemeralWebBrowserSession = false
             session.presentationContextProvider = webAuthPresenter
             webAuth = session
-            session.start()
+            // A failed start never calls the completion handler — resuming
+            // here keeps the continuation (and the whole doors screen, which
+            // gates on phase.busy) from wedging forever. Same guard as the
+            // Mac's runWebAuth.
+            if !session.start() {
+                cont.resume(throwing: ASWebAuthenticationSessionError(.presentationContextInvalid))
+            }
         }
     }
 
