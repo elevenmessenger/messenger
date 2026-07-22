@@ -897,6 +897,24 @@ public final class ThreadStore: ObservableObject {
         return true
     }
 
+    /// Remove a member from the space — or remove AND ban their key from
+    /// re-registering (issue #578). Admin only; the profile card gates on
+    /// isAdmin as a nicety and the server re-checks the role. Server-first,
+    /// then a full refresh so the roster and threads repaint without them.
+    @discardableResult
+    public func removeFromSpace(uid: String, ban: Bool) async -> Bool {
+        guard !uid.isEmpty, uid != myUserId, let api else { return false }
+        guard await api.adminRemoveUser(uid: uid, ban: ban) else { return false }
+        // Your DM with them (if any) is a husk now — close it like Close
+        // chat, so it drops off the list instead of lingering headed by a
+        // ghost (matches the web's remove dialog).
+        if let dm = threads.first(where: { $0.kind == "dm" && $0.members.contains(uid) }) {
+            setHidden(dm, true)
+        }
+        await refresh()
+        return true
+    }
+
     // Pinned chats first, then most-recent activity — mirrors the web list.
     nonisolated public static func order(_ a: ChatThread, _ b: ChatThread) -> Bool {
         (a.pinned != b.pinned) ? a.pinned : a.lastAt > b.lastAt

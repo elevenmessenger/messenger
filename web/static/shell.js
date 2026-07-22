@@ -144,7 +144,7 @@ import { openMemoryPanel } from "/static/apps/memory.js"; // /memory — the AI-
 import { setHost as setChatAppHost, setConnected as setChatAppConnected, appendNotice, setNoticeTyping, feedGlideToBottom, scrollToMessage, repaintMentionsOf } from "/static/apps/chat.js";
 import { avatarFor, threadAvatarFor, paintAvatar, avatarEl } from "/static/avatars.js";
 import { rosterLabel, publishedLabel, rosterMatches, rosterPresence, setPresenceLine, agentTag, pickerName, pickerSection } from "/static/rosterui.js";
-import { editGroup, openOrCreateDM, showMembers, viewProfile, updateRenameBanner, showSpaceInfo, closeChat, endConversation, toggleMute, togglePin, addPeople, manageGroupApps, leaveGroup } from "/static/groupactions.js";
+import { editGroup, openOrCreateDM, showMembers, viewProfile, confirmRemoveFromSpace, updateRenameBanner, showSpaceInfo, closeChat, endConversation, toggleMute, togglePin, addPeople, manageGroupApps, leaveGroup } from "/static/groupactions.js";
 import { existingDM, showNewChat, showMembership, flash, showDiscover, showApps, createThread, pickerApps } from "/static/newchat.js";
 import { addDevice, openInApp } from "/static/adddevice.js";
 import { loadTiers, applyTiers, setTierShown, subscribeToLevel, cancelLevelSub, resumeLevelSub, changeLevelSub, levelPortal, billingDate, levelPrice, ensureTierKeys } from "/static/billingui.js";
@@ -204,6 +204,7 @@ Object.assign(verbs, {
   loadTiers, setNickname, syncThreadKeysToSW,
   inviteSomeone, resolveAppThread, billingDate, levelPrice, inviteAllowed,
   decryptRosterLabels, openThreadById, seedAppState, welcomePending, isAdmin,
+  removeFromSpace, banFromSpace,
   cacheTiersRaw,
   manageGroupApps, openSpaceApp,
 });
@@ -2890,6 +2891,11 @@ function renderApp() {
     const uid = e.currentTarget.dataset.uid;
     if (uid) viewProfile(uid); // the profile's Block button + its consequence note
   };
+  document.getElementById("thread-remove").onclick = (e) => {
+    closeTMenu();
+    const uid = e.currentTarget.dataset.uid;
+    if (uid) confirmRemoveFromSpace(uid); // its dialog carries the whole-space warning
+  };
   document.getElementById("thread-leave").onclick = () => {
     closeTMenu();
     leaveGroup();
@@ -3565,6 +3571,17 @@ function paintThreadHeader(id) {
         ? `Unblock ${rosterLabel(dmOther)}`
         : `Block ${rosterLabel(dmOther)}`;
       blockEl.dataset.uid = dmOther;
+    }
+    // Admins also get the remove rung here — a short label; the dialog it
+    // opens carries the whole-space warning (the card keeps the ban option).
+    const removeEl = document.getElementById("thread-remove");
+    if (removeEl) {
+      const canRemove = canBlock && isAdmin();
+      removeEl.style.display = canRemove ? "" : "none";
+      if (canRemove) {
+        removeEl.textContent = `Remove ${rosterLabel(dmOther)}`;
+        removeEl.dataset.uid = dmOther;
+      }
     }
   }
   paintViewToggle(id);
@@ -5520,6 +5537,34 @@ async function saveGroupSettings(patch) {
     return "error";
   }
 }
+// Remove / remove-and-ban a member (issue #578) — shared by the Admin app's
+// report queue (via the bridge below) and the profile card's admin rungs (via
+// the verbs seam). Both endpoints are admin-gated server-side; r.ok is the
+// caller's only signal.
+async function removeFromSpace(uid) {
+  try {
+    const r = await fetch(`/api/admin/users/${encodeURIComponent(uid)}/remove`, {
+      method: "POST",
+      headers: adminAuth(),
+    });
+    if (r.ok) await loadRoster();
+    return r.ok;
+  } catch {
+    return false;
+  }
+}
+async function banFromSpace(uid) {
+  try {
+    const r = await fetch(`/api/admin/users/${encodeURIComponent(uid)}/ban`, {
+      method: "POST",
+      headers: adminAuth(),
+    });
+    if (r.ok) await loadRoster();
+    return r.ok;
+  } catch {
+    return false;
+  }
+}
 setSetupBridge({
   myName: () => session.name || "",
   setMyName: async (name) => {
@@ -5708,30 +5753,8 @@ setSetupBridge({
       return false;
     }
   },
-  banFromSpace: async (uid) => {
-    try {
-      const r = await fetch(`/api/admin/users/${encodeURIComponent(uid)}/ban`, {
-        method: "POST",
-        headers: adminAuth(),
-      });
-      if (r.ok) await loadRoster();
-      return r.ok;
-    } catch {
-      return false;
-    }
-  },
-  removeFromSpace: async (uid) => {
-    try {
-      const r = await fetch(`/api/admin/users/${encodeURIComponent(uid)}/remove`, {
-        method: "POST",
-        headers: adminAuth(),
-      });
-      if (r.ok) await loadRoster();
-      return r.ok;
-    } catch {
-      return false;
-    }
-  },
+  banFromSpace,
+  removeFromSpace,
   removeFromThread: async (threadId, uid) => {
     try {
       const r = await fetch(`/api/threads/${encodeURIComponent(threadId)}/remove`, {

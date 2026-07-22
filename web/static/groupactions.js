@@ -604,7 +604,111 @@ export function viewProfile(uid) {
       blockRow.append(blockBtn, blockNote);
       card.appendChild(blockRow);
     }
+
+    // The admin rungs (issue #578): the same Remove / Remove & ban the Admin
+    // app offers on a report, reachable straight from the card — an admin
+    // shouldn't need a report on file to act on a duplicate or unwanted
+    // account. Showing them here is a nicety only; the server re-checks the
+    // admin role on both endpoints. People only — bots are managed from the
+    // admin console.
+    if (!e.is_agent && verbs.isAdmin()) {
+      const who = displayNameFor(nicknames[uid], e.label) || "them";
+      const adminRow = document.createElement("div");
+      adminRow.className = "row";
+      adminRow.style.cssText = "justify-content:center;margin-top:10px;flex-direction:column;align-items:center;gap:6px";
+      const adminNote = document.createElement("div");
+      adminNote.className = "field-note";
+      adminNote.style.textAlign = "center";
+      // A polite live region so a failure is announced without moving focus.
+      adminNote.setAttribute("role", "status");
+      adminNote.textContent = "Removing deletes their messages and access. Banning also stops them rejoining with any invite.";
+      const removeBtn = document.createElement("button");
+      removeBtn.className = "danger";
+      removeBtn.textContent = `Remove ${who}`;
+      // The dialog carries the whole-space warning; closing this card on
+      // success leaves nothing showing a member who no longer exists.
+      removeBtn.onclick = () => confirmRemoveFromSpace(uid, () => backdrop.remove());
+      const banBtn = document.createElement("button");
+      banBtn.className = "danger";
+      banBtn.textContent = `Remove & ban ${who}`;
+      banBtn.onclick = async () => {
+        if (!confirm(`Ban ${who}? They're removed from the whole space and can't rejoin with any invite. This can't be undone.`)) return;
+        banBtn.disabled = removeBtn.disabled = true;
+        if (await verbs.banFromSpace(uid)) {
+          // Same husk cleanup as the remove dialog: close your DM with them.
+          const dm = threads.find((t) => t.kind === "dm" && (t.members || []).includes(uid));
+          if (dm) closeThread(dm.id);
+          // Gone from the roster (the verb reloaded it) — repaint the list
+          // and any open thread so their rows/bubbles fold away.
+          backdrop.remove();
+          verbs.renderThreadList();
+          verbs.renderActiveSurfaces();
+          return;
+        }
+        banBtn.disabled = removeBtn.disabled = false;
+        adminNote.textContent = "Couldn't ban them — try again.";
+      };
+      adminRow.append(removeBtn, banBtn, adminNote);
+      card.appendChild(adminRow);
+    }
   }
+}
+
+// The remove-from-space dialog (issue #578): the heading names the person AND
+// the space, so an admin sees the blast radius before confirming — this is
+// whole-space removal, not leaving one chat. Opened from the DM kebab's
+// "Remove <name>" and the profile card's admin rung. document.title is the
+// one runtime source of the space's name (shell.js paintSpaceName). onDone
+// runs after a successful removal — the profile card passes its own close.
+export function confirmRemoveFromSpace(uid, onDone) {
+  const e = roster.find((x) => x.user_id === uid);
+  if (!e) return;
+  const who = displayNameFor(nicknames[uid], e.label) || "them";
+  const backdrop = verbs.modal();
+  const card = backdrop.querySelector(".sheet");
+  const h = document.createElement("h2");
+  h.textContent = `Remove ${who} from ${document.title || "this space"}`;
+  card.appendChild(h);
+  const p = document.createElement("p");
+  p.className = "sub";
+  p.textContent = "This completely removes them from the whole space — every chat, their messages, and their access. It can't be undone.";
+  card.appendChild(p);
+  const note = document.createElement("div");
+  note.className = "field-note";
+  note.style.textAlign = "center";
+  // A polite live region so a failure is announced without moving focus.
+  note.setAttribute("role", "status");
+  const row = document.createElement("div");
+  row.className = "row";
+  row.style.cssText = "justify-content:center;gap:10px;margin-top:12px";
+  const go = document.createElement("button");
+  go.className = "danger";
+  go.textContent = `Remove ${who}`;
+  const cancel = document.createElement("button");
+  cancel.className = "secondary";
+  cancel.textContent = "Cancel";
+  cancel.onclick = () => backdrop.remove();
+  go.onclick = async () => {
+    go.disabled = cancel.disabled = true;
+    if (await verbs.removeFromSpace(uid)) {
+      // Your DM with them (if any) is a husk now — close it like Close chat,
+      // so it drops off the list (and off screen) instead of lingering
+      // headed by a ghost.
+      const dm = threads.find((t) => t.kind === "dm" && (t.members || []).includes(uid));
+      if (dm) closeThread(dm.id);
+      // Gone from the roster (the verb reloaded it) — repaint the list and
+      // any open thread so their rows/bubbles fold away.
+      backdrop.remove();
+      verbs.renderThreadList();
+      verbs.renderActiveSurfaces();
+      if (onDone) onDone();
+      return;
+    }
+    go.disabled = cancel.disabled = false;
+    note.textContent = "Couldn't remove them — try again.";
+  };
+  row.append(go, cancel);
+  card.append(row, note);
 }
 
 // A DM partner renamed themself while I hold my own name for them (#577): a
@@ -803,23 +907,30 @@ async function removeMember(uid, name, backdrop) {
   if (activeId === id) verbs.paintThreadHeader(id); // update the member count / title
 }
 
-// Close (hide) the open chat: it drops off the list until there's new activity or
-// you find it via search. Per-user, synced across your devices.
-export async function closeChat() {
-  const id = activeId;
-  if (!id) return;
+// Close (hide) a chat by id: it drops off the list until there's new activity
+// or you find it via search. Per-user, synced across your devices. Leaves the
+// pane only when the closed chat is the one on screen — remove-from-space
+// closes a DM that may not be active.
+export function closeThread(id) {
   hidden[id] = true;
   fetch(`/api/threads/${encodeURIComponent(id)}/hidden`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ token: session.token, hidden: true }),
   }).catch(() => {});
-  setActiveId(null);
-  localStorage.removeItem(ACTIVE_KEY); // don't reopen a closed chat on refresh
+  if (activeId === id) {
+    setActiveId(null);
+    localStorage.removeItem(ACTIVE_KEY); // don't reopen a closed chat on refresh
+    document.getElementById("thread-view").classList.add("hidden");
+    document.getElementById("thread-empty").classList.remove("hidden");
+    verbs.showList();
+  }
   verbs.renderThreadList();
-  document.getElementById("thread-view").classList.add("hidden");
-  document.getElementById("thread-empty").classList.remove("hidden");
-  verbs.showList();
+}
+
+// Close the open chat (the kebab's Close chat item).
+export async function closeChat() {
+  if (activeId) closeThread(activeId);
 }
 
 // End the open DM for both people (issue #578): it drops off both lists and
