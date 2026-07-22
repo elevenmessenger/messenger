@@ -123,7 +123,8 @@ struct NativeFeedView: View {
          mentionAvatar: @escaping (String) -> AvatarSource?,
          onReopenDM: (() async -> LChatAPI.ReopenDM)? = nil,
          onMutePerson: ((String, Bool) -> Void)? = nil,
-         onReport: ((ChatFeedModel.Message) -> Void)? = nil) {
+         onReport: ((ChatFeedModel.Message) -> Void)? = nil,
+         onSettled: (() -> Void)? = nil) {
         // The model arrives PARKED (NativeFeedModelCache) — folded messages and
         // a live socket survive leaving the chat, so re-opening never flashes.
         _model = StateObject(wrappedValue: model)
@@ -160,6 +161,7 @@ struct NativeFeedView: View {
         self.onReopenDM = onReopenDM
         self.onMutePerson = onMutePerson
         self.onReport = onReport
+        self.onSettled = onSettled
     }
 
     private let defaultCommand: AppDefaultCommand.Spec?
@@ -180,6 +182,10 @@ struct NativeFeedView: View {
     // sheet (it holds the ThreadStore with the roster + keys to seal to);
     // nil hides the menu item.
     private let onReport: ((ChatFeedModel.Message) -> Void)?
+    // Fired every time the feed's position verifiably lands (settled flips
+    // true) — the chat switcher uses it to drop the outgoing feed it holds
+    // over the settle beat.
+    private let onSettled: (() -> Void)?
 
     // The companion app's start-of-history intro (chatIntro on the web),
     // shown above the earliest message once all history is loaded.
@@ -557,9 +563,12 @@ struct NativeFeedView: View {
             }
             // Ends the mount span one turn after the reveal commits, so the
             // revealed frame's layout is measured — cold fetch, pin/restore
-            // verify rounds and all.
+            // verify rounds and all. Also the switcher's signal to drop the
+            // outgoing feed it held over this beat.
             .onChange(of: settled) { _, isSettled in
-                guard isSettled, let span = mountSpan else { return }
+                guard isSettled else { return }
+                onSettled?()
+                guard let span = mountSpan else { return }
                 mountSpan = nil
                 let count = model.messages.count
                 DispatchQueue.main.async { span.end("\(count) messages") }
