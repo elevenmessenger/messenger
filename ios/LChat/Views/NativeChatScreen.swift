@@ -59,6 +59,17 @@ struct NativeChatScreen: View {
 
     @State private var draft = ""
     @State private var caret = 0
+    // The per-thread command host (LChatCore CommandHost — the web command
+    // engine, headless): slash commands the native floor doesn't own forward
+    // here; replies come back as inline notices, panels as the webview above
+    // the composer. Created lazily on the first "/" typed.
+    @State private var commandHost: CommandHost?
+    // This thread's commandItems() rows (the host reports them once ready) —
+    // they feed the "/" typeahead and the forward-or-send routing decision.
+    @State private var hostRows: [CommandRow] = []
+    @State private var panelVisible = false
+    @State private var panelHeight: CGFloat = 240
+    @State private var panelAnimates = true // the open post's animate flag, reused on close
     @State private var composerFocused = false // ComposerField's own focus binding (UIKit-backed)
     @State private var nativeTypeahead: (token: ComposerToken, items: [TypeaheadItem])?
     // A default command's push-back line, generation-tokened so a re-shown
@@ -939,6 +950,18 @@ struct NativeChatScreen: View {
             if let ta = nativeTypeahead {
                 typeaheadStrip(ta.items)
             }
+            // The command panel — a command's transient interactive surface
+            // (/emoji, /gif), the webview revealed above the composer while a
+            // panel is showing. Mounted permanently once a host exists (height
+            // 0 when closed) so the page loads and keeps its state — the Mac
+            // composer's exact shape.
+            if let commandHost {
+                CommandPanelWebView(host: commandHost)
+                    .frame(height: panelVisible ? panelHeight : 0)
+                    .clipShape(RoundedRectangle(cornerRadius: panelVisible ? 12 : 0))
+                    .padding(.horizontal, panelVisible ? 10 : 0)
+                    .accessibilityHidden(!panelVisible)
+            }
             // A default command pushing back ("when should I remind you?") —
             // inline above the composer, occupying layout, never floating.
             if let routeNotice {
@@ -1012,6 +1035,10 @@ struct NativeChatScreen: View {
                     .onChange(of: draft) { _, _ in
                         refreshTypeahead()
                         model.typingBeat(active: !draft.isEmpty && editingID == nil)
+                        // Pre-warm the command host the moment a command might
+                        // be coming — its page load happens during typing, and
+                        // its rows upgrade the "/" typeahead (Mac parity).
+                        if draft.first == "/", commandHost == nil { ensureCommandHost() }
                     }
                     .onChange(of: caret) { _, _ in refreshTypeahead() }
 
@@ -1138,6 +1165,28 @@ struct NativeChatScreen: View {
                     ?? "Integrity monitoring isn't active for this space."
                 return
             case .help, .sendAsMessage:
+                // Not the native floor. The current app-thread's own verbs
+                // stay native (the default-command block below); everything
+                // else consults the thread's commandItems() rows: a
+                // bot-answered command rides to the conversation as a
+                // message, and every framework-owned command — /emoji, /gif,
+                // /todo, a custom app's verb, even a typo (the web engine
+                // answers "Unknown command — try /help" as a private notice
+                // instead of posting the literal) — forwards to the command
+                // host. Cleared immediately, like the web composer — a
+                // booting page queues the text.
+                let ownVerb = defaultCommand.map {
+                    AppDefaultCommand.routing(draft, spec: $0) != .passthrough
+                } ?? false
+                if !ownVerb {
+                    let host = ensureCommandHost()
+                    if CommandRouting.route(draft, rows: hostRows.isEmpty ? host.commandRows : hostRows) == .host {
+                        cmdLog.notice("forwarding to the command host: \(draft, privacy: .public)")
+                        host.run(draft)
+                        draft = ""
+                        return
+                    }
+                }
                 break
             }
         }
@@ -1184,6 +1233,70 @@ struct NativeChatScreen: View {
 
     @State private var showThemeSettings = false
     @State private var integrityReport: String?   // /integrity read-out (tamper evidence)
+
+    // The thread's command host (CommandHostCache keeps it across thread
+    // switches); every call re-points the sink at THIS on-screen pane — the
+    // model-cache re-point pattern, same as the Mac composer.
+    @discardableResult
+    private func ensureCommandHost() -> CommandHost {
+        let host = commandHost ?? CommandHostCache.shared.host(
+            for: instance, thread: thread, myUserId: store.myUserId,
+            instanceKeyB64: store.instanceKey())
+        if commandHost == nil { commandHost = host }
+        host.sink = { event in
+            switch event {
+            case .panel(_, let height, let animate): // the web panel draws its own header
+                panelAnimates = animate
+                withAnimation(animate ? .easeOut(duration: 0.22) : nil) {
+                    panelHeight = min(height, 340)
+                    panelVisible = true
+                }
+            case .panelClosed:
+                withAnimation(panelAnimates ? .easeIn(duration: 0.2) : nil) {
+                    panelVisible = false
+                }
+            case .panelHeight(let h):
+                if panelVisible {
+                    withAnimation(panelAnimates ? .easeInOut(duration: 0.18) : nil) {
+                        panelHeight = min(h, 340)
+                    }
+                }
+            case .composerInsert(let text):
+                // A panel acting on the composer (an /emoji tap) — inserted at
+                // the caret, like the web's insertAtCaret.
+                composerController.insert(text, replacingUTF16: nil)
+                composerFocused = true
+            case .notice(let from, let text):
+                // A command's private "only visible to you" reply — the same
+                // inline slot the default-command push-back uses.
+                setRouteNotice(from.isEmpty ? text : "\(from) — \(text)")
+            case .commands(let rows):
+                // The thread's live command catalogue landed — the typeahead
+                // and the forwarding decision follow it from here.
+                hostRows = rows
+                refreshTypeahead()
+            }
+        }
+        // Cross-thread command routing (docs/native-apps.md phase 3): the page
+        // asks for one narrow thread key ({needKey}) or an app's personal
+        // thread ({needAppThread}); answer from what THIS member already
+        // holds — never the private key.
+        let origin = instance.origin
+        host.keyProvider = { tid in
+            guard let e = SharedThreadKeys.lookup(threadID: tid), e.origin == origin else { return nil }
+            return e.key.base64urlEncodedString()
+        }
+        host.appThreadProvider = { [weak store] app, title in
+            guard let store, let id = await store.openOrCreateAppThread(app: app, title: title)
+            else { return nil }
+            if let key = store.threads.first(where: { $0.id == id })?.threadKeyB64, !key.isEmpty {
+                return (id, key)
+            }
+            return nil
+        }
+        if !host.commandRows.isEmpty, hostRows.isEmpty { hostRows = host.commandRows }
+        return host
+    }
 
     private func startReply(_ m: ChatFeedModel.Message) {
         editingID = nil
@@ -1249,7 +1362,8 @@ struct NativeChatScreen: View {
         let items = typeaheadItems(token, roster: store.roster,
                                    myUserId: store.myUserId, hasBot: hasBot,
                                    appCommands: AppDefaultCommand.localCommands(appID: thread.appId),
-                                   displayNames: store.displayLabelMap())
+                                   displayNames: store.displayLabelMap(),
+                                   rows: hostRows)
         nativeTypeahead = items.isEmpty ? nil : (token, items)
     }
 

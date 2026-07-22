@@ -120,6 +120,7 @@ struct NativeFeedView: View {
     init(model: ChatFeedModel, thread: ChatThread, myUserId: String, isGroup: Bool,
          isActive: Bool = true, roster: [RosterEntry],
          instance: SavedInstance? = nil, instanceKeyB64: String? = nil,
+         store: ThreadStore? = nil,
          mentionAvatar: @escaping (String) -> AvatarSource?,
          onReopenDM: (() async -> LChatAPI.ReopenDM)? = nil,
          onMutePerson: ((String, Bool) -> Void)? = nil,
@@ -158,6 +159,7 @@ struct NativeFeedView: View {
         self.thread = thread
         self.instance = instance
         self.instanceKeyB64 = instanceKeyB64
+        self.store = store
         self.onReopenDM = onReopenDM
         self.onMutePerson = onMutePerson
         self.onReport = onReport
@@ -171,6 +173,9 @@ struct NativeFeedView: View {
     private let thread: ChatThread
     private let instance: SavedInstance?
     private let instanceKeyB64: String?
+    // For the command host's needAppThread answers (open-or-create a personal
+    // app thread) — nil just leaves cross-thread commands unresolved.
+    private let store: ThreadStore?
     // The closed banner's Reopen (#578) — routed through the mounting view's
     // ThreadStore so the sidebar row updates with the composer. nil (a mount
     // without a store, e.g. the Debug pane) just hides the button's action.
@@ -209,6 +214,9 @@ struct NativeFeedView: View {
     // mini-app slash commands (/emoji) and shows their panels; the panel
     // reveals the webview above the composer (see CommandPanelWebView.swift).
     @State private var commandHost: CommandHost?
+    // This thread's commandItems() rows (the host reports them once ready) —
+    // they feed the "/" typeahead and the forward-or-send routing decision.
+    @State private var hostRows: [CommandRow] = []
     @State private var panelVisible = false
     @State private var panelHeight: CGFloat = 240
     @State private var panelAnimates = true // the open post's animate flag, reused on close
@@ -1316,7 +1324,8 @@ struct NativeFeedView: View {
         taToken = composerToken(draft, caret: charCaret)
         taItems = taToken.map {
             typeaheadItems($0, roster: roster, myUserId: myUserId, hasBot: hasBot,
-                           appCommands: appCommands, displayNames: model.senderNames)
+                           appCommands: appCommands, displayNames: model.senderNames,
+                           rows: hostRows)
         } ?? []
         taIndex = 0
     }
@@ -1651,8 +1660,31 @@ struct NativeFeedView: View {
                 // A command's private "only visible to you" reply — the same
                 // inline slot the default-command push-back uses.
                 setRouteNotice(from.isEmpty ? text : "\(from) — \(text)")
+            case .commands(let rows):
+                // The thread's live command catalogue landed — the typeahead
+                // and the forwarding decision follow it from here.
+                hostRows = rows
+                refreshTypeahead()
             }
         }
+        // Cross-thread command routing (docs/native-apps.md phase 3): the page
+        // asks for one narrow thread key ({needKey}) or an app's personal
+        // thread ({needAppThread}); answer from what THIS member already
+        // holds — never the private key.
+        let origin = instance.origin
+        host.keyProvider = { tid in
+            guard let e = SharedThreadKeys.lookup(threadID: tid), e.origin == origin else { return nil }
+            return e.key.base64urlEncodedString()
+        }
+        host.appThreadProvider = { [weak store] app, title in
+            guard let store, let id = await store.openOrCreateAppThread(app: app, title: title)
+            else { return nil }
+            if let key = store.threads.first(where: { $0.id == id })?.threadKeyB64, !key.isEmpty {
+                return (id, key)
+            }
+            return nil
+        }
+        if !host.commandRows.isEmpty, hostRows.isEmpty { hostRows = host.commandRows }
         return host
     }
 
@@ -1681,21 +1713,6 @@ struct NativeFeedView: View {
         // theme, everything else falls through to a normal send so a bot
         // answers it (matching the web).
         if staged.isEmpty, replyTo == nil, draft.first == "/" {
-            // A command the web engine owns (/emoji — WebPanelCommands) runs in
-            // the thread's command-host webview: its reply posts back as an
-            // inline notice, a panel reveals the webview above the composer.
-            // Cleared immediately, like the web composer — runCommand consumes
-            // a command attempt synchronously (a booting page queues it).
-            if WebPanelCommands.owns(draft) {
-                if let host = ensureCommandHost() {
-                    cmdLog.notice("forwarding to the command host: \(draft, privacy: .public)")
-                    host.run(draft)
-                    draft = "" // onChange(of: draft) ends the typing beat
-                } else {
-                    cmdLog.error("no command host (no instance for this pane) — command dropped")
-                }
-                return
-            }
             switch SlashCommand.parse(draft, meName: model.myScreenName) {
             case .me(let line):
                 if model.sendAction(line) { draft = "" }
@@ -1714,6 +1731,27 @@ struct NativeFeedView: View {
                     ?? "Integrity monitoring isn't active for this space."
                 return
             case .help, .sendAsMessage:
+                // Not the native floor. The current app-thread's own verbs
+                // stay native (the default-command block below); everything
+                // else consults the thread's commandItems() rows: a
+                // bot-answered command rides to the conversation as a
+                // message, and every framework-owned command — /emoji, /gif,
+                // /todo, a custom app's verb, even a typo (the web engine
+                // answers "Unknown command — try /help" as a private notice
+                // instead of posting the literal) — forwards to the command
+                // host. Cleared immediately, like the web composer —
+                // runCommand consumes a command attempt synchronously (a
+                // booting page queues it).
+                let ownVerb = defaultCommand.map {
+                    AppDefaultCommand.routing(draft, spec: $0) != .passthrough
+                } ?? false
+                if !ownVerb, let host = ensureCommandHost(),
+                   CommandRouting.route(draft, rows: hostRows.isEmpty ? host.commandRows : hostRows) == .host {
+                    cmdLog.notice("forwarding to the command host: \(draft, privacy: .public)")
+                    host.run(draft)
+                    draft = "" // onChange(of: draft) ends the typing beat
+                    return
+                }
                 break // fall through — a bot answers /help and bot commands
             }
         }
