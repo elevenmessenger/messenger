@@ -49,8 +49,13 @@ public enum AppIdentity {
     public static func symbol(for appId: String?) -> String? {
         guard let id = appId else { return nil }
         if let s = symbols[id] { return s }
-        if marks[id] != nil { return nil } // brand mark wins
-        return "square.grid.2x2"
+        // No generic fallback: AppIdentity is DECORATION keyed by registry id
+        // (docs/native-apps.md Layer 1) — an app these tables don't know
+        // renders its manifest glyph (the avatar call sites all pass it), so
+        // a member app wears its own emoji, never a generic grid. Call sites
+        // that NEED a symbol (iOS menus drop non-image Label icons) keep
+        // their own ?? "square.grid.2x2".
+        return nil
     }
 
     /// The vendored brand mark for an integration app, template-tinted by the
