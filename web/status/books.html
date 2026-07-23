@@ -64,6 +64,24 @@
         </div>
         <h3 id="h-tiers">Subscriptions by tier</h3>
         <ul class="bars" id="tiers"><li><span class="empty">Loading…</span></li></ul>
+        <!-- Spaces selling to their own members (Stripe Connect). The gross
+             volume is deliberately public — if we know it, you know it — but
+             it is the spaces' money, not Eleven's: our income from these
+             sales is the commission line. Hidden entirely when the feed
+             predates these fields; zeros render honestly once it carries
+             them. -->
+        <div id="s-connect" hidden>
+          <h3 id="h-connect">Spaces selling to their members</h3>
+          <p class="note explain">Spaces can sell their own subscriptions,
+          paid straight to the space’s owner — that money is theirs, not
+          ours. We publish the total sold because we can see it, and what we
+          can see should be public. Eleven’s own earning from these sales is
+          the commission.</p>
+          <div class="tiles">
+            <div class="tile"><div class="label" id="l-gmv">Sold by spaces</div><div class="value" id="t-gmv">—</div></div>
+            <div class="tile"><div class="label">Eleven’s commission</div><div class="value" id="t-commission">—</div></div>
+          </div>
+        </div>
       </div>
     </section>
 
@@ -93,6 +111,7 @@ const FIELDS = [
   "month", "currency",
   "subscriptions.active", "subscriptions.by_tier[].tier", "subscriptions.by_tier[].count",
   "mrr_cents", "collected_month_cents",
+  "connect.gmv_month_cents", "connect.commission_month_cents",
   "expenses.month", "expenses.providers[].provider", "expenses.providers[].currency",
   "expenses.providers[].month_to_date_cents", "expenses.providers[].monthly_cents",
   "expenses.providers[].yearly_cents", "expenses.providers[].to_date_cents",
@@ -135,6 +154,16 @@ function render(d) {
   $("t-collected").textContent = eur.format(d.collected_month_cents / 100);
   $("l-collected").textContent = "Collected in " + d.month;
   void d.currency; // fixed "eur" today; the formatter would key on it if that changes
+
+  // Connect (spaces' own sales): absent on an older feed → whole block stays
+  // hidden; present-but-zero renders as honest zeros.
+  const c = d.connect;
+  $("s-connect").hidden = !c;
+  if (c) {
+    $("t-gmv").textContent = eur.format(c.gmv_month_cents / 100);
+    $("t-commission").textContent = eur.format(c.commission_month_cents / 100);
+    $("l-gmv").textContent = "Sold by spaces in " + d.month;
+  }
 
   const list = $("tiers");
   list.replaceChildren();
