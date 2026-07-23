@@ -35,9 +35,12 @@
 #
 #   books.json — AGGREGATED INCOME ONLY. Active-subscription count (by tier —
 #     tier names are the public price book), MRR total in EUR, gross collected
-#     this month. NEVER customer ids, emails, subscription ids, per-payer
-#     lines, or timestamps of individual payments. The Stripe key is read for
-#     the API calls and must never be echoed, logged, or uploaded.
+#     this month, and the Connect aggregates (spaces' gross sales volume this
+#     month + our commission on it — Paul's call: if we know the GMV, it's
+#     public; totals only, like everything else here). NEVER customer ids,
+#     emails, subscription ids, connected-account ids, per-payer lines, or
+#     timestamps of individual payments. The Stripe key is read for the API
+#     calls and must never be echoed, logged, or uploaded.
 #
 #   books.json expenses — the deliberate mirror image (decision #19's other
 #     half: income aggregates, EXPENSES PUBLISH ITEMIZED — the amounts are
@@ -665,7 +668,10 @@ stripe_get() {
   if [ -n "$DRY_RUN" ]; then
     STRIPE_FIXTURE_N=$((STRIPE_FIXTURE_N + 1))
     local kind=subs
-    case "$1" in /v1/balance_transactions*) kind=bal ;; esac
+    case "$1" in
+      /v1/balance_transactions*) kind=bal ;;
+      /v1/application_fees*)     kind=fees ;;
+    esac
     cp "$FIXDIR/stripe-$kind-$STRIPE_FIXTURE_N.json" "$2"
     return
   fi
@@ -1008,17 +1014,26 @@ build_books() {
   month=$(sqj "SELECT strftime('%Y-%m','now')")
   month_start=$(sqj "SELECT strftime('%s', datetime('now','start of month'))")
 
-  # The two aggregation sources (decision #19 — these are the ONLY Stripe
-  # reads, both fleet-wide):
+  # The three aggregation sources (decision #19 — these are the ONLY Stripe
+  # reads, all fleet-wide):
   #   GET /v1/subscriptions?status=active&limit=100 (+ cursor pages)
   #     → active count, per-tier counts (metadata.tier = public price-book
   #       key), MRR from each item's price amount normalized to monthly.
   #   GET /v1/balance_transactions?created[gte]=<month start>&limit=100
   #     → gross collected this month (positive charge/payment amounts).
+  #   GET /v1/application_fees?created[gte]=<month start>&expand[]=data.charge
+  #     → spaces selling to their own members via Stripe Connect
+  #       (subscriptions.go's stripeConnect: direct charges on the space
+  #       admin's connected account, an application fee to the platform).
+  #       Those charges live on the CONNECTED accounts, so the two reads
+  #       above never see them; the fee list is the platform's one honest
+  #       window: each fee's amount is our commission, and its expanded
+  #       charge carries the gross sale amount → GMV.
   # Degrade to "unavailable" on any fetch failure — a Stripe outage must not
   # publish half-numbers.
   if ! fetch_pages /v1/subscriptions "status=active" subs ||
-     ! fetch_pages /v1/balance_transactions "created[gte]=$month_start" bal; then
+     ! fetch_pages /v1/balance_transactions "created[gte]=$month_start" bal ||
+     ! fetch_pages /v1/application_fees "created[gte]=$month_start&expand[]=data.charge" fees; then
     books_unavailable "$out" "stripe unreachable" "$expenses_json"
     return
   fi
@@ -1028,6 +1043,7 @@ build_books() {
   {
     echo "CREATE TABLE subs(j TEXT);"
     echo "CREATE TABLE bal(j TEXT);"
+    echo "CREATE TABLE fees(j TEXT);"
     local f
     for f in "$TMP"/subs-*.json; do
       echo "INSERT INTO subs SELECT value FROM json_each(readfile('$f'), '\$.data');"
@@ -1035,9 +1051,17 @@ build_books() {
     for f in "$TMP"/bal-*.json; do
       echo "INSERT INTO bal SELECT value FROM json_each(readfile('$f'), '\$.data');"
     done
+    for f in "$TMP"/fees-*.json; do
+      echo "INSERT INTO fees SELECT value FROM json_each(readfile('$f'), '\$.data');"
+    done
     # MRR: unit_amount × quantity per item, normalized to a month. EUR items
     # only (the price book is EUR; mixing currencies without FX would lie).
     # Unknown intervals contribute 0 to MRR but still count as subscribers.
+    # Connect: commission = the fee amounts, GMV = each fee's expanded charge
+    # amount — same gross semantics as collected_month_cents (positive EUR
+    # amounts; refunds don't net). GMV is the spaces' money, not ours: our
+    # income from these sales is exactly the commission line, which is why it
+    # ships as its own field and never folds into collected_month_cents.
     cat <<SQL
 SELECT json_object(
   'generated_at', '$now',
@@ -1067,7 +1091,16 @@ SELECT json_object(
     SELECT SUM(json_extract(b.j,'\$.amount')) FROM bal b
     WHERE json_extract(b.j,'\$.type') IN ('charge','payment')
       AND json_extract(b.j,'\$.currency')='eur'
-      AND json_extract(b.j,'\$.amount') > 0), 0) AS INTEGER)$expenses_kv);
+      AND json_extract(b.j,'\$.amount') > 0), 0) AS INTEGER),
+  'connect', json_object(
+    'gmv_month_cents', CAST(COALESCE((
+      SELECT SUM(json_extract(f.j,'\$.charge.amount')) FROM fees f
+      WHERE json_extract(f.j,'\$.charge.currency')='eur'
+        AND json_extract(f.j,'\$.charge.amount') > 0), 0) AS INTEGER),
+    'commission_month_cents', CAST(COALESCE((
+      SELECT SUM(json_extract(f.j,'\$.amount')) FROM fees f
+      WHERE json_extract(f.j,'\$.currency')='eur'
+        AND json_extract(f.j,'\$.amount') > 0), 0) AS INTEGER))$expenses_kv);
 SQL
   } | sqlite3 :memory: > "$out"
 }
@@ -1574,6 +1607,22 @@ EOF
  {"id":"txn_fixture_4","type":"payout","amount":-1200,"currency":"eur","created":1751587200}
 ]}
 EOF
+  # Application fees with the charge expanded (Connect: spaces selling to
+  # their members). Two EUR sales — a €9.00 PWYW sale with its 90c commission
+  # (the real first-sale story) plus a €5.50 one — and a USD decoy that must
+  # not count on either side of the currency filter. GMV 900+550=1450,
+  # commission 90+55=145. The fee/charge/account ids are fixture markers that
+  # must not survive aggregation.
+  cat > "$FIXDIR/stripe-fees-1.json" <<'EOF'
+{"object":"list","has_more":false,"data":[
+ {"id":"fee_fixture_1","account":"acct_fixture_a","amount":90,"currency":"eur","refunded":false,
+  "charge":{"id":"ch_fixture_1","object":"charge","amount":900,"currency":"eur","paid":true}},
+ {"id":"fee_fixture_2","account":"acct_fixture_a","amount":55,"currency":"eur","refunded":false,
+  "charge":{"id":"ch_fixture_2","object":"charge","amount":550,"currency":"eur","paid":true}},
+ {"id":"fee_fixture_3","account":"acct_fixture_b","amount":120,"currency":"usd","refunded":false,
+  "charge":{"id":"ch_fixture_3","object":"charge","amount":1200,"currency":"usd","paid":true}}
+]}
+EOF
 
   build_fleet "$outdir/fleet.json"
   build_books "$outdir/books.json"
@@ -1581,9 +1630,18 @@ EOF
   # Self-checks: valid JSON, and no per-payer fixture value leaked through.
   sqj "SELECT CASE WHEN json_valid(readfile('$outdir/fleet.json')) AND json_valid(readfile('$outdir/books.json')) THEN 'ok' ELSE 'INVALID' END" \
     | grep -qx ok || { echo "dry-run: output is not valid JSON" >&2; exit 1; }
-  if grep -qE 'sub_fixture|cus_fixture|txn_fixture|req_fixture|ce_fixture|wrkspc_fixture|dnsfix|hzfix|\.example' "$outdir/fleet.json" "$outdir/books.json"; then
+  if grep -qE 'sub_fixture|cus_fixture|txn_fixture|fee_fixture|ch_fixture|acct_fixture|req_fixture|ce_fixture|wrkspc_fixture|dnsfix|hzfix|\.example' "$outdir/fleet.json" "$outdir/books.json"; then
     echo "dry-run: PRIVACY LEAK — a per-payer/provider-account id or hostname reached the output" >&2
     exit 1
+  fi
+  # Connect aggregates: GMV from the expanded charges, commission from the
+  # fee amounts, both EUR-only (the USD decoy proves the filter). Skipped in
+  # the degraded-books mode, where no income fields exist at all.
+  if [ "${STATUS_DRY_BOOKS:-}" != unavailable ]; then
+    [ "$(sqj "SELECT json_extract(readfile('$outdir/books.json'), '\$.connect.gmv_month_cents')")" = "1450" ] ||
+      { echo "dry-run: connect GMV must sum the expanded charges, EUR only (want 1450)" >&2; exit 1; }
+    [ "$(sqj "SELECT json_extract(readfile('$outdir/books.json'), '\$.connect.commission_month_cents')")" = "145" ] ||
+      { echo "dry-run: connect commission must sum the fee amounts, EUR only (want 145)" >&2; exit 1; }
   fi
   # Capacity must publish as an abstract band word — a known word, and not a
   # single digit anywhere in the capacity subtree (no slots, GB, percentages).

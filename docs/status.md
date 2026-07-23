@@ -289,6 +289,7 @@ configured / Stripe is unreachable):
   "subscriptions": { "active": 3, "by_tier": [ { "tier": "friends", "count": 2 } ] },
   "mrr_cents": 1600,
   "collected_month_cents": 1200,
+  "connect": { "gmv_month_cents": 1450, "commission_month_cents": 145 },
   "expenses": { "month": "2026-07", "providers": [
     { "provider": "aws", "month_to_date_cents": 1234, "currency": "usd" },
     { "provider": "hetzner", "monthly_cents": 2094, "currency": "eur" },
@@ -304,6 +305,18 @@ MRR sums each active subscription item's `unit_amount × quantity` normalized
 to a month (yearly ÷ 12, etc.), EUR items only. Collected-this-month is the
 gross of positive `charge`/`payment` balance transactions since the month
 started (refunds and payouts excluded — it's gross income, not net cash).
+
+`connect` is spaces selling to their own members through Stripe Connect
+(in-space subscriptions charge directly on the space admin's connected
+account, with an application fee to the platform — `subscriptions.go`).
+Those charges never appear in the two reads above, so the fee list is the
+window: `commission_month_cents` sums this month's application-fee amounts
+(the platform's actual income from these sales), and `gmv_month_cents` sums
+each fee's expanded charge amount — the gross volume the spaces sold. The
+GMV is published deliberately (Paul's call: if we know it, it's public) but
+it is the spaces' money, not Eleven's — which is why neither figure folds
+into `collected_month_cents`. Same gross semantics as the rest: positive
+EUR amounts, refunds don't net.
 
 `expenses` is infrastructure spend, itemized per provider — the deliberate
 mirror image of income's aggregation (see the privacy rules above). Four
