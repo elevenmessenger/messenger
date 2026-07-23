@@ -321,7 +321,12 @@ func (s *Server) listSpacesHandler(w http.ResponseWriter, r *http.Request) {
 	// region we tried failed, surface the gateway error rather than an empty list
 	// that would read as "you have no spaces".
 	path := "/api/instances?requester=" + url.QueryEscape(uid)
-	spaces, gotOne, sawErr := []any{}, false, false
+	// billing carries the tier picker's price book. The default region's cloud
+	// is its source of truth (checkout still validates per host downstream);
+	// any region's book is the fallback so one unreachable region doesn't hide
+	// the Upgrade UI. (The fan-out rewrite in #1083 dropped this key entirely,
+	// which silently removed the Upgrade affordance — home.js reads r.billing.)
+	spaces, billing, gotOne, sawErr := []any{}, any(nil), false, false
 	for _, c := range clouds {
 		status, body, err := c.do("GET", path, nil)
 		if err != nil || status != http.StatusOK {
@@ -332,12 +337,19 @@ func (s *Server) listSpacesHandler(w http.ResponseWriter, r *http.Request) {
 		if arr, ok := body["spaces"].([]any); ok {
 			spaces = append(spaces, arr...)
 		}
+		if b, ok := body["billing"]; ok && b != nil && b != false && (billing == nil || c == s.cloud) {
+			billing = b
+		}
 	}
 	if !gotOne && sawErr {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": "list_failed"})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"spaces": spaces})
+	out := map[string]any{"spaces": spaces}
+	if billing != nil {
+		out["billing"] = billing
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 // deleteSpaceHandler: DELETE /api/spaces/{host} — permanently deprovision a
