@@ -45,9 +45,11 @@ public final class ThreadStore: ObservableObject {
         let host = CommandHostCache.shared.host(for: instance, thread: t,
                                                 myUserId: myUserId,
                                                 instanceKeyB64: instanceKeyB64)
-        // A live page re-pulls now; a booting one pulls on ready (the latch
-        // above was just dropped, so its ready-pull fires).
-        AppCatalogPull.pull(from: host.web, origin: instance.origin, force: true)
+        // Reload, not just re-pull: a custom app is an ES module the page
+        // imported at boot, so a live page can never report a new one. The
+        // fresh boot's ready-pull reports the whole set (the latch above was
+        // just dropped).
+        host.reloadForCatalog()
     }
     // Sealed-branding latch: the decrypted name, resolved at most once per
     // store lifetime (see refresh — the resolver is a 600k-iteration PBKDF2).

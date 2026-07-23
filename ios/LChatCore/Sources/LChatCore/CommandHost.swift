@@ -144,6 +144,17 @@ public final class CommandHost: NSObject, WKScriptMessageHandler {
             completionHandler: nil)
     }
 
+    /// The app set changed (apps_changed): a CUSTOM app is a plaintext ES
+    /// module the page imported at boot — no live re-registration can learn
+    /// a new or updated one (the web's own answer is its reload banner). So
+    /// the catalogue host reloads its page; the fresh boot re-imports all
+    /// three tiers and the ready-pull reports the new set.
+    public func reloadForCatalog() {
+        ready = false
+        commandRows = []
+        web.reload()
+    }
+
     public func teardown() {
         web.configuration.userContentController.removeScriptMessageHandler(forName: "lchat")
         web.stopLoading()
